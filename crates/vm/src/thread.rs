@@ -152,7 +152,7 @@ impl MonitorState {
 }
 
 /// Global monitor registry - maps object handles to their monitor state.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct MonitorRegistry {
     monitors: HashMap<u32, Arc<Mutex<MonitorState>>>,
 }
@@ -199,6 +199,22 @@ pub struct JavaThread {
     pub target_args: Vec<u32>,
 }
 
+impl Clone for JavaThread {
+    fn clone(&self) -> Self {
+        Self {
+            id: self.id,
+            name: self.name.clone(),
+            handle: self.handle,
+            alive: self.alive,
+            daemon: self.daemon,
+            interrupted: self.interrupted,
+            join_handle: None, // Don't clone the join handle
+            target_method_idx: self.target_method_idx,
+            target_args: self.target_args.clone(),
+        }
+    }
+}
+
 impl JavaThread {
     pub fn new(id: u32, name: String, handle: u32) -> Self {
         Self {
@@ -216,7 +232,7 @@ impl JavaThread {
 }
 
 /// Thread registry for tracking all Java threads.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct ThreadRegistry {
     threads: HashMap<u32, JavaThread>, // Key: Java object handle
     next_id: u32,
