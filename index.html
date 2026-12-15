@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Android 2.0 → Rust: port progress</title>
+<style>
+body{font-family:system-ui,sans-serif;color:#222;margin:0;padding:24px;background:#f7f7f7}
+h1{font-size:1.4rem;margin:0 0 16px}
+.phase{margin-bottom:16px;background:#fff;padding:12px;border-radius:8px;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+.label{display:flex;justify-content:space-between;font-size:.9rem;margin-bottom:6px}
+.bar{height:12px;background:#e5e5e5;border-radius:6px;overflow:hidden}
+.fill{height:100%;background:#2563eb}
+.desc{font-size:.8rem;color:#555;margin-top:6px}
+.overall .bar{height:16px}
+.overall .fill{background:#16a34a}
+small{color:#777}
+a{color:#2563eb}
+</style>
+</head>
+<body>
+<h1>Android 2.0 → Rust: port progress</h1>
+<p><a href="https://github.com/rdr-retro/android2-rust">Repository</a></p>
+<div class="phase overall">
+  <div class="label"><span>Overall progress</span><span>~37%</span></div>
+  <div class="bar"><div class="fill" style="width:37%"></div></div>
+  <div class="desc">Phase 1 (DEX) complete; Phase 2 (VM) nearly complete; Phase 3 (libcore + graphics overlays) in progress; Phases 4–6 pending.</div>
+</div>
+<div class="phase">
+  <div class="label"><span>1. DEX Parser (crates/dex)</span><span>100%</span></div>
+  <div class="bar"><div class="fill" style="width:100%"></div></div>
+  <div class="desc">Header, string/type/proto/field/method ids, opcodes, dexdump. Validated against real AOSP DEX files (46,646 strings, 3,046 classes).</div>
+</div>
+<div class="phase">
+  <div class="label"><span>2. Dalvik VM (crates/vm)</span><span>98%</span></div>
+  <div class="bar"><div class="fill" style="width:98%"></div></div>
+  <div class="desc">Interpreter with 32-bit register frames, GC with roots, monitors (condvar-based), virtual/interface/super invocation, arrays, exceptions, clinit, reflection, invokedynamic/MethodHandle. Dex-native overlays: collections (HashMap/TreeMap/EnumSet/Properties/LinkedHashMap/LinkedHashSet/IdentityHashMap), I/O, zip (inflate/deflate), regex (Pike VM), graphics (Color, Matrix, Path, Region, PathMeasure, Paint, Shader/Gradients, Bitmap, BitmapFactory, BitmapShader, Canvas, NinePatch, Picture, Movie), Base64Utils, StatFs, EventLog, FileUtils, Process, AndroidCharacter, Debug, Visibility, StringBlock, GLUtils, SQLiteDebug, Exec, FileObserver, Parcel, Thread/ThreadLocal, Looper/Handler/MessageQueue, Build/Environment, and more. 169 tests passing.</div>
+</div>
+<div class="phase">
+  <div class="label"><span>3. libcore (boot classes)</span><span>71%</span></div>
+  <div class="bar"><div class="fill" style="width:71%"></div></div>
+  <div class="desc">java.lang.*, java.util.*, java.io.* bootstrap; real AOSP dex bytecode running on dex-native graphics overlays. Enum, UUID, Random, SecureRandom, Formatter, Locale, Calendar, TimeZone, BitSet, Collections wrappers, ListIterator, and interface-aware check-cast/instance-of.</div>
+</div>
+<div class="phase">
+  <div class="label"><span>4. Binder + servicemanager</span><span>0%</span></div>
+  <div class="bar"><div class="fill" style="width:0%"></div></div>
+  <div class="desc">Not started.</div>
+</div>
+<div class="phase">
+  <div class="label"><span>5. Native daemons (init, vold, installd…)</span><span>0%</span></div>
+  <div class="bar"><div class="fill" style="width:0%"></div></div>
+  <div class="desc">Not started.</div>
+</div>
+<div class="phase">
+  <div class="label"><span>6. Framework android.* + system-server</span><span>0%</span></div>
+  <div class="bar"><div class="fill" style="width:0%"></div></div>
+  <div class="desc">Not started.</div>
+</div>
+<p><small>Last updated: Dec 15, 2026 — clippy clean (all targets), 169 tests passing (DEX+VM). Full status in <a href="https://github.com/rdr-retro/android2-rust/blob/main/README.md">README.md</a>.</small></p>
+</body>
+</html>

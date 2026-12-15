@@ -1,0 +1,568 @@
+use android2_dex::{CatchEntry, CatchHandler, CodeItem, DexFile, TryItem};
+use android2_vm::{Outcome, Vm};
+
+const BIG_DEX: &str = "../../../android-2.0-aosp/cts/tools/dex-tools/dex/classes.dex";
+
+fn load() -> (DexFile, Vm) {
+    let data = std::fs::read(BIG_DEX).expect("real classes.dex from the AOSP tree");
+    let dex = DexFile::parse(&data).expect("parse classes.dex (handlers included)");
+    let vm = Vm::new(dex.clone());
+    (dex, vm)
+}
+fn tmp_path(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("android2rust_{}_{}", std::process::id(), name))
+}
+fn invoke35(opcode: u16, method: u16, regs: &[u16]) -> Vec<u16> {
+    let count = regs.len() as u16;
+    let mut unit0 = opcode | (count << 12);
+    if count == 5 {
+        unit0 |= regs[4] << 8;
+    }
+    let mut list = 0u16;
+    for (i, r) in regs.iter().take(4).enumerate() {
+        list |= r << (4 * i);
+    }
+    vec![unit0, method, list]
+}
+fn type_idx(dex: &DexFile, desc: &str) -> u16 {
+    dex.types
+        .iter()
+        .position(|t| t == desc)
+        .unwrap_or_else(|| panic!("no type {desc}")) as u16
+}
+fn method_idx(dex: &DexFile, class: &str, name: &str, sig: &str) -> u16 {
+    dex.methods
+        .iter()
+        .position(|m| {
+            if m.class_type != class || m.name != name {
+                return false;
+            }
+            let p = &dex.protos[m.proto_index];
+            format!("({}){}", p.parameters.join(""), p.return_type) == sig
+        })
+        .unwrap_or_else(|| panic!("no ref {class}-_{name}{sig}")) as u16
+}
+#[test]
+fn file_output_then_input_roundtrip_on_host_filesystem() {
+    let (_dex, mut vm) = load();
+    let path = tmp_path("roundtrip.txt");
+    let _ = std::fs::remove_file(&path);
+    let path_h = vm.alloc_string(path.to_str().unwrap());
+
+    let out = vm.alloc_object("Ljava/io/FileOutputStream;").unwrap();
+    assert_eq!(
+        vm.call_instance(out, "<init>", "(Ljava/lang/String;)V", &[out, path_h])
+            .unwrap(),
+        Outcome::ReturnVoid
+    );
+    let buf = vm.alloc_array("[B", 4).unwrap();
+    for (i, b) in b"hola".iter().enumerate() {
+        vm.array_set_at(buf, i, *b as u64).unwrap();
+    }
+    assert_eq!(
+        vm.call_instance(out, "write", "([BII)V", &[out, buf, 0, 4]).unwrap(),
+        Outcome::ReturnVoid
+    );
+    assert_eq!(
+        vm.call_instance(out, "write", "(I)V", &[out, b'!' as u32]).unwrap(),
+        Outcome::ReturnVoid
+    );
+    assert_eq!(
+        vm.call_instance(out, "write", "([B)V", &[out, buf]).unwrap(),
+        Outcome::ReturnVoid
+    );
+    assert_eq!(
+        vm.call_instance(out, "close", "()V", &[out]).unwrap(),
+        Outcome::ReturnVoid
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"hola!hola");
+
+    let inp = vm.alloc_object("Ljava/io/FileInputStream;").unwrap();
+    assert_eq!(
+        vm.call_instance(inp, "<init>", "(Ljava/lang/String;)V", &[inp, path_h])
+            .unwrap(),
+        Outcome::ReturnVoid
+    );
+    let readbuf = vm.alloc_array("[B", 512).unwrap();
+    assert_eq!(
+        vm.call_instance(inp, "read", "([B)I", &[inp, readbuf]).unwrap(),
+        Outcome::ReturnInt(9)
+    );
+    let got: Vec<u8> = (0..9)
+        .map(|i| vm.array_get_at(readbuf, i).unwrap() as u8)
+        .collect();
+    assert_eq!(got, b"hola!hola");
+    assert_eq!(
+        vm.call_instance(inp, "read", "([B)I", &[inp, readbuf]).unwrap(),
+        Outcome::ReturnInt(-1)
+    );
+    let _ = std::fs::remove_file(&path);
+}
+#[test]
+fn missing_input_file_raises_catchable_file_not_found() {
+    let (dex, mut vm) = load();
+    let fis_type = type_idx(&dex, "Ljava/io/FileInputStream;");
+    let init_idx = method_idx(&dex, "Ljava/io/FileInputStream;", "<init>", "(Ljava/lang/String;)V");
+    let io_type = dex
+        .types
+        .iter()
+        .position(|t| t == "Ljava/io/IOException;")
+        .expect("IOException type ref") as u32;
+
+    // regs=3, ins=1 -> path handle in v2.
+    // 0: new-instance v0, FIS ; 2: invoke-direct &init_(path) < 5: return-void ;
+    // handler 6: move-exception v0 | 7: return-object v0
+    let mut insns = vec![0x0022, fis_type];
+    insns.extend(invoke35(0x70, init_idx, &[0, 2]));
+    insns.extend([0x000e, 0x000d, 0x0011]);
+    let c = CodeItem {
+        registers_size: 3,
+        ins_size: 1,
+        outs_size: 0,
+        tries_size: 1,
+        debug_info_off: 0,
+        insns,
+        tries: vec![TryItem { start_addr: 0, insn_count: 6, handler_off: 0 }],
+        handlers: vec![CatchHandler {
+            offset: 0,
+            entries: vec![CatchEntry { type_idx: io_type, address: 6 }],
+            catch_all: None,
+        }],
+        line_table: Vec::new(),
+        debug_file: None,
+    };
+    let bad = vm.alloc_string("/nonexistent_dir_android2rust_xyz/nope.txt");
+    match vm.execute_code(&c, &[bad]).unwrap() {
+        Outcome::ReturnObject(h) => {
+            assert_eq!(vm.object_class(h), Some("Ljava/io/FileNotFoundException;"))
+        }
+        other => panic!("expected exception object, got {other:?}"),
+    }
+}
+#[test]
+fn arraylist_and_hashmap_bootstrap_collections() {
+    let (_dex, mut vm) = load();
+    let a = vm.alloc_string("alpha");
+    let b = vm.alloc_string("beta");
+    let c = vm.alloc_string("gamma");
+
+    let list = vm.alloc_object("Ljava/util/ArrayList;").unwrap();
+    assert_eq!(
+        vm.call_instance(list, "<init>", "()V", &[list]).unwrap(),
+        Outcome::ReturnVoid
+    );
+    assert_eq!(
+        vm.call_instance(list, "add", "(Ljava/lang/Object;)Z", &[list, a]).unwrap(),
+        Outcome::ReturnInt(1)
+    );
+    assert_eq!(
+        vm.call_instance(list, "add", "(Ljava/lang/Object;)Z", &[list, b]).unwrap(),
+        Outcome::ReturnInt(1)
+    );
+    assert_eq!(
+        vm.call_instance(list, "size", "()I", &[list]).unwrap(),
+        Outcome::ReturnInt(2)
+    );
+    match vm
+        .call_instance(list, "get", "(I)Ljava/lang/Object;", &[list, 1])
+        .unwrap()
+    {
+        Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some("beta")),
+        other => panic!("expected object, got {other:?}"),
+    }
+    // set returns the previous element.
+    match vm
+        .call_instance(list, "set", "(ILjava/lang/Object;)Ljava/lang/Object;", &[list, 0, c])
+        .unwrap()
+    {
+        Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some("alpha")),
+        other => panic!("expected object, got {other:?}"),
+    }
+    assert_eq!(
+        vm.call_instance(list, "contains", "(Ljava/lang/Object;)Z", &[list, c])
+            .unwrap(),
+        Outcome::ReturnInt(1)
+    );
+
+    // remove(Object) with equal-but-distinct String handle (value equality).
+    let gamma2 = vm.alloc_string("gamma");
+    assert_eq!(
+        vm.call_instance(list, "remove", "(Ljava/lang/Object;)Z", &[list, gamma2])
+            .unwrap(),
+        Outcome::ReturnInt(1)
+    );
+    assert_eq!(
+        vm.call_instance(list, "size", "()I", &[list]).unwrap(),
+        Outcome::ReturnInt(1)
+    );
+    let _ = b;
+    assert_eq!(
+        vm.call_instance(list, "clear", "()V", &[list]).unwrap(),
+        Outcome::ReturnVoid
+    );
+    assert_eq!(
+        vm.call_instance(list, "isEmpty", "()Z", &[list]).unwrap(),
+        Outcome::ReturnInt(1)
+    );
+
+    // HashMap with String keys (value equality across distinct handles).
+    let map = vm.alloc_object("Ljava/util/HashMap;").unwrap();
+    assert_eq!(
+        vm.call_instance(map, "<init>", "()V", &[map]).unwrap(),
+        Outcome::ReturnVoid
+    );
+    let k1 = vm.alloc_string("key");
+    let k1_dup = vm.alloc_string("key");
+    assert_eq!(
+        vm.call_instance(map, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", &[map, k1, a])
+            .unwrap(),
+        Outcome::ReturnObject(0)
+    );
+    // Same key value via a different handle overwrites and returns previous.
+    assert_eq!(
+        vm.call_instance(map, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", &[map, k1_dup, b])
+            .unwrap(),
+        Outcome::ReturnObject(a)
+    );
+    match vm
+        .call_instance(map, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", &[map, k1])
+        .unwrap()
+    {
+        Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some("beta")),
+        other => panic!("expected object, got {other:?}"),
+    }
+    assert_eq!(
+        vm.call_instance(map, "containsKey", "(Ljava/lang/Object;)Z", &[map, k1_dup])
+            .unwrap(),
+        Outcome::ReturnInt(1)
+    );
+    assert_eq!(
+        vm.call_instance(map, "size", "()I", &[map]).unwrap(),
+        Outcome::ReturnInt(1)
+    );
+    assert_eq!(
+        vm.call_instance(map, "remove", "(Ljava/lang/Object;)Ljava/lang/Object;", &[map, k1])
+            .unwrap(),
+        Outcome::ReturnObject(b)
+    );
+    assert_eq!(
+        vm.call_instance(map, "size", "()I", &[map]).unwrap(),
+        Outcome::ReturnInt(0)
+    );
+}
+#[test]
+fn executes_real_sparsearray_class() {
+    let (_dex, mut vm) = load();
+    let sa = vm.alloc_object("Landroid/util/SparseArray;").unwrap();
+    assert_eq!(
+        vm.call_instance(sa, "<init>", "()V", &[sa]).unwrap(),
+        Outcome::ReturnVoid
+    );
+    let siete = vm.alloc_string("siete");
+    let tres = vm.alloc_string("tres");
+    for (key, val) in [(7u32, siete), (3u32, tres)] {
+        assert_eq!(
+            vm.call_instance(sa, "put", "(ILjava/lang/Object;)V", &[sa, key, val])
+                .unwrap(),
+            Outcome::ReturnVoid
+        );
+    }
+    for (key, expected) in [(7u32, "siete"), (3u32, "tres")] {
+        match vm
+            .call_instance(sa, "get", "(I)Ljava/lang/Object;", &[sa, key])
+            .unwrap()
+        {
+            Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some(expected)),
+            other => panic!("expected object, got {other:?}"),
+        }
+    }
+    assert_eq!(
+        vm.call_instance(sa, "size", "()I", &[sa]).unwrap(),
+        Outcome::ReturnInt(2)
+    );
+    assert_eq!(
+        vm.call_instance(sa, "get", "(I)Ljava/lang/Object;", &[sa, 99])
+            .unwrap(),
+        Outcome::ReturnObject(0)
+    );
+}
+fn expect_string(vm: &Vm, outcome: Outcome) -> String {
+    match outcome {
+        Outcome::ReturnObject(h) => vm.string_value(h).unwrap().to_string(),
+        other => panic!("expected object, got {other:?}"),
+    }
+}
+#[test]
+fn arraylist_iterator_and_entry_set_iteration() {
+    let (_dex, mut vm) = load();
+    let list = vm.alloc_object("Ljava/util/ArrayList;").unwrap();
+    vm.call_instance(list, "<init>", "()V", &[list]).unwrap();
+    for s in ["alpha", "beta", "gamma"] {
+        let h = vm.alloc_string(s);
+        vm.call_instance(list, "add", "(Ljava/lang/Object;)Z", &[list, h])
+            .unwrap();
+    }
+    let it = match vm
+        .call_instance(list, "iterator", "()Ljava/util/Iterator;", &[list])
+        .unwrap()
+    {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("expected iterator, got {other:?}"),
+    };
+    let mut seen = Vec::new();
+    loop {
+        assert_eq!(
+            vm.call_instance(it, "hasNext", "()Z", &[it]).unwrap(),
+            Outcome::ReturnInt((seen.len() < 3) as i32)
+        );
+        if seen.len() == 3 {
+            break;
+        }
+        let item = vm
+            .call_instance(it, "next", "()Ljava/lang/Object;", &[it])
+            .unwrap();
+        seen.push(expect_string(&vm, item));
+    }
+    assert_eq!(seen, ["alpha", "beta", "gamma"]);
+    assert_eq!(
+        vm.call_instance(it, "next", "()Ljava/lang/Object;", &[it])
+            .unwrap_err(),
+        android2_vm::VmError::NoSuchElement
+    );
+
+    // HashMap entrySet iteration with getKey/getValue on each entry.
+    let map = vm.alloc_object("Ljava/util/HashMap;").unwrap();
+    vm.call_instance(map, "<init>", "()V", &[map]).unwrap();
+    for (k, v) in [("one", "uno"), ("two", "dos")] {
+        let (kh, vh) = (vm.alloc_string(k), vm.alloc_string(v));
+        vm.call_instance(
+            map,
+            "put",
+            "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+            &[map, kh, vh],
+        )
+        .unwrap();
+    }
+    let entries = match vm
+        .call_instance(map, "entrySet", "()Ljava/util/Set;", &[map])
+        .unwrap()
+    {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("expected entry set, got {other:?}"),
+    };
+    assert_eq!(
+        vm.call_instance(entries, "size", "()I", &[entries]).unwrap(),
+        Outcome::ReturnInt(2)
+    );
+    let it = match vm
+        .call_instance(entries, "iterator", "()Ljava/util/Iterator;", &[entries])
+        .unwrap()
+    {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("expected iterator, got {other:?}"),
+    };
+    let mut collected = std::collections::HashMap::new();
+    while vm
+        .call_instance(it, "hasNext", "()Z", &[it])
+        .unwrap()
+        == Outcome::ReturnInt(1)
+    {
+        let entry = match vm
+            .call_instance(it, "next", "()Ljava/lang/Object;", &[it])
+            .unwrap()
+        {
+            Outcome::ReturnObject(h) => h,
+            other => panic!("expected entry, got {other:?}"),
+        };
+        let k_out = vm
+            .call_instance(entry, "getKey", "()Ljava/lang/Object;", &[entry])
+            .unwrap();
+        let k = expect_string(&vm, k_out);
+
+        let v_out = vm
+            .call_instance(entry, "getValue", "()Ljava/lang/Object;", &[entry])
+            .unwrap();
+        let v = expect_string(&vm, v_out);
+
+        collected.insert(k, v);
+    }
+    assert_eq!(collected.len(), 2);
+    assert_eq!(collected.get("one").map(|s| s.as_str()), Some("uno"));
+    assert_eq!(collected.get("two").map(|s| s.as_str()), Some("dos"));
+}
+#[test]
+fn buffered_streams_wrap_underlying_streams() {
+    let (_dex, mut vm) = load();
+
+    // BufferedOutputStream over ByteArrayOutputStream: bytes stay in the
+    // buffer until flush/close.
+    let baos = vm.alloc_object("Ljava/io/ByteArrayOutputStream;").unwrap();
+    vm.call_instance(baos, "<init>", "()V", &[baos]).unwrap();
+    let bos = vm.alloc_object("Ljava/io/BufferedOutputStream;").unwrap();
+    vm.call_instance(bos, "<init>", "(Ljava/io/OutputStream;)V", &[bos, baos])
+        .unwrap();
+    let buf = vm.alloc_array("[B", 3).unwrap();
+    for (i, b) in b"abc".iter().enumerate() {
+        vm.array_set_at(buf, i, *b as u64).unwrap();
+    }
+    vm.call_instance(bos, "write", "([B)V", &[bos, buf]).unwrap();
+    let so_far_out = vm
+        .call_instance(baos, "toString", "()Ljava/lang/String;", &[baos])
+        .unwrap();
+    let so_far = expect_string(&vm, so_far_out);
+
+    assert_eq!(so_far, "");
+    vm.call_instance(bos, "write", "(I)V", &[bos, b'd' as u32])
+        .unwrap();
+    vm.call_instance(bos, "close", "()V", &[bos]).unwrap();
+    let done_out = vm
+        .call_instance(baos, "toString", "()Ljava/lang/String;", &[baos])
+        .unwrap();
+    let done = expect_string(&vm, done_out);
+
+    assert_eq!(done, "abcd");
+
+    // BufferedInputStream over FileInputStream.
+    let path = tmp_path("buffered.txt");
+    std::fs::write(&path, b"buffered-data").unwrap();
+    let path_h = vm.alloc_string(path.to_str().unwrap());
+    let fis = vm.alloc_object("Ljava/io/FileInputStream;").unwrap();
+    vm.call_instance(fis, "<init>", "(Ljava/lang/String;)V", &[fis, path_h])
+        .unwrap();
+    let bis = vm.alloc_object("Ljava/io/BufferedInputStream;").unwrap();
+    vm.call_instance(bis, "<init>", "(Ljava/io/InputStream;)V", &[bis, fis])
+        .unwrap();
+    let readbuf = vm.alloc_array("[B", 64).unwrap();
+    assert_eq!(
+        vm.call_instance(bis, "read", "([B)I", &[bis, readbuf]).unwrap(),
+        Outcome::ReturnInt(13)
+    );
+    let got: Vec<u8> = (0..13)
+        .map(|i| vm.array_get_at(readbuf, i).unwrap() as u8)
+        .collect();
+    assert_eq!(got, b"buffered-data");
+    let _ = std::fs::remove_file(&path);
+}
+fn call_math_double(vm: &mut Vm, dex: &DexFile, name: &str, sig: &str, xs: &[f64]) -> f64 {
+    // invoke-static name(xs...) with wide args in v2.. (regs=2+2*nin, ins=2*n)
+    let idx = method_idx(dex, "Ljava/lang/Math;", name, sig);
+    let regs_arg = [2, 3, 4, 5][..xs.len() * 2].to_vec();
+    let mut insns = invoke35(0x71, idx, &regs_arg);
+
+    insns.extend([0x000b, 0x0010]); // move-result-wide v0; return-wide v0
+    let n_in = (xs.len() * 2) as u16;
+    let c = CodeItem {
+        registers_size: 2 + n_in,
+        ins_size: n_in,
+        outs_size: 0,
+        tries_size: 0,
+        debug_info_off: 0,
+        insns,
+        tries: Vec::new(),
+        handlers: Vec::new(),
+        line_table: Vec::new(),
+        debug_file: None,
+    };
+    let mut incoming = Vec::new();
+    for x in xs {
+        let bits = x.to_bits();
+        incoming.push(bits as u32);
+        incoming.push((bits >> 32) as u32);
+    }
+    match vm.execute_code(&c, &incoming).unwrap() {
+        Outcome::ReturnWide(bits) => f64::from_bits(bits as u64),
+        other => panic!("expected wide, got {other:?}"),
+    }
+}
+fn call_math_static(vm: &mut Vm, name: &str, x: f64) -> f64 {
+    let bits = x.to_bits();
+    match vm
+        .call_static(
+            "Ljava/lang/Math;",
+            name,
+            &[bits as u32, (bits >> 32) as u32],
+        )
+        .unwrap()
+    {
+        Outcome::ReturnWide(b) => f64::from_bits(b as u64),
+        other => panic!("expected wide, got {other:?}"),
+    }
+}
+#[test]
+fn math_trig_pow_exp_log() {
+    let (dex, mut vm) = load();
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-12;
+    assert!(near(call_math_double(&mut vm, &dex, "sin", "(D)D", &[0.0]), 0.0));
+    assert!(near(
+        call_math_double(&mut vm, &dex, "cos", "(D)D", &[std::f64::consts::PI]),
+        -1.0
+    ));
+    assert!(near(call_math_double(&mut vm, &dex, "pow", "(DD)D", &[2.0, 10.0]), 1024.0));
+    assert!(near(call_math_double(&mut vm, &dex, "exp", "(D)D", &[1.0]), std::f64::consts::E));
+    assert!(near(call_math_double(&mut vm, &dex, "atan", "(D)D", &[1.0]), std::f64::consts::FRAC_PI_4));
+
+    assert!(near(
+        call_math_double(&mut vm, &dex, "atan2", "(DD)D", &[1.0, 1.0]),
+        std::f64::consts::FRAC_PI_4
+    ));
+    assert!(near(call_math_double(&mut vm, &dex, "toDegrees", "(D)D", &[std::f64::consts::PI]), 180.0));
+    assert!(near(call_math_double(&mut vm, &dex, "hypot", "(DD)D", &[3.0, 4.0]), 5.0));
+    // log/toRadians/tanh have no method-ref in classes.dex; call natives host-side.
+    assert!(near(call_math_static(&mut vm, "log", std::f64::consts::E), 1.0));
+    assert!(near(call_math_static(&mut vm, "toRadians", 180.0), std::f64::consts::PI));
+    assert!(near(call_math_static(&mut vm, "tanh", 0.0), 0.0))
+
+}
+#[test]
+fn executes_real_textutils_is_empty() {
+    let (_dex, mut vm) = load();
+    assert_eq!(
+        vm.call_static("Landroid/text/TextUtils;", "isEmpty", &[0])
+            .unwrap(),
+        Outcome::ReturnInt(1)
+    );
+    let empty = vm.alloc_string("");
+    assert_eq!(
+        vm.call_static("Landroid/text/TextUtils;", "isEmpty", &[empty])
+            .unwrap(),
+        Outcome::ReturnInt(1)
+    );
+    let non_empty = vm.alloc_string("x");
+    assert_eq!(
+        vm.call_static("Landroid/text/TextUtils;", "isEmpty", &[non_empty])
+            .unwrap(),
+        Outcome::ReturnInt(0)
+    );
+}
+#[test]
+fn executes_real_sparsebooleanarray_class() {
+    let (_dex, mut vm) = load();
+    let sa = vm.alloc_object("Landroid/util/SparseBooleanArray;").unwrap();
+    assert_eq!(
+        vm.call_instance(sa, "<init>", "()V", &[sa]).unwrap(),
+        Outcome::ReturnVoid
+    );
+    for (key, val) in [(5u32, 1u32), (9u32, 0u32)] {
+        assert_eq!(
+            vm.call_instance(sa, "put", "(IZ)V", &[sa, key, val]).unwrap(),
+            Outcome::ReturnVoid
+        );
+    }
+    assert_eq!(
+        vm.call_instance(sa, "get", "(I)Z", &[sa, 5]).unwrap(),
+        Outcome::ReturnInt(1)
+    );
+    assert_eq!(
+        vm.call_instance(sa, "get", "(I)Z", &[sa, 9]).unwrap(),
+        Outcome::ReturnInt(0)
+    );
+    assert_eq!(
+        vm.call_instance(sa, "get", "(I)Z", &[sa, 7]).unwrap(),
+        Outcome::ReturnInt(0)
+    );
+    assert_eq!(
+        vm.call_instance(sa, "size", "()I", &[sa]).unwrap(),
+        Outcome::ReturnInt(2)
+    );
+}
+

@@ -1,0 +1,4983 @@
+//! Dalvik VM interpreter (phase 2/3 of the Android 2.0 → Rust port).
+//!
+//! Registers are real 32-bit Dalvik words: wide values occupy a register
+//! pair. Incoming arguments (`ins`) are placed at the end of the frame,
+//! as in Dalvik's calling convention. Implemented: const/move (incl.
+//! wide), int/long/float/double arithmetic (plain, /2addr, lit16/lit8
+//! for int), all numeric conversions, cmp for int/long/float/double
+//! (with Java NaN rules), branches (including packed/sparse switch
+//! payloads), returns, monitor-enter/exit with per-object reentrant
+//! hold counts (single-threaded model; exiting an unlocked monitor
+//! raises catchable `IllegalMonitorStateException`),
+//! plus a minimal
+//! heap/object model — `const-string/class`, `new-instance`,
+//! static/instance field access, `check-cast`/`instance-of`, invokes
+//! (35c and range) with virtual/interface dispatch from the receiver
+//! and super/direct/static resolution from the method ref, dispatching
+//! to DEX code or to Rust native stubs (`PrintStream.print/println/format`,
+//! `Class.getResourceAsStream`, `InputStream.read`,
+//! `ByteArrayOutputStream.<init>/write/toString`,
+//! `String.length/charAt/equals/indexOf/substring/concat/toString`,
+//! `StringBuilder.<init>/append/toString`, `Object.<init>/toString`,
+//! `Integer/Long.toString/valueOf/*Value` plus bit utilities
+//! (`bitCount`, `highestOneBit`, `rotate*`, `reverse*`, `signum`),
+//! radix `parseInt`/`parseLong`/`valueOf` and `decode`, the
+//! `Integer`/`Long` `MIN_VALUE`/`MAX_VALUE`/`SIZE` statics and
+//! `Math.PI`/`E` (wide statics have real 64-bit storage), `Math.abs/min/max/floor/ceil/sqrt` plus trig/`pow`/`exp`/`log`/`hypot`,
+//! `FileInputStream/FileOutputStream` over host files (with catchable
+//! `FileNotFoundException`), `OutputStream.close/flush` no-op stubs,
+//! `System.arraycopy`, `ArrayList`/`HashMap` bootstrap collections
+//! with Java key equality for Strings and boxed numbers,
+//! `Iterator.hasNext/next/remove` plus bootstrap `ListIterator`
+//! (`previous`/`nextIndex`/`previousIndex`/`add`/`set`) via
+//! `ArrayList.iterator`/`HashMap.entrySet`
+//! (+`Entry.getKey/getValue/setValue`), `BufferedInputStream`/
+//! `BufferedOutputStream` wrappers over the host streams,
+//! `Object.getClass/hashCode/equals` (identity), `Class.forName/getName`,
+//! `System.currentTimeMillis/nanoTime/identityHashCode`, `Math.random`,
+//! numeric parsing and boxing (`Integer/Long/Float/Double/Boolean`
+//! `parse*/valueOf/*Value/toString/compareTo`, catchable
+//! `NumberFormatException`), `String.getBytes` + `String([B)` ctors +
+//! `String.lastIndexOf`, `StringBuilder` float/long/double appends +
+//! `length`, `StringBuffer`, `ByteArrayInputStream`, and
+//! `java.util.Arrays` primitive/Object `sort`/`binarySearch`/`equals`/
+//! `toString` (Object ordering through `Comparable.compareTo`),
+//! `java.util.zip` `ZipInputStream`/`ZipEntry` (stored + deflate via a
+//! Rust inflate) and `ZipOutputStream` (stored + deflated via a Rust
+//! fixed-Huffman deflate; `ZipEntry.setMethod`), `CRC32`,
+//! `java.lang.Enum`, lazy `<clinit>` initialization on first active
+//! class use, and array `clone()`, plus
+//! post-load overlays backing the dex-native `android.util.Log`
+//! `println`/`isLoggable` and `android.util.FloatMath` functions),
+//! `Object.clone/wait/notify` (single-threaded stubs), `Thread`
+//! current/sleep/yield stubs, `Class.getSuperclass/isInstance`,
+//! `String.valueOf` overloads and case/trim/replace family, `Math.round`
+//! and the extended `Math` (`cbrt`/`expm1`/`log1p`/`rint` half-even/
+//! `IEEEremainder`/`signum`/`ulp`),
+//! remaining `String.indexOf` overloads, `Integer`/`Long` radix
+//! rendering, `StringBuilder` mutators, `Arrays.asList`/`fill`,
+//! `ArrayList.toArray`/`addAll`, bootstrap `HashSet` and `Character`,
+//! host-backed `java.io.File`, `String.split` over a Rust mini-regex
+//! (Pike VM: classes, escapes, greedy/lazy quantifiers, groups,
+//! alternation, anchors, `(?i)`/`(?s)` flags; invalid patterns raise
+//! catchable `PatternSyntaxException`), bootstrap `java.util.Date`
+//! (epoch-millis, plus `toString` in the deterministic GMT zone and
+//! the deprecated getters/lenient setters), and
+//! `LinkedList`/`Vector`/`Stack`/`Hashtable`
+//! bootstraps (sharing the `ArrayList`/`HashMap` storage; `Vector`/
+//! `Stack` track real capacity/increment with the original doubling
+//! growth, `ensureCapacity` and `trimToSize`; `Hashtable` rejects null
+//! keys/values with catchable NPE) with generic
+//! `AbstractCollection`/`AbstractList` snapshot methods whose original
+//! mutators (`add`/`add(int,*)`/`set`/`remove(int)`, and `addAll` once it
+//! reaches a first element) raise catchable
+//! `UnsupportedOperationException`, and catchable
+//! `EmptyStackException`, `java.util.regex.Pattern`/`Matcher` APIs
+//! (`compile`/`matcher`/`find`/`matches`/`lookingAt`/`group`/`start`/
+//! `end`/`replaceAll`/`split` with `$0`/`$$` expansion — no capturing
+//! groups, so `group(1)` raises `IndexOutOfBoundsException` and
+//! match-state misuse raises `IllegalStateException`), plus
+//! `String.replaceAll`/`matches`/`regionMatches`/`format` (printf
+//! `%s %d %x %o %f %e %g %c %b %h %t` with flags/width/precision and
+//! explicit argument indexes), `System.getProperty`/`setProperty`/
+//! `getenv`/`loadLibrary` and `System.exit` (non-capturable
+//! `VmError::Exit`), `Thread` construction/name/start/run/join stubs
+//! on the single-threaded model, `WeakReference` get/clear,
+//! `HashMap.keySet`/`values` snapshot views and `putAll`, and
+//! `InputStream.available`/`reset`/`mark` over the in-memory streams,
+//! `Throwable` constructors in all four arities inherited by the whole
+//! exception/Error hierarchy (`getMessage`/`getCause`/`toString`/
+//! `fillInStackTrace`), overlays for the dex-native
+//! `android.os.SystemClock` (monotonic elapsed/uptime from a boot
+//! instant) and `android.os.SystemProperties` (`native_get`/`native_set`
+//! backed by the `System` property store), plus the `String([C)`/
+//! `String([CII)` constructors and `String.getChars` — enough for the
+//! real `org.apache.http.util.CharArrayBuffer`/`ByteArrayBuffer`
+//! classes to execute their bytecode end to end, an overlay for the
+//! 34 dex-native `android.os.Parcel` methods (Android wire format:
+//! 4-byte-aligned little-endian words, UTF-16 strings with terminator
+//! and padding, flat binder/file-descriptor objects; `enforceInterface`
+//! raises catchable `SecurityException`) so the real `Parcel` pooling
+//! and `Bundle` write/read paths run unmodified, bootstrap
+//! `java.util.Collections` unmodifiable/synchronized wrappers
+//! (collection/list/set/map plus RandomAccess-aware list variants:
+//! live delegating views, mutators raise catchable
+//! `UnsupportedOperationException`, `subList` and map views re-wrapped),
+//! interface-aware `check-cast`/`instance-of` for the
+//! bootstrap classes, overlays for local `android.os.Binder` (the
+//! Java `transact`/`onTransact`/`queryLocalInterface` machinery runs
+//! as-is; only `init`/`destroy` and the calling-identity statics are
+//! native), and the `String(String)` copy constructor — together
+//! enough to execute the real `Binder`, `Message` pooling, `Intent`
+//! extras plus parcel round-trips and `Uri.parse` from the framework
+//! dex, bootstrap `java.lang.ThreadLocal` (one slot per instance,
+//! single-threaded model) — which with the existing `Object.wait`/
+//! `notify` stubs unlocks the real `Looper.prepare`/`loop`,
+//! `MessageQueue` (2.0 is pure Java over synchronized/wait) and
+//! `Handler` send/dispatch paths; an idle `loop()` spins until the
+//! step limit because no second thread can notify it — plus bootstrap
+//! `java.io.StringWriter`/`java.io.PrintWriter` (with
+//! `Throwable.printStackTrace(PrintWriter)` writing only the header line),
+//! bootstrap `android.util.Pair` (`first`/`second`, `create`, `equals`/
+//! `hashCode` with the original NPE-on-null behavior), so the real
+//! `android.text.TextUtils` helpers beyond `isEmpty`/`join`/`equals`
+//! (`indexOf` char forms, `split`, `htmlEncode` including its API-5
+//! backslash bug, `isDigitsOnly`, `writeToParcel`), the real
+//! `android.util.Log` wrappers, and the real `android.os.Build`/
+//! `android.os.Environment` statics execute unmodified — plus bootstrap
+//! `java.util.Locale` (language/country/variant parts,
+//! predefined constants, cached default, ISO lists), `java.util.Calendar`
+//! with `java.util.TimeZone` (civil-date field math in UTC/fixed offsets,
+//! `add`/`roll`/`set` in both arities, leap-year and bounds helpers),
+//! `java.nio.ByteBuffer`/`ByteOrder` (allocate/wrap, relative + absolute
+//! typed access honoring endianness, cursor ops, `BufferUnderflow`/
+//! `BufferOverflow` as catchable exceptions, scaled typed views),
+//! bootstrap `java.util.BitSet` (64-bit-word capacity growth, range
+//! set/clear/flip, subrange `get`, Harmony `hashCode` fold, catchable
+//! `IndexOutOfBoundsException`), bootstrap `java.util.TreeMap`/
+//! `java.util.TreeSet` (comparator or natural ordering, range snapshot
+//! views, `Collections.reverseOrder()`), bootstrap `java.util.EnumMap`/
+//! `java.util.EnumSet` + `Class.getEnumConstants()`/`isEnum()`, bootstrap
+//! `java.util.Observable`/`java.util.Observer`, bootstrap
+//! `java.util.Formatter` (all ctors, closed-state exceptions), and `java.lang.Class` reflection (`newInstance`, `isPrimitive`,
+//! `isAssignableFrom`, `getMethod(s)`/`getConstructor(s)`/`getField(s)`
+//! with `Method.invoke`/`Constructor.newInstance`/`Field` get/set —
+//! primitive results stay unboxed `Outcome` words rather than boxed
+//! objects), bootstrap `java.util.Random` (the exact 48-bit LCG, so
+//! seeded sequences match the reference implementation bit for bit,
+//! plus polar-method `nextGaussian`), bootstrap `java.util.UUID`
+//! (RFC 4122 formatting/parsing, v3 name-based UUIDs via a Rust MD5,
+//! v4 random UUIDs from the VM rng, v1 field accessors) and
+//! `java.security.SecureRandom` (inherits the `Random` LCG; its
+//! `nextBytes` is driven by the VM rng), plus dex-native graphics overlays
+//! (`Color`, `Matrix`, `Path`, `Region`, `PathMeasure`, `Paint` with
+//! stroking, `Shader`/gradient subclasses with local matrices,
+//! `ComposeShader`, `*ColorFilter`s, `*Xfermode`s, the Paint accessories
+//! `*PathEffect`/`*MaskFilter`/`LayerRasterizer`/`PaintFlagsDrawFilter`,
+//! `Camera` (Sk3DView stack), `Typeface`, `Interpolator` (SkInterpolator
+//! key-frame engine), `Bitmap` (per-config pixel storage, PNG compress,
+//! parcel round-trip), `BitmapFactory` (PNG decode), `BitmapShader`,
+//! a raster `Canvas` subset (CTM/clip/save-restore state plus
+//! point-sampled draw ops with PorterDuff blending), `NinePatch`
+//! (chunk parsing and segment-mapped draws sharing the Canvas raster
+//! path) and `Picture` (structured op recording replayed under the
+//! target CTM/clip, with a serialized stream form),
+//! whose native handles are heap objects
+//! mirroring the Skia stores), plus
+//! arrays and exception dispatch: `throw` plus VM-raised exceptions
+//! (arithmetic, NPE, array bounds, cast, negative size) converted to
+//! Java objects (`java.lang.ArithmeticException` etc., with
+//! `Throwable.detailMessage`) and dispatched through tries/catch
+//! handlers in the current frame, propagating across frames as
+//! `UncaughtException(handle)` until caught or reaching the host.
+//! GC and full libcore are still ahead.
+
+use android2_dex::opcode::{decode, mnemonic, DecodeError};
+use android2_dex::{CodeItem, DexError, DexFile, ACC_STATIC};
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::sync::Arc;
+
+pub const DEFAULT_STEP_LIMIT: u64 = 1_000_000;
+
+mod object;
+pub use object::*;
+
+mod bootstrap;
+mod natives;
+mod thread;
+mod unicode_data;
+pub use thread::{MonitorRegistry, MonitorState, ThreadRegistry, JavaThread};
+
+// types moved to object module
+/// Per-thread execution context (stack frames, registers, current thread ID).
+/// Each Java thread has its own execution context.
+#[derive(Debug)]
+pub struct ThreadContext {
+    /// Current thread ID (handle to java.lang.Thread object).
+    pub current_thread: u32,
+    /// Stack frames for this thread, used as GC roots.
+    pub frame_roots: Vec<Vec<u32>>,
+    /// Pending exception for this thread.
+    pub exception: u32,
+    /// Result of last method call (for return value passing).
+    pub result: u32,
+    /// Wide result for long/double returns.
+    pub result_wide: i64,
+}
+
+impl ThreadContext {
+    pub fn new(current_thread: u32) -> Self {
+        Self {
+            current_thread,
+            frame_roots: Vec::new(),
+            exception: 0,
+            result: 0,
+            result_wide: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct TraceFrame {
+    class: String,
+    name: String,
+    signature: String,
+    pc: u32,
+}
+
+/// Shared VM state (heap, classes, monitors, thread registry).
+/// This is the global state shared across all threads.
+#[derive(Debug)]
+pub struct Vm {
+    dex: Arc<DexFile>,
+    /// Heap of all objects. Handles are 1-based indices into this vec
+    /// (0 = null); GC sweeps in place (`<freed>` slots) instead of
+    /// compacting so handles stay valid.
+    heap: Vec<Object>,
+    /// Handle of the `java.lang.Thread` object for the thread currently
+    /// executing on this VM (single-threaded model; 0 = none set).
+    current_thread: u32,
+    /// Live register frames mirrored for GC roots (one vec per frame).
+    frame_roots: Vec<Vec<u32>>,
+    classes: HashMap<String, ClassInfo>,
+    statics: HashMap<FieldKey, u32>,
+    statics_wide: HashMap<FieldKey, u64>,
+    class_objects: HashMap<String, u32>,
+    output: String,
+    resources: HashMap<String, Vec<u8>>,
+    resource_roots: Vec<std::path::PathBuf>,
+    monitors: MonitorRegistry,
+    thread_registry: ThreadRegistry,
+    rng_state: u64,
+    runtime: u32,
+    initialized: HashSet<String>,
+    initializing: HashSet<String>,
+    system_props: HashMap<String, String>,
+    default_locale: u32,
+    boot_instant: std::time::Instant,
+    headless: bool,
+    /// In-memory `/dev/log/events` ring: complete logger_entry +
+    /// payload records in write order (see native_event_log_fn).
+    event_log: Vec<Vec<u8>>,
+    trace_frames: Vec<TraceFrame>,
+    pending_trace: Option<TraceFrame>,
+}
+
+fn signature(params: &[String], ret: &str) -> String {
+    format!("({}){}", params.join(""), ret)
+}
+
+impl Vm {
+    pub fn new(dex: DexFile) -> Vm {
+        let mut vm = Vm {
+            dex: Arc::new(dex),
+            heap: Vec::new(),
+            current_thread: 0,
+            frame_roots: Vec::new(),
+            classes: HashMap::new(),
+            statics: HashMap::new(),
+            statics_wide: HashMap::new(),
+            class_objects: HashMap::new(),
+            output: String::new(),
+            resources: HashMap::new(),
+            resource_roots: Vec::new(),
+            monitors: MonitorRegistry::new(),
+            thread_registry: ThreadRegistry::new(),
+            rng_state: (std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| (d.as_nanos() as u64) ^ 0x9E3779B97F4A7C15)
+                .unwrap_or(0x2545F4914F6CDD1D))
+                 | 1,
+            runtime: 0,
+            initialized: HashSet::new(),
+            initializing: HashSet::new(),
+            system_props: HashMap::new(),
+            default_locale: 0,
+            boot_instant: std::time::Instant::now(),
+            headless: false,
+            event_log: Vec::new(),
+            trace_frames: Vec::new(),
+            pending_trace: None,
+        };
+        for (k, v) in [
+            ("line.separator", "\n"),
+            ("file.separator", "/"),
+            ("path.separator", ":"),
+            ("os.name", "Linux"),
+            ("os.arch", std::env::consts::ARCH),
+            ("os.version", "2.6"),
+            ("java.version", "1.5"),
+            ("user.name", ""),
+        ] {
+            vm.system_props.insert(k.to_string(), v.to_string());
+        }
+        if let Ok(cwd) = std::env::current_dir() {
+            let dir = cwd.to_string_lossy().into_owned();
+            vm.system_props.insert("user.dir".into(), dir);
+        }
+        vm.register_bootstraps();
+        vm.load_classes();
+        vm.overlay_dex_natives();
+        vm
+    }
+
+    /// VM with an empty DEX, used by the legacy headless `execute()`.
+    pub fn empty() -> Vm {
+        use android2_dex::Header;
+        let dex = DexFile {
+            header: Header {
+                file_size: 0,
+                header_size: 0,
+                endian_tag: 0,
+                string_ids_size: 0,
+                string_ids_off: 0,
+                type_ids_size: 0,
+                type_ids_off: 0,
+                proto_ids_size: 0,
+                proto_ids_off: 0,
+                field_ids_size: 0,
+                field_ids_off: 0,
+                method_ids_size: 0,
+                method_ids_off: 0,
+                class_defs_size: 0,
+                class_defs_off: 0,
+                data_size: 0,
+                data_off: 0,
+            },
+            strings: Vec::new(),
+            types: Vec::new(),
+            protos: Vec::new(),
+            fields: Vec::new(),
+            methods: Vec::new(),
+            classes: Vec::new(),
+        };
+        let mut vm = Vm::new(dex);
+        vm.headless = true;
+        vm
+    }
+
+    fn load_classes(&mut self) {
+        let dex = self.dex.clone();
+        for cdef in &dex.classes {
+            let mut info = ClassInfo {
+                descriptor: cdef.class_descriptor.clone(),
+                superclass: cdef.superclass.clone(),
+                static_fields: Vec::new(),
+                instance_fields: Vec::new(),
+                methods: Vec::new(),
+            };
+            if let Some(cd) = &cdef.class_data {
+                for ef in cd.static_fields.iter().chain(cd.instance_fields.iter()) {
+                    let f = &dex.fields[ef.field_index];
+                    let finfo = FieldInfo {
+                        name: f.name.clone(),
+                        type_desc: f.field_type.clone(),
+                        access_flags: ef.access_flags,
+                    };
+                    if ef.access_flags & ACC_STATIC != 0 {
+                        self.statics
+                            .entry((cdef.class_descriptor.clone(), f.name.clone(), f.field_type.clone()))
+                            .or_insert(0);
+                        info.static_fields.push(finfo);
+                    } else {
+                        info.instance_fields.push(finfo);
+                    }
+                }
+                for em in cd.direct_methods.iter().chain(cd.virtual_methods.iter()) {
+                    let m = &dex.methods[em.method_index];
+                    let proto = dex.protos.get(m.proto_index);
+                    let sig = match proto {
+                        Some(p) => signature(&p.parameters, &p.return_type),
+                        None => String::new(),
+                    };
+                    info.methods.push(MethodInfo {
+                        name: m.name.clone(),
+                        signature: sig,
+                        access_flags: em.access_flags,
+                        kind: match &em.code {
+                            Some(code) => MethodKind::Code(code.clone()),
+                            None => MethodKind::Abstract,
+                        },
+                    });
+                }
+            }
+            // Bootstrap stubs must win for PrintStream even if a DEX also
+            // references it (it never defines it); nothing to do: load only
+            // inserts when the class is defined in this DEX.
+            self.classes.insert(info.descriptor.clone(), info);
+        }
+    }
+
+    fn push_object(&mut self, mut obj: Object) -> u32 {
+        obj.marked = false;
+        self.heap.push(obj);
+        let h = self.heap.len() as u32;
+        self.maybe_gc();
+        h
+    }
+
+    fn maybe_gc(&mut self) {
+        const GC_THRESHOLD: usize = 10_000;
+        if self.heap.len() > GC_THRESHOLD {
+            self.gc();
+        }
+    }
+
+    pub fn gc(&mut self) {
+        // Mark roots: statics, class objects, current_thread, default_locale,
+        // monitor keys, and all object fields/array elements/kinds.
+        for o in &mut self.heap { o.marked = false; }
+        let mut roots: Vec<u32> = Vec::new();
+        roots.extend(self.statics.values().copied());
+        // statics_wide not object refs
+        roots.extend(self.class_objects.values().copied());
+        if self.current_thread != 0 { roots.push(self.current_thread); }
+        if self.default_locale != 0 { roots.push(self.default_locale); }
+        roots.extend(self.monitors.keys().copied());
+        for frame in &self.frame_roots {
+            roots.extend(frame.iter().copied());
+        }
+        roots.push(self.runtime);
+        let mut stack = roots;
+        while let Some(h) = stack.pop() {
+            if h == 0 { continue; }
+            let idx = (h - 1) as usize;
+            let Some(obj) = self.heap.get_mut(idx) else { continue; };
+            if obj.marked { continue; }
+            obj.marked = true;
+            for v in obj.fields.values() { if *v != 0 { stack.push(*v); } }
+            match &obj.kind {
+                ObjectKind::Array { elems, elem_type } if elem_type.starts_with('L') || elem_type.starts_with('[') => {
+                    for e in elems { let v = *e as u32; if v != 0 { stack.push(v); } }
+                }
+                ObjectKind::Array { .. } => {}
+                ObjectKind::RustArrayList(v) | ObjectKind::RustHashSet(v) | ObjectKind::RustBlockingQueue(v) | ObjectKind::RustPriorityQueue(v) => {
+                    for e in v { if *e != 0 { stack.push(*e); } }
+                }
+                ObjectKind::RustVector { elems, .. } => { for e in elems { if *e != 0 { stack.push(*e); } } }
+                ObjectKind::RustHashMap(entries) | ObjectKind::RustEntrySet(entries) | ObjectKind::RustIdentityHashMap(entries) => {
+                    for (k,v) in entries {
+                        if *k != 0 { stack.push(*k); }
+                        if *v != 0 { stack.push(*v); }
+                    }
+                }
+                ObjectKind::RustTreeMap { entries, comparator } => {
+                    if *comparator != 0 { stack.push(*comparator); }
+                    for (k, v) in entries {
+                        if *k != 0 { stack.push(*k); }
+                        if *v != 0 { stack.push(*v); }
+                    }
+                }
+                ObjectKind::RustTreeSet { elems, comparator } => {
+                    if *comparator != 0 { stack.push(*comparator); }
+                    for e in elems { if *e != 0 { stack.push(*e); } }
+                }
+                ObjectKind::RustReverseComparator(inner) => {
+                    if *inner != 0 { stack.push(*inner); }
+                }
+                ObjectKind::RustEnumMap { entries, .. } => {
+                    for (k, v) in entries {
+                        if *k != 0 { stack.push(*k); }
+                        if *v != 0 { stack.push(*v); }
+                    }
+                }
+                ObjectKind::RustEnumSet { elems, .. } => {
+                    for e in elems { if *e != 0 { stack.push(*e); } }
+                }
+                ObjectKind::RustObservable { observers, .. } => {
+                    for e in observers { if *e != 0 { stack.push(*e); } }
+                }
+                ObjectKind::RustFormatter { target, locale, last_io, .. } => {
+                    if *target != 0 { stack.push(*target); }
+                    if *locale != 0 { stack.push(*locale); }
+                    if *last_io != 0 { stack.push(*last_io); }
+                }
+                ObjectKind::RustObserverLog(pairs) => {
+                    for (o, d) in pairs {
+                        if *o != 0 { stack.push(*o); }
+                        if *d != 0 { stack.push(*d); }
+                    }
+                }
+                ObjectKind::RustMapEntry { key, value } => {
+                    if *key != 0 { stack.push(*key); }
+                    if *value != 0 { stack.push(*value); }
+                }
+                ObjectKind::RustIterator { items, parent, .. } => { for e in items { if *e!=0{stack.push(*e);} } if let Some(p)=parent { if *p!=0{stack.push(*p);} } }
+                ObjectKind::RustBufferedOutput { inner, .. } | ObjectKind::RustPrintWriter(inner) | ObjectKind::RustInputStreamReader(inner) | ObjectKind::RustOutputStreamWriter(inner) | ObjectKind::RustDataOutputStream(inner) | ObjectKind::RustDataInputStream(inner) | ObjectKind::RustAsListArray(inner) | ObjectKind::RustWeakRef(inner) | ObjectKind::RustThreadLocal(inner) | ObjectKind::RustWrappedCollection { target: inner, .. } => { if *inner!=0{stack.push(*inner);} }
+                ObjectKind::RustBufferedReader { inner, .. } | ObjectKind::RustBufferedWriter { inner, .. } => { if *inner!=0{stack.push(*inner);} }
+                ObjectKind::RustZipOutput { inner, .. } if *inner != 0 => {
+                    stack.push(*inner);
+                }
+                ObjectKind::RustCanvas(b) if b.bitmap != 0 || b.picture != 0 => {
+                    if b.bitmap != 0 { stack.push(b.bitmap); }
+                    if b.picture != 0 { stack.push(b.picture); }
+                }
+                _ => {}
+            }
+        }
+        // Sweep: we cannot compact because handles are indices. Null out unmarked slots.
+        for (i, obj) in self.heap.iter_mut().enumerate() {
+            if !obj.marked && obj.class != "<freed>" {
+                let _ = i;
+                obj.class = "<freed>".into();
+                obj.fields.clear();
+                obj.kind = ObjectKind::Ordinary;
+                obj.marked = false;
+            }
+        }
+    }
+
+    pub fn alloc_string(&mut self, s: &str) -> u32 {
+        self.push_object(Object {
+            class: "Ljava/lang/String;".into(),
+            fields: HashMap::new(),
+            kind: ObjectKind::RustString(s.to_string()),
+            marked: false,
+        })
+    }
+
+    pub fn alloc_class_object(&mut self, descriptor: &str) -> Result<u32, VmError> {
+        if let Some(h) = self.class_objects.get(descriptor) {
+            return Ok(*h);
+        }
+        if !self.classes.contains_key(descriptor) {
+            return Err(VmError::UnknownClass(descriptor.to_string()));
+        }
+        let h = self.push_object(Object {
+            class: "Ljava/lang/Class;".into(),
+            fields: HashMap::new(),
+            kind: ObjectKind::ClassObject(descriptor.to_string()),
+            marked: false,
+        });
+        self.class_objects.insert(descriptor.to_string(), h);
+        Ok(h)
+    }
+
+    /// Run the class's own `<clinit>()V` (exact-class methods only, no
+    /// superclass walk) the first time the class is actively used, as
+    /// the JVM/Dalvik linking model requires. No-op when already
+    /// initialized or currently initializing (recursive request from
+    /// within `<clinit>` itself), when the class is unknown, or when
+    /// the class declares no `<clinit>` code.
+    pub fn ensure_initialized(&mut self, class: &str) -> Result<(), VmError> {
+        if self.initialized.contains(class) || self.initializing.contains(class) {
+            return Ok(());
+        }
+        let code = match self.classes.get(class) {
+            Some(info) => info
+                .methods
+                .iter()
+                .find(|m| m.name == "<clinit>" && m.signature == "()V")
+                .and_then(|m| match &m.kind {
+                    MethodKind::Code(code) => Some(code.clone()),
+                    _ => None,
+                }),
+            None => None,
+        };
+        let Some(code) = code else {
+            self.initialized.insert(class.to_string());
+            return Ok(());
+        };
+        self.initializing.insert(class.to_string());
+        self.pending_trace = Some(TraceFrame {
+            class: class.to_string(),
+            name: "<clinit>".to_string(),
+            signature: "()V".to_string(),
+            pc: 0,
+        });
+        let result = self.execute_code(&code, &[]);
+        self.initializing.remove(class);
+        result?;
+        self.initialized.insert(class.to_string());
+        Ok(())
+    }
+
+    /// Host-side static field read (0 when unset).
+    pub fn get_static(&self, class: &str, name: &str, field_type: &str) -> u32 {
+        self.statics
+            .get(&(class.to_string(), name.to_string(), field_type.to_string()))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    pub fn get_static_wide(&self, class: &str, name: &str, field_type: &str) -> u64 {
+        let key = (class.to_string(), name.to_string(), field_type.to_string());
+        self.statics_wide
+            .get(&key)
+            .copied()
+            .unwrap_or_else(|| self.statics.get(&key).copied().unwrap_or(0) as u64)
+    }
+
+    pub fn alloc_object(&mut self, class: &str) -> Result<u32, VmError> {
+        if !self.classes.contains_key(class) {
+            return Err(VmError::UnknownClass(class.to_string()));
+        }
+        self.ensure_initialized(class)?;
+        let mut fields = HashMap::new();
+        let mut cur = Some(class.to_string());
+        while let Some(cname) = cur {
+            let Some(info) = self.classes.get(&cname) else { break };
+            for f in &info.instance_fields {
+                fields.insert((cname.clone(), f.name.clone(), f.type_desc.clone()), 0);
+            }
+            cur = info.superclass.clone();
+        }
+        Ok(self.push_object(Object {
+            class: class.to_string(),
+            fields,
+            kind: ObjectKind::Ordinary,
+            marked: false,
+        }))
+    }
+
+    pub fn alloc_array(&mut self, array_descriptor: &str, len: usize) -> Result<u32, VmError> {
+        let elem_type = array_descriptor
+            .strip_prefix('[')
+            .ok_or_else(|| VmError::BadArrayDescriptor(array_descriptor.to_string()))?;
+        Ok(self.push_object(Object {
+            class: array_descriptor.to_string(),
+            fields: HashMap::new(),
+            kind: ObjectKind::Array {
+                elem_type: elem_type.to_string(),
+                elems: vec![0; len],
+            },
+                    marked: false,
+        }))
+    }
+
+    pub fn array_len(&self, handle: u32) -> Option<usize> {
+        match self.object(handle).map(|o| &o.kind) {
+            Some(ObjectKind::Array { elems, .. }) => Some(elems.len()),
+            _ => None,
+        }
+    }
+
+    /// Host-side element write (e.g. building a `String[] args` array to
+    /// pass to a `main` method).
+    pub fn array_set_at(&mut self, handle: u32, index: usize, value: u64) -> Result<(), VmError> {
+        self.array_set(handle, index as i32, value, 0)
+    }
+
+    /// Host-side element read (counterpart of `array_set_at`).
+    pub fn array_get_at(&self, handle: u32, index: usize) -> Result<u64, VmError> {
+        self.array_get(handle, index as i32, 0)
+    }
+
+    fn array_len_checked(&self, handle: u32, pc: usize) -> Result<usize, VmError> {
+        if handle == 0 {
+            return Err(VmError::NullPointer { pc });
+        }
+        self.array_len(handle)
+            .ok_or(VmError::BadHandle { handle, pc })
+    }
+
+    fn array_get(&self, handle: u32, index: i32, pc: usize) -> Result<u64, VmError> {
+        let len = self.array_len_checked(handle, pc)?;
+        if index < 0 || index as usize >= len {
+            return Err(VmError::ArrayIndexOutOfBounds { index, len, pc });
+        }
+        match self.object(handle).map(|o| &o.kind) {
+            Some(ObjectKind::Array { elems, .. }) => Ok(elems[index as usize]),
+            _ => Err(VmError::BadHandle { handle, pc }),
+        }
+    }
+
+    fn array_set(
+        &mut self,
+        handle: u32,
+        index: i32,
+        value: u64,
+        pc: usize,
+    ) -> Result<(), VmError> {
+        let len = self.array_len_checked(handle, pc)?;
+        if index < 0 || index as usize >= len {
+            return Err(VmError::ArrayIndexOutOfBounds { index, len, pc });
+        }
+        let obj = self
+            .heap
+            .get_mut((handle - 1) as usize)
+            .ok_or(VmError::BadHandle { handle, pc })?;
+        match &mut obj.kind {
+            ObjectKind::Array { elems, .. } => {
+                elems[index as usize] = value;
+                Ok(())
+            }
+            _ => Err(VmError::BadHandle { handle, pc }),
+        }
+    }
+
+    /// Find a catch handler address for an exception thrown at `pc`.
+    fn find_handler(
+        &self,
+        dex: &DexFile,
+        code: &CodeItem,
+        pc: usize,
+        exc_handle: u32,
+    ) -> Option<usize> {
+        for try_item in &code.tries {
+            let start = try_item.start_addr as usize;
+            let end = start + try_item.insn_count as usize;
+            if pc < start || pc >= end {
+                continue;
+            }
+            let handler = code
+                .handlers
+                .iter()
+                .find(|h| h.offset == try_item.handler_off as u32)?;
+            for entry in &handler.entries {
+                if let Some(target) = dex.types.get(entry.type_idx as usize) {
+                    if self.is_instance(exc_handle, target) {
+                        return Some(entry.address as usize);
+                    }
+                }
+            }
+            if let Some(addr) = handler.catch_all {
+                return Some(addr as usize);
+            }
+        }
+        None
+    }
+
+    pub fn object(&self, handle: u32) -> Option<&Object> {
+        if handle == 0 {
+            return None;
+        }
+        self.heap.get((handle - 1) as usize)
+    }
+
+    pub fn object_class(&self, handle: u32) -> Option<&str> {
+        self.object(handle).map(|o| o.class.as_str())
+    }
+
+    pub fn string_value(&self, handle: u32) -> Option<&str> {
+        match self.object(handle).map(|o| &o.kind) {
+            Some(ObjectKind::RustString(s)) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Everything written by PrintStream stubs so far.
+    pub fn output(&self) -> &str {
+        &self.output
+    }
+
+    /// Register an in-memory classpath resource (e.g. the JAR entry
+    /// `dalvikExecTest/myResource`) served by `Class.getResourceAsStream`.
+    pub fn add_resource(&mut self, path: &str, data: impl Into<Vec<u8>>) {
+        self.resources.insert(path.to_string(), data.into());
+    }
+
+    /// Add a directory searched, classpath-style, by getResourceAsStream.
+    pub fn add_resource_root(&mut self, root: impl Into<std::path::PathBuf>) {
+        self.resource_roots.push(root.into());
+    }
+
+    /// Find a method by name+signature starting at `class` and walking up
+    /// the superclass chain. On an exact miss, falls back to name+parameter
+    /// types ignoring the return type (covariant returns: a dex invoke
+    /// against `Buffer.position(I)Ljava/nio/Buffer;` must find the
+    /// bootstrap `ByteBuffer.position(I)Ljava/nio/ByteBuffer;`).
+    fn find_method(&self, class: &str, name: &str, sig: &str) -> Option<MethodInfo> {
+        self.find_method_declaring(class, name, sig).map(|(_, m)| m)
+    }
+
+    fn find_method_declaring(
+        &self,
+        class: &str,
+        name: &str,
+        sig: &str,
+    ) -> Option<(String, MethodInfo)> {
+        fn params_of(s: &str) -> &str {
+            match s.find(')') {
+                Some(end) => &s[..=end],
+                None => s,
+            }
+        }
+        let want_params = params_of(sig);
+        let mut cur = Some(class.to_string());
+        while let Some(cname) = cur {
+            let info = self.classes.get(&cname)?;
+            if let Some(m) = info.methods.iter().find(|m| m.name == name && m.signature == sig) {
+                return Some((cname.clone(), m.clone()));
+            }
+            cur = info.superclass.clone();
+        }
+        let mut cur = Some(class.to_string());
+        while let Some(cname) = cur {
+            let info = self.classes.get(&cname)?;
+            if let Some(m) = info
+                .methods
+                .iter()
+                .find(|m| m.name == name && params_of(&m.signature) == want_params)
+            {
+                return Some((cname.clone(), m.clone()));
+            }
+            cur = info.superclass.clone();
+        }
+        None
+    }
+
+    fn declared_interfaces(class: &str) -> &'static [&'static str] {
+        // Interfaces the bootstrap classes (and the JDK interfaces
+        // themselves) declare, for check-cast/instance-of: ClassInfo
+        // tracks superclasses only, so this table supplies the rest.
+        match class {
+            "Ljava/lang/String;" => &[
+                "Ljava/lang/CharSequence;",
+                "Ljava/lang/Comparable;",
+                "Ljava/io/Serializable;",
+            ],
+            "Ljava/lang/StringBuilder;" | "Ljava/lang/StringBuffer;" => {
+                &["Ljava/lang/CharSequence;"]
+            }
+            "Ljava/lang/Integer;" | "Ljava/lang/Long;" | "Ljava/lang/Double;"
+            | "Ljava/lang/Float;" | "Ljava/lang/Character;" | "Ljava/lang/Boolean;"
+            | "Ljava/lang/Byte;" | "Ljava/lang/Short;" => {
+                &["Ljava/lang/Comparable;", "Ljava/io/Serializable;"]
+            }
+            "Ljava/util/UUID;" => &["Ljava/lang/Comparable;", "Ljava/io/Serializable;"],
+            "Ljava/util/Random;" => &["Ljava/io/Serializable;"],
+            "Ljava/util/GregorianCalendar;" => &["Ljava/util/Calendar;", "Ljava/io/Serializable;", "Ljava/lang/Cloneable;"],
+            "Ljava/util/Date;" => &[
+                "Ljava/lang/Comparable;",
+                "Ljava/lang/Cloneable;",
+                "Ljava/io/Serializable;",
+            ],
+             "Ljava/util/ArrayList;" => &[
+                "Ljava/util/List;",
+                "Ljava/util/RandomAccess;",
+                "Ljava/util/Collection;",
+                "Ljava/lang/Iterable;",
+                "Ljava/lang/Cloneable;",
+                "Ljava/io/Serializable;",
+            ],
+            "Ljava/util/HashMap;" | "Ljava/util/LinkedHashMap;" | "Ljava/util/Hashtable;" | "Ljava/util/WeakHashMap;" => &[
+                "Ljava/util/Map;",
+                "Ljava/lang/Cloneable;",
+                "Ljava/io/Serializable;",
+            ],
+            "Ljava/util/Arrays$ArrayList;" => &[
+                "Ljava/util/List;",
+                "Ljava/util/RandomAccess;",
+                "Ljava/util/Collection;",
+                "Ljava/lang/Iterable;",
+            ],
+            "Ljava/util/LinkedList;" => {
+                &["Ljava/util/List;", "Ljava/util/Collection;", "Ljava/lang/Iterable;"]
+            }
+            "Ljava/util/Vector;" | "Ljava/util/Stack;" => &[
+                "Ljava/util/List;",
+                "Ljava/util/RandomAccess;",
+                "Ljava/util/Collection;",
+                "Ljava/lang/Iterable;",
+            ],
+            "Ljava/util/AbstractList;" => {
+                &["Ljava/util/List;", "Ljava/util/Collection;", "Ljava/lang/Iterable;"]
+            }
+            "Ljava/util/AbstractList$SubList;" => {
+                &["Ljava/util/List;", "Ljava/util/RandomAccess;", "Ljava/util/Collection;", "Ljava/lang/Iterable;"]
+            }
+            "Ljava/util/List;" => &["Ljava/util/Collection;", "Ljava/lang/Iterable;"],
+            "Ljava/util/HashSet;" => &["Ljava/util/Set;", "Ljava/util/Collection;"],
+            "Ljava/util/Set;" => &["Ljava/util/Collection;", "Ljava/lang/Iterable;"],
+            "Ljava/util/Collection;" => &["Ljava/lang/Iterable;"],
+            "Ljava/util/AbstractCollection;" => {
+                &["Ljava/util/Collection;", "Ljava/lang/Iterable;"]
+            }
+            "Ljava/util/Collections$UnmodifiableCollection;"
+            | "Ljava/util/Collections$SynchronizedCollection;" => {
+                &["Ljava/util/Collection;", "Ljava/lang/Iterable;"]
+            }
+            "Ljava/util/Collections$UnmodifiableList;"
+            | "Ljava/util/Collections$SynchronizedList;" => {
+                &["Ljava/util/List;", "Ljava/util/Collection;", "Ljava/lang/Iterable;"]
+            }
+            "Ljava/util/Collections$UnmodifiableRandomAccessList;"
+            | "Ljava/util/Collections$SynchronizedRandomAccessList;" => &[
+                "Ljava/util/List;",
+                "Ljava/util/RandomAccess;",
+                "Ljava/util/Collection;",
+                "Ljava/lang/Iterable;",
+            ],
+            "Ljava/util/Collections$UnmodifiableSet;"
+            | "Ljava/util/Collections$SynchronizedSet;" => {
+                &["Ljava/util/Set;", "Ljava/util/Collection;", "Ljava/lang/Iterable;"]
+            }
+            "Ljava/util/Collections$UnmodifiableMap;"
+            | "Ljava/util/Collections$SynchronizedMap;" => &["Ljava/util/Map;"],
+            "Ljava/util/HashMap$Entry;" => &["Ljava/util/Map$Entry;"],
+            "Ljava/util/HashMap$EntrySet;" | "Ljava/util/HashMap$KeySet;" => {
+                &["Ljava/util/Set;", "Ljava/util/Collection;"]
+            }
+            "Ljava/util/TreeMap;" => &[
+                "Ljava/util/SortedMap;",
+                "Ljava/util/Map;",
+                "Ljava/lang/Cloneable;",
+                "Ljava/io/Serializable;",
+            ],
+            "Ljava/util/SortedMap;" => &["Ljava/util/Map;"],
+            "Ljava/util/TreeSet;" => &[
+                "Ljava/util/SortedSet;",
+                "Ljava/util/Set;",
+                "Ljava/util/Collection;",
+                "Ljava/lang/Iterable;",
+                "Ljava/lang/Cloneable;",
+                "Ljava/io/Serializable;",
+            ],
+            "Ljava/util/SortedSet;" => &["Ljava/util/Set;"],
+            "Ljava/util/Collections$ReverseComparator;"
+            | "Ljava/util/Collections$ReverseComparatorWithComparator;" => {
+                &["Ljava/util/Comparator;", "Ljava/io/Serializable;"]
+            }
+            "Ljava/util/EnumMap;" => &[
+                "Ljava/util/Map;",
+                "Ljava/lang/Cloneable;",
+                "Ljava/io/Serializable;",
+            ],
+            "Ljava/util/EnumSet;" => &[
+                "Ljava/util/Set;",
+                "Ljava/util/Collection;",
+                "Ljava/lang/Iterable;",
+                "Ljava/lang/Cloneable;",
+                "Ljava/io/Serializable;",
+            ],
+            _ => &[],
+        }
+    }
+
+    fn is_instance(&self, handle: u32, target: &str) -> bool {
+        let mut queue: Vec<String> = self
+            .object_class(handle)
+            .map(|s| vec![s.to_string()])
+            .unwrap_or_default();
+        let mut visited: HashSet<String> = HashSet::new();
+        while let Some(cname) = queue.pop() {
+            if cname == target {
+                return true;
+            }
+            if !visited.insert(cname.clone()) {
+                continue;
+            }
+            if let Some(sup) = self.classes.get(&cname).and_then(|i| i.superclass.clone()) {
+                queue.push(sup);
+            }
+            for iface in Self::declared_interfaces(&cname) {
+                queue.push((*iface).to_string());
+            }
+        }
+        false
+    }
+
+    fn check_class_registered(&self, class: &str) -> Result<(), VmError> {
+        if self.classes.contains_key(class) {
+            Ok(())
+        } else {
+            Err(VmError::UnknownClass(class.to_string()))
+        }
+    }
+
+    fn get_instance_field(
+        &self,
+        handle: u32,
+        field: &android2_dex::FieldRef,
+        pc: usize,
+    ) -> Result<u32, VmError> {
+        let obj = self
+            .object(handle)
+            .ok_or(VmError::BadHandle { handle, pc })?;
+        let exact = (field.class_type.clone(), field.name.clone(), field.field_type.clone());
+        if let Some(v) = obj.fields.get(&exact) {
+            return Ok(*v);
+        }
+        for ((_, name, ty), v) in &obj.fields {
+            if *name == field.name && *ty == field.field_type {
+                return Ok(*v);
+            }
+        }
+        Ok(0)
+    }
+
+    fn set_instance_field(
+        &mut self,
+        handle: u32,
+        field: &android2_dex::FieldRef,
+        value: u32,
+        pc: usize,
+    ) -> Result<(), VmError> {
+        let obj = self
+            .heap
+            .get_mut((handle.wrapping_sub(1)) as usize)
+            .ok_or(VmError::BadHandle { handle, pc })?;
+        let exact = (field.class_type.clone(), field.name.clone(), field.field_type.clone());
+        if let Some(slot) = obj.fields.get_mut(&exact) {
+            *slot = value;
+            return Ok(());
+        }
+        let found = obj
+            .fields
+            .keys()
+            .find(|(_, n, t)| *n == field.name && *t == field.field_type)
+            .cloned();
+        match found {
+            Some(k) => {
+                obj.fields.insert(k, value);
+            }
+            None => {
+                obj.fields.insert(exact, value);
+            }
+        }
+        Ok(())
+    }
+
+    /// Host-side instance field write (e.g. seeding fields before calling
+    /// a method like `Point.toString`).
+    pub fn set_field(
+        &mut self,
+        handle: u32,
+        field: &android2_dex::FieldRef,
+        value: u32,
+    ) -> Result<(), VmError> {
+        self.set_instance_field(handle, field, value, 0)
+    }
+
+    /// Wide (64-bit) instance fields are stored as two words in the
+    /// u32 field map: the low word under the field's own key and the
+    /// high word under a synthetic `<name>#hi` key of the same type
+    /// (statics already have a proper wide map; instance fields do
+    /// not). `iget-wide`/`iput-wide` go through these helpers.
+    fn get_instance_field_wide(
+        &self,
+        handle: u32,
+        field: &android2_dex::FieldRef,
+        pc: usize,
+    ) -> Result<i64, VmError> {
+        let lo = self.get_instance_field(handle, field, pc)? as u64;
+        let mut hi_field = field.clone();
+        hi_field.name.push_str("#hi");
+        let hi = self.get_instance_field(handle, &hi_field, pc)? as u64;
+        Ok(((hi << 32) | lo) as i64)
+    }
+
+    fn set_instance_field_wide(
+        &mut self,
+        handle: u32,
+        field: &android2_dex::FieldRef,
+        value: i64,
+        pc: usize,
+    ) -> Result<(), VmError> {
+        self.set_instance_field(handle, field, value as u32, pc)?;
+        let mut hi_field = field.clone();
+        hi_field.name.push_str("#hi");
+        self.set_instance_field(handle, &hi_field, (value >> 32) as u32, pc)
+    }
+
+    fn invoke(
+        &mut self,
+        dex: &DexFile,
+        method_idx: u32,
+        args: &[u32],
+        pc: usize,
+        opcode: u8,
+    ) -> Result<Outcome, VmError> {
+        let mref = dex
+            .methods
+            .get(method_idx as usize)
+            .ok_or(DexError::IndexOutOfBounds { what: "method", index: method_idx })?
+            .clone();
+        let proto = dex
+            .protos
+            .get(mref.proto_index)
+            .ok_or(DexError::IndexOutOfBounds { what: "proto", index: mref.proto_index as u32 })?;
+        let sig = signature(&proto.parameters, &proto.return_type);
+        if matches!(opcode, 0x71 | 0x77) {
+            self.ensure_initialized(&mref.class_type)?;
+        }
+        let is_virtual = matches!(opcode, 0x6e | 0x72 | 0x74 | 0x78);
+        let receiver_class = if is_virtual {
+            args.first()
+                .and_then(|h| self.object_class(*h))
+                .map(|s| s.to_string())
+        } else {
+            None
+        };
+        if is_virtual && mref.name == "clone" && sig == "()Ljava/lang/Object;" {
+            if let Some(rc) = &receiver_class {
+                if rc.starts_with('[') {
+                    let h = args.first().copied().unwrap_or(0);
+                    return self.native_array_clone(h, pc);
+                }
+            }
+        }
+        let found = receiver_class
+            .as_deref()
+            .and_then(|c| self.find_method_declaring(c, &mref.name, &sig))
+            .or_else(|| self.find_method_declaring(&mref.class_type, &mref.name, &sig));
+        let (declaring, method) = match found {
+            Some(x) => x,
+            None => {
+                return Err(if !self.classes.contains_key(&mref.class_type)
+                    && receiver_class.is_none()
+                {
+                    VmError::UnknownClass(mref.class_type.clone())
+                } else {
+                    VmError::NoSuchMethod(format!("{}->{}{}", mref.class_type, mref.name, sig))
+                })
+            }
+        };
+        if matches!(method.kind, MethodKind::Code(_)) {
+            self.pending_trace = Some(TraceFrame {
+                class: declaring,
+                name: mref.name.clone(),
+                signature: sig.clone(),
+                pc: 0,
+            });
+        }
+        self.exec_method(&method, &sig, args, pc)
+    }
+
+    /// Execute a resolved method: DEX code or a Rust native stub.
+    fn exec_method(
+        &mut self,
+        method: &MethodInfo,
+        sig: &str,
+        args: &[u32],
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        match method.kind.clone() {
+            MethodKind::Native(NativeFn::PrintStreamPrintln) => {
+                self.native_print(args, true, pc)?;
+                Ok(Outcome::ReturnVoid)
+            }
+            MethodKind::Native(NativeFn::PrintStreamPrint) => {
+                self.native_print(args, false, pc)?;
+                Ok(Outcome::ReturnVoid)
+            }
+            MethodKind::Native(NativeFn::PrintStreamFormat) => self.native_format(args, pc),
+            MethodKind::Native(NativeFn::ClassGetResourceAsStream) => {
+                self.native_get_resource_as_stream(args, pc)
+            }
+            MethodKind::Native(NativeFn::InputStreamRead) => self.native_input_read(args, pc),
+            MethodKind::Native(NativeFn::AtomicIntegerFn) => self.native_atomic_int_fn(args, sig, &method.name, pc),
+            MethodKind::Native(NativeFn::AtomicLongFn) => self.native_atomic_long_fn(args, sig, &method.name, pc),
+            MethodKind::Native(NativeFn::AtomicBooleanFn) => self.native_atomic_bool_fn(args, sig, &method.name, pc),
+            MethodKind::Native(NativeFn::CountDownLatchInit) => self.native_cdl_init(args, pc),
+            MethodKind::Native(NativeFn::CountDownLatchFn) => self.native_cdl_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::BlockingQueueInit) => self.native_bq_init(args, pc),
+            MethodKind::Native(NativeFn::BlockingQueueFn) => self.native_bq_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::TimeUnitFn) => self.native_timeunit_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::ScannerInit) => self.native_scanner_init(args, pc),
+            MethodKind::Native(NativeFn::ScannerFn) => self.native_scanner_fn(args, sig, &method.name, pc),
+            MethodKind::Native(NativeFn::RuntimeFn) => self.native_runtime_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::StackTraceElementFn) => self.native_ste_fn(args, sig, &method.name, pc),
+            MethodKind::Native(NativeFn::PriorityQueueInit) => self.native_pq_init(args, pc),
+            MethodKind::Native(NativeFn::PriorityQueueFn) => self.native_pq_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::StringTokenizerInit) => self.native_st_init(args, pc),
+            MethodKind::Native(NativeFn::StringTokenizerFn) => self.native_st_fn(args, sig, &method.name, pc),
+            MethodKind::Native(NativeFn::BitSetInit) => self.native_bitset_init(args, sig, pc),
+            MethodKind::Native(NativeFn::BitSetFn) => self.native_bitset_fn(args, sig, &method.name, pc),
+            MethodKind::Native(NativeFn::TreeMapInit) => self.native_treemap_init(args, sig, pc),
+            MethodKind::Native(NativeFn::TreeMapFn) => self.native_treemap_fn(args, sig, &method.name, pc),
+            MethodKind::Native(NativeFn::TreeSetInit) => self.native_treeset_init(args, sig, pc),
+            MethodKind::Native(NativeFn::TreeSetFn) => self.native_treeset_fn(args, sig, &method.name, pc),
+            MethodKind::Native(NativeFn::ReverseComparatorFn) => self.native_reverse_comparator_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::EnumMapInit) => self.native_enummap_init(args, sig, pc),
+            MethodKind::Native(NativeFn::EnumMapFn) => self.native_enummap_fn(args, sig, &method.name, pc),
+            MethodKind::Native(NativeFn::EnumSetFn) => self.native_enumset_fn(args, sig, &method.name, pc),
+            MethodKind::Native(NativeFn::ClassGetEnumConstants) => self.native_class_get_enum_constants(args, &method.name, pc),
+            MethodKind::Native(NativeFn::ObservableInit) => self.native_observable_init(args, pc),
+            MethodKind::Native(NativeFn::ObservableFn) => self.native_observable_fn(args, sig, &method.name, pc),
+            MethodKind::Native(NativeFn::ObserverUpdate) => self.native_observer_update(args, pc),
+            MethodKind::Native(NativeFn::FormatterInit) => self.native_formatter_init(args, sig, pc),
+            MethodKind::Native(NativeFn::FormatterFn) => self.native_formatter_fn(args, sig, &method.name, pc),
+            MethodKind::Native(NativeFn::ColorNativeFn) => self.native_color_native_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::MatrixNativeFn) => self.native_matrix_native_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::PathNativeFn) => self.native_path_native_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::RegionNativeFn) => self.native_region_native_fn(args, sig, &method.name, pc),
+            MethodKind::Native(NativeFn::RegionIterNativeFn) => self.native_region_iter_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::PathMeasureNativeFn) => self.native_path_measure_native_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::PaintNativeFn) => self.native_paint_native_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::PaintStaticNativeFn) => self.native_paint_static_native_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::ColorFilterNativeFn) => self.native_color_filter_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::ShaderNativeFn) => self.native_shader_fn(args, sig, &method.name, pc),
+            MethodKind::Native(NativeFn::XfermodeNativeFn) => self.native_xfermode_fn(args, sig, &method.name, pc),
+            MethodKind::Native(NativeFn::PathEffectNativeFn) => self.native_path_effect_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::ComposePathEffectNativeFn) => self.native_compose_path_effect_fn(args, pc),
+            MethodKind::Native(NativeFn::SumPathEffectNativeFn) => self.native_sum_path_effect_fn(args, pc),
+            MethodKind::Native(NativeFn::MaskFilterNativeFn) => self.native_mask_filter_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::RasterizerNativeFn) => self.native_rasterizer_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::DrawFilterNativeFn) => self.native_draw_filter_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::CameraNativeFn) => self.native_camera_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::TypefaceNativeFn) => self.native_typeface_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::InterpolatorNativeFn) => self.native_interpolator_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::BitmapNativeFn) => self.native_bitmap_fn(args, sig, &method.name, pc),
+            MethodKind::Native(NativeFn::BitmapFactoryNativeFn) => self.native_bitmap_factory_fn(args, sig, &method.name, pc),
+            MethodKind::Native(NativeFn::PixelFormatNativeFn) => self.native_pixel_format_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::Base64NativeFn) => self.native_base64_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::StatFsNativeFn) => self.native_statfs_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::EventLogNativeFn) => self.native_event_log_fn(args, sig, &method.name, pc),
+            MethodKind::Native(NativeFn::FileUtilsNativeFn) => self.native_file_utils_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::MessageDigestNativeFn) => self.native_message_digest_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::ProcessNativeFn) => self.native_process_fn(args, sig, &method.name, pc),
+            MethodKind::Native(NativeFn::AndroidCharacterNativeFn) => self.native_android_character_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::DebugNativeFn) => self.native_debug_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::VisibilityNativeFn) => self.native_visibility_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::StringBlockNativeFn) => self.native_string_block_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::GLUtilsNativeFn) => self.native_glutils_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::SQLiteDebugNativeFn) => self.native_sqlite_debug_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::ExecNativeFn) => self.native_exec_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::FileObserverNativeFn) => self.native_file_observer_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::CanvasNativeFn) => self.native_canvas_fn(args, sig, &method.name, pc),
+            MethodKind::Native(NativeFn::NinePatchNativeFn) => self.native_ninepatch_fn(args, sig, &method.name, pc),
+            MethodKind::Native(NativeFn::PictureNativeFn) => self.native_picture_fn(args, sig, &method.name, pc),
+            MethodKind::Native(NativeFn::MovieNativeFn) => self.native_movie_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::StringReaderInit) => self.native_string_reader_init(args, pc),
+            MethodKind::Native(NativeFn::StringReaderFn) => self.native_string_reader_fn(args, sig, &method.name, pc),
+            MethodKind::Native(NativeFn::InputStreamReaderInit) => self.native_isr_init(args, pc),
+            MethodKind::Native(NativeFn::InputStreamReaderFn) => self.native_isr_fn(args, sig, &method.name, pc),
+            MethodKind::Native(NativeFn::OutputStreamWriterInit) => self.native_osw_init(args, pc),
+            MethodKind::Native(NativeFn::OutputStreamWriterFn) => self.native_osw_fn(args, sig, &method.name, pc),
+            MethodKind::Native(NativeFn::BufferedReaderInit) => self.native_br_init(args, pc),
+            MethodKind::Native(NativeFn::BufferedReaderFn) => self.native_br_fn(args, sig, &method.name, pc),
+            MethodKind::Native(NativeFn::BufferedWriterInit) => self.native_bw_init(args, pc),
+            MethodKind::Native(NativeFn::BufferedWriterFn) => self.native_bw_fn(args, sig, &method.name, pc),
+            MethodKind::Native(NativeFn::DataOutputStreamInit) => self.native_dos_init(args, pc),
+            MethodKind::Native(NativeFn::DataOutputStreamWrite) => self.native_dos_write(args, sig, pc),
+            MethodKind::Native(NativeFn::DataOutputStreamWriteShort) => self.native_dos_write_short(args, pc),
+            MethodKind::Native(NativeFn::DataOutputStreamWriteInt) => self.native_dos_write_int(args, pc),
+            MethodKind::Native(NativeFn::DataOutputStreamWriteLong) => self.native_dos_write_long(args, pc),
+            MethodKind::Native(NativeFn::DataOutputStreamWriteUTF) => self.native_dos_write_utf(args, pc),
+            MethodKind::Native(NativeFn::DataOutputStreamFlush) => self.native_dos_flush(args, pc),
+            MethodKind::Native(NativeFn::DataOutputStreamClose) => self.native_dos_close(args, pc),
+            MethodKind::Native(NativeFn::DataInputStreamInit) => self.native_dis_init(args, pc),
+            MethodKind::Native(NativeFn::DataInputStreamRead) => self.native_dis_read(args, sig, pc),
+            MethodKind::Native(NativeFn::DataInputStreamReadInt) => self.native_dis_read_int(args, pc),
+            MethodKind::Native(NativeFn::DataInputStreamReadLong) => self.native_dis_read_long(args, pc),
+            MethodKind::Native(NativeFn::DataInputStreamReadShort) => self.native_dis_read_short(args, pc),
+            MethodKind::Native(NativeFn::DataInputStreamReadUnsignedShort) => self.native_dis_read_unsigned_short(args, pc),
+            MethodKind::Native(NativeFn::DataInputStreamReadFloat) => self.native_dis_read_float(args, pc),
+            MethodKind::Native(NativeFn::DataInputStreamReadDouble) => self.native_dis_read_double(args, pc),
+            MethodKind::Native(NativeFn::DataInputStreamReadUTF) => self.native_dis_read_utf(args, pc),
+            MethodKind::Native(NativeFn::DataInputStreamReadFully) => self.native_dis_read_fully(args, sig, pc),
+            MethodKind::Native(NativeFn::DataInputStreamAvailable) => self.native_dis_available(args, pc),
+            MethodKind::Native(NativeFn::DataInputStreamClose) => self.native_dis_close(args, pc),
+            MethodKind::Native(NativeFn::RandomAccessFileInit) => self.native_raf_init(args, pc),
+            MethodKind::Native(NativeFn::RandomAccessFileRead) => self.native_raf_read(args, pc),
+            MethodKind::Native(NativeFn::RandomAccessFileReadByte) => self.native_raf_read_byte(args, pc),
+            MethodKind::Native(NativeFn::RandomAccessFileWrite) => self.native_raf_write(args, pc),
+            MethodKind::Native(NativeFn::RandomAccessFileLength) => self.native_raf_length(args, pc),
+            MethodKind::Native(NativeFn::RandomAccessFileSetLength) => self.native_raf_set_length(args, pc),
+            MethodKind::Native(NativeFn::RandomAccessFileClose) => self.native_raf_close(args, pc),
+            MethodKind::Native(NativeFn::ByteArrayOutputStreamInit) => {
+                self.native_baos_init(args, pc)
+            }
+            MethodKind::Native(NativeFn::ByteArrayOutputStreamWrite) => {
+                self.native_baos_write(args, pc)
+            }
+            MethodKind::Native(NativeFn::ByteArrayOutputStreamToString) => {
+                self.native_baos_to_string(args, pc)
+            }
+            MethodKind::Native(NativeFn::ByteArrayOutputStreamToByteArray) => {
+                self.native_baos_to_byte_array(args, pc)
+            }
+            MethodKind::Native(NativeFn::StringLength) => self.native_string_length(args, pc),
+            MethodKind::Native(NativeFn::StringCharAt) => self.native_string_char_at(args, pc),
+            MethodKind::Native(NativeFn::StringEquals) => self.native_string_equals(args, pc),
+            MethodKind::Native(NativeFn::StringIndexOf) => {
+                self.native_string_index_of(args, sig, pc)
+            }
+            MethodKind::Native(NativeFn::StringSubstring) => {
+                self.native_string_substring(args, pc)
+            }
+            MethodKind::Native(NativeFn::StringConcat) => self.native_string_concat(args, pc),
+            MethodKind::Native(NativeFn::StringToString) => {
+                Ok(Outcome::ReturnObject(args.first().copied().unwrap_or(0)))
+            }
+            MethodKind::Native(NativeFn::ObjectToString) => self.native_object_to_string(args, pc),
+            MethodKind::Native(NativeFn::StringBuilderInit) => {
+                self.native_string_builder_init(args, pc)
+            }
+            MethodKind::Native(NativeFn::StringBuilderAppend) => {
+                self.native_string_builder_append(args, pc)
+            }
+            MethodKind::Native(NativeFn::StringBuilderAppendChar) => {
+                self.native_string_builder_append_char(args, pc)
+            }
+            MethodKind::Native(NativeFn::StringBuilderAppendInt) => {
+                self.native_string_builder_append_int(args, pc)
+            }
+            MethodKind::Native(NativeFn::StringBuilderAppendObject) => {
+                self.native_string_builder_append_object(args, pc)
+            }
+            MethodKind::Native(NativeFn::StringBuilderToString) => {
+                self.native_string_builder_to_string(args, pc)
+            }
+            MethodKind::Native(NativeFn::ObjectInit) => Ok(Outcome::ReturnVoid),
+            MethodKind::Native(NativeFn::IntegerToString) => {
+                let v = args.first().copied().unwrap_or(0) as i32;
+                let h = self.alloc_string(&v.to_string());
+                Ok(Outcome::ReturnObject(h))
+            }
+            MethodKind::Native(NativeFn::IntegerValueOf) => {
+                let v = args.first().copied().unwrap_or(0) as i32;
+                let h = self.push_object(Object {
+                    class: "Ljava/lang/Integer;".into(),
+                    fields: HashMap::new(),
+                    kind: ObjectKind::BoxedInt(v),
+                                    marked: false,
+                });
+                Ok(Outcome::ReturnObject(h))
+            }
+            MethodKind::Native(NativeFn::IntegerIntValue) => {
+                let receiver = args.first().copied().unwrap_or(0);
+                match self.object(receiver).map(|o| &o.kind) {
+                    Some(ObjectKind::BoxedInt(v)) => Ok(Outcome::ReturnInt(*v)),
+                    _ => Err(VmError::NoSuchMethod(
+                        "intValue called on non-Integer receiver".into(),
+                    )),
+                }
+            }
+            MethodKind::Native(NativeFn::LongToString) => {
+                let v = wide_arg(args, 0);
+                let h = self.alloc_string(&v.to_string());
+                Ok(Outcome::ReturnObject(h))
+            }
+            MethodKind::Native(NativeFn::LongValueOf) => {
+                let v = wide_arg(args, 0);
+                let h = self.push_object(Object {
+                    class: "Ljava/lang/Long;".into(),
+                    fields: HashMap::new(),
+                    kind: ObjectKind::BoxedLong(v),
+                                    marked: false,
+                });
+                Ok(Outcome::ReturnObject(h))
+            }
+            MethodKind::Native(NativeFn::LongLongValue) => {
+                let receiver = args.first().copied().unwrap_or(0);
+                match self.object(receiver).map(|o| &o.kind) {
+                    Some(ObjectKind::BoxedLong(v)) => Ok(Outcome::ReturnWide(*v)),
+                    _ => Err(VmError::NoSuchMethod(
+                        "longValue called on non-Long receiver".into(),
+                    )),
+                }
+            }
+            MethodKind::Native(NativeFn::MathAbs) => self.native_math_abs(args, sig),
+            MethodKind::Native(NativeFn::MathMin) => self.native_math_minmax(args, sig, true),
+            MethodKind::Native(NativeFn::MathMax) => self.native_math_minmax(args, sig, false),
+            MethodKind::Native(NativeFn::MathFloor) => {
+                Ok(Outcome::ReturnWide(wide_double_arg(args, 0).floor().to_bits() as i64))
+            }
+            MethodKind::Native(NativeFn::MathCeil) => {
+                Ok(Outcome::ReturnWide(wide_double_arg(args, 0).ceil().to_bits() as i64))
+            }
+            MethodKind::Native(NativeFn::MathSqrt) => {
+                Ok(Outcome::ReturnWide(wide_double_arg(args, 0).sqrt().to_bits() as i64))
+            }
+            MethodKind::Native(NativeFn::FileInputStreamInit) => {
+                self.native_file_input_stream_init(args, pc)
+            }
+            MethodKind::Native(NativeFn::FileOutputStreamInit) => {
+                self.native_file_output_stream_init(args, pc)
+            }
+            MethodKind::Native(NativeFn::FileOutputStreamWrite) => {
+                self.native_file_output_stream_write(args, pc)
+            }
+            MethodKind::Native(NativeFn::StreamClose) => Ok(Outcome::ReturnVoid),
+            MethodKind::Native(NativeFn::SystemArraycopy) => self.native_system_arraycopy(args, pc),
+            MethodKind::Native(NativeFn::ArrayListInit) => self.native_arraylist_init(args, pc),
+            MethodKind::Native(NativeFn::ArrayListAdd) => self.native_arraylist_add(args, pc),
+            MethodKind::Native(NativeFn::ArrayListAddAt) => self.native_arraylist_add_at(args, pc),
+            MethodKind::Native(NativeFn::ArrayListGet) => self.native_arraylist_get(args, pc),
+            MethodKind::Native(NativeFn::ArrayListSet) => self.native_arraylist_set(args, pc),
+            MethodKind::Native(NativeFn::ArrayListRemoveAt) => {
+                self.native_arraylist_remove_at(args, pc)
+            }
+            MethodKind::Native(NativeFn::ArrayListRemoveObject) => {
+                self.native_arraylist_remove_object(args, pc)
+            }
+            MethodKind::Native(NativeFn::ArrayListContains) => {
+                self.native_arraylist_contains(args, pc)
+            }
+            MethodKind::Native(NativeFn::CollectionSize) => self.native_collection_size(args, pc),
+            MethodKind::Native(NativeFn::CollectionIsEmpty) => {
+                self.native_collection_is_empty(args, pc)
+            }
+            MethodKind::Native(NativeFn::CollectionClear) => self.native_collection_clear(args, pc),
+            MethodKind::Native(NativeFn::HashMapInit) => self.native_hashmap_init(args, pc),
+            MethodKind::Native(NativeFn::LinkedHashMapInit) => self.native_linked_hashmap_init(args, sig, pc),
+            MethodKind::Native(NativeFn::IdentityHashMapInit) => self.native_identity_hashmap_init(args, sig, pc),
+            MethodKind::Native(NativeFn::IdentityHashMapFn) => self.native_identity_hashmap_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::LinkedHashMapFn) => self.native_linked_hashmap_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::HashMapPut) => self.native_hashmap_put(args, pc),
+            MethodKind::Native(NativeFn::HashMapGet) => self.native_hashmap_get(args, pc),
+            MethodKind::Native(NativeFn::HashMapContainsKey) => {
+                self.native_hashmap_contains_key(args, pc)
+            }
+            MethodKind::Native(NativeFn::HashMapRemoveObject) => {
+                self.native_hashmap_remove(args, pc)
+            }
+            MethodKind::Native(NativeFn::IteratorHasNext) => self.native_iterator_has_next(args, pc),
+            MethodKind::Native(NativeFn::IteratorNext) => self.native_iterator_next(args, pc),
+            MethodKind::Native(NativeFn::IteratorRemove) => self.native_iterator_remove(args, pc),
+            MethodKind::Native(NativeFn::ListIteratorFn) => {
+                self.native_list_iterator_fn(args, &method.name, pc)
+            }
+            MethodKind::Native(NativeFn::ListIteratorInit) => {
+                self.native_list_iterator_init(args, sig, pc)
+            }
+            MethodKind::Native(NativeFn::ArrayListIterator) => {
+                self.native_arraylist_iterator(args, pc)
+            }
+            MethodKind::Native(NativeFn::HashMapEntrySet) => {
+                self.native_hashmap_entry_set(args, pc)
+            }
+            MethodKind::Native(NativeFn::EntrySetIterator) => {
+                self.native_entry_set_iterator(args, pc)
+            }
+            MethodKind::Native(NativeFn::MapEntryGetKey) => self.native_map_entry_get_key(args, pc),
+            MethodKind::Native(NativeFn::MapEntryGetValue) => {
+                self.native_map_entry_get_value(args, pc)
+            }
+            MethodKind::Native(NativeFn::MapEntrySetValue) => {
+                self.native_map_entry_set_value(args, pc)
+            }
+            MethodKind::Native(NativeFn::BufferedInputInit) => {
+                self.native_buffered_input_init(args, pc)
+            }
+            MethodKind::Native(NativeFn::BufferedOutputInit) => {
+                self.native_buffered_output_init(args, pc)
+            }
+            MethodKind::Native(NativeFn::BufferedOutputWrite) => {
+                self.native_buffered_output_write(args, pc)
+            }
+            MethodKind::Native(NativeFn::BufferedOutputFlush) => {
+                self.native_buffered_output_flush(args, pc)
+            }
+            MethodKind::Native(NativeFn::BufferedOutputClose) => {
+                self.native_buffered_output_close(args, pc)
+            }
+            MethodKind::Native(NativeFn::MathTrig) => self.native_math_trig(args, &method.name, pc),
+            MethodKind::Native(NativeFn::ObjectGetClass) => self.native_object_get_class(args, pc),
+            MethodKind::Native(NativeFn::ObjectHashCode) => self.native_object_hash_code(args, pc),
+            MethodKind::Native(NativeFn::ObjectEquals) => self.native_object_equals(args, pc),
+            MethodKind::Native(NativeFn::ClassForName) => self.native_class_for_name(args, pc),
+            MethodKind::Native(NativeFn::ClassGetName) => self.native_class_get_name(args, pc),
+            MethodKind::Native(NativeFn::SystemCurrentTimeMillis) => {
+                self.native_system_current_time_millis(args, pc)
+            }
+            MethodKind::Native(NativeFn::SystemNanoTime) => self.native_system_nano_time(args, pc),
+            MethodKind::Native(NativeFn::SystemIdentityHashCode) => {
+                self.native_system_identity_hash_code(args, pc)
+            }
+            MethodKind::Native(NativeFn::MathRandom) => self.native_math_random(args, pc),
+            MethodKind::Native(NativeFn::IntegerParseInt) => self.native_integer_parse_int(args, pc),
+            MethodKind::Native(NativeFn::IntegerValueOfString) => {
+                self.native_integer_value_of_string(args, pc)
+            }
+            MethodKind::Native(NativeFn::LongParseLong) => self.native_long_parse_long(args, pc),
+            MethodKind::Native(NativeFn::LongValueOfString) => {
+                self.native_long_value_of_string(args, pc)
+            }
+            MethodKind::Native(NativeFn::DoubleParseDouble) => {
+                self.native_double_parse_double(args, pc)
+            }
+            MethodKind::Native(NativeFn::FloatParseFloat) => self.native_float_parse_float(args, pc),
+            MethodKind::Native(NativeFn::BooleanValueOf) => self.native_boolean_value_of(args, pc),
+            MethodKind::Native(NativeFn::BooleanBooleanValue) => {
+                self.native_boolean_boolean_value(args, pc)
+            }
+            MethodKind::Native(NativeFn::BooleanToStringStatic) => {
+                self.native_boolean_to_string_static(args, pc)
+            }
+            MethodKind::Native(NativeFn::FloatValueOf) => self.native_float_value_of(args, pc),
+            MethodKind::Native(NativeFn::FloatFloatValue) => self.native_float_float_value(args, pc),
+            MethodKind::Native(NativeFn::DoubleValueOf) => self.native_double_value_of(args, pc),
+            MethodKind::Native(NativeFn::DoubleDoubleValue) => {
+                self.native_double_double_value(args, pc)
+            }
+            MethodKind::Native(NativeFn::BoxedInit) => self.native_boxed_init(args, sig, pc),
+            MethodKind::Native(NativeFn::BoxedInstanceToString) => {
+                self.native_boxed_instance_to_string(args, pc)
+            }
+            MethodKind::Native(NativeFn::BoxedStaticToString) => {
+                self.native_boxed_static_to_string(args, sig, pc)
+            }
+            MethodKind::Native(NativeFn::StringGetBytes) => self.native_string_get_bytes(args, pc),
+            MethodKind::Native(NativeFn::StringInitBytes) => self.native_string_init_bytes(args, pc),
+            MethodKind::Native(NativeFn::StringInitString) => {
+                let receiver = args.first().copied().unwrap_or(0);
+                let text = self.receiver_string(args.get(1).copied().unwrap_or(0), pc)?;
+                let obj = self
+                    .heap
+                    .get_mut(receiver.wrapping_sub(1) as usize)
+                    .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+                obj.kind = ObjectKind::RustString(text);
+                Ok(Outcome::ReturnVoid)
+            }
+            MethodKind::Native(NativeFn::StringInitChars) => self.native_string_init_chars(args, pc),
+            MethodKind::Native(NativeFn::StringGetChars) => self.native_string_get_chars(args, pc),
+            MethodKind::Native(NativeFn::StringLastIndexOf) => {
+                self.native_string_last_index_of(args, sig, pc)
+            }
+            MethodKind::Native(NativeFn::StringBuilderAppendFloat) => {
+                self.native_string_builder_append_float(args, pc)
+            }
+            MethodKind::Native(NativeFn::StringBuilderAppendLong) => {
+                self.native_string_builder_append_long(args, pc)
+            }
+            MethodKind::Native(NativeFn::StringBuilderAppendDouble) => {
+                self.native_string_builder_append_double(args, pc)
+            }
+            MethodKind::Native(NativeFn::StringBuilderLength) => {
+                self.native_string_builder_length(args, pc)
+            }
+            MethodKind::Native(NativeFn::ByteArrayInputStreamInit) => {
+                self.native_byte_array_input_stream_init(args, pc)
+            }
+            MethodKind::Native(NativeFn::ArraysSort) => self.native_arrays_sort(args, sig, pc),
+            MethodKind::Native(NativeFn::ArraysBinarySearch) => {
+                self.native_arrays_binary_search(args, sig, pc)
+            }
+            MethodKind::Native(NativeFn::ArraysEquals) => self.native_arrays_equals(args, sig, pc),
+            MethodKind::Native(NativeFn::ArraysToString) => {
+                self.native_arrays_to_string(args, sig, pc)
+            }
+            MethodKind::Native(NativeFn::ArraysHashCode) => self.native_arrays_hash_code(args, pc),
+            MethodKind::Native(NativeFn::ArraysDeepToString) => self.native_arrays_deep_to_string(args, pc),
+            MethodKind::Native(NativeFn::BoxedCompareTo) => {
+                self.native_boxed_compare_to(args, pc)
+            }
+            MethodKind::Native(NativeFn::StringCompareTo) => {
+                self.native_string_compare_to(args, pc)
+            }
+            MethodKind::Native(NativeFn::ZipEntryInit) => self.native_zip_entry_init(args, pc),
+            MethodKind::Native(NativeFn::ZipEntryGetName) => self.native_zip_entry_get_name(args, pc),
+            MethodKind::Native(NativeFn::ZipEntryGetSize) => self.native_zip_entry_get_size(args, pc),
+            MethodKind::Native(NativeFn::ZipEntryGetCompressedSize) => {
+                self.native_zip_entry_get_compressed_size(args, pc)
+            }
+            MethodKind::Native(NativeFn::ZipEntryGetCrc) => self.native_zip_entry_get_crc(args, pc),
+            MethodKind::Native(NativeFn::ZipEntryGetMethod) => self.native_zip_entry_get_method(args, pc),
+            MethodKind::Native(NativeFn::ZipEntrySetMethod) => self.native_zip_entry_set_method(args, pc),
+            MethodKind::Native(NativeFn::ZipEntryIsDirectory) => {
+                self.native_zip_entry_is_directory(args, pc)
+            }
+            MethodKind::Native(NativeFn::ZipInputInit) => self.native_zip_input_init(args, pc),
+            MethodKind::Native(NativeFn::ZipGetNextEntry) => self.native_zip_get_next_entry(args, pc),
+            MethodKind::Native(NativeFn::ZipRead) => self.native_zip_read(args, pc),
+            MethodKind::Native(NativeFn::ZipReadSingle) => self.native_zip_read_single(args, pc),
+            MethodKind::Native(NativeFn::ZipCloseEntry) => self.native_zip_close_entry(args, pc),
+            MethodKind::Native(NativeFn::ZipOutputInit) => self.native_zip_output_init(args, pc),
+            MethodKind::Native(NativeFn::ZipOutputPutNextEntry) => {
+                self.native_zip_output_put_next_entry(args, pc)
+            }
+            MethodKind::Native(NativeFn::ZipOutputWrite) => self.native_zip_output_write(args, pc),
+            MethodKind::Native(NativeFn::ZipOutputCloseEntry) => {
+                self.native_zip_output_close_entry(args, pc)
+            }
+            MethodKind::Native(NativeFn::ZipOutputFinish) => self.native_zip_output_finish(args, pc),
+            MethodKind::Native(NativeFn::ZipOutputClose) => self.native_zip_output_close(args, pc),
+            MethodKind::Native(NativeFn::Crc32Init) => self.native_crc32_init(args, pc),
+            MethodKind::Native(NativeFn::Crc32Update) => self.native_crc32_update(args, pc),
+            MethodKind::Native(NativeFn::Crc32GetValue) => self.native_crc32_get_value(args, pc),
+            MethodKind::Native(NativeFn::Crc32Reset) => self.native_crc32_reset(args, pc),
+            MethodKind::Native(NativeFn::LogPrintln) => self.native_log_println(args, pc),
+            MethodKind::Native(NativeFn::LogIsLoggable) => self.native_log_is_loggable(args, pc),
+            MethodKind::Native(NativeFn::FloatMathFn) => {
+                self.native_float_math_fn(args, &method.name, pc)
+            }
+            MethodKind::Native(NativeFn::ObjectClone) => self.native_object_clone(args, pc),
+            MethodKind::Native(NativeFn::ObjectWait) => self.native_object_wait(args, pc),
+            MethodKind::Native(NativeFn::ObjectNotify) => self.native_object_notify(args, pc),
+            MethodKind::Native(NativeFn::ObjectNotifyAll) => self.native_object_notify_all(args, pc),
+            MethodKind::Native(NativeFn::ThreadCurrentThread) => {
+                self.native_thread_current(args, pc)
+            }
+            MethodKind::Native(NativeFn::ThreadSleep) => self.native_thread_sleep(args, pc),
+            MethodKind::Native(NativeFn::ThreadYield) => self.native_thread_yield(args, pc),
+            MethodKind::Native(NativeFn::SystemGc) => Ok(Outcome::ReturnVoid),
+            MethodKind::Native(NativeFn::ClassGetSuperclass) => {
+                self.native_class_get_superclass(args, pc)
+            }
+            MethodKind::Native(NativeFn::ClassIsInstance) => self.native_class_is_instance(args, pc),
+            MethodKind::Native(NativeFn::StringValueOf) => {
+                self.native_string_value_of(args, sig, pc)
+            }
+            MethodKind::Native(NativeFn::StringToCharArray) => {
+                self.native_string_to_char_array(args, pc)
+            }
+            MethodKind::Native(NativeFn::StringIntern) => {
+                Ok(Outcome::ReturnObject(args.first().copied().unwrap_or(0)))
+            }
+            MethodKind::Native(NativeFn::StringReplace) => self.native_string_replace(args, pc),
+            MethodKind::Native(NativeFn::StringTrim) => self.native_string_trim(args, pc),
+            MethodKind::Native(NativeFn::StringToLowerCase) => {
+                self.native_string_lower(args, pc)
+            }
+            MethodKind::Native(NativeFn::StringToUpperCase) => {
+                self.native_string_upper(args, pc)
+            }
+            MethodKind::Native(NativeFn::StringEqualsIgnoreCase) => {
+                self.native_string_equals_ignore_case(args, pc)
+            }
+            MethodKind::Native(NativeFn::StringStartsWith) => {
+                self.native_string_starts_with(args, sig, pc)
+            }
+            MethodKind::Native(NativeFn::StringEndsWith) => {
+                self.native_string_ends_with(args, pc)
+            }
+            MethodKind::Native(NativeFn::MathRound) => self.native_math_round(args, sig, pc),
+            MethodKind::Native(NativeFn::MathSignumUlp) => {
+                self.native_math_signum_ulp(args, &method.name, sig)
+            }
+            MethodKind::Native(NativeFn::IntBitOps) => {
+                self.native_int_bit_ops(args, &method.name)
+            }
+            MethodKind::Native(NativeFn::LongBitOps) => {
+                self.native_long_bit_ops(args, &method.name)
+            }
+            MethodKind::Native(NativeFn::RadixParseInt) => {
+                self.native_radix_parse_int(args, sig, pc)
+            }
+            MethodKind::Native(NativeFn::RadixParseLong) => {
+                self.native_radix_parse_long(args, sig, pc)
+            }
+            MethodKind::Native(NativeFn::IntegerDecode) => {
+                self.native_integer_decode(args, pc)
+            }
+            MethodKind::Native(NativeFn::LongDecode) => self.native_long_decode(args, pc),
+            MethodKind::Native(NativeFn::RadixToString) => {
+                self.native_radix_to_string(args, &method.name, sig, pc)
+            }
+            MethodKind::Native(NativeFn::StringBuilderSetCharAt) => {
+                self.native_sb_set_char_at(args, pc)
+            }
+            MethodKind::Native(NativeFn::StringBuilderSetLength) => {
+                self.native_sb_set_length(args, pc)
+            }
+            MethodKind::Native(NativeFn::StringBuilderCharAt) => {
+                self.native_sb_char_at(args, pc)
+            }
+            MethodKind::Native(NativeFn::StringBuilderSubstring) => {
+                self.native_sb_substring(args, pc)
+            }
+            MethodKind::Native(NativeFn::StringBuilderInsert) => {
+                self.native_sb_insert(args, sig, pc)
+            }
+            MethodKind::Native(NativeFn::StringBuilderDelete) => {
+                self.native_sb_delete(args, pc)
+            }
+            MethodKind::Native(NativeFn::StringBuilderDeleteCharAt) => {
+                self.native_sb_delete_char_at(args, pc)
+            }
+            MethodKind::Native(NativeFn::StringBuilderReverse) => {
+                self.native_sb_reverse(args, pc)
+            }
+            MethodKind::Native(NativeFn::StringBuilderEnsureCapacity) => {
+                Ok(Outcome::ReturnVoid)
+            }
+            MethodKind::Native(NativeFn::StringBuilderGetChars) => {
+                self.native_sb_get_chars(args, pc)
+            }
+            MethodKind::Native(NativeFn::StringBuilderIndexOf) => {
+                self.native_sb_index_of(args, pc)
+            }
+            MethodKind::Native(NativeFn::StringHashCode) => self.native_string_hash_code(args, pc),
+            MethodKind::Native(NativeFn::ArraysAsList) => self.native_arrays_as_list(args, pc),
+            MethodKind::Native(NativeFn::ArraysFill) => self.native_arrays_fill(args, sig, pc),
+            MethodKind::Native(NativeFn::ArraysListGet) => self.native_arrays_list_get(args, pc),
+            MethodKind::Native(NativeFn::ArraysListSet) => self.native_arrays_list_set(args, pc),
+            MethodKind::Native(NativeFn::ArraysListContains) => {
+                self.native_arrays_list_contains(args, pc)
+            }
+            MethodKind::Native(NativeFn::ArraysListIterator) => {
+                self.native_arrays_list_iterator(args, pc)
+            }
+            MethodKind::Native(NativeFn::ArrayListToArray) => {
+                self.native_arraylist_to_array(args, sig, pc)
+            }
+            MethodKind::Native(NativeFn::ArrayListAddAll) => {
+                self.native_arraylist_add_all(args, sig, pc)
+            }
+            MethodKind::Native(NativeFn::ArrayListIndexOf) => {
+                self.native_arraylist_index_of(args, pc, false)
+            }
+            MethodKind::Native(NativeFn::ArrayListLastIndexOf) => {
+                self.native_arraylist_index_of(args, pc, true)
+            }
+            MethodKind::Native(NativeFn::HashSetInit) => self.native_hashset_init(args, pc),
+            MethodKind::Native(NativeFn::HashSetInitCollection) => self.native_hashset_init_collection(args, pc),
+            MethodKind::Native(NativeFn::HashSetAdd) => self.native_hashset_add(args, pc),
+            MethodKind::Native(NativeFn::HashSetContains) => {
+                self.native_hashset_contains(args, pc)
+            }
+            MethodKind::Native(NativeFn::HashSetRemove) => self.native_hashset_remove(args, pc),
+            MethodKind::Native(NativeFn::HashSetIterator) => self.native_hashset_iterator(args, pc),
+            MethodKind::Native(NativeFn::HashSetRemoveAll) => {
+                self.native_hashset_remove_all(args, pc)
+            }
+            MethodKind::Native(NativeFn::HashSetEquals) => self.native_hashset_equals(args, pc),
+            MethodKind::Native(NativeFn::HashSetHashCode) => {
+                self.native_hashset_hash_code(args, pc)
+            }
+            MethodKind::Native(NativeFn::CharInit) => self.native_char_init(args, pc),
+            MethodKind::Native(NativeFn::CharacterValueOf) => {
+                self.native_character_value_of(args, pc)
+            }
+            MethodKind::Native(NativeFn::CharacterFn) => {
+                self.native_character_fn(args, &method.name, sig, pc)
+            }
+            MethodKind::Native(NativeFn::FileInit) => self.native_file_init(args, sig, pc),
+            MethodKind::Native(NativeFn::FileFn) => {
+                self.native_file_fn(args, &method.name, pc)
+            }
+            MethodKind::Native(NativeFn::StringSplit) => {
+                self.native_string_split(args, sig, pc)
+            }
+            MethodKind::Native(NativeFn::PatternSyntaxInit) => Ok(Outcome::ReturnVoid),
+            MethodKind::Native(NativeFn::ThrowableInit) => {
+                self.native_throwable_init(args, sig, pc)
+            }
+            MethodKind::Native(NativeFn::ThrowableFn) => {
+                self.native_throwable_fn(args, &method.name, sig, pc)
+            }
+            MethodKind::Native(NativeFn::SystemClockFn) => {
+                self.native_system_clock_fn(args, &method.name)
+            }
+            MethodKind::Native(NativeFn::SystemPropertiesFn) => {
+                self.native_system_properties_fn(args, &method.name, sig, pc)
+            }
+            MethodKind::Native(NativeFn::ParcelFn) => {
+                self.native_parcel_fn(args, &method.name, pc)
+            }
+            MethodKind::Native(NativeFn::MemoryFileNativeFn) => {
+                self.native_memory_file_fn(args, &method.name)
+            }
+            MethodKind::Native(NativeFn::BinderFn) => {
+                self.native_binder_fn(args, &method.name)
+            }
+            MethodKind::Native(NativeFn::StringWriterFn) => {
+                self.native_string_writer_fn(args, &method.name, pc)
+            }
+            MethodKind::Native(NativeFn::PrintWriterFn) => {
+                self.native_print_writer_fn(args, &method.name, pc)
+            }
+            MethodKind::Native(NativeFn::PairFn) => self.native_pair_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::CollectionsFn) => {
+                self.native_collections_fn(args, &method.name, pc)
+            }
+            MethodKind::Native(NativeFn::WrappedCollectionFn) => {
+                self.native_wrapped_collection_fn(args, &method.name, sig, pc)
+            }
+            MethodKind::Native(NativeFn::SubListFn) => {
+                self.native_sublist_fn(args, &method.name, pc)
+            }
+            MethodKind::Native(NativeFn::DateInit) => self.native_date_init(args, sig, pc),
+            MethodKind::Native(NativeFn::DateFn) => self.native_date_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::RandomInit) => self.native_random_init(args, sig, pc),
+            MethodKind::Native(NativeFn::RandomFn) => {
+                self.native_random_fn(args, &method.name, sig, pc)
+            }
+            MethodKind::Native(NativeFn::UuidInit) => self.native_uuid_init(args, pc),
+            MethodKind::Native(NativeFn::UuidFn) => self.native_uuid_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::SecureRandomFn) => {
+                self.native_secure_random_fn(args, &method.name, pc)
+            }
+            MethodKind::Native(NativeFn::LinkedListFn) => {
+                self.native_linkedlist_fn(args, &method.name, pc)
+            }
+            MethodKind::Native(NativeFn::VectorFn) => {
+                self.native_vector_fn(args, &method.name, pc)
+            }
+            MethodKind::Native(NativeFn::StackFn) => {
+                self.native_stack_fn(args, &method.name, pc)
+            }
+            MethodKind::Native(NativeFn::ListInitFrom) => {
+                self.native_list_init_from(args, sig, pc)
+            }
+            MethodKind::Native(NativeFn::MapInitFrom) => self.native_map_init_from(args, pc),
+            MethodKind::Native(NativeFn::MapKeysIterator) => {
+                self.native_map_keys_iterator(args, pc)
+            }
+            MethodKind::Native(NativeFn::PropertiesFn) => {
+                self.native_properties_fn(args, &method.name, sig, pc)
+            }
+            MethodKind::Native(NativeFn::MapValuesIterator) => {
+                self.native_map_values_iterator(args, pc)
+            }
+            MethodKind::Native(NativeFn::HashtableContainsValue) => {
+                self.native_hashtable_contains_value(args, pc)
+            }
+            MethodKind::Native(NativeFn::CollectionContains) => {
+                self.native_collection_contains(args, pc)
+            }
+            MethodKind::Native(NativeFn::CollectionIterator) => {
+                self.native_collection_iterator(args, pc)
+            }
+            MethodKind::Native(NativeFn::CollectionIndexOf) => {
+                self.native_collection_index_of(args, pc, false)
+            }
+            MethodKind::Native(NativeFn::CollectionLastIndexOf) => {
+                self.native_collection_index_of(args, pc, true)
+            }
+            MethodKind::Native(NativeFn::CollectionToArray) => {
+                self.native_collection_to_array(args, sig, pc)
+            }
+            MethodKind::Native(NativeFn::CollectionRemoveObject) => {
+                self.native_collection_remove_object(args, pc)
+            }
+            MethodKind::Native(NativeFn::UnsupportedOperation) => {
+                Err(VmError::UnsupportedOperation)
+            }
+            MethodKind::Native(NativeFn::AbstractAddAll) => {
+                self.native_abstract_add_all(args, pc)
+            }
+            MethodKind::Native(NativeFn::AbstractListAdd) => {
+                self.native_abstract_list_add(args, pc)
+            }
+            MethodKind::Native(NativeFn::AbstractListAddAll) => {
+                self.native_abstract_list_add_all(args, sig, pc)
+            }
+            MethodKind::Native(NativeFn::StringReplaceAll) => {
+                self.native_string_replace_all(args, pc)
+            }
+            MethodKind::Native(NativeFn::StringMatches) => self.native_string_matches(args, pc),
+            MethodKind::Native(NativeFn::StringRegionMatches) => {
+                self.native_string_region_matches(args, sig, pc)
+            }
+            MethodKind::Native(NativeFn::StringFormat) => self.native_string_format(args, sig, pc),
+            MethodKind::Native(NativeFn::PatternFn) => {
+                self.native_pattern_fn(args, &method.name, sig, pc)
+            }
+            MethodKind::Native(NativeFn::MatcherFn) => {
+                self.native_matcher_fn(args, &method.name, sig, pc)
+            }
+            MethodKind::Native(NativeFn::SystemGetProperty) => {
+                self.native_system_get_property(args, sig, pc)
+            }
+            MethodKind::Native(NativeFn::SystemSetProperty) => {
+                self.native_system_set_property(args, pc)
+            }
+            MethodKind::Native(NativeFn::SystemGetenv) => self.native_system_getenv(args, pc),
+            MethodKind::Native(NativeFn::SystemExit) => {
+                Err(VmError::Exit(args.first().copied().unwrap_or(0) as i32))
+            }
+            MethodKind::Native(NativeFn::SystemLoadLibrary) => Ok(Outcome::ReturnVoid),
+            MethodKind::Native(NativeFn::SystemSetOut) => {
+                let v = args.get(1).copied().unwrap_or(0);
+                self.statics.insert(("Ljava/lang/System;".into(), "out".into(), "Ljava/io/PrintStream;".into()), v);
+                Ok(Outcome::ReturnVoid)
+            }
+            MethodKind::Native(NativeFn::SystemSetErr) => {
+                let v = args.get(1).copied().unwrap_or(0);
+                self.statics.insert(("Ljava/lang/System;".into(), "err".into(), "Ljava/io/PrintStream;".into()), v);
+                Ok(Outcome::ReturnVoid)
+            }
+            MethodKind::Native(NativeFn::SystemGetSecurityManager) => Ok(Outcome::ReturnObject(0)),
+            MethodKind::Native(NativeFn::ThreadInit) => self.native_thread_init(args, pc),
+            MethodKind::Native(NativeFn::ThreadFn) => {
+                self.native_thread_fn(args, &method.name, pc)
+            }
+            MethodKind::Native(NativeFn::ThreadLocalFn) => {
+                self.native_threadlocal_fn(args, &method.name, pc)
+            }
+            MethodKind::Native(NativeFn::WeakRefInit) => self.native_weakref_init(args, pc),
+            MethodKind::Native(NativeFn::WeakRefFn) => {
+                self.native_weakref_fn(args, &method.name, pc)
+            }
+            MethodKind::Native(NativeFn::StreamAvailable) => self.native_stream_available(args, pc),
+            MethodKind::Native(NativeFn::StreamReset) => self.native_stream_reset(args, pc),
+            MethodKind::Native(NativeFn::StreamMark) => {
+                self.native_stream_mark(args, &method.name)
+            }
+            MethodKind::Native(NativeFn::HashMapKeySet) => self.native_hashmap_key_set(args, pc),
+            MethodKind::Native(NativeFn::HashMapValues) => self.native_hashmap_values(args, pc),
+            MethodKind::Native(NativeFn::HashMapPutAll) => self.native_hashmap_put_all(args, pc),
+            MethodKind::Native(NativeFn::ObjectFinalize) => Ok(Outcome::ReturnVoid),
+            MethodKind::Native(NativeFn::LocaleInit) => self.native_locale_init(args, pc),
+            MethodKind::Native(NativeFn::LocaleFn) => {
+                self.native_locale_fn(args, &method.name, pc)
+            }
+            MethodKind::Native(NativeFn::CalendarFn) => {
+                self.native_calendar_fn(args, &method.name, sig, pc)
+            }
+            MethodKind::Native(NativeFn::TimeZoneFn) => {
+                self.native_timezone_fn(args, &method.name, pc)
+            }
+            MethodKind::Native(NativeFn::ByteBufferFn) => {
+                self.native_byte_buffer_fn(args, &method.name, sig, pc)
+            }
+            MethodKind::Native(NativeFn::ByteOrderFn) => {
+                self.native_byte_order_fn(args, &method.name, pc)
+            }
+            MethodKind::Native(NativeFn::ClassReflectFn) => {
+                self.native_class_reflect_fn(args, &method.name, pc)
+            }
+            MethodKind::Native(NativeFn::ReflectArrayFn) => {
+                self.native_reflect_array_fn(args, sig, &method.name, pc)
+            }
+            MethodKind::Native(NativeFn::ReflectInvokeFn) => {
+                self.native_reflect_invoke_fn(args, &method.name, pc)
+            }
+            MethodKind::Native(NativeFn::ReflectFieldFn) => {
+                self.native_reflect_field_fn(args, &method.name, pc)
+            }
+            MethodKind::Native(NativeFn::EnumInit) => self.native_enum_init(args, pc),
+            MethodKind::Native(NativeFn::EnumName) => self.native_enum_name(args, pc),
+            MethodKind::Native(NativeFn::EnumOrdinal) => self.native_enum_ordinal(args, pc),
+            MethodKind::Native(NativeFn::EnumToString) => self.native_enum_name(args, pc),
+            MethodKind::Native(NativeFn::EnumValueOf) => self.native_enum_value_of(args, pc),
+            MethodKind::Native(NativeFn::ArrayClone) => {
+                self.native_array_clone(args.first().copied().unwrap_or(0), pc)
+            }
+            MethodKind::Native(NativeFn::ThreadStart) => self.native_thread_fn(args, "start", pc),
+            MethodKind::Native(NativeFn::ThreadJoin) => self.native_thread_fn(args, "join", pc),
+            MethodKind::Code(code) => self.execute_code(&code, args),
+            MethodKind::Abstract => Err(VmError::NoSuchMethod(format!(
+                "abstract/no-code method ->{}{}",
+                method.name, sig
+            ))),
+        }
+    }
+
+    /// Host-side method call by name+signature, searching from the
+    /// receiver's class hierarchy upward. `args` follows the invoke
+    /// convention: args[0] is the receiver for instance methods.
+    pub fn call_instance(
+        &mut self,
+        receiver: u32,
+        name: &str,
+        sig: &str,
+        args: &[u32],
+    ) -> Result<Outcome, VmError> {
+        let class = self
+            .object_class(receiver)
+            .ok_or(VmError::BadHandle { handle: receiver, pc: 0 })?
+            .to_string();
+        if class.starts_with('[') && name == "clone" && sig == "()Ljava/lang/Object;" {
+            return self.native_array_clone(receiver, 0);
+        }
+        let (declaring, method) = self
+            .find_method_declaring(&class, name, sig)
+            .or_else(|| {
+                // Arrays have no registered class; Object natives
+                // (getClass/hashCode/equals/toString) still apply.
+                if class.starts_with('[') {
+                    self.find_method_declaring("Ljava/lang/Object;", name, sig)
+                } else {
+                    None
+                }
+            })
+            .ok_or_else(|| VmError::NoSuchMethod(format!("{class}->{name}{sig}")))?;
+        if matches!(method.kind, MethodKind::Code(_)) {
+            self.pending_trace = Some(TraceFrame {
+                class: declaring,
+                name: name.to_string(),
+                signature: sig.to_string(),
+                pc: 0,
+            });
+        }
+        self.exec_method(&method, sig, args, 0)
+    }
+    /// Map a VM-internal error to a Java exception object and dispatch to
+    /// a matching catch handler in the current frame, if any. Returns
+    /// `Ok(true)` when handled (frame.pc already redirected); otherwise
+    /// propagates `UncaughtException(handle)` (or the original error when
+    /// it has no Java-exception mapping).
+    fn raise_at(
+        &mut self,
+        dex: &DexFile,
+        code: &CodeItem,
+        frame: &mut Frame,
+        pc: usize,
+        err: &VmError,
+    ) -> Result<bool, VmError> {
+        let (class, msg): (&str, String) = match err {
+            VmError::Arithmetic(m) => ("Ljava/lang/ArithmeticException;", m.to_string()),
+            VmError::NullPointer { .. } => {
+                ("Ljava/lang/NullPointerException;", String::new())
+            }
+            VmError::ArrayIndexOutOfBounds { index, len, .. } => (
+                "Ljava/lang/ArrayIndexOutOfBoundsException;",
+                format!("length={len}; index={index}"),
+            ),
+            VmError::ClassCast(m) => ("Ljava/lang/ClassCastException;", m.clone()),
+            VmError::NegativeArraySize(n) => {
+                ("Ljava/lang/NegativeArraySizeException;", n.to_string())
+            }
+            VmError::FileNotFound(path) => ("Ljava/io/FileNotFoundException;", path.clone()),
+            VmError::Io(what) => ("Ljava/io/IOException;", what.clone()),
+            VmError::NoSuchElement => {
+                ("Ljava/util/NoSuchElementException;", String::new())
+            }
+            VmError::NumberFormat(s) => {
+                ("Ljava/lang/NumberFormatException;", s.clone())
+            }
+            VmError::IllegalMonitorState => {
+                ("Ljava/lang/IllegalMonitorStateException;", String::new())
+            }
+            VmError::Interrupted => {
+                ("Ljava/lang/InterruptedException;", String::new())
+            }
+            VmError::ClassNotFound(n) => {
+                ("Ljava/lang/ClassNotFoundException;", n.clone())
+            }
+            VmError::IllegalArgument(s) => {
+                ("Ljava/lang/IllegalArgumentException;", s.clone())
+            }
+            VmError::Runtime(s) => {
+                ("Ljava/lang/RuntimeException;", s.clone())
+            }
+            VmError::PatternSyntax(s) => {
+                ("Ljava/util/regex/PatternSyntaxException;", s.clone())
+            }
+            VmError::EmptyStack => {
+                ("Ljava/util/EmptyStackException;", String::new())
+            }
+            VmError::IllegalState(s) => {
+                ("Ljava/lang/IllegalStateException;", s.clone())
+            }
+            VmError::IndexOutOfBounds(s) => {
+                ("Ljava/lang/IndexOutOfBoundsException;", s.clone())
+            }
+            VmError::BufferUnderflow => {
+                ("Ljava/nio/BufferUnderflowException;", String::new())
+            }
+            VmError::BufferOverflow => {
+                ("Ljava/nio/BufferOverflowException;", String::new())
+            }
+            VmError::UnsupportedOperation => {
+                ("Ljava/lang/UnsupportedOperationException;", String::new())
+            }
+            VmError::NoSuchMethod(s) => {
+                ("Ljava/lang/NoSuchMethodException;", s.clone())
+            }
+            VmError::NoSuchField(s) => {
+                ("Ljava/lang/NoSuchFieldException;", s.clone())
+            }
+            VmError::Instantiation(s) => {
+                ("Ljava/lang/InstantiationException;", s.clone())
+            }
+            VmError::IllegalAccess(s) => {
+                ("Ljava/lang/IllegalAccessException;", s.clone())
+            }
+            VmError::Security(s) => {
+                ("Ljava/lang/SecurityException;", s.clone())
+            }
+            VmError::FormatterClosed => {
+                ("Ljava/util/FormatterClosedException;", String::new())
+            }
+            other => return Err(other.clone()),
+        };
+        let h = self.alloc_object(class)?;
+        if !msg.is_empty() {
+            let mh = self.alloc_string(&msg);
+            let field = android2_dex::FieldRef {
+                class_type: "Ljava/lang/Throwable;".into(),
+                name: "detailMessage".into(),
+                field_type: "Ljava/lang/String;".into(),
+            };
+            let _ = self.set_instance_field(h, &field, mh, pc);
+        }
+        self.capture_stack_trace(h);
+        frame.exception = h;
+        match self.find_handler(dex, code, pc, h) {
+            Some(addr) => {
+                frame.pc = addr;
+                Ok(true)
+            }
+            None => Err(VmError::UncaughtException(h)),
+        }
+    }
+
+    /// Call a static method by class/name (first match), e.g. a `main`.
+    /// `args` are the parameter words (`this` is not included).
+    pub fn call_static(
+        &mut self,
+        class: &str,
+        name: &str,
+        args: &[u32],
+    ) -> Result<Outcome, VmError> {
+        self.call_static_sig(class, name, "", args)
+    }
+
+    /// Like `call_static` but selects the overload by exact signature
+    /// (empty `sig` matches the first method with that name), e.g. for
+    /// host-side `java.util.Arrays.sort([F)V` calls.
+    pub fn call_static_sig(
+        &mut self,
+        class: &str,
+        name: &str,
+        sig: &str,
+        args: &[u32],
+    ) -> Result<Outcome, VmError> {
+        let info = self
+            .classes
+            .get(class)
+            .ok_or_else(|| VmError::UnknownClass(class.to_string()))?;
+        let method = info
+            .methods
+            .iter()
+            .find(|m| m.name == name && (sig.is_empty() || m.signature == sig))
+            .cloned()
+            .ok_or_else(|| VmError::NoSuchMethod(format!("{class}->{name}{sig}")))?;
+        if name != "<clinit>" {
+            self.ensure_initialized(class)?;
+        }
+        match method.kind {
+            MethodKind::Code(code) => {
+                self.pending_trace = Some(TraceFrame {
+                    class: class.to_string(),
+                    name: method.name.clone(),
+                    signature: method.signature.clone(),
+                    pc: 0,
+                });
+                self.execute_code(&code, args)
+            }
+            MethodKind::Native(_) => self.exec_method(&method, &method.signature, args, 0),
+            MethodKind::Abstract => Err(VmError::NoSuchMethod(format!(
+                "method {class}->{name} is abstract"
+            ))),
+        }
+    }
+
+    /// Execute code from this VM's DEX (default step limit).
+    pub fn execute_code(&mut self, code: &CodeItem, incoming: &[u32]) -> Result<Outcome, VmError> {
+        self.execute_code_with_limit(code, incoming, DEFAULT_STEP_LIMIT)
+    }
+
+    /// Replace a registered method's body with crafted DEX code.
+    /// Returns false when the class or method is not registered.
+    pub fn register_code(&mut self, class: &str, name: &str, sig: &str, code: CodeItem) -> bool {
+        if let Some(info) = self.classes.get_mut(class) {
+            if let Some(m) = info.methods.iter_mut().find(|m| m.name == name && m.signature == sig) {
+                m.kind = MethodKind::Code(code);
+                return true;
+            }
+        }
+        false
+    }
+
+    fn class_is_throwable(&self, desc: &str) -> bool {
+        let mut cur = Some(desc.to_string());
+        let mut guard = 0;
+        while let Some(c) = cur {
+            if c == "Ljava/lang/Throwable;" {
+                return true;
+            }
+            guard += 1;
+            if guard > 64 {
+                return false;
+            }
+            cur = self.classes.get(&c).and_then(|i| i.superclass.clone());
+        }
+        false
+    }
+
+    fn trace_line_for(&self, f: &TraceFrame) -> i32 {
+        let Some(info) = self.classes.get(&f.class) else {
+            return -1;
+        };
+        let Some(m) = info
+            .methods
+            .iter()
+            .find(|m| m.name == f.name && m.signature == f.signature)
+        else {
+            return -1;
+        };
+        let MethodKind::Code(code) = &m.kind else {
+            return -1;
+        };
+        let mut line = -1;
+        for (addr, n) in &code.line_table {
+            if *addr <= f.pc {
+                line = *n;
+            } else {
+                break;
+            }
+        }
+        line
+    }
+
+    /// Snapshot the live interpreter frames into the receiver's
+    /// `stackTrace` field as a `StackTraceElement[]`, skipping any
+    /// innermost `Throwable` frames (constructors on the way up).
+    fn capture_stack_trace(&mut self, receiver: u32) {
+        if receiver == 0 {
+            return;
+        }
+        let mut frames: Vec<TraceFrame> = self
+            .trace_frames
+            .iter()
+            .filter(|f| !f.class.is_empty())
+            .cloned()
+            .collect();
+        while matches!(frames.last(), Some(f) if self.class_is_throwable(&f.class)) {
+            frames.pop();
+        }
+        frames.reverse();
+        let mut elems: Vec<u32> = Vec::with_capacity(frames.len());
+        for f in &frames {
+            let line = self.trace_line_for(f);
+            let dot = f
+                .class
+                .strip_prefix('L')
+                .and_then(|s| s.strip_suffix(';'))
+                .map(|s| s.replace('/', "."))
+                .unwrap_or_else(|| f.class.clone());
+            let file_str = self
+                .dex
+                .classes
+                .iter()
+                .find(|c| c.class_descriptor == f.class)
+                .and_then(|c| c.source_file.clone());
+            let Ok(ste) = self.alloc_object("Ljava/lang/StackTraceElement;") else {
+                continue;
+            };
+            let cn = self.alloc_string(&dot);
+            let mn = self.alloc_string(&f.name);
+            let fh = match &file_str {
+                Some(s) => self.alloc_string(s),
+                None => 0,
+            };
+            if let Some(obj) = self.heap.get_mut(ste.wrapping_sub(1) as usize) {
+                let base = "Ljava/lang/StackTraceElement;";
+                obj.fields.insert(
+                    (base.to_string(), "declaringClass".to_string(), "Ljava/lang/String;".to_string()),
+                    cn,
+                );
+                obj.fields.insert(
+                    (base.to_string(), "methodName".to_string(), "Ljava/lang/String;".to_string()),
+                    mn,
+                );
+                obj.fields.insert(
+                    (base.to_string(), "fileName".to_string(), "Ljava/lang/String;".to_string()),
+                    fh,
+                );
+                obj.fields.insert(
+                    (base.to_string(), "lineNumber".to_string(), "I".to_string()),
+                    line as u32,
+                );
+            }
+            elems.push(ste);
+        }
+        let Ok(arr) = self.alloc_array("[Ljava/lang/StackTraceElement;", elems.len()) else {
+            return;
+        };
+        for (i, e) in elems.iter().enumerate() {
+            let _ = self.array_set_at(arr, i, *e as u64);
+        }
+        if let Some(obj) = self.heap.get_mut(receiver.wrapping_sub(1) as usize) {
+            obj.fields.insert(
+                (
+                    "Ljava/lang/Throwable;".to_string(),
+                    "stackTrace".to_string(),
+                    "Ljava/lang/Object;".to_string(),
+                ),
+                arr,
+            );
+        }
+    }
+}
+
+/// Read a little-endian i32 stored as two code units at `addr`.
+fn payload_i32(insns: &[u16], addr: usize) -> Option<i32> {
+    let lo = *insns.get(addr)? as u32;
+    let hi = *insns.get(addr + 1)? as u32;
+    Some((lo | (hi << 16)) as i32)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CivilFields {
+    year: i64,
+    month: u32,
+    day: u32,
+    hour: u32,
+    min: u32,
+    sec: u32,
+    ms: u32,
+}
+
+fn java_parse_radix(s: &str, radix: i32, max_pos: u64, max_neg: u64) -> Result<i64, ()> {
+    if !(2..=36).contains(&radix) {
+        return Err(());
+    }
+    let (neg, digits) = match s.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, s.strip_prefix('+').unwrap_or(s)),
+    };
+    if digits.is_empty() {
+        return Err(());
+    }
+    let limit = if neg { max_neg } else { max_pos };
+    let mut value: u64 = 0;
+    for ch in digits.chars() {
+        let d = ch.to_digit(radix as u32).ok_or(())? as u64;
+        value = value
+            .checked_mul(radix as u64)
+            .and_then(|v| v.checked_add(d))
+            .ok_or(())?;
+        if value > limit {
+            return Err(());
+        }
+    }
+    Ok(if neg {
+        (value as i128).wrapping_neg() as i64
+    } else {
+        value as i64
+    })
+}
+
+fn java_decode(s: &str, max_pos: u64, max_neg: u64) -> Result<i64, VmError> {
+    let (neg, rest) = match s.strip_prefix('-') {
+        Some(r) => (true, r),
+        None => (false, s.strip_prefix('+').unwrap_or(s)),
+    };
+    let (radix, digits) = if let Some(d) = rest.strip_prefix("0x").or_else(|| rest.strip_prefix("0X")) {
+        (16, d)
+    } else if let Some(d) = rest.strip_prefix('#') {
+        (16, d)
+    } else if rest.len() > 1 && rest.starts_with('0') {
+        (8, &rest[1..])
+    } else {
+        (10, rest)
+    };
+    let rebuilt = format!("{}{}", if neg { "-" } else { "" }, digits);
+    java_parse_radix(&rebuilt, radix, max_pos, max_neg)
+        .map_err(|_| VmError::NumberFormat(s.to_string()))
+}
+
+fn md5_digest(data: &[u8]) -> [u8; 16] {
+    const S: [u32; 64] = [
+        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+        5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+        4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+        6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+    ];
+    const K: [u32; 64] = [
+        0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+        0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+        0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+        0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+        0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+        0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+        0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+        0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
+    ];
+    let mut msg = data.to_vec();
+    let bitlen = (data.len() as u64).wrapping_mul(8);
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bitlen.to_le_bytes());
+    let (mut a0, mut b0, mut c0, mut d0): (u32, u32, u32, u32) =
+        (0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476);
+    for chunk in msg.as_chunks::<64>().0 {
+        let mut m = [0u32; 16];
+        for (i, w) in m.iter_mut().enumerate() {
+            *w = u32::from_le_bytes([chunk[4 * i], chunk[4 * i + 1], chunk[4 * i + 2], chunk[4 * i + 3]]);
+        }
+        let (mut a, mut b, mut c, mut d) = (a0, b0, c0, d0);
+        for i in 0..64 {
+            let (f, g) = match i / 16 {
+                0 => ((b & c) | (!b & d), i),
+                1 => ((d & b) | (!d & c), (5 * i + 1) % 16),
+                2 => (b ^ c ^ d, (3 * i + 5) % 16),
+                _ => (c ^ (b | !d), (7 * i) % 16),
+            };
+            let tmp = b.wrapping_add(
+                f.wrapping_add(a)
+                    .wrapping_add(K[i])
+                    .wrapping_add(m[g])
+                    .rotate_left(S[i]),
+            );
+            a = d;
+            d = c;
+            c = b;
+            b = tmp;
+        }
+        a0 = a0.wrapping_add(a);
+        b0 = b0.wrapping_add(b);
+        c0 = c0.wrapping_add(c);
+        d0 = d0.wrapping_add(d);
+    }
+    let mut out = [0u8; 16];
+    out[..4].copy_from_slice(&a0.to_le_bytes());
+    out[4..8].copy_from_slice(&b0.to_le_bytes());
+    out[8..12].copy_from_slice(&c0.to_le_bytes());
+    out[12..].copy_from_slice(&d0.to_le_bytes());
+    out
+}
+
+fn sha1_digest(data: &[u8]) -> [u8; 20] {
+    // FIPS 180-1 SHA-1, matching the OpenSSL SHA1_* calls the AOSP
+    // JNI layer (android_message_digest_sha1.cpp) drives.
+    let mut msg = data.to_vec();
+    let bitlen = (data.len() as u64).wrapping_mul(8);
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bitlen.to_be_bytes());
+    let (mut h0, mut h1, mut h2, mut h3, mut h4): (u32, u32, u32, u32, u32) =
+        (0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0);
+    for chunk in msg.as_chunks::<64>().0 {
+        let mut w = [0u32; 80];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[4 * i],
+                chunk[4 * i + 1],
+                chunk[4 * i + 2],
+                chunk[4 * i + 3],
+            ]);
+        }
+        for t in 16..80 {
+            w[t] = (w[t - 3] ^ w[t - 8] ^ w[t - 14] ^ w[t - 16]).rotate_left(1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e) = (h0, h1, h2, h3, h4);
+        for (t, &wt) in w.iter().enumerate() {
+            let (f, k) = match t {
+                0..=19 => ((b & c) | (!b & d), 0x5A827999u32),
+                20..=39 => (b ^ c ^ d, 0x6ED9EBA1),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDC),
+                _ => (b ^ c ^ d, 0xCA62C1D6),
+            };
+            let tmp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(wt);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = tmp;
+        }
+        h0 = h0.wrapping_add(a);
+        h1 = h1.wrapping_add(b);
+        h2 = h2.wrapping_add(c);
+        h3 = h3.wrapping_add(d);
+        h4 = h4.wrapping_add(e);
+    }
+    let mut out = [0u8; 20];
+    out[..4].copy_from_slice(&h0.to_be_bytes());
+    out[4..8].copy_from_slice(&h1.to_be_bytes());
+    out[8..12].copy_from_slice(&h2.to_be_bytes());
+    out[12..16].copy_from_slice(&h3.to_be_bytes());
+    out[16..].copy_from_slice(&h4.to_be_bytes());
+    out
+}
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y2 = if m <= 2 { y - 1 } else { y };
+    let era = if y2 >= 0 { y2 } else { y2 - 399 } / 400;
+    let yoe = y2 - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn civil_from_days(z0: i64) -> (i64, u32, u32) {
+    let z = z0 + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    if m <= 2 {
+        y += 1;
+    }
+    (y, m as u32, d as u32)
+}
+
+fn civil_is_leap(y: i64) -> bool {
+    (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+}
+
+fn civil_days_in_month(y: i64, m: u32) -> u32 {
+    match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if civil_is_leap(y) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 30,
+    }
+}
+
+fn civil_of(local_ms: i64) -> CivilFields {
+    let days = local_ms.div_euclid(86_400_000);
+    let rem = local_ms.rem_euclid(86_400_000);
+    let (year, month, day) = civil_from_days(days);
+    CivilFields {
+        year,
+        month,
+        day,
+        hour: (rem / 3_600_000) as u32,
+        min: ((rem / 60_000) % 60) as u32,
+        sec: ((rem / 1_000) % 60) as u32,
+        ms: (rem % 1_000) as u32,
+    }
+}
+
+fn millis_of(c: &CivilFields) -> i64 {
+    days_from_civil(c.year, c.month as i64, c.day as i64) * 86_400_000
+        + c.hour as i64 * 3_600_000
+        + c.min as i64 * 60_000
+        + c.sec as i64 * 1_000
+        + c.ms as i64
+}
+
+fn day_of_year(c: &CivilFields) -> i64 {
+    days_from_civil(c.year, c.month as i64, c.day as i64) - days_from_civil(c.year, 1, 1) + 1
+}
+
+fn tz_parse_offset(id: &str) -> i32 {
+    let rest = id
+        .strip_prefix("GMT")
+        .or_else(|| id.strip_prefix("UTC"))
+        .unwrap_or("");
+    if rest.len() < 2 {
+        return 0;
+    }
+    let sign = match rest.as_bytes()[0] {
+        b'-' => -1i64,
+        b'+' => 1,
+        _ => return 0,
+    };
+    let body = &rest[1..];
+    let (hpart, mpart) = match body.split_once(':') {
+        Some((h, m)) => (h, m),
+        None => (body, "0"),
+    };
+    let h: i64 = hpart.parse().unwrap_or(0);
+    let mi: i64 = mpart.parse().unwrap_or(0);
+    (sign * (h * 60 + mi)) as i32
+}
+
+fn read_u(bytes: &[u8], at: usize, n: usize, le: bool) -> u64 {
+    let mut v: u64 = 0;
+    if le {
+        for i in (at..at + n).rev() {
+            v = (v << 8) | bytes.get(i).copied().unwrap_or(0) as u64;
+        }
+    } else {
+        for i in at..at + n {
+            v = (v << 8) | bytes.get(i).copied().unwrap_or(0) as u64;
+        }
+    }
+    v
+}
+
+fn write_u(bytes: &mut [u8], at: usize, n: usize, le: bool, v: u64) {
+    if le {
+        for (k, slot) in bytes.iter_mut().skip(at).take(n).enumerate() {
+            *slot = (v >> (8 * k)) as u8;
+        }
+    } else {
+        for (k, slot) in bytes.iter_mut().skip(at).take(n).enumerate() {
+            *slot = (v >> (8 * (n - 1 - k))) as u8;
+        }
+    }
+}
+
+fn sig_param_descs(sig: &str) -> Vec<String> {
+    let inner = sig
+        .strip_prefix('(')
+        .and_then(|s| s.split(')').next())
+        .unwrap_or("");
+    let bytes: Vec<char> = inner.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let start = i;
+        while i < bytes.len() && bytes[i] == '[' {
+            i += 1;
+        }
+        if i < bytes.len() {
+            if bytes[i] == 'L' {
+                while i < bytes.len() && bytes[i] != ';' {
+                    i += 1;
+                }
+                if i < bytes.len() {
+                    i += 1;
+                }
+            } else {
+                i += 1;
+            }
+        }
+        out.push(bytes[start..i].iter().collect());
+    }
+    out
+}
+
+fn sig_return_desc(sig: &str) -> String {
+    match sig.split(')').nth(1) {
+        Some(r) if !r.is_empty() => r.to_string(),
+        _ => "V".to_string(),
+    }
+}
+
+fn dotted_class_name(desc: &str) -> String {
+    let core = desc.trim_start_matches('[');
+    let dims = desc.len() - core.len();
+    let name = core.trim_start_matches('L').trim_end_matches(';');
+    let mut s: String = name.chars().map(|c| if c == '/' { '.' } else { c }).collect();
+    for _ in 0..dims {
+        s.push_str("[]");
+    }
+    s
+}
+
+fn java_str_hash(s: &str) -> i32 {
+    let mut h: i32 = 0;
+    for u in s.encode_utf16() {
+        h = h.wrapping_mul(31).wrapping_add(u as i32);
+    }
+    h
+}
+
+/// Combine two invoke argument words (lo, hi) into a wide value.
+fn wide_arg(args: &[u32], idx: usize) -> i64 {
+    ((args.get(idx + 1).copied().unwrap_or(0) as u64) << 32
+        | args.get(idx).copied().unwrap_or(0) as u64) as i64
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RxAssert {
+    StartText,
+    EndText,
+    EndTextOrFinalNl,
+    WordBoundary,
+    NotWordBoundary,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RxClass {
+    ranges: Vec<(char, char)>,
+    negated_sets: Vec<Vec<(char, char)>>,
+    negated: bool,
+    ci: bool,
+}
+
+impl RxClass {
+    fn contains(&self, c: char) -> bool {
+        let inside = |ch: char| {
+            self.ranges.iter().any(|(lo, hi)| *lo <= ch && ch <= *hi)
+                || self
+                    .negated_sets
+                    .iter()
+                    .any(|s| !s.iter().any(|(lo, hi)| *lo <= ch && ch <= *hi))
+        };
+        let mut m = inside(c);
+        if !m && self.ci {
+            for v in c.to_lowercase().chain(c.to_uppercase()) {
+                if inside(v) {
+                    m = true;
+                    break;
+                }
+            }
+        }
+        m ^ self.negated
+    }
+}
+
+enum RxNode {
+    Empty,
+    Char(char, bool),
+    Any(bool),
+    Class(RxClass),
+    Assert(RxAssert),
+    Concat(Vec<RxNode>),
+    Alt(Vec<RxNode>),
+    Repeat {
+        node: Box<RxNode>,
+        min: u32,
+        max: Option<u32>,
+        greedy: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RxInst {
+    Char(char, bool),
+    Any(bool),
+    Class(RxClass),
+    Split(usize, usize),
+    Jmp(usize),
+    Assert(RxAssert),
+    Match,
+}
+
+#[derive(Clone, Copy)]
+struct RxFlags {
+    i: bool,
+    s: bool,
+}
+
+struct RxParser {
+    chars: Vec<char>,
+    pos: usize,
+    flags: RxFlags,
+}
+
+fn rx_digit_ranges() -> Vec<(char, char)> {
+    vec![('0', '9')]
+}
+
+fn rx_space_ranges() -> Vec<(char, char)> {
+    vec![
+        (' ', ' '),
+        ('\t', '\t'),
+        ('\n', '\n'),
+        ('\u{b}', '\u{b}'),
+        ('\u{c}', '\u{c}'),
+        ('\r', '\r'),
+    ]
+}
+
+fn rx_word_ranges() -> Vec<(char, char)> {
+    vec![('0', '9'), ('A', 'Z'), ('_', '_'), ('a', 'z')]
+}
+
+fn rx_posix_ranges(name: &str) -> Option<Vec<(char, char)>> {
+    Some(match name {
+        "alpha" => vec![('A', 'Z'), ('a', 'z')],
+        "digit" => rx_digit_ranges(),
+        "alnum" => vec![('0', '9'), ('A', 'Z'), ('a', 'z')],
+        "space" => rx_space_ranges(),
+        "upper" => vec![('A', 'Z')],
+        "lower" => vec![('a', 'z')],
+        "xdigit" => vec![('0', '9'), ('A', 'F'), ('a', 'f')],
+        "punct" => vec![('!', '/'), (':', '@'), ('[', '`'), ('{', '~')],
+        "cntrl" => vec![('\0', '\u{1f}'), ('\u{7f}', '\u{7f}')],
+        "graph" => vec![('!', '~')],
+        "print" => vec![(' ', '~')],
+        _ => return None,
+    })
+}
+
+impl RxParser {
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.pos).copied()
+    }
+
+    fn peek2(&self) -> Option<char> {
+        self.chars.get(self.pos + 1).copied()
+    }
+
+    fn bump(&mut self) -> Option<char> {
+        let c = self.peek()?;
+        self.pos += 1;
+        Some(c)
+    }
+
+    fn eat(&mut self, c: char) -> bool {
+        if self.peek() == Some(c) {
+            self.pos += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn parse_hex(&mut self, n: usize) -> Result<char, String> {
+        let mut v: u32 = 0;
+        for _ in 0..n {
+            let c = self.bump().ok_or_else(|| "Truncated hex escape".to_string())?;
+            let d = c
+                .to_digit(16)
+                .ok_or_else(|| format!("Invalid hex digit \\{c}"))?;
+            v = v * 16 + d;
+        }
+        char::from_u32(v).ok_or_else(|| "Invalid unicode codepoint".to_string())
+    }
+
+    fn parse_alt(&mut self) -> Result<RxNode, String> {
+        let mut branches = Vec::new();
+        loop {
+            branches.push(self.parse_concat()?);
+            if self.eat('|') {
+                continue;
+            }
+            break;
+        }
+        if branches.len() == 1 {
+            Ok(branches.pop().unwrap())
+        } else {
+            Ok(RxNode::Alt(branches))
+        }
+    }
+
+    fn parse_concat(&mut self) -> Result<RxNode, String> {
+        let mut nodes = Vec::new();
+        while let Some(c) = self.peek() {
+            if c == '|' || c == ')' {
+                break;
+            }
+            let mut atom = self.parse_atom()?;
+            if matches!(atom, RxNode::Assert(_)) {
+                if matches!(self.peek(), Some('*' | '+' | '?')) {
+                    return Err("Dangling meta character (repetition over assertion)".into());
+                }
+            } else if let Some(q) = self.peek() {
+                let mut quant: Option<(u32, Option<u32>)> = None;
+                match q {
+                    '*' => {
+                        self.bump();
+                        quant = Some((0, None));
+                    }
+                    '+' => {
+                        self.bump();
+                        quant = Some((1, None));
+                    }
+                    '?' => {
+                        self.bump();
+                        quant = Some((0, Some(1)));
+                    }
+                    '{' => {
+                        if let Some((mn, mx)) = self.try_brace_quantifier()? {
+                            quant = Some((mn, mx));
+                        }
+                    }
+                    _ => {}
+                }
+                if let Some((min, max)) = quant {
+                    if min > 10_000 || max.is_some_and(|m| m > 10_000) {
+                        return Err("Repetition too large".into());
+                    }
+                    let mut greedy = true;
+                    if self.peek() == Some('?') {
+                        self.bump();
+                        greedy = false;
+                    } else if self.peek() == Some('+') {
+                        self.bump();
+                    }
+                    atom = RxNode::Repeat {
+                        node: Box::new(atom),
+                        min,
+                        max,
+                        greedy,
+                    };
+                }
+            }
+            nodes.push(atom);
+        }
+        Ok(match nodes.len() {
+            0 => RxNode::Empty,
+            1 => nodes.pop().unwrap(),
+            _ => RxNode::Concat(nodes),
+        })
+    }
+
+    fn try_brace_quantifier(&mut self) -> Result<Option<(u32, Option<u32>)>, String> {
+        let save = self.pos;
+        self.bump();
+        let mut min_s = String::new();
+        while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
+            min_s.push(self.bump().unwrap());
+        }
+        if min_s.is_empty() {
+            self.pos = save;
+            return Ok(None);
+        }
+        let min: u32 = min_s.parse().map_err(|_| "Bad repetition".to_string())?;
+        if self.eat('}') {
+            return Ok(Some((min, Some(min))));
+        }
+        if !self.eat(',') {
+            self.pos = save;
+            return Ok(None);
+        }
+        let mut max_s = String::new();
+        while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
+            max_s.push(self.bump().unwrap());
+        }
+        if !self.eat('}') {
+            self.pos = save;
+            return Ok(None);
+        }
+        let max = if max_s.is_empty() {
+            None
+        } else {
+            Some(max_s.parse().map_err(|_| "Bad repetition".to_string())?)
+        };
+        if let Some(mx) = max {
+            if mx < min {
+                return Err("Illegal repetition range".into());
+            }
+        }
+        Ok(Some((min, max)))
+    }
+
+    fn apply_flags(&mut self, spec: &[char]) {
+        let mut neg = false;
+        for &c in spec {
+            match c {
+                '-' => neg = true,
+                'i' => self.flags.i = !neg,
+                's' => self.flags.s = !neg,
+                _ => {}
+            }
+        }
+    }
+
+    fn expect_group_close(&mut self) -> Result<(), String> {
+        if self.eat(')') {
+            Ok(())
+        } else {
+            Err("Unclosed group".into())
+        }
+    }
+
+    fn parse_atom(&mut self) -> Result<RxNode, String> {
+        let c = self.bump().ok_or_else(|| "Unexpected end of pattern".to_string())?;
+        match c {
+            '(' => {
+                if self.eat('?') {
+                    match self.peek() {
+                        Some(':') => {
+                            self.bump();
+                            let saved = self.flags;
+                            let node = self.parse_alt()?;
+                            self.expect_group_close()?;
+                            self.flags = saved;
+                            return Ok(node);
+                        }
+                        Some('=') | Some('!') => {
+                            return Err("Lookahead not supported".into());
+                        }
+                        Some('<') => {
+                            return Err("Lookbehind not supported".into());
+                        }
+                        Some('P') => {
+                            self.bump();
+                            if !self.eat('<') {
+                                return Err("Malformed named group".into());
+                            }
+                            while let Some(ch) = self.bump() {
+                                if ch == '>' {
+                                    break;
+                                }
+                            }
+                            let node = self.parse_alt()?;
+                            self.expect_group_close()?;
+                            return Ok(node);
+                        }
+                        _ => {
+                            let mut spec = Vec::new();
+                            while let Some(ch) = self.peek() {
+                                if ch == ':' || ch == ')' {
+                                    break;
+                                }
+                                if !ch.is_ascii_alphabetic() && ch != '-' {
+                                    return Err("Malformed group".into());
+                                }
+                                spec.push(ch);
+                                self.bump();
+                            }
+                            if self.eat(':') {
+                                let saved = self.flags;
+                                self.apply_flags(&spec);
+                                let node = self.parse_alt()?;
+                                self.expect_group_close()?;
+                                self.flags = saved;
+                                return Ok(node);
+                            }
+                            if self.eat(')') {
+                                self.apply_flags(&spec);
+                                return Ok(RxNode::Empty);
+                            }
+                            return Err("Malformed group".into());
+                        }
+                    }
+                }
+                let node = self.parse_alt()?;
+                self.expect_group_close()?;
+                Ok(node)
+            }
+            '[' => self.parse_class(),
+            '.' => Ok(RxNode::Any(self.flags.s)),
+            '^' => Ok(RxNode::Assert(RxAssert::StartText)),
+            '$' => Ok(RxNode::Assert(RxAssert::EndTextOrFinalNl)),
+            '*' | '+' | '?' => Err(format!("Dangling meta character '{c}'")),
+            ')' => Err("Unmatched closing ')'".into()),
+            '\\' => self.parse_escape(false),
+            other => Ok(RxNode::Char(other, self.flags.i)),
+        }
+    }
+
+    fn class_escape_char(&mut self) -> Result<char, String> {
+        let c = self.bump().ok_or_else(|| "Trailing backslash".to_string())?;
+        Ok(match c {
+            'n' => '\n',
+            'r' => '\r',
+            't' => '\t',
+            'f' => '\u{c}',
+            'v' => '\u{b}',
+            'a' => '\u{7}',
+            'b' => '\u{8}',
+            'x' => self.parse_hex(2)?,
+            'u' => self.parse_hex(4)?,
+            '0' => {
+                let mut v: u32 = 0;
+                while matches!(self.peek(), Some(d) if ('0'..='7').contains(&d)) {
+                    v = v * 8 + self.bump().unwrap().to_digit(8).unwrap();
+                }
+                char::from_u32(v).unwrap_or('\0')
+            }
+            _ if c.is_ascii_alphabetic() => {
+                return Err(format!("Invalid escape in class \\{c}"));
+            }
+            other => other,
+        })
+    }
+
+    fn parse_class(&mut self) -> Result<RxNode, String> {
+        let negated = self.eat('^');
+        let mut ranges = Vec::new();
+        let mut negated_sets = Vec::new();
+        let mut first = true;
+        loop {
+            let c = self.bump().ok_or_else(|| "Unclosed character class".to_string())?;
+            if c == ']' && !first {
+                break;
+            }
+            first = false;
+            if c == '[' && self.peek() == Some(':') {
+                self.bump();
+                let mut name = String::new();
+                let mut closed = false;
+                while let Some(ch) = self.bump() {
+                    if ch == ':' {
+                        if self.eat(']') {
+                            closed = true;
+                        }
+                        break;
+                    }
+                    name.push(ch);
+                }
+                if !closed {
+                    return Err("Unclosed POSIX character class".into());
+                }
+                let neg_posix = name.starts_with('^');
+                let key = if neg_posix { &name[1..] } else { &name[..] };
+                let pr = rx_posix_ranges(key).ok_or_else(|| "Unknown POSIX class".to_string())?;
+                if neg_posix {
+                    negated_sets.push(pr);
+                } else {
+                    ranges.extend(pr);
+                }
+                continue;
+            }
+            let lo: char = if c == '\\' {
+                match self.peek() {
+                    Some('d') => {
+                        self.bump();
+                        ranges.extend(rx_digit_ranges());
+                        continue;
+                    }
+                    Some('D') => {
+                        self.bump();
+                        negated_sets.push(rx_digit_ranges());
+                        continue;
+                    }
+                    Some('s') => {
+                        self.bump();
+                        ranges.extend(rx_space_ranges());
+                        continue;
+                    }
+                    Some('S') => {
+                        self.bump();
+                        negated_sets.push(rx_space_ranges());
+                        continue;
+                    }
+                    Some('w') => {
+                        self.bump();
+                        ranges.extend(rx_word_ranges());
+                        continue;
+                    }
+                    Some('W') => {
+                        self.bump();
+                        negated_sets.push(rx_word_ranges());
+                        continue;
+                    }
+                    _ => self.class_escape_char()?,
+                }
+            } else {
+                c
+            };
+            if self.peek() == Some('-') && !matches!(self.peek2(), None | Some(']')) {
+                self.bump();
+                let hi = if self.peek() == Some('\\') {
+                    self.bump();
+                    self.class_escape_char()?
+                } else {
+                    self.bump().ok_or_else(|| "Unclosed character class".to_string())?
+                };
+                if hi < lo {
+                    return Err("Illegal character range".into());
+                }
+                ranges.push((lo, hi));
+            } else {
+                ranges.push((lo, lo));
+            }
+        }
+        Ok(RxNode::Class(RxClass {
+            ranges,
+            negated_sets,
+            negated,
+            ci: self.flags.i,
+        }))
+    }
+
+    fn parse_escape(&mut self, _in_class: bool) -> Result<RxNode, String> {
+        let c = self.bump().ok_or_else(|| "Trailing backslash".to_string())?;
+        let class_node = |ranges: Vec<(char, char)>, negated: bool| {
+            RxNode::Class(RxClass {
+                ranges,
+                negated_sets: Vec::new(),
+                negated,
+                ci: self.flags.i,
+            })
+        };
+        Ok(match c {
+            'd' => class_node(rx_digit_ranges(), false),
+            'D' => class_node(rx_digit_ranges(), true),
+            's' => class_node(rx_space_ranges(), false),
+            'S' => class_node(rx_space_ranges(), true),
+            'w' => class_node(rx_word_ranges(), false),
+            'W' => class_node(rx_word_ranges(), true),
+            'b' => RxNode::Assert(RxAssert::WordBoundary),
+            'B' => RxNode::Assert(RxAssert::NotWordBoundary),
+            'A' => RxNode::Assert(RxAssert::StartText),
+            'z' => RxNode::Assert(RxAssert::EndText),
+            'Z' => RxNode::Assert(RxAssert::EndTextOrFinalNl),
+            'G' => RxNode::Assert(RxAssert::StartText),
+            'n' => RxNode::Char('\n', self.flags.i),
+            'r' => RxNode::Char('\r', self.flags.i),
+            't' => RxNode::Char('\t', self.flags.i),
+            'f' => RxNode::Char('\u{c}', self.flags.i),
+            'v' => RxNode::Char('\u{b}', self.flags.i),
+            'a' => RxNode::Char('\u{7}', self.flags.i),
+            'e' => RxNode::Char('\u{1b}', self.flags.i),
+            'x' => RxNode::Char(self.parse_hex(2)?, self.flags.i),
+            'u' => RxNode::Char(self.parse_hex(4)?, self.flags.i),
+            'Q' => {
+                let mut lit = Vec::new();
+                while let Some(ch) = self.bump() {
+                    if ch == '\\' && self.peek() == Some('E') {
+                        self.bump();
+                        break;
+                    }
+                    lit.push(RxNode::Char(ch, self.flags.i));
+                }
+                RxNode::Concat(lit)
+            }
+            'p' | 'P' => return Err("Unicode category not supported".into()),
+            '1'..='9' => return Err("Backreference not supported".into()),
+            '0' => {
+                let mut v: u32 = 0;
+                while matches!(self.peek(), Some(d) if ('0'..='7').contains(&d)) {
+                    v = v * 8 + self.bump().unwrap().to_digit(8).unwrap();
+                }
+                RxNode::Char(char::from_u32(v).unwrap_or('\0'), self.flags.i)
+            }
+            _ if c.is_ascii_alphanumeric() => {
+                return Err(format!("Invalid escape \\{c}"));
+            }
+            other => RxNode::Char(other, self.flags.i),
+        })
+    }
+}
+
+fn rx_emit(node: &RxNode, prog: &mut Vec<RxInst>) -> Result<(), String> {
+    if prog.len() > 100_000 {
+        return Err("Compiled pattern too large".into());
+    }
+    match node {
+        RxNode::Empty => Ok(()),
+        RxNode::Char(c, ci) => {
+            prog.push(RxInst::Char(*c, *ci));
+            Ok(())
+        }
+        RxNode::Any(dotall) => {
+            prog.push(RxInst::Any(*dotall));
+            Ok(())
+        }
+        RxNode::Class(cls) => {
+            prog.push(RxInst::Class(cls.clone()));
+            Ok(())
+        }
+        RxNode::Assert(a) => {
+            prog.push(RxInst::Assert(*a));
+            Ok(())
+        }
+        RxNode::Concat(nodes) => {
+            for n in nodes {
+                rx_emit(n, prog)?;
+            }
+            Ok(())
+        }
+        RxNode::Alt(branches) => {
+            let mut jumps = Vec::new();
+            for (i, branch) in branches.iter().enumerate() {
+                if i + 1 < branches.len() {
+                    let split_pos = prog.len();
+                    prog.push(RxInst::Split(0, 0));
+                    rx_emit(branch, prog)?;
+                    let jmp_pos = prog.len();
+                    prog.push(RxInst::Jmp(0));
+                    jumps.push(jmp_pos);
+                    let next_start = prog.len();
+                    prog[split_pos] = RxInst::Split(split_pos + 1, next_start);
+                } else {
+                    rx_emit(branch, prog)?;
+                }
+            }
+            let end = prog.len();
+            for j in jumps {
+                prog[j] = RxInst::Jmp(end);
+            }
+            Ok(())
+        }
+        RxNode::Repeat {
+            node,
+            min,
+            max,
+            greedy,
+        } => {
+            for _ in 0..*min {
+                rx_emit(node, prog)?;
+            }
+            match max {
+                None => {
+                    let split_pos = prog.len();
+                    prog.push(RxInst::Split(0, 0));
+                    let body_start = prog.len();
+                    rx_emit(node, prog)?;
+                    prog.push(RxInst::Jmp(split_pos));
+                    let next = prog.len();
+                    prog[split_pos] = if *greedy {
+                        RxInst::Split(body_start, next)
+                    } else {
+                        RxInst::Split(next, body_start)
+                    };
+                }
+                Some(mx) => {
+                    for _ in *min..*mx {
+                        let split_pos = prog.len();
+                        prog.push(RxInst::Split(0, 0));
+                        let body_start = prog.len();
+                        rx_emit(node, prog)?;
+                        let next = prog.len();
+                        prog[split_pos] = if *greedy {
+                            RxInst::Split(body_start, next)
+                        } else {
+                            RxInst::Split(next, body_start)
+                        };
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RxProg {
+    pub prog: Vec<RxInst>,
+}
+
+impl RxProg {
+    fn compile(pattern: &str) -> Result<RxProg, String> {
+        let mut parser = RxParser {
+            chars: pattern.chars().collect(),
+            pos: 0,
+            flags: RxFlags { i: false, s: false },
+        };
+        let node = parser.parse_alt()?;
+        if parser.pos != parser.chars.len() {
+            return Err("Unmatched closing ')'".into());
+        }
+        let mut prog = Vec::new();
+        rx_emit(&node, &mut prog)?;
+        prog.push(RxInst::Match);
+        Ok(RxProg { prog })
+    }
+}
+
+fn rx_is_word(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+fn rx_assert_holds(kind: RxAssert, pos: usize, text: &[char]) -> bool {
+    match kind {
+        RxAssert::StartText => pos == 0,
+        RxAssert::EndText => pos == text.len(),
+        RxAssert::EndTextOrFinalNl => {
+            pos == text.len()
+                || (pos + 1 == text.len() && text[pos] == '\n')
+                || (pos + 2 == text.len() && text[pos] == '\r' && text[pos + 1] == '\n')
+        }
+        RxAssert::WordBoundary | RxAssert::NotWordBoundary => {
+            let before = pos > 0 && rx_is_word(text[pos - 1]);
+            let after = pos < text.len() && rx_is_word(text[pos]);
+            let b = before != after;
+            if kind == RxAssert::WordBoundary { b } else { !b }
+        }
+    }
+}
+
+fn rx_add(
+    list: &mut Vec<usize>,
+    visited: &mut [u32],
+    gen: u32,
+    prog: &[RxInst],
+    pc: usize,
+    text: &[char],
+    pos: usize,
+) {
+    if pc >= prog.len() || visited[pc] == gen {
+        return;
+    }
+    visited[pc] = gen;
+    match prog[pc] {
+        RxInst::Jmp(x) => rx_add(list, visited, gen, prog, x, text, pos),
+        RxInst::Split(a, b) => {
+            rx_add(list, visited, gen, prog, a, text, pos);
+            rx_add(list, visited, gen, prog, b, text, pos);
+        }
+        RxInst::Assert(kind) => {
+            if rx_assert_holds(kind, pos, text) {
+                rx_add(list, visited, gen, prog, pc + 1, text, pos);
+            }
+        }
+        _ => list.push(pc),
+    }
+}
+
+fn rx_char_eq(a: char, b: char, ci: bool) -> bool {
+    a == b || (ci && a.to_lowercase().eq(b.to_lowercase()))
+}
+
+fn rx_anchored(prog: &[RxInst], text: &[char], start: usize) -> Option<usize> {
+    let mut visited = vec![0u32; prog.len()];
+    let mut gen = 1u32;
+    let mut clist: Vec<usize> = Vec::new();
+    rx_add(&mut clist, &mut visited, gen, prog, 0, text, start);
+    let mut matched: Option<usize> = None;
+    let mut pos = start;
+    loop {
+        if clist.is_empty() {
+            break;
+        }
+        gen += 1;
+        let mut nlist: Vec<usize> = Vec::new();
+        for &pc in &clist {
+            match &prog[pc] {
+                RxInst::Match => {
+                    matched = Some(pos);
+                    break;
+                }
+                RxInst::Char(c, ci) => {
+                    if pos < text.len() && rx_char_eq(text[pos], *c, *ci) {
+                        rx_add(&mut nlist, &mut visited, gen, prog, pc + 1, text, pos + 1);
+                    }
+                }
+                RxInst::Any(dotall) => {
+                    if pos < text.len()
+                        && (*dotall
+                            || !matches!(text[pos], '\n' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}'))
+                    {
+                        rx_add(&mut nlist, &mut visited, gen, prog, pc + 1, text, pos + 1);
+                    }
+                }
+                RxInst::Class(cls) if pos < text.len() && cls.contains(text[pos]) => {
+                    rx_add(&mut nlist, &mut visited, gen, prog, pc + 1, text, pos + 1);
+                }
+                _ => {}
+            }
+        }
+        if pos >= text.len() {
+            break;
+        }
+        clist = nlist;
+        pos += 1;
+    }
+    matched
+}
+
+fn rx_find_from(text: &[char], prog: &[RxInst], from: usize) -> Option<(usize, usize)> {
+    let mut s = from;
+    while s <= text.len() {
+        if let Some(e) = rx_anchored(prog, text, s) {
+            return Some((s, e));
+        }
+        s += 1;
+    }
+    None
+}
+
+enum RxReplaceErr {
+    IndexOutOfBounds,
+    IllegalArgument,
+}
+
+/// Expand a `replaceAll` replacement against one match: `$$` is a
+/// literal `$`, `$0` is the whole match; there are no capturing
+/// groups in this engine.
+fn rx_expand_repl(
+    out: &mut String,
+    repl: &str,
+    matched: &[char],
+) -> Result<(), RxReplaceErr> {
+    let mut it = repl.chars().peekable();
+    while let Some(c) = it.next() {
+        if c != '$' {
+            out.push(c);
+            continue;
+        }
+        match it.next() {
+            Some('$') => out.push('$'),
+            Some('0') => out.extend(matched.iter()),
+            Some(ch) if ch.is_ascii_digit() => {
+                return Err(RxReplaceErr::IndexOutOfBounds);
+            }
+            Some(_) => return Err(RxReplaceErr::IllegalArgument),
+            None => return Err(RxReplaceErr::IllegalArgument),
+        }
+    }
+    Ok(())
+}
+
+fn rx_replace_all(
+    text: &[char],
+    prog: &[RxInst],
+    repl: &str,
+) -> Result<String, RxReplaceErr> {
+    let mut out = String::new();
+    let mut last = 0usize;
+    let mut search = 0usize;
+    while search <= text.len() {
+        let Some((s, e)) = rx_find_from(text, prog, search) else {
+            break;
+        };
+        out.extend(text[last..s].iter());
+        rx_expand_repl(&mut out, repl, &text[s..e])?;
+        last = e;
+        if e == s {
+            if s >= text.len() {
+                break;
+            }
+            search = s + 1;
+        } else {
+            search = e;
+        }
+    }
+    out.extend(text[last..].iter());
+    Ok(out)
+}
+
+/// True when some NFA path consumes the entire input (subset
+/// simulation without the greedy match cut used by `rx_anchored`).
+fn rx_matches_full(text: &[char], prog: &[RxInst]) -> bool {
+    let mut visited = vec![0u32; prog.len()];
+    let mut gen = 1u32;
+    let mut clist: Vec<usize> = Vec::new();
+    rx_add(&mut clist, &mut visited, gen, prog, 0, text, 0);
+    let mut pos = 0usize;
+    loop {
+        if pos == text.len() {
+            return clist.iter().any(|&pc| matches!(prog[pc], RxInst::Match));
+        }
+        if clist.is_empty() {
+            return false;
+        }
+        gen += 1;
+        let mut nlist: Vec<usize> = Vec::new();
+        for &pc in &clist {
+            match &prog[pc] {
+                RxInst::Char(c, ci) => {
+                    if rx_char_eq(text[pos], *c, *ci) {
+                        rx_add(&mut nlist, &mut visited, gen, prog, pc + 1, text, pos + 1);
+                    }
+                }
+                RxInst::Any(dotall) => {
+                    if *dotall
+                        || !matches!(text[pos], '\n' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}')
+                    {
+                        rx_add(&mut nlist, &mut visited, gen, prog, pc + 1, text, pos + 1);
+                    }
+                }
+                RxInst::Class(cls) if cls.contains(text[pos]) => {
+                    rx_add(&mut nlist, &mut visited, gen, prog, pc + 1, text, pos + 1);
+                }
+                _ => {}
+            }
+        }
+        clist = nlist;
+        pos += 1;
+    }
+}
+
+fn rx_split(text: &[char], prog: &RxProg, limit: i32) -> Vec<String> {
+    if limit == 1 {
+        return vec![text.iter().collect()];
+    }
+    let mut pieces: Vec<String> = Vec::new();
+    let mut last = 0usize;
+    let mut search = 0usize;
+    let mut prev_end: Option<usize> = None;
+    let mut matched_any = false;
+    while search <= text.len() {
+        let Some((s, e)) = rx_find_from(text, &prog.prog, search) else {
+            break;
+        };
+        if s == 0 && e == 0 && last == 0 && pieces.is_empty() && prev_end.is_none() {
+            prev_end = Some(0);
+            search = 1;
+            continue;
+        }
+        if s == e && prev_end == Some(s) {
+            if s >= text.len() {
+                break;
+            }
+            search = s + 1;
+            continue;
+        }
+        if limit > 0 && pieces.len() >= limit as usize - 1 {
+            break;
+        }
+        pieces.push(text[last..s].iter().collect());
+        matched_any = true;
+        prev_end = Some(e);
+        last = e;
+        search = e;
+    }
+    pieces.push(text[last..].iter().collect());
+    if limit == 0 && matched_any {
+        while matches!(pieces.last(), Some(p) if p.is_empty()) {
+            pieces.pop();
+        }
+    }
+    pieces
+}
+
+fn crc32_update(mut crc: u32, data: &[u8]) -> u32 {
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    crc
+}
+
+struct BitReader<'a> {
+    data: &'a [u8],
+    pos: usize,
+    bit: u32,
+    avail: u32,
+}
+
+impl<'a> BitReader<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        BitReader {
+            data,
+            pos: 0,
+            bit: 0,
+            avail: 0,
+        }
+    }
+
+    fn bits(&mut self, n: u32) -> Result<u32, VmError> {
+        let mut v = 0u32;
+        let mut shift = 0u32;
+        while shift < n {
+            if self.avail == 0 {
+                if self.pos >= self.data.len() {
+                    return Err(VmError::Io("invalid deflate stream".into()));
+                }
+                self.bit = self.data[self.pos] as u32;
+                self.pos += 1;
+                self.avail = 8;
+            }
+            let take = (n - shift).min(self.avail);
+            let mask = (1u32 << take) - 1;
+            v |= (self.bit & mask) << shift;
+            self.bit >>= take;
+            self.avail -= take;
+            shift += take;
+        }
+        Ok(v)
+    }
+
+    fn align_byte(&mut self) {
+        self.avail = 0;
+    }
+}
+
+struct Huffman {
+    counts: [u16; 16],
+    symbols: Vec<u16>,
+}
+
+fn huffman_build(lengths: &[u8]) -> Huffman {
+    let mut counts = [0u16; 16];
+    for &l in lengths {
+        counts[l as usize] += 1;
+    }
+    counts[0] = 0;
+    let mut offs = [0u16; 16];
+    for i in 1..16 {
+        offs[i] = offs[i - 1] + counts[i - 1];
+    }
+    let total: usize = lengths.iter().filter(|&&l| l > 0).count();
+    let mut symbols = vec![0u16; total];
+    for (sym, &l) in lengths.iter().enumerate() {
+        if l != 0 {
+            symbols[offs[l as usize] as usize] = sym as u16;
+            offs[l as usize] += 1;
+        }
+    }
+    Huffman { counts, symbols }
+}
+
+fn huffman_decode(r: &mut BitReader, h: &Huffman) -> Result<u16, VmError> {
+    let mut code: i32 = 0;
+    let mut first: i32 = 0;
+    let mut index: i32 = 0;
+    for len in 1..16 {
+        code |= r.bits(1)? as i32;
+        let count = h.counts[len] as i32;
+        if code - first < count {
+            return Ok(h.symbols[(index + (code - first)) as usize]);
+        }
+        index += count;
+        first = (first + count) << 1;
+        code <<= 1;
+    }
+    Err(VmError::Io("invalid deflate stream".into()))
+}
+
+struct BitWriter {
+    out: Vec<u8>,
+    buf: u32,
+    cnt: u32,
+}
+
+impl BitWriter {
+    fn new() -> Self {
+        BitWriter { out: Vec::new(), buf: 0, cnt: 0 }
+    }
+    fn bits(&mut self, value: u32, len: u32) {
+        self.buf |= value << self.cnt;
+        self.cnt += len;
+        while self.cnt >= 8 {
+            self.out.push((self.buf & 0xff) as u8);
+            self.buf >>= 8;
+            self.cnt -= 8;
+        }
+    }
+    /// Huffman codes are packed starting with their most-significant
+    /// bit, so the code bits must be reversed before the LSB-first write.
+    fn code(&mut self, code: u32, len: u32) {
+        let mut rev: u32 = 0;
+        for i in 0..len {
+            rev = (rev << 1) | ((code >> i) & 1);
+        }
+        self.bits(rev, len);
+    }
+    fn finish(mut self) -> Vec<u8> {
+        if self.cnt > 0 {
+            self.out.push((self.buf & 0xff) as u8);
+        }
+        self.out
+    }
+}
+
+/// RFC 1951 fixed-Huffman compression: one final block (BTYPE=01),
+/// greedy LZ77 with a 3-byte hash table over a 32 KiB window.
+fn deflate_fixed(data: &[u8]) -> Vec<u8> {
+    const LEN_BASE: [u16; 29] = [
+        3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99,
+        115, 131, 163, 195, 227, 258,
+    ];
+    const LEN_EXTRA: [u32; 29] = [
+        0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+    ];
+    const DIST_BASE: [u16; 30] = [
+        1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025,
+        1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+    ];
+    const DIST_EXTRA: [u32; 30] = [
+        0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12,
+        12, 13, 13,
+    ];
+    fn litlen_code(sym: u32) -> (u32, u32) {
+        match sym {
+            0..=143 => (0x30 + sym, 8),
+            144..=255 => (0x190 + (sym - 144), 9),
+            256..=279 => (sym - 256, 7),
+            _ => (0xC0 + (sym - 280), 8),
+        }
+    }
+    fn hash3(data: &[u8], i: usize) -> usize {
+        (((data[i] as usize) << 10) ^ ((data[i + 1] as usize) << 5) ^ data[i + 2] as usize) & 32767
+    }
+    let mut w = BitWriter::new();
+    w.bits(1, 1); // BFINAL
+    w.bits(1, 2); // BTYPE = fixed Huffman
+    let mut table: Vec<i32> = vec![-1; 32768];
+    let mut i: usize = 0;
+    while i < data.len() {
+        let mut best_len: usize = 0;
+        let mut best_dist: usize = 0;
+        if i + 2 < data.len() {
+            let h = hash3(data, i);
+            let cand = table[h];
+            table[h] = i as i32;
+            if cand >= 0 {
+                let c = cand as usize;
+                let dist = i - c;
+                if dist <= 32768 && dist > 0 {
+                    let max = (data.len() - i).min(258);
+                    let mut l: usize = 0;
+                    while l < max && data[c + l] == data[i + l] {
+                        l += 1;
+                    }
+                    if l >= 3 {
+                        best_len = l;
+                        best_dist = dist;
+                    }
+                }
+            }
+        }
+        if best_len >= 3 {
+            let len = best_len;
+            let mut li: usize = 28;
+            while (LEN_BASE[li] as usize) > len {
+                li -= 1;
+            }
+            let (code, clen) = litlen_code(257 + li as u32);
+            w.code(code, clen);
+            if LEN_EXTRA[li] > 0 {
+                w.bits((len as u32) - (LEN_BASE[li] as u32), LEN_EXTRA[li]);
+            }
+            let mut di: usize = 29;
+            while (DIST_BASE[di] as usize) > best_dist {
+                di -= 1;
+            }
+            w.code(di as u32, 5);
+            if DIST_EXTRA[di] > 0 {
+                w.bits((best_dist as u32) - (DIST_BASE[di] as u32), DIST_EXTRA[di]);
+            }
+            // Index every position covered by the match for later reuse.
+            let end = (i + len).min(data.len());
+            let mut j = i + 1;
+            while j + 2 < end && j + 2 < data.len() {
+                let h = hash3(data, j);
+                table[h] = j as i32;
+                j += 1;
+            }
+            i += len;
+        } else {
+            let (code, clen) = litlen_code(data[i] as u32);
+            w.code(code, clen);
+            i += 1;
+        }
+    }
+    let (code, clen) = litlen_code(256);
+    w.code(code, clen);
+    w.finish()
+}
+
+/// Minimal RFC 1951 inflate (stored, fixed and dynamic Huffman blocks),
+/// enough for ZIP entries produced by standard tools.
+fn inflate(data: &[u8]) -> Result<Vec<u8>, VmError> {
+    const LEN_BASE: [u16; 29] = [
+        3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99,
+        115, 131, 163, 195, 227, 258,
+    ];
+    const LEN_EXTRA: [u32; 29] = [
+        0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+    ];
+    const DIST_BASE: [u16; 30] = [
+        1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025,
+        1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+    ];
+    const DIST_EXTRA: [u32; 30] = [
+        0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12,
+        12, 13, 13,
+    ];
+    let invalid = || VmError::Io("invalid deflate stream".into());
+    let mut r = BitReader::new(data);
+    let mut out: Vec<u8> = Vec::new();
+    loop {
+        let bfinal = r.bits(1)?;
+        let btype = r.bits(2)?;
+        match btype {
+            0 => {
+                r.align_byte();
+                let len = r.bits(8)? | (r.bits(8)? << 8);
+                let nlen = r.bits(8)? | (r.bits(8)? << 8);
+                if len ^ 0xFFFF != nlen {
+                    return Err(invalid());
+                }
+                for _ in 0..len {
+                    out.push(r.bits(8)? as u8);
+                }
+            }
+            1 | 2 => {
+                let (lit_h, dist_h) = if btype == 1 {
+                    let mut lit_len = [0u8; 288];
+                    for (i, slot) in lit_len.iter_mut().enumerate() {
+                        *slot = match i {
+                            0..=143 => 8,
+                            144..=255 => 9,
+                            256..=279 => 7,
+                            _ => 8,
+                        };
+                    }
+                    (huffman_build(&lit_len), huffman_build(&[5u8; 30]))
+                } else {
+                    let hlit = r.bits(5)? as usize + 257;
+                    let hdist = r.bits(5)? as usize + 1;
+                    let hclen = r.bits(4)? as usize + 4;
+                    const ORDER: [usize; 19] = [
+                        16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
+                    ];
+                    let mut code_len = [0u8; 19];
+                    for i in 0..hclen {
+                        code_len[ORDER[i]] = r.bits(3)? as u8;
+                    }
+                    let code_h = huffman_build(&code_len);
+                    let mut lengths = vec![0u8; hlit + hdist];
+                    let mut i = 0usize;
+                    while i < lengths.len() {
+                        let sym = huffman_decode(&mut r, &code_h)?;
+                        match sym {
+                            0..=15 => {
+                                lengths[i] = sym as u8;
+                                i += 1;
+                            }
+                            16 => {
+                                if i == 0 {
+                                    return Err(invalid());
+                                }
+                                let prev = lengths[i - 1];
+                                let rep = 3 + r.bits(2)? as usize;
+                                if i + rep > lengths.len() {
+                                    return Err(invalid());
+                                }
+                                for _ in 0..rep {
+                                    lengths[i] = prev;
+                                    i += 1;
+                                }
+                            }
+                            17 => {
+                                let rep = 3 + r.bits(3)? as usize;
+                                if i + rep > lengths.len() {
+                                    return Err(invalid());
+                                }
+                                i += rep;
+                            }
+                            18 => {
+                                let rep = 11 + r.bits(7)? as usize;
+                                if i + rep > lengths.len() {
+                                    return Err(invalid());
+                                }
+                                i += rep;
+                            }
+                            _ => return Err(invalid()),
+                        }
+                    }
+                    (
+                        huffman_build(&lengths[..hlit]),
+                        huffman_build(&lengths[hlit..]),
+                    )
+                };
+                loop {
+                    let sym = huffman_decode(&mut r, &lit_h)?;
+                    match sym {
+                        0..=255 => out.push(sym as u8),
+                        256 => break,
+                        257..=285 => {
+                            let li = (sym - 257) as usize;
+                            let len =
+                                LEN_BASE[li] as usize + r.bits(LEN_EXTRA[li])? as usize;
+                            let dsym = huffman_decode(&mut r, &dist_h)? as usize;
+                            if dsym >= 30 {
+                                return Err(invalid());
+                            }
+                            let dist = DIST_BASE[dsym] as usize
+                                + r.bits(DIST_EXTRA[dsym])? as usize;
+                            if dist == 0 || dist > out.len() {
+                                return Err(invalid());
+                            }
+                            let start = out.len() - dist;
+                            for k in 0..len {
+                                let b = out[start + k];
+                                out.push(b);
+                            }
+                        }
+                        _ => return Err(invalid()),
+                    }
+                }
+            }
+            _ => return Err(invalid()),
+        }
+        if bfinal == 1 {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+fn u16le(data: &[u8], off: usize) -> Option<u16> {
+    data.get(off..off + 2)
+        .map(|s| u16::from_le_bytes([s[0], s[1]]))
+}
+
+fn u32le(data: &[u8], off: usize) -> Option<u32> {
+    data.get(off..off + 4)
+        .map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+/// Parse a ZIP archive through its End Of Central Directory record,
+/// retaining each entry's compressed bytes for lazy decompression.
+fn zip_parse(data: &[u8]) -> Result<Vec<ZipRawEntry>, VmError> {
+    let invalid = || VmError::Io("invalid zip archive".into());
+    if data.len() < 22 {
+        return Err(invalid());
+    }
+    let scan_start = data.len().saturating_sub(22 + 65536);
+    let mut eocd: Option<usize> = None;
+    let mut i = data.len() - 22;
+    loop {
+        if u32le(data, i) == Some(0x0605_4B50) {
+            eocd = Some(i);
+            break;
+        }
+        if i == scan_start {
+            break;
+        }
+        i -= 1;
+    }
+    let eocd = eocd.ok_or_else(invalid)?;
+    let total = u16le(data, eocd + 10).ok_or_else(invalid)? as usize;
+    let mut off = u32le(data, eocd + 16).ok_or_else(invalid)? as usize;
+    let mut entries = Vec::new();
+    for _ in 0..total {
+        if u32le(data, off) != Some(0x0201_4B50) {
+            return Err(invalid());
+        }
+        let method = u16le(data, off + 10).ok_or_else(invalid)?;
+        let crc = u32le(data, off + 16).ok_or_else(invalid)?;
+        let comp_size = u32le(data, off + 20).ok_or_else(invalid)? as usize;
+        let name_len = u16le(data, off + 28).ok_or_else(invalid)? as usize;
+        let extra_len = u16le(data, off + 30).ok_or_else(invalid)? as usize;
+        let comment_len = u16le(data, off + 32).ok_or_else(invalid)? as usize;
+        let local_off = u32le(data, off + 42).ok_or_else(invalid)? as usize;
+        let name_bytes = data
+            .get(off + 46..off + 46 + name_len)
+            .ok_or_else(invalid)?;
+        let name = String::from_utf8_lossy(name_bytes).into_owned();
+        if u32le(data, local_off) != Some(0x0403_4B50) {
+            return Err(invalid());
+        }
+        let lname = u16le(data, local_off + 26).ok_or_else(invalid)? as usize;
+        let lextra = u16le(data, local_off + 28).ok_or_else(invalid)? as usize;
+        let data_start = local_off + 30 + lname + lextra;
+        let comp = data
+            .get(data_start..data_start + comp_size)
+            .ok_or_else(invalid)?
+            .to_vec();
+        entries.push(ZipRawEntry {
+            name,
+            method,
+            crc,
+            comp,
+        });
+        off += 46 + name_len + extra_len + comment_len;
+    }
+    Ok(entries)
+}
+
+fn zip_decompress(entry: &ZipRawEntry) -> Result<Vec<u8>, VmError> {
+    match entry.method {
+        0 => Ok(entry.comp.clone()),
+        8 => inflate(&entry.comp),
+        m => Err(VmError::Io(format!(
+            "unsupported zip compression method {m}"
+        ))),
+    }
+}
+
+fn wide_double_arg(args: &[u32], idx: usize) -> f64 {
+    f64::from_bits(wide_arg(args, idx) as u64)
+}
+
+/// Approximate `Float.toString` / `Double.toString`: Java uses plain
+/// notation in [1e-3, 1e7) and scientific notation outside it, always
+/// with a fractional part (`1.0`, `1.0E7`).
+fn java_f64_to_string(x: f64) -> String {
+    if x.is_nan() {
+        return "NaN".into();
+    }
+    if x.is_infinite() {
+        return if x > 0.0 { "Infinity".into() } else { "-Infinity".into() };
+    }
+    let ax = x.abs();
+    if ax != 0.0 && (ax >= 1e7 || ax < 1e-3) {
+        let s = format!("{x:e}");
+        let (mant, exp) = s.split_once('e').unwrap();
+        let mant = if mant.contains('.') {
+            mant.to_string()
+        } else {
+            format!("{mant}.0")
+        };
+        format!("{mant}E{exp}")
+    } else {
+        let s = format!("{x}");
+        if s.contains('.') || s.contains('e') {
+            s
+        } else {
+            format!("{s}.0")
+        }
+    }
+}
+
+fn java_f32_to_string(x: f32) -> String {
+    if x.is_nan() {
+        return "NaN".into();
+    }
+    if x.is_infinite() {
+        return if x > 0.0 { "Infinity".into() } else { "-Infinity".into() };
+    }
+    let ax = x.abs();
+    if ax != 0.0 && (ax >= 1e7f32 || ax < 1e-3f32) {
+        let s = format!("{x:e}");
+        let (mant, exp) = s.split_once('e').unwrap();
+        let mant = if mant.contains('.') {
+            mant.to_string()
+        } else {
+            format!("{mant}.0")
+        };
+        format!("{mant}E{exp}")
+    } else {
+        let s = format!("{x}");
+        if s.contains('.') || s.contains('e') {
+            s
+        } else {
+            format!("{s}.0")
+        }
+    }
+}
+
+/// Java `Math.min(float,float)`: NaN propagates; -0.0 is less than 0.0.
+fn java_min_f32(a: f32, b: f32) -> f32 {
+    if a.is_nan() || b.is_nan() {
+        f32::NAN
+    } else if a < b || (a == b && a.is_sign_negative()) {
+        a
+    } else {
+        b
+    }
+}
+
+fn java_max_f32(a: f32, b: f32) -> f32 {
+    if a.is_nan() || b.is_nan() {
+        f32::NAN
+    } else if a > b || (a == b && !a.is_sign_negative()) {
+        a
+    } else {
+        b
+    }
+}
+
+fn java_min_f64(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else if a < b || (a == b && a.is_sign_negative()) {
+        a
+    } else {
+        b
+    }
+}
+
+fn java_max_f64(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else if a > b || (a == b && !a.is_sign_negative()) {
+        a
+    } else {
+        b
+    }
+}
+
+fn store_outcome(frame: &mut Frame, outcome: &Outcome) {
+    match outcome {
+        Outcome::ReturnVoid => {
+            frame.result = 0;
+            frame.result_wide = 0;
+        }
+        Outcome::ReturnInt(v) => frame.result = *v as u32,
+        Outcome::ReturnWide(v) => frame.result_wide = *v as u64,
+        Outcome::ReturnObject(h) => frame.result = *h,
+    }
+}
+
+fn eval_int_binop(base: u8, lhs: i32, rhs: i32) -> Result<i32, VmError> {
+    Ok(match base {
+        0x90 => lhs.wrapping_add(rhs),
+        0x91 => lhs.wrapping_sub(rhs),
+        0x92 => lhs.wrapping_mul(rhs),
+        0x93 => {
+            if rhs == 0 {
+                return Err(VmError::Arithmetic("/ by zero"));
+            }
+            lhs.wrapping_div(rhs)
+        }
+        0x94 => {
+            if rhs == 0 {
+                return Err(VmError::Arithmetic("/ by zero"));
+            }
+            lhs.wrapping_rem(rhs)
+        }
+        0x95 => lhs & rhs,
+        0x96 => lhs | rhs,
+        0x97 => lhs ^ rhs,
+        0x98 => lhs.wrapping_shl((rhs & 31) as u32),
+        0x99 => lhs.wrapping_shr((rhs & 31) as u32),
+        0x9a => ((lhs as u32).wrapping_shr((rhs & 31) as u32)) as i32,
+        _ => unreachable!("not an int binop base {base:#x}"),
+    })
+}
+
+fn eval_long_binop(base: u8, lhs: i64, rhs: i64) -> Result<i64, VmError> {
+    Ok(match base {
+        0x9b => lhs.wrapping_add(rhs),
+        0x9c => lhs.wrapping_sub(rhs),
+        0x9d => lhs.wrapping_mul(rhs),
+        0x9e => {
+            if rhs == 0 {
+                return Err(VmError::Arithmetic("/ by zero"));
+            }
+            lhs.wrapping_div(rhs)
+        }
+        0x9f => {
+            if rhs == 0 {
+                return Err(VmError::Arithmetic("/ by zero"));
+            }
+            lhs.wrapping_rem(rhs)
+        }
+        0xa0 => lhs & rhs,
+        0xa1 => lhs | rhs,
+        0xa2 => lhs ^ rhs,
+        0xa3 => lhs.wrapping_shl((rhs & 63) as u32),
+        0xa4 => lhs.wrapping_shr((rhs & 63) as u32),
+        0xa5 => ((lhs as u64).wrapping_shr((rhs & 63) as u32)) as i64,
+        _ => unreachable!("not a long binop base {base:#x}"),
+    })
+}
+
+fn eval_float_binop(base: u8, lhs: f32, rhs: f32) -> f32 {
+    match base {
+        0xa6 => lhs + rhs,
+        0xa7 => lhs - rhs,
+        0xa8 => lhs * rhs,
+        0xa9 => lhs / rhs,
+        0xaa => lhs % rhs,
+        _ => unreachable!("not a float binop base {base:#x}"),
+    }
+}
+
+fn eval_double_binop(base: u8, lhs: f64, rhs: f64) -> f64 {
+    match base {
+        0xab => lhs + rhs,
+        0xac => lhs - rhs,
+        0xad => lhs * rhs,
+        0xae => lhs / rhs,
+        0xaf => lhs % rhs,
+        _ => unreachable!("not a double binop base {base:#x}"),
+    }
+}
+
+/// Java compare semantics: NaN handling depends on cmpg (NaN counts as
+/// greater than everything, result +1) vs cmpl (result -1).
+fn cmp_floats(lhs: f32, rhs: f32, nan_greater: bool) -> i32 {
+    if lhs.is_nan() || rhs.is_nan() {
+        if nan_greater { 1 } else { -1 }
+    } else if lhs < rhs {
+        -1
+    } else if lhs > rhs {
+        1
+    } else {
+        0
+    }
+}
+
+fn cmp_doubles(lhs: f64, rhs: f64, nan_greater: bool) -> i32 {
+    if lhs.is_nan() || rhs.is_nan() {
+        if nan_greater { 1 } else { -1 }
+    } else if lhs < rhs {
+        -1
+    } else if lhs > rhs {
+        1
+    } else {
+        0
+    }
+}
+
+fn lit16_base(op: u8) -> u8 {
+    match op {
+        0xd0 => 0x90,
+        0xd2 => 0x92,
+        0xd3 => 0x93,
+        0xd4 => 0x94,
+        0xd5 => 0x95,
+        0xd6 => 0x96,
+        0xd7 => 0x97,
+        _ => unreachable!(),
+    }
+}
+
+fn lit8_base(op: u8) -> u8 {
+    match op {
+        0xd8 => 0x90,
+        0xda => 0x92,
+        0xdb => 0x93,
+        0xdc => 0x94,
+        0xdd => 0x95,
+        0xde => 0x96,
+        0xdf => 0x97,
+        0xe0 => 0x98,
+        0xe1 => 0x99,
+        0xe2 => 0x9a,
+        _ => unreachable!(),
+    }
+}
+
+impl Vm {
+    /// Execute a code item with the given incoming registers (the `ins`
+    /// tail of the frame), up to `step_limit` instructions.
+    pub fn execute_code_with_limit(
+        &mut self,
+        code: &CodeItem,
+        incoming: &[u32],
+        step_limit: u64,
+    ) -> Result<Outcome, VmError> {
+        let dex = self.dex.clone();
+        let mut frame = Frame::new(code, incoming)?;
+    frame.code_len = code.insns.len();
+    let len = code.insns.len();
+    let mut steps: u64 = 0;
+    self.frame_roots.push(frame.regs.clone());
+    let frame_slot = self.frame_roots.len() - 1;
+    let traced = if let Some(mut tf) = self.pending_trace.take() {
+        tf.pc = 0;
+        self.trace_frames.push(tf);
+        true
+    } else {
+        false
+    };
+    let exec_result = (|| -> Result<Outcome, VmError> {
+    'exec: loop {
+        if steps >= step_limit {
+            return Err(VmError::StepLimitExceeded { limit: step_limit });
+        }
+        // Check for thread interruption
+        if self.current_thread != 0 {
+            if let Some(thread) = self.thread_registry.get_mut(self.current_thread) {
+                if thread.interrupted {
+                    thread.interrupted = false; // Clear interrupt status per Java spec
+                    return Err(VmError::Interrupted);
+                }
+            }
+        }
+        if frame.pc >= len {
+            return Err(VmError::PcOutOfBounds { pc: frame.pc, len });
+        }
+        let pc = frame.pc;
+        if traced {
+            if let Some(top) = self.trace_frames.last_mut() {
+                top.pc = pc as u32;
+            }
+        }
+        let dec = decode(&code.insns[pc..]).map_err(VmError::Decode)?;
+        frame.pc += dec.width();
+        steps += 1;
+        if self.headless
+            && matches!(
+                dec.opcode,
+                0x1a | 0x1b | 0x1c | 0x1f | 0x20 | 0x21 | 0x22 | 0x23 | 0x24 | 0x25 | 0x26
+                | 0x27 | 0x44..=0x6d | 0x6e..=0x72 | 0x74..=0x78
+            )
+        {
+            return Err(VmError::UnsupportedOpcode { opcode: dec.opcode, pc });
+        }
+        let (a, b, c) = (dec.v_a as usize, dec.v_b as usize, dec.v_c as usize);
+        match dec.opcode {
+            0x00 => {} // nop
+            // move / move-object (12x, 22x, 32x differ only in operand decoding)
+            0x01 | 0x07 => frame.set(a, frame.get(b, pc)?, pc)?,
+            0x02 | 0x08 => frame.set(a, frame.get(b, pc)?, pc)?,
+            0x03 | 0x09 => frame.set(a, frame.get(b, pc)?, pc)?,
+            // move-wide (pair copies)
+            0x04..=0x06 => {
+                let v = frame.get_wide(b, pc)?;
+                frame.set_wide(a, v, pc)?;
+            }
+            0x0a | 0x0c => frame.set(a, frame.result, pc)?,
+            0x0b => frame.set_wide(a, frame.result_wide as i64, pc)?,
+            0x0d => frame.set(a, frame.exception, pc)?,
+            0x1d | 0x1e => {
+                // monitor-enter/exit vAA: reentrant hold counts per object
+                // using real Mutex + Condvar. NPE on a null ref; exiting an
+                // unlocked monitor raises IllegalMonitorStateException.
+                let h = frame.get(a, pc)?;
+                if h == 0 {
+                    let e = VmError::NullPointer { pc };
+                    if self.raise_at(&dex, code, &mut frame, pc, &e)? {
+                        continue 'exec;
+                    }
+                } else {
+                    let thread_id = self.current_thread;
+                    let monitor = self.monitors.get_or_create(h);
+                    if dec.opcode == 0x1d {
+                        // monitor-enter
+                        monitor.lock().unwrap().enter(thread_id);
+                    } else {
+                        // monitor-exit
+                        match monitor.lock().unwrap().exit(thread_id) {
+                            Ok(_released) => {}
+                            Err(e) => {
+                                if self.raise_at(&dex, code, &mut frame, pc, &e)? {
+                                    continue 'exec;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            0x0e => return Ok(Outcome::ReturnVoid),
+            0x0f => return Ok(Outcome::ReturnInt(frame.get_int(a, pc)?)),
+            0x10 => return Ok(Outcome::ReturnWide(frame.get_wide(a, pc)?)),
+            0x11 => return Ok(Outcome::ReturnObject(frame.get(a, pc)?)),
+            0x12..=0x15 => {
+                let v = if dec.opcode == 0x15 { dec.v_b << 16 } else { dec.v_b };
+                frame.set(a, v, pc)?;
+            }
+            0x16 => frame.set_wide(a, dec.v_b as i32 as i64, pc)?,
+            0x17 => frame.set_wide(a, dec.v_b as i32 as i64, pc)?,
+            0x18 => frame.set_wide(a, dec.v_b_wide as i64, pc)?,
+            0x19 => frame.set_wide(a, ((dec.v_b as u64) << 48) as i64, pc)?,
+            0x28..=0x2a => frame.branch(pc, dec.v_a as i32)?,
+            0x2b => {
+                // packed-switch vAA, payload@+BBBB (31t)
+                let value = frame.get_int(a, pc)?;
+                let payload_addr = pc as i64 + dec.v_b as i32 as i64;
+                if payload_addr < 0 || payload_addr as usize >= len {
+                    return Err(VmError::PcOutOfBounds {
+                        pc: payload_addr.max(0) as usize,
+                        len,
+                    });
+                }
+                let p = payload_addr as usize;
+                if code.insns[p] != 0x0100 {
+                    return Err(VmError::BadHandle { handle: value as u32, pc });
+                }
+                let size = code.insns.get(p + 1).copied().unwrap_or(0) as usize;
+                let first_key = payload_i32(&code.insns, p + 2).unwrap_or(0);
+                let idx = value.wrapping_sub(first_key);
+                if idx >= 0 && (idx as usize) < size {
+                    let target_off =
+                        payload_i32(&code.insns, p + 4 + 2 * idx as usize).ok_or(
+                            VmError::PcOutOfBounds { pc: p + 4 + 2 * idx as usize, len },
+                        )?;
+                    frame.branch(pc, target_off)?;
+                }
+            }
+            0x2c => {
+                // sparse-switch vAA, payload@+BBBB (31t)
+                let value = frame.get_int(a, pc)?;
+                let payload_addr = pc as i64 + dec.v_b as i32 as i64;
+                if payload_addr < 0 || payload_addr as usize >= len {
+                    return Err(VmError::PcOutOfBounds {
+                        pc: payload_addr.max(0) as usize,
+                        len,
+                    });
+                }
+                let p = payload_addr as usize;
+                if code.insns[p] != 0x0200 {
+                    return Err(VmError::BadHandle { handle: value as u32, pc });
+                }
+                let size = code.insns.get(p + 1).copied().unwrap_or(0) as usize;
+                let mut lo = 0usize;
+                let mut hi = size;
+                while lo < hi {
+                    let mid = (lo + hi) / 2;
+                    let key = payload_i32(&code.insns, p + 2 + 2 * mid).ok_or(
+                        VmError::PcOutOfBounds { pc: p + 2 + 2 * mid, len },
+                    )?;
+                    if key < value {
+                        lo = mid + 1;
+                    } else if key > value {
+                        hi = mid;
+                    } else {
+                        let target_off =
+                            payload_i32(&code.insns, p + 2 + 2 * size + 2 * mid).ok_or(
+                                VmError::PcOutOfBounds {
+                                    pc: p + 2 + 2 * size + 2 * mid,
+                                    len,
+                                },
+                            )?;
+                        frame.branch(pc, target_off)?;
+                        break;
+                    }
+                }
+            }
+            0x2d..=0x30 => {
+                // cmpg-float / cmpl-float / cmpg-double / cmpl-double (23x)
+                let nan_greater = dec.opcode == 0x2d || dec.opcode == 0x2f;
+                let v = if dec.opcode <= 0x2e {
+                    cmp_floats(frame.get_float(b, pc)?, frame.get_float(c, pc)?, nan_greater)
+                } else {
+                    cmp_doubles(frame.get_double(b, pc)?, frame.get_double(c, pc)?, nan_greater)
+                };
+                frame.set_int(a, v, pc)?;
+            }
+            0x31 => {
+                let lhs = frame.get_wide(b, pc)?;
+                let rhs = frame.get_wide(c, pc)?;
+                frame.set_int(a, (lhs > rhs) as i32 - (lhs < rhs) as i32, pc)?;
+            }
+            0x32..=0x37 => {
+                let lhs = frame.get_int(a, pc)?;
+                let rhs = frame.get_int(b, pc)?;
+                let cond = match dec.opcode {
+                    0x32 => lhs == rhs,
+                    0x33 => lhs != rhs,
+                    0x34 => lhs < rhs,
+                    0x35 => lhs >= rhs,
+                    0x36 => lhs > rhs,
+                    _ => lhs <= rhs,
+                };
+                if cond {
+                    frame.branch(pc, dec.v_c as i32)?;
+                }
+            }
+            0x38..=0x3d => {
+                let lhs = frame.get_int(a, pc)?;
+                let cond = match dec.opcode {
+                    0x38 => lhs == 0,
+                    0x39 => lhs != 0,
+                    0x3a => lhs < 0,
+                    0x3b => lhs >= 0,
+                    0x3c => lhs > 0,
+                    _ => lhs <= 0,
+                };
+                if cond {
+                    frame.branch(pc, dec.v_b as i32)?;
+                }
+            }
+            0x7b => frame.set_int(a, frame.get_int(b, pc)?.wrapping_neg(), pc)?,
+            0x7c => frame.set_int(a, !frame.get_int(b, pc)?, pc)?,
+            0x7d => frame.set_wide(a, frame.get_wide(b, pc)?.wrapping_neg(), pc)?,
+            0x7e => frame.set_wide(a, !frame.get_wide(b, pc)?, pc)?,
+            0x7f => frame.set_float(a, -frame.get_float(b, pc)?, pc)?,
+            0x80 => frame.set_double(a, -frame.get_double(b, pc)?, pc)?,
+            0x81 => frame.set_wide(a, frame.get_int(b, pc)? as i64, pc)?,
+            0x82 => frame.set_float(a, frame.get_int(b, pc)? as f32, pc)?,
+            0x83 => frame.set_double(a, frame.get_int(b, pc)? as f64, pc)?,
+            0x84 => frame.set_int(a, frame.get_wide(b, pc)? as i32, pc)?,
+            0x85 => frame.set_float(a, frame.get_wide(b, pc)? as f32, pc)?,
+            0x86 => frame.set_double(a, frame.get_wide(b, pc)? as f64, pc)?,
+            0x87 => frame.set_int(a, frame.get_float(b, pc)? as i32, pc)?,
+            0x88 => frame.set_wide(a, frame.get_float(b, pc)? as i64, pc)?,
+            0x89 => frame.set_double(a, frame.get_float(b, pc)? as f64, pc)?,
+            0x8a => frame.set_int(a, frame.get_double(b, pc)? as i32, pc)?,
+            0x8b => frame.set_wide(a, frame.get_double(b, pc)? as i64, pc)?,
+            0x8c => frame.set_float(a, frame.get_double(b, pc)? as f32, pc)?,
+            0x8d => frame.set_int(a, frame.get_int(b, pc)? as i8 as i32, pc)?,
+            0x8e => frame.set_int(a, frame.get_int(b, pc)? as u16 as i32, pc)?,
+            0x8f => frame.set_int(a, frame.get_int(b, pc)? as i16 as i32, pc)?,
+            0x90..=0x9a => {
+                let v = match eval_int_binop(dec.opcode, frame.get_int(b, pc)?, frame.get_int(c, pc)?) { Ok(v) => v, Err(e) => { if self.raise_at(&dex, code, &mut frame, pc, &e)? { continue 'exec; } unreachable!() } };
+                frame.set_int(a, v, pc)?;
+            }
+            0xb0..=0xba => {
+                let lhs = frame.get_int(a, pc)?;
+                let rhs = frame.get_int(b, pc)?;
+                let v = match eval_int_binop(dec.opcode - 0x20, lhs, rhs) { Ok(v) => v, Err(e) => { if self.raise_at(&dex, code, &mut frame, pc, &e)? { continue 'exec; } unreachable!() } };
+                frame.set_int(a, v, pc)?;
+            }
+            0xd0..=0xd7 => {
+                let src = frame.get_int(b, pc)?;
+                let lit = dec.v_c as i32;
+                let v = if dec.opcode == 0xd1 {
+                    lit.wrapping_sub(src) // rsub-int: literal - register
+                } else {
+                    match eval_int_binop(lit16_base(dec.opcode), src, lit) { Ok(v) => v, Err(e) => { if self.raise_at(&dex, code, &mut frame, pc, &e)? { continue 'exec; } unreachable!() } }
+                };
+                frame.set_int(a, v, pc)?;
+            }
+            0xd8..=0xe2 => {
+                let src = frame.get_int(b, pc)?;
+                let lit = dec.v_c as i32;
+                let v = if dec.opcode == 0xd9 {
+                    lit.wrapping_sub(src)
+                } else {
+                    match eval_int_binop(lit8_base(dec.opcode), src, lit) { Ok(v) => v, Err(e) => { if self.raise_at(&dex, code, &mut frame, pc, &e)? { continue 'exec; } unreachable!() } }
+                };
+                frame.set_int(a, v, pc)?;
+            }
+            0x9b..=0xa5 => {
+                let lhs = frame.get_wide(b, pc)?;
+                let rhs = if dec.opcode >= 0xa3 {
+                    frame.get_int(c, pc)? as i64 // shifts take an int register
+                } else {
+                    frame.get_wide(c, pc)?
+                };
+                let v = match eval_long_binop(dec.opcode, lhs, rhs) { Ok(v) => v, Err(e) => { if self.raise_at(&dex, code, &mut frame, pc, &e)? { continue 'exec; } unreachable!() } };
+                frame.set_wide(a, v, pc)?;
+            }
+            0xa6..=0xaa => {
+                let v = eval_float_binop(
+                    dec.opcode,
+                    frame.get_float(b, pc)?,
+                    frame.get_float(c, pc)?,
+                );
+                frame.set_float(a, v, pc)?;
+            }
+            0xab..=0xaf => {
+                let v = eval_double_binop(
+                    dec.opcode,
+                    frame.get_double(b, pc)?,
+                    frame.get_double(c, pc)?,
+                );
+                frame.set_double(a, v, pc)?;
+            }
+            0xbb..=0xc5 => {
+                let base = dec.opcode - 0x20;
+                let lhs = frame.get_wide(a, pc)?;
+                let rhs = if base >= 0xa3 {
+                    frame.get_int(b, pc)? as i64
+                } else {
+                    frame.get_wide(b, pc)?
+                };
+                let v = match eval_long_binop(base, lhs, rhs) { Ok(v) => v, Err(e) => { if self.raise_at(&dex, code, &mut frame, pc, &e)? { continue 'exec; } unreachable!() } };
+                frame.set_wide(a, v, pc)?;
+            }
+            0xc6..=0xca => {
+                let v = eval_float_binop(
+                    dec.opcode - 0x20,
+                    frame.get_float(a, pc)?,
+                    frame.get_float(b, pc)?,
+                );
+                frame.set_float(a, v, pc)?;
+            }
+            0xcb..=0xcf => {
+                let v = eval_double_binop(
+                    dec.opcode - 0x20,
+                    frame.get_double(a, pc)?,
+                    frame.get_double(b, pc)?,
+                );
+                frame.set_double(a, v, pc)?;
+            }
+            0x1a | 0x1b => {
+                let s = dex
+                    .strings
+                    .get(b)
+                    .cloned()
+                    .ok_or(DexError::StringIndexOutOfBounds(dec.v_b))?;
+                let h = self.alloc_string(&s);
+                frame.set(a, h, pc)?;
+            }
+            0x1c => {
+                let desc = dex
+                    .types
+                    .get(b)
+                    .cloned()
+                    .ok_or(DexError::IndexOutOfBounds { what: "type", index: dec.v_b })?;
+                let h = self.alloc_class_object(&desc)?;
+                frame.set(a, h, pc)?;
+            }
+            0x1f => {
+                let h = frame.get(a, pc)?;
+                if h != 0 {
+                    let target = dex
+                        .types
+                        .get(b)
+                        .cloned()
+                        .ok_or(DexError::IndexOutOfBounds { what: "type", index: dec.v_b })?;
+                    if !self.is_instance(h, &target) {
+let e = VmError::ClassCast(target);
+                        if self.raise_at(&dex, code, &mut frame, pc, &e)? {
+                            continue 'exec;
+                        }
+                    }
+                }
+            }
+            0x20 => {
+                let h = frame.get(b, pc)?;
+                let target = dex
+                    .types
+                    .get(c)
+                    .cloned()
+                    .ok_or(DexError::IndexOutOfBounds { what: "type", index: dec.v_c })?;
+                let v = (h != 0 && self.is_instance(h, &target)) as i32;
+                frame.set_int(a, v, pc)?;
+            }
+            0x22 => {
+                let desc = dex
+                    .types
+                    .get(b)
+                    .cloned()
+                    .ok_or(DexError::IndexOutOfBounds { what: "type", index: dec.v_b })?;
+                let h = self.alloc_object(&desc)?;
+                frame.set(a, h, pc)?;
+            }
+            0x60..=0x66 => {
+                // sget* (21c: field index is BBBB in vB)
+                let field = dex
+                    .fields
+                    .get(b)
+                    .cloned()
+                    .ok_or(DexError::IndexOutOfBounds { what: "field", index: dec.v_b })?;
+                self.check_class_registered(&field.class_type)?;
+                self.ensure_initialized(&field.class_type)?;
+                let key: FieldKey = (field.class_type.clone(), field.name.clone(), field.field_type.clone());
+                if dec.opcode == 0x61 {
+                    let v = self.statics_wide.get(&key).copied().unwrap_or_else(|| {
+                        self.statics.get(&key).copied().unwrap_or(0) as u64
+                    });
+                    frame.set_wide(a, v as i64, pc)?;
+                } else {
+                    let v = *self.statics.entry(key).or_insert(0);
+                    frame.set(a, v, pc)?;
+                }
+            }
+            0x67..=0x6d => {
+                // sput* (21c: field index is BBBB in vB)
+                let field = dex
+                    .fields
+                    .get(b)
+                    .cloned()
+                    .ok_or(DexError::IndexOutOfBounds { what: "field", index: dec.v_b })?;
+                self.check_class_registered(&field.class_type)?;
+                self.ensure_initialized(&field.class_type)?;
+                let key: FieldKey = (field.class_type.clone(), field.name.clone(), field.field_type.clone());
+                if dec.opcode == 0x68 {
+                    let v = frame.get_wide(a, pc)? as u64;
+                    self.statics_wide.insert(key.clone(), v);
+                    self.statics.insert(key, v as u32);
+                } else {
+                    let v = frame.get(a, pc)?;
+                    self.statics.insert(key, v);
+                }
+            }
+            0x52..=0x58 => {
+                // iget*
+                let field = dex
+                    .fields
+                    .get(c)
+                    .cloned()
+                    .ok_or(DexError::IndexOutOfBounds { what: "field", index: dec.v_c })?;
+                let h = frame.get(b, pc)?;
+                if h == 0 {
+                    let e = VmError::NullPointer { pc };
+                    if self.raise_at(&dex, code, &mut frame, pc, &e)? {
+                        continue 'exec;
+                    }
+                }
+                if dec.opcode == 0x53 {
+                    // iget-wide
+                    let v = self.get_instance_field_wide(h, &field, pc)?;
+                    frame.set_wide(a, v, pc)?;
+                } else {
+                    let v = self.get_instance_field(h, &field, pc)?;
+                    frame.set(a, v, pc)?;
+                }
+            }
+            0x59..=0x5f => {
+                // iput*
+                let field = dex
+                    .fields
+                    .get(c)
+                    .cloned()
+                    .ok_or(DexError::IndexOutOfBounds { what: "field", index: dec.v_c })?;
+                let h = frame.get(b, pc)?;
+                if h == 0 {
+                    let e = VmError::NullPointer { pc };
+                    if self.raise_at(&dex, code, &mut frame, pc, &e)? {
+                        continue 'exec;
+                    }
+                }
+                if dec.opcode == 0x5a {
+                    // iput-wide
+                    let v = frame.get_wide(a, pc)?;
+                    self.set_instance_field_wide(h, &field, v, pc)?;
+                } else {
+                    let v = frame.get(a, pc)?;
+                    self.set_instance_field(h, &field, v, pc)?;
+                }
+            }
+            0x21 => {
+                // array-length vA, vB
+                let h = frame.get(b, pc)?;
+                let len = match self.array_len_checked(h, pc) { Ok(v) => v, Err(e) => { if self.raise_at(&dex, code, &mut frame, pc, &e)? { continue 'exec; } unreachable!() } };
+                frame.set_int(a, len as i32, pc)?;
+            }
+            0x23 => {
+                // new-array vA(dest), vB(size), type@C
+                let size = frame.get_int(b, pc)?;
+                if size < 0 {
+                    let e = VmError::NegativeArraySize(size);
+                    if self.raise_at(&dex, code, &mut frame, pc, &e)? {
+                        continue 'exec;
+                    }
+                }
+                let desc = dex
+                    .types
+                    .get(c)
+                    .cloned()
+                    .ok_or(DexError::IndexOutOfBounds { what: "type", index: dec.v_c })?;
+                let h = self.alloc_array(&desc, size as usize)?;
+                frame.set(a, h, pc)?;
+            }
+            0x24 => {
+                // filled-new-array {regs}, type@B -> result register
+                let count = dec.v_a as usize;
+                if count > 5 {
+                    return Err(VmError::UnsupportedOpcode { opcode: dec.opcode, pc });
+                }
+                let desc = dex
+                    .types
+                    .get(b)
+                    .cloned()
+                    .ok_or(DexError::IndexOutOfBounds { what: "type", index: dec.v_b })?;
+                let mut elems = Vec::with_capacity(count);
+                for i in 0..count {
+                    elems.push(frame.get(dec.arg[i] as usize, pc)? as u64);
+                }
+                let h = self.alloc_array(&desc, count)?;
+                if let Some(obj) = self.heap.get_mut((h - 1) as usize) {
+                    if let ObjectKind::Array { elems: slot, .. } = &mut obj.kind {
+                        *slot = elems;
+                    }
+                }
+                store_outcome(&mut frame, &Outcome::ReturnObject(h));
+            }
+            0x25 => {
+                // filled-new-array/range {vC..}, type@B -> result register
+                let count = dec.v_a as usize;
+                let desc = dex
+                    .types
+                    .get(b)
+                    .cloned()
+                    .ok_or(DexError::IndexOutOfBounds { what: "type", index: dec.v_b })?;
+                let mut elems = Vec::with_capacity(count);
+                for i in 0..count {
+                    elems.push(frame.get(c + i, pc)? as u64);
+                }
+                let h = self.alloc_array(&desc, count)?;
+                if let Some(obj) = self.heap.get_mut((h - 1) as usize) {
+                    if let ObjectKind::Array { elems: slot, .. } = &mut obj.kind {
+                        *slot = elems;
+                    }
+                }
+                store_outcome(&mut frame, &Outcome::ReturnObject(h));
+            }
+            0x26 => {
+                // fill-array-data vA, payload@+BBBB (31t)
+                let h = frame.get(a, pc)?;
+                let len = match self.array_len_checked(h, pc) { Ok(v) => v, Err(e) => { if self.raise_at(&dex, code, &mut frame, pc, &e)? { continue 'exec; } unreachable!() } };
+                let payload_addr = pc as i64 + dec.v_b as i32 as i64;
+                if payload_addr < 0 || payload_addr as usize >= code.insns.len() {
+                    return Err(VmError::PcOutOfBounds { pc: payload_addr.max(0) as usize, len: code.insns.len() });
+                }
+                let p = payload_addr as usize;
+                if code.insns[p] != 0x0300 || p + 4 > code.insns.len() {
+                    return Err(VmError::BadHandle { handle: h, pc });
+                }
+                let elem_width = code.insns[p + 1] as usize;
+                let size = (code.insns[p + 2] as u32) | ((code.insns[p + 3] as u32) << 16);
+                if size as usize != len {
+                    return Err(VmError::ClassCast(format!(
+                        "fill-array-data size {size} != array length {len}"
+                    )));
+                }
+                // Payload bytes follow the 4-unit header, little-endian per unit.
+                let mut bytes: Vec<u8> = Vec::with_capacity(size as usize * elem_width);
+                let mut u = p + 4;
+                while bytes.len() < size as usize * elem_width {
+                    let unit = *code
+                        .insns
+                        .get(u)
+                        .ok_or(VmError::PcOutOfBounds { pc: u, len: code.insns.len() })?;
+                    bytes.push((unit & 0xff) as u8);
+                    bytes.push((unit >> 8) as u8);
+                    u += 1;
+                }
+                for i in 0..size as usize {
+                    let chunk = &bytes[i * elem_width..(i + 1) * elem_width];
+                    let mut raw: u64 = 0;
+                    for (k, byte) in chunk.iter().enumerate() {
+                        raw |= (*byte as u64) << (8 * k);
+                    }
+                    let value = match elem_width {
+                        1 => raw as u8 as i8 as i64 as u64,
+                        2 => raw as u16 as i16 as i64 as u64,
+                        4 => raw as u32 as i32 as i64 as u64,
+                        8 => raw,
+                        _ => raw,
+                    };
+                    self.array_set(h, i as i32, value, pc)?;
+                }
+            }
+            0x27 => {
+                // throw vAA: dispatch to a catch handler if one matches
+                let h = frame.get(a, pc)?;
+                if h == 0 {
+                    let e = VmError::NullPointer { pc };
+                    if self.raise_at(&dex, code, &mut frame, pc, &e)? {
+                        continue 'exec;
+                    }
+                    unreachable!()
+                }
+                frame.exception = h;
+                match self.find_handler(&dex, code, pc, h) {
+                    Some(addr) => frame.pc = addr,
+                    None => return Err(VmError::UncaughtException(h)),
+                }
+            }
+            0x44..=0x4a => {
+                // aget* vAA, vBB(array), vCC(index)   (23x)
+                let h = frame.get(b, pc)?;
+                let idx = frame.get_int(c, pc)?;
+                let v = match self.array_get(h, idx, pc) { Ok(v) => v, Err(e) => { if self.raise_at(&dex, code, &mut frame, pc, &e)? { continue 'exec; } unreachable!() } };
+                match dec.opcode {
+                    0x45 => frame.set_wide(a, v as i64, pc)?, // aget-wide
+                    0x48 => frame.set_int(a, v as u8 as i8 as i32, pc)?,
+                    0x49 => frame.set_int(a, v as u16 as i32, pc)?,
+                    0x4a => frame.set_int(a, v as u16 as i16 as i32, pc)?,
+                    _ => frame.set(a, v as u32, pc)?,
+                }
+            }
+            0x4b..=0x51 => {
+                // aput* vAA(value), vBB(array), vCC(index)   (23x)
+                let h = frame.get(b, pc)?;
+                let idx = frame.get_int(c, pc)?;
+                let v: u64 = match dec.opcode {
+                    0x4c => frame.get_wide(a, pc)? as u64,
+                    0x4e => (frame.get(a, pc)? & 1) as u64,
+                    0x4f => (frame.get(a, pc)? as u8) as u64,
+                    0x50 | 0x51 => (frame.get(a, pc)? as u16) as u64,
+                    _ => frame.get(a, pc)? as u64,
+                };
+                match self.array_set(h, idx, v, pc) { Ok(()) => {}, Err(e) => { if self.raise_at(&dex, code, &mut frame, pc, &e)? { continue 'exec; } } }
+            }
+            0x6e..=0x72 | 0xf0 => {
+                // invoke-* (35c): argument registers are in dec.arg
+                let count = dec.v_a as usize;
+                if count > 5 {
+                    return Err(VmError::UnsupportedOpcode { opcode: dec.opcode, pc });
+                }
+                let mut args = Vec::with_capacity(count);
+                for i in 0..count {
+                    args.push(frame.get(dec.arg[i] as usize, pc)?);
+                }
+                let outcome = match self.invoke(&dex, dec.v_b, &args, pc, dec.opcode) {
+                    Ok(o) => o,
+                    Err(VmError::UncaughtException(h)) => {
+                        frame.exception = h;
+                        match self.find_handler(&dex, code, pc, h) {
+                            Some(addr) => {
+                                frame.pc = addr;
+                                continue 'exec;
+                            }
+                            None => return Err(VmError::UncaughtException(h)),
+                        }
+                    }
+                    Err(e) => {
+                        if self.raise_at(&dex, code, &mut frame, pc, &e)? {
+                            continue 'exec;
+                        }
+                        unreachable!()
+                    }
+                };
+                store_outcome(&mut frame, &outcome);
+            }
+            0x74..=0x78 => {
+                // invoke-*/range (3rc): arguments are a contiguous register range
+                let count = dec.v_a as usize;
+                let mut args = Vec::with_capacity(count);
+                for i in 0..count {
+                    args.push(frame.get(c + i, pc)?);
+                }
+                let outcome = match self.invoke(&dex, dec.v_b, &args, pc, dec.opcode) {
+                    Ok(o) => o,
+                    Err(VmError::UncaughtException(h)) => {
+                        frame.exception = h;
+                        match self.find_handler(&dex, code, pc, h) {
+                            Some(addr) => {
+                                frame.pc = addr;
+                                continue 'exec;
+                            }
+                            None => return Err(VmError::UncaughtException(h)),
+                        }
+                    }
+                    Err(e) => {
+                        if self.raise_at(&dex, code, &mut frame, pc, &e)? {
+                            continue 'exec;
+                        }
+                        unreachable!()
+                    }
+                };
+                store_outcome(&mut frame, &outcome);
+            }
+            _ => return Err(VmError::UnsupportedOpcode { opcode: dec.opcode, pc }),
+        }
+        if frame_slot < self.frame_roots.len() {
+            self.frame_roots[frame_slot] = frame.regs.clone();
+        }
+    }
+    })();
+    if frame_slot < self.frame_roots.len() {
+        self.frame_roots.swap_remove(frame_slot);
+    }
+    if traced {
+        self.trace_frames.pop();
+    }
+    exec_result
+    }
+}
+
+/// Legacy headless execution (no heap/invokes), kept for the arithmetic
+/// skeleton tests: runs on an empty, headless VM.
+pub fn execute_with_limit(
+    code: &CodeItem,
+    incoming: &[u32],
+    step_limit: u64,
+) -> Result<Outcome, VmError> {
+    Vm::empty().execute_code_with_limit(code, incoming, step_limit)
+}
+
+/// Execute with the default step limit (headless; see `execute_with_limit`).
+pub fn execute(code: &CodeItem, incoming: &[u32]) -> Result<Outcome, VmError> {
+    execute_with_limit(code, incoming, DEFAULT_STEP_LIMIT)
+}
