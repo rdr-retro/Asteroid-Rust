@@ -163,7 +163,9 @@ component by component in dependency order.
    by truncation, float→int/long saturation through the masked cast),
    `Wrapper(String)` constructors for all seven wrappers (catchable
    `NumberFormatException` on bad input; `Boolean(String)` is
-   case-insensitive `"true"`), `Boolean.parseBoolean`/`valueOf(String)`
+   case-insensitive `"true"`), value-based `equals`/`hashCode` on all
+   seven wrappers (float/double via canonicalized `*ToBits` semantics:
+   NaN equals NaN, `+0.0 != -0.0`), `Boolean.parseBoolean`/`valueOf(String)`
    (null → false), and every wrapper declares its primitive `TYPE`
    Class object,
    `String.getBytes`, `String([B)`
@@ -624,7 +626,7 @@ component by component in dependency order.
   VM-raised exceptions (exact type, supertype, catch-all, uncaught,
   native-raised, and cross-frame propagation — the last against a
   minimal DEX built in-memory by the test)
-   (`cargo test --workspace`: 118 tests).
+   (`cargo test --workspace`: 119 tests).
 - [ ] VM phase 3 rest: GC, more libcore natives, verified invocation
   (super/interface dispatch), **real multi-threaded VM with per-thread VM state**,
   running whole framework classes with larger object graphs

@@ -12047,8 +12047,12 @@ impl Vm {
             (Some(ObjectKind::BoxedInt(x)), Some(ObjectKind::BoxedInt(y))) => x == y,
             (Some(ObjectKind::BoxedLong(x)), Some(ObjectKind::BoxedLong(y))) => x == y,
             (Some(ObjectKind::BoxedBool(x)), Some(ObjectKind::BoxedBool(y))) => x == y,
-            (Some(ObjectKind::BoxedFloat(x)), Some(ObjectKind::BoxedFloat(y))) => x == y,
-            (Some(ObjectKind::BoxedDouble(x)), Some(ObjectKind::BoxedDouble(y))) => x == y,
+            (Some(ObjectKind::BoxedFloat(x)), Some(ObjectKind::BoxedFloat(y))) => {
+                Self::float_bits_canonical(*x) == Self::float_bits_canonical(*y)
+            }
+            (Some(ObjectKind::BoxedDouble(x)), Some(ObjectKind::BoxedDouble(y))) => {
+                Self::double_bits_canonical(*x) == Self::double_bits_canonical(*y)
+            }
             (Some(ObjectKind::BoxedChar(x)), Some(ObjectKind::BoxedChar(y))) => x == y,
             (Some(ObjectKind::RustDate(x)), Some(ObjectKind::RustDate(y))) => x == y,
             (Some(ObjectKind::RustUuid { msb: a, lsb: b }), Some(ObjectKind::RustUuid { msb: c, lsb: d })) => {
@@ -16924,6 +16928,98 @@ impl Vm {
         let text = format!("[{}]", parts.join(", "));
         let h = self.alloc_string(&text);
         Ok(Outcome::ReturnObject(h))
+    }
+
+    /// Value equality for the primitive wrappers (Harmony `equals`):
+    /// same wrapper class and equal value; float/double compare via
+    /// `floatToIntBits`/`doubleToLongBits` (all NaNs canonicalized and
+    /// equal, `+0.0 != -0.0`).
+    pub(super) fn native_boxed_equals(
+        &mut self,
+        args: &[u32],
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        if receiver == 0 {
+            return Err(VmError::NullPointer { pc });
+        }
+        let other = args.get(1).copied().unwrap_or(0);
+        let eq = receiver == other
+            || other != 0 && {
+                match (
+                    self.object(receiver).map(|o| &o.kind),
+                    self.object(other).map(|o| &o.kind),
+                ) {
+                    (Some(ObjectKind::BoxedByte(a)), Some(ObjectKind::BoxedByte(b))) => a == b,
+                    (Some(ObjectKind::BoxedShort(a)), Some(ObjectKind::BoxedShort(b))) => a == b,
+                    (Some(ObjectKind::BoxedInt(a)), Some(ObjectKind::BoxedInt(b))) => a == b,
+                    (Some(ObjectKind::BoxedLong(a)), Some(ObjectKind::BoxedLong(b))) => a == b,
+                    (Some(ObjectKind::BoxedBool(a)), Some(ObjectKind::BoxedBool(b))) => a == b,
+                    (Some(ObjectKind::BoxedChar(a)), Some(ObjectKind::BoxedChar(b))) => a == b,
+                    (Some(ObjectKind::BoxedFloat(a)), Some(ObjectKind::BoxedFloat(b))) => {
+                        Self::float_bits_canonical(*a) == Self::float_bits_canonical(*b)
+                    }
+                    (Some(ObjectKind::BoxedDouble(a)), Some(ObjectKind::BoxedDouble(b))) => {
+                        Self::double_bits_canonical(*a) == Self::double_bits_canonical(*b)
+                    }
+                    _ => false,
+                }
+            };
+        Ok(Outcome::ReturnInt(eq as i32))
+    }
+
+    fn float_bits_canonical(bits: u32) -> u32 {
+        if f32::from_bits(bits).is_nan() {
+            0x7fc0_0000
+        } else {
+            bits
+        }
+    }
+
+    fn double_bits_canonical(bits: u64) -> u64 {
+        if f64::from_bits(bits).is_nan() {
+            0x7ff8_0000_0000_0000
+        } else {
+            bits
+        }
+    }
+
+    /// Harmony wrapper `hashCode`s: the value itself for Byte/Short/
+    /// Integer/Character, the folded long for Long/Double, 1231/1237
+    /// for Boolean, canonical NaN bits for Float.
+    pub(super) fn native_boxed_hash_code(
+        &mut self,
+        args: &[u32],
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        if receiver == 0 {
+            return Err(VmError::NullPointer { pc });
+        }
+        let hash = match self.object(receiver).map(|o| &o.kind) {
+            Some(ObjectKind::BoxedByte(v)) => *v as i32,
+            Some(ObjectKind::BoxedShort(v)) => *v as i32,
+            Some(ObjectKind::BoxedInt(v)) => *v,
+            Some(ObjectKind::BoxedChar(v)) => *v as i32,
+            Some(ObjectKind::BoxedBool(v)) => {
+                if *v {
+                    1231
+                } else {
+                    1237
+                }
+            }
+            Some(ObjectKind::BoxedLong(v)) => {
+                let u = *v as u64;
+                ((u ^ (u >> 32)) & 0xFFFF_FFFF) as u32 as i32
+            }
+            Some(ObjectKind::BoxedFloat(b)) => Self::float_bits_canonical(*b) as i32,
+            Some(ObjectKind::BoxedDouble(b)) => {
+                let u = Self::double_bits_canonical(*b);
+                ((u ^ (u >> 32)) & 0xFFFF_FFFF) as u32 as i32
+            }
+            _ => receiver as i32,
+        };
+        Ok(Outcome::ReturnInt(hash))
     }
 
     pub(super) fn native_boxed_compare_to(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {

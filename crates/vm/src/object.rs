@@ -897,6 +897,8 @@ pub enum NativeFn {
     ShortDecode,
     NumberValue,
     BoxedStringInit,
+    BoxedEquals,
+    BoxedHashCode,
     BooleanParseString,
     StringGetBytes,
     StringInitBytes,

@@ -789,6 +789,138 @@ fn wrapper_string_constructors() {
     );
 }
 #[test]
+fn boxed_equals_hashcode() {
+    let (_dex, mut vm) = load();
+    let eq = |vm: &mut Vm, a: u32, b: u32| -> i32 {
+        match vm.call_instance(a, "equals", "(Ljava/lang/Object;)Z", &[a, b]).unwrap() {
+            Outcome::ReturnInt(v) => v,
+            other => panic!("equals: {other:?}"),
+        }
+    };
+    let hc = |vm: &mut Vm, a: u32| -> i32 {
+        match vm.call_instance(a, "hashCode", "()I", &[a]).unwrap() {
+            Outcome::ReturnInt(v) => v,
+            other => panic!("hashCode: {other:?}"),
+        }
+    };
+    let int_of = |vm: &mut Vm, v: i32| {
+        expect_handle(
+            vm.call_static_sig("Ljava/lang/Integer;", "valueOf", "(I)Ljava/lang/Integer;", &[v as u32])
+                .unwrap(),
+        )
+    };
+
+    // Integer: value equality, hashCode is the value; cross-type is false.
+    let i5a = int_of(&mut vm, 5);
+    let i5b = int_of(&mut vm, 5);
+    let i6 = int_of(&mut vm, 6);
+    assert_ne!(i5a, i5b);
+    assert_eq!(eq(&mut vm, i5a, i5b), 1);
+    assert_eq!(eq(&mut vm, i5a, i6), 0);
+    assert_eq!(eq(&mut vm, i5a, 0), 0);
+    assert_eq!(eq(&mut vm, i5a, i5a), 1);
+    assert_eq!(hc(&mut vm, i5a), 5);
+    let l5 = expect_handle(
+        vm.call_static_sig("Ljava/lang/Long;", "valueOf", "(J)Ljava/lang/Long;", &[5, 0])
+            .unwrap(),
+    );
+    assert_eq!(eq(&mut vm, i5a, l5), 0);
+
+    // Long hashCode folds high word: (2^32+1) -> 0, -1 -> 0.
+    let l1 = expect_handle(
+        vm.call_static_sig("Ljava/lang/Long;", "valueOf", "(J)Ljava/lang/Long;", &[1, 1])
+            .unwrap(),
+    );
+    assert_eq!(hc(&mut vm, l1), 0);
+    let lneg = expect_handle(
+        vm.call_static_sig("Ljava/lang/Long;", "valueOf", "(J)Ljava/lang/Long;", &[0xFFFF_FFFF, 0xFFFF_FFFF])
+            .unwrap(),
+    );
+    assert_eq!(hc(&mut vm, lneg), 0);
+
+    // Byte/Short: hashCode is the (signed) value; Byte(5) != Short(5).
+    let b5 = expect_handle(
+        vm.call_static_sig("Ljava/lang/Byte;", "valueOf", "(B)Ljava/lang/Byte;", &[5])
+            .unwrap(),
+    );
+    let s5 = expect_handle(
+        vm.call_static_sig("Ljava/lang/Short;", "valueOf", "(S)Ljava/lang/Short;", &[5])
+            .unwrap(),
+    );
+    assert_eq!(hc(&mut vm, b5), 5);
+    assert_eq!(hc(&mut vm, s5), 5);
+    assert_eq!(eq(&mut vm, b5, s5), 0);
+    let bneg = expect_handle(
+        vm.call_static_sig("Ljava/lang/Byte;", "valueOf", "(B)Ljava/lang/Byte;", &[0xFFFF_FFC8])
+            .unwrap(),
+    );
+    assert_eq!(hc(&mut vm, bneg), -56);
+
+    // Boolean: 1231 / 1237.
+    let bt = expect_handle(
+        vm.call_static_sig("Ljava/lang/Boolean;", "valueOf", "(Z)Ljava/lang/Boolean;", &[1])
+            .unwrap(),
+    );
+    let bf = expect_handle(
+        vm.call_static_sig("Ljava/lang/Boolean;", "valueOf", "(Z)Ljava/lang/Boolean;", &[0])
+            .unwrap(),
+    );
+    assert_eq!(hc(&mut vm, bt), 1231);
+    assert_eq!(hc(&mut vm, bf), 1237);
+    assert_eq!(eq(&mut vm, bt, bf), 0);
+
+    // Float: NaN equals NaN (canonical bits), +0.0 != -0.0.
+    let fnan = expect_handle(
+        vm.call_static_sig("Ljava/lang/Float;", "valueOf", "(F)Ljava/lang/Float;", &[f32::NAN.to_bits()])
+            .unwrap(),
+    );
+    assert_eq!(eq(&mut vm, fnan, fnan), 1);
+    assert_eq!(hc(&mut vm, fnan), 0x7fc0_0000);
+    let fpos0 = expect_handle(
+        vm.call_static_sig("Ljava/lang/Float;", "valueOf", "(F)Ljava/lang/Float;", &[0.0f32.to_bits()])
+            .unwrap(),
+    );
+    let fneg0 = expect_handle(
+        vm.call_static_sig("Ljava/lang/Float;", "valueOf", "(F)Ljava/lang/Float;", &[(-0.0f32).to_bits()])
+            .unwrap(),
+    );
+    assert_eq!(eq(&mut vm, fpos0, fneg0), 0);
+    assert_eq!(hc(&mut vm, fpos0), 0);
+
+    // Double: NaN equals NaN; hash folds the canonical bits.
+    let dnan = expect_handle(
+        vm.call_static_sig(
+            "Ljava/lang/Double;",
+            "valueOf",
+            "(D)Ljava/lang/Double;",
+            &[0, 0x7ff8_0000],
+        )
+        .unwrap(),
+    );
+    let dnan2 = expect_handle(
+        vm.call_static_sig(
+            "Ljava/lang/Double;",
+            "valueOf",
+            "(D)Ljava/lang/Double;",
+            &[1, 0xfff8_0001],
+        )
+        .unwrap(),
+    );
+    assert_eq!(eq(&mut vm, dnan, dnan2), 1);
+    assert_eq!(hc(&mut vm, dnan), hc(&mut vm, dnan2));
+
+    // HashMap lookup by a distinct but equal Float key (canonical NaN).
+    let hm = vm.alloc_object("Ljava/util/HashMap;").unwrap();
+    vm.call_instance(hm, "<init>", "()V", &[hm]).unwrap();
+    let val = vm.alloc_string("nan-key");
+    vm.call_instance(hm, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", &[hm, fnan, val])
+        .unwrap();
+    let got = vm
+        .call_instance(hm, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", &[hm, fnan])
+        .unwrap();
+    assert_eq!(got, Outcome::ReturnObject(val));
+}
+#[test]
 fn string_bytes_last_index_of_buffer_variants() {
     let (_dex, mut vm) = load();
     let s = vm.alloc_string("héllo");
