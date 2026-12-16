@@ -509,7 +509,7 @@ impl Vm {
                     if *value != 0 { stack.push(*value); }
                 }
                 ObjectKind::RustIterator { items, parent, .. } => { for e in items { if *e!=0{stack.push(*e);} } if let Some(p)=parent { if *p!=0{stack.push(*p);} } }
-                ObjectKind::RustBufferedOutput { inner, .. } | ObjectKind::RustPrintWriter(inner) | ObjectKind::RustInputStreamReader(inner) | ObjectKind::RustOutputStreamWriter(inner) | ObjectKind::RustDataOutputStream(inner) | ObjectKind::RustDataInputStream(inner) | ObjectKind::RustAsListArray(inner) | ObjectKind::RustWeakRef(inner) | ObjectKind::RustThreadLocal(inner) | ObjectKind::RustWrappedCollection { target: inner, .. } => { if *inner!=0{stack.push(*inner);} }
+                ObjectKind::RustBufferedOutput { inner, .. } | ObjectKind::RustPrintWriter(inner) | ObjectKind::RustInputStreamReader(inner) | ObjectKind::RustOutputStreamWriter(inner) | ObjectKind::RustDataOutputStream(inner) | ObjectKind::RustDataInputStream(inner) | ObjectKind::RustAsListArray(inner) | ObjectKind::RustThreadLocal(inner) | ObjectKind::RustWrappedCollection { target: inner, .. } => { if *inner!=0{stack.push(*inner);} }
                 ObjectKind::RustBufferedReader { inner, .. } | ObjectKind::RustBufferedWriter { inner, .. } => { if *inner!=0{stack.push(*inner);} }
                 ObjectKind::RustZipOutput { inner, .. } | ObjectKind::RustGzipOutput { inner, .. } | ObjectKind::RustPushbackInput { inner, .. } | ObjectKind::RustPushbackReader { inner, .. } if *inner != 0 => {
                     stack.push(*inner);
@@ -519,6 +519,29 @@ impl Vm {
                     if b.picture != 0 { stack.push(b.picture); }
                 }
                 _ => {}
+            }
+        }
+        // WeakReference: clear refs whose referent was not marked (collected),
+        // so get() returns null after GC and the referent can be reclaimed.
+        let to_clear: Vec<usize> = self.heap
+            .iter()
+            .enumerate()
+            .filter_map(|(i, obj)| {
+                if let ObjectKind::RustWeakRef(inner) = &obj.kind {
+                    if *inner != 0 {
+                        let idx = (*inner - 1) as usize;
+                        let referent_marked = self.heap.get(idx).map_or(false, |o| o.marked);
+                        if !referent_marked {
+                            return Some(i);
+                        }
+                    }
+                }
+                None
+            })
+            .collect();
+        for i in to_clear {
+            if let ObjectKind::RustWeakRef(inner) = &mut self.heap[i].kind {
+                *inner = 0;
             }
         }
         // Sweep: we cannot compact because handles are indices. Null out unmarked slots.
