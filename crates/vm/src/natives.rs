@@ -32273,3 +32273,99 @@ impl Vm {
         Ok(Outcome::ReturnObject(arr))
     }
 }
+
+/// `java.lang.ThreadGroup` native implementations.
+/// ThreadGroup is a container for threads with a name and optional parent.
+/// These are phase-1 stubs suitable for app_process startup and basic
+/// framework thread management.
+impl Vm {
+    pub(super) fn native_thread_group_init(
+        &mut self,
+        args: &[u32],
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        if receiver == 0 {
+            return Err(VmError::NullPointer { pc });
+        }
+        // Store the group name if provided (ThreadGroup(String) constructor).
+        let name_handle = args.get(1).copied().unwrap_or(0);
+        if name_handle != 0 {
+            let name = self
+                .string_value(name_handle)
+                .unwrap_or("")
+                .to_string();
+            let name_h = self.alloc_string(&name);
+            self.field_write_word(
+                "Ljava/lang/ThreadGroup;",
+                "name",
+                "Ljava/lang/String;",
+                receiver,
+                name_h,
+                pc,
+            )?;
+        }
+        Ok(Outcome::ReturnVoid)
+    }
+
+    pub(super) fn native_thread_group_get_parent(
+        &mut self,
+        _args: &[u32],
+        _pc: usize,
+    ) -> Result<Outcome, VmError> {
+        // System thread group has no parent.
+        Ok(Outcome::ReturnObject(0))
+    }
+
+    pub(super) fn native_thread_group_get_name(
+        &mut self,
+        args: &[u32],
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        let name_handle = self
+            .field_read_word("Ljava/lang/ThreadGroup;", "name", "Ljava/lang/String;", receiver, pc)?;
+        if name_handle != 0 {
+            Ok(Outcome::ReturnObject(name_handle))
+        } else {
+            Ok(Outcome::ReturnObject(self.alloc_string("system")))
+        }
+    }
+
+    pub(super) fn native_thread_group_active_count(
+        &mut self,
+        _args: &[u32],
+        _pc: usize,
+    ) -> Result<Outcome, VmError> {
+        Ok(Outcome::ReturnInt(0))
+    }
+
+    pub(super) fn native_thread_group_enumerate(
+        &mut self,
+        args: &[u32],
+        _pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let arr_handle = args.first().copied().unwrap_or(0);
+        if arr_handle == 0 {
+            return Ok(Outcome::ReturnInt(0));
+        }
+        // Return 0 threads (no threads registered yet in stub mode).
+        Ok(Outcome::ReturnInt(0))
+    }
+
+    pub(super) fn native_thread_group_destroy(
+        &mut self,
+        _args: &[u32],
+        _pc: usize,
+    ) -> Result<Outcome, VmError> {
+        Ok(Outcome::ReturnVoid)
+    }
+
+    pub(super) fn native_thread_group_is_destroyed(
+        &mut self,
+        _args: &[u32],
+        _pc: usize,
+    ) -> Result<Outcome, VmError> {
+        Ok(Outcome::ReturnInt(0))
+    }
+}

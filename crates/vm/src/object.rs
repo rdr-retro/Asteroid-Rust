@@ -1147,6 +1147,13 @@ pub enum NativeFn {
     ServiceManagerCheckService,
     ServiceManagerAddService,
     ServiceManagerListService,
+    ThreadGroupInit,
+    ThreadGroupGetParent,
+    ThreadGroupGetName,
+    ThreadGroupActiveCount,
+    ThreadGroupEnumerate,
+    ThreadGroupDestroy,
+    ThreadGroupIsDestroyed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -3364,6 +3364,26 @@ impl Vm {
                 native_method("getId", "()J", NativeFn::ThreadFn),
             ],
         });
+        self.classes.insert("Ljava/lang/ThreadGroup;".into(), ClassInfo {
+            descriptor: "Ljava/lang/ThreadGroup;".into(),
+            superclass: Some("Ljava/lang/Object;".into()),
+            static_fields: Vec::new(),
+            instance_fields: vec![
+                FieldInfo { name: "name".into(), type_desc: "Ljava/lang/String;".into(), access_flags: 0x0002 },
+                FieldInfo { name: "parent".into(), type_desc: "Ljava/lang/ThreadGroup;".into(), access_flags: 0x0002 },
+            ],
+            methods: vec![
+                native_method("<init>", "()V", NativeFn::ThreadGroupInit),
+                native_method("<init>", "(Ljava/lang/String;)V", NativeFn::ThreadGroupInit),
+                native_method("<init>", "(Ljava/lang/ThreadGroup;Ljava/lang/String;)V", NativeFn::ThreadGroupInit),
+                native_method("getParent", "()Ljava/lang/ThreadGroup;", NativeFn::ThreadGroupGetParent),
+                native_method("getName", "()Ljava/lang/String;", NativeFn::ThreadGroupGetName),
+                native_method("activeCount", "()I", NativeFn::ThreadGroupActiveCount),
+                native_method("enumerate", "([Ljava/lang/Thread;)I", NativeFn::ThreadGroupEnumerate),
+                native_method("destroy", "()V", NativeFn::ThreadGroupDestroy),
+                native_method("isDestroyed", "()Z", NativeFn::ThreadGroupIsDestroyed),
+            ],
+        });
         self.classes.insert("Ljava/lang/System;".into(), ClassInfo {
             descriptor: "Ljava/lang/System;".into(),
             superclass: Some("Ljava/lang/Object;".into()),

@@ -2022,6 +2022,27 @@ impl Vm {
             MethodKind::Native(NativeFn::ServiceManagerListService) => {
                 self.native_service_manager_list_service(args, pc)
             }
+            MethodKind::Native(NativeFn::ThreadGroupInit) => {
+                self.native_thread_group_init(args, pc)
+            }
+            MethodKind::Native(NativeFn::ThreadGroupGetParent) => {
+                self.native_thread_group_get_parent(args, pc)
+            }
+            MethodKind::Native(NativeFn::ThreadGroupGetName) => {
+                self.native_thread_group_get_name(args, pc)
+            }
+            MethodKind::Native(NativeFn::ThreadGroupActiveCount) => {
+                self.native_thread_group_active_count(args, pc)
+            }
+            MethodKind::Native(NativeFn::ThreadGroupEnumerate) => {
+                self.native_thread_group_enumerate(args, pc)
+            }
+            MethodKind::Native(NativeFn::ThreadGroupDestroy) => {
+                self.native_thread_group_destroy(args, pc)
+            }
+            MethodKind::Native(NativeFn::ThreadGroupIsDestroyed) => {
+                self.native_thread_group_is_destroyed(args, pc)
+            }
             MethodKind::Native(NativeFn::ThreadInit) => self.native_thread_init(args, pc),
             MethodKind::Native(NativeFn::ThreadFn) => {
                 self.native_thread_fn(args, &method.name, pc)
