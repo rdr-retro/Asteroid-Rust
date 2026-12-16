@@ -32613,4 +32613,16 @@ impl Vm {
     ) -> Result<Outcome, VmError> {
         Ok(Outcome::ReturnInt(1))
     }
+
+    /// `java.lang.Shutdown` native implementations.
+    ///
+    /// Phase-1 stubs: `run` is a no-op. Real shutdown hooks would execute
+    /// registered threads when the VM exits.
+    pub(super) fn native_shutdown_fn(
+        &mut self,
+        _args: &[u32],
+        _pc: usize,
+    ) -> Result<Outcome, VmError> {
+        Ok(Outcome::ReturnVoid)
+    }
 }

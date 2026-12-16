@@ -486,6 +486,7 @@ referents collectable),
    `java.security.Permission` with `getName`/`implies`,
    `java.lang.reflect.ReflectPermission` with `getName`/`implies`,
    `java.io.FilePermission` with `getName`/`implies`,
+   `java.lang.Shutdown` with `run` phase-1 stub,
   bootstrap `java.util.Random` (the exact 48-bit LCG: seeded
   `nextInt`/`nextLong`/`nextDouble` sequences match reference values,
   polar-method `nextGaussian` with buffered spare), bootstrap

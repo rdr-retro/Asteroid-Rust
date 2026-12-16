@@ -205,3 +205,20 @@ fn runtime_permission_implies() {
         other => panic!("expected 1 (true), got {:?}", other),
     }
 }
+
+#[test]
+fn shutdown_run() {
+    let mut vm = Vm::empty();
+    let hook = vm.alloc_object("Ljava/lang/Shutdown;").unwrap();
+    let result = vm.call_instance(
+        hook,
+        "run",
+        "()V",
+        &[hook],
+    );
+    assert!(result.is_ok(), "Shutdown.run should not fail: {:?}", result);
+    match result.unwrap() {
+        android2_vm::Outcome::ReturnVoid => {}
+        other => panic!("expected void, got {:?}", other),
+    }
+}

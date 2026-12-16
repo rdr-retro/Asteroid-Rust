@@ -2073,6 +2073,9 @@ impl Vm {
             MethodKind::Native(NativeFn::ReflectPermissionFn) => {
                 self.native_reflect_permission_fn(args, pc)
             }
+            MethodKind::Native(NativeFn::ShutdownFn) => {
+                self.native_shutdown_fn(args, pc)
+            }
             MethodKind::Native(NativeFn::ThreadInit) => self.native_thread_init(args, pc),
             MethodKind::Native(NativeFn::ThreadFn) => {
                 self.native_thread_fn(args, &method.name, pc)

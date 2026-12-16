@@ -3091,6 +3091,16 @@ impl Vm {
                 native_method("availableProcessors", "()I", NativeFn::RuntimeFn),
             ],
         });
+        self.classes.insert("Ljava/lang/Shutdown;".into(), ClassInfo {
+            descriptor: "Ljava/lang/Shutdown;".into(),
+            superclass: Some("Ljava/lang/Object;".into()),
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            methods: vec![
+                native_method("<init>", "()V", NativeFn::ObjectInit),
+                native_method("run", "()V", NativeFn::ShutdownFn),
+            ],
+        });
         self.classes.insert("Ljava/util/Scanner;".into(), ClassInfo {
             descriptor: "Ljava/util/Scanner;".into(),
             superclass: Some("Ljava/lang/Object;".into()),
