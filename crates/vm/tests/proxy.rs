@@ -1060,3 +1060,138 @@ fn arrays_hash_code_primitives() {
     let expected = 1i32.wrapping_mul(31).wrapping_add(((bits >> 32) ^ bits) as u32 as i32);
     assert_eq!(hcd(&mut vm, d), expected);
 }
+
+#[test]
+#[allow(non_snake_case)]
+fn integer_long_statics_int() {
+    let mut vm = Vm::empty();
+    let I = "Ljava/lang/Integer;";
+    let call = |vm: &mut Vm, name: &str, sig: &str, a: i32, b: i32| -> i32 {
+        match vm
+            .call_static_sig(I, name, sig, &[a as u32, b as u32])
+            .unwrap()
+        {
+            Outcome::ReturnInt(v) => v,
+            other => panic!("{name}: {other:?}"),
+        }
+    };
+    assert_eq!(call(&mut vm, "compare", "(II)I", 1, 2), -1);
+    assert_eq!(call(&mut vm, "compare", "(II)I", 2, 2), 0);
+    assert_eq!(call(&mut vm, "max", "(II)I", 3, 5), 5);
+    assert_eq!(call(&mut vm, "min", "(II)I", 3, 5), 3);
+    assert_eq!(call(&mut vm, "sum", "(II)I", 100, 200), 300);
+    // unsigned divide/remainder on bits
+    assert_eq!(call(&mut vm, "divideUnsigned", "(II)I", -1, 2), 2147483647);
+    assert_eq!(call(&mut vm, "remainderUnsigned", "(II)I", -1, 2), 1);
+    // exact overflow throws; sum wraps
+    assert!(matches!(
+        vm.call_static_sig(I, "addExact", "(II)I", &[i32::MAX as u32, 1]),
+        Err(VmError::Arithmetic(_))
+    ));
+    assert_eq!(
+        call(&mut vm, "sum", "(II)I", i32::MAX, 1),
+        i32::MIN
+    );
+    assert!(matches!(
+        vm.call_static_sig(I, "absExact", "(I)I", &[i32::MIN as u32, 0]),
+        Err(VmError::Arithmetic(_))
+    ));
+    assert!(matches!(
+        vm.call_static_sig(I, "negateExact", "(I)I", &[i32::MIN as u32, 0]),
+        Err(VmError::Arithmetic(_))
+    ));
+    // parseUnsignedInt
+    let s = vm.alloc_string("4294967295");
+    let pi = match vm
+        .call_static_sig(I, "parseUnsignedInt", "(Ljava/lang/String;)I", &[s])
+        .unwrap()
+    {
+        Outcome::ReturnInt(v) => v,
+        other => panic!("parseUnsignedInt: {other:?}"),
+    };
+    assert_eq!(pi, -1);
+    let sp = vm.alloc_string("-1");
+    assert!(matches!(
+        vm.call_static_sig(I, "parseUnsignedInt", "(Ljava/lang/String;)I", &[sp]),
+        Err(VmError::NumberFormat(_))
+    ));
+    // toUnsignedString
+    let us = match vm
+        .call_static_sig(I, "toUnsignedString", "(I)Ljava/lang/String;", &[(-1i32) as u32])
+        .unwrap()
+    {
+        Outcome::ReturnObject(h) => vm.string_value(h).unwrap().to_string(),
+        other => panic!("toUnsignedString: {other:?}"),
+    };
+    assert_eq!(us, "4294967295");
+    let us16 = match vm
+        .call_static_sig(
+            I,
+            "toUnsignedString",
+            "(II)Ljava/lang/String;",
+            &[(-1i32) as u32, 16],
+        )
+        .unwrap()
+    {
+        Outcome::ReturnObject(h) => vm.string_value(h).unwrap().to_string(),
+        other => panic!("toUnsignedString16: {other:?}"),
+    };
+    assert_eq!(us16, "ffffffff");
+}
+
+#[test]
+#[allow(non_snake_case)]
+fn integer_long_statics_long() {
+    let mut vm = Vm::empty();
+    let L = "Ljava/lang/Long;";
+    let lw = |v: i64| -> [u32; 2] {
+        [v as u32, ((v as u64) >> 32) as u32]
+    };
+    let call = |vm: &mut Vm, name: &str, a: i64, b: i64| -> i64 {
+        let args = vec![lw(a)[0], lw(a)[1], lw(b)[0], lw(b)[1]];
+        match vm.call_static_sig(L, name, "(JJ)J", &args).unwrap() {
+            Outcome::ReturnWide(v) => v,
+            other => panic!("{name}: {other:?}"),
+        }
+    };
+    let cmp = match vm
+        .call_static_sig(L, "compare", "(JJ)I", &lw64(1, 2))
+        .unwrap()
+    {
+        Outcome::ReturnInt(v) => v,
+        other => panic!("compare: {other:?}"),
+    };
+    assert_eq!(cmp, -1);
+    assert_eq!(call(&mut vm, "max", 3, 5), 5);
+    assert_eq!(call(&mut vm, "sum", 100, 200), 300);
+    assert_eq!(call(&mut vm, "divideUnsigned", -1, 2), (u64::MAX / 2) as i64);
+    assert_eq!(call(&mut vm, "remainderUnsigned", -1, 2), 1);
+    assert!(matches!(
+        vm.call_static_sig(L, "addExact", "(JJ)J", &lw64(i64::MAX, 1)),
+        Err(VmError::Arithmetic(_))
+    ));
+    // toIntExact overflow
+    assert!(matches!(
+        vm.call_static_sig(L, "toIntExact", "(J)I", &lw1(70_000_000_000)),
+        Err(VmError::Arithmetic(_))
+    ));
+    // parseUnsignedLong max
+    let s = vm.alloc_string("18446744073709551615");
+    let p = match vm
+        .call_static_sig(L, "parseUnsignedLong", "(Ljava/lang/String;)J", &[s])
+        .unwrap()
+    {
+        Outcome::ReturnWide(v) => v,
+        other => panic!("parseUnsignedLong: {other:?}"),
+    };
+    assert_eq!(p, -1);
+    // toUnsignedString
+    let us = match vm
+        .call_static_sig(L, "toUnsignedString", "(J)Ljava/lang/String;", &lw1(-1))
+        .unwrap()
+    {
+        Outcome::ReturnObject(h) => vm.string_value(h).unwrap().to_string(),
+        other => panic!("toUnsignedString L: {other:?}"),
+    };
+    assert_eq!(us, "18446744073709551615");
+}

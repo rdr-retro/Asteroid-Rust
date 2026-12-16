@@ -1140,6 +1140,7 @@ pub enum NativeFn {
     MathSignumUlp,
     IntBitOps,
     LongBitOps,
+    IntegerLongFn,
     RadixParseInt,
     RadixParseLong,
     IntegerDecode,

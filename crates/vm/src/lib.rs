@@ -1895,6 +1895,9 @@ impl Vm {
             MethodKind::Native(NativeFn::CollectionsFn) => {
                 self.native_collections_fn(args, &method.name, pc)
             }
+            MethodKind::Native(NativeFn::IntegerLongFn) => {
+                self.native_integer_long_fn(args, sig, &method.name, pc)
+            }
             MethodKind::Native(NativeFn::WrappedCollectionFn) => {
                 self.native_wrapped_collection_fn(args, &method.name, sig, pc)
             }

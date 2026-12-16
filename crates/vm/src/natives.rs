@@ -16623,7 +16623,252 @@ impl Vm {
         Ok(Outcome::ReturnInt(v))
     }
 
-    pub(super) fn native_long_bit_ops(&mut self, args: &[u32], name: &str) -> Result<Outcome, VmError> {
+    fn unsigned_digit_value(c: char) -> Option<u32> {
+    c.to_digit(36)
+}
+
+fn parse_unsigned_bits(s: &str, radix: i32, bits: u32) -> Option<u64> {
+    if radix == 0 {
+        return Self::parse_unsigned_bits(s, 10, bits);
+    }
+    if !(2..=36).contains(&radix) {
+        return None;
+    }
+    let body = s.strip_prefix('+').unwrap_or(s);
+    if body.starts_with('-') {
+        return None;
+    }
+    let mut v: u64 = 0;
+    for c in body.chars() {
+        let d = Self::unsigned_digit_value(c)? as u64;
+        v = v.checked_mul(radix as u64)?.checked_add(d)?;
+        let max = if bits == 32 {
+            u32::MAX as u64
+        } else {
+            u64::MAX
+        };
+        if v > max {
+            return None;
+        }
+    }
+    Some(v)
+}
+
+fn format_unsigned(u: u64, radix: i32) -> String {
+    let radix = if radix == 0 { 10 } else { radix };
+    const DIGITS: &[u8] = b"0123456789abcdef";
+    if u == 0 {
+        return "0".to_string();
+    }
+    let mut buf = Vec::new();
+    let mut v = u;
+    while v > 0 {
+        buf.push(DIGITS[(v % radix as u64) as usize]);
+        v /= radix as u64;
+    }
+    buf.reverse();
+    String::from_utf8(buf).unwrap_or_else(|_| "0".to_string())
+}
+
+    pub(super) fn native_integer_long_fn(
+        &mut self,
+        args: &[u32],
+        sig: &str,
+        name: &str,
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let arith = |m: &'static str| VmError::Arithmetic(m);
+        let params = &sig[..sig.find(')').unwrap_or(sig.len())];
+        let long = params.contains('J');
+        let two = matches!(
+            name,
+            "compare" | "max" | "min" | "sum" | "divideUnsigned" | "remainderUnsigned"
+                | "addExact" | "subtractExact" | "multiplyExact"
+        );
+        let ret = |v: i64| -> Outcome {
+            if long {
+                Outcome::ReturnWide(v)
+            } else {
+                Outcome::ReturnInt(v as i32)
+            }
+        };
+        // parseUnsignedX(String[,radix]) -> primitive int/long
+        if name == "parseUnsignedInt" || name == "parseUnsignedLong" {
+            let s = self
+                .string_value(args.first().copied().unwrap_or(0))
+                .unwrap_or("")
+                .to_string();
+            let rr = args.get(1).copied().unwrap_or(0);
+            let radix = if rr == 0 { 10 } else { rr as i32 };
+            let bits = if name == "parseUnsignedLong" { 64 } else { 32 };
+            let is_long = bits == 64;
+            let _ = rr;
+            let v = Self::parse_unsigned_bits(&s, radix, bits).ok_or_else(|| VmError::NumberFormat(s))?;
+            return Ok(if is_long {
+                Outcome::ReturnWide(v as i64)
+            } else {
+                Outcome::ReturnInt(v as i32)
+            });
+        }
+        // toUnsignedStringX([int][,radix]) -> String
+        if name == "toUnsignedString" {
+            // Arity: int 1-arg "(I", int 2-arg "(II", long 1-arg "(J",
+            // long 2-arg "(JI" (radix is args[1] for int, args[2] for long).
+            let (val, radix) = match params {
+                "(I" => (args.first().copied().unwrap_or(0) as i32 as i64, 10i64),
+                "(II" => (
+                    args.first().copied().unwrap_or(0) as i32 as i64,
+                    args.get(1).copied().unwrap_or(0) as i64,
+                ),
+                "(J" => (wide_arg(args, 0), 10),
+                "(JI" => (wide_arg(args, 0), args.get(2).copied().unwrap_or(0) as i64),
+                _ => (args.first().copied().unwrap_or(0) as i32 as i64, 10),
+            };
+            let radix = if radix == 0 { 10 } else { radix as i32 };
+            let u = if long { val as u64 } else { val as u32 as u64 };
+            let h = self.alloc_string(&Self::format_unsigned(u, radix));
+            return Ok(Outcome::ReturnObject(h));
+        }
+        let (a, b): (i64, i64) = if long {
+            (wide_arg(args, 0), if two { wide_arg(args, 2) } else { 0 })
+        } else {
+            (
+                args.first().copied().unwrap_or(0) as i32 as i64,
+                if two {
+                    args.get(1).copied().unwrap_or(0) as i32 as i64
+                } else {
+                    0
+                },
+            )
+        };
+        let result: i64 = match name {
+            "compare" => {
+                let c = if long {
+                    a.cmp(&b)
+                } else {
+                    (a as i32).cmp(&(b as i32))
+                };
+                return Ok(Outcome::ReturnInt(c as i32));
+            }
+            "max" => {
+                if long {
+                    a.max(b)
+                } else {
+                    (a as i32).max(b as i32) as i64
+                }
+            }
+            "min" => {
+                if long {
+                    a.min(b)
+                } else {
+                    (a as i32).min(b as i32) as i64
+                }
+            }
+            "sum" => {
+                if long {
+                    a.wrapping_add(b)
+                } else {
+                    (a as i32).wrapping_add(b as i32) as i64
+                }
+            }
+            "divideUnsigned" => {
+                let (x, y): (u64, u64) = if long {
+                    (a as u64, b as u64)
+                } else {
+                    (a as u32 as u64, b as u32 as u64)
+                };
+                if y == 0 {
+                    return Err(arith("unsigned divide by zero"));
+                }
+                (x / y) as i64
+            }
+            "remainderUnsigned" => {
+                let (x, y): (u64, u64) = if long {
+                    (a as u64, b as u64)
+                } else {
+                    (a as u32 as u64, b as u32 as u64)
+                };
+                if y == 0 {
+                    return Err(arith("unsigned remainder by zero"));
+                }
+                (x % y) as i64
+            }
+            "addExact" => {
+                if long {
+                    a.checked_add(b).ok_or_else(|| arith("addExact overflow"))?
+                } else {
+                    (a as i32)
+                        .checked_add(b as i32)
+                        .ok_or_else(|| arith("addExact overflow"))? as i64
+                }
+            }
+            "subtractExact" => {
+                if long {
+                    a.checked_sub(b).ok_or_else(|| arith("subtractExact overflow"))?
+                } else {
+                    (a as i32)
+                        .checked_sub(b as i32)
+                        .ok_or_else(|| arith("subtractExact overflow"))? as i64
+                }
+            }
+            "multiplyExact" => {
+                if long {
+                    a.checked_mul(b).ok_or_else(|| arith("multiplyExact overflow"))?
+                } else {
+                    (a as i32)
+                        .checked_mul(b as i32)
+                        .ok_or_else(|| arith("multiplyExact overflow"))? as i64
+                }
+            }
+            "incrementExact" => {
+                if long {
+                    a.checked_add(1).ok_or_else(|| arith("incrementExact overflow"))?
+                } else {
+                    (a as i32)
+                        .checked_add(1)
+                        .ok_or_else(|| arith("incrementExact overflow"))? as i64
+                }
+            }
+            "decrementExact" => {
+                if long {
+                    a.checked_sub(1).ok_or_else(|| arith("decrementExact overflow"))?
+                } else {
+                    (a as i32)
+                        .checked_sub(1)
+                        .ok_or_else(|| arith("decrementExact overflow"))? as i64
+                }
+            }
+            "negateExact" => {
+                if long {
+                    a.checked_neg().ok_or_else(|| arith("negateExact overflow"))?
+                } else {
+                    (a as i32)
+                        .checked_neg()
+                        .ok_or_else(|| arith("negateExact overflow"))? as i64
+                }
+            }
+            "absExact" => {
+                if long {
+                    a.checked_abs().ok_or_else(|| arith("absExact overflow"))?
+                } else {
+                    (a as i32)
+                        .checked_abs()
+                        .ok_or_else(|| arith("absExact overflow"))? as i64
+                }
+            }
+            "toIntExact" => {
+                i32::try_from(a).map_err(|_| arith("toIntExact overflow"))? as i64
+            }
+            _ => return Err(VmError::NoSuchMethod(format!("Integer/Long.{name}"))),
+        };
+        let _ = pc;
+        Ok(if name == "toIntExact" {
+            Outcome::ReturnInt(result as i32)
+        } else {
+            ret(result)
+        })
+    }
+        pub(super) fn native_long_bit_ops(&mut self, args: &[u32], name: &str) -> Result<Outcome, VmError> {
         let i = wide_arg(args, 0);
         match name {
             "highestOneBit" => Ok(Outcome::ReturnWide(if i == 0 {
