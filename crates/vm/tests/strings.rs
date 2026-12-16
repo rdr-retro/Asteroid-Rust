@@ -313,3 +313,22 @@ fn string_builder_append_boolean() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn string_builder_append_char_array() {
+    let (_dex, mut vm) = load();
+    let sb = vm.alloc_object("Ljava/lang/StringBuilder;").unwrap();
+    vm.call_instance(sb, "<init>", "()V", &[sb]).unwrap();
+    let arr = vm.alloc_array("[C", 5).unwrap();
+    for (i, ch) in ['h','e','l','l','o'].iter().enumerate() {
+        vm.array_set_at(arr, i, *ch as u32 as u64).unwrap();
+    }
+    vm.call_instance(sb, "append", "([C)Ljava/lang/StringBuilder;", &[sb, arr]).unwrap();
+    let sp = vm.alloc_string(" ");
+    vm.call_instance(sb, "append", "(Ljava/lang/String;)Ljava/lang/StringBuilder;", &[sb, sp]).unwrap();
+    vm.call_instance(sb, "append", "([CII)Ljava/lang/StringBuilder;", &[sb, arr, 1, 3]).unwrap();
+    match vm.call_instance(sb, "toString", "()Ljava/lang/String;", &[sb]).unwrap() {
+        Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some("hello ell")),
+        other => panic!("{other:?}"),
+    }
+}

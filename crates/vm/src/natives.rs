@@ -20003,6 +20003,42 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         Ok(Outcome::ReturnObject(receiver))
     }
 
+    pub(super) fn native_string_builder_append_char_array(
+        &mut self,
+        args: &[u32],
+        sig: &str,
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        let arr = args.get(1).copied().unwrap_or(0);
+        if arr == 0 {
+            return Err(VmError::NullPointer { pc });
+        }
+        let arr_len = self.array_len_checked(arr, pc)?;
+        let (off, len) = if sig.contains("[CII") {
+            (
+                args.get(2).copied().unwrap_or(0) as i32,
+                args.get(3).copied().unwrap_or(0) as i32,
+            )
+        } else {
+            (0, arr_len as i32)
+        };
+        if off < 0 || len < 0 || off as usize + len as usize > arr_len {
+            return Err(VmError::ArrayIndexOutOfBounds {
+                index: off,
+                len: arr_len,
+                pc,
+            });
+        }
+        let mut text = String::with_capacity(len as usize);
+        for i in 0..len {
+            let v = self.array_get(arr, off + i, pc)? as u32;
+            text.push(char::from_u32(v).unwrap_or('\u{FFFD}'));
+        }
+        self.sb_push(receiver, &text, pc)?;
+        Ok(Outcome::ReturnObject(receiver))
+    }
+
     pub(super) fn native_string_builder_length(
         &mut self,
         args: &[u32],

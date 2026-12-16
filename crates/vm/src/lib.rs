@@ -1641,6 +1641,9 @@ impl Vm {
             MethodKind::Native(NativeFn::StringBuilderAppendDouble) => {
                 self.native_string_builder_append_double(args, pc)
             }
+            MethodKind::Native(NativeFn::StringBuilderAppendCharArray) => {
+                self.native_string_builder_append_char_array(args, sig, pc)
+            }
             MethodKind::Native(NativeFn::StringBuilderLength) => {
                 self.native_string_builder_length(args, pc)
             }
