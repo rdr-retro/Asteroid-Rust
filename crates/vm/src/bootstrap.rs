@@ -3633,6 +3633,69 @@ impl Vm {
                 native_method("getSecurityManager", "()Ljava/lang/SecurityManager;", NativeFn::SystemGetSecurityManager),
             ],
         });
+        self.classes.insert("Ljava/lang/Runnable;".into(), ClassInfo {
+            descriptor: "Ljava/lang/Runnable;".into(),
+            superclass: None,
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            methods: vec![
+                MethodInfo { name: "run".into(), access_flags: 0x0001, signature: "()V".into(), kind: MethodKind::Abstract },
+            ],
+        });
+        self.classes.insert("Ljava/lang/Cloneable;".into(), ClassInfo {
+            descriptor: "Ljava/lang/Cloneable;".into(),
+            superclass: None,
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            methods: Vec::new(),
+        });
+        self.classes.insert("Ljava/io/Serializable;".into(), ClassInfo {
+            descriptor: "Ljava/io/Serializable;".into(),
+            superclass: None,
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            methods: Vec::new(),
+        });
+        self.classes.insert("Ljava/lang/Comparable;".into(), ClassInfo {
+            descriptor: "Ljava/lang/Comparable;".into(),
+            superclass: None,
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            methods: vec![
+                MethodInfo { name: "compareTo".into(), access_flags: 0x0001, signature: "(Ljava/lang/Object;)I".into(), kind: MethodKind::Abstract },
+            ],
+        });
+        self.classes.insert("Ljava/lang/CharSequence;".into(), ClassInfo {
+            descriptor: "Ljava/lang/CharSequence;".into(),
+            superclass: None,
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            methods: vec![
+                MethodInfo { name: "length".into(), access_flags: 0x0001, signature: "()I".into(), kind: MethodKind::Abstract },
+                MethodInfo { name: "charAt".into(), access_flags: 0x0001, signature: "(I)C".into(), kind: MethodKind::Abstract },
+                MethodInfo { name: "subSequence".into(), access_flags: 0x0001, signature: "(II)Ljava/lang/CharSequence;".into(), kind: MethodKind::Abstract },
+                MethodInfo { name: "toString".into(), access_flags: 0x0001, signature: "()Ljava/lang/String;".into(), kind: MethodKind::Native(NativeFn::ObjectToString) },
+            ],
+        });
+        self.classes.insert("Ljava/lang/Appendable;".into(), ClassInfo {
+            descriptor: "Ljava/lang/Appendable;".into(),
+            superclass: None,
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            methods: vec![
+                MethodInfo { name: "append".into(), access_flags: 0x0001, signature: "(Ljava/lang/CharSequence;)Ljava/lang/Appendable;".into(), kind: MethodKind::Abstract },
+                MethodInfo { name: "append".into(), access_flags: 0x0001, signature: "(C)Ljava/lang/Appendable;".into(), kind: MethodKind::Abstract },
+            ],
+        });
+        self.classes.insert("Ljava/lang/Readable;".into(), ClassInfo {
+            descriptor: "Ljava/lang/Readable;".into(),
+            superclass: None,
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            methods: vec![
+                MethodInfo { name: "read".into(), access_flags: 0x0001, signature: "([C)I".into(), kind: MethodKind::Abstract },
+            ],
+        });
         let out_handle = self.push_object(Object {
             class: "Ljava/io/PrintStream;".into(),
             fields: HashMap::new(),

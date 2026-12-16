@@ -487,6 +487,8 @@ referents collectable),
    `java.lang.reflect.ReflectPermission` with `getName`/`implies`,
    `java.io.FilePermission` with `getName`/`implies`,
    `java.lang.Shutdown` with `run` phase-1 stub,
+   `java.lang` interfaces: Runnable, Cloneable, Serializable, Comparable,
+   CharSequence, Appendable, Readable registered with abstract methods,
   bootstrap `java.util.Random` (the exact 48-bit LCG: seeded
   `nextInt`/`nextLong`/`nextDouble` sequences match reference values,
   polar-method `nextGaussian` with buffered spare), bootstrap
