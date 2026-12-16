@@ -4993,6 +4993,8 @@ impl Vm {
     fn object_repr(&self, handle: u32) -> String {
         match self.object(handle).map(|o| &o.kind) {
             Some(ObjectKind::RustString(s)) => s.clone(),
+            Some(ObjectKind::BoxedByte(v)) => v.to_string(),
+            Some(ObjectKind::BoxedShort(v)) => v.to_string(),
             Some(ObjectKind::BoxedInt(v)) => v.to_string(),
             Some(ObjectKind::BoxedLong(v)) => v.to_string(),
             Some(ObjectKind::BoxedBool(v)) => v.to_string(),
@@ -6234,6 +6236,8 @@ impl Vm {
 
     fn boxed_int64(&self, handle: u32) -> Option<i64> {
         match self.object(handle).map(|o| &o.kind) {
+            Some(ObjectKind::BoxedByte(v)) => Some(*v as i64),
+            Some(ObjectKind::BoxedShort(v)) => Some(*v as i64),
             Some(ObjectKind::BoxedInt(v)) => Some(*v as i64),
             Some(ObjectKind::BoxedLong(v)) => Some(*v),
             Some(ObjectKind::BoxedChar(v)) => Some(*v as i64),
@@ -6310,6 +6314,8 @@ impl Vm {
             'x' | 'X' | 'o' => {
                 let radix = if conv == 'o' { 8 } else { 16 };
                 let v: u64 = match self.object(handle).map(|o| &o.kind) {
+                    Some(ObjectKind::BoxedByte(x)) => *x as u32 as u64,
+                    Some(ObjectKind::BoxedShort(x)) => *x as u32 as u64,
                     Some(ObjectKind::BoxedInt(x)) => *x as u32 as u64,
                     Some(ObjectKind::BoxedLong(x)) => *x as u64,
                     Some(ObjectKind::BoxedChar(x)) => *x as u64,
@@ -8225,6 +8231,8 @@ impl Vm {
 
     fn box_for_type(&mut self, word: u32, ty: &str) -> u32 {
         let (class, kind): (&str, ObjectKind) = match ty {
+            "B" => ("Ljava/lang/Byte;", ObjectKind::BoxedByte(word as i8)),
+            "S" => ("Ljava/lang/Short;", ObjectKind::BoxedShort(word as i16)),
             "Z" => ("Ljava/lang/Boolean;", ObjectKind::BoxedBool(word != 0)),
             "C" => ("Ljava/lang/Character;", ObjectKind::BoxedChar(word as u16)),
             "J" => (
@@ -12034,6 +12042,8 @@ impl Vm {
             self.object(b).map(|o| &o.kind),
         ) {
             (Some(ObjectKind::RustString(x)), Some(ObjectKind::RustString(y))) => x == y,
+            (Some(ObjectKind::BoxedByte(x)), Some(ObjectKind::BoxedByte(y))) => x == y,
+            (Some(ObjectKind::BoxedShort(x)), Some(ObjectKind::BoxedShort(y))) => x == y,
             (Some(ObjectKind::BoxedInt(x)), Some(ObjectKind::BoxedInt(y))) => x == y,
             (Some(ObjectKind::BoxedLong(x)), Some(ObjectKind::BoxedLong(y))) => x == y,
             (Some(ObjectKind::BoxedBool(x)), Some(ObjectKind::BoxedBool(y))) => x == y,
@@ -13021,8 +13031,9 @@ impl Vm {
         self.ensure_initialized(desc)?;
         let mut cands: Vec<u32> = self
             .statics
-            .values()
-            .copied()
+            .iter()
+            .filter(|((c, _, _), _)| c == desc)
+            .map(|(_, v)| *v)
             .filter(|v| *v != 0 && self.is_instance(*v, desc))
             .collect();
         cands.sort_by_key(|h| {
@@ -15994,6 +16005,174 @@ impl Vm {
         }
     }
 
+    pub(super) fn native_byte_value_of(&mut self, args: &[u32], _pc: usize) -> Result<Outcome, VmError> {
+        let v = args.first().copied().unwrap_or(0) as i8;
+        let h = self.push_object(Object {
+            class: "Ljava/lang/Byte;".into(),
+            fields: HashMap::new(),
+            kind: ObjectKind::BoxedByte(v),
+            marked: false,
+        });
+        Ok(Outcome::ReturnObject(h))
+    }
+
+    pub(super) fn native_byte_byte_value(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        if receiver == 0 {
+            return Err(VmError::NullPointer { pc });
+        }
+        match self.object(receiver).map(|o| &o.kind) {
+            Some(ObjectKind::BoxedByte(v)) => Ok(Outcome::ReturnInt(*v as i32)),
+            _ => Err(VmError::NoSuchMethod("byteValue on non-Byte".into())),
+        }
+    }
+
+    pub(super) fn native_byte_parse_byte(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
+        let s = self.receiver_string(args.first().copied().unwrap_or(0), pc)?;
+        let v = java_parse_radix(&s, 10, 127, 128)
+            .map_err(|_| VmError::NumberFormat(s.clone()))?;
+        Ok(Outcome::ReturnInt(v as i8 as i32))
+    }
+
+    pub(super) fn native_byte_parse_radix(
+        &mut self,
+        args: &[u32],
+        sig: &str,
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let s = self.receiver_string(args.first().copied().unwrap_or(0), pc)?;
+        let radix = args.get(1).copied().unwrap_or(0) as i32;
+        let v = java_parse_radix(&s, radix, 127, 128)
+            .map_err(|_| VmError::NumberFormat(s.clone()))?;
+        if sig.ends_with("Ljava/lang/Byte;") {
+            let h = self.push_object(Object {
+                class: "Ljava/lang/Byte;".into(),
+                fields: HashMap::new(),
+                kind: ObjectKind::BoxedByte(v as i8),
+                marked: false,
+            });
+            Ok(Outcome::ReturnObject(h))
+        } else {
+            Ok(Outcome::ReturnInt(v as i8 as i32))
+        }
+    }
+
+    pub(super) fn native_byte_value_of_string(
+        &mut self,
+        args: &[u32],
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let s = self.receiver_string(args.first().copied().unwrap_or(0), pc)?;
+        let v = java_parse_radix(&s, 10, 127, 128)
+            .map_err(|_| VmError::NumberFormat(s.clone()))?;
+        let h = self.push_object(Object {
+            class: "Ljava/lang/Byte;".into(),
+            fields: HashMap::new(),
+            kind: ObjectKind::BoxedByte(v as i8),
+            marked: false,
+        });
+        Ok(Outcome::ReturnObject(h))
+    }
+
+    pub(super) fn native_byte_decode(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
+        let s = self.receiver_string(args.first().copied().unwrap_or(0), pc)?;
+        let v = java_decode(&s, i32::MAX as u64, 2_147_483_648)?;
+        if !(-128..=127).contains(&v) {
+            return Err(VmError::NumberFormat(s));
+        }
+        let h = self.push_object(Object {
+            class: "Ljava/lang/Byte;".into(),
+            fields: HashMap::new(),
+            kind: ObjectKind::BoxedByte(v as i8),
+            marked: false,
+        });
+        Ok(Outcome::ReturnObject(h))
+    }
+
+    pub(super) fn native_short_value_of(&mut self, args: &[u32], _pc: usize) -> Result<Outcome, VmError> {
+        let v = args.first().copied().unwrap_or(0) as i16;
+        let h = self.push_object(Object {
+            class: "Ljava/lang/Short;".into(),
+            fields: HashMap::new(),
+            kind: ObjectKind::BoxedShort(v),
+            marked: false,
+        });
+        Ok(Outcome::ReturnObject(h))
+    }
+
+    pub(super) fn native_short_short_value(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        if receiver == 0 {
+            return Err(VmError::NullPointer { pc });
+        }
+        match self.object(receiver).map(|o| &o.kind) {
+            Some(ObjectKind::BoxedShort(v)) => Ok(Outcome::ReturnInt(*v as i32)),
+            _ => Err(VmError::NoSuchMethod("shortValue on non-Short".into())),
+        }
+    }
+
+    pub(super) fn native_short_parse_short(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
+        let s = self.receiver_string(args.first().copied().unwrap_or(0), pc)?;
+        let v = java_parse_radix(&s, 10, 32767, 32768)
+            .map_err(|_| VmError::NumberFormat(s.clone()))?;
+        Ok(Outcome::ReturnInt(v as i16 as i32))
+    }
+
+    pub(super) fn native_short_parse_radix(
+        &mut self,
+        args: &[u32],
+        sig: &str,
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let s = self.receiver_string(args.first().copied().unwrap_or(0), pc)?;
+        let radix = args.get(1).copied().unwrap_or(0) as i32;
+        let v = java_parse_radix(&s, radix, 32767, 32768)
+            .map_err(|_| VmError::NumberFormat(s.clone()))?;
+        if sig.ends_with("Ljava/lang/Short;") {
+            let h = self.push_object(Object {
+                class: "Ljava/lang/Short;".into(),
+                fields: HashMap::new(),
+                kind: ObjectKind::BoxedShort(v as i16),
+                marked: false,
+            });
+            Ok(Outcome::ReturnObject(h))
+        } else {
+            Ok(Outcome::ReturnInt(v as i16 as i32))
+        }
+    }
+
+    pub(super) fn native_short_value_of_string(
+        &mut self,
+        args: &[u32],
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let s = self.receiver_string(args.first().copied().unwrap_or(0), pc)?;
+        let v = java_parse_radix(&s, 10, 32767, 32768)
+            .map_err(|_| VmError::NumberFormat(s.clone()))?;
+        let h = self.push_object(Object {
+            class: "Ljava/lang/Short;".into(),
+            fields: HashMap::new(),
+            kind: ObjectKind::BoxedShort(v as i16),
+            marked: false,
+        });
+        Ok(Outcome::ReturnObject(h))
+    }
+
+    pub(super) fn native_short_decode(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
+        let s = self.receiver_string(args.first().copied().unwrap_or(0), pc)?;
+        let v = java_decode(&s, i32::MAX as u64, 2_147_483_648)?;
+        if !(-32768..=32767).contains(&v) {
+            return Err(VmError::NumberFormat(s));
+        }
+        let h = self.push_object(Object {
+            class: "Ljava/lang/Short;".into(),
+            fields: HashMap::new(),
+            kind: ObjectKind::BoxedShort(v as i16),
+            marked: false,
+        });
+        Ok(Outcome::ReturnObject(h))
+    }
+
     pub(super) fn native_boxed_init(
         &mut self,
         args: &[u32],
@@ -16002,6 +16181,8 @@ impl Vm {
     ) -> Result<Outcome, VmError> {
         let receiver = args.first().copied().unwrap_or(0);
         let kind = match sig {
+            "(B)V" => ObjectKind::BoxedByte(args.get(1).copied().unwrap_or(0) as i8),
+            "(S)V" => ObjectKind::BoxedShort(args.get(1).copied().unwrap_or(0) as i16),
             "(I)V" => ObjectKind::BoxedInt(args.get(1).copied().unwrap_or(0) as i32),
             "(J)V" => ObjectKind::BoxedLong(wide_arg(args, 1)),
             "(Z)V" => ObjectKind::BoxedBool(args.get(1).copied().unwrap_or(0) != 0),
@@ -16027,6 +16208,8 @@ impl Vm {
             return Err(VmError::NullPointer { pc });
         }
         let text = match self.object(receiver).map(|o| &o.kind) {
+            Some(ObjectKind::BoxedByte(v)) => v.to_string(),
+            Some(ObjectKind::BoxedShort(v)) => v.to_string(),
             Some(ObjectKind::BoxedInt(v)) => v.to_string(),
             Some(ObjectKind::BoxedLong(v)) => v.to_string(),
             Some(ObjectKind::BoxedBool(v)) => v.to_string(),
@@ -16044,7 +16227,11 @@ impl Vm {
         sig: &str,
         _pc: usize,
     ) -> Result<Outcome, VmError> {
-        let text = if sig.starts_with("(F)") {
+        let text = if sig.starts_with("(B)") {
+            (args.first().copied().unwrap_or(0) as i8).to_string()
+        } else if sig.starts_with("(S)") {
+            (args.first().copied().unwrap_or(0) as i16).to_string()
+        } else if sig.starts_with("(F)") {
             java_f32_to_string(f32::from_bits(args.first().copied().unwrap_or(0)))
         } else {
             java_f64_to_string(wide_double_arg(args, 0))
@@ -16619,6 +16806,8 @@ impl Vm {
             self.object(receiver).map(|o| &o.kind),
             self.object(other).map(|o| &o.kind),
         ) {
+            (Some(ObjectKind::BoxedByte(a)), Some(ObjectKind::BoxedByte(b))) => a.cmp(b),
+            (Some(ObjectKind::BoxedShort(a)), Some(ObjectKind::BoxedShort(b))) => a.cmp(b),
             (Some(ObjectKind::BoxedInt(a)), Some(ObjectKind::BoxedInt(b))) => a.cmp(b),
             (Some(ObjectKind::BoxedLong(a)), Some(ObjectKind::BoxedLong(b))) => a.cmp(b),
             (Some(ObjectKind::BoxedBool(a)), Some(ObjectKind::BoxedBool(b))) => a.cmp(b),

@@ -549,6 +549,117 @@ impl Vm {
             ("Ljava/lang/Math;".to_string(), "PI".to_string(), "D".to_string()),
             std::f64::consts::PI.to_bits(),
         );
+        // Primitive wrapper classes: Byte, Short, Void (Harmony API).
+        self.classes.insert("Ljava/lang/Byte;".into(), ClassInfo {
+            descriptor: "Ljava/lang/Byte;".into(),
+            superclass: Some("Ljava/lang/Object;".into()),
+            static_fields: vec![
+                FieldInfo { name: "MAX_VALUE".into(), type_desc: "B".into(), access_flags: 0x19 },
+                FieldInfo { name: "MIN_VALUE".into(), type_desc: "B".into(), access_flags: 0x19 },
+                FieldInfo { name: "SIZE".into(), type_desc: "I".into(), access_flags: 0x19 },
+                FieldInfo { name: "TYPE".into(), type_desc: "Ljava/lang/Class;".into(), access_flags: 0x19 },
+            ],
+            instance_fields: Vec::new(),
+            methods: vec![
+                native_method("<init>", "(B)V", NativeFn::BoxedInit),
+                native_method("valueOf", "(B)Ljava/lang/Byte;", NativeFn::ByteValueOf),
+                native_method("valueOf", "(Ljava/lang/String;)Ljava/lang/Byte;", NativeFn::ByteValueOfString),
+                native_method("valueOf", "(Ljava/lang/String;I)Ljava/lang/Byte;", NativeFn::ByteParseRadix),
+                native_method("byteValue", "()B", NativeFn::ByteByteValue),
+                native_method("parseByte", "(Ljava/lang/String;)B", NativeFn::ByteParseByte),
+                native_method("parseByte", "(Ljava/lang/String;I)B", NativeFn::ByteParseRadix),
+                native_method("decode", "(Ljava/lang/String;)Ljava/lang/Byte;", NativeFn::ByteDecode),
+                native_method("compareTo", "(Ljava/lang/Object;)I", NativeFn::BoxedCompareTo),
+                native_method("toString", "(B)Ljava/lang/String;", NativeFn::BoxedStaticToString),
+                native_method("toString", "()Ljava/lang/String;", NativeFn::BoxedInstanceToString),
+            ],
+        });
+        for (fname, ftype, value) in [
+            ("MAX_VALUE", "B", 127u32),
+            ("MIN_VALUE", "B", 0xFFFF_FF80),
+            ("SIZE", "I", 8),
+        ] {
+            self.statics.insert(
+                ("Ljava/lang/Byte;".to_string(), fname.to_string(), ftype.to_string()),
+                value,
+            );
+        }
+        let byte_type = self.push_object(Object {
+            class: "Ljava/lang/Class;".into(),
+            fields: HashMap::new(),
+            kind: ObjectKind::ClassObject("B".into()),
+            marked: false,
+        });
+        self.class_objects.insert("B".to_string(), byte_type);
+        self.statics.insert(
+            ("Ljava/lang/Byte;".to_string(), "TYPE".to_string(), "Ljava/lang/Class;".to_string()),
+            byte_type,
+        );
+        self.classes.insert("Ljava/lang/Short;".into(), ClassInfo {
+            descriptor: "Ljava/lang/Short;".into(),
+            superclass: Some("Ljava/lang/Object;".into()),
+            static_fields: vec![
+                FieldInfo { name: "MAX_VALUE".into(), type_desc: "S".into(), access_flags: 0x19 },
+                FieldInfo { name: "MIN_VALUE".into(), type_desc: "S".into(), access_flags: 0x19 },
+                FieldInfo { name: "SIZE".into(), type_desc: "I".into(), access_flags: 0x19 },
+                FieldInfo { name: "TYPE".into(), type_desc: "Ljava/lang/Class;".into(), access_flags: 0x19 },
+            ],
+            instance_fields: Vec::new(),
+            methods: vec![
+                native_method("<init>", "(S)V", NativeFn::BoxedInit),
+                native_method("valueOf", "(S)Ljava/lang/Short;", NativeFn::ShortValueOf),
+                native_method("valueOf", "(Ljava/lang/String;)Ljava/lang/Short;", NativeFn::ShortValueOfString),
+                native_method("valueOf", "(Ljava/lang/String;I)Ljava/lang/Short;", NativeFn::ShortParseRadix),
+                native_method("shortValue", "()S", NativeFn::ShortShortValue),
+                native_method("parseShort", "(Ljava/lang/String;)S", NativeFn::ShortParseShort),
+                native_method("parseShort", "(Ljava/lang/String;I)S", NativeFn::ShortParseRadix),
+                native_method("decode", "(Ljava/lang/String;)Ljava/lang/Short;", NativeFn::ShortDecode),
+                native_method("compareTo", "(Ljava/lang/Object;)I", NativeFn::BoxedCompareTo),
+                native_method("toString", "(S)Ljava/lang/String;", NativeFn::BoxedStaticToString),
+                native_method("toString", "()Ljava/lang/String;", NativeFn::BoxedInstanceToString),
+            ],
+        });
+        for (fname, ftype, value) in [
+            ("MAX_VALUE", "S", 32767u32),
+            ("MIN_VALUE", "S", 0xFFFF_8000),
+            ("SIZE", "I", 16),
+        ] {
+            self.statics.insert(
+                ("Ljava/lang/Short;".to_string(), fname.to_string(), ftype.to_string()),
+                value,
+            );
+        }
+        let short_type = self.push_object(Object {
+            class: "Ljava/lang/Class;".into(),
+            fields: HashMap::new(),
+            kind: ObjectKind::ClassObject("S".into()),
+            marked: false,
+        });
+        self.class_objects.insert("S".to_string(), short_type);
+        self.statics.insert(
+            ("Ljava/lang/Short;".to_string(), "TYPE".to_string(), "Ljava/lang/Class;".to_string()),
+            short_type,
+        );
+        self.classes.insert("Ljava/lang/Void;".into(), ClassInfo {
+            descriptor: "Ljava/lang/Void;".into(),
+            superclass: Some("Ljava/lang/Object;".into()),
+            static_fields: vec![
+                FieldInfo { name: "TYPE".into(), type_desc: "Ljava/lang/Class;".into(), access_flags: 0x19 },
+            ],
+            instance_fields: Vec::new(),
+            methods: Vec::new(),
+        });
+        let void_type = self.push_object(Object {
+            class: "Ljava/lang/Class;".into(),
+            fields: HashMap::new(),
+            kind: ObjectKind::ClassObject("V".into()),
+            marked: false,
+        });
+        self.class_objects.insert("V".to_string(), void_type);
+        self.statics.insert(
+            ("Ljava/lang/Void;".to_string(), "TYPE".to_string(), "Ljava/lang/Class;".to_string()),
+            void_type,
+        );
         // Exception hierarchy (superclass chain drives catch matching).
         self.classes.insert("Ljava/lang/Throwable;".into(), ClassInfo {
             descriptor: "Ljava/lang/Throwable;".into(),

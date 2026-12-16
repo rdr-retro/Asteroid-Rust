@@ -1495,6 +1495,30 @@ impl Vm {
             MethodKind::Native(NativeFn::DoubleDoubleValue) => {
                 self.native_double_double_value(args, pc)
             }
+            MethodKind::Native(NativeFn::ByteValueOf) => self.native_byte_value_of(args, pc),
+            MethodKind::Native(NativeFn::ByteByteValue) => self.native_byte_byte_value(args, pc),
+            MethodKind::Native(NativeFn::ByteParseByte) => self.native_byte_parse_byte(args, pc),
+            MethodKind::Native(NativeFn::ByteParseRadix) => {
+                self.native_byte_parse_radix(args, sig, pc)
+            }
+            MethodKind::Native(NativeFn::ByteValueOfString) => {
+                self.native_byte_value_of_string(args, pc)
+            }
+            MethodKind::Native(NativeFn::ByteDecode) => self.native_byte_decode(args, pc),
+            MethodKind::Native(NativeFn::ShortValueOf) => self.native_short_value_of(args, pc),
+            MethodKind::Native(NativeFn::ShortShortValue) => {
+                self.native_short_short_value(args, pc)
+            }
+            MethodKind::Native(NativeFn::ShortParseShort) => {
+                self.native_short_parse_short(args, pc)
+            }
+            MethodKind::Native(NativeFn::ShortParseRadix) => {
+                self.native_short_parse_radix(args, sig, pc)
+            }
+            MethodKind::Native(NativeFn::ShortValueOfString) => {
+                self.native_short_value_of_string(args, pc)
+            }
+            MethodKind::Native(NativeFn::ShortDecode) => self.native_short_decode(args, pc),
             MethodKind::Native(NativeFn::BoxedInit) => self.native_boxed_init(args, sig, pc),
             MethodKind::Native(NativeFn::BoxedInstanceToString) => {
                 self.native_boxed_instance_to_string(args, pc)

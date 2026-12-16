@@ -349,6 +349,214 @@ fn system_time_math_random_and_numeric_parsing() {
     );
 }
 #[test]
+fn byte_short_void_wrappers() {
+    let (_dex, mut vm) = load();
+
+    // Byte.valueOf(byte) / byteValue / <init>(B) with i8 truncation.
+    let bneg = expect_handle(
+        vm.call_static_sig("Ljava/lang/Byte;", "valueOf", "(B)Ljava/lang/Byte;", &[0xFFFF_FFC8])
+            .unwrap(),
+    );
+    assert_eq!(
+        vm.call_instance(bneg, "byteValue", "()B", &[bneg]).unwrap(),
+        Outcome::ReturnInt(-56)
+    );
+    let bi = vm.alloc_object("Ljava/lang/Byte;").unwrap();
+    vm.call_instance(bi, "<init>", "(B)V", &[bi, 7]).unwrap();
+    let bj = expect_handle(
+        vm.call_static_sig("Ljava/lang/Byte;", "valueOf", "(B)Ljava/lang/Byte;", &[9])
+            .unwrap(),
+    );
+    assert_eq!(
+        vm.call_instance(bi, "compareTo", "(Ljava/lang/Object;)I", &[bi, bj])
+            .unwrap(),
+        Outcome::ReturnInt(-1)
+    );
+
+    // Byte.parseByte returns a primitive byte; out-of-range is NumberFormat.
+    for (text, want) in [("127", 127), ("-128", -128), ("+42", 42)] {
+        let s = vm.alloc_string(text);
+        assert_eq!(
+            vm.call_static_sig("Ljava/lang/Byte;", "parseByte", "(Ljava/lang/String;)B", &[s])
+                .unwrap(),
+            Outcome::ReturnInt(want),
+            "parseByte({text})"
+        );
+    }
+    for text in ["128", "-129", "12x", ""] {
+        let s = vm.alloc_string(text);
+        assert_eq!(
+            vm.call_static_sig("Ljava/lang/Byte;", "parseByte", "(Ljava/lang/String;)B", &[s])
+                .unwrap_err(),
+            VmError::NumberFormat(text.into()),
+            "parseByte({text:?})"
+        );
+    }
+    // Radix forms: parseByte(String,int) primitive, valueOf(String,int) boxed.
+    let hex = vm.alloc_string("-80");
+    assert_eq!(
+        vm.call_static_sig(
+            "Ljava/lang/Byte;",
+            "parseByte",
+            "(Ljava/lang/String;I)B",
+            &[hex, 16],
+        )
+        .unwrap(),
+        Outcome::ReturnInt(-128)
+    );
+    let bin = vm.alloc_string("101");
+    let vb = expect_handle(
+        vm.call_static_sig(
+            "Ljava/lang/Byte;",
+            "valueOf",
+            "(Ljava/lang/String;I)Ljava/lang/Byte;",
+            &[bin, 2],
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        vm.call_instance(vb, "byteValue", "()B", &[vb]).unwrap(),
+        Outcome::ReturnInt(5)
+    );
+    let bad_radix = vm.alloc_string("10");
+    assert_eq!(
+        vm.call_static_sig(
+            "Ljava/lang/Byte;",
+            "parseByte",
+            "(Ljava/lang/String;I)B",
+            &[bad_radix, 1],
+        )
+        .unwrap_err(),
+        VmError::NumberFormat("10".into())
+    );
+
+    // Byte.valueOf(String) and decode (hex/octal/# forms, range-checked).
+    let s42 = vm.alloc_string("42");
+    let v42 = expect_handle(
+        vm.call_static_sig(
+            "Ljava/lang/Byte;",
+            "valueOf",
+            "(Ljava/lang/String;)Ljava/lang/Byte;",
+            &[s42],
+        )
+        .unwrap(),
+    );
+    let v42ts = vm.call_instance(v42, "toString", "()Ljava/lang/String;", &[v42]).unwrap();
+    assert_eq!(expect_string(&vm, v42ts), "42");
+    for (text, want) in [("0x1F", 31), ("#18", 24), ("017", 15), ("-128", -128)] {
+        let s = vm.alloc_string(text);
+        let d = expect_handle(
+            vm.call_static_sig("Ljava/lang/Byte;", "decode", "(Ljava/lang/String;)Ljava/lang/Byte;", &[s])
+                .unwrap(),
+        );
+        assert_eq!(
+            vm.call_instance(d, "byteValue", "()B", &[d]).unwrap(),
+            Outcome::ReturnInt(want),
+            "decode({text})"
+        );
+    }
+    let s128 = vm.alloc_string("128");
+    assert_eq!(
+        vm.call_static_sig("Ljava/lang/Byte;", "decode", "(Ljava/lang/String;)Ljava/lang/Byte;", &[s128])
+            .unwrap_err(),
+        VmError::NumberFormat("128".into())
+    );
+    // Byte.toString(byte) static.
+    let ts = vm
+        .call_static_sig("Ljava/lang/Byte;", "toString", "(B)Ljava/lang/String;", &[0xFFFF_FFFB])
+        .unwrap();
+    assert_eq!(expect_string(&vm, ts), "-5");
+
+    // Byte statics: MAX_VALUE/MIN_VALUE/SIZE/TYPE.
+    assert_eq!(vm.get_static("Ljava/lang/Byte;", "MAX_VALUE", "B"), 127);
+    assert_eq!(vm.get_static("Ljava/lang/Byte;", "MIN_VALUE", "B"), 0xFFFF_FF80);
+    assert_eq!(vm.get_static("Ljava/lang/Byte;", "SIZE", "I"), 8);
+    let byte_type = vm.get_static("Ljava/lang/Byte;", "TYPE", "Ljava/lang/Class;");
+    assert_ne!(byte_type, 0);
+    let tn = vm.call_instance(byte_type, "getName", "()Ljava/lang/String;", &[byte_type]).unwrap();
+    assert_eq!(expect_string(&vm, tn), "byte");
+
+    // Short: valueOf/shortValue, parseShort range, decode range, radix.
+    let sh = expect_handle(
+        vm.call_static_sig("Ljava/lang/Short;", "valueOf", "(S)Ljava/lang/Short;", &[0xFFFF_8001])
+            .unwrap(),
+    );
+    assert_eq!(
+        vm.call_instance(sh, "shortValue", "()S", &[sh]).unwrap(),
+        Outcome::ReturnInt(-32767)
+    );
+    let smax = vm.alloc_string("32767");
+    assert_eq!(
+        vm.call_static_sig("Ljava/lang/Short;", "parseShort", "(Ljava/lang/String;)S", &[smax])
+            .unwrap(),
+        Outcome::ReturnInt(32767)
+    );
+    let smin = vm.alloc_string("-32768");
+    assert_eq!(
+        vm.call_static_sig("Ljava/lang/Short;", "parseShort", "(Ljava/lang/String;)S", &[smin])
+            .unwrap(),
+        Outcome::ReturnInt(-32768)
+    );
+    let sover = vm.alloc_string("32768");
+    assert_eq!(
+        vm.call_static_sig("Ljava/lang/Short;", "parseShort", "(Ljava/lang/String;)S", &[sover])
+            .unwrap_err(),
+        VmError::NumberFormat("32768".into())
+    );
+    let shex = vm.alloc_string("0x7FFF");
+    let sd = expect_handle(
+        vm.call_static_sig("Ljava/lang/Short;", "decode", "(Ljava/lang/String;)Ljava/lang/Short;", &[shex])
+            .unwrap(),
+    );
+    assert_eq!(
+        vm.call_instance(sd, "shortValue", "()S", &[sd]).unwrap(),
+        Outcome::ReturnInt(32767)
+    );
+    let shex_over = vm.alloc_string("0x8000");
+    assert_eq!(
+        vm.call_static_sig("Ljava/lang/Short;", "decode", "(Ljava/lang/String;)Ljava/lang/Short;", &[shex_over])
+            .unwrap_err(),
+        VmError::NumberFormat("0x8000".into())
+    );
+    let sts = vm
+        .call_static_sig("Ljava/lang/Short;", "toString", "(S)Ljava/lang/String;", &[7])
+        .unwrap();
+    assert_eq!(expect_string(&vm, sts), "7");
+    assert_eq!(vm.get_static("Ljava/lang/Short;", "MAX_VALUE", "S"), 32767);
+    assert_eq!(vm.get_static("Ljava/lang/Short;", "MIN_VALUE", "S"), 0xFFFF_8000);
+    assert_eq!(vm.get_static("Ljava/lang/Short;", "SIZE", "I"), 16);
+    let short_type = vm.get_static("Ljava/lang/Short;", "TYPE", "Ljava/lang/Class;");
+    let tn = vm.call_instance(short_type, "getName", "()Ljava/lang/String;", &[short_type]).unwrap();
+    assert_eq!(expect_string(&vm, tn), "short");
+
+    // Void.TYPE is the class object for the primitive void type.
+    let void_type = vm.get_static("Ljava/lang/Void;", "TYPE", "Ljava/lang/Class;");
+    assert_ne!(void_type, 0);
+    assert_eq!(vm.object_class(void_type), Some("Ljava/lang/Class;"));
+    let tn = vm.call_instance(void_type, "getName", "()Ljava/lang/String;", &[void_type]).unwrap();
+    assert_eq!(expect_string(&vm, tn), "void");
+
+    // Boxed Byte keys compare by value in HashMap (key_equals).
+    let hm = vm.alloc_object("Ljava/util/HashMap;").unwrap();
+    vm.call_instance(hm, "<init>", "()V", &[hm]).unwrap();
+    let k1 = expect_handle(
+        vm.call_static_sig("Ljava/lang/Byte;", "valueOf", "(B)Ljava/lang/Byte;", &[5])
+            .unwrap(),
+    );
+    let k2 = expect_handle(
+        vm.call_static_sig("Ljava/lang/Byte;", "valueOf", "(B)Ljava/lang/Byte;", &[5])
+            .unwrap(),
+    );
+    assert_ne!(k1, k2);
+    let val = vm.alloc_string("five");
+    vm.call_instance(hm, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", &[hm, k1, val])
+        .unwrap();
+    let got = vm
+        .call_instance(hm, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", &[hm, k2])
+        .unwrap();
+    assert_eq!(got, Outcome::ReturnObject(val));
+}
+#[test]
 fn string_bytes_last_index_of_buffer_variants() {
     let (_dex, mut vm) = load();
     let s = vm.alloc_string("héllo");

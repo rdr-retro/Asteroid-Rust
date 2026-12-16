@@ -195,6 +195,10 @@ pub enum ObjectKind {
     RustRandomAccessFile { path: String, data: Vec<u8>, pos: usize },
     /// Boxed int backing `java.lang.Integer` stubs.
     BoxedInt(i32),
+    /// Boxed byte backing `java.lang.Byte` stubs.
+    BoxedByte(i8),
+    /// Boxed short backing `java.lang.Short` stubs.
+    BoxedShort(i16),
     /// Boxed long backing `java.lang.Long` stubs.
     BoxedLong(i64),
     /// Boxed boolean backing `java.lang.Boolean` stubs.
@@ -879,6 +883,18 @@ pub enum NativeFn {
     BoxedInit,
     BoxedInstanceToString,
     BoxedStaticToString,
+    ByteValueOf,
+    ByteByteValue,
+    ByteParseByte,
+    ByteParseRadix,
+    ByteValueOfString,
+    ByteDecode,
+    ShortValueOf,
+    ShortShortValue,
+    ShortParseShort,
+    ShortParseRadix,
+    ShortValueOfString,
+    ShortDecode,
     StringGetBytes,
     StringInitBytes,
     StringInitString,

@@ -149,7 +149,15 @@ component by component in dependency order.
   invoke), `Object`/`Class`/`System` natives (identity hashCode/equals,
   `getClass`, `Class.forName`/`getName`, times, `identityHashCode`),
   numeric parse/boxing for `Integer`/`Long`/`Float`/`Double`/`Boolean`
-  with catchable `NumberFormatException`, `String.getBytes`, `String([B)`
+   with catchable `NumberFormatException`,
+   bootstrap `java.lang.Byte`/`java.lang.Short` (primitive-returning
+   `parseByte`/`parseShort` incl. radix forms, `decode` via
+   `Integer.decode` semantics plus range check, `valueOf` in the
+   primitive/String/String+radix forms, `compareTo`, boxed `<init>(B)/(S)`,
+   `MIN_VALUE`/`MAX_VALUE`/`SIZE` statics, value equality as collection
+   keys) and `java.lang.Void` (`TYPE` = the `void` Class object; likewise
+   `Byte.TYPE`/`Short.TYPE` are the `byte`/`short` Class objects),
+   `String.getBytes`, `String([B)`
   constructors, `String.lastIndexOf`, `StringBuffer`, `ByteArrayInputStream`,
   reentrant monitor hold counts with catchable
   `IllegalMonitorStateException`, and `java.util.Arrays`
@@ -607,7 +615,7 @@ component by component in dependency order.
   VM-raised exceptions (exact type, supertype, catch-all, uncaught,
   native-raised, and cross-frame propagation — the last against a
   minimal DEX built in-memory by the test)
-   (`cargo test --workspace`: 169 tests).
+   (`cargo test --workspace`: 116 tests).
 - [ ] VM phase 3 rest: GC, more libcore natives, verified invocation
   (super/interface dispatch), **real multi-threaded VM with per-thread VM state**,
   running whole framework classes with larger object graphs
