@@ -487,6 +487,10 @@ referents collectable),
    `java.lang.reflect.ReflectPermission` with `getName`/`implies`,
    `java.io.FilePermission` with `getName`/`implies`,
    `java.lang.Shutdown` with `run` phase-1 stub,
+   `java.io.SerializablePermission` with `getName`/`implies`,
+   `java.io.ObjectStreamClass` with `lookup`/`getSerialVersionUID`
+   phase-1 stubs,
+   `java.util.ServiceLoader` with `load`/`iterator` phase-1 stubs,
    `java.lang` interfaces: Runnable, Cloneable, Serializable, Comparable,
    CharSequence, Appendable, Readable registered with abstract methods,
    `java.lang` inner/derived classes: InheritableThreadLocal (extends
