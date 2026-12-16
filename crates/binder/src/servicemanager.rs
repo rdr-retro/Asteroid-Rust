@@ -82,6 +82,7 @@ impl ServiceManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::BinderError;
 
     struct EchoService;
     impl Binder for EchoService {
