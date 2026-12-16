@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 
 use crate::parcel::FlatBinderObject;
-use crate::protocol::{BINDER_TYPE_BINDER, BINDER_TYPE_HANDLE};
+use crate::protocol::{BINDER_TYPE_BINDER, BINDER_TYPE_HANDLE, BR_DEAD_BINDER};
 
 /// Error returned by the binder driver or a target binder object.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -149,6 +149,11 @@ impl BinderDriver {
         self.cookie_to_handle.get(&cookie).copied()
     }
 
+    /// The cookie of the local object exported under `handle`, if any.
+    pub fn cookie_for_handle(&self, handle: u32) -> Option<u32> {
+        self.handle_to_cookie.get(&handle).copied()
+    }
+
     /// Export a weak reference to a local binder object (by cookie),
     /// returning a weak handle. A weak handle does not keep the object alive
     /// and cannot be used to `transact`; it exists so a client can hold a
@@ -224,6 +229,30 @@ impl BinderDriver {
             self.weak_handle_to_cookie.remove(&weak);
         }
         watchers
+    }
+
+    /// Deliver a death notification (`BR_DEAD_BINDER`) to every watcher
+    /// registered for the object behind `cookie`, mirroring the kernel
+    /// notifying clients when a binder object dies. Returns the watcher
+    /// handles that were notified. The dead object is removed by
+    /// `binder_died`; this only delivers the notification.
+    pub fn deliver_death_notifications(
+        &mut self,
+        cookie: u32,
+    ) -> Result<Vec<u32>, BinderError> {
+        let watchers = self.binder_died(cookie);
+            let mut notified = Vec::new();
+            for watcher_cookie in &watchers {
+                let handle = self
+                    .cookie_to_handle
+                    .get(watcher_cookie)
+                    .copied()
+                    .ok_or(BinderError::BadHandle)?;
+                let data = cookie.to_le_bytes().to_vec();
+                self.transact_oneway(handle, BR_DEAD_BINDER, &data)?;
+                notified.push(handle);
+            }
+            Ok(notified)
     }
 }
 
@@ -409,5 +438,37 @@ mod tests {
     fn binder_died_unknown_cookie() {
         let mut driver = BinderDriver::new();
         assert!(driver.binder_died(999).is_empty());
+    }
+
+    #[test]
+    fn deliver_death_notifications_notifies_watchers() {
+        let mut driver = BinderDriver::new();
+        let target = driver.register_local(Box::new(Echo)); // cookie 1, handle 2
+        let (calls, watcher) = Recorder::make(false); // cookie 3, handle 4
+        let watcher_handle = driver.register_local(watcher);
+        let watcher_cookie = driver.cookie_for_handle(watcher_handle).unwrap();
+        assert!(driver.request_death_notification(target, watcher_cookie).is_ok());
+        let notified = driver.deliver_death_notifications(1).unwrap();
+        assert_eq!(notified, vec![watcher_handle]);
+        // target is dead
+        let mut reply = Vec::new();
+        assert_eq!(
+            driver.transact(target, 0, b"x", &mut reply),
+            Err(BinderError::BadHandle)
+        );
+        // watcher received BR_DEAD_BINDER with the dead cookie as data
+        let recorded = calls.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].0, BR_DEAD_BINDER);
+        assert_eq!(recorded[0].1, 1u32.to_le_bytes().to_vec());
+    }
+
+    #[test]
+    fn deliver_death_notifications_unknown_cookie() {
+        let mut driver = BinderDriver::new();
+        assert_eq!(
+            driver.deliver_death_notifications(999),
+            Ok(vec![])
+        );
     }
 }
