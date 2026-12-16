@@ -3397,6 +3397,450 @@ impl Vm {
         }
     }
 
+    pub(super) fn native_char_array_reader_init(
+        &mut self,
+        args: &[u32],
+        sig: &str,
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        if receiver == 0 {
+            return Err(VmError::NullPointer { pc });
+        }
+        let buf_h = args.get(1).copied().unwrap_or(0);
+        if buf_h == 0 {
+            return Err(VmError::NullPointer { pc });
+        }
+        let arr_len = self.array_len_checked(buf_h, pc)?;
+        let (pos, count, mark) = if sig == "([CII)V" {
+            let off = args.get(2).copied().unwrap_or(0) as i32;
+            let len = args.get(3).copied().unwrap_or(0) as i32;
+            if off < 0 || len < 0 || off as usize > arr_len {
+                return Err(VmError::IllegalArgument(
+                    "offset/length out of range".into(),
+                ));
+            }
+            let off_u = off as usize;
+            let count = (off_u + len as usize).min(arr_len);
+            (off_u, count, Some(off_u))
+        } else {
+            (0, arr_len, None)
+        };
+        let mut buf = Vec::with_capacity(arr_len);
+        for i in 0..arr_len {
+            buf.push(self.array_get(buf_h, i as i32, pc)? as u16);
+        }
+        let obj = self
+            .heap
+            .get_mut(receiver.wrapping_sub(1) as usize)
+            .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+        obj.kind = ObjectKind::RustCharArrayReader {
+            buf,
+            pos,
+            count,
+            mark,
+            closed: false,
+        };
+        Ok(Outcome::ReturnVoid)
+    }
+
+    pub(super) fn native_char_array_reader_fn(
+        &mut self,
+        args: &[u32],
+        sig: &str,
+        name: &str,
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        if receiver == 0 {
+            return Err(VmError::NullPointer { pc });
+        }
+        let closed_err = || VmError::Io("Reader closed".into());
+        match name {
+            "read" => {
+                if sig == "()I" {
+                    let obj = self
+                        .heap
+                        .get_mut((receiver - 1) as usize)
+                        .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+                    if let ObjectKind::RustCharArrayReader {
+                        buf,
+                        pos,
+                        count,
+                        closed,
+                        ..
+                    } = &mut obj.kind
+                    {
+                        if *closed {
+                            return Err(closed_err());
+                        }
+                        if *pos >= *count {
+                            return Ok(Outcome::ReturnInt(-1));
+                        }
+                        let c = buf[*pos];
+                        *pos += 1;
+                        return Ok(Outcome::ReturnInt(c as i32));
+                    }
+                    return Err(VmError::NoSuchMethod("read on non-Reader".into()));
+                }
+                let arr = args.get(1).copied().unwrap_or(0);
+                if arr == 0 {
+                    return Err(VmError::NullPointer { pc });
+                }
+                let arr_len = self.array_len_checked(arr, pc)?;
+                let (off, len) = if sig == "([CII)I" {
+                    (
+                        args.get(2).copied().unwrap_or(0) as i32,
+                        args.get(3).copied().unwrap_or(0) as i32,
+                    )
+                } else {
+                    (0, arr_len as i32)
+                };
+                if off < 0 || len < 0 || off as i64 + len as i64 > arr_len as i64 {
+                    return Err(VmError::ArrayIndexOutOfBounds {
+                        index: off,
+                        len: arr_len,
+                        pc,
+                    });
+                }
+                let (units, n) = {
+                    let obj = self
+                        .heap
+                        .get_mut((receiver - 1) as usize)
+                        .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+                    if let ObjectKind::RustCharArrayReader {
+                        buf,
+                        pos,
+                        count,
+                        closed,
+                        ..
+                    } = &mut obj.kind
+                    {
+                        if *closed {
+                            return Err(closed_err());
+                        }
+                        if *pos >= *count {
+                            return Ok(Outcome::ReturnInt(-1));
+                        }
+                        let n = (len as usize).min(*count - *pos);
+                        let units: Vec<u16> = buf[*pos..*pos + n].to_vec();
+                        *pos += n;
+                        (units, n)
+                    } else {
+                        return Err(VmError::NoSuchMethod("read on non-Reader".into()));
+                    }
+                };
+                for (i, u) in units.into_iter().enumerate() {
+                    self.array_set(arr, off + i as i32, u as u64, pc)?;
+                }
+                Ok(Outcome::ReturnInt(n as i32))
+            }
+            "close" => {
+                let obj = self
+                    .heap
+                    .get_mut((receiver - 1) as usize)
+                    .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+                if let ObjectKind::RustCharArrayReader { closed, .. } = &mut obj.kind {
+                    *closed = true;
+                }
+                Ok(Outcome::ReturnVoid)
+            }
+            "ready" => {
+                let obj = self
+                    .heap
+                    .get((receiver - 1) as usize)
+                    .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+                match &obj.kind {
+                    ObjectKind::RustCharArrayReader { closed, .. } => {
+                        if *closed {
+                            Err(closed_err())
+                        } else {
+                            Ok(Outcome::ReturnInt(1))
+                        }
+                    }
+                    _ => Err(VmError::NoSuchMethod("ready on non-Reader".into())),
+                }
+            }
+            "mark" => {
+                let obj = self
+                    .heap
+                    .get_mut((receiver - 1) as usize)
+                    .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+                if let ObjectKind::RustCharArrayReader {
+                    pos, mark, closed, ..
+                } = &mut obj.kind
+                {
+                    if *closed {
+                        return Err(closed_err());
+                    }
+                    *mark = Some(*pos);
+                }
+                Ok(Outcome::ReturnVoid)
+            }
+            "reset" => {
+                let obj = self
+                    .heap
+                    .get_mut((receiver - 1) as usize)
+                    .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+                if let ObjectKind::RustCharArrayReader {
+                    pos, mark, closed, ..
+                } = &mut obj.kind
+                {
+                    if *closed {
+                        return Err(closed_err());
+                    }
+                    *pos = mark.unwrap_or(0);
+                }
+                Ok(Outcome::ReturnVoid)
+            }
+            "skip" => {
+                let n = wide_arg(args, 1);
+                let obj = self
+                    .heap
+                    .get_mut((receiver - 1) as usize)
+                    .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+                if let ObjectKind::RustCharArrayReader {
+                    pos, count, closed, ..
+                } = &mut obj.kind
+                {
+                    if *closed {
+                        return Err(closed_err());
+                    }
+                    if n <= 0 {
+                        return Ok(Outcome::ReturnWide(0));
+                    }
+                    let skipped = (*count - *pos).min(n as usize);
+                    *pos += skipped;
+                    return Ok(Outcome::ReturnWide(skipped as i64));
+                }
+                Err(VmError::NoSuchMethod("skip on non-Reader".into()))
+            }
+            "markSupported" => Ok(Outcome::ReturnInt(1)),
+            _ => Err(VmError::NoSuchMethod(format!("CharArrayReader.{name}"))),
+        }
+    }
+
+    pub(super) fn native_char_array_writer_fn(
+        &mut self,
+        args: &[u32],
+        sig: &str,
+        name: &str,
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        if receiver == 0 {
+            return Err(VmError::NullPointer { pc });
+        }
+        match name {
+            "<init>" => {
+                if sig == "(I)V" {
+                    let size = args.get(1).copied().unwrap_or(0) as i32;
+                    if size < 0 {
+                        return Err(VmError::NegativeArraySize(size));
+                    }
+                }
+                let obj = self
+                    .heap
+                    .get_mut((receiver - 1) as usize)
+                    .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+                obj.kind = ObjectKind::RustCharArrayWriter { buf: Vec::new() };
+                Ok(Outcome::ReturnVoid)
+            }
+            "write" => {
+                let units: Vec<u16> = match sig {
+                    "(I)V" => vec![args.get(1).copied().unwrap_or(0) as u16],
+                    "([C)V" | "([CII)V" => {
+                        let arr = args.get(1).copied().unwrap_or(0);
+                        if arr == 0 {
+                            return Err(VmError::NullPointer { pc });
+                        }
+                        let arr_len = self.array_len_checked(arr, pc)?;
+                        let (off, len) = if sig == "([CII)V" {
+                            (
+                                args.get(2).copied().unwrap_or(0) as i32,
+                                args.get(3).copied().unwrap_or(0) as i32,
+                            )
+                        } else {
+                            (0, arr_len as i32)
+                        };
+                        if off < 0 || len < 0 || off as i64 + len as i64 > arr_len as i64 {
+                            return Err(VmError::IndexOutOfBounds(format!(
+                                "off={off} len={len} arr={arr_len}"
+                            )));
+                        }
+                        let mut v = Vec::with_capacity(len as usize);
+                        for i in 0..len {
+                            v.push(self.array_get(arr, off + i, pc)? as u16);
+                        }
+                        v
+                    }
+                    "(Ljava/lang/String;)V" | "(Ljava/lang/String;II)V" => {
+                        let sh = args.get(1).copied().unwrap_or(0);
+                        if sh == 0 {
+                            return Err(VmError::NullPointer { pc });
+                        }
+                        let text = self
+                            .string_value(sh)
+                            .ok_or(VmError::NullPointer { pc })?
+                            .to_string();
+                        let chars: Vec<u16> =
+                            text.chars().map(|c| c as u32 as u16).collect();
+                        if sig == "(Ljava/lang/String;)V" {
+                            chars
+                        } else {
+                            let off = args.get(2).copied().unwrap_or(0) as i32;
+                            let len = args.get(3).copied().unwrap_or(0) as i32;
+                            if off < 0
+                                || len < 0
+                                || off as i64 + len as i64 > chars.len() as i64
+                            {
+                                return Err(VmError::IndexOutOfBounds(format!(
+                                    "off={off} len={len} strlen={}",
+                                    chars.len()
+                                )));
+                            }
+                            chars[off as usize..(off + len) as usize].to_vec()
+                        }
+                    }
+                    _ => {
+                        return Err(VmError::NoSuchMethod(format!(
+                            "CharArrayWriter.write{sig}"
+                        )))
+                    }
+                };
+                let obj = self
+                    .heap
+                    .get_mut((receiver - 1) as usize)
+                    .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+                if let ObjectKind::RustCharArrayWriter { buf } = &mut obj.kind {
+                    buf.extend_from_slice(&units);
+                    Ok(Outcome::ReturnVoid)
+                } else {
+                    Err(VmError::NoSuchMethod("write on non-Writer".into()))
+                }
+            }
+            "append" => {
+                let units: Vec<u16> = match sig {
+                    "(C)Ljava/io/CharArrayWriter;" => {
+                        vec![args.get(1).copied().unwrap_or(0) as u16]
+                    }
+                    "(Ljava/lang/CharSequence;)Ljava/io/CharArrayWriter;" => {
+                        self.char_sequence_units(args.get(1).copied().unwrap_or(0), pc)
+                    }
+                    "(Ljava/lang/CharSequence;II)Ljava/io/CharArrayWriter;" => {
+                        let all = self
+                            .char_sequence_units(args.get(1).copied().unwrap_or(0), pc);
+                        let start = args.get(2).copied().unwrap_or(0) as i32;
+                        let end = args.get(3).copied().unwrap_or(0) as i32;
+                        if start < 0 || end < start || end as usize > all.len() {
+                            return Err(VmError::IndexOutOfBounds(format!(
+                                "start={start} end={end} len={}",
+                                all.len()
+                            )));
+                        }
+                        all[start as usize..end as usize].to_vec()
+                    }
+                    _ => {
+                        return Err(VmError::NoSuchMethod(format!(
+                            "CharArrayWriter.append{sig}"
+                        )))
+                    }
+                };
+                let obj = self
+                    .heap
+                    .get_mut((receiver - 1) as usize)
+                    .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+                if let ObjectKind::RustCharArrayWriter { buf } = &mut obj.kind {
+                    buf.extend_from_slice(&units);
+                    Ok(Outcome::ReturnObject(receiver))
+                } else {
+                    Err(VmError::NoSuchMethod("append on non-Writer".into()))
+                }
+            }
+            "flush" | "close" => Ok(Outcome::ReturnVoid),
+            "reset" => {
+                let obj = self
+                    .heap
+                    .get_mut((receiver - 1) as usize)
+                    .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+                if let ObjectKind::RustCharArrayWriter { buf } = &mut obj.kind {
+                    buf.clear();
+                }
+                Ok(Outcome::ReturnVoid)
+            }
+            "size" => {
+                match self.object(receiver).map(|o| &o.kind) {
+                    Some(ObjectKind::RustCharArrayWriter { buf }) => {
+                        Ok(Outcome::ReturnInt(buf.len() as i32))
+                    }
+                    _ => Err(VmError::NoSuchMethod("size on non-Writer".into())),
+                }
+            }
+            "toCharArray" => {
+                let buf = match self.object(receiver).map(|o| &o.kind) {
+                    Some(ObjectKind::RustCharArrayWriter { buf }) => buf.clone(),
+                    _ => return Err(VmError::NoSuchMethod("toCharArray on non-Writer".into())),
+                };
+                let arr = self.alloc_array("[C", buf.len())?;
+                for (i, u) in buf.iter().enumerate() {
+                    self.array_set(arr, i as i32, *u as u64, pc)?;
+                }
+                Ok(Outcome::ReturnObject(arr))
+            }
+            "toString" => {
+                let buf = match self.object(receiver).map(|o| &o.kind) {
+                    Some(ObjectKind::RustCharArrayWriter { buf }) => buf.clone(),
+                    _ => return Err(VmError::NoSuchMethod("toString on non-Writer".into())),
+                };
+                let text: String = buf
+                    .iter()
+                    .map(|&u| char::from_u32(u as u32).unwrap_or('\u{fffd}'))
+                    .collect();
+                Ok(Outcome::ReturnObject(self.alloc_string(&text)))
+            }
+            "writeTo" => {
+                let out = args.get(1).copied().unwrap_or(0);
+                if out == 0 {
+                    return Err(VmError::NullPointer { pc });
+                }
+                let buf = match self.object(receiver).map(|o| &o.kind) {
+                    Some(ObjectKind::RustCharArrayWriter { buf }) => buf.clone(),
+                    _ => return Err(VmError::NoSuchMethod("writeTo on non-Writer".into())),
+                };
+                let arr = self.alloc_array("[C", buf.len())?;
+                for (i, u) in buf.iter().enumerate() {
+                    self.array_set(arr, i as i32, *u as u64, pc)?;
+                }
+                let out_class = self
+                    .object_class(out)
+                    .ok_or(VmError::BadHandle { handle: out, pc })?
+                    .to_string();
+                let write = self
+                    .find_method(&out_class, "write", "([CII)V")
+                    .ok_or_else(|| VmError::NoSuchMethod("target has no write".into()))?;
+                self.exec_method(&write, "([CII)V", &[out, arr, 0, buf.len() as u32], pc)?;
+                Ok(Outcome::ReturnVoid)
+            }
+            _ => Err(VmError::NoSuchMethod(format!("CharArrayWriter.{name}"))),
+        }
+    }
+
+    /// UTF-16 units of a `CharSequence`-typed argument: null spells
+    /// "null" (Appendable contract), a String yields its chars, and
+    /// StringBuilder/StringBuffer yield their current contents.
+    fn char_sequence_units(&self, handle: u32, _pc: usize) -> Vec<u16> {
+        if handle == 0 {
+            return "null".chars().map(|c| c as u32 as u16).collect();
+        }
+        if let Some(s) = self.string_value(handle) {
+            return s.chars().map(|c| c as u32 as u16).collect();
+        }
+        self.object_repr(handle)
+            .chars()
+            .map(|c| c as u32 as u16)
+            .collect()
+    }
+
     pub(super) fn native_isr_init(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
         let receiver = args.first().copied().unwrap_or(0);
         // FileReader passes a String or File as first arg

@@ -188,6 +188,10 @@ pub enum ObjectKind {
     /// own `update` implementations instead).
     RustObserverLog(Vec<(u32, u32)>),
     RustStringReader { text: String, pos: usize, mark: usize },
+    /// UTF-16 units + cursor backing `java.io.CharArrayReader`.
+    RustCharArrayReader { buf: Vec<u16>, pos: usize, count: usize, mark: Option<usize>, closed: bool },
+    /// UTF-16 units backing `java.io.CharArrayWriter`.
+    RustCharArrayWriter { buf: Vec<u16> },
     RustInputStreamReader(u32),
     RustOutputStreamWriter(u32),
     RustBufferedReader { inner: u32, buf: Vec<char>, pos: usize },
@@ -762,6 +766,9 @@ pub enum NativeFn {
     MovieNativeFn,
     StringReaderInit,
     StringReaderFn,
+    CharArrayReaderInit,
+    CharArrayReaderFn,
+    CharArrayWriterFn,
     InputStreamReaderInit,
     InputStreamReaderFn,
     OutputStreamWriterInit,

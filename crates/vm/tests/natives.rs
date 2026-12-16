@@ -921,6 +921,183 @@ fn boxed_equals_hashcode() {
     assert_eq!(got, Outcome::ReturnObject(val));
 }
 #[test]
+fn char_array_reader_writer() {
+    let (_dex, mut vm) = load();
+    let char_array = |vm: &mut Vm, units: &[u16]| -> u32 {
+        let a = vm.alloc_array("[C", units.len()).unwrap();
+        for (i, u) in units.iter().enumerate() {
+            vm.array_set_at(a, i, *u as u64).unwrap();
+        }
+        a
+    };
+    let read_all = |vm: &mut Vm, r: u32| -> Vec<u16> {
+        let mut out = Vec::new();
+        loop {
+            match vm.call_instance(r, "read", "()I", &[r]).unwrap() {
+                Outcome::ReturnInt(-1) => break,
+                Outcome::ReturnInt(c) => out.push(c as u16),
+                other => panic!("read: {other:?}"),
+            }
+        }
+        out
+    };
+
+    // CharArrayReader over "hello world": single reads, bulk reads,
+    // mark/reset, skip, EOF.
+    let hello: Vec<u16> = "hello world".chars().map(|c| c as u16).collect();
+    let arr = char_array(&mut vm, &hello);
+    let r = vm.alloc_object("Ljava/io/CharArrayReader;").unwrap();
+    vm.call_instance(r, "<init>", "([C)V", &[r, arr]).unwrap();
+    for want in [b'h' as i32, b'e' as i32, b'l' as i32] {
+        assert_eq!(
+            vm.call_instance(r, "read", "()I", &[r]).unwrap(),
+            Outcome::ReturnInt(want)
+        );
+    }
+    let dst = vm.alloc_array("[C", 8).unwrap();
+    assert_eq!(
+        vm.call_instance(r, "read", "([CII)I", &[r, dst, 1, 4]).unwrap(),
+        Outcome::ReturnInt(4)
+    );
+    let got: Vec<u16> = (0..4)
+        .map(|i| vm.array_get_at(dst, 1 + i).unwrap() as u16)
+        .collect();
+    assert_eq!(got, vec![b'l' as u16, b'o' as u16, b' ' as u16, b'w' as u16]);
+    assert_eq!(
+        vm.call_instance(r, "markSupported", "()Z", &[r]).unwrap(),
+        Outcome::ReturnInt(1)
+    );
+    vm.call_instance(r, "mark", "(I)V", &[r, 0]).unwrap();
+    assert_eq!(
+        vm.call_instance(r, "read", "()I", &[r]).unwrap(),
+        Outcome::ReturnInt(b'o' as i32)
+    );
+    vm.call_instance(r, "reset", "()V", &[r]).unwrap();
+    assert_eq!(
+        vm.call_instance(r, "read", "()I", &[r]).unwrap(),
+        Outcome::ReturnInt(b'o' as i32)
+    );
+    // pos is now 8 (second 'o'); skip(2) over "rl" leaves only 'd'.
+    assert_eq!(
+        vm.call_instance(r, "skip", "(J)J", &[r, 2, 0]).unwrap(),
+        Outcome::ReturnWide(2)
+    );
+    assert_eq!(read_all(&mut vm, r), vec![b'd' as u16]);
+    assert_eq!(
+        vm.call_instance(r, "skip", "(J)J", &[r, 5, 0]).unwrap(),
+        Outcome::ReturnWide(0)
+    );
+    assert_eq!(
+        vm.call_instance(r, "ready", "()Z", &[r]).unwrap(),
+        Outcome::ReturnInt(1)
+    );
+
+    // Window constructor: offset 6 length 5 reads "world"; reset
+    // returns to the offset, not to 0.
+    let r2 = vm.alloc_object("Ljava/io/CharArrayReader;").unwrap();
+    vm.call_instance(r2, "<init>", "([CII)V", &[r2, arr, 6, 5]).unwrap();
+    assert_eq!(read_all(&mut vm, r2), vec![119u16, 111, 114, 108, 100]);
+    vm.call_instance(r2, "reset", "()V", &[r2]).unwrap();
+    assert_eq!(
+        vm.call_instance(r2, "read", "()I", &[r2]).unwrap(),
+        Outcome::ReturnInt(b'w' as i32)
+    );
+
+    // Constructor and read validation.
+    let bad = vm.alloc_object("Ljava/io/CharArrayReader;").unwrap();
+    assert!(matches!(
+        vm.call_instance(bad, "<init>", "([CII)V", &[bad, arr, 0xFFFF_FFFF, 1])
+            .unwrap_err(),
+        VmError::IllegalArgument(_)
+    ));
+    let bad2 = vm.alloc_object("Ljava/io/CharArrayReader;").unwrap();
+    assert_eq!(
+        vm.call_instance(bad2, "<init>", "([C)V", &[bad2, 0]).unwrap_err(),
+        VmError::NullPointer { pc: 0 }
+    );
+    let r3 = vm.alloc_object("Ljava/io/CharArrayReader;").unwrap();
+    vm.call_instance(r3, "<init>", "([C)V", &[r3, arr]).unwrap();
+    assert!(matches!(
+        vm.call_instance(r3, "read", "([CII)I", &[r3, dst, 6, 4]).unwrap_err(),
+        VmError::ArrayIndexOutOfBounds { .. }
+    ));
+    assert_eq!(
+        vm.call_instance(r3, "read", "([CII)I", &[r3, 0, 0, 1]).unwrap_err(),
+        VmError::NullPointer { pc: 0 }
+    );
+    // After close() reads and ready() fail with IOException.
+    vm.call_instance(r3, "close", "()V", &[r3]).unwrap();
+    assert!(matches!(
+        vm.call_instance(r3, "read", "()I", &[r3]).unwrap_err(),
+        VmError::Io(_)
+    ));
+    assert!(matches!(
+        vm.call_instance(r3, "ready", "()Z", &[r3]).unwrap_err(),
+        VmError::Io(_)
+    ));
+
+    // CharArrayWriter: all write forms land in one buffer.
+    let w = vm.alloc_object("Ljava/io/CharArrayWriter;").unwrap();
+    vm.call_instance(w, "<init>", "()V", &[w]).unwrap();
+    vm.call_instance(w, "write", "(I)V", &[w, b'a' as u32]).unwrap();
+    let sbc = vm.alloc_string("bc");
+    vm.call_instance(w, "write", "(Ljava/lang/String;)V", &[w, sbc]).unwrap();
+    let xdefy = char_array(&mut vm, &[b'x' as u16, b'd' as u16, b'e' as u16, b'f' as u16, b'y' as u16]);
+    vm.call_instance(w, "write", "([CII)V", &[w, xdefy, 1, 3]).unwrap();
+    let zghw = vm.alloc_string("zghw");
+    vm.call_instance(w, "write", "(Ljava/lang/String;II)V", &[w, zghw, 1, 2])
+        .unwrap();
+    assert_eq!(
+        vm.call_instance(w, "size", "()I", &[w]).unwrap(),
+        Outcome::ReturnInt(8)
+    );
+    let ts = vm.call_instance(w, "toString", "()Ljava/lang/String;", &[w]).unwrap();
+    assert_eq!(expect_string(&vm, ts), "abcdefgh");
+    let ca = expect_handle(vm.call_instance(w, "toCharArray", "()[C", &[w]).unwrap());
+    assert_eq!(vm.array_len(ca), Some(8));
+    assert_eq!(vm.array_get_at(ca, 7).unwrap(), b'h' as u64);
+
+    // append returns the writer itself; null CharSequence spells "null".
+    assert_eq!(
+        vm.call_instance(w, "append", "(C)Ljava/io/CharArrayWriter;", &[w, b'!' as u32])
+            .unwrap(),
+        Outcome::ReturnObject(w)
+    );
+    vm.call_instance(w, "append", "(Ljava/lang/CharSequence;)Ljava/io/CharArrayWriter;", &[w, 0])
+        .unwrap();
+    let ts = vm.call_instance(w, "toString", "()Ljava/lang/String;", &[w]).unwrap();
+    assert_eq!(expect_string(&vm, ts), "abcdefgh!null");
+
+    // writeTo forwards the buffer to another Writer.
+    let sw = vm.alloc_object("Ljava/io/StringWriter;").unwrap();
+    vm.call_instance(sw, "<init>", "()V", &[sw]).unwrap();
+    vm.call_instance(w, "writeTo", "(Ljava/io/Writer;)V", &[w, sw]).unwrap();
+    let ts = vm.call_instance(sw, "toString", "()Ljava/lang/String;", &[sw]).unwrap();
+    assert_eq!(expect_string(&vm, ts), "abcdefgh!null");
+
+    // reset empties; write errors are checked.
+    vm.call_instance(w, "reset", "()V", &[w]).unwrap();
+    assert_eq!(
+        vm.call_instance(w, "size", "()I", &[w]).unwrap(),
+        Outcome::ReturnInt(0)
+    );
+    assert!(matches!(
+        vm.call_instance(w, "write", "([CII)V", &[w, xdefy, 3, 4]).unwrap_err(),
+        VmError::IndexOutOfBounds(_)
+    ));
+    assert_eq!(
+        vm.call_instance(w, "write", "(Ljava/lang/String;)V", &[w, 0])
+            .unwrap_err(),
+        VmError::NullPointer { pc: 0 }
+    );
+    let badw = vm.alloc_object("Ljava/io/CharArrayWriter;").unwrap();
+    assert_eq!(
+        vm.call_instance(badw, "<init>", "(I)V", &[badw, 0xFFFF_FFFF])
+            .unwrap_err(),
+        VmError::NegativeArraySize(-1)
+    );
+}
+#[test]
 fn string_bytes_last_index_of_buffer_variants() {
     let (_dex, mut vm) = load();
     let s = vm.alloc_string("héllo");

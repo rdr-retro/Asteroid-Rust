@@ -614,8 +614,12 @@ component by component in dependency order.
   `Looper.prepare`/`loop`, `MessageQueue` and `Handler`
   send/dispatch (2.0 queues are pure Java over `wait`/`notify`; an
   idle loop spins to the step limit in this single-threaded model),
-  bootstrap `java.io.StringWriter`/`java.io.PrintWriter` (plus
-  `Throwable.printStackTrace(PrintWriter)` writing the header line only)
+   bootstrap `java.io.StringWriter`/`java.io.PrintWriter` (plus
+   `Throwable.printStackTrace(PrintWriter)` writing the header line only)
+   and bootstrap `java.io.CharArrayReader`/`java.io.CharArrayWriter`
+   (UTF-16 unit storage, window constructor, mark/reset returning to the
+   ctor offset, IOException after close on the reader; no-op close on
+   the writer per Harmony),
   and bootstrap `android.util.Pair`, so the real `android.text.TextUtils`
   helpers beyond `isEmpty`/`join`/`equals` (`indexOf` char forms, `split`,
   `htmlEncode` including its API-5 backslash bug, `isDigitsOnly`,
@@ -626,7 +630,7 @@ component by component in dependency order.
   VM-raised exceptions (exact type, supertype, catch-all, uncaught,
   native-raised, and cross-frame propagation — the last against a
   minimal DEX built in-memory by the test)
-   (`cargo test --workspace`: 120 tests).
+   (`cargo test --workspace`: 121 tests).
 - [ ] VM phase 3 rest: GC, more libcore natives, verified invocation
   (super/interface dispatch), **real multi-threaded VM with per-thread VM state**,
   running whole framework classes with larger object graphs

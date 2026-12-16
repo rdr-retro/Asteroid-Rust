@@ -1233,6 +1233,15 @@ impl Vm {
             MethodKind::Native(NativeFn::MovieNativeFn) => self.native_movie_fn(args, &method.name, pc),
             MethodKind::Native(NativeFn::StringReaderInit) => self.native_string_reader_init(args, pc),
             MethodKind::Native(NativeFn::StringReaderFn) => self.native_string_reader_fn(args, sig, &method.name, pc),
+            MethodKind::Native(NativeFn::CharArrayReaderInit) => {
+                self.native_char_array_reader_init(args, sig, pc)
+            }
+            MethodKind::Native(NativeFn::CharArrayReaderFn) => {
+                self.native_char_array_reader_fn(args, sig, &method.name, pc)
+            }
+            MethodKind::Native(NativeFn::CharArrayWriterFn) => {
+                self.native_char_array_writer_fn(args, sig, &method.name, pc)
+            }
             MethodKind::Native(NativeFn::InputStreamReaderInit) => self.native_isr_init(args, pc),
             MethodKind::Native(NativeFn::InputStreamReaderFn) => self.native_isr_fn(args, sig, &method.name, pc),
             MethodKind::Native(NativeFn::OutputStreamWriterInit) => self.native_osw_init(args, pc),
