@@ -98,8 +98,14 @@ component by component in dependency order.
   `Integer/Long.toString/valueOf/intValue|longValue`,
   `Math.abs/min/max/floor/ceil/sqrt` (Java float min/max NaN and
   signed-zero semantics), extended `Math` (`cbrt`/`expm1`/`log1p`/
-  `rint` half-even/`IEEEremainder`/`signum`/`ulp`, with `PI`/`E` as
-  wide statics), `Integer`/`Long` bit utilities
+`rint` half-even/`IEEEremainder`/`signum`/`ulp`, with `PI`/`E` as
+   wide statics), exact-arithmetic methods (`addExact`/`subtractExact`/
+   `multiplyExact`/`incrementExact`/`decrementExact`/`negateExact`/
+   `absExact`/`toIntExact`/`floorDiv`/`floorMod`/`multiplyHigh` with
+   `int` and `long` overloads) that throw `ArithmeticException`
+   (`VmError::Arithmetic`) on overflow or division by zero, with
+   `floorDiv`/`floorMod` floor semantics and MIN/-1 special cases
+   (`floorDiv` throws, `floorMod` returns 0); `Integer`/`Long` bit utilities
   (`bitCount`/`highestOneBit`/`rotate*`/`reverse*`/`signum`…), radix
   `parseInt`/`parseLong`/`valueOf` and `decode`, plus the
   `Integer`/`Long` `MIN_VALUE`/`MAX_VALUE`/`SIZE` statics (wide
