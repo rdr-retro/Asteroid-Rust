@@ -647,7 +647,9 @@ component by component in dependency order.
   flat binder object marshalling in Parcel, an in-process BinderDriver that
   routes transactions to exported local binder handles, and a ServiceManager
   (add_service/check_service/list_service) — 19 tests
-  (`cargo test -p android2-binder`).
+  (`cargo test -p android2-binder`). **VM integration**: `android.os.Binder.transact`
+  is now wired to `Vm.binder_driver`, so DEX code can `transact` to locally
+  exported binder objects.
 - [~] VM phase 3 rest: GC, more libcore natives, verified invocation
   (super/interface dispatch). **Per-thread VM state**: `ThreadContext`
   (frame_roots as GC roots, pending exception, move-result values) is now

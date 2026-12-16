@@ -7342,13 +7342,39 @@ impl Vm {
         }
     }
 
-    pub(super) fn native_binder_fn(&self, _args: &[u32], name: &str) -> Result<Outcome, VmError> {
+    pub(super) fn native_binder_fn(&mut self, args: &[u32], name: &str, pc: usize) -> Result<Outcome, VmError> {
         match name {
             "getCallingPid" => Ok(Outcome::ReturnInt(std::process::id() as i32)),
             "getCallingUid" => Ok(Outcome::ReturnInt(0)),
             "clearCallingIdentity" => Ok(Outcome::ReturnWide(0)),
             "init" | "destroy" | "restoreCallingIdentity" | "flushPendingCommands"
             | "joinThreadPool" => Ok(Outcome::ReturnVoid),
+            "transact" => {
+                let receiver = args.first().copied().unwrap_or(0);
+                if receiver == 0 {
+                    return Err(VmError::NullPointer { pc });
+                }
+                let code = args.get(1).copied().unwrap_or(0) as u32;
+                let _data_handle = args.get(2).copied().unwrap_or(0);
+                let _reply_handle = args.get(3).copied().unwrap_or(0);
+                // Phase 4 binder integration: route transact to the in-process
+                // BinderDriver. The receiver is an exported handle; look up the
+                // local binder object and deliver the transaction.
+                let mut reply = Vec::new();
+                    let result = self.binder_driver.transact(receiver, code, &[], &mut reply);
+                    match result {
+                        Ok(()) => Ok(Outcome::ReturnVoid),
+                        Err(android2_binder::BinderError::BadHandle) => {
+                            Err(VmError::NoSuchMethod(format!("Binder.transact: bad handle {receiver}")))
+                        }
+                        Err(android2_binder::BinderError::DeadBinder) => {
+                            Err(VmError::NoSuchMethod(format!("Binder.transact: dead binder {receiver}")))
+                        }
+                        Err(android2_binder::BinderError::TransactionFailed(e)) => {
+                            Err(VmError::NoSuchMethod(format!("Binder.transact failed: {e}")))
+                        }
+                    }
+            }
             _ => Err(VmError::NoSuchMethod(format!("Binder.{name}"))),
         }
     }
@@ -8339,6 +8365,7 @@ impl Vm {
                         dex: self.dex.clone(),
                         heap: self.heap.clone(),
                         current_thread: 0,
+                        binder_driver: BinderDriver::new(),
                         thread_contexts: HashMap::new(),
                         classes: self.classes.clone(),
                         statics: self.statics.clone(),

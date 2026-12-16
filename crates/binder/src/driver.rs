@@ -22,7 +22,7 @@ pub enum BinderError {
 }
 
 /// A local binder object (`BBinder`) that receives transactions.
-pub trait Binder {
+pub trait Binder: Send + Sync {
     /// Handle a transaction. `data` is the marshalled parcel; `reply` is
     /// filled with the outgoing parcel. Returning an error surfaces as
     /// `BR_ERROR` to the caller.
@@ -43,6 +43,17 @@ pub struct BinderDriver {
     cookie_to_handle: HashMap<u32, u32>,
     /// handle -> cookie (a client's proxy handle refers to a remote cookie)
     handle_to_cookie: HashMap<u32, u32>,
+}
+
+impl std::fmt::Debug for BinderDriver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BinderDriver")
+            .field("next_id", &self.next_id)
+            .field("locals", &format!("<{} binder objects>", self.locals.len()))
+            .field("cookie_to_handle", &self.cookie_to_handle)
+            .field("handle_to_cookie", &self.handle_to_cookie)
+            .finish()
+    }
 }
 
 impl Default for BinderDriver {

@@ -174,6 +174,7 @@
 
 use android2_dex::opcode::{decode, mnemonic, DecodeError};
 use android2_dex::{CodeItem, DexError, DexFile, ACC_STATIC};
+pub use android2_binder::{BinderDriver, FlatBinderObject, Parcel};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
@@ -238,6 +239,9 @@ pub struct Vm {
     /// Handle of the `java.lang.Thread` object for the thread currently
     /// executing on this VM (single-threaded model; 0 = none set).
     current_thread: u32,
+    /// In-process binder driver: routes `android.os.Binder.transact` to
+    /// local binder objects and proxy handles (Phase 4 binder integration).
+    binder_driver: BinderDriver,
     /// Per-thread execution state (register frames as GC roots, pending
     /// exception, move-result values). Keyed by Java thread id. The thread
     /// identified by `current_thread` is the one whose frames are active.
@@ -276,6 +280,7 @@ impl Vm {
             dex: Arc::new(dex),
             heap: Vec::new(),
             current_thread: 0,
+            binder_driver: BinderDriver::new(),
             thread_contexts: HashMap::new(),
             classes: HashMap::new(),
             statics: HashMap::new(),
@@ -1866,7 +1871,7 @@ impl Vm {
                 self.native_memory_file_fn(args, &method.name)
             }
             MethodKind::Native(NativeFn::BinderFn) => {
-                self.native_binder_fn(args, &method.name)
+                self.native_binder_fn(args, &method.name, pc)
             }
             MethodKind::Native(NativeFn::StringWriterFn) => {
                 self.native_string_writer_fn(args, &method.name, pc)

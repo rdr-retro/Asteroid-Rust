@@ -7,3 +7,4 @@ license = "Apache-2.0"
 
 [dependencies]
 android2-dex = { path = "../dex" }
+android2-binder = { path = "../binder" }

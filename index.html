@@ -41,9 +41,9 @@ a{color:#2563eb}
   <div class="desc">java.lang.*, java.util.*, java.io.* bootstrap; real AOSP dex bytecode running on dex-native graphics overlays. Enum, UUID, Random, SecureRandom, Formatter, Locale, Calendar, TimeZone, BitSet, Collections wrappers, ListIterator, interface-aware check-cast/instance-of, the full Byte/Short/Void primitive wrappers, java.io.FilterInputStream/FilterOutputStream delegating to the wrapped stream, and java.io.PrintWriter (print/println/printf/format/append/checkError, String.format as static).</div>
 </div>
 <div class="phase">
-  <div class="label"><span>4. Binder + servicemanager</span><span>15%</span></div>
-  <div class="bar"><div class="fill" style="width:15%"></div></div>
-  <div class="desc">Binder wire protocol (BC_TRANSACTION/BR_REPLY/BR_ERROR), flat binder object marshalling in Parcel, in-process BinderDriver routing transactions to exported local handles, ServiceManager (add_service/check_service/list_service). 19 tests. VM transact() hookup pending.</div>
+  <div class="label"><span>4. Binder + servicemanager</span><span>35%</span></div>
+  <div class="bar"><div class="fill" style="width:35%"></div></div>
+  <div class="desc">Binder wire protocol (BC_TRANSACTION/BR_REPLY/BR_ERROR), flat binder object marshalling in Parcel, in-process BinderDriver routing transactions to exported local handles, ServiceManager (add_service/check_service/list_service). 19 tests. **VM transact() hookup complete**: android.os.Binder.transact now routes to Vm.binder_driver.</div>
 </div>
 <div class="phase">
   <div class="label"><span>5. Native daemons (init, vold, installd…)</span><span>0%</span></div>
@@ -55,6 +55,6 @@ a{color:#2563eb}
   <div class="bar"><div class="fill" style="width:0%"></div></div>
   <div class="desc">Not started.</div>
 </div>
-<p><small>Last updated: Dec 16, 2026 — clippy clean (all targets), 147 tests passing (DEX+VM+binder), crates/binder added: Binder wire protocol, flat binder object marshalling in Parcel, in-process BinderDriver, ServiceManager (add_service/check_service/list_service) — 19 tests. VM transact() hookup pending. Full status in <a href="https://github.com/rdr-retro/android2-rust/blob/main/README.md">README.md</a>.</small></p>
+<p><small>Last updated: Dec 16, 2026 — clippy clean (all targets), 147 tests passing (DEX+VM+binder), crates/binder: Binder wire protocol, flat binder object marshalling in Parcel, in-process BinderDriver, ServiceManager (add_service/check_service/list_service) — 19 tests. **VM transact() hookup complete**: android.os.Binder.transact now routes to Vm.binder_driver. Full status in <a href="https://github.com/rdr-retro/android2-rust/blob/main/README.md">README.md</a>.</small></p>
 </body>
 </html>
