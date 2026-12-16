@@ -32580,4 +32580,26 @@ impl Vm {
     ) -> Result<Outcome, VmError> {
         Ok(Outcome::ReturnObject(0))
     }
+
+    /// `java.lang.ProcessBuilder` native implementations.
+    ///
+    /// Phase-1 stubs: `start` returns null (no real process spawning yet).
+    pub(super) fn native_process_builder_fn(
+        &mut self,
+        _args: &[u32],
+        _pc: usize,
+    ) -> Result<Outcome, VmError> {
+        Ok(Outcome::ReturnObject(0))
+    }
+
+    /// `java.lang.RuntimePermission` native implementations.
+    ///
+    /// Phase-1 stubs: `implies` returns true (permissive security model).
+    pub(super) fn native_runtime_permission_fn(
+        &mut self,
+        _args: &[u32],
+        _pc: usize,
+    ) -> Result<Outcome, VmError> {
+        Ok(Outcome::ReturnInt(1))
+    }
 }

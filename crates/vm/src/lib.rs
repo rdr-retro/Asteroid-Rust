@@ -2064,6 +2064,12 @@ impl Vm {
             MethodKind::Native(NativeFn::ClassLoaderFn) => {
                 self.native_class_loader_fn(args, pc)
             }
+            MethodKind::Native(NativeFn::ProcessBuilderFn) => {
+                self.native_process_builder_fn(args, pc)
+            }
+            MethodKind::Native(NativeFn::RuntimePermissionFn) => {
+                self.native_runtime_permission_fn(args, pc)
+            }
             MethodKind::Native(NativeFn::ThreadInit) => self.native_thread_init(args, pc),
             MethodKind::Native(NativeFn::ThreadFn) => {
                 self.native_thread_fn(args, &method.name, pc)

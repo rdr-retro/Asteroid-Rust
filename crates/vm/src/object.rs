@@ -1163,6 +1163,8 @@ pub enum NativeFn {
     PackageFn,
     SecurityManagerFn,
     ClassLoaderFn,
+    ProcessBuilderFn,
+    RuntimePermissionFn,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

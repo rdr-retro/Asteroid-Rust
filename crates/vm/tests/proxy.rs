@@ -170,3 +170,38 @@ fn class_loader_get_parent() {
         other => panic!("expected object handle, got {:?}", other),
     }
 }
+
+#[test]
+fn process_builder_start() {
+    let mut vm = Vm::empty();
+    let pb = vm.alloc_object("Ljava/lang/ProcessBuilder;").unwrap();
+    let result = vm.call_instance(
+        pb,
+        "start",
+        "()Ljava/lang/Process;",
+        &[pb],
+    );
+    assert!(result.is_ok(), "ProcessBuilder.start should not fail: {:?}", result);
+    match result.unwrap() {
+        android2_vm::Outcome::ReturnObject(_) => {}
+        other => panic!("expected object handle, got {:?}", other),
+    }
+}
+
+#[test]
+fn runtime_permission_implies() {
+    let mut vm = Vm::empty();
+    let perm = vm.alloc_object("Ljava/lang/RuntimePermission;").unwrap();
+    let other = vm.alloc_object("Ljava/security/Permission;").unwrap();
+    let result = vm.call_instance(
+        perm,
+        "implies",
+        "(Ljava/security/Permission;)Z",
+        &[perm, other],
+    );
+    assert!(result.is_ok(), "RuntimePermission.implies should not fail: {:?}", result);
+    match result.unwrap() {
+        android2_vm::Outcome::ReturnInt(1) => {}
+        other => panic!("expected 1 (true), got {:?}", other),
+    }
+}

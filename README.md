@@ -481,6 +481,9 @@ referents collectable),
    `java.lang.SecurityManager` with `checkPermission` phase-1 stub,
    `java.lang.ClassLoader` with `loadClass`/`findClass`/`findLoadedClass`/
    `defineClass`/`getParent` phase-1 stubs,
+   `java.lang.ProcessBuilder` with `start`/`command` phase-1 stubs,
+   `java.lang.RuntimePermission` with `implies` phase-1 stub,
+   `java.security.Permission` with `getName`/`implies`,
   bootstrap `java.util.Random` (the exact 48-bit LCG: seeded
   `nextInt`/`nextLong`/`nextDouble` sequences match reference values,
   polar-method `nextGaussian` with buffered spare), bootstrap

@@ -3249,6 +3249,30 @@ impl Vm {
                 native_method("getErrorStream", "()Ljava/io/InputStream;", NativeFn::ProcessNativeFn),
             ],
         });
+        self.classes.insert("Ljava/lang/ProcessBuilder;".into(), ClassInfo {
+            descriptor: "Ljava/lang/ProcessBuilder;".into(),
+            superclass: Some("Ljava/lang/Object;".into()),
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            methods: vec![
+                native_method("<init>", "()V", NativeFn::ObjectInit),
+                native_method("<init>", "([Ljava/lang/String;)V", NativeFn::ProcessBuilderFn),
+                native_method("command", "([Ljava/lang/String;)Ljava/lang/ProcessBuilder;", NativeFn::ProcessBuilderFn),
+                native_method("start", "()Ljava/lang/Process;", NativeFn::ProcessBuilderFn),
+            ],
+        });
+        self.classes.insert("Ljava/lang/RuntimePermission;".into(), ClassInfo {
+            descriptor: "Ljava/lang/RuntimePermission;".into(),
+            superclass: Some("Ljava/security/Permission;".into()),
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            methods: vec![
+                native_method("<init>", "(Ljava/lang/String;)V", NativeFn::ObjectInit),
+                native_method("<init>", "(Ljava/lang/String;Ljava/lang/String;)V", NativeFn::ObjectInit),
+                native_method("getName", "()Ljava/lang/String;", NativeFn::ObjectToString),
+                native_method("implies", "(Ljava/security/Permission;)Z", NativeFn::RuntimePermissionFn),
+            ],
+        });
         self.classes.insert("Ljava/lang/SecurityManager;".into(), ClassInfo {
             descriptor: "Ljava/lang/SecurityManager;".into(),
             superclass: Some("Ljava/lang/Object;".into()),
