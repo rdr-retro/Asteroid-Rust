@@ -10114,3 +10114,46 @@ fn stack_trace_host_created_and_cause_chain() {
     };
     assert_eq!(vm.array_len(trace_h), Some(0));
 }
+
+#[test]
+fn system_gc_runs_and_vm_still_works() {
+    let (_dex, mut vm) = load();
+
+    // Force GC via System.gc() — should not crash.
+    vm.call_static_sig("Ljava/lang/System;", "gc", "()V", &[]).unwrap();
+
+    // The VM should still work after GC: allocate and use a fresh object.
+    let s = vm.alloc_object("Ljava/lang/StringBuilder;").unwrap();
+    vm.call_instance(s, "<init>", "()V", &[s]).unwrap();
+    let hello_h = vm.alloc_string("hello");
+    vm.call_instance(s, "append", "(Ljava/lang/String;)Ljava/lang/StringBuilder;", &[s, hello_h]).unwrap();
+    let out = vm.call_instance(s, "toString", "()Ljava/lang/String;", &[s]).unwrap();
+    assert_eq!(vm.string_value(match out { Outcome::ReturnObject(h)=>h, _=>panic!() }), Some("hello"));
+
+    // Repeated GC is safe.
+    vm.call_static_sig("Ljava/lang/System;", "gc", "()V", &[]).unwrap();
+    vm.call_static_sig("Ljava/lang/System;", "gc", "()V", &[]).unwrap();
+}
+
+#[test]
+fn system_gc_collects_unreachable_objects() {
+    let (_dex, mut vm) = load();
+
+    // Allocate many objects without keeping references (they die immediately).
+    for _ in 0..500 {
+        let o = vm.alloc_object("Ljava/lang/StringBuilder;").unwrap();
+        vm.call_instance(o, "<init>", "()V", &[o]).unwrap();
+        let _ = o;
+    }
+
+    // GC should not crash and the VM should still work.
+    vm.call_static_sig("Ljava/lang/System;", "gc", "()V", &[]).unwrap();
+
+    // A new object allocated after GC works fine.
+    let s = vm.alloc_object("Ljava/lang/StringBuilder;").unwrap();
+    vm.call_instance(s, "<init>", "()V", &[s]).unwrap();
+    let after_h = vm.alloc_string("after-gc");
+    vm.call_instance(s, "append", "(Ljava/lang/String;)Ljava/lang/StringBuilder;", &[s, after_h]).unwrap();
+    let out = vm.call_instance(s, "toString", "()Ljava/lang/String;", &[s]).unwrap();
+    assert_eq!(vm.string_value(match out { Outcome::ReturnObject(h)=>h, _=>panic!() }), Some("after-gc"));
+}

@@ -1676,7 +1676,10 @@ impl Vm {
             }
             MethodKind::Native(NativeFn::ThreadSleep) => self.native_thread_sleep(args, pc),
             MethodKind::Native(NativeFn::ThreadYield) => self.native_thread_yield(args, pc),
-            MethodKind::Native(NativeFn::SystemGc) => Ok(Outcome::ReturnVoid),
+            MethodKind::Native(NativeFn::SystemGc) => {
+                self.gc();
+                Ok(Outcome::ReturnVoid)
+            }
             MethodKind::Native(NativeFn::ClassGetSuperclass) => {
                 self.native_class_get_superclass(args, pc)
             }
