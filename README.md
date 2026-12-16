@@ -206,8 +206,13 @@ collects unreachable objects and clears weak references),
   `setCharAt`/`setLength`/`reverse`/`getChars`/`indexOf`), `String.hashCode`,
   `Integer`/`Long` radix rendering (`toHexString`/`toOctalString`/
   `toBinaryString`/`toString(i,radix)` with two's-complement and
-  invalid-radix semantics), `Arrays.asList` (write-through) and
-  `Arrays.fill`, `ArrayList.toArray`/`addAll`/`indexOf`/`lastIndexOf`,
+invalid-radix semantics), `Arrays.asList` (write-through),
+   `Arrays.fill`, `Arrays.copyOf`/`copyOfRange` (primitives and
+   `Object[]`, with AIOOBE on bad ranges), `Arrays.deepEquals`
+   (recursive, cycle-safe, null-aware) and `Arrays.compare`
+   (lexicographic; primitives with Java NaN-greatest float/double
+   ordering, `Object[]` via `compareTo`),
+   `ArrayList.toArray`/`addAll`/`indexOf`/`lastIndexOf`,
   bootstrap `HashSet` (dedup by value equality, sum hashCode),
   `java.lang.Character` boxing plus classification/conversion statics
   with pre-populated constants, host-backed `java.io.File`
