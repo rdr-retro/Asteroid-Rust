@@ -1182,6 +1182,7 @@ pub enum NativeFn {
     StringStrip,
     StringStripLeading,
     StringStripTrailing,
+    StringTranslateEscapes,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

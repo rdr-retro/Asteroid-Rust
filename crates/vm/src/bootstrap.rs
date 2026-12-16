@@ -176,6 +176,7 @@ impl Vm {
                 native_method("strip", "()Ljava/lang/String;", NativeFn::StringStrip),
                 native_method("stripLeading", "()Ljava/lang/String;", NativeFn::StringStripLeading),
                 native_method("stripTrailing", "()Ljava/lang/String;", NativeFn::StringStripTrailing),
+                native_method("translateEscapes", "()Ljava/lang/String;", NativeFn::StringTranslateEscapes),
                 native_method("toLowerCase", "()Ljava/lang/String;", NativeFn::StringToLowerCase),
                 native_method("toLowerCase", "(Ljava/util/Locale;)Ljava/lang/String;", NativeFn::StringToLowerCase),
                 native_method("toUpperCase", "()Ljava/lang/String;", NativeFn::StringToUpperCase),

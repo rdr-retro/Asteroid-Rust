@@ -668,7 +668,9 @@ referents collectable),
    bootstrap `java.lang.String` Java 11+ methods `repeat`/`isBlank`/
    `strip`/`stripLeading`/`stripTrailing` (Unicode-whitespace-aware via
    a `Character.isWhitespace`-like predicate that excludes the
-   non-breaking spaces; `repeat(-1)` throws `IllegalArgumentException`),
+   non-breaking spaces; `repeat(-1)` throws `IllegalArgumentException`)
+   and Java 15 `translateEscapes` (standard escapes, `\uXXXX`, octal
+   `\0`-`\777`; malformed escapes left literal),
    bootstrap `java.io.PushbackInputStream`/`java.io.PushbackReader`
    (inner stream drained up front, capacity-limited pushback with
    `IOException` on overflow, `reset()` unsupported → `IOException`;

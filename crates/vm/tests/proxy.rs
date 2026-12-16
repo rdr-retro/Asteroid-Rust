@@ -367,3 +367,21 @@ fn string_strip() {
     let nb = vm.call_instance(nbsp, "strip", "()Ljava/lang/String;", &[nbsp]).unwrap();
     assert_eq!(ret_str(&mut vm, nb), "\u{00A0}hi\u{00A0}");
 }
+
+fn translate_escapes(vm: &mut Vm, input: &str, expected: &str) {
+    let h = vm.alloc_string(input);
+    let out = vm.call_instance(h, "translateEscapes", "()Ljava/lang/String;", &[h]).unwrap();
+    assert_eq!(ret_str(vm, out), expected, "translateEscapes({input:?})");
+}
+
+#[test]
+fn string_translate_escapes() {
+    let mut vm = Vm::empty();
+    translate_escapes(&mut vm, "a\\nb", "a\nb");
+    translate_escapes(&mut vm, "\\t\\r\\b\\f", "\t\r\u{0008}\u{000C}");
+    translate_escapes(&mut vm, "a\\\"b", "a\"b");
+    translate_escapes(&mut vm, "back\\\\slash", "back\\slash");
+    translate_escapes(&mut vm, "\\u0041\\u0042", "AB");
+    translate_escapes(&mut vm, "\\101", "A");
+    translate_escapes(&mut vm, "plain", "plain");
+}

@@ -2121,6 +2121,9 @@ impl Vm {
             MethodKind::Native(NativeFn::StringStripTrailing) => {
                 self.native_string_strip_trailing(args, pc)
             }
+            MethodKind::Native(NativeFn::StringTranslateEscapes) => {
+                self.native_string_translate_escapes(args, pc)
+            }
             MethodKind::Native(NativeFn::ThreadInit) => self.native_thread_init(args, pc),
             MethodKind::Native(NativeFn::ThreadFn) => {
                 self.native_thread_fn(args, &method.name, pc)

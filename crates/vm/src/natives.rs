@@ -32856,4 +32856,79 @@ impl Vm {
         let t = Self::strip_str(&s, false, true);
         Ok(Outcome::ReturnObject(self.alloc_string(&t)))
     }
+
+    /// `String.translateEscapes()` (Java 15) — translate the standard escape
+    /// sequences (`\b \t \n \f \r \" \' \\`), `\uXXXX`, and octal `\0`-`\777`.
+    /// Malformed escapes are left literal (lenient) rather than throwing.
+    pub(super) fn native_string_translate_escapes(
+        &mut self,
+        args: &[u32],
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let s = self.receiver_string(args.first().copied().unwrap_or(0), pc)?;
+        let mut out = String::with_capacity(s.len());
+        let mut it = s.chars().peekable();
+        while let Some(c) = it.next() {
+            if c != '\\' {
+                out.push(c);
+                continue;
+            }
+            match it.next() {
+                None => out.push('\\'),
+                Some('b') => out.push('\u{0008}'),
+                Some('t') => out.push('\t'),
+                Some('n') => out.push('\n'),
+                Some('f') => out.push('\u{000C}'),
+                Some('r') => out.push('\r'),
+                Some('"') => out.push('"'),
+                Some('\'') => out.push('\''),
+                Some('\\') => out.push('\\'),
+                Some('u') => {
+                    let mut hex = String::new();
+                    for _ in 0..4 {
+                        match it.next() {
+                            Some(h) => hex.push(h),
+                            None => break,
+                        }
+                    }
+                    match u32::from_str_radix(&hex, 16) {
+                        Ok(code) => match char::from_u32(code) {
+                            Some(ch) => out.push(ch),
+                            None => out.push('\u{FFFD}'),
+                        },
+                        Err(_) => {
+                            out.push('\\');
+                            out.push('u');
+                            out.push_str(&hex);
+                        }
+                    }
+                }
+                Some(c0) if c0.is_digit(8) => {
+                    let mut oct = String::new();
+                    oct.push(c0);
+                    for _ in 0..2 {
+                        match it.peek() {
+                            Some(&c) if c.is_digit(8) => {
+                                oct.push(c);
+                                it.next();
+                            }
+                            _ => break,
+                        }
+                    }
+                    match u32::from_str_radix(&oct, 8) {
+                        Ok(code) => match char::from_u32(code) {
+                            Some(ch) => out.push(ch),
+                            None => out.push('\u{FFFD}'),
+                        },
+                        Err(_) => out.push('\u{FFFD}'),
+                    }
+                }
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+            }
+        }
+        Ok(Outcome::ReturnObject(self.alloc_string(&out)))
+    }
 }
