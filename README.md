@@ -642,14 +642,14 @@ component by component in dependency order.
   VM-raised exceptions (exact type, supertype, catch-all, uncaught,
   native-raised, and cross-frame propagation — the last against a
   minimal DEX built in-memory by the test)
-   (`cargo test --workspace`: 147 tests).
+   (`cargo test --workspace`: 149 tests).
 - [x] `android2-binder`: Binder wire protocol (BC_TRANSACTION/BR_REPLY/BR_ERROR),
   flat binder object marshalling in Parcel, an in-process BinderDriver that
   routes transactions to exported local binder handles, and a ServiceManager
   (add_service/check_service/list_service) — 19 tests
   (`cargo test -p android2-binder`). **VM integration**: `android.os.Binder.transact`
   is now wired to `Vm.binder_driver`, so DEX code can `transact` to locally
-  exported binder objects.
+  exported binder objects. (`cargo test -p android2-vm --test binder`: 2 integration tests.)
 - [~] VM phase 3 rest: GC, more libcore natives, verified invocation
   (super/interface dispatch). **Per-thread VM state**: `ThreadContext`
   (frame_roots as GC roots, pending exception, move-result values) is now

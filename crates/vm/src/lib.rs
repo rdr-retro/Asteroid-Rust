@@ -174,7 +174,7 @@
 
 use android2_dex::opcode::{decode, mnemonic, DecodeError};
 use android2_dex::{CodeItem, DexError, DexFile, ACC_STATIC};
-pub use android2_binder::{BinderDriver, FlatBinderObject, Parcel};
+pub use android2_binder::{Binder, BinderDriver, FlatBinderObject, Parcel};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
@@ -793,6 +793,12 @@ impl Vm {
     /// Everything written by PrintStream stubs so far.
     pub fn output(&self) -> &str {
         &self.output
+    }
+
+    /// Mutable reference to the in-process binder driver, used by tests and
+    /// by DEX-native overlays to `transact` to locally exported binder objects.
+    pub fn binder_driver_mut(&mut self) -> &mut BinderDriver {
+        &mut self.binder_driver
     }
 
     /// Register an in-memory classpath resource (e.g. the JAR entry
