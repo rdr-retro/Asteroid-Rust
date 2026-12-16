@@ -226,6 +226,12 @@ invalid-radix semantics), `Arrays.asList` (write-through),
    comparator, `frequency`/`disjoint`, `singleton`/`singletonList`/
    `singletonMap`/`emptySet`/`emptyMap`/`nCopies`, `copy`/`fill`/`swap`/
    `rotate`/`reverse`/`replaceAll`/`indexOfSubList`/`lastIndexOfSubList`),
+  bootstrap `java.time` (`LocalDate`/`LocalTime`/`LocalDateTime`/`Instant`/
+  `Duration`/`Period` with java.time factories, getters, `plus*`/`minus*`/`with*`
+  arithmetic, comparisons, `equals`/`hashCode`, and ISO-8601 `toString`
+  including zero-padded dates, `Period` month-end clamping and `Duration`
+  total-nanos equality) — 10 tests in `crates/vm/tests/time.rs`
+  (`cargo test -p android2-vm --test time`).
    bootstrap `HashSet` (dedup by value equality, sum hashCode),
   `java.lang.Character` boxing plus classification/conversion statics
   with pre-populated constants, host-backed `java.io.File`

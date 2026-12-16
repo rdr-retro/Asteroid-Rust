@@ -5899,6 +5899,933 @@ impl Vm {
         if name == "toMillis" { Ok(Outcome::ReturnWide(res)) } else { Ok(Outcome::ReturnVoid) }
     }
 
+    fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+        let y = y - if m <= 2 { 1 } else { 0 };
+        let era = if y >= 0 { y } else { y - 399 } / 400;
+        let yoe = y - era * 400;
+        let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        era * 146097 + doe - 719468
+    }
+
+    fn civil_from_days(z: i64) -> (i64, i64, i64) {
+        let z = z + 719468;
+        let era = if z >= 0 { z } else { z - 146096 } / 146097;
+        let doe = z - era * 146097;
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+        let y = yoe + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        (if m <= 2 { y + 1 } else { y }, m, d)
+    }
+
+    fn is_leap(y: i64) -> bool {
+        (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+    }
+
+    fn month_len(y: i64, m: i64) -> i64 {
+        match m {
+            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+            4 | 6 | 9 | 11 => 30,
+            2 => {
+                if Self::is_leap(y) {
+                    29
+                } else {
+                    28
+                }
+            }
+            _ => 0,
+        }
+    }
+
+    fn parse_padded_year(y: i64) -> String {
+        if y < 0 {
+            format!("-{:04}", -y)
+        } else {
+            format!("{:04}", y)
+        }
+    }
+
+    /// ISO-8601 fraction: 3 digits for millisecond precision, 6 for
+    /// microseconds, 9 otherwise (matching java.time's formatters).
+    fn time_fraction(nanos: i64) -> String {
+        if nanos == 0 {
+            return String::new();
+        }
+        let width = if nanos % 1_000_000 == 0 {
+            3
+        } else if nanos % 1_000 == 0 {
+            6
+        } else {
+            9
+        };
+        let digits = match width {
+            3 => (nanos / 1_000_000) % 1_000,
+            6 => (nanos / 1_000) % 1_000_000,
+            _ => nanos,
+        };
+        format!(".{digits:0width$}", width = width)
+    }
+
+    fn time_local_date(
+        &mut self,
+        args: &[u32],
+        _sig: &str,
+        name: &str,
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let recv = args.first().copied().unwrap_or(0);
+        let ed = |h: u32| -> Result<i64, VmError> {
+            match self.object(h).map(|o| &o.kind) {
+                Some(ObjectKind::RustLocalDate(d)) => Ok(*d),
+                _ => Err(VmError::NullPointer { pc }),
+            }
+        };
+        match name {
+            "of" => {
+                let y = args.get(1).copied().unwrap_or(0) as i64;
+                let m = args.get(2).copied().unwrap_or(0) as i64;
+                let d = args.get(3).copied().unwrap_or(0) as i64;
+                if m < 1 || m > 12 || d < 1 || d > Self::month_len(y, m) {
+                    return Err(VmError::IllegalArgument("invalid date".to_string()));
+                }
+                let h = self.push_object(Object {
+                    class: "Ljava/time/LocalDate;".into(),
+                    fields: HashMap::new(),
+                    kind: ObjectKind::RustLocalDate(Self::days_from_civil(y, m, d)),
+                    marked: false,
+                });
+                Ok(Outcome::ReturnObject(h))
+            }
+            "ofEpochDay" => {
+                let h = self.push_object(Object {
+                    class: "Ljava/time/LocalDate;".into(),
+                    fields: HashMap::new(),
+                    kind: ObjectKind::RustLocalDate(wide_arg(args, 1)),
+                    marked: false,
+                });
+                Ok(Outcome::ReturnObject(h))
+            }
+            "getYear" => Ok(Outcome::ReturnInt(Self::civil_from_days(ed(recv)?).0 as i32)),
+            "getMonthValue" => Ok(Outcome::ReturnInt(Self::civil_from_days(ed(recv)?).1 as i32)),
+            "getDayOfMonth" => Ok(Outcome::ReturnInt(Self::civil_from_days(ed(recv)?).2 as i32)),
+            "getDayOfWeek" => {
+                Ok(Outcome::ReturnInt((ed(recv)? + 3).rem_euclid(7) as i32 + 1))
+            }
+            "getDayOfYear" => {
+                let (y, m, d) = Self::civil_from_days(ed(recv)?);
+                let mut doy = d;
+                for mm in 1..m {
+                    doy += Self::month_len(y, mm);
+                }
+                Ok(Outcome::ReturnInt(doy as i32))
+            }
+            "plusDays" | "minusDays" | "plusMonths" | "minusMonths" | "plusYears"
+            | "minusYears" => {
+                let n = wide_arg(args, 1);
+                let sign = if name.starts_with("minus") { -1 } else { 1 };
+                let delta = sign * n;
+                let new_ed = match name {
+                    "plusDays" | "minusDays" => ed(recv)? + delta,
+                    "plusMonths" | "minusMonths" => {
+                        let (y, m, d) = Self::civil_from_days(ed(recv)?);
+                        let total = (y * 12 + (m - 1)) + delta;
+                        let ny = total / 12;
+                        let nm = total % 12 + 1;
+                        let nd = d.min(Self::month_len(ny, nm)) as i64;
+                        Self::days_from_civil(ny, nm, nd)
+                    }
+                    _ => {
+                        let (y, m, d) = Self::civil_from_days(ed(recv)?);
+                        let ny = y + delta;
+                        let nd = d.min(Self::month_len(ny, m)) as i64;
+                        Self::days_from_civil(ny, m, nd)
+                    }
+                };
+                let h = self.push_object(Object {
+                    class: "Ljava/time/LocalDate;".into(),
+                    fields: HashMap::new(),
+                    kind: ObjectKind::RustLocalDate(new_ed),
+                    marked: false,
+                });
+                Ok(Outcome::ReturnObject(h))
+            }
+            "isBefore" | "isAfter" | "isEqual" => {
+                let other = ed(args.get(1).copied().unwrap_or(0))?;
+                let r = ed(recv)?.cmp(&other);
+                let res = match name {
+                    "isBefore" => r == std::cmp::Ordering::Less,
+                    "isAfter" => r == std::cmp::Ordering::Greater,
+                    _ => r == std::cmp::Ordering::Equal,
+                };
+                Ok(Outcome::ReturnInt(res as i32))
+            }
+            "equals" => {
+                let other = args.get(1).copied().unwrap_or(0);
+                let same = self.object(recv).map(|o| &o.kind) == self.object(other).map(|o| &o.kind)
+                    && ed(recv)? == ed(other)?;
+                Ok(Outcome::ReturnInt(same as i32))
+            }
+            "compareTo" => {
+                let other = args.get(1).copied().unwrap_or(0);
+                Ok(Outcome::ReturnInt(ed(recv)?.cmp(&ed(other)?) as i32))
+            }
+            "hashCode" => {
+                let h = ed(recv)?;
+                Ok(Outcome::ReturnInt((h as i64).wrapping_mul(31).wrapping_add(0) as i32))
+            }
+            "toString" => {
+                let (y, m, d) = Self::civil_from_days(ed(recv)?);
+                let s = format!(
+                    "{}-{:02}-{:02}",
+                    Self::parse_padded_year(y),
+                    m,
+                    d
+                );
+                Ok(Outcome::ReturnObject(self.alloc_string(&s)))
+            }
+            "toEpochDay" => Ok(Outcome::ReturnWide(ed(recv)?)),
+            "toEpochMilli" => Ok(Outcome::ReturnWide(ed(recv)? * 86_400_000)),
+            "lengthOfMonth" => {
+                let (y, m, _) = Self::civil_from_days(ed(recv)?);
+                Ok(Outcome::ReturnInt(Self::month_len(y, m) as i32))
+            }
+            "atTime" => {
+                let time = args.get(1).copied().unwrap_or(0);
+                let tn = match self.object(time).map(|o| &o.kind) {
+                    Some(ObjectKind::RustLocalTime(n)) => *n,
+                    _ => return Err(VmError::NullPointer { pc }),
+                };
+                let h = self.push_object(Object {
+                    class: "Ljava/time/LocalDateTime;".into(),
+                    fields: HashMap::new(),
+                    kind: ObjectKind::RustLocalDateTime(ed(recv)?, tn),
+                    marked: false,
+                });
+                Ok(Outcome::ReturnObject(h))
+            }
+            "withYear" | "withMonth" | "withDayOfMonth" => {
+                let v = args.get(1).copied().unwrap_or(0) as i64;
+                let (y, m, d) = Self::civil_from_days(ed(recv)?);
+                let (ny, nm, nd) = match name {
+                    "withYear" => (v, m, d),
+                    "withMonth" => (y, v, d),
+                    _ => (y, m, v),
+                };
+                if (name == "withMonth" && (nm < 1 || nm > 12))
+                    || (name == "withDayOfMonth" && (nd < 1 || nd > Self::month_len(y, m)))
+                {
+                    return Err(VmError::IllegalArgument("invalid date".to_string()));
+                }
+                let nd = nd.min(Self::month_len(ny, nm));
+                let h = self.push_object(Object {
+                    class: "Ljava/time/LocalDate;".into(),
+                    fields: HashMap::new(),
+                    kind: ObjectKind::RustLocalDate(Self::days_from_civil(ny, nm, nd)),
+                    marked: false,
+                });
+                Ok(Outcome::ReturnObject(h))
+            }
+            "plus" | "minus" => {
+                let other = args.get(1).copied().unwrap_or(0);
+                let (py, pm, pd) = match self.object(other).map(|o| &o.kind) {
+                    Some(ObjectKind::RustPeriod(a, b, c)) => (*a, *b, *c),
+                    _ => return Err(VmError::NullPointer { pc }),
+                };
+                let sign = if name == "minus" { -1 } else { 1 };
+                let (y, m, d) = Self::civil_from_days(ed(recv)?);
+                let total = (y * 12 + (m - 1)) + sign * (py as i64 * 12 + pm as i64);
+                let ny = total / 12;
+                let nm = total % 12 + 1;
+                let base = Self::days_from_civil(ny, nm, d.min(Self::month_len(ny, nm)));
+                let new_ed = base + sign * pd as i64;
+                let h = self.push_object(Object {
+                    class: "Ljava/time/LocalDate;".into(),
+                    fields: HashMap::new(),
+                    kind: ObjectKind::RustLocalDate(new_ed),
+                    marked: false,
+                });
+                Ok(Outcome::ReturnObject(h))
+            }
+            _ => Err(VmError::NoSuchMethod(format!("LocalDate.{name}"))),
+        }
+    }
+
+    fn time_local_time(
+        &mut self,
+        args: &[u32],
+        _sig: &str,
+        name: &str,
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let recv = args.first().copied().unwrap_or(0);
+        let nod = |h: u32| -> Result<i64, VmError> {
+            match self.object(h).map(|o| &o.kind) {
+                Some(ObjectKind::RustLocalTime(n)) => Ok(*n),
+                _ => Err(VmError::NullPointer { pc }),
+            }
+        };
+        match name {
+            "of" => {
+                let h = args.get(1).copied().unwrap_or(0) as i64;
+                let mi = args.get(2).copied().unwrap_or(0) as i64;
+                let s = args.get(3).copied().unwrap_or(0) as i64;
+                let nano = args.get(4).copied().unwrap_or(0) as i64;
+                if h > 23 || mi > 59 || s > 59 || nano > 999_999_999 {
+                    return Err(VmError::IllegalArgument("invalid date".to_string()));
+                }
+                let n = ((h * 3600 + mi * 60 + s) * 1_000_000_000) + nano;
+                let obj = self.push_object(Object {
+                    class: "Ljava/time/LocalTime;".into(),
+                    fields: HashMap::new(),
+                    kind: ObjectKind::RustLocalTime(n),
+                    marked: false,
+                });
+                Ok(Outcome::ReturnObject(obj))
+            }
+            "getHour" => Ok(Outcome::ReturnInt((nod(recv)? / 3_600_000_000_000) as i32)),
+            "getMinute" => Ok(Outcome::ReturnInt(((nod(recv)? % 3_600_000_000_000) / 60_000_000_000) as i32)),
+            "getSecond" => Ok(Outcome::ReturnInt(((nod(recv)? % 60_000_000_000) / 1_000_000_000) as i32)),
+            "getNano" => Ok(Outcome::ReturnInt((nod(recv)? % 1_000_000_000) as i32)),
+            "plusSeconds" | "minusSeconds" | "plusNanos" | "minusNanos" | "plusHours"
+            | "minusHours" | "plusMinutes" | "minusMinutes" => {
+                let n = wide_arg(args, 1);
+                let sign = if name.starts_with("minus") { -1 } else { 1 };
+                let delta = sign * n;
+                let secs = if name.contains("Nanos") {
+                    1i64
+                } else if name.contains("Hours") {
+                    3_600_000_000_000i64
+                } else if name.contains("Minutes") {
+                    60_000_000_000i64
+                } else {
+                    1_000_000_000i64
+                };
+                let cur = nod(recv)?;
+                let newn = (cur + delta * secs).rem_euclid(86_400_000_000_000);
+                let obj = self.push_object(Object {
+                    class: "Ljava/time/LocalTime;".into(),
+                    fields: HashMap::new(),
+                    kind: ObjectKind::RustLocalTime(newn),
+                    marked: false,
+                });
+                Ok(Outcome::ReturnObject(obj))
+            }
+            "isBefore" | "isAfter" | "isEqual" => {
+                let other = nod(args.get(1).copied().unwrap_or(0))?;
+                let r = nod(recv)?.cmp(&other);
+                let res = match name {
+                    "isBefore" => r == std::cmp::Ordering::Less,
+                    "isAfter" => r == std::cmp::Ordering::Greater,
+                    _ => r == std::cmp::Ordering::Equal,
+                };
+                Ok(Outcome::ReturnInt(res as i32))
+            }
+            "equals" => {
+                let other = args.get(1).copied().unwrap_or(0);
+                let same = self.object(recv).map(|o| &o.kind) == self.object(other).map(|o| &o.kind)
+                    && nod(recv)? == nod(other)?;
+                Ok(Outcome::ReturnInt(same as i32))
+            }
+            "compareTo" => {
+                let other = args.get(1).copied().unwrap_or(0);
+                Ok(Outcome::ReturnInt(nod(recv)?.cmp(&nod(other)?) as i32))
+            }
+            "hashCode" => {
+                Ok(Outcome::ReturnInt(nod(recv)? as i32))
+            }
+            "toString" => {
+                let n = nod(recv)?;
+                let h = n / 3_600_000_000_000;
+                let mi = (n % 3_600_000_000_000) / 60_000_000_000;
+                let s = (n % 60_000_000_000) / 1_000_000_000;
+                let nano = (n % 1_000_000_000) as i64;
+                let base = format!("{:02}:{:02}:{:02}", h, mi, s);
+                let frac = Self::time_fraction(nano);
+                let out = if frac.is_empty() {
+                    base
+                } else {
+                    format!("{base}{frac}")
+                };
+                Ok(Outcome::ReturnObject(self.alloc_string(&out)))
+            }
+            "atDate" => {
+                let date = args.get(1).copied().unwrap_or(0);
+                let ed = match self.object(date).map(|o| &o.kind) {
+                    Some(ObjectKind::RustLocalDate(d)) => *d,
+                    _ => return Err(VmError::NullPointer { pc }),
+                };
+                let h = self.push_object(Object {
+                    class: "Ljava/time/LocalDateTime;".into(),
+                    fields: HashMap::new(),
+                    kind: ObjectKind::RustLocalDateTime(ed, nod(recv)?),
+                    marked: false,
+                });
+                Ok(Outcome::ReturnObject(h))
+            }
+            _ => Err(VmError::NoSuchMethod(format!("LocalTime.{name}"))),
+        }
+    }
+
+    fn time_instant(
+        &mut self,
+        args: &[u32],
+        sig: &str,
+        name: &str,
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let recv = args.first().copied().unwrap_or(0);
+        let sec = |v: &Vm, h: u32| -> Result<(i64, i32), VmError> {
+            match v.object(h).map(|o| &o.kind) {
+                Some(ObjectKind::RustInstant(s, n)) => Ok((*s, *n)),
+                _ => Err(VmError::NullPointer { pc }),
+            }
+        };
+        match name {
+            "ofEpochSecond" => {
+                let s = wide_arg(args, 1);
+                let n = if sig.starts_with("(JI") {
+                    args.get(3).copied().unwrap_or(0) as i32
+                } else {
+                    0
+                };
+                let total = s as i128 * 1_000_000_000 + n as i128;
+                let norm = (
+                    total.div_euclid(1_000_000_000) as i64,
+                    total.rem_euclid(1_000_000_000) as i32,
+                );
+                let obj = self.push_object(Object {
+                    class: "Ljava/time/Instant;".into(),
+                    fields: HashMap::new(),
+                    kind: ObjectKind::RustInstant(norm.0, norm.1),
+                    marked: false,
+                });
+                Ok(Outcome::ReturnObject(obj))
+            }
+            "ofEpochMilli" => {
+                let m = wide_arg(args, 1);
+                let s = m.div_euclid(1000);
+                let n = (m.rem_euclid(1000) * 1_000_000) as i32;
+                let obj = self.push_object(Object {
+                    class: "Ljava/time/Instant;".into(),
+                    fields: HashMap::new(),
+                    kind: ObjectKind::RustInstant(s, n),
+                    marked: false,
+                });
+                Ok(Outcome::ReturnObject(obj))
+            }
+            "getEpochSecond" => Ok(Outcome::ReturnWide(sec(&*self, recv)?.0)),
+            "getNano" => Ok(Outcome::ReturnInt(sec(&*self, recv)?.1 as i32)),
+            "getEpochMilli" => {
+                let (s, n) = sec(&*self, recv)?;
+                Ok(Outcome::ReturnWide(s * 1000 + (n as i64) / 1_000_000))
+            }
+            "plusSeconds" | "minusSeconds" | "plusNanos" | "minusNanos" => {
+                let n = wide_arg(args, 1);
+                let sign = if name.starts_with("minus") { -1 } else { 1 };
+                let (s, ni) = sec(&*self, recv)?;
+                let delta = sign * n;
+                let (ns, nn) = if name.contains("Nanos") {
+                    let total = (s as i128) * 1_000_000_000 + (ni as i128) + delta as i128;
+                    (total.div_euclid(1_000_000_000) as i64, total.rem_euclid(1_000_000_000) as i32)
+                } else {
+                    (s + delta, ni)
+                };
+                let obj = self.push_object(Object {
+                    class: "Ljava/time/Instant;".into(),
+                    fields: HashMap::new(),
+                    kind: ObjectKind::RustInstant(ns, nn),
+                    marked: false,
+                });
+                Ok(Outcome::ReturnObject(obj))
+            }
+            "isBefore" | "isAfter" | "isEqual" => {
+                let (os, on) = sec(&*self, args.get(1).copied().unwrap_or(0))?;
+                let (cs, cn) = sec(&*self, recv)?;
+                let r = (cs, cn).cmp(&(os, on));
+                let res = match name {
+                    "isBefore" => r == std::cmp::Ordering::Less,
+                    "isAfter" => r == std::cmp::Ordering::Greater,
+                    _ => r == std::cmp::Ordering::Equal,
+                };
+                Ok(Outcome::ReturnInt(res as i32))
+            }
+            "equals" => {
+                let other = args.get(1).copied().unwrap_or(0);
+                let same = self.object(recv).map(|o| &o.kind) == self.object(other).map(|o| &o.kind)
+                    && sec(&*self, recv)? == sec(&*self, other)?;
+                Ok(Outcome::ReturnInt(same as i32))
+            }
+            "compareTo" => {
+                let (os, on) = sec(&*self, args.get(1).copied().unwrap_or(0))?;
+                let (cs, cn) = sec(&*self, recv)?;
+                Ok(Outcome::ReturnInt((cs, cn).cmp(&(os, on)) as i32))
+            }
+            "hashCode" => {
+                let (s, n) = sec(&*self, recv)?;
+                Ok(Outcome::ReturnInt((s ^ (n as i64)).wrapping_mul(31) as i32))
+            }
+            "toString" => {
+                let (s, n) = sec(&*self, recv)?;
+                let days = s.div_euclid(86_400);
+                let sod = s.rem_euclid(86_400);
+                let (y, _, _) = Self::civil_from_days(days);
+                let (_, imo, id) = Self::civil_from_days(days);
+                let base = format!(
+                    "{}-{:02}-{:02}T{:02}:{:02}:{:02}",
+                    Self::parse_padded_year(y),
+                    imo,
+                    id,
+                    sod / 3600,
+                    (sod % 3600) / 60,
+                    sod % 60
+                );
+                let frac = Self::time_fraction(n as i64);
+                let out = if frac.is_empty() {
+                    format!("{base}Z")
+                } else {
+                    format!("{base}{frac}Z")
+                };
+                Ok(Outcome::ReturnObject(self.alloc_string(&out)))
+            }
+            _ => Err(VmError::NoSuchMethod(format!("Instant.{name}"))),
+        }
+    }
+
+    fn time_duration(
+        &mut self,
+        args: &[u32],
+        sig: &str,
+        name: &str,
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let recv = args.first().copied().unwrap_or(0);
+        let sec = |v: &Vm, h: u32| -> Result<(i64, i32), VmError> {
+            match v.object(h).map(|o| &o.kind) {
+                Some(ObjectKind::RustDuration(s, n)) => Ok((*s, *n)),
+                _ => Err(VmError::NullPointer { pc }),
+            }
+        };
+        let mk = |v: &mut Vm, s: i64, n: i32| -> u32 {
+            let (ns, nn) = if n < 0 || n >= 1_000_000_000 {
+                let total = s as i128 * 1_000_000_000 + n as i128;
+                (
+                    total.div_euclid(1_000_000_000) as i64,
+                    total.rem_euclid(1_000_000_000) as i32,
+                )
+            } else {
+                (s, n)
+            };
+            v.push_object(Object {
+                class: "Ljava/time/Duration;".into(),
+                fields: HashMap::new(),
+                kind: ObjectKind::RustDuration(ns, nn),
+                marked: false,
+            })
+        };
+        match name {
+            "ofSeconds" => {
+                let s = wide_arg(args, 1);
+                let n = if sig.starts_with("(JI") {
+                    args.get(3).copied().unwrap_or(0) as i32
+                } else {
+                    0
+                };
+                Ok(Outcome::ReturnObject(mk(&mut *self, s, n)))
+            }
+            "ofMillis" => {
+                let m = wide_arg(args, 1);
+                Ok(Outcome::ReturnObject(mk(&mut *self, m.div_euclid(1000), (m.rem_euclid(1000) * 1_000_000) as i32)))
+            }
+            "ofNanos" => {
+                let n = wide_arg(args, 1);
+                Ok(Outcome::ReturnObject(mk(&mut *self, n.div_euclid(1_000_000_000), n.rem_euclid(1_000_000_000) as i32)))
+            }
+            "getSeconds" => Ok(Outcome::ReturnWide(sec(&*self, recv)?.0)),
+            "getNano" => Ok(Outcome::ReturnInt(sec(&*self, recv)?.1 as i32)),
+            "plusSeconds" | "minusSeconds" | "plusNanos" | "minusNanos" => {
+                let n = wide_arg(args, 1);
+                let sign = if name.starts_with("minus") { -1 } else { 1 };
+                let (s, ni) = sec(&*self, recv)?;
+                let mult = if name.contains("Nanos") { 1i128 } else { 1_000_000_000i128 };
+                let total = s as i128 * 1_000_000_000 + ni as i128 + sign * n as i128 * mult;
+                let s2 = total.div_euclid(1_000_000_000) as i64;
+                let n2 = total.rem_euclid(1_000_000_000) as i32;
+                Ok(Outcome::ReturnObject(mk(&mut *self, s2, n2)))
+            }
+            "isZero" => {
+                let (s, n) = sec(&*self, recv)?;
+                Ok(Outcome::ReturnInt(if s == 0 && n == 0 { 1 } else { 0 }))
+            }
+            "isNegative" | "isPositive" => {
+                let (s, n) = sec(&*self, recv)?;
+                let neg = (s, n) < (0, 0);
+                let pos = (s, n) > (0, 0);
+                Ok(Outcome::ReturnInt(if name == "isNegative" { neg as i32 } else { pos as i32 }))
+            }
+            "compareTo" => {
+                let (os, on) = sec(&*self, args.get(1).copied().unwrap_or(0))?;
+                let (cs, cn) = sec(&*self, recv)?;
+                let ot = os as i128 * 1_000_000_000 + on as i128;
+                let ct = cs as i128 * 1_000_000_000 + cn as i128;
+                Ok(Outcome::ReturnInt(ct.cmp(&ot) as i32))
+            }
+            "equals" => {
+                let other = args.get(1).copied().unwrap_or(0);
+                let same = self.object(recv).map(|o| &o.kind) == self.object(other).map(|o| &o.kind)
+                    && {
+                        let (os, on) = sec(&*self, other)?;
+                        let (cs, cn) = sec(&*self, recv)?;
+                        cs as i128 * 1_000_000_000 + cn as i128
+                            == os as i128 * 1_000_000_000 + on as i128
+                    };
+                Ok(Outcome::ReturnInt(same as i32))
+            }
+            "hashCode" => {
+                let (s, n) = sec(&*self, recv)?;
+                let total = s as i128 * 1_000_000_000 + n as i128;
+                Ok(Outcome::ReturnInt((total as i64).wrapping_mul(31) as i32))
+            }
+            "toString" => {
+                let (s, n) = sec(&*self, recv)?;
+                let total_nanos = s as i128 * 1_000_000_000 + n as i128;
+                if total_nanos == 0 {
+                    return Ok(Outcome::ReturnObject(self.alloc_string("PT0S")));
+                }
+                let neg = total_nanos < 0;
+                let av = total_nanos.abs();
+                let total_secs = av / 1_000_000_000;
+                let nanos = (av % 1_000_000_000) as i64;
+                let hours = total_secs / 3600;
+                let minutes = (total_secs % 3600) / 60;
+                let seconds = total_secs % 60;
+                let mut body = String::from("PT");
+                let sign = if neg { "-" } else { "" };
+                if hours != 0 {
+                    body.push_str(&format!("{sign}{}H", hours));
+                }
+                if minutes != 0 {
+                    body.push_str(&format!("{sign}{}M", minutes));
+                }
+                if seconds != 0 || nanos != 0 {
+                    if nanos != 0 {
+                        let frac = format!("{:09}", nanos);
+                        let trimmed = frac.trim_end_matches('0');
+                        body.push_str(&format!(
+                            "{sign}{}.{}S",
+                            seconds,
+                            &frac[..trimmed.len()]
+                        ));
+                    } else {
+                        body.push_str(&format!("{sign}{}S", seconds));
+                    }
+                }
+                Ok(Outcome::ReturnObject(self.alloc_string(&body)))
+            }
+            _ => Err(VmError::NoSuchMethod(format!("Duration.{name}"))),
+        }
+    }
+
+    fn time_period(
+        &mut self,
+        args: &[u32],
+        _sig: &str,
+        name: &str,
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let recv = args.first().copied().unwrap_or(0);
+        let y = |v: &Vm, h: u32| -> Result<(i32, i32, i32), VmError> {
+            match v.object(h).map(|o| &o.kind) {
+                Some(ObjectKind::RustPeriod(a, b, c)) => Ok((*a, *b, *c)),
+                _ => Err(VmError::NullPointer { pc }),
+            }
+        };
+        let mk = |v: &mut Vm, y: i32, mo: i32, d: i32| -> u32 {
+            v.push_object(Object {
+                class: "Ljava/time/Period;".into(),
+                fields: HashMap::new(),
+                kind: ObjectKind::RustPeriod(y, mo, d),
+                marked: false,
+            })
+        };
+        match name {
+            "of" => {
+                let y = args.get(1).copied().unwrap_or(0) as i32;
+                let mo = args.get(2).copied().unwrap_or(0) as i32;
+                let d = args.get(3).copied().unwrap_or(0) as i32;
+                Ok(Outcome::ReturnObject(mk(&mut *self, y, mo, d)))
+            }
+            "getYears" => Ok(Outcome::ReturnInt(y(&*self, recv)?.0)),
+            "getMonths" => Ok(Outcome::ReturnInt(y(&*self, recv)?.1)),
+            "getDays" => Ok(Outcome::ReturnInt(y(&*self, recv)?.2)),
+            "plusYears" | "minusYears" | "plusMonths" | "minusMonths" | "plusDays"
+            | "minusDays" => {
+                let n = args.get(1).copied().unwrap_or(0) as i32;
+                let sign = if name.starts_with("minus") { -1 } else { 1 };
+                let delta = sign * n;
+                let (a, b, c) = y(&*self, recv)?;
+                let (na, nb, nc) = match name {
+                    "plusYears" | "minusYears" => (a + delta, b, c),
+                    "plusMonths" | "minusMonths" => (a, b + delta, c),
+                    _ => (a, b, c + delta),
+                };
+                Ok(Outcome::ReturnObject(mk(&mut *self, na, nb, nc)))
+            }
+            "isZero" => {
+                let (a, b, c) = y(&*self, recv)?;
+                Ok(Outcome::ReturnInt(if a == 0 && b == 0 && c == 0 { 1 } else { 0 }))
+            }
+            "isNegative" | "isPositive" => {
+                let (a, b, c) = y(&*self, recv)?;
+                let neg = (a, b, c) < (0, 0, 0);
+                let pos = (a, b, c) > (0, 0, 0);
+                Ok(Outcome::ReturnInt(if name == "isNegative" { neg as i32 } else { pos as i32 }))
+            }
+            "compareTo" => {
+                let (oa, ob, oc) = y(&*self, args.get(1).copied().unwrap_or(0))?;
+                let (a, b, c) = y(&*self, recv)?;
+                Ok(Outcome::ReturnInt((a, b, c).cmp(&(oa, ob, oc)) as i32))
+            }
+            "equals" => {
+                let other = args.get(1).copied().unwrap_or(0);
+                let same = self.object(recv).map(|o| &o.kind) == self.object(other).map(|o| &o.kind)
+                    && y(&*self, recv)? == y(&*self, other)?;
+                Ok(Outcome::ReturnInt(same as i32))
+            }
+            "hashCode" => {
+                let (a, b, c) = y(&*self, recv)?;
+                Ok(Outcome::ReturnInt(
+                    (a as i64).wrapping_mul(31).wrapping_add(b as i64).wrapping_mul(31).wrapping_add(c as i64) as i32,
+                ))
+            }
+            "toString" => {
+                let (a, b, c) = y(&*self, recv)?;
+                let mut s = String::from("P");
+                if a != 0 {
+                    s.push_str(&format!("{}Y", a));
+                }
+                if b != 0 {
+                    s.push_str(&format!("{}M", b));
+                }
+                if c != 0 {
+                    s.push_str(&format!("{}D", c));
+                }
+                if s == "P" {
+                    s.push('0');
+                    s.push('D');
+                }
+                Ok(Outcome::ReturnObject(self.alloc_string(&s)))
+            }
+            _ => Err(VmError::NoSuchMethod(format!("Period.{name}"))),
+        }
+    }
+
+    fn time_local_date_time(
+        &mut self,
+        args: &[u32],
+        _sig: &str,
+        name: &str,
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let recv = args.first().copied().unwrap_or(0);
+        let ed = |v: &Vm, h: u32| -> Result<(i64, i64), VmError> {
+            match v.object(h).map(|o| &o.kind) {
+                Some(ObjectKind::RustLocalDateTime(e, n)) => Ok((*e, *n)),
+                _ => Err(VmError::NullPointer { pc }),
+            }
+        };
+        let mk = |v: &mut Vm, e: i64, n: i64| -> u32 {
+            v.push_object(Object {
+                class: "Ljava/time/LocalDateTime;".into(),
+                fields: HashMap::new(),
+                kind: ObjectKind::RustLocalDateTime(e, n),
+                marked: false,
+            })
+        };
+        match name {
+            "of" => {
+                let date = args.get(1).copied().unwrap_or(0);
+                let time = args.get(2).copied().unwrap_or(0);
+                let (e, _) = match self.object(date).map(|o| &o.kind) {
+                    Some(ObjectKind::RustLocalDate(d)) => (*d, 0),
+                    _ => return Err(VmError::NullPointer { pc }),
+                };
+                let (_, tn) = match self.object(time).map(|o| &o.kind) {
+                    Some(ObjectKind::RustLocalTime(n)) => (0, *n),
+                    _ => return Err(VmError::NullPointer { pc }),
+                };
+                Ok(Outcome::ReturnObject(mk(&mut *self, e, tn)))
+            }
+            "getYear" => Ok(Outcome::ReturnInt(Self::civil_from_days(ed(&*self, recv)?.0).0 as i32)),
+            "getMonthValue" => Ok(Outcome::ReturnInt(Self::civil_from_days(ed(&*self, recv)?.0).1 as i32)),
+            "getDayOfMonth" => Ok(Outcome::ReturnInt(Self::civil_from_days(ed(&*self, recv)?.0).2 as i32)),
+            "getDayOfWeek" => Ok(Outcome::ReturnInt((ed(&*self, recv)?.0 + 3).rem_euclid(7) as i32 + 1)),
+            "getDayOfYear" => {
+                let (y, m, d) = Self::civil_from_days(ed(&*self, recv)?.0);
+                let mut doy = d;
+                for mm in 1..m {
+                    doy += Self::month_len(y, mm);
+                }
+                Ok(Outcome::ReturnInt(doy as i32))
+            }
+            "getHour" => Ok(Outcome::ReturnInt((ed(&*self, recv)?.1 / 3_600_000_000_000) as i32)),
+            "getMinute" => Ok(Outcome::ReturnInt(((ed(&*self, recv)?.1 % 3_600_000_000_000) / 60_000_000_000) as i32)),
+            "getSecond" => Ok(Outcome::ReturnInt(((ed(&*self, recv)?.1 % 60_000_000_000) / 1_000_000_000) as i32)),
+            "getNano" => Ok(Outcome::ReturnInt((ed(&*self, recv)?.1 % 1_000_000_000) as i32)),
+            "plusDays" | "minusDays" | "plusHours" | "minusHours" | "plusMinutes"
+            | "minusMinutes" | "plusSeconds" | "minusSeconds" | "plusNanos" | "minusNanos" => {
+                let n = wide_arg(args, 1);
+                let sign = if name.starts_with("minus") { -1 } else { 1 };
+                let (e, tn) = ed(&*self, recv)?;
+                let mult = if name.contains("Days") {
+                    86_400_000_000_000i128
+                } else if name.contains("Hours") {
+                    3_600_000_000_000i128
+                } else if name.contains("Minutes") {
+                    60_000_000_000i128
+                } else if name.contains("Seconds") {
+                    1_000_000_000i128
+                } else {
+                    1i128
+                };
+                let total = e as i128 * 86_400_000_000_000 + tn as i128
+                    + sign * n as i128 * mult;
+                let ne = total.div_euclid(86_400_000_000_000) as i64;
+                let nn = total.rem_euclid(86_400_000_000_000) as i64;
+                Ok(Outcome::ReturnObject(mk(&mut *self, ne, nn)))
+            }
+            "isBefore" | "isAfter" | "isEqual" => {
+                let (oe, on) = ed(&*self, args.get(1).copied().unwrap_or(0))?;
+                let (ce, cn) = ed(&*self, recv)?;
+                let r = (ce, cn).cmp(&(oe, on));
+                let res = match name {
+                    "isBefore" => r == std::cmp::Ordering::Less,
+                    "isAfter" => r == std::cmp::Ordering::Greater,
+                    _ => r == std::cmp::Ordering::Equal,
+                };
+                Ok(Outcome::ReturnInt(res as i32))
+            }
+            "equals" => {
+                let other = args.get(1).copied().unwrap_or(0);
+                let same = self.object(recv).map(|o| &o.kind) == self.object(other).map(|o| &o.kind)
+                    && ed(&*self, recv)? == ed(&*self, other)?;
+                Ok(Outcome::ReturnInt(same as i32))
+            }
+            "compareTo" => {
+                let (oe, on) = ed(&*self, args.get(1).copied().unwrap_or(0))?;
+                let (ce, cn) = ed(&*self, recv)?;
+                Ok(Outcome::ReturnInt((ce, cn).cmp(&(oe, on)) as i32))
+            }
+            "hashCode" => {
+                let (e, n) = ed(&*self, recv)?;
+                Ok(Outcome::ReturnInt((e ^ n).wrapping_mul(31) as i32))
+            }
+            "toString" => {
+                let (e, tn) = ed(&*self, recv)?;
+                let (y, m, d) = Self::civil_from_days(e);
+                let h = tn / 3_600_000_000_000;
+                let mi = (tn % 3_600_000_000_000) / 60_000_000_000;
+                let s = (tn % 60_000_000_000) / 1_000_000_000;
+                let nano = (tn % 1_000_000_000) as i64;
+                let base = format!(
+                    "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
+                    y, m, d, h, mi, s
+                );
+                let frac = Self::time_fraction(nano);
+                let out = if frac.is_empty() {
+                    base
+                } else {
+                    format!("{base}{frac}")
+                };
+                Ok(Outcome::ReturnObject(self.alloc_string(&out)))
+            }
+            "toLocalDate" => {
+                let (e, _) = ed(&*self, recv)?;
+                let h = self.push_object(Object {
+                    class: "Ljava/time/LocalDate;".into(),
+                    fields: HashMap::new(),
+                    kind: ObjectKind::RustLocalDate(e),
+                    marked: false,
+                });
+                Ok(Outcome::ReturnObject(h))
+            }
+            "toLocalTime" => {
+                let (_, n) = ed(&*self, recv)?;
+                let h = self.push_object(Object {
+                    class: "Ljava/time/LocalTime;".into(),
+                    fields: HashMap::new(),
+                    kind: ObjectKind::RustLocalTime(n),
+                    marked: false,
+                });
+                Ok(Outcome::ReturnObject(h))
+            }
+            "plus" | "minus" => {
+                let other = args.get(1).copied().unwrap_or(0);
+                let (py, pm, pd) = match self.object(other).map(|o| &o.kind) {
+                    Some(ObjectKind::RustPeriod(a, b, c)) => (*a, *b, *c),
+                    _ => return Err(VmError::NullPointer { pc }),
+                };
+                let sign = if name == "minus" { -1 } else { 1 };
+                let (e, tn) = ed(&*self, recv)?;
+                let (y, m, d) = Self::civil_from_days(e);
+                let total = (y * 12 + (m - 1)) + sign * (py as i64 * 12 + pm as i64);
+                let ny = total / 12;
+                let nm = total % 12 + 1;
+                let base = Self::days_from_civil(ny, nm, d.min(Self::month_len(ny, nm)));
+                Ok(Outcome::ReturnObject(mk(
+                    &mut *self,
+                    base + sign * pd as i64,
+                    tn,
+                )))
+            }
+            _ => Err(VmError::NoSuchMethod(format!("LocalDateTime.{name}"))),
+        }
+    }
+
+    fn time_is_static(class: &str, name: &str) -> bool {
+        match class {
+            "Ljava/time/LocalDate;" => matches!(name, "of" | "ofEpochDay"),
+            "Ljava/time/LocalTime;" => matches!(name, "of" | "ofNanoOfDay"),
+            "Ljava/time/LocalDateTime;" => name == "of",
+            "Ljava/time/Instant;" => matches!(name, "ofEpochSecond" | "ofEpochMilli"),
+            "Ljava/time/Duration;" => matches!(name, "ofSeconds" | "ofMillis" | "ofNanos"),
+            "Ljava/time/Period;" => name == "of",
+            _ => false,
+        }
+    }
+
+    pub(super) fn native_time_fn(
+        &mut self,
+        class: &str,
+        args: &[u32],
+        sig: &str,
+        name: &str,
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        // Statics are invoked without a receiver in the register frame;
+        // prepend a dummy slot so every implementation can read its
+        // arguments from index 1, exactly like instance methods.
+        let args = if Self::time_is_static(class, name) {
+            let mut shifted = Vec::with_capacity(args.len() + 1);
+            shifted.push(0);
+            shifted.extend_from_slice(args);
+            shifted
+        } else {
+            args.to_vec()
+        };
+        match class {
+            "Ljava/time/LocalDate;" => self.time_local_date(&args, sig, name, pc),
+            "Ljava/time/LocalTime;" => self.time_local_time(&args, sig, name, pc),
+            "Ljava/time/LocalDateTime;" => self.time_local_date_time(&args, sig, name, pc),
+            "Ljava/time/Instant;" => self.time_instant(&args, sig, name, pc),
+            "Ljava/time/Duration;" => self.time_duration(&args, sig, name, pc),
+            "Ljava/time/Period;" => self.time_period(&args, sig, name, pc),
+            _ => Err(VmError::NoSuchMethod(format!("{class}.{name}"))),
+        }
+    }
+
     pub(super) fn native_atomic_int_fn(&mut self, args: &[u32], _sig: &str, name: &str, pc: usize) -> Result<Outcome, VmError> {
         let receiver = args.first().copied().unwrap_or(0);
         if receiver == 0 && name != "<init>" { return Err(VmError::NullPointer { pc }); }
@@ -34015,3 +34942,4 @@ pub(super) fn native_math_exact_fn(
     }
     }
 }
+

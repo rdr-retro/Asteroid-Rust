@@ -353,6 +353,16 @@ pub enum ObjectKind {
     RustWrappedCollection { target: u32, kind: WrapKind },
     /// Invocation handler and interfaces backing `java.lang.reflect.Proxy` stubs.
     RustProxy { handler: u32, interfaces: Vec<u32> },
+    /// java.time value storages: LocalDate = epoch day, LocalTime =
+    /// nano-of-day, LocalDateTime = (epoch day, nano-of-day),
+    /// Instant = (epoch second, nano), Duration = (seconds, nano),
+    /// Period = (years, months, days).
+    RustLocalDate(i64),
+    RustLocalTime(i64),
+    RustLocalDateTime(i64, i64),
+    RustInstant(i64, i32),
+    RustDuration(i64, i32),
+    RustPeriod(i32, i32, i32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -707,6 +717,12 @@ pub enum NativeFn {
     BlockingQueueInit,
     BlockingQueueFn,
     TimeUnitFn,
+    LocalDateFn,
+    LocalTimeFn,
+    LocalDateTimeFn,
+    InstantFn,
+    DurationFn,
+    PeriodFn,
     ScannerInit,
     ScannerFn,
     RuntimeFn,
