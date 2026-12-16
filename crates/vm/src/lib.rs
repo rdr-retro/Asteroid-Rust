@@ -2076,6 +2076,12 @@ impl Vm {
             MethodKind::Native(NativeFn::ShutdownFn) => {
                 self.native_shutdown_fn(args, pc)
             }
+            MethodKind::Native(NativeFn::ObjectStreamClassFn) => {
+                self.native_object_stream_class_fn(args, pc)
+            }
+            MethodKind::Native(NativeFn::ServiceLoaderFn) => {
+                self.native_service_loader_fn(args, pc)
+            }
             MethodKind::Native(NativeFn::ThreadInit) => self.native_thread_init(args, pc),
             MethodKind::Native(NativeFn::ThreadFn) => {
                 self.native_thread_fn(args, &method.name, pc)

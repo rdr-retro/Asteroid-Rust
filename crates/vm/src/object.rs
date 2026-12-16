@@ -1167,6 +1167,8 @@ pub enum NativeFn {
     RuntimePermissionFn,
     ReflectPermissionFn,
     ShutdownFn,
+    ObjectStreamClassFn,
+    ServiceLoaderFn,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

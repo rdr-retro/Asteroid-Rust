@@ -32625,4 +32625,28 @@ impl Vm {
     ) -> Result<Outcome, VmError> {
         Ok(Outcome::ReturnVoid)
     }
+
+    /// `java.io.ObjectStreamClass` native implementations.
+    ///
+    /// Phase-1 stubs: `lookup` returns null (no serialization descriptor
+    /// table yet), `getSerialVersionUID` returns 0.
+    pub(super) fn native_object_stream_class_fn(
+        &mut self,
+        _args: &[u32],
+        _pc: usize,
+    ) -> Result<Outcome, VmError> {
+        Ok(Outcome::ReturnObject(0))
+    }
+
+    /// `java.util.ServiceLoader` native implementations.
+    ///
+    /// Phase-1 stubs: `load` returns null (no service providers registered),
+    /// `iterator` returns null (empty iteration).
+    pub(super) fn native_service_loader_fn(
+        &mut self,
+        _args: &[u32],
+        _pc: usize,
+    ) -> Result<Outcome, VmError> {
+        Ok(Outcome::ReturnObject(0))
+    }
 }

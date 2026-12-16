@@ -1814,6 +1814,19 @@ impl Vm {
                 native_method("close", "()V", NativeFn::StreamClose),
             ],
         });
+        self.classes.insert("Ljava/io/ObjectStreamClass;".into(), ClassInfo {
+            descriptor: "Ljava/io/ObjectStreamClass;".into(),
+            superclass: Some("Ljava/lang/Object;".into()),
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            methods: vec![
+                native_method("<init>", "(Ljava/lang/String;J)V", NativeFn::ObjectInit),
+                native_method("lookup", "(Ljava/lang/Class;)Ljava/io/ObjectStreamClass;", NativeFn::ObjectStreamClassFn),
+                native_method("getName", "()Ljava/lang/String;", NativeFn::ObjectStreamClassFn),
+                native_method("getSerialVersionUID", "()J", NativeFn::ObjectStreamClassFn),
+                native_method("toString", "()Ljava/lang/String;", NativeFn::ObjectToString),
+            ],
+        });
         self.classes.insert("Ljava/util/ArrayList;".into(), ClassInfo {
             descriptor: "Ljava/util/ArrayList;".into(),
             superclass: Some("Ljava/lang/Object;".into()),
@@ -2560,6 +2573,22 @@ impl Vm {
                 native_method("implies", "(Ljava/security/Permission;)Z", NativeFn::SecurityManagerFn),
             ],
         });
+        self.classes.insert("Ljava/io/SerializablePermission;".into(), ClassInfo {
+            descriptor: "Ljava/io/SerializablePermission;".into(),
+            superclass: Some("Ljava/security/Permission;".into()),
+            static_fields: Vec::new(),
+            instance_fields: vec![FieldInfo {
+                name: "name".into(),
+                type_desc: "Ljava/lang/String;".into(),
+                access_flags: 0x0002,
+            }],
+            methods: vec![
+                native_method("<init>", "(Ljava/lang/String;)V", NativeFn::ObjectInit),
+                native_method("<init>", "(Ljava/lang/String;Ljava/lang/String;)V", NativeFn::ObjectInit),
+                native_method("getName", "()Ljava/lang/String;", NativeFn::ObjectToString),
+                native_method("implies", "(Ljava/security/Permission;)Z", NativeFn::RuntimePermissionFn),
+            ],
+        });
         self.classes.insert("Ljava/security/SecureRandom;".into(), ClassInfo {
             descriptor: "Ljava/security/SecureRandom;".into(),
             superclass: Some("Ljava/util/Random;".into()),
@@ -3128,6 +3157,17 @@ impl Vm {
                 native_method("useDelimiter", "(Ljava/lang/String;)Ljava/util/Scanner;", NativeFn::ScannerFn),
                 native_method("nextLine", "()Ljava/lang/String;", NativeFn::ScannerFn),
                 native_method("close", "()V", NativeFn::ScannerFn),
+            ],
+        });
+        self.classes.insert("Ljava/util/ServiceLoader;".into(), ClassInfo {
+            descriptor: "Ljava/util/ServiceLoader;".into(),
+            superclass: Some("Ljava/lang/Object;".into()),
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            methods: vec![
+                native_method("load", "(Ljava/lang/Class;)Ljava/util/ServiceLoader;", NativeFn::ServiceLoaderFn),
+                native_method("iterator", "()Ljava/util/Iterator;", NativeFn::ServiceLoaderFn),
+                native_method("toString", "()Ljava/lang/String;", NativeFn::ObjectToString),
             ],
         });
         self.classes.insert("Ljava/util/concurrent/CountDownLatch;".into(), ClassInfo {
