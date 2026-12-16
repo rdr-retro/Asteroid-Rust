@@ -620,6 +620,15 @@ component by component in dependency order.
    (UTF-16 unit storage, window constructor, mark/reset returning to the
    ctor offset, IOException after close on the reader; no-op close on
    the writer per Harmony),
+   bootstrap `java.io.PushbackInputStream`/`java.io.PushbackReader`
+   (inner stream drained up front, capacity-limited pushback with
+   `IOException` on overflow, `reset()` unsupported → `IOException`;
+   `skip` asymmetry preserved: the reader throws
+   `IllegalArgumentException` on negative counts, the stream returns 0)
+   plus a fix for single-char `read()I` dispatch in
+   `StringReader`/`InputStreamReader`/`BufferedReader` (the signature
+   was compared against `"()"` instead of `"()I"`, so single-char reads
+   always fell into the array-read branch and failed),
   and bootstrap `android.util.Pair`, so the real `android.text.TextUtils`
   helpers beyond `isEmpty`/`join`/`equals` (`indexOf` char forms, `split`,
   `htmlEncode` including its API-5 backslash bug, `isDigitsOnly`,
@@ -630,7 +639,7 @@ component by component in dependency order.
   VM-raised exceptions (exact type, supertype, catch-all, uncaught,
   native-raised, and cross-frame propagation — the last against a
   minimal DEX built in-memory by the test)
-   (`cargo test --workspace`: 121 tests).
+   (`cargo test --workspace`: 122 tests).
 - [ ] VM phase 3 rest: GC, more libcore natives, verified invocation
   (super/interface dispatch), **real multi-threaded VM with per-thread VM state**,
   running whole framework classes with larger object graphs

@@ -192,6 +192,12 @@ pub enum ObjectKind {
     RustCharArrayReader { buf: Vec<u16>, pos: usize, count: usize, mark: Option<usize>, closed: bool },
     /// UTF-16 units backing `java.io.CharArrayWriter`.
     RustCharArrayWriter { buf: Vec<u16> },
+    /// Drained inner bytes + pushback stack backing
+    /// `java.io.PushbackInputStream` (`pb` pops from the end).
+    RustPushbackInput { inner: u32, data: Vec<u8>, pos: usize, pb: Vec<u8>, cap: usize, closed: bool },
+    /// Drained inner chars + pushback stack backing
+    /// `java.io.PushbackReader`.
+    RustPushbackReader { inner: u32, data: Vec<u32>, pos: usize, pb: Vec<u32>, cap: usize, closed: bool },
     RustInputStreamReader(u32),
     RustOutputStreamWriter(u32),
     RustBufferedReader { inner: u32, buf: Vec<char>, pos: usize },
@@ -769,6 +775,10 @@ pub enum NativeFn {
     CharArrayReaderInit,
     CharArrayReaderFn,
     CharArrayWriterFn,
+    PushbackInputInit,
+    PushbackInputFn,
+    PushbackReaderInit,
+    PushbackReaderFn,
     InputStreamReaderInit,
     InputStreamReaderFn,
     OutputStreamWriterInit,

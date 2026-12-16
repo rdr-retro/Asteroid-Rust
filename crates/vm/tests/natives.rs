@@ -1098,6 +1098,238 @@ fn char_array_reader_writer() {
     );
 }
 #[test]
+fn pushback_streams() {
+    let (_dex, mut vm) = load();
+    let byte_array = |vm: &mut Vm, bytes: &[u8]| -> u32 {
+        let a = vm.alloc_array("[B", bytes.len()).unwrap();
+        for (i, b) in bytes.iter().enumerate() {
+            vm.array_set_at(a, i, *b as u64).unwrap();
+        }
+        a
+    };
+    let bais = |vm: &mut Vm, bytes: &[u8]| -> u32 {
+        let arr = byte_array(vm, bytes);
+        let s = vm.alloc_object("Ljava/io/ByteArrayInputStream;").unwrap();
+        vm.call_instance(s, "<init>", "([B)V", &[s, arr]).unwrap();
+        s
+    };
+
+    // PushbackInputStream, default capacity 1.
+    let inner = bais(&mut vm, b"abcdef");
+    let p = vm.alloc_object("Ljava/io/PushbackInputStream;").unwrap();
+    vm.call_instance(p, "<init>", "(Ljava/io/InputStream;)V", &[p, inner])
+        .unwrap();
+    let rd = |vm: &mut Vm| vm.call_instance(p, "read", "()I", &[p]).unwrap();
+    assert_eq!(rd(&mut vm), Outcome::ReturnInt(b'a' as i32));
+    vm.call_instance(p, "unread", "(I)V", &[p, b'a' as u32]).unwrap();
+    assert_eq!(rd(&mut vm), Outcome::ReturnInt(b'a' as i32));
+    vm.call_instance(p, "unread", "(I)V", &[p, b'x' as u32]).unwrap();
+    // Buffer full (capacity 1): second unread is an IOException.
+    assert!(matches!(
+        vm.call_instance(p, "unread", "(I)V", &[p, b'y' as u32]).unwrap_err(),
+        VmError::Io(_)
+    ));
+    assert_eq!(rd(&mut vm), Outcome::ReturnInt(b'x' as i32));
+    let buf = vm.alloc_array("[B", 8).unwrap();
+    assert_eq!(
+        vm.call_instance(p, "read", "([BII)I", &[p, buf, 0, 4]).unwrap(),
+        Outcome::ReturnInt(4)
+    );
+    let got: Vec<u8> = (0..4).map(|i| vm.array_get_at(buf, i).unwrap() as u8).collect();
+    assert_eq!(got, b"bcde".to_vec());
+    assert_eq!(
+        vm.call_instance(p, "available", "()I", &[p]).unwrap(),
+        Outcome::ReturnInt(1)
+    );
+    assert_eq!(
+        vm.call_instance(p, "skip", "(J)J", &[p, 1, 0]).unwrap(),
+        Outcome::ReturnWide(1)
+    );
+    assert_eq!(rd(&mut vm), Outcome::ReturnInt(-1));
+    assert_eq!(
+        vm.call_instance(p, "read", "([BII)I", &[p, buf, 0, 3]).unwrap(),
+        Outcome::ReturnInt(-1)
+    );
+    assert_eq!(
+        vm.call_instance(p, "skip", "(J)J", &[p, 0xFFFF_FFFF, 0xFFFF_FFFF])
+            .unwrap(),
+        Outcome::ReturnWide(0)
+    );
+    assert_eq!(
+        vm.call_instance(p, "markSupported", "()Z", &[p]).unwrap(),
+        Outcome::ReturnInt(0)
+    );
+    vm.call_instance(p, "mark", "(I)V", &[p, 10]).unwrap();
+    assert!(matches!(
+        vm.call_instance(p, "reset", "()V", &[p]).unwrap_err(),
+        VmError::Io(_)
+    ));
+    assert!(matches!(
+        vm.call_instance(p, "read", "([BII)I", &[p, buf, 6, 4]).unwrap_err(),
+        VmError::ArrayIndexOutOfBounds { .. }
+    ));
+    assert_eq!(
+        vm.call_instance(p, "read", "([BII)I", &[p, 0, 0, 1]).unwrap_err(),
+        VmError::NullPointer { pc: 0 }
+    );
+    vm.call_instance(p, "close", "()V", &[p]).unwrap();
+    assert!(matches!(
+        vm.call_instance(p, "read", "()I", &[p]).unwrap_err(),
+        VmError::Io(_)
+    ));
+
+    // unread(byte[],off,len) ordering + overflow with capacity 8.
+    let inner2 = bais(&mut vm, b"12");
+    let p2 = vm.alloc_object("Ljava/io/PushbackInputStream;").unwrap();
+    vm.call_instance(p2, "<init>", "(Ljava/io/InputStream;I)V", &[p2, inner2, 8])
+        .unwrap();
+    let xyz = byte_array(&mut vm, b"aXYZb");
+    vm.call_instance(p2, "unread", "([BII)V", &[p2, xyz, 1, 3]).unwrap();
+    let mut got = Vec::new();
+    loop {
+        match vm.call_instance(p2, "read", "()I", &[p2]).unwrap() {
+            Outcome::ReturnInt(-1) => break,
+            Outcome::ReturnInt(b) => got.push(b as u8),
+            other => panic!("read: {other:?}"),
+        }
+    }
+    assert_eq!(got, b"XYZ12".to_vec());
+    // Constructor size validation and null-inner tolerance.
+    let bad = vm.alloc_object("Ljava/io/PushbackInputStream;").unwrap();
+    let some_in = bais(&mut vm, b"z");
+    assert!(matches!(
+        vm.call_instance(bad, "<init>", "(Ljava/io/InputStream;I)V", &[bad, some_in, 0])
+            .unwrap_err(),
+        VmError::IllegalArgument(_)
+    ));
+    let pn = vm.alloc_object("Ljava/io/PushbackInputStream;").unwrap();
+    vm.call_instance(pn, "<init>", "(Ljava/io/InputStream;)V", &[pn, 0])
+        .unwrap();
+    assert!(matches!(
+        vm.call_instance(pn, "read", "()I", &[pn]).unwrap_err(),
+        VmError::Io(_)
+    ));
+
+    // PushbackReader over a StringReader, default capacity 1.
+    let sr_text = vm.alloc_string("hello");
+    let sr = vm.alloc_object("Ljava/io/StringReader;").unwrap();
+    vm.call_instance(sr, "<init>", "(Ljava/lang/String;)V", &[sr, sr_text])
+        .unwrap();
+    let pr = vm.alloc_object("Ljava/io/PushbackReader;").unwrap();
+    vm.call_instance(pr, "<init>", "(Ljava/io/Reader;)V", &[pr, sr]).unwrap();
+    assert_eq!(
+        vm.call_instance(pr, "ready", "()Z", &[pr]).unwrap(),
+        Outcome::ReturnInt(1)
+    );
+    assert_eq!(
+        vm.call_instance(pr, "read", "()I", &[pr]).unwrap(),
+        Outcome::ReturnInt(b'h' as i32)
+    );
+    vm.call_instance(pr, "unread", "(I)V", &[pr, b'h' as u32]).unwrap();
+    assert_eq!(
+        vm.call_instance(pr, "read", "()I", &[pr]).unwrap(),
+        Outcome::ReturnInt(b'h' as i32)
+    );
+    let xy = vm.alloc_array("[C", 2).unwrap();
+    vm.array_set_at(xy, 0, b'X' as u64).unwrap();
+    vm.array_set_at(xy, 1, b'Y' as u64).unwrap();
+    assert!(matches!(
+        vm.call_instance(pr, "unread", "([C)V", &[pr, xy]).unwrap_err(),
+        VmError::Io(_)
+    ));
+    let dst = vm.alloc_array("[C", 8).unwrap();
+    assert_eq!(
+        vm.call_instance(pr, "read", "([CII)I", &[pr, dst, 0, 3]).unwrap(),
+        Outcome::ReturnInt(3)
+    );
+    let got: Vec<u16> = (0..3).map(|i| vm.array_get_at(dst, i).unwrap() as u16).collect();
+    assert_eq!(got, vec![b'e' as u16, b'l' as u16, b'l' as u16]);
+    assert!(matches!(
+        vm.call_instance(pr, "skip", "(J)J", &[pr, 0xFFFF_FFFF, 0xFFFF_FFFF])
+            .unwrap_err(),
+        VmError::IllegalArgument(_)
+    ));
+    assert_eq!(
+        vm.call_instance(pr, "skip", "(J)J", &[pr, 1, 0]).unwrap(),
+        Outcome::ReturnWide(1)
+    );
+    assert_eq!(
+        vm.call_instance(pr, "ready", "()Z", &[pr]).unwrap(),
+        Outcome::ReturnInt(0)
+    );
+    assert_eq!(
+        vm.call_instance(pr, "read", "()I", &[pr]).unwrap(),
+        Outcome::ReturnInt(-1)
+    );
+    assert_eq!(
+        vm.call_instance(pr, "markSupported", "()Z", &[pr]).unwrap(),
+        Outcome::ReturnInt(0)
+    );
+    assert!(matches!(
+        vm.call_instance(pr, "reset", "()V", &[pr]).unwrap_err(),
+        VmError::Io(_)
+    ));
+    vm.call_instance(pr, "close", "()V", &[pr]).unwrap();
+    assert!(matches!(
+        vm.call_instance(pr, "read", "()I", &[pr]).unwrap_err(),
+        VmError::Io(_)
+    ));
+    assert!(matches!(
+        vm.call_instance(pr, "ready", "()Z", &[pr]).unwrap_err(),
+        VmError::Io(_)
+    ));
+
+    // unread(char[]) ordering with capacity 4.
+    let sr2_text = vm.alloc_string("12");
+    let sr2 = vm.alloc_object("Ljava/io/StringReader;").unwrap();
+    vm.call_instance(sr2, "<init>", "(Ljava/lang/String;)V", &[sr2, sr2_text])
+        .unwrap();
+    let pr2 = vm.alloc_object("Ljava/io/PushbackReader;").unwrap();
+    vm.call_instance(pr2, "<init>", "(Ljava/io/Reader;I)V", &[pr2, sr2, 4])
+        .unwrap();
+    vm.call_instance(pr2, "unread", "([C)V", &[pr2, xy]).unwrap();
+    let mut got = Vec::new();
+    loop {
+        match vm.call_instance(pr2, "read", "()I", &[pr2]).unwrap() {
+            Outcome::ReturnInt(-1) => break,
+            Outcome::ReturnInt(c) => got.push(c as u16),
+            other => panic!("read: {other:?}"),
+        }
+    }
+    assert_eq!(got, vec![b'X' as u16, b'Y' as u16, b'1' as u16, b'2' as u16]);
+
+    // Regression: single-char read()I dispatch in StringReader /
+    // InputStreamReader / BufferedReader (sig "()I", not "()").
+    let sr3_text = vm.alloc_string("hi");
+    let sr3 = vm.alloc_object("Ljava/io/StringReader;").unwrap();
+    vm.call_instance(sr3, "<init>", "(Ljava/lang/String;)V", &[sr3, sr3_text])
+        .unwrap();
+    assert_eq!(
+        vm.call_instance(sr3, "read", "()I", &[sr3]).unwrap(),
+        Outcome::ReturnInt(b'h' as i32)
+    );
+    let bais3 = bais(&mut vm, b"xy");
+    let isr = vm.alloc_object("Ljava/io/InputStreamReader;").unwrap();
+    vm.call_instance(isr, "<init>", "(Ljava/io/InputStream;)V", &[isr, bais3])
+        .unwrap();
+    assert_eq!(
+        vm.call_instance(isr, "read", "()I", &[isr]).unwrap(),
+        Outcome::ReturnInt(b'x' as i32)
+    );
+    let sr4_text = vm.alloc_string("line1\nline2");
+    let sr4 = vm.alloc_object("Ljava/io/StringReader;").unwrap();
+    vm.call_instance(sr4, "<init>", "(Ljava/lang/String;)V", &[sr4, sr4_text])
+        .unwrap();
+    let br = vm.alloc_object("Ljava/io/BufferedReader;").unwrap();
+    vm.call_instance(br, "<init>", "(Ljava/io/Reader;)V", &[br, sr4]).unwrap();
+    assert_eq!(
+        vm.call_instance(br, "read", "()I", &[br]).unwrap(),
+        Outcome::ReturnInt(b'l' as i32)
+    );
+    let line = vm.call_instance(br, "readLine", "()Ljava/lang/String;", &[br]).unwrap();
+    assert_eq!(expect_string(&vm, line), "ine1");
+}
+#[test]
 fn string_bytes_last_index_of_buffer_variants() {
     let (_dex, mut vm) = load();
     let s = vm.alloc_string("héllo");

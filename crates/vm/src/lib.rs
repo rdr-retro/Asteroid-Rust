@@ -506,7 +506,7 @@ impl Vm {
                 ObjectKind::RustIterator { items, parent, .. } => { for e in items { if *e!=0{stack.push(*e);} } if let Some(p)=parent { if *p!=0{stack.push(*p);} } }
                 ObjectKind::RustBufferedOutput { inner, .. } | ObjectKind::RustPrintWriter(inner) | ObjectKind::RustInputStreamReader(inner) | ObjectKind::RustOutputStreamWriter(inner) | ObjectKind::RustDataOutputStream(inner) | ObjectKind::RustDataInputStream(inner) | ObjectKind::RustAsListArray(inner) | ObjectKind::RustWeakRef(inner) | ObjectKind::RustThreadLocal(inner) | ObjectKind::RustWrappedCollection { target: inner, .. } => { if *inner!=0{stack.push(*inner);} }
                 ObjectKind::RustBufferedReader { inner, .. } | ObjectKind::RustBufferedWriter { inner, .. } => { if *inner!=0{stack.push(*inner);} }
-                ObjectKind::RustZipOutput { inner, .. } | ObjectKind::RustGzipOutput { inner, .. } if *inner != 0 => {
+                ObjectKind::RustZipOutput { inner, .. } | ObjectKind::RustGzipOutput { inner, .. } | ObjectKind::RustPushbackInput { inner, .. } | ObjectKind::RustPushbackReader { inner, .. } if *inner != 0 => {
                     stack.push(*inner);
                 }
                 ObjectKind::RustCanvas(b) if b.bitmap != 0 || b.picture != 0 => {
@@ -1241,6 +1241,18 @@ impl Vm {
             }
             MethodKind::Native(NativeFn::CharArrayWriterFn) => {
                 self.native_char_array_writer_fn(args, sig, &method.name, pc)
+            }
+            MethodKind::Native(NativeFn::PushbackInputInit) => {
+                self.native_pushback_input_init(args, sig, pc)
+            }
+            MethodKind::Native(NativeFn::PushbackInputFn) => {
+                self.native_pushback_input_fn(args, sig, &method.name, pc)
+            }
+            MethodKind::Native(NativeFn::PushbackReaderInit) => {
+                self.native_pushback_reader_init(args, sig, pc)
+            }
+            MethodKind::Native(NativeFn::PushbackReaderFn) => {
+                self.native_pushback_reader_fn(args, sig, &method.name, pc)
             }
             MethodKind::Native(NativeFn::InputStreamReaderInit) => self.native_isr_init(args, pc),
             MethodKind::Native(NativeFn::InputStreamReaderFn) => self.native_isr_fn(args, sig, &method.name, pc),

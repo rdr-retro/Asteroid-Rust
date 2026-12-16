@@ -3321,7 +3321,7 @@ impl Vm {
         if receiver == 0 { return Err(VmError::NullPointer { pc }); }
         match name {
             "read" => {
-                if sig == "()" {
+                if sig == "()I" {
                     // read()I
                     let obj = self.heap.get_mut((receiver-1) as usize).ok_or(VmError::BadHandle{handle:receiver,pc})?;
                     if let ObjectKind::RustStringReader { text, pos, .. } = &mut obj.kind {
@@ -3841,6 +3841,628 @@ impl Vm {
             .collect()
     }
 
+    pub(super) fn native_pushback_input_init(
+        &mut self,
+        args: &[u32],
+        sig: &str,
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        if receiver == 0 {
+            return Err(VmError::NullPointer { pc });
+        }
+        let inner = args.get(1).copied().unwrap_or(0);
+        let cap = if sig == "(Ljava/io/InputStream;I)V" {
+            let size = args.get(2).copied().unwrap_or(0) as i32;
+            if size <= 0 {
+                return Err(VmError::IllegalArgument("pushback size <= 0".into()));
+            }
+            size as usize
+        } else {
+            1
+        };
+        let (data, closed) = if inner == 0 {
+            (Vec::new(), true)
+        } else {
+            (self.prop_read_all(inner, pc)?, false)
+        };
+        let obj = self
+            .heap
+            .get_mut(receiver.wrapping_sub(1) as usize)
+            .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+        obj.kind = ObjectKind::RustPushbackInput {
+            inner,
+            data,
+            pos: 0,
+            pb: Vec::new(),
+            cap,
+            closed,
+        };
+        Ok(Outcome::ReturnVoid)
+    }
+
+    pub(super) fn native_pushback_input_fn(
+        &mut self,
+        args: &[u32],
+        sig: &str,
+        name: &str,
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        if receiver == 0 {
+            return Err(VmError::NullPointer { pc });
+        }
+        let closed_err = || VmError::Io("Stream closed".into());
+        match name {
+            "read" => {
+                if sig == "()I" {
+                    let obj = self
+                        .heap
+                        .get_mut((receiver - 1) as usize)
+                        .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+                    if let ObjectKind::RustPushbackInput {
+                        data, pos, pb, closed, ..
+                    } = &mut obj.kind
+                    {
+                        if *closed {
+                            return Err(closed_err());
+                        }
+                        if let Some(b) = pb.pop() {
+                            return Ok(Outcome::ReturnInt(b as i32));
+                        }
+                        if *pos >= data.len() {
+                            return Ok(Outcome::ReturnInt(-1));
+                        }
+                        let b = data[*pos];
+                        *pos += 1;
+                        return Ok(Outcome::ReturnInt(b as i32));
+                    }
+                    return Err(VmError::NoSuchMethod("read on non-stream".into()));
+                }
+                let (arr, off, len) = {
+                    let closed = match self.object(receiver).map(|o| &o.kind) {
+                        Some(ObjectKind::RustPushbackInput { closed, .. }) => *closed,
+                        _ => return Err(VmError::NoSuchMethod("read on non-stream".into())),
+                    };
+                    if closed {
+                        return Err(closed_err());
+                    }
+                    let arr = args.get(1).copied().unwrap_or(0);
+                    if arr == 0 {
+                        return Err(VmError::NullPointer { pc });
+                    }
+                    let arr_len = self.array_len_checked(arr, pc)?;
+                    let (off, len) = if sig == "([BII)I" {
+                        (
+                            args.get(2).copied().unwrap_or(0) as i32,
+                            args.get(3).copied().unwrap_or(0) as i32,
+                        )
+                    } else {
+                        (0, arr_len as i32)
+                    };
+                    if off < 0 || len < 0 || off as i64 + len as i64 > arr_len as i64 {
+                        return Err(VmError::ArrayIndexOutOfBounds {
+                            index: off,
+                            len: arr_len,
+                            pc,
+                        });
+                    }
+                    (arr, off, len)
+                };
+                if len == 0 {
+                    return Ok(Outcome::ReturnInt(0));
+                }
+                let units: Vec<u8> = {
+                    let obj = self
+                        .heap
+                        .get_mut((receiver - 1) as usize)
+                        .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+                    if let ObjectKind::RustPushbackInput { data, pos, pb, .. } =
+                        &mut obj.kind
+                    {
+                        let mut out = Vec::new();
+                        while out.len() < len as usize {
+                            if let Some(b) = pb.pop() {
+                                out.push(b);
+                            } else if *pos < data.len() {
+                                out.push(data[*pos]);
+                                *pos += 1;
+                            } else {
+                                break;
+                            }
+                        }
+                        out
+                    } else {
+                        return Err(VmError::NoSuchMethod("read on non-stream".into()));
+                    }
+                };
+                if units.is_empty() {
+                    return Ok(Outcome::ReturnInt(-1));
+                }
+                let n = units.len();
+                for (i, b) in units.into_iter().enumerate() {
+                    self.array_set(arr, off + i as i32, b as u64, pc)?;
+                }
+                Ok(Outcome::ReturnInt(n as i32))
+            }
+            "unread" => {
+                match sig {
+                    "(I)V" => {
+                        let b = (args.get(1).copied().unwrap_or(0) & 0xFF) as u8;
+                        let obj = self
+                            .heap
+                            .get_mut((receiver - 1) as usize)
+                            .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+                        if let ObjectKind::RustPushbackInput { pb, cap, closed, .. } =
+                            &mut obj.kind
+                        {
+                            if *closed {
+                                return Err(closed_err());
+                            }
+                            if pb.len() >= *cap {
+                                return Err(VmError::Io("Pushback buffer full".into()));
+                            }
+                            pb.push(b);
+                            return Ok(Outcome::ReturnVoid);
+                        }
+                        Err(VmError::NoSuchMethod("unread on non-stream".into()))
+                    }
+                    "([B)V" | "([BII)V" => {
+                        // Harmony checks overflow before null/bounds.
+                        let (off, len) = if sig == "([BII)V" {
+                            (
+                                args.get(2).copied().unwrap_or(0) as i32,
+                                args.get(3).copied().unwrap_or(0) as i32,
+                            )
+                        } else {
+                            (0, -1)
+                        };
+                        let free = match self.object(receiver).map(|o| &o.kind) {
+                            Some(ObjectKind::RustPushbackInput {
+                                pb, cap, closed, ..
+                            }) => {
+                                if *closed {
+                                    return Err(closed_err());
+                                }
+                                *cap - pb.len()
+                            }
+                            _ => {
+                                return Err(VmError::NoSuchMethod(
+                                    "unread on non-stream".into(),
+                                ))
+                            }
+                        };
+                        let arr = args.get(1).copied().unwrap_or(0);
+                        if arr == 0 {
+                            return Err(VmError::NullPointer { pc });
+                        }
+                        let arr_len = self.array_len_checked(arr, pc)?;
+                        let len = if sig == "([BII)V" { len } else { arr_len as i32 };
+                        if len >= 0 && len as usize > free {
+                            return Err(VmError::Io("Pushback buffer full".into()));
+                        }
+                        if off < 0 || len < 0 || off as i64 + len as i64 > arr_len as i64 {
+                            return Err(VmError::ArrayIndexOutOfBounds {
+                                index: off,
+                                len: arr_len,
+                                pc,
+                            });
+                        }
+                        let mut bytes = Vec::with_capacity(len as usize);
+                        for i in 0..len {
+                            bytes.push(self.array_get(arr, off + i, pc)? as u8);
+                        }
+                        let obj = self
+                            .heap
+                            .get_mut((receiver - 1) as usize)
+                            .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+                        if let ObjectKind::RustPushbackInput { pb, .. } = &mut obj.kind {
+                            // Reversed so pop() yields buffer[off] first.
+                            for b in bytes.iter().rev() {
+                                pb.push(*b);
+                            }
+                        }
+                        Ok(Outcome::ReturnVoid)
+                    }
+                    _ => Err(VmError::NoSuchMethod(format!("unread{sig}"))),
+                }
+            }
+            "available" => {
+                match self.object(receiver).map(|o| &o.kind) {
+                    Some(ObjectKind::RustPushbackInput {
+                        data, pos, pb, closed, ..
+                    }) => {
+                        if *closed {
+                            Err(closed_err())
+                        } else {
+                            Ok(Outcome::ReturnInt(
+                                (pb.len() + (data.len() - *pos)) as i32,
+                            ))
+                        }
+                    }
+                    _ => Err(VmError::NoSuchMethod("available on non-stream".into())),
+                }
+            }
+            "skip" => {
+                let n = wide_arg(args, 1);
+                let obj = self
+                    .heap
+                    .get_mut((receiver - 1) as usize)
+                    .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+                if let ObjectKind::RustPushbackInput {
+                    data, pos, pb, closed, ..
+                } = &mut obj.kind
+                {
+                    if *closed {
+                        return Err(closed_err());
+                    }
+                    if n <= 0 {
+                        return Ok(Outcome::ReturnWide(0));
+                    }
+                    let mut want = n as usize;
+                    let mut skipped = 0usize;
+                    while want > 0 {
+                        if pb.pop().is_some() {
+                            skipped += 1;
+                            want -= 1;
+                        } else if *pos < data.len() {
+                            *pos += 1;
+                            skipped += 1;
+                            want -= 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    return Ok(Outcome::ReturnWide(skipped as i64));
+                }
+                Err(VmError::NoSuchMethod("skip on non-stream".into()))
+            }
+            "close" => {
+                let inner = {
+                    let obj = self
+                        .heap
+                        .get_mut((receiver - 1) as usize)
+                        .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+                    if let ObjectKind::RustPushbackInput { inner, closed, .. } =
+                        &mut obj.kind
+                    {
+                        let was = *inner;
+                        *closed = true;
+                        was
+                    } else {
+                        0
+                    }
+                };
+                if inner != 0 {
+                    if let Some(cls) = self.object_class(inner).map(|s| s.to_string()) {
+                        if let Some(close) = self.find_method(&cls, "close", "()V") {
+                            let _ = self.exec_method(&close, "()V", &[inner], pc);
+                        }
+                    }
+                }
+                Ok(Outcome::ReturnVoid)
+            }
+            "mark" => Ok(Outcome::ReturnVoid),
+            "reset" => Err(VmError::Io("Reset not supported".into())),
+            "markSupported" => Ok(Outcome::ReturnInt(0)),
+            _ => Err(VmError::NoSuchMethod(format!("PushbackInputStream.{name}"))),
+        }
+    }
+
+    pub(super) fn native_pushback_reader_init(
+        &mut self,
+        args: &[u32],
+        sig: &str,
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        if receiver == 0 {
+            return Err(VmError::NullPointer { pc });
+        }
+        let inner = args.get(1).copied().unwrap_or(0);
+        let cap = if sig == "(Ljava/io/Reader;I)V" {
+            let size = args.get(2).copied().unwrap_or(0) as i32;
+            if size <= 0 {
+                return Err(VmError::IllegalArgument("pushback size <= 0".into()));
+            }
+            size as usize
+        } else {
+            1
+        };
+        let (data, closed) = if inner == 0 {
+            (Vec::new(), true)
+        } else {
+            let mut data = Vec::new();
+            for _ in 0..(1usize << 22) {
+                match self.call_instance(inner, "read", "()I", &[inner])? {
+                    Outcome::ReturnInt(-1) => break,
+                    Outcome::ReturnInt(c) => data.push(c as u32),
+                    _ => break,
+                }
+            }
+            (data, false)
+        };
+        let obj = self
+            .heap
+            .get_mut(receiver.wrapping_sub(1) as usize)
+            .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+        obj.kind = ObjectKind::RustPushbackReader {
+            inner,
+            data,
+            pos: 0,
+            pb: Vec::new(),
+            cap,
+            closed,
+        };
+        Ok(Outcome::ReturnVoid)
+    }
+
+    pub(super) fn native_pushback_reader_fn(
+        &mut self,
+        args: &[u32],
+        sig: &str,
+        name: &str,
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        if receiver == 0 {
+            return Err(VmError::NullPointer { pc });
+        }
+        let closed_err = || VmError::Io("Reader closed".into());
+        match name {
+            "read" => {
+                if sig == "()I" {
+                    let obj = self
+                        .heap
+                        .get_mut((receiver - 1) as usize)
+                        .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+                    if let ObjectKind::RustPushbackReader {
+                        data, pos, pb, closed, ..
+                    } = &mut obj.kind
+                    {
+                        if *closed {
+                            return Err(closed_err());
+                        }
+                        if let Some(c) = pb.pop() {
+                            return Ok(Outcome::ReturnInt(c as i32));
+                        }
+                        if *pos >= data.len() {
+                            return Ok(Outcome::ReturnInt(-1));
+                        }
+                        let c = data[*pos];
+                        *pos += 1;
+                        return Ok(Outcome::ReturnInt(c as i32));
+                    }
+                    return Err(VmError::NoSuchMethod("read on non-Reader".into()));
+                }
+                let (arr, off, len) = {
+                    let closed = match self.object(receiver).map(|o| &o.kind) {
+                        Some(ObjectKind::RustPushbackReader { closed, .. }) => *closed,
+                        _ => {
+                            return Err(VmError::NoSuchMethod("read on non-Reader".into()))
+                        }
+                    };
+                    if closed {
+                        return Err(closed_err());
+                    }
+                    let arr = args.get(1).copied().unwrap_or(0);
+                    if arr == 0 {
+                        return Err(VmError::NullPointer { pc });
+                    }
+                    let arr_len = self.array_len_checked(arr, pc)?;
+                    let (off, len) = if sig == "([CII)I" {
+                        (
+                            args.get(2).copied().unwrap_or(0) as i32,
+                            args.get(3).copied().unwrap_or(0) as i32,
+                        )
+                    } else {
+                        (0, arr_len as i32)
+                    };
+                    if off < 0 || len < 0 || off as i64 + len as i64 > arr_len as i64 {
+                        return Err(VmError::ArrayIndexOutOfBounds {
+                            index: off,
+                            len: arr_len,
+                            pc,
+                        });
+                    }
+                    (arr, off, len)
+                };
+                if len == 0 {
+                    return Ok(Outcome::ReturnInt(0));
+                }
+                let units: Vec<u32> = {
+                    let obj = self
+                        .heap
+                        .get_mut((receiver - 1) as usize)
+                        .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+                    if let ObjectKind::RustPushbackReader { data, pos, pb, .. } =
+                        &mut obj.kind
+                    {
+                        let mut out = Vec::new();
+                        while out.len() < len as usize {
+                            if let Some(c) = pb.pop() {
+                                out.push(c);
+                            } else if *pos < data.len() {
+                                out.push(data[*pos]);
+                                *pos += 1;
+                            } else {
+                                break;
+                            }
+                        }
+                        out
+                    } else {
+                        return Err(VmError::NoSuchMethod("read on non-Reader".into()));
+                    }
+                };
+                if units.is_empty() {
+                    return Ok(Outcome::ReturnInt(-1));
+                }
+                let n = units.len();
+                for (i, c) in units.into_iter().enumerate() {
+                    self.array_set(arr, off + i as i32, c as u64, pc)?;
+                }
+                Ok(Outcome::ReturnInt(n as i32))
+            }
+            "unread" => {
+                match sig {
+                    "(I)V" => {
+                        let c = args.get(1).copied().unwrap_or(0) & 0xFFFF;
+                        let obj = self
+                            .heap
+                            .get_mut((receiver - 1) as usize)
+                            .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+                        if let ObjectKind::RustPushbackReader { pb, cap, closed, .. } =
+                            &mut obj.kind
+                        {
+                            if *closed {
+                                return Err(closed_err());
+                            }
+                            if pb.len() >= *cap {
+                                return Err(VmError::Io("Pushback buffer full".into()));
+                            }
+                            pb.push(c);
+                            return Ok(Outcome::ReturnVoid);
+                        }
+                        Err(VmError::NoSuchMethod("unread on non-Reader".into()))
+                    }
+                    "([C)V" | "([CII)V" => {
+                        let (off, len) = if sig == "([CII)V" {
+                            (
+                                args.get(2).copied().unwrap_or(0) as i32,
+                                args.get(3).copied().unwrap_or(0) as i32,
+                            )
+                        } else {
+                            (0, -1)
+                        };
+                        let free = match self.object(receiver).map(|o| &o.kind) {
+                            Some(ObjectKind::RustPushbackReader {
+                                pb, cap, closed, ..
+                            }) => {
+                                if *closed {
+                                    return Err(closed_err());
+                                }
+                                *cap - pb.len()
+                            }
+                            _ => {
+                                return Err(VmError::NoSuchMethod(
+                                    "unread on non-Reader".into(),
+                                ))
+                            }
+                        };
+                        let arr = args.get(1).copied().unwrap_or(0);
+                        if arr == 0 {
+                            return Err(VmError::NullPointer { pc });
+                        }
+                        let arr_len = self.array_len_checked(arr, pc)?;
+                        let len = if sig == "([CII)V" { len } else { arr_len as i32 };
+                        if len >= 0 && len as usize > free {
+                            return Err(VmError::Io("Pushback buffer full".into()));
+                        }
+                        if off < 0 || len < 0 || off as i64 + len as i64 > arr_len as i64 {
+                            return Err(VmError::ArrayIndexOutOfBounds {
+                                index: off,
+                                len: arr_len,
+                                pc,
+                            });
+                        }
+                        let mut units = Vec::with_capacity(len as usize);
+                        for i in 0..len {
+                            units.push(self.array_get(arr, off + i, pc)? as u32);
+                        }
+                        let obj = self
+                            .heap
+                            .get_mut((receiver - 1) as usize)
+                            .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+                        if let ObjectKind::RustPushbackReader { pb, .. } = &mut obj.kind {
+                            for c in units.iter().rev() {
+                                pb.push(*c);
+                            }
+                        }
+                        Ok(Outcome::ReturnVoid)
+                    }
+                    _ => Err(VmError::NoSuchMethod(format!("unread{sig}"))),
+                }
+            }
+            "ready" => match self.object(receiver).map(|o| &o.kind) {
+                Some(ObjectKind::RustPushbackReader {
+                    data, pos, pb, closed, ..
+                }) => {
+                    if *closed {
+                        Err(closed_err())
+                    } else {
+                        Ok(Outcome::ReturnInt(
+                            (!pb.is_empty() || *pos < data.len()) as i32,
+                        ))
+                    }
+                }
+                _ => Err(VmError::NoSuchMethod("ready on non-Reader".into())),
+            },
+            "skip" => {
+                let n = wide_arg(args, 1);
+                if n < 0 {
+                    return Err(VmError::IllegalArgument("negative skip".into()));
+                }
+                let obj = self
+                    .heap
+                    .get_mut((receiver - 1) as usize)
+                    .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+                if let ObjectKind::RustPushbackReader {
+                    data, pos, pb, closed, ..
+                } = &mut obj.kind
+                {
+                    if *closed {
+                        return Err(closed_err());
+                    }
+                    let mut want = n as usize;
+                    let mut skipped = 0usize;
+                    while want > 0 {
+                        if pb.pop().is_some() {
+                            skipped += 1;
+                            want -= 1;
+                        } else if *pos < data.len() {
+                            *pos += 1;
+                            skipped += 1;
+                            want -= 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    return Ok(Outcome::ReturnWide(skipped as i64));
+                }
+                Err(VmError::NoSuchMethod("skip on non-Reader".into()))
+            }
+            "close" => {
+                let inner = {
+                    let obj = self
+                        .heap
+                        .get_mut((receiver - 1) as usize)
+                        .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+                    if let ObjectKind::RustPushbackReader { inner, closed, .. } =
+                        &mut obj.kind
+                    {
+                        let was = *inner;
+                        *closed = true;
+                        was
+                    } else {
+                        0
+                    }
+                };
+                if inner != 0 {
+                    if let Some(cls) = self.object_class(inner).map(|s| s.to_string()) {
+                        if let Some(close) = self.find_method(&cls, "close", "()V") {
+                            let _ = self.exec_method(&close, "()V", &[inner], pc);
+                        }
+                    }
+                }
+                Ok(Outcome::ReturnVoid)
+            }
+            "mark" => Ok(Outcome::ReturnVoid),
+            "reset" => Err(VmError::Io("Reset not supported".into())),
+            "markSupported" => Ok(Outcome::ReturnInt(0)),
+            _ => Err(VmError::NoSuchMethod(format!("PushbackReader.{name}"))),
+        }
+    }
+
     pub(super) fn native_isr_init(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
         let receiver = args.first().copied().unwrap_or(0);
         // FileReader passes a String or File as first arg
@@ -3874,7 +4496,7 @@ impl Vm {
         let inner = self.isr_inner(receiver);
         match name {
             "read" => {
-                if sig == "()" {
+                if sig == "()I" {
                     if inner == 0 { return Err(VmError::NullPointer { pc }); }
                     let b = self.read_byte_from_stream(inner, pc)?;
                     Ok(Outcome::ReturnInt(b))
@@ -4006,7 +4628,7 @@ impl Vm {
         if inner == 0 && name != "close" { /* may be 0 */ }
         match name {
             "read" => {
-                if sig == "()" {
+                if sig == "()I" {
                     let r = if inner != 0 { self.call_instance(inner, "read", "()I", &[inner]).ok().and_then(|o| match o { Outcome::ReturnInt(v)=>Some(v), _=>None }).unwrap_or(-1) } else { -1 };
                     Ok(Outcome::ReturnInt(r))
                 } else {
