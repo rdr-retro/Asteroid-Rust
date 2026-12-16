@@ -351,6 +351,8 @@ pub enum ObjectKind {
     RustRandom { seed: u64, gauss_spare: Option<u64> },
     RustUuid { msb: u64, lsb: u64 },
     RustWrappedCollection { target: u32, kind: WrapKind },
+    /// Invocation handler and interfaces backing `java.lang.reflect.Proxy` stubs.
+    RustProxy { handler: u32, interfaces: Vec<u32> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1155,6 +1157,9 @@ pub enum NativeFn {
     ThreadGroupDestroy,
     ThreadGroupIsDestroyed,
     ArrayDequeFn,
+    ProxyNewProxyInstance,
+    ProxyGetInvocationHandler,
+    InvocationHandlerInvoke,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

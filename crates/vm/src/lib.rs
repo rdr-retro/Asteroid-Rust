@@ -2046,6 +2046,15 @@ impl Vm {
             MethodKind::Native(NativeFn::ArrayDequeFn) => {
                 self.native_array_deque_fn(args, &method.name, pc)
             }
+            MethodKind::Native(NativeFn::ProxyNewProxyInstance) => {
+                self.native_proxy_new_proxy_instance(args, pc)
+            }
+            MethodKind::Native(NativeFn::ProxyGetInvocationHandler) => {
+                self.native_proxy_get_invocation_handler(args, pc)
+            }
+            MethodKind::Native(NativeFn::InvocationHandlerInvoke) => {
+                self.native_invocation_handler_invoke(args, pc)
+            }
             MethodKind::Native(NativeFn::ThreadInit) => self.native_thread_init(args, pc),
             MethodKind::Native(NativeFn::ThreadFn) => {
                 self.native_thread_fn(args, &method.name, pc)

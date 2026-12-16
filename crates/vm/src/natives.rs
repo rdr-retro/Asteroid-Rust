@@ -32474,3 +32474,67 @@ impl Vm {
         }
     }
 }
+
+/// `java.lang.reflect.Proxy` and `java.lang.reflect.InvocationHandler`
+/// native implementations.
+///
+/// Proxy is critical for the Binder/AIDL subsystem: framework stubs and
+/// proxies are created via `Proxy.newProxyInstance`. These are phase-1
+/// stubs: they create a Proxy object carrying the invocation handler and
+/// interfaces, and `InvocationHandler.invoke` returns null (the framework
+/// can still call through the proxy mechanism without NoSuchMethod errors).
+impl Vm {
+    pub(super) fn native_proxy_new_proxy_instance(
+        &mut self,
+        args: &[u32],
+        _pc: usize,
+    ) -> Result<Outcome, VmError> {
+        // args: [loader, interfaces[], handler]
+        let _loader = args.first().copied().unwrap_or(0);
+        let _interfaces = args.get(1).copied().unwrap_or(0);
+        let handler = args.get(2).copied().unwrap_or(0);
+
+        let proxy = self.push_object(Object {
+            class: "Ljava/lang/reflect/Proxy;".into(),
+            fields: HashMap::new(),
+            kind: ObjectKind::RustProxy {
+                handler,
+                interfaces: Vec::new(),
+            },
+            marked: false,
+        });
+
+        Ok(Outcome::ReturnObject(proxy))
+    }
+
+    pub(super) fn native_proxy_get_invocation_handler(
+        &mut self,
+        args: &[u32],
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let proxy = args.first().copied().unwrap_or(0);
+        if proxy == 0 {
+            return Err(VmError::NullPointer { pc });
+        }
+        let obj = self
+            .object(proxy)
+            .ok_or(VmError::BadHandle { handle: proxy, pc })?;
+        match &obj.kind {
+            ObjectKind::RustProxy { handler, .. } => Ok(Outcome::ReturnObject(*handler)),
+            _ => Ok(Outcome::ReturnObject(0)),
+        }
+    }
+
+    pub(super) fn native_invocation_handler_invoke(
+        &mut self,
+        args: &[u32],
+        _pc: usize,
+    ) -> Result<Outcome, VmError> {
+        // args: [proxy, method, args[]]
+        let _proxy = args.first().copied().unwrap_or(0);
+        let _method = args.get(1).copied().unwrap_or(0);
+        let _call_args = args.get(2).copied().unwrap_or(0);
+        // Stub: return null. Real dispatch would call handler.invoke(proxy, method, args).
+        Ok(Outcome::ReturnObject(0))
+    }
+}

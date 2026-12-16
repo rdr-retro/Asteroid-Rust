@@ -3146,6 +3146,25 @@ impl Vm {
                 native_method("set", "(Ljava/lang/Object;ILjava/lang/Object;)V", NativeFn::ReflectArrayFn),
             ],
         });
+        self.classes.insert("Ljava/lang/reflect/Proxy;".into(), ClassInfo {
+            descriptor: "Ljava/lang/reflect/Proxy;".into(),
+            superclass: Some("Ljava/lang/Object;".into()),
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            methods: vec![
+                native_method("newProxyInstance", "(Ljava/lang/ClassLoader;[Ljava/lang/Class;Ljava/lang/reflect/InvocationHandler;)Ljava/lang/Object;", NativeFn::ProxyNewProxyInstance),
+                native_method("getInvocationHandler", "(Ljava/lang/Object;)Ljava/lang/reflect/InvocationHandler;", NativeFn::ProxyGetInvocationHandler),
+            ],
+        });
+        self.classes.insert("Ljava/lang/reflect/InvocationHandler;".into(), ClassInfo {
+            descriptor: "Ljava/lang/reflect/InvocationHandler;".into(),
+            superclass: Some("Ljava/lang/Object;".into()),
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            methods: vec![
+                native_method("invoke", "(Ljava/lang/Object;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;", NativeFn::InvocationHandlerInvoke),
+            ],
+        });
         self.classes.insert("Ljava/util/Iterator;".into(), ClassInfo {
             descriptor: "Ljava/util/Iterator;".into(),
             superclass: Some("Ljava/lang/Object;".into()),
