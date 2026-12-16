@@ -7114,6 +7114,7 @@ impl Vm {
     pub(super) fn native_print_writer_fn(
         &mut self,
         args: &[u32],
+        sig: &str,
         name: &str,
         pc: usize,
     ) -> Result<Outcome, VmError> {
@@ -7121,9 +7122,33 @@ impl Vm {
         if receiver == 0 {
             return Err(VmError::NullPointer { pc });
         }
+        let target_of = |r: u32| -> u32 {
+            match self.object(r).map(|o| &o.kind) {
+                Some(ObjectKind::RustPrintWriter(t)) => *t,
+                _ => 0,
+            }
+        };
         match name {
             "<init>" => {
-                let target = args.get(1).copied().unwrap_or(0);
+                let target = match sig {
+                    "(Ljava/io/File;)V" => {
+                        let file = args.get(1).copied().unwrap_or(0);
+                        let path = match self.object(file).map(|o| &o.kind) {
+                            Some(ObjectKind::RustFilePath(p)) => p.clone(),
+                            _ => String::new(),
+                        };
+                        let path_h = self.alloc_string(&path);
+                        let fos = self.alloc_object("Ljava/io/FileOutputStream;")?;
+                        self.call_instance(
+                            fos,
+                            "<init>",
+                            "(Ljava/lang/String;)V",
+                            &[fos, path_h],
+                        )?;
+                        fos
+                    }
+                    _ => args.get(1).copied().unwrap_or(0),
+                };
                 let obj = self
                     .heap
                     .get_mut(receiver.wrapping_sub(1) as usize)
@@ -7132,26 +7157,91 @@ impl Vm {
                 Ok(Outcome::ReturnVoid)
             }
             "flush" | "close" => Ok(Outcome::ReturnVoid),
-            "print" | "println" | "write" => {
-                let target = match self.object(receiver).map(|o| &o.kind) {
-                    Some(ObjectKind::RustPrintWriter(t)) => *t,
-                    _ => 0,
-                };
-                let mut text = if name == "println" && args.len() < 2 {
-                    String::new()
-                } else {
-                    let a1 = args.get(1).copied().unwrap_or(0);
-                    if a1 == 0 {
-                        "null".to_string()
-                    } else {
-                        self.object_repr(a1)
+            "checkError" => Ok(Outcome::ReturnInt(0)),
+            "print" | "println" => {
+                let target = target_of(receiver);
+                let text = match sig {
+                    "(Z)V" => {
+                        if args.get(1).copied().unwrap_or(0) != 0 {
+                            "true".to_string()
+                        } else {
+                            "false".to_string()
+                        }
+                    }
+                    "(C)V" => {
+                        char::from_u32(args.get(1).copied().unwrap_or(0))
+                            .unwrap_or('\0')
+                            .to_string()
+                    }
+                    "(I)V" => args.get(1).copied().unwrap_or(0).to_string(),
+                    "(J)V" => {
+                        let v = wide_arg(args, 1);
+                        v.to_string()
+                    }
+                    "(F)V" => {
+                        f32::from_bits(args.get(1).copied().unwrap_or(0)).to_string()
+                    }
+                    "(D)V" => {
+                        let bits = wide_arg(args, 1) as u64;
+                        f64::from_bits(bits).to_string()
+                    }
+                    _ => {
+                        let a1 = args.get(1).copied().unwrap_or(0);
+                        if a1 == 0 {
+                            "null".to_string()
+                        } else {
+                            self.object_repr(a1)
+                        }
                     }
                 };
+                let mut out = text;
                 if name == "println" {
-                    text.push('\n');
+                    out.push('\n');
                 }
-                self.write_text_to_target(target, &text, pc);
+                self.write_text_to_target(target, &out, pc);
                 Ok(Outcome::ReturnVoid)
+            }
+            "printf" | "format" => {
+                let target = target_of(receiver);
+                let format_h = args.get(1).copied().unwrap_or(0);
+                let args_h = args.get(2).copied().unwrap_or(0);
+                let formatted = match self.native_string_format(
+                    &[format_h, args_h],
+                    "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;",
+                    pc,
+                ) {
+                    Ok(Outcome::ReturnObject(h)) => self.string_value(h).unwrap_or("").to_string(),
+                    _ => String::new(),
+                };
+                self.write_text_to_target(target, &formatted, pc);
+                Ok(Outcome::ReturnObject(receiver))
+            }
+            "append" => {
+                let target = target_of(receiver);
+                let text = match sig {
+                    "(C)Ljava/io/PrintWriter;" => {
+                        char::from_u32(args.get(1).copied().unwrap_or(0))
+                            .unwrap_or('\0')
+                            .to_string()
+                    }
+                    "(Ljava/lang/CharSequence;)Ljava/io/PrintWriter;"
+                    | "(Ljava/lang/CharSequence;II)Ljava/io/PrintWriter;" => {
+                        let cs = args.get(1).copied().unwrap_or(0);
+                        if cs == 0 {
+                            "null".to_string()
+                        } else if sig == "(Ljava/lang/CharSequence;II)Ljava/io/PrintWriter;" {
+                            let start = args.get(2).copied().unwrap_or(0) as usize;
+                            let end = args.get(3).copied().unwrap_or(0) as usize;
+                            let s = self.string_value(cs).unwrap_or("");
+                            s.chars().skip(start).take(end.saturating_sub(start)).collect()
+                        } else {
+                            self.object_repr(cs)
+                        }
+                    }
+                    _ => String::new(),
+                };
+                self.write_text_to_target(target, &text, pc);
+                Ok(Outcome::ReturnObject(receiver))
             }
             _ => Err(VmError::NoSuchMethod(format!("PrintWriter.{name}"))),
         }

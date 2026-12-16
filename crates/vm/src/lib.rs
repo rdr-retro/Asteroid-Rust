@@ -1841,7 +1841,7 @@ impl Vm {
                 self.native_string_writer_fn(args, &method.name, pc)
             }
             MethodKind::Native(NativeFn::PrintWriterFn) => {
-                self.native_print_writer_fn(args, &method.name, pc)
+                self.native_print_writer_fn(args, sig, &method.name, pc)
             }
             MethodKind::Native(NativeFn::PairFn) => self.native_pair_fn(args, &method.name, pc),
             MethodKind::Native(NativeFn::CollectionsFn) => {

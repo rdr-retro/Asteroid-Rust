@@ -636,4 +636,109 @@ fn filter_streams_delegate_to_underlying_streams() {
         Outcome::ReturnInt(0)
     );
 }
+#[test]
+fn print_writer_prints_formats_and_appends() {
+    let mut vm = Vm::empty();
+    // StringWriter as the capture target.
+    let sw = vm.alloc_object("Ljava/io/StringWriter;").unwrap();
+    assert_eq!(
+        vm.call_instance(sw, "<init>", "()V", &[sw]).unwrap(),
+        Outcome::ReturnVoid
+    );
+    let pw = vm.alloc_object("Ljava/io/PrintWriter;").unwrap();
+    assert_eq!(
+        vm.call_instance(pw, "<init>", "(Ljava/io/Writer;)V", &[pw, sw]).unwrap(),
+        Outcome::ReturnVoid
+    );
+    // print of various types.
+    let hola = vm.alloc_string("hola");
+    assert_eq!(
+        vm.call_instance(pw, "print", "(Ljava/lang/String;)V", &[pw, hola]).unwrap(),
+        Outcome::ReturnVoid
+    );
+    assert_eq!(
+        vm.call_instance(pw, "print", "(Z)V", &[pw, 1]).unwrap(),
+        Outcome::ReturnVoid
+    );
+    assert_eq!(
+        vm.call_instance(pw, "print", "(C)V", &[pw, 'X' as u32]).unwrap(),
+        Outcome::ReturnVoid
+    );
+    assert_eq!(
+        vm.call_instance(pw, "print", "(I)V", &[pw, 42]).unwrap(),
+        Outcome::ReturnVoid
+    );
+    assert_eq!(
+        vm.call_instance(pw, "print", "(J)V", &[pw, 0x1234, 0x5678]).unwrap(),
+        Outcome::ReturnVoid
+    );
+    assert_eq!(
+        vm.call_instance(pw, "print", "(F)V", &[pw, 1.5f32.to_bits()]).unwrap(),
+        Outcome::ReturnVoid
+    );
+    assert_eq!(
+        vm.call_instance(pw, "print", "(D)V", &[pw, 2.5f64.to_bits() as u32, (2.5f64.to_bits() >> 32) as u32]).unwrap(),
+        Outcome::ReturnVoid
+    );
+    assert_eq!(
+        vm.call_instance(pw, "println", "()V", &[pw]).unwrap(),
+        Outcome::ReturnVoid
+    );
+    assert_eq!(
+        vm.call_instance(pw, "println", "(I)V", &[pw, 7]).unwrap(),
+        Outcome::ReturnVoid
+    );
+    // printf / format return the PrintWriter itself.
+    let fmt = vm.alloc_string("name=%s");
+    let args = vm.alloc_array("[Ljava/lang/Object;", 1).unwrap();
+    let juan = vm.alloc_string("juan");
+    vm.array_set_at(args, 0, juan as u64).unwrap();
+    match vm
+        .call_instance(pw, "printf", "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/io/PrintWriter;", &[pw, fmt, args])
+        .unwrap()
+    {
+        Outcome::ReturnObject(h) => assert_eq!(h, pw),
+        other => panic!("expected PrintWriter, got {other:?}"),
+    }
+    // append.
+    let z = 'Z' as u32;
+    assert_eq!(
+        vm.call_instance(pw, "append", "(C)Ljava/io/PrintWriter;", &[pw, z]).unwrap(),
+        Outcome::ReturnObject(pw)
+    );
+    let end = vm.alloc_string("end");
+    assert_eq!(
+        vm.call_instance(pw, "append", "(Ljava/lang/CharSequence;)Ljava/io/PrintWriter;", &[pw, end]).unwrap(),
+        Outcome::ReturnObject(pw)
+    );
+    assert_eq!(
+        vm.call_instance(pw, "checkError", "()Z", &[pw]).unwrap(),
+        Outcome::ReturnInt(0)
+    );
+    assert_eq!(
+        vm.call_instance(pw, "flush", "()V", &[pw]).unwrap(),
+        Outcome::ReturnVoid
+    );
+    assert_eq!(
+        vm.call_instance(pw, "close", "()V", &[pw]).unwrap(),
+        Outcome::ReturnVoid
+    );
+    match vm
+        .call_instance(sw, "toString", "()Ljava/lang/String;", &[sw])
+        .unwrap()
+    {
+        Outcome::ReturnObject(h) => {
+            let s = vm.string_value(h).unwrap();
+            assert!(s.contains("hola"), "missing hola: {s:?}");
+            assert!(s.contains("true"), "missing true: {s:?}");
+            assert!(s.contains('X'), "missing X: {s:?}");
+            assert!(s.contains("42"), "missing 42: {s:?}");
+            assert!(s.contains("1.5"), "missing 1.5: {s:?}");
+            assert!(s.contains("2.5"), "missing 2.5: {s:?}");
+            assert!(s.contains("name=juan"), "missing printf: {s:?}");
+            assert!(s.ends_with("Zend"), "missing append: {s:?}");
+        }
+        other => panic!("expected string, got {other:?}"),
+    }
+}
 
