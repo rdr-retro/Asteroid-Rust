@@ -666,6 +666,7 @@ referents collectable),
   (`main`, `preload`, `runSelectLoop`, `registerZygoteSocket`) registered as
   VM natives — phase-1 stubs that log and return, enabling DEX code to call
   ZygoteInit methods without `NoSuchMethod` errors. (`cargo test -p android2-vm --test zygote`: 3 integration tests.)
+- [x] `java.io.File`: `exists`/`isFile`/`isDirectory`/`canRead`/`canWrite`/`canExecute`/`length`/`lastModified`/`delete`/`mkdir`/`mkdirs`/`list`/`listFiles`/`renameTo`/`getCanonicalPath`/`deleteOnExit`/`setWritable`/`setReadable`/`setExecutable`/`getFreeSpace`/`getTotalSpace`/`getUsableSpace`/`createNewFile`/`setLastModified`/`isHidden`/`setReadOnly`/`isAbsolute`/`compareTo`/`hashCode`/`equals`/`getPath`/`getName`/`getParent`/`getParentFile`/`getAbsolutePath`/`toString` plus static `listRoots()` returning `["/"].
 - [~] VM phase 3 rest: GC, more libcore natives, verified invocation
   (super/interface dispatch). **Per-thread VM state**: `ThreadContext`
   (frame_roots as GC roots, pending exception, move-result values) is now

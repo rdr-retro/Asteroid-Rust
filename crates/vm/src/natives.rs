@@ -13225,6 +13225,13 @@ impl Vm {
     ) -> Result<Outcome, VmError> {
         use std::os::unix::fs::PermissionsExt;
         let receiver = args.first().copied().unwrap_or(0);
+        // listRoots() is static - no receiver, return ["/"] directly.
+        if name == "listRoots" {
+            let h = self.alloc_array("[Ljava/io/File;", 1)?;
+            let fh = self.make_file("/");
+            self.array_set(h, 0, fh as u64, pc)?;
+            return Ok(Outcome::ReturnObject(h));
+        }
         let path = self.file_path_of(receiver, pc)?;
         let p = std::path::Path::new(&path);
         let metadata = std::fs::metadata(p).ok();
