@@ -65,6 +65,12 @@ component by component in dependency order.
   invoke reg lists), plus linear disassembly that skips packed/sparse
   switch and array-data payloads. `dexdump <file.dex> <method-substr>`
   disassembles real methods with resolved operands.
+- [x] `.odex/dexopt quickened opcodes`: `iget-quick`, `iget-wide-quick`,
+  `iget-object-quick`, `iput-quick`, `iput-wide-quick`, `iput-object-quick`,
+  `invoke-virtual-quick`, `invoke-virtual-quick/range`, `invoke-super-quick`,
+  `invoke-super-quick/range` are mapped to their non-quick equivalents in the
+  VM interpreter, so optimized `/system/app` DEX (2.0-era odex images) can
+  execute without `UnsupportedOpcode` errors.
 - [x] `android2-vm`: interpreter — 32-bit register frames (wide pairs),
   incoming args at the frame tail, fetch/decode/execute loop with step
   limit. Executes const/move (incl. wide), int/long/float/double

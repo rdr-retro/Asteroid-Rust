@@ -4514,7 +4514,24 @@ impl Vm {
                 top.pc = pc as u32;
             }
         }
-        let dec = decode(&code.insns[pc..]).map_err(VmError::Decode)?;
+        let mut dec = decode(&code.insns[pc..]).map_err(VmError::Decode)?;
+        // Map dexopt/odex "quickened" opcodes to their non-quick equivalents so
+        // the existing match arms handle them. Quickened instructions use the
+        // same format as their non-quick counterparts; they only assume the
+        // field/method reference has already been resolved.
+        match dec.opcode {
+            0xF1 => dec.opcode = 0x52, // iget-quick -> iget
+            0xF2 => dec.opcode = 0x53, // iget-wide-quick -> iget-wide
+            0xF3 => dec.opcode = 0x52, // iget-object-quick -> iget
+            0xF4 => dec.opcode = 0x59, // iput-quick -> iput
+            0xF5 => dec.opcode = 0x5a, // iput-wide-quick -> iput-wide
+            0xF6 => dec.opcode = 0x59, // iput-object-quick -> iput
+            0xF7 => dec.opcode = 0x6E, // invoke-virtual-quick -> invoke-virtual
+            0xF8 => dec.opcode = 0x74, // invoke-virtual-quick/range -> invoke-virtual/range
+            0xF9 => dec.opcode = 0x6F, // invoke-super-quick -> invoke-super
+            0xFA => dec.opcode = 0x75, // invoke-super-quick/range -> invoke-super/range
+            _ => {}
+        }
         frame.pc += dec.width();
         steps += 1;
         if self.headless
