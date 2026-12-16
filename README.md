@@ -48,7 +48,11 @@ component by component in dependency order.
   (ARMv7, matches the `armv7-linux-androideabi` userland — `kernel-qemu` is ARMv5/ARM926
   and would *not* execute ARMv7 binaries; using it is a latent bug).
   Pending: a bootable ramdisk/rootfs to run a "hello world" on the 2.6.29 kernel and
-  confirm the Rust std works on it.
+  confirm the Rust std works on it. `armv7-linux-androideabi` and
+  `armv5te-unknown-linux-gnueabi` Rust targets are installed and the workspace
+  compiles for both (via the `stable` toolchain; the default `1.98.1` toolchain
+  lacks the ARM std). Remaining: a C cross-compiler for linking (only binutils
+  installed) and a bootable ramdisk/rootfs.
 - Userland built as `armv7-linux-androideabi` (Bionic) or static musl
   for the standalone Rust services, packaged in a ramdisk/system image
   following the 2.0 layout.
