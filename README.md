@@ -93,7 +93,7 @@ component by component in dependency order.
   `Vm::add_resource`/`add_resource_root`), `InputStream.read([B)`,
   `ByteArrayOutputStream.<init>/write/toString`,
   `String.length/charAt/equals/indexOf/substring/concat/toString`,
-  `StringBuilder.<init>/append(String|char|int|Object)/toString`,
+  `StringBuilder.<init>/append(String|char|int|bool|float|long|double|char[]|CharSequence(II))/toString`,
   `Object.<init>/toString`,
   `Integer/Long.toString/valueOf/intValue|longValue`,
   `Math.abs/min/max/floor/ceil/sqrt` (Java float min/max NaN and
