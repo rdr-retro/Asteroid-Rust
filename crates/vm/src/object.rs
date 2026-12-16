@@ -958,6 +958,7 @@ pub enum NativeFn {
     StringBuilderAppendLong,
     StringBuilderAppendDouble,
     StringBuilderAppendCharArray,
+    StringBuilderAppendCharSequenceRange,
     StringBuilderLength,
     ByteArrayInputStreamInit,
     ArraysSort,

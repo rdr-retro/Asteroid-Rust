@@ -332,3 +332,51 @@ fn string_builder_append_char_array() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn string_builder_append_char_sequence_range() {
+    let (_dex, mut vm) = load();
+    let sb = vm.alloc_object("Ljava/lang/StringBuilder;").unwrap();
+    vm.call_instance(sb, "<init>", "()V", &[sb]).unwrap();
+    let src = vm.alloc_string("HelloWorld");
+    // append src[2..7] -> "lloWo"
+    vm.call_instance(
+        sb,
+        "append",
+        "(Ljava/lang/CharSequence;II)Ljava/lang/StringBuilder;",
+        &[sb, src, 2, 7],
+    )
+    .unwrap();
+    let dash = vm.alloc_string("-");
+    vm.call_instance(sb, "append", "(Ljava/lang/String;)Ljava/lang/StringBuilder;", &[sb, dash]).unwrap();
+    // append src[0..5] -> "Hello"
+    vm.call_instance(
+        sb,
+        "append",
+        "(Ljava/lang/CharSequence;II)Ljava/lang/StringBuilder;",
+        &[sb, src, 0, 5],
+    )
+    .unwrap();
+    match vm.call_instance(sb, "toString", "()Ljava/lang/String;", &[sb]).unwrap() {
+        Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some("lloWo-Hello")),
+        other => panic!("{other:?}"),
+    }
+    // out-of-range end raises
+    assert!(vm
+        .call_instance(
+            sb,
+            "append",
+            "(Ljava/lang/CharSequence;II)Ljava/lang/StringBuilder;",
+            &[sb, src, 0, 999],
+        )
+        .is_err());
+    // null source raises
+    assert!(vm
+        .call_instance(
+            sb,
+            "append",
+            "(Ljava/lang/CharSequence;II)Ljava/lang/StringBuilder;",
+            &[sb, 0, 0, 3],
+        )
+        .is_err());
+}

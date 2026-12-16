@@ -20039,6 +20039,32 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         Ok(Outcome::ReturnObject(receiver))
     }
 
+    pub(super) fn native_string_builder_append_char_sequence_range(
+        &mut self,
+        args: &[u32],
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        let other = args.get(1).copied().unwrap_or(0);
+        let start = args.get(2).copied().unwrap_or(0) as i32;
+        let end = args.get(3).copied().unwrap_or(0) as i32;
+        if other == 0 {
+            return Err(VmError::NullPointer { pc });
+        }
+        let src = self.charseq_string(other, pc)?;
+        let chars: Vec<char> = src.chars().collect();
+        if start < 0 || end < start || end as usize > chars.len() {
+            return Err(VmError::ArrayIndexOutOfBounds {
+                index: start,
+                len: chars.len(),
+                pc,
+            });
+        }
+        let sub: String = chars[start as usize..end as usize].iter().collect();
+        self.sb_push(receiver, &sub, pc)?;
+        Ok(Outcome::ReturnObject(receiver))
+    }
+
     pub(super) fn native_string_builder_length(
         &mut self,
         args: &[u32],
