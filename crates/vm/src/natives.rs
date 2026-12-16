@@ -18348,6 +18348,224 @@ impl Vm {
         Ok(Outcome::ReturnInt(eq as i32))
     }
 
+    /// `[I`-style array descriptor from a method descriptor (`"([I)[I"` -> `"[I"`).
+    fn sig_array_desc(sig: &str) -> Option<&str> {
+        let open = sig.find('[')?;
+        let close = sig[open..].find(')')? + open;
+        Some(&sig[open..close])
+    }
+
+    pub(super) fn native_arrays_copy_of(
+        &mut self,
+        args: &[u32],
+        sig: &str,
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let src = args.first().copied().unwrap_or(0);
+        if src == 0 {
+            return Err(VmError::NullPointer { pc });
+        }
+        let new_len = args.get(1).copied().unwrap_or(0) as usize;
+        let elems = self.array_elems_snapshot(src, pc)?;
+        let desc = Self::sig_array_desc(sig)
+            .ok_or_else(|| VmError::BadArrayDescriptor(sig.into()))?;
+        let out = self.alloc_array(desc, new_len)?;
+        let n = new_len.min(elems.len());
+        for i in 0..n {
+            self.array_set_at(out, i, elems[i])?;
+        }
+        Ok(Outcome::ReturnObject(out))
+    }
+
+    pub(super) fn native_arrays_copy_of_range(
+        &mut self,
+        args: &[u32],
+        sig: &str,
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let src = args.first().copied().unwrap_or(0);
+        if src == 0 {
+            return Err(VmError::NullPointer { pc });
+        }
+        let from = args.get(1).copied().unwrap_or(0) as i32;
+        let to = args.get(2).copied().unwrap_or(0) as i32;
+        let elems = self.array_elems_snapshot(src, pc)?;
+        let len = elems.len() as i32;
+        if from < 0 || to > len || from > to {
+            return Err(VmError::ArrayIndexOutOfBounds {
+                index: from.clamp(0, len.max(0)),
+                len: len.max(0) as usize,
+                pc,
+            });
+        }
+        let n = (to - from) as usize;
+        let desc = Self::sig_array_desc(sig)
+            .ok_or_else(|| VmError::BadArrayDescriptor(sig.into()))?;
+        let out = self.alloc_array(desc, n)?;
+        for i in 0..n {
+            self.array_set_at(out, i, elems[(from + i as i32) as usize])?;
+        }
+        Ok(Outcome::ReturnObject(out))
+    }
+
+    fn deep_equals_impl(
+        &mut self,
+        a: u32,
+        b: u32,
+        visited: &mut Vec<(u32, u32)>,
+        pc: usize,
+    ) -> Result<bool, VmError> {
+        if a == b {
+            return Ok(true);
+        }
+        if a == 0 || b == 0 {
+            return Ok(false);
+        }
+        if visited.contains(&(a, b)) {
+            return Ok(true);
+        }
+        visited.push((a, b));
+        let ea = self.array_elems_snapshot(a, pc)?;
+        let eb = self.array_elems_snapshot(b, pc)?;
+        if ea.len() != eb.len() {
+            return Ok(false);
+        }
+        for (x, y) in ea.iter().zip(&eb) {
+            if *x == 0 || *y == 0 {
+                if *x != *y {
+                    return Ok(false);
+                }
+            } else if self.object(*x as u32)
+                .map(|o| o.class.starts_with('['))
+                .unwrap_or(false)
+            {
+                if !self.deep_equals_impl(*x as u32, *y as u32, visited, pc)? {
+                    return Ok(false);
+                }
+            } else if !self.key_equals(*x as u32, *y as u32) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    pub(super) fn native_arrays_deep_equals(
+        &mut self,
+        args: &[u32],
+        _sig: &str,
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let a = args.first().copied().unwrap_or(0);
+        let b = args.get(1).copied().unwrap_or(0);
+        if a == 0 && b == 0 {
+            return Ok(Outcome::ReturnInt(1));
+        }
+        if a == 0 || b == 0 {
+            return Err(VmError::NullPointer { pc });
+        }
+        let mut visited = Vec::new();
+        Ok(Outcome::ReturnInt(
+            self.deep_equals_impl(a, b, &mut visited, pc)? as i32,
+        ))
+    }
+
+    pub(super) fn native_arrays_compare(
+        &mut self,
+        args: &[u32],
+        sig: &str,
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let a = args.first().copied().unwrap_or(0);
+        let b = args.get(1).copied().unwrap_or(0);
+        if a == 0 || b == 0 {
+            return Err(VmError::NullPointer { pc });
+        }
+        let ea = self.array_elems_snapshot(a, pc)?;
+        let eb = self.array_elems_snapshot(b, pc)?;
+        let java_key = |x: f64| -> u64 {
+            if x.is_nan() {
+                u64::MAX
+            } else {
+                let bits = x.to_bits();
+                if bits >> 63 == 1 {
+                    !bits
+                } else {
+                    bits | (1u64 << 63)
+                }
+            }
+        };
+        let sign = |o: std::cmp::Ordering| match o {
+            std::cmp::Ordering::Less => -1,
+            std::cmp::Ordering::Equal => 0,
+            std::cmp::Ordering::Greater => 1,
+        };
+        let cmp: i32 = if sig.starts_with("([Ljava/lang/Object;") {
+            let mut i = 0usize;
+            let mut r = 0i32;
+            while i < ea.len() && i < eb.len() {
+                let x = ea[i] as u32;
+                let y = eb[i] as u32;
+                if x == y {
+                    r = 0;
+                } else if x == 0 {
+                    r = -1;
+                } else if y == 0 {
+                    r = 1;
+                } else {
+                    match self.call_instance(x, "compareTo", "(Ljava/lang/Object;)I", &[x, y]) {
+                        Ok(Outcome::ReturnInt(v)) => r = sign(v.cmp(&0)),
+                        Ok(_) => {
+                            return Err(VmError::NoSuchMethod(
+                                "compareTo must return I".into(),
+                            ))
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+                if r != 0 {
+                    break;
+                }
+                i += 1;
+            }
+            if r == 0 && ea.len() != eb.len() {
+                r = if ea.len() < eb.len() { -1 } else { 1 };
+            }
+            r
+        } else {
+            let mut i = 0usize;
+            let mut r = 0i32;
+            while i < ea.len() && i < eb.len() {
+                r = match sig {
+                    "([I[I)I" => (ea[i] as i32).cmp(&(eb[i] as i32)) as i32,
+                    "([J[J)I" => (ea[i] as i64).cmp(&(eb[i] as i64)) as i32,
+                    "([C[C)I" => (ea[i] as i32).cmp(&(eb[i] as i32)) as i32,
+                    "([B[B)I" => (ea[i] as i8 as i32).cmp(&(eb[i] as i8 as i32)) as i32,
+                    "([S[S)I" => (ea[i] as i16 as i32).cmp(&(eb[i] as i16 as i32)) as i32,
+                    "([F[F)I" => java_key(f32::from_bits(ea[i] as u32) as f64)
+                        .cmp(&java_key(f32::from_bits(eb[i] as u32) as f64))
+                        as i32,
+                    "([D[D)I" => java_key(f64::from_bits(ea[i]))
+                        .cmp(&java_key(f64::from_bits(eb[i])))
+                        as i32,
+                    _ => {
+                        return Err(VmError::NoSuchMethod(format!(
+                            "Arrays.compare{sig}"
+                        )))
+                    }
+                };
+                if r != 0 {
+                    break;
+                }
+                i += 1;
+            }
+            if r == 0 && ea.len() != eb.len() {
+                r = if ea.len() < eb.len() { -1 } else { 1 };
+            }
+            r
+        };
+        Ok(Outcome::ReturnInt(cmp))
+    }
+
     pub(super) fn native_arrays_hash_code(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
         let arr = args.first().copied().unwrap_or(0);
         if arr == 0 { return Ok(Outcome::ReturnInt(0)); }

@@ -1643,6 +1643,10 @@ impl Vm {
                 self.native_arrays_binary_search(args, sig, pc)
             }
             MethodKind::Native(NativeFn::ArraysEquals) => self.native_arrays_equals(args, sig, pc),
+            MethodKind::Native(NativeFn::ArraysCopyOf) => self.native_arrays_copy_of(args, sig, pc),
+            MethodKind::Native(NativeFn::ArraysCopyOfRange) => self.native_arrays_copy_of_range(args, sig, pc),
+            MethodKind::Native(NativeFn::ArraysDeepEquals) => self.native_arrays_deep_equals(args, sig, pc),
+            MethodKind::Native(NativeFn::ArraysCompare) => self.native_arrays_compare(args, sig, pc),
             MethodKind::Native(NativeFn::ArraysToString) => {
                 self.native_arrays_to_string(args, sig, pc)
             }

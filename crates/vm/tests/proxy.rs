@@ -520,3 +520,226 @@ fn math_exact_long() {
         Err(VmError::Arithmetic(_))
     ));
 }
+
+fn arr_to_str(vm: &mut Vm, desc: &str, h: u32) -> String {
+    let sig = format!("({desc})Ljava/lang/String;");
+    match vm
+        .call_static_sig("Ljava/util/Arrays;", "toString", &sig, &[h])
+        .unwrap()
+    {
+        Outcome::ReturnObject(s) => vm.string_value(s).unwrap().to_string(),
+        other => panic!("toString: {other:?}"),
+    }
+}
+
+fn obj_array(vm: &mut Vm, strs: &[&str]) -> u32 {
+    let h = vm.alloc_array("[Ljava/lang/Object;", strs.len()).unwrap();
+    for (i, s) in strs.iter().enumerate() {
+        let sh = vm.alloc_string(s);
+        vm.array_set_at(h, i, sh as u64).unwrap();
+    }
+    h
+}
+
+#[test]
+fn arrays_copy_of() {
+    let mut vm = Vm::empty();
+    let a = vm.alloc_array("[I", 3).unwrap();
+    for (i, v) in [1i64, 2, 3].iter().enumerate() {
+        vm.array_set_at(a, i, *v as u64).unwrap();
+    }
+    let ext = vm
+        .call_static_sig("Ljava/util/Arrays;", "copyOf", "([I)[I", &[a, 5])
+        .unwrap();
+    let ext = match ext {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(vm.array_len(ext).unwrap(), 5);
+    assert_eq!(vm.array_get_at(ext, 0).unwrap(), 1);
+    assert_eq!(vm.array_get_at(ext, 4).unwrap(), 0);
+    let shr = vm
+        .call_static_sig("Ljava/util/Arrays;", "copyOf", "([I)[I", &[a, 2])
+        .unwrap();
+    let shr = match shr {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(vm.array_len(shr).unwrap(), 2);
+    assert_eq!(vm.array_get_at(shr, 1).unwrap(), 2);
+    // long copy
+    let la = vm.alloc_array("[J", 2).unwrap();
+    vm.array_set_at(la, 0, 7u64).unwrap();
+    vm.array_set_at(la, 1, 9u64).unwrap();
+    let lc = vm
+        .call_static_sig("Ljava/util/Arrays;", "copyOf", "([J)[J", &[la, 3])
+        .unwrap();
+    let lc = match lc {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(arr_to_str(&mut vm, "[J", lc), "[7, 9, 0]");
+}
+
+#[test]
+fn arrays_copy_of_range() {
+    let mut vm = Vm::empty();
+    let a = vm.alloc_array("[I", 4).unwrap();
+    for (i, v) in [10i64, 20, 30, 40].iter().enumerate() {
+        vm.array_set_at(a, i, *v as u64).unwrap();
+    }
+    let mid = vm
+        .call_static_sig("Ljava/util/Arrays;", "copyOfRange", "([III)[I", &[a, 1, 3])
+        .unwrap();
+    let mid = match mid {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(arr_to_str(&mut vm, "[I", mid), "[20, 30]");
+    let empty = vm
+        .call_static_sig("Ljava/util/Arrays;", "copyOfRange", "([III)[I", &[a, 2, 2])
+        .unwrap();
+    let empty = match empty {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(vm.array_len(empty).unwrap(), 0);
+    assert!(matches!(
+        vm.call_static_sig("Ljava/util/Arrays;", "copyOfRange", "([III)[I", &[a, (-1i32) as u32, 2]),
+        Err(VmError::ArrayIndexOutOfBounds { .. })
+    ));
+    assert!(matches!(
+        vm.call_static_sig("Ljava/util/Arrays;", "copyOfRange", "([III)[I", &[a, 3, 1]),
+        Err(VmError::ArrayIndexOutOfBounds { .. })
+    ));
+}
+
+#[test]
+fn arrays_deep_equals() {
+    let mut vm = Vm::empty();
+    let x = obj_array(&mut vm, &["a", "b"]);
+    let y = obj_array(&mut vm, &["a", "b"]);
+    let z = obj_array(&mut vm, &["a", "c"]);
+    let eq = vm
+        .call_static_sig(
+            "Ljava/util/Arrays;",
+            "deepEquals",
+            "([Ljava/lang/Object;[Ljava/lang/Object;)Z",
+            &[x, y],
+        )
+        .unwrap();
+    assert_eq!(eq, Outcome::ReturnInt(1));
+    let ne = vm
+        .call_static_sig(
+            "Ljava/util/Arrays;",
+            "deepEquals",
+            "([Ljava/lang/Object;[Ljava/lang/Object;)Z",
+            &[x, z],
+        )
+        .unwrap();
+    assert_eq!(ne, Outcome::ReturnInt(0));
+    // nested
+    let inner1 = vm.alloc_array("[I", 2).unwrap();
+    vm.array_set_at(inner1, 0, 5).unwrap();
+    vm.array_set_at(inner1, 1, 6).unwrap();
+    let inner2 = vm.alloc_array("[I", 2).unwrap();
+    vm.array_set_at(inner2, 0, 5).unwrap();
+    vm.array_set_at(inner2, 1, 6).unwrap();
+    let o1 = obj_array(&mut vm, &["outer"]);
+    vm.array_set_at(o1, 0, inner1 as u64).unwrap();
+    let o2 = obj_array(&mut vm, &["outer"]);
+    vm.array_set_at(o2, 0, inner2 as u64).unwrap();
+    let nested = vm
+        .call_static_sig(
+            "Ljava/util/Arrays;",
+            "deepEquals",
+            "([Ljava/lang/Object;[Ljava/lang/Object;)Z",
+            &[o1, o2],
+        )
+        .unwrap();
+    assert_eq!(nested, Outcome::ReturnInt(1));
+    // null elements
+    let n1 = obj_array(&mut vm, &["x", ""]);
+    vm.array_set_at(n1, 0, 0).unwrap();
+    let n2 = obj_array(&mut vm, &["y", ""]);
+    vm.array_set_at(n2, 0, 0).unwrap();
+    let nulls = vm
+        .call_static_sig(
+            "Ljava/util/Arrays;",
+            "deepEquals",
+            "([Ljava/lang/Object;[Ljava/lang/Object;)Z",
+            &[n1, n2],
+        )
+        .unwrap();
+    assert_eq!(nulls, Outcome::ReturnInt(1));
+    assert_eq!(
+        vm.call_static_sig(
+            "Ljava/util/Arrays;",
+            "deepEquals",
+            "([Ljava/lang/Object;[Ljava/lang/Object;)Z",
+            &[0, 0]
+        )
+        .unwrap(),
+        Outcome::ReturnInt(1)
+    );
+}
+
+#[test]
+fn arrays_compare() {
+    let mut vm = Vm::empty();
+    let mk = |vm: &mut Vm, vals: &[i64]| -> u32 {
+        let h = vm.alloc_array("[I", vals.len()).unwrap();
+        for (i, v) in vals.iter().enumerate() {
+            vm.array_set_at(h, i, *v as u64).unwrap();
+        }
+        h
+    };
+    let cmp = |vm: &mut Vm, a: u32, b: u32| -> i32 {
+        match vm
+            .call_static_sig("Ljava/util/Arrays;", "compare", "([I[I)I", &[a, b])
+            .unwrap()
+        {
+            Outcome::ReturnInt(v) => v,
+            other => panic!("compare: {other:?}"),
+        }
+    };
+    let a = mk(&mut vm, &[1, 2, 3]);
+    let b = mk(&mut vm, &[1, 2, 3]);
+    let c = mk(&mut vm, &[1, 2, 4]);
+    let d = mk(&mut vm, &[1, 2]);
+    assert_eq!(cmp(&mut vm, a, b), 0);
+    assert_eq!(cmp(&mut vm, a, c), -1);
+    assert_eq!(cmp(&mut vm, c, a), 1);
+    assert_eq!(cmp(&mut vm, a, d), 1);
+    assert_eq!(cmp(&mut vm, d, a), -1);
+    // long compare
+    let la = vm.alloc_array("[J", 2).unwrap();
+    vm.array_set_at(la, 0, 5).unwrap();
+    vm.array_set_at(la, 1, 7).unwrap();
+    let lb = vm.alloc_array("[J", 2).unwrap();
+    vm.array_set_at(lb, 0, 5).unwrap();
+    vm.array_set_at(lb, 1, 8).unwrap();
+    let cl = match vm
+        .call_static_sig("Ljava/util/Arrays;", "compare", "([J[J)I", &[la, lb])
+        .unwrap()
+    {
+        Outcome::ReturnInt(v) => v,
+        other => panic!("compare long: {other:?}"),
+    };
+    assert_eq!(cl, -1);
+    // float compare with NaN (NaN greatest)
+    let fa = vm.alloc_array("[F", 2).unwrap();
+    vm.array_set_at(fa, 0, f32::NAN.to_bits() as u64).unwrap();
+    vm.array_set_at(fa, 1, 1).unwrap();
+    let fb = vm.alloc_array("[F", 2).unwrap();
+    vm.array_set_at(fb, 0, 0).unwrap();
+    vm.array_set_at(fb, 1, 1).unwrap();
+    let cf = match vm
+        .call_static_sig("Ljava/util/Arrays;", "compare", "([F[F)I", &[fa, fb])
+        .unwrap()
+    {
+        Outcome::ReturnInt(v) => v,
+        other => panic!("compare float: {other:?}"),
+    };
+    assert_eq!(cf, 1);
+}
