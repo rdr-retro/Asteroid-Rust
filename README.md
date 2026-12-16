@@ -212,8 +212,12 @@ invalid-radix semantics), `Arrays.asList` (write-through),
    (recursive, cycle-safe, null-aware) and `Arrays.compare`
    (lexicographic; primitives with Java NaN-greatest float/double
    ordering, `Object[]` via `compareTo`),
-   `ArrayList.toArray`/`addAll`/`indexOf`/`lastIndexOf`,
-  bootstrap `HashSet` (dedup by value equality, sum hashCode),
+`ArrayList.toArray`/`addAll`/`indexOf`/`lastIndexOf`,
+   bootstrap `Collections` statics (`min`/`max` with natural order or a
+   comparator, `frequency`/`disjoint`, `singleton`/`singletonList`/
+   `singletonMap`/`emptySet`/`emptyMap`/`nCopies`, `copy`/`fill`/`swap`/
+   `rotate`/`reverse`/`replaceAll`/`indexOfSubList`/`lastIndexOfSubList`),
+   bootstrap `HashSet` (dedup by value equality, sum hashCode),
   `java.lang.Character` boxing plus classification/conversion statics
   with pre-populated constants, host-backed `java.io.File`
   (path queries, `mkdir`/`mkdirs`/`delete`, sorted `list()`),
