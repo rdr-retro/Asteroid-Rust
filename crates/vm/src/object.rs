@@ -1169,6 +1169,10 @@ pub enum NativeFn {
     ShutdownFn,
     ObjectStreamClassFn,
     ServiceLoaderFn,
+    ObjectsRequireNonNullFn,
+    ObjectsRequireNonNullMsgFn,
+    ObjectsIsNullFn,
+    ObjectsNonNullFn,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

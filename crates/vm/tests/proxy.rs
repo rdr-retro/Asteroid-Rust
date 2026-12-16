@@ -1,4 +1,4 @@
-use android2_vm::Vm;
+use android2_vm::{Outcome, Vm, VmError};
 
 #[test]
 fn proxy_new_proxy_instance() {
@@ -221,4 +221,56 @@ fn shutdown_run() {
         android2_vm::Outcome::ReturnVoid => {}
         other => panic!("expected void, got {:?}", other),
     }
+}
+
+#[test]
+fn objects_require_non_null_returns_arg() {
+    let mut vm = Vm::empty();
+    let obj = vm.alloc_object("Ljava/lang/Object;").unwrap();
+    let out = vm.call_static_sig(
+        "Ljava/util/Objects;",
+        "requireNonNull",
+        "(Ljava/lang/Object;)Ljava/lang/Object;",
+        &[obj],
+    );
+    assert!(out.is_ok(), "requireNonNull(non-null) should succeed: {:?}", out);
+    assert_eq!(out.unwrap(), Outcome::ReturnObject(obj));
+}
+
+#[test]
+fn objects_require_non_null_throws_on_null() {
+    let mut vm = Vm::empty();
+    let out = vm.call_static_sig(
+        "Ljava/util/Objects;",
+        "requireNonNull",
+        "(Ljava/lang/Object;)Ljava/lang/Object;",
+        &[0],
+    );
+    assert!(matches!(out, Err(VmError::NullPointer { .. })));
+}
+
+#[test]
+fn objects_require_non_null_msg_throws_on_null() {
+    let mut vm = Vm::empty();
+    let out = vm.call_static_sig(
+        "Ljava/util/Objects;",
+        "requireNonNull",
+        "(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;",
+        &[0, 0],
+    );
+    assert!(matches!(out, Err(VmError::NullPointer { .. })));
+}
+
+#[test]
+fn objects_is_null_non_null() {
+    let mut vm = Vm::empty();
+    let obj = vm.alloc_object("Ljava/lang/Object;").unwrap();
+    let is_null_nonnull = vm.call_static_sig("Ljava/util/Objects;", "isNull", "(Ljava/lang/Object;)Z", &[obj]).unwrap();
+    assert_eq!(is_null_nonnull, Outcome::ReturnInt(0));
+    let is_null_null = vm.call_static_sig("Ljava/util/Objects;", "isNull", "(Ljava/lang/Object;)Z", &[0]).unwrap();
+    assert_eq!(is_null_null, Outcome::ReturnInt(1));
+    let non_null_res = vm.call_static_sig("Ljava/util/Objects;", "nonNull", "(Ljava/lang/Object;)Z", &[obj]).unwrap();
+    assert_eq!(non_null_res, Outcome::ReturnInt(1));
+    let non_null_null = vm.call_static_sig("Ljava/util/Objects;", "nonNull", "(Ljava/lang/Object;)Z", &[0]).unwrap();
+    assert_eq!(non_null_null, Outcome::ReturnInt(0));
 }

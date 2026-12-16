@@ -2082,6 +2082,18 @@ impl Vm {
             MethodKind::Native(NativeFn::ServiceLoaderFn) => {
                 self.native_service_loader_fn(args, pc)
             }
+            MethodKind::Native(NativeFn::ObjectsRequireNonNullFn) => {
+                self.native_objects_require_non_null_fn(args, pc)
+            }
+            MethodKind::Native(NativeFn::ObjectsRequireNonNullMsgFn) => {
+                self.native_objects_require_non_null_msg_fn(args, pc)
+            }
+            MethodKind::Native(NativeFn::ObjectsIsNullFn) => {
+                self.native_objects_is_null_fn(args, pc)
+            }
+            MethodKind::Native(NativeFn::ObjectsNonNullFn) => {
+                self.native_objects_non_null_fn(args, pc)
+            }
             MethodKind::Native(NativeFn::ThreadInit) => self.native_thread_init(args, pc),
             MethodKind::Native(NativeFn::ThreadFn) => {
                 self.native_thread_fn(args, &method.name, pc)

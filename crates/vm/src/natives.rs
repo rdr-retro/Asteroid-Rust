@@ -32649,4 +32649,55 @@ impl Vm {
     ) -> Result<Outcome, VmError> {
         Ok(Outcome::ReturnObject(0))
     }
+
+    /// `java.util.Objects.requireNonNull(Object)` — returns the argument,
+    /// throwing `NullPointerException` when it is null.
+    pub(super) fn native_objects_require_non_null_fn(
+        &mut self,
+        args: &[u32],
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let h = *args.first().unwrap_or(&0);
+        if h == 0 {
+            Err(VmError::NullPointer { pc })
+        } else {
+            Ok(Outcome::ReturnObject(h))
+        }
+    }
+
+    /// `java.util.Objects.requireNonNull(Object, String)` — same as the
+    /// single-argument overload; the message is accepted for signature
+    /// compatibility (the `NullPointerException` carries no message in phase 1).
+    pub(super) fn native_objects_require_non_null_msg_fn(
+        &mut self,
+        args: &[u32],
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let h = *args.first().unwrap_or(&0);
+        if h == 0 {
+            Err(VmError::NullPointer { pc })
+        } else {
+            Ok(Outcome::ReturnObject(h))
+        }
+    }
+
+    /// `java.util.Objects.isNull(Object)` — true when the handle is null (0).
+    pub(super) fn native_objects_is_null_fn(
+        &mut self,
+        args: &[u32],
+        _pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let h = *args.first().unwrap_or(&0);
+        Ok(Outcome::ReturnInt(if h == 0 { 1 } else { 0 }))
+    }
+
+    /// `java.util.Objects.nonNull(Object)` — true when the handle is non-null.
+    pub(super) fn native_objects_non_null_fn(
+        &mut self,
+        args: &[u32],
+        _pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let h = *args.first().unwrap_or(&0);
+        Ok(Outcome::ReturnInt(if h == 0 { 0 } else { 1 }))
+    }
 }

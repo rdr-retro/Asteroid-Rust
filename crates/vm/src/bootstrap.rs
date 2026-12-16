@@ -3170,6 +3170,18 @@ impl Vm {
                 native_method("toString", "()Ljava/lang/String;", NativeFn::ObjectToString),
             ],
         });
+        self.classes.insert("Ljava/util/Objects;".into(), ClassInfo {
+            descriptor: "Ljava/util/Objects;".into(),
+            superclass: Some("Ljava/lang/Object;".into()),
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            methods: vec![
+                native_method("requireNonNull", "(Ljava/lang/Object;)Ljava/lang/Object;", NativeFn::ObjectsRequireNonNullFn),
+                native_method("requireNonNull", "(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;", NativeFn::ObjectsRequireNonNullMsgFn),
+                native_method("isNull", "(Ljava/lang/Object;)Z", NativeFn::ObjectsIsNullFn),
+                native_method("nonNull", "(Ljava/lang/Object;)Z", NativeFn::ObjectsNonNullFn),
+            ],
+        });
         self.classes.insert("Ljava/util/concurrent/CountDownLatch;".into(), ClassInfo {
             descriptor: "Ljava/util/concurrent/CountDownLatch;".into(),
             superclass: Some("Ljava/lang/Object;".into()),
