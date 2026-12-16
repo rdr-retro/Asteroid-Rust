@@ -257,6 +257,23 @@ fn string_is_empty_contains_content_equals_compare_to_ignore_case() {
 }
 
 #[test]
+fn string_copy_value_of() {
+    let (_dex, mut vm) = load();
+    let arr = vm.alloc_array("[C", 5).unwrap();
+    for (i, ch) in ['h','e','l','l','o'].iter().enumerate() {
+        vm.array_set_at(arr, i, *ch as u32 as u64).unwrap();
+    }
+    match vm.call_static_sig("Ljava/lang/String;", "copyValueOf", "([C)Ljava/lang/String;", &[arr]).unwrap() {
+        Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some("hello")),
+        other => panic!("{other:?}"),
+    }
+    match vm.call_static_sig("Ljava/lang/String;", "copyValueOf", "([CII)Ljava/lang/String;", &[arr, 1, 3]).unwrap() {
+        Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some("ell")),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
 fn string_replace_char_and_charsequence() {
     let (_dex, mut vm) = load();
     let s = vm.alloc_string("banana");
