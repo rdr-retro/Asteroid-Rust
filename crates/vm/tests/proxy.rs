@@ -1046,7 +1046,7 @@ fn arrays_hash_code_primitives() {
     assert_eq!(hc(&mut vm, a), 30817);
     // double hashCode: high32 ^ low32 folded
     let d = vm.alloc_array("[D", 1).unwrap();
-    vm.array_set_at(d, 0, 1.5f64.to_bits() as u64).unwrap();
+    vm.array_set_at(d, 0, 1.5f64.to_bits()).unwrap();
     let hcd = |vm: &mut Vm, h: u32| -> i32 {
         match vm
             .call_static_sig("Ljava/util/Arrays;", "hashCode", "([D)D", &[h])

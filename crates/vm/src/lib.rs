@@ -536,7 +536,7 @@ impl Vm {
                 if let ObjectKind::RustWeakRef(inner) = &obj.kind {
                     if *inner != 0 {
                         let idx = (*inner - 1) as usize;
-                        let referent_marked = self.heap.get(idx).map_or(false, |o| o.marked);
+                        let referent_marked = self.heap.get(idx).is_some_and(|o| o.marked);
                         if !referent_marked {
                             return Some(i);
                         }

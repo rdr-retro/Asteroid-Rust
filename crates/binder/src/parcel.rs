@@ -56,7 +56,7 @@ impl Parcel {
 
     /// Read a little-endian u32 at the current position.
     pub fn read_u32(&mut self) -> Result<u32, ParcelError> {
-        if self.pos.checked_add(4).map_or(true, |end| end > self.data.len()) {
+        if self.pos.checked_add(4).is_none_or(|end| end > self.data.len()) {
             return Err(ParcelError::ShortBuffer);
         }
         let v = u32::from_le_bytes([

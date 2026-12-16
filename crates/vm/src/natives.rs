@@ -5961,7 +5961,7 @@ impl Vm {
         let y = num(&text[0..4])?;
         let m = num(&text[5..7])?;
         let d = num(&text[8..10])?;
-        if m < 1 || m > 12 || d < 1 || d > Self::month_len(y, m) {
+        if !(1..=12).contains(&m) || d < 1 || d > Self::month_len(y, m) {
             return Err("invalid date".to_string());
         }
         Ok((y, m, d))
@@ -5994,7 +5994,7 @@ impl Vm {
             while digits.len() < 9 {
                 digits.push(b'0');
             }
-            nano = i64::from_str_radix(std::str::from_utf8(&digits).map_err(|_| "bad fraction")?, 10)
+            nano = std::str::from_utf8(&digits).map_err(|_| "bad fraction")?.parse::<i64>()
                 .map_err(|_| "bad fraction".to_string())?;
         }
         Ok((h, mi, s, nano))
@@ -6032,7 +6032,7 @@ impl Vm {
                 while digits.len() < 9 {
                     digits.push(b'0');
                 }
-                nano = i64::from_str_radix(std::str::from_utf8(&digits).map_err(|_| "bad fraction")?, 10)
+                nano = std::str::from_utf8(&digits).map_err(|_| "bad fraction")?.parse::<i64>()
                     .map_err(|_| "bad fraction".to_string())?;
                 if i >= bytes.len() || bytes[i] != b'S' {
                     return Err("fraction must follow seconds".to_string());
@@ -6160,7 +6160,7 @@ impl Vm {
                 let y = args.get(1).copied().unwrap_or(0) as i64;
                 let m = args.get(2).copied().unwrap_or(0) as i64;
                 let d = args.get(3).copied().unwrap_or(0) as i64;
-                if m < 1 || m > 12 || d < 1 || d > Self::month_len(y, m) {
+                if !(1..=12).contains(&m) || d < 1 || d > Self::month_len(y, m) {
                     return Err(VmError::IllegalArgument("invalid date".to_string()));
                 }
                 let h = self.push_object(Object {
@@ -6206,13 +6206,13 @@ impl Vm {
                         let total = (y * 12 + (m - 1)) + delta;
                         let ny = total / 12;
                         let nm = total % 12 + 1;
-                        let nd = d.min(Self::month_len(ny, nm)) as i64;
+                        let nd = d.min(Self::month_len(ny, nm));
                         Self::days_from_civil(ny, nm, nd)
                     }
                     _ => {
                         let (y, m, d) = Self::civil_from_days(ed(recv)?);
                         let ny = y + delta;
-                        let nd = d.min(Self::month_len(ny, m)) as i64;
+                        let nd = d.min(Self::month_len(ny, m));
                         Self::days_from_civil(ny, m, nd)
                     }
                 };
@@ -6246,7 +6246,7 @@ impl Vm {
             }
             "hashCode" => {
                 let h = ed(recv)?;
-                Ok(Outcome::ReturnInt((h as i64).wrapping_mul(31).wrapping_add(0) as i32))
+                Ok(Outcome::ReturnInt(h.wrapping_mul(31).wrapping_add(0) as i32))
             }
             "toString" => {
                 let (y, m, d) = Self::civil_from_days(ed(recv)?);
@@ -6286,7 +6286,7 @@ impl Vm {
                     "withMonth" => (y, v, d),
                     _ => (y, m, v),
                 };
-                if (name == "withMonth" && (nm < 1 || nm > 12))
+                if (name == "withMonth" && !(1..=12).contains(&nm))
                     || (name == "withDayOfMonth" && (nd < 1 || nd > Self::month_len(y, m)))
                 {
                     return Err(VmError::IllegalArgument("invalid date".to_string()));
@@ -6437,7 +6437,7 @@ impl Vm {
                 let h = n / 3_600_000_000_000;
                 let mi = (n % 3_600_000_000_000) / 60_000_000_000;
                 let s = (n % 60_000_000_000) / 1_000_000_000;
-                let nano = (n % 1_000_000_000) as i64;
+                let nano = n % 1_000_000_000;
                 let base = format!("{:02}:{:02}:{:02}", h, mi, s);
                 let frac = Self::time_fraction(nano);
                 let out = if frac.is_empty() {
@@ -6525,7 +6525,7 @@ impl Vm {
                 Ok(Outcome::ReturnObject(obj))
             }
             "getEpochSecond" => Ok(Outcome::ReturnWide(sec(&*self, recv)?.0)),
-            "getNano" => Ok(Outcome::ReturnInt(sec(&*self, recv)?.1 as i32)),
+            "getNano" => Ok(Outcome::ReturnInt(sec(&*self, recv)?.1)),
             "getEpochMilli" => {
                 let (s, n) = sec(&*self, recv)?;
                 Ok(Outcome::ReturnWide(s * 1000 + (n as i64) / 1_000_000))
@@ -6643,7 +6643,7 @@ impl Vm {
             }
         };
         let mk = |v: &mut Vm, s: i64, n: i32| -> u32 {
-            let (ns, nn) = if n < 0 || n >= 1_000_000_000 {
+            let (ns, nn) = if !(0..1_000_000_000).contains(&n) {
                 let total = s as i128 * 1_000_000_000 + n as i128;
                 (
                     total.div_euclid(1_000_000_000) as i64,
@@ -6678,7 +6678,7 @@ impl Vm {
                 Ok(Outcome::ReturnObject(mk(&mut *self, n.div_euclid(1_000_000_000), n.rem_euclid(1_000_000_000) as i32)))
             }
             "getSeconds" => Ok(Outcome::ReturnWide(sec(&*self, recv)?.0)),
-            "getNano" => Ok(Outcome::ReturnInt(sec(&*self, recv)?.1 as i32)),
+            "getNano" => Ok(Outcome::ReturnInt(sec(&*self, recv)?.1)),
             "plusSeconds" | "minusSeconds" | "plusNanos" | "minusNanos" => {
                 let n = wide_arg(args, 1);
                 let sign = if name.starts_with("minus") { -1 } else { 1 };
@@ -7005,7 +7005,7 @@ impl Vm {
                 let h = tn / 3_600_000_000_000;
                 let mi = (tn % 3_600_000_000_000) / 60_000_000_000;
                 let s = (tn % 60_000_000_000) / 1_000_000_000;
-                let nano = (tn % 1_000_000_000) as i64;
+                let nano = tn % 1_000_000_000;
                 let base = format!(
                     "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
                     y, m, d, h, mi, s
@@ -8569,7 +8569,7 @@ impl Vm {
                 if receiver == 0 {
                     return Err(VmError::NullPointer { pc });
                 }
-                let code = args.get(1).copied().unwrap_or(0) as u32;
+                let code = args.get(1).copied().unwrap_or(0);
                 let _data_handle = args.get(2).copied().unwrap_or(0);
                 let _reply_handle = args.get(3).copied().unwrap_or(0);
                 // Phase 4 binder integration: route transact to the in-process
@@ -17918,7 +17918,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
             let bits = if name == "parseUnsignedLong" { 64 } else { 32 };
             let is_long = bits == 64;
             let _ = rr;
-            let v = Self::parse_unsigned_bits(&s, radix, bits).ok_or_else(|| VmError::NumberFormat(s))?;
+            let v = Self::parse_unsigned_bits(&s, radix, bits).ok_or(VmError::NumberFormat(s))?;
             return Ok(if is_long {
                 Outcome::ReturnWide(v as i64)
             } else {
@@ -20211,8 +20211,8 @@ fn format_unsigned(u: u64, radix: i32) -> String {
             .ok_or_else(|| VmError::BadArrayDescriptor(sig.into()))?;
         let out = self.alloc_array(desc, new_len)?;
         let n = new_len.min(elems.len());
-        for i in 0..n {
-            self.array_set_at(out, i, elems[i])?;
+        for (i, v) in elems.iter().take(n).enumerate() {
+            self.array_set_at(out, i, *v)?;
         }
         Ok(Outcome::ReturnObject(out))
     }
@@ -34318,7 +34318,6 @@ impl<'a> JpegBits<'a> {
 /// then runs a select loop accepting connection requests to spawn new
 /// application processes. These are phase-1 stubs: they log and return,
 /// allowing DEX code to call ZygoteInit methods without NoSuchMethod errors.
-
 impl Vm {
     pub(super) fn native_zygote_init_main(
         &mut self,
@@ -34392,7 +34391,7 @@ impl Vm {
         let name_handle = args.first().copied().unwrap_or(0);
         let name = self
             .string_value(name_handle)
-            .ok_or_else(|| VmError::NullPointer { pc })?;
+            .ok_or(VmError::NullPointer { pc })?;
         match self.service_manager.check_service(name) {
             Some(handle) => Ok(Outcome::ReturnInt(handle as i32)),
             None => Ok(Outcome::ReturnObject(0)),
@@ -34408,7 +34407,7 @@ impl Vm {
         let name_handle = args.first().copied().unwrap_or(0);
         let name = self
             .string_value(name_handle)
-            .ok_or_else(|| VmError::NullPointer { pc })?;
+            .ok_or(VmError::NullPointer { pc })?;
         match self.service_manager.check_service(name) {
             Some(handle) => Ok(Outcome::ReturnInt(handle as i32)),
             None => Ok(Outcome::ReturnInt(0)),
@@ -34424,7 +34423,7 @@ impl Vm {
         let name_handle = args.first().copied().unwrap_or(0);
         let name: String = self
             .string_value(name_handle)
-            .ok_or_else(|| VmError::NullPointer { pc })?
+            .ok_or(VmError::NullPointer { pc })?
             .to_string();
         let _binder_handle = args.get(1).copied().unwrap_or(0);
         let handle = self
@@ -34998,7 +34997,7 @@ impl Vm {
         pc: usize,
     ) -> Result<Outcome, VmError> {
         let s = self.receiver_string(args.first().copied().unwrap_or(0), pc)?;
-        let blank = s.chars().all(|c| Self::java_whitespace(c));
+        let blank = s.chars().all(Self::java_whitespace);
         Ok(Outcome::ReturnInt(if blank { 1 } else { 0 }))
     }
 
