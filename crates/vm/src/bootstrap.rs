@@ -1739,6 +1739,17 @@ impl Vm {
                 native_method("isHidden", "()Z", NativeFn::FileFn),
                 native_method("setReadOnly", "()Z", NativeFn::FileFn),
                 native_method("compareTo", "(Ljava/lang/Object;)I", NativeFn::FileFn),
+                native_method("isAbsolute", "()Z", NativeFn::FileFn),
+                native_method("listFiles", "()[Ljava/io/File;", NativeFn::FileFn),
+                native_method("renameTo", "(Ljava/io/File;)Z", NativeFn::FileFn),
+                native_method("getCanonicalPath", "()Ljava/lang/String;", NativeFn::FileFn),
+                native_method("deleteOnExit", "()V", NativeFn::FileFn),
+                native_method("setWritable", "(Z)Z", NativeFn::FileFn),
+                native_method("setReadable", "(Z)Z", NativeFn::FileFn),
+                native_method("setExecutable", "(Z)Z", NativeFn::FileFn),
+                native_method("getFreeSpace", "()J", NativeFn::FileFn),
+                native_method("getTotalSpace", "()J", NativeFn::FileFn),
+                native_method("getUsableSpace", "()J", NativeFn::FileFn),
             ],
         });
         self.classes.insert("Ljava/io/FileInputStream;".into(), ClassInfo {

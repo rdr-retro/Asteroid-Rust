@@ -816,3 +816,93 @@ fn file_bootstrap_common_methods() {
     let _ = std::fs::remove_file(&path);
 }
 
+#[test]
+fn file_bootstrap_additional_methods() {
+    let mut vm = Vm::empty();
+    let dir = tmp_path("file_extra_dir");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file_a = dir.join("a.txt");
+    let file_b = dir.join("b.txt");
+    std::fs::write(&file_a, "hello").unwrap();
+    std::fs::write(&file_b, "world").unwrap();
+
+    let dir_h = vm.alloc_string(dir.to_str().unwrap());
+    let fh = vm.alloc_object("Ljava/io/File;").unwrap();
+    vm.call_instance(fh, "<init>", "(Ljava/lang/String;)V", &[fh, dir_h]).unwrap();
+
+    // isAbsolute
+    assert_eq!(
+        vm.call_instance(fh, "isAbsolute", "()Z", &[fh]).unwrap(),
+        Outcome::ReturnInt(1)
+    );
+
+    // listFiles returns array of File objects.
+    match vm.call_instance(fh, "listFiles", "()[Ljava/io/File;", &[fh]).unwrap() {
+        Outcome::ReturnObject(arr) => {
+            let n = vm.array_len(arr).unwrap();
+            assert_eq!(n, 2, "expected 2 files, got {n}");
+        }
+        other => panic!("expected array, got {other:?}"),
+    }
+
+    // renameTo: rename file_a to renamed.txt (sibling in same dir).
+    let renamed = dir.join("renamed.txt");
+    let renamed_h = vm.alloc_string(renamed.to_str().unwrap());
+    let fh2 = vm.alloc_object("Ljava/io/File;").unwrap();
+    vm.call_instance(fh2, "<init>", "(Ljava/lang/String;)V", &[fh2, renamed_h]).unwrap();
+    let fa_h = vm.alloc_string(file_a.to_str().unwrap());
+    let fh_fa = vm.alloc_object("Ljava/io/File;").unwrap();
+    vm.call_instance(fh_fa, "<init>", "(Ljava/lang/String;)V", &[fh_fa, fa_h]).unwrap();
+    assert_eq!(
+        vm.call_instance(fh_fa, "renameTo", "(Ljava/io/File;)Z", &[fh_fa, fh2]).unwrap(),
+        Outcome::ReturnInt(1)
+    );
+    assert!(renamed.exists());
+    assert!(!file_a.exists());
+
+    // getCanonicalPath
+    match vm.call_instance(fh2, "getCanonicalPath", "()Ljava/lang/String;", &[fh2]).unwrap() {
+        Outcome::ReturnObject(h) => {
+            let canon = vm.string_value(h).unwrap();
+            assert!(canon.contains("renamed.txt"), "canonical: {canon:?}");
+        }
+        other => panic!("expected string, got {other:?}"),
+    }
+
+    // deleteOnExit
+    assert_eq!(
+        vm.call_instance(fh2, "deleteOnExit", "()V", &[fh2]).unwrap(),
+        Outcome::ReturnVoid
+    );
+
+    // setWritable/setReadable/setExecutable on a temp file
+    let tmp_file = dir.join("perm_test.txt");
+    std::fs::write(&tmp_file, "data").unwrap();
+    let tmp_h = vm.alloc_string(tmp_file.to_str().unwrap());
+    let fh3 = vm.alloc_object("Ljava/io/File;").unwrap();
+    vm.call_instance(fh3, "<init>", "(Ljava/lang/String;)V", &[fh3, tmp_h]).unwrap();
+    assert_eq!(
+        vm.call_instance(fh3, "setWritable", "(Z)Z", &[fh3, 1]).unwrap(),
+        Outcome::ReturnInt(1)
+    );
+    assert_eq!(
+        vm.call_instance(fh3, "setReadable", "(Z)Z", &[fh3, 1]).unwrap(),
+        Outcome::ReturnInt(1)
+    );
+    assert_eq!(
+        vm.call_instance(fh3, "setExecutable", "(Z)Z", &[fh3, 0]).unwrap(),
+        Outcome::ReturnInt(1)
+    );
+
+    // getFreeSpace/getTotalSpace/getUsableSpace return non-negative longs.
+    for m in ["getFreeSpace", "getTotalSpace", "getUsableSpace"] {
+        match vm.call_instance(fh3, m, "()J", &[fh3]).unwrap() {
+            Outcome::ReturnWide(v) => assert!(v >= 0, "{m} returned {v}"),
+            other => panic!("expected wide for {m}, got {other:?}"),
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+

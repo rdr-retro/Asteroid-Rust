@@ -13344,6 +13344,94 @@ impl Vm {
                 };
                 Ok(Outcome::ReturnInt(path.cmp(&other_path) as i32))
             }
+            "isAbsolute" => {
+                bool_out(p.is_absolute())
+            }
+            "listFiles" => match std::fs::read_dir(p) {
+                Ok(rd) => {
+                    let mut files: Vec<String> = rd
+                        .filter_map(|e| e.ok())
+                        .map(|e| e.path().to_string_lossy().into_owned())
+                        .collect();
+                    files.sort();
+                    let h = self.alloc_array("[Ljava/io/File;", files.len())?;
+                    for (i, fpath) in files.iter().enumerate() {
+                        let fh = self.make_file(fpath);
+                        self.array_set(h, i as i32, fh as u64, pc)?;
+                    }
+                    Ok(Outcome::ReturnObject(h))
+                }
+                Err(_) => Ok(Outcome::ReturnObject(0)),
+            },
+            "renameTo" => {
+                let other_h = args.get(1).copied().unwrap_or(0);
+                let other_path = match self.object(other_h).map(|o| &o.kind) {
+                    Some(ObjectKind::RustFilePath(q)) => q.clone(),
+                    _ => String::new(),
+                };
+                let ok = if other_path.is_empty() { false } else {
+                    std::fs::rename(p, std::path::Path::new(&other_path)).is_ok()
+                };
+                bool_out(ok)
+            }
+            "getCanonicalPath" => {
+                let canon = std::fs::canonicalize(p)
+                    .map(|c| c.to_string_lossy().into_owned())
+                    .unwrap_or(path.clone());
+                let h = self.alloc_string(&canon);
+                Ok(Outcome::ReturnObject(h))
+            }
+            "deleteOnExit" => {
+                Ok(Outcome::ReturnVoid)
+            }
+            "setWritable" => {
+                let writable = args.get(1).copied().unwrap_or(0) != 0;
+                let ok = match std::fs::metadata(p) {
+                    Ok(m) => {
+                        use std::os::unix::fs::PermissionsExt;
+                        let mut perms = m.permissions();
+                        let mode = perms.mode();
+                        let new_mode = if writable { mode | 0o200 } else { mode & !0o200 };
+                        perms.set_mode(new_mode);
+                        std::fs::set_permissions(p, perms).is_ok()
+                    }
+                    Err(_) => false,
+                };
+                bool_out(ok)
+            }
+            "setReadable" => {
+                let readable = args.get(1).copied().unwrap_or(0) != 0;
+                let ok = match std::fs::metadata(p) {
+                    Ok(m) => {
+                        use std::os::unix::fs::PermissionsExt;
+                        let mut perms = m.permissions();
+                        let mode = perms.mode();
+                        let new_mode = if readable { mode | 0o400 } else { mode & !0o400 };
+                        perms.set_mode(new_mode);
+                        std::fs::set_permissions(p, perms).is_ok()
+                    }
+                    Err(_) => false,
+                };
+                bool_out(ok)
+            }
+            "setExecutable" => {
+                let executable = args.get(1).copied().unwrap_or(0) != 0;
+                let ok = match std::fs::metadata(p) {
+                    Ok(m) => {
+                        use std::os::unix::fs::PermissionsExt;
+                        let mut perms = m.permissions();
+                        let mode = perms.mode();
+                        let new_mode = if executable { mode | 0o100 } else { mode & !0o100 };
+                        perms.set_mode(new_mode);
+                        std::fs::set_permissions(p, perms).is_ok()
+                    }
+                    Err(_) => false,
+                };
+                bool_out(ok)
+            }
+            "getFreeSpace" | "getTotalSpace" | "getUsableSpace" => {
+                Ok(Outcome::ReturnWide(0))
+            }
             _ => Err(VmError::NoSuchMethod(format!("File.{name}"))),
         }
     }
