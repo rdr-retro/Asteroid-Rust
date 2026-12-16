@@ -32369,3 +32369,108 @@ impl Vm {
         Ok(Outcome::ReturnInt(0))
     }
 }
+
+/// `java.util.ArrayDeque` native implementations.
+/// ArrayDeque is a resizable-array deque used internally by the framework
+/// (MessageQueue, Handler, etc.). Elements are stored in a RustVec inside
+/// the object via `al_elems_mut`, following the same pattern as LinkedList.
+impl Vm {
+    pub(super) fn native_array_deque_fn(
+        &mut self,
+        args: &[u32],
+        name: &str,
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        let value = args.get(1).copied().unwrap_or(0);
+        match name {
+            "addFirst" | "push" => {
+                self.al_elems_mut(receiver, pc)?.insert(0, value);
+                Ok(Outcome::ReturnVoid)
+            }
+            "addLast" => {
+                self.al_elems_mut(receiver, pc)?.push(value);
+                Ok(Outcome::ReturnVoid)
+            }
+            "offerFirst" => {
+                self.al_elems_mut(receiver, pc)?.insert(0, value);
+                Ok(Outcome::ReturnInt(1))
+            }
+            "offerLast" | "offer" => {
+                self.al_elems_mut(receiver, pc)?.push(value);
+                Ok(Outcome::ReturnInt(1))
+            }
+            "getFirst" => {
+                let elems = self.al_elems_mut(receiver, pc)?;
+                match elems.first() {
+                    Some(v) => Ok(Outcome::ReturnObject(*v)),
+                    None => Err(VmError::NoSuchElement),
+                }
+            }
+            "getLast" => {
+                let elems = self.al_elems_mut(receiver, pc)?;
+                match elems.last() {
+                    Some(v) => Ok(Outcome::ReturnObject(*v)),
+                    None => Err(VmError::NoSuchElement),
+                }
+            }
+            "removeFirst" | "remove" | "pop" => {
+                let elems = self.al_elems_mut(receiver, pc)?;
+                if elems.is_empty() {
+                    Err(VmError::NoSuchElement)
+                } else {
+                    Ok(Outcome::ReturnObject(elems.remove(0)))
+                }
+            }
+            "removeLast" => {
+                let elems = self.al_elems_mut(receiver, pc)?;
+                match elems.pop() {
+                    Some(v) => Ok(Outcome::ReturnObject(v)),
+                    None => Err(VmError::NoSuchElement),
+                }
+            }
+            "peekFirst" => {
+                let elems = self.al_elems_mut(receiver, pc)?;
+                Ok(Outcome::ReturnObject(elems.first().copied().unwrap_or(0)))
+            }
+            "peekLast" => {
+                let elems = self.al_elems_mut(receiver, pc)?;
+                Ok(Outcome::ReturnObject(elems.last().copied().unwrap_or(0)))
+            }
+            "pollFirst" | "poll" => {
+                let elems = self.al_elems_mut(receiver, pc)?;
+                Ok(Outcome::ReturnObject(
+                    if elems.is_empty() { 0 } else { elems.remove(0) },
+                ))
+            }
+            "pollLast" => {
+                let elems = self.al_elems_mut(receiver, pc)?;
+                Ok(Outcome::ReturnObject(elems.pop().unwrap_or(0)))
+            }
+            "element" => {
+                let elems = self.al_elems_mut(receiver, pc)?;
+                match elems.first() {
+                    Some(v) => Ok(Outcome::ReturnObject(*v)),
+                    None => Err(VmError::NoSuchElement),
+                }
+            }
+            "size" => {
+                let elems = self.al_elems_mut(receiver, pc)?;
+                Ok(Outcome::ReturnInt(elems.len() as i32))
+            }
+            "isEmpty" => {
+                let elems = self.al_elems_mut(receiver, pc)?;
+                Ok(Outcome::ReturnInt(if elems.is_empty() { 1 } else { 0 }))
+            }
+            "clear" => {
+                self.al_elems_mut(receiver, pc)?.clear();
+                Ok(Outcome::ReturnVoid)
+            }
+            "contains" => {
+                let elems = self.al_elems_mut(receiver, pc)?;
+                Ok(Outcome::ReturnInt(if elems.contains(&value) { 1 } else { 0 }))
+            }
+            _ => Err(VmError::NoSuchMethod(format!("ArrayDeque.{name}"))),
+        }
+    }
+}

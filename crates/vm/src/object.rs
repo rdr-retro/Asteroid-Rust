@@ -1154,6 +1154,7 @@ pub enum NativeFn {
     ThreadGroupEnumerate,
     ThreadGroupDestroy,
     ThreadGroupIsDestroyed,
+    ArrayDequeFn,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

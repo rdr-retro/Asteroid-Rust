@@ -2043,6 +2043,9 @@ impl Vm {
             MethodKind::Native(NativeFn::ThreadGroupIsDestroyed) => {
                 self.native_thread_group_is_destroyed(args, pc)
             }
+            MethodKind::Native(NativeFn::ArrayDequeFn) => {
+                self.native_array_deque_fn(args, &method.name, pc)
+            }
             MethodKind::Native(NativeFn::ThreadInit) => self.native_thread_init(args, pc),
             MethodKind::Native(NativeFn::ThreadFn) => {
                 self.native_thread_fn(args, &method.name, pc)
