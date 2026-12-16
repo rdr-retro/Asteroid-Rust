@@ -32700,4 +32700,72 @@ impl Vm {
         let h = *args.first().unwrap_or(&0);
         Ok(Outcome::ReturnInt(if h == 0 { 0 } else { 1 }))
     }
+
+    /// `java.util.Objects.equals(Object, Object)` — null-safe; delegates
+    /// non-null comparison to `Object.equals` (identity in phase 1).
+    pub(super) fn native_objects_equals_fn(
+        &mut self,
+        args: &[u32],
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let a = *args.first().unwrap_or(&0);
+        let b = args.get(1).copied().unwrap_or(0);
+        if a == 0 && b == 0 {
+            Ok(Outcome::ReturnInt(1))
+        } else if a == 0 || b == 0 {
+            Ok(Outcome::ReturnInt(0))
+        } else {
+            self.native_object_equals(&[a, b], pc)
+        }
+    }
+
+    /// `java.util.Objects.hashCode(Object)` — 0 for null, else the object's
+    /// hash (identity in phase 1, consistent with `Object.hashCode`).
+    pub(super) fn native_objects_hash_code_fn(
+        &mut self,
+        args: &[u32],
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let a = *args.first().unwrap_or(&0);
+        if a == 0 {
+            Ok(Outcome::ReturnInt(0))
+        } else {
+            self.native_object_hash_code(&[a], pc)
+        }
+    }
+
+    /// `java.util.Objects.toString(Object)` — "null" for null, else the
+    /// object's string representation.
+    pub(super) fn native_objects_to_string_fn(
+        &mut self,
+        args: &[u32],
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let a = *args.first().unwrap_or(&0);
+        if a == 0 {
+            Ok(Outcome::ReturnObject(self.alloc_string("null")))
+        } else {
+            self.native_object_to_string(&[a], pc)
+        }
+    }
+
+    /// `java.util.Objects.toString(Object, String)` — null falls back to the
+    /// default (or "null" when the default is null too).
+    pub(super) fn native_objects_to_string_default_fn(
+        &mut self,
+        args: &[u32],
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let a = *args.first().unwrap_or(&0);
+        if a == 0 {
+            let d = args.get(1).copied().unwrap_or(0);
+            if d == 0 {
+                Ok(Outcome::ReturnObject(self.alloc_string("null")))
+            } else {
+                Ok(Outcome::ReturnObject(d))
+            }
+        } else {
+            self.native_object_to_string(&[a], pc)
+        }
+    }
 }

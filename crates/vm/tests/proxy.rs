@@ -274,3 +274,51 @@ fn objects_is_null_non_null() {
     let non_null_null = vm.call_static_sig("Ljava/util/Objects;", "nonNull", "(Ljava/lang/Object;)Z", &[0]).unwrap();
     assert_eq!(non_null_null, Outcome::ReturnInt(0));
 }
+
+#[test]
+fn objects_equals_null_safe() {
+    let mut vm = Vm::empty();
+    let a = vm.alloc_object("Ljava/lang/Object;").unwrap();
+    let b = vm.alloc_object("Ljava/lang/Object;").unwrap();
+    let eq = |vm: &mut Vm, x: u32, y: u32| {
+        vm.call_static_sig("Ljava/util/Objects;", "equals", "(Ljava/lang/Object;Ljava/lang/Object;)Z", &[x, y])
+            .unwrap()
+    };
+    assert_eq!(eq(&mut vm, 0, 0), Outcome::ReturnInt(1));
+    assert_eq!(eq(&mut vm, 0, a), Outcome::ReturnInt(0));
+    assert_eq!(eq(&mut vm, a, a), Outcome::ReturnInt(1));
+    assert_eq!(eq(&mut vm, a, b), Outcome::ReturnInt(0));
+}
+
+#[test]
+fn objects_hash_code() {
+    let mut vm = Vm::empty();
+    let a = vm.alloc_object("Ljava/lang/Object;").unwrap();
+    assert_eq!(
+        vm.call_static_sig("Ljava/util/Objects;", "hashCode", "(Ljava/lang/Object;)I", &[0]).unwrap(),
+        Outcome::ReturnInt(0)
+    );
+    assert_eq!(
+        vm.call_static_sig("Ljava/util/Objects;", "hashCode", "(Ljava/lang/Object;)I", &[a]).unwrap(),
+        Outcome::ReturnInt(a as i32)
+    );
+}
+
+#[test]
+fn objects_to_string() {
+    let mut vm = Vm::empty();
+    let a = vm.alloc_object("Ljava/lang/Object;").unwrap();
+    let def = vm.alloc_string("default");
+    let as_str = |vm: &mut Vm, out: Outcome| -> String {
+        match out {
+            Outcome::ReturnObject(h) => vm.string_value(h).unwrap().to_string(),
+            other => panic!("expected string, got {other:?}"),
+        }
+    };
+    let o1 = vm.call_static_sig("Ljava/util/Objects;", "toString", "(Ljava/lang/Object;)Ljava/lang/String;", &[0]).unwrap();
+    assert_eq!(as_str(&mut vm, o1), "null");
+    let o2 = vm.call_static_sig("Ljava/util/Objects;", "toString", "(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;", &[0, def]).unwrap();
+    assert_eq!(as_str(&mut vm, o2), "default");
+    let o3 = vm.call_static_sig("Ljava/util/Objects;", "toString", "(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;", &[a, def]).unwrap();
+    assert_ne!(as_str(&mut vm, o3), "default");
+}

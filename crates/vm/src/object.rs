@@ -1173,6 +1173,10 @@ pub enum NativeFn {
     ObjectsRequireNonNullMsgFn,
     ObjectsIsNullFn,
     ObjectsNonNullFn,
+    ObjectsEqualsFn,
+    ObjectsHashCodeFn,
+    ObjectsToStringFn,
+    ObjectsToStringDefaultFn,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

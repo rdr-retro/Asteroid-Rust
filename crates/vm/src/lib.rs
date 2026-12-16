@@ -2094,6 +2094,18 @@ impl Vm {
             MethodKind::Native(NativeFn::ObjectsNonNullFn) => {
                 self.native_objects_non_null_fn(args, pc)
             }
+            MethodKind::Native(NativeFn::ObjectsEqualsFn) => {
+                self.native_objects_equals_fn(args, pc)
+            }
+            MethodKind::Native(NativeFn::ObjectsHashCodeFn) => {
+                self.native_objects_hash_code_fn(args, pc)
+            }
+            MethodKind::Native(NativeFn::ObjectsToStringFn) => {
+                self.native_objects_to_string_fn(args, pc)
+            }
+            MethodKind::Native(NativeFn::ObjectsToStringDefaultFn) => {
+                self.native_objects_to_string_default_fn(args, pc)
+            }
             MethodKind::Native(NativeFn::ThreadInit) => self.native_thread_init(args, pc),
             MethodKind::Native(NativeFn::ThreadFn) => {
                 self.native_thread_fn(args, &method.name, pc)

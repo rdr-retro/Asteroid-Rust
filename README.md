@@ -496,7 +496,8 @@ referents collectable),
    phase-1 stubs,
    `java.util.ServiceLoader` with `load`/`iterator` phase-1 stubs,
    `java.util.Objects` with real `requireNonNull` (throws `NullPointerException`
-   on null, returns the argument)/`isNull`/`nonNull`,
+   on null, returns the argument)/`isNull`/`nonNull`/`equals`/`hashCode`/
+   `toString` (null-safe, delegating to `Object`),
    `java.lang` interfaces: Runnable, Cloneable, Serializable, Comparable,
    CharSequence, Appendable, Readable registered with abstract methods,
    `java.lang` inner/derived classes: InheritableThreadLocal (extends
