@@ -12966,6 +12966,40 @@ impl Vm {
         pc: usize,
     ) -> Result<Outcome, VmError> {
         let arr = args.first().copied().unwrap_or(0);
+        if arr == 0 {
+            return Err(VmError::NullPointer { pc });
+        }
+        // Range fill: ([IIII)V, ([JJII)V, ([FFII)V, ([DDII)V,
+        // ([Ljava/lang/Object;IILjava/lang/Object;)V
+        let range = matches!(
+            sig,
+            "([IIII)V"
+                | "([JJII)V"
+                | "([FFII)V"
+                | "([DDII)V"
+                | "([Ljava/lang/Object;IILjava/lang/Object;)V"
+        );
+        if range {
+            let from = args.get(1).copied().unwrap_or(0) as i32;
+            let to = args.get(2).copied().unwrap_or(0) as i32;
+            let len = self.array_len_checked(arr, pc)? as i32;
+            if from < 0 || to > len || from > to {
+                return Err(VmError::ArrayIndexOutOfBounds {
+                    index: from.clamp(0, len.max(0)),
+                    len: len.max(0) as usize,
+                    pc,
+                });
+            }
+            let value: u64 = if sig.starts_with("([JJ") || sig.starts_with("([DD") {
+                wide_arg(args, 3) as u64
+            } else {
+                args.get(3).copied().unwrap_or(0) as u64
+            };
+            for i in from..to {
+                self.array_set(arr, i, value, pc)?;
+            }
+            return Ok(Outcome::ReturnVoid);
+        }
         let len = self.array_len_checked(arr, pc)?;
         let value: u64 = if sig.starts_with("([JJ") || sig.starts_with("([DD") {
             wide_arg(args, 1) as u64
@@ -18491,6 +18525,44 @@ impl Vm {
             "([Z)V" => elems.sort_by_key(|v| *v != 0),
             "([F)V" => elems.sort_by_key(|v| java_key(f32::from_bits(*v as u32) as f64)),
             "([D)V" => elems.sort_by_key(|v| java_key(f64::from_bits(*v))),
+            "([Ljava/lang/Object;Ljava/util/Comparator;)V" => {
+                let cmp = args.get(1).copied().unwrap_or(0);
+                if cmp == 0 {
+                    return Err(VmError::NullPointer { pc });
+                }
+                let mut handles: Vec<u32> = elems.iter().map(|v| *v as u32).collect();
+                if handles.contains(&0) {
+                    return Err(VmError::NullPointer { pc });
+                }
+                let mut cmp_err: Option<VmError> = None;
+                handles.sort_by(|a, b| {
+                    if cmp_err.is_some() {
+                        return std::cmp::Ordering::Equal;
+                    }
+                    match self.call_instance(
+                        cmp,
+                        "compare",
+                        "(Ljava/lang/Object;Ljava/lang/Object;)I",
+                        &[cmp, *a, *b],
+                    ) {
+                        Ok(Outcome::ReturnInt(v)) => v.cmp(&0),
+                        Ok(_) => {
+                            cmp_err = Some(VmError::NoSuchMethod(
+                                "Comparator.compare must return I".into(),
+                            ));
+                            std::cmp::Ordering::Equal
+                        }
+                        Err(e) => {
+                            cmp_err = Some(e);
+                            std::cmp::Ordering::Equal
+                        }
+                    }
+                });
+                if let Some(e) = cmp_err {
+                    return Err(e);
+                }
+                elems = handles.iter().map(|h| *h as u64).collect();
+            }
             "([Ljava/lang/Object;)V" => {
                 let mut handles: Vec<u32> = elems.iter().map(|v| *v as u32).collect();
                 if handles.contains(&0) {
@@ -18874,10 +18946,124 @@ impl Vm {
         Ok(Outcome::ReturnInt(cmp))
     }
 
-    pub(super) fn native_arrays_hash_code(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
+    pub(super) fn native_arrays_mismatch(
+        &mut self,
+        args: &[u32],
+        sig: &str,
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let a = args.first().copied().unwrap_or(0);
+        let b = args.get(1).copied().unwrap_or(0);
+        if a == 0 || b == 0 {
+            return Err(VmError::NullPointer { pc });
+        }
+        let ea = self.array_elems_snapshot(a, pc)?;
+        let eb = self.array_elems_snapshot(b, pc)?;
+        let min = ea.len().min(eb.len());
+        let is_obj = sig.starts_with("([Ljava/lang/Object;");
+        for i in 0..min {
+            let (x, y) = (ea[i], eb[i]);
+            let eq = if is_obj {
+                if x == 0 || y == 0 {
+                    x == y
+                } else {
+                    self.key_equals(x as u32, y as u32)
+                }
+            } else {
+                x == y
+            };
+            if !eq {
+                return Ok(Outcome::ReturnInt(i as i32));
+            }
+        }
+        if ea.len() == eb.len() {
+            return Ok(Outcome::ReturnInt(-1));
+        }
+        Ok(Outcome::ReturnInt(-(min as i32) - 1))
+    }
+
+    pub(super) fn native_arrays_hash_code(
+        &mut self,
+        args: &[u32],
+        sig: &str,
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
         let arr = args.first().copied().unwrap_or(0);
-        if arr == 0 { return Ok(Outcome::ReturnInt(0)); }
+        if arr == 0 {
+            return Ok(Outcome::ReturnInt(0));
+        }
         let elems = self.array_elems_snapshot(arr, pc)?;
+        // Primitive arrays: fold the element's own hash (no boxing).
+        let prim: Option<i32> = match sig {
+            "([I)I" => {
+                let mut h: i32 = 1;
+                for v in &elems {
+                    h = h.wrapping_mul(31).wrapping_add(*v as i32);
+                }
+                Some(h)
+            }
+            "([J)J" => {
+                let mut h: i32 = 1;
+                for v in &elems {
+                    let v = *v as i64;
+                    h = h
+                        .wrapping_mul(31)
+                        .wrapping_add((v as u32 ^ (v >> 32) as u32) as i32);
+                }
+                Some(h)
+            }
+            "([B)B" => {
+                let mut h: i32 = 1;
+                for v in &elems {
+                    h = h.wrapping_mul(31).wrapping_add(*v as i8 as i32);
+                }
+                Some(h)
+            }
+            "([S)S" => {
+                let mut h: i32 = 1;
+                for v in &elems {
+                    h = h.wrapping_mul(31).wrapping_add(*v as i16 as i32);
+                }
+                Some(h)
+            }
+            "([C)C" => {
+                let mut h: i32 = 1;
+                for v in &elems {
+                    h = h.wrapping_mul(31).wrapping_add(*v as u16 as i32);
+                }
+                Some(h)
+            }
+            "([Z)Z" => {
+                let mut h: i32 = 1;
+                for v in &elems {
+                    h = h
+                        .wrapping_mul(31)
+                        .wrapping_add(if *v != 0 { 1231 } else { 1237 });
+                }
+                Some(h)
+            }
+            "([F)F" => {
+                let mut h: i32 = 1;
+                for v in &elems {
+                    h = h.wrapping_mul(31).wrapping_add(*v as u32 as i32);
+                }
+                Some(h)
+            }
+            "([D)D" => {
+                let mut h: i32 = 1;
+                for v in &elems {
+                    let v = *v;
+                    h = h
+                        .wrapping_mul(31)
+                        .wrapping_add(((v >> 32) ^ v) as u32 as i32);
+                }
+                Some(h)
+            }
+            _ => None,
+        };
+        if let Some(h) = prim {
+            return Ok(Outcome::ReturnInt(h));
+        }
         let mut h: i32 = 1;
         for v in elems {
             let eh = if v == 0 { 0 } else { self.java_hash_code_of(v as u32, pc) };
@@ -18951,7 +19137,13 @@ impl Vm {
                 "([F)Ljava/lang/String;" => java_f32_to_string(f32::from_bits(*v as u32)),
                 "([D)Ljava/lang/String;" => java_f64_to_string(f64::from_bits(*v)),
                 "([Z)Ljava/lang/String;" => (*v != 0).to_string(),
-                _ => self.object_repr(*v as u32),
+                _ => {
+                    if *v == 0 {
+                        "null".to_string()
+                    } else {
+                        self.object_repr(*v as u32)
+                    }
+                }
             })
             .collect();
         let text = format!("[{}]", parts.join(", "));

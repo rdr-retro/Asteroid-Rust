@@ -931,3 +931,132 @@ fn collections_list_ops() {
     coll_static(&mut vm, "copy", "(Ljava/util/List;Ljava/util/List;)V", &[dst, target]);
     assert_eq!(list_str(&mut vm, dst), "[2, 3, 0]");
 }
+
+#[test]
+fn arrays_fill_range() {
+    let mut vm = Vm::empty();
+    let a = vm.alloc_array("[I", 5).unwrap();
+    // fill [1,4) with 7
+    vm.call_static_sig("Ljava/util/Arrays;", "fill", "([IIII)V", &[a, 1, 4, 7])
+        .unwrap();
+    assert_eq!(arr_to_str(&mut vm, "[I", a), "[0, 7, 7, 7, 0]");
+    // long range fill with wide value
+    let la = vm.alloc_array("[J", 4).unwrap();
+    vm.call_static_sig("Ljava/util/Arrays;", "fill", "([JJII)V", &[la, 0, 3, 42])
+        .unwrap();
+    assert_eq!(arr_to_str(&mut vm, "[J", la), "[42, 42, 42, 0]");
+    // Object range fill
+    let oa = vm.alloc_array("[Ljava/lang/Object;", 3).unwrap();
+    let q = vm.alloc_string("q");
+    vm.call_static_sig(
+        "Ljava/util/Arrays;",
+        "fill",
+        "([Ljava/lang/Object;IILjava/lang/Object;)V",
+        &[oa, 1, 3, q],
+    )
+    .unwrap();
+    assert_eq!(arr_to_str(&mut vm, "[Ljava/lang/Object;", oa), "[null, q, q]");
+}
+
+#[test]
+fn arrays_sort_comparator() {
+    let mut vm = Vm::empty();
+    let arr = obj_array(&mut vm, &["a", "c", "b", "a"]);
+    let cmp = match vm
+        .call_static_sig("Ljava/util/Collections;", "reverseOrder", "()Ljava/util/Comparator;", &[])
+        .unwrap()
+    {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("{other:?}"),
+    };
+    vm.call_static_sig(
+        "Ljava/util/Arrays;",
+        "sort",
+        "([Ljava/lang/Object;Ljava/util/Comparator;)V",
+        &[arr, cmp],
+    )
+    .unwrap();
+    assert_eq!(arr_to_str(&mut vm, "[Ljava/lang/Object;", arr), "[c, b, a, a]");
+}
+
+#[test]
+fn arrays_mismatch() {
+    let mut vm = Vm::empty();
+    let mk = |vm: &mut Vm, vals: &[i64]| -> u32 {
+        let h = vm.alloc_array("[I", vals.len()).unwrap();
+        for (i, v) in vals.iter().enumerate() {
+            vm.array_set_at(h, i, *v as u64).unwrap();
+        }
+        h
+    };
+    let mis = |vm: &mut Vm, a: u32, b: u32| -> i32 {
+        match vm
+            .call_static_sig("Ljava/util/Arrays;", "mismatch", "([I[I)I", &[a, b])
+            .unwrap()
+        {
+            Outcome::ReturnInt(v) => v,
+            other => panic!("mismatch: {other:?}"),
+        }
+    };
+    let a3 = mk(&mut vm, &[1, 2, 3]);
+    let b3 = mk(&mut vm, &[1, 2, 3]);
+    let a1 = mk(&mut vm, &[1, 2, 3]);
+    let b9 = mk(&mut vm, &[1, 9, 3]);
+    let ap = mk(&mut vm, &[1, 2]);
+    let bp = mk(&mut vm, &[1, 2, 3]);
+    assert_eq!(mis(&mut vm, a1, b9), 1);
+    assert_eq!(mis(&mut vm, a3, b3), -1);
+    // prefix: shorter is prefix -> -min-1
+    assert_eq!(mis(&mut vm, ap, bp), -3);
+    // Object mismatch
+    let o1 = obj_array(&mut vm, &["x", "y"]);
+    let o2 = obj_array(&mut vm, &["x", "z"]);
+    let om = match vm
+        .call_static_sig(
+            "Ljava/util/Arrays;",
+            "mismatch",
+            "([Ljava/lang/Object;[Ljava/lang/Object;)I",
+            &[o1, o2],
+        )
+        .unwrap()
+    {
+        Outcome::ReturnInt(v) => v,
+        other => panic!("omismatch: {other:?}"),
+    };
+    assert_eq!(om, 1);
+}
+
+#[test]
+fn arrays_hash_code_primitives() {
+    let mut vm = Vm::empty();
+    let a = vm.alloc_array("[I", 3).unwrap();
+    for (i, v) in [1i64, 2, 3].iter().enumerate() {
+        vm.array_set_at(a, i, *v as u64).unwrap();
+    }
+    let hc = |vm: &mut Vm, h: u32| -> i32 {
+        match vm
+            .call_static_sig("Ljava/util/Arrays;", "hashCode", "([I)I", &[h])
+            .unwrap()
+        {
+            Outcome::ReturnInt(v) => v,
+            other => panic!("hashCode: {other:?}"),
+        }
+    };
+    // 1, 31*1+1=32, 32*31+2=994, 994*31+3=30817
+    assert_eq!(hc(&mut vm, a), 30817);
+    // double hashCode: high32 ^ low32 folded
+    let d = vm.alloc_array("[D", 1).unwrap();
+    vm.array_set_at(d, 0, 1.5f64.to_bits() as u64).unwrap();
+    let hcd = |vm: &mut Vm, h: u32| -> i32 {
+        match vm
+            .call_static_sig("Ljava/util/Arrays;", "hashCode", "([D)D", &[h])
+            .unwrap()
+        {
+            Outcome::ReturnInt(v) => v,
+            other => panic!("hashCode D: {other:?}"),
+        }
+    };
+    let bits = 1.5f64.to_bits();
+    let expected = 1i32.wrapping_mul(31).wrapping_add(((bits >> 32) ^ bits) as u32 as i32);
+    assert_eq!(hcd(&mut vm, d), expected);
+}

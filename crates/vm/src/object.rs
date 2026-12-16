@@ -1035,6 +1035,7 @@ pub enum NativeFn {
     ArraysCopyOfRange,
     ArraysDeepEquals,
     ArraysCompare,
+    ArraysMismatch,
     ArraysListGet,
     ArraysListSet,
     ArraysListContains,

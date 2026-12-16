@@ -1647,10 +1647,11 @@ impl Vm {
             MethodKind::Native(NativeFn::ArraysCopyOfRange) => self.native_arrays_copy_of_range(args, sig, pc),
             MethodKind::Native(NativeFn::ArraysDeepEquals) => self.native_arrays_deep_equals(args, sig, pc),
             MethodKind::Native(NativeFn::ArraysCompare) => self.native_arrays_compare(args, sig, pc),
+            MethodKind::Native(NativeFn::ArraysMismatch) => self.native_arrays_mismatch(args, sig, pc),
             MethodKind::Native(NativeFn::ArraysToString) => {
                 self.native_arrays_to_string(args, sig, pc)
             }
-            MethodKind::Native(NativeFn::ArraysHashCode) => self.native_arrays_hash_code(args, pc),
+            MethodKind::Native(NativeFn::ArraysHashCode) => self.native_arrays_hash_code(args, sig, pc),
             MethodKind::Native(NativeFn::ArraysDeepToString) => self.native_arrays_deep_to_string(args, pc),
             MethodKind::Native(NativeFn::BoxedCompareTo) => {
                 self.native_boxed_compare_to(args, pc)
