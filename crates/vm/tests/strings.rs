@@ -281,3 +281,18 @@ fn string_replace_char_and_charsequence() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn string_builder_append_boolean() {
+    let (_dex, mut vm) = load();
+    let sb = vm.alloc_object("Ljava/lang/StringBuilder;").unwrap();
+    vm.call_instance(sb, "<init>", "()V", &[sb]).unwrap();
+    vm.call_instance(sb, "append", "(Z)Ljava/lang/StringBuilder;", &[sb, 1]).unwrap();
+    let dash = vm.alloc_string("-");
+    vm.call_instance(sb, "append", "(Ljava/lang/String;)Ljava/lang/StringBuilder;", &[sb, dash]).unwrap();
+    vm.call_instance(sb, "append", "(Z)Ljava/lang/StringBuilder;", &[sb, 0]).unwrap();
+    match vm.call_instance(sb, "toString", "()Ljava/lang/String;", &[sb]).unwrap() {
+        Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some("true-false")),
+        other => panic!("{other:?}"),
+    }
+}

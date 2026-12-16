@@ -13740,6 +13740,17 @@ impl Vm {
         Ok(Outcome::ReturnObject(receiver))
     }
 
+    pub(super) fn native_string_builder_append_bool(
+        &mut self,
+        args: &[u32],
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        let v = args.get(1).copied().unwrap_or(0) != 0;
+        self.sb_push(receiver, if v { "true" } else { "false" }, pc)?;
+        Ok(Outcome::ReturnObject(receiver))
+    }
+
     pub(super) fn native_string_builder_append_object(
         &mut self,
         args: &[u32],

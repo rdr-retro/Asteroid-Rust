@@ -852,6 +852,7 @@ pub enum NativeFn {
     StringBuilderAppend,
     StringBuilderAppendChar,
     StringBuilderAppendInt,
+    StringBuilderAppendBool,
     StringBuilderAppendObject,
     StringBuilderToString,
     ObjectInit,

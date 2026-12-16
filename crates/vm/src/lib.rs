@@ -1377,6 +1377,9 @@ impl Vm {
             MethodKind::Native(NativeFn::StringBuilderAppendInt) => {
                 self.native_string_builder_append_int(args, pc)
             }
+            MethodKind::Native(NativeFn::StringBuilderAppendBool) => {
+                self.native_string_builder_append_bool(args, pc)
+            }
             MethodKind::Native(NativeFn::StringBuilderAppendObject) => {
                 self.native_string_builder_append_object(args, pc)
             }
