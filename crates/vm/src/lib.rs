@@ -1519,6 +1519,9 @@ impl Vm {
                 self.native_short_value_of_string(args, pc)
             }
             MethodKind::Native(NativeFn::ShortDecode) => self.native_short_decode(args, pc),
+            MethodKind::Native(NativeFn::NumberValue) => {
+                self.native_number_value(args, sig, pc)
+            }
             MethodKind::Native(NativeFn::BoxedInit) => self.native_boxed_init(args, sig, pc),
             MethodKind::Native(NativeFn::BoxedInstanceToString) => {
                 self.native_boxed_instance_to_string(args, pc)

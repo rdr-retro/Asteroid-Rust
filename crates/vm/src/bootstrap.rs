@@ -304,6 +304,11 @@ impl Vm {
                     type_desc: "I".into(),
                     access_flags: 0x0019,
                 },
+                FieldInfo {
+                    name: "TYPE".into(),
+                    type_desc: "Ljava/lang/Class;".into(),
+                    access_flags: 0x0019,
+                },
             ],
             instance_fields: vec![FieldInfo {
                 name: "value".into(),
@@ -350,13 +355,25 @@ impl Vm {
                 value,
             );
         }
+        let char_type = self.push_object(Object {
+            class: "Ljava/lang/Class;".into(),
+            fields: HashMap::new(),
+            kind: ObjectKind::ClassObject("C".into()),
+            marked: false,
+        });
+        self.class_objects.insert("C".to_string(), char_type);
+        self.statics.insert(
+            ("Ljava/lang/Character;".to_string(), "TYPE".to_string(), "Ljava/lang/Class;".to_string()),
+            char_type,
+        );
         self.classes.insert("Ljava/lang/Integer;".into(), ClassInfo {
             descriptor: "Ljava/lang/Integer;".into(),
-            superclass: Some("Ljava/lang/Object;".into()),
+            superclass: Some("Ljava/lang/Number;".into()),
             static_fields: vec![
                 FieldInfo { name: "MAX_VALUE".into(), type_desc: "I".into(), access_flags: 0x19 },
                 FieldInfo { name: "MIN_VALUE".into(), type_desc: "I".into(), access_flags: 0x19 },
                 FieldInfo { name: "SIZE".into(), type_desc: "I".into(), access_flags: 0x19 },
+                FieldInfo { name: "TYPE".into(), type_desc: "Ljava/lang/Class;".into(), access_flags: 0x19 },
             ],
             instance_fields: Vec::new(),
             methods: vec![
@@ -367,6 +384,11 @@ impl Vm {
                 native_method("toBinaryString", "(I)Ljava/lang/String;", NativeFn::RadixToString),
                 native_method("valueOf", "(I)Ljava/lang/Integer;", NativeFn::IntegerValueOf),
                 native_method("intValue", "()I", NativeFn::IntegerIntValue),
+                native_method("byteValue", "()B", NativeFn::NumberValue),
+                native_method("shortValue", "()S", NativeFn::NumberValue),
+                native_method("longValue", "()J", NativeFn::NumberValue),
+                native_method("floatValue", "()F", NativeFn::NumberValue),
+                native_method("doubleValue", "()D", NativeFn::NumberValue),
                 native_method("<init>", "(I)V", NativeFn::BoxedInit),
                 native_method("parseInt", "(Ljava/lang/String;)I", NativeFn::IntegerParseInt),
                 native_method("valueOf", "(Ljava/lang/String;)Ljava/lang/Integer;", NativeFn::IntegerValueOfString),
@@ -393,13 +415,25 @@ impl Vm {
                 value,
             );
         }
+        let int_type = self.push_object(Object {
+            class: "Ljava/lang/Class;".into(),
+            fields: HashMap::new(),
+            kind: ObjectKind::ClassObject("I".into()),
+            marked: false,
+        });
+        self.class_objects.insert("I".to_string(), int_type);
+        self.statics.insert(
+            ("Ljava/lang/Integer;".to_string(), "TYPE".to_string(), "Ljava/lang/Class;".to_string()),
+            int_type,
+        );
         self.classes.insert("Ljava/lang/Long;".into(), ClassInfo {
             descriptor: "Ljava/lang/Long;".into(),
-            superclass: Some("Ljava/lang/Object;".into()),
+            superclass: Some("Ljava/lang/Number;".into()),
             static_fields: vec![
                 FieldInfo { name: "MAX_VALUE".into(), type_desc: "J".into(), access_flags: 0x19 },
                 FieldInfo { name: "MIN_VALUE".into(), type_desc: "J".into(), access_flags: 0x19 },
                 FieldInfo { name: "SIZE".into(), type_desc: "I".into(), access_flags: 0x19 },
+                FieldInfo { name: "TYPE".into(), type_desc: "Ljava/lang/Class;".into(), access_flags: 0x19 },
             ],
             instance_fields: Vec::new(),
             methods: vec![
@@ -410,6 +444,11 @@ impl Vm {
                 native_method("toBinaryString", "(J)Ljava/lang/String;", NativeFn::RadixToString),
                 native_method("valueOf", "(J)Ljava/lang/Long;", NativeFn::LongValueOf),
                 native_method("longValue", "()J", NativeFn::LongLongValue),
+                native_method("byteValue", "()B", NativeFn::NumberValue),
+                native_method("shortValue", "()S", NativeFn::NumberValue),
+                native_method("intValue", "()I", NativeFn::NumberValue),
+                native_method("floatValue", "()F", NativeFn::NumberValue),
+                native_method("doubleValue", "()D", NativeFn::NumberValue),
                 native_method("<init>", "(J)V", NativeFn::BoxedInit),
                 native_method("parseLong", "(Ljava/lang/String;)J", NativeFn::LongParseLong),
                 native_method("valueOf", "(Ljava/lang/String;)Ljava/lang/Long;", NativeFn::LongValueOfString),
@@ -442,10 +481,23 @@ impl Vm {
             ("Ljava/lang/Long;".to_string(), "SIZE".to_string(), "I".to_string()),
             64,
         );
+        let long_type = self.push_object(Object {
+            class: "Ljava/lang/Class;".into(),
+            fields: HashMap::new(),
+            kind: ObjectKind::ClassObject("J".into()),
+            marked: false,
+        });
+        self.class_objects.insert("J".to_string(), long_type);
+        self.statics.insert(
+            ("Ljava/lang/Long;".to_string(), "TYPE".to_string(), "Ljava/lang/Class;".to_string()),
+            long_type,
+        );
         self.classes.insert("Ljava/lang/Boolean;".into(), ClassInfo {
             descriptor: "Ljava/lang/Boolean;".into(),
             superclass: Some("Ljava/lang/Object;".into()),
-            static_fields: Vec::new(),
+            static_fields: vec![
+                FieldInfo { name: "TYPE".into(), type_desc: "Ljava/lang/Class;".into(), access_flags: 0x19 },
+            ],
             instance_fields: Vec::new(),
             methods: vec![
                 native_method("<init>", "(Z)V", NativeFn::BoxedInit),
@@ -456,36 +508,83 @@ impl Vm {
                 native_method("toString", "()Ljava/lang/String;", NativeFn::BoxedInstanceToString),
             ],
         });
+        let bool_type = self.push_object(Object {
+            class: "Ljava/lang/Class;".into(),
+            fields: HashMap::new(),
+            kind: ObjectKind::ClassObject("Z".into()),
+            marked: false,
+        });
+        self.class_objects.insert("Z".to_string(), bool_type);
+        self.statics.insert(
+            ("Ljava/lang/Boolean;".to_string(), "TYPE".to_string(), "Ljava/lang/Class;".to_string()),
+            bool_type,
+        );
         self.classes.insert("Ljava/lang/Float;".into(), ClassInfo {
             descriptor: "Ljava/lang/Float;".into(),
-            superclass: Some("Ljava/lang/Object;".into()),
-            static_fields: Vec::new(),
+            superclass: Some("Ljava/lang/Number;".into()),
+            static_fields: vec![
+                FieldInfo { name: "TYPE".into(), type_desc: "Ljava/lang/Class;".into(), access_flags: 0x19 },
+            ],
             instance_fields: Vec::new(),
             methods: vec![
                 native_method("<init>", "(F)V", NativeFn::BoxedInit),
                 native_method("valueOf", "(F)Ljava/lang/Float;", NativeFn::FloatValueOf),
                 native_method("floatValue", "()F", NativeFn::FloatFloatValue),
+                native_method("byteValue", "()B", NativeFn::NumberValue),
+                native_method("shortValue", "()S", NativeFn::NumberValue),
+                native_method("intValue", "()I", NativeFn::NumberValue),
+                native_method("longValue", "()J", NativeFn::NumberValue),
+                native_method("doubleValue", "()D", NativeFn::NumberValue),
                 native_method("compareTo", "(Ljava/lang/Object;)I", NativeFn::BoxedCompareTo),
                 native_method("parseFloat", "(Ljava/lang/String;)F", NativeFn::FloatParseFloat),
                 native_method("toString", "(F)Ljava/lang/String;", NativeFn::BoxedStaticToString),
                 native_method("toString", "()Ljava/lang/String;", NativeFn::BoxedInstanceToString),
             ],
         });
+        let float_type = self.push_object(Object {
+            class: "Ljava/lang/Class;".into(),
+            fields: HashMap::new(),
+            kind: ObjectKind::ClassObject("F".into()),
+            marked: false,
+        });
+        self.class_objects.insert("F".to_string(), float_type);
+        self.statics.insert(
+            ("Ljava/lang/Float;".to_string(), "TYPE".to_string(), "Ljava/lang/Class;".to_string()),
+            float_type,
+        );
         self.classes.insert("Ljava/lang/Double;".into(), ClassInfo {
             descriptor: "Ljava/lang/Double;".into(),
-            superclass: Some("Ljava/lang/Object;".into()),
-            static_fields: Vec::new(),
+            superclass: Some("Ljava/lang/Number;".into()),
+            static_fields: vec![
+                FieldInfo { name: "TYPE".into(), type_desc: "Ljava/lang/Class;".into(), access_flags: 0x19 },
+            ],
             instance_fields: Vec::new(),
             methods: vec![
                 native_method("<init>", "(D)V", NativeFn::BoxedInit),
                 native_method("valueOf", "(D)Ljava/lang/Double;", NativeFn::DoubleValueOf),
                 native_method("doubleValue", "()D", NativeFn::DoubleDoubleValue),
+                native_method("byteValue", "()B", NativeFn::NumberValue),
+                native_method("shortValue", "()S", NativeFn::NumberValue),
+                native_method("intValue", "()I", NativeFn::NumberValue),
+                native_method("longValue", "()J", NativeFn::NumberValue),
+                native_method("floatValue", "()F", NativeFn::NumberValue),
                 native_method("compareTo", "(Ljava/lang/Object;)I", NativeFn::BoxedCompareTo),
                 native_method("parseDouble", "(Ljava/lang/String;)D", NativeFn::DoubleParseDouble),
                 native_method("toString", "(D)Ljava/lang/String;", NativeFn::BoxedStaticToString),
                 native_method("toString", "()Ljava/lang/String;", NativeFn::BoxedInstanceToString),
             ],
         });
+        let double_type = self.push_object(Object {
+            class: "Ljava/lang/Class;".into(),
+            fields: HashMap::new(),
+            kind: ObjectKind::ClassObject("D".into()),
+            marked: false,
+        });
+        self.class_objects.insert("D".to_string(), double_type);
+        self.statics.insert(
+            ("Ljava/lang/Double;".to_string(), "TYPE".to_string(), "Ljava/lang/Class;".to_string()),
+            double_type,
+        );
         self.classes.insert("Ljava/lang/Math;".into(), ClassInfo {
             descriptor: "Ljava/lang/Math;".into(),
             superclass: Some("Ljava/lang/Object;".into()),
@@ -552,7 +651,7 @@ impl Vm {
         // Primitive wrapper classes: Byte, Short, Void (Harmony API).
         self.classes.insert("Ljava/lang/Byte;".into(), ClassInfo {
             descriptor: "Ljava/lang/Byte;".into(),
-            superclass: Some("Ljava/lang/Object;".into()),
+            superclass: Some("Ljava/lang/Number;".into()),
             static_fields: vec![
                 FieldInfo { name: "MAX_VALUE".into(), type_desc: "B".into(), access_flags: 0x19 },
                 FieldInfo { name: "MIN_VALUE".into(), type_desc: "B".into(), access_flags: 0x19 },
@@ -566,6 +665,11 @@ impl Vm {
                 native_method("valueOf", "(Ljava/lang/String;)Ljava/lang/Byte;", NativeFn::ByteValueOfString),
                 native_method("valueOf", "(Ljava/lang/String;I)Ljava/lang/Byte;", NativeFn::ByteParseRadix),
                 native_method("byteValue", "()B", NativeFn::ByteByteValue),
+                native_method("shortValue", "()S", NativeFn::NumberValue),
+                native_method("intValue", "()I", NativeFn::NumberValue),
+                native_method("longValue", "()J", NativeFn::NumberValue),
+                native_method("floatValue", "()F", NativeFn::NumberValue),
+                native_method("doubleValue", "()D", NativeFn::NumberValue),
                 native_method("parseByte", "(Ljava/lang/String;)B", NativeFn::ByteParseByte),
                 native_method("parseByte", "(Ljava/lang/String;I)B", NativeFn::ByteParseRadix),
                 native_method("decode", "(Ljava/lang/String;)Ljava/lang/Byte;", NativeFn::ByteDecode),
@@ -597,7 +701,7 @@ impl Vm {
         );
         self.classes.insert("Ljava/lang/Short;".into(), ClassInfo {
             descriptor: "Ljava/lang/Short;".into(),
-            superclass: Some("Ljava/lang/Object;".into()),
+            superclass: Some("Ljava/lang/Number;".into()),
             static_fields: vec![
                 FieldInfo { name: "MAX_VALUE".into(), type_desc: "S".into(), access_flags: 0x19 },
                 FieldInfo { name: "MIN_VALUE".into(), type_desc: "S".into(), access_flags: 0x19 },
@@ -611,6 +715,11 @@ impl Vm {
                 native_method("valueOf", "(Ljava/lang/String;)Ljava/lang/Short;", NativeFn::ShortValueOfString),
                 native_method("valueOf", "(Ljava/lang/String;I)Ljava/lang/Short;", NativeFn::ShortParseRadix),
                 native_method("shortValue", "()S", NativeFn::ShortShortValue),
+                native_method("byteValue", "()B", NativeFn::NumberValue),
+                native_method("intValue", "()I", NativeFn::NumberValue),
+                native_method("longValue", "()J", NativeFn::NumberValue),
+                native_method("floatValue", "()F", NativeFn::NumberValue),
+                native_method("doubleValue", "()D", NativeFn::NumberValue),
                 native_method("parseShort", "(Ljava/lang/String;)S", NativeFn::ShortParseShort),
                 native_method("parseShort", "(Ljava/lang/String;I)S", NativeFn::ShortParseRadix),
                 native_method("decode", "(Ljava/lang/String;)Ljava/lang/Short;", NativeFn::ShortDecode),
@@ -2747,7 +2856,14 @@ impl Vm {
             descriptor: "Ljava/lang/Number;".into(),
             superclass: Some("Ljava/lang/Object;".into()),
             static_fields: Vec::new(), instance_fields: Vec::new(),
-            methods: vec![],
+            methods: vec![
+                native_method("byteValue", "()B", NativeFn::NumberValue),
+                native_method("shortValue", "()S", NativeFn::NumberValue),
+                native_method("intValue", "()I", NativeFn::NumberValue),
+                native_method("longValue", "()J", NativeFn::NumberValue),
+                native_method("floatValue", "()F", NativeFn::NumberValue),
+                native_method("doubleValue", "()D", NativeFn::NumberValue),
+            ],
         });
         self.classes.insert("Ljava/util/concurrent/atomic/AtomicBoolean;".into(), ClassInfo {
             descriptor: "Ljava/util/concurrent/atomic/AtomicBoolean;".into(),

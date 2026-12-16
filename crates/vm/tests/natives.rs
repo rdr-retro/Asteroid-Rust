@@ -557,6 +557,147 @@ fn byte_short_void_wrappers() {
     assert_eq!(got, Outcome::ReturnObject(val));
 }
 #[test]
+fn number_hierarchy_and_type_statics() {
+    let (_dex, mut vm) = load();
+
+    // Integer(300): byteValue truncates, long/float/double widen.
+    let i300 = expect_handle(
+        vm.call_static_sig("Ljava/lang/Integer;", "valueOf", "(I)Ljava/lang/Integer;", &[300])
+            .unwrap(),
+    );
+    assert_eq!(bs_int(&mut vm, i300, "byteValue", "()B", &[i300]), 44);
+    assert_eq!(bs_int(&mut vm, i300, "shortValue", "()S", &[i300]), 300);
+    assert_eq!(
+        vm.call_instance(i300, "longValue", "()J", &[i300]).unwrap(),
+        Outcome::ReturnWide(300)
+    );
+    assert_eq!(
+        vm.call_instance(i300, "floatValue", "()F", &[i300]).unwrap(),
+        Outcome::ReturnInt(300f32.to_bits() as i32)
+    );
+    assert_eq!(
+        vm.call_instance(i300, "doubleValue", "()D", &[i300]).unwrap(),
+        Outcome::ReturnWide(300f64.to_bits() as i64)
+    );
+
+    // Long(2^32+1): intValue/byteValue truncate.
+    let lv = 0x1_0000_0001u64;
+    let lobj = expect_handle(
+        vm.call_static_sig("Ljava/lang/Long;", "valueOf", "(J)Ljava/lang/Long;", &[lv as u32, (lv >> 32) as u32])
+            .unwrap(),
+    );
+    assert_eq!(bs_int(&mut vm, lobj, "intValue", "()I", &[lobj]), 1);
+    assert_eq!(bs_int(&mut vm, lobj, "byteValue", "()B", &[lobj]), 1);
+
+    // Float conversions go through int/long (saturating, NaN -> 0).
+    let f300 = expect_handle(
+        vm.call_static_sig("Ljava/lang/Float;", "valueOf", "(F)Ljava/lang/Float;", &[300f32.to_bits()])
+            .unwrap(),
+    );
+    assert_eq!(bs_int(&mut vm, f300, "byteValue", "()B", &[f300]), 44);
+    assert_eq!(bs_int(&mut vm, f300, "intValue", "()I", &[f300]), 300);
+    let fnan = expect_handle(
+        vm.call_static_sig("Ljava/lang/Float;", "valueOf", "(F)Ljava/lang/Float;", &[f32::NAN.to_bits()])
+            .unwrap(),
+    );
+    assert_eq!(bs_int(&mut vm, fnan, "intValue", "()I", &[fnan]), 0);
+    assert_eq!(
+        vm.call_instance(fnan, "longValue", "()J", &[fnan]).unwrap(),
+        Outcome::ReturnWide(0)
+    );
+    let fbig = expect_handle(
+        vm.call_static_sig("Ljava/lang/Float;", "valueOf", "(F)Ljava/lang/Float;", &[3e9f32.to_bits()])
+            .unwrap(),
+    );
+    assert_eq!(bs_int(&mut vm, fbig, "intValue", "()I", &[fbig]), i32::MAX);
+
+    // Double(-1.9).intValue() truncates toward zero.
+    let dneg = expect_handle(
+        vm.call_static_sig(
+            "Ljava/lang/Double;",
+            "valueOf",
+            "(D)Ljava/lang/Double;",
+            &[(-1.9f64).to_bits() as u32, ((-1.9f64).to_bits() >> 32) as u32],
+        )
+        .unwrap(),
+    );
+    assert_eq!(bs_int(&mut vm, dneg, "intValue", "()I", &[dneg]), -1);
+    assert_eq!(
+        vm.call_instance(dneg, "floatValue", "()F", &[dneg]).unwrap(),
+        Outcome::ReturnInt((-1.9f64 as f32).to_bits() as i32)
+    );
+
+    // Byte/Short widen through the generic Number accessors.
+    let bneg = expect_handle(
+        vm.call_static_sig("Ljava/lang/Byte;", "valueOf", "(B)Ljava/lang/Byte;", &[0xFFFF_FFFB])
+            .unwrap(),
+    );
+    assert_eq!(
+        vm.call_instance(bneg, "doubleValue", "()D", &[bneg]).unwrap(),
+        Outcome::ReturnWide((-5f64).to_bits() as i64)
+    );
+    assert_eq!(bs_int(&mut vm, bneg, "intValue", "()I", &[bneg]), -5);
+    let s7 = expect_handle(
+        vm.call_static_sig("Ljava/lang/Short;", "valueOf", "(S)Ljava/lang/Short;", &[7])
+            .unwrap(),
+    );
+    assert_eq!(
+        vm.call_instance(s7, "floatValue", "()F", &[s7]).unwrap(),
+        Outcome::ReturnInt(7f32.to_bits() as i32)
+    );
+
+    // Number accessors dispatch through the superclass binding:
+    // AtomicInteger only declares intValue, longValue comes from Number.
+    let ai = vm.alloc_object("Ljava/util/concurrent/atomic/AtomicInteger;").unwrap();
+    vm.call_instance(ai, "<init>", "(I)V", &[ai, 12]).unwrap();
+    assert_eq!(
+        vm.call_instance(ai, "longValue", "()J", &[ai]).unwrap(),
+        Outcome::ReturnWide(12)
+    );
+
+    // TYPE statics for the remaining wrappers + superclass chain.
+    for (class, want) in [
+        ("Ljava/lang/Integer;", "int"),
+        ("Ljava/lang/Long;", "long"),
+        ("Ljava/lang/Boolean;", "boolean"),
+        ("Ljava/lang/Float;", "float"),
+        ("Ljava/lang/Double;", "double"),
+        ("Ljava/lang/Character;", "char"),
+    ] {
+        let ty = vm.get_static(class, "TYPE", "Ljava/lang/Class;");
+        assert_ne!(ty, 0, "{class}.TYPE");
+        let name = vm.call_instance(ty, "getName", "()Ljava/lang/String;", &[ty]).unwrap();
+        assert_eq!(expect_string(&vm, name), want, "{class}.TYPE getName");
+    }
+    // Wrapper classes extend Number (Boolean does not); check via
+    // Class.forName(...).getSuperclass() — TYPE is the primitive class,
+    // whose superclass is null.
+    let superclass_name = |vm: &mut Vm, dotted: &str| -> String {
+        let n = vm.alloc_string(dotted);
+        let cls = expect_handle(
+            vm.call_static_sig("Ljava/lang/Class;", "forName", "(Ljava/lang/String;)Ljava/lang/Class;", &[n])
+                .unwrap(),
+        );
+        let sup = expect_handle(
+            vm.call_instance(cls, "getSuperclass", "()Ljava/lang/Class;", &[cls])
+                .unwrap(),
+        );
+        let name = vm.call_instance(sup, "getName", "()Ljava/lang/String;", &[sup]).unwrap();
+        expect_string(vm, name)
+    };
+    for dotted in [
+        "java.lang.Integer",
+        "java.lang.Long",
+        "java.lang.Float",
+        "java.lang.Double",
+        "java.lang.Byte",
+        "java.lang.Short",
+    ] {
+        assert_eq!(superclass_name(&mut vm, dotted), "java.lang.Number", "{dotted} superclass");
+    }
+    assert_eq!(superclass_name(&mut vm, "java.lang.Boolean"), "java.lang.Object");
+}
+#[test]
 fn string_bytes_last_index_of_buffer_variants() {
     let (_dex, mut vm) = load();
     let s = vm.alloc_string("héllo");

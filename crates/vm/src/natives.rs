@@ -16173,6 +16173,69 @@ impl Vm {
         Ok(Outcome::ReturnObject(h))
     }
 
+    /// Generic `java.lang.Number` accessors (`byteValue`/`shortValue`/
+    /// `intValue`/`longValue`/`floatValue`/`doubleValue`), selected by
+    /// signature. Java conversion semantics: integer receivers narrow by
+    /// truncation; floating receivers convert through `int`/`long` first
+    /// (saturating, NaN → 0), so e.g. `Float(300).byteValue()` is 44.
+    pub(super) fn native_number_value(
+        &mut self,
+        args: &[u32],
+        sig: &str,
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        if receiver == 0 {
+            return Err(VmError::NullPointer { pc });
+        }
+        enum Num {
+            Int(i64),
+            Float(f64),
+        }
+        let num = match self.object(receiver).map(|o| &o.kind) {
+            Some(ObjectKind::BoxedByte(v)) => Num::Int(*v as i64),
+            Some(ObjectKind::BoxedShort(v)) => Num::Int(*v as i64),
+            Some(ObjectKind::BoxedInt(v)) => Num::Int(*v as i64),
+            Some(ObjectKind::BoxedLong(v)) => Num::Int(*v),
+            Some(ObjectKind::RustAtomicInt(v)) => Num::Int(*v as i64),
+            Some(ObjectKind::RustAtomicLong(v)) => Num::Int(*v),
+            Some(ObjectKind::BoxedFloat(b)) => Num::Float(f32::from_bits(*b) as f64),
+            Some(ObjectKind::BoxedDouble(b)) => Num::Float(f64::from_bits(*b)),
+            _ => {
+                return Err(VmError::NoSuchMethod(
+                    "Number accessor on non-number receiver".into(),
+                ))
+            }
+        };
+        Ok(match sig {
+            "()B" => Outcome::ReturnInt(match num {
+                Num::Int(v) => v as i8 as i32,
+                Num::Float(f) => f as i32 as i8 as i32,
+            }),
+            "()S" => Outcome::ReturnInt(match num {
+                Num::Int(v) => v as i16 as i32,
+                Num::Float(f) => f as i32 as i16 as i32,
+            }),
+            "()I" => Outcome::ReturnInt(match num {
+                Num::Int(v) => v as i32,
+                Num::Float(f) => f as i32,
+            }),
+            "()J" => Outcome::ReturnWide(match num {
+                Num::Int(v) => v,
+                Num::Float(f) => f as i64,
+            }),
+            "()F" => Outcome::ReturnInt(match num {
+                Num::Int(v) => (v as f32).to_bits() as i32,
+                Num::Float(f) => (f as f32).to_bits() as i32,
+            }),
+            "()D" => Outcome::ReturnWide(match num {
+                Num::Int(v) => (v as f64).to_bits() as i64,
+                Num::Float(f) => f.to_bits() as i64,
+            }),
+            _ => return Err(VmError::NoSuchMethod(format!("Number accessor{sig}"))),
+        })
+    }
+
     pub(super) fn native_boxed_init(
         &mut self,
         args: &[u32],

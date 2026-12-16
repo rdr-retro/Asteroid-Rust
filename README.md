@@ -156,7 +156,12 @@ component by component in dependency order.
    primitive/String/String+radix forms, `compareTo`, boxed `<init>(B)/(S)`,
    `MIN_VALUE`/`MAX_VALUE`/`SIZE` statics, value equality as collection
    keys) and `java.lang.Void` (`TYPE` = the `void` Class object; likewise
-   `Byte.TYPE`/`Short.TYPE` are the `byte`/`short` Class objects),
+   `Byte.TYPE`/`Short.TYPE` are the `byte`/`short` Class objects); all six
+   numeric wrappers now extend `java.lang.Number` and expose the full
+   `byteValue`/`shortValue`/`intValue`/`longValue`/`floatValue`/
+   `doubleValue` family with Java conversion semantics (integer narrowing
+   by truncation, float→int/long saturation through the masked cast),
+   and every wrapper declares its primitive `TYPE` Class object,
    `String.getBytes`, `String([B)`
   constructors, `String.lastIndexOf`, `StringBuffer`, `ByteArrayInputStream`,
   reentrant monitor hold counts with catchable
@@ -615,7 +620,7 @@ component by component in dependency order.
   VM-raised exceptions (exact type, supertype, catch-all, uncaught,
   native-raised, and cross-frame propagation — the last against a
   minimal DEX built in-memory by the test)
-   (`cargo test --workspace`: 116 tests).
+   (`cargo test --workspace`: 117 tests).
 - [ ] VM phase 3 rest: GC, more libcore natives, verified invocation
   (super/interface dispatch), **real multi-threaded VM with per-thread VM state**,
   running whole framework classes with larger object graphs
