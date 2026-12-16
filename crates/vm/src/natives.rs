@@ -18588,6 +18588,71 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         Ok(Outcome::ReturnInt(s.ends_with(&suffix) as i32))
     }
 
+    pub(super) fn native_string_compare_to_ignore_case(
+        &mut self,
+        args: &[u32],
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let a = self.receiver_string(args.first().copied().unwrap_or(0), pc)?;
+        let other_h = args.get(1).copied().unwrap_or(0);
+        if other_h == 0 {
+            return Err(VmError::NullPointer { pc });
+        }
+        let b = self.receiver_string(other_h, pc)?;
+        let al: String = a.to_lowercase();
+        let bl: String = b.to_lowercase();
+        let ord = al.cmp(&bl);
+        Ok(Outcome::ReturnInt(match ord {
+            std::cmp::Ordering::Less => -1,
+            std::cmp::Ordering::Equal => 0,
+            std::cmp::Ordering::Greater => 1,
+        }))
+    }
+
+    pub(super) fn native_string_is_empty(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
+        let s = self.receiver_string(args.first().copied().unwrap_or(0), pc)?;
+        Ok(Outcome::ReturnInt(s.is_empty() as i32))
+    }
+
+    pub(super) fn native_string_contains(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
+        let s = self.receiver_string(args.first().copied().unwrap_or(0), pc)?;
+        let other_h = args.get(1).copied().unwrap_or(0);
+        if other_h == 0 {
+            return Err(VmError::NullPointer { pc });
+        }
+        // CharSequence: accept String directly, or StringBuilder/StringBuffer backing.
+        let needle = if let Some(v) = self.string_value(other_h) {
+            v.to_string()
+        } else if let Some(ObjectKind::RustStringBuilder(sb)) = self.object(other_h).map(|o| &o.kind) {
+            sb.clone()
+        } else {
+            return Err(VmError::ClassCast("contains arg is not a supported CharSequence".into()));
+        };
+        Ok(Outcome::ReturnInt(s.contains(&needle) as i32))
+    }
+
+    pub(super) fn native_string_content_equals(
+        &mut self,
+        args: &[u32],
+        _sig: &str,
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let s = self.receiver_string(args.first().copied().unwrap_or(0), pc)?;
+        let other_h = args.get(1).copied().unwrap_or(0);
+        if other_h == 0 {
+            return Ok(Outcome::ReturnInt(0));
+        }
+        let other = if let Some(v) = self.string_value(other_h) {
+            v.to_string()
+        } else if let Some(ObjectKind::RustStringBuilder(sb)) = self.object(other_h).map(|o| &o.kind) {
+            sb.clone()
+        } else {
+            // Unknown CharSequence implementation: not supported in bootstrap.
+            return Ok(Outcome::ReturnInt(0));
+        };
+        Ok(Outcome::ReturnInt((s == other) as i32))
+    }
+
     pub(super) fn native_math_round(&mut self, args: &[u32], sig: &str, _pc: usize) -> Result<Outcome, VmError> {
         match sig {
             "(D)J" => {

@@ -1755,6 +1755,18 @@ impl Vm {
             MethodKind::Native(NativeFn::StringEqualsIgnoreCase) => {
                 self.native_string_equals_ignore_case(args, pc)
             }
+            MethodKind::Native(NativeFn::StringCompareToIgnoreCase) => {
+                self.native_string_compare_to_ignore_case(args, pc)
+            }
+            MethodKind::Native(NativeFn::StringIsEmpty) => {
+                self.native_string_is_empty(args, pc)
+            }
+            MethodKind::Native(NativeFn::StringContains) => {
+                self.native_string_contains(args, pc)
+            }
+            MethodKind::Native(NativeFn::StringContentEquals) => {
+                self.native_string_content_equals(args, sig, pc)
+            }
             MethodKind::Native(NativeFn::StringStartsWith) => {
                 self.native_string_starts_with(args, sig, pc)
             }

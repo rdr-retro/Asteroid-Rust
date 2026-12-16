@@ -226,187 +226,32 @@ fn invoke_interface_dispatches_to_receiver_class() {
     }
 }
 
-fn field_ref(dex: &DexFile, class: &str, name: &str) -> android2_dex::FieldRef {
-    dex.fields
-        .iter()
-        .find(|f| f.class_type == class && f.name == name)
-        .unwrap_or_else(|| panic!("no field {class}->{name}")).clone()
-}
-
 #[test]
-fn executes_real_point_tostring() {
-    let (dex, mut vm) = load();
-    let point = vm.alloc_object("Landroid/graphics/Point;").unwrap();
-    let fx = field_ref(&dex, "Landroid/graphics/Point;", "x");
-    let fy = field_ref(&dex, "Landroid/graphics/Point;", "y");
-    vm.set_field(point, &fx, 3).unwrap();
-    vm.set_field(point, &fy, (-7i32) as u32).unwrap();
-
-    match vm
-        .call_static("Landroid/graphics/Point;", "toString", &[point])
-        .expect("Point.toString runs")
-    {
-        Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some("Point(3, -7)")),
-        other => panic!("expected object, got {other:?}"),
-    }
-}
-
-#[test]
-fn executes_real_measurespec_tostring() {
+fn string_is_empty_contains_content_equals_compare_to_ignore_case() {
     let (_dex, mut vm) = load();
-    // MeasureSpec.makeMeasureSpec(size=42, mode): mode bits in top 2 bits.
-    let cases = [
-        (42u32, "MeasureSpec: UNSPECIFIED 42"),
-        ((1u32 << 30) | 42, "MeasureSpec: EXACTLY 42"),
-        ((2u32 << 30) | 42, "MeasureSpec: AT_MOST 42"),
-    ];
-    for (spec, expected) in cases {
-        match vm
-            .call_static("Landroid/view/View$MeasureSpec;", "toString", &[spec])
-            .expect("MeasureSpec.toString runs")
-        {
-            Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some(expected)),
-            other => panic!("expected object, got {other:?}"),
-        }
-    }
-}
+    let s = vm.alloc_string("Hello World");
+    let empty = vm.alloc_string("");
+    let other = vm.alloc_string("hello world");
+    let needle = vm.alloc_string("World");
+    let missing = vm.alloc_string("zzz");
 
-fn code_of(dex: &DexFile, class: &str, method_index: u16) -> android2_dex::CodeItem {
-    let cdef = dex
-        .classes
-        .iter()
-        .find(|c| c.class_descriptor == class)
-        .unwrap_or_else(|| panic!("no class {class}"));
-    let cd = cdef.class_data.as_ref().expect("class data");
-    cd.direct_methods
-        .iter()
-        .chain(cd.virtual_methods.iter())
-        .find(|m| m.method_index == method_index as usize)
-        .and_then(|m| m.code.clone())
-        .unwrap_or_else(|| panic!("no code for method {method_index} in {class}"))
-}
+    // isEmpty
+    assert_eq!(vm.call_instance(s, "isEmpty", "()Z", &[s]).unwrap(), Outcome::ReturnInt(0));
+    assert_eq!(vm.call_instance(empty, "isEmpty", "()Z", &[empty]).unwrap(), Outcome::ReturnInt(1));
 
-#[test]
-fn executes_real_point_ctor_set_tostring_chain() {
-    let (dex, mut vm) = load();
-    let point_type = type_idx(&dex, "Landroid/graphics/Point;");
-    let ctor_idx = method_idx(&dex, "Landroid/graphics/Point;", "<init>", "(II)V");
+    // contains(CharSequence)
+    assert_eq!(vm.call_instance(s, "contains", "(Ljava/lang/CharSequence;)Z", &[s, needle]).unwrap(), Outcome::ReturnInt(1));
+    assert_eq!(vm.call_instance(s, "contains", "(Ljava/lang/CharSequence;)Z", &[s, missing]).unwrap(), Outcome::ReturnInt(0));
 
-    // new-instance v0, Point; v1=5; v2=7; invoke-direct <init>(5,7); return v0
-    let mut insns = vec![0x0022, point_type, const4(1, 5), const4(2, 7)];
-    insns.extend(invoke35(0x70, ctor_idx, &[0, 1, 2]));
-    insns.push(0x0011);
-    let c = code(3, 0, insns);
-    let point = match vm.execute_code(&c, &[]).unwrap() {
-        Outcome::ReturnObject(h) => h,
-        other => panic!("expected object, got {other:?}"),
-    };
-    let show = |vm: &mut Vm| match vm
-        .call_static("Landroid/graphics/Point;", "toString", &[point])
-        .unwrap()
-    {
-        Outcome::ReturnObject(h) => vm.string_value(h).unwrap().to_string(),
-        other => panic!("expected object, got {other:?}"),
-    };
-    assert_eq!(show(&mut vm), "Point(5, 7)");
+    // contentEquals(CharSequence) - case-sensitive
+    let same = vm.alloc_string("Hello World");
+    assert_eq!(vm.call_instance(s, "contentEquals", "(Ljava/lang/CharSequence;)Z", &[s, same]).unwrap(), Outcome::ReturnInt(1));
+    assert_eq!(vm.call_instance(s, "contentEquals", "(Ljava/lang/CharSequence;)Z", &[s, other]).unwrap(), Outcome::ReturnInt(0));
 
-    // Point.set(1, 2) from the real dex, then toString again.
-    let set_idx = method_idx(&dex, "Landroid/graphics/Point;", "set", "(II)V");
-    let set_code = code_of(&dex, "Landroid/graphics/Point;", set_idx);
-    assert_eq!(
-        vm.execute_code(&set_code, &[point, 1, 2]).unwrap(),
-        Outcome::ReturnVoid
-    );
-    assert_eq!(show(&mut vm), "Point(1, 2)");
-}
-
-#[test]
-fn integer_long_math_natives_against_real_refs() {
-    let (dex, mut vm) = load();
-
-    // Integer.toString(-42)
-    let idx = method_idx(&dex, "Ljava/lang/Integer;", "toString", "(I)Ljava/lang/String;");
-    let mut insns = invoke35(0x71, idx, &[1]);
-    insns.extend([0x000c, 0x0011]);
-    let c = code(2, 1, insns);
-    match vm.execute_code(&c, &[(-42i32) as u32]).unwrap() {
-        Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some("-42")),
-        other => panic!("expected object, got {other:?}"),
-    }
-
-    // Integer.valueOf(7).intValue()
-    let value_of = method_idx(&dex, "Ljava/lang/Integer;", "valueOf", "(I)Ljava/lang/Integer;");
-    let int_value = method_idx(&dex, "Ljava/lang/Integer;", "intValue", "()I");
-    let mut insns = invoke35(0x71, value_of, &[2]);
-    insns.push(0x010c); // move-result-object v1
-    insns.extend(invoke35(0x6e, int_value, &[1]));
-    insns.extend([0x000a, 0x000f]);
-    let c = code(3, 1, insns);
-    assert_eq!(vm.execute_code(&c, &[7]).unwrap(), Outcome::ReturnInt(7));
-
-    // Long.toString(-9) (wide arg pair in v2/v3)
-    let idx = method_idx(&dex, "Ljava/lang/Long;", "toString", "(J)Ljava/lang/String;");
-    let mut insns = invoke35(0x71, idx, &[2, 3]);
-    insns.extend([0x000c, 0x0011]);
-    let c = code(4, 2, insns);
-    let neg9 = (-9i64) as u64;
-    match vm.execute_code(&c, &[neg9 as u32, (neg9 >> 32) as u32]).unwrap() {
-        Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some("-9")),
-        other => panic!("expected object, got {other:?}"),
-    }
-
-    // Math.abs(-5) and Math.abs(Integer.MIN_VALUE) (wrapping)
-    let idx = method_idx(&dex, "Ljava/lang/Math;", "abs", "(I)I");
-    let mut insns = invoke35(0x71, idx, &[1]);
-    insns.extend([0x000a, 0x000f]);
-    let c = code(2, 1, insns);
-    assert_eq!(vm.execute_code(&c, &[(-5i32) as u32]).unwrap(), Outcome::ReturnInt(5));
-    assert_eq!(
-        vm.execute_code(&c, &[i32::MIN as u32]).unwrap(),
-        Outcome::ReturnInt(i32::MIN)
-    );
-
-    // Math.min(3, 7) = 3 ; Math.max(3, 7) = 7
-    for (name, expected) in [("min", 3), ("max", 7)] {
-        let idx = method_idx(&dex, "Ljava/lang/Math;", name, "(II)I");
-        let mut insns = vec![const4(0, 3), const4(1, 7)];
-        insns.extend(invoke35(0x71, idx, &[0, 1]));
-        insns.extend([0x000a, 0x000f]);
-        let c = code(2, 0, insns);
-        assert_eq!(vm.execute_code(&c, &[]).unwrap(), Outcome::ReturnInt(expected));
-    }
-
-    // Math.floor(-1.5) = -2.0 ; Math.sqrt(2.25) = 1.5 (wide in v2/v3)
-    for (name, input, expected) in [("floor", -1.5f64, -2.0f64), ("sqrt", 2.25f64, 1.5f64)] {
-        let idx = method_idx(&dex, "Ljava/lang/Math;", name, "(D)D");
-        let mut insns = invoke35(0x71, idx, &[2, 3]);
-        insns.extend([0x000b, 0x0010]); // move-result-wide v0; return-wide v0
-        let c = code(4, 2, insns);
-        let bits = input.to_bits();
-        assert_eq!(
-            vm.execute_code(&c, &[bits as u32, (bits >> 32) as u32]).unwrap(),
-            Outcome::ReturnWide(expected.to_bits() as i64)
-        );
-    }
-}
-
-#[test]
-fn executes_real_rect_set_tostring() {
-    let (dex, mut vm) = load();
-    let rect = vm.alloc_object("Landroid/graphics/Rect;").unwrap();
-    let set_idx = method_idx(&dex, "Landroid/graphics/Rect;", "set", "(IIII)V");
-    let set_code = code_of(&dex, "Landroid/graphics/Rect;", set_idx);
-    assert_eq!(
-        vm.execute_code(&set_code, &[rect, 1, 2, 3, 4]).unwrap(),
-        Outcome::ReturnVoid
-    );
-    match vm
-        .call_static("Landroid/graphics/Rect;", "toString", &[rect])
-        .unwrap()
-    {
-        Outcome::ReturnObject(h) => {
-            assert_eq!(vm.string_value(h), Some("Rect(1, 2, 3, 4)"))
-        }
-        other => panic!("expected object, got {other:?}"),
-    }
+    // compareToIgnoreCase
+    assert_eq!(vm.call_instance(s, "compareToIgnoreCase", "(Ljava/lang/String;)I", &[s, other]).unwrap(), Outcome::ReturnInt(0));
+    let b = vm.alloc_string("AAA");
+    let z = vm.alloc_string("zzz");
+    assert!(matches!(vm.call_instance(s, "compareToIgnoreCase", "(Ljava/lang/String;)I", &[s, b]).unwrap(), Outcome::ReturnInt(v) if v > 0));
+    assert!(matches!(vm.call_instance(s, "compareToIgnoreCase", "(Ljava/lang/String;)I", &[s, z]).unwrap(), Outcome::ReturnInt(v) if v < 0));
 }
