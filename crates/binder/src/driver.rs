@@ -39,10 +39,14 @@ pub struct BinderDriver {
     next_id: u32,
     /// cookie -> local binder object
     locals: HashMap<u32, Box<dyn Binder>>,
-    /// cookie -> exported handle
+    /// cookie -> exported strong handle
     cookie_to_handle: HashMap<u32, u32>,
     /// handle -> cookie (a client's proxy handle refers to a remote cookie)
     handle_to_cookie: HashMap<u32, u32>,
+    /// cookie -> exported weak handle (does not keep the object alive)
+    cookie_to_weak_handle: HashMap<u32, u32>,
+    /// weak handle -> cookie
+    weak_handle_to_cookie: HashMap<u32, u32>,
 }
 
 impl std::fmt::Debug for BinderDriver {
@@ -52,6 +56,8 @@ impl std::fmt::Debug for BinderDriver {
             .field("locals", &format!("<{} binder objects>", self.locals.len()))
             .field("cookie_to_handle", &self.cookie_to_handle)
             .field("handle_to_cookie", &self.handle_to_cookie)
+            .field("cookie_to_weak_handle", &self.cookie_to_weak_handle)
+            .field("weak_handle_to_cookie", &self.weak_handle_to_cookie)
             .finish()
     }
 }
@@ -69,6 +75,8 @@ impl BinderDriver {
             locals: HashMap::new(),
             cookie_to_handle: HashMap::new(),
             handle_to_cookie: HashMap::new(),
+            cookie_to_weak_handle: HashMap::new(),
+            weak_handle_to_cookie: HashMap::new(),
         }
     }
 
@@ -135,6 +143,30 @@ impl BinderDriver {
     /// exported, if any.
     pub fn handle_for_cookie(&self, cookie: u32) -> Option<u32> {
         self.cookie_to_handle.get(&cookie).copied()
+    }
+
+    /// Export a weak reference to a local binder object (by cookie),
+    /// returning a weak handle. A weak handle does not keep the object alive
+    /// and cannot be used to `transact`; it exists so a client can hold a
+    /// reference that becomes stale when the object dies.
+    pub fn register_weak(&mut self, cookie: u32) -> Option<u32> {
+        if !self.locals.contains_key(&cookie) {
+            return None;
+        }
+        if let Some(&h) = self.cookie_to_weak_handle.get(&cookie) {
+            return Some(h);
+        }
+        let handle = self.next_id;
+        self.next_id += 1;
+        self.cookie_to_weak_handle.insert(cookie, handle);
+        self.weak_handle_to_cookie.insert(handle, cookie);
+        Some(handle)
+    }
+
+    /// The weak handle under which a registered local object (by cookie) is
+    /// exported, if any.
+    pub fn weak_handle_for_cookie(&self, cookie: u32) -> Option<u32> {
+        self.cookie_to_weak_handle.get(&cookie).copied()
     }
 }
 
@@ -247,5 +279,34 @@ mod tests {
         let mut reply = Vec::new();
         assert!(driver.transact(handle, 7, b"hi", &mut reply).is_ok());
         assert_eq!(reply, b"hi");
+    }
+
+    #[test]
+    fn weak_handle_for_registered_cookie() {
+        let mut driver = BinderDriver::new();
+        let _strong = driver.register_local(Box::new(Echo)); // cookie == 1
+        let weak = driver.register_weak(1).expect("weak handle for cookie 1");
+        assert_eq!(driver.weak_handle_for_cookie(1), Some(weak));
+        // transact to a weak handle is not allowed
+        let mut reply = Vec::new();
+        assert_eq!(
+            driver.transact(weak, 0, b"x", &mut reply),
+            Err(BinderError::BadHandle)
+        );
+    }
+
+    #[test]
+    fn weak_handle_for_unknown_cookie_is_none() {
+        let mut driver = BinderDriver::new();
+        assert_eq!(driver.register_weak(999), None);
+    }
+
+    #[test]
+    fn weak_handle_is_idempotent() {
+        let mut driver = BinderDriver::new();
+        let _strong = driver.register_local(Box::new(Echo)); // cookie == 1
+        let w1 = driver.register_weak(1).unwrap();
+        let w2 = driver.register_weak(1).unwrap();
+        assert_eq!(w1, w2);
     }
 }
