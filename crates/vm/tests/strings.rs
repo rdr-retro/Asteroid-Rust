@@ -255,3 +255,29 @@ fn string_is_empty_contains_content_equals_compare_to_ignore_case() {
     assert!(matches!(vm.call_instance(s, "compareToIgnoreCase", "(Ljava/lang/String;)I", &[s, b]).unwrap(), Outcome::ReturnInt(v) if v > 0));
     assert!(matches!(vm.call_instance(s, "compareToIgnoreCase", "(Ljava/lang/String;)I", &[s, z]).unwrap(), Outcome::ReturnInt(v) if v < 0));
 }
+
+#[test]
+fn string_replace_char_and_charsequence() {
+    let (_dex, mut vm) = load();
+    let s = vm.alloc_string("banana");
+    // replace(char, char)
+    match vm.call_instance(s, "replace", "(CC)Ljava/lang/String;", &[s, 'a' as u32, 'o' as u32]).unwrap() {
+        Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some("bonono")),
+        other => panic!("{other:?}"),
+    }
+    // replace(CharSequence, CharSequence)
+    let from = vm.alloc_string("an");
+    let to = vm.alloc_string("X");
+    match vm.call_instance(s, "replace", "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Ljava/lang/String;", &[s, from, to]).unwrap() {
+        Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some("bXXa")),
+        other => panic!("{other:?}"),
+    }
+    // empty target replacement: Java inserts around every char and at ends
+    let ab = vm.alloc_string("ab");
+    let empty = vm.alloc_string("");
+    let dash = vm.alloc_string("-");
+    match vm.call_instance(ab, "replace", "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Ljava/lang/String;", &[ab, empty, dash]).unwrap() {
+        Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some("-a-b-")),
+        other => panic!("{other:?}"),
+    }
+}

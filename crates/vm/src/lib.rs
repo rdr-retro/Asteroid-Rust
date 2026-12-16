@@ -1744,7 +1744,7 @@ impl Vm {
             MethodKind::Native(NativeFn::StringIntern) => {
                 Ok(Outcome::ReturnObject(args.first().copied().unwrap_or(0)))
             }
-            MethodKind::Native(NativeFn::StringReplace) => self.native_string_replace(args, pc),
+            MethodKind::Native(NativeFn::StringReplace) => self.native_string_replace(args, sig, pc),
             MethodKind::Native(NativeFn::StringTrim) => self.native_string_trim(args, pc),
             MethodKind::Native(NativeFn::StringToLowerCase) => {
                 self.native_string_lower(args, pc)

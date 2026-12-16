@@ -169,6 +169,7 @@ impl Vm {
                 native_method("valueOf", "([CII)Ljava/lang/String;", NativeFn::StringValueOf),
                 native_method("toCharArray", "()[C", NativeFn::StringToCharArray),
                 native_method("intern", "()Ljava/lang/String;", NativeFn::StringIntern),
+                native_method("replace", "(CC)Ljava/lang/String;", NativeFn::StringReplace),
                 native_method("replace", "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Ljava/lang/String;", NativeFn::StringReplace),
                 native_method("trim", "()Ljava/lang/String;", NativeFn::StringTrim),
                 native_method("repeat", "(I)Ljava/lang/String;", NativeFn::StringRepeat),

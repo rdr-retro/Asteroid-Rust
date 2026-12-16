@@ -18517,11 +18517,56 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         Ok(Outcome::ReturnObject(h))
     }
 
-    pub(super) fn native_string_replace(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
+    pub(super) fn native_string_replace(
+        &mut self,
+        args: &[u32],
+        sig: &str,
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
         let s = self.receiver_string(args.first().copied().unwrap_or(0), pc)?;
-        let from = self.receiver_string(args.get(1).copied().unwrap_or(0), pc)?;
-        let to = self.receiver_string(args.get(2).copied().unwrap_or(0), pc)?;
-        let h = self.alloc_string(&s.replace(&from, &to));
+        let out = if sig == "(CC)Ljava/lang/String;" {
+            let from = char::from_u32(args.get(1).copied().unwrap_or(0)).unwrap_or('\u{fffd}');
+            let to = char::from_u32(args.get(2).copied().unwrap_or(0)).unwrap_or('\u{fffd}');
+            if from == to {
+                s
+            } else {
+                s.replace(from, &to.to_string())
+            }
+        } else {
+            // (CharSequence, CharSequence) -> String
+            let from_h = args.get(1).copied().unwrap_or(0);
+            let to_h = args.get(2).copied().unwrap_or(0);
+            if from_h == 0 || to_h == 0 {
+                return Err(VmError::NullPointer { pc });
+            }
+            let from = if let Some(v) = self.string_value(from_h) {
+                v.to_string()
+            } else if let Some(ObjectKind::RustStringBuilder(sb)) = self.object(from_h).map(|o| &o.kind) {
+                sb.clone()
+            } else {
+                return Err(VmError::ClassCast("replace arg is not a supported CharSequence".into()));
+            };
+            let to = if let Some(v) = self.string_value(to_h) {
+                v.to_string()
+            } else if let Some(ObjectKind::RustStringBuilder(sb)) = self.object(to_h).map(|o| &o.kind) {
+                sb.clone()
+            } else {
+                return Err(VmError::ClassCast("replace arg is not a supported CharSequence".into()));
+            };
+            if from.is_empty() {
+                // Java: replace("", "X") inserts X around every char and at ends.
+                let mut r = String::new();
+                r.push_str(&to);
+                for ch in s.chars() {
+                    r.push(ch);
+                    r.push_str(&to);
+                }
+                r
+            } else {
+                s.replace(&from, &to)
+            }
+        };
+        let h = self.alloc_string(&out);
         Ok(Outcome::ReturnObject(h))
     }
 
