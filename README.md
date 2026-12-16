@@ -180,7 +180,8 @@ component by component in dependency order.
   `wait`/`notify`/`notifyAll` with timeout support, `Thread.currentThread` (stable
   singleton)/`sleep` (real `std::thread::sleep`)/`yield` (real `std::thread::yield_now`),
   **`Thread.start`/`join`/`interrupt`/`isInterrupted`/`isAlive`** (thread registry with
-  simulated execution on join), `System.gc` stub,
+  simulated execution on join), `System.gc` (real mark-and-sweep GC that
+collects unreachable objects and clears weak references),
   `Class.getSuperclass`/`isInstance` and both `forName` overloads,
   the `String.valueOf` overload family with `toCharArray`/`intern`/
   `replace`/`trim`/case conversions/`equalsIgnoreCase`/`startsWith`/
@@ -223,7 +224,8 @@ component by component in dependency order.
   `setProperty`/`getenv`/`loadLibrary` stubs and `System.exit` as a
   non-capturable host `Exit` error, `Thread` constructors/name and
   `start`/`run`/`join` no-op stubs (single-threaded model),
-  `java/lang/ref/WeakReference` (`get`/`clear`, no GC yet),
+  `java/lang/ref/WeakReference` (`get`/`clear`, GC treats WeakRef as weak —
+referents collectable),
   `HashMap.keySet`/`values` snapshot views and `putAll`, and
   `InputStream.available`/`reset`/`mark` on the in-memory streams,
   bootstrap `java.util.Locale` (language/country/variant, predefined
@@ -642,7 +644,7 @@ component by component in dependency order.
   VM-raised exceptions (exact type, supertype, catch-all, uncaught,
   native-raised, and cross-frame propagation — the last against a
   minimal DEX built in-memory by the test)
-   (`cargo test --workspace`: 150 tests).
+   (`cargo test --workspace`: 152 tests).
 - [x] `android2-binder`: Binder wire protocol (BC_TRANSACTION/BR_REPLY/BR_ERROR),
   flat binder object marshalling in Parcel, an in-process BinderDriver that
   routes transactions to exported local binder handles, and a ServiceManager
