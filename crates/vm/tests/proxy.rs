@@ -385,3 +385,138 @@ fn string_translate_escapes() {
     translate_escapes(&mut vm, "\\101", "A");
     translate_escapes(&mut vm, "plain", "plain");
 }
+
+fn lw(v: i64) -> [u32; 2] {
+    [v as u32, ((v as u64) >> 32) as u32]
+}
+
+fn lw64(a: i64, b: i64) -> Vec<u32> {
+    let la = lw(a);
+    let lb = lw(b);
+    vec![la[0], la[1], lb[0], lb[1]]
+}
+
+fn lw1(a: i64) -> Vec<u32> {
+    let la = lw(a);
+    vec![la[0], la[1]]
+}
+
+#[test]
+fn math_exact_int() {
+    let mut vm = Vm::empty();
+    let m = "Ljava/lang/Math;";
+    let call = |vm: &mut Vm, name: &str, sig: &str, a: i32, b: i32| -> i32 {
+        match vm.call_static_sig(m, name, sig, &[a as u32, b as u32]).unwrap() {
+            Outcome::ReturnInt(v) => v,
+            other => panic!("{name}: {other:?}"),
+        }
+    };
+    assert_eq!(call(&mut vm, "addExact", "(II)I", 2, 3), 5);
+    assert_eq!(call(&mut vm, "subtractExact", "(II)I", 2, 3), -1);
+    assert_eq!(call(&mut vm, "multiplyExact", "(II)I", 6, 7), 42);
+    assert_eq!(call(&mut vm, "incrementExact", "(I)I", 41, 0), 42);
+    assert_eq!(call(&mut vm, "decrementExact", "(I)I", 42, 0), 41);
+    assert_eq!(call(&mut vm, "negateExact", "(I)I", 42, 0), -42);
+    assert_eq!(call(&mut vm, "absExact", "(I)I", 42, 0), 42);
+    assert!(matches!(
+        vm.call_static_sig(m, "addExact", "(II)I", &[i32::MAX as u32, 1]),
+        Err(VmError::Arithmetic(_))
+    ));
+    assert!(matches!(
+        vm.call_static_sig(m, "multiplyExact", "(II)I", &[i32::MAX as u32, 2]),
+        Err(VmError::Arithmetic(_))
+    ));
+    assert!(matches!(
+        vm.call_static_sig(m, "negateExact", "(I)I", &[i32::MIN as u32, 0]),
+        Err(VmError::Arithmetic(_))
+    ));
+    assert!(matches!(
+        vm.call_static_sig(m, "absExact", "(I)I", &[i32::MIN as u32, 0]),
+        Err(VmError::Arithmetic(_))
+    ));
+    assert!(matches!(
+        vm.call_static_sig(m, "incrementExact", "(I)I", &[i32::MAX as u32, 0]),
+        Err(VmError::Arithmetic(_))
+    ));
+}
+
+#[test]
+fn math_floor_div_mod_int() {
+    let mut vm = Vm::empty();
+    let m = "Ljava/lang/Math;";
+    let fd = |vm: &mut Vm, a: i32, b: i32| -> i32 {
+        match vm.call_static_sig(m, "floorDiv", "(II)I", &[a as u32, b as u32]).unwrap() {
+            Outcome::ReturnInt(v) => v,
+            other => panic!("floorDiv: {other:?}"),
+        }
+    };
+    let fm = |vm: &mut Vm, a: i32, b: i32| -> i32 {
+        match vm.call_static_sig(m, "floorMod", "(II)I", &[a as u32, b as u32]).unwrap() {
+            Outcome::ReturnInt(v) => v,
+            other => panic!("floorMod: {other:?}"),
+        }
+    };
+    assert_eq!(fd(&mut vm, 7, 2), 3);
+    assert_eq!(fd(&mut vm, -7, 2), -4);
+    assert_eq!(fd(&mut vm, 7, -2), -4);
+    assert_eq!(fd(&mut vm, -7, -2), 3);
+    assert_eq!(fm(&mut vm, 7, 2), 1);
+    assert_eq!(fm(&mut vm, -7, 2), 1);
+    assert_eq!(fm(&mut vm, 7, -2), -1);
+    assert_eq!(fm(&mut vm, -7, -2), -1);
+    assert_eq!(fm(&mut vm, i32::MIN, -1), 0);
+    assert!(matches!(
+        vm.call_static_sig(m, "floorDiv", "(II)I", &[1, 0]),
+        Err(VmError::Arithmetic(_))
+    ));
+    assert!(matches!(
+        vm.call_static_sig(m, "floorMod", "(II)I", &[1, 0]),
+        Err(VmError::Arithmetic(_))
+    ));
+    assert!(matches!(
+        vm.call_static_sig(m, "floorDiv", "(II)I", &[i32::MIN as u32, (-1i32) as u32]),
+        Err(VmError::Arithmetic(_))
+    ));
+}
+
+#[test]
+fn math_exact_long() {
+    let mut vm = Vm::empty();
+    let m = "Ljava/lang/Math;";
+    let wide = |out: Outcome| -> i64 {
+        match out {
+            Outcome::ReturnWide(v) => v,
+            other => panic!("expected wide, got {other:?}"),
+        }
+    };
+    let int = |out: Outcome| -> i32 {
+        match out {
+            Outcome::ReturnInt(v) => v,
+            other => panic!("expected int, got {other:?}"),
+        }
+    };
+    assert_eq!(wide(vm.call_static_sig(m, "addExact", "(JJ)J", &lw64(2, 3)).unwrap()), 5);
+    assert_eq!(
+        wide(vm.call_static_sig(m, "multiplyExact", "(JJ)J", &lw64(1000, 1000)).unwrap()),
+        1_000_000
+    );
+    assert_eq!(wide(vm.call_static_sig(m, "floorDiv", "(JJ)J", &lw64(-7, 2)).unwrap()), -4);
+    assert_eq!(wide(vm.call_static_sig(m, "floorMod", "(JJ)J", &lw64(-7, 2)).unwrap()), 1);
+    assert_eq!(
+        wide(vm.call_static_sig(m, "multiplyHigh", "(JJ)J", &lw64(1 << 32, 1 << 32)).unwrap()),
+        1
+    );
+    assert_eq!(int(vm.call_static_sig(m, "toIntExact", "(J)I", &lw1(42)).unwrap()), 42);
+    assert!(matches!(
+        vm.call_static_sig(m, "toIntExact", "(J)I", &lw1(70_000_000_000)),
+        Err(VmError::Arithmetic(_))
+    ));
+    assert!(matches!(
+        vm.call_static_sig(m, "addExact", "(JJ)J", &lw64(i64::MAX, 1)),
+        Err(VmError::Arithmetic(_))
+    ));
+    assert!(matches!(
+        vm.call_static_sig(m, "floorDiv", "(JJ)J", &lw64(i64::MIN, -1)),
+        Err(VmError::Arithmetic(_))
+    ));
+}

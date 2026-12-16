@@ -32931,4 +32931,124 @@ impl Vm {
         }
         Ok(Outcome::ReturnObject(self.alloc_string(&out)))
     }
+
+    /// `Math.addExact`/`subtractExact`/`multiplyExact`/`incrementExact`/
+/// `decrementExact`/`negateExact`/`absExact`/`toIntExact`/`floorDiv`/
+/// `floorMod`/`multiplyHigh` — exact arithmetic that throws
+/// `ArithmeticException` (`VmError::Arithmetic`) on overflow or division by
+/// zero, with `int` and `long` overloads selected by the descriptor.
+pub(super) fn native_math_exact_fn(
+    &mut self,
+    args: &[u32],
+    sig: &str,
+    name: &str,
+    _pc: usize,
+) -> Result<Outcome, VmError> {
+    let arith = |m: &'static str| VmError::Arithmetic(m);
+    let params = &sig[..sig.find(')').unwrap_or(sig.len())];
+    let long = params.contains('J');
+    let two_arg = matches!(
+        name,
+        "addExact" | "subtractExact" | "multiplyExact" | "floorDiv" | "floorMod" | "multiplyHigh"
+    );
+    // Longs occupy two words each (lo, hi); the second long starts at word 2.
+    let (a, b): (i64, i64) = if long {
+        let a = wide_arg(args, 0);
+        let b = if two_arg { wide_arg(args, 2) } else { 0 };
+        (a, b)
+    } else {
+        let a = args.first().copied().unwrap_or(0) as i32 as i64;
+        let b = if two_arg { args.get(1).copied().unwrap_or(0) as i32 as i64 } else { 0 };
+        (a, b)
+    };
+
+    // toIntExact: long param, int result.
+    if name == "toIntExact" {
+        return match i32::try_from(a) {
+            Ok(v) => Ok(Outcome::ReturnInt(v)),
+            Err(_) => Err(arith("toIntExact: long value out of int range")),
+        };
+    }
+
+    let result: Option<i64> = if long {
+        match name {
+            "addExact" => a.checked_add(b),
+            "subtractExact" => a.checked_sub(b),
+            "multiplyExact" => a.checked_mul(b),
+            "incrementExact" => a.checked_add(1),
+            "decrementExact" => a.checked_sub(1),
+            "negateExact" => a.checked_neg(),
+            "absExact" => a.checked_abs(),
+            "multiplyHigh" => Some((((a as i128) * (b as i128)) >> 64) as i64),
+            "floorDiv" => {
+                if b == 0 {
+                    return Err(arith("floorDiv by zero"));
+                }
+                if a == i64::MIN && b == -1 {
+                    return Err(arith("floorDiv overflow"));
+                }
+                let q = a / b;
+                let r = a % b;
+                Some(if r != 0 && ((a < 0) != (b < 0)) { q - 1 } else { q })
+            }
+            "floorMod" => {
+                if b == 0 {
+                    return Err(arith("floorMod by zero"));
+                }
+                if a == i64::MIN && b == -1 {
+                    return Ok(Outcome::ReturnWide(0));
+                }
+                let mut r = a % b;
+                if r != 0 && ((r < 0) != (b < 0)) {
+                    r += b;
+                }
+                Some(r)
+            }
+            _ => return Err(VmError::NoSuchMethod(name.into())),
+        }
+    } else {
+        let ai = a as i32;
+        let bi = b as i32;
+        match name {
+            "addExact" => ai.checked_add(bi).map(i64::from),
+            "subtractExact" => ai.checked_sub(bi).map(i64::from),
+            "multiplyExact" => ai.checked_mul(bi).map(i64::from),
+            "incrementExact" => ai.checked_add(1).map(i64::from),
+            "decrementExact" => ai.checked_sub(1).map(i64::from),
+            "negateExact" => ai.checked_neg().map(i64::from),
+            "absExact" => ai.checked_abs().map(i64::from),
+            "floorDiv" => {
+                if bi == 0 {
+                    return Err(arith("floorDiv by zero"));
+                }
+                if ai == i32::MIN && bi == -1 {
+                    return Err(arith("floorDiv overflow"));
+                }
+                let q = ai / bi;
+                let r = ai % bi;
+                Some(if r != 0 && ((ai < 0) != (bi < 0)) { q - 1 } else { q } as i64)
+            }
+            "floorMod" => {
+                if bi == 0 {
+                    return Err(arith("floorMod by zero"));
+                }
+                if ai == i32::MIN && bi == -1 {
+                    return Ok(Outcome::ReturnInt(0));
+                }
+                let mut r = ai % bi;
+                if r != 0 && ((r < 0) != (bi < 0)) {
+                    r += bi;
+                }
+                Some(r as i64)
+            }
+            _ => return Err(VmError::NoSuchMethod(name.into())),
+        }
+    };
+
+    match result {
+        Some(v) if long => Ok(Outcome::ReturnWide(v)),
+        Some(v) => Ok(Outcome::ReturnInt(v as i32)),
+        None => Err(arith("overflow")),
+    }
+    }
 }
