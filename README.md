@@ -106,7 +106,13 @@ component by component in dependency order.
    (`VmError::Arithmetic`) on overflow or division by zero, with
    `floorDiv`/`floorMod` floor semantics and MIN/-1 special cases
    (`floorDiv` throws, `floorMod` returns 0); `Integer`/`Long` bit utilities
-  (`bitCount`/`highestOneBit`/`rotate*`/`reverse*`/`signum`…), radix
+  (`bitCount`/`highestOneBit`/`rotate*`/`reverse*`/`signum`…), plus
+  `compare`/`max`/`min`/`sum`, unsigned `divideUnsigned`/
+  `remainderUnsigned`, exact `addExact`/`subtractExact`/`multiplyExact`/
+  `incrementExact`/`decrementExact`/`negateExact`/`absExact` (throw on
+  overflow), `Long.toIntExact`, unsigned `parseUnsignedInt`/`parseUnsignedLong`
+  (rejects `-`, accepts `+`) and `toUnsignedString` (with radix),
+  radix
   `parseInt`/`parseLong`/`valueOf` and `decode`, plus the
   `Integer`/`Long` `MIN_VALUE`/`MAX_VALUE`/`SIZE` statics (wide
   `static` fields now have real 64-bit storage),
