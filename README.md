@@ -21,9 +21,9 @@ component by component in dependency order.
 | `frameworks/base/libs/{ui,surfaceflinger,audioflinger,utils}` | `surfaceflinger`, `audioflinger` | Services behind Binder, HAL via FFI to `hardware/` drivers |
 | `hardware/{libhardware,libhardware_legacy,ril,msm7k}` | FFI/HAL boundary | Vendor drivers stay C; Rust calls them |
 | `dalvik/vm` + `dalvik/libdex` | `dalvik-vm` | New Dalvik VM in Rust: DEX interpreter first, GC/monitors/JNI emulating Java object semantics |
-| `dalvik/libcore` (Apache Harmony core classes) | `libcore-rust` | `java.lang.*` etc. implemented for the VM (native-backed boot classes) |
+| `dalvik/libcore` (Apache Harmony core classes) | — | Runs as dex bytecode from `core.jar` on the VM; Rust implements only the native methods (`OSFileSystem`, `Math`, `System`, …), not the Java classes — avoids reimplementing `ArrayList`/`HashMap`/`Calendar` etc. |
 | `dalvik/dx`, `dexopt` tools | reimplemented in Rust | Host tools; Cargo replaces GNU Make/`Android.mk` build |
-| `frameworks/base` Java framework | `android-framework` | Public APIs (Activity, View, …) implemented in Rust behind the same class/method signatures apps link against |
+| `frameworks/base` Java framework | — | The original `framework.jar` dex executes on the VM unmodified; Rust provides dex-native overlays for platform services (`SystemClock`, `SystemProperties`, `Binder`, `Parcel`, …) rather than rewriting `Activity`/`View` in Rust. |
 | `frameworks/base/services` (`SystemServer`) | `system-server` | AMS, PMS, WMS, … as Rust services registered with Binder |
 | `packages/apps/*` | **unchanged** | Original APKs/DEX run on top — that is the point of the port |
 | `external/` (SQLite, WebKit, ICU…) | crates/FFI | Third-party C/C++; wrap or use existing Rust crates, do not rewrite |
@@ -44,8 +44,11 @@ component by component in dependency order.
 
 ## QEMU target
 
-- Kernel: `~/android-2.0-aosp/prebuilt/android-arm/kernel/kernel-qemu`
-  (already in the tree).
+- Kernel: `~/android-2.0-aosp/prebuilt/android-arm/kernel/kernel-qemu-armv7`
+  (ARMv7, matches the `armv7-linux-androideabi` userland — `kernel-qemu` is ARMv5/ARM926
+  and would *not* execute ARMv7 binaries; using it is a latent bug).
+  Pending: a bootable ramdisk/rootfs to run a "hello world" on the 2.6.29 kernel and
+  confirm the Rust std works on it.
 - Userland built as `armv7-linux-androideabi` (Bionic) or static musl
   for the standalone Rust services, packaged in a ramdisk/system image
   following the 2.0 layout.

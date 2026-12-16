@@ -110,10 +110,11 @@ impl MonitorState {
             self.count = count;
             Ok(notified)
         } else {
-            // No timeout - return immediately for backward compatibility
-            // Re-acquire the monitor
+            // No timeout - block until notified (required by Looper/MessageQueue wait()).
+            let wait_guard = self.condvar.wait(_guard);
             self.owner = thread_id;
             self.count = count;
+            drop(wait_guard);
             Ok(true)
         }
     }
@@ -350,13 +351,23 @@ mod tests {
     }
 
     #[test]
-    fn test_monitor_wait_notify() {
-        // Note: This test is skipped because wait/notify are stubbed
-        // Real implementation would use condvar
+    fn test_monitor_notify_unlocked_ok() {
+        let mut monitor = MonitorState::new();
+        // notify/notify_all on an unlocked monitor must not error (lenient check: count == 0).
+        assert!(monitor.notify(1).is_ok());
+        assert!(monitor.notify_all(1).is_ok());
+        assert_eq!(monitor.lock_count(), 0);
     }
 
     #[test]
     fn test_monitor_wait_timeout() {
-        // Note: This test is skipped because wait is stubbed
+        let mut monitor = MonitorState::new();
+        let thread_id = 1;
+        monitor.enter(thread_id);
+        // wait() with a short timeout returns false (timed out) when nobody notifies.
+        let notified = monitor.wait(thread_id, Some(50), None).unwrap();
+        assert!(!notified);
+        assert_eq!(monitor.lock_count(), 1);
+        monitor.exit(thread_id).unwrap();
     }
 }
