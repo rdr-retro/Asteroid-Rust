@@ -565,4 +565,75 @@ fn executes_real_sparsebooleanarray_class() {
         Outcome::ReturnInt(2)
     );
 }
+#[test]
+fn filter_streams_delegate_to_underlying_streams() {
+    // FilterOutputStream over ByteArrayOutputStream.
+    let mut vm = Vm::empty();
+    let baos = vm.alloc_object("Ljava/io/ByteArrayOutputStream;").unwrap();
+    assert_eq!(
+        vm.call_instance(baos, "<init>", "()V", &[baos]).unwrap(),
+        Outcome::ReturnVoid
+    );
+    let fos = vm.alloc_object("Ljava/io/FilterOutputStream;").unwrap();
+    assert_eq!(
+        vm.call_instance(fos, "<init>", "(Ljava/io/OutputStream;)V", &[fos, baos]).unwrap(),
+        Outcome::ReturnVoid
+    );
+    let buf = vm.alloc_array("[B", 3).unwrap();
+    for (i, b) in b"abc".iter().enumerate() {
+        vm.array_set_at(buf, i, *b as u64).unwrap();
+    }
+    assert_eq!(
+        vm.call_instance(fos, "write", "([BII)V", &[fos, buf, 0, 3]).unwrap(),
+        Outcome::ReturnVoid
+    );
+    assert_eq!(
+        vm.call_instance(fos, "write", "(I)V", &[fos, b'd' as u32]).unwrap(),
+        Outcome::ReturnVoid
+    );
+    assert_eq!(
+        vm.call_instance(fos, "close", "()V", &[fos]).unwrap(),
+        Outcome::ReturnVoid
+    );
+    match vm
+        .call_instance(baos, "toString", "()Ljava/lang/String;", &[baos])
+        .unwrap()
+    {
+        Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some("abcd")),
+        other => panic!("expected string, got {other:?}"),
+    }
+
+    // FilterInputStream over ByteArrayInputStream.
+    let bais = vm.alloc_object("Ljava/io/ByteArrayInputStream;").unwrap();
+    assert_eq!(
+        vm.call_instance(bais, "<init>", "([B)V", &[bais, buf]).unwrap(),
+        Outcome::ReturnVoid
+    );
+    let fis = vm.alloc_object("Ljava/io/FilterInputStream;").unwrap();
+    assert_eq!(
+        vm.call_instance(fis, "<init>", "(Ljava/io/InputStream;)V", &[fis, bais]).unwrap(),
+        Outcome::ReturnVoid
+    );
+    let readbuf = vm.alloc_array("[B", 4).unwrap();
+    assert_eq!(
+        vm.call_instance(fis, "read", "([B)I", &[fis, readbuf]).unwrap(),
+        Outcome::ReturnInt(3)
+    );
+    let got: Vec<u8> = (0..3)
+        .map(|i| vm.array_get_at(readbuf, i).unwrap() as u8)
+        .collect();
+    assert_eq!(got, b"abc");
+    assert_eq!(
+        vm.call_instance(fis, "read", "([B)I", &[fis, readbuf]).unwrap(),
+        Outcome::ReturnInt(-1)
+    );
+    assert_eq!(
+        vm.call_instance(fis, "available", "()I", &[fis]).unwrap(),
+        Outcome::ReturnInt(0)
+    );
+    assert_eq!(
+        vm.call_instance(fis, "markSupported", "()Z", &[fis]).unwrap(),
+        Outcome::ReturnInt(0)
+    );
+}
 

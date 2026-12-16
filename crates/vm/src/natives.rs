@@ -4607,6 +4607,178 @@ impl Vm {
         }
     }
 
+    fn read_input_one(&mut self, inner: u32) -> i32 {
+        if inner == 0 { return -1; }
+        self.call_instance(inner, "read", "()I", &[inner]).ok()
+            .and_then(|o| match o { Outcome::ReturnInt(v) => Some(v), _ => None })
+            .unwrap_or(-1)
+    }
+
+    pub(super) fn native_filter_input_init(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        if receiver == 0 { return Err(VmError::NullPointer { pc }); }
+        let inner = args.get(1).copied().unwrap_or(0);
+        if inner != 0 && !self.is_instance(inner, "Ljava/io/InputStream;") {
+            return Err(VmError::NoSuchMethod("FilterInputStream.<init> requires an InputStream".into()));
+        }
+        let field = android2_dex::FieldRef {
+            class_type: "Ljava/io/FilterInputStream;".into(),
+            name: "in".into(),
+            field_type: "Ljava/io/InputStream;".into(),
+        };
+        self.set_instance_field(receiver, &field, inner, pc)?;
+        Ok(Outcome::ReturnVoid)
+    }
+
+    pub(super) fn native_filter_input_fn(&mut self, args: &[u32], sig: &str, name: &str, pc: usize) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        if receiver == 0 { return Err(VmError::NullPointer { pc }); }
+        let field = android2_dex::FieldRef {
+            class_type: "Ljava/io/FilterInputStream;".into(),
+            name: "in".into(),
+            field_type: "Ljava/io/InputStream;".into(),
+        };
+        let inner = self.get_instance_field(receiver, &field, pc)?;
+        match name {
+            "read" => {
+                match sig {
+                    "()I" => Ok(Outcome::ReturnInt(self.read_input_one(inner))),
+                    "([B)I" => {
+                        let arr = args.get(1).copied().unwrap_or(0);
+                        let len = args.get(2).copied().unwrap_or(0) as usize;
+                        if arr == 0 { return Err(VmError::NullPointer { pc }); }
+                        let n = if inner == 0 { -1 } else {
+                            self.call_instance(inner, "read", "([B)I", &[inner, arr, 0, len as u32]).ok()
+                                .and_then(|o| match o { Outcome::ReturnInt(v) => Some(v), _ => None })
+                                .unwrap_or(-1)
+                        };
+                        Ok(Outcome::ReturnInt(n))
+                    }
+                    "([BII)I" => {
+                        let arr = args.get(1).copied().unwrap_or(0);
+                        let off = args.get(2).copied().unwrap_or(0) as usize;
+                        let len = args.get(3).copied().unwrap_or(0) as usize;
+                        if arr == 0 { return Err(VmError::NullPointer { pc }); }
+                        let mut n = 0usize;
+                        for _ in 0..len {
+                            let r = self.read_input_one(inner);
+                            if r == -1 { if n == 0 { return Ok(Outcome::ReturnInt(-1)); } break; }
+                            self.array_set(arr, (off + n) as i32, r as u64, pc)?;
+                            n += 1;
+                        }
+                        Ok(Outcome::ReturnInt(n as i32))
+                    }
+                    _ => Err(VmError::NoSuchMethod(format!("InputStream.{}", name))),
+                }
+            }
+            "available" => {
+                if sig == "()I" {
+                    let n = if inner == 0 { 0 } else {
+                        self.call_instance(inner, "available", "()I", &[inner]).ok()
+                            .and_then(|o| match o { Outcome::ReturnInt(v) => Some(v), _ => None })
+                            .unwrap_or(0)
+                    };
+                    Ok(Outcome::ReturnInt(n))
+                } else { Err(VmError::NoSuchMethod(format!("InputStream.{}", name))) }
+            }
+            "skip" => {
+                if sig == "(J)J" {
+                    let lo = args.get(1).copied().unwrap_or(0);
+                    let hi = args.get(2).copied().unwrap_or(0);
+                    let n = if inner == 0 { 0 } else {
+                        self.call_instance(inner, "skip", "(J)J", &[inner, lo, hi]).ok()
+                            .and_then(|o| match o { Outcome::ReturnWide(v) => Some(v), _ => None })
+                            .unwrap_or(0)
+                    };
+                    Ok(Outcome::ReturnWide(n))
+                } else { Err(VmError::NoSuchMethod(format!("InputStream.{}", name))) }
+            }
+            "close" => {
+                if sig == "()V" {
+                    if inner != 0 { let _ = self.call_instance(inner, "close", "()V", &[inner]); }
+                    Ok(Outcome::ReturnVoid)
+                } else { Err(VmError::NoSuchMethod(format!("InputStream.{}", name))) }
+            }
+            "markSupported" => {
+                if sig == "()Z" { Ok(Outcome::ReturnInt(0)) }
+                else { Err(VmError::NoSuchMethod(format!("InputStream.{}", name))) }
+            }
+            "mark" => {
+                if sig == "(I)V" { Ok(Outcome::ReturnVoid) }
+                else { Err(VmError::NoSuchMethod(format!("InputStream.{}", name))) }
+            }
+            "reset" => {
+                if sig == "()V" { Ok(Outcome::ReturnVoid) }
+                else { Err(VmError::NoSuchMethod(format!("InputStream.{}", name))) }
+            }
+            _ => Err(VmError::NoSuchMethod(format!("InputStream.{}", name))),
+        }
+    }
+
+    pub(super) fn native_filter_output_init(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        if receiver == 0 { return Err(VmError::NullPointer { pc }); }
+        let inner = args.get(1).copied().unwrap_or(0);
+        if inner != 0 && !self.is_instance(inner, "Ljava/io/OutputStream;") {
+            return Err(VmError::NoSuchMethod("FilterOutputStream.<init> requires an OutputStream".into()));
+        }
+        let field = android2_dex::FieldRef {
+            class_type: "Ljava/io/FilterOutputStream;".into(),
+            name: "out".into(),
+            field_type: "Ljava/io/OutputStream;".into(),
+        };
+        self.set_instance_field(receiver, &field, inner, pc)?;
+        Ok(Outcome::ReturnVoid)
+    }
+
+    pub(super) fn native_filter_output_fn(&mut self, args: &[u32], sig: &str, name: &str, pc: usize) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        if receiver == 0 { return Err(VmError::NullPointer { pc }); }
+        let field = android2_dex::FieldRef {
+            class_type: "Ljava/io/FilterOutputStream;".into(),
+            name: "out".into(),
+            field_type: "Ljava/io/OutputStream;".into(),
+        };
+        let inner = self.get_instance_field(receiver, &field, pc)?;
+        match name {
+            "write" => {
+                match sig {
+                    "([BII)V" => {
+                        let arr = args.get(1).copied().unwrap_or(0);
+                        let off = args.get(2).copied().unwrap_or(0) as usize;
+                        let len = args.get(3).copied().unwrap_or(0) as usize;
+                        if arr == 0 { return Err(VmError::NullPointer { pc }); }
+                        if inner != 0 {
+                            let _ = self.call_instance(inner, "write", "([BII)V", &[inner, arr, off as u32, len as u32]);
+                        }
+                        Ok(Outcome::ReturnVoid)
+                    }
+                    "(I)V" => {
+                        let c = (args.get(1).copied().unwrap_or(0) & 0xFFFF) as u8;
+                        if inner != 0 {
+                            let buf = self.alloc_array("[B", 1).unwrap();
+                            self.array_set(buf, 0, c as u64, pc)?;
+                            let _ = self.call_instance(inner, "write", "([BII)V", &[inner, buf, 0, 1]);
+                        }
+                        Ok(Outcome::ReturnVoid)
+                    }
+                    _ => Err(VmError::NoSuchMethod(format!("OutputStream.{}", name))),
+                }
+            }
+            "flush" => {
+                if sig == "()V" { Ok(Outcome::ReturnVoid) }
+                else { Err(VmError::NoSuchMethod(format!("OutputStream.{}", name))) }
+            }
+            "close" => {
+                if sig == "()V" {
+                    if inner != 0 { let _ = self.call_instance(inner, "close", "()V", &[inner]); }
+                    Ok(Outcome::ReturnVoid)
+                } else { Err(VmError::NoSuchMethod(format!("OutputStream.{}", name))) }
+            }
+            _ => Err(VmError::NoSuchMethod(format!("OutputStream.{}", name))),
+        }
+    }
+
     pub(super) fn native_br_init(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
         let receiver = args.first().copied().unwrap_or(0);
         if receiver == 0 { return Err(VmError::NullPointer { pc }); }

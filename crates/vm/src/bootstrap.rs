@@ -1132,6 +1132,49 @@ impl Vm {
                 native_method("<init>", "(Ljava/io/File;)V", NativeFn::OutputStreamWriterInit),
             ],
         });
+        self.classes.insert("Ljava/io/FilterInputStream;".into(), ClassInfo {
+            descriptor: "Ljava/io/FilterInputStream;".into(),
+            superclass: Some("Ljava/io/InputStream;".into()),
+            static_fields: Vec::new(),
+            instance_fields: vec![
+                FieldInfo {
+                    name: "in".into(),
+                    type_desc: "Ljava/io/InputStream;".into(),
+                    access_flags: 0x0002,
+                },
+            ],
+            methods: vec![
+                native_method("<init>", "(Ljava/io/InputStream;)V", NativeFn::FilterInputInit),
+                native_method("read", "()I", NativeFn::FilterInputFn),
+                native_method("read", "([B)I", NativeFn::FilterInputFn),
+                native_method("read", "([BII)I", NativeFn::FilterInputFn),
+                native_method("available", "()I", NativeFn::FilterInputFn),
+                native_method("skip", "(J)J", NativeFn::FilterInputFn),
+                native_method("close", "()V", NativeFn::FilterInputFn),
+                native_method("markSupported", "()Z", NativeFn::FilterInputFn),
+                native_method("mark", "(I)V", NativeFn::FilterInputFn),
+                native_method("reset", "()V", NativeFn::FilterInputFn),
+            ],
+        });
+        self.classes.insert("Ljava/io/FilterOutputStream;".into(), ClassInfo {
+            descriptor: "Ljava/io/FilterOutputStream;".into(),
+            superclass: Some("Ljava/io/OutputStream;".into()),
+            static_fields: Vec::new(),
+            instance_fields: vec![
+                FieldInfo {
+                    name: "out".into(),
+                    type_desc: "Ljava/io/OutputStream;".into(),
+                    access_flags: 0x0002,
+                },
+            ],
+            methods: vec![
+                native_method("<init>", "(Ljava/io/OutputStream;)V", NativeFn::FilterOutputInit),
+                native_method("write", "([BII)V", NativeFn::FilterOutputFn),
+                native_method("write", "(I)V", NativeFn::FilterOutputFn),
+                native_method("flush", "()V", NativeFn::FilterOutputFn),
+                native_method("close", "()V", NativeFn::FilterOutputFn),
+            ],
+        });
         self.classes.insert("Ljava/io/BufferedReader;".into(), ClassInfo {
             descriptor: "Ljava/io/BufferedReader;".into(),
             superclass: Some("Ljava/io/Reader;".into()),
