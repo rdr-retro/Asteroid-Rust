@@ -106,6 +106,31 @@ impl BinderDriver {
         Ok(())
     }
 
+    /// Deliver a one-way (asynchronous) transaction to the binder object
+    /// behind `handle`. The target's `on_transact` is invoked but no reply
+    /// is returned to the caller, mirroring the kernel's one-way transaction
+    /// semantics (`BR_TRANSACTION_COMPLETE`). Returns `Ok` once the
+    /// transaction has been delivered, or an error if the handle is unknown
+    /// or the target object is dead.
+    pub fn transact_oneway(
+        &mut self,
+        handle: u32,
+        code: u32,
+        data: &[u8],
+    ) -> Result<(), BinderError> {
+        let cookie = *self
+            .handle_to_cookie
+            .get(&handle)
+            .ok_or(BinderError::BadHandle)?;
+        let binder = self
+            .locals
+            .get(&cookie)
+            .ok_or(BinderError::DeadBinder)?;
+        let mut _reply = Vec::new();
+        binder.on_transact(code, data, &mut _reply)?;
+        Ok(())
+    }
+
     /// The handle under which a registered local object (by cookie) is
     /// exported, if any.
     pub fn handle_for_cookie(&self, cookie: u32) -> Option<u32> {
@@ -130,5 +155,97 @@ pub fn flat_local(cookie: u32) -> FlatBinderObject {
         flags: 0,
         cookie,
         binder: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+
+    type Calls = Arc<Mutex<Vec<(u32, Vec<u8>)>>>;
+
+    struct Recorder {
+        calls: Calls,
+        write_reply: bool,
+    }
+
+    impl Recorder {
+        fn make(write_reply: bool) -> (Calls, Box<dyn Binder>) {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            (
+                calls.clone(),
+                Box::new(Self {
+                    calls,
+                    write_reply,
+                }),
+            )
+        }
+    }
+
+    impl Binder for Recorder {
+        fn on_transact(
+            &self,
+            code: u32,
+            data: &[u8],
+            reply: &mut Vec<u8>,
+        ) -> Result<(), BinderError> {
+            self.calls.lock().unwrap().push((code, data.to_vec()));
+            if self.write_reply {
+                reply.extend_from_slice(data);
+            }
+            Ok(())
+        }
+    }
+
+    struct Echo;
+    impl Binder for Echo {
+        fn on_transact(
+            &self,
+            _code: u32,
+            data: &[u8],
+            reply: &mut Vec<u8>,
+        ) -> Result<(), BinderError> {
+            reply.extend_from_slice(data);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn oneway_transaction_is_delivered() {
+        let (calls, binder) = Recorder::make(true);
+        let mut driver = BinderDriver::new();
+        let handle = driver.register_local(binder);
+        assert!(driver.transact_oneway(handle, 3, b"ping").is_ok());
+        let recorded = calls.lock().unwrap().clone();
+        assert_eq!(recorded, vec![(3, b"ping".to_vec())]);
+    }
+
+    #[test]
+    fn oneway_discards_reply() {
+        let (calls, binder) = Recorder::make(true);
+        let mut driver = BinderDriver::new();
+        let handle = driver.register_local(binder);
+        assert!(driver.transact_oneway(handle, 1, b"x").is_ok());
+        assert_eq!(calls.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn oneway_bad_handle() {
+        let mut driver = BinderDriver::new();
+        assert_eq!(
+            driver.transact_oneway(999, 0, b"x"),
+            Err(BinderError::BadHandle)
+        );
+    }
+
+    #[test]
+    fn regular_transact_still_works() {
+        let mut driver = BinderDriver::new();
+        let handle = driver.register_local(Box::new(Echo));
+        let mut reply = Vec::new();
+        assert!(driver.transact(handle, 7, b"hi", &mut reply).is_ok());
+        assert_eq!(reply, b"hi");
     }
 }
