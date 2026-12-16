@@ -21,8 +21,8 @@ a{color:#2563eb}
 <h1>Android 2.0 → Rust: port progress</h1>
 <p><a href="https://github.com/rdr-retro/android2-rust">Repository</a></p>
 <div class="phase overall">
-  <div class="label"><span>Overall progress</span><span>~72%</span></div>
-  <div class="bar"><div class="fill" style="width:72%"></div></div>
+  <div class="label"><span>Overall progress</span><span>~73%</span></div>
+  <div class="bar"><div class="fill" style="width:73%"></div></div>
   <div class="desc">Phase 1 (DEX) complete; Phase 2 (VM) complete; Phase 3 (libcore + graphics overlays) largely done; Phase 4 (Binder wire protocol + service manager) started — crates/binder with 19 tests; java.lang interfaces (Runnable, Cloneable, Serializable, Comparable, CharSequence, Appendable, Readable) and java.lang classes (InheritableThreadLocal, Thread$UncaughtExceptionHandler, ProcessBuilder$Redirect) and java.lang.reflect.Proxy/InvocationHandler, Modifier, Package, Process, SecurityManager, ClassLoader, ProcessBuilder, RuntimePermission, Permission, ReflectPermission, FilePermission, Shutdown natives added; StringBuilder append(CharSequence, int, int) subrange overload added (220 tests); remainder of Phase 4 and Phases 5–6 pending.</div>
 </div>
 <div class="phase">
@@ -46,9 +46,9 @@ a{color:#2563eb}
   <div class="desc">Binder wire protocol (BC_TRANSACTION/BR_REPLY/BR_ERROR), flat binder object marshalling in Parcel, in-process BinderDriver routing transactions to exported local handles, ServiceManager (add_service/check_service/list_service). **One-way transactions (`BR_TRANSACTION_COMPLETE`)**: `BinderDriver::transact_oneway`. **Weak binder references**: `register_weak`/`weak_handle_for_cookie` export non-keeping weak handles (`BINDER_TYPE_WEAK_HANDLE`). **Death notifications**: `request_death_notification`/`clear_death_notification` (`BC_REQUEST_DEATH_NOTIFICATION`/`BC_CLEAR_DEATH_NOTIFICATION`) and `binder_died` (`BR_DEAD_BINDER`) returning the watchers to notify. 26 tests. **VM transact() hookup complete**: android.os.Binder.transact now routes to Vm.binder_driver.</div>
 </div>
 <div class="phase">
-  <div class="label"><span>5. Native daemons (init, vold, installd…)</span><span>0%</span></div>
-  <div class="bar"><div class="fill" style="width:0%"></div></div>
-  <div class="desc">Not started.</div>
+  <div class="label"><span>5. Native daemons (init, vold, installd…)</span><span>5%</span></div>
+  <div class="bar"><div class="fill" style="width:5%"></div></div>
+  <div class="desc">Started: `crates/init` parser for Android `init.rc` (`on`/`service` sections, `export`/`setprop`/`symlink`/`mkdir`/`mount`/`write`/`chown`/`chmod`/`copy` commands), validated by parsing the real AOSP 2.0 `system/core/rootdir/init.rc`. Daemon execution not yet implemented.</div>
 </div>
 <div class="phase">
   <div class="label"><span>6. Framework android.* + system-server</span><span>0%</span></div>

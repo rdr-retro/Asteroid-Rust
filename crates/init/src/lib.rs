@@ -1,0 +1,362 @@
+//! Parser for Android `init.rc` files (Phase 5 of the Android 2.0 -> Rust
+//! port).
+//!
+//! Mirrors `system/core/init`'s `init_parser.cpp`: an `init.rc` file is a
+//! sequence of `on <trigger>` / `service <name> <path> [args...]` sections,
+//! each followed by indented commands (`export`, `setprop`, `symlink`,
+//! `mkdir`, `mount`, `write`, `chown`, `chmod`, `copy`, …).
+
+/// A parsed `init.rc` file.
+#[derive(Debug, Clone, Default)]
+pub struct InitRc {
+    /// Actions keyed by trigger, in file order.
+    pub actions: Vec<Action>,
+    /// Services, in file order.
+    pub services: Vec<Service>,
+}
+
+/// An `on <trigger>` action: a list of commands run when the trigger fires.
+#[derive(Debug, Clone, Default)]
+pub struct Action {
+    pub trigger: String,
+    pub commands: Vec<Command>,
+}
+
+/// A `service <name> <path> [args...]` definition plus its commands.
+#[derive(Debug, Clone, Default)]
+pub struct Service {
+    pub name: String,
+    pub path: String,
+    pub args: Vec<String>,
+    pub commands: Vec<Command>,
+}
+
+/// A single init command.
+#[derive(Debug, Clone)]
+pub enum Command {
+    Export { var: String, value: String },
+    SetProp { key: String, value: String },
+    Symlink { target: String, link: String },
+    Mkdir { path: String, mode: Option<u32>, uid: Option<String>, gid: Option<String> },
+    Mount { fs_type: String, device: String, mount_point: String, options: Vec<String> },
+    Write { path: String, content: String },
+    Chown { path: String, uid: String, gid: String },
+    Chmod { path: String, mode: u32 },
+    Copy { src: String, dst: String },
+    /// Any command not (yet) modelled explicitly.
+    Other { verb: String, args: Vec<String> },
+}
+
+/// Error while parsing an `init.rc` file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParseError {
+    /// A command appeared outside of any `on`/`service` section.
+    CommandOutsideSection { line: usize, text: String },
+    /// Unknown or malformed command.
+    MalformedCommand { line: usize, text: String, reason: String },
+}
+
+impl InitRc {
+    /// Parse an `init.rc` file from a string.
+    pub fn parse(input: &str) -> Result<Self, ParseError> {
+        let mut rc = InitRc::default();
+        let mut current_action: Option<&mut Action> = None;
+        let mut current_service: Option<&mut Service> = None;
+
+        for (line_no, raw) in input.lines().enumerate() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+
+            if let Some(trigger) = line.strip_prefix("on ") {
+                current_service = None;
+                current_action = Some(rc.push_action(trigger.trim().to_string()));
+                continue;
+            }
+
+            if let Some(rest) = line.strip_prefix("service ") {
+                current_action = None;
+                let mut parts = rest.split_whitespace();
+                let name = parts.next().ok_or_else(|| ParseError::MalformedCommand {
+                    line: line_no + 1,
+                    text: line.to_string(),
+                    reason: "missing service name".to_string(),
+                })?;
+                let path = parts.next().ok_or_else(|| ParseError::MalformedCommand {
+                    line: line_no + 1,
+                    text: line.to_string(),
+                    reason: "missing service path".to_string(),
+                })?;
+                let args: Vec<String> = parts.map(|s| s.to_string()).collect();
+                current_service = Some(rc.push_service(
+                    name.to_string(),
+                    path.to_string(),
+                    args,
+                ));
+                continue;
+            }
+
+            // A command: belongs to the innermost open section (service wins
+            // over action, mirroring init's scoping).
+            if let Some(service) = current_service.as_mut() {
+                service.commands.push(parse_command(line_no + 1, line)?);
+                continue;
+            }
+            if let Some(action) = current_action.as_mut() {
+                action.commands.push(parse_command(line_no + 1, line)?);
+                continue;
+            }
+
+            return Err(ParseError::CommandOutsideSection {
+                line: line_no + 1,
+                text: line.to_string(),
+            });
+        }
+
+        Ok(rc)
+    }
+
+    fn push_action(&mut self, trigger: String) -> &mut Action {
+        self.actions.push(Action {
+            trigger,
+            commands: Vec::new(),
+        });
+        self.actions.last_mut().unwrap()
+    }
+
+    fn push_service(&mut self, name: String, path: String, args: Vec<String>) -> &mut Service {
+        self.services.push(Service {
+            name,
+            path,
+            args,
+            commands: Vec::new(),
+        });
+        self.services.last_mut().unwrap()
+    }
+}
+
+fn parse_command(line_no: usize, line: &str) -> Result<Command, ParseError> {
+    let mut parts = line.split_whitespace();
+    let verb = parts.next().ok_or_else(|| ParseError::MalformedCommand {
+        line: line_no,
+        text: line.to_string(),
+        reason: "empty command".to_string(),
+    })?;
+
+    let args: Vec<&str> = parts.collect();
+
+    macro_rules! need {
+        ($n:expr, $what:expr) => {{
+            if args.len() < $n {
+                return Err(ParseError::MalformedCommand {
+                    line: line_no,
+                    text: line.to_string(),
+                    reason: format!("expected at least {} args, got {}", $n, args.len()),
+                });
+            }
+        }};
+    }
+
+    Ok(match verb {
+        "export" => {
+            need!(2, "export");
+            Command::Export {
+                var: args[0].to_string(),
+                value: args[1].to_string(),
+            }
+        }
+        "setprop" => {
+            need!(2, "setprop");
+            Command::SetProp {
+                key: args[0].to_string(),
+                value: args[1].to_string(),
+            }
+        }
+        "symlink" => {
+            need!(2, "symlink");
+            Command::Symlink {
+                target: args[0].to_string(),
+                link: args[1].to_string(),
+            }
+        }
+        "mkdir" => {
+            need!(1, "mkdir");
+            // mkdir <path> [mode] [uid] [gid]  (mode is octal in init.rc)
+            let path = args[0].to_string();
+            let mode = args
+                .get(1)
+                .and_then(|s| u32::from_str_radix(s, 8).ok());
+            let uid = args.get(2).map(|s| s.to_string());
+            let gid = args.get(3).map(|s| s.to_string());
+            Command::Mkdir {
+                path,
+                mode,
+                uid,
+                gid,
+            }
+        }
+        "mount" => {
+            need!(3, "mount");
+            Command::Mount {
+                fs_type: args[0].to_string(),
+                device: args[1].to_string(),
+                mount_point: args[2].to_string(),
+                options: args[3..].iter().map(|s| s.to_string()).collect(),
+            }
+        }
+        "write" => {
+            need!(2, "write");
+            Command::Write {
+                path: args[0].to_string(),
+                content: args[1..].join(" "),
+            }
+        }
+        "chown" => {
+            need!(3, "chown");
+            // chown <owner> <group> <path>
+            Command::Chown {
+                path: args[2].to_string(),
+                uid: args[0].to_string(),
+                gid: args[1].to_string(),
+            }
+        }
+        "chmod" => {
+            need!(2, "chmod");
+            // chmod <mode> <path>  (mode is octal in init.rc)
+            let mode = u32::from_str_radix(args[0], 8)
+                .map_err(|_| ParseError::MalformedCommand {
+                    line: line_no,
+                    text: line.to_string(),
+                    reason: "invalid mode".to_string(),
+                })?;
+            Command::Chmod {
+                path: args[1].to_string(),
+                mode,
+            }
+        }
+        "copy" => {
+            need!(2, "copy");
+            Command::Copy {
+                src: args[0].to_string(),
+                dst: args[1].to_string(),
+            }
+        }
+        _ => Command::Other {
+            verb: verb.to_string(),
+            args: args.iter().map(|s| s.to_string()).collect(),
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = r#"
+# comment
+on init
+    sysclktz 0
+    loglevel 3
+    export PATH /sbin:/system/bin
+
+service adbd /sbin/adbd
+    socket adbd stream 660 system system
+
+on boot
+    mkdir /data 0771 system system
+    mount tmpfs tmpfs /data size=4m
+    write /proc/sys/kernel/panic_on_oops 1
+    chown system system /data
+    chmod 0771 /data
+    copy /src /dst
+    unknowncmd foo bar
+"#;
+
+    #[test]
+    fn parses_actions_and_commands() {
+        let rc = InitRc::parse(SAMPLE).unwrap();
+        assert_eq!(rc.actions.len(), 2);
+        assert_eq!(rc.actions[0].trigger, "init");
+        assert_eq!(rc.actions[0].commands.len(), 3);
+        assert_eq!(rc.actions[1].trigger, "boot");
+        assert_eq!(rc.actions[1].commands.len(), 7);
+    }
+
+    #[test]
+    fn parses_services_and_args() {
+        let rc = InitRc::parse(SAMPLE).unwrap();
+        assert_eq!(rc.services.len(), 1);
+        let s = &rc.services[0];
+        assert_eq!(s.name, "adbd");
+        assert_eq!(s.path, "/sbin/adbd");
+        assert_eq!(s.commands.len(), 1);
+    }
+
+    #[test]
+    fn command_variants() {
+        let rc = InitRc::parse(SAMPLE).unwrap();
+        let init_cmds = &rc.actions[0].commands;
+        assert!(matches!(
+            init_cmds[0].clone(),
+            Command::Other { verb, .. } if verb == "sysclktz"
+        ));
+        assert!(matches!(
+            init_cmds[1].clone(),
+            Command::Other { verb, .. } if verb == "loglevel"
+        ));
+        assert!(matches!(
+            init_cmds[2].clone(),
+            Command::Export { var, value } if var == "PATH" && value == "/sbin:/system/bin"
+        ));
+
+        let boot_cmds = &rc.actions[1].commands;
+        assert!(matches!(
+            boot_cmds[0].clone(),
+            Command::Mkdir { path, mode: Some(0o771), .. } if path == "/data"
+        ));
+        assert!(matches!(
+            boot_cmds[1].clone(),
+            Command::Mount { ref fs_type, ref device, ref mount_point, .. }
+                if fs_type == "tmpfs" && device == "tmpfs" && mount_point == "/data"
+        ));
+        assert!(matches!(
+            boot_cmds[2].clone(),
+            Command::Write { ref path, ref content } if path == "/proc/sys/kernel/panic_on_oops" && content == "1"
+        ));
+        assert!(matches!(
+            boot_cmds[3].clone(),
+            Command::Chown { ref path, ref uid, ref gid } if path == "/data" && uid == "system" && gid == "system"
+        ));
+        assert!(matches!(
+            boot_cmds[4].clone(),
+            Command::Chmod { ref path, mode } if path == "/data" && mode == 0o771
+        ));
+        assert!(matches!(
+            boot_cmds[5].clone(),
+            Command::Copy { ref src, ref dst } if src == "/src" && dst == "/dst"
+        ));
+        assert!(matches!(
+            boot_cmds[6].clone(),
+            Command::Other { ref verb, ref args } if verb == "unknowncmd" && *args == ["foo".to_string(), "bar".to_string()]
+        ));
+    }
+
+    #[test]
+    fn service_command() {
+        let rc = InitRc::parse(SAMPLE).unwrap();
+        assert!(matches!(
+            rc.services[0].commands[0].clone(),
+            Command::Other { ref verb, .. } if verb == "socket"
+        ));
+    }
+
+    #[test]
+    fn rejects_command_outside_section() {
+        let bad = "export FOO bar\n";
+        assert!(matches!(
+            InitRc::parse(bad),
+            Err(ParseError::CommandOutsideSection { .. })
+        ));
+    }
+}
