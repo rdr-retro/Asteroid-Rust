@@ -132,10 +132,6 @@ fn period(vm: &mut Vm, y: i32, mo: i32, d: i32) -> u32 {
     )
 }
 
-fn long_args(v: i64) -> [u32; 2] {
-    [v as u32, (v >> 32) as u32]
-}
-
 #[test]
 fn local_date_basics() {
     let mut vm = vm();
@@ -607,4 +603,108 @@ fn static_arity_regression() {
     assert_eq!(int(&mut vm, t, "getSecond", &[]), 3);
     assert_eq!(int(&mut vm, t, "getNano", &[]), 4);
     assert_eq!(text(&mut vm, t), "01:02:03.000000004");
+}
+#[test]
+fn time_parsing() {
+    let mut vm = vm();
+    let sh = |vm: &mut Vm, text: &str| vm.alloc_string(text);
+
+    let h = sh(&mut vm, "2024-02-29");
+    let d = static_obj(
+        &mut vm,
+        "Ljava/time/LocalDate;",
+        "parse",
+        "(Ljava/lang/CharSequence;)Ljava/time/LocalDate;",
+        &[h],
+    );
+    assert_eq!(text(&mut vm, d), "2024-02-29");
+    assert_eq!(int(&mut vm, d, "getDayOfMonth", &[]), 29);
+    assert_eq!(int(&mut vm, d, "lengthOfYear", &[]), 366);
+
+    let h = sh(&mut vm, "23:30:15.500");
+    let t = static_obj(
+        &mut vm,
+        "Ljava/time/LocalTime;",
+        "parse",
+        "(Ljava/lang/CharSequence;)Ljava/time/LocalTime;",
+        &[h],
+    );
+    assert_eq!(text(&mut vm, t), "23:30:15.500");
+    assert_eq!(wide(&mut vm, t, "toNanoOfDay", &[]), 84_615_500_000_000);
+
+    let h = sh(&mut vm, "2024-03-01T23:30:15.500");
+    let dt = static_obj(
+        &mut vm,
+        "Ljava/time/LocalDateTime;",
+        "parse",
+        "(Ljava/lang/CharSequence;)Ljava/time/LocalDateTime;",
+        &[h],
+    );
+    assert_eq!(text(&mut vm, dt), "2024-03-01T23:30:15.500");
+
+    let h = sh(&mut vm, "2024-03-01T23:30:15.500Z");
+    let i = static_obj(
+        &mut vm,
+        "Ljava/time/Instant;",
+        "parse",
+        "(Ljava/lang/CharSequence;)Ljava/time/Instant;",
+        &[h],
+    );
+    assert_eq!(text(&mut vm, i), "2024-03-01T23:30:15.500Z");
+    assert_eq!(wide(&mut vm, i, "toEpochSecond", &[]), 1_709_335_815);
+    assert_eq!(wide(&mut vm, i, "toEpochMilli", &[]), 1_709_335_815_500);
+
+    let h = sh(&mut vm, "PT1H30.5S");
+    let dur = static_obj(
+        &mut vm,
+        "Ljava/time/Duration;",
+        "parse",
+        "(Ljava/lang/CharSequence;)Ljava/time/Duration;",
+        &[h],
+    );
+    assert_eq!(text(&mut vm, dur), "PT1H30.5S");
+    let h = sh(&mut vm, "PT90.5S");
+    let dur2 = static_obj(
+        &mut vm,
+        "Ljava/time/Duration;",
+        "parse",
+        "(Ljava/lang/CharSequence;)Ljava/time/Duration;",
+        &[h],
+    );
+    assert_eq!(text(&mut vm, dur2), "PT1M30.5S");
+    let h = sh(&mut vm, "-PT1H30M");
+    let dur3 = static_obj(
+        &mut vm,
+        "Ljava/time/Duration;",
+        "parse",
+        "(Ljava/lang/CharSequence;)Ljava/time/Duration;",
+        &[h],
+    );
+    assert_eq!(text(&mut vm, dur3), "PT-1H-30M");
+    assert!(boolean(&mut vm, dur3, "isNegative", &[]));
+
+    let h = sh(&mut vm, "P1Y2M3D");
+    let per = static_obj(
+        &mut vm,
+        "Ljava/time/Period;",
+        "parse",
+        "(Ljava/lang/CharSequence;)Ljava/time/Period;",
+        &[h],
+    );
+    assert_eq!(text(&mut vm, per), "P1Y2M3D");
+    let h = sh(&mut vm, "P2M");
+    let per2 = static_obj(
+        &mut vm,
+        "Ljava/time/Period;",
+        "parse",
+        "(Ljava/lang/CharSequence;)Ljava/time/Period;",
+        &[h],
+    );
+    assert_eq!(text(&mut vm, per2), "P2M");
+
+    let start = call(&mut vm, d, "atStartOfDay", "()Ljava/time/LocalDateTime;", &[]);
+    assert_eq!(text(&mut vm, match start {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("{other:?}"),
+    }), "2024-02-29T00:00:00");
 }

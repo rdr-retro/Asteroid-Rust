@@ -197,6 +197,16 @@ impl<'a> PmIter<'a> {
     }
 }
 
+    struct IsoDuration {
+        years: i64,
+        months: i64,
+        days: i64,
+        hours: i64,
+        minutes: i64,
+        seconds: i64,
+        nanos: i64,
+    }
+
 impl Vm {
     pub(super) fn overlay_dex_natives(&mut self) {
         let overlays: &[(&str, &str, &str, NativeFn)] = &[
@@ -5940,6 +5950,168 @@ impl Vm {
         }
     }
 
+    fn parse_iso_date(text: &str) -> Result<(i64, i64, i64), String> {
+        let b = text.as_bytes();
+        if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+            return Err("expected yyyy-MM-dd".to_string());
+        }
+        let num = |s: &str| -> Result<i64, String> {
+            s.parse::<i64>().map_err(|_| "expected number".to_string())
+        };
+        let y = num(&text[0..4])?;
+        let m = num(&text[5..7])?;
+        let d = num(&text[8..10])?;
+        if m < 1 || m > 12 || d < 1 || d > Self::month_len(y, m) {
+            return Err("invalid date".to_string());
+        }
+        Ok((y, m, d))
+    }
+
+    fn parse_iso_time(text: &str) -> Result<(i64, i64, i64, i64), String> {
+        let (hms, frac) = match text.split_once('.') {
+            Some((a, b)) => (a, b),
+            None => (text, ""),
+        };
+        let parts: Vec<&str> = hms.split(':').collect();
+        if parts.is_empty() || parts.len() > 3 {
+            return Err("expected HH:mm[:ss[.fraction]]".to_string());
+        }
+        let num = |s: &str| -> Result<i64, String> {
+            s.parse::<i64>().map_err(|_| "expected number".to_string())
+        };
+        let h = num(parts[0])?;
+        let mi = num(parts[1])?;
+        let s = if parts.len() == 3 { num(parts[2])? } else { 0 };
+        if h > 23 || mi > 59 || s > 59 {
+            return Err("invalid time".to_string());
+        }
+        let mut nano = 0i64;
+        if !frac.is_empty() {
+            if frac.len() > 9 || !frac.bytes().all(|b| b.is_ascii_digit()) {
+                return Err("invalid fraction".to_string());
+            }
+            let mut digits = frac.as_bytes().to_vec();
+            while digits.len() < 9 {
+                digits.push(b'0');
+            }
+            nano = i64::from_str_radix(std::str::from_utf8(&digits).map_err(|_| "bad fraction")?, 10)
+                .map_err(|_| "bad fraction".to_string())?;
+        }
+        Ok((h, mi, s, nano))
+    }
+
+    fn parse_iso_time_components(s: &str) -> Result<(i64, i64, i64, i64), String> {
+        let bytes = s.as_bytes();
+        let mut i = 0;
+        let mut h = 0i64;
+        let mut mi = 0i64;
+        let mut sec = 0i64;
+        let mut nano = 0i64;
+        while i < bytes.len() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i == start {
+                return Err("invalid time component".to_string());
+            }
+            let n: i64 = s[start..i]
+                .parse()
+                .map_err(|_| "bad number".to_string())?;
+            if i < bytes.len() && bytes[i] == b'.' {
+                i += 1;
+                let fstart = i;
+                while i < bytes.len() && bytes[i].is_ascii_digit() {
+                    i += 1;
+                }
+                let frac = &s[fstart..i];
+                if frac.is_empty() || frac.len() > 9 || !frac.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err("invalid fraction".to_string());
+                }
+                let mut digits = frac.as_bytes().to_vec();
+                while digits.len() < 9 {
+                    digits.push(b'0');
+                }
+                nano = i64::from_str_radix(std::str::from_utf8(&digits).map_err(|_| "bad fraction")?, 10)
+                    .map_err(|_| "bad fraction".to_string())?;
+                if i >= bytes.len() || bytes[i] != b'S' {
+                    return Err("fraction must follow seconds".to_string());
+                }
+                sec = n;
+                i += 1;
+                continue;
+            }
+            if i >= bytes.len() {
+                return Err("missing unit".to_string());
+            }
+            match bytes[i] {
+                b'H' => h = n,
+                b'M' => mi = n,
+                b'S' => sec = n,
+                _ => return Err("invalid time unit".to_string()),
+            }
+            i += 1;
+        }
+        Ok((h, mi, sec, nano))
+    }
+
+    fn parse_iso_duration(text: &str) -> Result<IsoDuration, String> {
+        let neg = text.starts_with('-');
+        let body = text.trim_start_matches('-');
+        let body = body.strip_prefix('P').ok_or_else(|| "expected P".to_string())?;
+        let (date_part, time_part) = match body.split_once('T') {
+            Some((d, t)) => (d, Some(t)),
+            None => (body, None),
+        };
+        let mut out = IsoDuration {
+            years: 0,
+            months: 0,
+            days: 0,
+            hours: 0,
+            minutes: 0,
+            seconds: 0,
+            nanos: 0,
+        };
+        let bytes = date_part.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i == start || i >= bytes.len() {
+                return Err("invalid date component".to_string());
+            }
+            let n: i64 = date_part[start..i]
+                .parse()
+                .map_err(|_| "bad number".to_string())?;
+            match bytes[i] {
+                b'Y' => out.years += n,
+                b'M' => out.months += n,
+                b'D' => out.days += n,
+                _ => return Err("invalid date unit".to_string()),
+            }
+            i += 1;
+        }
+        if let Some(t) = time_part {
+            let (h, mi, sec, nano) = Self::parse_iso_time_components(t)?;
+            out.hours = h;
+            out.minutes = mi;
+            out.seconds = sec;
+            out.nanos = nano;
+        }
+        if neg {
+            out.years = -out.years;
+            out.months = -out.months;
+            out.days = -out.days;
+            out.hours = -out.hours;
+            out.minutes = -out.minutes;
+            out.seconds = -out.seconds;
+            out.nanos = -out.nanos;
+        }
+        Ok(out)
+    }
+
     fn parse_padded_year(y: i64) -> String {
         if y < 0 {
             format!("-{:04}", -y)
@@ -6149,6 +6321,30 @@ impl Vm {
                 });
                 Ok(Outcome::ReturnObject(h))
             }
+            "parse" => {
+                let text = self.string_value(args.get(1).copied().unwrap_or(0)).unwrap_or("").to_string();
+                let (y, m, d) = Self::parse_iso_date(&text).map_err(VmError::Runtime)?;
+                let h = Self::days_from_civil(y, m, d);
+                Ok(Outcome::ReturnObject(self.push_object(Object {
+                    class: "Ljava/time/LocalDate;".into(),
+                    fields: HashMap::new(),
+                    kind: ObjectKind::RustLocalDate(h),
+                    marked: false,
+                })))
+            }
+            "atStartOfDay" => {
+                let e = ed(recv)?;
+                Ok(Outcome::ReturnObject(self.push_object(Object {
+                    class: "Ljava/time/LocalDateTime;".into(),
+                    fields: HashMap::new(),
+                    kind: ObjectKind::RustLocalDateTime(e, 0),
+                    marked: false,
+                })))
+            }
+            "lengthOfYear" => {
+                let (y, _, _) = Self::civil_from_days(ed(recv)?);
+                Ok(Outcome::ReturnInt(if Self::is_leap(y) { 366 } else { 365 }))
+            }
             _ => Err(VmError::NoSuchMethod(format!("LocalDate.{name}"))),
         }
     }
@@ -6265,6 +6461,18 @@ impl Vm {
                 });
                 Ok(Outcome::ReturnObject(h))
             }
+            "parse" => {
+                let text = self.string_value(args.get(1).copied().unwrap_or(0)).unwrap_or("").to_string();
+                let (h, mi, s, nano) = Self::parse_iso_time(&text).map_err(VmError::Runtime)?;
+                let n = ((h * 3600 + mi * 60 + s) * 1_000_000_000) + nano;
+                Ok(Outcome::ReturnObject(self.push_object(Object {
+                    class: "Ljava/time/LocalTime;".into(),
+                    fields: HashMap::new(),
+                    kind: ObjectKind::RustLocalTime(n),
+                    marked: false,
+                })))
+            }
+            "toNanoOfDay" => Ok(Outcome::ReturnWide(nod(recv)?)),
             _ => Err(VmError::NoSuchMethod(format!("LocalTime.{name}"))),
         }
     }
@@ -6389,6 +6597,32 @@ impl Vm {
                     format!("{base}{frac}Z")
                 };
                 Ok(Outcome::ReturnObject(self.alloc_string(&out)))
+            }
+            "parse" => {
+                let text = self.string_value(args.get(1).copied().unwrap_or(0)).unwrap_or("").to_string();
+                let t = text
+                    .strip_suffix('Z')
+                    .ok_or_else(|| VmError::Runtime("expected ISO_INSTANT ending in Z".to_string()))?;
+                let (date_part, time_part) = t
+                    .split_once('T')
+                    .ok_or_else(|| VmError::Runtime("expected yyyy-MM-ddTHH:mm:ssZ".to_string()))?;
+                let (y, m, d) = Self::parse_iso_date(date_part).map_err(VmError::Runtime)?;
+                let (h, mi, s, nano) = Self::parse_iso_time(time_part).map_err(VmError::Runtime)?;
+                let secs = Self::days_from_civil(y, m, d) * 86_400 + h * 3_600 + mi * 60 + s;
+                Ok(Outcome::ReturnObject(self.push_object(Object {
+                    class: "Ljava/time/Instant;".into(),
+                    fields: HashMap::new(),
+                    kind: ObjectKind::RustInstant(secs, nano as i32),
+                    marked: false,
+                })))
+            }
+            "toEpochSecond" => {
+                let (s, _) = sec(&*self, recv)?;
+                Ok(Outcome::ReturnWide(s))
+            }
+            "toEpochMilli" => {
+                let (s, n) = sec(&*self, recv)?;
+                Ok(Outcome::ReturnWide(s * 1_000 + n as i64 / 1_000_000))
             }
             _ => Err(VmError::NoSuchMethod(format!("Instant.{name}"))),
         }
@@ -6524,6 +6758,36 @@ impl Vm {
                 }
                 Ok(Outcome::ReturnObject(self.alloc_string(&body)))
             }
+            "parse" => {
+                let text = self.string_value(args.get(1).copied().unwrap_or(0)).unwrap_or("").to_string();
+                let d = Self::parse_iso_duration(&text).map_err(VmError::Runtime)?;
+                if d.years != 0 || d.months != 0 {
+                    return Err(VmError::Runtime("duration date components not supported".to_string()));
+                }
+                let total = (d.days * 86_400 + d.hours * 3_600 + d.minutes * 60 + d.seconds) as i128
+                    * 1_000_000_000
+                    + d.nanos as i128;
+                let s = total.div_euclid(1_000_000_000) as i64;
+                let n = total.rem_euclid(1_000_000_000) as i32;
+                Ok(Outcome::ReturnObject(self.push_object(Object {
+                    class: "Ljava/time/Duration;".into(),
+                    fields: HashMap::new(),
+                    kind: ObjectKind::RustDuration(s, n),
+                    marked: false,
+                })))
+            }
+            "abs" => {
+                let (s, n) = sec(&*self, recv)?;
+                let total = (s as i128 * 1_000_000_000 + n as i128).abs();
+                let s2 = total.div_euclid(1_000_000_000) as i64;
+                let n2 = total.rem_euclid(1_000_000_000) as i32;
+                Ok(Outcome::ReturnObject(self.push_object(Object {
+                    class: "Ljava/time/Duration;".into(),
+                    fields: HashMap::new(),
+                    kind: ObjectKind::RustDuration(s2, n2),
+                    marked: false,
+                })))
+            }
             _ => Err(VmError::NoSuchMethod(format!("Duration.{name}"))),
         }
     }
@@ -6617,6 +6881,19 @@ impl Vm {
                     s.push('D');
                 }
                 Ok(Outcome::ReturnObject(self.alloc_string(&s)))
+            }
+            "parse" => {
+                let text = self.string_value(args.get(1).copied().unwrap_or(0)).unwrap_or("").to_string();
+                let d = Self::parse_iso_duration(&text).map_err(VmError::Runtime)?;
+                if d.hours != 0 || d.minutes != 0 || d.seconds != 0 || d.nanos != 0 {
+                    return Err(VmError::Runtime("period time components not supported".to_string()));
+                }
+                Ok(Outcome::ReturnObject(self.push_object(Object {
+                    class: "Ljava/time/Period;".into(),
+                    fields: HashMap::new(),
+                    kind: ObjectKind::RustPeriod(d.years as i32, d.months as i32, d.days as i32),
+                    marked: false,
+                })))
             }
             _ => Err(VmError::NoSuchMethod(format!("Period.{name}"))),
         }
@@ -6780,18 +7057,29 @@ impl Vm {
                     tn,
                 )))
             }
+            "parse" => {
+                let text = self.string_value(args.get(1).copied().unwrap_or(0)).unwrap_or("").to_string();
+                let (date_part, time_part) = text
+                    .split_once('T')
+                    .ok_or_else(|| VmError::Runtime("expected yyyy-MM-ddTHH:mm[:ss]".to_string()))?;
+                let (y, m, d) = Self::parse_iso_date(date_part).map_err(VmError::Runtime)?;
+                let (h, mi, s, nano) = Self::parse_iso_time(time_part).map_err(VmError::Runtime)?;
+                let e = Self::days_from_civil(y, m, d);
+                let n = ((h * 3600 + mi * 60 + s) * 1_000_000_000) + nano;
+                Ok(Outcome::ReturnObject(mk(&mut *self, e, n)))
+            }
             _ => Err(VmError::NoSuchMethod(format!("LocalDateTime.{name}"))),
         }
     }
 
     fn time_is_static(class: &str, name: &str) -> bool {
         match class {
-            "Ljava/time/LocalDate;" => matches!(name, "of" | "ofEpochDay"),
-            "Ljava/time/LocalTime;" => matches!(name, "of" | "ofNanoOfDay"),
-            "Ljava/time/LocalDateTime;" => name == "of",
-            "Ljava/time/Instant;" => matches!(name, "ofEpochSecond" | "ofEpochMilli"),
-            "Ljava/time/Duration;" => matches!(name, "ofSeconds" | "ofMillis" | "ofNanos"),
-            "Ljava/time/Period;" => name == "of",
+            "Ljava/time/LocalDate;" => matches!(name, "of" | "ofEpochDay" | "parse"),
+            "Ljava/time/LocalTime;" => matches!(name, "of" | "ofNanoOfDay" | "parse"),
+            "Ljava/time/LocalDateTime;" => name == "of" || name == "parse",
+            "Ljava/time/Instant;" => matches!(name, "ofEpochSecond" | "ofEpochMilli" | "parse"),
+            "Ljava/time/Duration;" => matches!(name, "ofSeconds" | "ofMillis" | "ofNanos" | "parse"),
+            "Ljava/time/Period;" => name == "of" || name == "parse",
             _ => false,
         }
     }

@@ -230,7 +230,7 @@ invalid-radix semantics), `Arrays.asList` (write-through),
   `Duration`/`Period` with java.time factories, getters, `plus*`/`minus*`/`with*`
   arithmetic, comparisons, `equals`/`hashCode`, and ISO-8601 `toString`
   including zero-padded dates, `Period` month-end clamping and `Duration`
-  total-nanos equality) — 10 tests in `crates/vm/tests/time.rs`
+  total-nanos equality) — 11 tests in `crates/vm/tests/time.rs`
   (`cargo test -p android2-vm --test time`).
    bootstrap `HashSet` (dedup by value equality, sum hashCode),
   `java.lang.Character` boxing plus classification/conversion statics
