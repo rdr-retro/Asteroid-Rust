@@ -33,7 +33,7 @@ a{color:#2563eb}
 <div class="phase">
   <div class="label"><span>2. Dalvik VM (crates/vm)</span><span>99%</span></div>
   <div class="bar"><div class="fill" style="width:99%"></div></div>
-  <div class="desc">Interpreter with 32-bit register frames, GC with roots, monitors (condvar-based), virtual/interface/super invocation, arrays, exceptions, clinit, reflection, invokedynamic/MethodHandle. Dex-native overlays: collections (HashMap/TreeMap/EnumSet/Properties/LinkedHashMap/LinkedHashSet/IdentityHashMap), I/O, zip (inflate/deflate), regex (Pike VM), graphics (Color, Matrix, Path, Region, PathMeasure, Paint, Shader/Gradients, Bitmap, BitmapFactory, BitmapShader, Canvas, NinePatch, Picture, Movie), Base64Utils, StatFs, EventLog, FileUtils, Process, AndroidCharacter, Debug, Visibility, StringBlock, GLUtils, SQLiteDebug, Exec, FileObserver, Parcel, Thread/ThreadLocal, Looper/Handler/MessageQueue, Build/Environment, and more. Multi-threading: Thread.start() spawns real Rust threads with shared heap/classes; Thread.join() waits for completion. Byte/Short/Void wrappers completed (parse/decode/valueOf/compareTo, MIN/MAX/SIZE/TYPE statics); all numeric wrappers now extend java.lang.Number with the full byteValue…doubleValue family and Wrapper(String) constructors. 119 tests passing.</div>
+  <div class="desc">Interpreter with 32-bit register frames, GC with roots, monitors (condvar-based), virtual/interface/super invocation, arrays, exceptions, clinit, reflection, invokedynamic/MethodHandle. Dex-native overlays: collections (HashMap/TreeMap/EnumSet/Properties/LinkedHashMap/LinkedHashSet/IdentityHashMap), I/O, zip (inflate/deflate, CRC32, Adler32, GZIP streams), regex (Pike VM), graphics (Color, Matrix, Path, Region, PathMeasure, Paint, Shader/Gradients, Bitmap, BitmapFactory, BitmapShader, Canvas, NinePatch, Picture, Movie), Base64Utils, StatFs, EventLog, FileUtils, Process, AndroidCharacter, Debug, Visibility, StringBlock, GLUtils, SQLiteDebug, Exec, FileObserver, Parcel, Thread/ThreadLocal, Looper/Handler/MessageQueue, Build/Environment, and more. Multi-threading: Thread.start() spawns real Rust threads with shared heap/classes; Thread.join() waits for completion. Byte/Short/Void wrappers completed (parse/decode/valueOf/compareTo, MIN/MAX/SIZE/TYPE statics); all numeric wrappers now extend java.lang.Number with the full byteValue…doubleValue family and Wrapper(String) constructors. 120 tests passing.</div>
 </div>
 <div class="phase">
   <div class="label"><span>3. libcore (boot classes)</span><span>72%</span></div>
@@ -55,6 +55,6 @@ a{color:#2563eb}
   <div class="bar"><div class="fill" style="width:0%"></div></div>
   <div class="desc">Not started.</div>
 </div>
-<p><small>Last updated: Dec 16, 2026 — clippy clean (all targets), 119 tests passing (DEX+VM), Wrappers equals hashCode by value. Full status in <a href="https://github.com/rdr-retro/android2-rust/blob/main/README.md">README.md</a>.</small></p>
+<p><small>Last updated: Dec 16, 2026 — clippy clean (all targets), 120 tests passing (DEX+VM), Wrappers equals hashCode by value. Full status in <a href="https://github.com/rdr-retro/android2-rust/blob/main/README.md">README.md</a>.</small></p>
 </body>
 </html>

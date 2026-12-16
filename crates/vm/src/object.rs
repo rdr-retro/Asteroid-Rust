@@ -267,6 +267,14 @@ pub enum ObjectKind {
     },
     /// Running CRC32 state (pre-inversion) for `java.util.zip.CRC32`.
     RustCrc32(u32),
+    /// Packed Adler-32 checksum for `java.util.zip.Adler32`.
+    RustAdler32(u32),
+    /// Decompressed bytes + cursor backing `java.util.zip.GZIPInputStream`.
+    RustGzipInput { data: Vec<u8>, pos: usize },
+    /// Buffered writer backing `java.util.zip.GZIPOutputStream`: plain
+    /// bytes accumulate until finish/close emits header + raw deflate +
+    /// CRC32/ISIZE trailer to the inner stream in one write.
+    RustGzipOutput { inner: u32, buf: Vec<u8>, crc: u32, finished: bool },
     /// Epoch milliseconds backing `java.util.Date` stubs.
     RustDate(i64),
     /// Compiled regex backing `java.util.regex.Pattern` stubs.
@@ -942,6 +950,17 @@ pub enum NativeFn {
     Crc32Update,
     Crc32GetValue,
     Crc32Reset,
+    AdlerInit,
+    AdlerUpdate,
+    AdlerGetValue,
+    AdlerReset,
+    GzipInputInit,
+    GzipRead,
+    GzipReadSingle,
+    GzipOutputInit,
+    GzipWrite,
+    GzipFinish,
+    GzipOutputClose,
     LogPrintln,
     LogIsLoggable,
     FloatMathFn,

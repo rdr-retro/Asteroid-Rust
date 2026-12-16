@@ -506,7 +506,7 @@ impl Vm {
                 ObjectKind::RustIterator { items, parent, .. } => { for e in items { if *e!=0{stack.push(*e);} } if let Some(p)=parent { if *p!=0{stack.push(*p);} } }
                 ObjectKind::RustBufferedOutput { inner, .. } | ObjectKind::RustPrintWriter(inner) | ObjectKind::RustInputStreamReader(inner) | ObjectKind::RustOutputStreamWriter(inner) | ObjectKind::RustDataOutputStream(inner) | ObjectKind::RustDataInputStream(inner) | ObjectKind::RustAsListArray(inner) | ObjectKind::RustWeakRef(inner) | ObjectKind::RustThreadLocal(inner) | ObjectKind::RustWrappedCollection { target: inner, .. } => { if *inner!=0{stack.push(*inner);} }
                 ObjectKind::RustBufferedReader { inner, .. } | ObjectKind::RustBufferedWriter { inner, .. } => { if *inner!=0{stack.push(*inner);} }
-                ObjectKind::RustZipOutput { inner, .. } if *inner != 0 => {
+                ObjectKind::RustZipOutput { inner, .. } | ObjectKind::RustGzipOutput { inner, .. } if *inner != 0 => {
                     stack.push(*inner);
                 }
                 ObjectKind::RustCanvas(b) if b.bitmap != 0 || b.picture != 0 => {
@@ -1620,6 +1620,23 @@ impl Vm {
             MethodKind::Native(NativeFn::Crc32Update) => self.native_crc32_update(args, pc),
             MethodKind::Native(NativeFn::Crc32GetValue) => self.native_crc32_get_value(args, pc),
             MethodKind::Native(NativeFn::Crc32Reset) => self.native_crc32_reset(args, pc),
+            MethodKind::Native(NativeFn::AdlerInit) => self.native_adler_init(args, pc),
+            MethodKind::Native(NativeFn::AdlerUpdate) => self.native_adler_update(args, pc),
+            MethodKind::Native(NativeFn::AdlerGetValue) => self.native_adler_get_value(args, pc),
+            MethodKind::Native(NativeFn::AdlerReset) => self.native_adler_reset(args, pc),
+            MethodKind::Native(NativeFn::GzipInputInit) => self.native_gzip_input_init(args, pc),
+            MethodKind::Native(NativeFn::GzipRead) => self.native_gzip_read(args, pc),
+            MethodKind::Native(NativeFn::GzipReadSingle) => {
+                self.native_gzip_read_single(args, pc)
+            }
+            MethodKind::Native(NativeFn::GzipOutputInit) => {
+                self.native_gzip_output_init(args, pc)
+            }
+            MethodKind::Native(NativeFn::GzipWrite) => self.native_gzip_write(args, pc),
+            MethodKind::Native(NativeFn::GzipFinish) => self.native_gzip_finish(args, pc),
+            MethodKind::Native(NativeFn::GzipOutputClose) => {
+                self.native_gzip_output_close(args, pc)
+            }
             MethodKind::Native(NativeFn::LogPrintln) => self.native_log_println(args, pc),
             MethodKind::Native(NativeFn::LogIsLoggable) => self.native_log_is_loggable(args, pc),
             MethodKind::Native(NativeFn::FloatMathFn) => {
@@ -3622,6 +3639,65 @@ fn crc32_update(mut crc: u32, data: &[u8]) -> u32 {
         }
     }
     crc
+}
+
+fn adler32_update(adler: u32, data: &[u8]) -> u32 {
+    let mut a = adler & 0xFFFF;
+    let mut b = (adler >> 16) & 0xFFFF;
+    for &byte in data {
+        a = (a + byte as u32) % 65521;
+        b = (b + a) % 65521;
+    }
+    (b << 16) | a
+}
+
+/// Parse one gzip member (RFC 1952), verifying the CRC32 and ISIZE
+/// trailer against the decompressed data. Like Harmony's
+/// `GZIPInputStream`, only the first member is consumed.
+fn gunzip(data: &[u8]) -> Result<Vec<u8>, VmError> {
+    let bad = |msg: &str| VmError::Io(msg.to_string());
+    if data.len() < 18 || data[0] != 0x1f || data[1] != 0x8b || data[2] != 8 {
+        return Err(bad("Not in GZIP format"));
+    }
+    let flg = data[3];
+    let mut p = 10usize;
+    if flg & 0x04 != 0 {
+        if p + 2 > data.len() {
+            return Err(bad("Not in GZIP format"));
+        }
+        let xlen = u16::from_le_bytes([data[p], data[p + 1]]) as usize;
+        p += 2 + xlen;
+    }
+    if flg & 0x08 != 0 {
+        while p < data.len() && data[p] != 0 {
+            p += 1;
+        }
+        p += 1;
+    }
+    if flg & 0x10 != 0 {
+        while p < data.len() && data[p] != 0 {
+            p += 1;
+        }
+        p += 1;
+    }
+    if flg & 0x02 != 0 {
+        p += 2;
+    }
+    if p > data.len().saturating_sub(8) {
+        return Err(bad("Not in GZIP format"));
+    }
+    let member = inflate(&data[p..data.len() - 8])?;
+    let trailer = &data[data.len() - 8..];
+    let crc_want = u32::from_le_bytes(trailer[0..4].try_into().unwrap());
+    let isize_want = u32::from_le_bytes(trailer[4..8].try_into().unwrap());
+    let crc_got = crc32_update(0xFFFF_FFFF, &member) ^ 0xFFFF_FFFF;
+    if crc_got != crc_want {
+        return Err(bad("CRC mismatch in GZIP trailer"));
+    }
+    if member.len() as u32 != isize_want {
+        return Err(bad("ISIZE mismatch in GZIP trailer"));
+    }
+    Ok(member)
 }
 
 struct BitReader<'a> {

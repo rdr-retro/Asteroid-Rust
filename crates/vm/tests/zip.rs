@@ -1,5 +1,5 @@
 use android2_dex::DexFile;
-use android2_vm::{Outcome, Vm};
+use android2_vm::{Outcome, Vm, VmError};
 
 const BIG_DEX: &str = "../../../android-2.0-aosp/cts/tools/dex-tools/dex/classes.dex";
 const ZIP_FIXTURE: &[u8] = include_bytes!("zip_fixture.bin");
@@ -214,6 +214,157 @@ fn zip_output_roundtrip_and_crc32() {
     assert_eq!(entries[1].name, "b.bin");
     assert_eq!(entries[1].data, [0u8, 255, 65]);
     assert_eq!(entries[1].crc, 1841190246);
+
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn adler32_and_gzip_streams() {
+    let mut vm = load();
+
+    // Adler32: known check values ("Wikipedia" -> 0x11E60398,
+    // "123456789" -> 0x091E01DE), empty checksum is 1.
+    let ad = vm.alloc_object("Ljava/util/zip/Adler32;").unwrap();
+    vm.call_instance(ad, "<init>", "()V", &[ad]).unwrap();
+    let get = |vm: &mut Vm| vm.call_instance(ad, "getValue", "()J", &[ad]).unwrap();
+    assert_eq!(get(&mut vm), Outcome::ReturnWide(1));
+    let wiki = vm.alloc_array("[B", 9).unwrap();
+    for (i, b) in b"Wikipedia".iter().enumerate() {
+        vm.array_set_at(wiki, i, *b as u64).unwrap();
+    }
+    vm.call_instance(ad, "update", "([B)V", &[ad, wiki]).unwrap();
+    assert_eq!(get(&mut vm), Outcome::ReturnWide(0x11E6_0398));
+    vm.call_instance(ad, "reset", "()V", &[ad]).unwrap();
+    assert_eq!(get(&mut vm), Outcome::ReturnWide(1));
+    for b in b"123456789" {
+        vm.call_instance(ad, "update", "(I)V", &[ad, *b as u32])
+            .unwrap();
+    }
+    assert_eq!(get(&mut vm), Outcome::ReturnWide(0x091E_01DE));
+    vm.call_instance(ad, "reset", "()V", &[ad]).unwrap();
+    let padded = vm.alloc_array("[B", 13).unwrap();
+    for (i, b) in b"xx123456789yy".iter().enumerate() {
+        vm.array_set_at(padded, i, *b as u64).unwrap();
+    }
+    vm.call_instance(ad, "update", "([BII)V", &[ad, padded, 2, 9])
+        .unwrap();
+    assert_eq!(get(&mut vm), Outcome::ReturnWide(0x091E_01DE));
+
+    // GZIPInputStream over an externally produced member
+    // (python3 gzip.compress(plain, mtime=0)).
+    let mut plain: Vec<u8> = Vec::new();
+    for _ in 0..8 {
+        plain.extend_from_slice(b"hello gzip world! ");
+    }
+    const GZ: [u8; 41] = [
+        0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xcb, 0x48, 0xcd, 0xc9, 0xc9,
+        0x57, 0x48, 0xaf, 0xca, 0x2c, 0x50, 0x28, 0xcf, 0x2f, 0xca, 0x49, 0x51, 0x54, 0xc8, 0x18,
+        0x50, 0x11, 0x00, 0xa3, 0x72, 0x1e, 0xf4, 0x90, 0x00, 0x00, 0x00,
+    ];
+    let bais_of = |vm: &mut Vm, bytes: &[u8]| -> u32 {
+        let arr = vm.alloc_array("[B", bytes.len()).unwrap();
+        for (i, b) in bytes.iter().enumerate() {
+            vm.array_set_at(arr, i, *b as u64).unwrap();
+        }
+        let bais = vm.alloc_object("Ljava/io/ByteArrayInputStream;").unwrap();
+        vm.call_instance(bais, "<init>", "([B)V", &[bais, arr]).unwrap();
+        bais
+    };
+    let open_gzip = |vm: &mut Vm, bytes: &[u8]| -> Result<u32, VmError> {
+        let bais = bais_of(vm, bytes);
+        let gz = vm.alloc_object("Ljava/util/zip/GZIPInputStream;").unwrap();
+        vm.call_instance(gz, "<init>", "(Ljava/io/InputStream;)V", &[gz, bais])?;
+        Ok(gz)
+    };
+    let gz = open_gzip(&mut vm, &GZ).unwrap();
+    let mut got: Vec<u8> = Vec::new();
+    loop {
+        match vm.call_instance(gz, "read", "()I", &[gz]).unwrap() {
+            Outcome::ReturnInt(-1) => break,
+            Outcome::ReturnInt(b) => got.push(b as u8),
+            other => panic!("gzip read: {other:?}"),
+        }
+    }
+    assert_eq!(got, plain);
+
+    // read([BII) with offset, plus bounds checking.
+    let gz = open_gzip(&mut vm, &GZ).unwrap();
+    let buf = vm.alloc_array("[B", 16).unwrap();
+    assert_eq!(
+        vm.call_instance(gz, "read", "([BII)I", &[gz, buf, 3, 10])
+            .unwrap(),
+        Outcome::ReturnInt(10)
+    );
+    for (i, b) in plain[..10].iter().enumerate() {
+        assert_eq!(vm.array_get_at(buf, 3 + i).unwrap() as u8, *b);
+    }
+    let err = vm
+        .call_instance(gz, "read", "([BII)I", &[gz, buf, 10, 10])
+        .unwrap_err();
+    assert!(
+        matches!(err, VmError::ArrayIndexOutOfBounds { .. }),
+        "bounds: {err:?}"
+    );
+
+    // Corrupt CRC trailer and bad magic are IoErrors at construction.
+    let mut bad_crc = GZ.to_vec();
+    let last = bad_crc.len() - 8;
+    bad_crc[last] ^= 0xFF;
+    assert!(matches!(
+        open_gzip(&mut vm, &bad_crc),
+        Err(VmError::Io(_))
+    ));
+    let mut bad_magic = GZ.to_vec();
+    bad_magic[0] = 0;
+    assert!(matches!(
+        open_gzip(&mut vm, &bad_magic),
+        Err(VmError::Io(_))
+    ));
+
+    // GZIPOutputStream to a host file; verify header/trailer bytes and
+    // read the result back through GZIPInputStream.
+    let path = tmp_path("roundtrip.gz");
+    let _ = std::fs::remove_file(&path);
+    let path_h = vm.alloc_string(path.to_str().unwrap());
+    let fos = vm.alloc_object("Ljava/io/FileOutputStream;").unwrap();
+    vm.call_instance(fos, "<init>", "(Ljava/lang/String;)V", &[fos, path_h])
+        .unwrap();
+    let gos = vm.alloc_object("Ljava/util/zip/GZIPOutputStream;").unwrap();
+    vm.call_instance(gos, "<init>", "(Ljava/io/OutputStream;)V", &[gos, fos])
+        .unwrap();
+    let arr = vm.alloc_array("[B", plain.len()).unwrap();
+    for (i, b) in plain.iter().enumerate() {
+        vm.array_set_at(arr, i, *b as u64).unwrap();
+    }
+    vm.call_instance(gos, "write", "([BII)V", &[gos, arr, 0, plain.len() as u32])
+        .unwrap();
+    vm.call_instance(gos, "write", "(I)V", &[gos, b'!' as u32])
+        .unwrap();
+    vm.call_instance(gos, "flush", "()V", &[gos]).unwrap();
+    vm.call_instance(gos, "close", "()V", &[gos]).unwrap();
+    // Writing after close/finish fails.
+    let err = vm.call_instance(gos, "write", "(I)V", &[gos, 65]).unwrap_err();
+    assert!(matches!(err, VmError::Io(_)), "write after finish: {err:?}");
+
+    let bytes = std::fs::read(&path).unwrap();
+    assert_eq!(&bytes[0..3], &[0x1f, 0x8b, 0x08]);
+    let mut expect_plain = plain.clone();
+    expect_plain.push(b'!');
+    let trailer = &bytes[bytes.len() - 8..];
+    let crc_want = u32::from_le_bytes(trailer[0..4].try_into().unwrap());
+    let isize_want = u32::from_le_bytes(trailer[4..8].try_into().unwrap());
+    assert_eq!(crc_want, crc32(&expect_plain));
+    assert_eq!(isize_want as usize, expect_plain.len());
+    let gz = open_gzip(&mut vm, &bytes).unwrap();
+    let mut got: Vec<u8> = Vec::new();
+    loop {
+        match vm.call_instance(gz, "read", "()I", &[gz]).unwrap() {
+            Outcome::ReturnInt(-1) => break,
+            Outcome::ReturnInt(b) => got.push(b as u8),
+            other => panic!("gzip read-back: {other:?}"),
+        }
+    }
+    assert_eq!(got, expect_plain);
 
     let _ = std::fs::remove_file(&path);
 }

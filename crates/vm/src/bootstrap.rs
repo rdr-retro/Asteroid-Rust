@@ -1241,6 +1241,52 @@ impl Vm {
                 native_method("reset", "()V", NativeFn::Crc32Reset),
             ],
         });
+        self.classes.insert("Ljava/util/zip/Adler32;".into(), ClassInfo {
+            descriptor: "Ljava/util/zip/Adler32;".into(),
+            superclass: Some("Ljava/lang/Object;".into()),
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            methods: vec![
+                native_method("<init>", "()V", NativeFn::AdlerInit),
+                native_method("update", "(I)V", NativeFn::AdlerUpdate),
+                native_method("update", "([B)V", NativeFn::AdlerUpdate),
+                native_method("update", "([BII)V", NativeFn::AdlerUpdate),
+                native_method("getValue", "()J", NativeFn::AdlerGetValue),
+                native_method("reset", "()V", NativeFn::AdlerReset),
+            ],
+        });
+        self.classes.insert("Ljava/util/zip/GZIPInputStream;".into(), ClassInfo {
+            descriptor: "Ljava/util/zip/GZIPInputStream;".into(),
+            superclass: Some("Ljava/io/InputStream;".into()),
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            methods: vec![
+                native_method("<init>", "(Ljava/io/InputStream;)V", NativeFn::GzipInputInit),
+                native_method("<init>", "(Ljava/io/InputStream;I)V", NativeFn::GzipInputInit),
+                native_method("read", "()I", NativeFn::GzipReadSingle),
+                native_method("read", "([B)I", NativeFn::GzipRead),
+                native_method("read", "([BII)I", NativeFn::GzipRead),
+                native_method("close", "()V", NativeFn::StreamClose),
+            ],
+        });
+        self.classes.insert("Ljava/util/zip/GZIPOutputStream;".into(), ClassInfo {
+            descriptor: "Ljava/util/zip/GZIPOutputStream;".into(),
+            superclass: Some("Ljava/io/OutputStream;".into()),
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            methods: vec![
+                native_method("<init>", "(Ljava/io/OutputStream;)V", NativeFn::GzipOutputInit),
+                native_method("<init>", "(Ljava/io/OutputStream;I)V", NativeFn::GzipOutputInit),
+                native_method("write", "(I)V", NativeFn::GzipWrite),
+                native_method("write", "([B)V", NativeFn::GzipWrite),
+                native_method("write", "([BII)V", NativeFn::GzipWrite),
+                native_method("finish", "()V", NativeFn::GzipFinish),
+                native_method("close", "()V", NativeFn::GzipOutputClose),
+                // Buffered model: nothing reaches the inner stream until
+                // finish/close, so flush is a no-op (StreamClose).
+                native_method("flush", "()V", NativeFn::StreamClose),
+            ],
+        });
         self.classes.insert("Ljava/io/OutputStream;".into(), ClassInfo {
             descriptor: "Ljava/io/OutputStream;".into(),
             superclass: Some("Ljava/lang/Object;".into()),

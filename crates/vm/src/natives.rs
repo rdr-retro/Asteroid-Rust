@@ -17691,6 +17691,313 @@ impl Vm {
         }
     }
 
+    pub(super) fn native_adler_init(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        let obj = self
+            .heap
+            .get_mut(receiver.wrapping_sub(1) as usize)
+            .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+        obj.kind = ObjectKind::RustAdler32(1);
+        Ok(Outcome::ReturnVoid)
+    }
+
+    pub(super) fn native_adler_reset(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
+        self.native_adler_init(args, pc)
+    }
+
+    pub(super) fn native_adler_update(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        let state = match self.object(receiver).map(|o| &o.kind) {
+            Some(ObjectKind::RustAdler32(s)) => *s,
+            _ => {
+                return Err(VmError::NoSuchMethod(
+                    "update on non-Adler32 receiver".into(),
+                ))
+            }
+        };
+        let second = args.get(1).copied().unwrap_or(0);
+        let bytes: Vec<u8> = if args.len() >= 4 {
+            let buf = args[1];
+            let offset = args[2] as i32;
+            let len = args[3] as i32;
+            let buf_len = self.array_len_checked(buf, pc)?;
+            if offset < 0 || len < 0 || offset as usize + len as usize > buf_len {
+                return Err(VmError::ArrayIndexOutOfBounds {
+                    index: offset,
+                    len: buf_len,
+                    pc,
+                });
+            }
+            (0..len)
+                .map(|i| self.array_get(buf, offset + i, pc).map(|v| v as u8))
+                .collect::<Result<Vec<u8>, VmError>>()?
+        } else if let Some(len) = self.array_len(second) {
+            (0..len)
+                .map(|i| self.array_get(second, i as i32, pc).map(|v| v as u8))
+                .collect::<Result<Vec<u8>, VmError>>()?
+        } else {
+            vec![(second & 0xff) as u8]
+        };
+        let new_state = adler32_update(state, &bytes);
+        let obj = self
+            .heap
+            .get_mut(receiver.wrapping_sub(1) as usize)
+            .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+        obj.kind = ObjectKind::RustAdler32(new_state);
+        Ok(Outcome::ReturnVoid)
+    }
+
+    pub(super) fn native_adler_get_value(&mut self, args: &[u32], _pc: usize) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        match self.object(receiver).map(|o| &o.kind) {
+            Some(ObjectKind::RustAdler32(s)) => Ok(Outcome::ReturnWide(*s as i64)),
+            _ => Err(VmError::NoSuchMethod(
+                "getValue on non-Adler32 receiver".into(),
+            )),
+        }
+    }
+
+    pub(super) fn native_gzip_input_init(
+        &mut self,
+        args: &[u32],
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        let inner = args.get(1).copied().unwrap_or(0);
+        if inner == 0 {
+            return Err(VmError::NullPointer { pc });
+        }
+        let compressed = self.prop_read_all(inner, pc)?;
+        let data = gunzip(&compressed)?;
+        let obj = self
+            .heap
+            .get_mut(receiver.wrapping_sub(1) as usize)
+            .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+        obj.kind = ObjectKind::RustGzipInput { data, pos: 0 };
+        Ok(Outcome::ReturnVoid)
+    }
+
+    pub(super) fn native_gzip_read(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        let arr = args.get(1).copied().unwrap_or(0);
+        let arr_len = self.array_len_checked(arr, pc)?;
+        let (offset, len) = if args.len() >= 4 {
+            (args[2] as i32, args[3] as i32)
+        } else {
+            (0, arr_len as i32)
+        };
+        if offset < 0 || len < 0 || offset as usize + len as usize > arr_len {
+            return Err(VmError::ArrayIndexOutOfBounds {
+                index: offset,
+                len: arr_len,
+                pc,
+            });
+        }
+        if len == 0 {
+            return Ok(Outcome::ReturnInt(0));
+        }
+        let (data, pos) = match self.object(receiver).map(|o| &o.kind) {
+            Some(ObjectKind::RustGzipInput { data, pos }) => (data.clone(), *pos),
+            _ => {
+                return Err(VmError::NoSuchMethod(
+                    "read on non-GZIPInputStream".into(),
+                ))
+            }
+        };
+        if pos >= data.len() {
+            return Ok(Outcome::ReturnInt(-1));
+        }
+        let n = (len as usize).min(data.len() - pos);
+        for i in 0..n {
+            self.array_set(arr, offset + i as i32, data[pos + i] as u64, pc)?;
+        }
+        let obj = self
+            .heap
+            .get_mut(receiver.wrapping_sub(1) as usize)
+            .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+        if let ObjectKind::RustGzipInput { pos: slot, .. } = &mut obj.kind {
+            *slot += n;
+        }
+        Ok(Outcome::ReturnInt(n as i32))
+    }
+
+    pub(super) fn native_gzip_read_single(
+        &mut self,
+        args: &[u32],
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        let obj = self
+            .heap
+            .get_mut(receiver.wrapping_sub(1) as usize)
+            .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+        match &mut obj.kind {
+            ObjectKind::RustGzipInput { data, pos } => {
+                if *pos >= data.len() {
+                    Ok(Outcome::ReturnInt(-1))
+                } else {
+                    let b = data[*pos];
+                    *pos += 1;
+                    Ok(Outcome::ReturnInt(b as i32))
+                }
+            }
+            _ => Err(VmError::NoSuchMethod(
+                "read on non-GZIPInputStream".into(),
+            )),
+        }
+    }
+
+    pub(super) fn native_gzip_output_init(
+        &mut self,
+        args: &[u32],
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        let inner = args.get(1).copied().unwrap_or(0);
+        let obj = self
+            .heap
+            .get_mut(receiver.wrapping_sub(1) as usize)
+            .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+        obj.kind = ObjectKind::RustGzipOutput {
+            inner,
+            buf: Vec::new(),
+            crc: 0xFFFF_FFFF,
+            finished: false,
+        };
+        Ok(Outcome::ReturnVoid)
+    }
+
+    pub(super) fn native_gzip_write(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        if receiver == 0 {
+            return Err(VmError::NullPointer { pc });
+        }
+        let second = args.get(1).copied().unwrap_or(0);
+        let bytes: Vec<u8> = if args.len() >= 4 {
+            let buf = args[1];
+            let offset = args[2] as i32;
+            let len = args[3] as i32;
+            let buf_len = self.array_len_checked(buf, pc)?;
+            if offset < 0 || len < 0 || offset as usize + len as usize > buf_len {
+                return Err(VmError::ArrayIndexOutOfBounds {
+                    index: offset,
+                    len: buf_len,
+                    pc,
+                });
+            }
+            (0..len)
+                .map(|i| self.array_get(buf, offset + i, pc).map(|v| v as u8))
+                .collect::<Result<Vec<u8>, VmError>>()?
+        } else if let Some(len) = self.array_len(second) {
+            (0..len)
+                .map(|i| self.array_get(second, i as i32, pc).map(|v| v as u8))
+                .collect::<Result<Vec<u8>, VmError>>()?
+        } else {
+            vec![(second & 0xff) as u8]
+        };
+        let obj = self
+            .heap
+            .get_mut(receiver.wrapping_sub(1) as usize)
+            .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+        match &mut obj.kind {
+            ObjectKind::RustGzipOutput {
+                buf,
+                crc,
+                finished,
+                ..
+            } => {
+                if *finished {
+                    return Err(VmError::Io("write after finish".into()));
+                }
+                *crc = crc32_update(*crc, &bytes);
+                buf.extend_from_slice(&bytes);
+                Ok(Outcome::ReturnVoid)
+            }
+            _ => Err(VmError::NoSuchMethod(
+                "write on non-GZIPOutputStream".into(),
+            )),
+        }
+    }
+
+    fn gzip_finish_inner(&mut self, receiver: u32, pc: usize) -> Result<(), VmError> {
+        let (inner, bytes) = {
+            let obj = self
+                .heap
+                .get_mut((receiver - 1) as usize)
+                .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+            match &mut obj.kind {
+                ObjectKind::RustGzipOutput {
+                    inner,
+                    buf,
+                    crc,
+                    finished,
+                } => {
+                    if *finished {
+                        return Ok(());
+                    }
+                    *finished = true;
+                    let mut out: Vec<u8> = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0];
+                    out.extend_from_slice(&deflate_fixed(buf));
+                    out.extend_from_slice(&(*crc ^ 0xFFFF_FFFF).to_le_bytes());
+                    out.extend_from_slice(&(buf.len() as u32).to_le_bytes());
+                    (*inner, out)
+                }
+                _ => {
+                    return Err(VmError::NoSuchMethod(
+                        "finish on non-GZIPOutputStream".into(),
+                    ))
+                }
+            }
+        };
+        if inner == 0 {
+            return Ok(());
+        }
+        let arr = self.alloc_array("[B", bytes.len())?;
+        for (i, b) in bytes.iter().enumerate() {
+            self.array_set(arr, i as i32, *b as u64, pc)?;
+        }
+        let inner_class = self
+            .object_class(inner)
+            .ok_or(VmError::BadHandle { handle: inner, pc })?
+            .to_string();
+        let write = self
+            .find_method(&inner_class, "write", "([BII)V")
+            .ok_or_else(|| VmError::NoSuchMethod("inner stream has no write".into()))?;
+        let len = bytes.len() as u32;
+        self.exec_method(&write, "([BII)V", &[inner, arr, 0, len], pc)?;
+        Ok(())
+    }
+
+    pub(super) fn native_gzip_finish(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        self.gzip_finish_inner(receiver, pc)?;
+        Ok(Outcome::ReturnVoid)
+    }
+
+    pub(super) fn native_gzip_output_close(
+        &mut self,
+        args: &[u32],
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        if receiver == 0 {
+            return Err(VmError::NullPointer { pc });
+        }
+        let inner = match self.object(receiver).map(|o| &o.kind) {
+            Some(ObjectKind::RustGzipOutput { inner, .. }) => *inner,
+            _ => 0,
+        };
+        self.gzip_finish_inner(receiver, pc)?;
+        if inner != 0 {
+            if let Some(cls) = self.object_class(inner).map(|s| s.to_string()) {
+                if let Some(close) = self.find_method(&cls, "close", "()V") {
+                    let _ = self.exec_method(&close, "()V", &[inner], pc);
+                }
+            }
+        }
+        Ok(Outcome::ReturnVoid)
+    }
+
     pub(super) fn native_log_println(&mut self, args: &[u32], _pc: usize) -> Result<Outcome, VmError> {
         let priority = args.first().copied().unwrap_or(0) as i32;
         let tag = args

@@ -133,7 +133,7 @@ component by component in dependency order.
   read (`ZipInputStream`: stored and deflated entries with CRCs, via a
   Rust inflate) and written (`ZipOutputStream`: stored and DEFLATED
   entries via a Rust fixed-Huffman deflate with `ZipEntry.setMethod`,
-  validated externally with Python `zipfile` `testzip()`), `java.util.zip.CRC32` (standard check value), and real
+   validated externally with Python `zipfile` `testzip()`), `java.util.zip.CRC32` (standard check value), `java.util.zip.Adler32` (known check values), and `GZIPInputStream`/`GZIPOutputStream` (RFC 1952 framing around the raw deflate above, CRC32/ISIZE trailer verified on read; input validated against a Python-`gzip`-produced member; output is fully buffered until finish/close with a zero MTIME), and real
   `android.util.Log.d` dex code executing through the overlaid
   `Log.println` native into the VM output buffer,
   host-file stream round-trips through
@@ -626,7 +626,7 @@ component by component in dependency order.
   VM-raised exceptions (exact type, supertype, catch-all, uncaught,
   native-raised, and cross-frame propagation — the last against a
   minimal DEX built in-memory by the test)
-   (`cargo test --workspace`: 119 tests).
+   (`cargo test --workspace`: 120 tests).
 - [ ] VM phase 3 rest: GC, more libcore natives, verified invocation
   (super/interface dispatch), **real multi-threaded VM with per-thread VM state**,
   running whole framework classes with larger object graphs
