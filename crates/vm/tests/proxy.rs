@@ -66,3 +66,54 @@ fn invocation_handler_invoke_returns_null() {
         other => panic!("expected null, got {:?}", other),
     }
 }
+
+#[test]
+fn package_get_name() {
+    let mut vm = Vm::empty();
+    let package = vm.alloc_object("Ljava/lang/Package;").unwrap();
+    let result = vm.call_instance(
+        package,
+        "getName",
+        "()Ljava/lang/String;",
+        &[package],
+    );
+    assert!(result.is_ok(), "Package.getName should not fail: {:?}", result);
+    match result.unwrap() {
+        android2_vm::Outcome::ReturnObject(_) => {}
+        other => panic!("expected object handle, got {:?}", other),
+    }
+}
+
+#[test]
+fn package_get_specification_version() {
+    let mut vm = Vm::empty();
+    let package = vm.alloc_object("Ljava/lang/Package;").unwrap();
+    let result = vm.call_instance(
+        package,
+        "getSpecificationVersion",
+        "()Ljava/lang/String;",
+        &[package],
+    );
+    assert!(result.is_ok(), "Package.getSpecificationVersion should not fail: {:?}", result);
+    match result.unwrap() {
+        android2_vm::Outcome::ReturnObject(_) => {}
+        other => panic!("expected object handle, got {:?}", other),
+    }
+}
+
+#[test]
+fn package_get_implementation_version() {
+    let mut vm = Vm::empty();
+    let package = vm.alloc_object("Ljava/lang/Package;").unwrap();
+    let result = vm.call_instance(
+        package,
+        "getImplementationVersion",
+        "()Ljava/lang/String;",
+        &[package],
+    );
+    assert!(result.is_ok(), "Package.getImplementationVersion should not fail: {:?}", result);
+    match result.unwrap() {
+        android2_vm::Outcome::ReturnObject(_) => {}
+        other => panic!("expected object handle, got {:?}", other),
+    }
+}

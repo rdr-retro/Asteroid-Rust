@@ -2055,6 +2055,9 @@ impl Vm {
             MethodKind::Native(NativeFn::InvocationHandlerInvoke) => {
                 self.native_invocation_handler_invoke(args, pc)
             }
+            MethodKind::Native(NativeFn::PackageFn) => {
+                self.native_package_fn(args, pc)
+            }
             MethodKind::Native(NativeFn::ThreadInit) => self.native_thread_init(args, pc),
             MethodKind::Native(NativeFn::ThreadFn) => {
                 self.native_thread_fn(args, &method.name, pc)

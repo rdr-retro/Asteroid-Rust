@@ -32537,4 +32537,22 @@ impl Vm {
         // Stub: return null. Real dispatch would call handler.invoke(proxy, method, args).
         Ok(Outcome::ReturnObject(0))
     }
+
+    /// `java.lang.Package` native implementations.
+    ///
+    /// Phase-1 stubs returning fixed values so framework code that queries
+    /// package metadata (e.g. via `Package.getPackage("android")`) does not
+    /// hit `NoSuchMethod`.
+    pub(super) fn native_package_fn(
+        &mut self,
+        args: &[u32],
+        _pc: usize,
+    ) -> Result<Outcome, VmError> {
+        // args: [receiver]
+        let _receiver = args.first().copied().unwrap_or(0);
+        // Return a fixed string handle for package metadata.
+        // Phase-1: return null string handle (empty). Real implementation
+        // would allocate a String object with the package name/version.
+        Ok(Outcome::ReturnObject(0))
+    }
 }

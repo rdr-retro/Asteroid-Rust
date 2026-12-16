@@ -3208,6 +3208,18 @@ impl Vm {
                 native_method("invoke", "(Ljava/lang/Object;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;", NativeFn::InvocationHandlerInvoke),
             ],
         });
+        self.classes.insert("Ljava/lang/Package;".into(), ClassInfo {
+            descriptor: "Ljava/lang/Package;".into(),
+            superclass: Some("Ljava/lang/Object;".into()),
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            methods: vec![
+                native_method("getName", "()Ljava/lang/String;", NativeFn::PackageFn),
+                native_method("getSpecificationVersion", "()Ljava/lang/String;", NativeFn::PackageFn),
+                native_method("getImplementationVersion", "()Ljava/lang/String;", NativeFn::PackageFn),
+                native_method("getImplementationTitle", "()Ljava/lang/String;", NativeFn::PackageFn),
+            ],
+        });
         self.classes.insert("Ljava/util/Iterator;".into(), ClassInfo {
             descriptor: "Ljava/util/Iterator;".into(),
             superclass: Some("Ljava/lang/Object;".into()),

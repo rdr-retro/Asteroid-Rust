@@ -1160,6 +1160,7 @@ pub enum NativeFn {
     ProxyNewProxyInstance,
     ProxyGetInvocationHandler,
     InvocationHandlerInvoke,
+    PackageFn,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
