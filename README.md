@@ -211,7 +211,10 @@ invalid-radix semantics), `Arrays.asList` (write-through),
    `Object[]`, with AIOOBE on bad ranges), `Arrays.deepEquals`
    (recursive, cycle-safe, null-aware) and `Arrays.compare`
    (lexicographic; primitives with Java NaN-greatest float/double
-   ordering, `Object[]` via `compareTo`),
+   ordering, `Object[]` via `compareTo`), `Arrays.mismatch` (Java 9,
+   first-mismatch index or `-min-1` for a prefix), `Arrays.sort` with a
+   `Comparator`, and primitive `hashCode` (Java element hashes incl.
+   Long/Double bit folding, Boolean 1231/1237),
 `ArrayList.toArray`/`addAll`/`indexOf`/`lastIndexOf`,
    bootstrap `Collections` statics (`min`/`max` with natural order or a
    comparator, `frequency`/`disjoint`, `singleton`/`singletonList`/
