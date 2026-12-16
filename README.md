@@ -495,6 +495,8 @@ referents collectable),
    `java.io.ObjectStreamClass` with `lookup`/`getSerialVersionUID`
    phase-1 stubs,
    `java.util.ServiceLoader` with `load`/`iterator` phase-1 stubs,
+   `java.util.Objects` with real `requireNonNull` (throws `NullPointerException`
+   on null, returns the argument)/`isNull`/`nonNull`,
    `java.lang` interfaces: Runnable, Cloneable, Serializable, Comparable,
    CharSequence, Appendable, Readable registered with abstract methods,
    `java.lang` inner/derived classes: InheritableThreadLocal (extends
