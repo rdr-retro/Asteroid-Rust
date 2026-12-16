@@ -648,9 +648,14 @@ component by component in dependency order.
   routes transactions to exported local binder handles, and a ServiceManager
   (add_service/check_service/list_service) — 19 tests
   (`cargo test -p android2-binder`).
-- [ ] VM phase 3 rest: GC, more libcore natives, verified invocation
-  (super/interface dispatch), **real multi-threaded VM with per-thread VM state**,
-  running whole framework classes with larger object graphs
-  (more `android.text`/`android.util` classes with real constructors
-  and formatting paths).
+- [~] VM phase 3 rest: GC, more libcore natives, verified invocation
+  (super/interface dispatch). **Per-thread VM state**: `ThreadContext`
+  (frame_roots as GC roots, pending exception, move-result values) is now
+  keyed by thread id in `Vm.thread_contexts`, so `Thread.start()` spawns a
+  real Rust thread with its own register-frame stack. `Monitor.wait()` now
+  blocks on a condvar (required by Looper/MessageQueue). Still pending:
+  fully concurrent execution (threads currently share `Arc<Mutex<Vm>>` so
+  only one runs at a time), running whole framework classes with larger
+  object graphs (more `android.text`/`android.util` classes with real
+  constructors and formatting paths).
 - [ ] Everything else.

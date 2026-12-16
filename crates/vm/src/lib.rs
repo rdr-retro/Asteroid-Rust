@@ -238,8 +238,10 @@ pub struct Vm {
     /// Handle of the `java.lang.Thread` object for the thread currently
     /// executing on this VM (single-threaded model; 0 = none set).
     current_thread: u32,
-    /// Live register frames mirrored for GC roots (one vec per frame).
-    frame_roots: Vec<Vec<u32>>,
+    /// Per-thread execution state (register frames as GC roots, pending
+    /// exception, move-result values). Keyed by Java thread id. The thread
+    /// identified by `current_thread` is the one whose frames are active.
+    thread_contexts: HashMap<u32, ThreadContext>,
     classes: HashMap<String, ClassInfo>,
     statics: HashMap<FieldKey, u32>,
     statics_wide: HashMap<FieldKey, u64>,
@@ -274,7 +276,7 @@ impl Vm {
             dex: Arc::new(dex),
             heap: Vec::new(),
             current_thread: 0,
-            frame_roots: Vec::new(),
+            thread_contexts: HashMap::new(),
             classes: HashMap::new(),
             statics: HashMap::new(),
             statics_wide: HashMap::new(),
@@ -319,6 +321,7 @@ impl Vm {
         vm.register_bootstraps();
         vm.load_classes();
         vm.overlay_dex_natives();
+        vm.thread_contexts.insert(0, ThreadContext::new(0));
         vm
     }
 
@@ -435,8 +438,10 @@ impl Vm {
         if self.current_thread != 0 { roots.push(self.current_thread); }
         if self.default_locale != 0 { roots.push(self.default_locale); }
         roots.extend(self.monitors.keys().copied());
-        for frame in &self.frame_roots {
-            roots.extend(frame.iter().copied());
+        for ctx in self.thread_contexts.values() {
+            for frame in &ctx.frame_roots {
+                roots.extend(frame.iter().copied());
+            }
         }
         roots.push(self.runtime);
         let mut stack = roots;
@@ -4428,8 +4433,11 @@ impl Vm {
     frame.code_len = code.insns.len();
     let len = code.insns.len();
     let mut steps: u64 = 0;
-    self.frame_roots.push(frame.regs.clone());
-    let frame_slot = self.frame_roots.len() - 1;
+    let frame_slot = {
+        let ctx = self.thread_contexts.get_mut(&self.current_thread).unwrap();
+        ctx.frame_roots.push(frame.regs.clone());
+        ctx.frame_roots.len() - 1
+    };
     let traced = if let Some(mut tf) = self.pending_trace.take() {
         tf.pc = 0;
         self.trace_frames.push(tf);
@@ -5095,13 +5103,17 @@ let e = VmError::ClassCast(target);
             }
             _ => return Err(VmError::UnsupportedOpcode { opcode: dec.opcode, pc }),
         }
-        if frame_slot < self.frame_roots.len() {
-            self.frame_roots[frame_slot] = frame.regs.clone();
+        if frame_slot < self.thread_contexts[&self.current_thread].frame_roots.len() {
+            self.thread_contexts.get_mut(&self.current_thread).unwrap()
+                .frame_roots[frame_slot] = frame.regs.clone();
         }
     }
     })();
-    if frame_slot < self.frame_roots.len() {
-        self.frame_roots.swap_remove(frame_slot);
+    {
+        let ctx = self.thread_contexts.get_mut(&self.current_thread).unwrap();
+        if frame_slot < ctx.frame_roots.len() {
+            ctx.frame_roots.swap_remove(frame_slot);
+        }
     }
     if traced {
         self.trace_frames.pop();

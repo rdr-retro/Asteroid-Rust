@@ -8335,11 +8335,11 @@ impl Vm {
                     
                     // Create a new Vm instance for the thread (shares heap/classes via Arc)
                     // For now, we clone the VM - not true sharing but allows real thread execution
-                    let vm_clone = Vm {
+                    let mut vm_clone = Vm {
                         dex: self.dex.clone(),
                         heap: self.heap.clone(),
                         current_thread: 0,
-                        frame_roots: Vec::new(),
+                        thread_contexts: HashMap::new(),
                         classes: self.classes.clone(),
                         statics: self.statics.clone(),
                         statics_wide: self.statics_wide.clone(),
@@ -8361,6 +8361,7 @@ impl Vm {
                         trace_frames: Vec::new(),
                         pending_trace: None,
                     };
+                    vm_clone.thread_contexts.insert(thread_id, ThreadContext::new(thread_id));
                     
                     let vm_arc = Arc::new(Mutex::new(vm_clone));
                     let handle = spawn_thread(vm_arc, thread_id, method_idx, vec![receiver]);
