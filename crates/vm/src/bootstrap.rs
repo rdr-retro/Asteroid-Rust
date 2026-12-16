@@ -390,6 +390,7 @@ impl Vm {
                 native_method("floatValue", "()F", NativeFn::NumberValue),
                 native_method("doubleValue", "()D", NativeFn::NumberValue),
                 native_method("<init>", "(I)V", NativeFn::BoxedInit),
+                native_method("<init>", "(Ljava/lang/String;)V", NativeFn::BoxedStringInit),
                 native_method("parseInt", "(Ljava/lang/String;)I", NativeFn::IntegerParseInt),
                 native_method("valueOf", "(Ljava/lang/String;)Ljava/lang/Integer;", NativeFn::IntegerValueOfString),
                 native_method("parseInt", "(Ljava/lang/String;I)I", NativeFn::RadixParseInt),
@@ -450,6 +451,7 @@ impl Vm {
                 native_method("floatValue", "()F", NativeFn::NumberValue),
                 native_method("doubleValue", "()D", NativeFn::NumberValue),
                 native_method("<init>", "(J)V", NativeFn::BoxedInit),
+                native_method("<init>", "(Ljava/lang/String;)V", NativeFn::BoxedStringInit),
                 native_method("parseLong", "(Ljava/lang/String;)J", NativeFn::LongParseLong),
                 native_method("valueOf", "(Ljava/lang/String;)Ljava/lang/Long;", NativeFn::LongValueOfString),
                 native_method("parseLong", "(Ljava/lang/String;I)J", NativeFn::RadixParseLong),
@@ -501,8 +503,11 @@ impl Vm {
             instance_fields: Vec::new(),
             methods: vec![
                 native_method("<init>", "(Z)V", NativeFn::BoxedInit),
+                native_method("<init>", "(Ljava/lang/String;)V", NativeFn::BoxedStringInit),
                 native_method("valueOf", "(Z)Ljava/lang/Boolean;", NativeFn::BooleanValueOf),
                 native_method("booleanValue", "()Z", NativeFn::BooleanBooleanValue),
+                native_method("parseBoolean", "(Ljava/lang/String;)Z", NativeFn::BooleanParseString),
+                native_method("valueOf", "(Ljava/lang/String;)Ljava/lang/Boolean;", NativeFn::BooleanParseString),
                 native_method("compareTo", "(Ljava/lang/Object;)I", NativeFn::BoxedCompareTo),
                 native_method("toString", "(Z)Ljava/lang/String;", NativeFn::BooleanToStringStatic),
                 native_method("toString", "()Ljava/lang/String;", NativeFn::BoxedInstanceToString),
@@ -528,6 +533,7 @@ impl Vm {
             instance_fields: Vec::new(),
             methods: vec![
                 native_method("<init>", "(F)V", NativeFn::BoxedInit),
+                native_method("<init>", "(Ljava/lang/String;)V", NativeFn::BoxedStringInit),
                 native_method("valueOf", "(F)Ljava/lang/Float;", NativeFn::FloatValueOf),
                 native_method("floatValue", "()F", NativeFn::FloatFloatValue),
                 native_method("byteValue", "()B", NativeFn::NumberValue),
@@ -561,6 +567,7 @@ impl Vm {
             instance_fields: Vec::new(),
             methods: vec![
                 native_method("<init>", "(D)V", NativeFn::BoxedInit),
+                native_method("<init>", "(Ljava/lang/String;)V", NativeFn::BoxedStringInit),
                 native_method("valueOf", "(D)Ljava/lang/Double;", NativeFn::DoubleValueOf),
                 native_method("doubleValue", "()D", NativeFn::DoubleDoubleValue),
                 native_method("byteValue", "()B", NativeFn::NumberValue),
@@ -661,6 +668,7 @@ impl Vm {
             instance_fields: Vec::new(),
             methods: vec![
                 native_method("<init>", "(B)V", NativeFn::BoxedInit),
+                native_method("<init>", "(Ljava/lang/String;)V", NativeFn::BoxedStringInit),
                 native_method("valueOf", "(B)Ljava/lang/Byte;", NativeFn::ByteValueOf),
                 native_method("valueOf", "(Ljava/lang/String;)Ljava/lang/Byte;", NativeFn::ByteValueOfString),
                 native_method("valueOf", "(Ljava/lang/String;I)Ljava/lang/Byte;", NativeFn::ByteParseRadix),
@@ -711,6 +719,7 @@ impl Vm {
             instance_fields: Vec::new(),
             methods: vec![
                 native_method("<init>", "(S)V", NativeFn::BoxedInit),
+                native_method("<init>", "(Ljava/lang/String;)V", NativeFn::BoxedStringInit),
                 native_method("valueOf", "(S)Ljava/lang/Short;", NativeFn::ShortValueOf),
                 native_method("valueOf", "(Ljava/lang/String;)Ljava/lang/Short;", NativeFn::ShortValueOfString),
                 native_method("valueOf", "(Ljava/lang/String;I)Ljava/lang/Short;", NativeFn::ShortParseRadix),

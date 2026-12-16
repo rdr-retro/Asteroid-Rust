@@ -1522,6 +1522,12 @@ impl Vm {
             MethodKind::Native(NativeFn::NumberValue) => {
                 self.native_number_value(args, sig, pc)
             }
+            MethodKind::Native(NativeFn::BoxedStringInit) => {
+                self.native_boxed_string_init(args, pc)
+            }
+            MethodKind::Native(NativeFn::BooleanParseString) => {
+                self.native_boolean_parse_string(args, sig, pc)
+            }
             MethodKind::Native(NativeFn::BoxedInit) => self.native_boxed_init(args, sig, pc),
             MethodKind::Native(NativeFn::BoxedInstanceToString) => {
                 self.native_boxed_instance_to_string(args, pc)

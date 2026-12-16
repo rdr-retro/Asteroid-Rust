@@ -16236,6 +16236,85 @@ impl Vm {
         })
     }
 
+    /// `Wrapper(String)` constructors (Harmony: `this(parseXxx(string))`),
+    /// dispatched on the receiver's class. Parse failures are catchable
+    /// `NumberFormatException`s, exactly like the static parsers.
+    pub(super) fn native_boxed_string_init(
+        &mut self,
+        args: &[u32],
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        if receiver == 0 {
+            return Err(VmError::NullPointer { pc });
+        }
+        let s = self.receiver_string(args.get(1).copied().unwrap_or(0), pc)?;
+        let class = self.object_class(receiver).unwrap_or("").to_string();
+        let nfe = |s: &String| VmError::NumberFormat(s.clone());
+        let kind = match class.as_str() {
+            "Ljava/lang/Byte;" => ObjectKind::BoxedByte(
+                java_parse_radix(&s, 10, 127, 128).map_err(|_| nfe(&s))? as i8,
+            ),
+            "Ljava/lang/Short;" => ObjectKind::BoxedShort(
+                java_parse_radix(&s, 10, 32767, 32768).map_err(|_| nfe(&s))? as i16,
+            ),
+            "Ljava/lang/Integer;" => {
+                ObjectKind::BoxedInt(s.parse::<i32>().map_err(|_| nfe(&s))?)
+            }
+            "Ljava/lang/Long;" => {
+                ObjectKind::BoxedLong(s.parse::<i64>().map_err(|_| nfe(&s))?)
+            }
+            "Ljava/lang/Float;" => ObjectKind::BoxedFloat(
+                s.parse::<f32>().map_err(|_| nfe(&s))?.to_bits(),
+            ),
+            "Ljava/lang/Double;" => ObjectKind::BoxedDouble(
+                s.parse::<f64>().map_err(|_| nfe(&s))?.to_bits(),
+            ),
+            "Ljava/lang/Boolean;" => {
+                ObjectKind::BoxedBool(s.eq_ignore_ascii_case("true"))
+            }
+            _ => {
+                return Err(VmError::NoSuchMethod(format!(
+                    "String <init> on non-wrapper receiver {class}"
+                )))
+            }
+        };
+        let obj = self
+            .heap
+            .get_mut(receiver.wrapping_sub(1) as usize)
+            .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+        obj.kind = kind;
+        Ok(Outcome::ReturnVoid)
+    }
+
+    /// `Boolean.parseBoolean(String)` (primitive result) and
+    /// `Boolean.valueOf(String)` (boxed), selected by signature suffix.
+    /// Harmony: `"true".equalsIgnoreCase(s)` — a null string yields
+    /// false rather than an exception.
+    pub(super) fn native_boolean_parse_string(
+        &mut self,
+        args: &[u32],
+        sig: &str,
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let handle = args.first().copied().unwrap_or(0);
+        let v = handle != 0
+            && self
+                .receiver_string(handle, pc)?
+                .eq_ignore_ascii_case("true");
+        if sig.ends_with("Ljava/lang/Boolean;") {
+            let h = self.push_object(Object {
+                class: "Ljava/lang/Boolean;".into(),
+                fields: HashMap::new(),
+                kind: ObjectKind::BoxedBool(v),
+                marked: false,
+            });
+            Ok(Outcome::ReturnObject(h))
+        } else {
+            Ok(Outcome::ReturnInt(v as i32))
+        }
+    }
+
     pub(super) fn native_boxed_init(
         &mut self,
         args: &[u32],

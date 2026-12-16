@@ -698,6 +698,97 @@ fn number_hierarchy_and_type_statics() {
     assert_eq!(superclass_name(&mut vm, "java.lang.Boolean"), "java.lang.Object");
 }
 #[test]
+fn wrapper_string_constructors() {
+    let (_dex, mut vm) = load();
+    let init_str = |vm: &mut Vm, class: &str, text: &str| -> Result<u32, VmError> {
+        let obj = vm.alloc_object(class).unwrap();
+        let s = vm.alloc_string(text);
+        vm.call_instance(obj, "<init>", "(Ljava/lang/String;)V", &[obj, s])?;
+        Ok(obj)
+    };
+
+    let i = init_str(&mut vm, "Ljava/lang/Integer;", "-42").unwrap();
+    assert_eq!(bs_int(&mut vm, i, "intValue", "()I", &[i]), -42);
+    assert_eq!(
+        init_str(&mut vm, "Ljava/lang/Integer;", "12x"),
+        Err(VmError::NumberFormat("12x".into()))
+    );
+    let l = init_str(&mut vm, "Ljava/lang/Long;", "1234567890123").unwrap();
+    assert_eq!(
+        vm.call_instance(l, "longValue", "()J", &[l]).unwrap(),
+        Outcome::ReturnWide(1234567890123)
+    );
+    let b = init_str(&mut vm, "Ljava/lang/Byte;", "127").unwrap();
+    assert_eq!(bs_int(&mut vm, b, "byteValue", "()B", &[b]), 127);
+    assert_eq!(
+        init_str(&mut vm, "Ljava/lang/Byte;", "128"),
+        Err(VmError::NumberFormat("128".into()))
+    );
+    let s = init_str(&mut vm, "Ljava/lang/Short;", "-32768").unwrap();
+    assert_eq!(bs_int(&mut vm, s, "shortValue", "()S", &[s]), -32768);
+    let f = init_str(&mut vm, "Ljava/lang/Float;", "1.5").unwrap();
+    assert_eq!(
+        vm.call_instance(f, "floatValue", "()F", &[f]).unwrap(),
+        Outcome::ReturnInt(1.5f32.to_bits() as i32)
+    );
+    let d = init_str(&mut vm, "Ljava/lang/Double;", "-2.5").unwrap();
+    assert_eq!(
+        vm.call_instance(d, "doubleValue", "()D", &[d]).unwrap(),
+        Outcome::ReturnWide((-2.5f64).to_bits() as i64)
+    );
+
+    // Boolean(String): only case-insensitive "true" is true.
+    let bt = init_str(&mut vm, "Ljava/lang/Boolean;", "TRUE").unwrap();
+    assert_eq!(
+        vm.call_instance(bt, "booleanValue", "()Z", &[bt]).unwrap(),
+        Outcome::ReturnInt(1)
+    );
+    let bf = init_str(&mut vm, "Ljava/lang/Boolean;", "yes").unwrap();
+    assert_eq!(
+        vm.call_instance(bf, "booleanValue", "()Z", &[bf]).unwrap(),
+        Outcome::ReturnInt(0)
+    );
+
+    // Boolean.parseBoolean / valueOf(String), including null -> false.
+    let st = vm.alloc_string("true");
+    assert_eq!(
+        vm.call_static_sig("Ljava/lang/Boolean;", "parseBoolean", "(Ljava/lang/String;)Z", &[st])
+            .unwrap(),
+        Outcome::ReturnInt(1)
+    );
+    assert_eq!(
+        vm.call_static_sig("Ljava/lang/Boolean;", "parseBoolean", "(Ljava/lang/String;)Z", &[0])
+            .unwrap(),
+        Outcome::ReturnInt(0)
+    );
+    let vb = expect_handle(
+        vm.call_static_sig(
+            "Ljava/lang/Boolean;",
+            "valueOf",
+            "(Ljava/lang/String;)Ljava/lang/Boolean;",
+            &[st],
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        vm.call_instance(vb, "booleanValue", "()Z", &[vb]).unwrap(),
+        Outcome::ReturnInt(1)
+    );
+    let vn = expect_handle(
+        vm.call_static_sig(
+            "Ljava/lang/Boolean;",
+            "valueOf",
+            "(Ljava/lang/String;)Ljava/lang/Boolean;",
+            &[0],
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        vm.call_instance(vn, "booleanValue", "()Z", &[vn]).unwrap(),
+        Outcome::ReturnInt(0)
+    );
+}
+#[test]
 fn string_bytes_last_index_of_buffer_variants() {
     let (_dex, mut vm) = load();
     let s = vm.alloc_string("héllo");
