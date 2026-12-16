@@ -32602,4 +32602,15 @@ impl Vm {
     ) -> Result<Outcome, VmError> {
         Ok(Outcome::ReturnInt(1))
     }
+
+    /// `java.lang.reflect.ReflectPermission` native implementations.
+    ///
+    /// Phase-1 stubs: `implies` returns true (permissive security model).
+    pub(super) fn native_reflect_permission_fn(
+        &mut self,
+        _args: &[u32],
+        _pc: usize,
+    ) -> Result<Outcome, VmError> {
+        Ok(Outcome::ReturnInt(1))
+    }
 }

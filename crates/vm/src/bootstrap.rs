@@ -1537,6 +1537,22 @@ impl Vm {
             }],
             methods: vec![native_method("<init>", "()V", NativeFn::ObjectInit)],
         });
+        self.classes.insert("Ljava/io/FilePermission;".into(), ClassInfo {
+            descriptor: "Ljava/io/FilePermission;".into(),
+            superclass: Some("Ljava/security/Permission;".into()),
+            static_fields: Vec::new(),
+            instance_fields: vec![FieldInfo {
+                name: "name".into(),
+                type_desc: "Ljava/lang/String;".into(),
+                access_flags: 0x0002,
+            }],
+            methods: vec![
+                native_method("<init>", "(Ljava/lang/String;)V", NativeFn::ObjectInit),
+                native_method("<init>", "(Ljava/lang/String;Ljava/lang/String;)V", NativeFn::ObjectInit),
+                native_method("getName", "()Ljava/lang/String;", NativeFn::ObjectToString),
+                native_method("implies", "(Ljava/security/Permission;)Z", NativeFn::RuntimePermissionFn),
+            ],
+        });
         self.classes.insert("Ljava/util/Collections;".into(), ClassInfo {
             descriptor: "Ljava/util/Collections;".into(),
             superclass: Some("Ljava/lang/Object;".into()),
@@ -3221,6 +3237,17 @@ impl Vm {
             instance_fields: Vec::new(),
             methods: vec![
                 native_method("invoke", "(Ljava/lang/Object;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;", NativeFn::InvocationHandlerInvoke),
+            ],
+        });
+        self.classes.insert("Ljava/lang/reflect/ReflectPermission;".into(), ClassInfo {
+            descriptor: "Ljava/lang/reflect/ReflectPermission;".into(),
+            superclass: Some("Ljava/security/Permission;".into()),
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            methods: vec![
+                native_method("<init>", "(Ljava/lang/String;)V", NativeFn::ObjectInit),
+                native_method("getName", "()Ljava/lang/String;", NativeFn::ObjectToString),
+                native_method("implies", "(Ljava/security/Permission;)Z", NativeFn::ReflectPermissionFn),
             ],
         });
         self.classes.insert("Ljava/lang/Package;".into(), ClassInfo {

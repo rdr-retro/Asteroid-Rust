@@ -1165,6 +1165,7 @@ pub enum NativeFn {
     ClassLoaderFn,
     ProcessBuilderFn,
     RuntimePermissionFn,
+    ReflectPermissionFn,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
