@@ -3412,5 +3412,23 @@ impl Vm {
         self.statics.insert(("Ljava/lang/System;".into(), "out".into(), "Ljava/io/PrintStream;".into()), out_handle);
         self.statics.insert(("Ljava/lang/System;".into(), "err".into(), "Ljava/io/PrintStream;".into()), err_handle);
         self.statics.insert(("Ljava/lang/System;".into(), "in".into(), "Ljava/io/InputStream;".into()), in_handle);
+
+        // ZygoteInit: the zygote process entry point. `app_process` starts the
+        // VM, loads ZygoteInit, and calls ZygoteInit.main(args). ZygoteInit
+        // preloads core classes/resources and then runs a select loop accepting
+        // connection requests to spawn new application processes.
+        self.classes.insert("com/android/internal/os/ZygoteInit;".into(), ClassInfo {
+            descriptor: "com/android/internal/os/ZygoteInit;".into(),
+            superclass: Some("Ljava/lang/Object;".into()),
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            methods: vec![
+                native_method("main", "([Ljava/lang/String;)V", NativeFn::ZygoteInitMain),
+                native_method("preload", "()V", NativeFn::ZygoteInitPreload),
+                native_method("runSelectLoop", "()V", NativeFn::ZygoteInitRunSelectLoop),
+                native_method("registerZygoteSocket", "(Ljava/lang/String;)V", NativeFn::ZygoteInitRegisterSocket),
+                native_method("parseArgument", "(Ljava/lang/String;)V", NativeFn::ZygoteInitMain),
+            ],
+        });
     }
 }

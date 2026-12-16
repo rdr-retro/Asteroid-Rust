@@ -1139,6 +1139,10 @@ pub enum NativeFn {
     LongDecode,
     WrappedCollectionFn,
     SubListFn,
+    ZygoteInitMain,
+    ZygoteInitPreload,
+    ZygoteInitRunSelectLoop,
+    ZygoteInitRegisterSocket,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

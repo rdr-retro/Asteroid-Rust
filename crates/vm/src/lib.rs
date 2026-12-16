@@ -1997,6 +1997,18 @@ impl Vm {
                 Ok(Outcome::ReturnVoid)
             }
             MethodKind::Native(NativeFn::SystemGetSecurityManager) => Ok(Outcome::ReturnObject(0)),
+            MethodKind::Native(NativeFn::ZygoteInitMain) => {
+                self.native_zygote_init_main(args, pc)
+            }
+            MethodKind::Native(NativeFn::ZygoteInitPreload) => {
+                self.native_zygote_init_preload(args, pc)
+            }
+            MethodKind::Native(NativeFn::ZygoteInitRunSelectLoop) => {
+                self.native_zygote_init_run_select_loop(args, pc)
+            }
+            MethodKind::Native(NativeFn::ZygoteInitRegisterSocket) => {
+                self.native_zygote_init_register_socket(args, pc)
+            }
             MethodKind::Native(NativeFn::ThreadInit) => self.native_thread_init(args, pc),
             MethodKind::Native(NativeFn::ThreadFn) => {
                 self.native_thread_fn(args, &method.name, pc)

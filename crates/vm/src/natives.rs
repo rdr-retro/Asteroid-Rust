@@ -32122,3 +32122,59 @@ impl<'a> JpegBits<'a> {
         false
     }
 }
+
+/// ZygoteInit native implementations.
+///
+/// `app_process` starts the VM, loads `ZygoteInit`, and calls
+/// `ZygoteInit.main(args)`. ZygoteInit preloads core classes/resources and
+/// then runs a select loop accepting connection requests to spawn new
+/// application processes. These are phase-1 stubs: they log and return,
+/// allowing DEX code to call ZygoteInit methods without NoSuchMethod errors.
+
+impl Vm {
+    pub(super) fn native_zygote_init_main(
+        &mut self,
+        _args: &[u32],
+        _pc: usize,
+    ) -> Result<Outcome, VmError> {
+        self.output
+            .push_str("ZygoteInit: main() called (zygote process starting)\n");
+        Ok(Outcome::ReturnVoid)
+    }
+
+    pub(super) fn native_zygote_init_preload(
+        &mut self,
+        _args: &[u32],
+        _pc: usize,
+    ) -> Result<Outcome, VmError> {
+        self.output
+            .push_str("ZygoteInit: preload() — preloading core classes and resources\n");
+        Ok(Outcome::ReturnVoid)
+    }
+
+    pub(super) fn native_zygote_init_run_select_loop(
+        &mut self,
+        _args: &[u32],
+        _pc: usize,
+    ) -> Result<Outcome, VmError> {
+        self.output.push_str(
+            "ZygoteInit: runSelectLoop() — accepting zygote socket connections (stub)\n",
+        );
+        Ok(Outcome::ReturnVoid)
+    }
+
+    pub(super) fn native_zygote_init_register_socket(
+        &mut self,
+        args: &[u32],
+        _pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let socket_name = args.first().copied().unwrap_or(0);
+        let name = self
+            .string_value(socket_name)
+            .unwrap_or("<unknown>");
+        self.output.push_str(&format!(
+            "ZygoteInit: registerZygoteSocket(\"{name}\") (stub)\n"
+        ));
+        Ok(Outcome::ReturnVoid)
+    }
+}
