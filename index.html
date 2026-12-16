@@ -21,9 +21,9 @@ a{color:#2563eb}
 <h1>Android 2.0 → Rust: port progress</h1>
 <p><a href="https://github.com/rdr-retro/android2-rust">Repository</a></p>
 <div class="phase overall">
-  <div class="label"><span>Overall progress</span><span>~38%</span></div>
-  <div class="bar"><div class="fill" style="width:38%"></div></div>
-  <div class="desc">Phase 1 (DEX) complete; Phase 2 (VM) nearly complete with multi-threading support; Phase 3 (libcore + graphics overlays) in progress; Phases 4–6 pending.</div>
+  <div class="label"><span>Overall progress</span><span>~41%</span></div>
+  <div class="bar"><div class="fill" style="width:41%"></div></div>
+  <div class="desc">Phase 1 (DEX) complete; Phase 2 (VM) nearly complete; Phase 3 (libcore + graphics overlays) largely done; Phase 4 (Binder wire protocol + service manager) started — crates/binder added with 19 tests; remainder of Phase 4 and Phases 5–6 pending.</div>
 </div>
 <div class="phase">
   <div class="label"><span>1. DEX Parser (crates/dex)</span><span>100%</span></div>
@@ -41,9 +41,9 @@ a{color:#2563eb}
   <div class="desc">java.lang.*, java.util.*, java.io.* bootstrap; real AOSP dex bytecode running on dex-native graphics overlays. Enum, UUID, Random, SecureRandom, Formatter, Locale, Calendar, TimeZone, BitSet, Collections wrappers, ListIterator, interface-aware check-cast/instance-of, the full Byte/Short/Void primitive wrappers, java.io.FilterInputStream/FilterOutputStream delegating to the wrapped stream, and java.io.PrintWriter (print/println/printf/format/append/checkError, String.format as static).</div>
 </div>
 <div class="phase">
-  <div class="label"><span>4. Binder + servicemanager</span><span>0%</span></div>
-  <div class="bar"><div class="fill" style="width:0%"></div></div>
-  <div class="desc">Not started.</div>
+  <div class="label"><span>4. Binder + servicemanager</span><span>15%</span></div>
+  <div class="bar"><div class="fill" style="width:15%"></div></div>
+  <div class="desc">Binder wire protocol (BC_TRANSACTION/BR_REPLY/BR_ERROR), flat binder object marshalling in Parcel, in-process BinderDriver routing transactions to exported local handles, ServiceManager (add_service/check_service/list_service). 19 tests. VM transact() hookup pending.</div>
 </div>
 <div class="phase">
   <div class="label"><span>5. Native daemons (init, vold, installd…)</span><span>0%</span></div>
@@ -55,6 +55,6 @@ a{color:#2563eb}
   <div class="bar"><div class="fill" style="width:0%"></div></div>
   <div class="desc">Not started.</div>
 </div>
-<p><small>Last updated: Dec 16, 2026 — clippy clean (all targets), 126 tests passing (DEX+VM), System.gc() wired to mark-and-sweep GC, File bootstrap extended (isAbsolute, listFiles, renameTo, getCanonicalPath, deleteOnExit, setWritable, setReadable, setExecutable, getFreeSpace, getTotalSpace, getUsableSpace). Full status in <a href="https://github.com/rdr-retro/android2-rust/blob/main/README.md">README.md</a>.</small></p>
+<p><small>Last updated: Dec 16, 2026 — clippy clean (all targets), 147 tests passing (DEX+VM+binder), crates/binder added: Binder wire protocol, flat binder object marshalling in Parcel, in-process BinderDriver, ServiceManager (add_service/check_service/list_service) — 19 tests. VM transact() hookup pending. Full status in <a href="https://github.com/rdr-retro/android2-rust/blob/main/README.md">README.md</a>.</small></p>
 </body>
 </html>

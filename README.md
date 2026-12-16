@@ -639,7 +639,12 @@ component by component in dependency order.
   VM-raised exceptions (exact type, supertype, catch-all, uncaught,
   native-raised, and cross-frame propagation — the last against a
   minimal DEX built in-memory by the test)
-   (`cargo test --workspace`: 122 tests).
+   (`cargo test --workspace`: 147 tests).
+- [x] `android2-binder`: Binder wire protocol (BC_TRANSACTION/BR_REPLY/BR_ERROR),
+  flat binder object marshalling in Parcel, an in-process BinderDriver that
+  routes transactions to exported local binder handles, and a ServiceManager
+  (add_service/check_service/list_service) — 19 tests
+  (`cargo test -p android2-binder`).
 - [ ] VM phase 3 rest: GC, more libcore natives, verified invocation
   (super/interface dispatch), **real multi-threaded VM with per-thread VM state**,
   running whole framework classes with larger object graphs
