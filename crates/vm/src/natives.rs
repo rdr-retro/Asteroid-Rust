@@ -13295,6 +13295,55 @@ impl Vm {
                 }
                 Ok(Outcome::ReturnInt(h))
             }
+            "createNewFile" => {
+                let created = match &metadata {
+                    Some(_) => false,
+                    None => std::fs::File::create(p).is_ok(),
+                };
+                bool_out(created)
+            }
+            "setLastModified" => {
+                let millis = {
+                    let lo = args.get(1).copied().unwrap_or(0) as u64;
+                    let hi = args.get(2).copied().unwrap_or(0) as u64;
+                    ((hi << 32) | lo) as i64
+                };
+                let ok = match std::fs::File::open(p) {
+                    Ok(file) => {
+                        let time = std::time::UNIX_EPOCH
+                            .checked_add(std::time::Duration::from_millis(millis as u64));
+                        time.map(|t| file.set_modified(t).is_ok()).unwrap_or(false)
+                    }
+                    Err(_) => false,
+                };
+                bool_out(ok)
+            }
+            "isHidden" => {
+                let hidden = match p.file_name().and_then(|n| n.to_str()) {
+                    Some(name) => name.starts_with('.'),
+                    None => false,
+                };
+                bool_out(hidden)
+            }
+            "setReadOnly" => {
+                let ok = match std::fs::metadata(p) {
+                    Ok(m) => {
+                        let mut perms = m.permissions();
+                        perms.set_readonly(true);
+                        std::fs::set_permissions(p, perms).is_ok()
+                    }
+                    Err(_) => false,
+                };
+                bool_out(ok)
+            }
+            "compareTo" => {
+                let other_h = args.get(1).copied().unwrap_or(0);
+                let other_path = match self.object(other_h).map(|o| &o.kind) {
+                    Some(ObjectKind::RustFilePath(q)) => q.clone(),
+                    _ => String::new(),
+                };
+                Ok(Outcome::ReturnInt(path.cmp(&other_path) as i32))
+            }
             _ => Err(VmError::NoSuchMethod(format!("File.{name}"))),
         }
     }

@@ -741,4 +741,78 @@ fn print_writer_prints_formats_and_appends() {
         other => panic!("expected string, got {other:?}"),
     }
 }
+#[test]
+fn file_bootstrap_common_methods() {
+    let mut vm = Vm::empty();
+    let path = tmp_path("file_bootstrap.txt");
+    let _ = std::fs::remove_file(&path);
+    let path_h = vm.alloc_string(path.to_str().unwrap());
+    let fh = vm.alloc_object("Ljava/io/File;").unwrap();
+    assert_eq!(
+        vm.call_instance(fh, "<init>", "(Ljava/lang/String;)V", &[fh, path_h]).unwrap(),
+        Outcome::ReturnVoid
+    );
+    // createNewFile on nonexistent file returns true and creates it.
+    assert_eq!(
+        vm.call_instance(fh, "createNewFile", "()Z", &[fh]).unwrap(),
+        Outcome::ReturnInt(1)
+    );
+    assert_eq!(
+        vm.call_instance(fh, "exists", "()Z", &[fh]).unwrap(),
+        Outcome::ReturnInt(1)
+    );
+    assert_eq!(
+        vm.call_instance(fh, "isFile", "()Z", &[fh]).unwrap(),
+        Outcome::ReturnInt(1)
+    );
+    assert_eq!(
+        vm.call_instance(fh, "isDirectory", "()Z", &[fh]).unwrap(),
+        Outcome::ReturnInt(0)
+    );
+    assert_eq!(
+        vm.call_instance(fh, "isHidden", "()Z", &[fh]).unwrap(),
+        Outcome::ReturnInt(0)
+    );
+    // setLastModified updates mtime.
+    assert_eq!(
+        vm.call_instance(fh, "setLastModified", "(J)Z", &[fh, 0x5a5a5a5a, 0x00000000]).unwrap(),
+        Outcome::ReturnInt(1)
+    );
+    assert_eq!(
+        vm.call_instance(fh, "lastModified", "()J", &[fh]).unwrap(),
+        Outcome::ReturnWide(0x5a5a5a5a)
+    );
+    // setReadOnly returns true.
+    assert_eq!(
+        vm.call_instance(fh, "setReadOnly", "()Z", &[fh]).unwrap(),
+        Outcome::ReturnInt(1)
+    );
+    // compareTo with equal path returns 0; with greater path returns <0.
+    let path_h2 = vm.alloc_string(path.to_str().unwrap());
+    let fh2 = vm.alloc_object("Ljava/io/File;").unwrap();
+    assert_eq!(
+        vm.call_instance(fh2, "<init>", "(Ljava/lang/String;)V", &[fh2, path_h2]).unwrap(),
+        Outcome::ReturnVoid
+    );
+    assert_eq!(
+        vm.call_instance(fh, "compareTo", "(Ljava/lang/Object;)I", &[fh, fh2]).unwrap(),
+        Outcome::ReturnInt(0)
+    );
+    let zzz_h = vm.alloc_string("zzz");
+    let fh3 = vm.alloc_object("Ljava/io/File;").unwrap();
+    assert_eq!(
+        vm.call_instance(fh3, "<init>", "(Ljava/lang/String;)V", &[fh3, zzz_h]).unwrap(),
+        Outcome::ReturnVoid
+    );
+    match vm.call_instance(fh, "compareTo", "(Ljava/lang/Object;)I", &[fh, fh3]).unwrap() {
+        Outcome::ReturnInt(c) => assert!(c < 0, "expected negative, got {c}"),
+        other => panic!("expected int, got {other:?}"),
+    }
+    // toString returns the path.
+    match vm.call_instance(fh, "toString", "()Ljava/lang/String;", &[fh]).unwrap() {
+        Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some(path.to_str().unwrap())),
+        other => panic!("expected string, got {other:?}"),
+    }
+    let _ = std::fs::remove_file(&path);
+}
 

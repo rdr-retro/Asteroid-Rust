@@ -1734,6 +1734,11 @@ impl Vm {
                 native_method("toString", "()Ljava/lang/String;", NativeFn::FileFn),
                 native_method("equals", "(Ljava/lang/Object;)Z", NativeFn::FileFn),
                 native_method("hashCode", "()I", NativeFn::FileFn),
+                native_method("createNewFile", "()Z", NativeFn::FileFn),
+                native_method("setLastModified", "(J)Z", NativeFn::FileFn),
+                native_method("isHidden", "()Z", NativeFn::FileFn),
+                native_method("setReadOnly", "()Z", NativeFn::FileFn),
+                native_method("compareTo", "(Ljava/lang/Object;)I", NativeFn::FileFn),
             ],
         });
         self.classes.insert("Ljava/io/FileInputStream;".into(), ClassInfo {
