@@ -2174,6 +2174,20 @@ impl Vm {
                 native_method("initialValue", "()Ljava/lang/Object;", NativeFn::ThreadLocalFn),
             ],
         });
+        self.classes.insert("Ljava/lang/InheritableThreadLocal;".into(), ClassInfo {
+            descriptor: "Ljava/lang/InheritableThreadLocal;".into(),
+            superclass: Some("Ljava/lang/ThreadLocal;".into()),
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            methods: vec![
+                native_method("<init>", "()V", NativeFn::ThreadLocalFn),
+                native_method("get", "()Ljava/lang/Object;", NativeFn::ThreadLocalFn),
+                native_method("set", "(Ljava/lang/Object;)V", NativeFn::ThreadLocalFn),
+                native_method("remove", "()V", NativeFn::ThreadLocalFn),
+                native_method("initialValue", "()Ljava/lang/Object;", NativeFn::ThreadLocalFn),
+                native_method("childValue", "(Ljava/lang/Object;)Ljava/lang/Object;", NativeFn::ThreadLocalFn),
+            ],
+        });
         let calendar_statics: Vec<FieldInfo> = [
             "ERA", "YEAR", "MONTH", "WEEK_OF_YEAR", "WEEK_OF_MONTH", "DAY_OF_MONTH",
             "DAY_OF_YEAR", "DAY_OF_WEEK", "DAY_OF_WEEK_IN_MONTH", "AM_PM", "HOUR",
@@ -3298,6 +3312,15 @@ impl Vm {
                 native_method("start", "()Ljava/lang/Process;", NativeFn::ProcessBuilderFn),
             ],
         });
+        self.classes.insert("Ljava/lang/ProcessBuilder$Redirect;".into(), ClassInfo {
+            descriptor: "Ljava/lang/ProcessBuilder$Redirect;".into(),
+            superclass: Some("Ljava/lang/Object;".into()),
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            methods: vec![
+                native_method("toString", "()Ljava/lang/String;", NativeFn::ObjectToString),
+            ],
+        });
         self.classes.insert("Ljava/lang/RuntimePermission;".into(), ClassInfo {
             descriptor: "Ljava/lang/RuntimePermission;".into(),
             superclass: Some("Ljava/security/Permission;".into()),
@@ -3581,6 +3604,15 @@ impl Vm {
                 native_method("isAlive", "()Z", NativeFn::ThreadFn),
                 native_method("isInterrupted", "()Z", NativeFn::ThreadFn),
                 native_method("getId", "()J", NativeFn::ThreadFn),
+            ],
+        });
+        self.classes.insert("Ljava/lang/Thread$UncaughtExceptionHandler;".into(), ClassInfo {
+            descriptor: "Ljava/lang/Thread$UncaughtExceptionHandler;".into(),
+            superclass: None,
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            methods: vec![
+                MethodInfo { name: "uncaughtException".into(), access_flags: 0x0001, signature: "(Ljava/lang/Thread;Ljava/lang/Throwable;)V".into(), kind: MethodKind::Abstract },
             ],
         });
         self.classes.insert("Ljava/lang/ThreadGroup;".into(), ClassInfo {

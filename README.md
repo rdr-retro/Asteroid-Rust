@@ -489,6 +489,9 @@ referents collectable),
    `java.lang.Shutdown` with `run` phase-1 stub,
    `java.lang` interfaces: Runnable, Cloneable, Serializable, Comparable,
    CharSequence, Appendable, Readable registered with abstract methods,
+   `java.lang` inner/derived classes: InheritableThreadLocal (extends
+   ThreadLocal with childValue), Thread$UncaughtExceptionHandler
+   (uncaughtException abstract), ProcessBuilder$Redirect (toString),
   bootstrap `java.util.Random` (the exact 48-bit LCG: seeded
   `nextInt`/`nextLong`/`nextDouble` sequences match reference values,
   polar-method `nextGaussian` with buffered spare), bootstrap
