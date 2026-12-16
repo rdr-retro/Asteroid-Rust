@@ -117,3 +117,56 @@ fn package_get_implementation_version() {
         other => panic!("expected object handle, got {:?}", other),
     }
 }
+
+#[test]
+fn security_manager_check_permission() {
+    let mut vm = Vm::empty();
+    let sm = vm.alloc_object("Ljava/lang/SecurityManager;").unwrap();
+    let perm = vm.alloc_object("Ljava/security/Permission;").unwrap();
+    let result = vm.call_instance(
+        sm,
+        "checkPermission",
+        "(Ljava/security/Permission;)V",
+        &[sm, perm],
+    );
+    assert!(result.is_ok(), "SecurityManager.checkPermission should not fail: {:?}", result);
+    match result.unwrap() {
+        android2_vm::Outcome::ReturnVoid => {}
+        other => panic!("expected void, got {:?}", other),
+    }
+}
+
+#[test]
+fn class_loader_load_class() {
+    let mut vm = Vm::empty();
+    let cl = vm.alloc_object("Ljava/lang/ClassLoader;").unwrap();
+    let name = vm.alloc_string("java/lang/String");
+    let result = vm.call_instance(
+        cl,
+        "loadClass",
+        "(Ljava/lang/String;)Ljava/lang/Class;",
+        &[cl, name],
+    );
+    assert!(result.is_ok(), "ClassLoader.loadClass should not fail: {:?}", result);
+    match result.unwrap() {
+        android2_vm::Outcome::ReturnObject(_) => {}
+        other => panic!("expected object handle, got {:?}", other),
+    }
+}
+
+#[test]
+fn class_loader_get_parent() {
+    let mut vm = Vm::empty();
+    let cl = vm.alloc_object("Ljava/lang/ClassLoader;").unwrap();
+    let result = vm.call_instance(
+        cl,
+        "getParent",
+        "()Ljava/lang/ClassLoader;",
+        &[cl],
+    );
+    assert!(result.is_ok(), "ClassLoader.getParent should not fail: {:?}", result);
+    match result.unwrap() {
+        android2_vm::Outcome::ReturnObject(_) => {}
+        other => panic!("expected object handle, got {:?}", other),
+    }
+}

@@ -477,6 +477,10 @@ referents collectable),
    TRANSIENT, NATIVE, INTERFACE, ABSTRACT, STRICT),
    `java.lang.Package` with `getName`/`getSpecificationVersion`/
    `getImplementationVersion`/`getImplementationTitle` phase-1 stubs,
+   `java.lang.Process` with `exit`/`waitFor`/`destroy`/stream accessors,
+   `java.lang.SecurityManager` with `checkPermission` phase-1 stub,
+   `java.lang.ClassLoader` with `loadClass`/`findClass`/`findLoadedClass`/
+   `defineClass`/`getParent` phase-1 stubs,
   bootstrap `java.util.Random` (the exact 48-bit LCG: seeded
   `nextInt`/`nextLong`/`nextDouble` sequences match reference values,
   polar-method `nextGaussian` with buffered spare), bootstrap

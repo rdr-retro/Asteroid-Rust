@@ -2058,6 +2058,12 @@ impl Vm {
             MethodKind::Native(NativeFn::PackageFn) => {
                 self.native_package_fn(args, pc)
             }
+            MethodKind::Native(NativeFn::SecurityManagerFn) => {
+                self.native_security_manager_fn(args, pc)
+            }
+            MethodKind::Native(NativeFn::ClassLoaderFn) => {
+                self.native_class_loader_fn(args, pc)
+            }
             MethodKind::Native(NativeFn::ThreadInit) => self.native_thread_init(args, pc),
             MethodKind::Native(NativeFn::ThreadFn) => {
                 self.native_thread_fn(args, &method.name, pc)

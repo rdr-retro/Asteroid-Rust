@@ -32555,4 +32555,29 @@ impl Vm {
         // would allocate a String object with the package name/version.
         Ok(Outcome::ReturnObject(0))
     }
+
+    /// `java.lang.SecurityManager` native implementations.
+    ///
+    /// Phase-1 stubs: `checkPermission` is a no-op (grants all permissions),
+    /// matching the permissive security model of early Android.
+    pub(super) fn native_security_manager_fn(
+        &mut self,
+        _args: &[u32],
+        _pc: usize,
+    ) -> Result<Outcome, VmError> {
+        Ok(Outcome::ReturnVoid)
+    }
+
+    /// `java.lang.ClassLoader` native implementations.
+    ///
+    /// Phase-1 stubs: `loadClass`/`findClass` return null (class not found via
+    /// custom loader), `defineClass` returns null, `getParent` returns null.
+    /// Real class loading is handled by the VM's bootstrap/class registration.
+    pub(super) fn native_class_loader_fn(
+        &mut self,
+        _args: &[u32],
+        _pc: usize,
+    ) -> Result<Outcome, VmError> {
+        Ok(Outcome::ReturnObject(0))
+    }
 }
