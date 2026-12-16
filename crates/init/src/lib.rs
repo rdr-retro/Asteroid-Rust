@@ -6,6 +6,9 @@
 //! each followed by indented commands (`export`, `setprop`, `symlink`,
 //! `mkdir`, `mount`, `write`, `chown`, `chmod`, `copy`, …).
 
+use std::fs;
+use std::path::{Path, PathBuf};
+
 /// A parsed `init.rc` file.
 #[derive(Debug, Clone, Default)]
 pub struct InitRc {
@@ -249,6 +252,167 @@ fn parse_command(line_no: usize, line: &str) -> Result<Command, ParseError> {
     })
 }
 
+/// Error while executing an init command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExecError {
+    Io(String),
+    TriggerNotFound(String),
+    ServiceNotFound(String),
+}
+
+/// The init executor: runs parsed `init.rc` actions and services against a
+/// root directory (so it is testable without touching the real filesystem).
+#[derive(Debug, Clone)]
+pub struct Init {
+    pub rc: InitRc,
+    /// All file paths are resolved under this root.
+    pub root: PathBuf,
+    pub env: std::collections::HashMap<String, String>,
+    pub props: std::collections::HashMap<String, String>,
+    /// Log of executed commands (for testing).
+    pub log: Vec<String>,
+}
+
+impl Init {
+    pub fn new(rc: InitRc, root: impl Into<PathBuf>) -> Self {
+        Self {
+            rc,
+            root: root.into(),
+            env: std::collections::HashMap::new(),
+            props: std::collections::HashMap::new(),
+            log: Vec::new(),
+        }
+    }
+
+    /// Resolve a path under the init root.
+    fn resolve(&self, p: &str) -> PathBuf {
+        let path = Path::new(p);
+        if path.is_absolute() {
+            self.root.join(p.trim_start_matches('/'))
+        } else {
+            self.root.join(p)
+        }
+    }
+
+    /// Run every command of the action with the given trigger.
+    pub fn run_action(&mut self, trigger: &str) -> Result<(), ExecError> {
+        let commands = self
+            .rc
+            .actions
+            .iter()
+            .find(|a| a.trigger == trigger)
+            .map(|a| a.commands.clone())
+            .ok_or_else(|| ExecError::TriggerNotFound(trigger.to_string()))?;
+        for cmd in commands {
+            self.run_command(&cmd)?;
+        }
+        Ok(())
+    }
+
+    /// Run every command of the named service.
+    pub fn run_service(&mut self, name: &str) -> Result<(), ExecError> {
+        let commands = self
+            .rc
+            .services
+            .iter()
+            .find(|s| s.name == name)
+            .map(|s| s.commands.clone())
+            .ok_or_else(|| ExecError::ServiceNotFound(name.to_string()))?;
+        for cmd in commands {
+            self.run_command(&cmd)?;
+        }
+        Ok(())
+    }
+
+    pub fn run_command(&mut self, cmd: &Command) -> Result<(), ExecError> {
+        match cmd {
+            Command::Export { var, value } => {
+                self.env.insert(var.clone(), value.clone());
+                self.log.push(format!("export {}={}", var, value));
+            }
+            Command::SetProp { key, value } => {
+                self.props.insert(key.clone(), value.clone());
+                self.log.push(format!("setprop {}={}", key, value));
+            }
+            Command::Symlink { target, link } => {
+                let dst = self.resolve(link);
+                if let Some(parent) = dst.parent() {
+                    fs::create_dir_all(parent).map_err(|e| ExecError::Io(e.to_string()))?;
+                }
+                if dst.exists() {
+                    fs::remove_file(&dst).ok();
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::symlink;
+                    symlink(target, &dst).map_err(|e| ExecError::Io(e.to_string()))?;
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = target;
+                }
+                self.log.push(format!("symlink {} -> {}", target, link));
+            }
+            Command::Mkdir { path, mode, .. } => {
+                let dst = self.resolve(path);
+                fs::create_dir_all(&dst).map_err(|e| ExecError::Io(e.to_string()))?;
+                if let Some(mode) = mode {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let perms = fs::Permissions::from_mode(*mode);
+                        fs::set_permissions(&dst, perms)
+                            .map_err(|e| ExecError::Io(e.to_string()))?;
+                    }
+                }
+                self.log.push(format!("mkdir {}", path));
+            }
+            Command::Mount { .. } => {
+                self.log.push(format!("mount {:?}", cmd));
+            }
+            Command::Write { path, content } => {
+                let dst = self.resolve(path);
+                if let Some(parent) = dst.parent() {
+                    fs::create_dir_all(parent).map_err(|e| ExecError::Io(e.to_string()))?;
+                }
+                fs::write(&dst, content).map_err(|e| ExecError::Io(e.to_string()))?;
+                self.log.push(format!("write {}", path));
+            }
+            Command::Chown { .. } => {
+                self.log.push(format!("chown {:?}", cmd));
+            }
+            Command::Chmod { path, mode } => {
+                let dst = self.resolve(path);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let perms = fs::Permissions::from_mode(*mode);
+                    fs::set_permissions(&dst, perms)
+                        .map_err(|e| ExecError::Io(e.to_string()))?;
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = (&dst, mode);
+                }
+                self.log.push(format!("chmod {} {:o}", path, mode));
+            }
+            Command::Copy { src, dst } => {
+                let s = self.resolve(src);
+                let d = self.resolve(dst);
+                if let Some(parent) = d.parent() {
+                    fs::create_dir_all(parent).map_err(|e| ExecError::Io(e.to_string()))?;
+                }
+                fs::copy(&s, &d).map_err(|e| ExecError::Io(e.to_string()))?;
+                self.log.push(format!("copy {} -> {}", src, dst));
+            }
+            Command::Other { verb, args } => {
+                self.log.push(format!("{} {}", verb, args.join(" ")));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -358,5 +522,97 @@ on boot
             InitRc::parse(bad),
             Err(ParseError::CommandOutsideSection { .. })
         ));
+    }
+
+    fn temp_root(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("init-test-{}", name));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn executor_run_action_export_and_setprop() {
+        let rc = InitRc::parse(
+            "on boot\nexport FOO bar\nsetprop ro.build.version 2.0\n",
+        )
+        .unwrap();
+        let root = temp_root("export");
+        let mut init = Init::new(rc, &root);
+        assert!(init.run_action("boot").is_ok());
+        assert_eq!(init.env.get("FOO"), Some(&"bar".to_string()));
+        assert_eq!(init.props.get("ro.build.version"), Some(&"2.0".to_string()));
+    }
+
+    #[test]
+    fn executor_run_action_write_mkdir_chmod_copy() {
+        let rc = InitRc::parse(
+            "on boot\nmkdir /data 0771\nwrite /data/foo.txt hello\nchmod 0644 /data/foo.txt\ncopy /data/foo.txt /data/foo.bak\n",
+        )
+        .unwrap();
+        let root = temp_root("write");
+        let mut init = Init::new(rc, &root);
+        assert!(init.run_action("boot").is_ok());
+        let data = init.root.join("data");
+        assert!(data.is_dir());
+        let foo = data.join("foo.txt");
+        assert!(foo.is_file());
+        assert_eq!(fs::read_to_string(&foo).unwrap(), "hello");
+        let bak = data.join("foo.bak");
+        assert!(bak.is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let perms = foo.metadata().unwrap().permissions();
+            assert_eq!(perms.mode() & 0o777, 0o644);
+        }
+    }
+
+    #[test]
+    fn executor_run_action_symlink() {
+        let rc = InitRc::parse("on boot\nsymlink system/etc etc\n").unwrap();
+        let root = temp_root("symlink");
+        let mut init = Init::new(rc, &root);
+        assert!(init.run_action("boot").is_ok());
+        #[cfg(unix)]
+        {
+            let etc = init.root.join("etc");
+            assert!(etc.is_symlink());
+            assert_eq!(etc.read_link().unwrap(), Path::new("system/etc"));
+        }
+    }
+
+    #[test]
+    fn executor_run_service() {
+        let rc = InitRc::parse(
+            "service adbd /sbin/adbd\nexport ADBD_STARTED 1\n",
+        )
+        .unwrap();
+        let root = temp_root("service");
+        let mut init = Init::new(rc, &root);
+        assert!(init.run_service("adbd").is_ok());
+        assert_eq!(init.env.get("ADBD_STARTED"), Some(&"1".to_string()));
+    }
+
+    #[test]
+    fn executor_trigger_not_found() {
+        let rc = InitRc::parse("on boot\nexport A 1\n").unwrap();
+        let root = temp_root("notfound");
+        let mut init = Init::new(rc, &root);
+        assert_eq!(
+            init.run_action("nosuch"),
+            Err(ExecError::TriggerNotFound("nosuch".to_string()))
+        );
+    }
+
+    #[test]
+    fn executor_service_not_found() {
+        let rc = InitRc::parse("service a /bin/a\n").unwrap();
+        let root = temp_root("svcnotfound");
+        let mut init = Init::new(rc, &root);
+        assert_eq!(
+            init.run_service("nosuch"),
+            Err(ExecError::ServiceNotFound("nosuch".to_string()))
+        );
     }
 }
