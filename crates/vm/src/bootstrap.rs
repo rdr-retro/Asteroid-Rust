@@ -365,6 +365,29 @@ impl Vm {
                 value,
             );
         }
+        for (fname, ftype, value) in [
+            ("PUBLIC", "I", 1u32),
+            ("PRIVATE", "I", 2),
+            ("PROTECTED", "I", 4),
+            ("STATIC", "I", 8),
+            ("FINAL", "I", 16),
+            ("SYNCHRONIZED", "I", 32),
+            ("VOLATILE", "I", 64),
+            ("TRANSIENT", "I", 128),
+            ("NATIVE", "I", 256),
+            ("INTERFACE", "I", 512),
+            ("ABSTRACT", "I", 1024),
+            ("STRICT", "I", 2048),
+        ] {
+            self.statics.insert(
+                (
+                    "Ljava/lang/reflect/Modifier;".to_string(),
+                    fname.to_string(),
+                    ftype.to_string(),
+                ),
+                value,
+            );
+        }
         let char_type = self.push_object(Object {
             class: "Ljava/lang/Class;".into(),
             fields: HashMap::new(),
@@ -2418,6 +2441,26 @@ impl Vm {
                 native_method("getType", "()Ljava/lang/Class;", NativeFn::ReflectFieldFn),
                 native_method("getDeclaringClass", "()Ljava/lang/Class;", NativeFn::ReflectFieldFn),
             ],
+        });
+        self.classes.insert("Ljava/lang/reflect/Modifier;".into(), ClassInfo {
+            descriptor: "Ljava/lang/reflect/Modifier;".into(),
+            superclass: Some("Ljava/lang/Object;".into()),
+            static_fields: vec![
+                FieldInfo { name: "PUBLIC".into(), type_desc: "I".into(), access_flags: 0x0019 },
+                FieldInfo { name: "PRIVATE".into(), type_desc: "I".into(), access_flags: 0x0019 },
+                FieldInfo { name: "PROTECTED".into(), type_desc: "I".into(), access_flags: 0x0019 },
+                FieldInfo { name: "STATIC".into(), type_desc: "I".into(), access_flags: 0x0019 },
+                FieldInfo { name: "FINAL".into(), type_desc: "I".into(), access_flags: 0x0019 },
+                FieldInfo { name: "SYNCHRONIZED".into(), type_desc: "I".into(), access_flags: 0x0019 },
+                FieldInfo { name: "VOLATILE".into(), type_desc: "I".into(), access_flags: 0x0019 },
+                FieldInfo { name: "TRANSIENT".into(), type_desc: "I".into(), access_flags: 0x0019 },
+                FieldInfo { name: "NATIVE".into(), type_desc: "I".into(), access_flags: 0x0019 },
+                FieldInfo { name: "INTERFACE".into(), type_desc: "I".into(), access_flags: 0x0019 },
+                FieldInfo { name: "ABSTRACT".into(), type_desc: "I".into(), access_flags: 0x0019 },
+                FieldInfo { name: "STRICT".into(), type_desc: "I".into(), access_flags: 0x0019 },
+            ],
+            instance_fields: Vec::new(),
+            methods: vec![],
         });
         self.classes.insert("Ljava/util/Date;".into(), ClassInfo {
             descriptor: "Ljava/util/Date;".into(),
