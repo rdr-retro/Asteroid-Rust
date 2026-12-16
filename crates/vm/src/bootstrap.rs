@@ -3430,5 +3430,21 @@ impl Vm {
                 native_method("parseArgument", "(Ljava/lang/String;)V", NativeFn::ZygoteInitMain),
             ],
         });
+
+        // android.os.ServiceManager: the system service registry. DEX code
+        // calls ServiceManager.getService/checkService/addService to discover
+        // and register system services backed by local binder objects.
+        self.classes.insert("Landroid/os/ServiceManager;".into(), ClassInfo {
+            descriptor: "Landroid/os/ServiceManager;".into(),
+            superclass: Some("Ljava/lang/Object;".into()),
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            methods: vec![
+                native_method("getService", "(Ljava/lang/String;)Landroid/os/IBinder;", NativeFn::ServiceManagerGetService),
+                native_method("checkService", "(Ljava/lang/String;)Landroid/os/IBinder;", NativeFn::ServiceManagerCheckService),
+                native_method("addService", "(Ljava/lang/String;Landroid/os/IBinder;)V", NativeFn::ServiceManagerAddService),
+                native_method("listService", "()[Ljava/lang/String;", NativeFn::ServiceManagerListService),
+            ],
+        });
     }
 }

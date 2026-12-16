@@ -1143,6 +1143,10 @@ pub enum NativeFn {
     ZygoteInitPreload,
     ZygoteInitRunSelectLoop,
     ZygoteInitRegisterSocket,
+    ServiceManagerGetService,
+    ServiceManagerCheckService,
+    ServiceManagerAddService,
+    ServiceManagerListService,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -650,7 +650,7 @@ referents collectable),
   VM-raised exceptions (exact type, supertype, catch-all, uncaught,
   native-raised, and cross-frame propagation — the last against a
   minimal DEX built in-memory by the test)
-   (`cargo test --workspace`: 155 tests).
+   (`cargo test --workspace`: 158 tests).
 - [x] `android2-binder`: Binder wire protocol (BC_TRANSACTION/BR_REPLY/BR_ERROR),
   flat binder object marshalling in Parcel, an in-process BinderDriver that
   routes transactions to exported local binder handles, and a ServiceManager
@@ -658,6 +658,10 @@ referents collectable),
   (`cargo test -p android2-binder`). **VM integration**: `android.os.Binder.transact`
   is now wired to `Vm.binder_driver`, so DEX code can `transact` to locally
   exported binder objects. (`cargo test -p android2-vm --test binder`: 2 integration tests.)
+- [x] `ServiceManager` (service discovery): `android.os.ServiceManager`
+  (`getService`/`checkService`/`addService`/`listService`) integrated with the
+  VM binder driver — end-to-end `getService` → `transact` through service
+  handle works. (`cargo test -p android2-vm --test servicemanager`: 3 integration tests.)
 - [x] `Zygote` (app_process startup): `com.android.internal.os.ZygoteInit`
   (`main`, `preload`, `runSelectLoop`, `registerZygoteSocket`) registered as
   VM natives — phase-1 stubs that log and return, enabling DEX code to call

@@ -174,7 +174,7 @@
 
 use android2_dex::opcode::{decode, mnemonic, DecodeError};
 use android2_dex::{CodeItem, DexError, DexFile, ACC_STATIC};
-pub use android2_binder::{Binder, BinderDriver, FlatBinderObject, Parcel};
+pub use android2_binder::{Binder, BinderDriver, FlatBinderObject, Parcel, ServiceManager};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
@@ -239,9 +239,10 @@ pub struct Vm {
     /// Handle of the `java.lang.Thread` object for the thread currently
     /// executing on this VM (single-threaded model; 0 = none set).
     current_thread: u32,
-    /// In-process binder driver: routes `android.os.Binder.transact` to
-    /// local binder objects and proxy handles (Phase 4 binder integration).
-    binder_driver: BinderDriver,
+    /// In-process service manager backed by a binder driver: maps service
+    /// names to exported binder handles, and routes `android.os.Binder.transact`
+    /// to local binder objects and proxy handles (Phase 4 binder integration).
+    service_manager: ServiceManager,
     /// Per-thread execution state (register frames as GC roots, pending
     /// exception, move-result values). Keyed by Java thread id. The thread
     /// identified by `current_thread` is the one whose frames are active.
@@ -280,7 +281,7 @@ impl Vm {
             dex: Arc::new(dex),
             heap: Vec::new(),
             current_thread: 0,
-            binder_driver: BinderDriver::new(),
+            service_manager: ServiceManager::new(),
             thread_contexts: HashMap::new(),
             classes: HashMap::new(),
             statics: HashMap::new(),
@@ -798,7 +799,7 @@ impl Vm {
     /// Mutable reference to the in-process binder driver, used by tests and
     /// by DEX-native overlays to `transact` to locally exported binder objects.
     pub fn binder_driver_mut(&mut self) -> &mut BinderDriver {
-        &mut self.binder_driver
+        self.service_manager.driver()
     }
 
     /// Register an in-memory classpath resource (e.g. the JAR entry
@@ -2008,6 +2009,18 @@ impl Vm {
             }
             MethodKind::Native(NativeFn::ZygoteInitRegisterSocket) => {
                 self.native_zygote_init_register_socket(args, pc)
+            }
+            MethodKind::Native(NativeFn::ServiceManagerGetService) => {
+                self.native_service_manager_get_service(args, pc)
+            }
+            MethodKind::Native(NativeFn::ServiceManagerCheckService) => {
+                self.native_service_manager_check_service(args, pc)
+            }
+            MethodKind::Native(NativeFn::ServiceManagerAddService) => {
+                self.native_service_manager_add_service(args, pc)
+            }
+            MethodKind::Native(NativeFn::ServiceManagerListService) => {
+                self.native_service_manager_list_service(args, pc)
             }
             MethodKind::Native(NativeFn::ThreadInit) => self.native_thread_init(args, pc),
             MethodKind::Native(NativeFn::ThreadFn) => {

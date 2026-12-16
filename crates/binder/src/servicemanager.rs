@@ -9,6 +9,7 @@ use crate::{Binder, BinderDriver};
 
 /// The Android service manager: a name -> exported-handle registry backed
 /// by a binder driver.
+#[derive(Debug)]
 pub struct ServiceManager {
     driver: BinderDriver,
     services: HashMap<String, u32>, // name -> exported handle

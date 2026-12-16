@@ -7361,7 +7361,10 @@ impl Vm {
                 // BinderDriver. The receiver is an exported handle; look up the
                 // local binder object and deliver the transaction.
                 let mut reply = Vec::new();
-                    let result = self.binder_driver.transact(receiver, code, &[], &mut reply);
+                let result = self
+                    .service_manager
+                    .driver()
+                    .transact(receiver, code, &[], &mut reply);
                     match result {
                         Ok(()) => Ok(Outcome::ReturnVoid),
                         Err(android2_binder::BinderError::BadHandle) => {
@@ -8365,7 +8368,7 @@ impl Vm {
                         dex: self.dex.clone(),
                         heap: self.heap.clone(),
                         current_thread: 0,
-                        binder_driver: BinderDriver::new(),
+                        service_manager: ServiceManager::new(),
                         thread_contexts: HashMap::new(),
                         classes: self.classes.clone(),
                         statics: self.statics.clone(),
@@ -32176,5 +32179,90 @@ impl Vm {
             "ZygoteInit: registerZygoteSocket(\"{name}\") (stub)\n"
         ));
         Ok(Outcome::ReturnVoid)
+    }
+}
+
+/// A simple echo service that copies the transaction data into the reply,
+/// used by `ServiceManager.addService` when registering services from DEX.
+struct ServiceEcho;
+impl android2_binder::Binder for ServiceEcho {
+    fn on_transact(
+        &self,
+        _code: u32,
+        data: &[u8],
+        reply: &mut Vec<u8>,
+    ) -> Result<(), android2_binder::BinderError> {
+        reply.extend_from_slice(data);
+        Ok(())
+    }
+}
+
+impl Vm {
+    /// `android.os.ServiceManager.getService(String name)` -> IBinder (as int handle)
+    pub(super) fn native_service_manager_get_service(
+        &mut self,
+        args: &[u32],
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let name_handle = args.first().copied().unwrap_or(0);
+        let name = self
+            .string_value(name_handle)
+            .ok_or_else(|| VmError::NullPointer { pc })?;
+        match self.service_manager.check_service(name) {
+            Some(handle) => Ok(Outcome::ReturnInt(handle as i32)),
+            None => Ok(Outcome::ReturnObject(0)),
+        }
+    }
+
+    /// `android.os.ServiceManager.checkService(String name)` -> IBinder (as int handle)
+    pub(super) fn native_service_manager_check_service(
+        &mut self,
+        args: &[u32],
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let name_handle = args.first().copied().unwrap_or(0);
+        let name = self
+            .string_value(name_handle)
+            .ok_or_else(|| VmError::NullPointer { pc })?;
+        match self.service_manager.check_service(name) {
+            Some(handle) => Ok(Outcome::ReturnInt(handle as i32)),
+            None => Ok(Outcome::ReturnInt(0)),
+        }
+    }
+
+    /// `android.os.ServiceManager.addService(String name, IBinder binder)` -> void
+    pub(super) fn native_service_manager_add_service(
+        &mut self,
+        args: &[u32],
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let name_handle = args.first().copied().unwrap_or(0);
+        let name: String = self
+            .string_value(name_handle)
+            .ok_or_else(|| VmError::NullPointer { pc })?
+            .to_string();
+        let _binder_handle = args.get(1).copied().unwrap_or(0);
+        let handle = self
+            .service_manager
+            .add_service(&name, Box::new(ServiceEcho));
+        self.output.push_str(&format!(
+            "ServiceManager: addService(\"{name}\") -> handle {handle}\n"
+        ));
+        Ok(Outcome::ReturnVoid)
+    }
+
+    /// `android.os.ServiceManager.listService()` -> String[]
+    pub(super) fn native_service_manager_list_service(
+        &mut self,
+        _args: &[u32],
+        _pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let names = self.service_manager.list_service();
+        let arr = self.alloc_array("[Ljava/lang/String;", names.len())?;
+        for (i, name) in names.iter().enumerate() {
+            let s = self.alloc_string(name);
+            self.array_set_at(arr, i, s as u64)?;
+        }
+        Ok(Outcome::ReturnObject(arr))
     }
 }
