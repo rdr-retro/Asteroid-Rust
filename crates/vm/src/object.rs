@@ -1177,6 +1177,11 @@ pub enum NativeFn {
     ObjectsHashCodeFn,
     ObjectsToStringFn,
     ObjectsToStringDefaultFn,
+    StringRepeat,
+    StringIsBlank,
+    StringStrip,
+    StringStripLeading,
+    StringStripTrailing,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

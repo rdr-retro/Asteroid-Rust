@@ -32768,4 +32768,92 @@ impl Vm {
             self.native_object_to_string(&[a], pc)
         }
     }
+
+    /// Java `Character.isWhitespace`-like predicate: Unicode whitespace minus
+    /// the non-breaking spaces that Java excludes.
+    fn java_whitespace(c: char) -> bool {
+        if matches!(c, '\u{00A0}' | '\u{2007}' | '\u{202F}') {
+            return false;
+        }
+        c.is_whitespace()
+    }
+
+    /// Shared implementation for `strip`/`stripLeading`/`stripTrailing`.
+    fn strip_str(s: &str, leading: bool, trailing: bool) -> String {
+        let chars: Vec<char> = s.chars().collect();
+        let mut start = 0;
+        let mut end = chars.len();
+        if leading {
+            while start < end && Self::java_whitespace(chars[start]) {
+                start += 1;
+            }
+        }
+        if trailing {
+            while end > start && Self::java_whitespace(chars[end - 1]) {
+                end -= 1;
+            }
+        }
+        chars[start..end].iter().collect()
+    }
+
+    /// `String.repeat(int)` — negative count throws `IllegalArgumentException`.
+    pub(super) fn native_string_repeat(
+        &mut self,
+        args: &[u32],
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let s = self.receiver_string(args.first().copied().unwrap_or(0), pc)?;
+        let n = *args.get(1).unwrap_or(&0) as i32;
+        if n < 0 {
+            return Err(VmError::IllegalArgument(
+                "repeat count is negative".into(),
+            ));
+        }
+        let repeated = if n == 0 { String::new() } else { s.repeat(n as usize) };
+        Ok(Outcome::ReturnObject(self.alloc_string(&repeated)))
+    }
+
+    /// `String.isBlank()` — true when empty or all whitespace.
+    pub(super) fn native_string_is_blank(
+        &mut self,
+        args: &[u32],
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let s = self.receiver_string(args.first().copied().unwrap_or(0), pc)?;
+        let blank = s.chars().all(|c| Self::java_whitespace(c));
+        Ok(Outcome::ReturnInt(if blank { 1 } else { 0 }))
+    }
+
+    /// `String.strip()` — remove leading and trailing whitespace.
+    pub(super) fn native_string_strip(
+        &mut self,
+        args: &[u32],
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let s = self.receiver_string(args.first().copied().unwrap_or(0), pc)?;
+        let t = Self::strip_str(&s, true, true);
+        Ok(Outcome::ReturnObject(self.alloc_string(&t)))
+    }
+
+    /// `String.stripLeading()` — remove leading whitespace only.
+    pub(super) fn native_string_strip_leading(
+        &mut self,
+        args: &[u32],
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let s = self.receiver_string(args.first().copied().unwrap_or(0), pc)?;
+        let t = Self::strip_str(&s, true, false);
+        Ok(Outcome::ReturnObject(self.alloc_string(&t)))
+    }
+
+    /// `String.stripTrailing()` — remove trailing whitespace only.
+    pub(super) fn native_string_strip_trailing(
+        &mut self,
+        args: &[u32],
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let s = self.receiver_string(args.first().copied().unwrap_or(0), pc)?;
+        let t = Self::strip_str(&s, false, true);
+        Ok(Outcome::ReturnObject(self.alloc_string(&t)))
+    }
 }

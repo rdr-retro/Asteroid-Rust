@@ -665,6 +665,10 @@ referents collectable),
    (UTF-16 unit storage, window constructor, mark/reset returning to the
    ctor offset, IOException after close on the reader; no-op close on
    the writer per Harmony),
+   bootstrap `java.lang.String` Java 11+ methods `repeat`/`isBlank`/
+   `strip`/`stripLeading`/`stripTrailing` (Unicode-whitespace-aware via
+   a `Character.isWhitespace`-like predicate that excludes the
+   non-breaking spaces; `repeat(-1)` throws `IllegalArgumentException`),
    bootstrap `java.io.PushbackInputStream`/`java.io.PushbackReader`
    (inner stream drained up front, capacity-limited pushback with
    `IOException` on overflow, `reset()` unsupported → `IOException`;

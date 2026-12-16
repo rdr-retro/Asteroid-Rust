@@ -322,3 +322,48 @@ fn objects_to_string() {
     let o3 = vm.call_static_sig("Ljava/util/Objects;", "toString", "(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;", &[a, def]).unwrap();
     assert_ne!(as_str(&mut vm, o3), "default");
 }
+
+fn ret_str(vm: &mut Vm, out: Outcome) -> String {
+    match out {
+        Outcome::ReturnObject(h) => vm.string_value(h).unwrap().to_string(),
+        other => panic!("expected string, got {other:?}"),
+    }
+}
+
+#[test]
+fn string_repeat() {
+    let mut vm = Vm::empty();
+    let ab = vm.alloc_string("ab");
+    let r3 = vm.call_instance(ab, "repeat", "(I)Ljava/lang/String;", &[ab, 3]).unwrap();
+    assert_eq!(ret_str(&mut vm, r3), "ababab");
+    let r0 = vm.call_instance(ab, "repeat", "(I)Ljava/lang/String;", &[ab, 0]).unwrap();
+    assert_eq!(ret_str(&mut vm, r0), "");
+    let neg = vm.call_instance(ab, "repeat", "(I)Ljava/lang/String;", &[ab, u32::MAX]);
+    assert!(matches!(neg, Err(VmError::IllegalArgument(_))));
+}
+
+#[test]
+fn string_is_blank() {
+    let mut vm = Vm::empty();
+    for (s, expected) in [("", 1), ("   ", 1), ("\t\n", 1), (" a ", 0), ("x", 0)] {
+        let h = vm.alloc_string(s);
+        let out = vm.call_instance(h, "isBlank", "()Z", &[h]).unwrap();
+        assert_eq!(out, Outcome::ReturnInt(expected), "isBlank({s:?})");
+    }
+}
+
+#[test]
+fn string_strip() {
+    let mut vm = Vm::empty();
+    let s = vm.alloc_string("  hi  ");
+    let strip = vm.call_instance(s, "strip", "()Ljava/lang/String;", &[s]).unwrap();
+    assert_eq!(ret_str(&mut vm, strip), "hi");
+    let lead = vm.call_instance(s, "stripLeading", "()Ljava/lang/String;", &[s]).unwrap();
+    assert_eq!(ret_str(&mut vm, lead), "hi  ");
+    let trail = vm.call_instance(s, "stripTrailing", "()Ljava/lang/String;", &[s]).unwrap();
+    assert_eq!(ret_str(&mut vm, trail), "  hi");
+    // Non-breaking space is not stripped (Java Character.isWhitespace excludes it).
+    let nbsp = vm.alloc_string("\u{00A0}hi\u{00A0}");
+    let nb = vm.call_instance(nbsp, "strip", "()Ljava/lang/String;", &[nbsp]).unwrap();
+    assert_eq!(ret_str(&mut vm, nb), "\u{00A0}hi\u{00A0}");
+}

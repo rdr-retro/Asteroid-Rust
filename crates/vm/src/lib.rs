@@ -2106,6 +2106,21 @@ impl Vm {
             MethodKind::Native(NativeFn::ObjectsToStringDefaultFn) => {
                 self.native_objects_to_string_default_fn(args, pc)
             }
+            MethodKind::Native(NativeFn::StringRepeat) => {
+                self.native_string_repeat(args, pc)
+            }
+            MethodKind::Native(NativeFn::StringIsBlank) => {
+                self.native_string_is_blank(args, pc)
+            }
+            MethodKind::Native(NativeFn::StringStrip) => {
+                self.native_string_strip(args, pc)
+            }
+            MethodKind::Native(NativeFn::StringStripLeading) => {
+                self.native_string_strip_leading(args, pc)
+            }
+            MethodKind::Native(NativeFn::StringStripTrailing) => {
+                self.native_string_strip_trailing(args, pc)
+            }
             MethodKind::Native(NativeFn::ThreadInit) => self.native_thread_init(args, pc),
             MethodKind::Native(NativeFn::ThreadFn) => {
                 self.native_thread_fn(args, &method.name, pc)
