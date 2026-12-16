@@ -472,6 +472,9 @@ referents collectable),
    `java.lang.reflect.Proxy.newProxyInstance`/`getInvocationHandler` and
    `InvocationHandler.invoke` (phase-1 stubs enabling the Binder/AIDL
    proxy mechanism without `NoSuchMethod`),
+   `java.lang.reflect.Modifier` with 12 static final int constants
+   (PUBLIC, PRIVATE, PROTECTED, STATIC, FINAL, SYNCHRONIZED, VOLATILE,
+   TRANSIENT, NATIVE, INTERFACE, ABSTRACT, STRICT),
   bootstrap `java.util.Random` (the exact 48-bit LCG: seeded
   `nextInt`/`nextLong`/`nextDouble` sequences match reference values,
   polar-method `nextGaussian` with buffered spare), bootstrap
