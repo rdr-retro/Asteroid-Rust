@@ -743,3 +743,191 @@ fn arrays_compare() {
     };
     assert_eq!(cf, 1);
 }
+
+fn make_list(vm: &mut Vm, items: &[&str]) -> u32 {
+    let h = vm.alloc_object("Ljava/util/ArrayList;").unwrap();
+    vm.call_instance(h, "<init>", "()V", &[h]).unwrap();
+    for s in items {
+        let sh = vm.alloc_string(s);
+        vm.call_instance(h, "add", "(Ljava/lang/Object;)Z", &[h, sh])
+            .unwrap();
+    }
+    h
+}
+
+fn list_str(vm: &mut Vm, h: u32) -> String {
+    match vm.call_instance(h, "toString", "()Ljava/lang/String;", &[h]).unwrap() {
+        Outcome::ReturnObject(s) => vm.string_value(s).unwrap().to_string(),
+        other => panic!("list toString: {other:?}"),
+    }
+}
+
+fn coll_static(vm: &mut Vm, name: &str, sig: &str, args: &[u32]) -> Outcome {
+    vm.call_static_sig("Ljava/util/Collections;", name, sig, args)
+        .unwrap()
+}
+
+#[test]
+fn collections_min_max() {
+    let mut vm = Vm::empty();
+    let l = make_list(&mut vm, &["banana", "apple", "cherry"]);
+    let min_h = match coll_static(&mut vm, "min", "(Ljava/util/Collection;)Ljava/lang/Object;", &[l]) {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("{other:?}"),
+    };
+    let max_h = match coll_static(&mut vm, "max", "(Ljava/util/Collection;)Ljava/lang/Object;", &[l]) {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(vm.string_value(min_h).unwrap(), "apple");
+    assert_eq!(vm.string_value(max_h).unwrap(), "cherry");
+}
+
+#[test]
+fn collections_frequency_disjoint() {
+    let mut vm = Vm::empty();
+    let l = make_list(&mut vm, &["a", "b", "a", "c"]);
+    let a = vm.alloc_string("a");
+    assert_eq!(
+        coll_static(
+            &mut vm,
+            "frequency",
+            "(Ljava/util/Collection;Ljava/lang/Object;)I",
+            &[l, a]
+        ),
+        Outcome::ReturnInt(2)
+    );
+    let l2 = make_list(&mut vm, &["x", "y"]);
+    assert_eq!(
+        coll_static(
+            &mut vm,
+            "disjoint",
+            "(Ljava/util/Collection;Ljava/util/Collection;)Z",
+            &[l, l2]
+        ),
+        Outcome::ReturnInt(1)
+    );
+    let l3 = make_list(&mut vm, &["a", "z"]);
+    assert_eq!(
+        coll_static(
+            &mut vm,
+            "disjoint",
+            "(Ljava/util/Collection;Ljava/util/Collection;)Z",
+            &[l, l3]
+        ),
+        Outcome::ReturnInt(0)
+    );
+}
+
+#[test]
+fn collections_singletons_empty_ncopies() {
+    let mut vm = Vm::empty();
+    let x = vm.alloc_string("x");
+    let sl = coll_static(&mut vm, "singletonList", "(Ljava/lang/Object;)Ljava/util/List;", &[x]);
+    let sl = match sl {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(list_str(&mut vm, sl), "[x]");
+    let y = vm.alloc_string("y");
+    let s = coll_static(&mut vm, "singleton", "(Ljava/lang/Object;)Ljava/util/Set;", &[y]);
+    let s = match s {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        vm.call_instance(s, "size", "()I", &[s]).unwrap(),
+        Outcome::ReturnInt(1)
+    );
+    let k = vm.alloc_string("k");
+    let v = vm.alloc_string("v");
+    let sm = coll_static(&mut vm, "singletonMap", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/Map;", &[k, v]);
+    let sm = match sm {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        vm.call_instance(sm, "size", "()I", &[sm]).unwrap(),
+        Outcome::ReturnInt(1)
+    );
+    let es = coll_static(&mut vm, "emptySet", "()Ljava/util/Set;", &[]);
+    let es = match es {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        vm.call_instance(es, "size", "()I", &[es]).unwrap(),
+        Outcome::ReturnInt(0)
+    );
+    let em = coll_static(&mut vm, "emptyMap", "()Ljava/util/Map;", &[]);
+    let em = match em {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        vm.call_instance(em, "size", "()I", &[em]).unwrap(),
+        Outcome::ReturnInt(0)
+    );
+    let nc = coll_static(&mut vm, "nCopies", "(ILjava/lang/Object;)Ljava/util/List;", &[3, x]);
+    let nc = match nc {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(list_str(&mut vm, nc), "[z, z, z]".replace("z", "x"));
+}
+
+#[test]
+fn collections_list_ops() {
+    let mut vm = Vm::empty();
+    let l = make_list(&mut vm, &["a", "b", "c", "d"]);
+    // reverse
+    coll_static(&mut vm, "reverse", "(Ljava/util/List;)V", &[l]);
+    assert_eq!(list_str(&mut vm, l), "[d, c, b, a]");
+    // rotate by 2
+    coll_static(&mut vm, "rotate", "(Ljava/util/List;I)V", &[l, 2]);
+    assert_eq!(list_str(&mut vm, l), "[b, a, d, c]");
+    // swap 0 and 3
+    coll_static(&mut vm, "swap", "(Ljava/util/List;II)V", &[l, 0, 3]);
+    assert_eq!(list_str(&mut vm, l), "[c, a, d, b]");
+    // fill all with "z"
+    let z = vm.alloc_string("z");
+    coll_static(&mut vm, "fill", "(Ljava/util/List;Ljava/lang/Object;)V", &[l, z]);
+    assert_eq!(list_str(&mut vm, l), "[z, z, z, z]");
+    // replaceAll "z"->"q"
+    let q = vm.alloc_string("q");
+    assert_eq!(
+        coll_static(
+            &mut vm,
+            "replaceAll",
+            "(Ljava/util/List;Ljava/lang/Object;Ljava/lang/Object;)Z",
+            &[l, z, q]
+        ),
+        Outcome::ReturnInt(1)
+    );
+    assert_eq!(list_str(&mut vm, l), "[q, q, q, q]");
+    // indexOfSubList / lastIndexOfSubList
+    let src = make_list(&mut vm, &["1", "2", "3", "2", "3"]);
+    let target = make_list(&mut vm, &["2", "3"]);
+    assert_eq!(
+        coll_static(
+            &mut vm,
+            "indexOfSubList",
+            "(Ljava/util/List;Ljava/util/List;)I",
+            &[src, target]
+        ),
+        Outcome::ReturnInt(1)
+    );
+    assert_eq!(
+        coll_static(
+            &mut vm,
+            "lastIndexOfSubList",
+            "(Ljava/util/List;Ljava/util/List;)I",
+            &[src, target]
+        ),
+        Outcome::ReturnInt(3)
+    );
+    // copy into a bigger list
+    let dst = make_list(&mut vm, &["0", "0", "0"]);
+    coll_static(&mut vm, "copy", "(Ljava/util/List;Ljava/util/List;)V", &[dst, target]);
+    assert_eq!(list_str(&mut vm, dst), "[2, 3, 0]");
+}

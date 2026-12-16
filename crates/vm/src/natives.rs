@@ -10487,6 +10487,314 @@ impl Vm {
                 }
                 return Ok(Outcome::ReturnVoid);
             }
+            "min" | "max" => {
+                let coll = args.first().copied().unwrap_or(0);
+                let cmp = args.get(1).copied().unwrap_or(0);
+                if coll == 0 {
+                    return Err(VmError::NullPointer { pc });
+                }
+                let items = self.collection_elems_snapshot(coll).unwrap_or_default();
+                if items.is_empty() {
+                    return Err(VmError::NoSuchMethod(
+                        "Collections.min/max on empty collection".into(),
+                    ));
+                }
+                let mut best = items[0];
+                for &it in &items[1..] {
+                    let r = if cmp == 0 {
+                        self.call_instance(it, "compareTo", "(Ljava/lang/Object;)I", &[it, best])
+                            .ok()
+                            .and_then(|o| match o {
+                                Outcome::ReturnInt(v) => Some(v),
+                                _ => None,
+                            })
+                            .unwrap_or(0)
+                    } else {
+                        self.call_instance(cmp, "compare", "(Ljava/lang/Object;Ljava/lang/Object;)I", &[cmp, it, best])
+                            .ok()
+                            .and_then(|o| match o {
+                                Outcome::ReturnInt(v) => Some(v),
+                                _ => None,
+                            })
+                            .unwrap_or(0)
+                    };
+                    if (name == "min" && r < 0) || (name == "max" && r > 0) {
+                        best = it;
+                    }
+                }
+                return Ok(Outcome::ReturnObject(best));
+            }
+            "frequency" => {
+                let coll = args.first().copied().unwrap_or(0);
+                let target = args.get(1).copied().unwrap_or(0);
+                if coll == 0 || target == 0 {
+                    return Err(VmError::NullPointer { pc });
+                }
+                let items = self.collection_elems_snapshot(coll).unwrap_or_default();
+                let n = items
+                    .iter()
+                    .filter(|&&h| self.key_equals(h, target))
+                    .count() as i32;
+                return Ok(Outcome::ReturnInt(n));
+            }
+            "disjoint" => {
+                let a = args.first().copied().unwrap_or(0);
+                let b = args.get(1).copied().unwrap_or(0);
+                if a == 0 || b == 0 {
+                    return Err(VmError::NullPointer { pc });
+                }
+                let ea = self.collection_elems_snapshot(a).unwrap_or_default();
+                let eb = self.collection_elems_snapshot(b).unwrap_or_default();
+                let dis = !ea.iter().any(|&h| eb.iter().any(|&k| self.key_equals(h, k)));
+                return Ok(Outcome::ReturnInt(dis as i32));
+            }
+            "singletonList" | "nCopies" => {
+                let (n, obj) = if name == "nCopies" {
+                    (
+                        args.first().copied().unwrap_or(0) as usize,
+                        args.get(1).copied().unwrap_or(0),
+                    )
+                } else {
+                    (1, args.first().copied().unwrap_or(0))
+                };
+                let list = self.alloc_object("Ljava/util/ArrayList;").unwrap();
+                self.call_instance(list, "<init>", "()V", &[list]).unwrap();
+                for _ in 0..n {
+                    let _ = self.call_instance(list, "add", "(Ljava/lang/Object;)Z", &[list, obj]);
+                }
+                return Ok(Outcome::ReturnObject(list));
+            }
+            "singleton" => {
+                let obj = args.first().copied().unwrap_or(0);
+                let set = self.alloc_object("Ljava/util/HashSet;").unwrap();
+                self.call_instance(set, "<init>", "()V", &[set]).unwrap();
+                let _ = self.call_instance(set, "add", "(Ljava/lang/Object;)Z", &[set, obj]);
+                return Ok(Outcome::ReturnObject(set));
+            }
+            "singletonMap" => {
+                let k = args.first().copied().unwrap_or(0);
+                let v = args.get(1).copied().unwrap_or(0);
+                let m = self.alloc_object("Ljava/util/HashMap;").unwrap();
+                self.call_instance(m, "<init>", "()V", &[m]).unwrap();
+                let _ = self.call_instance(
+                    m,
+                    "put",
+                    "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+                    &[m, k, v],
+                );
+                return Ok(Outcome::ReturnObject(m));
+            }
+            "emptySet" => {
+                let set = self.alloc_object("Ljava/util/HashSet;").unwrap();
+                self.call_instance(set, "<init>", "()V", &[set]).unwrap();
+                return Ok(Outcome::ReturnObject(set));
+            }
+            "emptyMap" => {
+                let m = self.alloc_object("Ljava/util/HashMap;").unwrap();
+                self.call_instance(m, "<init>", "()V", &[m]).unwrap();
+                return Ok(Outcome::ReturnObject(m));
+            }
+            "copy" => {
+                let dest = args.first().copied().unwrap_or(0);
+                let src = args.get(1).copied().unwrap_or(0);
+                if dest == 0 || src == 0 {
+                    return Err(VmError::NullPointer { pc });
+                }
+                let n = self.collection_len(src).unwrap_or(0);
+                let dn = self.collection_len(dest).unwrap_or(0);
+                if dn < n {
+                    return Err(VmError::IndexOutOfBounds(
+                        "copy destination too small".into(),
+                    ));
+                }
+                for i in 0..n {
+                    let v = self
+                        .call_instance(src, "get", "(I)Ljava/lang/Object;", &[src, i as u32])
+                        .ok()
+                        .and_then(|o| match o {
+                            Outcome::ReturnObject(h) => Some(h),
+                            _ => None,
+                        })
+                        .unwrap_or(0);
+                    let _ = self.call_instance(
+                        dest,
+                        "set",
+                        "(ILjava/lang/Object;)Ljava/lang/Object;",
+                        &[dest, i as u32, v],
+                    );
+                }
+                return Ok(Outcome::ReturnVoid);
+            }
+            "fill" => {
+                let list = args.first().copied().unwrap_or(0);
+                let obj = args.get(1).copied().unwrap_or(0);
+                if list == 0 {
+                    return Err(VmError::NullPointer { pc });
+                }
+                let n = self.collection_len(list).unwrap_or(0);
+                for i in 0..n {
+                    let _ = self.call_instance(
+                        list,
+                        "set",
+                        "(ILjava/lang/Object;)Ljava/lang/Object;",
+                        &[list, i as u32, obj],
+                    );
+                }
+                return Ok(Outcome::ReturnVoid);
+            }
+            "swap" => {
+                let list = args.first().copied().unwrap_or(0);
+                let i = args.get(1).copied().unwrap_or(0) as i32;
+                let j = args.get(2).copied().unwrap_or(0) as i32;
+                if list == 0 {
+                    return Err(VmError::NullPointer { pc });
+                }
+                let mut get = |list: u32, idx: i32| -> u32 {
+                    self.call_instance(list, "get", "(I)Ljava/lang/Object;", &[list, idx as u32])
+                        .ok()
+                        .and_then(|o| match o {
+                            Outcome::ReturnObject(h) => Some(h),
+                            _ => None,
+                        })
+                        .unwrap_or(0)
+                };
+                let a = get(list, i);
+                let b = get(list, j);
+                let _ = self.call_instance(
+                    list,
+                    "set",
+                    "(ILjava/lang/Object;)Ljava/lang/Object;",
+                    &[list, i as u32, b],
+                );
+                let _ = self.call_instance(
+                    list,
+                    "set",
+                    "(ILjava/lang/Object;)Ljava/lang/Object;",
+                    &[list, j as u32, a],
+                );
+                return Ok(Outcome::ReturnVoid);
+            }
+            "reverse" | "rotate" => {
+                let list = args.first().copied().unwrap_or(0);
+                if list == 0 {
+                    return Err(VmError::NullPointer { pc });
+                }
+                let n = self.collection_len(list).unwrap_or(0);
+                let mut items: Vec<u32> = (0..n)
+                    .filter_map(|i| {
+                        self.call_instance(list, "get", "(I)Ljava/lang/Object;", &[list, i as u32])
+                            .ok()
+                            .and_then(|o| match o {
+                                Outcome::ReturnObject(h) => Some(h),
+                                _ => None,
+                            })
+                    })
+                    .collect();
+                if name == "reverse" {
+                    items.reverse();
+                } else {
+                    let n2 = n as isize;
+                    if n2 == 0 {
+                        return Ok(Outcome::ReturnVoid);
+                    }
+                    let dist = args.get(1).copied().unwrap_or(0) as isize;
+                    let d = ((dist % n2) + n2) % n2;
+                    items.rotate_left(d as usize);
+                }
+                for (i, v) in items.into_iter().enumerate() {
+                    let _ = self.call_instance(
+                        list,
+                        "set",
+                        "(ILjava/lang/Object;)Ljava/lang/Object;",
+                        &[list, i as u32, v],
+                    );
+                }
+                return Ok(Outcome::ReturnVoid);
+            }
+            "replaceAll" => {
+                let list = args.first().copied().unwrap_or(0);
+                let old = args.get(1).copied().unwrap_or(0);
+                let new = args.get(2).copied().unwrap_or(0);
+                if list == 0 {
+                    return Err(VmError::NullPointer { pc });
+                }
+                let n = self.collection_len(list).unwrap_or(0);
+                let mut changed = false;
+                for i in 0..n {
+                    let v = self
+                        .call_instance(list, "get", "(I)Ljava/lang/Object;", &[list, i as u32])
+                        .ok()
+                        .and_then(|o| match o {
+                            Outcome::ReturnObject(h) => Some(h),
+                            _ => None,
+                        })
+                        .unwrap_or(0);
+                    if self.key_equals(v, old) {
+                        let _ = self.call_instance(
+                            list,
+                            "set",
+                            "(ILjava/lang/Object;)Ljava/lang/Object;",
+                            &[list, i as u32, new],
+                        );
+                        changed = true;
+                    }
+                }
+                return Ok(Outcome::ReturnInt(changed as i32));
+            }
+            "indexOfSubList" | "lastIndexOfSubList" => {
+                let src = args.first().copied().unwrap_or(0);
+                let target = args.get(1).copied().unwrap_or(0);
+                if src == 0 || target == 0 {
+                    return Err(VmError::NullPointer { pc });
+                }
+                let sn = self.collection_len(src).unwrap_or(0);
+                let tn = self.collection_len(target).unwrap_or(0);
+                let s: Vec<u32> = (0..sn)
+                    .filter_map(|i| {
+                        self.call_instance(src, "get", "(I)Ljava/lang/Object;", &[src, i as u32])
+                            .ok()
+                            .and_then(|o| match o {
+                                Outcome::ReturnObject(h) => Some(h),
+                                _ => None,
+                            })
+                    })
+                    .collect();
+                let t: Vec<u32> = (0..tn)
+                    .filter_map(|i| {
+                        self.call_instance(target, "get", "(I)Ljava/lang/Object;", &[target, i as u32])
+                            .ok()
+                            .and_then(|o| match o {
+                                Outcome::ReturnObject(h) => Some(h),
+                                _ => None,
+                            })
+                    })
+                    .collect();
+                if tn == 0 {
+                    return Ok(Outcome::ReturnInt(0));
+                }
+                let mut result = -1i32;
+                if name == "indexOfSubList" {
+                    let mut i = 0usize;
+                    while i + tn <= sn {
+                        if s[i..i + tn].iter().zip(&t).all(|(a, b)| self.key_equals(*a, *b)) {
+                            result = i as i32;
+                            break;
+                        }
+                        i += 1;
+                    }
+                } else {
+                    let mut i = (sn - tn) as isize;
+                    while i >= 0 {
+                        let st = i as usize;
+                        if s[st..st + tn].iter().zip(&t).all(|(a, b)| self.key_equals(*a, *b)) {
+                            result = i as i32;
+                            break;
+                        }
+                        i -= 1;
+                    }
+                }
+                return Ok(Outcome::ReturnInt(result));
+            }
             _ => {}
         }
         let target = args.first().copied().unwrap_or(0);

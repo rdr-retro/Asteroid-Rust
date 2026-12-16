@@ -1711,6 +1711,8 @@ impl Vm {
                 native_method("reverseOrder", "()Ljava/util/Comparator;", NativeFn::CollectionsFn),
                 native_method("reverseOrder", "(Ljava/util/Comparator;)Ljava/util/Comparator;", NativeFn::CollectionsFn),
                 native_method("nCopies", "(ILjava/lang/Object;)Ljava/util/List;", NativeFn::CollectionsFn),
+                native_method("frequency", "(Ljava/util/Collection;Ljava/lang/Object;)I", NativeFn::CollectionsFn),
+                native_method("disjoint", "(Ljava/util/Collection;Ljava/util/Collection;)Z", NativeFn::CollectionsFn),
             ],
         });
         {
