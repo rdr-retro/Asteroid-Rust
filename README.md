@@ -467,8 +467,11 @@ referents collectable),
    `IllegalArgumentException`, `(Map)`/`putAll` copying by identity, and
    snapshot `keySet`/`values`/`entrySet` views whose `contains` is also
    identity-based), and `java.lang.Class`
-  reflection (`newInstance`, `getMethod`/`getConstructor`/`getField`
-  and families, `Method.invoke`, `Field` get/set, `isAssignableFrom`),
+   reflection (`newInstance`, `getMethod`/`getConstructor`/`getField`
+   and families, `Method.invoke`, `Field` get/set, `isAssignableFrom`),
+   `java.lang.reflect.Proxy.newProxyInstance`/`getInvocationHandler` and
+   `InvocationHandler.invoke` (phase-1 stubs enabling the Binder/AIDL
+   proxy mechanism without `NoSuchMethod`),
   bootstrap `java.util.Random` (the exact 48-bit LCG: seeded
   `nextInt`/`nextLong`/`nextDouble` sequences match reference values,
   polar-method `nextGaussian` with buffered spare), bootstrap
