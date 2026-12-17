@@ -2272,6 +2272,7 @@ impl Vm {
             }
             MethodKind::Native(NativeFn::ThreadStart) => self.native_thread_fn(args, "start", pc),
             MethodKind::Native(NativeFn::ThreadJoin) => self.native_thread_fn(args, "join", pc),
+            MethodKind::Native(NativeFn::LogFn) => self.native_log_fn(args, &method.name, pc),
             MethodKind::Code(code) => self.execute_code(&code, args),
             MethodKind::Abstract => Err(VmError::NoSuchMethod(format!(
                 "abstract/no-code method ->{}{}",

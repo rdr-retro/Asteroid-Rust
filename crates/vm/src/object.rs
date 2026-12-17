@@ -1232,6 +1232,7 @@ pub enum NativeFn {
     StringTranslateEscapes,
     MathExactFn,
     TextUtilsFn,
+    LogFn,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

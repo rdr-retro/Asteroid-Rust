@@ -22687,6 +22687,19 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         Ok(Outcome::ReturnInt((level >= 3) as i32))
     }
 
+    pub(super) fn native_log_fn(
+        &mut self,
+        args: &[u32],
+        name: &str,
+        _pc: usize,
+    ) -> Result<Outcome, VmError> {
+        match name {
+            "println" => self.native_log_println(args, _pc),
+            "isLoggable" => self.native_log_is_loggable(args, _pc),
+            _ => Err(VmError::NoSuchMethod(format!("Log.{name}"))),
+        }
+    }
+
     pub(super) fn native_float_math_fn(
         &mut self,
         args: &[u32],
