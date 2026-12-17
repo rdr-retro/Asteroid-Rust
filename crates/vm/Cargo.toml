@@ -6,6 +6,7 @@ description = "Dalvik VM interpreter skeleton in Rust (Android 2.0 port)"
 license = "Apache-2.0"
 
 [dependencies]
+ab_glyph = "0.2"
 android2-dex = { path = "../dex" }
 android2-binder = { path = "../binder" }
 

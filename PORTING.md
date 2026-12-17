@@ -87,3 +87,364 @@ Hecho:
 - HITO 7: Imagen QEMU arrancable en un comando (ramdisk + system.img + data.img, layout 2.0).
 - HITO 8: Raspberry Pi Zero (kernel BCM2835, binder, ashmem, framebuffer, imagen SD).
 - HITO 9: Compatibilidad demostrada con APK reales de API 5.
+
+## Sesión 2026-12-17 (rama local `apk-open`, sin push)
+
+- Objetivo corregido por Raúl: no portar todo AOSP; sistema gráfico
+  funcionando y todas las apps de Android 2.x (API 5-10, por etapas).
+- Nuevo crate `crates/apk` (`android2-apk`, ~1.650 líneas con tests):
+  lector ZIP (stored + deflate propio, sin crates nuevos), parser de
+  `AndroidManifest.xml` binario (AXML: string pools UTF-16/UTF-8,
+  atributos tipados, intent-filters), `resources.arsc` mínimo
+  (paquetes/tipos/entradas y resolución de strings por id) y carga de
+  `classes.dex` con `android2-dex`. Binario `apk-info`.
+- Demostrado con 2 APK reales de Android Market 2: notPipe 0.3.0
+  (minSdk 3) y ES File Explorer 4.0.2.3 (minSdk 8): package, permisos,
+  activities, LAUNCHER y clase presente en el DEX. Abrir no es
+  ejecutar: ninguna app corre ni dibuja todavía. GUI sigue ausente.
+- Tests: `cargo test -p android2-apk` 4/4 (APK sintético construido en
+  código, sin binarios en el repo). Workspace: 203/204 pasan,
+  `executor_restart_service` flaky en paralelo (aislado pasa),
+  144 ignorados por AOSP.
+- Siguiente hito: instanciar la Activity LAUNCHER en la VM y llamar
+  `onCreate()` (hito 2 del prompt gráfico mínimo).
+
+## Sesión 2026-12-17 (2): onCreate real, hasta setContentView
+
+- Nuevo módulo `crates/vm/src/android.rs`: clases framework genéricas
+  registradas en la VM (`Context`, `ContextWrapper`,
+  `ContextThemeWrapper`, `Activity`, `Application`, `Bundle`,
+  `Intent`, `Build`/`Build.VERSION` identificándose como Android
+  2.3.3 / API 10, `SharedPreferences`+`Editor` con almacenamiento
+  real en memoria —sin persistencia en disco todavía—,
+  `android.util.Log` registrado en `framework_log`, y superficie
+  mínima `javax.net.ssl` con TLS real NO implementado y registrado).
+- `Vm::framework_log()` registra en orden lo que la app pide al
+  framework; `Vm::describe_exception()` da clase, mensaje y frames.
+  `setContentView`/`findViewById`/`getResources` se registran y se
+  rechazan con error claro: no se finge dibujo (hito 3 pendiente).
+- Nuevo binario `apk-run <archivo.apk>` (crate `android2-apk`, ahora
+  depende de `android2-vm`): ciclo real `Application.onCreate()` →
+  `attachBaseContext` → `Activity.<init>` → `onCreate(Bundle vacío)`.
+  El manifest parser ahora lee también el nombre de la clase
+  `Application`.
+- Demostrado con notPipe 0.3.0 real: `Application.onCreate()` completo
+  (SharedPreferences + configuración SSL de la app) y
+  `MainActivity.onCreate(Bundle)` ejecutándose hasta pedir
+  `setContentView(0x7f030001)`, donde para por GUI no implementada.
+  ES File Explorer se bloquea antes: `UnknownClass("Landroid/widget/Toast;")`
+  en su `Application.onCreate()`. Apps funcionando: 0/2. Ejecutar
+  onCreate no es funcionar.
+- Tests nuevos: `crates/vm/tests/android_framework.rs` 3/3. Workspace:
+  206/207 pasan, `executor_restart_service` flaky en paralelo (en
+  serie init pasa 26/26), 144 ignorados por AOSP.
+- `progreso.html` en la raíz del repo con porcentajes medidos.
+- Siguiente hito: ventana + Canvas 2D por software e inflado del
+  layout `0x7f030001` (hito 3), y `android.widget.Toast` genérico
+  para desbloquear ES File Explorer.
+
+## Sesión 2026-12-17 (3): GUI mínima real, primera pantalla de notPipe
+
+- Nuevo `crates/vm/src/gui.rs`: árbol genérico de Views, measure/
+  layout (LinearLayout vertical/horizontal con weights, gravity,
+  padding/margin, visibility gone; Frame/Relative/Scroll/List apilan
+  hijos, reglas RelativeLayout no implementadas), Canvas 2D por
+  software (framebuffer ARGB, rectángulos, texto bitmap propio
+  DejaVu, imágenes, tema oscuro Android 2, Toast overlay, barra de
+  título) y codificador PNG propio. `Vm::render_gui` y
+  `Vm::click_at` (hit-test → `OnClickListener.onClick` en la VM).
+- Nuevo `crates/apk/src/layout.rs`: inflado real de layout binario
+  AXML del APK (id, dimensiones dp/sp, weight, gravity, texto/hint,
+  colores, background/src PNG, visibility); `png.rs` decodifica PNG
+  de drawables (8-bit, no entrelazado). Recursos del framework
+  `android:` (paquete 0x01) no resueltos todavía: se registran como
+  warning, no se fingen. Drawable XML: solo `<shape><solid>` simple;
+  selector/layer-list/nine-patch registrados sin dibujar.
+- `setContentView(int/View)`, `findViewById`, `getResources`,
+  `LayoutInflater.inflate` funcionan contra el árbol real.
+  `android.widget.Toast` genérico dibujado como overlay. Superficie
+  framework ampliada según bloqueos reales: Handler/AsyncTask
+  síncronos monohilo (registrado, retardos no honrados),
+  Dialog/AlertDialog (mensaje como overlay, no diálogo dibujado),
+  adapters registrados (filas `getView` aún no infladas), WebView sin
+  motor (error claro), `java.net.URL` + HTTP plano real por
+  TcpStream (solo GET; HTTPS sin TLS, error claro),
+  PreferenceManager/SparseArray/AssetManager (assets reales del APK).
+- Demostrado con notPipe 0.3.0 real: ciclo completo
+  Application.onCreate → MainActivity.onCreate/onStart/onResume sin
+  excepciones, layout `0x7f030001` inflado (11 views) y primera
+  pantalla dibujada: título «notPipe», buscador, botón de imagen,
+  caja «Try searching to get started / No popular videos found.» y
+  Toast con el error de red real de la app (su servidor resetea la
+  conexión; la app lo captura y sigue). Lista vacía: sin datos ni
+  filas de adaptador, hint e icono del framework sin resolver, sin
+  edición de texto. Primera pantalla no es app funcionando.
+  Ventana host minifb (`apk-run --window`, clic de ratón →
+  onClick) probada bajo Xvfb; clic simulado `--click 296,47`
+  despachado al listener de la app.
+- ES File Explorer: ya pasa Toast/PreferenceManager/SparseArray/
+  AssetManager/Resources; nuevo bloqueo real: NullPointerException
+  dentro de su subclase de Resources (`esclasses.o.<init>` →
+  `util.ao.a`) en Application.onCreate. Sin pantalla todavía.
+- Tests nuevos: `crates/vm/tests/gui.rs` 4/4,
+  `crates/apk/tests/png_decode.rs` 2/2. Workspace
+  `cargo test --workspace --no-fail-fast`: 212/213 pasan,
+  `executor_restart_service` flaky en paralelo (init en serie pasa),
+  144 ignorados por AOSP.
+- Siguiente hito: filas de adaptador (ListView `getView` + clic de
+  item), recursos del framework `android:` (strings/drawables),
+  edición de texto con teclado, y seguir desbloqueando ES File
+  Explorer desde su NPE.
+
+## Sesión 2026-12-17 (4): adaptadores, framework android:, texto, Music, ES hasta setContentView
+
+- Filas de adaptador reales: ListView/GridView con `getView` real del
+  adaptador de la app, ExpandableListView con `getGroupView` real,
+  reciclado básico pasando la fila anterior como `convertView`,
+  máximo 100 filas con log, clic de fila despachado a
+  `OnItemClickListener.onItemClick(parent, view, position, id)`.
+  `ArrayAdapter` plano infla su layout o fila TextView genérica para
+  `android.R.layout.simple_list_item_1/2`; subclases de la app usan
+  su DEX. Demostrado en test con ArrayAdapter y datos locales
+  (Alfa/Beta/Gamma, clic fila 1) porque la red de notPipe sigue
+  caída y Music no tiene proveedor MediaStore; no se fingieron
+  datos. Scroll de listas aún no implementado.
+- Recursos framework `android:` básicos: tabla propia de
+  `android.R.string` (Search/OK/Cancel/Yes/No…), drawable propio
+  `ic_menu_search` (lupa 32×32), layouts framework de lista
+  sintetizados. Hint e icono de notPipe ya resuelven.
+- Edición de texto básica: foco al clicar EditText/AutoComplete,
+  teclear por teclado host en ventana minifb y `--type texto`,
+  backspace, `getText` real, callbacks TextWatcher. Sin modelo de
+  selección todavía. notPipe con `--type hola` muestra «hola» con
+  borde de foco y cursor.
+- Tercera app del corpus: Music 2.3.3 (`com.android.music`,
+  minSdk/targetSdk 9, de Android Market 2). Intent implícito
+  ACTION_PICK + MIME resuelto contra intent-filters del manifest,
+  `startActivity` explícito e implícito dentro del APK, TabHost,
+  ExpandableListView, AsyncQueryHandler síncrono con cursor vacío,
+  AlphabetIndexer, MediaStore sin proveedor (cursor vacío real).
+  Ciclo completo sin excepciones; primera pantalla Artists con
+  pestañas Artists/Albums/Songs/Playlists y lista vacía. No
+  funciona entera: sin biblioteca multimedia ni reproducción.
+- ES File Explorer desbloqueado desde su NPE: causa raíz era
+  `Class.getMethod(name, null)` —libcore trata el array null como
+  vacío— más `Resources.getCompatibilityInfo/setCompatibilityInfo`
+  real. Después, superficie genérica según bloqueos reales:
+  PackageManager, MimeTypeMap, SimpleDateFormat, GregorianCalendar,
+  Apache HttpClient (execute con error claro, sin fingir respuesta),
+  interpoladores de animación con easing real, SQLite sin motor SQL
+  (consultas vacías registradas), Window/AppCompat con TypedArray
+  (hasValue según attrs pedidos, valores de tema por defecto
+  registrados), LayoutInflater copia, Intent/Uri/Bundle completos,
+  org.json con parseo real, XmlResourceParser con eventos reales
+  del AXML del APK, constructores reales de vistas personalizadas
+  al inflar. Resultado: `Application.onCreate` completo,
+  `setContentView` inflado (6 views) y bloqueo nuevo exacto:
+  NullPointerException en `DrawerLayout.setDrawerShadow` dentro de
+  `FileExplorerActivity.onCreate`, con `findViewById(0x7f0b0135)`
+  devolviendo null. Captura: solo título sobre negro. No cuenta
+  como pantalla dibujada.
+- Límites honestos registrados en log: temas AppCompat sin resolver,
+  SQLite sin motor, TLS sin implementar, MediaStore/ContentResolver
+  sin proveedor, factory de LayoutInflater no consultada, drawable
+  XML selector/layer-list/nine-patch sin dibujar, PackageInfo sin
+  versión/componentes del manifest.
+- Tests: gui 7/7, android_framework 7/7. Workspace
+  `cargo test --workspace --no-fail-fast`: 219/220 pasan,
+  `executor_restart_service` flaky en paralelo, 144 ignorados AOSP.
+  Apps que dibujan primera pantalla: 2/3. Funcionando enteras: 0/3.
+- Siguiente hito: proveedor MediaStore local para que Music liste
+  audio real, scroll de listas, y seguir ES desde el NPE de
+  DrawerLayout (findViewById del drawer dentro del árbol inflado).
+
+## Sesión 2026-12-17 (noche): Launcher de Android 2 / UI del sistema
+
+- Origen del APK: imagen oficial de Google API 10
+  `https://dl.google.com/android/repository/sys-img/android/armeabi-v7a-10_r05.zip`
+  (sha256 b3c6188ca95bea7299b8325bd3bbd4f504fc85545befec979728f2ed169878df).
+  `system.img` es Android 2.3.7 (sdk 10, build GINGERBREAD 3644351).
+  Extraído `system/app/Launcher2.apk` (5.538.173 bytes, sha256
+  c705341443bf9a639f3c975e3c92e107b2eced680706ac5215b07479e7573ec0),
+  paquete `com.android.launcher`, versión 2.3.7 (10), activity HOME
+  `com.android.launcher2.Launcher`. No lleva `classes.dex`: el código
+  va en `Launcher2.odex` (sha256
+  d57e346ee7cf8a46d840f658ca2ee37423ac6c819201b776d904495390c42c57).
+  Desodexado con baksmali/smali 2.5.2 oficiales usando el bootclasspath
+  de la propia imagen (core/bouncycastle/ext/framework/android.policy/
+  services .odex) para quitar los opcodes quick de dexopt; DEX
+  resultante sha256
+  2d85809185cec87eeea265175bc2bf657637fe16b5e161dcefbba9dbdaa4a0e9,
+  reinyectado en copia del APK (sha256
+  8d5762a2b25cb3becd50d8e439cd1ecd1ab327847c51685464081acdc03f403d).
+  Compilar `packages/apps/Launcher` del AOSP 2.0 descargado no era
+  viable sin framework interno de la época (ISearchManager,
+  StatusBarManager, com.android.internal.*).
+- Resultado: `LauncherApplication.onCreate` y
+  `Launcher.onCreate/onStart/onResume` completos sin excepciones,
+  con y sin corpus instalado. Captura real 320x480 del escritorio:
+  barra de estado del port (SystemUI del port, no del Launcher:
+  señal/batería/reloj UTC del host), workspace vacío (favoritos sin
+  proveedor: cursor vacío real, sin iconos inventados), hotseat con
+  teléfono/handle de all-apps/navegador del layout original y puntos
+  de página. Clic real en el handle (160,455) abre all-apps:
+  GridView 4 columnas con las 3 apps del corpus instalado
+  (ES File Explorer, Music, notPipe) vía PackageManager real del
+  port (`queryIntentActivities` MAIN+LAUNCHER devuelve 3 ResolveInfo
+  con labels de sus manifests) y `getView` real del AppsAdapter.
+  Iconos de app en blanco: IconCache crea bitmaps por Canvas y el
+  dibujo por código aún no se rasteriza; no se inventa arte.
+- Corpus instalado con `apk-run --install <apk>` (nuevo): notPipe,
+  Music y ES File Explorer descargados de Android Market 2
+  (apps.txt del repo Engine; sha256 notpipe
+  fbe3bd9a4ee5e7aea21102d81b5a4e579252479db0e1834abfb2c21e5fed7243,
+  music a1c16f845e21a576b9a386837a7f37300dbec997148ecf48b0432c467361805c,
+  esfileexplorer
+  6f24f24b26dcbbc8372396e703d03f90c0763dbffba9f07f89eab5ccb8fad277).
+  Registro de paquetes instalados en la VM; PackageManager responde
+  getInstalledPackages/Applications, queryIntentActivities,
+  resolveActivity, loadLabel y getDefaultActivityIcon desde ese
+  registro (icono por paquete aún no).
+- Genérico añadido según bloqueos reales del Launcher: 88 clases
+  framework referenciadas por su DEX, servicios Wallpaper/AppWidget/
+  Search/StatusBar registrados sin fingir (sin fondo, sin widgets,
+  sin búsqueda del sistema), Paint métricas, Rect/RectF completos,
+  Bitmap densidad, HandlerThread/MessageQueue idle síncrono
+  (queueIdle inmediato; sin esto waitForIdle giraba para siempre),
+  Collator, ContentResolver observers, Resources.obtainTypedArray y
+  getStringArray reales desde bags de resources.arsc, Intent.parseUri
+  real, Display/WindowManager 320x480, interfaces del DEX en
+  checkcast/instanceof, View bounds/contentDescription, Process,
+  reflect.Array.newInstance multidimensional, GC con árbol de vistas
+  como raíz, RelativeLayout (reglas padre y anclas por id, también
+  subclases), drawable XML selector/level-list/transition/layer-list
+  (item por defecto), gravedad con máscara de eje, onFinishInflate
+  tras inflar, findViewWithTag, tag desde XML, <view class=...>,
+  ComponentName real, AttributeSet no nulo en constructores custom,
+  ResolveInfo.loadLabel, StaticLayout, Collections.binarySearch con
+  Comparator, ArrayAdapter con lista viva, BitmapDrawable(Bitmap),
+  AbsListView.setCacheColorHint, getParent/bringChildToFront reales,
+  startAnimation instantánea con listener, barra de estado del port
+  para apps HOME sin título.
+- Límites honestos: workspace sin favoritos ni widgets (sin
+  proveedor LauncherProvider/SQLite), fondo de pantalla sin dibujar,
+  iconos de app en blanco (Canvas sin rasterizar), hotseat
+  teléfono/navegador sin resolver (no hay dialer ni navegador
+  instalados; query DIAL/BROWSABLE devuelve 0), animaciones
+  instantáneas, constructores custom de Workspace/CellLayout/
+  DeleteZone/HandleView aún fallan con NPE registrado (el árbol se
+  dibuja igual), ES File Explorer sigue bloqueado en
+  DrawerLayout.setDrawerShadow.
+- Tests: workspace 219/220 (flaky `executor_restart_spawns_again`
+  en paralelo; init en serie 26/26), 144 ignorados AOSP.
+  Apps que dibujan primera pantalla: 3/4 (notPipe, Music, Launcher;
+  ES no). Funcionando enteras: 0/4.
+- Siguiente hito: proveedor de contenido/SQLite para favoritos del
+  workspace y MediaStore, rasterizar Canvas/Bitmap para iconos
+  reales, y seguir ES desde DrawerLayout.
+
+## Sesión 2026-12-17 (noche 2): barra blanca clásica y cortina de notificaciones
+
+- Barra de estado blanca estilo Froyo/Eclair (la pedida por Raúl;
+  Gingerbread 2.3 la volvió negra, elección documentada), dibujo
+  propio sin arte copiado, siempre sobre app y Launcher (antes solo
+  HOME y negra): iconos de notificación + ticker a la izquierda,
+  wifi/señal/batería/reloj a la derecha. Señal/wifi/batería (75%)
+  valores fijos declarados del port, sin hardware; reloj host UTC.
+- NotificationManager real API Android 2: Notification(icon,
+  tickerText, when), setLatestEventInfo, notify(id/tag)/cancel/
+  cancelAll con reemplazo por (package, tag, id); PendingIntent
+  getActivity/getBroadcast/getService + send/cancel (activity
+  arranca de verdad reutilizando startActivity; broadcast/service
+  error claro, sin runtime); Context.NOTIFICATION_SERVICE y demás
+  constantes de servicio; StatusBarManager expand/collapse/toggle
+  despliegan la cortina de verdad. RemoteViews registrado, no
+  inflado en la cortina.
+- Cortina: clic o arrastre desde la barra (ventana host con drag,
+  apk-run --click repetible y --shade), cabecera con fecha, filas
+  icono/título/texto/hora, Clear borra no-ongoing (dispara
+  deleteIntent) y respeta FLAG_ONGOING_EVENT, clic en fila dispara
+  contentIntent y FLAG_AUTO_CANCEL la retira, toque fuera cierra.
+  Icono = inicial de la app dibujada por el port; el recurso real
+  aún no se rasteriza.
+- Demostración: NotifyDemo, app de prueba compilada para esto
+  (tools/notify-demo, smali + manifest binario propio, no corpus):
+  publica 2 notificaciones; capturas barra blanca sobre Launcher,
+  cortina vacía sobre Launcher y cortina con las 2 notificaciones;
+  clic en fila relanzó su Activity vía PendingIntent y auto-canceló;
+  Clear dejó solo la ongoing. Ninguna app del corpus genera
+  notificaciones en su flujo probado.
+- Tests: gui 8/8, android_framework 8/8 (nuevos: barra blanca/
+  cortina y flujo notify->cortina->PendingIntent). Workspace
+  221/222, 144 ignorados AOSP, fallo flaky de init en paralelo.
+  Apps que dibujan: 3/4. Funcionando enteras: 0/4.
+- Push: reintentado, sigue 403 de la integración al escribir.
+- Siguiente hito: proveedor SQLite/favoritos del Launcher,
+  MediaStore para Music, rasterizar Canvas/iconos reales.
+
+## Sesión 2026-12-17 (noche 3): fuente original Droid Sans
+
+- Raúl: "Falta la fuente de android ponsela". Sustituida la fuente
+  bitmap DejaVu por la original de Android 2: DroidSans.ttf,
+  DroidSans-Bold.ttf y DroidSansMono.ttf de AOSP frameworks/base
+  data/fonts, tag android-2.3.7_r1 (la familia Droid que Android
+  trae desde 2.0), Apache License 2.0, con su NOTICE en
+  crates/vm/assets/fonts/. sha256 DroidSans
+  f51b88945f4c1b236f44b8d55a2d304316869127e95248c435c23f1e4142a7db,
+  Bold 2f529a3e60c007979d95d29794c3660694217fb882429fb33919d2245fe969e9,
+  Mono 12b552de765dc1265d64f9f5566649930dde4dba07da0251d9f92801e70a1047.
+- Rasterizado TrueType real con ab_glyph 0.2 (Rust puro, sin
+  dependencias nativas): measure con advances+kerning reales,
+  line_height de ascent/descent/line_gap, dibujo con cobertura
+  alfa por píxel. textSize sp = px a densidad 1 (mdpi, como
+  Android 2); negrita real con DroidSans-Bold. Mono incluida y
+  cargable, aún sin ruta de texto que la pida.
+- Capturas verificadas visualmente: escritorio Launcher con barra
+  blanca, all-apps (ES File Explorer/Music/notPipe) y Music con
+  pestañas; texto legible, sin solapes, measure coherente.
+- Tests: workspace 221/222, 144 ignorados AOSP, fallo flaky de
+  init en paralelo. Apps que dibujan: 3/4. Funcionando enteras: 0/4.
+- Siguiente hito: proveedor SQLite/favoritos del Launcher,
+  MediaStore para Music, rasterizar Canvas/iconos reales.
+
+## Sesión 2026-12-17 (noche 4): APK Android2Rust para el teléfono
+
+- Raúl: subir una compilación como release y emular el sistema en su
+  teléfono. Nuevo crate `crates/android-app`: NativeActivity host
+  mínima (FFI NDK directo, sin dependencias nuevas) que arranca el
+  sistema del port dentro del teléfono: Launcher2 2.3.7 real en la
+  VM, barra blanca, Droid Sans, tacto -> click/swipe del port,
+  framebuffer 320x480 escalado a la ventana. Music 2.3.3 y notPipe
+  0.3.0 empaquetadas e instaladas en el PackageManager del port;
+  ES File Explorer no (propietario). Abrir una app desde all-apps
+  aún no cruza de paquete (startActivity resuelve dentro del APK).
+- `minifb` de crates/apk pasa a feature opcional `window` (apk-run
+  la requiere) para compilar el port a aarch64-linux-android.
+- APK: Android2Rust-0.1.0.apk, 8,8 MB, arm64, minSdk 24, target 34,
+  firma v2 clave debug (sin Java en la VM: sign_v2.py), sha256
+  b9b675852fd71322e171e8170f805cdbf9f7bb4e4af2d68b25dc17f5c2fce0ec.
+  Verificado aapt/zipalign/símbolo ANativeActivity_onCreate. Sin
+  emulador ni teléfono adb en la VM: no verificado en hardware real.
+- Tests workspace: 221/222, 144 ignorados AOSP, flaky init paralelo.
+- Siguiente hito: startActivity entre paquetes para abrir Music/
+  notPipe desde all-apps, favoritos/SQLite, MediaStore, iconos.
+
+## Sesión 2026-12-17 (noche 5): APK 0.1.1 instalable (arreglo firma)
+
+- Raúl (Sony Xperia 5 III): la 0.1.0 daba «el paquete no es válido».
+  Causa raíz verificada con apksigner oficial: la firma v2 casera
+  (sign_v2.py, sin Java en la VM) era malformada — "Malformed APK
+  Signature Scheme v2 signature record #1". Manifest/zipalign/.so
+  estaban bien; el instalador rechazaba la firma.
+- Arreglo: build con herramientas oficiales (JDK 17 Temurin +
+  build-tools 34): aapt2, javac, d8, zipalign -p, apksigner v1+v2+v3.
+  Host Java real `MainActivity extends NativeActivity` con
+  classes.dex, resources.arsc, icono y label por recursos,
+  hasCode=true, extractNativeLibs=true. Script reproducible:
+  crates/android-app/build-apk.sh.
+- APK: Android2Rust-0.1.1.apk, 11 MB, arm64, minSdk 24, target 34,
+  versionCode 2, sha256
+  84ee0d2f856b46f578cd70fceef567b76700335aba2b70c5b09879de8bd4871e.
+  apksigner verify: v1+v2+v3 true; zipalign -c -p OK; aapt2 badging
+  OK (MainActivity lanzable, icono). Sin emulador en la VM: pendiente
+  confirmar instalación en el Xperia real.

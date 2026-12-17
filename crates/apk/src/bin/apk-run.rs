@@ -1,0 +1,400 @@
+//! apk-run <file.apk> [--screenshot out.png] [--window] [--click x,y]
+//! Open a real APK, run Application/Activity lifecycle in the Dalvik
+//! VM (onCreate -> onStart -> onResume), inflate the real layout via
+//! setContentView, render the software framebuffer, optionally show
+//! it in a host window (minifb) with mouse clicks dispatched to
+//! OnClickListeners. Nothing is faked: the first missing framework
+//! piece is reported exactly, and the screenshot shows only what the
+//! GUI actually drew.
+
+use android2_apk::layout::ApkResources;
+use android2_apk::Apk;
+use android2_vm::{InstalledPackage, Vm, VmError};
+
+const WIDTH: usize = 320;
+const HEIGHT: usize = 480;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some(path) = args.first().cloned() else {
+        eprintln!("uso: apk-run <archivo.apk> [--screenshot out.png] [--window] [--click x,y] [--type texto] [--shade]");
+        std::process::exit(2);
+    };
+    let mut screenshot: Option<String> = None;
+    let mut window = false;
+    let mut clicks: Vec<(i32, i32)> = Vec::new();
+    let mut type_text: Option<String> = None;
+    let mut shade = false;
+    let mut install_paths: Vec<String> = Vec::new();
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--screenshot" => {
+                screenshot = args.get(i + 1).cloned();
+                i += 2;
+            }
+            "--dump-tree" => {
+                i += 1;
+            }
+            "--install" => {
+                if let Some(p) = args.get(i + 1) {
+                    install_paths.push(p.clone());
+                }
+                i += 2;
+            }
+            "--type" => {
+                type_text = args.get(i + 1).cloned();
+                i += 2;
+            }
+            "--shade" => {
+                shade = true;
+                i += 1;
+            }
+            "--window" => {
+                window = true;
+                i += 1;
+            }
+            "--click" => {
+                if let Some(spec) = args.get(i + 1) {
+                    let mut parts = spec.split(',');
+                    if let (Some(x), Some(y)) = (parts.next(), parts.next()) {
+                    if let (Ok(x), Ok(y)) =
+                        (x.trim().parse::<i32>(), y.trim().parse::<i32>())
+                    {
+                        clicks.push((x, y));
+                    }
+                }
+                }
+                i += 2;
+            }
+            other => {
+                eprintln!("argumento desconocido: {other}");
+                std::process::exit(2);
+            }
+        }
+    }
+    let apk = match Apk::open_path(std::path::Path::new(&path)) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("error abriendo {path}: {e}");
+            std::process::exit(1);
+        }
+    };
+    let Some(activity) = apk.manifest.entry_activity() else {
+        eprintln!("sin activity LAUNCHER ni HOME en el manifest");
+        std::process::exit(1);
+    };
+    let qualified = apk.manifest.qualified(activity);
+    let descriptor = format!("L{};", qualified.replace('.', "/"));
+    println!("package: {}", apk.manifest.package);
+    println!("activity de entrada: {qualified} ({descriptor})");
+    let is_home = apk.manifest.launcher_activity().is_none() && apk.manifest.home_activity().is_some();
+    let app_descriptor = apk
+        .manifest
+        .qualified_application()
+        .map(|q| format!("L{};", q.replace('.', "/")))
+        .unwrap_or_else(|| "Landroid/app/Application;".to_string());
+    println!("application: {app_descriptor}");
+    let title = apk
+        .manifest
+        .application_label
+        .clone()
+        .and_then(|label| {
+            // Label may be a resource reference rendered as @0x... by
+            // the manifest parser only when raw; resolve when numeric.
+            label
+                .strip_prefix("@0x")
+                .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+                .and_then(|id| apk.resolve_string(id))
+                .or(Some(label))
+        })
+        .unwrap_or_else(|| apk.manifest.package.clone());
+
+    let package = apk.manifest.package.clone();
+    let self_installed = InstalledPackage {
+        package: package.clone(),
+        label: title.clone(),
+        launcher_activity: apk.manifest.launcher_activity().map(|a| apk.manifest.qualified(a)),
+        home_activity: apk.manifest.home_activity().map(|a| apk.manifest.qualified(a)),
+    };
+    let resources = ApkResources::from_apk(&apk);
+    let mut vm = Vm::new(apk.dex);
+    vm.set_package_name(&package);
+    // Installed-package registry for PackageManager: the running app
+    // plus every --install APK (real manifests, real labels).
+    let register = |vm: &mut Vm, apk: &Apk| {
+        let label = apk
+            .manifest
+            .application_label
+            .clone()
+            .and_then(|label| {
+                label
+                    .strip_prefix("@0x")
+                    .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+                    .and_then(|id| apk.resolve_string(id))
+                    .or(Some(label))
+            })
+            .unwrap_or_else(|| apk.manifest.package.clone());
+        vm.install_package(InstalledPackage {
+            package: apk.manifest.package.clone(),
+            label,
+            launcher_activity: apk
+                .manifest
+                .launcher_activity()
+                .map(|a| apk.manifest.qualified(a)),
+            home_activity: apk
+                .manifest
+                .home_activity()
+                .map(|a| apk.manifest.qualified(a)),
+        });
+    };
+    vm.install_package(self_installed);
+    for path in &install_paths {
+        match Apk::open_path(std::path::Path::new(path)) {
+            Ok(other) => {
+                println!("instalado: {} ({path})", other.manifest.package);
+                register(&mut vm, &other);
+            }
+            Err(e) => eprintln!("--install {path}: {e}"),
+        }
+    }
+    vm.set_resource_provider(Box::new(resources));
+    // Classic white Android 2 status bar (SystemUI of the port) is
+    // always on top, like the original; HOME apps have no title
+    // bar under it, other apps keep their title bar.
+    vm.set_status_bar(true);
+    if is_home {
+        vm.set_window_title("");
+    } else {
+        vm.set_window_title(&title);
+    }
+    let describe = |vm: &Vm, e: &VmError| -> String {
+        match e {
+            VmError::UncaughtException(h) => {
+                format!("excepción no capturada {}", vm.describe_exception(*h))
+            }
+            other => format!("{other:?}"),
+        }
+    };
+    let run = |vm: &mut Vm| -> Result<(), String> {
+        let app = vm
+            .alloc_object(&app_descriptor)
+            .map_err(|e| format!("alloc {app_descriptor}: {}", describe(vm, &e)))?;
+        vm.call_instance(app, "<init>", "()V", &[app])
+            .map_err(|e| format!("Application.<init>()V: {}", describe(vm, &e)))?;
+        vm.call_instance(
+            app,
+            "attachBaseContext",
+            "(Landroid/content/Context;)V",
+            &[app, app],
+        )
+        .map_err(|e| format!("Application.attachBaseContext: {}", describe(vm, &e)))?;
+        vm.call_instance(app, "onCreate", "()V", &[app])
+            .map_err(|e| format!("Application.onCreate()V: {}", describe(vm, &e)))?;
+        println!("Application.onCreate()V ok");
+        let act = vm
+            .alloc_object(&descriptor)
+            .map_err(|e| format!("alloc {descriptor}: {}", describe(vm, &e)))?;
+        vm.call_instance(act, "<init>", "()V", &[act])
+            .map_err(|e| format!("<init>()V: {}", describe(vm, &e)))?;
+        println!("<init>()V ok");
+        vm.call_instance(
+            act,
+            "attachBaseContext",
+            "(Landroid/content/Context;)V",
+            &[act, app],
+        )
+        .map_err(|e| format!("Activity.attachBaseContext: {}", describe(vm, &e)))?;
+        println!("Activity.attachBaseContext(Application) ok");
+        let bundle = vm
+            .alloc_object("Landroid/os/Bundle;")
+            .map_err(|e| format!("alloc Bundle: {}", describe(vm, &e)))?;
+        vm.call_instance(bundle, "<init>", "()V", &[bundle])
+            .map_err(|e| format!("Bundle.<init>()V: {}", describe(vm, &e)))?;
+        vm.call_instance(act, "onCreate", "(Landroid/os/Bundle;)V", &[act, bundle])
+            .map_err(|e| format!("onCreate(Bundle)V: {}", describe(vm, &e)))?;
+        println!("onCreate(Bundle)V completado");
+        vm.call_instance(act, "onStart", "()V", &[act])
+            .map_err(|e| format!("onStart()V: {}", describe(vm, &e)))?;
+        println!("onStart()V completado");
+        vm.call_instance(act, "onResume", "()V", &[act])
+            .map_err(|e| format!("onResume()V: {}", describe(vm, &e)))?;
+        println!("onResume()V completado");
+        Ok(())
+    };
+    let result = run(&mut vm);
+    let out = vm.output().to_string();
+    if !out.is_empty() {
+        println!("salida de la app:\n{out}");
+    }
+    // Refresh adapter rows (getView real) before interaction/render.
+    if let Err(e) = vm.refresh_adapters() {
+        println!("refresh_adapters bloqueado: {}", describe(&vm, &e));
+    }
+    // Simulated typing into the focused/first EditText.
+    if let Some(text) = &type_text {
+        match vm.type_text(text) {
+            Ok(Some(new)) => println!("type {text:?}: EditText ahora {new:?}"),
+            Ok(None) => println!("type {text:?}: sin EditText donde teclear"),
+            Err(e) => println!("type bloqueado: {}", describe(&vm, &e)),
+        }
+        if let Err(e) = vm.refresh_adapters() {
+            println!("refresh_adapters tras teclear bloqueado: {}", describe(&vm, &e));
+        }
+    }
+    // Simulated clicks after lifecycle, before final render
+    // (repeatable: e.g. tap status bar, then tap a shade row).
+    for (cx, cy) in clicks {
+        // Layout pass first so bounds exist.
+        let _ = vm.render_gui(WIDTH, HEIGHT);
+        match vm.click_at(cx, cy) {
+            Ok(Some(what)) => println!("click ({cx},{cy}): {what}"),
+            Ok(None) => println!("click ({cx},{cy}): nada clicable ahí"),
+            Err(e) => println!("click ({cx},{cy}) bloqueado: {}", describe(&vm, &e)),
+        }
+        if let Err(e) = vm.refresh_adapters() {
+            println!("refresh_adapters tras click bloqueado: {}", describe(&vm, &e));
+        }
+    }
+    if shade {
+        vm.set_shade_open(true);
+    }
+    for line in vm.framework_log() {
+        println!("framework: {line}");
+    }
+    let mut exit_code = 0;
+    match &result {
+        Ok(()) => println!("RESULTADO: ciclo de vida completado sin excepciones"),
+        Err(e) => {
+            println!("RESULTADO: bloqueado en {e}");
+            exit_code = 1;
+        }
+    }
+    if std::env::args().any(|a| a == "--dump-tree") {
+        let _ = vm.render_gui(WIDTH, HEIGHT);
+        if let Some(root) = vm.content_view() {
+            fn dump(node: &android2_vm::gui::ViewNode, depth: usize) {
+                println!(
+                    "{}- {} id=0x{:08x} bounds={:?} vis={} lw={} lh={} w={} margin={:?} vert={} grav=0x{:x} lgrav=0x{:x} text={:?}",
+                    "  ".repeat(depth),
+                    node.simple_name(),
+                    node.id,
+                    node.bounds,
+                    node.visibility,
+                    node.layout_width,
+                    node.layout_height,
+                    node.weight,
+                    node.margin,
+                    node.orientation_vertical,
+                    node.gravity,
+                    node.layout_gravity,
+                    node.text
+                );
+                for child in &node.children {
+                    dump(child, depth + 1);
+                }
+            }
+            dump(root, 0);
+        }
+    }
+    if let Some(shot) = &screenshot {
+        match vm.render_gui(WIDTH, HEIGHT) {
+            Some(fb) => match std::fs::write(shot, fb.to_png()) {
+                Ok(()) => println!("captura: {shot} ({WIDTH}x{HEIGHT})"),
+                Err(e) => {
+                    eprintln!("error escribiendo captura {shot}: {e}");
+                    exit_code = 1;
+                }
+            },
+            None => println!("captura: sin content view, nada que dibujar"),
+        }
+    }
+    if window {
+        if let Err(e) = run_window(&mut vm) {
+            eprintln!("ventana: {e}");
+            exit_code = 1;
+        }
+    }
+    std::process::exit(exit_code);
+}
+
+fn run_window(vm: &mut Vm) -> Result<(), String> {
+    use minifb::{Key, MouseButton, MouseMode, Window, WindowOptions};
+    let mut win = Window::new(
+        "android2-rust",
+        WIDTH,
+        HEIGHT,
+        WindowOptions {
+            scale: minifb::Scale::X2,
+            ..WindowOptions::default()
+        },
+    )
+    .map_err(|e| format!("no se pudo abrir ventana: {e}"))?;
+    win.set_target_fps(30);
+    let mut was_down = false;
+    let mut press_pos: Option<(i32, i32)> = None;
+    while win.is_open() && !win.is_key_down(minifb::Key::Escape) {
+        let fb = vm
+            .render_gui(WIDTH, HEIGHT)
+            .ok_or("sin content view que mostrar")?;
+        win.update_with_buffer(&fb.pixels, WIDTH, HEIGHT)
+            .map_err(|e| format!("update_with_buffer: {e}"))?;
+        let down = win.get_mouse_down(MouseButton::Left);
+        if down && !was_down {
+            press_pos = win
+                .get_mouse_pos(MouseMode::Discard)
+                .map(|(mx, my)| (mx as i32, my as i32));
+        }
+        if !down && was_down {
+            if let (Some((px, py)), Some((mx, my))) =
+                (press_pos, win.get_mouse_pos(MouseMode::Discard))
+            {
+                let (mx, my) = (mx as i32, my as i32);
+                // Drag from the status bar pulls the shade down (or
+                // pushes it up); a plain tap is a click.
+                if vm.swipe_vertical(py, my) {
+                    println!("arrastre ventana: cortina {}", if vm.shade_open() { "desplegada" } else { "cerrada" });
+                } else {
+                    match vm.click_at(px, py) {
+                        Ok(Some(what)) => println!("click ventana: {what}"),
+                        Ok(None) => {}
+                        Err(e) => println!("click ventana bloqueado: {e:?}"),
+                    }
+                }
+                let _ = vm.refresh_adapters();
+            }
+            press_pos = None;
+        }
+        was_down = down;
+        // Host keyboard -> focused EditText.
+        for key in win.get_keys_pressed(minifb::KeyRepeat::Yes) {
+            let ch = key_char(key, win.is_key_down(Key::LeftShift) || win.is_key_down(Key::RightShift));
+            if let Some(s) = ch {
+                match vm.type_text(&s) {
+                    Ok(_) => {
+                        let _ = vm.refresh_adapters();
+                    }
+                    Err(e) => println!("teclear bloqueado: {e:?}"),
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn key_char(key: minifb::Key, shift: bool) -> Option<String> {
+    use minifb::Key::*;
+    let c = match key {
+        A => 'a', B => 'b', C => 'c', D => 'd', E => 'e', F => 'f',
+        G => 'g', H => 'h', I => 'i', J => 'j', K => 'k', L => 'l',
+        M => 'm', N => 'n', O => 'o', P => 'p', Q => 'q', R => 'r',
+        S => 's', T => 't', U => 'u', V => 'v', W => 'w', X => 'x',
+        Y => 'y', Z => 'z',
+        Key0 => '0', Key1 => '1', Key2 => '2', Key3 => '3', Key4 => '4',
+        Key5 => '5', Key6 => '6', Key7 => '7', Key8 => '8', Key9 => '9',
+        Space => ' ',
+        Backspace => return Some("\u{8}".to_string()),
+        _ => return None,
+    };
+    Some(if shift { c.to_uppercase().collect() } else { c.to_string() })
+}

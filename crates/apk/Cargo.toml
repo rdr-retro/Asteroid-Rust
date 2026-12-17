@@ -1,0 +1,19 @@
+[package]
+name = "android2-apk"
+version = "0.1.0"
+edition = "2021"
+description = "APK opener for Android 2.x: ZIP, binary AndroidManifest (AXML), resources.arsc and DEX loading"
+license = "Apache-2.0"
+
+[dependencies]
+android2-dex = { path = "../dex" }
+android2-vm = { path = "../vm" }
+minifb = { version = "0.26", optional = true }
+
+[features]
+default = ["window"]
+window = ["dep:minifb"]
+
+[[bin]]
+name = "apk-run"
+required-features = ["window"]

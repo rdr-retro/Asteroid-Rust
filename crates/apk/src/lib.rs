@@ -1,0 +1,390 @@
+//! Opening a real Android 2.x APK: ZIP container, binary
+//! `AndroidManifest.xml`, `resources.arsc`, and `classes.dex` loaded with
+//! the existing `android2-dex` parser. This is milestone 1 of the
+//! graphical-system goal: before Activity/Window/Canvas, the system has
+//! to open the package and know what is inside. Nothing here fakes a
+//! result: malformed packages are errors with the exact cause.
+
+mod inflate;
+pub mod layout;
+pub mod png;
+pub mod res;
+
+use android2_dex::{DexError, DexFile};
+use res::{Element, ResourceTable, StringPool};
+
+#[derive(Debug)]
+pub enum ApkError {
+    Io(std::io::Error),
+    NotZip,
+    ZipTruncated(&'static str),
+    UnsupportedCompression {
+        entry: String,
+        method: u16,
+    },
+    Inflate {
+        entry: String,
+        source: inflate::InflateError,
+    },
+    SizeMismatch {
+        entry: String,
+        expected: usize,
+        got: usize,
+    },
+    MissingEntry(&'static str),
+    Res(res::ResError),
+    Dex(DexError),
+    BadManifest(&'static str),
+}
+
+impl std::fmt::Display for ApkError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ApkError::Io(e) => write!(f, "io error: {e}"),
+            ApkError::NotZip => write!(f, "not a ZIP/APK file (no end-of-central-directory)"),
+            ApkError::ZipTruncated(w) => write!(f, "zip truncated: {w}"),
+            ApkError::UnsupportedCompression { entry, method } => {
+                write!(f, "entry {entry}: unsupported compression method {method}")
+            }
+            ApkError::Inflate { entry, source } => write!(f, "entry {entry}: {source}"),
+            ApkError::SizeMismatch {
+                entry,
+                expected,
+                got,
+            } => {
+                write!(f, "entry {entry}: expected {expected} bytes, got {got}")
+            }
+            ApkError::MissingEntry(name) => write!(f, "APK has no {name}"),
+            ApkError::Res(e) => write!(f, "resources: {e}"),
+            ApkError::Dex(e) => write!(f, "classes.dex: {e}"),
+            ApkError::BadManifest(why) => write!(f, "bad AndroidManifest.xml: {why}"),
+        }
+    }
+}
+impl std::error::Error for ApkError {}
+impl From<res::ResError> for ApkError {
+    fn from(e: res::ResError) -> Self {
+        ApkError::Res(e)
+    }
+}
+impl From<DexError> for ApkError {
+    fn from(e: DexError) -> Self {
+        ApkError::Dex(e)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ZipEntry {
+    pub name: String,
+    pub method: u16,
+    pub compressed_size: usize,
+    pub size: usize,
+    local_header_offset: usize,
+}
+
+fn zu16(d: &[u8], off: usize) -> Result<u16, ApkError> {
+    let b = d.get(off..off + 2).ok_or(ApkError::ZipTruncated("u16"))?;
+    Ok(u16::from_le_bytes([b[0], b[1]]))
+}
+fn zu32(d: &[u8], off: usize) -> Result<u32, ApkError> {
+    let b = d.get(off..off + 4).ok_or(ApkError::ZipTruncated("u32"))?;
+    Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+/// Read the ZIP central directory (APKs are plain ZIPs).
+pub fn zip_entries(data: &[u8]) -> Result<Vec<ZipEntry>, ApkError> {
+    // End of central directory: search the last 64KiB for PK\x05\x06.
+    let start = data.len().saturating_sub(65_557);
+    let mut eocd = None;
+    for i in (start..data.len().saturating_sub(21)).rev() {
+        if &data[i..i + 4] == b"PK\x05\x06" {
+            eocd = Some(i);
+            break;
+        }
+    }
+    let eocd = eocd.ok_or(ApkError::NotZip)?;
+    let count = zu16(data, eocd + 10)? as usize;
+    let mut pos = zu32(data, eocd + 16)? as usize;
+    let mut entries = Vec::with_capacity(count);
+    for _ in 0..count {
+        if data.get(pos..pos + 4) != Some(b"PK\x01\x02".as_slice()) {
+            return Err(ApkError::ZipTruncated("central directory entry signature"));
+        }
+        let method = zu16(data, pos + 10)?;
+        let compressed_size = zu32(data, pos + 20)? as usize;
+        let size = zu32(data, pos + 24)? as usize;
+        let name_len = zu16(data, pos + 28)? as usize;
+        let extra_len = zu16(data, pos + 30)? as usize;
+        let comment_len = zu16(data, pos + 32)? as usize;
+        let local_header_offset = zu32(data, pos + 42)? as usize;
+        let name_bytes = data
+            .get(pos + 46..pos + 46 + name_len)
+            .ok_or(ApkError::ZipTruncated("entry name"))?;
+        entries.push(ZipEntry {
+            name: String::from_utf8_lossy(name_bytes).into_owned(),
+            method,
+            compressed_size,
+            size,
+            local_header_offset,
+        });
+        pos += 46 + name_len + extra_len + comment_len;
+    }
+    Ok(entries)
+}
+
+/// Extract one entry (stored or deflated), verifying the output size.
+pub fn zip_extract(data: &[u8], entry: &ZipEntry) -> Result<Vec<u8>, ApkError> {
+    let pos = entry.local_header_offset;
+    if data.get(pos..pos + 4) != Some(b"PK\x03\x04".as_slice()) {
+        return Err(ApkError::ZipTruncated("local file header signature"));
+    }
+    let name_len = zu16(data, pos + 26)? as usize;
+    let extra_len = zu16(data, pos + 28)? as usize;
+    let body_start = pos + 30 + name_len + extra_len;
+    let body = data
+        .get(body_start..body_start + entry.compressed_size)
+        .ok_or(ApkError::ZipTruncated("entry body"))?;
+    let out = match entry.method {
+        0 => body.to_vec(),
+        8 => inflate::inflate(body, entry.size).map_err(|source| ApkError::Inflate {
+            entry: entry.name.clone(),
+            source,
+        })?,
+        method => {
+            return Err(ApkError::UnsupportedCompression {
+                entry: entry.name.clone(),
+                method,
+            })
+        }
+    };
+    if out.len() != entry.size {
+        return Err(ApkError::SizeMismatch {
+            entry: entry.name.clone(),
+            expected: entry.size,
+            got: out.len(),
+        });
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ActivityInfo {
+    pub name: String,
+    pub label: Option<String>,
+    pub is_launcher: bool,
+    pub intent_actions: Vec<String>,
+    pub intent_categories: Vec<String>,
+    pub intent_mime_types: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Manifest {
+    pub package: String,
+    pub version_code: Option<i32>,
+    pub version_name: Option<String>,
+    pub min_sdk: Option<i32>,
+    pub target_sdk: Option<i32>,
+    pub permissions: Vec<String>,
+    pub application_label: Option<String>,
+    pub application_name: Option<String>,
+    pub activities: Vec<ActivityInfo>,
+}
+
+impl Manifest {
+    pub fn launcher_activity(&self) -> Option<&ActivityInfo> {
+        self.activities.iter().find(|a| a.is_launcher)
+    }
+    /// HOME activity (the system launcher entry point: MAIN + HOME,
+    /// no LAUNCHER category). Generic: any home-screen app.
+    pub fn home_activity(&self) -> Option<&ActivityInfo> {
+        self.activities.iter().find(|a| {
+            a.intent_actions
+                .iter()
+                .any(|x| x == "android.intent.action.MAIN")
+                && a.intent_categories
+                    .iter()
+                    .any(|c| c == "android.intent.category.HOME")
+        })
+    }
+    /// Entry activity to run: LAUNCHER if present, else HOME.
+    pub fn entry_activity(&self) -> Option<&ActivityInfo> {
+        self.launcher_activity().or_else(|| self.home_activity())
+    }
+    /// Fully qualified class name of an activity (manifest names may be
+    /// relative: ".Main" or bare "Main").
+    /// Fully qualified Application class name, if the manifest names one.
+    pub fn qualified_application(&self) -> Option<String> {
+        let name = self.application_name.as_ref()?;
+        Some(if let Some(rest) = name.strip_prefix('.') {
+            format!("{}.{}", self.package, rest)
+        } else if name.contains('.') {
+            name.clone()
+        } else {
+            format!("{}.{}", self.package, name)
+        })
+    }
+    pub fn qualified(&self, activity: &ActivityInfo) -> String {
+        if let Some(rest) = activity.name.strip_prefix('.') {
+            format!("{}.{}", self.package, rest)
+        } else if activity.name.contains('.') {
+            activity.name.clone()
+        } else {
+            format!("{}.{}", self.package, activity.name)
+        }
+    }
+}
+
+fn attr_string(el: &Element, pool: &StringPool, name: &str) -> Option<String> {
+    el.attr(name).and_then(|a| {
+        a.as_string(pool)
+            .or_else(|| a.as_reference().map(|id| format!("@0x{id:08x}")))
+    })
+}
+
+fn parse_manifest(root: &Element, pool: &StringPool) -> Result<Manifest, ApkError> {
+    if root.name != "manifest" {
+        return Err(ApkError::BadManifest("root element is not <manifest>"));
+    }
+    let mut m = Manifest {
+        package: attr_string(root, pool, "package")
+            .ok_or(ApkError::BadManifest("no package attribute"))?,
+        version_code: root.attr("versionCode").and_then(|a| a.as_int()),
+        version_name: attr_string(root, pool, "versionName"),
+        ..Default::default()
+    };
+    for child in &root.children {
+        match child.name.as_str() {
+            "uses-sdk" => {
+                m.min_sdk = child.attr("minSdkVersion").and_then(|a| a.as_int());
+                m.target_sdk = child.attr("targetSdkVersion").and_then(|a| a.as_int());
+            }
+            "uses-permission" => {
+                if let Some(p) = attr_string(child, pool, "name") {
+                    m.permissions.push(p);
+                }
+            }
+            "application" => {
+                m.application_label = attr_string(child, pool, "label");
+                m.application_name = attr_string(child, pool, "name");
+                for act in child.children_named("activity") {
+                    let Some(name) = attr_string(act, pool, "name") else {
+                        continue;
+                    };
+                    let mut info = ActivityInfo {
+                        name,
+                        label: attr_string(act, pool, "label"),
+                        ..Default::default()
+                    };
+                    for filter in act.children_named("intent-filter") {
+                        for action in filter.children_named("action") {
+                            if let Some(v) = attr_string(action, pool, "name") {
+                                info.intent_actions.push(v);
+                            }
+                        }
+                        for cat in filter.children_named("category") {
+                            if let Some(v) = attr_string(cat, pool, "name") {
+                                info.intent_categories.push(v);
+                            }
+                        }
+                        for data in filter.children_named("data") {
+                            if let Some(v) = attr_string(data, pool, "mimeType") {
+                                info.intent_mime_types.push(v);
+                            }
+                        }
+                    }
+                    info.is_launcher = info
+                        .intent_actions
+                        .iter()
+                        .any(|a| a == "android.intent.action.MAIN")
+                        && info
+                            .intent_categories
+                            .iter()
+                            .any(|c| c == "android.intent.category.LAUNCHER");
+                    m.activities.push(info);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(m)
+}
+
+/// An opened APK: manifest, resources summary, and the parsed DEX.
+#[derive(Debug)]
+pub struct Apk {
+    /// Owned copy of the APK bytes (entries are extracted on demand).
+    pub data: Vec<u8>,
+    pub entries: Vec<ZipEntry>,
+    pub manifest: Manifest,
+    pub resources: Option<ResourceTable>,
+    pub arsc_bytes: Option<Vec<u8>>,
+    pub dex: DexFile,
+    pub dex_bytes_len: usize,
+}
+
+impl Apk {
+    pub fn open(data: &[u8]) -> Result<Apk, ApkError> {
+        let entries = zip_entries(data)?;
+        let find = |name: &str| entries.iter().find(|e| e.name == name);
+
+        let manifest_entry =
+            find("AndroidManifest.xml").ok_or(ApkError::MissingEntry("AndroidManifest.xml"))?;
+        let manifest_bytes = zip_extract(data, manifest_entry)?;
+        let (root, pool) = res::parse_axml(&manifest_bytes)?;
+        let manifest = parse_manifest(&root, &pool)?;
+
+        let (resources, arsc_bytes) = match find("resources.arsc") {
+            Some(entry) => {
+                let bytes = zip_extract(data, entry)?;
+                let table = res::parse_arsc(&bytes)?;
+                (Some(table), Some(bytes))
+            }
+            None => (None, None),
+        };
+
+        let dex_entry = find("classes.dex").ok_or(ApkError::MissingEntry("classes.dex"))?;
+        let dex_bytes = zip_extract(data, dex_entry)?;
+        let dex = DexFile::parse(&dex_bytes)?;
+
+        Ok(Apk {
+            data: data.to_vec(),
+            entries,
+            manifest,
+            resources,
+            arsc_bytes,
+            dex_bytes_len: dex_bytes.len(),
+            dex,
+        })
+    }
+
+    pub fn open_path(path: &std::path::Path) -> Result<Apk, ApkError> {
+        let data = std::fs::read(path).map_err(ApkError::Io)?;
+        Apk::open(&data)
+    }
+
+    /// Extract any entry by name (layout, drawable, asset...).
+    pub fn entry_bytes(&self, name: &str) -> Option<Vec<u8>> {
+        let entry = self.entries.iter().find(|e| e.name == name)?;
+        zip_extract(&self.data, entry).ok()
+    }
+
+    /// Resolve a string resource id (e.g. an application label reference).
+    pub fn resolve_string(&self, res_id: u32) -> Option<String> {
+        self.arsc_bytes
+            .as_deref()
+            .and_then(|bytes| res::resolve_string_in(bytes, res_id))
+    }
+
+    /// Is the launcher activity's class actually defined in classes.dex?
+    pub fn launcher_class_in_dex(&self) -> Option<bool> {
+        let activity = self.manifest.launcher_activity()?;
+        let qualified = self.manifest.qualified(activity);
+        let descriptor = format!("L{};", qualified.replace('.', "/"));
+        Some(
+            self.dex
+                .classes
+                .iter()
+                .any(|c| c.class_descriptor == descriptor),
+        )
+    }
+}

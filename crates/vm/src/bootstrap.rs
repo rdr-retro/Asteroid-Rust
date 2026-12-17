@@ -234,7 +234,9 @@ impl Vm {
             instance_fields: Vec::new(),
             methods: vec![
                 native_method("<init>", "()V", NativeFn::StringBuilderInit),
+                native_method("<init>", "(I)V", NativeFn::StringBuilderInit),
                 native_method("<init>", "(Ljava/lang/String;)V", NativeFn::StringBuilderInit),
+                native_method("<init>", "(Ljava/lang/CharSequence;)V", NativeFn::StringBuilderInit),
                 native_method("append", "(Ljava/lang/String;)Ljava/lang/StringBuilder;", NativeFn::StringBuilderAppend),
                 native_method("append", "(C)Ljava/lang/StringBuilder;", NativeFn::StringBuilderAppendChar),
                 native_method("append", "(I)Ljava/lang/StringBuilder;", NativeFn::StringBuilderAppendInt),
@@ -272,6 +274,16 @@ impl Vm {
                 native_method("getChars", "(II[CI)V", NativeFn::StringBuilderGetChars),
                 native_method("indexOf", "(Ljava/lang/String;)I", NativeFn::StringBuilderIndexOf),
                 native_method("indexOf", "(Ljava/lang/String;I)I", NativeFn::StringBuilderIndexOf),
+                native_method("lastIndexOf", "(Ljava/lang/String;)I", NativeFn::StringBuilderLastIndexOf),
+                native_method("lastIndexOf", "(Ljava/lang/String;I)I", NativeFn::StringBuilderLastIndexOf),
+                native_method("replace", "(IILjava/lang/String;)Ljava/lang/StringBuffer;", NativeFn::StringBuilderReplace),
+                native_method("capacity", "()I", NativeFn::StringBuilderCapacity),
+                native_method("trimToSize", "()V", NativeFn::StringBuilderEnsureCapacity),
+                native_method("lastIndexOf", "(Ljava/lang/String;)I", NativeFn::StringBuilderLastIndexOf),
+                native_method("lastIndexOf", "(Ljava/lang/String;I)I", NativeFn::StringBuilderLastIndexOf),
+                native_method("replace", "(IILjava/lang/String;)Ljava/lang/StringBuilder;", NativeFn::StringBuilderReplace),
+                native_method("capacity", "()I", NativeFn::StringBuilderCapacity),
+                native_method("trimToSize", "()V", NativeFn::StringBuilderEnsureCapacity),
             ],
         });
         self.classes.insert("Ljava/lang/StringBuffer;".into(), ClassInfo {
@@ -281,7 +293,9 @@ impl Vm {
             instance_fields: Vec::new(),
             methods: vec![
                 native_method("<init>", "()V", NativeFn::StringBuilderInit),
+                native_method("<init>", "(I)V", NativeFn::StringBuilderInit),
                 native_method("<init>", "(Ljava/lang/String;)V", NativeFn::StringBuilderInit),
+                native_method("<init>", "(Ljava/lang/CharSequence;)V", NativeFn::StringBuilderInit),
                 native_method("append", "(Ljava/lang/String;)Ljava/lang/StringBuffer;", NativeFn::StringBuilderAppend),
                 native_method("append", "(Ljava/lang/CharSequence;)Ljava/lang/StringBuffer;", NativeFn::StringBuilderAppendObject),
                 native_method("append", "(Ljava/lang/Object;)Ljava/lang/StringBuffer;", NativeFn::StringBuilderAppendObject),
@@ -1932,6 +1946,11 @@ impl Vm {
                     NativeFn::CollectionsFn,
                 ),
                 native_method(
+                    "binarySearch",
+                    "(Ljava/util/List;Ljava/lang/Object;Ljava/util/Comparator;)I",
+                    NativeFn::CollectionsFn,
+                ),
+                native_method(
                     "emptyList",
                     "()Ljava/util/List;",
                     NativeFn::CollectionsFn,
@@ -2546,6 +2565,8 @@ impl Vm {
             static_fields: calendar_statics,
             instance_fields: Vec::new(),
             methods: vec![
+                native_method("<init>", "()V", NativeFn::CalendarFn),
+                native_method("<init>", "(Ljava/util/TimeZone;Ljava/util/Locale;)V", NativeFn::CalendarFn),
                 native_method("getInstance", "()Ljava/util/Calendar;", NativeFn::CalendarFn),
                 native_method("getInstance", "(Ljava/util/TimeZone;)Ljava/util/Calendar;", NativeFn::CalendarFn),
                 native_method("getInstance", "(Ljava/util/Locale;)Ljava/util/Calendar;", NativeFn::CalendarFn),
@@ -2557,6 +2578,8 @@ impl Vm {
                 native_method("getTime", "()Ljava/util/Date;", NativeFn::CalendarFn),
                 native_method("get", "(I)I", NativeFn::CalendarFn),
                 native_method("set", "(II)V", NativeFn::CalendarFn),
+                native_method("set", "(III)V", NativeFn::CalendarFn),
+                native_method("set", "(IIIII)V", NativeFn::CalendarFn),
                 native_method("set", "(IIIIII)V", NativeFn::CalendarFn),
                 native_method("add", "(II)V", NativeFn::CalendarFn),
                 native_method("roll", "(II)V", NativeFn::CalendarFn),
@@ -2753,9 +2776,19 @@ impl Vm {
                 ],
             });
         }
+        self.classes.insert("Ljava/lang/reflect/AccessibleObject;".into(), ClassInfo {
+            descriptor: "Ljava/lang/reflect/AccessibleObject;".into(),
+            superclass: Some("Ljava/lang/Object;".into()),
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            methods: vec![
+                native_method("setAccessible", "(Z)V", NativeFn::ReflectInvokeFn),
+                native_method("isAccessible", "()Z", NativeFn::ReflectInvokeFn),
+            ],
+        });
         self.classes.insert("Ljava/lang/reflect/Method;".into(), ClassInfo {
             descriptor: "Ljava/lang/reflect/Method;".into(),
-            superclass: Some("Ljava/lang/Object;".into()),
+            superclass: Some("Ljava/lang/reflect/AccessibleObject;".into()),
             static_fields: Vec::new(),
             instance_fields: Vec::new(),
             methods: vec![
@@ -2765,11 +2798,22 @@ impl Vm {
                 native_method("getParameterTypes", "()[Ljava/lang/Class;", NativeFn::ReflectInvokeFn),
                 native_method("getParameterCount", "()I", NativeFn::ReflectInvokeFn),
                 native_method("getDeclaringClass", "()Ljava/lang/Class;", NativeFn::ReflectInvokeFn),
+                native_method("getAnnotation", "(Ljava/lang/Class;)Ljava/lang/annotation/Annotation;", NativeFn::ReflectInvokeFn),
+                native_method("getAnnotations", "()[Ljava/lang/annotation/Annotation;", NativeFn::ReflectInvokeFn),
+                native_method("getDeclaredAnnotations", "()[Ljava/lang/annotation/Annotation;", NativeFn::ReflectInvokeFn),
+                native_method("isAnnotationPresent", "(Ljava/lang/Class;)Z", NativeFn::ReflectInvokeFn),
+                native_method("getGenericReturnType", "()Ljava/lang/reflect/Type;", NativeFn::ReflectInvokeFn),
+                native_method("toString", "()Ljava/lang/String;", NativeFn::ReflectInvokeFn),
+                native_method("setAccessible", "(Z)V", NativeFn::ReflectInvokeFn),
+                native_method("isAccessible", "()Z", NativeFn::ReflectInvokeFn),
+                native_method("getModifiers", "()I", NativeFn::ReflectInvokeFn),
+                native_method("isSynthetic", "()Z", NativeFn::ReflectInvokeFn),
+                native_method("isVarArgs", "()Z", NativeFn::ReflectInvokeFn),
             ],
         });
         self.classes.insert("Ljava/lang/reflect/Constructor;".into(), ClassInfo {
             descriptor: "Ljava/lang/reflect/Constructor;".into(),
-            superclass: Some("Ljava/lang/Object;".into()),
+            superclass: Some("Ljava/lang/reflect/AccessibleObject;".into()),
             static_fields: Vec::new(),
             instance_fields: Vec::new(),
             methods: vec![
@@ -2778,11 +2822,14 @@ impl Vm {
                 native_method("getParameterTypes", "()[Ljava/lang/Class;", NativeFn::ReflectInvokeFn),
                 native_method("getParameterCount", "()I", NativeFn::ReflectInvokeFn),
                 native_method("getDeclaringClass", "()Ljava/lang/Class;", NativeFn::ReflectInvokeFn),
+                native_method("setAccessible", "(Z)V", NativeFn::ReflectInvokeFn),
+                native_method("isAccessible", "()Z", NativeFn::ReflectInvokeFn),
+                native_method("getModifiers", "()I", NativeFn::ReflectInvokeFn),
             ],
         });
         self.classes.insert("Ljava/lang/reflect/Field;".into(), ClassInfo {
             descriptor: "Ljava/lang/reflect/Field;".into(),
-            superclass: Some("Ljava/lang/Object;".into()),
+            superclass: Some("Ljava/lang/reflect/AccessibleObject;".into()),
             static_fields: Vec::new(),
             instance_fields: Vec::new(),
             methods: vec![
@@ -2807,6 +2854,12 @@ impl Vm {
                 native_method("getName", "()Ljava/lang/String;", NativeFn::ReflectFieldFn),
                 native_method("getType", "()Ljava/lang/Class;", NativeFn::ReflectFieldFn),
                 native_method("getDeclaringClass", "()Ljava/lang/Class;", NativeFn::ReflectFieldFn),
+                native_method("setAccessible", "(Z)V", NativeFn::ReflectFieldFn),
+                native_method("isAccessible", "()Z", NativeFn::ReflectFieldFn),
+                native_method("getModifiers", "()I", NativeFn::ReflectFieldFn),
+                native_method("isSynthetic", "()Z", NativeFn::ReflectFieldFn),
+                native_method("isEnumConstant", "()Z", NativeFn::ReflectFieldFn),
+                native_method("toString", "()Ljava/lang/String;", NativeFn::ReflectFieldFn),
             ],
         });
         self.classes.insert("Ljava/lang/reflect/Modifier;".into(), ClassInfo {
@@ -3389,9 +3442,12 @@ impl Vm {
             static_fields: Vec::new(), instance_fields: Vec::new(),
             methods: vec![
                 native_method("<init>", "()V", NativeFn::CalendarFn),
+                native_method("<init>", "(III)V", NativeFn::CalendarFn),
+                native_method("<init>", "(IIIII)V", NativeFn::CalendarFn),
                 native_method("<init>", "(IIIIII)V", NativeFn::CalendarFn),
                 native_method("<init>", "(Ljava/util/TimeZone;)V", NativeFn::CalendarFn),
                 native_method("<init>", "(Ljava/util/Locale;)V", NativeFn::CalendarFn),
+                native_method("<init>", "(Ljava/util/TimeZone;Ljava/util/Locale;)V", NativeFn::CalendarFn),
             ],
         });
         self.classes.insert("Ljava/util/PriorityQueue;".into(), ClassInfo {
@@ -3624,6 +3680,7 @@ impl Vm {
             static_fields: Vec::new(), instance_fields: Vec::new(),
             methods: vec![
                 native_method("newInstance", "(Ljava/lang/Class;I)Ljava/lang/Object;", NativeFn::ReflectArrayFn),
+                native_method("newInstance", "(Ljava/lang/Class;[I)Ljava/lang/Object;", NativeFn::ReflectArrayFn),
                 native_method("getLength", "(Ljava/lang/Object;)I", NativeFn::ReflectArrayFn),
                 native_method("get", "(Ljava/lang/Object;I)Ljava/lang/Object;", NativeFn::ReflectArrayFn),
                 native_method("set", "(Ljava/lang/Object;ILjava/lang/Object;)V", NativeFn::ReflectArrayFn),

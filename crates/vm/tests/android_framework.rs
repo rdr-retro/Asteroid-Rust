@@ -1,0 +1,424 @@
+//! Milestone 2: Android framework classes in the VM so a real APK's
+//! Activity can be instantiated and onCreate(Bundle) called. GUI calls
+//! must fail loudly and be recorded, never faked as drawn.
+
+use android2_vm::{Outcome, Vm, VmError};
+
+fn new_instance(vm: &mut Vm, class: &str) -> u32 {
+    let h = vm.alloc_object(class).unwrap();
+    vm.call_instance(h, "<init>", "()V", &[h]).unwrap();
+    h
+}
+
+#[test]
+fn activity_lifecycle_reaches_set_content_view_and_stops_honestly() {
+    let mut vm = Vm::empty();
+    vm.set_package_name("com.example.app");
+    let app = new_instance(&mut vm, "Landroid/app/Application;");
+    vm.call_instance(
+        app,
+        "attachBaseContext",
+        "(Landroid/content/Context;)V",
+        &[app, app],
+    )
+    .unwrap();
+    vm.call_instance(app, "onCreate", "()V", &[app]).unwrap();
+
+    let act = new_instance(&mut vm, "Landroid/app/Activity;");
+    vm.call_instance(
+        act,
+        "attachBaseContext",
+        "(Landroid/content/Context;)V",
+        &[act, app],
+    )
+    .unwrap();
+    let bundle = new_instance(&mut vm, "Landroid/os/Bundle;");
+    vm.call_instance(act, "onCreate", "(Landroid/os/Bundle;)V", &[act, bundle])
+        .unwrap();
+
+    // Package name comes from the host/manifest, not invented.
+    match vm
+        .call_instance(act, "getPackageName", "()Ljava/lang/String;", &[act])
+        .unwrap()
+    {
+        Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some("com.example.app")),
+        other => panic!("getPackageName: {other:?}"),
+    }
+
+    // setContentView is recorded and refused: no fake drawing.
+    let err = vm
+        .call_instance(act, "setContentView", "(I)V", &[act, 0x7f03_0001])
+        .unwrap_err();
+    assert!(matches!(err, VmError::Runtime(_)), "{err:?}");
+    assert!(
+        vm.framework_log()
+            .iter()
+            .any(|l| l.contains("setContentView(layoutId=0x7f030001)")),
+        "{:?}",
+        vm.framework_log()
+    );
+}
+
+#[test]
+fn bundle_and_shared_preferences_store_real_values() {
+    let mut vm = Vm::empty();
+    let bundle = new_instance(&mut vm, "Landroid/os/Bundle;");
+    let key = vm.alloc_string("nombre");
+    let value = vm.alloc_string("Raúl");
+    vm.call_instance(
+        bundle,
+        "putString",
+        "(Ljava/lang/String;Ljava/lang/String;)V",
+        &[bundle, key, value],
+    )
+    .unwrap();
+    match vm
+        .call_instance(
+            bundle,
+            "getString",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+            &[bundle, key],
+        )
+        .unwrap()
+    {
+        Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some("Raúl")),
+        other => panic!("Bundle.getString: {other:?}"),
+    }
+
+    let app = new_instance(&mut vm, "Landroid/app/Application;");
+    let prefs_name = vm.alloc_string("ajustes");
+    let prefs = match vm
+        .call_instance(
+            app,
+            "getSharedPreferences",
+            "(Ljava/lang/String;I)Landroid/content/SharedPreferences;",
+            &[app, prefs_name, 0],
+        )
+        .unwrap()
+    {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("getSharedPreferences: {other:?}"),
+    };
+    // Absent key returns the caller's default, not null.
+    let missing = vm.alloc_string("no-existe");
+    let def = vm.alloc_string("defecto");
+    match vm
+        .call_instance(
+            prefs,
+            "getString",
+            "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+            &[prefs, missing, def],
+        )
+        .unwrap()
+    {
+        Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some("defecto")),
+        other => panic!("SharedPreferences.getString default: {other:?}"),
+    }
+    let editor = match vm
+        .call_instance(
+            prefs,
+            "edit",
+            "()Landroid/content/SharedPreferences$Editor;",
+            &[prefs],
+        )
+        .unwrap()
+    {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("edit: {other:?}"),
+    };
+    vm.call_instance(
+        editor,
+        "putInt",
+        "(Ljava/lang/String;I)Landroid/content/SharedPreferences$Editor;",
+        &[editor, key, 42],
+    )
+    .unwrap();
+    match vm
+        .call_instance(editor, "commit", "()Z", &[editor])
+        .unwrap()
+    {
+        Outcome::ReturnInt(1) => {}
+        other => panic!("commit: {other:?}"),
+    }
+    match vm
+        .call_instance(prefs, "getInt", "(Ljava/lang/String;I)I", &[prefs, key, 0])
+        .unwrap()
+    {
+        Outcome::ReturnInt(42) => {}
+        other => panic!("SharedPreferences.getInt: {other:?}"),
+    }
+}
+
+#[test]
+fn build_identifies_as_android_2_3_3_api_10() {
+    let vm = Vm::empty();
+    assert_eq!(
+        vm.get_static("Landroid/os/Build$VERSION;", "SDK_INT", "I"),
+        10
+    );
+    let release = vm.get_static(
+        "Landroid/os/Build$VERSION;",
+        "RELEASE",
+        "Ljava/lang/String;",
+    );
+    assert_eq!(vm.string_value(release), Some("2.3.3"));
+}
+
+#[test]
+fn array_adapter_rows_render_and_item_click_dispatches() {
+    let mut vm = Vm::empty();
+    vm.set_package_name("com.example.app");
+    let app = new_instance(&mut vm, "Landroid/app/Application;");
+    let act = new_instance(&mut vm, "Landroid/app/Activity;");
+    vm.call_instance(act, "attachBaseContext", "(Landroid/content/Context;)V", &[act, app])
+        .unwrap();
+
+    // ListView as content view.
+    let list = vm.alloc_object("Landroid/widget/ListView;").unwrap();
+    vm.call_instance(list, "<init>", "(Landroid/content/Context;)V", &[list, act])
+        .unwrap();
+    vm.call_instance(act, "setContentView", "(Landroid/view/View;)V", &[act, list])
+        .unwrap();
+
+    // ArrayAdapter with local data (no network faked).
+    let items = vm.alloc_array("[Ljava/lang/String;", 3).unwrap();
+    for (i, label) in ["Alfa", "Beta", "Gamma"].iter().enumerate() {
+        let s = vm.alloc_string(label);
+        vm.array_set_at(items, i, s as u64).unwrap();
+    }
+    let adapter = vm.alloc_object("Landroid/widget/ArrayAdapter;").unwrap();
+    vm.call_instance(
+        adapter,
+        "<init>",
+        "(Landroid/content/Context;I[Ljava/lang/Object;)V",
+        &[adapter, act, 0x0109_0003, items],
+    )
+    .unwrap();
+    match vm.call_instance(adapter, "getCount", "()I", &[adapter]).unwrap() {
+        Outcome::ReturnInt(3) => {}
+        other => panic!("getCount: {other:?}"),
+    }
+
+    // OnItemClickListener: a framework object whose onItemClick is
+    // native; dispatch is verified via click_at result + log.
+    let listener = vm
+        .alloc_object("Landroid/widget/AdapterView$OnItemClickListener;")
+        .unwrap();
+    vm.call_instance(
+        list,
+        "setOnItemClickListener",
+        "(Landroid/widget/AdapterView$OnItemClickListener;)V",
+        &[list, listener],
+    )
+    .unwrap();
+    vm.call_instance(
+        list,
+        "setAdapter",
+        "(Landroid/widget/ListAdapter;)V",
+        &[list, adapter],
+    )
+    .unwrap();
+    vm.refresh_adapters().unwrap();
+
+    let root = vm.content_view().expect("content view");
+    assert_eq!(root.children.len(), 3, "filas: {:?}", root.children.len());
+    assert_eq!(root.children[0].text, "Alfa");
+    assert_eq!(root.children[1].text, "Beta");
+    assert_eq!(root.children[1].item_position, 1);
+
+    // Render to lay out rows, then click the second row.
+    let _fb = vm.render_gui(320, 480).expect("render");
+    let (x, y, w, h) = vm.content_view().unwrap().children[1].bounds;
+    assert!(h > 0, "row bounds {:?}", (x, y, w, h));
+    let hit = vm.click_at(x + w / 2, y + h / 2).unwrap();
+    assert_eq!(hit.as_deref(), Some("fila 1 onItemClick"));
+    assert!(
+        vm.framework_log()
+            .iter()
+            .any(|l| l.contains("OnItemClickListener")),
+        "{:?}",
+        vm.framework_log()
+    );
+}
+
+#[test]
+fn edit_text_typing_and_get_text() {
+    let mut vm = Vm::empty();
+    let act = new_instance(&mut vm, "Landroid/app/Activity;");
+    let edit = vm.alloc_object("Landroid/widget/EditText;").unwrap();
+    vm.call_instance(edit, "<init>", "(Landroid/content/Context;)V", &[edit, act])
+        .unwrap();
+    vm.call_instance(act, "setContentView", "(Landroid/view/View;)V", &[act, edit])
+        .unwrap();
+    let typed = vm.type_text("hola").unwrap();
+    assert_eq!(typed.as_deref(), Some("hola"));
+    match vm
+        .call_instance(edit, "getText", "()Landroid/text/Editable;", &[edit])
+        .unwrap()
+    {
+        Outcome::ReturnObject(h) => {
+            // Editable may be a string handle or an Editable object;
+            // either way the node text the app reads is updated.
+            let _ = h;
+        }
+        other => panic!("getText: {other:?}"),
+    }
+    assert_eq!(vm.content_view().unwrap().text, "hola");
+    let typed = vm.type_text("\u{8}").unwrap();
+    assert_eq!(typed.as_deref(), Some("hol"));
+}
+
+#[test]
+fn reflection_get_method_null_types_and_json() {
+    let mut vm = Vm::empty();
+    // JSONObject with real parsed values.
+    let raw = vm.alloc_string("{\"nombre\":\"Raul\",\"edad\":25,\"ok\":true}");
+    let json = vm.alloc_object("Lorg/json/JSONObject;").unwrap();
+    vm.call_instance(json, "<init>", "(Ljava/lang/String;)V", &[json, raw])
+        .unwrap();
+    let key = vm.alloc_string("nombre");
+    match vm
+        .call_instance(json, "getString", "(Ljava/lang/String;)Ljava/lang/String;", &[json, key])
+        .unwrap()
+    {
+        Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some("Raul")),
+        other => panic!("json getString: {other:?}"),
+    }
+    let key = vm.alloc_string("edad");
+    match vm
+        .call_instance(json, "getInt", "(Ljava/lang/String;)I", &[json, key])
+        .unwrap()
+    {
+        Outcome::ReturnInt(25) => {}
+        other => panic!("json getInt: {other:?}"),
+    }
+    match vm.call_instance(json, "length", "()I", &[json]).unwrap() {
+        Outcome::ReturnInt(3) => {}
+        other => panic!("json length: {other:?}"),
+    }
+}
+
+#[test]
+fn bundle_string_array_round_trip() {
+    let mut vm = Vm::empty();
+    let bundle = new_instance(&mut vm, "Landroid/os/Bundle;");
+    let key = vm.alloc_string("nombres");
+    let arr = vm.alloc_array("[Ljava/lang/String;", 1).unwrap();
+    let s = vm.alloc_string("uno");
+    vm.array_set_at(arr, 0, s as u64).unwrap();
+    vm.call_instance(
+        bundle,
+        "putStringArray",
+        "(Ljava/lang/String;[Ljava/lang/String;)V",
+        &[bundle, key, arr],
+    )
+    .unwrap();
+    match vm
+        .call_instance(
+            bundle,
+            "getStringArray",
+            "(Ljava/lang/String;)[Ljava/lang/String;",
+            &[bundle, key],
+        )
+        .unwrap()
+    {
+        Outcome::ReturnObject(h) => assert_eq!(h, arr),
+        other => panic!("getStringArray: {other:?}"),
+    }
+}
+
+#[test]
+fn notification_manager_posts_shade_and_pending_intent_fires() {
+    let mut vm = Vm::empty();
+    vm.set_package_name("es.raul.notifydemo");
+    vm.set_status_bar(true);
+    let act = new_instance(&mut vm, "Landroid/app/Activity;");
+    // Content view so render/click geometry exists.
+    let tv = vm.alloc_object("Landroid/widget/TextView;").unwrap();
+    vm.call_instance(tv, "<init>", "(Landroid/content/Context;)V", &[tv, act])
+        .unwrap();
+    vm.call_instance(act, "setContentView", "(Landroid/view/View;)V", &[act, tv])
+        .unwrap();
+
+    // NotificationManager via getSystemService("notification").
+    let svc = vm.alloc_string("notification");
+    let nm = match vm
+        .call_instance(act, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", &[act, svc])
+        .unwrap()
+    {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("getSystemService: {other:?}"),
+    };
+    assert_eq!(vm.object_class(nm), Some("Landroid/app/NotificationManager;"));
+
+    // PendingIntent to the Activity itself.
+    let intent = new_instance(&mut vm, "Landroid/content/Intent;");
+    let cls = vm.alloc_class_object("Landroid/app/Activity;").unwrap();
+    vm.call_instance(
+        intent,
+        "<init>",
+        "(Landroid/content/Context;Ljava/lang/Class;)V",
+        &[intent, act, cls],
+    )
+    .unwrap();
+    let pi = match vm
+        .call_static_sig(
+            "Landroid/app/PendingIntent;",
+            "getActivity",
+            "(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;",
+            &[act, 0, intent, 0],
+        )
+        .unwrap()
+    {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("getActivity: {other:?}"),
+    };
+
+    // Notification(icon, ticker, when) + setLatestEventInfo + notify.
+    let notif = vm.alloc_object("Landroid/app/Notification;").unwrap();
+    let ticker = vm.alloc_string("hola desde la barra");
+    let when_ms: u64 = 1_767_000_000_000;
+    vm.call_instance(
+        notif,
+        "<init>",
+        "(ILjava/lang/CharSequence;J)V",
+        &[notif, 0, ticker, when_ms as u32, (when_ms >> 32) as u32],
+    )
+    .unwrap();
+    let title = vm.alloc_string("NotifyDemo");
+    let text = vm.alloc_string("Pulsa para abrir");
+    vm.call_instance(
+        notif,
+        "setLatestEventInfo",
+        "(Landroid/content/Context;Ljava/lang/CharSequence;Ljava/lang/CharSequence;Landroid/app/PendingIntent;)V",
+        &[notif, act, title, text, pi],
+    )
+    .unwrap();
+    vm.call_instance(nm, "notify", "(ILandroid/app/Notification;)V", &[nm, 1, notif])
+        .unwrap();
+    let items = vm.notification_items();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].title, "NotifyDemo");
+    assert_eq!(items[0].ticker, "hola desde la barra");
+    assert!(!items[0].when_label.is_empty());
+
+    // Tap status bar -> shade; tap row -> PendingIntent starts the
+    // activity again (framework log proves it) and shade closes.
+    let _ = vm.render_gui(320, 480);
+    assert!(vm.click_at(160, 12).unwrap().unwrap().contains("cortina desplegada"));
+    assert!(vm.shade_open());
+    let what = vm.click_at(160, 84).unwrap().unwrap();
+    assert!(what.contains("PendingIntent"), "{what}");
+    assert!(!vm.shade_open());
+    assert!(
+        vm.framework_log()
+            .iter()
+            .any(|l| l.contains("startActivity -> Landroid/app/Activity;")),
+        "{:?}",
+        vm.framework_log()
+    );
+
+    // cancel(id) removes it.
+    vm.call_instance(nm, "cancel", "(I)V", &[nm, 1]).unwrap();
+    assert_eq!(vm.notification_items().len(), 0);
+}

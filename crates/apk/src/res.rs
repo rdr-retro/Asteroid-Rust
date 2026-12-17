@@ -1,0 +1,706 @@
+//! Binary Android XML (AXML) and `resources.arsc` parsing, Android 2.x era.
+//! Formats per AOSP `frameworks/base/include/utils/ResourceTypes.h`
+//! (android-2.0_r1): ResChunk_header, ResStringPool, ResXMLTree,
+//! ResTable. Only what opening an APK needs; unknown chunks are skipped,
+//! malformed ones are errors, never silently faked.
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResError {
+    Truncated { what: &'static str, offset: usize },
+    BadChunkType { expected: u16, got: u16 },
+    BadStringPool(&'static str),
+    StringIndexOutOfBounds(u32),
+}
+
+impl std::fmt::Display for ResError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ResError::Truncated { what, offset } => {
+                write!(f, "{what} truncated at offset {offset}")
+            }
+            ResError::BadChunkType { expected, got } => {
+                write!(f, "expected chunk type 0x{expected:04x}, got 0x{got:04x}")
+            }
+            ResError::BadStringPool(why) => write!(f, "bad string pool: {why}"),
+            ResError::StringIndexOutOfBounds(i) => write!(f, "string index {i} out of bounds"),
+        }
+    }
+}
+impl std::error::Error for ResError {}
+
+pub(crate) fn u16le(d: &[u8], off: usize, what: &'static str) -> Result<u16, ResError> {
+    let b = d
+        .get(off..off + 2)
+        .ok_or(ResError::Truncated { what, offset: off })?;
+    Ok(u16::from_le_bytes([b[0], b[1]]))
+}
+pub(crate) fn u32le(d: &[u8], off: usize, what: &'static str) -> Result<u32, ResError> {
+    let b = d
+        .get(off..off + 4)
+        .ok_or(ResError::Truncated { what, offset: off })?;
+    Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+pub const RES_STRING_POOL_TYPE: u16 = 0x0001;
+pub const RES_TABLE_TYPE: u16 = 0x0002;
+pub const RES_XML_TYPE: u16 = 0x0003;
+const RES_XML_START_ELEMENT_TYPE: u16 = 0x0102;
+const RES_XML_END_ELEMENT_TYPE: u16 = 0x0103;
+const RES_XML_RESOURCE_MAP_TYPE: u16 = 0x0180;
+const RES_TABLE_PACKAGE_TYPE: u16 = 0x0200;
+const RES_TABLE_TYPE_TYPE: u16 = 0x0201;
+const RES_TABLE_TYPE_SPEC_TYPE: u16 = 0x0202;
+
+const UTF8_FLAG: u32 = 1 << 8;
+pub const NO_INDEX: u32 = 0xFFFF_FFFF;
+
+/// ResStringPool: UTF-16 or UTF-8 strings, as written by aapt of the era.
+#[derive(Debug, Clone, Default)]
+pub struct StringPool {
+    pub strings: Vec<String>,
+}
+
+impl StringPool {
+    pub fn parse(data: &[u8], off: usize) -> Result<(StringPool, usize), ResError> {
+        let chunk_type = u16le(data, off, "string pool header")?;
+        if chunk_type != RES_STRING_POOL_TYPE {
+            return Err(ResError::BadChunkType {
+                expected: RES_STRING_POOL_TYPE,
+                got: chunk_type,
+            });
+        }
+        let header_size = u16le(data, off + 2, "string pool header")? as usize;
+        let size = u32le(data, off + 4, "string pool header")? as usize;
+        let count = u32le(data, off + 8, "string pool")? as usize;
+        let flags = u32le(data, off + 16, "string pool")?;
+        let strings_start = u32le(data, off + 20, "string pool")? as usize;
+        if header_size < 28 || size < header_size || off + size > data.len() {
+            return Err(ResError::BadStringPool("header/size out of range"));
+        }
+        let utf8 = flags & UTF8_FLAG != 0;
+        let mut strings = Vec::with_capacity(count);
+        for i in 0..count {
+            let rel = u32le(data, off + header_size + i * 4, "string offsets")? as usize;
+            let pos = off + strings_start + rel;
+            strings.push(if utf8 {
+                decode_utf8_string(data, pos)?
+            } else {
+                decode_utf16_string(data, pos)?
+            });
+        }
+        Ok((StringPool { strings }, size))
+    }
+
+    pub fn get(&self, idx: u32) -> Result<Option<&str>, ResError> {
+        if idx == NO_INDEX {
+            return Ok(None);
+        }
+        self.strings
+            .get(idx as usize)
+            .map(|s| Some(s.as_str()))
+            .ok_or(ResError::StringIndexOutOfBounds(idx))
+    }
+}
+
+fn decode_utf16_string(data: &[u8], mut pos: usize) -> Result<String, ResError> {
+    // Length in UTF-16 code units; high bit set means a second u16 follows.
+    let first = u16le(data, pos, "utf16 string length")? as usize;
+    pos += 2;
+    let len = if first & 0x8000 != 0 {
+        let second = u16le(data, pos, "utf16 string length")? as usize;
+        pos += 2;
+        ((first & 0x7fff) << 16) | second
+    } else {
+        first
+    };
+    let mut units = Vec::with_capacity(len);
+    for i in 0..len {
+        units.push(u16le(data, pos + i * 2, "utf16 string")?);
+    }
+    Ok(String::from_utf16_lossy(&units))
+}
+
+fn decode_utf8_string(data: &[u8], mut pos: usize) -> Result<String, ResError> {
+    // Two lengths (UTF-16 units, then UTF-8 bytes), each 1 or 2 bytes.
+    let read_len = |data: &[u8], pos: &mut usize| -> Result<usize, ResError> {
+        let first = *data.get(*pos).ok_or(ResError::Truncated {
+            what: "utf8 string length",
+            offset: *pos,
+        })? as usize;
+        *pos += 1;
+        if first & 0x80 != 0 {
+            let second = *data.get(*pos).ok_or(ResError::Truncated {
+                what: "utf8 string length",
+                offset: *pos,
+            })? as usize;
+            *pos += 1;
+            Ok(((first & 0x7f) << 8) | second)
+        } else {
+            Ok(first)
+        }
+    };
+    let _utf16_len = read_len(data, &mut pos)?;
+    let byte_len = read_len(data, &mut pos)?;
+    let bytes = data.get(pos..pos + byte_len).ok_or(ResError::Truncated {
+        what: "utf8 string",
+        offset: pos,
+    })?;
+    Ok(String::from_utf8_lossy(bytes).into_owned())
+}
+
+/// One XML attribute with its typed value (Res_value).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Attribute {
+    pub namespace: Option<String>,
+    pub name: String,
+    /// Resource id from the resource map, when the name maps to android.R.attr.
+    pub resource_id: Option<u32>,
+    pub raw_value: Option<String>,
+    pub data_type: u8,
+    pub data: u32,
+}
+
+impl Attribute {
+    /// String value: raw string if present, else typed string pool index.
+    pub fn as_string(&self, pool: &StringPool) -> Option<String> {
+        if let Some(raw) = &self.raw_value {
+            return Some(raw.clone());
+        }
+        if self.data_type == 0x03 {
+            // TYPE_STRING
+            return pool.get(self.data).ok().flatten().map(|s| s.to_string());
+        }
+        None
+    }
+    pub fn as_int(&self) -> Option<i32> {
+        match self.data_type {
+            0x10 | 0x11 => Some(self.data as i32), // int dec / hex
+            _ => None,
+        }
+    }
+    pub fn as_bool(&self) -> Option<bool> {
+        if self.data_type == 0x12 {
+            Some(self.data != 0)
+        } else {
+            None
+        }
+    }
+    /// Dimension in px at density 1 (dp/sp/pt/in/mm converted, px as-is).
+    pub fn as_dimension_px(&self) -> Option<f32> {
+        if self.data_type != 0x05 {
+            return None;
+        }
+        Some(complex_to_float(self.data) * dimension_unit_scale(self.data & 0x0f))
+    }
+    pub fn as_float(&self) -> Option<f32> {
+        if self.data_type == 0x04 {
+            Some(f32::from_bits(self.data))
+        } else {
+            None
+        }
+    }
+    /// Color value (TYPE_INT_COLOR_*), normalized to ARGB.
+    pub fn as_color(&self) -> Option<u32> {
+        match self.data_type {
+            0x1c | 0x1d => Some(self.data),
+            0x1e => Some(0xff00_0000 | self.data),
+            0x1f => {
+                let a = (self.data >> 12) & 0xf;
+                let r = (self.data >> 8) & 0xf;
+                let g = (self.data >> 4) & 0xf;
+                let b = self.data & 0xf;
+                Some((a * 17) << 24 | (r * 17) << 16 | (g * 17) << 8 | (b * 17))
+            }
+            _ => None,
+        }
+    }
+    pub fn as_reference(&self) -> Option<u32> {
+        if self.data_type == 0x01 {
+            Some(self.data)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Element {
+    pub name: String,
+    pub attributes: Vec<Attribute>,
+    pub children: Vec<Element>,
+}
+
+impl Element {
+    pub fn attr(&self, name: &str) -> Option<&Attribute> {
+        self.attributes.iter().find(|a| a.name == name)
+    }
+    pub fn children_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Element> + 'a {
+        self.children.iter().filter(move |c| c.name == name)
+    }
+}
+
+/// Parse a binary XML document (AndroidManifest.xml inside an APK).
+/// Returns the root element and the document string pool.
+pub fn parse_axml(data: &[u8]) -> Result<(Element, StringPool), ResError> {
+    let chunk_type = u16le(data, 0, "xml header")?;
+    if chunk_type != RES_XML_TYPE {
+        return Err(ResError::BadChunkType {
+            expected: RES_XML_TYPE,
+            got: chunk_type,
+        });
+    }
+    let header_size = u16le(data, 2, "xml header")? as usize;
+    let total_size = u32le(data, 4, "xml header")? as usize;
+    let end = total_size.min(data.len());
+    let mut pos = header_size;
+    let mut pool = StringPool::default();
+    let mut resource_map: Vec<u32> = Vec::new();
+    let mut stack: Vec<Element> = Vec::new();
+    let mut root: Option<Element> = None;
+
+    while pos + 8 <= end {
+        let ctype = u16le(data, pos, "xml chunk")?;
+        let cheader = u16le(data, pos + 2, "xml chunk")? as usize;
+        let csize = u32le(data, pos + 4, "xml chunk")? as usize;
+        if csize < 8 || pos + csize > data.len() {
+            return Err(ResError::Truncated {
+                what: "xml chunk",
+                offset: pos,
+            });
+        }
+        match ctype {
+            RES_STRING_POOL_TYPE => {
+                let (p, _) = StringPool::parse(data, pos)?;
+                pool = p;
+            }
+            RES_XML_RESOURCE_MAP_TYPE => {
+                let count = (csize - cheader) / 4;
+                resource_map.clear();
+                for i in 0..count {
+                    resource_map.push(u32le(data, pos + cheader + i * 4, "resource map")?);
+                }
+            }
+            RES_XML_START_ELEMENT_TYPE => {
+                // ResXMLTree_node (16) + ResXMLTree_attrExt (20)
+                let name_idx = u32le(data, pos + 20, "start element")?;
+                let name = pool
+                    .get(name_idx)?
+                    .ok_or(ResError::BadStringPool("element without name"))?
+                    .to_string();
+                let attribute_start = u16le(data, pos + 24, "start element")? as usize;
+                let attribute_size = u16le(data, pos + 26, "start element")? as usize;
+                let attribute_count = u16le(data, pos + 28, "start element")? as usize;
+                let attrs_base = pos + 16 + attribute_start;
+                let mut attributes = Vec::with_capacity(attribute_count);
+                for i in 0..attribute_count {
+                    let aoff = attrs_base + i * attribute_size;
+                    let ns_idx = u32le(data, aoff, "attribute")?;
+                    let aname_idx = u32le(data, aoff + 4, "attribute")?;
+                    let raw_idx = u32le(data, aoff + 8, "attribute")?;
+                    // Res_value at +12: size u16, res0 u8, dataType u8, data u32
+                    let data_type = *data.get(aoff + 15).ok_or(ResError::Truncated {
+                        what: "attribute value",
+                        offset: aoff,
+                    })?;
+                    let adata = u32le(data, aoff + 16, "attribute value")?;
+                    attributes.push(Attribute {
+                        namespace: pool.get(ns_idx)?.map(|s| s.to_string()),
+                        name: pool
+                            .get(aname_idx)?
+                            .ok_or(ResError::BadStringPool("attribute without name"))?
+                            .to_string(),
+                        resource_id: resource_map.get(aname_idx as usize).copied(),
+                        raw_value: pool.get(raw_idx)?.map(|s| s.to_string()),
+                        data_type,
+                        data: adata,
+                    });
+                }
+                stack.push(Element {
+                    name,
+                    attributes,
+                    children: Vec::new(),
+                });
+            }
+            RES_XML_END_ELEMENT_TYPE => {
+                if let Some(done) = stack.pop() {
+                    if let Some(parent) = stack.last_mut() {
+                        parent.children.push(done);
+                    } else {
+                        root = Some(done);
+                    }
+                }
+            }
+            _ => {} // namespaces, text, cdata: not needed to open an APK
+        }
+        pos += csize;
+    }
+    let root = root.ok_or(ResError::BadStringPool("no root element"))?;
+    Ok((root, pool))
+}
+
+/// Minimal `resources.arsc`: global string pool plus package/type/entry
+/// counts, and string-resource resolution by id (0xPPTTEEEE) for the
+/// common case of a plain string value. Complex (bag) values return None.
+#[derive(Debug, Clone, Default)]
+pub struct ResourceTable {
+    pub global_strings: Vec<String>,
+    pub packages: Vec<PackageInfo>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PackageInfo {
+    pub id: u32,
+    pub name: String,
+    pub type_count: usize,
+    pub entry_count: usize,
+}
+
+pub fn parse_arsc(data: &[u8]) -> Result<ResourceTable, ResError> {
+    let chunk_type = u16le(data, 0, "arsc header")?;
+    if chunk_type != RES_TABLE_TYPE {
+        return Err(ResError::BadChunkType {
+            expected: RES_TABLE_TYPE,
+            got: chunk_type,
+        });
+    }
+    let header_size = u16le(data, 2, "arsc header")? as usize;
+    let total_size = (u32le(data, 4, "arsc header")? as usize).min(data.len());
+    let mut table = ResourceTable::default();
+    let mut pos = header_size;
+    while pos + 8 <= total_size {
+        let ctype = u16le(data, pos, "arsc chunk")?;
+        let csize = u32le(data, pos + 4, "arsc chunk")? as usize;
+        if csize < 8 || pos + csize > data.len() {
+            return Err(ResError::Truncated {
+                what: "arsc chunk",
+                offset: pos,
+            });
+        }
+        match ctype {
+            RES_STRING_POOL_TYPE => {
+                let (pool, _) = StringPool::parse(data, pos)?;
+                table.global_strings = pool.strings;
+            }
+            RES_TABLE_PACKAGE_TYPE => {
+                table.packages.push(parse_package(data, pos, csize)?);
+            }
+            _ => {}
+        }
+        pos += csize;
+    }
+    Ok(table)
+}
+
+fn parse_package(data: &[u8], off: usize, size: usize) -> Result<PackageInfo, ResError> {
+    // ResTable_package: header(8) id u32, name char16[128], typeStrings u32,
+    // lastPublicType u32, keyStrings u32, lastPublicKey u32
+    let header_size = u16le(data, off + 2, "package header")? as usize;
+    let id = u32le(data, off + 8, "package id")?;
+    let mut name_units = Vec::new();
+    for i in 0..128 {
+        let u = u16le(data, off + 12 + i * 2, "package name")?;
+        if u == 0 {
+            break;
+        }
+        name_units.push(u);
+    }
+    let mut info = PackageInfo {
+        id,
+        name: String::from_utf16_lossy(&name_units),
+        ..Default::default()
+    };
+    let mut pos = off + header_size;
+    let end = off + size;
+    while pos + 8 <= end {
+        let ctype = u16le(data, pos, "package chunk")?;
+        let csize = u32le(data, pos + 4, "package chunk")? as usize;
+        if csize < 8 || pos + csize > data.len() {
+            return Err(ResError::Truncated {
+                what: "package chunk",
+                offset: pos,
+            });
+        }
+        match ctype {
+            RES_TABLE_TYPE_SPEC_TYPE => info.type_count += 1,
+            RES_TABLE_TYPE_TYPE => {
+                // ResTable_type: header(8) id u8 flags u8 reserved u16
+                // entryCount u32 entriesStart u32 config...
+                let entry_count = u32le(data, pos + 12, "type entry count")? as usize;
+                info.entry_count += entry_count;
+            }
+            _ => {}
+        }
+        pos += csize;
+    }
+    Ok(info)
+}
+
+/// A typed resource value from resources.arsc (Res_value), with the
+/// string resolved when the type is TYPE_STRING.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypedValue {
+    pub data_type: u8,
+    pub data: u32,
+    pub string: Option<String>,
+}
+
+/// Resolve a plain string resource (id 0xPPTTEEEE) from raw arsc bytes.
+pub fn resolve_string_in(data: &[u8], res_id: u32) -> Option<String> {
+    resolve_value_in(data, res_id).and_then(|v| v.string)
+}
+
+/// Resolve any plain (non-bag) typed resource value by id.
+/// Walks package -> type chunks -> entry offsets. Returns None for
+/// bags, missing ids, or malformed tables (never guesses).
+pub fn resolve_value_in(data: &[u8], res_id: u32) -> Option<TypedValue> {
+    let pkg_id = res_id >> 24;
+    let type_id = ((res_id >> 16) & 0xff) as u8;
+    let entry_idx = (res_id & 0xffff) as usize;
+    let header_size = u16le(data, 2, "arsc").ok()? as usize;
+    let total = (u32le(data, 4, "arsc").ok()? as usize).min(data.len());
+    let mut global: Vec<String> = Vec::new();
+    let mut pos = header_size;
+    while pos + 8 <= total {
+        let ctype = u16le(data, pos, "arsc chunk").ok()?;
+        let csize = u32le(data, pos + 4, "arsc chunk").ok()? as usize;
+        if csize < 8 || pos + csize > data.len() {
+            return None;
+        }
+        match ctype {
+            RES_STRING_POOL_TYPE => {
+                global = StringPool::parse(data, pos).ok()?.0.strings;
+            }
+            RES_TABLE_PACKAGE_TYPE if u32le(data, pos + 8, "package id").ok()? == pkg_id => {
+                if let Some(v) = resolve_in_package(data, pos, csize, type_id, entry_idx, &global) {
+                    return Some(v);
+                }
+            }
+            _ => {}
+        }
+        pos += csize;
+    }
+    None
+}
+
+fn resolve_in_package(
+    data: &[u8],
+    off: usize,
+    size: usize,
+    type_id: u8,
+    entry_idx: usize,
+    global: &[String],
+) -> Option<TypedValue> {
+    let header_size = u16le(data, off + 2, "package").ok()? as usize;
+    let mut pos = off + header_size;
+    let end = off + size;
+    while pos + 8 <= end {
+        let ctype = u16le(data, pos, "package chunk").ok()?;
+        let csize = u32le(data, pos + 4, "package chunk").ok()? as usize;
+        if csize < 8 || pos + csize > data.len() {
+            return None;
+        }
+        if ctype == RES_TABLE_TYPE_TYPE {
+            let id = *data.get(pos + 8)?;
+            if id == type_id {
+                let theader = u16le(data, pos + 2, "type").ok()? as usize;
+                let entry_count = u32le(data, pos + 12, "type").ok()? as usize;
+                let entries_start = u32le(data, pos + 16, "type").ok()? as usize;
+                if entry_idx < entry_count {
+                    let rel = u32le(data, pos + theader + entry_idx * 4, "entry offset").ok()?;
+                    if rel != NO_INDEX {
+                        let eoff = pos + entries_start + rel as usize;
+                        let eflags = u16le(data, eoff + 2, "entry").ok()?;
+                        if eflags & 0x0001 == 0 {
+                            // Res_value right after ResTable_entry (8 bytes)
+                            let dtype = *data.get(eoff + 8 + 3)?;
+                            let ddata = u32le(data, eoff + 8 + 4, "entry value").ok()?;
+                            return Some(TypedValue {
+                                data_type: dtype,
+                                data: ddata,
+                                string: if dtype == 0x03 {
+                                    global.get(ddata as usize).cloned()
+                                } else {
+                                    None
+                                },
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        pos += csize;
+    }
+    None
+}
+
+/// Resolve a bag (array/style) resource: complex entry with
+/// ResTable_map entries. Returns values ordered by map key.
+pub fn resolve_bag_in(data: &[u8], res_id: u32) -> Option<Vec<TypedValue>> {
+    let pkg_id = res_id >> 24;
+    let type_id = ((res_id >> 16) & 0xff) as u8;
+    let entry_idx = (res_id & 0xffff) as usize;
+    let header_size = u16le(data, 2, "arsc").ok()? as usize;
+    let total = (u32le(data, 4, "arsc").ok()? as usize).min(data.len());
+    let mut global: Vec<String> = Vec::new();
+    let mut pos = header_size;
+    while pos + 8 <= total {
+        let ctype = u16le(data, pos, "arsc chunk").ok()?;
+        let csize = u32le(data, pos + 4, "arsc chunk").ok()? as usize;
+        if csize < 8 || pos + csize > data.len() { return None; }
+        match ctype {
+            RES_STRING_POOL_TYPE => { global = StringPool::parse(data, pos).ok()?.0.strings; }
+            RES_TABLE_PACKAGE_TYPE if u32le(data, pos + 8, "package id").ok()? == pkg_id => {
+                if let Some(v) = bag_in_package(data, pos, csize, type_id, entry_idx, &global) {
+                    return Some(v);
+                }
+            }
+            _ => {}
+        }
+        pos += csize;
+    }
+    None
+}
+
+fn bag_in_package(data: &[u8], off: usize, size: usize, type_id: u8, entry_idx: usize, global: &[String]) -> Option<Vec<TypedValue>> {
+    let header_size = u16le(data, off + 2, "package").ok()? as usize;
+    let mut pos = off + header_size;
+    let end = off + size;
+    while pos + 8 <= end {
+        let ctype = u16le(data, pos, "package chunk").ok()?;
+        let csize = u32le(data, pos + 4, "package chunk").ok()? as usize;
+        if csize < 8 || pos + csize > data.len() { return None; }
+        if ctype == RES_TABLE_TYPE_TYPE && *data.get(pos + 8)? == type_id {
+            let theader = u16le(data, pos + 2, "type").ok()? as usize;
+            let entry_count = u32le(data, pos + 12, "type").ok()? as usize;
+            let entries_start = u32le(data, pos + 16, "type").ok()? as usize;
+            if entry_idx < entry_count {
+                let rel = u32le(data, pos + theader + entry_idx * 4, "entry offset").ok()?;
+                if rel != NO_INDEX {
+                    let eoff = pos + entries_start + rel as usize;
+                    let eflags = u16le(data, eoff + 2, "entry").ok()?;
+                    if eflags & 0x0001 != 0 {
+                        // ResTable_map_entry after 8-byte entry:
+                        // parent u32, count u32, then maps.
+                        let count = u32le(data, eoff + 8 + 4, "bag count").ok()? as usize;
+                        let mut items: Vec<(u32, TypedValue)> = Vec::new();
+                        for i in 0..count {
+                            let moff = eoff + 16 + i * 12;
+                            let key = u32le(data, moff, "bag key").ok()?;
+                            let dtype = *data.get(moff + 4 + 3)?;
+                            let ddata = u32le(data, moff + 4 + 4, "bag value").ok()?;
+                            items.push((key, TypedValue {
+                                data_type: dtype,
+                                data: ddata,
+                                string: if dtype == 0x03 { global.get(ddata as usize).cloned() } else { None },
+                            }));
+                        }
+                        items.sort_by_key(|(k, _)| *k);
+                        return Some(items.into_iter().map(|(_, v)| v).collect());
+                    }
+                }
+            }
+        }
+        pos += csize;
+    }
+    None
+}
+
+/// Resources.getIdentifier(name, defType, defPackage) against the
+/// arsc type/key string pools. Returns the 0xPPTTEEEE id or None.
+pub fn identifier_in(data: &[u8], name: &str, def_type: &str, def_package: &str) -> Option<u32> {
+    let header_size = u16le(data, 2, "arsc").ok()? as usize;
+    let total = (u32le(data, 4, "arsc").ok()? as usize).min(data.len());
+    let mut pos = header_size;
+    while pos + 8 <= total {
+        let ctype = u16le(data, pos, "arsc chunk").ok()?;
+        let csize = u32le(data, pos + 4, "arsc chunk").ok()? as usize;
+        if csize < 8 || pos + csize > data.len() {
+            return None;
+        }
+        if ctype == RES_TABLE_PACKAGE_TYPE {
+            if let Some(id) = identifier_in_package(data, pos, csize, name, def_type, def_package) {
+                return Some(id);
+            }
+        }
+        pos += csize;
+    }
+    None
+}
+
+fn identifier_in_package(
+    data: &[u8],
+    off: usize,
+    size: usize,
+    name: &str,
+    def_type: &str,
+    def_package: &str,
+) -> Option<u32> {
+    let pkg_id = u32le(data, off + 8, "package id").ok()?;
+    let mut name_units = Vec::new();
+    for i in 0..128 {
+        let u = u16le(data, off + 12 + i * 2, "package name").ok()?;
+        if u == 0 {
+            break;
+        }
+        name_units.push(u);
+    }
+    let pkg_name = String::from_utf16_lossy(&name_units);
+    if !def_package.is_empty() && def_package != pkg_name {
+        return None;
+    }
+    // ResTable_package: typeStrings/keyStrings offsets relative to
+    // the package chunk start.
+    let type_strings_off = u32le(data, off + 268, "typeStrings").ok()? as usize;
+    let key_strings_off = u32le(data, off + 276, "keyStrings").ok()? as usize;
+    let type_strings = StringPool::parse(data, off + type_strings_off).ok()?.0.strings;
+    let key_strings = StringPool::parse(data, off + key_strings_off).ok()?.0.strings;
+    let type_id = type_strings.iter().position(|s| s == def_type)? as u32 + 1;
+    let header_size = u16le(data, off + 2, "package").ok()? as usize;
+    let mut pos = off + header_size;
+    let end = off + size;
+    while pos + 8 <= end {
+        let ctype = u16le(data, pos, "package chunk").ok()?;
+        let csize = u32le(data, pos + 4, "package chunk").ok()? as usize;
+        if csize < 8 || pos + csize > data.len() {
+            return None;
+        }
+        if ctype == RES_TABLE_TYPE_TYPE && *data.get(pos + 8)? as u32 == type_id {
+            let theader = u16le(data, pos + 2, "type").ok()? as usize;
+            let entry_count = u32le(data, pos + 12, "type").ok()? as usize;
+            let entries_start = u32le(data, pos + 16, "type").ok()? as usize;
+            for entry_idx in 0..entry_count {
+                let rel = u32le(data, pos + theader + entry_idx * 4, "entry offset").ok()?;
+                if rel == NO_INDEX {
+                    continue;
+                }
+                let eoff = pos + entries_start + rel as usize;
+                let key_idx = u32le(data, eoff + 4, "entry key").ok()? as usize;
+                if key_strings.get(key_idx).map(|s| s.as_str()) == Some(name) {
+                    return Some((pkg_id << 24) | (type_id << 16) | entry_idx as u32);
+                }
+            }
+        }
+        pos += csize;
+    }
+    None
+}
+
+/// Res_value complex dimension: mantissa with radix bits 4-5.
+pub fn complex_to_float(data: u32) -> f32 {
+    let mantissa = (data & 0xffff_ff00) as i32;
+    let radix = (data >> 4) & 0x3;
+    let scale = [1.0f32 / 256.0, 1.0 / 32768.0, 1.0 / 8388608.0, 1.0 / 2147483648.0][radix as usize];
+    mantissa as f32 * scale
+}
+
+fn dimension_unit_scale(unit: u32) -> f32 {
+    match unit {
+        0 => 1.0,       // px
+        1 => 1.0,       // dp at density 1
+        2 => 1.0,       // sp at density 1
+        3 => 160.0 / 72.0, // pt
+        4 => 160.0,     // in
+        5 => 160.0 / 25.4, // mm
+        _ => 1.0,
+    }
+}

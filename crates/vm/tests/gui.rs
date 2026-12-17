@@ -1,0 +1,214 @@
+//! GUI milestone tests: measure/layout/draw/hit-test on a synthetic
+//! Android 2 style tree (search row + warning + list), no APK needed.
+
+use android2_vm::gui::{hit_test, layout, render, ViewNode, MATCH_PARENT, WRAP_CONTENT};
+
+fn node(class: &str) -> ViewNode {
+    ViewNode::new(class)
+}
+
+fn search_screen() -> ViewNode {
+    let mut root = node("Landroid/widget/LinearLayout;");
+    root.orientation_vertical = true;
+    root.layout_width = MATCH_PARENT;
+    root.layout_height = MATCH_PARENT;
+
+    let mut row = node("Landroid/widget/LinearLayout;");
+    row.orientation_vertical = false;
+    row.layout_width = MATCH_PARENT;
+    row.layout_height = WRAP_CONTENT;
+    let mut edit = node("Landroid/widget/AutoCompleteTextView;");
+    edit.id = 0x7f0b_000f;
+    edit.handle = 10;
+    edit.layout_width = 0;
+    edit.layout_height = WRAP_CONTENT;
+    edit.weight = 1.0;
+    let mut button = node("Landroid/widget/ImageButton;");
+    button.id = 0x7f0b_0010;
+    button.handle = 11;
+    button.layout_width = WRAP_CONTENT;
+    button.layout_height = MATCH_PARENT;
+    button.clickable = true;
+    button.on_click_listener = 99;
+    row.children = vec![edit, button];
+
+    let mut warning = node("Landroid/widget/LinearLayout;");
+    warning.orientation_vertical = true;
+    warning.layout_width = MATCH_PARENT;
+    warning.layout_height = WRAP_CONTENT;
+    warning.margin = [16, 16, 16, 16];
+    warning.padding = [16; 4];
+    warning.background = Some(0xff33_3333);
+    let mut text = node("Landroid/widget/TextView;");
+    text.text = "Try searching to get started".into();
+    text.bold = true;
+    text.gravity = 0x11;
+    text.layout_width = MATCH_PARENT;
+    text.layout_height = WRAP_CONTENT;
+    warning.children = vec![text];
+
+    let mut list = node("Landroid/widget/ListView;");
+    list.layout_width = MATCH_PARENT;
+    list.layout_height = MATCH_PARENT;
+
+    root.children = vec![row, warning, list];
+    root
+}
+
+#[test]
+fn linear_layout_weights_margins_and_match_parent() {
+    let mut root = search_screen();
+    layout(&mut root, 0, 25, 320, 455);
+    let row = &root.children[0];
+    // Row height is the tallest wrap child, not the whole window,
+    // even though the button asks match_parent height.
+    assert!(row.bounds.3 <= 60, "row height {}", row.bounds.3);
+    let edit = &row.children[0];
+    let button = &row.children[1];
+    // Weight gives the edit field everything except the button.
+    assert_eq!(edit.bounds.2 + button.bounds.2, 320);
+    assert_eq!(button.bounds.0, edit.bounds.2);
+    // Warning box respects its margins.
+    let warning = &root.children[1];
+    assert_eq!(warning.bounds.0, 16);
+    assert_eq!(warning.bounds.2, 288);
+    // List fills the remaining height.
+    let list = &root.children[2];
+    assert_eq!(list.bounds.1 + list.bounds.3, 25 + 455);
+}
+
+#[test]
+fn render_draws_title_text_and_toast() {
+    let mut root = search_screen();
+    let fb = render(&mut root, 320, 480, "notPipe", Some("hola"));
+    assert_eq!(fb.pixels.len(), 320 * 480);
+    // Title bar is not window background.
+    assert_ne!(fb.pixels[5 * 320 + 5], 0xff00_0000);
+    // Warning box background present.
+    let warning = &root.children[1];
+    let (x, y, _, _) = warning.bounds;
+    assert_eq!(fb.pixels[(y as usize + 2) * 320 + x as usize + 2], 0xff33_3333);
+    // Some white text pixels exist in the warning area.
+    let white = fb
+        .pixels
+        .iter()
+        .filter(|p| **p == 0xffff_ffff)
+        .count();
+    assert!(white > 100, "white pixels {white}");
+    // PNG encoding has a valid signature and IHDR.
+    let png = fb.to_png();
+    assert_eq!(&png[..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+    assert_eq!(&png[12..16], b"IHDR");
+}
+
+#[test]
+fn hit_test_finds_button_listener() {
+    let mut root = search_screen();
+    layout(&mut root, 0, 25, 320, 455);
+    let button = &root.children[0].children[1];
+    let (x, y, w, h) = button.bounds;
+    let hit = hit_test(&root, x + w / 2, y + h / 2);
+    assert_eq!(hit, Some((11, 99)));
+    // Empty list area hits nothing clickable.
+    assert_eq!(hit_test(&root, 160, 470), None);
+}
+
+#[test]
+fn gone_views_take_no_space() {
+    let mut root = search_screen();
+    root.children[1].visibility = 8;
+    layout(&mut root, 0, 25, 320, 455);
+    assert_eq!(root.children[1].bounds.3, 0);
+    // List starts right after the search row.
+    assert_eq!(root.children[2].bounds.1, 25 + root.children[0].bounds.3);
+}
+
+#[test]
+fn list_rows_layout_and_item_hit() {
+    use android2_vm::gui::hit_test_full;
+    let mut list = node("Landroid/widget/ListView;");
+    list.handle = 20;
+    list.layout_width = MATCH_PARENT;
+    list.layout_height = MATCH_PARENT;
+    list.on_item_click_listener = 77;
+    for (i, label) in ["Uno", "Dos", "Tres"].iter().enumerate() {
+        let mut row = node("Landroid/widget/TextView;");
+        row.handle = 30 + i as u32;
+        row.item_position = i as i32;
+        row.text = label.to_string();
+        row.layout_width = MATCH_PARENT;
+        row.layout_height = WRAP_CONTENT;
+        row.padding = [8, 12, 8, 12];
+        list.children.push(row);
+    }
+    layout(&mut list, 0, 25, 320, 455);
+    assert_eq!(list.children[0].bounds.1, 25);
+    assert!(list.children[1].bounds.1 > list.children[0].bounds.1);
+    let (x, y, w, h) = list.children[1].bounds;
+    let hit = hit_test_full(&list, x + w / 2, y + h / 2).expect("fila");
+    assert_eq!(hit.list, 20);
+    assert_eq!(hit.item_position, 1);
+    assert_eq!(hit.on_item_click_listener, 77);
+    assert_eq!(hit.view, 31);
+}
+
+#[test]
+fn grid_rows_layout_in_columns() {
+    let mut grid = node("Landroid/widget/GridView;");
+    grid.layout_width = MATCH_PARENT;
+    grid.layout_height = MATCH_PARENT;
+    grid.num_columns = 2;
+    for i in 0..4 {
+        let mut cell = node("Landroid/widget/TextView;");
+        cell.item_position = i;
+        cell.text = format!("Celda {i}");
+        cell.layout_width = WRAP_CONTENT;
+        cell.layout_height = WRAP_CONTENT;
+        cell.padding = [8; 4];
+        grid.children.push(cell);
+    }
+    layout(&mut grid, 0, 25, 320, 455);
+    assert_eq!(grid.children[0].bounds.0, 0);
+    assert_eq!(grid.children[1].bounds.0, 160);
+    assert!(grid.children[2].bounds.1 > grid.children[0].bounds.1);
+    assert_eq!(grid.children[2].bounds.0, 0);
+}
+
+#[test]
+fn framework_strings_resolve() {
+    use android2_vm::gui::framework_string;
+    assert_eq!(framework_string(0x0104_000c), Some("Search"));
+    assert_eq!(framework_string(0x0104_000a), Some("OK"));
+    assert_eq!(framework_string(0x0104_0000), Some("Cancel"));
+    assert_eq!(framework_string(0x7f04_0000), None);
+}
+
+#[test]
+fn classic_white_status_bar_and_shade() {
+    use android2_vm::gui::{render_system, shade_hit, NotificationItem, ShadeHit};
+    let mut root = search_screen();
+    let notifs = vec![NotificationItem {
+        app_label: "NotifyDemo".into(),
+        title: "NotifyDemo".into(),
+        text: "Pulsa para abrir".into(),
+        ticker: "NotifyDemo: hola".into(),
+        when_label: "21:01".into(),
+        ongoing: false,
+    }];
+    let fb = render_system(&mut root, 320, 480, "", None, true, &notifs, false);
+    // White classic bar: top-left area is light, not black.
+    let px = fb.pixels[2 * 320 + 160];
+    let (r, g, b) = ((px >> 16) & 0xff, (px >> 8) & 0xff, px & 0xff);
+    assert!(r > 0xc0 && g > 0xc0 && b > 0xc0, "barra no blanca: {px:08x}");
+    // Shade open: header dark, first row light.
+    let fb = render_system(&mut root, 320, 480, "", None, true, &notifs, true);
+    assert_eq!(fb.pixels[52 * 320 + 160], 0xff2b_2b2b);
+    let row_px = fb.pixels[100 * 320 + 200];
+    assert!((row_px >> 16) & 0xff > 0xe0, "fila no clara: {row_px:08x}");
+    // Hit geometry: bar is not shade, row 0, Clear, below = close.
+    assert_eq!(shade_hit(160, 12, 320, 1), None);
+    assert_eq!(shade_hit(160, 84, 320, 1), Some(ShadeHit::Row(0)));
+    assert_eq!(shade_hit(160, 132, 320, 1), Some(ShadeHit::Clear));
+    assert_eq!(shade_hit(160, 300, 320, 1), Some(ShadeHit::Close));
+    assert_eq!(shade_hit(160, 84, 320, 0), None);
+}

@@ -7300,15 +7300,40 @@ impl Vm {
         }
     }
 
-    pub(super) fn native_reflect_array_fn(&mut self, args: &[u32], _sig: &str, name: &str, pc: usize) -> Result<Outcome, VmError> {
+    pub(super) fn native_reflect_array_fn(&mut self, args: &[u32], sig: &str, name: &str, pc: usize) -> Result<Outcome, VmError> {
         match name {
             "newInstance" => {
                 let cls = args.first().copied().unwrap_or(0);
-                let len = args.get(1).copied().unwrap_or(0) as usize;
                 let desc = match self.object(cls).map(|o| &o.kind) {
                     Some(ObjectKind::ClassObject(d)) => d.clone(),
                     _ => return Err(VmError::NullPointer { pc }),
                 };
+                if sig.contains("[I") {
+                    // int[] dimensions: outer array of inner arrays.
+                    let dims = args.get(1).copied().unwrap_or(0);
+                    let ndims = self.array_len(dims).unwrap_or(0);
+                    let mut lengths = Vec::new();
+                    for i in 0..ndims {
+                        lengths.push(self.array_get(dims, i as i32, pc)? as u32 as usize);
+                    }
+                    fn build(vm: &mut Vm, desc: &str, lengths: &[usize]) -> Result<u32, VmError> {
+                        if lengths.is_empty() {
+                            return vm.alloc_object(desc);
+                        }
+                        let arr_desc = format!("{}{}", "[".repeat(lengths.len()), desc);
+                        let h = vm.alloc_array(&arr_desc, lengths[0])?;
+                        if lengths.len() > 1 {
+                            for i in 0..lengths[0] {
+                                let inner = build(vm, desc, &lengths[1..])?;
+                                vm.array_set(h, i as i32, inner as u64, 0)?;
+                            }
+                        }
+                        Ok(h)
+                    }
+                    let h = build(self, &desc, &lengths)?;
+                    return Ok(Outcome::ReturnObject(h));
+                }
+                let len = args.get(1).copied().unwrap_or(0) as usize;
                 let arr_desc = format!("[{}", desc);
                 let h = self.alloc_array(&arr_desc, len)?;
                 Ok(Outcome::ReturnObject(h))
@@ -9688,6 +9713,24 @@ impl Vm {
                     event_log: self.event_log.clone(),
                     trace_frames: Vec::new(),
                     pending_trace: None,
+                    framework_log: Vec::new(),
+                    package_name: self.package_name.clone(),
+                    installed_packages: self.installed_packages.clone(),
+                    resource_provider: None,
+                    content_view: self.content_view.clone(),
+                    window_title: self.window_title.clone(),
+                    status_bar: self.status_bar,
+                    notifications: self.notifications.clone(),
+                    shade_open: self.shade_open,
+                    last_render_width: self.last_render_width,
+                    toast_text: self.toast_text.clone(),
+                    resources_object: self.resources_object,
+                    detached_views: Vec::new(),
+                    focused_view: 0,
+                    refreshing_adapters: false,
+                    activity_depth: 0,
+                    window_object: 0,
+                    layout_inflater_object: 0,
                 };
                 vm_clone.thread_contexts.insert(thread_id, ThreadContext::new(thread_id));
                 
@@ -9968,6 +10011,40 @@ impl Vm {
         pc: usize,
     ) -> Result<Outcome, VmError> {
         match name {
+            "<init>" => {
+                let receiver = args.first().copied().unwrap_or(0);
+                let offset = args
+                    .iter()
+                    .copied()
+                    .find_map(|h| self.tz_state(h))
+                    .map(|(_, off)| off)
+                    .unwrap_or(0);
+                let int_args: Vec<i32> = if sig.starts_with("(I") {
+                    args.iter().skip(1).map(|v| *v as i32).collect()
+                } else {
+                    Vec::new()
+                };
+                let millis = if int_args.len() >= 3 {
+                    let mut c = civil_of(0);
+                    c.year = int_args[0] as i64;
+                    c.month = int_args[1].clamp(0, 11) as u32 + 1;
+                    c.day = int_args[2].max(1) as u32;
+                    c.hour = int_args.get(3).copied().unwrap_or(0).rem_euclid(24) as u32;
+                    c.min = int_args.get(4).copied().unwrap_or(0).rem_euclid(60) as u32;
+                    c.sec = int_args.get(5).copied().unwrap_or(0).rem_euclid(60) as u32;
+                    c.ms = 0;
+                    let dim = civil_days_in_month(c.year, c.month);
+                    c.day = c.day.min(dim);
+                    millis_of(&c) - offset as i64 * 60_000
+                } else {
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as i64)
+                        .unwrap_or(0)
+                };
+                self.cal_store(receiver, millis, offset, pc)?;
+                return Ok(Outcome::ReturnVoid);
+            }
             "getInstance" => {
                 let offset = args
                     .iter()
@@ -10040,7 +10117,7 @@ impl Vm {
             }
             "set" => {
                 let mut c = civil_of(local);
-                if sig == "(IIIIII)V" {
+                if matches!(sig, "(III)V" | "(IIIII)V" | "(IIIIII)V") {
                     c.year = args.get(1).copied().unwrap_or(0) as i32 as i64;
                     c.month = (args.get(2).copied().unwrap_or(0) as i32).clamp(0, 11) as u32 + 1;
                     c.day = args.get(3).copied().unwrap_or(0);
@@ -10780,7 +10857,9 @@ impl Vm {
 
     fn param_descs_from_class_array(&self, arr_h: u32, pc: usize) -> Result<Vec<String>, VmError> {
         if arr_h == 0 {
-            return Err(VmError::NullPointer { pc });
+            // Class.getMethod(name, null) / getConstructor(null):
+            // libcore treats a null parameter-type array as empty.
+            return Ok(Vec::new());
         }
         let len = self.array_len_checked(arr_h, pc)?;
         let mut out = Vec::with_capacity(len);
@@ -10797,7 +10876,7 @@ impl Vm {
         Ok(out)
     }
 
-    fn alloc_reflect_method(&mut self, class_desc: &str, name: &str, sig: &str, is_ctor: bool) -> u32 {
+    pub(crate) fn alloc_reflect_method(&mut self, class_desc: &str, name: &str, sig: &str, is_ctor: bool) -> u32 {
         self.push_object(Object {
             class: if is_ctor {
                 "Ljava/lang/reflect/Constructor;".into()
@@ -11226,6 +11305,35 @@ impl Vm {
                 let h = self.class_object_for(&declaring)?;
                 Ok(Outcome::ReturnObject(h))
             }
+            "getAnnotation" => {
+                self.log_framework(format!(
+                    "Method.getAnnotation en {declaring}->{mname}: anotaciones no leídas del dex todavía (null)"
+                ));
+                Ok(Outcome::ReturnObject(0))
+            }
+            "getAnnotations" | "getDeclaredAnnotations" => {
+                let arr = self.alloc_array("[Ljava/lang/annotation/Annotation;", 0)?;
+                Ok(Outcome::ReturnObject(arr))
+            }
+            "isAnnotationPresent" => Ok(Outcome::ReturnInt(0)),
+            "getGenericReturnType" | "getGenericParameterTypes" => {
+                self.log_framework(format!(
+                    "Method.{name} en {declaring}->{mname}: tipos genéricos no implementados (null)"
+                ));
+                Ok(Outcome::ReturnObject(0))
+            }
+            "toString" => {
+                let h = self.alloc_string(&format!("{declaring}->{mname}{sig}"));
+                Ok(Outcome::ReturnObject(h))
+            }
+            "setAccessible" => Ok(Outcome::ReturnVoid),
+            "isAccessible" => Ok(Outcome::ReturnInt(1)),
+            "getModifiers" => Ok(Outcome::ReturnInt(
+                self.find_method(&declaring, &mname, &sig)
+                    .map(|m| m.access_flags as i32)
+                    .unwrap_or(1),
+            )),
+            "isSynthetic" | "isVarArgs" => Ok(Outcome::ReturnInt(0)),
             _ => Err(VmError::NoSuchMethod(format!("reflect.{name}"))),
         }
     }
@@ -11241,6 +11349,14 @@ impl Vm {
             _ => return Err(VmError::BadHandle { handle: receiver, pc }),
         };
         match name {
+            "setAccessible" => return Ok(Outcome::ReturnVoid),
+            "isAccessible" => return Ok(Outcome::ReturnInt(1)),
+            "getModifiers" => return Ok(Outcome::ReturnInt(1)),
+            "isSynthetic" | "isEnumConstant" => return Ok(Outcome::ReturnInt(0)),
+            "toString" => {
+                let h = self.alloc_string(&format!("{declaring}->{fname}:{ty}"));
+                return Ok(Outcome::ReturnObject(h));
+            }
             "getName" => {
                 let h = self.alloc_string(&fname);
                 Ok(Outcome::ReturnObject(h))
@@ -11708,7 +11824,12 @@ impl Vm {
                     while low <= high {
                         mid = (low + high) >> 1;
                         let elem = self.call_instance(list, "get", "(I)Ljava/lang/Object;", &[list, mid as u32]).ok().and_then(|o| match o { Outcome::ReturnObject(h)=>Some(h), _=>None }).unwrap_or(0);
-                        let cmp = self.call_instance(elem, "compareTo", "(Ljava/lang/Object;)I", &[elem, key]).ok().and_then(|o| match o { Outcome::ReturnInt(v)=>Some(v), _=>None }).unwrap_or(0);
+                        let comparator = args.get(2).copied().unwrap_or(0);
+                        let cmp = if comparator != 0 {
+                            self.call_instance(comparator, "compare", "(Ljava/lang/Object;Ljava/lang/Object;)I", &[comparator, elem, key]).ok().and_then(|o| match o { Outcome::ReturnInt(v)=>Some(v), _=>None }).unwrap_or(0)
+                        } else {
+                            self.call_instance(elem, "compareTo", "(Ljava/lang/Object;)I", &[elem, key]).ok().and_then(|o| match o { Outcome::ReturnInt(v)=>Some(v), _=>None }).unwrap_or(0)
+                        };
                         let r = -cmp;
                         if r > 0 { low = mid + 1; }
                         else if r == 0 { return Ok(Outcome::ReturnInt(mid)); }
@@ -11721,7 +11842,12 @@ impl Vm {
                     let it = self.call_instance(list, "listIterator", "()Ljava/util/ListIterator;", &[list]).ok().and_then(|o| match o { Outcome::ReturnObject(h)=>Some(h), _=>None }).unwrap_or(0);
                     while self.call_instance(it, "hasNext", "()Z", &[it]).ok().map(|o| matches!(o, Outcome::ReturnInt(1))).unwrap_or(false) {
                         let elem = self.call_instance(it, "next", "()Ljava/lang/Object;", &[it]).ok().and_then(|o| match o { Outcome::ReturnObject(h)=>Some(h), _=>None }).unwrap_or(0);
-                        let cmp = self.call_instance(elem, "compareTo", "(Ljava/lang/Object;)I", &[elem, key]).ok().and_then(|o| match o { Outcome::ReturnInt(v)=>Some(v), _=>None }).unwrap_or(0);
+                        let comparator = args.get(2).copied().unwrap_or(0);
+                        let cmp = if comparator != 0 {
+                            self.call_instance(comparator, "compare", "(Ljava/lang/Object;Ljava/lang/Object;)I", &[comparator, elem, key]).ok().and_then(|o| match o { Outcome::ReturnInt(v)=>Some(v), _=>None }).unwrap_or(0)
+                        } else {
+                            self.call_instance(elem, "compareTo", "(Ljava/lang/Object;)I", &[elem, key]).ok().and_then(|o| match o { Outcome::ReturnInt(v)=>Some(v), _=>None }).unwrap_or(0)
+                        };
                         let r = -cmp;
                         if r <= 0 {
                             if r == 0 {
@@ -13705,6 +13831,58 @@ impl Vm {
             }
         }
         Ok(Outcome::ReturnInt(found))
+    }
+
+    pub(super) fn native_sb_last_index_of(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        let s = self.sb_contents(receiver, pc)?;
+        let needle = self.receiver_string(args.get(1).copied().unwrap_or(0), pc)?;
+        let sch: Vec<char> = s.chars().collect();
+        let nch: Vec<char> = needle.chars().collect();
+        let from = if args.len() >= 3 {
+            args[2] as i32
+        } else {
+            sch.len() as i32
+        };
+        if from < 0 {
+            return Ok(Outcome::ReturnInt(-1));
+        }
+        if nch.is_empty() {
+            return Ok(Outcome::ReturnInt((from as usize).min(sch.len()) as i32));
+        }
+        if sch.len() < nch.len() {
+            return Ok(Outcome::ReturnInt(-1));
+        }
+        let start = (from as usize).min(sch.len() - nch.len());
+        let mut i = start as i32;
+        while i >= 0 {
+            if sch[i as usize..i as usize + nch.len()] == nch[..] {
+                return Ok(Outcome::ReturnInt(i));
+            }
+            i -= 1;
+        }
+        Ok(Outcome::ReturnInt(-1))
+    }
+
+    pub(super) fn native_sb_replace(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        let mut chars: Vec<char> = self.sb_contents(receiver, pc)?.chars().collect();
+        let start = args.get(1).copied().unwrap_or(0) as i32;
+        let end = (args.get(2).copied().unwrap_or(0) as i32).min(chars.len() as i32);
+        let replacement = self.receiver_string(args.get(3).copied().unwrap_or(0), pc)?;
+        if start < 0 || start > chars.len() as i32 || end < start {
+            return Err(VmError::ArrayIndexOutOfBounds { index: start, len: chars.len(), pc });
+        }
+        let repl: Vec<char> = replacement.chars().collect();
+        chars.splice(start as usize..end as usize, repl);
+        self.sb_store(receiver, chars.into_iter().collect(), pc)?;
+        Ok(Outcome::ReturnObject(receiver))
+    }
+
+    pub(super) fn native_sb_capacity(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        let len = self.sb_contents(receiver, pc)?.chars().count();
+        Ok(Outcome::ReturnInt((len + 16) as i32))
     }
 
     pub(super) fn native_radix_to_string(
@@ -35656,15 +35834,21 @@ impl Vm {
     ) -> Result<Outcome, VmError> {
         // args: [loader, interfaces[], handler]
         let _loader = args.first().copied().unwrap_or(0);
-        let _interfaces = args.get(1).copied().unwrap_or(0);
+        let interfaces_handle = args.get(1).copied().unwrap_or(0);
         let handler = args.get(2).copied().unwrap_or(0);
+        let interfaces: Vec<u32> = match self.object(interfaces_handle).map(|o| &o.kind) {
+            Some(ObjectKind::Array { elems, .. }) => {
+                elems.iter().map(|v| *v as u32).collect()
+            }
+            _ => Vec::new(),
+        };
 
         let proxy = self.push_object(Object {
             class: "Ljava/lang/reflect/Proxy;".into(),
             fields: HashMap::new(),
             kind: ObjectKind::RustProxy {
                 handler,
-                interfaces: Vec::new(),
+                interfaces,
             },
             marked: false,
         });

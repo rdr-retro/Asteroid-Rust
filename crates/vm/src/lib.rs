@@ -184,6 +184,8 @@ pub const DEFAULT_STEP_LIMIT: u64 = 1_000_000;
 mod object;
 pub use object::*;
 
+mod android;
+pub mod gui;
 mod bootstrap;
 mod natives;
 mod thread;
@@ -229,7 +231,30 @@ struct TraceFrame {
 
 /// Shared VM state (heap, classes, monitors, thread registry).
 /// This is the global state shared across all threads.
-#[derive(Debug)]
+/// One installed package known to PackageManager.
+#[derive(Debug, Clone)]
+pub struct InstalledPackage {
+    pub package: String,
+    pub label: String,
+    /// Fully qualified LAUNCHER activity class, if any.
+    pub launcher_activity: Option<String>,
+    /// Fully qualified HOME activity class, if any.
+    pub home_activity: Option<String>,
+}
+
+/// A notification posted by an app through NotificationManager,
+/// held by the SystemUI of the port until cancelled/cleared.
+#[derive(Debug, Clone)]
+pub(crate) struct PostedNotification {
+    pub tag: String,
+    pub id: i32,
+    pub package: String,
+    pub item: gui::NotificationItem,
+    pub content_intent: u32,
+    pub delete_intent: u32,
+    pub flags: i32,
+}
+
 pub struct Vm {
     dex: Arc<DexFile>,
     /// Heap of all objects. Handles are 1-based indices into this vec
@@ -269,6 +294,57 @@ pub struct Vm {
     event_log: Vec<Vec<u8>>,
     trace_frames: Vec<TraceFrame>,
     pending_trace: Option<TraceFrame>,
+    /// Ordered record of Android framework calls the app made that the
+    /// host handled or refused (setContentView, Log, missing GUI...).
+    /// Evidence, not decoration: milestone reports quote this verbatim.
+    framework_log: Vec<String>,
+    /// Package of the app being run (set by the host from the manifest).
+    package_name: Option<String>,
+    /// Packages installed on this system (host-registered from real
+    /// APK manifests). PackageManager answers from this registry;
+    /// empty means only the running package is known.
+    installed_packages: Vec<InstalledPackage>,
+    /// Host APK resources (layout inflation, strings) for the GUI.
+    resource_provider: Option<Box<dyn gui::ResourceProvider>>,
+    /// Inflated content view tree (setContentView), if any.
+    content_view: Option<gui::ViewNode>,
+    /// Window title set by the Activity / host.
+    window_title: String,
+    status_bar: bool,
+    /// Notifications posted by apps (NotificationManager), in
+    /// posting order; drawn in the classic white status bar/shade.
+    notifications: Vec<PostedNotification>,
+    /// Notification shade (cortina) currently pulled down.
+    shade_open: bool,
+    /// Last rendered framebuffer width (shade hit-testing).
+    last_render_width: i32,
+    /// Toast text currently shown, if any.
+    toast_text: Option<String>,
+    /// Singleton android.content.res.Resources object handle.
+    resources_object: u32,
+    /// Inflated trees not attached to the content view (adapter
+    /// rows before attachment, dialogs). Kept so findViewById /
+    /// setText on row children work before the row is attached.
+    detached_views: Vec<gui::ViewNode>,
+    /// Handle of the focused EditText (host typing target), 0 = none.
+    focused_view: u32,
+    /// Reentrancy guard while adapter getView calls run app code.
+    refreshing_adapters: bool,
+    /// Nested startActivity depth guard.
+    activity_depth: i32,
+    /// Singleton android.view.Window for the running Activity.
+    window_object: u32,
+    /// Singleton LayoutInflater (AppCompat installs its factory here).
+    layout_inflater_object: u32,
+}
+
+impl std::fmt::Debug for Vm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Vm")
+            .field("heap_objects", &self.heap.len())
+            .field("package_name", &self.package_name)
+            .finish_non_exhaustive()
+    }
 }
 
 fn signature(params: &[String], ret: &str) -> String {
@@ -307,6 +383,24 @@ impl Vm {
             event_log: Vec::new(),
             trace_frames: Vec::new(),
             pending_trace: None,
+            framework_log: Vec::new(),
+            package_name: None,
+            installed_packages: Vec::new(),
+            resource_provider: None,
+            content_view: None,
+            window_title: String::new(),
+            status_bar: false,
+            notifications: Vec::new(),
+            shade_open: false,
+            last_render_width: 320,
+            toast_text: None,
+            resources_object: 0,
+            detached_views: Vec::new(),
+            focused_view: 0,
+            refreshing_adapters: false,
+            activity_depth: 0,
+            window_object: 0,
+            layout_inflater_object: 0,
         };
         for (k, v) in [
             ("line.separator", "\n"),
@@ -325,6 +419,7 @@ impl Vm {
             vm.system_props.insert("user.dir".into(), dir);
         }
         vm.register_bootstraps();
+        vm.register_android_framework();
         vm.load_classes();
         vm.overlay_dex_natives();
         vm.thread_contexts.insert(0, ThreadContext::new(0));
@@ -450,6 +545,17 @@ impl Vm {
             }
         }
         roots.push(self.runtime);
+        // GUI tree handles are live roots (children may only be
+        // reachable through the host view tree, not Java fields).
+        fn view_roots(node: &gui::ViewNode, roots: &mut Vec<u32>) {
+            if node.handle != 0 { roots.push(node.handle); }
+            if node.adapter_handle != 0 { roots.push(node.adapter_handle); }
+            for child in &node.children { view_roots(child, roots); }
+        }
+        if let Some(root) = &self.content_view { view_roots(root, &mut roots); }
+        for node in &self.detached_views { view_roots(node, &mut roots); }
+        if self.resources_object != 0 { roots.push(self.resources_object); }
+        if self.focused_view != 0 { roots.push(self.focused_view); }
         let mut stack = roots;
         while let Some(h) = stack.pop() {
             if h == 0 { continue; }
@@ -799,6 +905,374 @@ impl Vm {
     }
 
     /// Everything written by PrintStream stubs so far.
+    pub fn set_package_name(&mut self, package: &str) {
+        self.package_name = Some(package.to_string());
+    }
+
+    /// Register a real installed package (from its APK manifest) so
+    /// PackageManager can list/resolve it, e.g. the home screen
+    /// listing the corpus apps. Re-registering replaces the entry.
+    pub fn install_package(&mut self, pkg: InstalledPackage) {
+        self.installed_packages.retain(|p| p.package != pkg.package);
+        self.installed_packages.push(pkg);
+    }
+
+    /// Framework calls recorded while running app code, in order.
+    pub fn framework_log(&self) -> &[String] {
+        &self.framework_log
+    }
+
+    pub(crate) fn log_framework(&mut self, line: String) {
+        self.framework_log.push(line);
+    }
+
+    /// Give the VM the host's APK resources so setContentView can
+    /// inflate real layouts and getString can resolve real strings.
+    pub fn set_resource_provider(&mut self, provider: Box<dyn gui::ResourceProvider>) {
+        self.resource_provider = Some(provider);
+    }
+
+    pub fn set_window_title(&mut self, title: &str) {
+        self.window_title = title.to_string();
+    }
+
+    pub fn set_status_bar(&mut self, on: bool) {
+        self.status_bar = on;
+    }
+
+    pub fn window_title(&self) -> &str {
+        &self.window_title
+    }
+
+    pub fn content_view(&self) -> Option<&gui::ViewNode> {
+        self.content_view.as_ref()
+    }
+
+    pub fn toast_text(&self) -> Option<&str> {
+        self.toast_text.as_deref()
+    }
+
+    /// Render the current content view (title bar + tree + toast)
+    /// into a software framebuffer. None until setContentView.
+    pub fn render_gui(&mut self, width: usize, height: usize) -> Option<gui::Framebuffer> {
+        let title = self.window_title.clone();
+        let toast = self.toast_text.clone();
+        let items: Vec<gui::NotificationItem> =
+            self.notifications.iter().map(|n| n.item.clone()).collect();
+        let shade = self.shade_open;
+        let status_bar = self.status_bar;
+        self.last_render_width = width as i32;
+        let root = self.content_view.as_mut()?;
+        Some(gui::render_system(
+            root,
+            width,
+            height,
+            &title,
+            toast.as_deref(),
+            status_bar,
+            &items,
+            shade,
+        ))
+    }
+
+    /// Notifications currently posted, oldest first.
+    pub fn notification_items(&self) -> Vec<gui::NotificationItem> {
+        self.notifications.iter().map(|n| n.item.clone()).collect()
+    }
+
+    pub fn shade_open(&self) -> bool {
+        self.shade_open
+    }
+
+    pub fn set_shade_open(&mut self, open: bool) {
+        if self.shade_open != open {
+            self.shade_open = open;
+            self.log_framework(format!(
+                "cortina de notificaciones {}",
+                if open { "desplegada" } else { "cerrada" }
+            ));
+        }
+    }
+
+    /// Vertical swipe on the status bar / shade (host drag):
+    /// pulling down from the bar opens the shade, pushing up
+    /// closes it, like the original.
+    pub fn swipe_vertical(&mut self, from_y: i32, to_y: i32) -> bool {
+        if !self.status_bar {
+            return false;
+        }
+        if !self.shade_open && from_y < gui::STATUS_BAR_H && to_y - from_y > 24 {
+            self.set_shade_open(true);
+            return true;
+        }
+        if self.shade_open && from_y - to_y > 24 {
+            self.set_shade_open(false);
+            return true;
+        }
+        false
+    }
+
+    /// SystemUI click handling: status bar toggles the shade; with
+    /// the shade open, row clicks fire the notification's
+    /// PendingIntent, Clear removes clearable notifications, and
+    /// tapping the dimmed area closes it. None = not SystemUI.
+    fn system_ui_click(&mut self, x: i32, y: i32) -> Result<Option<String>, VmError> {
+        if !self.status_bar {
+            return Ok(None);
+        }
+        if y < gui::STATUS_BAR_H {
+            let open = !self.shade_open;
+            self.set_shade_open(open);
+            return Ok(Some(format!(
+                "barra de estado: cortina {}",
+                if open { "desplegada" } else { "cerrada" }
+            )));
+        }
+        if !self.shade_open {
+            return Ok(None);
+        }
+        match gui::shade_hit(x, y, self.last_render_width, self.notifications.len()) {
+            Some(gui::ShadeHit::Close) => {
+                self.set_shade_open(false);
+                Ok(Some("cortina cerrada".into()))
+            }
+            Some(gui::ShadeHit::Clear) => {
+                let before = self.notifications.len();
+                // Ongoing notifications (FLAG_ONGOING_EVENT) survive
+                // Clear, like Android; the rest are removed and
+                // their deleteIntents fired.
+                let mut kept = Vec::new();
+                let mut deleted = Vec::new();
+                for n in self.notifications.drain(..) {
+                    if n.flags & 0x2 != 0 {
+                        kept.push(n);
+                    } else {
+                        deleted.push(n);
+                    }
+                }
+                self.notifications = kept;
+                for n in &deleted {
+                    if n.delete_intent != 0 {
+                        let _ = self.send_pending_intent(n.delete_intent);
+                    }
+                }
+                self.set_shade_open(false);
+                self.log_framework(format!(
+                    "cortina: Clear borró {} notificaciones ({} ongoing quedan)",
+                    deleted.len(),
+                    self.notifications.len()
+                ));
+                let _ = before;
+                Ok(Some(format!("Clear: {} notificaciones borradas", deleted.len())))
+            }
+            Some(gui::ShadeHit::Row(i)) => {
+                let Some(n) = self.notifications.get(i).cloned() else {
+                    return Ok(None);
+                };
+                self.set_shade_open(false);
+                let mut what = format!("notificación {:?} pulsada", n.item.title);
+                if n.content_intent != 0 {
+                    match self.send_pending_intent(n.content_intent) {
+                        Ok(desc) => what = format!("{what} -> PendingIntent {desc}"),
+                        Err(e) => {
+                            self.log_framework(format!(
+                                "PendingIntent de la notificación falló: {e:?}"
+                            ));
+                            return Err(e);
+                        }
+                    }
+                } else {
+                    self.log_framework(
+                        "notificación pulsada sin contentIntent (nada que lanzar)".into(),
+                    );
+                }
+                // FLAG_AUTO_CANCEL: tapping removes it.
+                if n.flags & 0x10 != 0 {
+                    self.notifications
+                        .retain(|m| !(m.tag == n.tag && m.id == n.id && m.package == n.package));
+                    self.log_framework("notificación auto-cancelada tras el clic".into());
+                }
+                Ok(Some(what))
+            }
+            None => Ok(Some("cortina: zona no clicable".into())),
+        }
+    }
+
+    /// Dispatch a host mouse click at framebuffer coordinates to the
+    /// deepest clickable view: calls its OnClickListener.onClick(view)
+    /// in the VM when one is set. Returns what was hit, if anything.
+    pub fn click_at(&mut self, x: i32, y: i32) -> Result<Option<String>, VmError> {
+        if let Some(what) = self.system_ui_click(x, y)? {
+            return Ok(Some(what));
+        }
+        let hit = match self.content_view.as_ref() {
+            Some(root) => gui::hit_test_full(root, x, y),
+            None => None,
+        };
+        let Some(hit) = hit else {
+            return Ok(None);
+        };
+        let class = self
+            .object_class(hit.view)
+            .unwrap_or("Landroid/view/View;")
+            .to_string();
+        // Focus: clicking an EditText focuses it (typing target);
+        // clicking elsewhere clears focus, like Android touch mode.
+        let is_edit = class.contains("EditText") || class.contains("AutoComplete");
+        self.focused_view = if is_edit { hit.view } else { 0 };
+        if let Some(root) = self.content_view.as_mut() {
+            fn set_focus(node: &mut gui::ViewNode, handle: u32) {
+                node.focused = handle != 0 && node.handle == handle;
+                for child in &mut node.children {
+                    set_focus(child, handle);
+                }
+            }
+            set_focus(root, self.focused_view);
+        }
+        if hit.on_click_listener != 0 {
+            self.call_instance(
+                hit.on_click_listener,
+                "onClick",
+                "(Landroid/view/View;)V",
+                &[hit.on_click_listener, hit.view],
+            )?;
+            self.log_framework(format!("click en {class} -> OnClickListener.onClick"));
+            return Ok(Some(format!("{class} onClick")));
+        }
+        if hit.item_position >= 0 && hit.on_item_click_listener != 0 {
+            // AdapterView.OnItemClickListener.onItemClick(parent, view, position, id)
+            let id = self
+                .adapter_item_id(hit.list, hit.item_position)
+                .unwrap_or(hit.item_position as i64);
+            self.call_instance(
+                hit.on_item_click_listener,
+                "onItemClick",
+                "(Landroid/widget/AdapterView;Landroid/view/View;IJ)V",
+                &[
+                    hit.on_item_click_listener,
+                    hit.list,
+                    hit.view,
+                    hit.item_position as u32,
+                    (id as u64 & 0xffff_ffff) as u32,
+                    ((id as u64) >> 32) as u32,
+                ],
+            )?;
+            self.log_framework(format!(
+                "click en fila {} -> OnItemClickListener.onItemClick",
+                hit.item_position
+            ));
+            return Ok(Some(format!("fila {} onItemClick", hit.item_position)));
+        }
+        if is_edit {
+            self.log_framework(format!("click en {class} -> foco de edición"));
+            return Ok(Some(format!("{class} foco")));
+        }
+        self.log_framework(format!("click en {class} sin OnClickListener"));
+        Ok(Some(format!("{class} sin listener")))
+    }
+
+    /// Type text into the focused EditText (host keyboard / --type).
+    /// Appends at the end (no selection model yet), updates the node
+    /// text the app reads via getText, and fires TextWatcher
+    /// callbacks the app registered. Returns the new text.
+    pub fn type_text(&mut self, text: &str) -> Result<Option<String>, VmError> {
+        if self.focused_view == 0 {
+            // Focus the first EditText in the tree, like tapping it.
+            fn first_edit(node: &gui::ViewNode) -> Option<u32> {
+                if (node.simple_name().contains("EditText") || node.simple_name().contains("AutoComplete")) && node.handle != 0 {
+                    return Some(node.handle);
+                }
+                node.children.iter().find_map(first_edit)
+            }
+            if let Some(handle) = self.content_view.as_ref().and_then(first_edit) {
+                self.focused_view = handle;
+                if let Some(root) = self.content_view.as_mut() {
+                    if let Some(node) = root.find_by_handle(handle) {
+                        node.focused = true;
+                    }
+                }
+            }
+        }
+        let handle = self.focused_view;
+        if handle == 0 {
+            return Ok(None);
+        }
+        let (old, new) = {
+            let Some(root) = self.content_view.as_mut() else {
+                return Ok(None);
+            };
+            let Some(node) = root.find_by_handle(handle) else {
+                return Ok(None);
+            };
+            let old = node.text.clone();
+            if text == "\u{8}" {
+                node.text.pop();
+            } else {
+                node.text.push_str(text);
+            }
+            (old, node.text.clone())
+        };
+        let th = self.alloc_string(&new);
+        self.set_obj_field(
+            handle,
+            "Landroid/widget/TextView;",
+            "mText",
+            "Ljava/lang/CharSequence;",
+            th,
+        );
+        self.log_framework(format!("teclear en EditText: {old:?} -> {new:?}"));
+        // TextWatcher callbacks registered via addTextChangedListener.
+        let watchers: Vec<u32> = self
+            .object(handle)
+            .map(|o| {
+                o.fields
+                    .iter()
+                    .filter(|(k, _)| k.1.starts_with("textwatcher:"))
+                    .map(|(_, v)| *v)
+                    .collect()
+            })
+            .unwrap_or_default();
+        for watcher in watchers {
+            if watcher == 0 {
+                continue;
+            }
+            let editable = self.alloc_object("Landroid/text/SpannableStringBuilder;")?;
+            let eth = self.alloc_string(&new);
+            self.set_obj_field(
+                editable,
+                "Landroid/text/SpannableStringBuilder;",
+                "mText",
+                "Ljava/lang/String;",
+                eth,
+            );
+            // beforeTextChanged(s, start, count, after) /
+            // onTextChanged(s, start, before, count) / afterTextChanged(s)
+            let _ = self.call_instance(
+                watcher,
+                "beforeTextChanged",
+                "(Ljava/lang/CharSequence;III)V",
+                &[watcher, th, old.chars().count() as u32, 0, text.chars().count() as u32],
+            );
+            let _ = self.call_instance(
+                watcher,
+                "onTextChanged",
+                "(Ljava/lang/CharSequence;III)V",
+                &[watcher, th, old.chars().count() as u32, 0, text.chars().count() as u32],
+            );
+            self.call_instance(
+                watcher,
+                "afterTextChanged",
+                "(Landroid/text/Editable;)V",
+                &[watcher, editable],
+            )?;
+        }
+        Ok(Some(new))
+    }
+
+    pub fn focused_view(&self) -> u32 {
+        self.focused_view
+    }
+
     pub fn output(&self) -> &str {
         &self.output
     }
@@ -989,11 +1463,32 @@ impl Vm {
                 "Ljava/lang/Cloneable;",
                 "Ljava/io/Serializable;",
             ],
+            "Landroid/content/res/XmlResourceParser;" => &[
+                "Lorg/xmlpull/v1/XmlPullParser;",
+                "Landroid/util/AttributeSet;",
+                "Ljava/io/Closeable;",
+            ],
+            "Landroid/content/res/Resources;" => &[],
             _ => &[],
         }
     }
 
     fn is_instance(&self, handle: u32, target: &str) -> bool {
+        // A java.lang.reflect.Proxy is an instance of every interface
+        // it was created with.
+        if let Some(ObjectKind::RustProxy { interfaces, .. }) =
+            self.object(handle).map(|o| &o.kind)
+        {
+            for iface_handle in interfaces {
+                if let Some(ObjectKind::ClassObject(desc)) =
+                    self.object(*iface_handle).map(|o| &o.kind)
+                {
+                    if desc == target {
+                        return true;
+                    }
+                }
+            }
+        }
         let mut queue: Vec<String> = self
             .object_class(handle)
             .map(|s| vec![s.to_string()])
@@ -1011,6 +1506,12 @@ impl Vm {
             }
             for iface in Self::declared_interfaces(&cname) {
                 queue.push((*iface).to_string());
+            }
+            // Interfaces declared by app classes in the DEX itself.
+            if let Some(def) = self.dex.classes.iter().find(|d| d.class_descriptor == cname) {
+                for iface in &def.interfaces {
+                    queue.push(iface.clone());
+                }
             }
         }
         false
@@ -1075,6 +1576,41 @@ impl Vm {
             }
         }
         Ok(())
+    }
+
+    /// Human-readable form of an exception object: class, detailMessage
+    /// and first stack frames when present. Host-side diagnostics only.
+    pub fn describe_exception(&self, handle: u32) -> String {
+        let class = self.object_class(handle).unwrap_or("<sin clase>").to_string();
+        let field = |obj: u32, class: &str, name: &str, ty: &str| -> u32 {
+            self.object(obj)
+                .and_then(|o| o.fields.get(&(class.to_string(), name.to_string(), ty.to_string())))
+                .copied()
+                .unwrap_or(0)
+        };
+        let msg_handle = field(handle, "Ljava/lang/Throwable;", "detailMessage", "Ljava/lang/String;");
+        let mut out = match self.string_value(msg_handle) {
+            Some(m) if !m.is_empty() => format!("{class}: {m}"),
+            _ => class,
+        };
+        let arr = field(handle, "Ljava/lang/Throwable;", "stackTrace", "Ljava/lang/Object;");
+        if let Some(n) = self.array_len(arr) {
+            for i in 0..n.min(8) {
+                let Ok(elem) = self.array_get_at(arr, i) else { break };
+                let elem = elem as u32;
+                let get = |name: &str| -> String {
+                    let h = field(elem, "Ljava/lang/StackTraceElement;", name, "Ljava/lang/String;");
+                    self.string_value(h).unwrap_or("?").to_string()
+                };
+                out.push_str(&format!(
+                    "\n    en {}.{}({})",
+                    get("declaringClass"),
+                    get("methodName"),
+                    get("fileName")
+                ));
+            }
+        }
+        out
     }
 
     /// Host-side instance field write (e.g. seeding fields before calling
@@ -1156,6 +1692,34 @@ impl Vm {
                 }
             }
         }
+        // java.lang.reflect.Proxy: interface methods route to the
+        // InvocationHandler, as on Android.
+        if is_virtual {
+            if let Some(receiver) = args.first().copied() {
+                let handler = match self.object(receiver).map(|o| &o.kind) {
+                    Some(ObjectKind::RustProxy { handler, .. }) => Some(*handler),
+                    _ => None,
+                };
+                if let Some(handler) = handler {
+                    if !matches!(mref.name.as_str(), "hashCode" | "equals" | "toString") {
+                        let method_obj =
+                            self.alloc_reflect_method(&mref.class_type, &mref.name, &sig, false);
+                        let params = &proto.parameters;
+                        let arr = self.alloc_array("[Ljava/lang/Object;", params.len())?;
+                        for (i, _) in params.iter().enumerate() {
+                            let value = args.get(1 + i).copied().unwrap_or(0);
+                            self.array_set(arr, i as i32, value as u64, pc)?;
+                        }
+                        return self.call_instance(
+                            handler,
+                            "invoke",
+                            "(Ljava/lang/Object;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;",
+                            &[handler, receiver, method_obj, arr],
+                        );
+                    }
+                }
+            }
+        }
         let found = receiver_class
             .as_deref()
             .and_then(|c| self.find_method_declaring(c, &mref.name, &sig))
@@ -1192,6 +1756,9 @@ impl Vm {
         pc: usize,
     ) -> Result<Outcome, VmError> {
         match method.kind.clone() {
+            MethodKind::Native(NativeFn::AndroidFrameworkFn) => {
+                self.native_android_framework_fn(args, sig, &method.name, pc)
+            }
             MethodKind::Native(NativeFn::PrintStreamPrintln) => {
                 self.native_print(args, true, pc)?;
                 Ok(Outcome::ReturnVoid)
@@ -1860,6 +2427,15 @@ impl Vm {
             }
             MethodKind::Native(NativeFn::StringBuilderIndexOf) => {
                 self.native_sb_index_of(args, pc)
+            }
+            MethodKind::Native(NativeFn::StringBuilderLastIndexOf) => {
+                self.native_sb_last_index_of(args, pc)
+            }
+            MethodKind::Native(NativeFn::StringBuilderReplace) => {
+                self.native_sb_replace(args, pc)
+            }
+            MethodKind::Native(NativeFn::StringBuilderCapacity) => {
+                self.native_sb_capacity(args, pc)
             }
             MethodKind::Native(NativeFn::StringHashCode) => self.native_string_hash_code(args, pc),
             MethodKind::Native(NativeFn::ArraysAsList) => self.native_arrays_as_list(args, pc),
@@ -5045,7 +5621,8 @@ impl Vm {
                         .cloned()
                         .ok_or(DexError::IndexOutOfBounds { what: "type", index: dec.v_b })?;
                     if !self.is_instance(h, &target) {
-let e = VmError::ClassCast(target);
+                        let actual = self.object_class(h).unwrap_or("?").to_string();
+                        let e = VmError::ClassCast(format!("{actual} no es {target}"));
                         if self.raise_at(&dex, code, &mut frame, pc, &e)? {
                             continue 'exec;
                         }

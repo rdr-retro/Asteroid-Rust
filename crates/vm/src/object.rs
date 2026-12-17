@@ -704,6 +704,7 @@ pub struct Object {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NativeFn {
+    AndroidFrameworkFn,
     PrintStreamPrint,
     PrintStreamPrintln,
     PrintStreamFormat,
@@ -1059,6 +1060,9 @@ pub enum NativeFn {
     StringBuilderEnsureCapacity,
     StringBuilderGetChars,
     StringBuilderIndexOf,
+    StringBuilderLastIndexOf,
+    StringBuilderReplace,
+    StringBuilderCapacity,
     StringHashCode,
     ArraysAsList,
     ArraysFill,
