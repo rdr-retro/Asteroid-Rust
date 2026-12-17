@@ -96,6 +96,13 @@ mod dropbox {
     pub const LIST: u32 = 3;
 }
 
+/// Transaction codes understood by the CommonTimeManagementService.
+mod common_time {
+    pub const GET_CURRENT_TIME: u32 = 1;
+    pub const SET_CURRENT_TIME: u32 = 2;
+    pub const GET_TIME_ZONE: u32 = 3;
+}
+
 /// The Android ActivityManagerService, a Binder-bound service that tracks
 /// running services and activities.
 #[derive(Debug, Default)]
@@ -647,6 +654,50 @@ impl Binder for DropBoxManagerService {
     }
 }
 
+/// The Android CommonTimeManagementService, a Binder-bound service that
+/// provides current time and timezone information.
+#[derive(Debug, Default)]
+pub struct CommonTimeManagementService {
+    current_time: i64,
+    time_zone: String,
+}
+
+impl CommonTimeManagementService {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register_with(self, sm: &mut ServiceManager) -> u32 {
+        sm.add_service("common_time", Box::new(self))
+    }
+}
+
+impl Binder for CommonTimeManagementService {
+    fn on_transact(
+        &self,
+        code: u32,
+        data: &[u8],
+        reply: &mut Vec<u8>,
+    ) -> Result<(), BinderError> {
+        match code {
+            common_time::GET_CURRENT_TIME => {
+                let _ = data;
+                reply.extend_from_slice(&self.current_time.to_le_bytes());
+            }
+            common_time::SET_CURRENT_TIME => {
+                let _ = data;
+                reply.extend_from_slice(b"OK");
+            }
+            common_time::GET_TIME_ZONE => {
+                let _ = data;
+                reply.extend_from_slice(self.time_zone.as_bytes());
+            }
+            _ => return Err(BinderError::TransactionFailed("unknown code".to_string())),
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1042,6 +1093,39 @@ mod tests {
             .transact(handle, dropbox::LIST, &[], &mut reply)
             .unwrap();
         assert_eq!(reply, &0u32.to_le_bytes());
+
+        let mut reply = Vec::new();
+        assert_eq!(
+            sm.driver().transact(handle, 999, &[], &mut reply),
+            Err(BinderError::TransactionFailed("unknown code".to_string()))
+        );
+    }
+
+    #[test]
+    fn common_time_registers_and_replies() {
+        let mut sm = ServiceManager::new();
+        let common_time = CommonTimeManagementService::new();
+        let handle = common_time.register_with(&mut sm);
+        assert!(sm.check_service("common_time").is_some());
+        assert_eq!(handle, sm.check_service("common_time").unwrap());
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, common_time::GET_CURRENT_TIME, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, &0i64.to_le_bytes());
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, common_time::SET_CURRENT_TIME, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"OK");
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, common_time::GET_TIME_ZONE, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"");
 
         let mut reply = Vec::new();
         assert_eq!(
