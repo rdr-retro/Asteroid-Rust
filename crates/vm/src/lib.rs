@@ -186,6 +186,8 @@ pub use object::*;
 
 mod android;
 pub mod gui;
+pub mod inflate;
+pub mod png;
 mod bootstrap;
 mod natives;
 mod thread;
@@ -236,6 +238,8 @@ struct TraceFrame {
 pub struct InstalledPackage {
     pub package: String,
     pub label: String,
+    /// Real launcher icon pixels decoded from the APK, if any.
+    pub icon: Option<gui::GuiImage>,
     /// Fully qualified LAUNCHER activity class, if any.
     pub launcher_activity: Option<String>,
     /// Fully qualified HOME activity class, if any.
@@ -253,6 +257,31 @@ pub(crate) struct PostedNotification {
     pub content_intent: u32,
     pub delete_intent: u32,
     pub flags: i32,
+}
+
+/// One cell of a real cursor row (SQLite / MatrixCursor / provider).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum CursorCell {
+    Null,
+    Int(i64),
+    Real(f64),
+    Text(String),
+    Blob(Vec<u8>),
+}
+
+/// Rows behind a Cursor object handle.
+#[derive(Debug, Clone)]
+pub(crate) struct CursorData {
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<CursorCell>>,
+    pub pos: i32,
+}
+
+/// Open SQLite database behind a SQLiteDatabase handle.
+#[cfg(feature = "sqlite")]
+pub(crate) struct DbHandle {
+    pub conn: rusqlite::Connection,
+    pub path: String,
 }
 
 pub struct Vm {
@@ -336,6 +365,21 @@ pub struct Vm {
     window_object: u32,
     /// Singleton LayoutInflater (AppCompat installs its factory here).
     layout_inflater_object: u32,
+    /// Real bitmap pixels behind Bitmap handles (Canvas raster).
+    bitmaps: HashMap<u32, gui::GuiImage>,
+    /// Canvas handle -> target Bitmap handle.
+    canvas_targets: HashMap<u32, u32>,
+    /// Cursor rows behind Cursor handles.
+    cursors: HashMap<u32, CursorData>,
+    /// Open SQLite databases behind SQLiteDatabase handles.
+    #[cfg(feature = "sqlite")]
+    databases: HashMap<u32, DbHandle>,
+    /// Directory scanned as external media storage (MediaStore).
+    media_dir: Option<std::path::PathBuf>,
+    /// Data directory for databases/preferences (persistent).
+    data_dir: Option<std::path::PathBuf>,
+    /// ContentValues entries behind ContentValues handles.
+    content_values: HashMap<u32, Vec<(String, CursorCell)>>,
 }
 
 impl std::fmt::Debug for Vm {
@@ -401,6 +445,14 @@ impl Vm {
             activity_depth: 0,
             window_object: 0,
             layout_inflater_object: 0,
+            bitmaps: HashMap::new(),
+            canvas_targets: HashMap::new(),
+            cursors: HashMap::new(),
+            #[cfg(feature = "sqlite")]
+            databases: HashMap::new(),
+            media_dir: None,
+            data_dir: None,
+            content_values: HashMap::new(),
         };
         for (k, v) in [
             ("line.separator", "\n"),
@@ -917,6 +969,15 @@ impl Vm {
         self.installed_packages.push(pkg);
     }
 
+    /// Directory treated as external storage for MediaStore scans.
+    pub fn set_media_dir(&mut self, dir: std::path::PathBuf) {
+        self.media_dir = Some(dir);
+    }
+    /// Persistent data directory (databases live under it).
+    pub fn set_data_dir(&mut self, dir: std::path::PathBuf) {
+        self.data_dir = Some(dir);
+    }
+
     /// Framework calls recorded while running app code, in order.
     pub fn framework_log(&self) -> &[String] {
         &self.framework_log
@@ -1096,6 +1157,39 @@ impl Vm {
             }
             None => Ok(Some("cortina: zona no clicable".into())),
         }
+    }
+
+    /// Scroll the deepest scrollable view (ListView/GridView/
+    /// ScrollView) at (x,y) by dy px (positive = content moves up,
+    /// like dragging up / wheel down). Clamped to content height.
+    pub fn scroll_at(&mut self, x: i32, y: i32, dy: i32) -> Option<String> {
+        fn find(node: &mut gui::ViewNode, x: i32, y: i32) -> Option<&mut gui::ViewNode> {
+            if node.visibility != 0 { return None; }
+            let (bx, by, bw, bh) = node.bounds;
+            if x < bx || y < by || x >= bx + bw || y >= by + bh { return None; }
+            let scrollable = matches!(node.simple_name(), "ListView" | "GridView" | "ExpandableListView" | "ScrollView" | "HorizontalScrollView");
+            let mut found_child = false;
+            for child in node.children.iter_mut().rev() {
+                if find(child, x, y).is_some() { found_child = true; break; }
+            }
+            if found_child {
+                // Re-find to return the reference (borrow checker).
+                for child in node.children.iter_mut().rev() {
+                    if let Some(n) = find(child, x, y) { return Some(n); }
+                }
+                return None;
+            }
+            if scrollable { return Some(node); }
+            None
+        }
+        let root = self.content_view.as_mut()?;
+        let node = find(root, x, y)?;
+        let max = (node.content_height - node.bounds.3).max(0);
+        let old = node.scroll_offset;
+        node.scroll_offset = (node.scroll_offset + dy).clamp(0, max);
+        let what = format!("{} scroll {} -> {} (max {})", node.simple_name(), old, node.scroll_offset, max);
+        self.log_framework(what.clone());
+        Some(what)
     }
 
     /// Dispatch a host mouse click at framebuffer coordinates to the

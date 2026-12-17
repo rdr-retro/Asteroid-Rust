@@ -250,6 +250,7 @@ fn register(vm: &mut Vm, apk: &Apk) {
     vm.install_package(InstalledPackage {
         package: apk.manifest.package.clone(),
         label,
+        icon: apk.icon_image(),
         launcher_activity: apk
             .manifest
             .launcher_activity()
@@ -276,13 +277,17 @@ fn boot() -> Result<Vm, String> {
         .unwrap_or_else(|| "Landroid/app/Application;".to_string());
     let package = apk.manifest.package.clone();
     let resources = ApkResources::from_apk(&apk);
+    let icon = apk.icon_image();
+    let launcher_activity = apk.manifest.launcher_activity().map(|a| apk.manifest.qualified(a));
+    let home_activity = apk.manifest.home_activity().map(|a| apk.manifest.qualified(a));
     let mut vm = Vm::new(apk.dex);
     vm.set_package_name(&package);
     vm.install_package(InstalledPackage {
         package: package.clone(),
         label: "Launcher".to_string(),
-        launcher_activity: apk.manifest.launcher_activity().map(|a| apk.manifest.qualified(a)),
-        home_activity: apk.manifest.home_activity().map(|a| apk.manifest.qualified(a)),
+        icon,
+        launcher_activity,
+        home_activity,
     });
     for (name, bytes) in [("Music", MUSIC_APK), ("notPipe", NOTPIPE_APK)] {
         match Apk::open(bytes) {

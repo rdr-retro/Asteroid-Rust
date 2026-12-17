@@ -33,6 +33,19 @@ impl ApkResources {
         zip_extract(&self.data, entry).ok()
     }
 
+    /// Decoded drawable image for a resource id, if it is an image.
+    pub fn drawable_image(&self, res_id: u32) -> Option<GuiImage> {
+        match self.drawable(res_id) {
+            Ok(Drawable::Image(img)) => Some(img),
+            Ok(Drawable::Color(color)) => {
+                let mut img = GuiImage::new(48, 48, color);
+                img.nine_patch = false;
+                Some(img)
+            }
+            Err(_) => None,
+        }
+    }
+
     fn resolve_value(&self, res_id: u32) -> Option<TypedValue> {
         self.arsc_bytes
             .as_deref()
@@ -70,6 +83,7 @@ impl ApkResources {
                 width: img.width,
                 height: img.height,
                 pixels: img.pixels,
+                nine_patch: path.ends_with(".9.png"),
             }));
         }
         if path.ends_with(".xml") {
@@ -80,6 +94,31 @@ impl ApkResources {
                 .map_err(|e| format!("drawable xml {path}: {e}"))?;
             if let Some(color) = shape_solid_color(&root, &pool, self) {
                 return Ok(Drawable::Color(color));
+            }
+            if root.name == "layer-list" {
+                // Composite every item in order onto one canvas.
+                let mut layers: Vec<GuiImage> = Vec::new();
+                for item in &root.children {
+                    if let Some(reference) = item.attr("drawable").and_then(|a| a.as_reference()) {
+                        if let Ok(Drawable::Image(img)) = self.drawable(reference) {
+                            layers.push(img);
+                        }
+                    }
+                }
+                if !layers.is_empty() {
+                    let w = layers.iter().map(|i| i.width).max().unwrap_or(0);
+                    let h = layers.iter().map(|i| i.height).max().unwrap_or(0);
+                    let mut canvas = GuiImage::new(w, h, 0);
+                    let mut fb = android2_vm::gui::Framebuffer {
+                        width: w, height: h,
+                        pixels: std::mem::take(&mut canvas.pixels),
+                    };
+                    for img in &layers {
+                        img.blit(&mut fb, (0, 0, w as i32, h as i32), 0, 0, w as i32, h as i32);
+                    }
+                    canvas.pixels = fb.pixels;
+                    return Ok(Drawable::Image(canvas));
+                }
             }
             // selector/level-list/transition/layer-list/inset: the
             // default item (no state_* attrs) or the first item,
@@ -199,6 +238,14 @@ impl ResourceProvider for ApkResources {
             .and_then(|bytes| res::resolve_bag_in(bytes, res_id))
             .map(|vals| vals.into_iter().map(|v| (v.data_type, v.data, v.string)).collect())
             .unwrap_or_default()
+    }
+
+    fn drawable_image(&self, res_id: u32) -> Option<GuiImage> {
+        ApkResources::drawable_image(self, res_id)
+    }
+
+    fn typed_value(&self, res_id: u32) -> Option<(u8, u32)> {
+        self.resolve_value(res_id).map(|v| (v.data_type, v.data))
     }
 
     fn xml_events(&self, res_id: u32) -> Vec<XmlEvent> {
@@ -554,7 +601,7 @@ fn framework_drawable(res_id: u32) -> Option<Drawable> {
             }
         }
     }
-    Some(Drawable::Image(GuiImage {
+    Some(Drawable::Image(GuiImage { nine_patch: false,
         width: size,
         height: size,
         pixels,

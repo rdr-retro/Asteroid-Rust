@@ -171,6 +171,7 @@ pub fn zip_extract(data: &[u8], entry: &ZipEntry) -> Result<Vec<u8>, ApkError> {
 pub struct ActivityInfo {
     pub name: String,
     pub label: Option<String>,
+    pub icon: Option<u32>,
     pub is_launcher: bool,
     pub intent_actions: Vec<String>,
     pub intent_categories: Vec<String>,
@@ -187,6 +188,8 @@ pub struct Manifest {
     pub permissions: Vec<String>,
     pub application_label: Option<String>,
     pub application_name: Option<String>,
+    /// android:icon resource id of <application>, if declared.
+    pub application_icon: Option<u32>,
     pub activities: Vec<ActivityInfo>,
 }
 
@@ -266,6 +269,7 @@ fn parse_manifest(root: &Element, pool: &StringPool) -> Result<Manifest, ApkErro
             "application" => {
                 m.application_label = attr_string(child, pool, "label");
                 m.application_name = attr_string(child, pool, "name");
+                m.application_icon = child.attr("icon").and_then(|a| a.as_reference());
                 for act in child.children_named("activity") {
                     let Some(name) = attr_string(act, pool, "name") else {
                         continue;
@@ -273,6 +277,7 @@ fn parse_manifest(root: &Element, pool: &StringPool) -> Result<Manifest, ApkErro
                     let mut info = ActivityInfo {
                         name,
                         label: attr_string(act, pool, "label"),
+                        icon: act.attr("icon").and_then(|a| a.as_reference()),
                         ..Default::default()
                     };
                     for filter in act.children_named("intent-filter") {
@@ -373,6 +378,18 @@ impl Apk {
         self.arsc_bytes
             .as_deref()
             .and_then(|bytes| res::resolve_string_in(bytes, res_id))
+    }
+
+    /// Real launcher icon pixels: application android:icon (or the
+    /// launcher activity's), resolved through resources.arsc and
+    /// decoded (PNG/nine-patch/XML drawable). None if undeclared or
+    /// undecodable; never invented art.
+    pub fn icon_image(&self) -> Option<android2_vm::gui::GuiImage> {
+        let res_id = self.manifest.application_icon
+            .or_else(|| self.manifest.launcher_activity().and_then(|a| a.icon))
+            .or_else(|| self.manifest.home_activity().and_then(|a| a.icon))?;
+        let resources = crate::layout::ApkResources::from_apk(self);
+        resources.drawable_image(res_id)
     }
 
     /// Is the launcher activity's class actually defined in classes.dex?

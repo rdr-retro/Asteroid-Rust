@@ -17,7 +17,7 @@ const HEIGHT: usize = 480;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(path) = args.first().cloned() else {
-        eprintln!("uso: apk-run <archivo.apk> [--screenshot out.png] [--window] [--click x,y] [--type texto] [--shade]");
+        eprintln!("uso: apk-run <archivo.apk> [--screenshot out.png] [--window] [--click x,y] [--type texto] [--shade] [--install apk] [--media-dir dir] [--data-dir dir] [--scroll x,y,dy]");
         std::process::exit(2);
     };
     let mut screenshot: Option<String> = None;
@@ -26,6 +26,9 @@ fn main() {
     let mut type_text: Option<String> = None;
     let mut shade = false;
     let mut install_paths: Vec<String> = Vec::new();
+    let mut media_dir: Option<String> = None;
+    let mut data_dir: Option<String> = None;
+    let mut scrolls: Vec<(i32, i32, i32)> = Vec::new();
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -39,6 +42,15 @@ fn main() {
             "--install" => {
                 if let Some(p) = args.get(i + 1) {
                     install_paths.push(p.clone());
+                }
+                i += 2;
+            }
+            "--media-dir" => { media_dir = args.get(i + 1).cloned(); i += 2; }
+            "--data-dir" => { data_dir = args.get(i + 1).cloned(); i += 2; }
+            "--scroll" => {
+                if let Some(spec) = args.get(i + 1) {
+                    let v: Vec<i32> = spec.split(',').filter_map(|t| t.trim().parse().ok()).collect();
+                    if v.len() == 3 { scrolls.push((v[0], v[1], v[2])); }
                 }
                 i += 2;
             }
@@ -114,6 +126,7 @@ fn main() {
     let self_installed = InstalledPackage {
         package: package.clone(),
         label: title.clone(),
+        icon: apk.icon_image(),
         launcher_activity: apk.manifest.launcher_activity().map(|a| apk.manifest.qualified(a)),
         home_activity: apk.manifest.home_activity().map(|a| apk.manifest.qualified(a)),
     };
@@ -138,6 +151,7 @@ fn main() {
         vm.install_package(InstalledPackage {
             package: apk.manifest.package.clone(),
             label,
+            icon: apk.icon_image(),
             launcher_activity: apk
                 .manifest
                 .launcher_activity()
@@ -158,6 +172,8 @@ fn main() {
             Err(e) => eprintln!("--install {path}: {e}"),
         }
     }
+    if let Some(dir) = &media_dir { vm.set_media_dir(std::path::PathBuf::from(dir)); }
+    if let Some(dir) = &data_dir { vm.set_data_dir(std::path::PathBuf::from(dir)); }
     vm.set_resource_provider(Box::new(resources));
     // Classic white Android 2 status bar (SystemUI of the port) is
     // always on top, like the original; HOME apps have no title
@@ -254,6 +270,16 @@ fn main() {
         }
         if let Err(e) = vm.refresh_adapters() {
             println!("refresh_adapters tras click bloqueado: {}", describe(&vm, &e));
+        }
+    }
+    for (sx, sy, dy) in scrolls {
+        let _ = vm.render_gui(WIDTH, HEIGHT);
+        match vm.scroll_at(sx, sy, dy) {
+            Some(what) => println!("scroll ({sx},{sy},{dy}): {what}"),
+            None => println!("scroll ({sx},{sy},{dy}): nada desplazable ahí"),
+        }
+        if let Err(e) = vm.refresh_adapters() {
+            println!("refresh_adapters tras scroll bloqueado: {}", describe(&vm, &e));
         }
     }
     if shade {

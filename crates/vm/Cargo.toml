@@ -5,8 +5,16 @@ edition = "2021"
 description = "Dalvik VM interpreter skeleton in Rust (Android 2.0 port)"
 license = "Apache-2.0"
 
+[features]
+default = ["sqlite"]
+# Real SQLite engine (bundled C amalgamation) for
+# android.database.sqlite + content providers. Optional so the
+# cancelled phone host can build without a C cross toolchain.
+sqlite = ["dep:rusqlite"]
+
 [dependencies]
 ab_glyph = "0.2"
+rusqlite = { version = "0.32", features = ["bundled"], optional = true }
 android2-dex = { path = "../dex" }
 android2-binder = { path = "../binder" }
 

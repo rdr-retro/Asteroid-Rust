@@ -1810,6 +1810,12 @@ impl Vm {
                     kind: MethodKind::Native(NativeFn::ByteArrayOutputStreamInit),
                 },
                 MethodInfo {
+                    name: "<init>".into(),
+                    access_flags: 0x0001,
+                    signature: "(I)V".into(),
+                    kind: MethodKind::Native(NativeFn::ByteArrayOutputStreamInit),
+                },
+                MethodInfo {
                     name: "write".into(),
                     access_flags: 0x0001,
                     signature: "([BII)V".into(),

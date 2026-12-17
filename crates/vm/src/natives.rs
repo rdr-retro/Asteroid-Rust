@@ -9731,6 +9731,14 @@ impl Vm {
                     activity_depth: 0,
                     window_object: 0,
                     layout_inflater_object: 0,
+                    bitmaps: self.bitmaps.clone(),
+                    canvas_targets: self.canvas_targets.clone(),
+                    cursors: self.cursors.clone(),
+                    #[cfg(feature = "sqlite")]
+                    databases: HashMap::new(),
+                    media_dir: self.media_dir.clone(),
+                    data_dir: self.data_dir.clone(),
+                    content_values: self.content_values.clone(),
                 };
                 vm_clone.thread_contexts.insert(thread_id, ThreadContext::new(thread_id));
                 

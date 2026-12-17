@@ -17,6 +17,68 @@ pub struct GuiImage {
     pub height: usize,
     /// ARGB pixels, row-major.
     pub pixels: Vec<u32>,
+    /// True for `.9.png`: the 1px border holds stretch marks and is
+    /// not drawn; content stretches in the marked segments.
+    pub nine_patch: bool,
+}
+
+impl GuiImage {
+    pub fn new(width: usize, height: usize, fill: u32) -> GuiImage {
+        GuiImage { width, height, pixels: vec![fill; width * height], nine_patch: false }
+    }
+    pub fn pixel(&self, x: usize, y: usize) -> u32 {
+        if x >= self.width || y >= self.height { 0 } else { self.pixels[y * self.width + x] }
+    }
+    /// Blit scaled into rect (x,y,w,h) of a framebuffer, alpha-blended,
+    /// clipped. Nine-patch borders are honoured segment by segment.
+    pub fn blit(&self, fb: &mut Framebuffer, clip: (i32,i32,i32,i32), x: i32, y: i32, w: i32, h: i32) {
+        if self.width == 0 || self.height == 0 || w <= 0 || h <= 0 { return; }
+        let axis_map = |dst_len: i32, src_len: usize, marks: &[bool]| -> Vec<usize> {
+            let mut out = Vec::with_capacity(dst_len.max(0) as usize);
+            if marks.is_empty() {
+                for d in 0..dst_len.max(0) {
+                    out.push(((d as usize) * src_len / dst_len.max(1) as usize).min(src_len - 1));
+                }
+                return out;
+            }
+            let fixed = marks.iter().filter(|m| !**m).count() as i32;
+            let stretch_src = marks.iter().filter(|m| **m).count() as i32;
+            let stretch_dst = (dst_len - fixed).max(0);
+            let mut sizes: Vec<i32> = marks.iter().map(|m| {
+                if *m { if stretch_src > 0 { stretch_dst / stretch_src } else { 0 } } else { 1 }
+            }).collect();
+            // Remainder goes to the last stretch segment (or last fixed).
+            let total: i32 = sizes.iter().sum();
+            if total != dst_len {
+                if let Some(i) = marks.iter().rposition(|m| *m).or_else(|| marks.len().checked_sub(1)) {
+                    sizes[i] = (sizes[i] + (dst_len - total)).max(0);
+                }
+            }
+            for (i, sz) in sizes.iter().enumerate() {
+                for _ in 0..*sz { out.push(i); }
+            }
+            out.truncate(dst_len.max(0) as usize);
+            while (out.len() as i32) < dst_len { out.push(src_len - 1); }
+            out
+        };
+        let (x_marks, y_marks): (Vec<bool>, Vec<bool>) = if self.nine_patch && self.width > 2 && self.height > 2 {
+            ((1..self.width-1).map(|i| self.pixel(i,0) >> 24 != 0).collect(),
+             (1..self.height-1).map(|i| self.pixel(0,i) >> 24 != 0).collect())
+        } else { (Vec::new(), Vec::new()) };
+        let (src_w, src_h, off) = if x_marks.is_empty() { (self.width, self.height, 0usize) } else { (self.width-2, self.height-2, 1usize) };
+        let x_map = axis_map(w, src_w, &x_marks);
+        let y_map = axis_map(h, src_h, &y_marks);
+        for py in 0..h {
+            let sy = off + y_map[py as usize].min(src_h-1);
+            for px in 0..w {
+                let sx = off + x_map[px as usize].min(src_w-1);
+                let (fx, fy) = (x+px, y+py);
+                if fx >= clip.0 && fy >= clip.1 && fx < clip.0+clip.2 && fy < clip.1+clip.3 {
+                    fb.blend_pixel(fx, fy, self.pixel(sx, sy));
+                }
+            }
+        }
+    }
 }
 
 /// One posted notification as the SystemUI of the port draws it.
@@ -134,6 +196,15 @@ pub struct ViewNode {
     pub relative_layout: bool,
     /// Computed bounds (x, y, w, h) after layout.
     pub bounds: (i32, i32, i32, i32),
+    /// Vertical scroll offset px (ListView/GridView/ScrollView).
+    pub scroll_offset: i32,
+    /// Total content height px after layout (for scroll clamping).
+    pub content_height: i32,
+    /// CellLayout cell coordinates (-1 = unset).
+    pub cell_x: i32,
+    pub cell_y: i32,
+    pub cell_span_x: i32,
+    pub cell_span_y: i32,
 }
 
 impl ViewNode {
@@ -173,6 +244,12 @@ impl ViewNode {
             tag: String::new(),
             relative_layout: false,
             bounds: (0, 0, 0, 0),
+            scroll_offset: 0,
+            content_height: 0,
+            cell_x: -1,
+            cell_y: -1,
+            cell_span_x: 1,
+            cell_span_y: 1,
         }
     }
 
@@ -210,6 +287,27 @@ impl ViewNode {
             return Some(self);
         }
         self.children.iter().find_map(|c| c.find_by_handle_ref(handle))
+    }
+
+    pub fn parent_handle_of(&self, handle: u32) -> Option<u32> {
+        for child in &self.children {
+            if child.handle == handle && handle != 0 {
+                return Some(self.handle);
+            }
+            if let Some(found) = child.parent_handle_of(handle) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    pub fn bring_child_to_front(&mut self, handle: u32) -> bool {
+        if let Some(pos) = self.children.iter().position(|c| c.handle == handle && handle != 0) {
+            let child = self.children.remove(pos);
+            self.children.push(child);
+            return true;
+        }
+        self.children.iter_mut().any(|c| c.bring_child_to_front(handle))
     }
 
     pub fn collect_warnings(&self, out: &mut Vec<String>) {
@@ -267,6 +365,16 @@ pub trait ResourceProvider: Send {
     /// Bag/array resource values: (data_type, data, string).
     fn array_values(&self, _res_id: u32) -> Vec<(u8, u32, Option<String>)> {
         Vec::new()
+    }
+    /// Decoded drawable image for a resource id (PNG/nine-patch/XML
+    /// selector resolved), for Resources.getDrawable / BitmapFactory.
+    fn drawable_image(&self, _res_id: u32) -> Option<GuiImage> {
+        None
+    }
+    /// Raw typed value (data_type, data) from resources.arsc for
+    /// dimension/color/integer/bool/float resources.
+    fn typed_value(&self, _res_id: u32) -> Option<(u8, u32)> {
+        None
     }
 }
 
@@ -538,6 +646,24 @@ fn draw_text(
     }
 }
 
+/// Draw text into a GuiImage (Canvas.drawText on a Bitmap).
+/// `y` is the baseline, as in Android Canvas.
+pub fn draw_text_on_image(img: &mut GuiImage, x: i32, baseline_y: i32, text: &str, size: f32, bold: bool, color: u32) {
+    let mut fb = Framebuffer { width: img.width, height: img.height, pixels: std::mem::take(&mut img.pixels) };
+    let clip = (0, 0, img.width as i32, img.height as i32);
+    // draw_text positions by line-box top; convert baseline -> top.
+    let top = baseline_y - (line_height(size) as f32 * 0.8) as i32;
+    draw_text(&mut fb, clip, x, top, text, size, bold, color);
+    img.pixels = fb.pixels;
+}
+
+/// Fill a rect of a GuiImage (Canvas.drawRect/drawColor).
+pub fn fill_image_rect(img: &mut GuiImage, x: i32, y: i32, w: i32, h: i32, color: u32) {
+    let mut fb = Framebuffer { width: img.width, height: img.height, pixels: std::mem::take(&mut img.pixels) };
+    fb.fill_rect(x, y, w, h, color);
+    img.pixels = fb.pixels;
+}
+
 // ---- Measure / layout ----
 
 fn is_container(node: &ViewNode) -> bool {
@@ -561,7 +687,7 @@ fn measure(node: &ViewNode, avail_w: i32, avail_h: i32) -> (i32, i32) {
     let inner_w = (avail_w - pad_w).max(0);
     let name = node.simple_name();
     let (mut w, mut h) = match name {
-        "TextView" | "Button" | "CheckBox" | "RadioButton" | "ToggleButton" => {
+        "TextView" | "Button" | "CheckBox" | "RadioButton" | "ToggleButton" | "BubbleTextView" => {
             let text = if node.text.is_empty() { &node.hint } else { &node.text };
             let lines = wrap_text(text, inner_w.max(1), node.text_size_sp, node.bold);
             let tw = lines
@@ -673,11 +799,36 @@ pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
         raw_name
     };
     let orientation_vertical = node.orientation_vertical && node.simple_name() != "TabWidget";
-    if name == "ListView" || name == "ExpandableListView" {
-        // Rows stack vertically, full width; rows past the bottom
-        // keep their bounds (clipped at draw), like a real list
-        // without scrolling yet.
-        let mut cy = iy;
+    if name == "Workspace" {
+        // Home screens side by side; the middle screen is current
+        // by default (Launcher2 default), others off-screen.
+        let count = node.children.len() as i32;
+        let current = if count > 0 { count / 2 } else { 0 };
+        for (i, child) in node.children.iter_mut().enumerate() {
+            if child.visibility == 8 { child.bounds = (ix, iy, 0, 0); continue; }
+            layout(child, ix + (i as i32 - current) * iw, iy, iw, ih);
+        }
+    } else if name == "CellLayout" {
+        // 4x4 home-screen grid (Android 2 phone default).
+        let cols = 4; let rows = 4;
+        let cell_w = (iw / cols).max(1);
+        let cell_h = (ih / rows).max(1);
+        let mut auto = 0i32;
+        for child in &mut node.children {
+            if child.visibility == 8 { child.bounds = (ix, iy, 0, 0); continue; }
+            let (cx, cy) = if child.cell_x >= 0 && child.cell_y >= 0 {
+                (child.cell_x, child.cell_y)
+            } else {
+                let v = (auto % cols, auto / cols); auto += 1; v
+            };
+            let span_x = child.cell_span_x.max(1);
+            let span_y = child.cell_span_y.max(1);
+            layout(child, ix + cx * cell_w, iy + cy * cell_h, cell_w * span_x, cell_h * span_y);
+        }
+    } else if name == "ListView" || name == "ExpandableListView" {
+        // Rows stack vertically, full width, shifted by the scroll
+        // offset; clipped at draw to the list bounds.
+        let mut cy = iy - node.scroll_offset;
         for child in &mut node.children {
             if child.visibility == 8 {
                 child.bounds = (ix, cy, 0, 0);
@@ -688,10 +839,11 @@ pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
             layout(child, ix + child.margin[0], cy + child.margin[1], iw - child.margin[0] - child.margin[2], ch);
             cy += ch + child.margin[1] + child.margin[3] + 1; // divider
         }
+        node.content_height = cy - (iy - node.scroll_offset);
     } else if name == "GridView" {
         let cols = if node.num_columns > 0 { node.num_columns } else { 2 };
         let cell_w = (iw / cols).max(1);
-        let mut cy = iy;
+        let mut cy = iy - node.scroll_offset;
         let mut idx = 0i32;
         let mut row_h = 0;
         for child in &mut node.children {
@@ -709,6 +861,7 @@ pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
             layout(child, ix + (idx % cols) * cell_w, cy, cell_w, ch);
             idx += 1;
         }
+        node.content_height = cy + row_h - (iy - node.scroll_offset);
     } else if name == "LinearLayout" && orientation_vertical {
         // First pass: non-weighted heights; leftover goes to weights.
         let total_weight: f32 = node
@@ -961,6 +1114,8 @@ pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
         }
     } else {
         // Frame/Scroll/List: stack at top-left with gravity.
+        let scroll_off = node.scroll_offset;
+        let mut content_h = 0;
         for child in &mut node.children {
             if child.visibility == 8 {
                 child.bounds = (ix, iy, 0, 0);
@@ -969,6 +1124,10 @@ pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
             let (cw, ch) = child_size(child, iw, ih);
             let mut cx = ix + child.margin[0];
             let mut cy = iy + child.margin[1];
+            if name == "ScrollView" || name == "HorizontalScrollView" {
+                cy -= scroll_off;
+                content_h = ch + child.margin[1] + child.margin[3];
+            }
             // FrameLayout semantics: child layout_gravity only,
             // default top-left (container gravity does not center).
             let grav = child.layout_gravity;
@@ -984,6 +1143,7 @@ pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
             }
             layout(child, cx, cy, cw, ch);
         }
+        if content_h > 0 { node.content_height = content_h; }
     }
 }
 
@@ -1010,17 +1170,7 @@ fn draw_image(fb: &mut Framebuffer, clip: (i32, i32, i32, i32), img: &GuiImage, 
         let dh = ((img.height as f32 * scale) as i32).max(1);
         (dw, dh, x + (w - dw) / 2, y + (h - dh) / 2)
     };
-    for py in 0..dh {
-        let sy = (py as usize * img.height) / dh.max(1) as usize;
-        for px in 0..dw {
-            let sx = (px as usize * img.width) / dw.max(1) as usize;
-            let p = img.pixels[sy.min(img.height - 1) * img.width + sx.min(img.width - 1)];
-            let (fx, fy) = (dx + px, dy + py);
-            if fx >= clip.0 && fy >= clip.1 && fx < clip.0 + clip.2 && fy < clip.1 + clip.3 {
-                fb.blend_pixel(fx, fy, p);
-            }
-        }
-    }
+    img.blit(fb, clip, dx, dy, dw, dh);
 }
 
 fn border(fb: &mut Framebuffer, x: i32, y: i32, w: i32, h: i32, color: u32) {
@@ -1046,7 +1196,7 @@ fn draw_node(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i32)) 
     if let Some(img) = &node.background_image {
         draw_image(fb, clip, img, x, y, w, h, true);
     }
-    if name != "ImageView" && name != "ImageButton" {
+    if name != "ImageView" && name != "ImageButton" && name != "BubbleTextView" {
         if let Some(img) = &node.src_image {
             draw_image(fb, clip, img, x, y, w, h, false);
         }
@@ -1058,10 +1208,15 @@ fn draw_node(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i32)) 
         (clip.1 + clip.3).min(y + h) - clip.1.max(y),
     );
     match name {
-        "TextView" | "Button" | "CheckBox" | "RadioButton" | "ToggleButton" => {
-            if name != "TextView" && node.background.is_none() && node.background_image.is_none() {
+        "TextView" | "Button" | "CheckBox" | "RadioButton" | "ToggleButton" | "BubbleTextView" => {
+            if name != "TextView" && name != "BubbleTextView" && node.background.is_none() && node.background_image.is_none() {
                 fb.fill_rect(x, y, w, h, COLOR_BUTTON_BG);
                 border(fb, x, y, w, h, COLOR_BUTTON_BORDER);
+            }
+            if let Some(img) = &node.src_image {
+                // Compound drawable on top (home-screen icon + label).
+                let icon_h = (h - 22).max(24).min(64);
+                draw_image(fb, inner_clip, img, x, y + 2, w, icon_h, false);
             }
             let showing_hint = node.text.is_empty() && !node.hint.is_empty();
             let text = if showing_hint { &node.hint } else { &node.text };
@@ -1074,7 +1229,9 @@ fn draw_node(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i32)) 
             let lines = wrap_text(text, avail_w, node.text_size_sp, node.bold);
             let total_h = lines.len() as i32 * line_height(node.text_size_sp);
             let mut ty = y + node.padding[1];
-            if node.gravity & 0x70 == 0x10 || name != "TextView" {
+            if node.src_image.is_some() {
+                ty = y + h - total_h - 2;
+            } else if node.gravity & 0x70 == 0x10 || name != "TextView" {
                 ty = y + ((h - total_h) / 2).max(0);
             }
             for line in &lines {

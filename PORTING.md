@@ -477,3 +477,49 @@ Hecho:
   zipalign -c -p OK; aapt2 badging OK. Boot del Launcher
   reproducido en host con apk-run (ciclo completo, captura OK,
   incluso con pila de 1 MB). Pendiente confirmar en el Xperia real.
+
+## Sesión 2026-12-17 (noche 7): UI y librerías (iconos, favoritos SQLite, MediaStore, scroll, ES)
+
+- Pedido de Raúl: continuar el port con hincapié en interfaz de
+  usuario y librerías. APK host cancelado por Raúl; no se tocó.
+- Canvas/Bitmap rasterizan de verdad: drawBitmap/drawDrawable con
+  blit escalado y alpha, nine-patch por segmentos, drawables XML
+  selector/layer-list/inset/bitmap básicos, Bitmap.compress PNG real,
+  createBitmap/createScaledBitmap/decodeByteArray PNG/extractAlpha/
+  sameAs reales. Iconos reales de apps en escritorio y all-apps
+  (PackageManager.loadIcon desde el APK instalado).
+- Favoritos/workspace del Launcher con SQLite real: librería
+  rusqlite 0.32 (bundled, feature `sqlite` por defecto en
+  android2-vm; android-app compila sin ella). ContentProvider de
+  favoritos query/insert/update/delete sobre launcher.db persistente
+  (--data-dir), siembra por defecto con las apps LAUNCHER instaladas
+  e icono PNG blob. Escritorio verificado con Music/notPipe/ES.
+- Arreglos genéricos que lo desbloquearon: addView mueve el subárbol
+  detached real (ES DrawerLayout), Intent.getComponent/toUri reales,
+  resolveActivity respeta componente/paquete, getLayoutParams
+  devuelve el objeto exacto o null, View.getBackground/getParent/
+  bringChildToFront, onAnimationStart/End de la vista,
+  getDimension/getColor/getInteger/getBoolean desde resources.arsc,
+  dimensión framework app_icon_size=48, ByteArrayOutputStream(int),
+  BitmapDrawable(Bitmap) guarda mBitmap.
+- Scroll de listas: ListView/GridView/ScrollView con scroll_offset,
+  content_height y clamp; apk-run --scroll x,y,dy y Vm::scroll_at.
+  Demostrado en Music con 30 WAV de prueba: scroll 0→200 (máx 1344).
+- MediaStore local: escanea la carpeta declarada (--media-dir),
+  audio real con título de fichero y tamaño real; artista/álbum
+  "<unknown>" y duración 0 declarados sin decodificador.
+  AsyncQueryHandler.startQuery y CursorAdapter.changeCursor reales;
+  Music lista 3 filas con 3 WAV de prueba.
+- ES File Explorer: pasa DrawerLayout (antes NPE), DecimalFormat,
+  UiModeManager, Color/ColorStateList, ViewAnimator y más superficie
+  genérica; dibuja pantalla parcial (título, Windows/Clipboard) y
+  bloquea después en onCreate con NullPointerException en
+  com.estrongs.android.ui.navigation.n.a. Sigue sin ciclo completo.
+- Capturas: android2-rust-launcher-escritorio-iconos.png,
+  android2-rust-allapps-iconos.png, android2-rust-music-mediastore.png
+  en files/ del objetivo.
+- Tests workspace: 221/222, 144 ignorados AOSP, flaky init en
+  paralelo (executor_restart_service; en serie 26/26).
+- Apps: dibujan con ciclo completo 3/4, enteras 0/4. ES parcial.
+- Siguiente hito: seguir ES desde su NPE, abrir apps entre paquetes
+  desde el Launcher, reproducción/metadatos en Music, widgets/fondo.
