@@ -35039,6 +35039,75 @@ impl Vm {
         }
     }
 
+    /// `java.util.Objects.requireNonNullElse(T, T)` — returns the first
+    /// argument when non-null, otherwise the second (NPE when both are null).
+    pub(super) fn native_objects_require_non_null_else_fn(
+        &mut self,
+        args: &[u32],
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let a = *args.first().unwrap_or(&0);
+        let b = *args.get(1).unwrap_or(&0);
+        if a != 0 {
+            Ok(Outcome::ReturnObject(a))
+        } else if b != 0 {
+            Ok(Outcome::ReturnObject(b))
+        } else {
+            Err(VmError::NullPointer { pc })
+        }
+    }
+
+    /// `java.util.Objects.checkIndex(int, int)` — returns the index when it
+    /// is in `[0, length)`, else throws `IndexOutOfBoundsException`.
+    pub(super) fn native_objects_check_index_fn(
+        &self,
+        args: &[u32],
+        _pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let index = args.first().copied().unwrap_or(0) as i32;
+        let length = args.get(1).copied().unwrap_or(0) as i32;
+        if index < 0 || index >= length {
+            return Err(VmError::IndexOutOfBounds(format!(
+                "index {index} out of bounds for length {length}"
+            )));
+        }
+        Ok(Outcome::ReturnInt(index))
+    }
+
+    /// `java.util.Objects.checkFromIndexSize(int, int, int)`.
+    pub(super) fn native_objects_check_from_index_size_fn(
+        &self,
+        args: &[u32],
+        _pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let from = args.first().copied().unwrap_or(0) as i64;
+        let size = args.get(1).copied().unwrap_or(0) as i64;
+        let length = args.get(2).copied().unwrap_or(0) as i64;
+        if from < 0 || size < 0 || from > length - size {
+            return Err(VmError::IndexOutOfBounds(format!(
+                "from {from} + size {size} out of bounds for length {length}"
+            )));
+        }
+        Ok(Outcome::ReturnInt(from as i32))
+    }
+
+    /// `java.util.Objects.checkFromToIndex(int, int, int)`.
+    pub(super) fn native_objects_check_from_to_index_fn(
+        &self,
+        args: &[u32],
+        _pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let from = args.first().copied().unwrap_or(0) as i64;
+        let to = args.get(1).copied().unwrap_or(0) as i64;
+        let length = args.get(2).copied().unwrap_or(0) as i64;
+        if from < 0 || to < from || to > length {
+            return Err(VmError::IndexOutOfBounds(format!(
+                "from {from} to {to} out of bounds for length {length}"
+            )));
+        }
+        Ok(Outcome::ReturnInt(from as i32))
+    }
+
     /// `java.util.Objects.isNull(Object)` — true when the handle is null (0).
     pub(super) fn native_objects_is_null_fn(
         &mut self,

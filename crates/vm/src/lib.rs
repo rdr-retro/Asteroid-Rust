@@ -2148,6 +2148,18 @@ impl Vm {
             MethodKind::Native(NativeFn::ObjectsToStringDefaultFn) => {
                 self.native_objects_to_string_default_fn(args, pc)
             }
+            MethodKind::Native(NativeFn::ObjectsRequireNonNullElseFn) => {
+                self.native_objects_require_non_null_else_fn(args, pc)
+            }
+            MethodKind::Native(NativeFn::ObjectsCheckIndexFn) => {
+                self.native_objects_check_index_fn(args, pc)
+            }
+            MethodKind::Native(NativeFn::ObjectsCheckFromIndexSizeFn) => {
+                self.native_objects_check_from_index_size_fn(args, pc)
+            }
+            MethodKind::Native(NativeFn::ObjectsCheckFromToIndexFn) => {
+                self.native_objects_check_from_to_index_fn(args, pc)
+            }
             MethodKind::Native(NativeFn::StringRepeat) => {
                 self.native_string_repeat(args, pc)
             }

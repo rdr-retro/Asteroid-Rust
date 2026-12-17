@@ -3401,6 +3401,10 @@ impl Vm {
                 native_method("hashCode", "(Ljava/lang/Object;)I", NativeFn::ObjectsHashCodeFn),
                 native_method("toString", "(Ljava/lang/Object;)Ljava/lang/String;", NativeFn::ObjectsToStringFn),
                 native_method("toString", "(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;", NativeFn::ObjectsToStringDefaultFn),
+                native_method("requireNonNullElse", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", NativeFn::ObjectsRequireNonNullElseFn),
+                native_method("checkIndex", "(II)I", NativeFn::ObjectsCheckIndexFn),
+                native_method("checkFromIndexSize", "(III)I", NativeFn::ObjectsCheckFromIndexSizeFn),
+                native_method("checkFromToIndex", "(III)I", NativeFn::ObjectsCheckFromToIndexFn),
             ],
         });
         self.classes.insert("Ljava/util/concurrent/CountDownLatch;".into(), ClassInfo {
