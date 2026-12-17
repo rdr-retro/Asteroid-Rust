@@ -3577,6 +3577,80 @@ impl Vm {
                 native_method("add", "(Ljava/lang/Object;)V", NativeFn::ListIteratorFn),
             ],
         });
+        self.classes.insert("Ljava/util/Collection;".into(), ClassInfo {
+            descriptor: "Ljava/util/Collection;".into(),
+            superclass: None,
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            methods: vec![
+                MethodInfo { name: "size".into(), access_flags: 0x0001, signature: "()I".into(), kind: MethodKind::Abstract },
+                MethodInfo { name: "isEmpty".into(), access_flags: 0x0001, signature: "()Z".into(), kind: MethodKind::Abstract },
+                MethodInfo { name: "contains".into(), access_flags: 0x0001, signature: "(Ljava/lang/Object;)Z".into(), kind: MethodKind::Abstract },
+                MethodInfo { name: "iterator".into(), access_flags: 0x0001, signature: "()Ljava/util/Iterator;".into(), kind: MethodKind::Abstract },
+                MethodInfo { name: "toArray".into(), access_flags: 0x0001, signature: "()[Ljava/lang/Object;".into(), kind: MethodKind::Abstract },
+                MethodInfo { name: "add".into(), access_flags: 0x0001, signature: "(Ljava/lang/Object;)Z".into(), kind: MethodKind::Abstract },
+                MethodInfo { name: "remove".into(), access_flags: 0x0001, signature: "(Ljava/lang/Object;)Z".into(), kind: MethodKind::Abstract },
+                MethodInfo { name: "containsAll".into(), access_flags: 0x0001, signature: "(Ljava/util/Collection;)Z".into(), kind: MethodKind::Abstract },
+                MethodInfo { name: "addAll".into(), access_flags: 0x0001, signature: "(Ljava/util/Collection;)Z".into(), kind: MethodKind::Abstract },
+                MethodInfo { name: "removeAll".into(), access_flags: 0x0001, signature: "(Ljava/util/Collection;)Z".into(), kind: MethodKind::Abstract },
+                MethodInfo { name: "retainAll".into(), access_flags: 0x0001, signature: "(Ljava/util/Collection;)Z".into(), kind: MethodKind::Abstract },
+                MethodInfo { name: "clear".into(), access_flags: 0x0001, signature: "()V".into(), kind: MethodKind::Abstract },
+            ],
+        });
+        self.classes.insert("Ljava/util/List;".into(), ClassInfo {
+            descriptor: "Ljava/util/List;".into(),
+            superclass: None,
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            methods: vec![
+                MethodInfo { name: "get".into(), access_flags: 0x0001, signature: "(I)Ljava/lang/Object;".into(), kind: MethodKind::Abstract },
+                MethodInfo { name: "set".into(), access_flags: 0x0001, signature: "(ILjava/lang/Object;)Ljava/lang/Object;".into(), kind: MethodKind::Abstract },
+                MethodInfo { name: "add".into(), access_flags: 0x0001, signature: "(ILjava/lang/Object;)V".into(), kind: MethodKind::Abstract },
+                MethodInfo { name: "remove".into(), access_flags: 0x0001, signature: "(I)Ljava/lang/Object;".into(), kind: MethodKind::Abstract },
+                MethodInfo { name: "indexOf".into(), access_flags: 0x0001, signature: "(Ljava/lang/Object;)I".into(), kind: MethodKind::Abstract },
+                MethodInfo { name: "lastIndexOf".into(), access_flags: 0x0001, signature: "(Ljava/lang/Object;)I".into(), kind: MethodKind::Abstract },
+                MethodInfo { name: "listIterator".into(), access_flags: 0x0001, signature: "()Ljava/util/ListIterator;".into(), kind: MethodKind::Abstract },
+                MethodInfo { name: "listIterator".into(), access_flags: 0x0001, signature: "(I)Ljava/util/ListIterator;".into(), kind: MethodKind::Abstract },
+                MethodInfo { name: "subList".into(), access_flags: 0x0001, signature: "(II)Ljava/util/List;".into(), kind: MethodKind::Abstract },
+            ],
+        });
+        self.classes.insert("Ljava/util/Set;".into(), ClassInfo {
+            descriptor: "Ljava/util/Set;".into(),
+            superclass: None,
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            methods: Vec::new(),
+        });
+        self.classes.insert("Ljava/util/Map;".into(), ClassInfo {
+            descriptor: "Ljava/util/Map;".into(),
+            superclass: None,
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            methods: vec![
+                MethodInfo { name: "size".into(), access_flags: 0x0001, signature: "()I".into(), kind: MethodKind::Abstract },
+                MethodInfo { name: "isEmpty".into(), access_flags: 0x0001, signature: "()Z".into(), kind: MethodKind::Abstract },
+                MethodInfo { name: "containsKey".into(), access_flags: 0x0001, signature: "(Ljava/lang/Object;)Z".into(), kind: MethodKind::Abstract },
+                MethodInfo { name: "containsValue".into(), access_flags: 0x0001, signature: "(Ljava/lang/Object;)Z".into(), kind: MethodKind::Abstract },
+                MethodInfo { name: "get".into(), access_flags: 0x0001, signature: "(Ljava/lang/Object;)Ljava/lang/Object;".into(), kind: MethodKind::Abstract },
+                MethodInfo { name: "put".into(), access_flags: 0x0001, signature: "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;".into(), kind: MethodKind::Abstract },
+                MethodInfo { name: "remove".into(), access_flags: 0x0001, signature: "(Ljava/lang/Object;)Ljava/lang/Object;".into(), kind: MethodKind::Abstract },
+                MethodInfo { name: "putAll".into(), access_flags: 0x0001, signature: "(Ljava/util/Map;)V".into(), kind: MethodKind::Abstract },
+                MethodInfo { name: "clear".into(), access_flags: 0x0001, signature: "()V".into(), kind: MethodKind::Abstract },
+                MethodInfo { name: "keySet".into(), access_flags: 0x0001, signature: "()Ljava/util/Set;".into(), kind: MethodKind::Abstract },
+                MethodInfo { name: "values".into(), access_flags: 0x0001, signature: "()Ljava/util/Collection;".into(), kind: MethodKind::Abstract },
+                MethodInfo { name: "entrySet".into(), access_flags: 0x0001, signature: "()Ljava/util/Set;".into(), kind: MethodKind::Abstract },
+            ],
+        });
+        self.classes.insert("Ljava/util/Comparator;".into(), ClassInfo {
+            descriptor: "Ljava/util/Comparator;".into(),
+            superclass: None,
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            methods: vec![
+                MethodInfo { name: "compare".into(), access_flags: 0x0001, signature: "(Ljava/lang/Object;Ljava/lang/Object;)I".into(), kind: MethodKind::Abstract },
+                MethodInfo { name: "equals".into(), access_flags: 0x0001, signature: "(Ljava/lang/Object;)Z".into(), kind: MethodKind::Abstract },
+            ],
+        });
         self.classes.insert("Ljava/util/HashMap$EntrySet;".into(), ClassInfo {
             descriptor: "Ljava/util/HashMap$EntrySet;".into(),
             superclass: Some("Ljava/lang/Object;".into()),
