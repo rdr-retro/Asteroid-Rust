@@ -1906,6 +1906,9 @@ impl Vm {
             MethodKind::Native(NativeFn::CharacterFn) => {
                 self.native_character_fn(args, &method.name, sig, pc)
             }
+            MethodKind::Native(NativeFn::OptionalFn) => {
+                self.native_optional_fn(args, &method.name, pc)
+            }
             MethodKind::Native(NativeFn::FileInit) => self.native_file_init(args, sig, pc),
             MethodKind::Native(NativeFn::FileFn) => {
                 self.native_file_fn(args, &method.name, pc)

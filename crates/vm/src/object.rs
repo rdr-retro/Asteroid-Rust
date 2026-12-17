@@ -1091,6 +1091,7 @@ pub enum NativeFn {
     CharInit,
     CharacterValueOf,
     CharacterFn,
+    OptionalFn,
     FileInit,
     FileFn,
     StringSplit,

@@ -14975,6 +14975,131 @@ impl Vm {
         }
     }
 
+    fn optional_value(&self, handle: u32, pc: usize) -> Result<u32, VmError> {
+        let key: FieldKey = (
+            "Ljava/util/Optional;".to_string(),
+            "value".to_string(),
+            "Ljava/lang/Object;".to_string(),
+        );
+        match self.object(handle).map(|o| o.fields.get(&key).copied()) {
+            Some(Some(v)) => Ok(v),
+            _ => Err(VmError::BadHandle { handle, pc }),
+        }
+    }
+
+    fn optional_make(&mut self, value: u32, pc: usize) -> Result<u32, VmError> {
+        let obj = self.alloc_object("Ljava/util/Optional;")?;
+        let field = android2_dex::FieldRef {
+            class_type: "Ljava/util/Optional;".into(),
+            field_type: "Ljava/lang/Object;".into(),
+            name: "value".into(),
+        };
+        let _ = self.set_instance_field(obj, &field, value, pc);
+        Ok(obj)
+    }
+
+    /// `java.util.Optional` — `of`/`ofNullable`/`empty` statics plus `get`,
+    /// `isPresent`/`isEmpty`, `orElse`, `equals`, `hashCode` and `toString`.
+    /// `get` on an empty optional raises `NoSuchElementException`.
+    pub(super) fn native_optional_fn(
+        &mut self,
+        args: &[u32],
+        name: &str,
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        match name {
+            "of" => {
+                let v = args.first().copied().unwrap_or(0);
+                if v == 0 {
+                    return Err(VmError::NullPointer { pc });
+                }
+                Ok(Outcome::ReturnObject(self.optional_make(v, pc)?))
+            }
+            "ofNullable" => {
+                let v = args.first().copied().unwrap_or(0);
+                Ok(Outcome::ReturnObject(self.optional_make(v, pc)?))
+            }
+            "empty" => Ok(Outcome::ReturnObject(self.optional_make(0, pc)?)),
+            "<init>" => {
+                let receiver = args.first().copied().unwrap_or(0);
+                let v = args.get(1).copied().unwrap_or(0);
+                let field = android2_dex::FieldRef {
+                    class_type: "Ljava/util/Optional;".into(),
+                    field_type: "Ljava/lang/Object;".into(),
+                    name: "value".into(),
+                };
+                let _ = self.set_instance_field(receiver, &field, v, pc);
+                Ok(Outcome::ReturnVoid)
+            }
+            "get" => {
+                let receiver = args.first().copied().unwrap_or(0);
+                let v = self.optional_value(receiver, pc)?;
+                if v == 0 {
+                    return Err(VmError::NoSuchElement);
+                }
+                Ok(Outcome::ReturnObject(v))
+            }
+            "isPresent" => {
+                let receiver = args.first().copied().unwrap_or(0);
+                let v = self.optional_value(receiver, pc)?;
+                Ok(Outcome::ReturnInt(if v == 0 { 0 } else { 1 }))
+            }
+            "isEmpty" => {
+                let receiver = args.first().copied().unwrap_or(0);
+                let v = self.optional_value(receiver, pc)?;
+                Ok(Outcome::ReturnInt(if v == 0 { 1 } else { 0 }))
+            }
+            "orElse" => {
+                let receiver = args.first().copied().unwrap_or(0);
+                let other = args.get(1).copied().unwrap_or(0);
+                let v = self.optional_value(receiver, pc)?;
+                Ok(Outcome::ReturnObject(if v == 0 { other } else { v }))
+            }
+            "equals" => {
+                let receiver = args.first().copied().unwrap_or(0);
+                let other = args.get(1).copied().unwrap_or(0);
+                let eq = if other != 0
+                    && self.object_class(other) == Some("Ljava/util/Optional;")
+                {
+                    let a = self.optional_value(receiver, pc).unwrap_or(0);
+                    let b = self.optional_value(other, pc).unwrap_or(0);
+                    a == b || (a != 0 && b != 0 && self.java_equals_of(a, b, pc))
+                } else {
+                    false
+                };
+                Ok(Outcome::ReturnInt(if eq { 1 } else { 0 }))
+            }
+            "hashCode" => {
+                let receiver = args.first().copied().unwrap_or(0);
+                let v = self.optional_value(receiver, pc)?;
+                Ok(Outcome::ReturnInt(if v == 0 {
+                    0
+                } else {
+                    self.java_hash_code_of(v, pc)
+                }))
+            }
+            "toString" => {
+                let receiver = args.first().copied().unwrap_or(0);
+                let v = self.optional_value(receiver, pc)?;
+                let text = if v == 0 {
+                    "Optional.empty".to_string()
+                } else if let Some(s) = self.string_value(v) {
+                    format!("Optional[{s}]")
+                } else {
+                    match self.call_instance(v, "toString", "()Ljava/lang/String;", &[v]) {
+                        Ok(Outcome::ReturnObject(h)) => format!(
+                            "Optional[{}]",
+                            self.string_value(h).unwrap_or("")
+                        ),
+                        _ => "Optional[null]".to_string(),
+                    }
+                };
+                Ok(Outcome::ReturnObject(self.alloc_string(&text)))
+            }
+            _ => Err(VmError::NoSuchMethod(format!("Optional.{name}"))),
+        }
+    }
+
     fn file_path_of(&self, handle: u32, pc: usize) -> Result<String, VmError> {
         match self.object(handle).map(|o| &o.kind) {
             Some(ObjectKind::RustFilePath(p)) => Ok(p.clone()),

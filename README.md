@@ -781,6 +781,10 @@ referents collectable),
   change) and calls `chown(2)`. Non-Linux hosts report mount as unsupported;
   unknown users/groups and missing paths are errors. (`cargo test -p android2-init`: 35 tests, including 5 privileged execution tests.)
 - [x] `android2-framework` (Phase 6): the 18 SystemServer services (`ActivityManagerService`, `PackageManagerService`, `WindowManagerService`, `PowerManagerService`, `TelephonyManagerService`, `LocationManagerService`, `AlarmManagerService`, `BluetoothManagerService`, `SensorService`, `VibratorService`, `StatusBarService`, `InputManagerService`, `DropBoxManagerService`, `CommonTimeManagementService`, `MountService`, `NetworkManagementService`, `UsbService`, `CameraService`), all stateful (`&mut self` Binder handlers; `AlarmManagerService` upserts and cancels pending alarms by u32 ID and answers `GET_PENDING`) and registered by `SystemServer` — 21 tests.
+- [x] `java.util.Optional`: `of`/`ofNullable`/`empty` statics, `get`
+  (throws `NoSuchElementException` when empty), `isPresent`/`isEmpty`,
+  `orElse`, `equals`/`hashCode`/`toString` — 5 tests in
+  `crates/vm/tests/optional.rs`.
 - [~] VM phase 3 rest: more libcore natives, larger object graphs
   (a 200k-element array is retained across `gc` through a static root; 1 test).
   **Invoke dispatch verified**: `invoke-super` calls the superclass

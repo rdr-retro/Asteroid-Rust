@@ -398,6 +398,37 @@ impl Vm {
                 native_method("getType", "(C)I", NativeFn::CharacterFn),
             ],
         });
+        self.classes.insert("Ljava/util/Optional;".into(), ClassInfo {
+            descriptor: "Ljava/util/Optional;".into(),
+            superclass: Some("Ljava/lang/Object;".into()),
+            static_fields: Vec::new(),
+            instance_fields: vec![FieldInfo {
+                name: "value".into(),
+                type_desc: "Ljava/lang/Object;".into(),
+                access_flags: 0x0012,
+            }],
+            methods: vec![
+                native_method("<init>", "(Ljava/lang/Object;)V", NativeFn::OptionalFn),
+                native_method("of", "(Ljava/lang/Object;)Ljava/util/Optional;", NativeFn::OptionalFn),
+                native_method(
+                    "ofNullable",
+                    "(Ljava/lang/Object;)Ljava/util/Optional;",
+                    NativeFn::OptionalFn,
+                ),
+                native_method("empty", "()Ljava/util/Optional;", NativeFn::OptionalFn),
+                native_method("get", "()Ljava/lang/Object;", NativeFn::OptionalFn),
+                native_method("isPresent", "()Z", NativeFn::OptionalFn),
+                native_method("isEmpty", "()Z", NativeFn::OptionalFn),
+                native_method(
+                    "orElse",
+                    "(Ljava/lang/Object;)Ljava/lang/Object;",
+                    NativeFn::OptionalFn,
+                ),
+                native_method("equals", "(Ljava/lang/Object;)Z", NativeFn::OptionalFn),
+                native_method("hashCode", "()I", NativeFn::OptionalFn),
+                native_method("toString", "()Ljava/lang/String;", NativeFn::OptionalFn),
+            ],
+        });
         for (fname, ftype, value) in [
             ("MIN_VALUE", "C", 0u32),
             ("MAX_VALUE", "C", 0xFFFF),
