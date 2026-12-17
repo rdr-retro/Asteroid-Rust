@@ -14693,6 +14693,38 @@ impl Vm {
                 };
                 Ok(Outcome::ReturnInt(v))
             }
+            ("highSurrogate", "(I)I") => {
+                let cp = args.first().copied().unwrap_or(0) as i32;
+                if !(0x10000..=0x10FFFF).contains(&cp) {
+                    return Err(VmError::IllegalArgument(format!(
+                        "highSurrogate: {} is not a valid supplementary code point",
+                        cp
+                    )));
+                }
+                Ok(Outcome::ReturnInt(0xD800 + ((cp - 0x10000) >> 10)))
+            }
+            ("lowSurrogate", "(I)I") => {
+                let cp = args.first().copied().unwrap_or(0) as i32;
+                if !(0x10000..=0x10FFFF).contains(&cp) {
+                    return Err(VmError::IllegalArgument(format!(
+                        "lowSurrogate: {} is not a valid supplementary code point",
+                        cp
+                    )));
+                }
+                Ok(Outcome::ReturnInt(0xDC00 + ((cp - 0x10000) & 0x3FF)))
+            }
+            ("isSurrogate", "(I)Z") => {
+                let c = args.first().copied().unwrap_or(0);
+                Ok(Outcome::ReturnInt(
+                    (matches!(c, 0xD800..=0xDBFF) || matches!(c, 0xDC00..=0xDFFF)) as i32,
+                ))
+            }
+            ("isSurrogatePair", "(II)Z") => {
+                let high = args.first().copied().unwrap_or(0);
+                let low = args.get(1).copied().unwrap_or(0);
+                let v = matches!(high, 0xD800..=0xDBFF) && matches!(low, 0xDC00..=0xDFFF);
+                Ok(Outcome::ReturnInt(v as i32))
+            }
             ("getType", "(C)I") => {
                 let c = as_char(args.first().copied().unwrap_or(0));
                 let decimal_radix = 10u32;

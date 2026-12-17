@@ -368,6 +368,10 @@ impl Vm {
                 native_method("digit", "(CI)I", NativeFn::CharacterFn),
                 native_method("forDigit", "(II)C", NativeFn::CharacterFn),
                 native_method("getNumericValue", "(C)I", NativeFn::CharacterFn),
+                native_method("highSurrogate", "(I)I", NativeFn::CharacterFn),
+                native_method("lowSurrogate", "(I)I", NativeFn::CharacterFn),
+                native_method("isSurrogate", "(I)Z", NativeFn::CharacterFn),
+                native_method("isSurrogatePair", "(II)Z", NativeFn::CharacterFn),
                 native_method("getType", "(C)I", NativeFn::CharacterFn),
             ],
         });

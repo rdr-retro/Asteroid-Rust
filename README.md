@@ -242,6 +242,8 @@ collects unreachable objects and clears weak references),
   (`cargo test -p android2-vm --test time`).
    bootstrap `HashSet` (dedup by value equality, sum hashCode),
   `java.lang.Character` boxing plus classification/conversion statics
+   (including `highSurrogate`/`lowSurrogate`/`isSurrogate`/
+   `isSurrogatePair`)
   with pre-populated constants, host-backed `java.io.File`
   (path queries, `mkdir`/`mkdirs`/`delete`, sorted `list()`),
   `String.split` backed by a Rust mini-regex engine (Pike VM:
