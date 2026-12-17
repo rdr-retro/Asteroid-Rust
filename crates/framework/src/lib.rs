@@ -386,11 +386,15 @@ impl Binder for LocationManagerService {
                 reply.extend_from_slice(self.last_location.as_bytes());
             }
             location::REQUEST_LOCATION_UPDATES => {
-                let _ = data;
+                let name = String::from_utf8_lossy(data)
+                    .trim_end_matches('\0')
+                    .to_string();
+                self.last_location = name;
                 reply.extend_from_slice(b"OK");
             }
             location::REMOVE_UPDATES => {
                 let _ = data;
+                self.last_location.clear();
                 reply.extend_from_slice(b"OK");
             }
             _ => return Err(BinderError::TransactionFailed("unknown code".to_string())),
@@ -531,7 +535,9 @@ impl Binder for SensorService {
 /// The Android VibratorService, a Binder-bound service that controls
 /// the device vibrator.
 #[derive(Debug, Default)]
-pub struct VibratorService {}
+pub struct VibratorService {
+    vibrating: bool,
+}
 
 impl VibratorService {
     pub fn new() -> Self {
@@ -553,10 +559,12 @@ impl Binder for VibratorService {
         match code {
             vibrator::VIBRATE => {
                 let _ = data;
+                self.vibrating = true;
                 reply.extend_from_slice(b"OK");
             }
             vibrator::CANCEL => {
                 let _ = data;
+                self.vibrating = false;
                 reply.extend_from_slice(b"OK");
             }
             vibrator::HAS_VIBRATOR => {
@@ -571,7 +579,10 @@ impl Binder for VibratorService {
 /// The Android StatusBarService, a Binder-bound service that controls
 /// the status bar (expand/collapse, show notifications).
 #[derive(Debug, Default)]
-pub struct StatusBarService {}
+pub struct StatusBarService {
+    expanded: bool,
+    notifications: Vec<String>,
+}
 
 impl StatusBarService {
     pub fn new() -> Self {
@@ -593,15 +604,21 @@ impl Binder for StatusBarService {
         match code {
             statusbar::EXPAND => {
                 let _ = data;
+                self.expanded = true;
                 reply.extend_from_slice(b"OK");
             }
             statusbar::COLLAPSE => {
                 let _ = data;
+                self.expanded = false;
                 reply.extend_from_slice(b"OK");
             }
             statusbar::SHOW_NOTIFICATION => {
-                let _ = data;
+                let name = String::from_utf8_lossy(data)
+                    .trim_end_matches('\0')
+                    .to_string();
+                self.notifications.push(name.clone());
                 reply.extend_from_slice(b"OK");
+                let _ = name;
             }
             _ => return Err(BinderError::TransactionFailed("unknown code".to_string())),
         }
@@ -640,8 +657,14 @@ impl Binder for InputManagerService {
                 reply.extend_from_slice(&count.to_le_bytes());
             }
             input::SET_INPUT_DEVICE_ENABLED => {
-                let _ = data;
+                let name = String::from_utf8_lossy(data)
+                    .trim_end_matches('\0')
+                    .to_string();
+                if !self.devices.iter().any(|d| d == &name) {
+                    self.devices.push(name.clone());
+                }
                 reply.extend_from_slice(b"OK");
+                let _ = name;
             }
             _ => return Err(BinderError::TransactionFailed("unknown code".to_string())),
         }
@@ -675,8 +698,12 @@ impl Binder for DropBoxManagerService {
     ) -> Result<(), BinderError> {
         match code {
             dropbox::ADD => {
-                let _ = data;
+                let name = String::from_utf8_lossy(data)
+                    .trim_end_matches('\0')
+                    .to_string();
+                self.entries.push(name.clone());
                 reply.extend_from_slice(b"OK");
+                let _ = name;
             }
             dropbox::GET => {
                 let _ = data;
@@ -723,7 +750,10 @@ impl Binder for CommonTimeManagementService {
                 reply.extend_from_slice(&self.current_time.to_le_bytes());
             }
             common_time::SET_CURRENT_TIME => {
-                let _ = data;
+                let mut buf = [0u8; 8];
+                let n = data.len().min(8);
+                buf[..n].copy_from_slice(&data[..n]);
+                self.current_time = i64::from_le_bytes(buf);
                 reply.extend_from_slice(b"OK");
             }
             common_time::GET_TIME_ZONE => {
@@ -762,11 +792,18 @@ impl Binder for MountService {
     ) -> Result<(), BinderError> {
         match code {
             mount::MOUNT => {
-                let _ = data;
+                let name = String::from_utf8_lossy(data)
+                    .trim_end_matches('\0')
+                    .to_string();
+                self.mounts.push(name.clone());
                 reply.extend_from_slice(b"OK");
+                let _ = name;
             }
             mount::UNMOUNT => {
-                let _ = data;
+                let name = String::from_utf8_lossy(data)
+                    .trim_end_matches('\0')
+                    .to_string();
+                self.mounts.retain(|m| m != &name);
                 reply.extend_from_slice(b"OK");
             }
             mount::GET_VOLUME_LIST => {
@@ -806,11 +843,18 @@ impl Binder for NetworkManagementService {
     ) -> Result<(), BinderError> {
         match code {
             network::START_INTERFACE => {
-                let _ = data;
+                let name = String::from_utf8_lossy(data)
+                    .trim_end_matches('\0')
+                    .to_string();
+                self.interfaces.push(name.clone());
                 reply.extend_from_slice(b"OK");
+                let _ = name;
             }
             network::STOP_INTERFACE => {
-                let _ = data;
+                let name = String::from_utf8_lossy(data)
+                    .trim_end_matches('\0')
+                    .to_string();
+                self.interfaces.retain(|i| i != &name);
                 reply.extend_from_slice(b"OK");
             }
             network::GET_INTERFACE_STATE => {
@@ -855,10 +899,12 @@ impl Binder for UsbService {
             }
             usb::CONNECT => {
                 let _ = data;
+                self.connected = true;
                 reply.extend_from_slice(b"OK");
             }
             usb::DISCONNECT => {
                 let _ = data;
+                self.connected = false;
                 reply.extend_from_slice(b"OK");
             }
             _ => return Err(BinderError::TransactionFailed("unknown code".to_string())),
@@ -897,10 +943,12 @@ impl Binder for CameraService {
             }
             camera::CONNECT => {
                 let _ = data;
+                self.camera_count = self.camera_count.saturating_add(1);
                 reply.extend_from_slice(b"OK");
             }
             camera::DISCONNECT => {
                 let _ = data;
+                self.camera_count = self.camera_count.saturating_sub(1);
                 reply.extend_from_slice(b"OK");
             }
             _ => return Err(BinderError::TransactionFailed("unknown code".to_string())),
@@ -1452,17 +1500,25 @@ mod tests {
             .unwrap();
         assert_eq!(reply, b"OK");
 
+        // After ADD, LIST returns 1.
         let mut reply = Vec::new();
         sm.driver()
-            .transact(handle, dropbox::GET, &[], &mut reply)
+            .transact(handle, dropbox::LIST, &[], &mut reply)
             .unwrap();
-        assert_eq!(reply, b"");
+        assert_eq!(reply, &1u32.to_le_bytes());
+
+        // ADD another entry; LIST returns 2.
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, dropbox::ADD, b"crash-2026-12-17\0", &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"OK");
 
         let mut reply = Vec::new();
         sm.driver()
             .transact(handle, dropbox::LIST, &[], &mut reply)
             .unwrap();
-        assert_eq!(reply, &0u32.to_le_bytes());
+        assert_eq!(reply, &2u32.to_le_bytes());
 
         let mut reply = Vec::new();
         assert_eq!(
