@@ -1367,6 +1367,9 @@ impl Vm {
             MethodKind::Native(NativeFn::StringSubstring) => {
                 self.native_string_substring(args, pc)
             }
+            MethodKind::Native(NativeFn::StringCodePointFn) => {
+                self.native_string_codepoint(args, &method.name, pc)
+            }
             MethodKind::Native(NativeFn::StringConcat) => self.native_string_concat(args, pc),
             MethodKind::Native(NativeFn::StringToString) => {
                 Ok(Outcome::ReturnObject(args.first().copied().unwrap_or(0)))
@@ -1610,6 +1613,9 @@ impl Vm {
             }
             MethodKind::Native(NativeFn::BooleanParseString) => {
                 self.native_boolean_parse_string(args, sig, pc)
+            }
+            MethodKind::Native(NativeFn::BooleanLogicalFn) => {
+                self.native_boolean_logical(args, &method.name, pc)
             }
             MethodKind::Native(NativeFn::BoxedEquals) => {
                 self.native_boxed_equals(args, pc)

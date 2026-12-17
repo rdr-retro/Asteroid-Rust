@@ -197,7 +197,7 @@ component by component in dependency order.
    `NumberFormatException` on bad input; `Boolean(String)` is
    case-insensitive `"true"`), value-based `equals`/`hashCode` on all
    seven wrappers (float/double via canonicalized `*ToBits` semantics:
-   NaN equals NaN, `+0.0 != -0.0`), `Boolean.parseBoolean`/`valueOf(String)`
+   NaN equals NaN, `+0.0 != -0.0`), `Boolean.parseBoolean`/`valueOf(String)``Boolean.logicalAnd`/`logicalOr`/`logicalXor`
    (null → false), and every wrapper declares its primitive `TYPE`
    Class object,
    `String.getBytes`, `String([B)`

@@ -18033,6 +18033,23 @@ impl Vm {
         }
     }
 
+    pub(super) fn native_boolean_logical(
+        &mut self,
+        args: &[u32],
+        name: &str,
+        _pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let a = args.first().copied().unwrap_or(0) != 0;
+        let b = args.get(1).copied().unwrap_or(0) != 0;
+        let v = match name {
+            "logicalAnd" => a && b,
+            "logicalOr" => a || b,
+            "logicalXor" => a ^ b,
+            _ => return Err(VmError::NoSuchMethod(format!("Boolean.{name}"))),
+        };
+        Ok(Outcome::ReturnInt(v as i32))
+    }
+
     pub(super) fn native_math_signum_ulp(
         &mut self,
         args: &[u32],
