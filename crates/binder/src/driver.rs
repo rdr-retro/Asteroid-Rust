@@ -49,6 +49,8 @@ pub struct BinderDriver {
     weak_handle_to_cookie: HashMap<u32, u32>,
     /// cookie -> watcher cookies that want death notification for this object
     death_watchers: HashMap<u32, Vec<u32>>,
+    /// handle -> strong reference count (acquired via BC_ACQUIRE)
+    strong_refs: HashMap<u32, u32>,
 }
 
 impl std::fmt::Debug for BinderDriver {
@@ -61,6 +63,7 @@ impl std::fmt::Debug for BinderDriver {
             .field("cookie_to_weak_handle", &self.cookie_to_weak_handle)
             .field("weak_handle_to_cookie", &self.weak_handle_to_cookie)
             .field("death_watchers", &self.death_watchers)
+            .field("strong_refs", &self.strong_refs)
             .finish()
     }
 }
@@ -81,6 +84,7 @@ impl BinderDriver {
             cookie_to_weak_handle: HashMap::new(),
             weak_handle_to_cookie: HashMap::new(),
             death_watchers: HashMap::new(),
+            strong_refs: HashMap::new(),
         }
     }
 
@@ -241,19 +245,57 @@ impl BinderDriver {
         cookie: u32,
     ) -> Result<Vec<u32>, BinderError> {
         let watchers = self.binder_died(cookie);
-            let mut notified = Vec::new();
-            for watcher_cookie in &watchers {
-                let handle = self
-                    .cookie_to_handle
-                    .get(watcher_cookie)
-                    .copied()
-                    .ok_or(BinderError::BadHandle)?;
-                let data = cookie.to_le_bytes().to_vec();
-                self.transact_oneway(handle, BR_DEAD_BINDER, &data)?;
-                notified.push(handle);
-            }
-            Ok(notified)
+        let mut notified = Vec::new();
+        for watcher_cookie in &watchers {
+            let handle = self
+                .cookie_to_handle
+                .get(watcher_cookie)
+                .copied()
+                .ok_or(BinderError::BadHandle)?;
+            let data = cookie.to_le_bytes().to_vec();
+            self.transact_oneway(handle, BR_DEAD_BINDER, &data)?;
+            notified.push(handle);
+        }
+        Ok(notified)
     }
+
+    /// Increment the strong reference count of an exported handle,
+    /// mirroring the kernel's `BC_ACQUIRE`. Returns `BadHandle` if the
+    /// handle is unknown.
+    pub fn acquire_handle(&mut self, handle: u32) -> Result<(), BinderError> {
+        if !self.handle_to_cookie.contains_key(&handle) {
+            return Err(BinderError::BadHandle);
+        }
+        *self.strong_refs.entry(handle).or_insert(0) += 1;
+        Ok(())
+    }
+
+    /// Decrement the strong reference count of an exported handle,
+    /// mirroring the kernel's `BC_RELEASE`. When the count reaches zero
+    /// the handle is dropped from the driver. Returns `BadHandle` if the
+    /// handle is unknown, or `DeadBinder` if the count is already zero.
+        pub fn release_handle(&mut self, handle: u32) -> Result<(), BinderError> {
+            if !self.handle_to_cookie.contains_key(&handle) {
+                return Err(BinderError::BadHandle);
+            }
+            let count = self
+                .strong_refs
+                .get(&handle)
+                .copied()
+                .unwrap_or(0);
+            if count == 0 {
+                return Err(BinderError::DeadBinder);
+            }
+            let new_count = count - 1;
+            if new_count == 0 {
+                self.strong_refs.remove(&handle);
+                self.handle_to_cookie.remove(&handle);
+                self.cookie_to_handle.retain(|_, &mut h| h != handle);
+            } else {
+                self.strong_refs.insert(handle, new_count);
+            }
+            Ok(())
+        }
 }
 
 /// A flat binder object describing a proxy reference to a remote object.
@@ -469,6 +511,46 @@ mod tests {
         assert_eq!(
             driver.deliver_death_notifications(999),
             Ok(vec![])
+        );
+    }
+
+    #[test]
+    fn acquire_release_handle_increments_and_decrements() {
+        let mut driver = BinderDriver::new();
+        let handle = driver.register_local(Box::new(Echo)); // handle 2
+        assert!(driver.acquire_handle(handle).is_ok());
+        assert!(driver.acquire_handle(handle).is_ok());
+        assert!(driver.release_handle(handle).is_ok());
+        assert!(driver.release_handle(handle).is_ok());
+    }
+
+    #[test]
+    fn release_handle_zero_count_is_dead_binder() {
+        let mut driver = BinderDriver::new();
+        let handle = driver.register_local(Box::new(Echo)); // handle 2
+        assert_eq!(driver.release_handle(handle), Err(BinderError::DeadBinder));
+    }
+
+    #[test]
+    fn release_handle_unknown_is_bad_handle() {
+        let mut driver = BinderDriver::new();
+        assert_eq!(driver.acquire_handle(999), Err(BinderError::BadHandle));
+        assert_eq!(driver.release_handle(999), Err(BinderError::BadHandle));
+    }
+
+    #[test]
+    fn release_handle_to_zero_drops_handle() {
+        let mut driver = BinderDriver::new();
+        let handle = driver.register_local(Box::new(Echo)); // handle 2
+        assert!(driver.acquire_handle(handle).is_ok());
+        assert!(driver.release_handle(handle).is_ok());
+        // handle was dropped from the driver; another release is BadHandle
+        assert_eq!(driver.release_handle(handle), Err(BinderError::BadHandle));
+        // handle no longer exported
+        let mut reply = Vec::new();
+        assert_eq!(
+            driver.transact(handle, 0, b"x", &mut reply),
+            Err(BinderError::BadHandle)
         );
     }
 }
