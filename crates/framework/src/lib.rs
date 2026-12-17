@@ -117,6 +117,13 @@ mod network {
     pub const GET_INTERFACE_STATE: u32 = 3;
 }
 
+/// Transaction codes understood by the UsbService.
+mod usb {
+    pub const GET_USB_STATE: u32 = 1;
+    pub const CONNECT: u32 = 2;
+    pub const DISCONNECT: u32 = 3;
+}
+
 /// The Android ActivityManagerService, a Binder-bound service that tracks
 /// running services and activities.
 #[derive(Debug, Default)]
@@ -800,6 +807,49 @@ impl Binder for NetworkManagementService {
     }
 }
 
+/// The Android UsbService, a Binder-bound service that manages USB state.
+#[derive(Debug, Default)]
+pub struct UsbService {
+    connected: bool,
+}
+
+impl UsbService {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register_with(self, sm: &mut ServiceManager) -> u32 {
+        sm.add_service("usb", Box::new(self))
+    }
+}
+
+impl Binder for UsbService {
+    fn on_transact(
+        &self,
+        code: u32,
+        data: &[u8],
+        reply: &mut Vec<u8>,
+    ) -> Result<(), BinderError> {
+        match code {
+            usb::GET_USB_STATE => {
+                let _ = data;
+                let state: &[u8] = if self.connected { b"connected" } else { b"disconnected" };
+                reply.extend_from_slice(state);
+            }
+            usb::CONNECT => {
+                let _ = data;
+                reply.extend_from_slice(b"OK");
+            }
+            usb::DISCONNECT => {
+                let _ = data;
+                reply.extend_from_slice(b"OK");
+            }
+            _ => return Err(BinderError::TransactionFailed("unknown code".to_string())),
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1294,6 +1344,39 @@ mod tests {
             .transact(handle, network::GET_INTERFACE_STATE, &[], &mut reply)
             .unwrap();
         assert_eq!(reply, &0u32.to_le_bytes());
+
+        let mut reply = Vec::new();
+        assert_eq!(
+            sm.driver().transact(handle, 999, &[], &mut reply),
+            Err(BinderError::TransactionFailed("unknown code".to_string()))
+        );
+    }
+
+    #[test]
+    fn usb_registers_and_replies() {
+        let mut sm = ServiceManager::new();
+        let usb = UsbService::new();
+        let handle = usb.register_with(&mut sm);
+        assert!(sm.check_service("usb").is_some());
+        assert_eq!(handle, sm.check_service("usb").unwrap());
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, usb::GET_USB_STATE, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"disconnected");
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, usb::CONNECT, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"OK");
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, usb::DISCONNECT, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"OK");
 
         let mut reply = Vec::new();
         assert_eq!(
