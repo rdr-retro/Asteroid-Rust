@@ -110,6 +110,13 @@ mod mount {
     pub const GET_VOLUME_LIST: u32 = 3;
 }
 
+/// Transaction codes understood by the NetworkManagementService.
+mod network {
+    pub const START_INTERFACE: u32 = 1;
+    pub const STOP_INTERFACE: u32 = 2;
+    pub const GET_INTERFACE_STATE: u32 = 3;
+}
+
 /// The Android ActivityManagerService, a Binder-bound service that tracks
 /// running services and activities.
 #[derive(Debug, Default)]
@@ -749,6 +756,50 @@ impl Binder for MountService {
     }
 }
 
+/// The Android NetworkManagementService, a Binder-bound service that controls
+/// network interfaces.
+#[derive(Debug, Default)]
+pub struct NetworkManagementService {
+    interfaces: Vec<String>,
+}
+
+impl NetworkManagementService {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register_with(self, sm: &mut ServiceManager) -> u32 {
+        sm.add_service("netmgr", Box::new(self))
+    }
+}
+
+impl Binder for NetworkManagementService {
+    fn on_transact(
+        &self,
+        code: u32,
+        data: &[u8],
+        reply: &mut Vec<u8>,
+    ) -> Result<(), BinderError> {
+        match code {
+            network::START_INTERFACE => {
+                let _ = data;
+                reply.extend_from_slice(b"OK");
+            }
+            network::STOP_INTERFACE => {
+                let _ = data;
+                reply.extend_from_slice(b"OK");
+            }
+            network::GET_INTERFACE_STATE => {
+                let _ = data;
+                let count = self.interfaces.len() as u32;
+                reply.extend_from_slice(&count.to_le_bytes());
+            }
+            _ => return Err(BinderError::TransactionFailed("unknown code".to_string())),
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1208,6 +1259,39 @@ mod tests {
         let mut reply = Vec::new();
         sm.driver()
             .transact(handle, mount::GET_VOLUME_LIST, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, &0u32.to_le_bytes());
+
+        let mut reply = Vec::new();
+        assert_eq!(
+            sm.driver().transact(handle, 999, &[], &mut reply),
+            Err(BinderError::TransactionFailed("unknown code".to_string()))
+        );
+    }
+
+    #[test]
+    fn network_registers_and_replies() {
+        let mut sm = ServiceManager::new();
+        let netmgr = NetworkManagementService::new();
+        let handle = netmgr.register_with(&mut sm);
+        assert!(sm.check_service("netmgr").is_some());
+        assert_eq!(handle, sm.check_service("netmgr").unwrap());
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, network::START_INTERFACE, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"OK");
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, network::STOP_INTERFACE, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"OK");
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, network::GET_INTERFACE_STATE, &[], &mut reply)
             .unwrap();
         assert_eq!(reply, &0u32.to_le_bytes());
 
