@@ -6,6 +6,7 @@
 //! each followed by indented commands (`export`, `setprop`, `symlink`,
 //! `mkdir`, `mount`, `write`, `chown`, `chmod`, `copy`, …).
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -46,6 +47,10 @@ pub enum Command {
     Chown { path: String, uid: String, gid: String },
     Chmod { path: String, mode: u32 },
     Copy { src: String, dst: String },
+    /// Start a previously defined service (`start <name>`).
+    Start { name: String },
+    /// Fire an init action (`trigger <trigger>`).
+    Trigger { trigger: String },
     /// Any command not (yet) modelled explicitly.
     Other { verb: String, args: Vec<String> },
 }
@@ -245,6 +250,18 @@ fn parse_command(line_no: usize, line: &str) -> Result<Command, ParseError> {
                 dst: args[1].to_string(),
             }
         }
+        "start" => {
+            need!(1, "start");
+            Command::Start {
+                name: args[0].to_string(),
+            }
+        }
+        "trigger" => {
+            need!(1, "trigger");
+            Command::Trigger {
+                trigger: args[0].to_string(),
+            }
+        }
         _ => Command::Other {
             verb: verb.to_string(),
             args: args.iter().map(|s| s.to_string()).collect(),
@@ -269,6 +286,8 @@ pub struct Init {
     pub root: PathBuf,
     pub env: std::collections::HashMap<String, String>,
     pub props: std::collections::HashMap<String, String>,
+    /// Services started via `start <name>`.
+    pub started: HashSet<String>,
     /// Log of executed commands (for testing).
     pub log: Vec<String>,
 }
@@ -280,6 +299,7 @@ impl Init {
             root: root.into(),
             env: std::collections::HashMap::new(),
             props: std::collections::HashMap::new(),
+            started: HashSet::new(),
             log: Vec::new(),
         }
     }
@@ -404,6 +424,17 @@ impl Init {
                 }
                 fs::copy(&s, &d).map_err(|e| ExecError::Io(e.to_string()))?;
                 self.log.push(format!("copy {} -> {}", src, dst));
+            }
+            Command::Start { name } => {
+                if !self.rc.services.iter().any(|s| s.name == *name) {
+                    return Err(ExecError::ServiceNotFound(name.clone()));
+                }
+                self.started.insert(name.clone());
+                self.log.push(format!("start {}", name));
+            }
+            Command::Trigger { trigger } => {
+                self.run_action(trigger)?;
+                self.log.push(format!("trigger {}", trigger));
             }
             Command::Other { verb, args } => {
                 self.log.push(format!("{} {}", verb, args.join(" ")));
@@ -613,6 +644,61 @@ on boot
         assert_eq!(
             init.run_service("nosuch"),
             Err(ExecError::ServiceNotFound("nosuch".to_string()))
+        );
+    }
+
+    #[test]
+    fn executor_start_service() {
+        let rc = InitRc::parse(
+            "service adbd /sbin/adbd\n",
+        )
+        .unwrap();
+        let root = temp_root("start");
+        let mut init = Init::new(rc, &root);
+        assert!(init.run_command(&Command::Start {
+            name: "adbd".to_string(),
+        }).is_ok());
+        assert!(init.started.contains("adbd"));
+    }
+
+    #[test]
+    fn executor_start_unknown_service() {
+        let rc = InitRc::parse("").unwrap();
+        let root = temp_root("startunk");
+        let mut init = Init::new(rc, &root);
+        assert_eq!(
+            init.run_command(&Command::Start {
+                name: "nosuch".to_string(),
+            }),
+            Err(ExecError::ServiceNotFound("nosuch".to_string()))
+        );
+    }
+
+    #[test]
+    fn executor_trigger_runs_action() {
+        let rc = InitRc::parse(
+            "on boot\nexport A 1\nsetprop ro.test 2\n",
+        )
+        .unwrap();
+        let root = temp_root("trigger");
+        let mut init = Init::new(rc, &root);
+        assert!(init.run_command(&Command::Trigger {
+            trigger: "boot".to_string(),
+        }).is_ok());
+        assert_eq!(init.env.get("A"), Some(&"1".to_string()));
+        assert_eq!(init.props.get("ro.test"), Some(&"2".to_string()));
+    }
+
+    #[test]
+    fn executor_command_trigger_not_found() {
+        let rc = InitRc::parse("").unwrap();
+        let root = temp_root("trigunk");
+        let mut init = Init::new(rc, &root);
+        assert_eq!(
+            init.run_command(&Command::Trigger {
+                trigger: "nosuch".to_string(),
+            }),
+            Err(ExecError::TriggerNotFound("nosuch".to_string()))
         );
     }
 }
