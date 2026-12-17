@@ -463,10 +463,12 @@ impl Binder for BluetoothManagerService {
         match code {
             bluetooth::ENABLE => {
                 let _ = data;
+                self.enabled = true;
                 reply.extend_from_slice(b"OK");
             }
             bluetooth::DISABLE => {
                 let _ = data;
+                self.enabled = false;
                 reply.extend_from_slice(b"OK");
             }
             bluetooth::IS_ENABLED => {
@@ -509,8 +511,12 @@ impl Binder for SensorService {
                 reply.extend_from_slice(&count.to_le_bytes());
             }
             sensor::REGISTER_LISTENER => {
-                let _ = data;
+                let name = String::from_utf8_lossy(data)
+                    .trim_end_matches('\0')
+                    .to_string();
+                self.sensors.push(name.clone());
                 reply.extend_from_slice(b"OK");
+                let _ = name;
             }
             sensor::UNREGISTER_LISTENER => {
                 let _ = data;
@@ -1269,12 +1275,20 @@ mod tests {
             .unwrap();
         assert_eq!(reply, b"OK");
 
+        // After ENABLE, IS_ENABLED reports 1.
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, bluetooth::IS_ENABLED, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"1");
+
         let mut reply = Vec::new();
         sm.driver()
             .transact(handle, bluetooth::DISABLE, &[], &mut reply)
             .unwrap();
         assert_eq!(reply, b"OK");
 
+        // After DISABLE, IS_ENABLED reports 0.
         let mut reply = Vec::new();
         sm.driver()
             .transact(handle, bluetooth::IS_ENABLED, &[], &mut reply)
@@ -1302,11 +1316,21 @@ mod tests {
             .unwrap();
         assert_eq!(reply, &0u32.to_le_bytes());
 
+        // Register two listeners; each REGISTER_LISTENER appends a sensor.
+        for name in ["accelerometer", "compass"] {
+            let mut reply = Vec::new();
+            sm.driver()
+                .transact(handle, sensor::REGISTER_LISTENER, name.as_bytes(), &mut reply)
+                .unwrap();
+            assert_eq!(reply, b"OK");
+        }
+
+        // Sensor count is now 2.
         let mut reply = Vec::new();
         sm.driver()
-            .transact(handle, sensor::REGISTER_LISTENER, &[], &mut reply)
+            .transact(handle, sensor::GET_SENSOR_LIST, &[], &mut reply)
             .unwrap();
-        assert_eq!(reply, b"OK");
+        assert_eq!(reply, &2u32.to_le_bytes());
 
         let mut reply = Vec::new();
         sm.driver()
