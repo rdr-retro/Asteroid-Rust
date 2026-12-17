@@ -330,6 +330,7 @@ pub struct Init {
     pub running: HashMap<String, std::process::Child>,
     /// Log of executed commands (for testing).
     pub log: Vec<String>,
+    property_depth: usize,
 }
 
 impl Init {
@@ -342,6 +343,7 @@ impl Init {
             started: HashSet::new(),
             running: HashMap::new(),
             log: Vec::new(),
+            property_depth: 0,
         }
     }
 
@@ -364,6 +366,41 @@ impl Init {
         } else {
             self.root.join(p)
         }
+    }
+
+    fn property_trigger_matches(trigger: &str, key: &str, value: &str) -> bool {
+    let Some(rest) = trigger.strip_prefix("property:") else {
+        return false;
+    };
+    match rest.split_once('=') {
+        Some((trigger_key, trigger_value)) => trigger_key == key && trigger_value == value,
+        None => rest == key,
+    }
+}
+
+    fn set_prop(&mut self, key: &str, value: &str) -> Result<(), ExecError> {
+        self.props.insert(key.to_string(), value.to_string());
+        self.log.push(format!("setprop {}={}", key, value));
+        if self.property_depth >= 32 {
+            return Ok(());
+        }
+        self.property_depth += 1;
+        let matching: Vec<String> = self
+            .rc
+            .actions
+            .iter()
+            .filter(|action| Self::property_trigger_matches(&action.trigger, key, value))
+            .map(|action| action.trigger.clone())
+            .collect();
+        let mut result = Ok(());
+        for trigger in matching {
+            if let Err(e) = self.run_action(&trigger) {
+                result = Err(e);
+                break;
+            }
+        }
+        self.property_depth -= 1;
+        result
     }
 
     /// Run every command of the action with the given trigger.
@@ -440,8 +477,7 @@ impl Init {
                 self.log.push(format!("export {}={}", var, value));
             }
             Command::SetProp { key, value } => {
-                self.props.insert(key.clone(), value.clone());
-                self.log.push(format!("setprop {}={}", key, value));
+                self.set_prop(key, value)?;
             }
             Command::Symlink { target, link } => {
                 let dst = self.resolve(link);

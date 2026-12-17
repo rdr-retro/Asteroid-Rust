@@ -211,6 +211,54 @@ fn init_binary_runs_boot_triggers_in_order() {
 }
 
 #[test]
+fn init_binary_fires_property_trigger_from_boot() {
+    let dir = temp_dir("property");
+    let script = dir.join("t.sh");
+    fs::write(&script, "#!/bin/sh\necho property-fired\nexit 0\n").unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let rc = dir.join("init.rc");
+    fs::write(
+        &rc,
+        format!(
+            "on property:service.flag=yes\n    start triggered\nservice triggered {}\non boot\n    setprop service.flag yes\n",
+            script.display()
+        ),
+    )
+    .unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_android2-init"))
+        .arg("--rc")
+        .arg(&rc)
+        .arg("--root")
+        .arg("/")
+        .arg("--timeout")
+        .arg("10")
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        stdout.contains("property-fired"),
+        "missing property trigger output: {}",
+        stdout
+    );
+    assert!(
+        stdout.contains("service triggered exited"),
+        "missing service exit: {}",
+        stdout
+    );
+    assert!(stdout.contains("init: done"), "missing completion: {}", stdout);
+
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn init_binary_rejects_unknown_boot_trigger_with_failure() {
     let dir = temp_dir("missing-trigger");
     let rc = dir.join("init.rc");

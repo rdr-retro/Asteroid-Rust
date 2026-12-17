@@ -1,0 +1,63 @@
+use android2_init::{Init, InitRc};
+use std::fs;
+use std::path::PathBuf;
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "android2-init-property-{}-{}",
+        tag,
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn setprop_fires_matching_property_triggers() {
+    let dir = temp_dir("exact");
+
+    let rc = InitRc::parse(
+        "on property:service.test=1
+            export fired exact
+        on property:service.test
+            export fired_any yes
+        on property:other=1
+            export wrong yes
+        on boot
+            setprop service.test 1
+",
+    )
+    .unwrap();
+
+    let mut init = Init::new(rc, &dir);
+    init.run_action("boot").unwrap();
+
+    assert_eq!(init.props.get("service.test").map(String::as_str), Some("1"));
+    assert_eq!(init.env.get("fired").map(String::as_str), Some("exact"));
+    assert_eq!(init.env.get("fired_any").map(String::as_str), Some("yes"));
+    assert!(!init.env.contains_key("wrong"));
+
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn property_trigger_rejects_different_value() {
+    let dir = temp_dir("value");
+
+    let rc = InitRc::parse(
+        "on property:service.test=1
+            export fired yes
+        on boot
+            setprop service.test 2
+",
+    )
+    .unwrap();
+
+    let mut init = Init::new(rc, &dir);
+    init.run_action("boot").unwrap();
+
+    assert!(!init.env.contains_key("fired"));
+
+    fs::remove_dir_all(&dir).ok();
+}
