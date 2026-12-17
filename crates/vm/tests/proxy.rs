@@ -12,7 +12,11 @@ fn proxy_new_proxy_instance() {
         "(Ljava/lang/ClassLoader;[Ljava/lang/Class;Ljava/lang/reflect/InvocationHandler;)Ljava/lang/Object;",
         &[loader, interfaces, handler],
     );
-    assert!(result.is_ok(), "newProxyInstance should not fail: {:?}", result);
+    assert!(
+        result.is_ok(),
+        "newProxyInstance should not fail: {:?}",
+        result
+    );
     match result.unwrap() {
         android2_vm::Outcome::ReturnObject(h) => assert_ne!(h, 0),
         other => panic!("expected object handle, got {:?}", other),
@@ -41,7 +45,11 @@ fn proxy_get_invocation_handler() {
         "(Ljava/lang/Object;)Ljava/lang/reflect/InvocationHandler;",
         &[proxy],
     );
-    assert!(result.is_ok(), "getInvocationHandler should not fail: {:?}", result);
+    assert!(
+        result.is_ok(),
+        "getInvocationHandler should not fail: {:?}",
+        result
+    );
     match result.unwrap() {
         android2_vm::Outcome::ReturnObject(h) => assert_eq!(h, handler),
         other => panic!("expected handler handle, got {:?}", other),
@@ -71,13 +79,12 @@ fn invocation_handler_invoke_returns_null() {
 fn package_get_name() {
     let mut vm = Vm::empty();
     let package = vm.alloc_object("Ljava/lang/Package;").unwrap();
-    let result = vm.call_instance(
-        package,
-        "getName",
-        "()Ljava/lang/String;",
-        &[package],
+    let result = vm.call_instance(package, "getName", "()Ljava/lang/String;", &[package]);
+    assert!(
+        result.is_ok(),
+        "Package.getName should not fail: {:?}",
+        result
     );
-    assert!(result.is_ok(), "Package.getName should not fail: {:?}", result);
     match result.unwrap() {
         android2_vm::Outcome::ReturnObject(_) => {}
         other => panic!("expected object handle, got {:?}", other),
@@ -94,7 +101,11 @@ fn package_get_specification_version() {
         "()Ljava/lang/String;",
         &[package],
     );
-    assert!(result.is_ok(), "Package.getSpecificationVersion should not fail: {:?}", result);
+    assert!(
+        result.is_ok(),
+        "Package.getSpecificationVersion should not fail: {:?}",
+        result
+    );
     match result.unwrap() {
         android2_vm::Outcome::ReturnObject(_) => {}
         other => panic!("expected object handle, got {:?}", other),
@@ -111,7 +122,11 @@ fn package_get_implementation_version() {
         "()Ljava/lang/String;",
         &[package],
     );
-    assert!(result.is_ok(), "Package.getImplementationVersion should not fail: {:?}", result);
+    assert!(
+        result.is_ok(),
+        "Package.getImplementationVersion should not fail: {:?}",
+        result
+    );
     match result.unwrap() {
         android2_vm::Outcome::ReturnObject(_) => {}
         other => panic!("expected object handle, got {:?}", other),
@@ -129,7 +144,11 @@ fn security_manager_check_permission() {
         "(Ljava/security/Permission;)V",
         &[sm, perm],
     );
-    assert!(result.is_ok(), "SecurityManager.checkPermission should not fail: {:?}", result);
+    assert!(
+        result.is_ok(),
+        "SecurityManager.checkPermission should not fail: {:?}",
+        result
+    );
     match result.unwrap() {
         android2_vm::Outcome::ReturnVoid => {}
         other => panic!("expected void, got {:?}", other),
@@ -147,7 +166,11 @@ fn class_loader_load_class() {
         "(Ljava/lang/String;)Ljava/lang/Class;",
         &[cl, name],
     );
-    assert!(result.is_ok(), "ClassLoader.loadClass should not fail: {:?}", result);
+    assert!(
+        result.is_ok(),
+        "ClassLoader.loadClass should not fail: {:?}",
+        result
+    );
     match result.unwrap() {
         android2_vm::Outcome::ReturnObject(_) => {}
         other => panic!("expected object handle, got {:?}", other),
@@ -158,13 +181,12 @@ fn class_loader_load_class() {
 fn class_loader_get_parent() {
     let mut vm = Vm::empty();
     let cl = vm.alloc_object("Ljava/lang/ClassLoader;").unwrap();
-    let result = vm.call_instance(
-        cl,
-        "getParent",
-        "()Ljava/lang/ClassLoader;",
-        &[cl],
+    let result = vm.call_instance(cl, "getParent", "()Ljava/lang/ClassLoader;", &[cl]);
+    assert!(
+        result.is_ok(),
+        "ClassLoader.getParent should not fail: {:?}",
+        result
     );
-    assert!(result.is_ok(), "ClassLoader.getParent should not fail: {:?}", result);
     match result.unwrap() {
         android2_vm::Outcome::ReturnObject(_) => {}
         other => panic!("expected object handle, got {:?}", other),
@@ -175,13 +197,12 @@ fn class_loader_get_parent() {
 fn process_builder_start() {
     let mut vm = Vm::empty();
     let pb = vm.alloc_object("Ljava/lang/ProcessBuilder;").unwrap();
-    let result = vm.call_instance(
-        pb,
-        "start",
-        "()Ljava/lang/Process;",
-        &[pb],
+    let result = vm.call_instance(pb, "start", "()Ljava/lang/Process;", &[pb]);
+    assert!(
+        result.is_ok(),
+        "ProcessBuilder.start should not fail: {:?}",
+        result
     );
-    assert!(result.is_ok(), "ProcessBuilder.start should not fail: {:?}", result);
     match result.unwrap() {
         android2_vm::Outcome::ReturnObject(_) => {}
         other => panic!("expected object handle, got {:?}", other),
@@ -199,7 +220,11 @@ fn runtime_permission_implies() {
         "(Ljava/security/Permission;)Z",
         &[perm, other],
     );
-    assert!(result.is_ok(), "RuntimePermission.implies should not fail: {:?}", result);
+    assert!(
+        result.is_ok(),
+        "RuntimePermission.implies should not fail: {:?}",
+        result
+    );
     match result.unwrap() {
         android2_vm::Outcome::ReturnInt(1) => {}
         other => panic!("expected 1 (true), got {:?}", other),
@@ -210,12 +235,7 @@ fn runtime_permission_implies() {
 fn shutdown_run() {
     let mut vm = Vm::empty();
     let hook = vm.alloc_object("Ljava/lang/Shutdown;").unwrap();
-    let result = vm.call_instance(
-        hook,
-        "run",
-        "()V",
-        &[hook],
-    );
+    let result = vm.call_instance(hook, "run", "()V", &[hook]);
     assert!(result.is_ok(), "Shutdown.run should not fail: {:?}", result);
     match result.unwrap() {
         android2_vm::Outcome::ReturnVoid => {}
@@ -233,7 +253,11 @@ fn objects_require_non_null_returns_arg() {
         "(Ljava/lang/Object;)Ljava/lang/Object;",
         &[obj],
     );
-    assert!(out.is_ok(), "requireNonNull(non-null) should succeed: {:?}", out);
+    assert!(
+        out.is_ok(),
+        "requireNonNull(non-null) should succeed: {:?}",
+        out
+    );
     assert_eq!(out.unwrap(), Outcome::ReturnObject(obj));
 }
 
@@ -265,13 +289,41 @@ fn objects_require_non_null_msg_throws_on_null() {
 fn objects_is_null_non_null() {
     let mut vm = Vm::empty();
     let obj = vm.alloc_object("Ljava/lang/Object;").unwrap();
-    let is_null_nonnull = vm.call_static_sig("Ljava/util/Objects;", "isNull", "(Ljava/lang/Object;)Z", &[obj]).unwrap();
+    let is_null_nonnull = vm
+        .call_static_sig(
+            "Ljava/util/Objects;",
+            "isNull",
+            "(Ljava/lang/Object;)Z",
+            &[obj],
+        )
+        .unwrap();
     assert_eq!(is_null_nonnull, Outcome::ReturnInt(0));
-    let is_null_null = vm.call_static_sig("Ljava/util/Objects;", "isNull", "(Ljava/lang/Object;)Z", &[0]).unwrap();
+    let is_null_null = vm
+        .call_static_sig(
+            "Ljava/util/Objects;",
+            "isNull",
+            "(Ljava/lang/Object;)Z",
+            &[0],
+        )
+        .unwrap();
     assert_eq!(is_null_null, Outcome::ReturnInt(1));
-    let non_null_res = vm.call_static_sig("Ljava/util/Objects;", "nonNull", "(Ljava/lang/Object;)Z", &[obj]).unwrap();
+    let non_null_res = vm
+        .call_static_sig(
+            "Ljava/util/Objects;",
+            "nonNull",
+            "(Ljava/lang/Object;)Z",
+            &[obj],
+        )
+        .unwrap();
     assert_eq!(non_null_res, Outcome::ReturnInt(1));
-    let non_null_null = vm.call_static_sig("Ljava/util/Objects;", "nonNull", "(Ljava/lang/Object;)Z", &[0]).unwrap();
+    let non_null_null = vm
+        .call_static_sig(
+            "Ljava/util/Objects;",
+            "nonNull",
+            "(Ljava/lang/Object;)Z",
+            &[0],
+        )
+        .unwrap();
     assert_eq!(non_null_null, Outcome::ReturnInt(0));
 }
 
@@ -281,8 +333,13 @@ fn objects_equals_null_safe() {
     let a = vm.alloc_object("Ljava/lang/Object;").unwrap();
     let b = vm.alloc_object("Ljava/lang/Object;").unwrap();
     let eq = |vm: &mut Vm, x: u32, y: u32| {
-        vm.call_static_sig("Ljava/util/Objects;", "equals", "(Ljava/lang/Object;Ljava/lang/Object;)Z", &[x, y])
-            .unwrap()
+        vm.call_static_sig(
+            "Ljava/util/Objects;",
+            "equals",
+            "(Ljava/lang/Object;Ljava/lang/Object;)Z",
+            &[x, y],
+        )
+        .unwrap()
     };
     assert_eq!(eq(&mut vm, 0, 0), Outcome::ReturnInt(1));
     assert_eq!(eq(&mut vm, 0, a), Outcome::ReturnInt(0));
@@ -295,11 +352,23 @@ fn objects_hash_code() {
     let mut vm = Vm::empty();
     let a = vm.alloc_object("Ljava/lang/Object;").unwrap();
     assert_eq!(
-        vm.call_static_sig("Ljava/util/Objects;", "hashCode", "(Ljava/lang/Object;)I", &[0]).unwrap(),
+        vm.call_static_sig(
+            "Ljava/util/Objects;",
+            "hashCode",
+            "(Ljava/lang/Object;)I",
+            &[0]
+        )
+        .unwrap(),
         Outcome::ReturnInt(0)
     );
     assert_eq!(
-        vm.call_static_sig("Ljava/util/Objects;", "hashCode", "(Ljava/lang/Object;)I", &[a]).unwrap(),
+        vm.call_static_sig(
+            "Ljava/util/Objects;",
+            "hashCode",
+            "(Ljava/lang/Object;)I",
+            &[a]
+        )
+        .unwrap(),
         Outcome::ReturnInt(a as i32)
     );
 }
@@ -315,11 +384,32 @@ fn objects_to_string() {
             other => panic!("expected string, got {other:?}"),
         }
     };
-    let o1 = vm.call_static_sig("Ljava/util/Objects;", "toString", "(Ljava/lang/Object;)Ljava/lang/String;", &[0]).unwrap();
+    let o1 = vm
+        .call_static_sig(
+            "Ljava/util/Objects;",
+            "toString",
+            "(Ljava/lang/Object;)Ljava/lang/String;",
+            &[0],
+        )
+        .unwrap();
     assert_eq!(as_str(&mut vm, o1), "null");
-    let o2 = vm.call_static_sig("Ljava/util/Objects;", "toString", "(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;", &[0, def]).unwrap();
+    let o2 = vm
+        .call_static_sig(
+            "Ljava/util/Objects;",
+            "toString",
+            "(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;",
+            &[0, def],
+        )
+        .unwrap();
     assert_eq!(as_str(&mut vm, o2), "default");
-    let o3 = vm.call_static_sig("Ljava/util/Objects;", "toString", "(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;", &[a, def]).unwrap();
+    let o3 = vm
+        .call_static_sig(
+            "Ljava/util/Objects;",
+            "toString",
+            "(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;",
+            &[a, def],
+        )
+        .unwrap();
     assert_ne!(as_str(&mut vm, o3), "default");
 }
 
@@ -334,9 +424,13 @@ fn ret_str(vm: &mut Vm, out: Outcome) -> String {
 fn string_repeat() {
     let mut vm = Vm::empty();
     let ab = vm.alloc_string("ab");
-    let r3 = vm.call_instance(ab, "repeat", "(I)Ljava/lang/String;", &[ab, 3]).unwrap();
+    let r3 = vm
+        .call_instance(ab, "repeat", "(I)Ljava/lang/String;", &[ab, 3])
+        .unwrap();
     assert_eq!(ret_str(&mut vm, r3), "ababab");
-    let r0 = vm.call_instance(ab, "repeat", "(I)Ljava/lang/String;", &[ab, 0]).unwrap();
+    let r0 = vm
+        .call_instance(ab, "repeat", "(I)Ljava/lang/String;", &[ab, 0])
+        .unwrap();
     assert_eq!(ret_str(&mut vm, r0), "");
     let neg = vm.call_instance(ab, "repeat", "(I)Ljava/lang/String;", &[ab, u32::MAX]);
     assert!(matches!(neg, Err(VmError::IllegalArgument(_))));
@@ -356,21 +450,31 @@ fn string_is_blank() {
 fn string_strip() {
     let mut vm = Vm::empty();
     let s = vm.alloc_string("  hi  ");
-    let strip = vm.call_instance(s, "strip", "()Ljava/lang/String;", &[s]).unwrap();
+    let strip = vm
+        .call_instance(s, "strip", "()Ljava/lang/String;", &[s])
+        .unwrap();
     assert_eq!(ret_str(&mut vm, strip), "hi");
-    let lead = vm.call_instance(s, "stripLeading", "()Ljava/lang/String;", &[s]).unwrap();
+    let lead = vm
+        .call_instance(s, "stripLeading", "()Ljava/lang/String;", &[s])
+        .unwrap();
     assert_eq!(ret_str(&mut vm, lead), "hi  ");
-    let trail = vm.call_instance(s, "stripTrailing", "()Ljava/lang/String;", &[s]).unwrap();
+    let trail = vm
+        .call_instance(s, "stripTrailing", "()Ljava/lang/String;", &[s])
+        .unwrap();
     assert_eq!(ret_str(&mut vm, trail), "  hi");
     // Non-breaking space is not stripped (Java Character.isWhitespace excludes it).
     let nbsp = vm.alloc_string("\u{00A0}hi\u{00A0}");
-    let nb = vm.call_instance(nbsp, "strip", "()Ljava/lang/String;", &[nbsp]).unwrap();
+    let nb = vm
+        .call_instance(nbsp, "strip", "()Ljava/lang/String;", &[nbsp])
+        .unwrap();
     assert_eq!(ret_str(&mut vm, nb), "\u{00A0}hi\u{00A0}");
 }
 
 fn translate_escapes(vm: &mut Vm, input: &str, expected: &str) {
     let h = vm.alloc_string(input);
-    let out = vm.call_instance(h, "translateEscapes", "()Ljava/lang/String;", &[h]).unwrap();
+    let out = vm
+        .call_instance(h, "translateEscapes", "()Ljava/lang/String;", &[h])
+        .unwrap();
     assert_eq!(ret_str(vm, out), expected, "translateEscapes({input:?})");
 }
 
@@ -406,7 +510,10 @@ fn math_exact_int() {
     let mut vm = Vm::empty();
     let m = "Ljava/lang/Math;";
     let call = |vm: &mut Vm, name: &str, sig: &str, a: i32, b: i32| -> i32 {
-        match vm.call_static_sig(m, name, sig, &[a as u32, b as u32]).unwrap() {
+        match vm
+            .call_static_sig(m, name, sig, &[a as u32, b as u32])
+            .unwrap()
+        {
             Outcome::ReturnInt(v) => v,
             other => panic!("{name}: {other:?}"),
         }
@@ -445,13 +552,19 @@ fn math_floor_div_mod_int() {
     let mut vm = Vm::empty();
     let m = "Ljava/lang/Math;";
     let fd = |vm: &mut Vm, a: i32, b: i32| -> i32 {
-        match vm.call_static_sig(m, "floorDiv", "(II)I", &[a as u32, b as u32]).unwrap() {
+        match vm
+            .call_static_sig(m, "floorDiv", "(II)I", &[a as u32, b as u32])
+            .unwrap()
+        {
             Outcome::ReturnInt(v) => v,
             other => panic!("floorDiv: {other:?}"),
         }
     };
     let fm = |vm: &mut Vm, a: i32, b: i32| -> i32 {
-        match vm.call_static_sig(m, "floorMod", "(II)I", &[a as u32, b as u32]).unwrap() {
+        match vm
+            .call_static_sig(m, "floorMod", "(II)I", &[a as u32, b as u32])
+            .unwrap()
+        {
             Outcome::ReturnInt(v) => v,
             other => panic!("floorMod: {other:?}"),
         }
@@ -495,18 +608,47 @@ fn math_exact_long() {
             other => panic!("expected int, got {other:?}"),
         }
     };
-    assert_eq!(wide(vm.call_static_sig(m, "addExact", "(JJ)J", &lw64(2, 3)).unwrap()), 5);
     assert_eq!(
-        wide(vm.call_static_sig(m, "multiplyExact", "(JJ)J", &lw64(1000, 1000)).unwrap()),
+        wide(
+            vm.call_static_sig(m, "addExact", "(JJ)J", &lw64(2, 3))
+                .unwrap()
+        ),
+        5
+    );
+    assert_eq!(
+        wide(
+            vm.call_static_sig(m, "multiplyExact", "(JJ)J", &lw64(1000, 1000))
+                .unwrap()
+        ),
         1_000_000
     );
-    assert_eq!(wide(vm.call_static_sig(m, "floorDiv", "(JJ)J", &lw64(-7, 2)).unwrap()), -4);
-    assert_eq!(wide(vm.call_static_sig(m, "floorMod", "(JJ)J", &lw64(-7, 2)).unwrap()), 1);
     assert_eq!(
-        wide(vm.call_static_sig(m, "multiplyHigh", "(JJ)J", &lw64(1 << 32, 1 << 32)).unwrap()),
+        wide(
+            vm.call_static_sig(m, "floorDiv", "(JJ)J", &lw64(-7, 2))
+                .unwrap()
+        ),
+        -4
+    );
+    assert_eq!(
+        wide(
+            vm.call_static_sig(m, "floorMod", "(JJ)J", &lw64(-7, 2))
+                .unwrap()
+        ),
         1
     );
-    assert_eq!(int(vm.call_static_sig(m, "toIntExact", "(J)I", &lw1(42)).unwrap()), 42);
+    assert_eq!(
+        wide(
+            vm.call_static_sig(m, "multiplyHigh", "(JJ)J", &lw64(1 << 32, 1 << 32))
+                .unwrap()
+        ),
+        1
+    );
+    assert_eq!(
+        int(vm
+            .call_static_sig(m, "toIntExact", "(J)I", &lw1(42))
+            .unwrap()),
+        42
+    );
     assert!(matches!(
         vm.call_static_sig(m, "toIntExact", "(J)I", &lw1(70_000_000_000)),
         Err(VmError::Arithmetic(_))
@@ -605,7 +747,12 @@ fn arrays_copy_of_range() {
     };
     assert_eq!(vm.array_len(empty).unwrap(), 0);
     assert!(matches!(
-        vm.call_static_sig("Ljava/util/Arrays;", "copyOfRange", "([III)[I", &[a, (-1i32) as u32, 2]),
+        vm.call_static_sig(
+            "Ljava/util/Arrays;",
+            "copyOfRange",
+            "([III)[I",
+            &[a, (-1i32) as u32, 2]
+        ),
         Err(VmError::ArrayIndexOutOfBounds { .. })
     ));
     assert!(matches!(
@@ -756,7 +903,10 @@ fn make_list(vm: &mut Vm, items: &[&str]) -> u32 {
 }
 
 fn list_str(vm: &mut Vm, h: u32) -> String {
-    match vm.call_instance(h, "toString", "()Ljava/lang/String;", &[h]).unwrap() {
+    match vm
+        .call_instance(h, "toString", "()Ljava/lang/String;", &[h])
+        .unwrap()
+    {
         Outcome::ReturnObject(s) => vm.string_value(s).unwrap().to_string(),
         other => panic!("list toString: {other:?}"),
     }
@@ -771,11 +921,21 @@ fn coll_static(vm: &mut Vm, name: &str, sig: &str, args: &[u32]) -> Outcome {
 fn collections_min_max() {
     let mut vm = Vm::empty();
     let l = make_list(&mut vm, &["banana", "apple", "cherry"]);
-    let min_h = match coll_static(&mut vm, "min", "(Ljava/util/Collection;)Ljava/lang/Object;", &[l]) {
+    let min_h = match coll_static(
+        &mut vm,
+        "min",
+        "(Ljava/util/Collection;)Ljava/lang/Object;",
+        &[l],
+    ) {
         Outcome::ReturnObject(h) => h,
         other => panic!("{other:?}"),
     };
-    let max_h = match coll_static(&mut vm, "max", "(Ljava/util/Collection;)Ljava/lang/Object;", &[l]) {
+    let max_h = match coll_static(
+        &mut vm,
+        "max",
+        "(Ljava/util/Collection;)Ljava/lang/Object;",
+        &[l],
+    ) {
         Outcome::ReturnObject(h) => h,
         other => panic!("{other:?}"),
     };
@@ -823,14 +983,24 @@ fn collections_frequency_disjoint() {
 fn collections_singletons_empty_ncopies() {
     let mut vm = Vm::empty();
     let x = vm.alloc_string("x");
-    let sl = coll_static(&mut vm, "singletonList", "(Ljava/lang/Object;)Ljava/util/List;", &[x]);
+    let sl = coll_static(
+        &mut vm,
+        "singletonList",
+        "(Ljava/lang/Object;)Ljava/util/List;",
+        &[x],
+    );
     let sl = match sl {
         Outcome::ReturnObject(h) => h,
         other => panic!("{other:?}"),
     };
     assert_eq!(list_str(&mut vm, sl), "[x]");
     let y = vm.alloc_string("y");
-    let s = coll_static(&mut vm, "singleton", "(Ljava/lang/Object;)Ljava/util/Set;", &[y]);
+    let s = coll_static(
+        &mut vm,
+        "singleton",
+        "(Ljava/lang/Object;)Ljava/util/Set;",
+        &[y],
+    );
     let s = match s {
         Outcome::ReturnObject(h) => h,
         other => panic!("{other:?}"),
@@ -841,7 +1011,12 @@ fn collections_singletons_empty_ncopies() {
     );
     let k = vm.alloc_string("k");
     let v = vm.alloc_string("v");
-    let sm = coll_static(&mut vm, "singletonMap", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/Map;", &[k, v]);
+    let sm = coll_static(
+        &mut vm,
+        "singletonMap",
+        "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/Map;",
+        &[k, v],
+    );
     let sm = match sm {
         Outcome::ReturnObject(h) => h,
         other => panic!("{other:?}"),
@@ -868,7 +1043,12 @@ fn collections_singletons_empty_ncopies() {
         vm.call_instance(em, "size", "()I", &[em]).unwrap(),
         Outcome::ReturnInt(0)
     );
-    let nc = coll_static(&mut vm, "nCopies", "(ILjava/lang/Object;)Ljava/util/List;", &[3, x]);
+    let nc = coll_static(
+        &mut vm,
+        "nCopies",
+        "(ILjava/lang/Object;)Ljava/util/List;",
+        &[3, x],
+    );
     let nc = match nc {
         Outcome::ReturnObject(h) => h,
         other => panic!("{other:?}"),
@@ -891,7 +1071,12 @@ fn collections_list_ops() {
     assert_eq!(list_str(&mut vm, l), "[c, a, d, b]");
     // fill all with "z"
     let z = vm.alloc_string("z");
-    coll_static(&mut vm, "fill", "(Ljava/util/List;Ljava/lang/Object;)V", &[l, z]);
+    coll_static(
+        &mut vm,
+        "fill",
+        "(Ljava/util/List;Ljava/lang/Object;)V",
+        &[l, z],
+    );
     assert_eq!(list_str(&mut vm, l), "[z, z, z, z]");
     // replaceAll "z"->"q"
     let q = vm.alloc_string("q");
@@ -928,7 +1113,12 @@ fn collections_list_ops() {
     );
     // copy into a bigger list
     let dst = make_list(&mut vm, &["0", "0", "0"]);
-    coll_static(&mut vm, "copy", "(Ljava/util/List;Ljava/util/List;)V", &[dst, target]);
+    coll_static(
+        &mut vm,
+        "copy",
+        "(Ljava/util/List;Ljava/util/List;)V",
+        &[dst, target],
+    );
     assert_eq!(list_str(&mut vm, dst), "[2, 3, 0]");
 }
 
@@ -955,7 +1145,10 @@ fn arrays_fill_range() {
         &[oa, 1, 3, q],
     )
     .unwrap();
-    assert_eq!(arr_to_str(&mut vm, "[Ljava/lang/Object;", oa), "[null, q, q]");
+    assert_eq!(
+        arr_to_str(&mut vm, "[Ljava/lang/Object;", oa),
+        "[null, q, q]"
+    );
 }
 
 #[test]
@@ -963,7 +1156,12 @@ fn arrays_sort_comparator() {
     let mut vm = Vm::empty();
     let arr = obj_array(&mut vm, &["a", "c", "b", "a"]);
     let cmp = match vm
-        .call_static_sig("Ljava/util/Collections;", "reverseOrder", "()Ljava/util/Comparator;", &[])
+        .call_static_sig(
+            "Ljava/util/Collections;",
+            "reverseOrder",
+            "()Ljava/util/Comparator;",
+            &[],
+        )
         .unwrap()
     {
         Outcome::ReturnObject(h) => h,
@@ -976,7 +1174,10 @@ fn arrays_sort_comparator() {
         &[arr, cmp],
     )
     .unwrap();
-    assert_eq!(arr_to_str(&mut vm, "[Ljava/lang/Object;", arr), "[c, b, a, a]");
+    assert_eq!(
+        arr_to_str(&mut vm, "[Ljava/lang/Object;", arr),
+        "[c, b, a, a]"
+    );
 }
 
 #[test]
@@ -1057,7 +1258,9 @@ fn arrays_hash_code_primitives() {
         }
     };
     let bits = 1.5f64.to_bits();
-    let expected = 1i32.wrapping_mul(31).wrapping_add(((bits >> 32) ^ bits) as u32 as i32);
+    let expected = 1i32
+        .wrapping_mul(31)
+        .wrapping_add(((bits >> 32) ^ bits) as u32 as i32);
     assert_eq!(hcd(&mut vm, d), expected);
 }
 
@@ -1088,10 +1291,7 @@ fn integer_long_statics_int() {
         vm.call_static_sig(I, "addExact", "(II)I", &[i32::MAX as u32, 1]),
         Err(VmError::Arithmetic(_))
     ));
-    assert_eq!(
-        call(&mut vm, "sum", "(II)I", i32::MAX, 1),
-        i32::MIN
-    );
+    assert_eq!(call(&mut vm, "sum", "(II)I", i32::MAX, 1), i32::MIN);
     assert!(matches!(
         vm.call_static_sig(I, "absExact", "(I)I", &[i32::MIN as u32, 0]),
         Err(VmError::Arithmetic(_))
@@ -1117,7 +1317,12 @@ fn integer_long_statics_int() {
     ));
     // toUnsignedString
     let us = match vm
-        .call_static_sig(I, "toUnsignedString", "(I)Ljava/lang/String;", &[(-1i32) as u32])
+        .call_static_sig(
+            I,
+            "toUnsignedString",
+            "(I)Ljava/lang/String;",
+            &[(-1i32) as u32],
+        )
         .unwrap()
     {
         Outcome::ReturnObject(h) => vm.string_value(h).unwrap().to_string(),
@@ -1144,9 +1349,7 @@ fn integer_long_statics_int() {
 fn integer_long_statics_long() {
     let mut vm = Vm::empty();
     let L = "Ljava/lang/Long;";
-    let lw = |v: i64| -> [u32; 2] {
-        [v as u32, ((v as u64) >> 32) as u32]
-    };
+    let lw = |v: i64| -> [u32; 2] { [v as u32, ((v as u64) >> 32) as u32] };
     let call = |vm: &mut Vm, name: &str, a: i64, b: i64| -> i64 {
         let args = vec![lw(a)[0], lw(a)[1], lw(b)[0], lw(b)[1]];
         match vm.call_static_sig(L, name, "(JJ)J", &args).unwrap() {
@@ -1164,7 +1367,10 @@ fn integer_long_statics_long() {
     assert_eq!(cmp, -1);
     assert_eq!(call(&mut vm, "max", 3, 5), 5);
     assert_eq!(call(&mut vm, "sum", 100, 200), 300);
-    assert_eq!(call(&mut vm, "divideUnsigned", -1, 2), (u64::MAX / 2) as i64);
+    assert_eq!(
+        call(&mut vm, "divideUnsigned", -1, 2),
+        (u64::MAX / 2) as i64
+    );
     assert_eq!(call(&mut vm, "remainderUnsigned", -1, 2), 1);
     assert!(matches!(
         vm.call_static_sig(L, "addExact", "(JJ)J", &lw64(i64::MAX, 1)),

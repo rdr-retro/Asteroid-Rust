@@ -8,13 +8,7 @@ fn load() -> Vm {
     Vm::new(dex)
 }
 
-fn call1(
-    vm: &mut Vm,
-    recv: u32,
-    arg: i32,
-    name: &str,
-    sig: &str,
-) -> Result<Outcome, VmError> {
+fn call1(vm: &mut Vm, recv: u32, arg: i32, name: &str, sig: &str) -> Result<Outcome, VmError> {
     vm.call_instance(recv, name, sig, &[recv, arg as u32])
 }
 
@@ -29,6 +23,7 @@ fn call2(
     vm.call_instance(recv, name, sig, &[recv, a1 as u32, a2 as u32])
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn string_code_point_methods() {
     let mut vm = load();

@@ -14,10 +14,7 @@ fn d_arg(x: f64) -> [u32; 2] {
 }
 
 fn call_i(vm: &mut Vm, cls: &str, name: &str, x: f64) -> i32 {
-    match vm
-        .call_static_sig(cls, name, "(D)I", &d_arg(x))
-        .unwrap()
-    {
+    match vm.call_static_sig(cls, name, "(D)I", &d_arg(x)).unwrap() {
         Outcome::ReturnInt(v) => v,
         _ => panic!("{cls}.{name} must return I"),
     }
@@ -52,20 +49,37 @@ fn call_scalb_f(vm: &mut Vm, cls: &str, x: f32, n: i32) -> f32 {
     }
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn math_get_exponent_and_scalb() {
     let mut vm = load();
     assert_eq!(call_i(&mut vm, "Ljava/lang/Math;", "getExponent", 1.0), 0);
     assert_eq!(call_i(&mut vm, "Ljava/lang/Math;", "getExponent", 2.0), 1);
     assert_eq!(call_i(&mut vm, "Ljava/lang/Math;", "getExponent", 0.5), -1);
-    assert_eq!(call_i(&mut vm, "Ljava/lang/Math;", "getExponent", 0.0), -1023);
-    assert_eq!(call_i(&mut vm, "Ljava/lang/Math;", "getExponent", -1024.0), 10);
     assert_eq!(
-        call_i(&mut vm, "Ljava/lang/Math;", "getExponent", f64::MIN_POSITIVE),
+        call_i(&mut vm, "Ljava/lang/Math;", "getExponent", 0.0),
+        -1023
+    );
+    assert_eq!(
+        call_i(&mut vm, "Ljava/lang/Math;", "getExponent", -1024.0),
+        10
+    );
+    assert_eq!(
+        call_i(
+            &mut vm,
+            "Ljava/lang/Math;",
+            "getExponent",
+            f64::MIN_POSITIVE
+        ),
         -1022
     );
     assert_eq!(
-        call_i(&mut vm, "Ljava/lang/Math;", "getExponent", f64::from_bits(1)),
+        call_i(
+            &mut vm,
+            "Ljava/lang/Math;",
+            "getExponent",
+            f64::from_bits(1)
+        ),
         -1022
     );
     assert_eq!(
@@ -82,9 +96,17 @@ fn math_get_exponent_and_scalb() {
     );
 
     assert_eq!(call_if(&mut vm, "Ljava/lang/Math;", "getExponent", 1.0), 0);
-    assert_eq!(call_if(&mut vm, "Ljava/lang/Math;", "getExponent", 0.0), -127);
     assert_eq!(
-        call_if(&mut vm, "Ljava/lang/Math;", "getExponent", f32::MIN_POSITIVE),
+        call_if(&mut vm, "Ljava/lang/Math;", "getExponent", 0.0),
+        -127
+    );
+    assert_eq!(
+        call_if(
+            &mut vm,
+            "Ljava/lang/Math;",
+            "getExponent",
+            f32::MIN_POSITIVE
+        ),
         -126
     );
     assert_eq!(
@@ -108,10 +130,7 @@ fn math_get_exponent_and_scalb() {
         call_scalb_d(&mut vm, "Ljava/lang/Math;", 1.0, 1024),
         f64::INFINITY
     );
-    assert_eq!(
-        call_scalb_d(&mut vm, "Ljava/lang/Math;", 1.0, -1100),
-        0.0
-    );
+    assert_eq!(call_scalb_d(&mut vm, "Ljava/lang/Math;", 1.0, -1100), 0.0);
     assert_eq!(
         call_scalb_d(&mut vm, "Ljava/lang/Math;", f64::MAX, 1),
         f64::INFINITY
@@ -129,7 +148,10 @@ fn math_get_exponent_and_scalb() {
         f32::INFINITY
     );
 
-    assert_eq!(call_i(&mut vm, "Ljava/lang/StrictMath;", "getExponent", 2.0), 1);
+    assert_eq!(
+        call_i(&mut vm, "Ljava/lang/StrictMath;", "getExponent", 2.0),
+        1
+    );
     assert_eq!(
         call_scalb_d(&mut vm, "Ljava/lang/StrictMath;", 1.0, 10),
         1024.0

@@ -67,8 +67,5 @@ fn binder_bad_handle_errors() {
         .binder_driver_mut()
         .transact(9999, 0, b"", &mut reply)
         .unwrap_err();
-    assert!(matches!(
-        err,
-        android2_binder::BinderError::BadHandle
-    ));
+    assert!(matches!(err, android2_binder::BinderError::BadHandle));
 }

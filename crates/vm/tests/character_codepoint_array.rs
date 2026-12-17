@@ -33,6 +33,7 @@ fn oob(vm: &mut Vm, name: &str, sig: &str, args: &[u32]) -> (i32, usize) {
     }
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn character_code_point_at_array() {
     let mut vm = load();
@@ -53,6 +54,7 @@ fn character_code_point_at_array() {
     assert_eq!(oob(&mut vm, "codePointAt", "([CII)I", &[a, 0, 5]), (0, 4));
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn character_code_point_before_array() {
     let mut vm = load();
@@ -87,6 +89,7 @@ fn character_code_point_before_array() {
     );
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn character_code_point_count_array() {
     let mut vm = load();
@@ -108,6 +111,7 @@ fn character_code_point_count_array() {
     );
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn character_offset_by_code_points_array() {
     let mut vm = load();

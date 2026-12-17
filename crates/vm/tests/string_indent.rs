@@ -25,6 +25,7 @@ fn strip_indent(vm: &mut Vm, s: &str) -> String {
     call_str(vm, h, "stripIndent", "()Ljava/lang/String;", &[h])
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn string_indent_positive_and_negative() {
     let mut vm = load();
@@ -52,6 +53,7 @@ fn string_indent_positive_and_negative() {
     assert_eq!(indent(&mut vm, "", 0), "");
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn string_strip_indent() {
     let mut vm = load();

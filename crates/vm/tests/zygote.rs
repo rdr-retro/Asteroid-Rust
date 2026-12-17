@@ -10,7 +10,11 @@ fn zygote_init_main_runs() {
         "([Ljava/lang/String;)V",
         &[args],
     );
-    assert!(result.is_ok(), "ZygoteInit.main should not fail: {:?}", result);
+    assert!(
+        result.is_ok(),
+        "ZygoteInit.main should not fail: {:?}",
+        result
+    );
     assert!(
         vm.output().contains("ZygoteInit: main() called"),
         "output should contain zygote main message: {}",
@@ -21,13 +25,12 @@ fn zygote_init_main_runs() {
 #[test]
 fn zygote_init_preload_runs() {
     let mut vm = Vm::empty();
-    let result = vm.call_static_sig(
-        "com/android/internal/os/ZygoteInit;",
-        "preload",
-        "()V",
-        &[],
+    let result = vm.call_static_sig("com/android/internal/os/ZygoteInit;", "preload", "()V", &[]);
+    assert!(
+        result.is_ok(),
+        "ZygoteInit.preload should not fail: {:?}",
+        result
     );
-    assert!(result.is_ok(), "ZygoteInit.preload should not fail: {:?}", result);
     assert!(
         vm.output().contains("preload()"),
         "output should contain zygote preload message: {}",
@@ -45,7 +48,11 @@ fn zygote_init_register_socket() {
         "(Ljava/lang/String;)V",
         &[socket_name],
     );
-    assert!(result.is_ok(), "registerZygoteSocket should not fail: {:?}", result);
+    assert!(
+        result.is_ok(),
+        "registerZygoteSocket should not fail: {:?}",
+        result
+    );
     assert!(
         vm.output().contains("zygote"),
         "output should contain socket name: {}",

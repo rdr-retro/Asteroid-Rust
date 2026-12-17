@@ -32,6 +32,7 @@ fn call_ff(vm: &mut Vm, cls: &str, x: f32, dir: f32) -> f32 {
     }
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn math_next_after_moves_toward_direction() {
     let mut vm = load();
@@ -88,10 +89,7 @@ fn math_next_after_moves_toward_direction() {
 
     assert!(call_dd(&mut vm, "Ljava/lang/Math;", f64::NAN, 1.0).is_nan());
     assert!(call_dd(&mut vm, "Ljava/lang/Math;", 1.0, f64::NAN).is_nan());
-    assert_eq!(
-        call_dd(&mut vm, "Ljava/lang/Math;", 1.0, 1.0),
-        1.0
-    );
+    assert_eq!(call_dd(&mut vm, "Ljava/lang/Math;", 1.0, 1.0), 1.0);
 
     assert_eq!(
         call_ff(&mut vm, "Ljava/lang/Math;", 1.0, 2.0),

@@ -72,6 +72,7 @@ fn invoke35(opcode: u16, method: u16, regs: &[u16]) -> Vec<u16> {
     vec![unit0, method, list]
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn hello_bare_return() {
     let (_dex, mut vm) = load();
@@ -80,6 +81,7 @@ fn hello_bare_return() {
     assert_eq!(vm.execute_code(&c, &[]).unwrap(), Outcome::ReturnVoid);
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn hello_const_string() {
     let (dex, mut vm) = load();
@@ -97,6 +99,7 @@ fn hello_const_string() {
     }
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn hello_const_string_null_arg() {
     let (dex, mut vm) = load();
@@ -113,6 +116,7 @@ fn hello_const_string_null_arg() {
     }
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn hello_field_and_method() {
     let (dex, mut vm) = load();
@@ -120,16 +124,8 @@ fn hello_field_and_method() {
     let field = field_idx(&dex, "Landroid/graphics/Rect;", "left", "I");
     // regs=3, ins=1 -> this in v2
     // const/4 v0, #7 ; iput v0, v2, left ; iget v0, v2, left ; return v0
-    let c = code(
-        3,
-        1,
-        0,
-        vec![0x7012, 0x2059, field, 0x2052, field, 0x000f],
-    );
-    assert_eq!(
-        vm.execute_code(&c, &[rect]).unwrap(),
-        Outcome::ReturnInt(7)
-    );
+    let c = code(3, 1, 0, vec![0x7012, 0x2059, field, 0x2052, field, 0x000f]);
+    assert_eq!(vm.execute_code(&c, &[rect]).unwrap(), Outcome::ReturnInt(7));
     // Real Rect.width() bytecode reads back right-left (0-7 = -7 here).
     assert_eq!(
         vm.call_instance(rect, "width", "()I", &[rect]).unwrap(),
@@ -137,6 +133,7 @@ fn hello_field_and_method() {
     );
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn hello_missing_field_and_method() {
     let (dex, mut vm) = load();
@@ -152,6 +149,7 @@ fn hello_missing_field_and_method() {
     let _ = dex;
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn hello_object_creation() {
     let (dex, mut vm) = load();
@@ -170,6 +168,7 @@ fn hello_object_creation() {
     }
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn hello_sparse_array() {
     let (_dex, mut vm) = load();
@@ -200,7 +199,6 @@ fn hello_sparse_array() {
     );
 }
 
-
 fn load_exec() -> Vm {
     let path = "../../../android-2.0-aosp/dalvik/libcore/support/src/test/java/tests/resources/cts_dalvikExecTest_classes.dex";
     let data = std::fs::read(path).expect("cts_dalvikExecTest_classes.dex from the AOSP tree");
@@ -215,7 +213,9 @@ fn run_resource_dumper(with_arg: bool) -> String {
         "dalvikExecTest/myResource",
         b"This Resource contains some text.".to_vec(),
     );
-    let args = vm.alloc_array("[Ljava/lang/String;", if with_arg { 1 } else { 0 }).unwrap();
+    let args = vm
+        .alloc_array("[Ljava/lang/String;", if with_arg { 1 } else { 0 })
+        .unwrap();
     if with_arg {
         let name = vm.alloc_string("myResource");
         vm.array_set_at(args, 0, name as u64).unwrap();
@@ -228,6 +228,7 @@ fn run_resource_dumper(with_arg: bool) -> String {
 }
 
 #[test]
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 fn executes_resource_dumper_with_argument() {
     let out = run_resource_dumper(true);
     assert_eq!(
@@ -239,6 +240,7 @@ fn executes_resource_dumper_with_argument() {
 }
 
 #[test]
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 fn executes_resource_dumper_standard_resource() {
     let out = run_resource_dumper(false);
     assert_eq!(

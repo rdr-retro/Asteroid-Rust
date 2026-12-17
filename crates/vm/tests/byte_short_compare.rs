@@ -9,15 +9,13 @@ fn load() -> Vm {
 }
 
 fn cmp(vm: &mut Vm, cls: &str, name: &str, a: i32, b: i32) -> i32 {
-    match vm
-        .call_static(cls, name, &[a as u32, b as u32])
-        .unwrap()
-    {
+    match vm.call_static(cls, name, &[a as u32, b as u32]).unwrap() {
         Outcome::ReturnInt(v) => v,
         _ => panic!("{cls}.{name} must return B/S"),
     }
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn byte_short_compare_uses_signed_order() {
     let mut vm = load();
@@ -27,8 +25,14 @@ fn byte_short_compare_uses_signed_order() {
     assert_eq!(cmp(&mut vm, "Ljava/lang/Byte;", "compare", 127, -128), 1);
     assert_eq!(cmp(&mut vm, "Ljava/lang/Byte;", "compare", -128, 127), -1);
 
-    assert_eq!(cmp(&mut vm, "Ljava/lang/Short;", "compare", -32768, 32767), -1);
-    assert_eq!(cmp(&mut vm, "Ljava/lang/Short;", "compare", 32767, -32768), 1);
+    assert_eq!(
+        cmp(&mut vm, "Ljava/lang/Short;", "compare", -32768, 32767),
+        -1
+    );
+    assert_eq!(
+        cmp(&mut vm, "Ljava/lang/Short;", "compare", 32767, -32768),
+        1
+    );
     assert_eq!(cmp(&mut vm, "Ljava/lang/Short;", "compare", -7, -7), 0);
     assert_eq!(cmp(&mut vm, "Ljava/lang/Short;", "compare", -1, 0), -1);
 }

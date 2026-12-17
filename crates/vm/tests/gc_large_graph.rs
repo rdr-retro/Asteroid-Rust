@@ -5,9 +5,7 @@ fn gc_retains_array_rooted_by_static() {
     let mut vm = Vm::empty();
 
     // Allocate a 200k-element int array and mark two elements.
-    let arr = vm
-        .alloc_array("[I", 200_000)
-        .expect("alloc 200k int array");
+    let arr = vm.alloc_array("[I", 200_000).expect("alloc 200k int array");
     vm.array_set_at(arr, 0, 42).expect("set array element");
     vm.array_set_at(arr, 199_999, 7).expect("set last element");
 

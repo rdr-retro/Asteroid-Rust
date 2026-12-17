@@ -18,6 +18,7 @@ fn call(vm: &mut Vm, name: &str, a: bool, b: bool) -> bool {
     }
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn boolean_logical_ops() {
     let mut vm = load();

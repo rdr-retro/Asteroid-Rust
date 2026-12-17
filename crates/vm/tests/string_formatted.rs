@@ -33,6 +33,7 @@ fn formatted(vm: &mut Vm, fmt: &str, args: &[u32]) -> String {
     }
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn string_formatted_matches_static_format() {
     let mut vm = load();

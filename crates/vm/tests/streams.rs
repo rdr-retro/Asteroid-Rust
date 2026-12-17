@@ -42,6 +42,7 @@ fn method_idx(dex: &DexFile, class: &str, name: &str, sig: &str) -> u16 {
         })
         .unwrap_or_else(|| panic!("no ref {class}-_{name}{sig}")) as u16
 }
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn file_output_then_input_roundtrip_on_host_filesystem() {
     let (_dex, mut vm) = load();
@@ -60,15 +61,18 @@ fn file_output_then_input_roundtrip_on_host_filesystem() {
         vm.array_set_at(buf, i, *b as u64).unwrap();
     }
     assert_eq!(
-        vm.call_instance(out, "write", "([BII)V", &[out, buf, 0, 4]).unwrap(),
+        vm.call_instance(out, "write", "([BII)V", &[out, buf, 0, 4])
+            .unwrap(),
         Outcome::ReturnVoid
     );
     assert_eq!(
-        vm.call_instance(out, "write", "(I)V", &[out, b'!' as u32]).unwrap(),
+        vm.call_instance(out, "write", "(I)V", &[out, b'!' as u32])
+            .unwrap(),
         Outcome::ReturnVoid
     );
     assert_eq!(
-        vm.call_instance(out, "write", "([B)V", &[out, buf]).unwrap(),
+        vm.call_instance(out, "write", "([B)V", &[out, buf])
+            .unwrap(),
         Outcome::ReturnVoid
     );
     assert_eq!(
@@ -85,7 +89,8 @@ fn file_output_then_input_roundtrip_on_host_filesystem() {
     );
     let readbuf = vm.alloc_array("[B", 512).unwrap();
     assert_eq!(
-        vm.call_instance(inp, "read", "([B)I", &[inp, readbuf]).unwrap(),
+        vm.call_instance(inp, "read", "([B)I", &[inp, readbuf])
+            .unwrap(),
         Outcome::ReturnInt(9)
     );
     let got: Vec<u8> = (0..9)
@@ -93,16 +98,23 @@ fn file_output_then_input_roundtrip_on_host_filesystem() {
         .collect();
     assert_eq!(got, b"hola!hola");
     assert_eq!(
-        vm.call_instance(inp, "read", "([B)I", &[inp, readbuf]).unwrap(),
+        vm.call_instance(inp, "read", "([B)I", &[inp, readbuf])
+            .unwrap(),
         Outcome::ReturnInt(-1)
     );
     let _ = std::fs::remove_file(&path);
 }
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn missing_input_file_raises_catchable_file_not_found() {
     let (dex, mut vm) = load();
     let fis_type = type_idx(&dex, "Ljava/io/FileInputStream;");
-    let init_idx = method_idx(&dex, "Ljava/io/FileInputStream;", "<init>", "(Ljava/lang/String;)V");
+    let init_idx = method_idx(
+        &dex,
+        "Ljava/io/FileInputStream;",
+        "<init>",
+        "(Ljava/lang/String;)V",
+    );
     let io_type = dex
         .types
         .iter()
@@ -122,10 +134,17 @@ fn missing_input_file_raises_catchable_file_not_found() {
         tries_size: 1,
         debug_info_off: 0,
         insns,
-        tries: vec![TryItem { start_addr: 0, insn_count: 6, handler_off: 0 }],
+        tries: vec![TryItem {
+            start_addr: 0,
+            insn_count: 6,
+            handler_off: 0,
+        }],
         handlers: vec![CatchHandler {
             offset: 0,
-            entries: vec![CatchEntry { type_idx: io_type, address: 6 }],
+            entries: vec![CatchEntry {
+                type_idx: io_type,
+                address: 6,
+            }],
             catch_all: None,
         }],
         line_table: Vec::new(),
@@ -139,6 +158,7 @@ fn missing_input_file_raises_catchable_file_not_found() {
         other => panic!("expected exception object, got {other:?}"),
     }
 }
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn arraylist_and_hashmap_bootstrap_collections() {
     let (_dex, mut vm) = load();
@@ -152,11 +172,13 @@ fn arraylist_and_hashmap_bootstrap_collections() {
         Outcome::ReturnVoid
     );
     assert_eq!(
-        vm.call_instance(list, "add", "(Ljava/lang/Object;)Z", &[list, a]).unwrap(),
+        vm.call_instance(list, "add", "(Ljava/lang/Object;)Z", &[list, a])
+            .unwrap(),
         Outcome::ReturnInt(1)
     );
     assert_eq!(
-        vm.call_instance(list, "add", "(Ljava/lang/Object;)Z", &[list, b]).unwrap(),
+        vm.call_instance(list, "add", "(Ljava/lang/Object;)Z", &[list, b])
+            .unwrap(),
         Outcome::ReturnInt(1)
     );
     assert_eq!(
@@ -172,7 +194,12 @@ fn arraylist_and_hashmap_bootstrap_collections() {
     }
     // set returns the previous element.
     match vm
-        .call_instance(list, "set", "(ILjava/lang/Object;)Ljava/lang/Object;", &[list, 0, c])
+        .call_instance(
+            list,
+            "set",
+            "(ILjava/lang/Object;)Ljava/lang/Object;",
+            &[list, 0, c],
+        )
         .unwrap()
     {
         Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some("alpha")),
@@ -214,18 +241,33 @@ fn arraylist_and_hashmap_bootstrap_collections() {
     let k1 = vm.alloc_string("key");
     let k1_dup = vm.alloc_string("key");
     assert_eq!(
-        vm.call_instance(map, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", &[map, k1, a])
-            .unwrap(),
+        vm.call_instance(
+            map,
+            "put",
+            "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+            &[map, k1, a]
+        )
+        .unwrap(),
         Outcome::ReturnObject(0)
     );
     // Same key value via a different handle overwrites and returns previous.
     assert_eq!(
-        vm.call_instance(map, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", &[map, k1_dup, b])
-            .unwrap(),
+        vm.call_instance(
+            map,
+            "put",
+            "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+            &[map, k1_dup, b]
+        )
+        .unwrap(),
         Outcome::ReturnObject(a)
     );
     match vm
-        .call_instance(map, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", &[map, k1])
+        .call_instance(
+            map,
+            "get",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+            &[map, k1],
+        )
         .unwrap()
     {
         Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some("beta")),
@@ -241,8 +283,13 @@ fn arraylist_and_hashmap_bootstrap_collections() {
         Outcome::ReturnInt(1)
     );
     assert_eq!(
-        vm.call_instance(map, "remove", "(Ljava/lang/Object;)Ljava/lang/Object;", &[map, k1])
-            .unwrap(),
+        vm.call_instance(
+            map,
+            "remove",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+            &[map, k1]
+        )
+        .unwrap(),
         Outcome::ReturnObject(b)
     );
     assert_eq!(
@@ -250,6 +297,7 @@ fn arraylist_and_hashmap_bootstrap_collections() {
         Outcome::ReturnInt(0)
     );
 }
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn executes_real_sparsearray_class() {
     let (_dex, mut vm) = load();
@@ -292,6 +340,7 @@ fn expect_string(vm: &Vm, outcome: Outcome) -> String {
         other => panic!("expected object, got {other:?}"),
     }
 }
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn arraylist_iterator_and_entry_set_iteration() {
     let (_dex, mut vm) = load();
@@ -351,7 +400,8 @@ fn arraylist_iterator_and_entry_set_iteration() {
         other => panic!("expected entry set, got {other:?}"),
     };
     assert_eq!(
-        vm.call_instance(entries, "size", "()I", &[entries]).unwrap(),
+        vm.call_instance(entries, "size", "()I", &[entries])
+            .unwrap(),
         Outcome::ReturnInt(2)
     );
     let it = match vm
@@ -362,11 +412,7 @@ fn arraylist_iterator_and_entry_set_iteration() {
         other => panic!("expected iterator, got {other:?}"),
     };
     let mut collected = std::collections::HashMap::new();
-    while vm
-        .call_instance(it, "hasNext", "()Z", &[it])
-        .unwrap()
-        == Outcome::ReturnInt(1)
-    {
+    while vm.call_instance(it, "hasNext", "()Z", &[it]).unwrap() == Outcome::ReturnInt(1) {
         let entry = match vm
             .call_instance(it, "next", "()Ljava/lang/Object;", &[it])
             .unwrap()
@@ -390,6 +436,7 @@ fn arraylist_iterator_and_entry_set_iteration() {
     assert_eq!(collected.get("one").map(|s| s.as_str()), Some("uno"));
     assert_eq!(collected.get("two").map(|s| s.as_str()), Some("dos"));
 }
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn buffered_streams_wrap_underlying_streams() {
     let (_dex, mut vm) = load();
@@ -405,7 +452,8 @@ fn buffered_streams_wrap_underlying_streams() {
     for (i, b) in b"abc".iter().enumerate() {
         vm.array_set_at(buf, i, *b as u64).unwrap();
     }
-    vm.call_instance(bos, "write", "([B)V", &[bos, buf]).unwrap();
+    vm.call_instance(bos, "write", "([B)V", &[bos, buf])
+        .unwrap();
     let so_far_out = vm
         .call_instance(baos, "toString", "()Ljava/lang/String;", &[baos])
         .unwrap();
@@ -434,7 +482,8 @@ fn buffered_streams_wrap_underlying_streams() {
         .unwrap();
     let readbuf = vm.alloc_array("[B", 64).unwrap();
     assert_eq!(
-        vm.call_instance(bis, "read", "([B)I", &[bis, readbuf]).unwrap(),
+        vm.call_instance(bis, "read", "([B)I", &[bis, readbuf])
+            .unwrap(),
         Outcome::ReturnInt(13)
     );
     let got: Vec<u8> = (0..13)
@@ -488,31 +537,56 @@ fn call_math_static(vm: &mut Vm, name: &str, x: f64) -> f64 {
         other => panic!("expected wide, got {other:?}"),
     }
 }
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn math_trig_pow_exp_log() {
     let (dex, mut vm) = load();
     let near = |a: f64, b: f64| (a - b).abs() < 1e-12;
-    assert!(near(call_math_double(&mut vm, &dex, "sin", "(D)D", &[0.0]), 0.0));
+    assert!(near(
+        call_math_double(&mut vm, &dex, "sin", "(D)D", &[0.0]),
+        0.0
+    ));
     assert!(near(
         call_math_double(&mut vm, &dex, "cos", "(D)D", &[std::f64::consts::PI]),
         -1.0
     ));
-    assert!(near(call_math_double(&mut vm, &dex, "pow", "(DD)D", &[2.0, 10.0]), 1024.0));
-    assert!(near(call_math_double(&mut vm, &dex, "exp", "(D)D", &[1.0]), std::f64::consts::E));
-    assert!(near(call_math_double(&mut vm, &dex, "atan", "(D)D", &[1.0]), std::f64::consts::FRAC_PI_4));
+    assert!(near(
+        call_math_double(&mut vm, &dex, "pow", "(DD)D", &[2.0, 10.0]),
+        1024.0
+    ));
+    assert!(near(
+        call_math_double(&mut vm, &dex, "exp", "(D)D", &[1.0]),
+        std::f64::consts::E
+    ));
+    assert!(near(
+        call_math_double(&mut vm, &dex, "atan", "(D)D", &[1.0]),
+        std::f64::consts::FRAC_PI_4
+    ));
 
     assert!(near(
         call_math_double(&mut vm, &dex, "atan2", "(DD)D", &[1.0, 1.0]),
         std::f64::consts::FRAC_PI_4
     ));
-    assert!(near(call_math_double(&mut vm, &dex, "toDegrees", "(D)D", &[std::f64::consts::PI]), 180.0));
-    assert!(near(call_math_double(&mut vm, &dex, "hypot", "(DD)D", &[3.0, 4.0]), 5.0));
+    assert!(near(
+        call_math_double(&mut vm, &dex, "toDegrees", "(D)D", &[std::f64::consts::PI]),
+        180.0
+    ));
+    assert!(near(
+        call_math_double(&mut vm, &dex, "hypot", "(DD)D", &[3.0, 4.0]),
+        5.0
+    ));
     // log/toRadians/tanh have no method-ref in classes.dex; call natives host-side.
-    assert!(near(call_math_static(&mut vm, "log", std::f64::consts::E), 1.0));
-    assert!(near(call_math_static(&mut vm, "toRadians", 180.0), std::f64::consts::PI));
+    assert!(near(
+        call_math_static(&mut vm, "log", std::f64::consts::E),
+        1.0
+    ));
+    assert!(near(
+        call_math_static(&mut vm, "toRadians", 180.0),
+        std::f64::consts::PI
+    ));
     assert!(near(call_math_static(&mut vm, "tanh", 0.0), 0.0))
-
 }
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn executes_real_textutils_is_empty() {
     let (_dex, mut vm) = load();
@@ -534,17 +608,21 @@ fn executes_real_textutils_is_empty() {
         Outcome::ReturnInt(0)
     );
 }
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn executes_real_sparsebooleanarray_class() {
     let (_dex, mut vm) = load();
-    let sa = vm.alloc_object("Landroid/util/SparseBooleanArray;").unwrap();
+    let sa = vm
+        .alloc_object("Landroid/util/SparseBooleanArray;")
+        .unwrap();
     assert_eq!(
         vm.call_instance(sa, "<init>", "()V", &[sa]).unwrap(),
         Outcome::ReturnVoid
     );
     for (key, val) in [(5u32, 1u32), (9u32, 0u32)] {
         assert_eq!(
-            vm.call_instance(sa, "put", "(IZ)V", &[sa, key, val]).unwrap(),
+            vm.call_instance(sa, "put", "(IZ)V", &[sa, key, val])
+                .unwrap(),
             Outcome::ReturnVoid
         );
     }
@@ -576,7 +654,8 @@ fn filter_streams_delegate_to_underlying_streams() {
     );
     let fos = vm.alloc_object("Ljava/io/FilterOutputStream;").unwrap();
     assert_eq!(
-        vm.call_instance(fos, "<init>", "(Ljava/io/OutputStream;)V", &[fos, baos]).unwrap(),
+        vm.call_instance(fos, "<init>", "(Ljava/io/OutputStream;)V", &[fos, baos])
+            .unwrap(),
         Outcome::ReturnVoid
     );
     let buf = vm.alloc_array("[B", 3).unwrap();
@@ -584,11 +663,13 @@ fn filter_streams_delegate_to_underlying_streams() {
         vm.array_set_at(buf, i, *b as u64).unwrap();
     }
     assert_eq!(
-        vm.call_instance(fos, "write", "([BII)V", &[fos, buf, 0, 3]).unwrap(),
+        vm.call_instance(fos, "write", "([BII)V", &[fos, buf, 0, 3])
+            .unwrap(),
         Outcome::ReturnVoid
     );
     assert_eq!(
-        vm.call_instance(fos, "write", "(I)V", &[fos, b'd' as u32]).unwrap(),
+        vm.call_instance(fos, "write", "(I)V", &[fos, b'd' as u32])
+            .unwrap(),
         Outcome::ReturnVoid
     );
     assert_eq!(
@@ -606,17 +687,20 @@ fn filter_streams_delegate_to_underlying_streams() {
     // FilterInputStream over ByteArrayInputStream.
     let bais = vm.alloc_object("Ljava/io/ByteArrayInputStream;").unwrap();
     assert_eq!(
-        vm.call_instance(bais, "<init>", "([B)V", &[bais, buf]).unwrap(),
+        vm.call_instance(bais, "<init>", "([B)V", &[bais, buf])
+            .unwrap(),
         Outcome::ReturnVoid
     );
     let fis = vm.alloc_object("Ljava/io/FilterInputStream;").unwrap();
     assert_eq!(
-        vm.call_instance(fis, "<init>", "(Ljava/io/InputStream;)V", &[fis, bais]).unwrap(),
+        vm.call_instance(fis, "<init>", "(Ljava/io/InputStream;)V", &[fis, bais])
+            .unwrap(),
         Outcome::ReturnVoid
     );
     let readbuf = vm.alloc_array("[B", 4).unwrap();
     assert_eq!(
-        vm.call_instance(fis, "read", "([B)I", &[fis, readbuf]).unwrap(),
+        vm.call_instance(fis, "read", "([B)I", &[fis, readbuf])
+            .unwrap(),
         Outcome::ReturnInt(3)
     );
     let got: Vec<u8> = (0..3)
@@ -624,7 +708,8 @@ fn filter_streams_delegate_to_underlying_streams() {
         .collect();
     assert_eq!(got, b"abc");
     assert_eq!(
-        vm.call_instance(fis, "read", "([B)I", &[fis, readbuf]).unwrap(),
+        vm.call_instance(fis, "read", "([B)I", &[fis, readbuf])
+            .unwrap(),
         Outcome::ReturnInt(-1)
     );
     assert_eq!(
@@ -632,7 +717,8 @@ fn filter_streams_delegate_to_underlying_streams() {
         Outcome::ReturnInt(0)
     );
     assert_eq!(
-        vm.call_instance(fis, "markSupported", "()Z", &[fis]).unwrap(),
+        vm.call_instance(fis, "markSupported", "()Z", &[fis])
+            .unwrap(),
         Outcome::ReturnInt(0)
     );
 }
@@ -647,13 +733,15 @@ fn print_writer_prints_formats_and_appends() {
     );
     let pw = vm.alloc_object("Ljava/io/PrintWriter;").unwrap();
     assert_eq!(
-        vm.call_instance(pw, "<init>", "(Ljava/io/Writer;)V", &[pw, sw]).unwrap(),
+        vm.call_instance(pw, "<init>", "(Ljava/io/Writer;)V", &[pw, sw])
+            .unwrap(),
         Outcome::ReturnVoid
     );
     // print of various types.
     let hola = vm.alloc_string("hola");
     assert_eq!(
-        vm.call_instance(pw, "print", "(Ljava/lang/String;)V", &[pw, hola]).unwrap(),
+        vm.call_instance(pw, "print", "(Ljava/lang/String;)V", &[pw, hola])
+            .unwrap(),
         Outcome::ReturnVoid
     );
     assert_eq!(
@@ -661,7 +749,8 @@ fn print_writer_prints_formats_and_appends() {
         Outcome::ReturnVoid
     );
     assert_eq!(
-        vm.call_instance(pw, "print", "(C)V", &[pw, 'X' as u32]).unwrap(),
+        vm.call_instance(pw, "print", "(C)V", &[pw, 'X' as u32])
+            .unwrap(),
         Outcome::ReturnVoid
     );
     assert_eq!(
@@ -669,15 +758,23 @@ fn print_writer_prints_formats_and_appends() {
         Outcome::ReturnVoid
     );
     assert_eq!(
-        vm.call_instance(pw, "print", "(J)V", &[pw, 0x1234, 0x5678]).unwrap(),
+        vm.call_instance(pw, "print", "(J)V", &[pw, 0x1234, 0x5678])
+            .unwrap(),
         Outcome::ReturnVoid
     );
     assert_eq!(
-        vm.call_instance(pw, "print", "(F)V", &[pw, 1.5f32.to_bits()]).unwrap(),
+        vm.call_instance(pw, "print", "(F)V", &[pw, 1.5f32.to_bits()])
+            .unwrap(),
         Outcome::ReturnVoid
     );
     assert_eq!(
-        vm.call_instance(pw, "print", "(D)V", &[pw, 2.5f64.to_bits() as u32, (2.5f64.to_bits() >> 32) as u32]).unwrap(),
+        vm.call_instance(
+            pw,
+            "print",
+            "(D)V",
+            &[pw, 2.5f64.to_bits() as u32, (2.5f64.to_bits() >> 32) as u32]
+        )
+        .unwrap(),
         Outcome::ReturnVoid
     );
     assert_eq!(
@@ -694,7 +791,12 @@ fn print_writer_prints_formats_and_appends() {
     let juan = vm.alloc_string("juan");
     vm.array_set_at(args, 0, juan as u64).unwrap();
     match vm
-        .call_instance(pw, "printf", "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/io/PrintWriter;", &[pw, fmt, args])
+        .call_instance(
+            pw,
+            "printf",
+            "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/io/PrintWriter;",
+            &[pw, fmt, args],
+        )
         .unwrap()
     {
         Outcome::ReturnObject(h) => assert_eq!(h, pw),
@@ -703,12 +805,19 @@ fn print_writer_prints_formats_and_appends() {
     // append.
     let z = 'Z' as u32;
     assert_eq!(
-        vm.call_instance(pw, "append", "(C)Ljava/io/PrintWriter;", &[pw, z]).unwrap(),
+        vm.call_instance(pw, "append", "(C)Ljava/io/PrintWriter;", &[pw, z])
+            .unwrap(),
         Outcome::ReturnObject(pw)
     );
     let end = vm.alloc_string("end");
     assert_eq!(
-        vm.call_instance(pw, "append", "(Ljava/lang/CharSequence;)Ljava/io/PrintWriter;", &[pw, end]).unwrap(),
+        vm.call_instance(
+            pw,
+            "append",
+            "(Ljava/lang/CharSequence;)Ljava/io/PrintWriter;",
+            &[pw, end]
+        )
+        .unwrap(),
         Outcome::ReturnObject(pw)
     );
     assert_eq!(
@@ -749,7 +858,8 @@ fn file_bootstrap_common_methods() {
     let path_h = vm.alloc_string(path.to_str().unwrap());
     let fh = vm.alloc_object("Ljava/io/File;").unwrap();
     assert_eq!(
-        vm.call_instance(fh, "<init>", "(Ljava/lang/String;)V", &[fh, path_h]).unwrap(),
+        vm.call_instance(fh, "<init>", "(Ljava/lang/String;)V", &[fh, path_h])
+            .unwrap(),
         Outcome::ReturnVoid
     );
     // createNewFile on nonexistent file returns true and creates it.
@@ -775,7 +885,8 @@ fn file_bootstrap_common_methods() {
     );
     // setLastModified updates mtime.
     assert_eq!(
-        vm.call_instance(fh, "setLastModified", "(J)Z", &[fh, 0x5a5a5a5a, 0x00000000]).unwrap(),
+        vm.call_instance(fh, "setLastModified", "(J)Z", &[fh, 0x5a5a5a5a, 0x00000000])
+            .unwrap(),
         Outcome::ReturnInt(1)
     );
     assert_eq!(
@@ -791,25 +902,34 @@ fn file_bootstrap_common_methods() {
     let path_h2 = vm.alloc_string(path.to_str().unwrap());
     let fh2 = vm.alloc_object("Ljava/io/File;").unwrap();
     assert_eq!(
-        vm.call_instance(fh2, "<init>", "(Ljava/lang/String;)V", &[fh2, path_h2]).unwrap(),
+        vm.call_instance(fh2, "<init>", "(Ljava/lang/String;)V", &[fh2, path_h2])
+            .unwrap(),
         Outcome::ReturnVoid
     );
     assert_eq!(
-        vm.call_instance(fh, "compareTo", "(Ljava/lang/Object;)I", &[fh, fh2]).unwrap(),
+        vm.call_instance(fh, "compareTo", "(Ljava/lang/Object;)I", &[fh, fh2])
+            .unwrap(),
         Outcome::ReturnInt(0)
     );
     let zzz_h = vm.alloc_string("zzz");
     let fh3 = vm.alloc_object("Ljava/io/File;").unwrap();
     assert_eq!(
-        vm.call_instance(fh3, "<init>", "(Ljava/lang/String;)V", &[fh3, zzz_h]).unwrap(),
+        vm.call_instance(fh3, "<init>", "(Ljava/lang/String;)V", &[fh3, zzz_h])
+            .unwrap(),
         Outcome::ReturnVoid
     );
-    match vm.call_instance(fh, "compareTo", "(Ljava/lang/Object;)I", &[fh, fh3]).unwrap() {
+    match vm
+        .call_instance(fh, "compareTo", "(Ljava/lang/Object;)I", &[fh, fh3])
+        .unwrap()
+    {
         Outcome::ReturnInt(c) => assert!(c < 0, "expected negative, got {c}"),
         other => panic!("expected int, got {other:?}"),
     }
     // toString returns the path.
-    match vm.call_instance(fh, "toString", "()Ljava/lang/String;", &[fh]).unwrap() {
+    match vm
+        .call_instance(fh, "toString", "()Ljava/lang/String;", &[fh])
+        .unwrap()
+    {
         Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some(path.to_str().unwrap())),
         other => panic!("expected string, got {other:?}"),
     }
@@ -829,7 +949,8 @@ fn file_bootstrap_additional_methods() {
 
     let dir_h = vm.alloc_string(dir.to_str().unwrap());
     let fh = vm.alloc_object("Ljava/io/File;").unwrap();
-    vm.call_instance(fh, "<init>", "(Ljava/lang/String;)V", &[fh, dir_h]).unwrap();
+    vm.call_instance(fh, "<init>", "(Ljava/lang/String;)V", &[fh, dir_h])
+        .unwrap();
 
     // isAbsolute
     assert_eq!(
@@ -838,7 +959,10 @@ fn file_bootstrap_additional_methods() {
     );
 
     // listFiles returns array of File objects.
-    match vm.call_instance(fh, "listFiles", "()[Ljava/io/File;", &[fh]).unwrap() {
+    match vm
+        .call_instance(fh, "listFiles", "()[Ljava/io/File;", &[fh])
+        .unwrap()
+    {
         Outcome::ReturnObject(arr) => {
             let n = vm.array_len(arr).unwrap();
             assert_eq!(n, 2, "expected 2 files, got {n}");
@@ -850,19 +974,25 @@ fn file_bootstrap_additional_methods() {
     let renamed = dir.join("renamed.txt");
     let renamed_h = vm.alloc_string(renamed.to_str().unwrap());
     let fh2 = vm.alloc_object("Ljava/io/File;").unwrap();
-    vm.call_instance(fh2, "<init>", "(Ljava/lang/String;)V", &[fh2, renamed_h]).unwrap();
+    vm.call_instance(fh2, "<init>", "(Ljava/lang/String;)V", &[fh2, renamed_h])
+        .unwrap();
     let fa_h = vm.alloc_string(file_a.to_str().unwrap());
     let fh_fa = vm.alloc_object("Ljava/io/File;").unwrap();
-    vm.call_instance(fh_fa, "<init>", "(Ljava/lang/String;)V", &[fh_fa, fa_h]).unwrap();
+    vm.call_instance(fh_fa, "<init>", "(Ljava/lang/String;)V", &[fh_fa, fa_h])
+        .unwrap();
     assert_eq!(
-        vm.call_instance(fh_fa, "renameTo", "(Ljava/io/File;)Z", &[fh_fa, fh2]).unwrap(),
+        vm.call_instance(fh_fa, "renameTo", "(Ljava/io/File;)Z", &[fh_fa, fh2])
+            .unwrap(),
         Outcome::ReturnInt(1)
     );
     assert!(renamed.exists());
     assert!(!file_a.exists());
 
     // getCanonicalPath
-    match vm.call_instance(fh2, "getCanonicalPath", "()Ljava/lang/String;", &[fh2]).unwrap() {
+    match vm
+        .call_instance(fh2, "getCanonicalPath", "()Ljava/lang/String;", &[fh2])
+        .unwrap()
+    {
         Outcome::ReturnObject(h) => {
             let canon = vm.string_value(h).unwrap();
             assert!(canon.contains("renamed.txt"), "canonical: {canon:?}");
@@ -872,7 +1002,8 @@ fn file_bootstrap_additional_methods() {
 
     // deleteOnExit
     assert_eq!(
-        vm.call_instance(fh2, "deleteOnExit", "()V", &[fh2]).unwrap(),
+        vm.call_instance(fh2, "deleteOnExit", "()V", &[fh2])
+            .unwrap(),
         Outcome::ReturnVoid
     );
 
@@ -881,17 +1012,21 @@ fn file_bootstrap_additional_methods() {
     std::fs::write(&tmp_file, "data").unwrap();
     let tmp_h = vm.alloc_string(tmp_file.to_str().unwrap());
     let fh3 = vm.alloc_object("Ljava/io/File;").unwrap();
-    vm.call_instance(fh3, "<init>", "(Ljava/lang/String;)V", &[fh3, tmp_h]).unwrap();
+    vm.call_instance(fh3, "<init>", "(Ljava/lang/String;)V", &[fh3, tmp_h])
+        .unwrap();
     assert_eq!(
-        vm.call_instance(fh3, "setWritable", "(Z)Z", &[fh3, 1]).unwrap(),
+        vm.call_instance(fh3, "setWritable", "(Z)Z", &[fh3, 1])
+            .unwrap(),
         Outcome::ReturnInt(1)
     );
     assert_eq!(
-        vm.call_instance(fh3, "setReadable", "(Z)Z", &[fh3, 1]).unwrap(),
+        vm.call_instance(fh3, "setReadable", "(Z)Z", &[fh3, 1])
+            .unwrap(),
         Outcome::ReturnInt(1)
     );
     assert_eq!(
-        vm.call_instance(fh3, "setExecutable", "(Z)Z", &[fh3, 0]).unwrap(),
+        vm.call_instance(fh3, "setExecutable", "(Z)Z", &[fh3, 0])
+            .unwrap(),
         Outcome::ReturnInt(1)
     );
 
@@ -905,4 +1040,3 @@ fn file_bootstrap_additional_methods() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
-

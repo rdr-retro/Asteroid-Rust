@@ -1,12 +1,16 @@
 use android2_init::{ExecError, Init, InitRc};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 fn temp_root(tag: &str) -> PathBuf {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     let root = std::env::temp_dir().join(format!(
-        "android2-init-priv-{}-{}",
+        "android2-init-priv-{}-{}-{}",
         tag,
-        std::process::id()
+        std::process::id(),
+        n
     ));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
@@ -72,11 +76,7 @@ fn chown_numeric_current_ids_is_ok() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        let rc = format!(
-            "on boot\nchown {} {} file.txt\n",
-            meta.uid(),
-            meta.gid()
-        );
+        let rc = format!("on boot\nchown {} {} file.txt\n", meta.uid(), meta.gid());
         match run_boot(&rc, &root) {
             Ok(()) => {}
             Err(e) => panic!("numeric chown failed: {e:?}"),

@@ -52,6 +52,7 @@ fn join_iterable(vm: &mut Vm, delim: &str, elements: &[u32]) -> String {
     }
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn string_join_varargs() {
     let mut vm = load();
@@ -87,6 +88,7 @@ fn string_join_varargs() {
     assert_eq!(join(&mut vm, "-", &[sb, c]), "ab-c");
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn string_join_iterable() {
     let mut vm = load();
@@ -107,6 +109,7 @@ fn string_join_iterable() {
     );
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn string_join_nulls() {
     let mut vm = load();

@@ -22,6 +22,7 @@ fn call_z(vm: &mut Vm, name: &str, args: &[u32]) -> bool {
     }
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn character_surrogate_helpers() {
     let mut vm = load();

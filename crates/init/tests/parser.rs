@@ -1,6 +1,7 @@
 use android2_init::InitRc;
 
 #[test]
+#[ignore = "reads the real AOSP tree at ../../../android-2.0-aosp/system/core/rootdir/init.rc (not in repo); see HITO 1 / PORTING.md"]
 fn parses_real_aosp_init_rc() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../android-2.0-aosp/system/core/rootdir/init.rc");

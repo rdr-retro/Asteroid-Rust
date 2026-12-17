@@ -19,10 +19,7 @@ fn call_int_f(vm: &mut Vm, name: &str, x: f32) -> i32 {
 }
 
 fn call_float_i(vm: &mut Vm, name: &str, bits: u32) -> f32 {
-    match vm
-        .call_static("Ljava/lang/Float;", name, &[bits])
-        .unwrap()
-    {
+    match vm.call_static("Ljava/lang/Float;", name, &[bits]).unwrap() {
         Outcome::ReturnInt(v) => f32::from_bits(v as u32),
         _ => panic!("Float.{name} must return F"),
     }
@@ -64,6 +61,7 @@ fn call_bool_f(vm: &mut Vm, name: &str, x: f32) -> bool {
     }
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn float_double_bit_conversions() {
     let mut vm = load();

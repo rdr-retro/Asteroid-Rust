@@ -10,7 +10,11 @@ fn load() -> Vm {
 
 fn cmp_int(vm: &mut Vm, a: i32, b: i32) -> i32 {
     match vm
-        .call_static("Ljava/lang/Integer;", "compareUnsigned", &[a as u32, b as u32])
+        .call_static(
+            "Ljava/lang/Integer;",
+            "compareUnsigned",
+            &[a as u32, b as u32],
+        )
         .unwrap()
     {
         Outcome::ReturnInt(v) => v,
@@ -23,12 +27,7 @@ fn cmp_long(vm: &mut Vm, a: i64, b: i64) -> i32 {
         .call_static(
             "Ljava/lang/Long;",
             "compareUnsigned",
-            &[
-                a as u32,
-                (a >> 32) as u32,
-                b as u32,
-                (b >> 32) as u32,
-            ],
+            &[a as u32, (a >> 32) as u32, b as u32, (b >> 32) as u32],
         )
         .unwrap()
     {
@@ -37,6 +36,7 @@ fn cmp_long(vm: &mut Vm, a: i64, b: i64) -> i32 {
     }
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn integer_long_compare_unsigned_uses_unsigned_order() {
     let mut vm = load();

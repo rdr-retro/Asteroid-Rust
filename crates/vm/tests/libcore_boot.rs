@@ -54,11 +54,18 @@ fn str_value(vm: &mut Vm, handle: u32) -> String {
     vm.string_value(handle).unwrap().to_string()
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn libcore_math_and_wrappers() {
     let mut vm = load();
-    assert_eq!(int_result(&mut vm, "Ljava/lang/Math;", "abs", "(I)I", &[0xFFFFFFFB]), 5);
-    assert_eq!(int_result(&mut vm, "Ljava/lang/Math;", "max", "(II)I", &[3, 7]), 7);
+    assert_eq!(
+        int_result(&mut vm, "Ljava/lang/Math;", "abs", "(I)I", &[0xFFFFFFFB]),
+        5
+    );
+    assert_eq!(
+        int_result(&mut vm, "Ljava/lang/Math;", "max", "(II)I", &[3, 7]),
+        7
+    );
     // Math.abs(-10i64) == 10; wide arg spans two u32 slots (low, high).
     assert_eq!(
         wide_result(
@@ -70,12 +77,25 @@ fn libcore_math_and_wrappers() {
         ),
         10
     );
-    let i = obj_result(&mut vm, "Ljava/lang/Integer;", "valueOf", "(I)Ljava/lang/Integer;", &[42]);
+    let i = obj_result(
+        &mut vm,
+        "Ljava/lang/Integer;",
+        "valueOf",
+        "(I)Ljava/lang/Integer;",
+        &[42],
+    );
     assert_eq!(inst_int_result(&mut vm, i, "intValue", "()I", &[]), 42);
-    let s = obj_result(&mut vm, "Ljava/lang/Integer;", "toString", "(I)Ljava/lang/String;", &[255]);
+    let s = obj_result(
+        &mut vm,
+        "Ljava/lang/Integer;",
+        "toString",
+        "(I)Ljava/lang/String;",
+        &[255],
+    );
     assert_eq!(str_value(&mut vm, s), "255");
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn libcore_string_and_arraylist() {
     let mut vm = load();
@@ -90,17 +110,12 @@ fn libcore_string_and_arraylist() {
     );
     assert_eq!(str_value(&mut vm, cat), "hello world");
     let list = new_instance(&mut vm, "Ljava/util/ArrayList;");
-    let _ = inst_int_result(
-        &mut vm,
-        list,
-        "add",
-        "(Ljava/lang/Object;)Z",
-        &[hello],
-    );
+    let _ = inst_int_result(&mut vm, list, "add", "(Ljava/lang/Object;)Z", &[hello]);
     let size = int_result(&mut vm, "Ljava/util/ArrayList;", "size", "()I", &[list]);
     assert_eq!(size, 1);
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn libcore_hashmap_and_system() {
     let mut vm = load();
@@ -122,13 +137,26 @@ fn libcore_hashmap_and_system() {
         &[map, key],
     );
     assert_eq!(str_value(&mut vm, got), "v");
-    let _ms = wide_result(&mut vm, "Ljava/lang/System;", "currentTimeMillis", "()J", &[]);
+    let _ms = wide_result(
+        &mut vm,
+        "Ljava/lang/System;",
+        "currentTimeMillis",
+        "()J",
+        &[],
+    );
     assert!(_ms > 0);
-    let rt = obj_result(&mut vm, "Ljava/lang/Runtime;", "getRuntime", "()Ljava/lang/Runtime;", &[]);
+    let rt = obj_result(
+        &mut vm,
+        "Ljava/lang/Runtime;",
+        "getRuntime",
+        "()Ljava/lang/Runtime;",
+        &[],
+    );
     let mem = wide_result(&mut vm, "Ljava/lang/Runtime;", "freeMemory", "()J", &[rt]);
     assert!(mem >= 0);
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn libcore_arrays_and_time() {
     let mut vm = load();
@@ -139,6 +167,12 @@ fn libcore_arrays_and_time() {
         "(III)Ljava/time/LocalDate;",
         &[2026, 12, 17],
     );
-    let s = obj_result(&mut vm, "Ljava/time/LocalDate;", "toString", "()Ljava/lang/String;", &[d]);
+    let s = obj_result(
+        &mut vm,
+        "Ljava/time/LocalDate;",
+        "toString",
+        "()Ljava/lang/String;",
+        &[d],
+    );
     assert_eq!(str_value(&mut vm, s), "2026-12-17");
 }

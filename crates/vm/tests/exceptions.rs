@@ -42,11 +42,18 @@ fn div_zero_code(catch_type: Option<u32>, catch_all: bool) -> CodeItem {
         tries_size: 1,
         debug_info_off: 0,
         insns: vec![0xa012, 0x0012, 0x0293, 0x0100, 0x020f, 0x000d, 0x0011],
-        tries: vec![TryItem { start_addr: 2, insn_count: 3, handler_off: 0 }],
+        tries: vec![TryItem {
+            start_addr: 2,
+            insn_count: 3,
+            handler_off: 0,
+        }],
         handlers: vec![CatchHandler {
             offset: 0,
             entries: match catch_type {
-                Some(type_idx) => vec![CatchEntry { type_idx, address: 5 }],
+                Some(type_idx) => vec![CatchEntry {
+                    type_idx,
+                    address: 5,
+                }],
                 None => Vec::new(),
             },
             catch_all: catch_all.then_some(5),
@@ -64,16 +71,14 @@ fn vm_raised_arithmetic_exception_is_catchable_by_exact_type() {
     let c = div_zero_code(Some(3), false);
     match vm.execute_code(&c, &[]).unwrap() {
         Outcome::ReturnObject(h) => {
-            assert_eq!(
-                vm.object_class(h),
-                Some("Ljava/lang/ArithmeticException;")
-            );
+            assert_eq!(vm.object_class(h), Some("Ljava/lang/ArithmeticException;"));
             assert_eq!(detail_message(&vm, h).as_deref(), Some("/ by zero"));
         }
         other => panic!("expected exception object, got {other:?}"),
     }
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn vm_raised_exception_matches_supertype_and_catch_all() {
     let (dex, mut vm) = load_big();
@@ -95,16 +100,14 @@ fn vm_raised_exception_matches_supertype_and_catch_all() {
     }
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn vm_raised_exception_uncaught_when_type_does_not_match() {
     let (dex, mut vm) = load_big();
     let c = div_zero_code(Some(type_idx(&dex, "Ljava/lang/String;")), false);
     match vm.execute_code(&c, &[]) {
         Err(VmError::UncaughtException(h)) => {
-            assert_eq!(
-                vm.object_class(h),
-                Some("Ljava/lang/ArithmeticException;")
-            );
+            assert_eq!(vm.object_class(h), Some("Ljava/lang/ArithmeticException;"));
         }
         other => panic!("expected UncaughtException, got {other:?}"),
     }
@@ -123,6 +126,7 @@ fn invoke35(opcode: u16, method: u16, regs: &[u16]) -> Vec<u16> {
     vec![unit0, method, list]
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn native_raised_exception_is_catchable() {
     let (dex, mut vm) = load_big();
@@ -130,12 +134,10 @@ fn native_raised_exception_is_catchable() {
         .methods
         .iter()
         .position(|m| {
-            m.class_type == "Ljava/io/ByteArrayOutputStream;"
-                && m.name == "write"
-                && {
-                    let p = &dex.protos[m.proto_index];
-                    format!("({}){}", p.parameters.join(""), p.return_type) == "([BII)V"
-                }
+            m.class_type == "Ljava/io/ByteArrayOutputStream;" && m.name == "write" && {
+                let p = &dex.protos[m.proto_index];
+                format!("({}){}", p.parameters.join(""), p.return_type) == "([BII)V"
+            }
         })
         .expect("BAOS.write ref") as u16;
 
@@ -159,10 +161,17 @@ fn native_raised_exception_is_catchable() {
         tries_size: 1,
         debug_info_off: 0,
         insns,
-        tries: vec![TryItem { start_addr: 2, insn_count: 4, handler_off: 0 }],
+        tries: vec![TryItem {
+            start_addr: 2,
+            insn_count: 4,
+            handler_off: 0,
+        }],
         handlers: vec![CatchHandler {
             offset: 0,
-            entries: vec![CatchEntry { type_idx: arr_type, address: 6 }],
+            entries: vec![CatchEntry {
+                type_idx: arr_type,
+                address: 6,
+            }],
             catch_all: None,
         }],
         line_table: Vec::new(),
@@ -205,10 +214,17 @@ fn synthetic_dex() -> DexFile {
         // 0: invoke-static {} boom ; 3: move-result v0 ; 4: return v0 ;
         // 5: move-exception v0 ; 6: const/16 v0,#99 ; 8: return v0
         insns: vec![0x0071, 0, 0, 0x000a, 0x000f, 0x000d, 0x0013, 99, 0x000f],
-        tries: vec![TryItem { start_addr: 0, insn_count: 5, handler_off: 0 }],
+        tries: vec![TryItem {
+            start_addr: 0,
+            insn_count: 5,
+            handler_off: 0,
+        }],
         handlers: vec![CatchHandler {
             offset: 0,
-            entries: vec![CatchEntry { type_idx: 3, address: 5 }],
+            entries: vec![CatchEntry {
+                type_idx: 3,
+                address: 5,
+            }],
             catch_all: None,
         }],
         line_table: Vec::new(),
@@ -267,8 +283,16 @@ fn synthetic_dex() -> DexFile {
         }],
         fields: Vec::new(),
         methods: vec![
-            MethodRef { class_type: "LCallee;".into(), name: "boom".into(), proto_index: 0 },
-            MethodRef { class_type: "LCaller;".into(), name: "run".into(), proto_index: 0 },
+            MethodRef {
+                class_type: "LCallee;".into(),
+                name: "boom".into(),
+                proto_index: 0,
+            },
+            MethodRef {
+                class_type: "LCaller;".into(),
+                name: "run".into(),
+                proto_index: 0,
+            },
         ],
         classes: vec![
             mk_class("LCaller;", 1, caller_code),

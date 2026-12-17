@@ -8,12 +8,14 @@ fn load() -> Vm {
     Vm::new(dex)
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn textutils_is_empty() {
     let mut vm = load();
 
     // TextUtils.isEmpty(null) == true
-    let r = vm.call_static("Landroid/text/TextUtils;", "isEmpty", &[0])
+    let r = vm
+        .call_static("Landroid/text/TextUtils;", "isEmpty", &[0])
         .expect("TextUtils.isEmpty(null)");
     match r {
         Outcome::ReturnInt(v) => assert_eq!(v, 1),

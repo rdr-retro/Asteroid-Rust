@@ -8,6 +8,7 @@ fn load() -> Vm {
     Vm::new(dex)
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn thread_start_and_join() {
     let mut vm = load();
@@ -26,9 +27,7 @@ fn thread_start_and_join() {
     .expect("ThreadGroup.<init>");
 
     // Create a Thread: new Thread(group, "test-thread")
-    let thread = vm
-        .alloc_object("Ljava/lang/Thread;")
-        .expect("alloc Thread");
+    let thread = vm.alloc_object("Ljava/lang/Thread;").expect("alloc Thread");
     let thread_name = vm.alloc_string("test-thread");
     vm.call_instance(
         thread,

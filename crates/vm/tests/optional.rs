@@ -89,6 +89,7 @@ fn str_call(vm: &mut Vm, o: u32) -> String {
     }
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn optional_of_get_and_state() {
     let mut vm = load();
@@ -106,6 +107,7 @@ fn optional_of_get_and_state() {
     assert_eq!(int_call(&mut vm, o, "hashCode"), expected);
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn optional_empty_and_of_nullable() {
     let mut vm = load();
@@ -133,6 +135,7 @@ fn optional_empty_and_of_nullable() {
     assert_eq!(get(&mut vm, some), a);
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn optional_or_else() {
     let mut vm = load();
@@ -163,6 +166,7 @@ fn optional_or_else() {
     }
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn optional_equals_hashcode() {
     let mut vm = load();
@@ -198,6 +202,7 @@ fn optional_equals_hashcode() {
     );
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn optional_tostring_and_null_rejection() {
     let mut vm = load();

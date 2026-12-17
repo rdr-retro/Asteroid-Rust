@@ -8,6 +8,7 @@ fn load() -> Vm {
     Vm::new(dex)
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn arrays_deep_hash_code_is_recursive() {
     let mut vm = load();
@@ -24,12 +25,30 @@ fn arrays_deep_hash_code_is_recursive() {
     vm.array_set_at(outer, 0, nested as u64).unwrap();
     vm.array_set_at(outer, 1, b as u64).unwrap();
 
-    let Outcome::ReturnInt(oha) = vm.call_static("Ljava/util/Objects;", "hashCode", &[a]).unwrap() else { panic!("hashCode a") };
-    let Outcome::ReturnInt(ih) = vm.call_static("Ljava/util/Arrays;", "hashCode", &[ia]).unwrap() else { panic!("hashCode ia") };
-    let Outcome::ReturnInt(ohb) = vm.call_static("Ljava/util/Objects;", "hashCode", &[b]).unwrap() else { panic!("hashCode b") };
+    let Outcome::ReturnInt(oha) = vm
+        .call_static("Ljava/util/Objects;", "hashCode", &[a])
+        .unwrap()
+    else {
+        panic!("hashCode a")
+    };
+    let Outcome::ReturnInt(ih) = vm
+        .call_static("Ljava/util/Arrays;", "hashCode", &[ia])
+        .unwrap()
+    else {
+        panic!("hashCode ia")
+    };
+    let Outcome::ReturnInt(ohb) = vm
+        .call_static("Ljava/util/Objects;", "hashCode", &[b])
+        .unwrap()
+    else {
+        panic!("hashCode b")
+    };
 
     let nested_expected = 31i32.wrapping_add(oha).wrapping_mul(31).wrapping_add(ih);
-    let expected = 31i32.wrapping_add(nested_expected).wrapping_mul(31).wrapping_add(ohb);
+    let expected = 31i32
+        .wrapping_add(nested_expected)
+        .wrapping_mul(31)
+        .wrapping_add(ohb);
 
     assert_eq!(
         vm.call_static("Ljava/util/Arrays;", "deepHashCode", &[outer])
@@ -37,7 +56,8 @@ fn arrays_deep_hash_code_is_recursive() {
         Outcome::ReturnInt(expected)
     );
     assert_eq!(
-        vm.call_static("Ljava/util/Arrays;", "deepHashCode", &[0]).unwrap(),
+        vm.call_static("Ljava/util/Arrays;", "deepHashCode", &[0])
+            .unwrap(),
         Outcome::ReturnInt(0)
     );
 
@@ -61,6 +81,7 @@ fn arrays_deep_hash_code_is_recursive() {
     );
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn arrays_compare_unsigned_uses_unsigned_order() {
     let mut vm = load();

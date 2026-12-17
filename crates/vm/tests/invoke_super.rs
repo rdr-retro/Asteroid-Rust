@@ -38,7 +38,10 @@ fn code(registers: u16, ins: u16, insns: Vec<u16>) -> CodeItem {
 fn synthetic_super_dex() -> DexFile {
     let la_foo = code(1, 1, vec![const4(0, 3), 0x000f]); // const/4 v0,#3 ; return v0
     let lb_foo = code(1, 1, vec![const4(0, 7), 0x000f]); // const/4 v0,#7 ; return v0
-    let mk_class = |desc: &str, superclass: &str, direct: Vec<EncodedMethod>, virtual_methods: Vec<EncodedMethod>| ClassDef {
+    let mk_class = |desc: &str,
+                    superclass: &str,
+                    direct: Vec<EncodedMethod>,
+                    virtual_methods: Vec<EncodedMethod>| ClassDef {
         class_descriptor: desc.to_string(),
         access_flags: 0x0001,
         superclass: Some(superclass.to_string()),
@@ -74,11 +77,7 @@ fn synthetic_super_dex() -> DexFile {
             data_off: 0,
         },
         strings: Vec::new(),
-        types: vec![
-            "Ljava/lang/Object;".into(),
-            "LA;".into(),
-            "LB;".into(),
-        ],
+        types: vec!["Ljava/lang/Object;".into(), "LA;".into(), "LB;".into()],
         protos: vec![Proto {
             shorty: "I".into(),
             return_type: "I".into(),
@@ -86,21 +85,37 @@ fn synthetic_super_dex() -> DexFile {
         }],
         fields: Vec::new(),
         methods: vec![
-            MethodRef { class_type: "LA;".into(), name: "foo".into(), proto_index: 0 },
-            MethodRef { class_type: "LB;".into(), name: "foo".into(), proto_index: 0 },
+            MethodRef {
+                class_type: "LA;".into(),
+                name: "foo".into(),
+                proto_index: 0,
+            },
+            MethodRef {
+                class_type: "LB;".into(),
+                name: "foo".into(),
+                proto_index: 0,
+            },
         ],
         classes: vec![
             mk_class(
                 "LA;",
                 "Ljava/lang/Object;",
-                vec![EncodedMethod { method_index: 0, access_flags: 0x0009, code: Some(la_foo) }],
+                vec![EncodedMethod {
+                    method_index: 0,
+                    access_flags: 0x0009,
+                    code: Some(la_foo),
+                }],
                 Vec::new(),
             ),
             mk_class(
                 "LB;",
                 "LA;",
                 Vec::new(),
-                vec![EncodedMethod { method_index: 1, access_flags: 0x0001, code: Some(lb_foo) }],
+                vec![EncodedMethod {
+                    method_index: 1,
+                    access_flags: 0x0001,
+                    code: Some(lb_foo),
+                }],
             ),
         ],
     }

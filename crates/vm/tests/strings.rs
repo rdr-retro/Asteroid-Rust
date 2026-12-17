@@ -74,6 +74,7 @@ fn call1(vm: &mut Vm, c: &CodeItem, recv: u32, arg: u32) -> Outcome {
     vm.execute_code(c, &[arg, recv]).unwrap()
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn string_length_and_char_at() {
     let (dex, mut vm) = load();
@@ -93,16 +94,25 @@ fn string_length_and_char_at() {
     insns.push(0x000a);
     insns.push(0x000f);
     let c = code(3, 1, insns);
-    assert_eq!(vm.execute_code(&c, &[s]).unwrap(), Outcome::ReturnInt('o' as i32));
+    assert_eq!(
+        vm.execute_code(&c, &[s]).unwrap(),
+        Outcome::ReturnInt('o' as i32)
+    );
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn string_equals_indexof_tostring() {
     let (dex, mut vm) = load();
     let s = vm.alloc_string("hola mundo");
 
     // equals(arg) with arg passed as incoming v2, receiver v3
-    let eq_idx = method_idx(&dex, "Ljava/lang/String;", "equals", "(Ljava/lang/Object;)Z");
+    let eq_idx = method_idx(
+        &dex,
+        "Ljava/lang/String;",
+        "equals",
+        "(Ljava/lang/Object;)Z",
+    );
     let mut insns = invoke35(0x6e, eq_idx, &[3, 2]);
     insns.push(0x000a);
     insns.push(0x000f);
@@ -113,7 +123,12 @@ fn string_equals_indexof_tostring() {
     assert_eq!(call1(&mut vm, &c, s, diff), Outcome::ReturnInt(0));
 
     // indexOf("mundo") -> 5
-    let idx_idx = method_idx(&dex, "Ljava/lang/String;", "indexOf", "(Ljava/lang/String;)I");
+    let idx_idx = method_idx(
+        &dex,
+        "Ljava/lang/String;",
+        "indexOf",
+        "(Ljava/lang/String;)I",
+    );
     let mut insns = invoke35(0x6e, idx_idx, &[3, 2]);
     insns.push(0x000a);
     insns.push(0x000f);
@@ -122,7 +137,12 @@ fn string_equals_indexof_tostring() {
     assert_eq!(call1(&mut vm, &c, s, needle), Outcome::ReturnInt(5));
 
     // String.toString() returns the receiver itself
-    let ts_idx = method_idx(&dex, "Ljava/lang/String;", "toString", "()Ljava/lang/String;");
+    let ts_idx = method_idx(
+        &dex,
+        "Ljava/lang/String;",
+        "toString",
+        "()Ljava/lang/String;",
+    );
     let mut insns = invoke35(0x6e, ts_idx, &[2]);
     insns.push(0x000c); // move-result-object v0
     insns.push(0x0011); // return-object v0
@@ -136,11 +156,17 @@ fn string_equals_indexof_tostring() {
     }
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn string_substring() {
     let (dex, mut vm) = load();
     let s = vm.alloc_string("hola");
-    let sub_idx = method_idx(&dex, "Ljava/lang/String;", "substring", "(II)Ljava/lang/String;");
+    let sub_idx = method_idx(
+        &dex,
+        "Ljava/lang/String;",
+        "substring",
+        "(II)Ljava/lang/String;",
+    );
     // regs=3, ins=1 -> receiver v2; v0=1, v1=3, substring(1,3) -> "ol"
     let mut insns = vec![const4(0, 1), const4(1, 3)];
     insns.extend(invoke35(0x6e, sub_idx, &[2, 0, 1]));
@@ -153,6 +179,7 @@ fn string_substring() {
     }
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn string_builder_via_bytecode() {
     let (dex, mut vm) = load();
@@ -173,11 +200,24 @@ fn string_builder_via_bytecode() {
 
     let sb_type = type_idx(&dex, "Ljava/lang/StringBuilder;");
     let init_idx = method_idx(&dex, "Ljava/lang/StringBuilder;", "<init>", "()V");
-    let append_idx =
-        method_idx(&dex, "Ljava/lang/StringBuilder;", "append", "(Ljava/lang/String;)Ljava/lang/StringBuilder;");
-    let append_int_idx =
-        method_idx(&dex, "Ljava/lang/StringBuilder;", "append", "(I)Ljava/lang/StringBuilder;");
-    let tostring_idx = method_idx(&dex, "Ljava/lang/StringBuilder;", "toString", "()Ljava/lang/String;");
+    let append_idx = method_idx(
+        &dex,
+        "Ljava/lang/StringBuilder;",
+        "append",
+        "(Ljava/lang/String;)Ljava/lang/StringBuilder;",
+    );
+    let append_int_idx = method_idx(
+        &dex,
+        "Ljava/lang/StringBuilder;",
+        "append",
+        "(I)Ljava/lang/StringBuilder;",
+    );
+    let tostring_idx = method_idx(
+        &dex,
+        "Ljava/lang/StringBuilder;",
+        "toString",
+        "()Ljava/lang/String;",
+    );
 
     let mut insns = vec![0x0022, sb_type]; // new-instance v0, @SB
     insns.extend(invoke35(0x70, init_idx, &[0])); // invoke-direct <init>
@@ -200,14 +240,19 @@ fn string_builder_via_bytecode() {
     }
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn invoke_interface_dispatches_to_receiver_class() {
     let (dex, mut vm) = load();
     // mref class is OutputStream (no methods registered there); the write
     // implementation lives on the receiver's class ByteArrayOutputStream.
     let write_idx = method_idx(&dex, "Ljava/io/OutputStream;", "write", "([BII)V");
-    let tostring_idx =
-        method_idx(&dex, "Ljava/io/ByteArrayOutputStream;", "toString", "()Ljava/lang/String;");
+    let tostring_idx = method_idx(
+        &dex,
+        "Ljava/io/ByteArrayOutputStream;",
+        "toString",
+        "()Ljava/lang/String;",
+    );
 
     let baos = vm.alloc_object("Ljava/io/ByteArrayOutputStream;").unwrap();
     let buf = vm.alloc_array("[B", 1).unwrap();
@@ -226,6 +271,7 @@ fn invoke_interface_dispatches_to_receiver_class() {
     }
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn string_is_empty_contains_content_equals_compare_to_ignore_case() {
     let (_dex, mut vm) = load();
@@ -236,56 +282,135 @@ fn string_is_empty_contains_content_equals_compare_to_ignore_case() {
     let missing = vm.alloc_string("zzz");
 
     // isEmpty
-    assert_eq!(vm.call_instance(s, "isEmpty", "()Z", &[s]).unwrap(), Outcome::ReturnInt(0));
-    assert_eq!(vm.call_instance(empty, "isEmpty", "()Z", &[empty]).unwrap(), Outcome::ReturnInt(1));
+    assert_eq!(
+        vm.call_instance(s, "isEmpty", "()Z", &[s]).unwrap(),
+        Outcome::ReturnInt(0)
+    );
+    assert_eq!(
+        vm.call_instance(empty, "isEmpty", "()Z", &[empty]).unwrap(),
+        Outcome::ReturnInt(1)
+    );
 
     // contains(CharSequence)
-    assert_eq!(vm.call_instance(s, "contains", "(Ljava/lang/CharSequence;)Z", &[s, needle]).unwrap(), Outcome::ReturnInt(1));
-    assert_eq!(vm.call_instance(s, "contains", "(Ljava/lang/CharSequence;)Z", &[s, missing]).unwrap(), Outcome::ReturnInt(0));
+    assert_eq!(
+        vm.call_instance(s, "contains", "(Ljava/lang/CharSequence;)Z", &[s, needle])
+            .unwrap(),
+        Outcome::ReturnInt(1)
+    );
+    assert_eq!(
+        vm.call_instance(s, "contains", "(Ljava/lang/CharSequence;)Z", &[s, missing])
+            .unwrap(),
+        Outcome::ReturnInt(0)
+    );
 
     // contentEquals(CharSequence) - case-sensitive
     let same = vm.alloc_string("Hello World");
-    assert_eq!(vm.call_instance(s, "contentEquals", "(Ljava/lang/CharSequence;)Z", &[s, same]).unwrap(), Outcome::ReturnInt(1));
-    assert_eq!(vm.call_instance(s, "contentEquals", "(Ljava/lang/CharSequence;)Z", &[s, other]).unwrap(), Outcome::ReturnInt(0));
+    assert_eq!(
+        vm.call_instance(
+            s,
+            "contentEquals",
+            "(Ljava/lang/CharSequence;)Z",
+            &[s, same]
+        )
+        .unwrap(),
+        Outcome::ReturnInt(1)
+    );
+    assert_eq!(
+        vm.call_instance(
+            s,
+            "contentEquals",
+            "(Ljava/lang/CharSequence;)Z",
+            &[s, other]
+        )
+        .unwrap(),
+        Outcome::ReturnInt(0)
+    );
 
     // compareToIgnoreCase
-    assert_eq!(vm.call_instance(s, "compareToIgnoreCase", "(Ljava/lang/String;)I", &[s, other]).unwrap(), Outcome::ReturnInt(0));
+    assert_eq!(
+        vm.call_instance(
+            s,
+            "compareToIgnoreCase",
+            "(Ljava/lang/String;)I",
+            &[s, other]
+        )
+        .unwrap(),
+        Outcome::ReturnInt(0)
+    );
     let b = vm.alloc_string("AAA");
     let z = vm.alloc_string("zzz");
-    assert!(matches!(vm.call_instance(s, "compareToIgnoreCase", "(Ljava/lang/String;)I", &[s, b]).unwrap(), Outcome::ReturnInt(v) if v > 0));
-    assert!(matches!(vm.call_instance(s, "compareToIgnoreCase", "(Ljava/lang/String;)I", &[s, z]).unwrap(), Outcome::ReturnInt(v) if v < 0));
+    assert!(
+        matches!(vm.call_instance(s, "compareToIgnoreCase", "(Ljava/lang/String;)I", &[s, b]).unwrap(), Outcome::ReturnInt(v) if v > 0)
+    );
+    assert!(
+        matches!(vm.call_instance(s, "compareToIgnoreCase", "(Ljava/lang/String;)I", &[s, z]).unwrap(), Outcome::ReturnInt(v) if v < 0)
+    );
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn string_copy_value_of() {
     let (_dex, mut vm) = load();
     let arr = vm.alloc_array("[C", 5).unwrap();
-    for (i, ch) in ['h','e','l','l','o'].iter().enumerate() {
+    for (i, ch) in ['h', 'e', 'l', 'l', 'o'].iter().enumerate() {
         vm.array_set_at(arr, i, *ch as u32 as u64).unwrap();
     }
-    match vm.call_static_sig("Ljava/lang/String;", "copyValueOf", "([C)Ljava/lang/String;", &[arr]).unwrap() {
+    match vm
+        .call_static_sig(
+            "Ljava/lang/String;",
+            "copyValueOf",
+            "([C)Ljava/lang/String;",
+            &[arr],
+        )
+        .unwrap()
+    {
         Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some("hello")),
         other => panic!("{other:?}"),
     }
-    match vm.call_static_sig("Ljava/lang/String;", "copyValueOf", "([CII)Ljava/lang/String;", &[arr, 1, 3]).unwrap() {
+    match vm
+        .call_static_sig(
+            "Ljava/lang/String;",
+            "copyValueOf",
+            "([CII)Ljava/lang/String;",
+            &[arr, 1, 3],
+        )
+        .unwrap()
+    {
         Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some("ell")),
         other => panic!("{other:?}"),
     }
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn string_replace_char_and_charsequence() {
     let (_dex, mut vm) = load();
     let s = vm.alloc_string("banana");
     // replace(char, char)
-    match vm.call_instance(s, "replace", "(CC)Ljava/lang/String;", &[s, 'a' as u32, 'o' as u32]).unwrap() {
+    match vm
+        .call_instance(
+            s,
+            "replace",
+            "(CC)Ljava/lang/String;",
+            &[s, 'a' as u32, 'o' as u32],
+        )
+        .unwrap()
+    {
         Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some("bonono")),
         other => panic!("{other:?}"),
     }
     // replace(CharSequence, CharSequence)
     let from = vm.alloc_string("an");
     let to = vm.alloc_string("X");
-    match vm.call_instance(s, "replace", "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Ljava/lang/String;", &[s, from, to]).unwrap() {
+    match vm
+        .call_instance(
+            s,
+            "replace",
+            "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Ljava/lang/String;",
+            &[s, from, to],
+        )
+        .unwrap()
+    {
         Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some("bXXa")),
         other => panic!("{other:?}"),
     }
@@ -293,46 +418,84 @@ fn string_replace_char_and_charsequence() {
     let ab = vm.alloc_string("ab");
     let empty = vm.alloc_string("");
     let dash = vm.alloc_string("-");
-    match vm.call_instance(ab, "replace", "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Ljava/lang/String;", &[ab, empty, dash]).unwrap() {
+    match vm
+        .call_instance(
+            ab,
+            "replace",
+            "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Ljava/lang/String;",
+            &[ab, empty, dash],
+        )
+        .unwrap()
+    {
         Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some("-a-b-")),
         other => panic!("{other:?}"),
     }
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn string_builder_append_boolean() {
     let (_dex, mut vm) = load();
     let sb = vm.alloc_object("Ljava/lang/StringBuilder;").unwrap();
     vm.call_instance(sb, "<init>", "()V", &[sb]).unwrap();
-    vm.call_instance(sb, "append", "(Z)Ljava/lang/StringBuilder;", &[sb, 1]).unwrap();
+    vm.call_instance(sb, "append", "(Z)Ljava/lang/StringBuilder;", &[sb, 1])
+        .unwrap();
     let dash = vm.alloc_string("-");
-    vm.call_instance(sb, "append", "(Ljava/lang/String;)Ljava/lang/StringBuilder;", &[sb, dash]).unwrap();
-    vm.call_instance(sb, "append", "(Z)Ljava/lang/StringBuilder;", &[sb, 0]).unwrap();
-    match vm.call_instance(sb, "toString", "()Ljava/lang/String;", &[sb]).unwrap() {
+    vm.call_instance(
+        sb,
+        "append",
+        "(Ljava/lang/String;)Ljava/lang/StringBuilder;",
+        &[sb, dash],
+    )
+    .unwrap();
+    vm.call_instance(sb, "append", "(Z)Ljava/lang/StringBuilder;", &[sb, 0])
+        .unwrap();
+    match vm
+        .call_instance(sb, "toString", "()Ljava/lang/String;", &[sb])
+        .unwrap()
+    {
         Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some("true-false")),
         other => panic!("{other:?}"),
     }
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn string_builder_append_char_array() {
     let (_dex, mut vm) = load();
     let sb = vm.alloc_object("Ljava/lang/StringBuilder;").unwrap();
     vm.call_instance(sb, "<init>", "()V", &[sb]).unwrap();
     let arr = vm.alloc_array("[C", 5).unwrap();
-    for (i, ch) in ['h','e','l','l','o'].iter().enumerate() {
+    for (i, ch) in ['h', 'e', 'l', 'l', 'o'].iter().enumerate() {
         vm.array_set_at(arr, i, *ch as u32 as u64).unwrap();
     }
-    vm.call_instance(sb, "append", "([C)Ljava/lang/StringBuilder;", &[sb, arr]).unwrap();
+    vm.call_instance(sb, "append", "([C)Ljava/lang/StringBuilder;", &[sb, arr])
+        .unwrap();
     let sp = vm.alloc_string(" ");
-    vm.call_instance(sb, "append", "(Ljava/lang/String;)Ljava/lang/StringBuilder;", &[sb, sp]).unwrap();
-    vm.call_instance(sb, "append", "([CII)Ljava/lang/StringBuilder;", &[sb, arr, 1, 3]).unwrap();
-    match vm.call_instance(sb, "toString", "()Ljava/lang/String;", &[sb]).unwrap() {
+    vm.call_instance(
+        sb,
+        "append",
+        "(Ljava/lang/String;)Ljava/lang/StringBuilder;",
+        &[sb, sp],
+    )
+    .unwrap();
+    vm.call_instance(
+        sb,
+        "append",
+        "([CII)Ljava/lang/StringBuilder;",
+        &[sb, arr, 1, 3],
+    )
+    .unwrap();
+    match vm
+        .call_instance(sb, "toString", "()Ljava/lang/String;", &[sb])
+        .unwrap()
+    {
         Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some("hello ell")),
         other => panic!("{other:?}"),
     }
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn string_builder_append_char_sequence_range() {
     let (_dex, mut vm) = load();
@@ -348,7 +511,13 @@ fn string_builder_append_char_sequence_range() {
     )
     .unwrap();
     let dash = vm.alloc_string("-");
-    vm.call_instance(sb, "append", "(Ljava/lang/String;)Ljava/lang/StringBuilder;", &[sb, dash]).unwrap();
+    vm.call_instance(
+        sb,
+        "append",
+        "(Ljava/lang/String;)Ljava/lang/StringBuilder;",
+        &[sb, dash],
+    )
+    .unwrap();
     // append src[0..5] -> "Hello"
     vm.call_instance(
         sb,
@@ -357,7 +526,10 @@ fn string_builder_append_char_sequence_range() {
         &[sb, src, 0, 5],
     )
     .unwrap();
-    match vm.call_instance(sb, "toString", "()Ljava/lang/String;", &[sb]).unwrap() {
+    match vm
+        .call_instance(sb, "toString", "()Ljava/lang/String;", &[sb])
+        .unwrap()
+    {
         Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some("lloWo-Hello")),
         other => panic!("{other:?}"),
     }

@@ -101,7 +101,10 @@ fn unsupported_opcode_is_reported() {
     let c = code(2, 0, vec![0x011a, 0x0000, 0x000e]);
     assert_eq!(
         execute(&c, &[]),
-        Err(VmError::UnsupportedOpcode { opcode: 0x1a, pc: 0 })
+        Err(VmError::UnsupportedOpcode {
+            opcode: 0x1a,
+            pc: 0
+        })
     );
 }
 
@@ -186,7 +189,12 @@ fn double_arithmetic_wide() {
     let c = code(6, 4, vec![0x00ab, 0x0402, 0x0010]);
     let r = execute(
         &c,
-        &[in1 as u32, (in1 >> 32) as u32, in2 as u32, (in2 >> 32) as u32],
+        &[
+            in1 as u32,
+            (in1 >> 32) as u32,
+            in2 as u32,
+            (in2 >> 32) as u32,
+        ],
     )
     .unwrap();
     assert_eq!(r, Outcome::ReturnWide(3.75f64.to_bits() as i64));
@@ -201,7 +209,10 @@ fn float_double_conversions() {
 
     // long-to-double v0, v2 ; return-wide v0   (regs=4, ins=2 -> v2/v3)
     let c = code(4, 2, vec![0x2086, 0x0010]);
-    assert_eq!(execute(&c, &[42, 0]), Ok(Outcome::ReturnWide(42.0f64.to_bits() as i64)));
+    assert_eq!(
+        execute(&c, &[42, 0]),
+        Ok(Outcome::ReturnWide(42.0f64.to_bits() as i64))
+    );
 
     // double-to-int of 1e30 saturates to i32::MAX (Java semantics)
     let bits = 1e30f64.to_bits();
@@ -214,7 +225,10 @@ fn float_double_conversions() {
     // float-to-double v2(wide), v1 ; return-wide v2   (regs=4, ins=1 -> v3? no: param in v3)
     // int-to-double v0, v3 ; return-wide v0 instead (regs=2, ins=1 -> v1)
     let c = code(2, 1, vec![0x1083, 0x0010]);
-    assert_eq!(execute(&c, &[5]), Ok(Outcome::ReturnWide(5.0f64.to_bits() as i64)));
+    assert_eq!(
+        execute(&c, &[5]),
+        Ok(Outcome::ReturnWide(5.0f64.to_bits() as i64))
+    );
 }
 
 #[test]
@@ -224,8 +238,14 @@ fn float_compare_nan_semantics() {
     let nan = f32::NAN.to_bits();
     let one = 1.0f32.to_bits();
     assert_eq!(execute(&c, &[nan, one]), Ok(Outcome::ReturnInt(-1)));
-    assert_eq!(execute(&c, &[one, 2.0f32.to_bits()]), Ok(Outcome::ReturnInt(-1)));
-    assert_eq!(execute(&c, &[2.0f32.to_bits(), one]), Ok(Outcome::ReturnInt(1)));
+    assert_eq!(
+        execute(&c, &[one, 2.0f32.to_bits()]),
+        Ok(Outcome::ReturnInt(-1))
+    );
+    assert_eq!(
+        execute(&c, &[2.0f32.to_bits(), one]),
+        Ok(Outcome::ReturnInt(1))
+    );
     assert_eq!(execute(&c, &[one, one]), Ok(Outcome::ReturnInt(0)));
 
     // cmpg-float: NaN -> +1

@@ -76,17 +76,12 @@ fn read_all_entries(vm: &mut Vm, zis: u32) -> Vec<ReadEntry> {
             Outcome::ReturnInt(v) => v,
             other => panic!("expected int method, got {other:?}"),
         };
-        let is_dir = vm
-            .call_instance(eh, "isDirectory", "()Z", &[eh])
-            .unwrap()
-            == Outcome::ReturnInt(1);
+        let is_dir =
+            vm.call_instance(eh, "isDirectory", "()Z", &[eh]).unwrap() == Outcome::ReturnInt(1);
         let mut data = Vec::new();
         let buf = vm.alloc_array("[B", 8).unwrap();
         loop {
-            match vm
-                .call_instance(zis, "read", "([B)I", &[zis, buf])
-                .unwrap()
-            {
+            match vm.call_instance(zis, "read", "([B)I", &[zis, buf]).unwrap() {
                 Outcome::ReturnInt(-1) => break,
                 Outcome::ReturnInt(n) if n > 0 => {
                     for i in 0..n {
@@ -110,6 +105,7 @@ fn read_all_entries(vm: &mut Vm, zis: u32) -> Vec<ReadEntry> {
     out
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn zip_input_reads_fixture_entries() {
     let mut vm = load();
@@ -144,6 +140,7 @@ fn zip_input_reads_fixture_entries() {
     let _ = std::fs::remove_file(&path);
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn zip_output_roundtrip_and_crc32() {
     let mut vm = load();
@@ -187,8 +184,13 @@ fn zip_output_roundtrip_and_crc32() {
     };
 
     let e1 = make_entry(&mut vm, "a.txt");
-    vm.call_instance(zos, "putNextEntry", "(Ljava/util/zip/ZipEntry;)V", &[zos, e1])
-        .unwrap();
+    vm.call_instance(
+        zos,
+        "putNextEntry",
+        "(Ljava/util/zip/ZipEntry;)V",
+        &[zos, e1],
+    )
+    .unwrap();
     let hello = vm.alloc_array("[B", 9).unwrap();
     for (i, b) in b"hello zip".iter().enumerate() {
         vm.array_set_at(hello, i, *b as u64).unwrap();
@@ -198,8 +200,13 @@ fn zip_output_roundtrip_and_crc32() {
     vm.call_instance(zos, "closeEntry", "()V", &[zos]).unwrap();
 
     let e2 = make_entry(&mut vm, "b.bin");
-    vm.call_instance(zos, "putNextEntry", "(Ljava/util/zip/ZipEntry;)V", &[zos, e2])
-        .unwrap();
+    vm.call_instance(
+        zos,
+        "putNextEntry",
+        "(Ljava/util/zip/ZipEntry;)V",
+        &[zos, e2],
+    )
+    .unwrap();
     for b in [0u32, 255, 65] {
         vm.call_instance(zos, "write", "(I)V", &[zos, b]).unwrap();
     }
@@ -218,6 +225,7 @@ fn zip_output_roundtrip_and_crc32() {
     let _ = std::fs::remove_file(&path);
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn adler32_and_gzip_streams() {
     let mut vm = load();
@@ -232,7 +240,8 @@ fn adler32_and_gzip_streams() {
     for (i, b) in b"Wikipedia".iter().enumerate() {
         vm.array_set_at(wiki, i, *b as u64).unwrap();
     }
-    vm.call_instance(ad, "update", "([B)V", &[ad, wiki]).unwrap();
+    vm.call_instance(ad, "update", "([B)V", &[ad, wiki])
+        .unwrap();
     assert_eq!(get(&mut vm), Outcome::ReturnWide(0x11E6_0398));
     vm.call_instance(ad, "reset", "()V", &[ad]).unwrap();
     assert_eq!(get(&mut vm), Outcome::ReturnWide(1));
@@ -267,7 +276,8 @@ fn adler32_and_gzip_streams() {
             vm.array_set_at(arr, i, *b as u64).unwrap();
         }
         let bais = vm.alloc_object("Ljava/io/ByteArrayInputStream;").unwrap();
-        vm.call_instance(bais, "<init>", "([B)V", &[bais, arr]).unwrap();
+        vm.call_instance(bais, "<init>", "([B)V", &[bais, arr])
+            .unwrap();
         bais
     };
     let open_gzip = |vm: &mut Vm, bytes: &[u8]| -> Result<u32, VmError> {
@@ -310,10 +320,7 @@ fn adler32_and_gzip_streams() {
     let mut bad_crc = GZ.to_vec();
     let last = bad_crc.len() - 8;
     bad_crc[last] ^= 0xFF;
-    assert!(matches!(
-        open_gzip(&mut vm, &bad_crc),
-        Err(VmError::Io(_))
-    ));
+    assert!(matches!(open_gzip(&mut vm, &bad_crc), Err(VmError::Io(_))));
     let mut bad_magic = GZ.to_vec();
     bad_magic[0] = 0;
     assert!(matches!(
@@ -343,7 +350,9 @@ fn adler32_and_gzip_streams() {
     vm.call_instance(gos, "flush", "()V", &[gos]).unwrap();
     vm.call_instance(gos, "close", "()V", &[gos]).unwrap();
     // Writing after close/finish fails.
-    let err = vm.call_instance(gos, "write", "(I)V", &[gos, 65]).unwrap_err();
+    let err = vm
+        .call_instance(gos, "write", "(I)V", &[gos, 65])
+        .unwrap_err();
     assert!(matches!(err, VmError::Io(_)), "write after finish: {err:?}");
 
     let bytes = std::fs::read(&path).unwrap();
@@ -399,26 +408,27 @@ fn write_archive(vm: &mut Vm, path: &std::path::Path, entries: &[(&str, Option<i
             vm.call_instance(e, "setMethod", "(I)V", &[e, m as u32])
                 .unwrap();
         }
-        vm.call_instance(zos, "putNextEntry", "(Ljava/util/zip/ZipEntry;)V", &[zos, e])
-            .unwrap();
+        vm.call_instance(
+            zos,
+            "putNextEntry",
+            "(Ljava/util/zip/ZipEntry;)V",
+            &[zos, e],
+        )
+        .unwrap();
         if !data.is_empty() {
             let arr = vm.alloc_array("[B", data.len()).unwrap();
             for (i, b) in data.iter().enumerate() {
                 vm.array_set_at(arr, i, *b as u64).unwrap();
             }
-            vm.call_instance(
-                zos,
-                "write",
-                "([BII)V",
-                &[zos, arr, 0, data.len() as u32],
-            )
-            .unwrap();
+            vm.call_instance(zos, "write", "([BII)V", &[zos, arr, 0, data.len() as u32])
+                .unwrap();
         }
         vm.call_instance(zos, "closeEntry", "()V", &[zos]).unwrap();
     }
     vm.call_instance(zos, "close", "()V", &[zos]).unwrap();
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn zip_deflate_roundtrip_various_payloads() {
     let mut vm = load();
@@ -442,8 +452,9 @@ fn zip_deflate_roundtrip_various_payloads() {
             (lcg_state >> 16) as u8
         })
         .collect();
-    let repeated: Vec<u8> =
-        "the quick brown fox jumps over the lazy dog. ".repeat(40).into_bytes();
+    let repeated: Vec<u8> = "the quick brown fox jumps over the lazy dog. "
+        .repeat(40)
+        .into_bytes();
 
     let path = tmp_path("deflated.zip");
     write_archive(
@@ -478,7 +489,11 @@ fn zip_deflate_roundtrip_various_payloads() {
         assert_eq!(&entry.data, data, "data of {name}");
     }
     // Real compression happened: heavily compressible payloads shrink.
-    assert!(entries[1].comp_size < 100, "a1000 comp={}", entries[1].comp_size);
+    assert!(
+        entries[1].comp_size < 100,
+        "a1000 comp={}",
+        entries[1].comp_size
+    );
     assert!(
         entries[3].comp_size < entries[3].size / 4,
         "rep comp={} size={}",
@@ -492,6 +507,7 @@ fn zip_deflate_roundtrip_various_payloads() {
     let _ = std::fs::remove_file(&path);
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn zip_deflated_archive_validated_by_python_zipfile() {
     let mut vm = load();

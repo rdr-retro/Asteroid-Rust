@@ -1,7 +1,6 @@
-
 use android2_dex::{
-    CatchHandler, ClassData, ClassDef, CodeItem, DexFile, EncodedMethod, Header, MethodRef,
-    Proto, TryItem,
+    CatchHandler, ClassData, ClassDef, CodeItem, DexFile, EncodedMethod, Header, MethodRef, Proto,
+    TryItem,
 };
 use android2_vm::{Outcome, Vm, VmError};
 
@@ -55,14 +54,24 @@ fn inst_str(vm: &mut Vm, obj: u32, name: &str, sig: &str, args: &[u32]) -> Strin
 }
 fn boxed_int(vm: &mut Vm, v: i32) -> u32 {
     expect_handle(
-        vm.call_static_sig("Ljava/lang/Integer;", "valueOf", "(I)Ljava/lang/Integer;", &[v as u32])
-            .unwrap(),
+        vm.call_static_sig(
+            "Ljava/lang/Integer;",
+            "valueOf",
+            "(I)Ljava/lang/Integer;",
+            &[v as u32],
+        )
+        .unwrap(),
     )
 }
 fn obtain_parcel(vm: &mut Vm) -> u32 {
     expect_handle(
-        vm.call_static_sig("Landroid/os/Parcel;", "obtain", "()Landroid/os/Parcel;", &[])
-            .unwrap(),
+        vm.call_static_sig(
+            "Landroid/os/Parcel;",
+            "obtain",
+            "()Landroid/os/Parcel;",
+            &[],
+        )
+        .unwrap(),
     )
 }
 fn expect_handle(outcome: Outcome) -> u32 {
@@ -84,6 +93,7 @@ fn elems_i32(vm: &Vm, a: u32) -> Vec<i32> {
         .map(|i| vm.array_get_at(a, i).unwrap() as u32 as i32)
         .collect()
 }
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn object_and_class_natives() {
     let (_dex, mut vm) = load();
@@ -102,7 +112,8 @@ fn object_and_class_natives() {
     // Object.hashCode is handle identity in this model.
     let plain = vm.alloc_object("Ljava/lang/Object;").unwrap();
     assert_eq!(
-        vm.call_instance(plain, "hashCode", "()I", &[plain]).unwrap(),
+        vm.call_instance(plain, "hashCode", "()I", &[plain])
+            .unwrap(),
         Outcome::ReturnInt(plain as i32)
     );
 
@@ -148,6 +159,7 @@ fn object_and_class_natives() {
         VmError::ClassNotFound("no.such.Clazz".into())
     );
 }
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn system_time_math_random_and_numeric_parsing() {
     let (dex, mut vm) = load();
@@ -219,7 +231,12 @@ fn system_time_math_random_and_numeric_parsing() {
 
     // StrictMath mirrors Math's native implementations.
     let arg = 0.5f64.to_bits();
-    let sin = vm.call_static_sig("Ljava/lang/StrictMath;", "sin", "(D)D", &[arg as u32, (arg >> 32) as u32]);
+    let sin = vm.call_static_sig(
+        "Ljava/lang/StrictMath;",
+        "sin",
+        "(D)D",
+        &[arg as u32, (arg >> 32) as u32],
+    );
     match sin.unwrap() {
         Outcome::ReturnWide(b) => {
             let d = f64::from_bits(b as u64);
@@ -229,12 +246,27 @@ fn system_time_math_random_and_numeric_parsing() {
     }
     let abs = vm.call_static_sig("Ljava/lang/StrictMath;", "abs", "(I)I", &[-5i32 as u32]);
     assert_eq!(abs.unwrap(), Outcome::ReturnInt(5));
-    let floor = vm.call_static_sig("Ljava/lang/StrictMath;", "floor", "(D)D", &[2.9f64.to_bits() as u32, (2.9f64.to_bits() >> 32) as u32]);
+    let floor = vm.call_static_sig(
+        "Ljava/lang/StrictMath;",
+        "floor",
+        "(D)D",
+        &[2.9f64.to_bits() as u32, (2.9f64.to_bits() >> 32) as u32],
+    );
     match floor.unwrap() {
         Outcome::ReturnWide(b) => assert_eq!(f64::from_bits(b as u64), 2.0),
         other => panic!("expected wide, got {other:?}"),
     }
-    let pow = vm.call_static_sig("Ljava/lang/StrictMath;", "pow", "(DD)D", &[2f64.to_bits() as u32, (2f64.to_bits() >> 32) as u32, 10f64.to_bits() as u32, (10f64.to_bits() >> 32) as u32]);
+    let pow = vm.call_static_sig(
+        "Ljava/lang/StrictMath;",
+        "pow",
+        "(DD)D",
+        &[
+            2f64.to_bits() as u32,
+            (2f64.to_bits() >> 32) as u32,
+            10f64.to_bits() as u32,
+            (10f64.to_bits() >> 32) as u32,
+        ],
+    );
     match pow.unwrap() {
         Outcome::ReturnWide(b) => assert!((f64::from_bits(b as u64) - 1024.0).abs() < 1e-6),
         other => panic!("expected wide, got {other:?}"),
@@ -243,14 +275,24 @@ fn system_time_math_random_and_numeric_parsing() {
     // Integer.parseInt / valueOf(String) / instance toString / compareTo.
     let n = vm.alloc_string("4242");
     assert_eq!(
-        vm.call_static_sig("Ljava/lang/Integer;", "parseInt", "(Ljava/lang/String;)I", &[n])
-            .unwrap(),
+        vm.call_static_sig(
+            "Ljava/lang/Integer;",
+            "parseInt",
+            "(Ljava/lang/String;)I",
+            &[n]
+        )
+        .unwrap(),
         Outcome::ReturnInt(4242)
     );
     let bad = vm.alloc_string("12x");
     assert_eq!(
-        vm.call_static_sig("Ljava/lang/Integer;", "parseInt", "(Ljava/lang/String;)I", &[bad])
-            .unwrap_err(),
+        vm.call_static_sig(
+            "Ljava/lang/Integer;",
+            "parseInt",
+            "(Ljava/lang/String;)I",
+            &[bad]
+        )
+        .unwrap_err(),
         VmError::NumberFormat("12x".into())
     );
     let boxed = expect_handle(
@@ -263,7 +305,8 @@ fn system_time_math_random_and_numeric_parsing() {
         .unwrap(),
     );
     assert_eq!(
-        vm.call_instance(boxed, "intValue", "()I", &[boxed]).unwrap(),
+        vm.call_instance(boxed, "intValue", "()I", &[boxed])
+            .unwrap(),
         Outcome::ReturnInt(4242)
     );
     let ts = vm
@@ -274,8 +317,13 @@ fn system_time_math_random_and_numeric_parsing() {
     let bi = vm.alloc_object("Ljava/lang/Integer;").unwrap();
     vm.call_instance(bi, "<init>", "(I)V", &[bi, 7]).unwrap();
     let bj = expect_handle(
-        vm.call_static_sig("Ljava/lang/Integer;", "valueOf", "(I)Ljava/lang/Integer;", &[9])
-            .unwrap(),
+        vm.call_static_sig(
+            "Ljava/lang/Integer;",
+            "valueOf",
+            "(I)Ljava/lang/Integer;",
+            &[9],
+        )
+        .unwrap(),
     );
     assert_eq!(
         vm.call_instance(bi, "compareTo", "(Ljava/lang/Object;)I", &[bi, bj])
@@ -298,8 +346,13 @@ fn system_time_math_random_and_numeric_parsing() {
 
     // Boolean valueOf / booleanValue / static toString(Z).
     let bt = expect_handle(
-        vm.call_static_sig("Ljava/lang/Boolean;", "valueOf", "(Z)Ljava/lang/Boolean;", &[1])
-            .unwrap(),
+        vm.call_static_sig(
+            "Ljava/lang/Boolean;",
+            "valueOf",
+            "(Z)Ljava/lang/Boolean;",
+            &[1],
+        )
+        .unwrap(),
     );
     assert_eq!(
         vm.call_instance(bt, "booleanValue", "()Z", &[bt]).unwrap(),
@@ -371,14 +424,20 @@ fn system_time_math_random_and_numeric_parsing() {
         Outcome::ReturnWide(dbits as i64)
     );
 }
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn byte_short_void_wrappers() {
     let (_dex, mut vm) = load();
 
     // Byte.valueOf(byte) / byteValue / <init>(B) with i8 truncation.
     let bneg = expect_handle(
-        vm.call_static_sig("Ljava/lang/Byte;", "valueOf", "(B)Ljava/lang/Byte;", &[0xFFFF_FFC8])
-            .unwrap(),
+        vm.call_static_sig(
+            "Ljava/lang/Byte;",
+            "valueOf",
+            "(B)Ljava/lang/Byte;",
+            &[0xFFFF_FFC8],
+        )
+        .unwrap(),
     );
     assert_eq!(
         vm.call_instance(bneg, "byteValue", "()B", &[bneg]).unwrap(),
@@ -400,8 +459,13 @@ fn byte_short_void_wrappers() {
     for (text, want) in [("127", 127), ("-128", -128), ("+42", 42)] {
         let s = vm.alloc_string(text);
         assert_eq!(
-            vm.call_static_sig("Ljava/lang/Byte;", "parseByte", "(Ljava/lang/String;)B", &[s])
-                .unwrap(),
+            vm.call_static_sig(
+                "Ljava/lang/Byte;",
+                "parseByte",
+                "(Ljava/lang/String;)B",
+                &[s]
+            )
+            .unwrap(),
             Outcome::ReturnInt(want),
             "parseByte({text})"
         );
@@ -409,8 +473,13 @@ fn byte_short_void_wrappers() {
     for text in ["128", "-129", "12x", ""] {
         let s = vm.alloc_string(text);
         assert_eq!(
-            vm.call_static_sig("Ljava/lang/Byte;", "parseByte", "(Ljava/lang/String;)B", &[s])
-                .unwrap_err(),
+            vm.call_static_sig(
+                "Ljava/lang/Byte;",
+                "parseByte",
+                "(Ljava/lang/String;)B",
+                &[s]
+            )
+            .unwrap_err(),
             VmError::NumberFormat(text.into()),
             "parseByte({text:?})"
         );
@@ -464,13 +533,20 @@ fn byte_short_void_wrappers() {
         )
         .unwrap(),
     );
-    let v42ts = vm.call_instance(v42, "toString", "()Ljava/lang/String;", &[v42]).unwrap();
+    let v42ts = vm
+        .call_instance(v42, "toString", "()Ljava/lang/String;", &[v42])
+        .unwrap();
     assert_eq!(expect_string(&vm, v42ts), "42");
     for (text, want) in [("0x1F", 31), ("#18", 24), ("017", 15), ("-128", -128)] {
         let s = vm.alloc_string(text);
         let d = expect_handle(
-            vm.call_static_sig("Ljava/lang/Byte;", "decode", "(Ljava/lang/String;)Ljava/lang/Byte;", &[s])
-                .unwrap(),
+            vm.call_static_sig(
+                "Ljava/lang/Byte;",
+                "decode",
+                "(Ljava/lang/String;)Ljava/lang/Byte;",
+                &[s],
+            )
+            .unwrap(),
         );
         assert_eq!(
             vm.call_instance(d, "byteValue", "()B", &[d]).unwrap(),
@@ -480,29 +556,49 @@ fn byte_short_void_wrappers() {
     }
     let s128 = vm.alloc_string("128");
     assert_eq!(
-        vm.call_static_sig("Ljava/lang/Byte;", "decode", "(Ljava/lang/String;)Ljava/lang/Byte;", &[s128])
-            .unwrap_err(),
+        vm.call_static_sig(
+            "Ljava/lang/Byte;",
+            "decode",
+            "(Ljava/lang/String;)Ljava/lang/Byte;",
+            &[s128]
+        )
+        .unwrap_err(),
         VmError::NumberFormat("128".into())
     );
     // Byte.toString(byte) static.
     let ts = vm
-        .call_static_sig("Ljava/lang/Byte;", "toString", "(B)Ljava/lang/String;", &[0xFFFF_FFFB])
+        .call_static_sig(
+            "Ljava/lang/Byte;",
+            "toString",
+            "(B)Ljava/lang/String;",
+            &[0xFFFF_FFFB],
+        )
         .unwrap();
     assert_eq!(expect_string(&vm, ts), "-5");
 
     // Byte statics: MAX_VALUE/MIN_VALUE/SIZE/TYPE.
     assert_eq!(vm.get_static("Ljava/lang/Byte;", "MAX_VALUE", "B"), 127);
-    assert_eq!(vm.get_static("Ljava/lang/Byte;", "MIN_VALUE", "B"), 0xFFFF_FF80);
+    assert_eq!(
+        vm.get_static("Ljava/lang/Byte;", "MIN_VALUE", "B"),
+        0xFFFF_FF80
+    );
     assert_eq!(vm.get_static("Ljava/lang/Byte;", "SIZE", "I"), 8);
     let byte_type = vm.get_static("Ljava/lang/Byte;", "TYPE", "Ljava/lang/Class;");
     assert_ne!(byte_type, 0);
-    let tn = vm.call_instance(byte_type, "getName", "()Ljava/lang/String;", &[byte_type]).unwrap();
+    let tn = vm
+        .call_instance(byte_type, "getName", "()Ljava/lang/String;", &[byte_type])
+        .unwrap();
     assert_eq!(expect_string(&vm, tn), "byte");
 
     // Short: valueOf/shortValue, parseShort range, decode range, radix.
     let sh = expect_handle(
-        vm.call_static_sig("Ljava/lang/Short;", "valueOf", "(S)Ljava/lang/Short;", &[0xFFFF_8001])
-            .unwrap(),
+        vm.call_static_sig(
+            "Ljava/lang/Short;",
+            "valueOf",
+            "(S)Ljava/lang/Short;",
+            &[0xFFFF_8001],
+        )
+        .unwrap(),
     );
     assert_eq!(
         vm.call_instance(sh, "shortValue", "()S", &[sh]).unwrap(),
@@ -510,26 +606,46 @@ fn byte_short_void_wrappers() {
     );
     let smax = vm.alloc_string("32767");
     assert_eq!(
-        vm.call_static_sig("Ljava/lang/Short;", "parseShort", "(Ljava/lang/String;)S", &[smax])
-            .unwrap(),
+        vm.call_static_sig(
+            "Ljava/lang/Short;",
+            "parseShort",
+            "(Ljava/lang/String;)S",
+            &[smax]
+        )
+        .unwrap(),
         Outcome::ReturnInt(32767)
     );
     let smin = vm.alloc_string("-32768");
     assert_eq!(
-        vm.call_static_sig("Ljava/lang/Short;", "parseShort", "(Ljava/lang/String;)S", &[smin])
-            .unwrap(),
+        vm.call_static_sig(
+            "Ljava/lang/Short;",
+            "parseShort",
+            "(Ljava/lang/String;)S",
+            &[smin]
+        )
+        .unwrap(),
         Outcome::ReturnInt(-32768)
     );
     let sover = vm.alloc_string("32768");
     assert_eq!(
-        vm.call_static_sig("Ljava/lang/Short;", "parseShort", "(Ljava/lang/String;)S", &[sover])
-            .unwrap_err(),
+        vm.call_static_sig(
+            "Ljava/lang/Short;",
+            "parseShort",
+            "(Ljava/lang/String;)S",
+            &[sover]
+        )
+        .unwrap_err(),
         VmError::NumberFormat("32768".into())
     );
     let shex = vm.alloc_string("0x7FFF");
     let sd = expect_handle(
-        vm.call_static_sig("Ljava/lang/Short;", "decode", "(Ljava/lang/String;)Ljava/lang/Short;", &[shex])
-            .unwrap(),
+        vm.call_static_sig(
+            "Ljava/lang/Short;",
+            "decode",
+            "(Ljava/lang/String;)Ljava/lang/Short;",
+            &[shex],
+        )
+        .unwrap(),
     );
     assert_eq!(
         vm.call_instance(sd, "shortValue", "()S", &[sd]).unwrap(),
@@ -537,26 +653,43 @@ fn byte_short_void_wrappers() {
     );
     let shex_over = vm.alloc_string("0x8000");
     assert_eq!(
-        vm.call_static_sig("Ljava/lang/Short;", "decode", "(Ljava/lang/String;)Ljava/lang/Short;", &[shex_over])
-            .unwrap_err(),
+        vm.call_static_sig(
+            "Ljava/lang/Short;",
+            "decode",
+            "(Ljava/lang/String;)Ljava/lang/Short;",
+            &[shex_over]
+        )
+        .unwrap_err(),
         VmError::NumberFormat("0x8000".into())
     );
     let sts = vm
-        .call_static_sig("Ljava/lang/Short;", "toString", "(S)Ljava/lang/String;", &[7])
+        .call_static_sig(
+            "Ljava/lang/Short;",
+            "toString",
+            "(S)Ljava/lang/String;",
+            &[7],
+        )
         .unwrap();
     assert_eq!(expect_string(&vm, sts), "7");
     assert_eq!(vm.get_static("Ljava/lang/Short;", "MAX_VALUE", "S"), 32767);
-    assert_eq!(vm.get_static("Ljava/lang/Short;", "MIN_VALUE", "S"), 0xFFFF_8000);
+    assert_eq!(
+        vm.get_static("Ljava/lang/Short;", "MIN_VALUE", "S"),
+        0xFFFF_8000
+    );
     assert_eq!(vm.get_static("Ljava/lang/Short;", "SIZE", "I"), 16);
     let short_type = vm.get_static("Ljava/lang/Short;", "TYPE", "Ljava/lang/Class;");
-    let tn = vm.call_instance(short_type, "getName", "()Ljava/lang/String;", &[short_type]).unwrap();
+    let tn = vm
+        .call_instance(short_type, "getName", "()Ljava/lang/String;", &[short_type])
+        .unwrap();
     assert_eq!(expect_string(&vm, tn), "short");
 
     // Void.TYPE is the class object for the primitive void type.
     let void_type = vm.get_static("Ljava/lang/Void;", "TYPE", "Ljava/lang/Class;");
     assert_ne!(void_type, 0);
     assert_eq!(vm.object_class(void_type), Some("Ljava/lang/Class;"));
-    let tn = vm.call_instance(void_type, "getName", "()Ljava/lang/String;", &[void_type]).unwrap();
+    let tn = vm
+        .call_instance(void_type, "getName", "()Ljava/lang/String;", &[void_type])
+        .unwrap();
     assert_eq!(expect_string(&vm, tn), "void");
 
     // Boxed Byte keys compare by value in HashMap (key_equals).
@@ -572,21 +705,37 @@ fn byte_short_void_wrappers() {
     );
     assert_ne!(k1, k2);
     let val = vm.alloc_string("five");
-    vm.call_instance(hm, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", &[hm, k1, val])
-        .unwrap();
+    vm.call_instance(
+        hm,
+        "put",
+        "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+        &[hm, k1, val],
+    )
+    .unwrap();
     let got = vm
-        .call_instance(hm, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", &[hm, k2])
+        .call_instance(
+            hm,
+            "get",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+            &[hm, k2],
+        )
         .unwrap();
     assert_eq!(got, Outcome::ReturnObject(val));
 }
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn number_hierarchy_and_type_statics() {
     let (_dex, mut vm) = load();
 
     // Integer(300): byteValue truncates, long/float/double widen.
     let i300 = expect_handle(
-        vm.call_static_sig("Ljava/lang/Integer;", "valueOf", "(I)Ljava/lang/Integer;", &[300])
-            .unwrap(),
+        vm.call_static_sig(
+            "Ljava/lang/Integer;",
+            "valueOf",
+            "(I)Ljava/lang/Integer;",
+            &[300],
+        )
+        .unwrap(),
     );
     assert_eq!(bs_int(&mut vm, i300, "byteValue", "()B", &[i300]), 44);
     assert_eq!(bs_int(&mut vm, i300, "shortValue", "()S", &[i300]), 300);
@@ -595,33 +744,50 @@ fn number_hierarchy_and_type_statics() {
         Outcome::ReturnWide(300)
     );
     assert_eq!(
-        vm.call_instance(i300, "floatValue", "()F", &[i300]).unwrap(),
+        vm.call_instance(i300, "floatValue", "()F", &[i300])
+            .unwrap(),
         Outcome::ReturnInt(300f32.to_bits() as i32)
     );
     assert_eq!(
-        vm.call_instance(i300, "doubleValue", "()D", &[i300]).unwrap(),
+        vm.call_instance(i300, "doubleValue", "()D", &[i300])
+            .unwrap(),
         Outcome::ReturnWide(300f64.to_bits() as i64)
     );
 
     // Long(2^32+1): intValue/byteValue truncate.
     let lv = 0x1_0000_0001u64;
     let lobj = expect_handle(
-        vm.call_static_sig("Ljava/lang/Long;", "valueOf", "(J)Ljava/lang/Long;", &[lv as u32, (lv >> 32) as u32])
-            .unwrap(),
+        vm.call_static_sig(
+            "Ljava/lang/Long;",
+            "valueOf",
+            "(J)Ljava/lang/Long;",
+            &[lv as u32, (lv >> 32) as u32],
+        )
+        .unwrap(),
     );
     assert_eq!(bs_int(&mut vm, lobj, "intValue", "()I", &[lobj]), 1);
     assert_eq!(bs_int(&mut vm, lobj, "byteValue", "()B", &[lobj]), 1);
 
     // Float conversions go through int/long (saturating, NaN -> 0).
     let f300 = expect_handle(
-        vm.call_static_sig("Ljava/lang/Float;", "valueOf", "(F)Ljava/lang/Float;", &[300f32.to_bits()])
-            .unwrap(),
+        vm.call_static_sig(
+            "Ljava/lang/Float;",
+            "valueOf",
+            "(F)Ljava/lang/Float;",
+            &[300f32.to_bits()],
+        )
+        .unwrap(),
     );
     assert_eq!(bs_int(&mut vm, f300, "byteValue", "()B", &[f300]), 44);
     assert_eq!(bs_int(&mut vm, f300, "intValue", "()I", &[f300]), 300);
     let fnan = expect_handle(
-        vm.call_static_sig("Ljava/lang/Float;", "valueOf", "(F)Ljava/lang/Float;", &[f32::NAN.to_bits()])
-            .unwrap(),
+        vm.call_static_sig(
+            "Ljava/lang/Float;",
+            "valueOf",
+            "(F)Ljava/lang/Float;",
+            &[f32::NAN.to_bits()],
+        )
+        .unwrap(),
     );
     assert_eq!(bs_int(&mut vm, fnan, "intValue", "()I", &[fnan]), 0);
     assert_eq!(
@@ -629,8 +795,13 @@ fn number_hierarchy_and_type_statics() {
         Outcome::ReturnWide(0)
     );
     let fbig = expect_handle(
-        vm.call_static_sig("Ljava/lang/Float;", "valueOf", "(F)Ljava/lang/Float;", &[3e9f32.to_bits()])
-            .unwrap(),
+        vm.call_static_sig(
+            "Ljava/lang/Float;",
+            "valueOf",
+            "(F)Ljava/lang/Float;",
+            &[3e9f32.to_bits()],
+        )
+        .unwrap(),
     );
     assert_eq!(bs_int(&mut vm, fbig, "intValue", "()I", &[fbig]), i32::MAX);
 
@@ -640,23 +811,33 @@ fn number_hierarchy_and_type_statics() {
             "Ljava/lang/Double;",
             "valueOf",
             "(D)Ljava/lang/Double;",
-            &[(-1.9f64).to_bits() as u32, ((-1.9f64).to_bits() >> 32) as u32],
+            &[
+                (-1.9f64).to_bits() as u32,
+                ((-1.9f64).to_bits() >> 32) as u32,
+            ],
         )
         .unwrap(),
     );
     assert_eq!(bs_int(&mut vm, dneg, "intValue", "()I", &[dneg]), -1);
     assert_eq!(
-        vm.call_instance(dneg, "floatValue", "()F", &[dneg]).unwrap(),
+        vm.call_instance(dneg, "floatValue", "()F", &[dneg])
+            .unwrap(),
         Outcome::ReturnInt((-1.9f64 as f32).to_bits() as i32)
     );
 
     // Byte/Short widen through the generic Number accessors.
     let bneg = expect_handle(
-        vm.call_static_sig("Ljava/lang/Byte;", "valueOf", "(B)Ljava/lang/Byte;", &[0xFFFF_FFFB])
-            .unwrap(),
+        vm.call_static_sig(
+            "Ljava/lang/Byte;",
+            "valueOf",
+            "(B)Ljava/lang/Byte;",
+            &[0xFFFF_FFFB],
+        )
+        .unwrap(),
     );
     assert_eq!(
-        vm.call_instance(bneg, "doubleValue", "()D", &[bneg]).unwrap(),
+        vm.call_instance(bneg, "doubleValue", "()D", &[bneg])
+            .unwrap(),
         Outcome::ReturnWide((-5f64).to_bits() as i64)
     );
     assert_eq!(bs_int(&mut vm, bneg, "intValue", "()I", &[bneg]), -5);
@@ -671,7 +852,9 @@ fn number_hierarchy_and_type_statics() {
 
     // Number accessors dispatch through the superclass binding:
     // AtomicInteger only declares intValue, longValue comes from Number.
-    let ai = vm.alloc_object("Ljava/util/concurrent/atomic/AtomicInteger;").unwrap();
+    let ai = vm
+        .alloc_object("Ljava/util/concurrent/atomic/AtomicInteger;")
+        .unwrap();
     vm.call_instance(ai, "<init>", "(I)V", &[ai, 12]).unwrap();
     assert_eq!(
         vm.call_instance(ai, "longValue", "()J", &[ai]).unwrap(),
@@ -689,7 +872,9 @@ fn number_hierarchy_and_type_statics() {
     ] {
         let ty = vm.get_static(class, "TYPE", "Ljava/lang/Class;");
         assert_ne!(ty, 0, "{class}.TYPE");
-        let name = vm.call_instance(ty, "getName", "()Ljava/lang/String;", &[ty]).unwrap();
+        let name = vm
+            .call_instance(ty, "getName", "()Ljava/lang/String;", &[ty])
+            .unwrap();
         assert_eq!(expect_string(&vm, name), want, "{class}.TYPE getName");
     }
     // Wrapper classes extend Number (Boolean does not); check via
@@ -698,14 +883,21 @@ fn number_hierarchy_and_type_statics() {
     let superclass_name = |vm: &mut Vm, dotted: &str| -> String {
         let n = vm.alloc_string(dotted);
         let cls = expect_handle(
-            vm.call_static_sig("Ljava/lang/Class;", "forName", "(Ljava/lang/String;)Ljava/lang/Class;", &[n])
-                .unwrap(),
+            vm.call_static_sig(
+                "Ljava/lang/Class;",
+                "forName",
+                "(Ljava/lang/String;)Ljava/lang/Class;",
+                &[n],
+            )
+            .unwrap(),
         );
         let sup = expect_handle(
             vm.call_instance(cls, "getSuperclass", "()Ljava/lang/Class;", &[cls])
                 .unwrap(),
         );
-        let name = vm.call_instance(sup, "getName", "()Ljava/lang/String;", &[sup]).unwrap();
+        let name = vm
+            .call_instance(sup, "getName", "()Ljava/lang/String;", &[sup])
+            .unwrap();
         expect_string(vm, name)
     };
     for dotted in [
@@ -716,10 +908,18 @@ fn number_hierarchy_and_type_statics() {
         "java.lang.Byte",
         "java.lang.Short",
     ] {
-        assert_eq!(superclass_name(&mut vm, dotted), "java.lang.Number", "{dotted} superclass");
+        assert_eq!(
+            superclass_name(&mut vm, dotted),
+            "java.lang.Number",
+            "{dotted} superclass"
+        );
     }
-    assert_eq!(superclass_name(&mut vm, "java.lang.Boolean"), "java.lang.Object");
+    assert_eq!(
+        superclass_name(&mut vm, "java.lang.Boolean"),
+        "java.lang.Object"
+    );
 }
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn wrapper_string_constructors() {
     let (_dex, mut vm) = load();
@@ -775,13 +975,23 @@ fn wrapper_string_constructors() {
     // Boolean.parseBoolean / valueOf(String), including null -> false.
     let st = vm.alloc_string("true");
     assert_eq!(
-        vm.call_static_sig("Ljava/lang/Boolean;", "parseBoolean", "(Ljava/lang/String;)Z", &[st])
-            .unwrap(),
+        vm.call_static_sig(
+            "Ljava/lang/Boolean;",
+            "parseBoolean",
+            "(Ljava/lang/String;)Z",
+            &[st]
+        )
+        .unwrap(),
         Outcome::ReturnInt(1)
     );
     assert_eq!(
-        vm.call_static_sig("Ljava/lang/Boolean;", "parseBoolean", "(Ljava/lang/String;)Z", &[0])
-            .unwrap(),
+        vm.call_static_sig(
+            "Ljava/lang/Boolean;",
+            "parseBoolean",
+            "(Ljava/lang/String;)Z",
+            &[0]
+        )
+        .unwrap(),
         Outcome::ReturnInt(0)
     );
     let vb = expect_handle(
@@ -811,11 +1021,15 @@ fn wrapper_string_constructors() {
         Outcome::ReturnInt(0)
     );
 }
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn boxed_equals_hashcode() {
     let (_dex, mut vm) = load();
     let eq = |vm: &mut Vm, a: u32, b: u32| -> i32 {
-        match vm.call_instance(a, "equals", "(Ljava/lang/Object;)Z", &[a, b]).unwrap() {
+        match vm
+            .call_instance(a, "equals", "(Ljava/lang/Object;)Z", &[a, b])
+            .unwrap()
+        {
             Outcome::ReturnInt(v) => v,
             other => panic!("equals: {other:?}"),
         }
@@ -828,8 +1042,13 @@ fn boxed_equals_hashcode() {
     };
     let int_of = |vm: &mut Vm, v: i32| {
         expect_handle(
-            vm.call_static_sig("Ljava/lang/Integer;", "valueOf", "(I)Ljava/lang/Integer;", &[v as u32])
-                .unwrap(),
+            vm.call_static_sig(
+                "Ljava/lang/Integer;",
+                "valueOf",
+                "(I)Ljava/lang/Integer;",
+                &[v as u32],
+            )
+            .unwrap(),
         )
     };
 
@@ -844,20 +1063,35 @@ fn boxed_equals_hashcode() {
     assert_eq!(eq(&mut vm, i5a, i5a), 1);
     assert_eq!(hc(&mut vm, i5a), 5);
     let l5 = expect_handle(
-        vm.call_static_sig("Ljava/lang/Long;", "valueOf", "(J)Ljava/lang/Long;", &[5, 0])
-            .unwrap(),
+        vm.call_static_sig(
+            "Ljava/lang/Long;",
+            "valueOf",
+            "(J)Ljava/lang/Long;",
+            &[5, 0],
+        )
+        .unwrap(),
     );
     assert_eq!(eq(&mut vm, i5a, l5), 0);
 
     // Long hashCode folds high word: (2^32+1) -> 0, -1 -> 0.
     let l1 = expect_handle(
-        vm.call_static_sig("Ljava/lang/Long;", "valueOf", "(J)Ljava/lang/Long;", &[1, 1])
-            .unwrap(),
+        vm.call_static_sig(
+            "Ljava/lang/Long;",
+            "valueOf",
+            "(J)Ljava/lang/Long;",
+            &[1, 1],
+        )
+        .unwrap(),
     );
     assert_eq!(hc(&mut vm, l1), 0);
     let lneg = expect_handle(
-        vm.call_static_sig("Ljava/lang/Long;", "valueOf", "(J)Ljava/lang/Long;", &[0xFFFF_FFFF, 0xFFFF_FFFF])
-            .unwrap(),
+        vm.call_static_sig(
+            "Ljava/lang/Long;",
+            "valueOf",
+            "(J)Ljava/lang/Long;",
+            &[0xFFFF_FFFF, 0xFFFF_FFFF],
+        )
+        .unwrap(),
     );
     assert_eq!(hc(&mut vm, lneg), 0);
 
@@ -874,19 +1108,34 @@ fn boxed_equals_hashcode() {
     assert_eq!(hc(&mut vm, s5), 5);
     assert_eq!(eq(&mut vm, b5, s5), 0);
     let bneg = expect_handle(
-        vm.call_static_sig("Ljava/lang/Byte;", "valueOf", "(B)Ljava/lang/Byte;", &[0xFFFF_FFC8])
-            .unwrap(),
+        vm.call_static_sig(
+            "Ljava/lang/Byte;",
+            "valueOf",
+            "(B)Ljava/lang/Byte;",
+            &[0xFFFF_FFC8],
+        )
+        .unwrap(),
     );
     assert_eq!(hc(&mut vm, bneg), -56);
 
     // Boolean: 1231 / 1237.
     let bt = expect_handle(
-        vm.call_static_sig("Ljava/lang/Boolean;", "valueOf", "(Z)Ljava/lang/Boolean;", &[1])
-            .unwrap(),
+        vm.call_static_sig(
+            "Ljava/lang/Boolean;",
+            "valueOf",
+            "(Z)Ljava/lang/Boolean;",
+            &[1],
+        )
+        .unwrap(),
     );
     let bf = expect_handle(
-        vm.call_static_sig("Ljava/lang/Boolean;", "valueOf", "(Z)Ljava/lang/Boolean;", &[0])
-            .unwrap(),
+        vm.call_static_sig(
+            "Ljava/lang/Boolean;",
+            "valueOf",
+            "(Z)Ljava/lang/Boolean;",
+            &[0],
+        )
+        .unwrap(),
     );
     assert_eq!(hc(&mut vm, bt), 1231);
     assert_eq!(hc(&mut vm, bf), 1237);
@@ -894,18 +1143,33 @@ fn boxed_equals_hashcode() {
 
     // Float: NaN equals NaN (canonical bits), +0.0 != -0.0.
     let fnan = expect_handle(
-        vm.call_static_sig("Ljava/lang/Float;", "valueOf", "(F)Ljava/lang/Float;", &[f32::NAN.to_bits()])
-            .unwrap(),
+        vm.call_static_sig(
+            "Ljava/lang/Float;",
+            "valueOf",
+            "(F)Ljava/lang/Float;",
+            &[f32::NAN.to_bits()],
+        )
+        .unwrap(),
     );
     assert_eq!(eq(&mut vm, fnan, fnan), 1);
     assert_eq!(hc(&mut vm, fnan), 0x7fc0_0000);
     let fpos0 = expect_handle(
-        vm.call_static_sig("Ljava/lang/Float;", "valueOf", "(F)Ljava/lang/Float;", &[0.0f32.to_bits()])
-            .unwrap(),
+        vm.call_static_sig(
+            "Ljava/lang/Float;",
+            "valueOf",
+            "(F)Ljava/lang/Float;",
+            &[0.0f32.to_bits()],
+        )
+        .unwrap(),
     );
     let fneg0 = expect_handle(
-        vm.call_static_sig("Ljava/lang/Float;", "valueOf", "(F)Ljava/lang/Float;", &[(-0.0f32).to_bits()])
-            .unwrap(),
+        vm.call_static_sig(
+            "Ljava/lang/Float;",
+            "valueOf",
+            "(F)Ljava/lang/Float;",
+            &[(-0.0f32).to_bits()],
+        )
+        .unwrap(),
     );
     assert_eq!(eq(&mut vm, fpos0, fneg0), 0);
     assert_eq!(hc(&mut vm, fpos0), 0);
@@ -936,13 +1200,24 @@ fn boxed_equals_hashcode() {
     let hm = vm.alloc_object("Ljava/util/HashMap;").unwrap();
     vm.call_instance(hm, "<init>", "()V", &[hm]).unwrap();
     let val = vm.alloc_string("nan-key");
-    vm.call_instance(hm, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", &[hm, fnan, val])
-        .unwrap();
+    vm.call_instance(
+        hm,
+        "put",
+        "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+        &[hm, fnan, val],
+    )
+    .unwrap();
     let got = vm
-        .call_instance(hm, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", &[hm, fnan])
+        .call_instance(
+            hm,
+            "get",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+            &[hm, fnan],
+        )
         .unwrap();
     assert_eq!(got, Outcome::ReturnObject(val));
 }
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn char_array_reader_writer() {
     let (_dex, mut vm) = load();
@@ -979,13 +1254,17 @@ fn char_array_reader_writer() {
     }
     let dst = vm.alloc_array("[C", 8).unwrap();
     assert_eq!(
-        vm.call_instance(r, "read", "([CII)I", &[r, dst, 1, 4]).unwrap(),
+        vm.call_instance(r, "read", "([CII)I", &[r, dst, 1, 4])
+            .unwrap(),
         Outcome::ReturnInt(4)
     );
     let got: Vec<u16> = (0..4)
         .map(|i| vm.array_get_at(dst, 1 + i).unwrap() as u16)
         .collect();
-    assert_eq!(got, vec![b'l' as u16, b'o' as u16, b' ' as u16, b'w' as u16]);
+    assert_eq!(
+        got,
+        vec![b'l' as u16, b'o' as u16, b' ' as u16, b'w' as u16]
+    );
     assert_eq!(
         vm.call_instance(r, "markSupported", "()Z", &[r]).unwrap(),
         Outcome::ReturnInt(1)
@@ -1018,7 +1297,8 @@ fn char_array_reader_writer() {
     // Window constructor: offset 6 length 5 reads "world"; reset
     // returns to the offset, not to 0.
     let r2 = vm.alloc_object("Ljava/io/CharArrayReader;").unwrap();
-    vm.call_instance(r2, "<init>", "([CII)V", &[r2, arr, 6, 5]).unwrap();
+    vm.call_instance(r2, "<init>", "([CII)V", &[r2, arr, 6, 5])
+        .unwrap();
     assert_eq!(read_all(&mut vm, r2), vec![119u16, 111, 114, 108, 100]);
     vm.call_instance(r2, "reset", "()V", &[r2]).unwrap();
     assert_eq!(
@@ -1035,17 +1315,20 @@ fn char_array_reader_writer() {
     ));
     let bad2 = vm.alloc_object("Ljava/io/CharArrayReader;").unwrap();
     assert_eq!(
-        vm.call_instance(bad2, "<init>", "([C)V", &[bad2, 0]).unwrap_err(),
+        vm.call_instance(bad2, "<init>", "([C)V", &[bad2, 0])
+            .unwrap_err(),
         VmError::NullPointer { pc: 0 }
     );
     let r3 = vm.alloc_object("Ljava/io/CharArrayReader;").unwrap();
     vm.call_instance(r3, "<init>", "([C)V", &[r3, arr]).unwrap();
     assert!(matches!(
-        vm.call_instance(r3, "read", "([CII)I", &[r3, dst, 6, 4]).unwrap_err(),
+        vm.call_instance(r3, "read", "([CII)I", &[r3, dst, 6, 4])
+            .unwrap_err(),
         VmError::ArrayIndexOutOfBounds { .. }
     ));
     assert_eq!(
-        vm.call_instance(r3, "read", "([CII)I", &[r3, 0, 0, 1]).unwrap_err(),
+        vm.call_instance(r3, "read", "([CII)I", &[r3, 0, 0, 1])
+            .unwrap_err(),
         VmError::NullPointer { pc: 0 }
     );
     // After close() reads and ready() fail with IOException.
@@ -1062,11 +1345,23 @@ fn char_array_reader_writer() {
     // CharArrayWriter: all write forms land in one buffer.
     let w = vm.alloc_object("Ljava/io/CharArrayWriter;").unwrap();
     vm.call_instance(w, "<init>", "()V", &[w]).unwrap();
-    vm.call_instance(w, "write", "(I)V", &[w, b'a' as u32]).unwrap();
+    vm.call_instance(w, "write", "(I)V", &[w, b'a' as u32])
+        .unwrap();
     let sbc = vm.alloc_string("bc");
-    vm.call_instance(w, "write", "(Ljava/lang/String;)V", &[w, sbc]).unwrap();
-    let xdefy = char_array(&mut vm, &[b'x' as u16, b'd' as u16, b'e' as u16, b'f' as u16, b'y' as u16]);
-    vm.call_instance(w, "write", "([CII)V", &[w, xdefy, 1, 3]).unwrap();
+    vm.call_instance(w, "write", "(Ljava/lang/String;)V", &[w, sbc])
+        .unwrap();
+    let xdefy = char_array(
+        &mut vm,
+        &[
+            b'x' as u16,
+            b'd' as u16,
+            b'e' as u16,
+            b'f' as u16,
+            b'y' as u16,
+        ],
+    );
+    vm.call_instance(w, "write", "([CII)V", &[w, xdefy, 1, 3])
+        .unwrap();
     let zghw = vm.alloc_string("zghw");
     vm.call_instance(w, "write", "(Ljava/lang/String;II)V", &[w, zghw, 1, 2])
         .unwrap();
@@ -1074,7 +1369,9 @@ fn char_array_reader_writer() {
         vm.call_instance(w, "size", "()I", &[w]).unwrap(),
         Outcome::ReturnInt(8)
     );
-    let ts = vm.call_instance(w, "toString", "()Ljava/lang/String;", &[w]).unwrap();
+    let ts = vm
+        .call_instance(w, "toString", "()Ljava/lang/String;", &[w])
+        .unwrap();
     assert_eq!(expect_string(&vm, ts), "abcdefgh");
     let ca = expect_handle(vm.call_instance(w, "toCharArray", "()[C", &[w]).unwrap());
     assert_eq!(vm.array_len(ca), Some(8));
@@ -1082,20 +1379,35 @@ fn char_array_reader_writer() {
 
     // append returns the writer itself; null CharSequence spells "null".
     assert_eq!(
-        vm.call_instance(w, "append", "(C)Ljava/io/CharArrayWriter;", &[w, b'!' as u32])
-            .unwrap(),
+        vm.call_instance(
+            w,
+            "append",
+            "(C)Ljava/io/CharArrayWriter;",
+            &[w, b'!' as u32]
+        )
+        .unwrap(),
         Outcome::ReturnObject(w)
     );
-    vm.call_instance(w, "append", "(Ljava/lang/CharSequence;)Ljava/io/CharArrayWriter;", &[w, 0])
+    vm.call_instance(
+        w,
+        "append",
+        "(Ljava/lang/CharSequence;)Ljava/io/CharArrayWriter;",
+        &[w, 0],
+    )
+    .unwrap();
+    let ts = vm
+        .call_instance(w, "toString", "()Ljava/lang/String;", &[w])
         .unwrap();
-    let ts = vm.call_instance(w, "toString", "()Ljava/lang/String;", &[w]).unwrap();
     assert_eq!(expect_string(&vm, ts), "abcdefgh!null");
 
     // writeTo forwards the buffer to another Writer.
     let sw = vm.alloc_object("Ljava/io/StringWriter;").unwrap();
     vm.call_instance(sw, "<init>", "()V", &[sw]).unwrap();
-    vm.call_instance(w, "writeTo", "(Ljava/io/Writer;)V", &[w, sw]).unwrap();
-    let ts = vm.call_instance(sw, "toString", "()Ljava/lang/String;", &[sw]).unwrap();
+    vm.call_instance(w, "writeTo", "(Ljava/io/Writer;)V", &[w, sw])
+        .unwrap();
+    let ts = vm
+        .call_instance(sw, "toString", "()Ljava/lang/String;", &[sw])
+        .unwrap();
     assert_eq!(expect_string(&vm, ts), "abcdefgh!null");
 
     // reset empties; write errors are checked.
@@ -1105,7 +1417,8 @@ fn char_array_reader_writer() {
         Outcome::ReturnInt(0)
     );
     assert!(matches!(
-        vm.call_instance(w, "write", "([CII)V", &[w, xdefy, 3, 4]).unwrap_err(),
+        vm.call_instance(w, "write", "([CII)V", &[w, xdefy, 3, 4])
+            .unwrap_err(),
         VmError::IndexOutOfBounds(_)
     ));
     assert_eq!(
@@ -1120,6 +1433,7 @@ fn char_array_reader_writer() {
         VmError::NegativeArraySize(-1)
     );
 }
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn pushback_streams() {
     let (_dex, mut vm) = load();
@@ -1144,21 +1458,27 @@ fn pushback_streams() {
         .unwrap();
     let rd = |vm: &mut Vm| vm.call_instance(p, "read", "()I", &[p]).unwrap();
     assert_eq!(rd(&mut vm), Outcome::ReturnInt(b'a' as i32));
-    vm.call_instance(p, "unread", "(I)V", &[p, b'a' as u32]).unwrap();
+    vm.call_instance(p, "unread", "(I)V", &[p, b'a' as u32])
+        .unwrap();
     assert_eq!(rd(&mut vm), Outcome::ReturnInt(b'a' as i32));
-    vm.call_instance(p, "unread", "(I)V", &[p, b'x' as u32]).unwrap();
+    vm.call_instance(p, "unread", "(I)V", &[p, b'x' as u32])
+        .unwrap();
     // Buffer full (capacity 1): second unread is an IOException.
     assert!(matches!(
-        vm.call_instance(p, "unread", "(I)V", &[p, b'y' as u32]).unwrap_err(),
+        vm.call_instance(p, "unread", "(I)V", &[p, b'y' as u32])
+            .unwrap_err(),
         VmError::Io(_)
     ));
     assert_eq!(rd(&mut vm), Outcome::ReturnInt(b'x' as i32));
     let buf = vm.alloc_array("[B", 8).unwrap();
     assert_eq!(
-        vm.call_instance(p, "read", "([BII)I", &[p, buf, 0, 4]).unwrap(),
+        vm.call_instance(p, "read", "([BII)I", &[p, buf, 0, 4])
+            .unwrap(),
         Outcome::ReturnInt(4)
     );
-    let got: Vec<u8> = (0..4).map(|i| vm.array_get_at(buf, i).unwrap() as u8).collect();
+    let got: Vec<u8> = (0..4)
+        .map(|i| vm.array_get_at(buf, i).unwrap() as u8)
+        .collect();
     assert_eq!(got, b"bcde".to_vec());
     assert_eq!(
         vm.call_instance(p, "available", "()I", &[p]).unwrap(),
@@ -1170,7 +1490,8 @@ fn pushback_streams() {
     );
     assert_eq!(rd(&mut vm), Outcome::ReturnInt(-1));
     assert_eq!(
-        vm.call_instance(p, "read", "([BII)I", &[p, buf, 0, 3]).unwrap(),
+        vm.call_instance(p, "read", "([BII)I", &[p, buf, 0, 3])
+            .unwrap(),
         Outcome::ReturnInt(-1)
     );
     assert_eq!(
@@ -1188,11 +1509,13 @@ fn pushback_streams() {
         VmError::Io(_)
     ));
     assert!(matches!(
-        vm.call_instance(p, "read", "([BII)I", &[p, buf, 6, 4]).unwrap_err(),
+        vm.call_instance(p, "read", "([BII)I", &[p, buf, 6, 4])
+            .unwrap_err(),
         VmError::ArrayIndexOutOfBounds { .. }
     ));
     assert_eq!(
-        vm.call_instance(p, "read", "([BII)I", &[p, 0, 0, 1]).unwrap_err(),
+        vm.call_instance(p, "read", "([BII)I", &[p, 0, 0, 1])
+            .unwrap_err(),
         VmError::NullPointer { pc: 0 }
     );
     vm.call_instance(p, "close", "()V", &[p]).unwrap();
@@ -1207,7 +1530,8 @@ fn pushback_streams() {
     vm.call_instance(p2, "<init>", "(Ljava/io/InputStream;I)V", &[p2, inner2, 8])
         .unwrap();
     let xyz = byte_array(&mut vm, b"aXYZb");
-    vm.call_instance(p2, "unread", "([BII)V", &[p2, xyz, 1, 3]).unwrap();
+    vm.call_instance(p2, "unread", "([BII)V", &[p2, xyz, 1, 3])
+        .unwrap();
     let mut got = Vec::new();
     loop {
         match vm.call_instance(p2, "read", "()I", &[p2]).unwrap() {
@@ -1221,8 +1545,13 @@ fn pushback_streams() {
     let bad = vm.alloc_object("Ljava/io/PushbackInputStream;").unwrap();
     let some_in = bais(&mut vm, b"z");
     assert!(matches!(
-        vm.call_instance(bad, "<init>", "(Ljava/io/InputStream;I)V", &[bad, some_in, 0])
-            .unwrap_err(),
+        vm.call_instance(
+            bad,
+            "<init>",
+            "(Ljava/io/InputStream;I)V",
+            &[bad, some_in, 0]
+        )
+        .unwrap_err(),
         VmError::IllegalArgument(_)
     ));
     let pn = vm.alloc_object("Ljava/io/PushbackInputStream;").unwrap();
@@ -1239,7 +1568,8 @@ fn pushback_streams() {
     vm.call_instance(sr, "<init>", "(Ljava/lang/String;)V", &[sr, sr_text])
         .unwrap();
     let pr = vm.alloc_object("Ljava/io/PushbackReader;").unwrap();
-    vm.call_instance(pr, "<init>", "(Ljava/io/Reader;)V", &[pr, sr]).unwrap();
+    vm.call_instance(pr, "<init>", "(Ljava/io/Reader;)V", &[pr, sr])
+        .unwrap();
     assert_eq!(
         vm.call_instance(pr, "ready", "()Z", &[pr]).unwrap(),
         Outcome::ReturnInt(1)
@@ -1248,7 +1578,8 @@ fn pushback_streams() {
         vm.call_instance(pr, "read", "()I", &[pr]).unwrap(),
         Outcome::ReturnInt(b'h' as i32)
     );
-    vm.call_instance(pr, "unread", "(I)V", &[pr, b'h' as u32]).unwrap();
+    vm.call_instance(pr, "unread", "(I)V", &[pr, b'h' as u32])
+        .unwrap();
     assert_eq!(
         vm.call_instance(pr, "read", "()I", &[pr]).unwrap(),
         Outcome::ReturnInt(b'h' as i32)
@@ -1257,15 +1588,19 @@ fn pushback_streams() {
     vm.array_set_at(xy, 0, b'X' as u64).unwrap();
     vm.array_set_at(xy, 1, b'Y' as u64).unwrap();
     assert!(matches!(
-        vm.call_instance(pr, "unread", "([C)V", &[pr, xy]).unwrap_err(),
+        vm.call_instance(pr, "unread", "([C)V", &[pr, xy])
+            .unwrap_err(),
         VmError::Io(_)
     ));
     let dst = vm.alloc_array("[C", 8).unwrap();
     assert_eq!(
-        vm.call_instance(pr, "read", "([CII)I", &[pr, dst, 0, 3]).unwrap(),
+        vm.call_instance(pr, "read", "([CII)I", &[pr, dst, 0, 3])
+            .unwrap(),
         Outcome::ReturnInt(3)
     );
-    let got: Vec<u16> = (0..3).map(|i| vm.array_get_at(dst, i).unwrap() as u16).collect();
+    let got: Vec<u16> = (0..3)
+        .map(|i| vm.array_get_at(dst, i).unwrap() as u16)
+        .collect();
     assert_eq!(got, vec![b'e' as u16, b'l' as u16, b'l' as u16]);
     assert!(matches!(
         vm.call_instance(pr, "skip", "(J)J", &[pr, 0xFFFF_FFFF, 0xFFFF_FFFF])
@@ -1310,7 +1645,8 @@ fn pushback_streams() {
     let pr2 = vm.alloc_object("Ljava/io/PushbackReader;").unwrap();
     vm.call_instance(pr2, "<init>", "(Ljava/io/Reader;I)V", &[pr2, sr2, 4])
         .unwrap();
-    vm.call_instance(pr2, "unread", "([C)V", &[pr2, xy]).unwrap();
+    vm.call_instance(pr2, "unread", "([C)V", &[pr2, xy])
+        .unwrap();
     let mut got = Vec::new();
     loop {
         match vm.call_instance(pr2, "read", "()I", &[pr2]).unwrap() {
@@ -1319,7 +1655,10 @@ fn pushback_streams() {
             other => panic!("read: {other:?}"),
         }
     }
-    assert_eq!(got, vec![b'X' as u16, b'Y' as u16, b'1' as u16, b'2' as u16]);
+    assert_eq!(
+        got,
+        vec![b'X' as u16, b'Y' as u16, b'1' as u16, b'2' as u16]
+    );
 
     // Regression: single-char read()I dispatch in StringReader /
     // InputStreamReader / BufferedReader (sig "()I", not "()").
@@ -1344,22 +1683,24 @@ fn pushback_streams() {
     vm.call_instance(sr4, "<init>", "(Ljava/lang/String;)V", &[sr4, sr4_text])
         .unwrap();
     let br = vm.alloc_object("Ljava/io/BufferedReader;").unwrap();
-    vm.call_instance(br, "<init>", "(Ljava/io/Reader;)V", &[br, sr4]).unwrap();
+    vm.call_instance(br, "<init>", "(Ljava/io/Reader;)V", &[br, sr4])
+        .unwrap();
     assert_eq!(
         vm.call_instance(br, "read", "()I", &[br]).unwrap(),
         Outcome::ReturnInt(b'l' as i32)
     );
-    let line = vm.call_instance(br, "readLine", "()Ljava/lang/String;", &[br]).unwrap();
+    let line = vm
+        .call_instance(br, "readLine", "()Ljava/lang/String;", &[br])
+        .unwrap();
     assert_eq!(expect_string(&vm, line), "ine1");
 }
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn string_bytes_last_index_of_buffer_variants() {
     let (_dex, mut vm) = load();
     let s = vm.alloc_string("héllo");
 
-    let bytes_h = expect_handle(
-        vm.call_instance(s, "getBytes", "()[B", &[s]).unwrap(),
-    );
+    let bytes_h = expect_handle(vm.call_instance(s, "getBytes", "()[B", &[s]).unwrap());
     let got: Vec<u8> = (0..6)
         .map(|i| vm.array_get_at(bytes_h, i).unwrap() as u8)
         .collect();
@@ -1436,7 +1777,8 @@ fn string_bytes_last_index_of_buffer_variants() {
         .unwrap();
     let rbuf = vm.alloc_array("[B", 16).unwrap();
     assert_eq!(
-        vm.call_instance(bais, "read", "([B)I", &[bais, rbuf]).unwrap(),
+        vm.call_instance(bais, "read", "([B)I", &[bais, rbuf])
+            .unwrap(),
         Outcome::ReturnInt(6)
     );
     let got: Vec<u8> = (0..6)
@@ -1444,10 +1786,12 @@ fn string_bytes_last_index_of_buffer_variants() {
         .collect();
     assert_eq!(got, b"stream");
     assert_eq!(
-        vm.call_instance(bais, "read", "([B)I", &[bais, rbuf]).unwrap(),
+        vm.call_instance(bais, "read", "([B)I", &[bais, rbuf])
+            .unwrap(),
         Outcome::ReturnInt(-1)
     );
 }
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn arrays_sort_search_equals_tostring() {
     let (_dex, mut vm) = load();
@@ -1505,8 +1849,13 @@ fn arrays_sort_search_equals_tostring() {
         let h = vm.alloc_string(w);
         vm.array_set_at(oarr, i, h as u64).unwrap();
     }
-    vm.call_static_sig("Ljava/util/Arrays;", "sort", "([Ljava/lang/Object;)V", &[oarr])
-        .unwrap();
+    vm.call_static_sig(
+        "Ljava/util/Arrays;",
+        "sort",
+        "([Ljava/lang/Object;)V",
+        &[oarr],
+    )
+    .unwrap();
     let word = |i: usize| {
         vm.string_value(vm.array_get_at(oarr, i).unwrap() as u32)
             .unwrap()
@@ -1527,6 +1876,7 @@ fn arrays_sort_search_equals_tostring() {
         Outcome::ReturnInt(1)
     );
 }
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn monitor_reentrant_and_illegal_exit() {
     let (_dex, mut vm) = load();
@@ -1545,10 +1895,7 @@ fn monitor_reentrant_and_illegal_exit() {
         line_table: Vec::new(),
         debug_file: None,
     };
-    assert_eq!(
-        vm.execute_code(&prog, &[o]).unwrap(),
-        Outcome::ReturnInt(7)
-    );
+    assert_eq!(vm.execute_code(&prog, &[o]).unwrap(), Outcome::ReturnInt(7));
 
     // exit without enter -> Uncaught/IllegalMonitorStateException.
     let bad = CodeItem {
@@ -1600,6 +1947,7 @@ fn monitor_reentrant_and_illegal_exit() {
         Outcome::ReturnInt(7)
     );
 }
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn executes_real_sparseintarray_rectf_textutils() {
     let (_dex, mut vm) = load();
@@ -1610,8 +1958,10 @@ fn executes_real_sparseintarray_rectf_textutils() {
         vm.call_instance(sia, "<init>", "()V", &[sia]).unwrap(),
         Outcome::ReturnVoid
     );
-    vm.call_instance(sia, "put", "(II)V", &[sia, 7, 70]).unwrap();
-    vm.call_instance(sia, "put", "(II)V", &[sia, 3, 30]).unwrap();
+    vm.call_instance(sia, "put", "(II)V", &[sia, 7, 70])
+        .unwrap();
+    vm.call_instance(sia, "put", "(II)V", &[sia, 3, 30])
+        .unwrap();
     assert_eq!(
         vm.call_instance(sia, "get", "(I)I", &[sia, 7]).unwrap(),
         Outcome::ReturnInt(70)
@@ -1624,7 +1974,8 @@ fn executes_real_sparseintarray_rectf_textutils() {
         vm.call_instance(sia, "size", "()I", &[sia]).unwrap(),
         Outcome::ReturnInt(2)
     );
-    vm.call_instance(sia, "put", "(II)V", &[sia, 7, 71]).unwrap();
+    vm.call_instance(sia, "put", "(II)V", &[sia, 7, 71])
+        .unwrap();
     assert_eq!(
         vm.call_instance(sia, "get", "(I)I", &[sia, 7]).unwrap(),
         Outcome::ReturnInt(71)
@@ -1706,6 +2057,7 @@ fn executes_real_sparseintarray_rectf_textutils() {
     );
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn log_overlay_and_pointf_real_class() {
     let (_dex, mut vm) = load();
@@ -1714,7 +2066,9 @@ fn log_overlay_and_pointf_real_class() {
     // println| output lands in the VM output buffer.
     let tag = vm.alloc_string("MyTag");
     let msg = vm.alloc_string("hello log");
-    let n = vm.call_static("Landroid/util/Log;", "d", &[tag, msg]).unwrap();
+    let n = vm
+        .call_static("Landroid/util/Log;", "d", &[tag, msg])
+        .unwrap();
     assert!(matches!(n, Outcome::ReturnInt(v) if v > 0), "got {n:?}");
     assert!(
         vm.output().contains("D/MyTag: hello log\n"),
@@ -1834,14 +2188,25 @@ fn ts_new(vm: &mut Vm, sig: &str, extra: &[u32]) -> u32 {
 fn tm_put(vm: &mut Vm, m: u32, k: &str, v: &str) -> u32 {
     let kh = vm.alloc_string(k);
     let vh = vm.alloc_string(v);
-    match vm.call_instance(m, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", &[m, kh, vh]).unwrap() {
+    match vm
+        .call_instance(
+            m,
+            "put",
+            "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+            &[m, kh, vh],
+        )
+        .unwrap()
+    {
         Outcome::ReturnObject(old) => old,
         other => panic!("put: {other:?}"),
     }
 }
 fn tm_get_str(vm: &mut Vm, m: u32, k: &str) -> Option<String> {
     let kh = vm.alloc_string(k);
-    match vm.call_instance(m, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", &[m, kh]).unwrap() {
+    match vm
+        .call_instance(m, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", &[m, kh])
+        .unwrap()
+    {
         Outcome::ReturnObject(0) => None,
         Outcome::ReturnObject(h) => vm.string_value(h).map(|s| s.to_string()),
         other => panic!("get: {other:?}"),
@@ -1854,7 +2219,9 @@ fn iter_strings(vm: &mut Vm, it: u32) -> Vec<String> {
         if has != Outcome::ReturnInt(1) {
             break;
         }
-        let n = vm.call_instance(it, "next", "()Ljava/lang/Object;", &[it]).unwrap();
+        let n = vm
+            .call_instance(it, "next", "()Ljava/lang/Object;", &[it])
+            .unwrap();
         out.push(expect_string(vm, n));
     }
     out
@@ -1867,6 +2234,7 @@ fn ts_contains(vm: &mut Vm, s: u32, k: &str) -> i32 {
     let h = vm.alloc_string(k);
     bs_int(vm, s, "contains", "(Ljava/lang/Object;)Z", &[s, h])
 }
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn treemap_basics() {
     let (_dex, mut vm) = load();
@@ -1880,42 +2248,109 @@ fn treemap_basics() {
     assert_eq!(bs_int(&mut vm, m, "isEmpty", "()Z", &[m]), 0);
     assert_eq!(tm_get_str(&mut vm, m, "b"), Some("B".to_string()));
     assert_eq!(tm_get_str(&mut vm, m, "z"), None);
-    assert_eq!(inst_str(&mut vm, m, "firstKey", "()Ljava/lang/Object;", &[m]), "a");
-    assert_eq!(inst_str(&mut vm, m, "lastKey", "()Ljava/lang/Object;", &[m]), "c");
-    let h_a = vm.alloc_string("a");
-    assert_eq!(bs_int(&mut vm, m, "containsKey", "(Ljava/lang/Object;)Z", &[m, h_a]), 1);
-    let h_z = vm.alloc_string("z");
-    assert_eq!(bs_int(&mut vm, m, "containsKey", "(Ljava/lang/Object;)Z", &[m, h_z]), 0);
-    let val_b = vm.alloc_string("B");
-    assert_eq!(bs_int(&mut vm, m, "containsValue", "(Ljava/lang/Object;)Z", &[m, val_b]), 1);
     assert_eq!(
-        vm.call_instance(m, "comparator", "()Ljava/util/Comparator;", &[m]).unwrap(),
+        inst_str(&mut vm, m, "firstKey", "()Ljava/lang/Object;", &[m]),
+        "a"
+    );
+    assert_eq!(
+        inst_str(&mut vm, m, "lastKey", "()Ljava/lang/Object;", &[m]),
+        "c"
+    );
+    let h_a = vm.alloc_string("a");
+    assert_eq!(
+        bs_int(
+            &mut vm,
+            m,
+            "containsKey",
+            "(Ljava/lang/Object;)Z",
+            &[m, h_a]
+        ),
+        1
+    );
+    let h_z = vm.alloc_string("z");
+    assert_eq!(
+        bs_int(
+            &mut vm,
+            m,
+            "containsKey",
+            "(Ljava/lang/Object;)Z",
+            &[m, h_z]
+        ),
+        0
+    );
+    let val_b = vm.alloc_string("B");
+    assert_eq!(
+        bs_int(
+            &mut vm,
+            m,
+            "containsValue",
+            "(Ljava/lang/Object;)Z",
+            &[m, val_b]
+        ),
+        1
+    );
+    assert_eq!(
+        vm.call_instance(m, "comparator", "()Ljava/util/Comparator;", &[m])
+            .unwrap(),
         Outcome::ReturnObject(0)
     );
 
     // keySet iteration is in sorted order.
-    let ks = expect_handle(vm.call_instance(m, "keySet", "()Ljava/util/Set;", &[m]).unwrap());
+    let ks = expect_handle(
+        vm.call_instance(m, "keySet", "()Ljava/util/Set;", &[m])
+            .unwrap(),
+    );
     assert_eq!(bs_int(&mut vm, ks, "size", "()I", &[ks]), 3);
-    let it = expect_handle(vm.call_instance(ks, "iterator", "()Ljava/util/Iterator;", &[ks]).unwrap());
+    let it = expect_handle(
+        vm.call_instance(ks, "iterator", "()Ljava/util/Iterator;", &[ks])
+            .unwrap(),
+    );
     assert_eq!(iter_strings(&mut vm, it), vec!["a", "b", "c"]);
 
     // entrySet iteration yields sorted Map.Entry objects.
-    let es = expect_handle(vm.call_instance(m, "entrySet", "()Ljava/util/Set;", &[m]).unwrap());
-    let it = expect_handle(vm.call_instance(es, "iterator", "()Ljava/util/Iterator;", &[es]).unwrap());
+    let es = expect_handle(
+        vm.call_instance(m, "entrySet", "()Ljava/util/Set;", &[m])
+            .unwrap(),
+    );
+    let it = expect_handle(
+        vm.call_instance(es, "iterator", "()Ljava/util/Iterator;", &[es])
+            .unwrap(),
+    );
     let mut pairs: Vec<(String, String)> = Vec::new();
     while vm.call_instance(it, "hasNext", "()Z", &[it]).unwrap() == Outcome::ReturnInt(1) {
-        let e = expect_handle(vm.call_instance(it, "next", "()Ljava/lang/Object;", &[it]).unwrap());
-        let k_out = vm.call_instance(e, "getKey", "()Ljava/lang/Object;", &[e]).unwrap();
+        let e = expect_handle(
+            vm.call_instance(it, "next", "()Ljava/lang/Object;", &[it])
+                .unwrap(),
+        );
+        let k_out = vm
+            .call_instance(e, "getKey", "()Ljava/lang/Object;", &[e])
+            .unwrap();
         let k = expect_string(&vm, k_out);
-        let v_out = vm.call_instance(e, "getValue", "()Ljava/lang/Object;", &[e]).unwrap();
+        let v_out = vm
+            .call_instance(e, "getValue", "()Ljava/lang/Object;", &[e])
+            .unwrap();
         let v = expect_string(&vm, v_out);
         pairs.push((k, v));
     }
-    assert_eq!(pairs, vec![("a".to_string(), "1".to_string()), ("b".to_string(), "B".to_string()), ("c".to_string(), "3".to_string())]);
+    assert_eq!(
+        pairs,
+        vec![
+            ("a".to_string(), "1".to_string()),
+            ("b".to_string(), "B".to_string()),
+            ("c".to_string(), "3".to_string())
+        ]
+    );
 
     // remove returns the old value.
     let kh = vm.alloc_string("b");
-    let removed = vm.call_instance(m, "remove", "(Ljava/lang/Object;)Ljava/lang/Object;", &[m, kh]).unwrap();
+    let removed = vm
+        .call_instance(
+            m,
+            "remove",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+            &[m, kh],
+        )
+        .unwrap();
     assert_eq!(expect_string(&vm, removed), "B");
     assert_eq!(bs_int(&mut vm, m, "size", "()I", &[m]), 2);
     assert_eq!(tm_get_str(&mut vm, m, "b"), None);
@@ -1927,49 +2362,109 @@ fn treemap_basics() {
     }
     let (sub_from, sub_to) = (vm.alloc_string("b"), vm.alloc_string("d"));
     let sub = expect_handle(
-        vm.call_instance(r, "subMap", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/SortedMap;", &[r, sub_from, sub_to]).unwrap(),
+        vm.call_instance(
+            r,
+            "subMap",
+            "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/SortedMap;",
+            &[r, sub_from, sub_to],
+        )
+        .unwrap(),
     );
     assert_eq!(bs_int(&mut vm, sub, "size", "()I", &[sub]), 2);
-    assert_eq!(inst_str(&mut vm, sub, "firstKey", "()Ljava/lang/Object;", &[sub]), "b");
-    assert_eq!(inst_str(&mut vm, sub, "lastKey", "()Ljava/lang/Object;", &[sub]), "c");
+    assert_eq!(
+        inst_str(&mut vm, sub, "firstKey", "()Ljava/lang/Object;", &[sub]),
+        "b"
+    );
+    assert_eq!(
+        inst_str(&mut vm, sub, "lastKey", "()Ljava/lang/Object;", &[sub]),
+        "c"
+    );
     let head_bound = vm.alloc_string("b");
     let head = expect_handle(
-        vm.call_instance(r, "headMap", "(Ljava/lang/Object;)Ljava/util/SortedMap;", &[r, head_bound]).unwrap(),
+        vm.call_instance(
+            r,
+            "headMap",
+            "(Ljava/lang/Object;)Ljava/util/SortedMap;",
+            &[r, head_bound],
+        )
+        .unwrap(),
     );
     assert_eq!(bs_int(&mut vm, head, "size", "()I", &[head]), 1);
     let tail_bound = vm.alloc_string("c");
     let tail = expect_handle(
-        vm.call_instance(r, "tailMap", "(Ljava/lang/Object;)Ljava/util/SortedMap;", &[r, tail_bound]).unwrap(),
+        vm.call_instance(
+            r,
+            "tailMap",
+            "(Ljava/lang/Object;)Ljava/util/SortedMap;",
+            &[r, tail_bound],
+        )
+        .unwrap(),
     );
     assert_eq!(bs_int(&mut vm, tail, "size", "()I", &[tail]), 2);
     let (sub_from2, sub_to2) = (vm.alloc_string("d"), vm.alloc_string("b"));
     let err = vm
-        .call_instance(r, "subMap", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/SortedMap;", &[r, sub_from2, sub_to2])
+        .call_instance(
+            r,
+            "subMap",
+            "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/SortedMap;",
+            &[r, sub_from2, sub_to2],
+        )
         .unwrap_err();
     assert!(matches!(err, VmError::IllegalArgument(_)), "{err:?}");
 
     // clone is independent| equals/hashCode follow AbstractMap.
-    let clone = expect_handle(vm.call_instance(r, "clone", "()Ljava/lang/Object;", &[r]).unwrap());
-    assert_eq!(bs_int(&mut vm, clone, "equals", "(Ljava/lang/Object;)Z", &[clone, r]), 1);
+    let clone = expect_handle(
+        vm.call_instance(r, "clone", "()Ljava/lang/Object;", &[r])
+            .unwrap(),
+    );
+    assert_eq!(
+        bs_int(
+            &mut vm,
+            clone,
+            "equals",
+            "(Ljava/lang/Object;)Z",
+            &[clone, r]
+        ),
+        1
+    );
     assert_eq!(
         bs_int(&mut vm, clone, "hashCode", "()I", &[clone]),
         bs_int(&mut vm, r, "hashCode", "()I", &[r])
     );
     tm_put(&mut vm, clone, "z", "26");
     assert_eq!(tm_contains(&mut vm, r, "z"), 0);
-    assert_eq!(bs_int(&mut vm, clone, "equals", "(Ljava/lang/Object;)Z", &[clone, r]), 0);
-    assert_eq!(bs_int(&mut vm, r, "equals", "(Ljava/lang/Object;)Z", &[r, 0]), 0);
+    assert_eq!(
+        bs_int(
+            &mut vm,
+            clone,
+            "equals",
+            "(Ljava/lang/Object;)Z",
+            &[clone, r]
+        ),
+        0
+    );
+    assert_eq!(
+        bs_int(&mut vm, r, "equals", "(Ljava/lang/Object;)Z", &[r, 0]),
+        0
+    );
     let s = vm.alloc_string("x");
-    assert_eq!(bs_int(&mut vm, r, "equals", "(Ljava/lang/Object;)Z", &[r, s]), 0);
+    assert_eq!(
+        bs_int(&mut vm, r, "equals", "(Ljava/lang/Object;)Z", &[r, s]),
+        0
+    );
     let empty_hm = tm_new(&mut vm, "()V", &[]);
     assert_eq!(bs_int(&mut vm, empty_hm, "hashCode", "()I", &[empty_hm]), 0);
 
     // Empty-map first/last raise NoSuchElementException.
     let empty = tm_new(&mut vm, "()V", &[]);
     let f = empty;
-    let err = vm.call_instance(f, "firstKey", "()Ljava/lang/Object;", &[f]).unwrap_err();
+    let err = vm
+        .call_instance(f, "firstKey", "()Ljava/lang/Object;", &[f])
+        .unwrap_err();
     assert!(matches!(err, VmError::NoSuchElement), "{err:?}");
-    let err = vm.call_instance(f, "lastKey", "()Ljava/lang/Object;", &[f]).unwrap_err();
+    let err = vm
+        .call_instance(f, "lastKey", "()Ljava/lang/Object;", &[f])
+        .unwrap_err();
     assert!(matches!(err, VmError::NoSuchElement), "{err:?}");
     assert_eq!(tm_get_str(&mut vm, empty, "a"), None);
 
@@ -1978,13 +2473,29 @@ fn treemap_basics() {
     vm.call_instance(hm, "<init>", "()V", &[hm]).unwrap();
     for (k, v) in [("y", "25"), ("x", "24")] {
         let (kh, vh) = (vm.alloc_string(k), vm.alloc_string(v));
-        vm.call_instance(hm, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", &[hm, kh, vh]).unwrap();
+        vm.call_instance(
+            hm,
+            "put",
+            "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+            &[hm, kh, vh],
+        )
+        .unwrap();
     }
     let from_map = tm_new(&mut vm, "(Ljava/util/Map;)V", &[hm]);
-    assert_eq!(inst_str(&mut vm, from_map, "firstKey", "()Ljava/lang/Object;", &[from_map]), "x");
+    assert_eq!(
+        inst_str(
+            &mut vm,
+            from_map,
+            "firstKey",
+            "()Ljava/lang/Object;",
+            &[from_map]
+        ),
+        "x"
+    );
     let dest = tm_new(&mut vm, "()V", &[]);
     tm_put(&mut vm, dest, "x", "0");
-    vm.call_instance(dest, "putAll", "(Ljava/util/Map;)V", &[dest, hm]).unwrap();
+    vm.call_instance(dest, "putAll", "(Ljava/util/Map;)V", &[dest, hm])
+        .unwrap();
     assert_eq!(tm_get_str(&mut vm, dest, "x"), Some("24".to_string()));
     assert_eq!(bs_int(&mut vm, dest, "size", "()I", &[dest]), 2);
 
@@ -1994,36 +2505,70 @@ fn treemap_basics() {
     for n in [10i32, 2, 33] {
         let kh = boxed_int(&mut vm, n);
         let vh = boxed_int(&mut vm, n * 100);
-        if n == 2 { vh200 = vh; }
-        vm.call_instance(im, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", &[im, kh, vh]).unwrap();
+        if n == 2 {
+            vh200 = vh;
+        }
+        vm.call_instance(
+            im,
+            "put",
+            "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+            &[im, kh, vh],
+        )
+        .unwrap();
     }
     let two = boxed_int(&mut vm, 2);
     assert_eq!(
-        vm.call_instance(im, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", &[im, two]).unwrap(),
+        vm.call_instance(
+            im,
+            "get",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+            &[im, two]
+        )
+        .unwrap(),
         Outcome::ReturnObject(vh200)
     );
 
     // Incompatible key types raise ClassCastException| null searches on a
     // non-empty natural map raise NullPointerException.
     let i5 = boxed_int(&mut vm, 5);
-    let err = vm.call_instance(r, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", &[r, i5]).unwrap_err();
+    let err = vm
+        .call_instance(r, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", &[r, i5])
+        .unwrap_err();
     assert!(matches!(err, VmError::ClassCast(_)), "{err:?}");
-    let err = vm.call_instance(r, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", &[r, 0]).unwrap_err();
+    let err = vm
+        .call_instance(r, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", &[r, 0])
+        .unwrap_err();
     assert!(matches!(err, VmError::NullPointer { .. }), "{err:?}");
 
     // Reverse-order comparator via Collections.reverseOrder().
     let rc = expect_handle(
-        vm.call_static_sig("Ljava/util/Collections;", "reverseOrder", "()Ljava/util/Comparator;", &[]).unwrap(),
+        vm.call_static_sig(
+            "Ljava/util/Collections;",
+            "reverseOrder",
+            "()Ljava/util/Comparator;",
+            &[],
+        )
+        .unwrap(),
     );
-    assert_eq!(vm.object_class(rc), Some("Ljava/util/Collections$ReverseComparator;"));
+    assert_eq!(
+        vm.object_class(rc),
+        Some("Ljava/util/Collections$ReverseComparator;")
+    );
     let rev = tm_new(&mut vm, "(Ljava/util/Comparator;)V", &[rc]);
     for (k, v) in [("a", "1"), ("c", "3"), ("b", "2")] {
         tm_put(&mut vm, rev, k, v);
     }
-    assert_eq!(inst_str(&mut vm, rev, "firstKey", "()Ljava/lang/Object;", &[rev]), "c");
-    assert_eq!(inst_str(&mut vm, rev, "lastKey", "()Ljava/lang/Object;", &[rev]), "a");
     assert_eq!(
-        vm.call_instance(rev, "comparator", "()Ljava/util/Comparator;", &[rev]).unwrap(),
+        inst_str(&mut vm, rev, "firstKey", "()Ljava/lang/Object;", &[rev]),
+        "c"
+    );
+    assert_eq!(
+        inst_str(&mut vm, rev, "lastKey", "()Ljava/lang/Object;", &[rev]),
+        "a"
+    );
+    assert_eq!(
+        vm.call_instance(rev, "comparator", "()Ljava/util/Comparator;", &[rev])
+            .unwrap(),
         Outcome::ReturnObject(rc)
     );
 
@@ -2031,6 +2576,7 @@ fn treemap_basics() {
     vm.call_instance(rev, "clear", "()V", &[rev]).unwrap();
     assert_eq!(bs_int(&mut vm, rev, "isEmpty", "()Z", &[rev]), 1);
 }
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn treeset_basics() {
     let (_dex, mut vm) = load();
@@ -2044,32 +2590,64 @@ fn treeset_basics() {
     assert_eq!(add(&mut vm, s, "b"), 0); // dedup by compareTo, not identity
     assert_eq!(add(&mut vm, s, "c"), 1);
     assert_eq!(bs_int(&mut vm, s, "size", "()I", &[s]), 3);
-    assert_eq!(inst_str(&mut vm, s, "first", "()Ljava/lang/Object;", &[s]), "a");
-    assert_eq!(inst_str(&mut vm, s, "last", "()Ljava/lang/Object;", &[s]), "c");
+    assert_eq!(
+        inst_str(&mut vm, s, "first", "()Ljava/lang/Object;", &[s]),
+        "a"
+    );
+    assert_eq!(
+        inst_str(&mut vm, s, "last", "()Ljava/lang/Object;", &[s]),
+        "c"
+    );
     let h_b = vm.alloc_string("b");
-    assert_eq!(bs_int(&mut vm, s, "contains", "(Ljava/lang/Object;)Z", &[s, h_b]), 1);
+    assert_eq!(
+        bs_int(&mut vm, s, "contains", "(Ljava/lang/Object;)Z", &[s, h_b]),
+        1
+    );
     let h_z = vm.alloc_string("z");
-    assert_eq!(bs_int(&mut vm, s, "contains", "(Ljava/lang/Object;)Z", &[s, h_z]), 0);
+    assert_eq!(
+        bs_int(&mut vm, s, "contains", "(Ljava/lang/Object;)Z", &[s, h_z]),
+        0
+    );
 
-    let it = expect_handle(vm.call_instance(s, "iterator", "()Ljava/util/Iterator;", &[s]).unwrap());
+    let it = expect_handle(
+        vm.call_instance(s, "iterator", "()Ljava/util/Iterator;", &[s])
+            .unwrap(),
+    );
     assert_eq!(iter_strings(&mut vm, it), vec!["a", "b", "c"]);
 
     // Iterator.remove writes through via the parent set.
-    let it = expect_handle(vm.call_instance(s, "iterator", "()Ljava/util/Iterator;", &[s]).unwrap());
-    let first = vm.call_instance(it, "next", "()Ljava/lang/Object;", &[it]).unwrap();
+    let it = expect_handle(
+        vm.call_instance(s, "iterator", "()Ljava/util/Iterator;", &[s])
+            .unwrap(),
+    );
+    let first = vm
+        .call_instance(it, "next", "()Ljava/lang/Object;", &[it])
+        .unwrap();
     assert_eq!(expect_string(&vm, first), "a");
     vm.call_instance(it, "remove", "()V", &[it]).unwrap();
     let h_a = vm.alloc_string("a");
-    assert_eq!(bs_int(&mut vm, s, "contains", "(Ljava/lang/Object;)Z", &[s, h_a]), 0);
+    assert_eq!(
+        bs_int(&mut vm, s, "contains", "(Ljava/lang/Object;)Z", &[s, h_a]),
+        0
+    );
     assert_eq!(bs_int(&mut vm, s, "size", "()I", &[s]), 2);
     // remove before next raises IllegalStateException.
-    let it2 = expect_handle(vm.call_instance(s, "iterator", "()Ljava/util/Iterator;", &[s]).unwrap());
+    let it2 = expect_handle(
+        vm.call_instance(s, "iterator", "()Ljava/util/Iterator;", &[s])
+            .unwrap(),
+    );
     let err = vm.call_instance(it2, "remove", "()V", &[it2]).unwrap_err();
     assert!(matches!(err, VmError::IllegalState(_)), "{err:?}");
 
     let b_bound = vm.alloc_string("b");
-    assert_eq!(bs_int(&mut vm, s, "remove", "(Ljava/lang/Object;)Z", &[s, b_bound]), 1);
-    assert_eq!(bs_int(&mut vm, s, "remove", "(Ljava/lang/Object;)Z", &[s, b_bound]), 0);
+    assert_eq!(
+        bs_int(&mut vm, s, "remove", "(Ljava/lang/Object;)Z", &[s, b_bound]),
+        1
+    );
+    assert_eq!(
+        bs_int(&mut vm, s, "remove", "(Ljava/lang/Object;)Z", &[s, b_bound]),
+        0
+    );
 
     // Range views.
     let t = ts_new(&mut vm, "()V", &[]);
@@ -2078,79 +2656,186 @@ fn treeset_basics() {
     }
     let head_bound = vm.alloc_string("c");
     let head = expect_handle(
-        vm.call_instance(t, "headSet", "(Ljava/lang/Object;)Ljava/util/SortedSet;", &[t, head_bound]).unwrap(),
+        vm.call_instance(
+            t,
+            "headSet",
+            "(Ljava/lang/Object;)Ljava/util/SortedSet;",
+            &[t, head_bound],
+        )
+        .unwrap(),
     );
-    let it = expect_handle(vm.call_instance(head, "iterator", "()Ljava/util/Iterator;", &[head]).unwrap());
+    let it = expect_handle(
+        vm.call_instance(head, "iterator", "()Ljava/util/Iterator;", &[head])
+            .unwrap(),
+    );
     assert_eq!(iter_strings(&mut vm, it), vec!["a", "b"]);
     let tail_bound = vm.alloc_string("c");
     let tail = expect_handle(
-        vm.call_instance(t, "tailSet", "(Ljava/lang/Object;)Ljava/util/SortedSet;", &[t, tail_bound]).unwrap(),
+        vm.call_instance(
+            t,
+            "tailSet",
+            "(Ljava/lang/Object;)Ljava/util/SortedSet;",
+            &[t, tail_bound],
+        )
+        .unwrap(),
     );
-    let it = expect_handle(vm.call_instance(tail, "iterator", "()Ljava/util/Iterator;", &[tail]).unwrap());
+    let it = expect_handle(
+        vm.call_instance(tail, "iterator", "()Ljava/util/Iterator;", &[tail])
+            .unwrap(),
+    );
     assert_eq!(iter_strings(&mut vm, it), vec!["c", "d"]);
     let (sub_from, sub_to) = (vm.alloc_string("b"), vm.alloc_string("d"));
     let sub = expect_handle(
-        vm.call_instance(t, "subSet", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/SortedSet;", &[t, sub_from, sub_to]).unwrap(),
+        vm.call_instance(
+            t,
+            "subSet",
+            "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/SortedSet;",
+            &[t, sub_from, sub_to],
+        )
+        .unwrap(),
     );
-    let it = expect_handle(vm.call_instance(sub, "iterator", "()Ljava/util/Iterator;", &[sub]).unwrap());
+    let it = expect_handle(
+        vm.call_instance(sub, "iterator", "()Ljava/util/Iterator;", &[sub])
+            .unwrap(),
+    );
     assert_eq!(iter_strings(&mut vm, it), vec!["b", "c"]);
     let (sub_from2, sub_to2) = (vm.alloc_string("d"), vm.alloc_string("b"));
     let err = vm
-        .call_instance(t, "subSet", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/SortedSet;", &[t, sub_from2, sub_to2])
+        .call_instance(
+            t,
+            "subSet",
+            "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/SortedSet;",
+            &[t, sub_from2, sub_to2],
+        )
         .unwrap_err();
     assert!(matches!(err, VmError::IllegalArgument(_)), "{err:?}");
 
     // clone/equals/hashCode (AbstractSet sum of element hash codes).
-    let clone = expect_handle(vm.call_instance(t, "clone", "()Ljava/lang/Object;", &[t]).unwrap());
-    assert_eq!(bs_int(&mut vm, clone, "equals", "(Ljava/lang/Object;)Z", &[clone, t]), 1);
+    let clone = expect_handle(
+        vm.call_instance(t, "clone", "()Ljava/lang/Object;", &[t])
+            .unwrap(),
+    );
+    assert_eq!(
+        bs_int(
+            &mut vm,
+            clone,
+            "equals",
+            "(Ljava/lang/Object;)Z",
+            &[clone, t]
+        ),
+        1
+    );
     assert_eq!(
         bs_int(&mut vm, clone, "hashCode", "()I", &[clone]),
         bs_int(&mut vm, t, "hashCode", "()I", &[t])
     );
     add(&mut vm, clone, "z");
     assert_eq!(ts_contains(&mut vm, t, "z"), 0);
-    assert_eq!(bs_int(&mut vm, clone, "equals", "(Ljava/lang/Object;)Z", &[clone, t]), 0);
+    assert_eq!(
+        bs_int(
+            &mut vm,
+            clone,
+            "equals",
+            "(Ljava/lang/Object;)Z",
+            &[clone, t]
+        ),
+        0
+    );
 
     // Empty first/last raise NoSuchElementException.
     let empty = ts_new(&mut vm, "()V", &[]);
     let e = empty;
-    let err = vm.call_instance(e, "first", "()Ljava/lang/Object;", &[e]).unwrap_err();
+    let err = vm
+        .call_instance(e, "first", "()Ljava/lang/Object;", &[e])
+        .unwrap_err();
     assert!(matches!(err, VmError::NoSuchElement), "{err:?}");
-    assert_eq!(bs_int(&mut vm, empty, "contains", "(Ljava/lang/Object;)Z", &[empty, 0]), 0);
+    assert_eq!(
+        bs_int(
+            &mut vm,
+            empty,
+            "contains",
+            "(Ljava/lang/Object;)Z",
+            &[empty, 0]
+        ),
+        0
+    );
 
     // (Collection) ctor and addAll from an ArrayList.
     let list = vm.alloc_object("Ljava/util/ArrayList;").unwrap();
     vm.call_instance(list, "<init>", "()V", &[list]).unwrap();
     for v in ["m", "a", "m"] {
         let h = vm.alloc_string(v);
-        vm.call_instance(list, "add", "(Ljava/lang/Object;)Z", &[list, h]).unwrap();
+        vm.call_instance(list, "add", "(Ljava/lang/Object;)Z", &[list, h])
+            .unwrap();
     }
     let from_coll = ts_new(&mut vm, "(Ljava/util/Collection;)V", &[list]);
     assert_eq!(bs_int(&mut vm, from_coll, "size", "()I", &[from_coll]), 2);
-    assert_eq!(inst_str(&mut vm, from_coll, "first", "()Ljava/lang/Object;", &[from_coll]), "a");
+    assert_eq!(
+        inst_str(
+            &mut vm,
+            from_coll,
+            "first",
+            "()Ljava/lang/Object;",
+            &[from_coll]
+        ),
+        "a"
+    );
     let dest = ts_new(&mut vm, "()V", &[]);
-    assert_eq!(bs_int(&mut vm, dest, "addAll", "(Ljava/util/Collection;)Z", &[dest, list]), 1);
-    assert_eq!(bs_int(&mut vm, dest, "addAll", "(Ljava/util/Collection;)Z", &[dest, list]), 0);
+    assert_eq!(
+        bs_int(
+            &mut vm,
+            dest,
+            "addAll",
+            "(Ljava/util/Collection;)Z",
+            &[dest, list]
+        ),
+        1
+    );
+    assert_eq!(
+        bs_int(
+            &mut vm,
+            dest,
+            "addAll",
+            "(Ljava/util/Collection;)Z",
+            &[dest, list]
+        ),
+        0
+    );
 
     // Reverse-order comparator.
     let rc = expect_handle(
-        vm.call_static_sig("Ljava/util/Collections;", "reverseOrder", "()Ljava/util/Comparator;", &[]).unwrap(),
+        vm.call_static_sig(
+            "Ljava/util/Collections;",
+            "reverseOrder",
+            "()Ljava/util/Comparator;",
+            &[],
+        )
+        .unwrap(),
     );
     let rev = ts_new(&mut vm, "(Ljava/util/Comparator;)V", &[rc]);
     for v in ["a", "b", "c"] {
         add(&mut vm, rev, v);
     }
-    assert_eq!(inst_str(&mut vm, rev, "first", "()Ljava/lang/Object;", &[rev]), "c");
     assert_eq!(
-        vm.call_instance(rev, "comparator", "()Ljava/util/Comparator;", &[rev]).unwrap(),
+        inst_str(&mut vm, rev, "first", "()Ljava/lang/Object;", &[rev]),
+        "c"
+    );
+    assert_eq!(
+        vm.call_instance(rev, "comparator", "()Ljava/util/Comparator;", &[rev])
+            .unwrap(),
         Outcome::ReturnObject(rc)
     );
-    let it = expect_handle(vm.call_instance(rev, "iterator", "()Ljava/util/Iterator;", &[rev]).unwrap());
+    let it = expect_handle(
+        vm.call_instance(rev, "iterator", "()Ljava/util/Iterator;", &[rev])
+            .unwrap(),
+    );
     assert_eq!(iter_strings(&mut vm, it), vec!["c", "b", "a"]);
 
     // Incompatible element type raises ClassCastException.
     let i5 = boxed_int(&mut vm, 5);
-    let err = vm.call_instance(t, "add", "(Ljava/lang/Object;)Z", &[t, i5]).unwrap_err();
+    let err = vm
+        .call_instance(t, "add", "(Ljava/lang/Object;)Z", &[t, i5])
+        .unwrap_err();
     assert!(matches!(err, VmError::ClassCast(_)), "{err:?}");
 }
 
@@ -2162,6 +2847,7 @@ fn mode_const(vm: &mut Vm, name: &str) -> u32 {
     assert_ne!(h, 0, "constant {name}");
     h
 }
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn enumset_enummap_basics() {
     let (_dex, mut vm) = load();
@@ -2171,11 +2857,21 @@ fn enumset_enummap_basics() {
     let src_over = mode_const(&mut vm, "SRC_OVER");
     let screen = mode_const(&mut vm, "SCREEN");
     let mode_class = expect_handle(
-        vm.call_instance(clear, "getClass", "()Ljava/lang/Class;", &[clear]).unwrap(),
+        vm.call_instance(clear, "getClass", "()Ljava/lang/Class;", &[clear])
+            .unwrap(),
     );
-    assert_eq!(bs_int(&mut vm, mode_class, "isEnum", "()Z", &[mode_class]), 1);
+    assert_eq!(
+        bs_int(&mut vm, mode_class, "isEnum", "()Z", &[mode_class]),
+        1
+    );
     let consts = expect_handle(
-        vm.call_instance(mode_class, "getEnumConstants", "()[Ljava/lang/Object;", &[mode_class]).unwrap(),
+        vm.call_instance(
+            mode_class,
+            "getEnumConstants",
+            "()[Ljava/lang/Object;",
+            &[mode_class],
+        )
+        .unwrap(),
     );
     assert_eq!(vm.array_len(consts), Some(16));
     assert_eq!(vm.array_get_at(consts, 0).unwrap(), clear as u64);
@@ -2183,129 +2879,389 @@ fn enumset_enummap_basics() {
     assert_eq!(vm.array_get_at(consts, 15).unwrap(), screen as u64);
     let str_h = vm.alloc_string("x");
     let str_class = expect_handle(
-        vm.call_instance(str_h, "getClass", "()Ljava/lang/Class;", &[str_h]).unwrap(),
+        vm.call_instance(str_h, "getClass", "()Ljava/lang/Class;", &[str_h])
+            .unwrap(),
     );
     assert_eq!(bs_int(&mut vm, str_class, "isEnum", "()Z", &[str_class]), 0);
     assert_eq!(
-        vm.call_instance(str_class, "getEnumConstants", "()[Ljava/lang/Object;", &[str_class]).unwrap(),
+        vm.call_instance(
+            str_class,
+            "getEnumConstants",
+            "()[Ljava/lang/Object;",
+            &[str_class]
+        )
+        .unwrap(),
         Outcome::ReturnObject(0)
     );
 
     let none = expect_handle(
-        vm.call_static_sig("Ljava/util/EnumSet;", "noneOf", "(Ljava/lang/Class;)Ljava/util/EnumSet;", &[mode_class]).unwrap(),
+        vm.call_static_sig(
+            "Ljava/util/EnumSet;",
+            "noneOf",
+            "(Ljava/lang/Class;)Ljava/util/EnumSet;",
+            &[mode_class],
+        )
+        .unwrap(),
     );
     assert_eq!(bs_int(&mut vm, none, "size", "()I", &[none]), 0);
     assert_eq!(bs_int(&mut vm, none, "isEmpty", "()Z", &[none]), 1);
-    assert_eq!(bs_int(&mut vm, none, "add", "(Ljava/lang/Object;)Z", &[none, src_over]), 1);
-    assert_eq!(bs_int(&mut vm, none, "add", "(Ljava/lang/Object;)Z", &[none, clear]), 1);
-    assert_eq!(bs_int(&mut vm, none, "add", "(Ljava/lang/Object;)Z", &[none, src_over]), 0);
+    assert_eq!(
+        bs_int(
+            &mut vm,
+            none,
+            "add",
+            "(Ljava/lang/Object;)Z",
+            &[none, src_over]
+        ),
+        1
+    );
+    assert_eq!(
+        bs_int(
+            &mut vm,
+            none,
+            "add",
+            "(Ljava/lang/Object;)Z",
+            &[none, clear]
+        ),
+        1
+    );
+    assert_eq!(
+        bs_int(
+            &mut vm,
+            none,
+            "add",
+            "(Ljava/lang/Object;)Z",
+            &[none, src_over]
+        ),
+        0
+    );
     assert_eq!(bs_int(&mut vm, none, "size", "()I", &[none]), 2);
-    assert_eq!(bs_int(&mut vm, none, "contains", "(Ljava/lang/Object;)Z", &[none, dst_over]), 0);
-    assert_eq!(bs_int(&mut vm, none, "contains", "(Ljava/lang/Object;)Z", &[none, 0]), 0);
-    assert_eq!(bs_int(&mut vm, none, "contains", "(Ljava/lang/Object;)Z", &[none, str_h]), 0);
-    let it = expect_handle(vm.call_instance(none, "iterator", "()Ljava/util/Iterator;", &[none]).unwrap());
+    assert_eq!(
+        bs_int(
+            &mut vm,
+            none,
+            "contains",
+            "(Ljava/lang/Object;)Z",
+            &[none, dst_over]
+        ),
+        0
+    );
+    assert_eq!(
+        bs_int(
+            &mut vm,
+            none,
+            "contains",
+            "(Ljava/lang/Object;)Z",
+            &[none, 0]
+        ),
+        0
+    );
+    assert_eq!(
+        bs_int(
+            &mut vm,
+            none,
+            "contains",
+            "(Ljava/lang/Object;)Z",
+            &[none, str_h]
+        ),
+        0
+    );
+    let it = expect_handle(
+        vm.call_instance(none, "iterator", "()Ljava/util/Iterator;", &[none])
+            .unwrap(),
+    );
     let names: Vec<String> = {
         let mut v = Vec::new();
         while vm.call_instance(it, "hasNext", "()Z", &[it]).unwrap() == Outcome::ReturnInt(1) {
-            let e = expect_handle(vm.call_instance(it, "next", "()Ljava/lang/Object;", &[it]).unwrap());
-            let n = vm.call_instance(e, "name", "()Ljava/lang/String;", &[e]).unwrap();
+            let e = expect_handle(
+                vm.call_instance(it, "next", "()Ljava/lang/Object;", &[it])
+                    .unwrap(),
+            );
+            let n = vm
+                .call_instance(e, "name", "()Ljava/lang/String;", &[e])
+                .unwrap();
             v.push(expect_string(&vm, n));
         }
         v
     };
     assert_eq!(names, vec!["CLEAR", "SRC_OVER"]);
-    let err = vm.call_instance(none, "add", "(Ljava/lang/Object;)Z", &[none, 0]).unwrap_err();
+    let err = vm
+        .call_instance(none, "add", "(Ljava/lang/Object;)Z", &[none, 0])
+        .unwrap_err();
     assert!(matches!(err, VmError::NullPointer { .. }), "{err:?}");
-    let err = vm.call_instance(none, "add", "(Ljava/lang/Object;)Z", &[none, str_h]).unwrap_err();
+    let err = vm
+        .call_instance(none, "add", "(Ljava/lang/Object;)Z", &[none, str_h])
+        .unwrap_err();
     assert!(matches!(err, VmError::ClassCast(_)), "{err:?}");
-    assert_eq!(bs_int(&mut vm, none, "remove", "(Ljava/lang/Object;)Z", &[none, clear]), 1);
-    assert_eq!(bs_int(&mut vm, none, "remove", "(Ljava/lang/Object;)Z", &[none, clear]), 0);
+    assert_eq!(
+        bs_int(
+            &mut vm,
+            none,
+            "remove",
+            "(Ljava/lang/Object;)Z",
+            &[none, clear]
+        ),
+        1
+    );
+    assert_eq!(
+        bs_int(
+            &mut vm,
+            none,
+            "remove",
+            "(Ljava/lang/Object;)Z",
+            &[none, clear]
+        ),
+        0
+    );
     vm.call_instance(none, "clear", "()V", &[none]).unwrap();
     assert_eq!(bs_int(&mut vm, none, "isEmpty", "()Z", &[none]), 1);
 
     // noneOf on a non-enum class raises ClassCastException.
     let err = vm
-        .call_static_sig("Ljava/util/EnumSet;", "noneOf", "(Ljava/lang/Class;)Ljava/util/EnumSet;", &[str_class])
+        .call_static_sig(
+            "Ljava/util/EnumSet;",
+            "noneOf",
+            "(Ljava/lang/Class;)Ljava/util/EnumSet;",
+            &[str_class],
+        )
         .unwrap_err();
     assert!(matches!(err, VmError::ClassCast(_)), "{err:?}");
 
     // allOf / of(...) / range / complementOf / copyOf.
     let all = expect_handle(
-        vm.call_static_sig("Ljava/util/EnumSet;", "allOf", "(Ljava/lang/Class;)Ljava/util/EnumSet;", &[mode_class]).unwrap(),
+        vm.call_static_sig(
+            "Ljava/util/EnumSet;",
+            "allOf",
+            "(Ljava/lang/Class;)Ljava/util/EnumSet;",
+            &[mode_class],
+        )
+        .unwrap(),
     );
     assert_eq!(bs_int(&mut vm, all, "size", "()I", &[all]), 16);
 
     let one = expect_handle(
-        vm.call_static_sig("Ljava/util/EnumSet;", "of", "(Ljava/lang/Object;)Ljava/util/EnumSet;", &[src_over]).unwrap(),
+        vm.call_static_sig(
+            "Ljava/util/EnumSet;",
+            "of",
+            "(Ljava/lang/Object;)Ljava/util/EnumSet;",
+            &[src_over],
+        )
+        .unwrap(),
     );
     assert_eq!(bs_int(&mut vm, one, "size", "()I", &[one]), 1);
     let two = expect_handle(
-        vm.call_static_sig("Ljava/util/EnumSet;", "of", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/EnumSet;", &[screen, clear]).unwrap(),
+        vm.call_static_sig(
+            "Ljava/util/EnumSet;",
+            "of",
+            "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/EnumSet;",
+            &[screen, clear],
+        )
+        .unwrap(),
     );
     assert_eq!(bs_int(&mut vm, two, "size", "()I", &[two]), 2);
-    assert_eq!(bs_int(&mut vm, two, "contains", "(Ljava/lang/Object;)Z", &[two, clear]), 1);
+    assert_eq!(
+        bs_int(
+            &mut vm,
+            two,
+            "contains",
+            "(Ljava/lang/Object;)Z",
+            &[two, clear]
+        ),
+        1
+    );
     let varr = vm.alloc_array("[Ljava/lang/Object;", 2).unwrap();
     vm.array_set_at(varr, 0, screen as u64).unwrap();
     vm.array_set_at(varr, 1, clear as u64).unwrap();
     let var = expect_handle(
-        vm.call_static_sig("Ljava/util/EnumSet;", "of", "([Ljava/lang/Object;)Ljava/util/EnumSet;", &[varr]).unwrap(),
+        vm.call_static_sig(
+            "Ljava/util/EnumSet;",
+            "of",
+            "([Ljava/lang/Object;)Ljava/util/EnumSet;",
+            &[varr],
+        )
+        .unwrap(),
     );
-    assert_eq!(bs_int(&mut vm, var, "equals", "(Ljava/lang/Object;)Z", &[var, two]), 1);
+    assert_eq!(
+        bs_int(&mut vm, var, "equals", "(Ljava/lang/Object;)Z", &[var, two]),
+        1
+    );
     assert_eq!(
         bs_int(&mut vm, var, "hashCode", "()I", &[var]),
         bs_int(&mut vm, two, "hashCode", "()I", &[two])
     );
-    assert_eq!(bs_int(&mut vm, two, "equals", "(Ljava/lang/Object;)Z", &[two, 0]), 0);
+    assert_eq!(
+        bs_int(&mut vm, two, "equals", "(Ljava/lang/Object;)Z", &[two, 0]),
+        0
+    );
 
     let range = expect_handle(
-        vm.call_static_sig("Ljava/util/EnumSet;", "range", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/EnumSet;", &[clear, src_over]).unwrap(),
+        vm.call_static_sig(
+            "Ljava/util/EnumSet;",
+            "range",
+            "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/EnumSet;",
+            &[clear, src_over],
+        )
+        .unwrap(),
     );
     assert_eq!(bs_int(&mut vm, range, "size", "()I", &[range]), 4);
-    assert_eq!(bs_int(&mut vm, range, "contains", "(Ljava/lang/Object;)Z", &[range, src_over]), 1);
-    assert_eq!(bs_int(&mut vm, range, "contains", "(Ljava/lang/Object;)Z", &[range, dst_over]), 0);
+    assert_eq!(
+        bs_int(
+            &mut vm,
+            range,
+            "contains",
+            "(Ljava/lang/Object;)Z",
+            &[range, src_over]
+        ),
+        1
+    );
+    assert_eq!(
+        bs_int(
+            &mut vm,
+            range,
+            "contains",
+            "(Ljava/lang/Object;)Z",
+            &[range, dst_over]
+        ),
+        0
+    );
     let err = vm
-        .call_static_sig("Ljava/util/EnumSet;", "range", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/EnumSet;", &[src_over, clear])
+        .call_static_sig(
+            "Ljava/util/EnumSet;",
+            "range",
+            "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/EnumSet;",
+            &[src_over, clear],
+        )
         .unwrap_err();
     assert!(matches!(err, VmError::IllegalArgument(_)), "{err:?}");
 
     let only_clear = expect_handle(
-        vm.call_static_sig("Ljava/util/EnumSet;", "of", "(Ljava/lang/Object;)Ljava/util/EnumSet;", &[clear]).unwrap(),
+        vm.call_static_sig(
+            "Ljava/util/EnumSet;",
+            "of",
+            "(Ljava/lang/Object;)Ljava/util/EnumSet;",
+            &[clear],
+        )
+        .unwrap(),
     );
     let complement = expect_handle(
-        vm.call_static_sig("Ljava/util/EnumSet;", "complementOf", "(Ljava/util/EnumSet;)Ljava/util/EnumSet;", &[only_clear]).unwrap(),
+        vm.call_static_sig(
+            "Ljava/util/EnumSet;",
+            "complementOf",
+            "(Ljava/util/EnumSet;)Ljava/util/EnumSet;",
+            &[only_clear],
+        )
+        .unwrap(),
     );
-    assert_eq!(bs_int(&mut vm, complement, "size", "()I", &[complement]), 15);
-    assert_eq!(bs_int(&mut vm, complement, "contains", "(Ljava/lang/Object;)Z", &[complement, clear]), 0);
-    assert_eq!(bs_int(&mut vm, complement, "contains", "(Ljava/lang/Object;)Z", &[complement, screen]), 1);
+    assert_eq!(
+        bs_int(&mut vm, complement, "size", "()I", &[complement]),
+        15
+    );
+    assert_eq!(
+        bs_int(
+            &mut vm,
+            complement,
+            "contains",
+            "(Ljava/lang/Object;)Z",
+            &[complement, clear]
+        ),
+        0
+    );
+    assert_eq!(
+        bs_int(
+            &mut vm,
+            complement,
+            "contains",
+            "(Ljava/lang/Object;)Z",
+            &[complement, screen]
+        ),
+        1
+    );
 
     let copied = expect_handle(
-        vm.call_static_sig("Ljava/util/EnumSet;", "copyOf", "(Ljava/util/EnumSet;)Ljava/util/EnumSet;", &[two]).unwrap(),
+        vm.call_static_sig(
+            "Ljava/util/EnumSet;",
+            "copyOf",
+            "(Ljava/util/EnumSet;)Ljava/util/EnumSet;",
+            &[two],
+        )
+        .unwrap(),
     );
-    assert_eq!(bs_int(&mut vm, copied, "equals", "(Ljava/lang/Object;)Z", &[copied, two]), 1);
-    vm.call_instance(copied, "add", "(Ljava/lang/Object;)Z", &[copied, src]).unwrap();
-    assert_eq!(bs_int(&mut vm, two, "contains", "(Ljava/lang/Object;)Z", &[two, src]), 0);
+    assert_eq!(
+        bs_int(
+            &mut vm,
+            copied,
+            "equals",
+            "(Ljava/lang/Object;)Z",
+            &[copied, two]
+        ),
+        1
+    );
+    vm.call_instance(copied, "add", "(Ljava/lang/Object;)Z", &[copied, src])
+        .unwrap();
+    assert_eq!(
+        bs_int(
+            &mut vm,
+            two,
+            "contains",
+            "(Ljava/lang/Object;)Z",
+            &[two, src]
+        ),
+        0
+    );
 
     let list = vm.alloc_object("Ljava/util/ArrayList;").unwrap();
     vm.call_instance(list, "<init>", "()V", &[list]).unwrap();
-    vm.call_instance(list, "add", "(Ljava/lang/Object;)Z", &[list, screen]).unwrap();
-    vm.call_instance(list, "add", "(Ljava/lang/Object;)Z", &[list, clear]).unwrap();
+    vm.call_instance(list, "add", "(Ljava/lang/Object;)Z", &[list, screen])
+        .unwrap();
+    vm.call_instance(list, "add", "(Ljava/lang/Object;)Z", &[list, clear])
+        .unwrap();
     let from_coll = expect_handle(
-        vm.call_static_sig("Ljava/util/EnumSet;", "copyOf", "(Ljava/util/Collection;)Ljava/util/EnumSet;", &[list]).unwrap(),
+        vm.call_static_sig(
+            "Ljava/util/EnumSet;",
+            "copyOf",
+            "(Ljava/util/Collection;)Ljava/util/EnumSet;",
+            &[list],
+        )
+        .unwrap(),
     );
-    assert_eq!(bs_int(&mut vm, from_coll, "equals", "(Ljava/lang/Object;)Z", &[from_coll, two]), 1);
+    assert_eq!(
+        bs_int(
+            &mut vm,
+            from_coll,
+            "equals",
+            "(Ljava/lang/Object;)Z",
+            &[from_coll, two]
+        ),
+        1
+    );
     let empty_list = vm.alloc_object("Ljava/util/ArrayList;").unwrap();
-    vm.call_instance(empty_list, "<init>", "()V", &[empty_list]).unwrap();
+    vm.call_instance(empty_list, "<init>", "()V", &[empty_list])
+        .unwrap();
     let err = vm
-        .call_static_sig("Ljava/util/EnumSet;", "copyOf", "(Ljava/util/Collection;)Ljava/util/EnumSet;", &[empty_list])
+        .call_static_sig(
+            "Ljava/util/EnumSet;",
+            "copyOf",
+            "(Ljava/util/Collection;)Ljava/util/EnumSet;",
+            &[empty_list],
+        )
         .unwrap_err();
     assert!(matches!(err, VmError::IllegalArgument(_)), "{err:?}");
 
     // ---- EnumMap ----
     let em = vm.alloc_object("Ljava/util/EnumMap;").unwrap();
-    vm.call_instance(em, "<init>", "(Ljava/lang/Class;)V", &[em, mode_class]).unwrap();
+    vm.call_instance(em, "<init>", "(Ljava/lang/Class;)V", &[em, mode_class])
+        .unwrap();
     let put = |vm: &mut Vm, m: u32, k: u32, v: &str| {
         let vh = vm.alloc_string(v);
-        match vm.call_instance(m, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", &[m, k, vh]).unwrap() {
+        match vm
+            .call_instance(
+                m,
+                "put",
+                "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+                &[m, k, vh],
+            )
+            .unwrap()
+        {
             Outcome::ReturnObject(old) => old,
             other => panic!("put: {other:?}"),
         }
@@ -2315,84 +3271,262 @@ fn enumset_enummap_basics() {
     let old = put(&mut vm, em, clear, "C");
     assert_eq!(expect_string(&vm, Outcome::ReturnObject(old)), "c");
     assert_eq!(bs_int(&mut vm, em, "size", "()I", &[em]), 2);
-    let got = vm.call_instance(em, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", &[em, clear]).unwrap();
+    let got = vm
+        .call_instance(
+            em,
+            "get",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+            &[em, clear],
+        )
+        .unwrap();
     assert_eq!(expect_string(&vm, got), "C");
     assert_eq!(
-        vm.call_instance(em, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", &[em, dst_over]).unwrap(),
+        vm.call_instance(
+            em,
+            "get",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+            &[em, dst_over]
+        )
+        .unwrap(),
         Outcome::ReturnObject(0)
     );
     // Invalid key types are soft misses for get/containsKey, not errors.
     assert_eq!(
-        vm.call_instance(em, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", &[em, 0]).unwrap(),
+        vm.call_instance(
+            em,
+            "get",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+            &[em, 0]
+        )
+        .unwrap(),
         Outcome::ReturnObject(0)
     );
     assert_eq!(
-        vm.call_instance(em, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", &[em, str_h]).unwrap(),
+        vm.call_instance(
+            em,
+            "get",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+            &[em, str_h]
+        )
+        .unwrap(),
         Outcome::ReturnObject(0)
     );
-    assert_eq!(bs_int(&mut vm, em, "containsKey", "(Ljava/lang/Object;)Z", &[em, src_over]), 1);
-    assert_eq!(bs_int(&mut vm, em, "containsKey", "(Ljava/lang/Object;)Z", &[em, 0]), 0);
+    assert_eq!(
+        bs_int(
+            &mut vm,
+            em,
+            "containsKey",
+            "(Ljava/lang/Object;)Z",
+            &[em, src_over]
+        ),
+        1
+    );
+    assert_eq!(
+        bs_int(
+            &mut vm,
+            em,
+            "containsKey",
+            "(Ljava/lang/Object;)Z",
+            &[em, 0]
+        ),
+        0
+    );
     let val_c = vm.alloc_string("C");
-    assert_eq!(bs_int(&mut vm, em, "containsValue", "(Ljava/lang/Object;)Z", &[em, val_c]), 1);
-    assert_eq!(bs_int(&mut vm, em, "containsValue", "(Ljava/lang/Object;)Z", &[em, 0]), 0);
+    assert_eq!(
+        bs_int(
+            &mut vm,
+            em,
+            "containsValue",
+            "(Ljava/lang/Object;)Z",
+            &[em, val_c]
+        ),
+        1
+    );
+    assert_eq!(
+        bs_int(
+            &mut vm,
+            em,
+            "containsValue",
+            "(Ljava/lang/Object;)Z",
+            &[em, 0]
+        ),
+        0
+    );
 
     // keySet iterates in declaration (ordinal) order.
-    let ks = expect_handle(vm.call_instance(em, "keySet", "()Ljava/util/Set;", &[em]).unwrap());
-    let it = expect_handle(vm.call_instance(ks, "iterator", "()Ljava/util/Iterator;", &[ks]).unwrap());
+    let ks = expect_handle(
+        vm.call_instance(em, "keySet", "()Ljava/util/Set;", &[em])
+            .unwrap(),
+    );
+    let it = expect_handle(
+        vm.call_instance(ks, "iterator", "()Ljava/util/Iterator;", &[ks])
+            .unwrap(),
+    );
     let mut knames = Vec::new();
     while vm.call_instance(it, "hasNext", "()Z", &[it]).unwrap() == Outcome::ReturnInt(1) {
-        let e = expect_handle(vm.call_instance(it, "next", "()Ljava/lang/Object;", &[it]).unwrap());
-        let n = vm.call_instance(e, "name", "()Ljava/lang/String;", &[e]).unwrap();
+        let e = expect_handle(
+            vm.call_instance(it, "next", "()Ljava/lang/Object;", &[it])
+                .unwrap(),
+        );
+        let n = vm
+            .call_instance(e, "name", "()Ljava/lang/String;", &[e])
+            .unwrap();
         knames.push(expect_string(&vm, n));
     }
     assert_eq!(knames, vec!["CLEAR", "SRC_OVER"]);
 
-    let err = vm.call_instance(em, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", &[em, 0, val_c]).unwrap_err();
+    let err = vm
+        .call_instance(
+            em,
+            "put",
+            "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+            &[em, 0, val_c],
+        )
+        .unwrap_err();
     assert!(matches!(err, VmError::NullPointer { .. }), "{err:?}");
-    let err = vm.call_instance(em, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", &[em, str_h, val_c]).unwrap_err();
+    let err = vm
+        .call_instance(
+            em,
+            "put",
+            "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+            &[em, str_h, val_c],
+        )
+        .unwrap_err();
     assert!(matches!(err, VmError::ClassCast(_)), "{err:?}");
 
     // Null values count as mappings (Harmony's hasMapping flags).
-    vm.call_instance(em, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", &[em, dst_over, 0]).unwrap();
+    vm.call_instance(
+        em,
+        "put",
+        "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+        &[em, dst_over, 0],
+    )
+    .unwrap();
     assert_eq!(bs_int(&mut vm, em, "size", "()I", &[em]), 3);
-    assert_eq!(bs_int(&mut vm, em, "containsValue", "(Ljava/lang/Object;)Z", &[em, 0]), 1);
     assert_eq!(
-        vm.call_instance(em, "remove", "(Ljava/lang/Object;)Ljava/lang/Object;", &[em, dst_over]).unwrap(),
+        bs_int(
+            &mut vm,
+            em,
+            "containsValue",
+            "(Ljava/lang/Object;)Z",
+            &[em, 0]
+        ),
+        1
+    );
+    assert_eq!(
+        vm.call_instance(
+            em,
+            "remove",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+            &[em, dst_over]
+        )
+        .unwrap(),
         Outcome::ReturnObject(0)
     );
     assert_eq!(bs_int(&mut vm, em, "size", "()I", &[em]), 2);
 
     // clone/equals/hashCode and the copying ctors.
-    let clone = expect_handle(vm.call_instance(em, "clone", "()Ljava/lang/Object;", &[em]).unwrap());
-    assert_eq!(bs_int(&mut vm, clone, "equals", "(Ljava/lang/Object;)Z", &[clone, em]), 1);
+    let clone = expect_handle(
+        vm.call_instance(em, "clone", "()Ljava/lang/Object;", &[em])
+            .unwrap(),
+    );
+    assert_eq!(
+        bs_int(
+            &mut vm,
+            clone,
+            "equals",
+            "(Ljava/lang/Object;)Z",
+            &[clone, em]
+        ),
+        1
+    );
     assert_eq!(
         bs_int(&mut vm, clone, "hashCode", "()I", &[clone]),
         bs_int(&mut vm, em, "hashCode", "()I", &[em])
     );
     put(&mut vm, clone, screen, "scr");
-    assert_eq!(bs_int(&mut vm, em, "containsKey", "(Ljava/lang/Object;)Z", &[em, screen]), 0);
-    assert_eq!(bs_int(&mut vm, clone, "equals", "(Ljava/lang/Object;)Z", &[clone, em]), 0);
-    assert_eq!(bs_int(&mut vm, em, "equals", "(Ljava/lang/Object;)Z", &[em, 0]), 0);
+    assert_eq!(
+        bs_int(
+            &mut vm,
+            em,
+            "containsKey",
+            "(Ljava/lang/Object;)Z",
+            &[em, screen]
+        ),
+        0
+    );
+    assert_eq!(
+        bs_int(
+            &mut vm,
+            clone,
+            "equals",
+            "(Ljava/lang/Object;)Z",
+            &[clone, em]
+        ),
+        0
+    );
+    assert_eq!(
+        bs_int(&mut vm, em, "equals", "(Ljava/lang/Object;)Z", &[em, 0]),
+        0
+    );
 
     let copy_ctor = vm.alloc_object("Ljava/util/EnumMap;").unwrap();
-    vm.call_instance(copy_ctor, "<init>", "(Ljava/util/EnumMap;)V", &[copy_ctor, em]).unwrap();
-    assert_eq!(bs_int(&mut vm, copy_ctor, "equals", "(Ljava/lang/Object;)Z", &[copy_ctor, em]), 1);
+    vm.call_instance(
+        copy_ctor,
+        "<init>",
+        "(Ljava/util/EnumMap;)V",
+        &[copy_ctor, em],
+    )
+    .unwrap();
+    assert_eq!(
+        bs_int(
+            &mut vm,
+            copy_ctor,
+            "equals",
+            "(Ljava/lang/Object;)Z",
+            &[copy_ctor, em]
+        ),
+        1
+    );
 
     let hm = vm.alloc_object("Ljava/util/HashMap;").unwrap();
     vm.call_instance(hm, "<init>", "()V", &[hm]).unwrap();
     let v_scr = vm.alloc_string("scr");
-    vm.call_instance(hm, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", &[hm, screen, v_scr]).unwrap();
+    vm.call_instance(
+        hm,
+        "put",
+        "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+        &[hm, screen, v_scr],
+    )
+    .unwrap();
     let v_cl = vm.alloc_string("cl");
-    vm.call_instance(hm, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", &[hm, clear, v_cl]).unwrap();
+    vm.call_instance(
+        hm,
+        "put",
+        "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+        &[hm, clear, v_cl],
+    )
+    .unwrap();
     let from_map = vm.alloc_object("Ljava/util/EnumMap;").unwrap();
-    vm.call_instance(from_map, "<init>", "(Ljava/util/Map;)V", &[from_map, hm]).unwrap();
+    vm.call_instance(from_map, "<init>", "(Ljava/util/Map;)V", &[from_map, hm])
+        .unwrap();
     assert_eq!(bs_int(&mut vm, from_map, "size", "()I", &[from_map]), 2);
-    let got = vm.call_instance(from_map, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", &[from_map, screen]).unwrap();
+    let got = vm
+        .call_instance(
+            from_map,
+            "get",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+            &[from_map, screen],
+        )
+        .unwrap();
     assert_eq!(expect_string(&vm, got), "scr");
     let empty_hm = vm.alloc_object("Ljava/util/HashMap;").unwrap();
-    vm.call_instance(empty_hm, "<init>", "()V", &[empty_hm]).unwrap();
+    vm.call_instance(empty_hm, "<init>", "()V", &[empty_hm])
+        .unwrap();
     let bad = vm.alloc_object("Ljava/util/EnumMap;").unwrap();
-    let err = vm.call_instance(bad, "<init>", "(Ljava/util/Map;)V", &[bad, empty_hm]).unwrap_err();
+    let err = vm
+        .call_instance(bad, "<init>", "(Ljava/util/Map;)V", &[bad, empty_hm])
+        .unwrap_err();
     assert!(matches!(err, VmError::IllegalArgument(_)), "{err:?}");
 
     vm.call_instance(em, "clear", "()V", &[em]).unwrap();
@@ -2405,13 +3539,20 @@ fn observer_log(vm: &Vm, rec: u32) -> Vec<(u32, u32)> {
         other => panic!("expected observer log, got {other:?}"),
     }
 }
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn observable_basics() {
     let (_dex, mut vm) = load();
     let new_observer = |vm: &mut Vm| -> u32 {
         let o = vm.alloc_object("Ljava/util/Observer;").unwrap();
         // Give the recording stub its log kind up front.
-        vm.call_instance(o, "update", "(Ljava/util/Observable;Ljava/lang/Object;)V", &[o, 0, 0]).unwrap();
+        vm.call_instance(
+            o,
+            "update",
+            "(Ljava/util/Observable;Ljava/lang/Object;)V",
+            &[o, 0, 0],
+        )
+        .unwrap();
         o
     };
     let obs = vm.alloc_object("Ljava/util/Observable;").unwrap();
@@ -2419,7 +3560,9 @@ fn observable_basics() {
     assert_eq!(bs_int(&mut vm, obs, "countObservers", "()I", &[obs]), 0);
     assert_eq!(bs_int(&mut vm, obs, "hasChanged", "()Z", &[obs]), 0);
 
-    let err = vm.call_instance(obs, "addObserver", "(Ljava/util/Observer;)V", &[obs, 0]).unwrap_err();
+    let err = vm
+        .call_instance(obs, "addObserver", "(Ljava/util/Observer;)V", &[obs, 0])
+        .unwrap_err();
     assert!(matches!(err, VmError::NullPointer { .. }), "{err:?}");
 
     let rec1 = new_observer(&mut vm);
@@ -2430,56 +3573,87 @@ fn observable_basics() {
             let _ = obj;
         }
     }
-    vm.call_instance(obs, "addObserver", "(Ljava/util/Observer;)V", &[obs, rec1]).unwrap();
-    vm.call_instance(obs, "addObserver", "(Ljava/util/Observer;)V", &[obs, rec1]).unwrap();
-    vm.call_instance(obs, "addObserver", "(Ljava/util/Observer;)V", &[obs, rec2]).unwrap();
+    vm.call_instance(obs, "addObserver", "(Ljava/util/Observer;)V", &[obs, rec1])
+        .unwrap();
+    vm.call_instance(obs, "addObserver", "(Ljava/util/Observer;)V", &[obs, rec1])
+        .unwrap();
+    vm.call_instance(obs, "addObserver", "(Ljava/util/Observer;)V", &[obs, rec2])
+        .unwrap();
     assert_eq!(bs_int(&mut vm, obs, "countObservers", "()I", &[obs]), 2);
 
     // Without setChanged, notifyObservers is a no-op.
     let data = vm.alloc_string("payload");
-    vm.call_instance(obs, "notifyObservers", "(Ljava/lang/Object;)V", &[obs, data]).unwrap();
+    vm.call_instance(
+        obs,
+        "notifyObservers",
+        "(Ljava/lang/Object;)V",
+        &[obs, data],
+    )
+    .unwrap();
     assert_eq!(observer_log(&vm, rec1).len(), 1); // only the priming entry
     assert_eq!(observer_log(&vm, rec2).len(), 1);
 
     vm.call_instance(obs, "setChanged", "()V", &[obs]).unwrap();
     assert_eq!(bs_int(&mut vm, obs, "hasChanged", "()Z", &[obs]), 1);
-    vm.call_instance(obs, "notifyObservers", "(Ljava/lang/Object;)V", &[obs, data]).unwrap();
+    vm.call_instance(
+        obs,
+        "notifyObservers",
+        "(Ljava/lang/Object;)V",
+        &[obs, data],
+    )
+    .unwrap();
     assert_eq!(bs_int(&mut vm, obs, "hasChanged", "()Z", &[obs]), 0);
     assert_eq!(observer_log(&vm, rec1), vec![(0, 0), (obs, data)]);
     assert_eq!(observer_log(&vm, rec2), vec![(0, 0), (obs, data)]);
 
     // clearChanged suppresses the next notification round.
     vm.call_instance(obs, "setChanged", "()V", &[obs]).unwrap();
-    vm.call_instance(obs, "clearChanged", "()V", &[obs]).unwrap();
-    vm.call_instance(obs, "notifyObservers", "()V", &[obs]).unwrap();
+    vm.call_instance(obs, "clearChanged", "()V", &[obs])
+        .unwrap();
+    vm.call_instance(obs, "notifyObservers", "()V", &[obs])
+        .unwrap();
     assert_eq!(observer_log(&vm, rec1).len(), 2);
 
     // deleteObserver(null) is a no-op| deleting rec1 stops its updates.
-    vm.call_instance(obs, "deleteObserver", "(Ljava/util/Observer;)V", &[obs, 0]).unwrap();
+    vm.call_instance(obs, "deleteObserver", "(Ljava/util/Observer;)V", &[obs, 0])
+        .unwrap();
     assert_eq!(bs_int(&mut vm, obs, "countObservers", "()I", &[obs]), 2);
-    vm.call_instance(obs, "deleteObserver", "(Ljava/util/Observer;)V", &[obs, rec1]).unwrap();
+    vm.call_instance(
+        obs,
+        "deleteObserver",
+        "(Ljava/util/Observer;)V",
+        &[obs, rec1],
+    )
+    .unwrap();
     assert_eq!(bs_int(&mut vm, obs, "countObservers", "()I", &[obs]), 1);
     vm.call_instance(obs, "setChanged", "()V", &[obs]).unwrap();
-    vm.call_instance(obs, "notifyObservers", "()V", &[obs]).unwrap();
+    vm.call_instance(obs, "notifyObservers", "()V", &[obs])
+        .unwrap();
     assert_eq!(observer_log(&vm, rec1).len(), 2);
     assert_eq!(observer_log(&vm, rec2), vec![(0, 0), (obs, data), (obs, 0)]);
 
-    vm.call_instance(obs, "deleteObservers", "()V", &[obs]).unwrap();
+    vm.call_instance(obs, "deleteObservers", "()V", &[obs])
+        .unwrap();
     assert_eq!(bs_int(&mut vm, obs, "countObservers", "()I", &[obs]), 0);
     vm.call_instance(obs, "setChanged", "()V", &[obs]).unwrap();
-    vm.call_instance(obs, "notifyObservers", "()V", &[obs]).unwrap();
+    vm.call_instance(obs, "notifyObservers", "()V", &[obs])
+        .unwrap();
     assert_eq!(observer_log(&vm, rec2).len(), 3);
 
     // Real framework subclass from classes.dex: ContentQueryMap extends
     // java.util.Observable, so inherited dispatch reaches the bootstrap
     // Observable state machine (its Cursor-taking &init| is not run).
-    let cqm = vm.alloc_object("Landroid/content/ContentQueryMap;").unwrap();
+    let cqm = vm
+        .alloc_object("Landroid/content/ContentQueryMap;")
+        .unwrap();
     let rec3 = new_observer(&mut vm);
-    vm.call_instance(cqm, "addObserver", "(Ljava/util/Observer;)V", &[cqm, rec3]).unwrap();
+    vm.call_instance(cqm, "addObserver", "(Ljava/util/Observer;)V", &[cqm, rec3])
+        .unwrap();
     assert_eq!(bs_int(&mut vm, cqm, "countObservers", "()I", &[cqm]), 1);
     vm.call_instance(cqm, "setChanged", "()V", &[cqm]).unwrap();
     assert_eq!(bs_int(&mut vm, cqm, "hasChanged", "()Z", &[cqm]), 1);
-    vm.call_instance(cqm, "notifyObservers", "()V", &[cqm]).unwrap();
+    vm.call_instance(cqm, "notifyObservers", "()V", &[cqm])
+        .unwrap();
     assert_eq!(observer_log(&vm, rec3), vec![(0, 0), (cqm, 0)]);
     assert_eq!(bs_int(&mut vm, cqm, "hasChanged", "()Z", &[cqm]), 0);
 }
@@ -2493,19 +3667,27 @@ fn fmt_new(vm: &mut Vm, sig: &str, extra: &[u32]) -> u32 {
 }
 fn fmt_format(vm: &mut Vm, f: u32, fmt: &str, arg_strs: &[&str]) -> u32 {
     let fmt_h = vm.alloc_string(fmt);
-    let arr = vm.alloc_array("[Ljava/lang/Object;", arg_strs.len()).unwrap();
+    let arr = vm
+        .alloc_array("[Ljava/lang/Object;", arg_strs.len())
+        .unwrap();
     for (i, s) in arg_strs.iter().enumerate() {
         let h = vm.alloc_string(s);
         vm.array_set_at(arr, i, h as u64).unwrap();
     }
     match vm
-        .call_instance(f, "format", "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/util/Formatter;", &[f, fmt_h, arr])
+        .call_instance(
+            f,
+            "format",
+            "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/util/Formatter;",
+            &[f, fmt_h, arr],
+        )
         .unwrap()
     {
         Outcome::ReturnObject(ret) => ret,
         other => panic!("format: {other:?}"),
     }
 }
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn formatter_basics() {
     let (_dex, mut vm) = load();
@@ -2519,21 +3701,45 @@ fn formatter_basics() {
     let seven = boxed_int(&mut vm, 7);
     vm.array_set_at(arr, 1, seven as u64).unwrap();
     let ret = vm
-        .call_instance(f, "format", "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/util/Formatter;", &[f, fmt_h, arr])
+        .call_instance(
+            f,
+            "format",
+            "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/util/Formatter;",
+            &[f, fmt_h, arr],
+        )
         .unwrap();
     assert_eq!(ret, Outcome::ReturnObject(f));
     assert_eq!(fmt_format(&mut vm, f, " %s", &["end"]), f);
-    assert_eq!(inst_str(&mut vm, f, "toString", "()Ljava/lang/String;", &[f]), "n=007 end");
-    let out_h = expect_handle(vm.call_instance(f, "out", "()Ljava/lang/Appendable;", &[f]).unwrap());
+    assert_eq!(
+        inst_str(&mut vm, f, "toString", "()Ljava/lang/String;", &[f]),
+        "n=007 end"
+    );
+    let out_h = expect_handle(
+        vm.call_instance(f, "out", "()Ljava/lang/Appendable;", &[f])
+            .unwrap(),
+    );
     assert_eq!(vm.object_class(out_h), Some("Ljava/lang/StringBuilder;"));
-    assert_eq!(inst_str(&mut vm, out_h, "toString", "()Ljava/lang/String;", &[out_h]), "n=007 end");
-    let loc = expect_handle(vm.call_instance(f, "locale", "()Ljava/util/Locale;", &[f]).unwrap());
+    assert_eq!(
+        inst_str(&mut vm, out_h, "toString", "()Ljava/lang/String;", &[out_h]),
+        "n=007 end"
+    );
+    let loc = expect_handle(
+        vm.call_instance(f, "locale", "()Ljava/util/Locale;", &[f])
+            .unwrap(),
+    );
     let def_loc = expect_handle(
-        vm.call_static_sig("Ljava/util/Locale;", "getDefault", "()Ljava/util/Locale;", &[]).unwrap(),
+        vm.call_static_sig(
+            "Ljava/util/Locale;",
+            "getDefault",
+            "()Ljava/util/Locale;",
+            &[],
+        )
+        .unwrap(),
     );
     assert_eq!(loc, def_loc);
     assert_eq!(
-        vm.call_instance(f, "ioException", "()Ljava/io/IOException;", &[f]).unwrap(),
+        vm.call_instance(f, "ioException", "()Ljava/io/IOException;", &[f])
+            .unwrap(),
         Outcome::ReturnObject(0)
     );
     vm.call_instance(f, "flush", "()V", &[f]).unwrap();
@@ -2541,22 +3747,40 @@ fn formatter_basics() {
     // Explicit locale is retained verbatim.
     let fr = vm.alloc_object("Ljava/util/Locale;").unwrap();
     let (en, frc) = (vm.alloc_string("fr"), vm.alloc_string("FR"));
-    vm.call_instance(fr, "<init>", "(Ljava/lang/String;Ljava/lang/String;)V", &[fr, en, frc]).unwrap();
+    vm.call_instance(
+        fr,
+        "<init>",
+        "(Ljava/lang/String;Ljava/lang/String;)V",
+        &[fr, en, frc],
+    )
+    .unwrap();
     let fl = fmt_new(&mut vm, "(Ljava/util/Locale;)V", &[fr]);
     assert_eq!(
-        vm.call_instance(fl, "locale", "()Ljava/util/Locale;", &[fl]).unwrap(),
+        vm.call_instance(fl, "locale", "()Ljava/util/Locale;", &[fl])
+            .unwrap(),
         Outcome::ReturnObject(fr)
     );
 
     // External Appendable (StringBuilder) receives the output.
     let sb = vm.alloc_object("Ljava/lang/StringBuilder;").unwrap();
     vm.call_instance(sb, "<init>", "()V", &[sb]).unwrap();
-    let fe = fmt_new(&mut vm, "(Ljava/lang/Appendable;Ljava/util/Locale;)V", &[sb, fr]);
+    let fe = fmt_new(
+        &mut vm,
+        "(Ljava/lang/Appendable;Ljava/util/Locale;)V",
+        &[sb, fr],
+    );
     fmt_format(&mut vm, fe, "[%s]", &["x"]);
-    assert_eq!(inst_str(&mut vm, sb, "toString", "()Ljava/lang/String;", &[sb]), "[x]");
-    assert_eq!(inst_str(&mut vm, fe, "toString", "()Ljava/lang/String;", &[fe]), "[x]");
     assert_eq!(
-        vm.call_instance(fe, "out", "()Ljava/lang/Appendable;", &[fe]).unwrap(),
+        inst_str(&mut vm, sb, "toString", "()Ljava/lang/String;", &[sb]),
+        "[x]"
+    );
+    assert_eq!(
+        inst_str(&mut vm, fe, "toString", "()Ljava/lang/String;", &[fe]),
+        "[x]"
+    );
+    assert_eq!(
+        vm.call_instance(fe, "out", "()Ljava/lang/Appendable;", &[fe])
+            .unwrap(),
         Outcome::ReturnObject(sb)
     );
 
@@ -2564,9 +3788,14 @@ fn formatter_basics() {
     // PrintStream is rejected with NPE.
     let fnull = fmt_new(&mut vm, "(Ljava/lang/Appendable;)V", &[0]);
     fmt_format(&mut vm, fnull, "y=%s", &["2"]);
-    assert_eq!(inst_str(&mut vm, fnull, "toString", "()Ljava/lang/String;", &[fnull]), "y=2");
+    assert_eq!(
+        inst_str(&mut vm, fnull, "toString", "()Ljava/lang/String;", &[fnull]),
+        "y=2"
+    );
     let bad = vm.alloc_object("Ljava/util/Formatter;").unwrap();
-    let err = vm.call_instance(bad, "<init>", "(Ljava/io/PrintStream;)V", &[bad, 0]).unwrap_err();
+    let err = vm
+        .call_instance(bad, "<init>", "(Ljava/io/PrintStream;)V", &[bad, 0])
+        .unwrap_err();
     assert!(matches!(err, VmError::NullPointer { .. }), "{err:?}");
 
     // PrintStream target (System.out): format returns this, out() is it.
@@ -2575,7 +3804,8 @@ fn formatter_basics() {
     let fp = fmt_new(&mut vm, "(Ljava/io/PrintStream;)V", &[ps]);
     assert_eq!(fmt_format(&mut vm, fp, "ps=%s", &["1"]), fp);
     assert_eq!(
-        vm.call_instance(fp, "out", "()Ljava/lang/Appendable;", &[fp]).unwrap(),
+        vm.call_instance(fp, "out", "()Ljava/lang/Appendable;", &[fp])
+            .unwrap(),
         Outcome::ReturnObject(ps)
     );
     vm.call_instance(fp, "flush", "()V", &[fp]).unwrap();
@@ -2586,11 +3816,17 @@ fn formatter_basics() {
     let fo = fmt_new(&mut vm, "(Ljava/io/OutputStream;)V", &[baos]);
     fmt_format(&mut vm, fo, "y=%s", &["9"]);
     vm.call_instance(fo, "flush", "()V", &[fo]).unwrap();
-    assert_eq!(inst_str(&mut vm, baos, "toString", "()Ljava/lang/String;", &[baos]), "y=9");
+    assert_eq!(
+        inst_str(&mut vm, baos, "toString", "()Ljava/lang/String;", &[baos]),
+        "y=9"
+    );
 
     // File-name and File ctors write to disk.
     let dir = std::env::temp_dir();
-    let path1 = dir.join(format!("android2_formatter_test_{}.txt", std::process::id()));
+    let path1 = dir.join(format!(
+        "android2_formatter_test_{}.txt",
+        std::process::id()
+    ));
     let _ = std::fs::remove_file(&path1);
     let p1 = path1.to_string_lossy().to_string();
     let p1_h = vm.alloc_string(&p1);
@@ -2599,11 +3835,20 @@ fn formatter_basics() {
     vm.call_instance(ff, "close", "()V", &[ff]).unwrap();
     assert_eq!(std::fs::read_to_string(&path1).unwrap(), "v=1");
 
-    let path2 = dir.join(format!("android2_formatter_file_{}.txt", std::process::id()));
+    let path2 = dir.join(format!(
+        "android2_formatter_file_{}.txt",
+        std::process::id()
+    ));
     let _ = std::fs::remove_file(&path2);
     let file_obj = vm.alloc_object("Ljava/io/File;").unwrap();
     let p2_h = vm.alloc_string(&path2.to_string_lossy());
-    vm.call_instance(file_obj, "<init>", "(Ljava/lang/String;)V", &[file_obj, p2_h]).unwrap();
+    vm.call_instance(
+        file_obj,
+        "<init>",
+        "(Ljava/lang/String;)V",
+        &[file_obj, p2_h],
+    )
+    .unwrap();
     let ff2 = fmt_new(&mut vm, "(Ljava/io/File;)V", &[file_obj]);
     fmt_format(&mut vm, ff2, "w=%s", &["2"]);
     vm.call_instance(ff2, "close", "()V", &[ff2]).unwrap();
@@ -2616,23 +3861,36 @@ fn formatter_basics() {
     let fc = fmt_new(&mut vm, "()V", &[]);
     vm.call_instance(fc, "close", "()V", &[fc]).unwrap();
     let err = vm
-        .call_instance(fc, "format", "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/util/Formatter;", &[fc, 0, 0])
+        .call_instance(
+            fc,
+            "format",
+            "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/util/Formatter;",
+            &[fc, 0, 0],
+        )
         .unwrap_err();
     assert!(matches!(err, VmError::FormatterClosed), "{err:?}");
-    let err = vm.call_instance(fc, "locale", "()Ljava/util/Locale;", &[fc]).unwrap_err();
+    let err = vm
+        .call_instance(fc, "locale", "()Ljava/util/Locale;", &[fc])
+        .unwrap_err();
     assert!(matches!(err, VmError::FormatterClosed), "{err:?}");
-    let err = vm.call_instance(fc, "out", "()Ljava/lang/Appendable;", &[fc]).unwrap_err();
+    let err = vm
+        .call_instance(fc, "out", "()Ljava/lang/Appendable;", &[fc])
+        .unwrap_err();
     assert!(matches!(err, VmError::FormatterClosed), "{err:?}");
-    let err = vm.call_instance(fc, "toString", "()Ljava/lang/String;", &[fc]).unwrap_err();
+    let err = vm
+        .call_instance(fc, "toString", "()Ljava/lang/String;", &[fc])
+        .unwrap_err();
     assert!(matches!(err, VmError::FormatterClosed), "{err:?}");
     let err = vm.call_instance(fc, "flush", "()V", &[fc]).unwrap_err();
     assert!(matches!(err, VmError::FormatterClosed), "{err:?}");
     vm.call_instance(fc, "close", "()V", &[fc]).unwrap();
     assert_eq!(
-        vm.call_instance(fc, "ioException", "()Ljava/io/IOException;", &[fc]).unwrap(),
+        vm.call_instance(fc, "ioException", "()Ljava/io/IOException;", &[fc])
+            .unwrap(),
         Outcome::ReturnObject(0)
     );
 }
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn color_basics() {
     let (_dex, mut vm) = load();
@@ -2640,27 +3898,33 @@ fn color_basics() {
 
     // Pure-Java channel helpers from the real dex bytecode.
     assert_eq!(
-        vm.call_static_sig(color, "alpha", "(I)I", &[0x80112233]).unwrap(),
+        vm.call_static_sig(color, "alpha", "(I)I", &[0x80112233])
+            .unwrap(),
         Outcome::ReturnInt(0x80)
     );
     assert_eq!(
-        vm.call_static_sig(color, "red", "(I)I", &[0x80112233]).unwrap(),
+        vm.call_static_sig(color, "red", "(I)I", &[0x80112233])
+            .unwrap(),
         Outcome::ReturnInt(0x11)
     );
     assert_eq!(
-        vm.call_static_sig(color, "green", "(I)I", &[0x80112233]).unwrap(),
+        vm.call_static_sig(color, "green", "(I)I", &[0x80112233])
+            .unwrap(),
         Outcome::ReturnInt(0x22)
     );
     assert_eq!(
-        vm.call_static_sig(color, "blue", "(I)I", &[0x80112233]).unwrap(),
+        vm.call_static_sig(color, "blue", "(I)I", &[0x80112233])
+            .unwrap(),
         Outcome::ReturnInt(0x33)
     );
     assert_eq!(
-        vm.call_static_sig(color, "argb", "(IIII)I", &[0x80, 1, 2, 3]).unwrap(),
+        vm.call_static_sig(color, "argb", "(IIII)I", &[0x80, 1, 2, 3])
+            .unwrap(),
         Outcome::ReturnInt(0x80010203u32 as i32)
     );
     assert_eq!(
-        vm.call_static_sig(color, "rgb", "(III)I", &[255, 0, 128]).unwrap(),
+        vm.call_static_sig(color, "rgb", "(III)I", &[255, 0, 128])
+            .unwrap(),
         Outcome::ReturnInt(0xFFFF0080u32 as i32)
     );
 
@@ -2668,17 +3932,20 @@ fn color_basics() {
     // String.toLowerCase(Locale.US) real bytecode).
     let h = vm.alloc_string("#112233");
     assert_eq!(
-        vm.call_static_sig(color, "parseColor", "(Ljava/lang/String;)I", &[h]).unwrap(),
+        vm.call_static_sig(color, "parseColor", "(Ljava/lang/String;)I", &[h])
+            .unwrap(),
         Outcome::ReturnInt(0xFF112233u32 as i32)
     );
     let h = vm.alloc_string("#80FF0000");
     assert_eq!(
-        vm.call_static_sig(color, "parseColor", "(Ljava/lang/String;)I", &[h]).unwrap(),
+        vm.call_static_sig(color, "parseColor", "(Ljava/lang/String;)I", &[h])
+            .unwrap(),
         Outcome::ReturnInt(0x80FF0000u32 as i32)
     );
     let h = vm.alloc_string("RED");
     assert_eq!(
-        vm.call_static_sig(color, "parseColor", "(Ljava/lang/String;)I", &[h]).unwrap(),
+        vm.call_static_sig(color, "parseColor", "(Ljava/lang/String;)I", &[h])
+            .unwrap(),
         Outcome::ReturnInt(0xFFFF0000u32 as i32)
     );
     let h = vm.alloc_string("bogus");
@@ -2693,18 +3960,22 @@ fn color_basics() {
     };
     // RGBToHSV via the Skia overlay (nativeRGBToHSV).
     let hsv = vm.alloc_array("[F", 3).unwrap();
-    vm.call_static_sig(color, "RGBToHSV", "(III[F)V", &[255, 0, 0, hsv]).unwrap();
+    vm.call_static_sig(color, "RGBToHSV", "(III[F)V", &[255, 0, 0, hsv])
+        .unwrap();
     assert_eq!(vm.array_get_at(hsv, 0).unwrap(), 0.0f32.to_bits() as u64);
     assert_eq!(vm.array_get_at(hsv, 1).unwrap(), 1.0f32.to_bits() as u64);
     assert_eq!(vm.array_get_at(hsv, 2).unwrap(), 1.0f32.to_bits() as u64);
 
-    vm.call_static_sig(color, "RGBToHSV", "(III[F)V", &[0, 255, 0, hsv]).unwrap();
+    vm.call_static_sig(color, "RGBToHSV", "(III[F)V", &[0, 255, 0, hsv])
+        .unwrap();
     assert_eq!(vm.array_get_at(hsv, 0).unwrap(), 120.0f32.to_bits() as u64);
 
-    vm.call_static_sig(color, "RGBToHSV", "(III[F)V", &[0, 0, 255, hsv]).unwrap();
+    vm.call_static_sig(color, "RGBToHSV", "(III[F)V", &[0, 0, 255, hsv])
+        .unwrap();
     assert_eq!(vm.array_get_at(hsv, 0).unwrap(), 240.0f32.to_bits() as u64);
 
-    vm.call_static_sig(color, "RGBToHSV", "(III[F)V", &[128, 128, 128, hsv]).unwrap();
+    vm.call_static_sig(color, "RGBToHSV", "(III[F)V", &[128, 128, 128, hsv])
+        .unwrap();
     assert_eq!(vm.array_get_at(hsv, 0).unwrap(), 0.0f32.to_bits() as u64);
     assert_eq!(vm.array_get_at(hsv, 1).unwrap(), 0.0f32.to_bits() as u64);
     assert_eq!(
@@ -2722,30 +3993,36 @@ fn color_basics() {
     };
     let arr = set_hsv(&mut vm, 0.0, 1.0, 1.0);
     assert_eq!(
-        vm.call_static_sig(color, "HSVToColor", "(I[F)I", &[0xFF, arr]).unwrap(),
+        vm.call_static_sig(color, "HSVToColor", "(I[F)I", &[0xFF, arr])
+            .unwrap(),
         Outcome::ReturnInt(0xFFFF0000u32 as i32)
     );
     let arr = set_hsv(&mut vm, 120.0, 1.0, 1.0);
     assert_eq!(
-        vm.call_static_sig(color, "HSVToColor", "([F)I", &[arr]).unwrap(),
+        vm.call_static_sig(color, "HSVToColor", "([F)I", &[arr])
+            .unwrap(),
         Outcome::ReturnInt(0xFF00FF00u32 as i32)
     );
     let arr = set_hsv(&mut vm, 240.0, 1.0, 1.0);
     assert_eq!(
-        vm.call_static_sig(color, "HSVToColor", "(I[F)I", &[0x80, arr]).unwrap(),
+        vm.call_static_sig(color, "HSVToColor", "(I[F)I", &[0x80, arr])
+            .unwrap(),
         Outcome::ReturnInt(0x800000FFu32 as i32)
     );
     // Saturation 0: shade of gray, v=0.5 -> byte 128.
     let arr = set_hsv(&mut vm, 0.0, 0.0, 0.5);
     assert_eq!(
-        vm.call_static_sig(color, "HSVToColor", "(I[F)I", &[0xFF, arr]).unwrap(),
+        vm.call_static_sig(color, "HSVToColor", "(I[F)I", &[0xFF, arr])
+            .unwrap(),
         Outcome::ReturnInt(0xFF808080u32 as i32)
     );
 
     // Round trip RGB -> HSV -> RGB is exact for this color.
-    vm.call_static_sig(color, "RGBToHSV", "(III[F)V", &[0x11, 0x22, 0x33, hsv]).unwrap();
+    vm.call_static_sig(color, "RGBToHSV", "(III[F)V", &[0x11, 0x22, 0x33, hsv])
+        .unwrap();
     assert_eq!(
-        vm.call_static_sig(color, "HSVToColor", "(I[F)I", &[0xFF, hsv]).unwrap(),
+        vm.call_static_sig(color, "HSVToColor", "(I[F)I", &[0xFF, hsv])
+            .unwrap(),
         Outcome::ReturnInt(0xFF112233u32 as i32)
     );
 }
@@ -2763,7 +4040,12 @@ fn prop_set(vm: &mut Vm, p: u32, key: &str, value: &str) -> u32 {
     let kh = vm.alloc_string(key);
     let vh = vm.alloc_string(value);
     match vm
-        .call_instance(p, "setProperty", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Object;", &[p, kh, vh])
+        .call_instance(
+            p,
+            "setProperty",
+            "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Object;",
+            &[p, kh, vh],
+        )
         .unwrap()
     {
         Outcome::ReturnObject(h) => h,
@@ -2773,7 +4055,12 @@ fn prop_set(vm: &mut Vm, p: u32, key: &str, value: &str) -> u32 {
 fn prop_get(vm: &mut Vm, p: u32, key: &str) -> Option<String> {
     let kh = vm.alloc_string(key);
     let out = vm
-        .call_instance(p, "getProperty", "(Ljava/lang/String;)Ljava/lang/String;", &[p, kh])
+        .call_instance(
+            p,
+            "getProperty",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+            &[p, kh],
+        )
         .unwrap();
     match out {
         Outcome::ReturnObject(0) => None,
@@ -2788,7 +4075,8 @@ fn prop_load_str(vm: &mut Vm, p: u32, text: &str) {
         vm.array_set_at(arr, i, *b as u64).unwrap();
     }
     let bais = vm.alloc_object("Ljava/io/ByteArrayInputStream;").unwrap();
-    vm.call_instance(bais, "<init>", "([B)V", &[bais, arr]).unwrap();
+    vm.call_instance(bais, "<init>", "([B)V", &[bais, arr])
+        .unwrap();
     vm.call_instance(p, "load", "(Ljava/io/InputStream;)V", &[p, bais])
         .unwrap();
 }
@@ -2815,6 +4103,7 @@ fn prop_names(vm: &mut Vm, p: u32) -> Vec<String> {
     }
     names
 }
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn properties_basics() {
     let (_dex, mut vm) = load();
@@ -2829,24 +4118,44 @@ fn properties_basics() {
     let kh = vm.alloc_string("missing");
     let df = vm.alloc_string("fallback");
     let out = vm
-        .call_instance(p, "getProperty", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", &[p, kh, df])
+        .call_instance(
+            p,
+            "getProperty",
+            "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+            &[p, kh, df],
+        )
         .unwrap();
     assert_eq!(expect_string(&vm, out), "fallback");
     // Null keys/values raise catchable NPE (Hashtable rules).
     let kh = vm.alloc_string("x");
     assert!(matches!(
-        vm.call_instance(p, "getProperty", "(Ljava/lang/String;)Ljava/lang/String;", &[p, 0])
-            .unwrap_err(),
+        vm.call_instance(
+            p,
+            "getProperty",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+            &[p, 0]
+        )
+        .unwrap_err(),
         VmError::NullPointer { .. }
     ));
     assert!(matches!(
-        vm.call_instance(p, "setProperty", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Object;", &[p, 0, kh])
-            .unwrap_err(),
+        vm.call_instance(
+            p,
+            "setProperty",
+            "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Object;",
+            &[p, 0, kh]
+        )
+        .unwrap_err(),
         VmError::NullPointer { .. }
     ));
     assert!(matches!(
-        vm.call_instance(p, "setProperty", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Object;", &[p, kh, 0])
-            .unwrap_err(),
+        vm.call_instance(
+            p,
+            "setProperty",
+            "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Object;",
+            &[p, kh, 0]
+        )
+        .unwrap_err(),
         VmError::NullPointer { .. }
     ));
 
@@ -2861,8 +4170,14 @@ fn properties_basics() {
     assert_eq!(prop_get(&mut vm, child, "b").as_deref(), Some("20"));
     assert_eq!(prop_get(&mut vm, child, "c").as_deref(), Some("3"));
     assert_eq!(prop_get(&mut vm, parent, "c"), None);
-    assert_eq!(prop_names(&mut vm, child), vec!["a".to_string(), "b".to_string(), "c".to_string()]);
-    assert_eq!(prop_names(&mut vm, parent), vec!["a".to_string(), "b".to_string()]);
+    assert_eq!(
+        prop_names(&mut vm, child),
+        vec!["a".to_string(), "b".to_string(), "c".to_string()]
+    );
+    assert_eq!(
+        prop_names(&mut vm, parent),
+        vec!["a".to_string(), "b".to_string()]
+    );
 
     // load: comments, separators, escapes, continuation, duplicates.
     let lp = prop_new(&mut vm, 0);
@@ -2896,7 +4211,8 @@ fn properties_basics() {
         vm.array_set_at(arr, i, *b as u64).unwrap();
     }
     let bais = vm.alloc_object("Ljava/io/ByteArrayInputStream;").unwrap();
-    vm.call_instance(bais, "<init>", "([B)V", &[bais, arr]).unwrap();
+    vm.call_instance(bais, "<init>", "([B)V", &[bais, arr])
+        .unwrap();
     assert!(matches!(
         vm.call_instance(ep, "load", "(Ljava/io/InputStream;)V", &[ep, bais])
             .unwrap_err(),
@@ -2907,7 +4223,8 @@ fn properties_basics() {
         vm.array_set_at(arr, i, *b as u64).unwrap();
     }
     let bais = vm.alloc_object("Ljava/io/ByteArrayInputStream;").unwrap();
-    vm.call_instance(bais, "<init>", "([B)V", &[bais, arr]).unwrap();
+    vm.call_instance(bais, "<init>", "([B)V", &[bais, arr])
+        .unwrap();
     assert!(matches!(
         vm.call_instance(ep, "load", "(Ljava/io/InputStream;)V", &[ep, bais])
             .unwrap_err(),
@@ -2928,8 +4245,13 @@ fn properties_basics() {
     let baos = vm.alloc_object("Ljava/io/ByteArrayOutputStream;").unwrap();
     vm.call_instance(baos, "<init>", "()V", &[baos]).unwrap();
     let comment = vm.alloc_string("my comment");
-    vm.call_instance(sp, "store", "(Ljava/io/OutputStream;Ljava/lang/String;)V", &[sp, baos, comment])
-        .unwrap();
+    vm.call_instance(
+        sp,
+        "store",
+        "(Ljava/io/OutputStream;Ljava/lang/String;)V",
+        &[sp, baos, comment],
+    )
+    .unwrap();
     let stored = inst_str(&mut vm, baos, "toString", "()Ljava/lang/String;", &[baos]);
     assert!(stored.starts_with("#my comment\n#"), "{stored:?}");
     assert!(stored.contains("a\\ b=\\ x\n"), "{stored:?}");
@@ -2941,39 +4263,70 @@ fn properties_basics() {
     assert_eq!(prop_get(&mut vm, rp, "a b").as_deref(), Some(" x"));
     assert_eq!(prop_get(&mut vm, rp, "uni").as_deref(), Some("é"));
     assert_eq!(prop_get(&mut vm, rp, "eq=key").as_deref(), Some("v#1"));
-    assert_eq!(prop_get(&mut vm, rp, "tab\tk").as_deref(), Some("line\nfeed"));
+    assert_eq!(
+        prop_get(&mut vm, rp, "tab\tk").as_deref(),
+        Some("line\nfeed")
+    );
 
     // save writes like store but tolerates a null comment.
     let baos2 = vm.alloc_object("Ljava/io/ByteArrayOutputStream;").unwrap();
     vm.call_instance(baos2, "<init>", "()V", &[baos2]).unwrap();
-    vm.call_instance(sp, "save", "(Ljava/io/OutputStream;Ljava/lang/String;)V", &[sp, baos2, 0])
-        .unwrap();
+    vm.call_instance(
+        sp,
+        "save",
+        "(Ljava/io/OutputStream;Ljava/lang/String;)V",
+        &[sp, baos2, 0],
+    )
+    .unwrap();
     let saved = inst_str(&mut vm, baos2, "toString", "()Ljava/lang/String;", &[baos2]);
-    assert!(saved.starts_with('#') && saved.contains("uni=\\u00e9\n"), "{saved:?}");
+    assert!(
+        saved.starts_with('#') && saved.contains("uni=\\u00e9\n"),
+        "{saved:?}"
+    );
 
     // store with a non-String value raises catchable ClassCastException,
     // and save does not swallow it.
     let cp = prop_new(&mut vm, 0);
     let kh = vm.alloc_string("num");
     let forty_two = match vm
-        .call_static_sig("Ljava/lang/Integer;", "valueOf", "(I)Ljava/lang/Integer;", &[42])
+        .call_static_sig(
+            "Ljava/lang/Integer;",
+            "valueOf",
+            "(I)Ljava/lang/Integer;",
+            &[42],
+        )
         .unwrap()
     {
         Outcome::ReturnObject(h) => h,
         other => panic!("valueOf: {other:?}"),
     };
-    vm.call_instance(cp, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", &[cp, kh, forty_two])
-        .unwrap();
+    vm.call_instance(
+        cp,
+        "put",
+        "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+        &[cp, kh, forty_two],
+    )
+    .unwrap();
     let baos3 = vm.alloc_object("Ljava/io/ByteArrayOutputStream;").unwrap();
     vm.call_instance(baos3, "<init>", "()V", &[baos3]).unwrap();
     assert!(matches!(
-        vm.call_instance(cp, "store", "(Ljava/io/OutputStream;Ljava/lang/String;)V", &[cp, baos3, 0])
-            .unwrap_err(),
+        vm.call_instance(
+            cp,
+            "store",
+            "(Ljava/io/OutputStream;Ljava/lang/String;)V",
+            &[cp, baos3, 0]
+        )
+        .unwrap_err(),
         VmError::ClassCast(_)
     ));
     assert!(matches!(
-        vm.call_instance(cp, "save", "(Ljava/io/OutputStream;Ljava/lang/String;)V", &[cp, baos3, 0])
-            .unwrap_err(),
+        vm.call_instance(
+            cp,
+            "save",
+            "(Ljava/io/OutputStream;Ljava/lang/String;)V",
+            &[cp, baos3, 0]
+        )
+        .unwrap_err(),
         VmError::ClassCast(_)
     ));
 
@@ -2983,12 +4336,17 @@ fn properties_basics() {
     let sw = vm.alloc_object("Ljava/io/StringWriter;").unwrap();
     vm.call_instance(sw, "<init>", "()V", &[sw]).unwrap();
     let pw = vm.alloc_object("Ljava/io/PrintWriter;").unwrap();
-    vm.call_instance(pw, "<init>", "(Ljava/io/Writer;)V", &[pw, sw]).unwrap();
-    vm.call_instance(lp2, "list", "(Ljava/io/PrintWriter;)V", &[lp2, pw]).unwrap();
+    vm.call_instance(pw, "<init>", "(Ljava/io/Writer;)V", &[pw, sw])
+        .unwrap();
+    vm.call_instance(lp2, "list", "(Ljava/io/PrintWriter;)V", &[lp2, pw])
+        .unwrap();
     let listed = inst_str(&mut vm, sw, "toString", "()Ljava/lang/String;", &[sw]);
     assert!(listed.contains("a=1\n"), "{listed:?}");
     assert!(listed.contains("b=2\n"), "{listed:?}");
-    assert!(listed.contains(&format!("long={}...\n", "x".repeat(37))), "{listed:?}");
+    assert!(
+        listed.contains(&format!("long={}...\n", "x".repeat(37))),
+        "{listed:?}"
+    );
     assert!(matches!(
         vm.call_instance(lp2, "list", "(Ljava/io/PrintWriter;)V", &[lp2, 0])
             .unwrap_err(),
@@ -3008,8 +4366,14 @@ fn lhm_new(vm: &mut Vm, sig: &str, extra: &[u32]) -> u32 {
     m
 }
 fn lhm_keys(vm: &mut Vm, m: u32) -> Vec<String> {
-    let ks = expect_handle(vm.call_instance(m, "keySet", "()Ljava/util/Set;", &[m]).unwrap());
-    let it = expect_handle(vm.call_instance(ks, "iterator", "()Ljava/util/Iterator;", &[ks]).unwrap());
+    let ks = expect_handle(
+        vm.call_instance(m, "keySet", "()Ljava/util/Set;", &[m])
+            .unwrap(),
+    );
+    let it = expect_handle(
+        vm.call_instance(ks, "iterator", "()Ljava/util/Iterator;", &[ks])
+            .unwrap(),
+    );
     iter_strings(vm, it)
 }
 fn lhm_size(vm: &mut Vm, m: u32) -> i32 {
@@ -3018,6 +4382,7 @@ fn lhm_size(vm: &mut Vm, m: u32) -> i32 {
         other => panic!("size: {other:?}"),
     }
 }
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn linked_hashmap_basics() {
     let (_dex, mut vm) = load();
@@ -3037,8 +4402,13 @@ fn linked_hashmap_basics() {
     // Default removeEldestEntry never evicts.
     let entry = vm.alloc_object("Ljava/util/HashMap$Entry;").unwrap();
     assert_eq!(
-        vm.call_instance(m, "removeEldestEntry", "(Ljava/util/Map$Entry;)Z", &[m, entry])
-            .unwrap(),
+        vm.call_instance(
+            m,
+            "removeEldestEntry",
+            "(Ljava/util/Map$Entry;)Z",
+            &[m, entry]
+        )
+        .unwrap(),
         Outcome::ReturnInt(0)
     );
     assert_eq!(lhm_size(&mut vm, m), 3);
@@ -3067,7 +4437,8 @@ fn linked_hashmap_basics() {
     let dst = lhm_new(&mut vm, "(IFZ)V", &[16, lf, 1]);
     tm_put(&mut vm, dst, "p", "0");
     tm_put(&mut vm, dst, "r", "9");
-    vm.call_instance(dst, "putAll", "(Ljava/util/Map;)V", &[dst, src]).unwrap();
+    vm.call_instance(dst, "putAll", "(Ljava/util/Map;)V", &[dst, src])
+        .unwrap();
     assert_eq!(lhm_keys(&mut vm, dst), vec!["r", "p", "q"]);
 
     // (Map) ctor copies in source iteration order, insertion-ordered.
@@ -3079,17 +4450,20 @@ fn linked_hashmap_basics() {
     // Ctor validation follows Harmony HashMap rules.
     let raw = vm.alloc_object("Ljava/util/LinkedHashMap;").unwrap();
     assert!(matches!(
-        vm.call_instance(raw, "<init>", "(I)V", &[raw, u32::MAX]).unwrap_err(),
+        vm.call_instance(raw, "<init>", "(I)V", &[raw, u32::MAX])
+            .unwrap_err(),
         VmError::IllegalArgument(_)
     ));
     let raw = vm.alloc_object("Ljava/util/LinkedHashMap;").unwrap();
     assert!(matches!(
-        vm.call_instance(raw, "<init>", "(IF)V", &[raw, 1, 0.0f32.to_bits()]).unwrap_err(),
+        vm.call_instance(raw, "<init>", "(IF)V", &[raw, 1, 0.0f32.to_bits()])
+            .unwrap_err(),
         VmError::IllegalArgument(_)
     ));
     let raw = vm.alloc_object("Ljava/util/LinkedHashMap;").unwrap();
     assert!(matches!(
-        vm.call_instance(raw, "<init>", "(Ljava/util/Map;)V", &[raw, 0]).unwrap_err(),
+        vm.call_instance(raw, "<init>", "(Ljava/util/Map;)V", &[raw, 0])
+            .unwrap_err(),
         VmError::NullPointer { .. }
     ));
 }
@@ -3188,6 +4562,7 @@ fn linked_hashmap_eldest_eviction() {
     assert_eq!(lhm_size(&mut vm, m), 1);
     assert_eq!(tm_get_str(&mut vm, m, "c").as_deref(), Some("33"));
 }
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn linked_hashset_basics() {
     let (_dex, mut vm) = load();
@@ -3197,11 +4572,16 @@ fn linked_hashset_basics() {
     vm.call_instance(list, "<init>", "()V", &[list]).unwrap();
     for s in ["a", "b", "a", "c"] {
         let h = vm.alloc_string(s);
-        vm.call_instance(list, "add", "(Ljava/lang/Object;)Z", &[list, h]).unwrap();
+        vm.call_instance(list, "add", "(Ljava/lang/Object;)Z", &[list, h])
+            .unwrap();
     }
     let set = vm.alloc_object("Ljava/util/LinkedHashSet;").unwrap();
-    vm.call_instance(set, "<init>", "(Ljava/util/Collection;)V", &[set, list]).unwrap();
-    let it = expect_handle(vm.call_instance(set, "iterator", "()Ljava/util/Iterator;", &[set]).unwrap());
+    vm.call_instance(set, "<init>", "(Ljava/util/Collection;)V", &[set, list])
+        .unwrap();
+    let it = expect_handle(
+        vm.call_instance(set, "iterator", "()Ljava/util/Iterator;", &[set])
+            .unwrap(),
+    );
     assert_eq!(iter_strings(&mut vm, it), vec!["a", "b", "c"]);
     assert_eq!(lhm_size(&mut vm, set), 3);
 
@@ -3210,24 +4590,31 @@ fn linked_hashset_basics() {
     vm.call_instance(set2, "<init>", "()V", &[set2]).unwrap();
     for s in ["x", "y", "x", "z"] {
         let h = vm.alloc_string(s);
-        vm.call_instance(set2, "add", "(Ljava/lang/Object;)Z", &[set2, h]).unwrap();
+        vm.call_instance(set2, "add", "(Ljava/lang/Object;)Z", &[set2, h])
+            .unwrap();
     }
     let xh = vm.alloc_string("x");
     assert_eq!(
-        vm.call_instance(set2, "contains", "(Ljava/lang/Object;)Z", &[set2, xh]).unwrap(),
+        vm.call_instance(set2, "contains", "(Ljava/lang/Object;)Z", &[set2, xh])
+            .unwrap(),
         Outcome::ReturnInt(1)
     );
     let yh = vm.alloc_string("y");
     assert_eq!(
-        vm.call_instance(set2, "remove", "(Ljava/lang/Object;)Z", &[set2, yh]).unwrap(),
+        vm.call_instance(set2, "remove", "(Ljava/lang/Object;)Z", &[set2, yh])
+            .unwrap(),
         Outcome::ReturnInt(1)
     );
-    let it = expect_handle(vm.call_instance(set2, "iterator", "()Ljava/util/Iterator;", &[set2]).unwrap());
+    let it = expect_handle(
+        vm.call_instance(set2, "iterator", "()Ljava/util/Iterator;", &[set2])
+            .unwrap(),
+    );
     assert_eq!(iter_strings(&mut vm, it), vec!["x", "z"]);
 
     // HashSet (Collection) ctor shares the dedup-in-order init.
     let hs = vm.alloc_object("Ljava/util/HashSet;").unwrap();
-    vm.call_instance(hs, "<init>", "(Ljava/util/Collection;)V", &[hs, list]).unwrap();
+    vm.call_instance(hs, "<init>", "(Ljava/util/Collection;)V", &[hs, list])
+        .unwrap();
     assert_eq!(lhm_size(&mut vm, hs), 3);
 }
 fn mat_new(vm: &mut Vm) -> u32 {
@@ -3237,7 +4624,8 @@ fn mat_new(vm: &mut Vm) -> u32 {
 }
 fn mat_values(vm: &mut Vm, m: u32) -> [f32; 9] {
     let arr = vm.alloc_array("[F", 9).unwrap();
-    vm.call_instance(m, "getValues", "([F)V", &[m, arr]).unwrap();
+    vm.call_instance(m, "getValues", "([F)V", &[m, arr])
+        .unwrap();
     let mut out = [0.0f32; 9];
     for (i, o) in out.iter_mut().enumerate() {
         *o = f32::from_bits(vm.array_get_at(arr, i).unwrap() as u32);
@@ -3279,19 +4667,29 @@ fn assert_mat_close(got: &[f32; 9], want: &[f32; 9]) {
 }
 fn rectf_new(vm: &mut Vm, l: f32, t: f32, r: f32, b: f32) -> u32 {
     let rect = vm.alloc_object("Landroid/graphics/RectF;").unwrap();
-    vm.call_instance(rect, "<init>", "(FFFF)V", &[rect, l.to_bits(), t.to_bits(), r.to_bits(), b.to_bits()])
-        .unwrap();
+    vm.call_instance(
+        rect,
+        "<init>",
+        "(FFFF)V",
+        &[rect, l.to_bits(), t.to_bits(), r.to_bits(), b.to_bits()],
+    )
+    .unwrap();
     rect
 }
 fn rectf_vals(vm: &Vm, rect: u32) -> [f32; 4] {
     let obj = vm.object(rect).unwrap();
     let mut out = [0.0f32; 4];
     for (i, name) in ["left", "top", "right", "bottom"].iter().enumerate() {
-        let key = ("Landroid/graphics/RectF;".to_string(), name.to_string(), "F".to_string());
+        let key = (
+            "Landroid/graphics/RectF;".to_string(),
+            name.to_string(),
+            "F".to_string(),
+        );
         out[i] = f32::from_bits(obj.fields.get(&key).copied().unwrap_or(0));
     }
     out
 }
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn matrix_basics() {
     let (_dex, mut vm) = load();
@@ -3300,60 +4698,138 @@ fn matrix_basics() {
     // Identity default, setTranslate, reset, copy via set/equals.
     let m = mat_new(&mut vm);
     assert_eq!(mat_values(&mut vm, m), ident);
-    assert_eq!(mat_call(&mut vm, m, "isIdentity", "()Z", &[]), Outcome::ReturnInt(1));
-    mat_call(&mut vm, m, "setTranslate", "(FF)V", &[10.0f32.to_bits(), 20.0f32.to_bits()]);
+    assert_eq!(
+        mat_call(&mut vm, m, "isIdentity", "()Z", &[]),
+        Outcome::ReturnInt(1)
+    );
+    mat_call(
+        &mut vm,
+        m,
+        "setTranslate",
+        "(FF)V",
+        &[10.0f32.to_bits(), 20.0f32.to_bits()],
+    );
     assert_eq!(
         mat_values(&mut vm, m),
         [1.0, 0.0, 10.0, 0.0, 1.0, 20.0, 0.0, 0.0, 1.0]
     );
-    assert_eq!(mat_call(&mut vm, m, "isIdentity", "()Z", &[]), Outcome::ReturnInt(0));
+    assert_eq!(
+        mat_call(&mut vm, m, "isIdentity", "()Z", &[]),
+        Outcome::ReturnInt(0)
+    );
 
     // mapPoints through the in-place overload.
     let pts = farr(&mut vm, &[1.0, 2.0, -1.0, 0.5]);
-    vm.call_instance(m, "mapPoints", "([F)V", &[m, pts]).unwrap();
+    vm.call_instance(m, "mapPoints", "([F)V", &[m, pts])
+        .unwrap();
     assert_eq!(arr_f32s(&vm, pts, 4), vec![11.0, 22.0, 9.0, 20.5]);
 
     // Copy ctor + equals + set.
     let copy = vm.alloc_object("Landroid/graphics/Matrix;").unwrap();
-    vm.call_instance(copy, "<init>", "(Landroid/graphics/Matrix;)V", &[copy, m]).unwrap();
-    assert_eq!(mat_call(&mut vm, copy, "equals", "(Ljava/lang/Object;)Z", &[m]), Outcome::ReturnInt(1));
+    vm.call_instance(copy, "<init>", "(Landroid/graphics/Matrix;)V", &[copy, m])
+        .unwrap();
+    assert_eq!(
+        mat_call(&mut vm, copy, "equals", "(Ljava/lang/Object;)Z", &[m]),
+        Outcome::ReturnInt(1)
+    );
     assert_eq!(mat_values(&mut vm, copy), mat_values(&mut vm, m));
     mat_call(&mut vm, copy, "reset", "()V", &[]);
     assert_eq!(mat_values(&mut vm, copy), ident);
-    assert_eq!(mat_call(&mut vm, copy, "equals", "(Ljava/lang/Object;)Z", &[m]), Outcome::ReturnInt(0));
+    assert_eq!(
+        mat_call(&mut vm, copy, "equals", "(Ljava/lang/Object;)Z", &[m]),
+        Outcome::ReturnInt(0)
+    );
 
     // postTranslate appends after scale| preTranslate is pre-multiplied.
-    mat_call(&mut vm, m, "setScale", "(FF)V", &[2.0f32.to_bits(), 3.0f32.to_bits()]);
-    mat_call(&mut vm, m, "postTranslate", "(FF)Z", &[5.0f32.to_bits(), 7.0f32.to_bits()]);
+    mat_call(
+        &mut vm,
+        m,
+        "setScale",
+        "(FF)V",
+        &[2.0f32.to_bits(), 3.0f32.to_bits()],
+    );
+    mat_call(
+        &mut vm,
+        m,
+        "postTranslate",
+        "(FF)Z",
+        &[5.0f32.to_bits(), 7.0f32.to_bits()],
+    );
     assert_eq!(
         mat_values(&mut vm, m),
         [2.0, 0.0, 5.0, 0.0, 3.0, 7.0, 0.0, 0.0, 1.0]
     );
     mat_call(&mut vm, m, "reset", "()V", &[]);
-    mat_call(&mut vm, m, "setScale", "(FF)V", &[2.0f32.to_bits(), 3.0f32.to_bits()]);
-    mat_call(&mut vm, m, "preTranslate", "(FF)Z", &[5.0f32.to_bits(), 7.0f32.to_bits()]);
+    mat_call(
+        &mut vm,
+        m,
+        "setScale",
+        "(FF)V",
+        &[2.0f32.to_bits(), 3.0f32.to_bits()],
+    );
+    mat_call(
+        &mut vm,
+        m,
+        "preTranslate",
+        "(FF)Z",
+        &[5.0f32.to_bits(), 7.0f32.to_bits()],
+    );
     assert_eq!(
         mat_values(&mut vm, m),
         [2.0, 0.0, 10.0, 0.0, 3.0, 21.0, 0.0, 0.0, 1.0]
     );
 
     // setScale with pivot, setSinCos exact, setRotate approx, setSkew pivot.
-    mat_call(&mut vm, m, "setScale", "(FFFF)V", &[2.0f32.to_bits(), 4.0f32.to_bits(), 10.0f32.to_bits(), 10.0f32.to_bits()]);
+    mat_call(
+        &mut vm,
+        m,
+        "setScale",
+        "(FFFF)V",
+        &[
+            2.0f32.to_bits(),
+            4.0f32.to_bits(),
+            10.0f32.to_bits(),
+            10.0f32.to_bits(),
+        ],
+    );
     assert_eq!(
         mat_values(&mut vm, m),
         [2.0, 0.0, -10.0, 0.0, 4.0, -30.0, 0.0, 0.0, 1.0]
     );
-    mat_call(&mut vm, m, "setSinCos", "(FF)V", &[0.6f32.to_bits(), 0.8f32.to_bits()]);
+    mat_call(
+        &mut vm,
+        m,
+        "setSinCos",
+        "(FF)V",
+        &[0.6f32.to_bits(), 0.8f32.to_bits()],
+    );
     assert_eq!(
         mat_values(&mut vm, m),
         [0.8f32, -0.6f32, 0.0, 0.6f32, 0.8f32, 0.0, 0.0, 0.0, 1.0]
     );
-    mat_call(&mut vm, m, "setRotate", "(FFF)V", &[90.0f32.to_bits(), 10.0f32.to_bits(), 0.0f32.to_bits()]);
+    mat_call(
+        &mut vm,
+        m,
+        "setRotate",
+        "(FFF)V",
+        &[90.0f32.to_bits(), 10.0f32.to_bits(), 0.0f32.to_bits()],
+    );
     assert_mat_close(
         &mat_values(&mut vm, m),
         &[0.0, -1.0, 10.0, 1.0, 0.0, -10.0, 0.0, 0.0, 1.0],
     );
-    mat_call(&mut vm, m, "setSkew", "(FFFF)V", &[0.5f32.to_bits(), (-0.25f32).to_bits(), 4.0f32.to_bits(), 8.0f32.to_bits()]);
+    mat_call(
+        &mut vm,
+        m,
+        "setSkew",
+        "(FFFF)V",
+        &[
+            0.5f32.to_bits(),
+            (-0.25f32).to_bits(),
+            4.0f32.to_bits(),
+            8.0f32.to_bits(),
+        ],
+    );
     assert_eq!(
         mat_values(&mut vm, m),
         [1.0, 0.5, -4.0, -0.25, 1.0, 1.0, 0.0, 0.0, 1.0]
@@ -3361,43 +4837,99 @@ fn matrix_basics() {
 
     // setConcat / postConcat / preConcat ordering.
     let a = mat_new(&mut vm);
-    mat_call(&mut vm, a, "setTranslate", "(FF)V", &[10.0f32.to_bits(), 0.0f32.to_bits()]);
+    mat_call(
+        &mut vm,
+        a,
+        "setTranslate",
+        "(FF)V",
+        &[10.0f32.to_bits(), 0.0f32.to_bits()],
+    );
     let b = mat_new(&mut vm);
-    mat_call(&mut vm, b, "setScale", "(FF)V", &[2.0f32.to_bits(), 2.0f32.to_bits()]);
-    mat_call(&mut vm, m, "setConcat", "(Landroid/graphics/Matrix;Landroid/graphics/Matrix;)Z", &[a, b]);
+    mat_call(
+        &mut vm,
+        b,
+        "setScale",
+        "(FF)V",
+        &[2.0f32.to_bits(), 2.0f32.to_bits()],
+    );
+    mat_call(
+        &mut vm,
+        m,
+        "setConcat",
+        "(Landroid/graphics/Matrix;Landroid/graphics/Matrix;)Z",
+        &[a, b],
+    );
     assert_eq!(
         mat_values(&mut vm, m),
         [2.0, 0.0, 10.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0]
     );
     // postConcat(other): m = other * m  (scale after translate)
-    mat_call(&mut vm, m, "postConcat", "(Landroid/graphics/Matrix;)Z", &[b]);
+    mat_call(
+        &mut vm,
+        m,
+        "postConcat",
+        "(Landroid/graphics/Matrix;)Z",
+        &[b],
+    );
     assert_eq!(
         mat_values(&mut vm, m),
         [4.0, 0.0, 20.0, 0.0, 4.0, 0.0, 0.0, 0.0, 1.0]
     );
     // preConcat(other): m = m * other
-    mat_call(&mut vm, m, "setConcat", "(Landroid/graphics/Matrix;Landroid/graphics/Matrix;)Z", &[a, a]);
-    mat_call(&mut vm, m, "preConcat", "(Landroid/graphics/Matrix;)Z", &[b]);
+    mat_call(
+        &mut vm,
+        m,
+        "setConcat",
+        "(Landroid/graphics/Matrix;Landroid/graphics/Matrix;)Z",
+        &[a, a],
+    );
+    mat_call(
+        &mut vm,
+        m,
+        "preConcat",
+        "(Landroid/graphics/Matrix;)Z",
+        &[b],
+    );
     assert_eq!(
         mat_values(&mut vm, m),
         [2.0, 0.0, 20.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0]
     );
 
     // invert round-trip and singular failure (target unchanged).
-    mat_call(&mut vm, m, "setScale", "(FF)V", &[2.0f32.to_bits(), 4.0f32.to_bits()]);
-    mat_call(&mut vm, m, "postTranslate", "(FF)Z", &[10.0f32.to_bits(), 20.0f32.to_bits()]);
+    mat_call(
+        &mut vm,
+        m,
+        "setScale",
+        "(FF)V",
+        &[2.0f32.to_bits(), 4.0f32.to_bits()],
+    );
+    mat_call(
+        &mut vm,
+        m,
+        "postTranslate",
+        "(FF)Z",
+        &[10.0f32.to_bits(), 20.0f32.to_bits()],
+    );
     let inv = mat_new(&mut vm);
     assert_eq!(
         mat_call(&mut vm, m, "invert", "(Landroid/graphics/Matrix;)Z", &[inv]),
         Outcome::ReturnInt(1)
     );
     let pts = farr(&mut vm, &[1.0, 1.0]);
-    vm.call_instance(m, "mapPoints", "([F)V", &[m, pts]).unwrap();
+    vm.call_instance(m, "mapPoints", "([F)V", &[m, pts])
+        .unwrap();
     assert_eq!(arr_f32s(&vm, pts, 2), vec![12.0, 24.0]);
-    vm.call_instance(inv, "mapPoints", "([F)V", &[inv, pts]).unwrap();
+    vm.call_instance(inv, "mapPoints", "([F)V", &[inv, pts])
+        .unwrap();
     assert_eq!(arr_f32s(&vm, pts, 2), vec![1.0, 1.0]);
 
-    mat_call(&mut vm, m, "setScale", "(FF)V", &[0.0f32.to_bits(), 1.0f32.to_bits()]);
+    mat_call(
+        &mut vm,
+        m,
+        "setScale",
+        "(FF)V",
+        &[0.0f32.to_bits(), 1.0f32.to_bits()],
+    );
     let keep = mat_values(&mut vm, inv);
     assert_eq!(
         mat_call(&mut vm, m, "invert", "(Landroid/graphics/Matrix;)Z", &[inv]),
@@ -3406,12 +4938,27 @@ fn matrix_basics() {
     assert_eq!(mat_values(&mut vm, inv), keep);
 
     // rectStaysRect / mapRect / mapRadius.
-    mat_call(&mut vm, m, "setScale", "(FF)V", &[2.0f32.to_bits(), 3.0f32.to_bits()]);
-    assert_eq!(mat_call(&mut vm, m, "rectStaysRect", "()Z", &[]), Outcome::ReturnInt(1));
+    mat_call(
+        &mut vm,
+        m,
+        "setScale",
+        "(FF)V",
+        &[2.0f32.to_bits(), 3.0f32.to_bits()],
+    );
+    assert_eq!(
+        mat_call(&mut vm, m, "rectStaysRect", "()Z", &[]),
+        Outcome::ReturnInt(1)
+    );
     let src = rectf_new(&mut vm, 1.0, 1.0, 2.0, 2.0);
     let dst = rectf_new(&mut vm, 0.0, 0.0, 0.0, 0.0);
     assert_eq!(
-        mat_call(&mut vm, m, "mapRect", "(Landroid/graphics/RectF;Landroid/graphics/RectF;)Z", &[dst, src]),
+        mat_call(
+            &mut vm,
+            m,
+            "mapRect",
+            "(Landroid/graphics/RectF;Landroid/graphics/RectF;)Z",
+            &[dst, src]
+        ),
         Outcome::ReturnInt(1)
     );
     assert_eq!(rectf_vals(&vm, dst), [2.0, 3.0, 4.0, 6.0]);
@@ -3419,18 +4966,39 @@ fn matrix_basics() {
         mat_call(&mut vm, m, "mapRadius", "(F)F", &[10.0f32.to_bits()]),
         Outcome::ReturnInt(30.0f32.to_bits() as i32)
     );
-    mat_call(&mut vm, m, "setSkew", "(FF)V", &[0.5f32.to_bits(), 0.0f32.to_bits()]);
-    assert_eq!(mat_call(&mut vm, m, "rectStaysRect", "()Z", &[]), Outcome::ReturnInt(0));
+    mat_call(
+        &mut vm,
+        m,
+        "setSkew",
+        "(FF)V",
+        &[0.5f32.to_bits(), 0.0f32.to_bits()],
+    );
+    assert_eq!(
+        mat_call(&mut vm, m, "rectStaysRect", "()Z", &[]),
+        Outcome::ReturnInt(0)
+    );
     mat_call(&mut vm, m, "setRotate", "(F)V", &[45.0f32.to_bits()]);
     let src = rectf_new(&mut vm, 0.0, 0.0, 10.0, 10.0);
     let dst = rectf_new(&mut vm, 0.0, 0.0, 0.0, 0.0);
     assert_eq!(
-        mat_call(&mut vm, m, "mapRect", "(Landroid/graphics/RectF;Landroid/graphics/RectF;)Z", &[dst, src]),
+        mat_call(
+            &mut vm,
+            m,
+            "mapRect",
+            "(Landroid/graphics/RectF;Landroid/graphics/RectF;)Z",
+            &[dst, src]
+        ),
         Outcome::ReturnInt(0)
     );
     let d = rectf_vals(&vm, dst);
     let s = 10.0f32 / std::f32::consts::SQRT_2;
-    assert!((d[0] + s).abs() < 1e-3 && d[1].abs() < 1e-3 && (d[2] - s).abs() < 1e-3 && (d[3] - 2.0 * s).abs() < 1e-3, "{d:?}");
+    assert!(
+        (d[0] + s).abs() < 1e-3
+            && d[1].abs() < 1e-3
+            && (d[2] - s).abs() < 1e-3
+            && (d[3] - 2.0 * s).abs() < 1e-3,
+        "{d:?}"
+    );
 
     // setRectToRect FILL and CENTER (ScaleToFit resolved via values()).
     let all = match vm
@@ -3480,7 +5048,13 @@ fn matrix_basics() {
     let src_pts = farr(&mut vm, &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0]);
     let dst_pts = farr(&mut vm, &[10.0, 20.0, 12.0, 20.0, 10.0, 23.0]);
     assert_eq!(
-        mat_call(&mut vm, m, "setPolyToPoly", "([FI[FII)Z", &[src_pts, 0, dst_pts, 0, 3]),
+        mat_call(
+            &mut vm,
+            m,
+            "setPolyToPoly",
+            "([FI[FII)Z",
+            &[src_pts, 0, dst_pts, 0, 3]
+        ),
         Outcome::ReturnInt(1)
     );
     assert_eq!(
@@ -3491,14 +5065,24 @@ fn matrix_basics() {
     let src_pts = farr(&mut vm, &[0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0]);
     let dst_pts = farr(&mut vm, &[0.0, 0.0, 2.0, 0.0, 3.0, 1.0, 0.0, 1.0]);
     assert_eq!(
-        mat_call(&mut vm, m, "setPolyToPoly", "([FI[FII)Z", &[src_pts, 0, dst_pts, 0, 4]),
+        mat_call(
+            &mut vm,
+            m,
+            "setPolyToPoly",
+            "([FI[FII)Z",
+            &[src_pts, 0, dst_pts, 0, 4]
+        ),
         Outcome::ReturnInt(1)
     );
     let probe = farr(&mut vm, &[0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0]);
     let mapped = farr(&mut vm, &[0.0; 8]);
-    vm.call_instance(m, "mapPoints", "([FI[FII)V", &[m, mapped, 0, probe, 0, 4]).unwrap();
+    vm.call_instance(m, "mapPoints", "([FI[FII)V", &[m, mapped, 0, probe, 0, 4])
+        .unwrap();
     let got = arr_f32s(&vm, mapped, 8);
-    for (g, w) in got.iter().zip([0.0f32, 0.0, 2.0, 0.0, 3.0, 1.0, 0.0, 1.0].iter()) {
+    for (g, w) in got
+        .iter()
+        .zip([0.0f32, 0.0, 2.0, 0.0, 3.0, 1.0, 0.0, 1.0].iter())
+    {
         assert!((g - w).abs() < 1e-4, "got {got:?}");
     }
     // 5 points: the Java wrapper throws IllegalArgumentException
@@ -3507,8 +5091,11 @@ fn matrix_basics() {
     let five = farr(&mut vm, &[0.0; 10]);
     match vm.call_instance(m, "setPolyToPoly", "([FI[FII)Z", &[m, five, 0, five, 0, 5]) {
         Err(VmError::UncaughtException(ex)) => {
-            assert_eq!(vm.object_class(ex), Some("Ljava/lang/IllegalArgumentException;"));
-  }
+            assert_eq!(
+                vm.object_class(ex),
+                Some("Ljava/lang/IllegalArgumentException;")
+            );
+        }
         other => panic!("expected IllegalArgumentException, got {other:?}"),
     }
     assert_eq!(mat_values(&mut vm, m), before);
@@ -3516,7 +5103,13 @@ fn matrix_basics() {
     let src_pts = farr(&mut vm, &[0.0, 0.0, 1.0, 0.0, 2.0, 0.0]);
     let dst_pts = farr(&mut vm, &[0.0, 0.0, 1.0, 1.0, 2.0, 2.0]);
     assert_eq!(
-        mat_call(&mut vm, m, "setPolyToPoly", "([FI[FII)Z", &[src_pts, 0, dst_pts, 0, 3]),
+        mat_call(
+            &mut vm,
+            m,
+            "setPolyToPoly",
+            "([FI[FII)Z",
+            &[src_pts, 0, dst_pts, 0, 3]
+        ),
         Outcome::ReturnInt(0)
     );
     assert_eq!(mat_values(&mut vm, m), before);
@@ -3540,7 +5133,12 @@ fn idhm_new(vm: &mut Vm, sig: &str, extra: &[u32]) -> u32 {
 
 fn idhm_put_h(vm: &mut Vm, m: u32, k: u32, v: u32) -> u32 {
     match vm
-        .call_instance(m, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", &[m, k, v])
+        .call_instance(
+            m,
+            "put",
+            "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+            &[m, k, v],
+        )
         .unwrap()
     {
         Outcome::ReturnObject(old) => old,
@@ -3549,7 +5147,10 @@ fn idhm_put_h(vm: &mut Vm, m: u32, k: u32, v: u32) -> u32 {
 }
 
 fn idhm_get_h(vm: &mut Vm, m: u32, k: u32) -> u32 {
-    match vm.call_instance(m, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", &[m, k]).unwrap() {
+    match vm
+        .call_instance(m, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", &[m, k])
+        .unwrap()
+    {
         Outcome::ReturnObject(h) => h,
         other => panic!("get: {other:?}"),
     }
@@ -3572,6 +5173,7 @@ fn idhm_size(vm: &mut Vm, m: u32) -> i32 {
     }
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn identityhashmap_basics() {
     let (_dex, mut vm) = load();
@@ -3619,7 +5221,12 @@ fn identityhashmap_basics() {
     // remove by identity.
     assert_eq!(idhm_put_h(&mut vm, m, k1, va), 0);
     let removed = match vm
-        .call_instance(m, "remove", "(Ljava/lang/Object;)Ljava/lang/Object;", &[m, k1])
+        .call_instance(
+            m,
+            "remove",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+            &[m, k1],
+        )
         .unwrap()
     {
         Outcome::ReturnObject(h) => h,
@@ -3629,7 +5236,12 @@ fn identityhashmap_basics() {
     assert_eq!(idhm_bool(&mut vm, m, "containsKey", k1), 0);
     assert_eq!(idhm_bool(&mut vm, m, "containsKey", k2), 1);
     let removed = match vm
-        .call_instance(m, "remove", "(Ljava/lang/Object;)Ljava/lang/Object;", &[m, k1])
+        .call_instance(
+            m,
+            "remove",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+            &[m, k1],
+        )
         .unwrap()
     {
         Outcome::ReturnObject(h) => h,
@@ -3639,21 +5251,39 @@ fn identityhashmap_basics() {
 
     // Views: keySet/values contains is identity-based; entrySet iterates
     // snapshot entries whose keys are the identical handles.
-    let ks = expect_handle(vm.call_instance(m, "keySet", "()Ljava/util/Set;", &[m]).unwrap());
+    let ks = expect_handle(
+        vm.call_instance(m, "keySet", "()Ljava/util/Set;", &[m])
+            .unwrap(),
+    );
     assert_eq!(idhm_bool(&mut vm, ks, "contains", k2), 1);
     let fresh = vm.alloc_string("k");
     assert_eq!(idhm_bool(&mut vm, ks, "contains", fresh), 0);
-    let vs = expect_handle(vm.call_instance(m, "values", "()Ljava/util/Collection;", &[m]).unwrap());
+    let vs = expect_handle(
+        vm.call_instance(m, "values", "()Ljava/util/Collection;", &[m])
+            .unwrap(),
+    );
     assert_eq!(idhm_bool(&mut vm, vs, "contains", v_two), 1);
     assert_eq!(idhm_bool(&mut vm, vs, "contains", vb), 0);
 
-    let es = expect_handle(vm.call_instance(m, "entrySet", "()Ljava/util/Set;", &[m]).unwrap());
-    let it = expect_handle(vm.call_instance(es, "iterator", "()Ljava/util/Iterator;", &[es]).unwrap());
-    let entry = match vm.call_instance(it, "next", "()Ljava/lang/Object;", &[it]).unwrap() {
+    let es = expect_handle(
+        vm.call_instance(m, "entrySet", "()Ljava/util/Set;", &[m])
+            .unwrap(),
+    );
+    let it = expect_handle(
+        vm.call_instance(es, "iterator", "()Ljava/util/Iterator;", &[es])
+            .unwrap(),
+    );
+    let entry = match vm
+        .call_instance(it, "next", "()Ljava/lang/Object;", &[it])
+        .unwrap()
+    {
         Outcome::ReturnObject(h) => h,
         other => panic!("next: {other:?}"),
     };
-    let ekey = match vm.call_instance(entry, "getKey", "()Ljava/lang/Object;", &[entry]).unwrap() {
+    let ekey = match vm
+        .call_instance(entry, "getKey", "()Ljava/lang/Object;", &[entry])
+        .unwrap()
+    {
         Outcome::ReturnObject(h) => h,
         other => panic!("getKey: {other:?}"),
     };
@@ -3671,16 +5301,19 @@ fn identityhashmap_basics() {
     // Ctors: negative capacity -> IAE; (Map) copies by identity; nulls -> NPE.
     let raw = vm.alloc_object("Ljava/util/IdentityHashMap;").unwrap();
     assert!(matches!(
-        vm.call_instance(raw, "<init>", "(I)V", &[raw, u32::MAX]).unwrap_err(),
+        vm.call_instance(raw, "<init>", "(I)V", &[raw, u32::MAX])
+            .unwrap_err(),
         VmError::IllegalArgument(_)
     ));
     let raw = vm.alloc_object("Ljava/util/IdentityHashMap;").unwrap();
     assert!(matches!(
-        vm.call_instance(raw, "<init>", "(Ljava/util/Map;)V", &[raw, 0]).unwrap_err(),
+        vm.call_instance(raw, "<init>", "(Ljava/util/Map;)V", &[raw, 0])
+            .unwrap_err(),
         VmError::NullPointer { .. }
     ));
     assert!(matches!(
-        vm.call_instance(m, "putAll", "(Ljava/util/Map;)V", &[m, 0]).unwrap_err(),
+        vm.call_instance(m, "putAll", "(Ljava/util/Map;)V", &[m, 0])
+            .unwrap_err(),
         VmError::NullPointer { .. }
     ));
 
@@ -3697,7 +5330,8 @@ fn identityhashmap_basics() {
 
     // putAll from a HashMap.
     let target = idhm_new(&mut vm, "()V", &[]);
-    vm.call_instance(target, "putAll", "(Ljava/util/Map;)V", &[target, hm]).unwrap();
+    vm.call_instance(target, "putAll", "(Ljava/util/Map;)V", &[target, hm])
+        .unwrap();
     assert_eq!(idhm_get_h(&mut vm, target, hk), hv);
     assert_eq!(idhm_size(&mut vm, target), 1);
 }
@@ -3726,8 +5360,13 @@ fn path_call(vm: &mut Vm, p: u32, name: &str, sig: &str, extra: &[u32]) -> Outco
 
 fn path_bounds(vm: &mut Vm, p: u32) -> [f32; 4] {
     let rect = rectf_new(vm, 0.0, 0.0, 0.0, 0.0);
-    vm.call_instance(p, "computeBounds", "(Landroid/graphics/RectF;Z)V", &[p, rect, 0])
-        .unwrap();
+    vm.call_instance(
+        p,
+        "computeBounds",
+        "(Landroid/graphics/RectF;Z)V",
+        &[p, rect, 0],
+    )
+    .unwrap();
     rectf_vals(vm, rect)
 }
 
@@ -3742,11 +5381,14 @@ fn assert_bounds_close(got: [f32; 4], want: [f32; 4]) {
     }
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn path_basics() {
     let (_dex, mut vm) = load();
     // alloc runs <clinit> so the enum constants exist for get_static.
-    let _ = vm.alloc_object("Landroid/graphics/Path$Direction;").unwrap();
+    let _ = vm
+        .alloc_object("Landroid/graphics/Path$Direction;")
+        .unwrap();
     let cw = vm.get_static(
         "Landroid/graphics/Path$Direction;",
         "CW",
@@ -3796,7 +5438,13 @@ fn path_basics() {
     // Bounds are over control points too (fast bounds, not exact curve bounds).
     let p = path_new(&mut vm);
     path_call(&mut vm, p, "moveTo", "(FF)V", &[fb(0.0), fb(0.0)]);
-    path_call(&mut vm, p, "quadTo", "(FFFF)V", &[fb(10.0), fb(20.0), fb(5.0), fb(5.0)]);
+    path_call(
+        &mut vm,
+        p,
+        "quadTo",
+        "(FFFF)V",
+        &[fb(10.0), fb(20.0), fb(5.0), fb(5.0)],
+    );
     assert_eq!(path_bounds(&mut vm, p), [0.0, 0.0, 10.0, 20.0]);
     let p = path_new(&mut vm);
     path_call(&mut vm, p, "moveTo", "(FF)V", &[fb(0.0), fb(0.0)]);
@@ -3918,10 +5566,22 @@ fn path_basics() {
     path_call(&mut vm, src, "moveTo", "(FF)V", &[fb(1.0), fb(1.0)]);
     path_call(&mut vm, src, "lineTo", "(FF)V", &[fb(4.0), fb(5.0)]);
     let dst = path_new(&mut vm);
-    path_call(&mut vm, dst, "addPath", "(Landroid/graphics/Path;FF)V", &[src, fb(10.0), fb(20.0)]);
+    path_call(
+        &mut vm,
+        dst,
+        "addPath",
+        "(Landroid/graphics/Path;FF)V",
+        &[src, fb(10.0), fb(20.0)],
+    );
     assert_eq!(path_bounds(&mut vm, dst), [11.0, 21.0, 14.0, 25.0]);
     let dst = path_new(&mut vm);
-    path_call(&mut vm, dst, "addPath", "(Landroid/graphics/Path;)V", &[src]);
+    path_call(
+        &mut vm,
+        dst,
+        "addPath",
+        "(Landroid/graphics/Path;)V",
+        &[src],
+    );
     assert_eq!(path_bounds(&mut vm, dst), [1.0, 1.0, 4.0, 5.0]);
     let m = mat_new(&mut vm);
     mat_call(&mut vm, m, "setTranslate", "(FF)V", &[fb(100.0), fb(0.0)]);
@@ -3938,31 +5598,67 @@ fn path_basics() {
     let p = path_new(&mut vm);
     path_call(&mut vm, p, "moveTo", "(FF)V", &[fb(0.0), fb(0.0)]);
     path_call(&mut vm, p, "lineTo", "(FF)V", &[fb(10.0), fb(10.0)]);
-    path_call(&mut vm, p, "offset", "(FFLandroid/graphics/Path;)V", &[fb(1.0), fb(1.0), 0]);
+    path_call(
+        &mut vm,
+        p,
+        "offset",
+        "(FFLandroid/graphics/Path;)V",
+        &[fb(1.0), fb(1.0), 0],
+    );
     assert_eq!(path_bounds(&mut vm, p), [1.0, 1.0, 11.0, 11.0]);
     let dst = path_new(&mut vm);
-    path_call(&mut vm, p, "offset", "(FFLandroid/graphics/Path;)V", &[fb(3.0), fb(-2.0), dst]);
+    path_call(
+        &mut vm,
+        p,
+        "offset",
+        "(FFLandroid/graphics/Path;)V",
+        &[fb(3.0), fb(-2.0), dst],
+    );
     assert_eq!(path_bounds(&mut vm, dst), [4.0, -1.0, 14.0, 9.0]);
     assert_eq!(path_bounds(&mut vm, p), [1.0, 1.0, 11.0, 11.0]);
 
     // transform affine in place, into dst, and with null dst; perspective subdivides.
     let m = mat_new(&mut vm);
     mat_call(&mut vm, m, "setScale", "(FF)V", &[fb(2.0), fb(3.0)]);
-    path_call(&mut vm, p, "transform", "(Landroid/graphics/Matrix;Landroid/graphics/Path;)V", &[m, 0]);
+    path_call(
+        &mut vm,
+        p,
+        "transform",
+        "(Landroid/graphics/Matrix;Landroid/graphics/Path;)V",
+        &[m, 0],
+    );
     assert_eq!(path_bounds(&mut vm, p), [2.0, 3.0, 22.0, 33.0]);
     let dst = path_new(&mut vm);
     mat_call(&mut vm, m, "setTranslate", "(FF)V", &[fb(-2.0), fb(-3.0)]);
-    path_call(&mut vm, p, "transform", "(Landroid/graphics/Matrix;Landroid/graphics/Path;)V", &[m, dst]);
+    path_call(
+        &mut vm,
+        p,
+        "transform",
+        "(Landroid/graphics/Matrix;Landroid/graphics/Path;)V",
+        &[m, dst],
+    );
     assert_eq!(path_bounds(&mut vm, dst), [0.0, 0.0, 20.0, 30.0]);
 
     let p = path_new(&mut vm);
     path_call(&mut vm, p, "moveTo", "(FF)V", &[fb(0.0), fb(0.0)]);
     path_call(&mut vm, p, "lineTo", "(FF)V", &[fb(10.0), fb(0.0)]);
-    path_call(&mut vm, p, "quadTo", "(FFFF)V", &[fb(10.0), fb(10.0), fb(0.0), fb(10.0)]);
+    path_call(
+        &mut vm,
+        p,
+        "quadTo",
+        "(FFFF)V",
+        &[fb(10.0), fb(10.0), fb(0.0), fb(10.0)],
+    );
     let mp = mat_new(&mut vm);
     let vals = farr(&mut vm, &[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.1, 0.0, 1.0]);
     mat_call(&mut vm, mp, "setValues", "([F)V", &[vals]);
-    path_call(&mut vm, p, "transform", "(Landroid/graphics/Matrix;)V", &[mp]);
+    path_call(
+        &mut vm,
+        p,
+        "transform",
+        "(Landroid/graphics/Matrix;)V",
+        &[mp],
+    );
     assert_bounds_close(path_bounds(&mut vm, p), [0.0, 0.0, 5.0, 10.0]);
 
     // setLastPoint replaces the last point; on an empty path it moves.
@@ -3987,7 +5683,13 @@ fn path_basics() {
     );
     let p = path_new(&mut vm);
     assert_eq!(
-        path_call(&mut vm, p, "getFillType", "()Landroid/graphics/Path$FillType;", &[]),
+        path_call(
+            &mut vm,
+            p,
+            "getFillType",
+            "()Landroid/graphics/Path$FillType;",
+            &[]
+        ),
         Outcome::ReturnObject(winding)
     );
     path_call(
@@ -3998,7 +5700,13 @@ fn path_basics() {
         &[even_odd],
     );
     assert_eq!(
-        path_call(&mut vm, p, "getFillType", "()Landroid/graphics/Path$FillType;", &[]),
+        path_call(
+            &mut vm,
+            p,
+            "getFillType",
+            "()Landroid/graphics/Path$FillType;",
+            &[]
+        ),
         Outcome::ReturnObject(even_odd)
     );
     path_call(&mut vm, p, "moveTo", "(FF)V", &[fb(1.0), fb(1.0)]);
@@ -4006,7 +5714,13 @@ fn path_basics() {
     path_call(&mut vm, p, "reset", "()V", &[]);
     empty(&mut vm, p);
     assert_eq!(
-        path_call(&mut vm, p, "getFillType", "()Landroid/graphics/Path$FillType;", &[]),
+        path_call(
+            &mut vm,
+            p,
+            "getFillType",
+            "()Landroid/graphics/Path$FillType;",
+            &[]
+        ),
         Outcome::ReturnObject(even_odd)
     );
 
@@ -4026,7 +5740,13 @@ fn path_basics() {
         .unwrap();
     assert_eq!(path_bounds(&mut vm, copy), [1.0, 2.0, 8.0, 9.0]);
     assert_eq!(
-        path_call(&mut vm, copy, "getFillType", "()Landroid/graphics/Path$FillType;", &[]),
+        path_call(
+            &mut vm,
+            copy,
+            "getFillType",
+            "()Landroid/graphics/Path$FillType;",
+            &[]
+        ),
         Outcome::ReturnObject(even_odd)
     );
     let dst = path_new(&mut vm);
@@ -4053,7 +5773,11 @@ fn rect_vals(vm: &Vm, rect: u32) -> [i32; 4] {
     let obj = vm.object(rect).unwrap();
     let mut out = [0i32; 4];
     for (i, name) in ["left", "top", "right", "bottom"].iter().enumerate() {
-        let key = ("Landroid/graphics/Rect;".to_string(), name.to_string(), "I".to_string());
+        let key = (
+            "Landroid/graphics/Rect;".to_string(),
+            name.to_string(),
+            "I".to_string(),
+        );
         out[i] = obj.fields.get(&key).copied().unwrap_or(0) as i32;
     }
     out
@@ -4096,12 +5820,17 @@ fn region_contains(vm: &mut Vm, r: u32, x: i32, y: i32) -> bool {
     region_call(vm, r, "contains", "(II)Z", &[x as u32, y as u32]) == Outcome::ReturnInt(1)
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn region_basics() {
     let (_dex, mut vm) = load();
     let _ = vm.alloc_object("Landroid/graphics/Region$Op;").unwrap();
     let op_of = |vm: &Vm, name: &str| {
-        vm.get_static("Landroid/graphics/Region$Op;", name, "Landroid/graphics/Region$Op;")
+        vm.get_static(
+            "Landroid/graphics/Region$Op;",
+            name,
+            "Landroid/graphics/Region$Op;",
+        )
     };
     let (diff, inter, union, xor, rev_diff, replace) = (
         op_of(&vm, "DIFFERENCE"),
@@ -4114,20 +5843,38 @@ fn region_basics() {
 
     // Empty state and bounds.
     let r = region_new(&mut vm);
-    assert_eq!(region_call(&mut vm, r, "isEmpty", "()Z", &[]), Outcome::ReturnInt(1));
-    assert_eq!(region_call(&mut vm, r, "isRect", "()Z", &[]), Outcome::ReturnInt(0));
-    assert_eq!(region_call(&mut vm, r, "isComplex", "()Z", &[]), Outcome::ReturnInt(0));
+    assert_eq!(
+        region_call(&mut vm, r, "isEmpty", "()Z", &[]),
+        Outcome::ReturnInt(1)
+    );
+    assert_eq!(
+        region_call(&mut vm, r, "isRect", "()Z", &[]),
+        Outcome::ReturnInt(0)
+    );
+    assert_eq!(
+        region_call(&mut vm, r, "isComplex", "()Z", &[]),
+        Outcome::ReturnInt(0)
+    );
     assert_eq!(region_bounds(&mut vm, r), [0, 0, 0, 0]);
     let probe = rect_new(&mut vm, 9, 9, 9, 9);
     assert_eq!(
-        region_call(&mut vm, r, "getBounds", "(Landroid/graphics/Rect;)Z", &[probe]),
+        region_call(
+            &mut vm,
+            r,
+            "getBounds",
+            "(Landroid/graphics/Rect;)Z",
+            &[probe]
+        ),
         Outcome::ReturnInt(0)
     );
     assert_eq!(rect_vals(&vm, probe), [0, 0, 0, 0]);
 
     // Rect ctor + contains (right/bottom exclusive).
     let r = region_rect(&mut vm, 1, 2, 11, 12);
-    assert_eq!(region_call(&mut vm, r, "isRect", "()Z", &[]), Outcome::ReturnInt(1));
+    assert_eq!(
+        region_call(&mut vm, r, "isRect", "()Z", &[]),
+        Outcome::ReturnInt(1)
+    );
     assert_eq!(region_bounds(&mut vm, r), [1, 2, 11, 12]);
     assert!(region_contains(&mut vm, r, 1, 2));
     assert!(region_contains(&mut vm, r, 10, 11));
@@ -4136,16 +5883,23 @@ fn region_basics() {
 
     // (IIII) ctor, degenerate set, setEmpty.
     let r = vm.alloc_object("Landroid/graphics/Region;").unwrap();
-    vm.call_instance(r, "<init>", "(IIII)V", &[r, 0, 0, 10, 10]).unwrap();
+    vm.call_instance(r, "<init>", "(IIII)V", &[r, 0, 0, 10, 10])
+        .unwrap();
     assert_eq!(region_bounds(&mut vm, r), [0, 0, 10, 10]);
     assert_eq!(
         region_call(&mut vm, r, "set", "(IIII)Z", &[5, 5, 5, 9]),
         Outcome::ReturnInt(0)
     );
-    assert_eq!(region_call(&mut vm, r, "isEmpty", "()Z", &[]), Outcome::ReturnInt(1));
+    assert_eq!(
+        region_call(&mut vm, r, "isEmpty", "()Z", &[]),
+        Outcome::ReturnInt(1)
+    );
     region_call(&mut vm, r, "set", "(IIII)Z", &[0, 0, 4, 4]);
     region_call(&mut vm, r, "setEmpty", "()V", &[]);
-    assert_eq!(region_call(&mut vm, r, "isEmpty", "()Z", &[]), Outcome::ReturnInt(1));
+    assert_eq!(
+        region_call(&mut vm, r, "isEmpty", "()Z", &[]),
+        Outcome::ReturnInt(1)
+    );
 
     // Copy ctor + set(Region) + equals.
     let src = region_rect(&mut vm, 0, 0, 10, 10);
@@ -4184,7 +5938,10 @@ fn region_basics() {
         Outcome::ReturnInt(1)
     );
     assert_eq!(region_bounds(&mut vm, r), [0, 0, 15, 15]);
-    assert_eq!(region_call(&mut vm, r, "isComplex", "()Z", &[]), Outcome::ReturnInt(1));
+    assert_eq!(
+        region_call(&mut vm, r, "isComplex", "()Z", &[]),
+        Outcome::ReturnInt(1)
+    );
     assert!(region_contains(&mut vm, r, 12, 12));
     assert!(region_contains(&mut vm, r, 7, 7));
     assert!(!region_contains(&mut vm, r, 12, 2));
@@ -4206,7 +5963,10 @@ fn region_basics() {
         Outcome::ReturnInt(1)
     );
     assert_eq!(region_bounds(&mut vm, dst), [7, 5, 15, 15]);
-    assert_eq!(region_call(&mut vm, dst, "isRect", "()Z", &[]), Outcome::ReturnInt(1));
+    assert_eq!(
+        region_call(&mut vm, dst, "isRect", "()Z", &[]),
+        Outcome::ReturnInt(1)
+    );
     let _ = a;
 
     // DIFFERENCE punches a hole.
@@ -4269,38 +6029,77 @@ fn region_basics() {
         &[other, union],
     );
     assert_eq!(region_bounds(&mut vm, r), [0, 0, 10, 5]);
-    assert_eq!(region_call(&mut vm, r, "isRect", "()Z", &[]), Outcome::ReturnInt(1));
+    assert_eq!(
+        region_call(&mut vm, r, "isRect", "()Z", &[]),
+        Outcome::ReturnInt(1)
+    );
 
     // quickContains only guaranteed for single-rect regions; quickReject by bounds.
     let r = region_rect(&mut vm, 0, 0, 10, 10);
     let inner = rect_new(&mut vm, 2, 2, 8, 8);
     let outer = rect_new(&mut vm, 0, 0, 20, 20);
     assert_eq!(
-        region_call(&mut vm, r, "quickContains", "(Landroid/graphics/Rect;)Z", &[inner]),
+        region_call(
+            &mut vm,
+            r,
+            "quickContains",
+            "(Landroid/graphics/Rect;)Z",
+            &[inner]
+        ),
         Outcome::ReturnInt(1)
     );
     assert_eq!(
-        region_call(&mut vm, r, "quickContains", "(Landroid/graphics/Rect;)Z", &[outer]),
+        region_call(
+            &mut vm,
+            r,
+            "quickContains",
+            "(Landroid/graphics/Rect;)Z",
+            &[outer]
+        ),
         Outcome::ReturnInt(0)
     );
     let far = rect_new(&mut vm, 20, 20, 30, 30);
     let near = rect_new(&mut vm, 5, 5, 20, 20);
     assert_eq!(
-        region_call(&mut vm, r, "quickReject", "(Landroid/graphics/Rect;)Z", &[far]),
+        region_call(
+            &mut vm,
+            r,
+            "quickReject",
+            "(Landroid/graphics/Rect;)Z",
+            &[far]
+        ),
         Outcome::ReturnInt(1)
     );
     assert_eq!(
-        region_call(&mut vm, r, "quickReject", "(Landroid/graphics/Rect;)Z", &[near]),
+        region_call(
+            &mut vm,
+            r,
+            "quickReject",
+            "(Landroid/graphics/Rect;)Z",
+            &[near]
+        ),
         Outcome::ReturnInt(0)
     );
     let far_rgn = region_rect(&mut vm, 20, 20, 30, 30);
     assert_eq!(
-        region_call(&mut vm, r, "quickReject", "(Landroid/graphics/Region;)Z", &[far_rgn]),
+        region_call(
+            &mut vm,
+            r,
+            "quickReject",
+            "(Landroid/graphics/Region;)Z",
+            &[far_rgn]
+        ),
         Outcome::ReturnInt(1)
     );
     let empty_rgn = region_new(&mut vm);
     assert_eq!(
-        region_call(&mut vm, r, "quickReject", "(Landroid/graphics/Region;)Z", &[empty_rgn]),
+        region_call(
+            &mut vm,
+            r,
+            "quickReject",
+            "(Landroid/graphics/Region;)Z",
+            &[empty_rgn]
+        ),
         Outcome::ReturnInt(1)
     );
 
@@ -4310,7 +6109,13 @@ fn region_basics() {
     region_call(&mut vm, r, "translate", "(II)V", &[3, (-2i32) as u32]);
     assert_eq!(region_bounds(&mut vm, r), [3, -2, 13, 8]);
     let dst = region_new(&mut vm);
-    region_call(&mut vm, r, "translate", "(IILandroid/graphics/Region;)V", &[1, 1, dst]);
+    region_call(
+        &mut vm,
+        r,
+        "translate",
+        "(IILandroid/graphics/Region;)V",
+        &[1, 1, dst],
+    );
     assert_eq!(region_bounds(&mut vm, dst), [4, -1, 14, 9]);
     assert_eq!(region_bounds(&mut vm, r), [3, -2, 13, 8]);
 
@@ -4324,16 +6129,31 @@ fn region_basics() {
     path_call(&mut vm, p, "close", "()V", &[]);
     let r = region_new(&mut vm);
     assert_eq!(
-        region_call(&mut vm, r, "setPath", "(Landroid/graphics/Path;Landroid/graphics/Region;)Z", &[p, clip]),
+        region_call(
+            &mut vm,
+            r,
+            "setPath",
+            "(Landroid/graphics/Path;Landroid/graphics/Region;)Z",
+            &[p, clip]
+        ),
         Outcome::ReturnInt(1)
     );
     assert_eq!(region_bounds(&mut vm, r), [2, 3, 12, 13]);
-    assert_eq!(region_call(&mut vm, r, "isRect", "()Z", &[]), Outcome::ReturnInt(1));
+    assert_eq!(
+        region_call(&mut vm, r, "isRect", "()Z", &[]),
+        Outcome::ReturnInt(1)
+    );
 
     // setPath intersects with the clip region.
     let clip2 = region_rect(&mut vm, 5, 0, 8, 100);
     assert_eq!(
-        region_call(&mut vm, r, "setPath", "(Landroid/graphics/Path;Landroid/graphics/Region;)Z", &[p, clip2]),
+        region_call(
+            &mut vm,
+            r,
+            "setPath",
+            "(Landroid/graphics/Path;Landroid/graphics/Region;)Z",
+            &[p, clip2]
+        ),
         Outcome::ReturnInt(1)
     );
     assert_eq!(region_bounds(&mut vm, r), [5, 3, 8, 13]);
@@ -4346,7 +6166,13 @@ fn region_basics() {
     path_call(&mut vm, tri, "lineTo", "(FF)V", &[fb(10.0), fb(0.0)]);
     path_call(&mut vm, tri, "lineTo", "(FF)V", &[fb(0.0), fb(10.0)]);
     path_call(&mut vm, tri, "close", "()V", &[]);
-    region_call(&mut vm, r, "setPath", "(Landroid/graphics/Path;Landroid/graphics/Region;)Z", &[tri, clip]);
+    region_call(
+        &mut vm,
+        r,
+        "setPath",
+        "(Landroid/graphics/Path;Landroid/graphics/Region;)Z",
+        &[tri, clip],
+    );
     assert!(region_contains(&mut vm, r, 1, 1));
     assert!(region_contains(&mut vm, r, 8, 0));
     assert!(!region_contains(&mut vm, r, 8, 8));
@@ -4365,7 +6191,13 @@ fn region_basics() {
     path_call(&mut vm, donut, "lineTo", "(FF)V", &[fb(15.0), fb(15.0)]);
     path_call(&mut vm, donut, "lineTo", "(FF)V", &[fb(15.0), fb(5.0)]);
     path_call(&mut vm, donut, "close", "()V", &[]);
-    region_call(&mut vm, r, "setPath", "(Landroid/graphics/Path;Landroid/graphics/Region;)Z", &[donut, clip]);
+    region_call(
+        &mut vm,
+        r,
+        "setPath",
+        "(Landroid/graphics/Path;Landroid/graphics/Region;)Z",
+        &[donut, clip],
+    );
     assert!(region_contains(&mut vm, r, 2, 2));
     assert!(!region_contains(&mut vm, r, 10, 10));
     assert_eq!(region_bounds(&mut vm, r), [0, 0, 20, 20]);
@@ -4386,20 +6218,41 @@ fn region_basics() {
     );
     let clip3 = region_rect(&mut vm, 1, 1, 6, 6);
     assert_eq!(
-        region_call(&mut vm, r, "setPath", "(Landroid/graphics/Path;Landroid/graphics/Region;)Z", &[empty_path, clip3]),
+        region_call(
+            &mut vm,
+            r,
+            "setPath",
+            "(Landroid/graphics/Path;Landroid/graphics/Region;)Z",
+            &[empty_path, clip3]
+        ),
         Outcome::ReturnInt(1)
     );
     assert_eq!(region_bounds(&mut vm, r), [1, 1, 6, 6]);
     let plain_empty = path_new(&mut vm);
     assert_eq!(
-        region_call(&mut vm, r, "setPath", "(Landroid/graphics/Path;Landroid/graphics/Region;)Z", &[plain_empty, clip3]),
+        region_call(
+            &mut vm,
+            r,
+            "setPath",
+            "(Landroid/graphics/Path;Landroid/graphics/Region;)Z",
+            &[plain_empty, clip3]
+        ),
         Outcome::ReturnInt(0)
     );
-    assert_eq!(region_call(&mut vm, r, "isEmpty", "()Z", &[]), Outcome::ReturnInt(1));
+    assert_eq!(
+        region_call(&mut vm, r, "isEmpty", "()Z", &[]),
+        Outcome::ReturnInt(1)
+    );
     // Empty clip empties regardless of the path.
     let empty_clip = region_new(&mut vm);
     assert_eq!(
-        region_call(&mut vm, r, "setPath", "(Landroid/graphics/Path;Landroid/graphics/Region;)Z", &[tri, empty_clip]),
+        region_call(
+            &mut vm,
+            r,
+            "setPath",
+            "(Landroid/graphics/Path;Landroid/graphics/Region;)Z",
+            &[tri, empty_clip]
+        ),
         Outcome::ReturnInt(0)
     );
 
@@ -4407,14 +6260,26 @@ fn region_basics() {
     let r = region_rect(&mut vm, 2, 3, 12, 13);
     let bp = path_new(&mut vm);
     assert_eq!(
-        region_call(&mut vm, r, "getBoundaryPath", "(Landroid/graphics/Path;)Z", &[bp]),
+        region_call(
+            &mut vm,
+            r,
+            "getBoundaryPath",
+            "(Landroid/graphics/Path;)Z",
+            &[bp]
+        ),
         Outcome::ReturnInt(1)
     );
     assert_eq!(path_bounds(&mut vm, bp), [2.0, 3.0, 12.0, 13.0]);
     let empty_rgn = region_new(&mut vm);
     let bp2 = path_new(&mut vm);
     assert_eq!(
-        region_call(&mut vm, empty_rgn, "getBoundaryPath", "(Landroid/graphics/Path;)Z", &[bp2]),
+        region_call(
+            &mut vm,
+            empty_rgn,
+            "getBoundaryPath",
+            "(Landroid/graphics/Path;)Z",
+            &[bp2]
+        ),
         Outcome::ReturnInt(0)
     );
     assert_eq!(
@@ -4432,7 +6297,9 @@ fn region_basics() {
         "(Landroid/graphics/Rect;Landroid/graphics/Region$Op;)Z",
         &[rect, union],
     );
-    let iter = vm.alloc_object("Landroid/graphics/RegionIterator;").unwrap();
+    let iter = vm
+        .alloc_object("Landroid/graphics/RegionIterator;")
+        .unwrap();
     vm.call_instance(iter, "<init>", "(Landroid/graphics/Region;)V", &[iter, r])
         .unwrap();
     let probe = rect_new(&mut vm, 9, 9, 9, 9);
@@ -4453,8 +6320,15 @@ fn region_basics() {
 
     // Parcel round-trip through CREATOR (complex and empty regions).
     let parcel = obtain_parcel(&mut vm);
-    region_call(&mut vm, r, "writeToParcel", "(Landroid/os/Parcel;I)V", &[parcel, 0]);
-    vm.call_instance(parcel, "setDataPosition", "(I)V", &[parcel, 0]).unwrap();
+    region_call(
+        &mut vm,
+        r,
+        "writeToParcel",
+        "(Landroid/os/Parcel;I)V",
+        &[parcel, 0],
+    );
+    vm.call_instance(parcel, "setDataPosition", "(I)V", &[parcel, 0])
+        .unwrap();
     let creator = vm.get_static(
         "Landroid/graphics/Region;",
         "CREATOR",
@@ -4478,8 +6352,15 @@ fn region_basics() {
 
     let empty_rgn = region_new(&mut vm);
     let parcel2 = obtain_parcel(&mut vm);
-    region_call(&mut vm, empty_rgn, "writeToParcel", "(Landroid/os/Parcel;I)V", &[parcel2, 0]);
-    vm.call_instance(parcel2, "setDataPosition", "(I)V", &[parcel2, 0]).unwrap();
+    region_call(
+        &mut vm,
+        empty_rgn,
+        "writeToParcel",
+        "(Landroid/os/Parcel;I)V",
+        &[parcel2, 0],
+    );
+    vm.call_instance(parcel2, "setDataPosition", "(I)V", &[parcel2, 0])
+        .unwrap();
     let restored_empty = match vm
         .call_instance(
             creator,
@@ -4506,11 +6387,12 @@ fn pm_new(vm: &mut Vm) -> u32 {
 
 fn pm_for_path(vm: &mut Vm, p: u32, force_closed: bool) -> u32 {
     let pm = vm.alloc_object("Landroid/graphics/PathMeasure;").unwrap();
-    vm.call_instance(pm, "<init>", "(Landroid/graphics/Path;Z)V", &[
+    vm.call_instance(
         pm,
-        p,
-        force_closed as u32,
-    ])
+        "<init>",
+        "(Landroid/graphics/Path;Z)V",
+        &[pm, p, force_closed as u32],
+    )
     .unwrap();
     pm
 }
@@ -4545,8 +6427,7 @@ fn pm_pos_tan(vm: &mut Vm, pm: u32, d: f32) -> (bool, [f32; 2], [f32; 2]) {
         vm.array_set_at(h, 0, 99.0f32.to_bits() as u64).unwrap();
         vm.array_set_at(h, 1, 99.0f32.to_bits() as u64).unwrap();
     }
-    let ok = pm_call(vm, pm, "getPosTan", "(F[F[F)Z", &[fb(d), pos, tan])
-        == Outcome::ReturnInt(1);
+    let ok = pm_call(vm, pm, "getPosTan", "(F[F[F)Z", &[fb(d), pos, tan]) == Outcome::ReturnInt(1);
     let read = |h: u32| {
         [
             f32::from_bits(vm.array_get_at(h, 0).unwrap() as u32),
@@ -4568,6 +6449,7 @@ fn pm_close2(got: [f32; 2], want: [f32; 2], eps: f32) {
     pm_close(got[1], want[1], eps);
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn pathmeasure_basics() {
     let (_dex, mut vm) = load();
@@ -4575,7 +6457,10 @@ fn pathmeasure_basics() {
     // Empty measure: everything is a no-op / false.
     let pm = pm_new(&mut vm);
     assert_eq!(pm_len(&mut vm, pm), 0.0);
-    assert_eq!(pm_call(&mut vm, pm, "isClosed", "()Z", &[]), Outcome::ReturnInt(0));
+    assert_eq!(
+        pm_call(&mut vm, pm, "isClosed", "()Z", &[]),
+        Outcome::ReturnInt(0)
+    );
     assert_eq!(
         pm_call(&mut vm, pm, "nextContour", "()Z", &[]),
         Outcome::ReturnInt(0)
@@ -4586,12 +6471,24 @@ fn pathmeasure_basics() {
     assert_eq!(tan, [99.0, 99.0]);
     let m = mat_new(&mut vm);
     assert_eq!(
-        pm_call(&mut vm, pm, "getMatrix", "(FLandroid/graphics/Matrix;I)Z", &[fb(0.0), m, 3]),
+        pm_call(
+            &mut vm,
+            pm,
+            "getMatrix",
+            "(FLandroid/graphics/Matrix;I)Z",
+            &[fb(0.0), m, 3]
+        ),
         Outcome::ReturnInt(0)
     );
     let dst0 = path_new(&mut vm);
     assert_eq!(
-        pm_call(&mut vm, pm, "getSegment", "(FFLandroid/graphics/Path;Z)Z", &[fb(0.0), fb(1.0), dst0, 1]),
+        pm_call(
+            &mut vm,
+            pm,
+            "getSegment",
+            "(FFLandroid/graphics/Path;Z)Z",
+            &[fb(0.0), fb(1.0), dst0, 1]
+        ),
         Outcome::ReturnInt(0)
     );
 
@@ -4601,7 +6498,10 @@ fn pathmeasure_basics() {
     path_call(&mut vm, p, "lineTo", "(FF)V", &[fb(3.0), fb(4.0)]);
     let pm = pm_for_path(&mut vm, p, false);
     assert_eq!(pm_len(&mut vm, pm), 5.0);
-    assert_eq!(pm_call(&mut vm, pm, "isClosed", "()Z", &[]), Outcome::ReturnInt(0));
+    assert_eq!(
+        pm_call(&mut vm, pm, "isClosed", "()Z", &[]),
+        Outcome::ReturnInt(0)
+    );
     let (ok, pos, tan) = pm_pos_tan(&mut vm, pm, 0.0);
     assert!(ok);
     pm_close2(pos, [0.0, 0.0], 1e-6);
@@ -4625,7 +6525,10 @@ fn pathmeasure_basics() {
     let short = vm.alloc_array("[F", 1).unwrap();
     match vm.call_instance(pm, "getPosTan", "(F[F[F)Z", &[pm, fb(0.0), short, 0]) {
         Err(VmError::UncaughtException(ex)) => {
-            assert_eq!(vm.object_class(ex), Some("Ljava/lang/ArrayIndexOutOfBoundsException;"));
+            assert_eq!(
+                vm.object_class(ex),
+                Some("Ljava/lang/ArrayIndexOutOfBoundsException;")
+            );
         }
         other => panic!("short array getPosTan returned {other:?}"),
     }
@@ -4634,9 +6537,13 @@ fn pathmeasure_basics() {
     let get_mat = |vm: &mut Vm, pm: u32, flags: u32| {
         let m = mat_new(vm);
         assert_eq!(
-            pm_call(vm, pm, "getMatrix", "(FLandroid/graphics/Matrix;I)Z", &[
-                fb(2.5), m, flags
-            ]),
+            pm_call(
+                vm,
+                pm,
+                "getMatrix",
+                "(FLandroid/graphics/Matrix;I)Z",
+                &[fb(2.5), m, flags]
+            ),
             Outcome::ReturnInt(1)
         );
         mat_values(vm, m)
@@ -4650,7 +6557,10 @@ fn pathmeasure_basics() {
     pm_close(v[5], 2.0, 1e-6);
     assert_eq!([v[6], v[7], v[8]], [0.0, 0.0, 1.0]);
     let v = get_mat(&mut vm, pm, 1);
-    assert_eq!([v[0], v[1], v[3], v[4], v[6], v[7], v[8]], [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]);
+    assert_eq!(
+        [v[0], v[1], v[3], v[4], v[6], v[7], v[8]],
+        [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]
+    );
     pm_close(v[2], 1.5, 1e-6);
     pm_close(v[5], 2.0, 1e-6);
     let v = get_mat(&mut vm, pm, 2);
@@ -4670,9 +6580,13 @@ fn pathmeasure_basics() {
 
     let dst = path_new(&mut vm);
     assert_eq!(
-        pm_call(&mut vm, lpm, "getSegment", "(FFLandroid/graphics/Path;Z)Z", &[
-            fb(5.0), fb(15.0), dst, 1
-        ]),
+        pm_call(
+            &mut vm,
+            lpm,
+            "getSegment",
+            "(FFLandroid/graphics/Path;Z)Z",
+            &[fb(5.0), fb(15.0), dst, 1]
+        ),
         Outcome::ReturnInt(1)
     );
     let dpm = pm_for_path(&mut vm, dst, false);
@@ -4688,9 +6602,13 @@ fn pathmeasure_basics() {
     // Without startWithMoveTo the first lineTo lands at (0,0) on an empty dst.
     let dst2 = path_new(&mut vm);
     assert_eq!(
-        pm_call(&mut vm, lpm, "getSegment", "(FFLandroid/graphics/Path;Z)Z", &[
-            fb(5.0), fb(15.0), dst2, 0
-        ]),
+        pm_call(
+            &mut vm,
+            lpm,
+            "getSegment",
+            "(FFLandroid/graphics/Path;Z)Z",
+            &[fb(5.0), fb(15.0), dst2, 0]
+        ),
         Outcome::ReturnInt(1)
     );
     let dpm2 = pm_for_path(&mut vm, dst2, false);
@@ -4701,15 +6619,23 @@ fn pathmeasure_basics() {
 
     // Reversed / empty ranges return false and leave dst untouched.
     assert_eq!(
-        pm_call(&mut vm, lpm, "getSegment", "(FFLandroid/graphics/Path;Z)Z", &[
-            fb(15.0), fb(5.0), dst2, 1
-        ]),
+        pm_call(
+            &mut vm,
+            lpm,
+            "getSegment",
+            "(FFLandroid/graphics/Path;Z)Z",
+            &[fb(15.0), fb(5.0), dst2, 1]
+        ),
         Outcome::ReturnInt(0)
     );
     assert_eq!(
-        pm_call(&mut vm, lpm, "getSegment", "(FFLandroid/graphics/Path;Z)Z", &[
-            fb(5.0), fb(5.0), dst2, 1
-        ]),
+        pm_call(
+            &mut vm,
+            lpm,
+            "getSegment",
+            "(FFLandroid/graphics/Path;Z)Z",
+            &[fb(5.0), fb(5.0), dst2, 1]
+        ),
         Outcome::ReturnInt(0)
     );
     pm_close(pm_len(&mut vm, dpm2), 15.0, 1e-4);
@@ -4717,9 +6643,13 @@ fn pathmeasure_basics() {
     // Out-of-range distances pin to the full contour.
     let dst3 = path_new(&mut vm);
     assert_eq!(
-        pm_call(&mut vm, lpm, "getSegment", "(FFLandroid/graphics/Path;Z)Z", &[
-            fb(-10.0), fb(100.0), dst3, 1
-        ]),
+        pm_call(
+            &mut vm,
+            lpm,
+            "getSegment",
+            "(FFLandroid/graphics/Path;Z)Z",
+            &[fb(-10.0), fb(100.0), dst3, 1]
+        ),
         Outcome::ReturnInt(1)
     );
     let dst3pm = pm_for_path(&mut vm, dst3, false);
@@ -4731,9 +6661,13 @@ fn pathmeasure_basics() {
     path_call(&mut vm, dst4, "lineTo", "(FF)V", &[fb(1.0), fb(0.0)]);
     let hpm = pm_for_path(&mut vm, lp, false);
     assert_eq!(
-        pm_call(&mut vm, hpm, "getSegment", "(FFLandroid/graphics/Path;Z)Z", &[
-            fb(0.0), fb(5.0), dst4, 0
-        ]),
+        pm_call(
+            &mut vm,
+            hpm,
+            "getSegment",
+            "(FFLandroid/graphics/Path;Z)Z",
+            &[fb(0.0), fb(5.0), dst4, 0]
+        ),
         Outcome::ReturnInt(1)
     );
     let dst4pm = pm_for_path(&mut vm, dst4, false);
@@ -4742,7 +6676,13 @@ fn pathmeasure_basics() {
     // Quadratic (0,0) Q(0,10)(10,10): chopped-chord length and tangents.
     let qp = path_new(&mut vm);
     path_call(&mut vm, qp, "moveTo", "(FF)V", &[fb(0.0), fb(0.0)]);
-    path_call(&mut vm, qp, "quadTo", "(FFFF)V", &[fb(0.0), fb(10.0), fb(10.0), fb(10.0)]);
+    path_call(
+        &mut vm,
+        qp,
+        "quadTo",
+        "(FFFF)V",
+        &[fb(0.0), fb(10.0), fb(10.0), fb(10.0)],
+    );
     let qpm = pm_for_path(&mut vm, qp, false);
     let qlen = pm_len(&mut vm, qpm);
     assert!(qlen > 16.0 && qlen < 16.4, "quad length {qlen}");
@@ -4756,19 +6696,33 @@ fn pathmeasure_basics() {
     let (ok, pos, tan) = pm_pos_tan(&mut vm, qpm, qlen / 2.0);
     assert!(ok);
     pm_close2(pos, [2.5, 7.5], 0.1);
-    pm_close2(tan, [std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2], 0.05);
+    pm_close2(
+        tan,
+        [
+            std::f32::consts::FRAC_1_SQRT_2,
+            std::f32::consts::FRAC_1_SQRT_2,
+        ],
+        0.05,
+    );
 
     // Half of the quad as a segment ends at the curve midpoint.
     let qdst = path_new(&mut vm);
     assert_eq!(
-        pm_call(&mut vm, qpm, "getSegment", "(FFLandroid/graphics/Path;Z)Z", &[
-            fb(0.0), fb(qlen / 2.0), qdst, 1
-        ]),
+        pm_call(
+            &mut vm,
+            qpm,
+            "getSegment",
+            "(FFLandroid/graphics/Path;Z)Z",
+            &[fb(0.0), fb(qlen / 2.0), qdst, 1]
+        ),
         Outcome::ReturnInt(1)
     );
     let qdpm = pm_for_path(&mut vm, qdst, false);
     let qdlen = pm_len(&mut vm, qdpm);
-    assert!((qdlen - qlen / 2.0).abs() < 0.2, "quad segment length {qdlen} vs {qlen}");
+    assert!(
+        (qdlen - qlen / 2.0).abs() < 0.2,
+        "quad segment length {qdlen} vs {qlen}"
+    );
     let (ok, pos, _) = pm_pos_tan(&mut vm, qdpm, qdlen);
     assert!(ok);
     pm_close2(pos, [2.5, 7.5], 0.1);
@@ -4776,9 +6730,13 @@ fn pathmeasure_basics() {
     // Cubic (0,0) C(0,10)(10,10)(10,0): end tangents and symmetric midpoint.
     let cp = path_new(&mut vm);
     path_call(&mut vm, cp, "moveTo", "(FF)V", &[fb(0.0), fb(0.0)]);
-    path_call(&mut vm, cp, "cubicTo", "(FFFFFF)V", &[
-        fb(0.0), fb(10.0), fb(10.0), fb(10.0), fb(10.0), fb(0.0),
-    ]);
+    path_call(
+        &mut vm,
+        cp,
+        "cubicTo",
+        "(FFFFFF)V",
+        &[fb(0.0), fb(10.0), fb(10.0), fb(10.0), fb(10.0), fb(0.0)],
+    );
     let cpm = pm_for_path(&mut vm, cp, false);
     let clen = pm_len(&mut vm, cpm);
     assert!(clen > 19.0 && clen < 20.5, "cubic length {clen}");
@@ -4797,14 +6755,21 @@ fn pathmeasure_basics() {
     // The second half of the cubic as a segment via mid-curve chop.
     let cdst = path_new(&mut vm);
     assert_eq!(
-        pm_call(&mut vm, cpm, "getSegment", "(FFLandroid/graphics/Path;Z)Z", &[
-            fb(clen / 2.0), fb(clen), cdst, 1
-        ]),
+        pm_call(
+            &mut vm,
+            cpm,
+            "getSegment",
+            "(FFLandroid/graphics/Path;Z)Z",
+            &[fb(clen / 2.0), fb(clen), cdst, 1]
+        ),
         Outcome::ReturnInt(1)
     );
     let cdpm = pm_for_path(&mut vm, cdst, false);
     let cdlen = pm_len(&mut vm, cdpm);
-    assert!((cdlen - clen / 2.0).abs() < 0.2, "cubic segment length {cdlen} vs {clen}");
+    assert!(
+        (cdlen - clen / 2.0).abs() < 0.2,
+        "cubic segment length {cdlen} vs {clen}"
+    );
     let (ok, pos, _) = pm_pos_tan(&mut vm, cdpm, 0.0);
     assert!(ok);
     pm_close2(pos, [5.0, 7.5], 0.1);
@@ -4819,12 +6784,22 @@ fn pathmeasure_basics() {
     path_call(&mut vm, tp, "lineTo", "(FF)V", &[fb(10.0), fb(10.0)]);
     path_call(&mut vm, tp, "close", "()V", &[]);
     let tpm = pm_for_path(&mut vm, tp, false);
-    assert_eq!(pm_call(&mut vm, tpm, "isClosed", "()Z", &[]), Outcome::ReturnInt(1));
+    assert_eq!(
+        pm_call(&mut vm, tpm, "isClosed", "()Z", &[]),
+        Outcome::ReturnInt(1)
+    );
     pm_close(pm_len(&mut vm, tpm), 34.1421, 1e-3);
     let (ok, pos, tan) = pm_pos_tan(&mut vm, tpm, 25.0);
     assert!(ok);
     pm_close2(pos, [6.4645, 6.4645], 1e-3);
-    pm_close2(tan, [-std::f32::consts::FRAC_1_SQRT_2, -std::f32::consts::FRAC_1_SQRT_2], 1e-5);
+    pm_close2(
+        tan,
+        [
+            -std::f32::consts::FRAC_1_SQRT_2,
+            -std::f32::consts::FRAC_1_SQRT_2,
+        ],
+        1e-5,
+    );
 
     // forceClosed on the unclosed triangle adds the same closing segment.
     let tp2 = path_new(&mut vm);
@@ -4832,10 +6807,16 @@ fn pathmeasure_basics() {
     path_call(&mut vm, tp2, "lineTo", "(FF)V", &[fb(10.0), fb(0.0)]);
     path_call(&mut vm, tp2, "lineTo", "(FF)V", &[fb(10.0), fb(10.0)]);
     let fpm = pm_for_path(&mut vm, tp2, true);
-    assert_eq!(pm_call(&mut vm, fpm, "isClosed", "()Z", &[]), Outcome::ReturnInt(1));
+    assert_eq!(
+        pm_call(&mut vm, fpm, "isClosed", "()Z", &[]),
+        Outcome::ReturnInt(1)
+    );
     pm_close(pm_len(&mut vm, fpm), 34.1421, 1e-3);
     let upm = pm_for_path(&mut vm, tp2, false);
-    assert_eq!(pm_call(&mut vm, upm, "isClosed", "()Z", &[]), Outcome::ReturnInt(0));
+    assert_eq!(
+        pm_call(&mut vm, upm, "isClosed", "()Z", &[]),
+        Outcome::ReturnInt(0)
+    );
     assert_eq!(pm_len(&mut vm, upm), 20.0);
 
     // Multiple contours: advance one by one until exhausted.
@@ -4846,14 +6827,23 @@ fn pathmeasure_basics() {
     path_call(&mut vm, mp, "lineTo", "(FF)V", &[fb(103.0), fb(100.0)]);
     let mpm = pm_for_path(&mut vm, mp, false);
     assert_eq!(pm_len(&mut vm, mpm), 5.0);
-    assert_eq!(pm_call(&mut vm, mpm, "nextContour", "()Z", &[]), Outcome::ReturnInt(1));
+    assert_eq!(
+        pm_call(&mut vm, mpm, "nextContour", "()Z", &[]),
+        Outcome::ReturnInt(1)
+    );
     assert_eq!(pm_len(&mut vm, mpm), 3.0);
     let (ok, pos, _) = pm_pos_tan(&mut vm, mpm, 0.0);
     assert!(ok);
     pm_close2(pos, [100.0, 100.0], 1e-6);
-    assert_eq!(pm_call(&mut vm, mpm, "nextContour", "()Z", &[]), Outcome::ReturnInt(0));
+    assert_eq!(
+        pm_call(&mut vm, mpm, "nextContour", "()Z", &[]),
+        Outcome::ReturnInt(0)
+    );
     assert_eq!(pm_len(&mut vm, mpm), 0.0);
-    assert_eq!(pm_call(&mut vm, mpm, "nextContour", "()Z", &[]), Outcome::ReturnInt(0));
+    assert_eq!(
+        pm_call(&mut vm, mpm, "nextContour", "()Z", &[]),
+        Outcome::ReturnInt(0)
+    );
 
     // setPath replaces the snapshot and resets to the first contour;
     // the measure keeps its own copy until then.
@@ -4863,9 +6853,21 @@ fn pathmeasure_basics() {
     let spm = pm_for_path(&mut vm, sp, false);
     path_call(&mut vm, sp, "lineTo", "(FF)V", &[fb(3.0), fb(9.0)]);
     assert_eq!(pm_len(&mut vm, spm), 5.0);
-    pm_call(&mut vm, spm, "setPath", "(Landroid/graphics/Path;Z)V", &[sp, 0]);
+    pm_call(
+        &mut vm,
+        spm,
+        "setPath",
+        "(Landroid/graphics/Path;Z)V",
+        &[sp, 0],
+    );
     assert_eq!(pm_len(&mut vm, spm), 10.0);
-    pm_call(&mut vm, spm, "setPath", "(Landroid/graphics/Path;Z)V", &[0, 0]);
+    pm_call(
+        &mut vm,
+        spm,
+        "setPath",
+        "(Landroid/graphics/Path;Z)V",
+        &[0, 0],
+    );
     assert_eq!(pm_len(&mut vm, spm), 0.0);
     let (ok, _, _) = pm_pos_tan(&mut vm, spm, 0.0);
     assert!(!ok);
@@ -4950,6 +6952,7 @@ fn paint_char_array(vm: &mut Vm, s: &str) -> u32 {
     arr
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn paint_basics() {
     let (_dex, mut vm) = load();
@@ -4969,22 +6972,46 @@ fn paint_basics() {
     assert_eq!(paint_float_get(&mut vm, p, "descent"), 0.0);
     let style_fill = paint_enum_const(&mut vm, "Landroid/graphics/Paint$Style;", "FILL");
     assert_eq!(
-        paint_call(&mut vm, p, "getStyle", "()Landroid/graphics/Paint$Style;", &[]),
+        paint_call(
+            &mut vm,
+            p,
+            "getStyle",
+            "()Landroid/graphics/Paint$Style;",
+            &[]
+        ),
         Outcome::ReturnObject(style_fill)
     );
     let cap_butt = paint_enum_const(&mut vm, "Landroid/graphics/Paint$Cap;", "BUTT");
     assert_eq!(
-        paint_call(&mut vm, p, "getStrokeCap", "()Landroid/graphics/Paint$Cap;", &[]),
+        paint_call(
+            &mut vm,
+            p,
+            "getStrokeCap",
+            "()Landroid/graphics/Paint$Cap;",
+            &[]
+        ),
         Outcome::ReturnObject(cap_butt)
     );
     let join_miter = paint_enum_const(&mut vm, "Landroid/graphics/Paint$Join;", "MITER");
     assert_eq!(
-        paint_call(&mut vm, p, "getStrokeJoin", "()Landroid/graphics/Paint$Join;", &[]),
+        paint_call(
+            &mut vm,
+            p,
+            "getStrokeJoin",
+            "()Landroid/graphics/Paint$Join;",
+            &[]
+        ),
         Outcome::ReturnObject(join_miter)
     );
     let align_left = paint_enum_const(&mut vm, "Landroid/graphics/Paint$Align;", "LEFT");
     assert_eq!(
-        paint_call(&mut vm, p, "getTextAlign", "()Landroid/graphics/Paint$Align;", &[]),
+        paint_call(
+            &mut vm,
+            p,
+            "getTextAlign",
+            "()Landroid/graphics/Paint$Align;",
+            &[]
+        ),
         Outcome::ReturnObject(align_left)
     );
 
@@ -5024,27 +7051,75 @@ fn paint_basics() {
 
     // Enum setters round trip through the Java API.
     let style_stroke = paint_enum_const(&mut vm, "Landroid/graphics/Paint$Style;", "STROKE");
-    paint_call(&mut vm, p, "setStyle", "(Landroid/graphics/Paint$Style;)V", &[style_stroke]);
+    paint_call(
+        &mut vm,
+        p,
+        "setStyle",
+        "(Landroid/graphics/Paint$Style;)V",
+        &[style_stroke],
+    );
     assert_eq!(
-        paint_call(&mut vm, p, "getStyle", "()Landroid/graphics/Paint$Style;", &[]),
+        paint_call(
+            &mut vm,
+            p,
+            "getStyle",
+            "()Landroid/graphics/Paint$Style;",
+            &[]
+        ),
         Outcome::ReturnObject(style_stroke)
     );
     let cap_round = paint_enum_const(&mut vm, "Landroid/graphics/Paint$Cap;", "ROUND");
-    paint_call(&mut vm, p, "setStrokeCap", "(Landroid/graphics/Paint$Cap;)V", &[cap_round]);
+    paint_call(
+        &mut vm,
+        p,
+        "setStrokeCap",
+        "(Landroid/graphics/Paint$Cap;)V",
+        &[cap_round],
+    );
     assert_eq!(
-        paint_call(&mut vm, p, "getStrokeCap", "()Landroid/graphics/Paint$Cap;", &[]),
+        paint_call(
+            &mut vm,
+            p,
+            "getStrokeCap",
+            "()Landroid/graphics/Paint$Cap;",
+            &[]
+        ),
         Outcome::ReturnObject(cap_round)
     );
     let join_bevel = paint_enum_const(&mut vm, "Landroid/graphics/Paint$Join;", "BEVEL");
-    paint_call(&mut vm, p, "setStrokeJoin", "(Landroid/graphics/Paint$Join;)V", &[join_bevel]);
+    paint_call(
+        &mut vm,
+        p,
+        "setStrokeJoin",
+        "(Landroid/graphics/Paint$Join;)V",
+        &[join_bevel],
+    );
     assert_eq!(
-        paint_call(&mut vm, p, "getStrokeJoin", "()Landroid/graphics/Paint$Join;", &[]),
+        paint_call(
+            &mut vm,
+            p,
+            "getStrokeJoin",
+            "()Landroid/graphics/Paint$Join;",
+            &[]
+        ),
         Outcome::ReturnObject(join_bevel)
     );
     let align_center = paint_enum_const(&mut vm, "Landroid/graphics/Paint$Align;", "CENTER");
-    paint_call(&mut vm, p, "setTextAlign", "(Landroid/graphics/Paint$Align;)V", &[align_center]);
+    paint_call(
+        &mut vm,
+        p,
+        "setTextAlign",
+        "(Landroid/graphics/Paint$Align;)V",
+        &[align_center],
+    );
     assert_eq!(
-        paint_call(&mut vm, p, "getTextAlign", "()Landroid/graphics/Paint$Align;", &[]),
+        paint_call(
+            &mut vm,
+            p,
+            "getTextAlign",
+            "()Landroid/graphics/Paint$Align;",
+            &[]
+        ),
         Outcome::ReturnObject(align_center)
     );
 
@@ -5055,7 +7130,13 @@ fn paint_basics() {
     assert_eq!(paint_int(&mut vm, p, "getFlags"), 256);
     assert_eq!(paint_float_get(&mut vm, p, "getTextSize"), 12.0);
     assert_eq!(
-        paint_call(&mut vm, p, "getStyle", "()Landroid/graphics/Paint$Style;", &[]),
+        paint_call(
+            &mut vm,
+            p,
+            "getStyle",
+            "()Landroid/graphics/Paint$Style;",
+            &[]
+        ),
         Outcome::ReturnObject(style_fill)
     );
 
@@ -5079,30 +7160,57 @@ fn paint_basics() {
     paint_call(&mut vm, p, "setTextScaleX", "(F)V", &[fb(1.0)]);
     let hello = vm.alloc_string("hello");
     assert_eq!(
-        pm_float(paint_call(&mut vm, p, "measureText", "(Ljava/lang/String;)F", &[hello])),
+        pm_float(paint_call(
+            &mut vm,
+            p,
+            "measureText",
+            "(Ljava/lang/String;)F",
+            &[hello]
+        )),
         50.0
     );
     assert_eq!(
-        pm_float(paint_call(&mut vm, p, "measureText", "(Ljava/lang/String;II)F", &[
-            hello, 1, 4
-        ])),
+        pm_float(paint_call(
+            &mut vm,
+            p,
+            "measureText",
+            "(Ljava/lang/String;II)F",
+            &[hello, 1, 4]
+        )),
         30.0
     );
     let chars = paint_char_array(&mut vm, "hello");
     assert_eq!(
-        pm_float(paint_call(&mut vm, p, "measureText", "([CII)F", &[chars, 0, 5])),
+        pm_float(paint_call(
+            &mut vm,
+            p,
+            "measureText",
+            "([CII)F",
+            &[chars, 0, 5]
+        )),
         50.0
     );
     paint_call(&mut vm, p, "setTextScaleX", "(F)V", &[fb(2.0)]);
     assert_eq!(
-        pm_float(paint_call(&mut vm, p, "measureText", "(Ljava/lang/String;)F", &[hello])),
+        pm_float(paint_call(
+            &mut vm,
+            p,
+            "measureText",
+            "(Ljava/lang/String;)F",
+            &[hello]
+        )),
         100.0
     );
     paint_call(&mut vm, p, "setTextScaleX", "(F)V", &[fb(1.0)]);
     // Bad ranges raise the VM errors that `raise_at` maps to catchable
     // IndexOutOfBoundsException / ArrayIndexOutOfBoundsException when the
     // call comes from bytecode; direct host calls see the raw VmError.
-    match vm.call_instance(p, "measureText", "(Ljava/lang/String;II)F", &[p, hello, 4, 2]) {
+    match vm.call_instance(
+        p,
+        "measureText",
+        "(Ljava/lang/String;II)F",
+        &[p, hello, 4, 2],
+    ) {
         Err(VmError::IndexOutOfBounds(_)) => {}
         other => panic!("bad range measureText returned {other:?}"),
     }
@@ -5114,7 +7222,13 @@ fn paint_basics() {
     // getTextWidths fills per-char advances and returns the char count.
     let widths = vm.alloc_array("[F", 5).unwrap();
     assert_eq!(
-        paint_call(&mut vm, p, "getTextWidths", "(Ljava/lang/String;[F)I", &[hello, widths]),
+        paint_call(
+            &mut vm,
+            p,
+            "getTextWidths",
+            "(Ljava/lang/String;[F)I",
+            &[hello, widths]
+        ),
         Outcome::ReturnInt(5)
     );
     for i in 0..5 {
@@ -5125,7 +7239,13 @@ fn paint_basics() {
     }
     let widths2 = vm.alloc_array("[F", 3).unwrap();
     assert_eq!(
-        paint_call(&mut vm, p, "getTextWidths", "([CII[F)I", &[chars, 1, 3, widths2]),
+        paint_call(
+            &mut vm,
+            p,
+            "getTextWidths",
+            "([CII[F)I",
+            &[chars, 1, 3, widths2]
+        ),
         Outcome::ReturnInt(3)
     );
 
@@ -5133,9 +7253,13 @@ fn paint_basics() {
     let hello_world = vm.alloc_string("hello world");
     let measured = vm.alloc_array("[F", 1).unwrap();
     assert_eq!(
-        paint_call(&mut vm, p, "breakText", "(Ljava/lang/String;ZF[F)I", &[
-            hello_world, 1, fb(35.0), measured
-        ]),
+        paint_call(
+            &mut vm,
+            p,
+            "breakText",
+            "(Ljava/lang/String;ZF[F)I",
+            &[hello_world, 1, fb(35.0), measured]
+        ),
         Outcome::ReturnInt(3)
     );
     assert_eq!(
@@ -5143,15 +7267,23 @@ fn paint_basics() {
         30.0
     );
     assert_eq!(
-        paint_call(&mut vm, p, "breakText", "(Ljava/lang/String;ZF[F)I", &[
-            hello_world, 1, fb(1000.0), measured
-        ]),
+        paint_call(
+            &mut vm,
+            p,
+            "breakText",
+            "(Ljava/lang/String;ZF[F)I",
+            &[hello_world, 1, fb(1000.0), measured]
+        ),
         Outcome::ReturnInt(11)
     );
     assert_eq!(
-        paint_call(&mut vm, p, "breakText", "(Ljava/lang/String;ZF[F)I", &[
-            hello_world, 1, fb(5.0), measured
-        ]),
+        paint_call(
+            &mut vm,
+            p,
+            "breakText",
+            "(Ljava/lang/String;ZF[F)I",
+            &[hello_world, 1, fb(5.0), measured]
+        ),
         Outcome::ReturnInt(0)
     );
     assert_eq!(
@@ -5159,69 +7291,147 @@ fn paint_basics() {
         0.0
     );
     assert_eq!(
-        paint_call(&mut vm, p, "breakText", "(Ljava/lang/String;ZF[F)I", &[
-            hello, 0, fb(25.0), measured
-        ]),
+        paint_call(
+            &mut vm,
+            p,
+            "breakText",
+            "(Ljava/lang/String;ZF[F)I",
+            &[hello, 0, fb(25.0), measured]
+        ),
         Outcome::ReturnInt(2)
     );
     assert_eq!(
-        paint_call(&mut vm, p, "breakText", "([CIIF[F)I", &[chars, 0, 4, fb(25.0), measured]),
+        paint_call(
+            &mut vm,
+            p,
+            "breakText",
+            "([CIIF[F)I",
+            &[chars, 0, 4, fb(25.0), measured]
+        ),
         Outcome::ReturnInt(2)
     );
 
     // Font metrics follow the deterministic model (ascent=-textSize).
-    let fm = vm.alloc_object("Landroid/graphics/Paint$FontMetrics;").unwrap();
+    let fm = vm
+        .alloc_object("Landroid/graphics/Paint$FontMetrics;")
+        .unwrap();
     assert_eq!(
-        pm_float(paint_call(&mut vm, p, "getFontMetrics", "(Landroid/graphics/Paint$FontMetrics;)F", &[fm])),
+        pm_float(paint_call(
+            &mut vm,
+            p,
+            "getFontMetrics",
+            "(Landroid/graphics/Paint$FontMetrics;)F",
+            &[fm]
+        )),
         20.0
     );
     assert_eq!(paint_metrics_floats(&vm, fm), [-20.0, -20.0, 0.0, 0.0, 0.0]);
-    let fmi = vm.alloc_object("Landroid/graphics/Paint$FontMetricsInt;").unwrap();
+    let fmi = vm
+        .alloc_object("Landroid/graphics/Paint$FontMetricsInt;")
+        .unwrap();
     assert_eq!(
-        paint_call(&mut vm, p, "getFontMetricsInt", "(Landroid/graphics/Paint$FontMetricsInt;)I", &[fmi]),
+        paint_call(
+            &mut vm,
+            p,
+            "getFontMetricsInt",
+            "(Landroid/graphics/Paint$FontMetricsInt;)I",
+            &[fmi]
+        ),
         Outcome::ReturnInt(20)
     );
     assert_eq!(paint_metrics_ints(&vm, fmi), [-20, -20, 0, 0, 0]);
 
     // Text bounds respect the current alignment.
     let rect = rect_new(&mut vm, 0, 0, 0, 0);
-    paint_call(&mut vm, p, "getTextBounds", "(Ljava/lang/String;IILandroid/graphics/Rect;)V", &[
-        hello, 0, 5, rect,
-    ]);
+    paint_call(
+        &mut vm,
+        p,
+        "getTextBounds",
+        "(Ljava/lang/String;IILandroid/graphics/Rect;)V",
+        &[hello, 0, 5, rect],
+    );
     assert_eq!(rect_vals(&vm, rect), [0, -20, 50, 0]);
-    paint_call(&mut vm, p, "setTextAlign", "(Landroid/graphics/Paint$Align;)V", &[align_center]);
-    paint_call(&mut vm, p, "getTextBounds", "(Ljava/lang/String;IILandroid/graphics/Rect;)V", &[
-        hello, 0, 5, rect,
-    ]);
+    paint_call(
+        &mut vm,
+        p,
+        "setTextAlign",
+        "(Landroid/graphics/Paint$Align;)V",
+        &[align_center],
+    );
+    paint_call(
+        &mut vm,
+        p,
+        "getTextBounds",
+        "(Ljava/lang/String;IILandroid/graphics/Rect;)V",
+        &[hello, 0, 5, rect],
+    );
     assert_eq!(rect_vals(&vm, rect), [-25, -20, 25, 0]);
     let align_right = paint_enum_const(&mut vm, "Landroid/graphics/Paint$Align;", "RIGHT");
-    paint_call(&mut vm, p, "setTextAlign", "(Landroid/graphics/Paint$Align;)V", &[align_right]);
-    paint_call(&mut vm, p, "getTextBounds", "([CIILandroid/graphics/Rect;)V", &[
-        chars, 0, 5, rect,
-    ]);
+    paint_call(
+        &mut vm,
+        p,
+        "setTextAlign",
+        "(Landroid/graphics/Paint$Align;)V",
+        &[align_right],
+    );
+    paint_call(
+        &mut vm,
+        p,
+        "getTextBounds",
+        "([CIILandroid/graphics/Rect;)V",
+        &[chars, 0, 5, rect],
+    );
     assert_eq!(rect_vals(&vm, rect), [-50, -20, 0, 0]);
-    paint_call(&mut vm, p, "setTextAlign", "(Landroid/graphics/Paint$Align;)V", &[align_left]);
+    paint_call(
+        &mut vm,
+        p,
+        "setTextAlign",
+        "(Landroid/graphics/Paint$Align;)V",
+        &[align_left],
+    );
 
     // getTextPath lays out one box per character at the origin offset.
     let tpath = path_new(&mut vm);
-    paint_call(&mut vm, p, "getTextPath", "(Ljava/lang/String;IIFFLandroid/graphics/Path;)V", &[
-        hello, 0, 2, fb(10.0), fb(20.0), tpath,
-    ]);
+    paint_call(
+        &mut vm,
+        p,
+        "getTextPath",
+        "(Ljava/lang/String;IIFFLandroid/graphics/Path;)V",
+        &[hello, 0, 2, fb(10.0), fb(20.0), tpath],
+    );
     assert_bounds_close(path_bounds(&mut vm, tpath), [10.0, 0.0, 30.0, 20.0]);
 
     // Object-valued setters keep the previous value in the Java field.
     // setColorFilter returns its parameter (not the previous filter).
     let cf = vm.alloc_object("Landroid/graphics/ColorFilter;").unwrap();
     assert_eq!(
-        paint_call(&mut vm, p, "setColorFilter", "(Landroid/graphics/ColorFilter;)Landroid/graphics/ColorFilter;", &[cf]),
+        paint_call(
+            &mut vm,
+            p,
+            "setColorFilter",
+            "(Landroid/graphics/ColorFilter;)Landroid/graphics/ColorFilter;",
+            &[cf]
+        ),
         Outcome::ReturnObject(cf)
     );
     assert_eq!(
-        paint_call(&mut vm, p, "getColorFilter", "()Landroid/graphics/ColorFilter;", &[]),
+        paint_call(
+            &mut vm,
+            p,
+            "getColorFilter",
+            "()Landroid/graphics/ColorFilter;",
+            &[]
+        ),
         Outcome::ReturnObject(cf)
     );
     assert_eq!(
-        paint_call(&mut vm, p, "setColorFilter", "(Landroid/graphics/ColorFilter;)Landroid/graphics/ColorFilter;", &[0]),
+        paint_call(
+            &mut vm,
+            p,
+            "setColorFilter",
+            "(Landroid/graphics/ColorFilter;)Landroid/graphics/ColorFilter;",
+            &[0]
+        ),
         Outcome::ReturnObject(0)
     );
 
@@ -5234,47 +7444,110 @@ fn paint_basics() {
     path_call(&mut vm, dst, "moveTo", "(FF)V", &[fb(99.0), fb(99.0)]);
     path_call(&mut vm, dst, "lineTo", "(FF)V", &[fb(100.0), fb(100.0)]);
     assert_eq!(
-        paint_call(&mut vm, sp, "getFillPath", "(Landroid/graphics/Path;Landroid/graphics/Path;)Z", &[src, dst]),
+        paint_call(
+            &mut vm,
+            sp,
+            "getFillPath",
+            "(Landroid/graphics/Path;Landroid/graphics/Path;)Z",
+            &[src, dst]
+        ),
         Outcome::ReturnInt(1)
     );
     assert_bounds_close(path_bounds(&mut vm, dst), [0.0, 0.0, 10.0, 10.0]);
     let style_stroke_and_fill =
         paint_enum_const(&mut vm, "Landroid/graphics/Paint$Style;", "FILL_AND_STROKE");
-    paint_call(&mut vm, sp, "setStyle", "(Landroid/graphics/Paint$Style;)V", &[style_stroke]);
+    paint_call(
+        &mut vm,
+        sp,
+        "setStyle",
+        "(Landroid/graphics/Paint$Style;)V",
+        &[style_stroke],
+    );
     assert_eq!(
-        paint_call(&mut vm, sp, "getFillPath", "(Landroid/graphics/Path;Landroid/graphics/Path;)Z", &[src, dst]),
+        paint_call(
+            &mut vm,
+            sp,
+            "getFillPath",
+            "(Landroid/graphics/Path;Landroid/graphics/Path;)Z",
+            &[src, dst]
+        ),
         Outcome::ReturnInt(0)
     );
     assert_bounds_close(path_bounds(&mut vm, dst), [0.0, 0.0, 10.0, 10.0]);
-    paint_call(&mut vm, sp, "setStyle", "(Landroid/graphics/Paint$Style;)V", &[style_stroke_and_fill]);
+    paint_call(
+        &mut vm,
+        sp,
+        "setStyle",
+        "(Landroid/graphics/Paint$Style;)V",
+        &[style_stroke_and_fill],
+    );
     paint_call(&mut vm, sp, "setStrokeWidth", "(F)V", &[fb(2.0)]);
     assert_eq!(
-        paint_call(&mut vm, sp, "getFillPath", "(Landroid/graphics/Path;Landroid/graphics/Path;)Z", &[src, dst]),
+        paint_call(
+            &mut vm,
+            sp,
+            "getFillPath",
+            "(Landroid/graphics/Path;Landroid/graphics/Path;)Z",
+            &[src, dst]
+        ),
         Outcome::ReturnInt(1)
     );
     let s = std::f32::consts::FRAC_1_SQRT_2;
-    assert_bounds_close(
-        path_bounds(&mut vm, dst),
-        [-s, -s, 10.0 + s, 10.0 + s],
-    );
+    assert_bounds_close(path_bounds(&mut vm, dst), [-s, -s, 10.0 + s, 10.0 + s]);
 
     // Stroked horizontal line: butt, square and round caps.
     let lp = path_new(&mut vm);
     path_call(&mut vm, lp, "moveTo", "(FF)V", &[fb(10.0), fb(10.0)]);
     path_call(&mut vm, lp, "lineTo", "(FF)V", &[fb(30.0), fb(10.0)]);
-    paint_call(&mut vm, sp, "setStyle", "(Landroid/graphics/Paint$Style;)V", &[style_stroke]);
+    paint_call(
+        &mut vm,
+        sp,
+        "setStyle",
+        "(Landroid/graphics/Paint$Style;)V",
+        &[style_stroke],
+    );
     paint_call(&mut vm, sp, "setStrokeWidth", "(F)V", &[fb(4.0)]);
     let cap_square = paint_enum_const(&mut vm, "Landroid/graphics/Paint$Cap;", "SQUARE");
     assert_eq!(
-        paint_call(&mut vm, sp, "getFillPath", "(Landroid/graphics/Path;Landroid/graphics/Path;)Z", &[lp, dst]),
+        paint_call(
+            &mut vm,
+            sp,
+            "getFillPath",
+            "(Landroid/graphics/Path;Landroid/graphics/Path;)Z",
+            &[lp, dst]
+        ),
         Outcome::ReturnInt(1)
     );
     assert_bounds_close(path_bounds(&mut vm, dst), [10.0, 8.0, 30.0, 12.0]);
-    paint_call(&mut vm, sp, "setStrokeCap", "(Landroid/graphics/Paint$Cap;)V", &[cap_square]);
-    paint_call(&mut vm, sp, "getFillPath", "(Landroid/graphics/Path;Landroid/graphics/Path;)Z", &[lp, dst]);
+    paint_call(
+        &mut vm,
+        sp,
+        "setStrokeCap",
+        "(Landroid/graphics/Paint$Cap;)V",
+        &[cap_square],
+    );
+    paint_call(
+        &mut vm,
+        sp,
+        "getFillPath",
+        "(Landroid/graphics/Path;Landroid/graphics/Path;)Z",
+        &[lp, dst],
+    );
     assert_bounds_close(path_bounds(&mut vm, dst), [8.0, 8.0, 32.0, 12.0]);
-    paint_call(&mut vm, sp, "setStrokeCap", "(Landroid/graphics/Paint$Cap;)V", &[cap_round]);
-    paint_call(&mut vm, sp, "getFillPath", "(Landroid/graphics/Path;Landroid/graphics/Path;)Z", &[lp, dst]);
+    paint_call(
+        &mut vm,
+        sp,
+        "setStrokeCap",
+        "(Landroid/graphics/Paint$Cap;)V",
+        &[cap_round],
+    );
+    paint_call(
+        &mut vm,
+        sp,
+        "getFillPath",
+        "(Landroid/graphics/Path;Landroid/graphics/Path;)Z",
+        &[lp, dst],
+    );
     assert_bounds_close(path_bounds(&mut vm, dst), [8.0, 8.0, 32.0, 12.0]);
 
     // L-shaped stroke: miter join pokes out to (9,11), inner side via pivot.
@@ -5282,9 +7555,21 @@ fn paint_basics() {
     path_call(&mut vm, lshape, "moveTo", "(FF)V", &[fb(0.0), fb(10.0)]);
     path_call(&mut vm, lshape, "lineTo", "(FF)V", &[fb(10.0), fb(10.0)]);
     path_call(&mut vm, lshape, "lineTo", "(FF)V", &[fb(10.0), fb(20.0)]);
-    paint_call(&mut vm, sp, "setStrokeCap", "(Landroid/graphics/Paint$Cap;)V", &[cap_butt]);
+    paint_call(
+        &mut vm,
+        sp,
+        "setStrokeCap",
+        "(Landroid/graphics/Paint$Cap;)V",
+        &[cap_butt],
+    );
     paint_call(&mut vm, sp, "setStrokeWidth", "(F)V", &[fb(2.0)]);
-    paint_call(&mut vm, sp, "getFillPath", "(Landroid/graphics/Path;Landroid/graphics/Path;)Z", &[lshape, dst]);
+    paint_call(
+        &mut vm,
+        sp,
+        "getFillPath",
+        "(Landroid/graphics/Path;Landroid/graphics/Path;)Z",
+        &[lshape, dst],
+    );
     assert_bounds_close(path_bounds(&mut vm, dst), [0.0, 9.0, 11.0, 20.0]);
 
     // Acute turn: miter spike extends the bounds unless the miter limit
@@ -5294,14 +7579,38 @@ fn paint_basics() {
     path_call(&mut vm, acute, "moveTo", "(FF)V", &[fb(11.0), fb(10.0)]);
     path_call(&mut vm, acute, "lineTo", "(FF)V", &[fb(10.0), fb(10.0)]);
     path_call(&mut vm, acute, "lineTo", "(FF)V", &[fb(11.0), fb(11.0)]);
-    paint_call(&mut vm, sp, "getFillPath", "(Landroid/graphics/Path;Landroid/graphics/Path;)Z", &[acute, dst]);
+    paint_call(
+        &mut vm,
+        sp,
+        "getFillPath",
+        "(Landroid/graphics/Path;Landroid/graphics/Path;)Z",
+        &[acute, dst],
+    );
     assert_bounds_close(path_bounds(&mut vm, dst), [10.0, 9.0, 12.4142, 11.7071]);
     paint_call(&mut vm, sp, "setStrokeMiter", "(F)V", &[fb(2.0)]);
-    paint_call(&mut vm, sp, "getFillPath", "(Landroid/graphics/Path;Landroid/graphics/Path;)Z", &[acute, dst]);
+    paint_call(
+        &mut vm,
+        sp,
+        "getFillPath",
+        "(Landroid/graphics/Path;Landroid/graphics/Path;)Z",
+        &[acute, dst],
+    );
     assert_bounds_close(path_bounds(&mut vm, dst), [10.0, 9.0, 11.7071, 11.7071]);
     paint_call(&mut vm, sp, "setStrokeMiter", "(F)V", &[fb(4.0)]);
-    paint_call(&mut vm, sp, "setStrokeJoin", "(Landroid/graphics/Paint$Join;)V", &[join_bevel]);
-    paint_call(&mut vm, sp, "getFillPath", "(Landroid/graphics/Path;Landroid/graphics/Path;)Z", &[acute, dst]);
+    paint_call(
+        &mut vm,
+        sp,
+        "setStrokeJoin",
+        "(Landroid/graphics/Paint$Join;)V",
+        &[join_bevel],
+    );
+    paint_call(
+        &mut vm,
+        sp,
+        "getFillPath",
+        "(Landroid/graphics/Path;Landroid/graphics/Path;)Z",
+        &[acute, dst],
+    );
     assert_bounds_close(path_bounds(&mut vm, dst), [10.0, 9.0, 11.7071, 11.7071]);
 
     // Closed rectangle stroke insets/outsets by half the width.
@@ -5311,8 +7620,20 @@ fn paint_basics() {
     path_call(&mut vm, rect_path, "lineTo", "(FF)V", &[fb(20.0), fb(20.0)]);
     path_call(&mut vm, rect_path, "lineTo", "(FF)V", &[fb(10.0), fb(20.0)]);
     path_call(&mut vm, rect_path, "close", "()V", &[]);
-    paint_call(&mut vm, sp, "setStrokeJoin", "(Landroid/graphics/Paint$Join;)V", &[join_miter]);
-    paint_call(&mut vm, sp, "getFillPath", "(Landroid/graphics/Path;Landroid/graphics/Path;)Z", &[rect_path, dst]);
+    paint_call(
+        &mut vm,
+        sp,
+        "setStrokeJoin",
+        "(Landroid/graphics/Paint$Join;)V",
+        &[join_miter],
+    );
+    paint_call(
+        &mut vm,
+        sp,
+        "getFillPath",
+        "(Landroid/graphics/Path;Landroid/graphics/Path;)Z",
+        &[rect_path, dst],
+    );
     assert_bounds_close(path_bounds(&mut vm, dst), [9.0, 9.0, 21.0, 21.0]);
 }
 
@@ -5352,6 +7673,7 @@ fn cm_new(vm: &mut Vm) -> u32 {
     cm
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn shader_and_colorfilter_basics() {
     use android2_vm::{ObjectKind, ShaderGeom};
@@ -5363,30 +7685,69 @@ fn shader_and_colorfilter_basics() {
     let cm = cm_new(&mut vm);
     assert_eq!(
         cm_array(&vm, cm),
-        vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+        vec![
+            1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0,
+            0.0, 1.0, 0.0
+        ]
     );
-    vm.call_instance(cm, "setScale", "(FFFF)V", &[cm, fb(2.0), fb(3.0), fb(4.0), fb(5.0)])
-        .unwrap();
+    vm.call_instance(
+        cm,
+        "setScale",
+        "(FFFF)V",
+        &[cm, fb(2.0), fb(3.0), fb(4.0), fb(5.0)],
+    )
+    .unwrap();
     let a = cm_array(&vm, cm);
     assert_eq!([a[0], a[6], a[12], a[18]], [2.0, 3.0, 4.0, 5.0]);
-    vm.call_instance(cm, "setSaturation", "(F)V", &[cm, fb(0.0)]).unwrap();
+    vm.call_instance(cm, "setSaturation", "(F)V", &[cm, fb(0.0)])
+        .unwrap();
     let a = cm_array(&vm, cm);
-    assert!((a[0] - 0.213).abs() < 1e-6 && (a[1] - 0.715).abs() < 1e-6 && (a[2] - 0.072).abs() < 1e-6);
-    vm.call_instance(cm, "setRotate", "(IF)V", &[cm, 0, fb(90.0)]).unwrap();
+    assert!(
+        (a[0] - 0.213).abs() < 1e-6 && (a[1] - 0.715).abs() < 1e-6 && (a[2] - 0.072).abs() < 1e-6
+    );
+    vm.call_instance(cm, "setRotate", "(IF)V", &[cm, 0, fb(90.0)])
+        .unwrap();
     let a = cm_array(&vm, cm);
-    assert!(a[6].abs() < 1e-6 && a[12].abs() < 1e-6 && (a[7] - 1.0).abs() < 1e-6 && (a[11] + 1.0).abs() < 1e-6, "rotate90: {a:?}");
+    assert!(
+        a[6].abs() < 1e-6
+            && a[12].abs() < 1e-6
+            && (a[7] - 1.0).abs() < 1e-6
+            && (a[11] + 1.0).abs() < 1e-6,
+        "rotate90: {a:?}"
+    );
     let scale2 = cm_new(&mut vm);
-    vm.call_instance(scale2, "setScale", "(FFFF)V", &[scale2, fb(2.0), fb(2.0), fb(2.0), fb(2.0)])
-        .unwrap();
+    vm.call_instance(
+        scale2,
+        "setScale",
+        "(FFFF)V",
+        &[scale2, fb(2.0), fb(2.0), fb(2.0), fb(2.0)],
+    )
+    .unwrap();
     let scale3 = cm_new(&mut vm);
-    vm.call_instance(scale3, "setScale", "(FFFF)V", &[scale3, fb(3.0), fb(3.0), fb(3.0), fb(3.0)])
-        .unwrap();
-    vm.call_instance(cm, "setConcat", "(Landroid/graphics/ColorMatrix;Landroid/graphics/ColorMatrix;)V", &[cm, scale2, scale3])
-        .unwrap();
+    vm.call_instance(
+        scale3,
+        "setScale",
+        "(FFFF)V",
+        &[scale3, fb(3.0), fb(3.0), fb(3.0), fb(3.0)],
+    )
+    .unwrap();
+    vm.call_instance(
+        cm,
+        "setConcat",
+        "(Landroid/graphics/ColorMatrix;Landroid/graphics/ColorMatrix;)V",
+        &[cm, scale2, scale3],
+    )
+    .unwrap();
     let a = cm_array(&vm, cm);
     assert_eq!([a[0], a[6], a[12], a[18]], [6.0, 6.0, 6.0, 6.0]);
     let copy = vm.alloc_object("Landroid/graphics/ColorMatrix;").unwrap();
-    vm.call_instance(copy, "<init>", "(Landroid/graphics/ColorMatrix;)V", &[copy, cm]).unwrap();
+    vm.call_instance(
+        copy,
+        "<init>",
+        "(Landroid/graphics/ColorMatrix;)V",
+        &[copy, cm],
+    )
+    .unwrap();
     assert_eq!(cm_array(&vm, copy), cm_array(&vm, cm));
 
     // ColorMatrixColorFilter copies the 20 floats into the native handle;
@@ -5394,24 +7755,43 @@ fn shader_and_colorfilter_basics() {
     let src20: Vec<f32> = (0..20).map(|i| i as f32).collect();
     let src_arr = farr(&mut vm, &src20);
     let cm2 = vm.alloc_object("Landroid/graphics/ColorMatrix;").unwrap();
-    vm.call_instance(cm2, "<init>", "([F)V", &[cm2, src_arr]).unwrap();
-    let cf = vm.alloc_object("Landroid/graphics/ColorMatrixColorFilter;").unwrap();
-    vm.call_instance(cf, "<init>", "(Landroid/graphics/ColorMatrix;)V", &[cf, cm2]).unwrap();
+    vm.call_instance(cm2, "<init>", "([F)V", &[cm2, src_arr])
+        .unwrap();
+    let cf = vm
+        .alloc_object("Landroid/graphics/ColorMatrixColorFilter;")
+        .unwrap();
+    vm.call_instance(
+        cf,
+        "<init>",
+        "(Landroid/graphics/ColorMatrix;)V",
+        &[cf, cm2],
+    )
+    .unwrap();
     let cf_native = named_field(&vm, cf, "native_instance");
     assert_ne!(cf_native, 0);
     match &vm.object(cf_native).unwrap().kind {
         ObjectKind::RustColorFilter(b) => {
-            let m: Vec<f32> = b.matrix.unwrap().iter().map(|w| f32::from_bits(*w)).collect();
+            let m: Vec<f32> = b
+                .matrix
+                .unwrap()
+                .iter()
+                .map(|w| f32::from_bits(*w))
+                .collect();
             assert_eq!(m, src20);
             assert_eq!(b.mul_add, None);
             assert_eq!(b.porter_duff, None);
         }
         other => panic!("unexpected filter kind {other:?}"),
     }
-    let cf2 = vm.alloc_object("Landroid/graphics/ColorMatrixColorFilter;").unwrap();
-    vm.call_instance(cf2, "<init>", "([F)V", &[cf2, src_arr]).unwrap();
+    let cf2 = vm
+        .alloc_object("Landroid/graphics/ColorMatrixColorFilter;")
+        .unwrap();
+    vm.call_instance(cf2, "<init>", "([F)V", &[cf2, src_arr])
+        .unwrap();
     let short = farr(&mut vm, &[1.0, 2.0]);
-    let bad_filter = vm.alloc_object("Landroid/graphics/ColorMatrixColorFilter;").unwrap();
+    let bad_filter = vm
+        .alloc_object("Landroid/graphics/ColorMatrixColorFilter;")
+        .unwrap();
     match vm.call_instance(bad_filter, "<init>", "([F)V", &[bad_filter, short]) {
         Err(VmError::UncaughtException(ex)) => {
             assert_eq!(
@@ -5424,29 +7804,54 @@ fn shader_and_colorfilter_basics() {
     // Paint keeps the Java object and returns the parameter.
     let p = paint_new(&mut vm);
     assert_eq!(
-        paint_call(&mut vm, p, "setColorFilter", "(Landroid/graphics/ColorFilter;)Landroid/graphics/ColorFilter;", &[cf]),
+        paint_call(
+            &mut vm,
+            p,
+            "setColorFilter",
+            "(Landroid/graphics/ColorFilter;)Landroid/graphics/ColorFilter;",
+            &[cf]
+        ),
         Outcome::ReturnObject(cf)
     );
     assert_eq!(
-        paint_call(&mut vm, p, "getColorFilter", "()Landroid/graphics/ColorFilter;", &[]),
+        paint_call(
+            &mut vm,
+            p,
+            "getColorFilter",
+            "()Landroid/graphics/ColorFilter;",
+            &[]
+        ),
         Outcome::ReturnObject(cf)
     );
 
     // Lighting and PorterDuff color filters store their parameters.
-    let lf = vm.alloc_object("Landroid/graphics/LightingColorFilter;").unwrap();
-    vm.call_instance(lf, "<init>", "(II)V", &[lf, 0x1122_3344u32, 0x5566_7788u32]).unwrap();
+    let lf = vm
+        .alloc_object("Landroid/graphics/LightingColorFilter;")
+        .unwrap();
+    vm.call_instance(lf, "<init>", "(II)V", &[lf, 0x1122_3344u32, 0x5566_7788u32])
+        .unwrap();
     let lf_native = named_field(&vm, lf, "native_instance");
     match &vm.object(lf_native).unwrap().kind {
         ObjectKind::RustColorFilter(b) => {
-            assert_eq!(b.mul_add, Some((0x1122_3344u32 as i32, 0x5566_7788u32 as i32)));
+            assert_eq!(
+                b.mul_add,
+                Some((0x1122_3344u32 as i32, 0x5566_7788u32 as i32))
+            );
         }
         other => panic!("unexpected lighting kind {other:?}"),
     }
     let src_over = paint_enum_const(&mut vm, "Landroid/graphics/PorterDuff$Mode;", "SRC_OVER");
     let mode_native = named_field(&vm, src_over, "nativeInt") as i32;
-    let pf = vm.alloc_object("Landroid/graphics/PorterDuffColorFilter;").unwrap();
-    vm.call_instance(pf, "<init>", "(ILandroid/graphics/PorterDuff$Mode;)V", &[pf, 0xAABB_CCDDu32, src_over])
+    let pf = vm
+        .alloc_object("Landroid/graphics/PorterDuffColorFilter;")
         .unwrap();
+    vm.call_instance(
+        pf,
+        "<init>",
+        "(ILandroid/graphics/PorterDuff$Mode;)V",
+        &[pf, 0xAABB_CCDDu32, src_over],
+    )
+    .unwrap();
     let pf_native = named_field(&vm, pf, "native_instance");
     match &vm.object(pf_native).unwrap().kind {
         ObjectKind::RustColorFilter(b) => {
@@ -5460,12 +7865,23 @@ fn shader_and_colorfilter_basics() {
     let tile_native = named_field(&vm, mirror, "nativeInt") as i32;
     let colors = iarr(&mut vm, &[0xFFFF_0000u32 as i32, 0xFF00_00FFu32 as i32]);
     let positions = farr(&mut vm, &[0.25, 0.75]);
-    let lg = vm.alloc_object("Landroid/graphics/LinearGradient;").unwrap();
+    let lg = vm
+        .alloc_object("Landroid/graphics/LinearGradient;")
+        .unwrap();
     vm.call_instance(
         lg,
         "<init>",
         "(FFFF[I[FLandroid/graphics/Shader$TileMode;)V",
-        &[lg, fb(0.0), fb(0.0), fb(10.0), fb(0.0), colors, positions, mirror],
+        &[
+            lg,
+            fb(0.0),
+            fb(0.0),
+            fb(10.0),
+            fb(0.0),
+            colors,
+            positions,
+            mirror,
+        ],
     )
     .unwrap();
     let lg_native = named_field(&vm, lg, "native_instance");
@@ -5473,7 +7889,12 @@ fn shader_and_colorfilter_basics() {
         ObjectKind::RustShader(b) => {
             assert_eq!(
                 b.geom,
-                ShaderGeom::Linear { x0: fb(0.0), y0: fb(0.0), x1: fb(10.0), y1: fb(0.0) }
+                ShaderGeom::Linear {
+                    x0: fb(0.0),
+                    y0: fb(0.0),
+                    x1: fb(10.0),
+                    y1: fb(0.0)
+                }
             );
             assert_eq!(b.colors, vec![0xFFFF_0000u32 as i32, 0xFF00_00FFu32 as i32]);
             assert_eq!(b.positions, vec![fb(0.25), fb(0.75)]);
@@ -5482,12 +7903,23 @@ fn shader_and_colorfilter_basics() {
         }
         other => panic!("unexpected linear kind {other:?}"),
     }
-    let lg2 = vm.alloc_object("Landroid/graphics/LinearGradient;").unwrap();
+    let lg2 = vm
+        .alloc_object("Landroid/graphics/LinearGradient;")
+        .unwrap();
     vm.call_instance(
         lg2,
         "<init>",
         "(FFFFIILandroid/graphics/Shader$TileMode;)V",
-        &[lg2, fb(1.0), fb(2.0), fb(3.0), fb(4.0), 0x1111_2222u32, 0x3333_4444u32, mirror],
+        &[
+            lg2,
+            fb(1.0),
+            fb(2.0),
+            fb(3.0),
+            fb(4.0),
+            0x1111_2222u32,
+            0x3333_4444u32,
+            mirror,
+        ],
     )
     .unwrap();
     // Single-color expansion is a Skia-level (EXPAND_1_COLOR) behavior:
@@ -5500,7 +7932,15 @@ fn shader_and_colorfilter_basics() {
             "Landroid/graphics/LinearGradient;",
             "nativeCreate1",
             "(FFFF[I[FI)I",
-            &[fb(0.0), fb(0.0), fb(1.0), fb(1.0), one, one_pos, tile_native as u32],
+            &[
+                fb(0.0),
+                fb(0.0),
+                fb(1.0),
+                fb(1.0),
+                one,
+                one_pos,
+                tile_native as u32,
+            ],
         )
         .unwrap()
     {
@@ -5516,7 +7956,9 @@ fn shader_and_colorfilter_basics() {
     }
     // Empty colors -> IllegalArgumentException from the JNI glue.
     let empty = iarr(&mut vm, &[]);
-    let bad = vm.alloc_object("Landroid/graphics/LinearGradient;").unwrap();
+    let bad = vm
+        .alloc_object("Landroid/graphics/LinearGradient;")
+        .unwrap();
     match vm.call_instance(
         bad,
         "<init>",
@@ -5524,13 +7966,18 @@ fn shader_and_colorfilter_basics() {
         &[bad, fb(0.0), fb(0.0), fb(1.0), fb(1.0), empty, 0, mirror],
     ) {
         Err(VmError::UncaughtException(ex)) => {
-            assert_eq!(vm.object_class(ex), Some("Ljava/lang/IllegalArgumentException;"));
+            assert_eq!(
+                vm.object_class(ex),
+                Some("Ljava/lang/IllegalArgumentException;")
+            );
         }
         other => panic!("empty colors returned {other:?}"),
     }
 
     // Radial (radius <= 0 rejected) and Sweep gradients.
-    let rg = vm.alloc_object("Landroid/graphics/RadialGradient;").unwrap();
+    let rg = vm
+        .alloc_object("Landroid/graphics/RadialGradient;")
+        .unwrap();
     vm.call_instance(
         rg,
         "<init>",
@@ -5538,13 +7985,26 @@ fn shader_and_colorfilter_basics() {
         &[rg, fb(5.0), fb(6.0), fb(7.0), colors, positions, mirror],
     )
     .unwrap();
-    match &vm.object(named_field(&vm, rg, "native_instance")).unwrap().kind {
+    match &vm
+        .object(named_field(&vm, rg, "native_instance"))
+        .unwrap()
+        .kind
+    {
         ObjectKind::RustShader(b) => {
-            assert_eq!(b.geom, ShaderGeom::Radial { x: fb(5.0), y: fb(6.0), radius: fb(7.0) });
+            assert_eq!(
+                b.geom,
+                ShaderGeom::Radial {
+                    x: fb(5.0),
+                    y: fb(6.0),
+                    radius: fb(7.0)
+                }
+            );
         }
         other => panic!("unexpected radial kind {other:?}"),
     }
-    let rg_bad = vm.alloc_object("Landroid/graphics/RadialGradient;").unwrap();
+    let rg_bad = vm
+        .alloc_object("Landroid/graphics/RadialGradient;")
+        .unwrap();
     match vm.call_instance(
         rg_bad,
         "<init>",
@@ -5552,7 +8012,10 @@ fn shader_and_colorfilter_basics() {
         &[rg_bad, fb(0.0), fb(0.0), fb(0.0), colors, positions, mirror],
     ) {
         Err(VmError::UncaughtException(ex)) => {
-            assert_eq!(vm.object_class(ex), Some("Ljava/lang/IllegalArgumentException;"));
+            assert_eq!(
+                vm.object_class(ex),
+                Some("Ljava/lang/IllegalArgumentException;")
+            );
         }
         other => panic!("zero radius returned {other:?}"),
     }
@@ -5564,9 +8027,19 @@ fn shader_and_colorfilter_basics() {
         &[sg, fb(3.0), fb(4.0), colors, positions],
     )
     .unwrap();
-    match &vm.object(named_field(&vm, sg, "native_instance")).unwrap().kind {
+    match &vm
+        .object(named_field(&vm, sg, "native_instance"))
+        .unwrap()
+        .kind
+    {
         ObjectKind::RustShader(b) => {
-            assert_eq!(b.geom, ShaderGeom::Sweep { x: fb(3.0), y: fb(4.0) });
+            assert_eq!(
+                b.geom,
+                ShaderGeom::Sweep {
+                    x: fb(3.0),
+                    y: fb(4.0)
+                }
+            );
             assert_eq!(b.tile, 0);
         }
         other => panic!("unexpected sweep kind {other:?}"),
@@ -5577,67 +8050,167 @@ fn shader_and_colorfilter_basics() {
     mat_call(&mut vm, m, "setTranslate", "(FF)V", &[fb(5.0), fb(7.0)]);
     let ident = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
     let translated = [1.0, 0.0, 5.0, 0.0, 1.0, 7.0, 0.0, 0.0, 1.0];
-    vm.call_instance(lg, "setLocalMatrix", "(Landroid/graphics/Matrix;)V", &[lg, m]).unwrap();
+    vm.call_instance(
+        lg,
+        "setLocalMatrix",
+        "(Landroid/graphics/Matrix;)V",
+        &[lg, m],
+    )
+    .unwrap();
     let out_m = mat_new(&mut vm);
     assert_eq!(
-        vm.call_instance(lg, "getLocalMatrix", "(Landroid/graphics/Matrix;)Z", &[lg, out_m])
-            .unwrap(),
+        vm.call_instance(
+            lg,
+            "getLocalMatrix",
+            "(Landroid/graphics/Matrix;)Z",
+            &[lg, out_m]
+        )
+        .unwrap(),
         Outcome::ReturnInt(1)
     );
     assert_eq!(mat_values(&mut vm, out_m), translated);
     let ident_m = mat_new(&mut vm);
-    vm.call_instance(lg, "setLocalMatrix", "(Landroid/graphics/Matrix;)V", &[lg, ident_m])
-        .unwrap();
+    vm.call_instance(
+        lg,
+        "setLocalMatrix",
+        "(Landroid/graphics/Matrix;)V",
+        &[lg, ident_m],
+    )
+    .unwrap();
     assert_eq!(
-        vm.call_instance(lg, "getLocalMatrix", "(Landroid/graphics/Matrix;)Z", &[lg, out_m])
-            .unwrap(),
+        vm.call_instance(
+            lg,
+            "getLocalMatrix",
+            "(Landroid/graphics/Matrix;)Z",
+            &[lg, out_m]
+        )
+        .unwrap(),
         Outcome::ReturnInt(0)
     );
     assert_eq!(mat_values(&mut vm, out_m), ident);
-    vm.call_instance(lg, "setLocalMatrix", "(Landroid/graphics/Matrix;)V", &[lg, m]).unwrap();
-    vm.call_instance(lg, "setLocalMatrix", "(Landroid/graphics/Matrix;)V", &[lg, 0]).unwrap();
+    vm.call_instance(
+        lg,
+        "setLocalMatrix",
+        "(Landroid/graphics/Matrix;)V",
+        &[lg, m],
+    )
+    .unwrap();
+    vm.call_instance(
+        lg,
+        "setLocalMatrix",
+        "(Landroid/graphics/Matrix;)V",
+        &[lg, 0],
+    )
+    .unwrap();
     assert_eq!(
-        vm.call_instance(lg, "getLocalMatrix", "(Landroid/graphics/Matrix;)Z", &[lg, out_m])
-            .unwrap(),
+        vm.call_instance(
+            lg,
+            "getLocalMatrix",
+            "(Landroid/graphics/Matrix;)Z",
+            &[lg, out_m]
+        )
+        .unwrap(),
         Outcome::ReturnInt(0)
     );
 
     // Xfermodes: PorterDuff, PixelXor and Avoid, plus Paint integration.
     let pd_mode = paint_enum_const(&mut vm, "Landroid/graphics/PorterDuff$Mode;", "SRC");
-    let xf = vm.alloc_object("Landroid/graphics/PorterDuffXfermode;").unwrap();
-    vm.call_instance(xf, "<init>", "(Landroid/graphics/PorterDuff$Mode;)V", &[xf, pd_mode]).unwrap();
-    match &vm.object(named_field(&vm, xf, "native_instance")).unwrap().kind {
-        ObjectKind::RustXfermode { kind, a, b: _, c: _ } => {
-            assert_eq!((*kind, *a), (0, named_field(&vm, pd_mode, "nativeInt") as i32));
+    let xf = vm
+        .alloc_object("Landroid/graphics/PorterDuffXfermode;")
+        .unwrap();
+    vm.call_instance(
+        xf,
+        "<init>",
+        "(Landroid/graphics/PorterDuff$Mode;)V",
+        &[xf, pd_mode],
+    )
+    .unwrap();
+    match &vm
+        .object(named_field(&vm, xf, "native_instance"))
+        .unwrap()
+        .kind
+    {
+        ObjectKind::RustXfermode {
+            kind,
+            a,
+            b: _,
+            c: _,
+        } => {
+            assert_eq!(
+                (*kind, *a),
+                (0, named_field(&vm, pd_mode, "nativeInt") as i32)
+            );
         }
         other => panic!("unexpected porterduff xfer kind {other:?}"),
     }
     assert_eq!(
-        paint_call(&mut vm, p, "setXfermode", "(Landroid/graphics/Xfermode;)Landroid/graphics/Xfermode;", &[xf]),
+        paint_call(
+            &mut vm,
+            p,
+            "setXfermode",
+            "(Landroid/graphics/Xfermode;)Landroid/graphics/Xfermode;",
+            &[xf]
+        ),
         Outcome::ReturnObject(xf)
     );
     assert_eq!(
-        paint_call(&mut vm, p, "getXfermode", "()Landroid/graphics/Xfermode;", &[]),
+        paint_call(
+            &mut vm,
+            p,
+            "getXfermode",
+            "()Landroid/graphics/Xfermode;",
+            &[]
+        ),
         Outcome::ReturnObject(xf)
     );
-    let px = vm.alloc_object("Landroid/graphics/PixelXorXfermode;").unwrap();
-    vm.call_instance(px, "<init>", "(I)V", &[px, 0xFF00u32]).unwrap();
-    match &vm.object(named_field(&vm, px, "native_instance")).unwrap().kind {
-        ObjectKind::RustXfermode { kind, a, b: _, c: _ } => assert_eq!((*kind, *a), (1, 0xFF00)),
+    let px = vm
+        .alloc_object("Landroid/graphics/PixelXorXfermode;")
+        .unwrap();
+    vm.call_instance(px, "<init>", "(I)V", &[px, 0xFF00u32])
+        .unwrap();
+    match &vm
+        .object(named_field(&vm, px, "native_instance"))
+        .unwrap()
+        .kind
+    {
+        ObjectKind::RustXfermode {
+            kind,
+            a,
+            b: _,
+            c: _,
+        } => assert_eq!((*kind, *a), (1, 0xFF00)),
         other => panic!("unexpected pixelxor kind {other:?}"),
     }
     let avoid_mode = paint_enum_const(&mut vm, "Landroid/graphics/AvoidXfermode$Mode;", "AVOID");
     let ax = vm.alloc_object("Landroid/graphics/AvoidXfermode;").unwrap();
-    vm.call_instance(ax, "<init>", "(IILandroid/graphics/AvoidXfermode$Mode;)V", &[ax, 0x1234u32, 16, avoid_mode])
-        .unwrap();
-    match &vm.object(named_field(&vm, ax, "native_instance")).unwrap().kind {
+    vm.call_instance(
+        ax,
+        "<init>",
+        "(IILandroid/graphics/AvoidXfermode$Mode;)V",
+        &[ax, 0x1234u32, 16, avoid_mode],
+    )
+    .unwrap();
+    match &vm
+        .object(named_field(&vm, ax, "native_instance"))
+        .unwrap()
+        .kind
+    {
         ObjectKind::RustXfermode { kind, a, b, c } => {
-            assert_eq!((*kind, *a, *b, *c), (2, 0x1234, 16, named_field(&vm, avoid_mode, "nativeInt") as i32));
+            assert_eq!(
+                (*kind, *a, *b, *c),
+                (
+                    2,
+                    0x1234,
+                    16,
+                    named_field(&vm, avoid_mode, "nativeInt") as i32
+                )
+            );
         }
         other => panic!("unexpected avoid kind {other:?}"),
     }
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn patheffect_and_friends_basics() {
     use android2_vm::{MaskFilterBits, ObjectKind, PathEffectBits, ShaderGeom};
@@ -5646,38 +8219,74 @@ fn patheffect_and_friends_basics() {
     let p = paint_new(&mut vm);
 
     // CornerPathEffect + Paint integration (setPathEffect returns param).
-    let corner = vm.alloc_object("Landroid/graphics/CornerPathEffect;").unwrap();
-    vm.call_instance(corner, "<init>", "(F)V", &[corner, fb(2.5)]).unwrap();
-    match &vm.object(named_field(&vm, corner, "native_instance")).unwrap().kind {
+    let corner = vm
+        .alloc_object("Landroid/graphics/CornerPathEffect;")
+        .unwrap();
+    vm.call_instance(corner, "<init>", "(F)V", &[corner, fb(2.5)])
+        .unwrap();
+    match &vm
+        .object(named_field(&vm, corner, "native_instance"))
+        .unwrap()
+        .kind
+    {
         ObjectKind::RustPathEffect(PathEffectBits::Corner { radius }) => {
             assert_eq!(*radius, fb(2.5));
         }
         other => panic!("unexpected corner kind {other:?}"),
     }
     assert_eq!(
-        paint_call(&mut vm, p, "setPathEffect", "(Landroid/graphics/PathEffect;)Landroid/graphics/PathEffect;", &[corner]),
+        paint_call(
+            &mut vm,
+            p,
+            "setPathEffect",
+            "(Landroid/graphics/PathEffect;)Landroid/graphics/PathEffect;",
+            &[corner]
+        ),
         Outcome::ReturnObject(corner)
     );
     assert_eq!(
-        paint_call(&mut vm, p, "getPathEffect", "()Landroid/graphics/PathEffect;", &[]),
+        paint_call(
+            &mut vm,
+            p,
+            "getPathEffect",
+            "()Landroid/graphics/PathEffect;",
+            &[]
+        ),
         Outcome::ReturnObject(corner)
     );
 
     // DashPathEffect: odd interval count is truncated to even (JNI glue),
     // while the Java ctor itself rejects < 2 entries.
-    let dash = vm.alloc_object("Landroid/graphics/DashPathEffect;").unwrap();
+    let dash = vm
+        .alloc_object("Landroid/graphics/DashPathEffect;")
+        .unwrap();
     let intervals = farr(&mut vm, &[10.0, 5.0, 2.0]);
-    vm.call_instance(dash, "<init>", "([FF)V", &[dash, intervals, fb(1.0)]).unwrap();
-    match &vm.object(named_field(&vm, dash, "native_instance")).unwrap().kind {
-        ObjectKind::RustPathEffect(PathEffectBits::Dash { intervals: iv, phase }) => {
+    vm.call_instance(dash, "<init>", "([FF)V", &[dash, intervals, fb(1.0)])
+        .unwrap();
+    match &vm
+        .object(named_field(&vm, dash, "native_instance"))
+        .unwrap()
+        .kind
+    {
+        ObjectKind::RustPathEffect(PathEffectBits::Dash {
+            intervals: iv,
+            phase,
+        }) => {
             assert_eq!(*iv, vec![fb(10.0), fb(5.0)]);
             assert_eq!(*phase, fb(1.0));
         }
         other => panic!("unexpected dash kind {other:?}"),
     }
-    let bad_dash = vm.alloc_object("Landroid/graphics/DashPathEffect;").unwrap();
+    let bad_dash = vm
+        .alloc_object("Landroid/graphics/DashPathEffect;")
+        .unwrap();
     let one_interval = farr(&mut vm, &[3.0]);
-    match vm.call_instance(bad_dash, "<init>", "([FF)V", &[bad_dash, one_interval, fb(0.0)]) {
+    match vm.call_instance(
+        bad_dash,
+        "<init>",
+        "([FF)V",
+        &[bad_dash, one_interval, fb(0.0)],
+    ) {
         Err(VmError::UncaughtException(ex)) => {
             assert_eq!(
                 vm.object_class(ex),
@@ -5688,15 +8297,24 @@ fn patheffect_and_friends_basics() {
     }
 
     // DiscretePathEffect, then the Compose/Sum pair effects.
-    let discrete = vm.alloc_object("Landroid/graphics/DiscretePathEffect;").unwrap();
-    vm.call_instance(discrete, "<init>", "(FF)V", &[discrete, fb(4.0), fb(0.5)]).unwrap();
-    match &vm.object(named_field(&vm, discrete, "native_instance")).unwrap().kind {
+    let discrete = vm
+        .alloc_object("Landroid/graphics/DiscretePathEffect;")
+        .unwrap();
+    vm.call_instance(discrete, "<init>", "(FF)V", &[discrete, fb(4.0), fb(0.5)])
+        .unwrap();
+    match &vm
+        .object(named_field(&vm, discrete, "native_instance"))
+        .unwrap()
+        .kind
+    {
         ObjectKind::RustPathEffect(PathEffectBits::Discrete { length, deviation }) => {
             assert_eq!((*length, *deviation), (fb(4.0), fb(0.5)));
         }
         other => panic!("unexpected discrete kind {other:?}"),
     }
-    let compose = vm.alloc_object("Landroid/graphics/ComposePathEffect;").unwrap();
+    let compose = vm
+        .alloc_object("Landroid/graphics/ComposePathEffect;")
+        .unwrap();
     vm.call_instance(
         compose,
         "<init>",
@@ -5704,7 +8322,11 @@ fn patheffect_and_friends_basics() {
         &[compose, corner, dash],
     )
     .unwrap();
-    match &vm.object(named_field(&vm, compose, "native_instance")).unwrap().kind {
+    match &vm
+        .object(named_field(&vm, compose, "native_instance"))
+        .unwrap()
+        .kind
+    {
         ObjectKind::RustPathEffect(PathEffectBits::Compose { outer, inner }) => {
             assert_eq!(*outer, named_field(&vm, corner, "native_instance"));
             assert_eq!(*inner, named_field(&vm, dash, "native_instance"));
@@ -5719,7 +8341,11 @@ fn patheffect_and_friends_basics() {
         &[sum, dash, discrete],
     )
     .unwrap();
-    match &vm.object(named_field(&vm, sum, "native_instance")).unwrap().kind {
+    match &vm
+        .object(named_field(&vm, sum, "native_instance"))
+        .unwrap()
+        .kind
+    {
         ObjectKind::RustPathEffect(PathEffectBits::Sum { first, second }) => {
             assert_eq!(*first, named_field(&vm, dash, "native_instance"));
             assert_eq!(*second, named_field(&vm, discrete, "native_instance"));
@@ -5733,8 +8359,14 @@ fn patheffect_and_friends_basics() {
     path_call(&mut vm, shape, "lineTo", "(FF)V", &[fb(6.0), fb(0.0)]);
     path_call(&mut vm, shape, "lineTo", "(FF)V", &[fb(6.0), fb(6.0)]);
     path_call(&mut vm, shape, "close", "()V", &[]);
-    let rotate = paint_enum_const(&mut vm, "Landroid/graphics/PathDashPathEffect$Style;", "ROTATE");
-    let pd = vm.alloc_object("Landroid/graphics/PathDashPathEffect;").unwrap();
+    let rotate = paint_enum_const(
+        &mut vm,
+        "Landroid/graphics/PathDashPathEffect$Style;",
+        "ROTATE",
+    );
+    let pd = vm
+        .alloc_object("Landroid/graphics/PathDashPathEffect;")
+        .unwrap();
     vm.call_instance(
         pd,
         "<init>",
@@ -5742,8 +8374,18 @@ fn patheffect_and_friends_basics() {
         &[pd, shape, fb(8.0), fb(1.5), rotate],
     )
     .unwrap();
-    match &vm.object(named_field(&vm, pd, "native_instance")).unwrap().kind {
-        ObjectKind::RustPathEffect(PathEffectBits::PathDash { verbs, pts, advance, phase, style }) => {
+    match &vm
+        .object(named_field(&vm, pd, "native_instance"))
+        .unwrap()
+        .kind
+    {
+        ObjectKind::RustPathEffect(PathEffectBits::PathDash {
+            verbs,
+            pts,
+            advance,
+            phase,
+            style,
+        }) => {
             assert_eq!(*verbs, vec![0u8, 1, 1, 4]);
             assert_eq!(pts.len(), 3);
             assert_eq!(pts[1], (fb(6.0), fb(0.0)));
@@ -5755,10 +8397,21 @@ fn patheffect_and_friends_basics() {
 
     // BlurMaskFilter: radius must be > 0 (Skia returns NULL -> IAE).
     let normal = paint_enum_const(&mut vm, "Landroid/graphics/BlurMaskFilter$Blur;", "NORMAL");
-    let blur = vm.alloc_object("Landroid/graphics/BlurMaskFilter;").unwrap();
-    vm.call_instance(blur, "<init>", "(FLandroid/graphics/BlurMaskFilter$Blur;)V", &[blur, fb(3.0), normal])
+    let blur = vm
+        .alloc_object("Landroid/graphics/BlurMaskFilter;")
         .unwrap();
-    match &vm.object(named_field(&vm, blur, "native_instance")).unwrap().kind {
+    vm.call_instance(
+        blur,
+        "<init>",
+        "(FLandroid/graphics/BlurMaskFilter$Blur;)V",
+        &[blur, fb(3.0), normal],
+    )
+    .unwrap();
+    match &vm
+        .object(named_field(&vm, blur, "native_instance"))
+        .unwrap()
+        .kind
+    {
         ObjectKind::RustMaskFilter(MaskFilterBits::Blur { radius, style }) => {
             assert_eq!(*radius, fb(3.0));
             assert_eq!(*style, named_field(&vm, normal, "native_int") as i32);
@@ -5766,29 +8419,67 @@ fn patheffect_and_friends_basics() {
         other => panic!("unexpected blur kind {other:?}"),
     }
     assert_eq!(
-        paint_call(&mut vm, p, "setMaskFilter", "(Landroid/graphics/MaskFilter;)Landroid/graphics/MaskFilter;", &[blur]),
+        paint_call(
+            &mut vm,
+            p,
+            "setMaskFilter",
+            "(Landroid/graphics/MaskFilter;)Landroid/graphics/MaskFilter;",
+            &[blur]
+        ),
         Outcome::ReturnObject(blur)
     );
     assert_eq!(
-        paint_call(&mut vm, p, "getMaskFilter", "()Landroid/graphics/MaskFilter;", &[]),
+        paint_call(
+            &mut vm,
+            p,
+            "getMaskFilter",
+            "()Landroid/graphics/MaskFilter;",
+            &[]
+        ),
         Outcome::ReturnObject(blur)
     );
-    let blur0 = vm.alloc_object("Landroid/graphics/BlurMaskFilter;").unwrap();
-    match vm.call_instance(blur0, "<init>", "(FLandroid/graphics/BlurMaskFilter$Blur;)V", &[blur0, fb(0.0), normal]) {
+    let blur0 = vm
+        .alloc_object("Landroid/graphics/BlurMaskFilter;")
+        .unwrap();
+    match vm.call_instance(
+        blur0,
+        "<init>",
+        "(FLandroid/graphics/BlurMaskFilter$Blur;)V",
+        &[blur0, fb(0.0), normal],
+    ) {
         Err(VmError::UncaughtException(ex)) => {
-            assert_eq!(vm.object_class(ex), Some("Ljava/lang/IllegalArgumentException;"));
+            assert_eq!(
+                vm.object_class(ex),
+                Some("Ljava/lang/IllegalArgumentException;")
+            );
         }
         other => panic!("zero blur radius returned {other:?}"),
     }
 
     // EmbossMaskFilter: direction stored normalized, ambient/specular as
     // clamped bytes; short direction arrays rejected by the Java ctor.
-    let emboss = vm.alloc_object("Landroid/graphics/EmbossMaskFilter;").unwrap();
-    let dir = farr(&mut vm, &[1.0, 1.0, 1.0]);
-    vm.call_instance(emboss, "<init>", "([FFFF)V", &[emboss, dir, fb(0.5), fb(2.0), fb(4.0)])
+    let emboss = vm
+        .alloc_object("Landroid/graphics/EmbossMaskFilter;")
         .unwrap();
-    match &vm.object(named_field(&vm, emboss, "native_instance")).unwrap().kind {
-        ObjectKind::RustMaskFilter(MaskFilterBits::Emboss { direction, ambient, specular, blur_radius }) => {
+    let dir = farr(&mut vm, &[1.0, 1.0, 1.0]);
+    vm.call_instance(
+        emboss,
+        "<init>",
+        "([FFFF)V",
+        &[emboss, dir, fb(0.5), fb(2.0), fb(4.0)],
+    )
+    .unwrap();
+    match &vm
+        .object(named_field(&vm, emboss, "native_instance"))
+        .unwrap()
+        .kind
+    {
+        ObjectKind::RustMaskFilter(MaskFilterBits::Emboss {
+            direction,
+            ambient,
+            specular,
+            blur_radius,
+        }) => {
             let want = 1.0f32 / 3.0f32.sqrt();
             for w in direction {
                 assert!((f32::from_bits(*w) - want).abs() < 1e-6, "dir {w:?}");
@@ -5797,9 +8488,16 @@ fn patheffect_and_friends_basics() {
         }
         other => panic!("unexpected emboss kind {other:?}"),
     }
-    let emboss_bad = vm.alloc_object("Landroid/graphics/EmbossMaskFilter;").unwrap();
+    let emboss_bad = vm
+        .alloc_object("Landroid/graphics/EmbossMaskFilter;")
+        .unwrap();
     let short_dir = farr(&mut vm, &[1.0, 0.0]);
-    match vm.call_instance(emboss_bad, "<init>", "([FFFF)V", &[emboss_bad, short_dir, fb(0.5), fb(1.0), fb(2.0)]) {
+    match vm.call_instance(
+        emboss_bad,
+        "<init>",
+        "([FFFF)V",
+        &[emboss_bad, short_dir, fb(0.5), fb(1.0), fb(2.0)],
+    ) {
         Err(VmError::UncaughtException(ex)) => {
             assert_eq!(
                 vm.object_class(ex),
@@ -5812,11 +8510,24 @@ fn patheffect_and_friends_basics() {
     // LayerRasterizer snapshots the paint at addLayer time.
     let layer_paint = paint_new(&mut vm);
     paint_call(&mut vm, layer_paint, "setColor", "(I)V", &[0x11223344u32]);
-    let lr = vm.alloc_object("Landroid/graphics/LayerRasterizer;").unwrap();
-    vm.call_instance(lr, "<init>", "()V", &[lr]).unwrap();
-    vm.call_instance(lr, "addLayer", "(Landroid/graphics/Paint;)V", &[lr, layer_paint]).unwrap();
-    vm.call_instance(lr, "addLayer", "(Landroid/graphics/Paint;FF)V", &[lr, layer_paint, fb(3.0), fb(-2.0)])
+    let lr = vm
+        .alloc_object("Landroid/graphics/LayerRasterizer;")
         .unwrap();
+    vm.call_instance(lr, "<init>", "()V", &[lr]).unwrap();
+    vm.call_instance(
+        lr,
+        "addLayer",
+        "(Landroid/graphics/Paint;)V",
+        &[lr, layer_paint],
+    )
+    .unwrap();
+    vm.call_instance(
+        lr,
+        "addLayer",
+        "(Landroid/graphics/Paint;FF)V",
+        &[lr, layer_paint, fb(3.0), fb(-2.0)],
+    )
+    .unwrap();
     paint_call(&mut vm, layer_paint, "setColor", "(I)V", &[0x55667788u32]);
     let lr_native = named_field(&vm, lr, "native_instance");
     match &vm.object(lr_native).unwrap().kind {
@@ -5830,41 +8541,75 @@ fn patheffect_and_friends_basics() {
         other => panic!("unexpected layer kind {other:?}"),
     }
     assert_eq!(
-        paint_call(&mut vm, p, "setRasterizer", "(Landroid/graphics/Rasterizer;)Landroid/graphics/Rasterizer;", &[lr]),
+        paint_call(
+            &mut vm,
+            p,
+            "setRasterizer",
+            "(Landroid/graphics/Rasterizer;)Landroid/graphics/Rasterizer;",
+            &[lr]
+        ),
         Outcome::ReturnObject(lr)
     );
     assert_eq!(
-        paint_call(&mut vm, p, "getRasterizer", "()Landroid/graphics/Rasterizer;", &[]),
+        paint_call(
+            &mut vm,
+            p,
+            "getRasterizer",
+            "()Landroid/graphics/Rasterizer;",
+            &[]
+        ),
         Outcome::ReturnObject(lr)
     );
 
     // PaintFlagsDrawFilter: flags masked with SkPaint::kAllFlags (0x3FF);
     // all-zero after masking yields a null native handle.
-    let df = vm.alloc_object("Landroid/graphics/PaintFlagsDrawFilter;").unwrap();
-    vm.call_instance(df, "<init>", "(II)V", &[df, 0xFFFFu32, 0x41u32]).unwrap();
+    let df = vm
+        .alloc_object("Landroid/graphics/PaintFlagsDrawFilter;")
+        .unwrap();
+    vm.call_instance(df, "<init>", "(II)V", &[df, 0xFFFFu32, 0x41u32])
+        .unwrap();
     match &vm.object(named_field(&vm, df, "mNativeInt")).unwrap().kind {
         ObjectKind::RustDrawFilter { clear, set } => assert_eq!((*clear, *set), (0x3FF, 0x41)),
         other => panic!("unexpected drawfilter kind {other:?}"),
     }
-    let df0 = vm.alloc_object("Landroid/graphics/PaintFlagsDrawFilter;").unwrap();
-    vm.call_instance(df0, "<init>", "(II)V", &[df0, 0xFFFF0000u32, 0]).unwrap();
+    let df0 = vm
+        .alloc_object("Landroid/graphics/PaintFlagsDrawFilter;")
+        .unwrap();
+    vm.call_instance(df0, "<init>", "(II)V", &[df0, 0xFFFF0000u32, 0])
+        .unwrap();
     assert_eq!(named_field(&vm, df0, "mNativeInt"), 0);
 
     // ComposeShader over two gradient shaders, both ctor forms.
     let colors = iarr(&mut vm, &[0xFFFF_0000u32 as i32, 0xFF00_00FFu32 as i32]);
     let positions = farr(&mut vm, &[0.0, 1.0]);
     let clamp = paint_enum_const(&mut vm, "Landroid/graphics/Shader$TileMode;", "CLAMP");
-    let lg = vm.alloc_object("Landroid/graphics/LinearGradient;").unwrap();
+    let lg = vm
+        .alloc_object("Landroid/graphics/LinearGradient;")
+        .unwrap();
     vm.call_instance(
         lg,
         "<init>",
         "(FFFF[I[FLandroid/graphics/Shader$TileMode;)V",
-        &[lg, fb(0.0), fb(0.0), fb(10.0), fb(0.0), colors, positions, clamp],
+        &[
+            lg,
+            fb(0.0),
+            fb(0.0),
+            fb(10.0),
+            fb(0.0),
+            colors,
+            positions,
+            clamp,
+        ],
     )
     .unwrap();
     let sg = vm.alloc_object("Landroid/graphics/SweepGradient;").unwrap();
-    vm.call_instance(sg, "<init>", "(FF[I[F)V", &[sg, fb(3.0), fb(4.0), colors, positions])
-        .unwrap();
+    vm.call_instance(
+        sg,
+        "<init>",
+        "(FF[I[F)V",
+        &[sg, fb(3.0), fb(4.0), colors, positions],
+    )
+    .unwrap();
     let lg_h = named_field(&vm, lg, "native_instance");
     let sg_h = named_field(&vm, sg, "native_instance");
 
@@ -5877,7 +8622,11 @@ fn patheffect_and_friends_basics() {
         &[cs, lg, sg, src_over],
     )
     .unwrap();
-    match &vm.object(named_field(&vm, cs, "native_instance")).unwrap().kind {
+    match &vm
+        .object(named_field(&vm, cs, "native_instance"))
+        .unwrap()
+        .kind
+    {
         ObjectKind::RustShader(b) => {
             assert_eq!(
                 b.geom,
@@ -5892,7 +8641,13 @@ fn patheffect_and_friends_basics() {
         other => panic!("unexpected compose shader kind {other:?}"),
     }
     assert_eq!(
-        paint_call(&mut vm, p, "setShader", "(Landroid/graphics/Shader;)Landroid/graphics/Shader;", &[cs]),
+        paint_call(
+            &mut vm,
+            p,
+            "setShader",
+            "(Landroid/graphics/Shader;)Landroid/graphics/Shader;",
+            &[cs]
+        ),
         Outcome::ReturnObject(cs)
     );
     assert_eq!(
@@ -5901,8 +8656,16 @@ fn patheffect_and_friends_basics() {
     );
 
     let pd_mode = paint_enum_const(&mut vm, "Landroid/graphics/PorterDuff$Mode;", "MULTIPLY");
-    let xf = vm.alloc_object("Landroid/graphics/PorterDuffXfermode;").unwrap();
-    vm.call_instance(xf, "<init>", "(Landroid/graphics/PorterDuff$Mode;)V", &[xf, pd_mode]).unwrap();
+    let xf = vm
+        .alloc_object("Landroid/graphics/PorterDuffXfermode;")
+        .unwrap();
+    vm.call_instance(
+        xf,
+        "<init>",
+        "(Landroid/graphics/PorterDuff$Mode;)V",
+        &[xf, pd_mode],
+    )
+    .unwrap();
     let cs2 = vm.alloc_object("Landroid/graphics/ComposeShader;").unwrap();
     vm.call_instance(
         cs2,
@@ -5911,7 +8674,11 @@ fn patheffect_and_friends_basics() {
         &[cs2, sg, lg, xf],
     )
     .unwrap();
-    match &vm.object(named_field(&vm, cs2, "native_instance")).unwrap().kind {
+    match &vm
+        .object(named_field(&vm, cs2, "native_instance"))
+        .unwrap()
+        .kind
+    {
         ObjectKind::RustShader(b) => {
             assert_eq!(
                 b.geom,
@@ -5933,11 +8700,20 @@ fn patheffect_and_friends_basics() {
         &[cs3, lg, sg, 0],
     )
     .unwrap();
-    match &vm.object(named_field(&vm, cs3, "native_instance")).unwrap().kind {
+    match &vm
+        .object(named_field(&vm, cs3, "native_instance"))
+        .unwrap()
+        .kind
+    {
         ObjectKind::RustShader(b) => {
             assert_eq!(
                 b.geom,
-                ShaderGeom::Compose { shader_a: lg_h, shader_b: sg_h, xfermode: 0, porter_duff: -1 }
+                ShaderGeom::Compose {
+                    shader_a: lg_h,
+                    shader_b: sg_h,
+                    xfermode: 0,
+                    porter_duff: -1
+                }
             );
         }
         other => panic!("unexpected compose3 kind {other:?}"),
@@ -5951,6 +8727,7 @@ fn ret_float(outcome: Outcome) -> f32 {
     }
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn camera_typeface_interpolator_basics() {
     use android2_vm::ObjectKind;
@@ -5963,46 +8740,88 @@ fn camera_typeface_interpolator_basics() {
     vm.call_instance(cam, "<init>", "()V", &[cam]).unwrap();
     assert_ne!(named_field(&vm, cam, "native_instance"), 0);
     let m = mat_new(&mut vm);
-    vm.call_instance(cam, "getMatrix", "(Landroid/graphics/Matrix;)V", &[cam, m]).unwrap();
+    vm.call_instance(cam, "getMatrix", "(Landroid/graphics/Matrix;)V", &[cam, m])
+        .unwrap();
     assert_eq!(mat_values(&mut vm, m), ident);
     // Fresh camera: patch normal points to -Z.
     assert_eq!(
         ret_float(
-            vm.call_instance(cam, "dotWithNormal", "(FFF)F", &[cam, fb(0.0), fb(0.0), fb(1.0)])
-                .unwrap()
+            vm.call_instance(
+                cam,
+                "dotWithNormal",
+                "(FFF)F",
+                &[cam, fb(0.0), fb(0.0), fb(1.0)]
+            )
+            .unwrap()
         ),
         -1.0
     );
 
-    vm.call_instance(cam, "translate", "(FFF)V", &[cam, fb(10.0), fb(20.0), fb(30.0)])
-        .unwrap();
+    vm.call_instance(
+        cam,
+        "translate",
+        "(FFF)V",
+        &[cam, fb(10.0), fb(20.0), fb(30.0)],
+    )
+    .unwrap();
     let d = 606.0f32;
-    let translated = [576.0 / d, 0.0, 5760.0 / d, 0.0, 576.0 / d, -11520.0 / d, 0.0, 0.0, 1.0];
-    vm.call_instance(cam, "getMatrix", "(Landroid/graphics/Matrix;)V", &[cam, m]).unwrap();
+    let translated = [
+        576.0 / d,
+        0.0,
+        5760.0 / d,
+        0.0,
+        576.0 / d,
+        -11520.0 / d,
+        0.0,
+        0.0,
+        1.0,
+    ];
+    vm.call_instance(cam, "getMatrix", "(Landroid/graphics/Matrix;)V", &[cam, m])
+        .unwrap();
     assert_mat_close(&mat_values(&mut vm, m), &translated);
 
     vm.call_instance(cam, "save", "()V", &[cam]).unwrap();
-    vm.call_instance(cam, "rotateZ", "(F)V", &[cam, fb(90.0)]).unwrap();
-    vm.call_instance(cam, "getMatrix", "(Landroid/graphics/Matrix;)V", &[cam, m]).unwrap();
+    vm.call_instance(cam, "rotateZ", "(F)V", &[cam, fb(90.0)])
+        .unwrap();
+    vm.call_instance(cam, "getMatrix", "(Landroid/graphics/Matrix;)V", &[cam, m])
+        .unwrap();
     assert_mat_close(
         &mat_values(&mut vm, m),
-        &[0.0, 576.0 / d, 5760.0 / d, -576.0 / d, 0.0, -11520.0 / d, 0.0, 0.0, 1.0],
+        &[
+            0.0,
+            576.0 / d,
+            5760.0 / d,
+            -576.0 / d,
+            0.0,
+            -11520.0 / d,
+            0.0,
+            0.0,
+            1.0,
+        ],
     );
     vm.call_instance(cam, "restore", "()V", &[cam]).unwrap();
-    vm.call_instance(cam, "getMatrix", "(Landroid/graphics/Matrix;)V", &[cam, m]).unwrap();
+    vm.call_instance(cam, "getMatrix", "(Landroid/graphics/Matrix;)V", &[cam, m])
+        .unwrap();
     assert_mat_close(&mat_values(&mut vm, m), &translated);
 
     let cam2 = vm.alloc_object("Landroid/graphics/Camera;").unwrap();
     vm.call_instance(cam2, "<init>", "()V", &[cam2]).unwrap();
-    vm.call_instance(cam2, "rotateY", "(F)V", &[cam2, fb(90.0)]).unwrap();
+    vm.call_instance(cam2, "rotateY", "(F)V", &[cam2, fb(90.0)])
+        .unwrap();
     let dot = ret_float(
-        vm.call_instance(cam2, "dotWithNormal", "(FFF)F", &[cam2, fb(1.0), fb(0.0), fb(0.0)])
-            .unwrap(),
+        vm.call_instance(
+            cam2,
+            "dotWithNormal",
+            "(FFF)F",
+            &[cam2, fb(1.0), fb(0.0), fb(0.0)],
+        )
+        .unwrap(),
     );
     assert!((dot - 1.0).abs() < 1e-4, "rotateY dot {dot}");
     // no Canvas overlay yet: applying to a null native canvas is a no-op.
     assert_eq!(
-        vm.call_instance(cam2, "nativeApplyToCanvas", "(I)V", &[cam2, 0]).unwrap(),
+        vm.call_instance(cam2, "nativeApplyToCanvas", "(I)V", &[cam2, 0])
+            .unwrap(),
         Outcome::ReturnVoid
     );
 
@@ -6019,19 +8838,23 @@ fn camera_typeface_interpolator_basics() {
         "Landroid/graphics/Typeface;",
     );
     assert_eq!(
-        vm.call_instance(default_tf, "getStyle", "()I", &[default_tf]).unwrap(),
+        vm.call_instance(default_tf, "getStyle", "()I", &[default_tf])
+            .unwrap(),
         Outcome::ReturnInt(0)
     );
     assert_eq!(
-        vm.call_instance(default_bold, "getStyle", "()I", &[default_bold]).unwrap(),
+        vm.call_instance(default_bold, "getStyle", "()I", &[default_bold])
+            .unwrap(),
         Outcome::ReturnInt(1)
     );
     assert_eq!(
-        vm.call_instance(default_bold, "isBold", "()Z", &[default_bold]).unwrap(),
+        vm.call_instance(default_bold, "isBold", "()Z", &[default_bold])
+            .unwrap(),
         Outcome::ReturnInt(1)
     );
     assert_eq!(
-        vm.call_instance(default_bold, "isItalic", "()Z", &[default_bold]).unwrap(),
+        vm.call_instance(default_bold, "isItalic", "()Z", &[default_bold])
+            .unwrap(),
         Outcome::ReturnInt(0)
     );
 
@@ -6053,8 +8876,16 @@ fn camera_typeface_interpolator_basics() {
         vm.call_instance(tf, "isItalic", "()Z", &[tf]).unwrap(),
         Outcome::ReturnInt(1)
     );
-    match &vm.object(named_field(&vm, tf, "native_instance")).unwrap().kind {
-        ObjectKind::RustTypeface { family, style, file } => {
+    match &vm
+        .object(named_field(&vm, tf, "native_instance"))
+        .unwrap()
+        .kind
+    {
+        ObjectKind::RustTypeface {
+            family,
+            style,
+            file,
+        } => {
             assert_eq!(family.as_deref(), Some("serif"));
             assert_eq!((*style, file.clone()), (3, None));
         }
@@ -6069,7 +8900,11 @@ fn camera_typeface_interpolator_basics() {
         )
         .unwrap(),
     );
-    match &vm.object(named_field(&vm, tf2, "native_instance")).unwrap().kind {
+    match &vm
+        .object(named_field(&vm, tf2, "native_instance"))
+        .unwrap()
+        .kind
+    {
         ObjectKind::RustTypeface { family, style, .. } => {
             assert_eq!(family.as_deref(), Some("serif"));
             assert_eq!(*style, 1);
@@ -6087,9 +8922,20 @@ fn camera_typeface_interpolator_basics() {
         )
         .unwrap(),
     );
-    match &vm.object(named_field(&vm, tf3, "native_instance")).unwrap().kind {
-        ObjectKind::RustTypeface { family, style, file } => {
-            assert_eq!((family.clone(), *style, file.as_deref()), (None, 0, Some("fonts/custom.ttf")));
+    match &vm
+        .object(named_field(&vm, tf3, "native_instance"))
+        .unwrap()
+        .kind
+    {
+        ObjectKind::RustTypeface {
+            family,
+            style,
+            file,
+        } => {
+            assert_eq!(
+                (family.clone(), *style, file.as_deref()),
+                (None, 0, Some("fonts/custom.ttf"))
+            );
         }
         other => panic!("unexpected asset typeface kind {other:?}"),
     }
@@ -6107,23 +8953,38 @@ fn camera_typeface_interpolator_basics() {
     // Paint integration.
     let p = paint_new(&mut vm);
     assert_eq!(
-        paint_call(&mut vm, p, "setTypeface", "(Landroid/graphics/Typeface;)Landroid/graphics/Typeface;", &[tf]),
+        paint_call(
+            &mut vm,
+            p,
+            "setTypeface",
+            "(Landroid/graphics/Typeface;)Landroid/graphics/Typeface;",
+            &[tf]
+        ),
         Outcome::ReturnObject(tf)
     );
     assert_eq!(
-        paint_call(&mut vm, p, "getTypeface", "()Landroid/graphics/Typeface;", &[]),
+        paint_call(
+            &mut vm,
+            p,
+            "getTypeface",
+            "()Landroid/graphics/Typeface;",
+            &[]
+        ),
         Outcome::ReturnObject(tf)
     );
 
     // --- Interpolator: key frames, freeze states, repeat/mirror, blend.
     let interp = vm.alloc_object("Landroid/graphics/Interpolator;").unwrap();
-    vm.call_instance(interp, "<init>", "(I)V", &[interp, 3]).unwrap();
+    vm.call_instance(interp, "<init>", "(I)V", &[interp, 3])
+        .unwrap();
     assert_eq!(
-        vm.call_instance(interp, "getValueCount", "()I", &[interp]).unwrap(),
+        vm.call_instance(interp, "getValueCount", "()I", &[interp])
+            .unwrap(),
         Outcome::ReturnInt(3)
     );
     assert_eq!(
-        vm.call_instance(interp, "getKeyFrameCount", "()I", &[interp]).unwrap(),
+        vm.call_instance(interp, "getKeyFrameCount", "()I", &[interp])
+            .unwrap(),
         Outcome::ReturnInt(2)
     );
     let set_frame = |vm: &mut Vm, msec: i32, vals: [f32; 3], index: u32| {
@@ -6165,16 +9026,26 @@ fn camera_typeface_interpolator_basics() {
         assert!((got - want).abs() < 0.1, "midpoint {vals:?}");
     }
     // Java wrapper maps codes to Result enum constants.
-    let freeze_start = paint_enum_const(&mut vm, "Landroid/graphics/Interpolator$Result;", "FREEZE_START");
+    let freeze_start = paint_enum_const(
+        &mut vm,
+        "Landroid/graphics/Interpolator$Result;",
+        "FREEZE_START",
+    );
     let out = farr(&mut vm, &[0.0, 0.0, 0.0]);
     assert_eq!(
-        vm.call_instance(interp, "timeToValues", "(I[F)Landroid/graphics/Interpolator$Result;", &[interp, 0, out])
-            .unwrap(),
+        vm.call_instance(
+            interp,
+            "timeToValues",
+            "(I[F)Landroid/graphics/Interpolator$Result;",
+            &[interp, 0, out]
+        )
+        .unwrap(),
         Outcome::ReturnObject(freeze_start)
     );
     // Repeat without mirror: t wraps within the duration; past
     // repeat*total the value freezes at the end.
-    vm.call_instance(interp, "setRepeatMirror", "(FZ)V", &[interp, fb(2.0), 0]).unwrap();
+    vm.call_instance(interp, "setRepeatMirror", "(FZ)V", &[interp, fb(2.0), 0])
+        .unwrap();
     let (code, vals) = sample(&mut vm, 250);
     assert_eq!(code, 0);
     for (got, want) in vals.iter().zip([60.0, 120.0, 180.0]) {
@@ -6182,7 +9053,8 @@ fn camera_typeface_interpolator_basics() {
     }
     assert_eq!(sample(&mut vm, 350), (2, vec![110.0, 220.0, 330.0]));
     // Mirror: second pass runs backwards.
-    vm.call_instance(interp, "setRepeatMirror", "(FZ)V", &[interp, fb(2.0), 1]).unwrap();
+    vm.call_instance(interp, "setRepeatMirror", "(FZ)V", &[interp, fb(2.0), 1])
+        .unwrap();
     let (code, vals) = sample(&mut vm, 275);
     assert_eq!(code, 0);
     for (got, want) in vals.iter().zip([35.0, 70.0, 105.0]) {
@@ -6190,7 +9062,8 @@ fn camera_typeface_interpolator_basics() {
     }
     // Custom blend [0,0,0,1] on frame 0, repeat cleared: the X cubic is
     // t^3, so raw 0.25 inverts to t=0.62996 and Y (3t^2-2t^3) = 0.69055.
-    vm.call_instance(interp, "setRepeatMirror", "(FZ)V", &[interp, fb(1.0), 0]).unwrap();
+    vm.call_instance(interp, "setRepeatMirror", "(FZ)V", &[interp, fb(1.0), 0])
+        .unwrap();
     let blend_arr = farr(&mut vm, &[0.0, 0.0, 0.0, 1.0]);
     let v0 = farr(&mut vm, &[10.0, 20.0, 30.0]);
     vm.call_instance(
@@ -6206,17 +9079,21 @@ fn camera_typeface_interpolator_basics() {
         assert!((got - want).abs() < 0.5, "cubic blend quarter {vals:?}");
     }
     // reset() reallocates frames/values through the Java API.
-    vm.call_instance(interp, "reset", "(I)V", &[interp, 2]).unwrap();
+    vm.call_instance(interp, "reset", "(I)V", &[interp, 2])
+        .unwrap();
     assert_eq!(
-        vm.call_instance(interp, "getValueCount", "()I", &[interp]).unwrap(),
+        vm.call_instance(interp, "getValueCount", "()I", &[interp])
+            .unwrap(),
         Outcome::ReturnInt(2)
     );
     let interp_native = named_field(&vm, interp, "native_instance");
     let arr2 = |vm: &mut Vm, vals: [f32; 2]| farr(vm, &vals);
     let a0 = arr2(&mut vm, [1.0, 2.0]);
-    vm.call_instance(interp, "setKeyFrame", "(II[F)V", &[interp, 0, 50, a0]).unwrap();
+    vm.call_instance(interp, "setKeyFrame", "(II[F)V", &[interp, 0, 50, a0])
+        .unwrap();
     let a1 = arr2(&mut vm, [3.0, 4.0]);
-    vm.call_instance(interp, "setKeyFrame", "(II[F)V", &[interp, 1, 60, a1]).unwrap();
+    vm.call_instance(interp, "setKeyFrame", "(II[F)V", &[interp, 1, 60, a1])
+        .unwrap();
     let out2 = farr(&mut vm, &[0.0, 0.0]);
     assert_eq!(
         vm.call_static_sig(
@@ -6234,6 +9111,7 @@ fn camera_typeface_interpolator_basics() {
     }
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn bitmap_basics() {
     use android2_vm::ObjectKind;
@@ -6286,15 +9164,38 @@ fn bitmap_basics() {
     ];
     let bm = create_colors(&mut vm, &colors, 2, 2, cfg_argb);
     assert_eq!(vm.object_class(bm), Some("Landroid/graphics/Bitmap;"));
-    assert_eq!(call(&mut vm, bm, "getWidth", "()I", &[]), Outcome::ReturnInt(2));
-    assert_eq!(call(&mut vm, bm, "getHeight", "()I", &[]), Outcome::ReturnInt(2));
     assert_eq!(
-        call(&mut vm, bm, "getConfig", "()Landroid/graphics/Bitmap$Config;", &[]),
+        call(&mut vm, bm, "getWidth", "()I", &[]),
+        Outcome::ReturnInt(2)
+    );
+    assert_eq!(
+        call(&mut vm, bm, "getHeight", "()I", &[]),
+        Outcome::ReturnInt(2)
+    );
+    assert_eq!(
+        call(
+            &mut vm,
+            bm,
+            "getConfig",
+            "()Landroid/graphics/Bitmap$Config;",
+            &[]
+        ),
         Outcome::ReturnObject(cfg_argb)
     );
-    assert_eq!(call(&mut vm, bm, "isMutable", "()Z", &[]), Outcome::ReturnInt(0));
-    assert_eq!(call(&mut vm, bm, "hasAlpha", "()Z", &[]), Outcome::ReturnInt(1));
-    for (x, y, want) in [(0, 0, colors[0]), (1, 0, colors[1]), (0, 1, colors[2]), (1, 1, colors[3])] {
+    assert_eq!(
+        call(&mut vm, bm, "isMutable", "()Z", &[]),
+        Outcome::ReturnInt(0)
+    );
+    assert_eq!(
+        call(&mut vm, bm, "hasAlpha", "()Z", &[]),
+        Outcome::ReturnInt(1)
+    );
+    for (x, y, want) in [
+        (0, 0, colors[0]),
+        (1, 0, colors[1]),
+        (0, 1, colors[2]),
+        (1, 1, colors[3]),
+    ] {
         assert_eq!(
             call(&mut vm, bm, "getPixel", "(II)I", &[x as u32, y as u32]),
             Outcome::ReturnInt(want),
@@ -6302,7 +9203,13 @@ fn bitmap_basics() {
         );
     }
     let out = vm.alloc_array("[I", 4).unwrap();
-    call(&mut vm, bm, "getPixels", "([IIIIIII)V", &[out, 0, 2, 0, 0, 2, 2]);
+    call(
+        &mut vm,
+        bm,
+        "getPixels",
+        "([IIIIIII)V",
+        &[out, 0, 2, 0, 0, 2, 2],
+    );
     assert_eq!(elems_i32(&vm, out), colors);
 
     // Mutable bitmap: eraseColor, setPixel, setPixels.
@@ -6327,9 +9234,19 @@ fn bitmap_basics() {
     );
     let px = int_array(
         &mut vm,
-        &[0xFF010203u32 as i32, 0xFF040506u32 as i32, 0xFF070809u32 as i32],
+        &[
+            0xFF010203u32 as i32,
+            0xFF040506u32 as i32,
+            0xFF070809u32 as i32,
+        ],
     );
-    call(&mut vm, bm2, "setPixels", "([IIIIIII)V", &[px, 0, 3, 0, 1, 3, 1]);
+    call(
+        &mut vm,
+        bm2,
+        "setPixels",
+        "([IIIIIII)V",
+        &[px, 0, 3, 0, 1, 3, 1],
+    );
     assert_eq!(
         call(&mut vm, bm2, "getPixel", "(II)I", &[2, 1]),
         Outcome::ReturnInt(0xFF070809u32 as i32)
@@ -6345,10 +9262,19 @@ fn bitmap_basics() {
         &[cfg_565, 1],
     ));
     assert_eq!(
-        call(&mut vm, cp, "getConfig", "()Landroid/graphics/Bitmap$Config;", &[]),
+        call(
+            &mut vm,
+            cp,
+            "getConfig",
+            "()Landroid/graphics/Bitmap$Config;",
+            &[]
+        ),
         Outcome::ReturnObject(cfg_565)
     );
-    assert_eq!(call(&mut vm, cp, "isMutable", "()Z", &[]), Outcome::ReturnInt(1));
+    assert_eq!(
+        call(&mut vm, cp, "isMutable", "()Z", &[]),
+        Outcome::ReturnInt(1)
+    );
     assert_eq!(
         call(&mut vm, cp, "getPixel", "(II)I", &[0, 0]),
         Outcome::ReturnInt(0xFFFF0000u32 as i32)
@@ -6359,12 +9285,28 @@ fn bitmap_basics() {
     );
 
     // extractAlpha(): ALPHA_8 bitmap holding the raw alpha bytes.
-    let alpha = expect_handle(call(&mut vm, bm, "extractAlpha", "()Landroid/graphics/Bitmap;", &[]));
+    let alpha = expect_handle(call(
+        &mut vm,
+        bm,
+        "extractAlpha",
+        "()Landroid/graphics/Bitmap;",
+        &[],
+    ));
     assert_eq!(
-        call(&mut vm, alpha, "getConfig", "()Landroid/graphics/Bitmap$Config;", &[]),
+        call(
+            &mut vm,
+            alpha,
+            "getConfig",
+            "()Landroid/graphics/Bitmap$Config;",
+            &[]
+        ),
         Outcome::ReturnObject(cfg_a8)
     );
-    match &vm.object(named_field(&vm, alpha, "mNativeBitmap")).unwrap().kind {
+    match &vm
+        .object(named_field(&vm, alpha, "mNativeBitmap"))
+        .unwrap()
+        .kind
+    {
         ObjectKind::RustBitmap(b) => {
             assert_eq!(b.config, 2);
             assert_eq!(b.pixels, vec![255, 255, 255, 128]);
@@ -6393,7 +9335,9 @@ fn bitmap_basics() {
         vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]
     );
     assert_eq!(
-        (0..4).map(|i| byte_at(&vm, png, 12 + i)).collect::<Vec<_>>(),
+        (0..4)
+            .map(|i| byte_at(&vm, png, 12 + i))
+            .collect::<Vec<_>>(),
         vec![b'I', b'H', b'D', b'R']
     );
     let be32 = |vm: &Vm, a: u32, at: usize| {
@@ -6403,10 +9347,21 @@ fn bitmap_basics() {
 
     // copyPixelsToBuffer / copyPixelsFromBuffer through a ByteBuffer.
     let bb = expect_handle(
-        vm.call_static_sig("Ljava/nio/ByteBuffer;", "allocate", "(I)Ljava/nio/ByteBuffer;", &[16])
-            .unwrap(),
+        vm.call_static_sig(
+            "Ljava/nio/ByteBuffer;",
+            "allocate",
+            "(I)Ljava/nio/ByteBuffer;",
+            &[16],
+        )
+        .unwrap(),
     );
-    call(&mut vm, bm, "copyPixelsToBuffer", "(Ljava/nio/Buffer;)V", &[bb]);
+    call(
+        &mut vm,
+        bm,
+        "copyPixelsToBuffer",
+        "(Ljava/nio/Buffer;)V",
+        &[bb],
+    );
     assert_eq!(
         vm.call_instance(bb, "position", "()I", &[bb]).unwrap(),
         Outcome::ReturnInt(16)
@@ -6419,8 +9374,15 @@ fn bitmap_basics() {
 
     // Parcel round-trip through the Java CREATOR.
     let parcel = obtain_parcel(&mut vm);
-    call(&mut vm, bm, "writeToParcel", "(Landroid/os/Parcel;I)V", &[parcel, 0]);
-    vm.call_instance(parcel, "setDataPosition", "(I)V", &[parcel, 0]).unwrap();
+    call(
+        &mut vm,
+        bm,
+        "writeToParcel",
+        "(Landroid/os/Parcel;I)V",
+        &[parcel, 0],
+    );
+    vm.call_instance(parcel, "setDataPosition", "(I)V", &[parcel, 0])
+        .unwrap();
     let creator = vm.get_static(
         "Landroid/graphics/Bitmap;",
         "CREATOR",
@@ -6443,8 +9405,15 @@ fn bitmap_basics() {
 
     // recycle() empties the backing store and flips isRecycled.
     call(&mut vm, bm2, "recycle", "()V", &[]);
-    assert_eq!(call(&mut vm, bm2, "isRecycled", "()Z", &[]), Outcome::ReturnInt(1));
-    match &vm.object(named_field(&vm, bm2, "mNativeBitmap")).unwrap().kind {
+    assert_eq!(
+        call(&mut vm, bm2, "isRecycled", "()Z", &[]),
+        Outcome::ReturnInt(1)
+    );
+    match &vm
+        .object(named_field(&vm, bm2, "mNativeBitmap"))
+        .unwrap()
+        .kind
+    {
         ObjectKind::RustBitmap(b) => assert!(b.pixels.is_empty()),
         other => panic!("unexpected recycled kind {other:?}"),
     }
@@ -6460,6 +9429,7 @@ fn bitmap_basics() {
         .is_err());
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn bitmap_factory_and_shader_basics() {
     use android2_dex::FieldRef;
@@ -6499,7 +9469,10 @@ fn bitmap_factory_and_shader_basics() {
         .unwrap(),
         Outcome::ReturnInt(1)
     );
-    let png = expect_handle(vm.call_instance(baos, "toByteArray", "()[B", &[baos]).unwrap());
+    let png = expect_handle(
+        vm.call_instance(baos, "toByteArray", "()[B", &[baos])
+            .unwrap(),
+    );
     let png_len = vm.array_len(png).unwrap() as u32;
     let decode = |vm: &mut Vm, opts: u32, data: u32, len: u32| {
         vm.call_static_sig(
@@ -6512,13 +9485,24 @@ fn bitmap_factory_and_shader_basics() {
     };
     let decoded = expect_handle(decode(&mut vm, 0, png, png_len));
     assert_eq!(
-        vm.call_instance(decoded, "getConfig", "()Landroid/graphics/Bitmap$Config;", &[decoded])
-            .unwrap(),
+        vm.call_instance(
+            decoded,
+            "getConfig",
+            "()Landroid/graphics/Bitmap$Config;",
+            &[decoded]
+        )
+        .unwrap(),
         Outcome::ReturnObject(cfg_argb)
     );
-    for (x, y, want) in [(0, 0, colors[0]), (1, 0, colors[1]), (0, 1, colors[2]), (1, 1, colors[3])] {
+    for (x, y, want) in [
+        (0, 0, colors[0]),
+        (1, 0, colors[1]),
+        (0, 1, colors[2]),
+        (1, 1, colors[3]),
+    ] {
         assert_eq!(
-            vm.call_instance(decoded, "getPixel", "(II)I", &[decoded, x, y]).unwrap(),
+            vm.call_instance(decoded, "getPixel", "(II)I", &[decoded, x, y])
+                .unwrap(),
             Outcome::ReturnInt(want),
             "decoded pixel ({x},{y})"
         );
@@ -6541,7 +9525,9 @@ fn bitmap_factory_and_shader_basics() {
         .unwrap();
     };
     let new_opts = |vm: &mut Vm| {
-        let o = vm.alloc_object("Landroid/graphics/BitmapFactory$Options;").unwrap();
+        let o = vm
+            .alloc_object("Landroid/graphics/BitmapFactory$Options;")
+            .unwrap();
         vm.call_instance(o, "<init>", "()V", &[o]).unwrap();
         o
     };
@@ -6549,22 +9535,40 @@ fn bitmap_factory_and_shader_basics() {
     // inJustDecodeBounds: null result, dimensions + mime type filled in.
     let opts = new_opts(&mut vm);
     set_opt(&mut vm, opts, "inJustDecodeBounds", "Z", 1);
-    assert_eq!(decode(&mut vm, opts, png, png_len), Outcome::ReturnObject(0));
+    assert_eq!(
+        decode(&mut vm, opts, png, png_len),
+        Outcome::ReturnObject(0)
+    );
     assert_eq!(named_field(&vm, opts, "outWidth"), 2);
     assert_eq!(named_field(&vm, opts, "outHeight"), 2);
-    assert_eq!(vm.string_value(named_field(&vm, opts, "outMimeType")), Some("image/png"));
+    assert_eq!(
+        vm.string_value(named_field(&vm, opts, "outMimeType")),
+        Some("image/png")
+    );
 
     // inPreferredConfig RGB_565 converts the decoded pixels.
     let opts565 = new_opts(&mut vm);
-    set_opt(&mut vm, opts565, "inPreferredConfig", "Landroid/graphics/Bitmap$Config;", cfg_565);
+    set_opt(
+        &mut vm,
+        opts565,
+        "inPreferredConfig",
+        "Landroid/graphics/Bitmap$Config;",
+        cfg_565,
+    );
     let dec565 = expect_handle(decode(&mut vm, opts565, png, png_len));
     assert_eq!(
-        vm.call_instance(dec565, "getConfig", "()Landroid/graphics/Bitmap$Config;", &[dec565])
-            .unwrap(),
+        vm.call_instance(
+            dec565,
+            "getConfig",
+            "()Landroid/graphics/Bitmap$Config;",
+            &[dec565]
+        )
+        .unwrap(),
         Outcome::ReturnObject(cfg_565)
     );
     assert_eq!(
-        vm.call_instance(dec565, "getPixel", "(II)I", &[dec565, 0, 0]).unwrap(),
+        vm.call_instance(dec565, "getPixel", "(II)I", &[dec565, 0, 0])
+            .unwrap(),
         Outcome::ReturnInt(colors[0])
     );
 
@@ -6573,17 +9577,20 @@ fn bitmap_factory_and_shader_basics() {
     set_opt(&mut vm, opts_s, "inSampleSize", "I", 2);
     let dec_s = expect_handle(decode(&mut vm, opts_s, png, png_len));
     assert_eq!(
-        vm.call_instance(dec_s, "getWidth", "()I", &[dec_s]).unwrap(),
+        vm.call_instance(dec_s, "getWidth", "()I", &[dec_s])
+            .unwrap(),
         Outcome::ReturnInt(1)
     );
     assert_eq!(
-        vm.call_instance(dec_s, "getPixel", "(II)I", &[dec_s, 0, 0]).unwrap(),
+        vm.call_instance(dec_s, "getPixel", "(II)I", &[dec_s, 0, 0])
+            .unwrap(),
         Outcome::ReturnInt(colors[0])
     );
 
     // decodeStream(Java wrapper -> nativeDecodeStream over read([B)I).
     let bais = vm.alloc_object("Ljava/io/ByteArrayInputStream;").unwrap();
-    vm.call_instance(bais, "<init>", "([B)V", &[bais, png]).unwrap();
+    vm.call_instance(bais, "<init>", "([B)V", &[bais, png])
+        .unwrap();
     let dec_stream = expect_handle(
         vm.call_static_sig(
             "Landroid/graphics/BitmapFactory;",
@@ -6594,7 +9601,8 @@ fn bitmap_factory_and_shader_basics() {
         .unwrap(),
     );
     assert_eq!(
-        vm.call_instance(dec_stream, "getPixel", "(II)I", &[dec_stream, 1, 0]).unwrap(),
+        vm.call_instance(dec_stream, "getPixel", "(II)I", &[dec_stream, 1, 0])
+            .unwrap(),
         Outcome::ReturnInt(colors[1])
     );
 
@@ -6613,7 +9621,11 @@ fn bitmap_factory_and_shader_basics() {
     assert_ne!(native_h, 0);
     match &vm.object(native_h).unwrap().kind {
         ObjectKind::RustShader(b) => match &b.geom {
-            ShaderGeom::Bitmap { bits, tile_x, tile_y } => {
+            ShaderGeom::Bitmap {
+                bits,
+                tile_x,
+                tile_y,
+            } => {
                 assert_eq!((*tile_x, *tile_y), (1, 0));
                 assert_eq!((bits.width, bits.height, bits.config), (2, 2, 6));
                 assert_eq!(bits.pixels.len(), 4);
@@ -6624,7 +9636,13 @@ fn bitmap_factory_and_shader_basics() {
     }
     let p = paint_new(&mut vm);
     assert_eq!(
-        paint_call(&mut vm, p, "setShader", "(Landroid/graphics/Shader;)Landroid/graphics/Shader;", &[shader]),
+        paint_call(
+            &mut vm,
+            p,
+            "setShader",
+            "(Landroid/graphics/Shader;)Landroid/graphics/Shader;",
+            &[shader]
+        ),
         Outcome::ReturnObject(shader)
     );
     // Out-of-range tile mode is rejected by the native constructor.
@@ -6640,6 +9658,7 @@ fn bitmap_factory_and_shader_basics() {
     ));
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn canvas_basics() {
     let (_dex, mut vm) = load();
@@ -6655,11 +9674,13 @@ fn canvas_basics() {
             .unwrap(),
         );
         let c = vm.alloc_object("Landroid/graphics/Canvas;").unwrap();
-        vm.call_instance(c, "<init>", "(Landroid/graphics/Bitmap;)V", &[c, bm]).unwrap();
+        vm.call_instance(c, "<init>", "(Landroid/graphics/Bitmap;)V", &[c, bm])
+            .unwrap();
         (c, bm)
     };
     let pixel = |vm: &mut Vm, bm: u32, x: u32, y: u32| {
-        vm.call_instance(bm, "getPixel", "(II)I", &[bm, x, y]).unwrap()
+        vm.call_instance(bm, "getPixel", "(II)I", &[bm, x, y])
+            .unwrap()
     };
     let color_paint = |vm: &mut Vm, color: u32| {
         let p = paint_new(vm);
@@ -6670,44 +9691,97 @@ fn canvas_basics() {
     // Raster canvas bound to a bitmap: dims, drawColor.
     let (c, bm) = make_canvas(&mut vm, 8, 8);
     assert_ne!(named_field(&vm, c, "mNativeCanvas"), 0);
-    assert_eq!(vm.call_instance(c, "getWidth", "()I", &[c]).unwrap(), Outcome::ReturnInt(8));
-    assert_eq!(vm.call_instance(c, "getHeight", "()I", &[c]).unwrap(), Outcome::ReturnInt(8));
+    assert_eq!(
+        vm.call_instance(c, "getWidth", "()I", &[c]).unwrap(),
+        Outcome::ReturnInt(8)
+    );
+    assert_eq!(
+        vm.call_instance(c, "getHeight", "()I", &[c]).unwrap(),
+        Outcome::ReturnInt(8)
+    );
     let blue = 0xFF112233u32;
-    vm.call_instance(c, "drawColor", "(I)V", &[c, blue]).unwrap();
+    vm.call_instance(c, "drawColor", "(I)V", &[c, blue])
+        .unwrap();
     assert_eq!(pixel(&mut vm, bm, 0, 0), Outcome::ReturnInt(blue as i32));
     assert_eq!(pixel(&mut vm, bm, 7, 7), Outcome::ReturnInt(blue as i32));
 
     // save/translate/drawRect/restore with matrix introspection.
     let red_paint = color_paint(&mut vm, 0xFFFF0000);
-    assert_eq!(vm.call_instance(c, "getSaveCount", "()I", &[c]).unwrap(), Outcome::ReturnInt(1));
-    assert_eq!(vm.call_instance(c, "save", "()I", &[c]).unwrap(), Outcome::ReturnInt(1));
-    assert_eq!(vm.call_instance(c, "getSaveCount", "()I", &[c]).unwrap(), Outcome::ReturnInt(2));
-    vm.call_instance(c, "translate", "(FF)V", &[c, fb(2.0), fb(2.0)]).unwrap();
+    assert_eq!(
+        vm.call_instance(c, "getSaveCount", "()I", &[c]).unwrap(),
+        Outcome::ReturnInt(1)
+    );
+    assert_eq!(
+        vm.call_instance(c, "save", "()I", &[c]).unwrap(),
+        Outcome::ReturnInt(1)
+    );
+    assert_eq!(
+        vm.call_instance(c, "getSaveCount", "()I", &[c]).unwrap(),
+        Outcome::ReturnInt(2)
+    );
+    vm.call_instance(c, "translate", "(FF)V", &[c, fb(2.0), fb(2.0)])
+        .unwrap();
     let m = mat_new(&mut vm);
-    vm.call_instance(c, "getMatrix", "(Landroid/graphics/Matrix;)V", &[c, m]).unwrap();
-    assert_eq!(mat_values(&mut vm, m), [1.0, 0.0, 2.0, 0.0, 1.0, 2.0, 0.0, 0.0, 1.0]);
-    vm.call_instance(c, "drawRect", "(FFFFLandroid/graphics/Paint;)V", &[c, fb(0.0), fb(0.0), fb(3.0), fb(3.0), red_paint]).unwrap();
-    assert_eq!(pixel(&mut vm, bm, 2, 2), Outcome::ReturnInt(0xFFFF0000u32 as i32));
-    assert_eq!(pixel(&mut vm, bm, 4, 4), Outcome::ReturnInt(0xFFFF0000u32 as i32));
+    vm.call_instance(c, "getMatrix", "(Landroid/graphics/Matrix;)V", &[c, m])
+        .unwrap();
+    assert_eq!(
+        mat_values(&mut vm, m),
+        [1.0, 0.0, 2.0, 0.0, 1.0, 2.0, 0.0, 0.0, 1.0]
+    );
+    vm.call_instance(
+        c,
+        "drawRect",
+        "(FFFFLandroid/graphics/Paint;)V",
+        &[c, fb(0.0), fb(0.0), fb(3.0), fb(3.0), red_paint],
+    )
+    .unwrap();
+    assert_eq!(
+        pixel(&mut vm, bm, 2, 2),
+        Outcome::ReturnInt(0xFFFF0000u32 as i32)
+    );
+    assert_eq!(
+        pixel(&mut vm, bm, 4, 4),
+        Outcome::ReturnInt(0xFFFF0000u32 as i32)
+    );
     assert_eq!(pixel(&mut vm, bm, 1, 1), Outcome::ReturnInt(blue as i32));
     vm.call_instance(c, "restore", "()V", &[c]).unwrap();
-    assert_eq!(vm.call_instance(c, "getSaveCount", "()I", &[c]).unwrap(), Outcome::ReturnInt(1));
+    assert_eq!(
+        vm.call_instance(c, "getSaveCount", "()I", &[c]).unwrap(),
+        Outcome::ReturnInt(1)
+    );
     let m2 = mat_new(&mut vm);
-    vm.call_instance(c, "getMatrix", "(Landroid/graphics/Matrix;)V", &[c, m2]).unwrap();
-    assert_eq!(mat_values(&mut vm, m2), [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
+    vm.call_instance(c, "getMatrix", "(Landroid/graphics/Matrix;)V", &[c, m2])
+        .unwrap();
+    assert_eq!(
+        mat_values(&mut vm, m2),
+        [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+    );
 
     // clipRect intersects, getClipBounds reports the device clip.
     assert_eq!(
-        vm.call_instance(c, "clipRect", "(FFFF)Z", &[c, fb(2.0), fb(2.0), fb(5.0), fb(5.0)]).unwrap(),
+        vm.call_instance(
+            c,
+            "clipRect",
+            "(FFFF)Z",
+            &[c, fb(2.0), fb(2.0), fb(5.0), fb(5.0)]
+        )
+        .unwrap(),
         Outcome::ReturnInt(1)
     );
-    let bounds = expect_handle(vm.call_instance(c, "getClipBounds", "()Landroid/graphics/Rect;", &[c]).unwrap());
+    let bounds = expect_handle(
+        vm.call_instance(c, "getClipBounds", "()Landroid/graphics/Rect;", &[c])
+            .unwrap(),
+    );
     assert_eq!(named_field(&vm, bounds, "left"), 2);
     assert_eq!(named_field(&vm, bounds, "top"), 2);
     assert_eq!(named_field(&vm, bounds, "right"), 5);
     assert_eq!(named_field(&vm, bounds, "bottom"), 5);
-    vm.call_instance(c, "drawColor", "(I)V", &[c, 0xFF00FF00]).unwrap();
-    assert_eq!(pixel(&mut vm, bm, 3, 3), Outcome::ReturnInt(0xFF00FF00u32 as i32));
+    vm.call_instance(c, "drawColor", "(I)V", &[c, 0xFF00FF00])
+        .unwrap();
+    assert_eq!(
+        pixel(&mut vm, bm, 3, 3),
+        Outcome::ReturnInt(0xFF00FF00u32 as i32)
+    );
     assert_eq!(pixel(&mut vm, bm, 0, 0), Outcome::ReturnInt(blue as i32));
 
     // drawCircle and drawPath fills.
@@ -6716,15 +9790,31 @@ fn canvas_basics() {
             Outcome::ReturnInt(i) => i,
             other => panic!("{other:?}"),
         };
-        vm.call_instance(c, "restoreToCount", "(I)V", &[c, 1]).unwrap();
-        assert_eq!(vm.call_instance(c, "getSaveCount", "()I", &[c]).unwrap(), Outcome::ReturnInt(1));
+        vm.call_instance(c, "restoreToCount", "(I)V", &[c, 1])
+            .unwrap();
+        assert_eq!(
+            vm.call_instance(c, "getSaveCount", "()I", &[c]).unwrap(),
+            Outcome::ReturnInt(1)
+        );
         let _ = n;
     };
     let (c2, bm2) = make_canvas(&mut vm, 8, 8);
     let green_paint = color_paint(&mut vm, 0xFF00FF00);
-    vm.call_instance(c2, "drawCircle", "(FFFLandroid/graphics/Paint;)V", &[c2, fb(4.0), fb(4.0), fb(2.0), green_paint]).unwrap();
-    assert_eq!(pixel(&mut vm, bm2, 4, 4), Outcome::ReturnInt(0xFF00FF00u32 as i32));
-    assert_eq!(pixel(&mut vm, bm2, 4, 2), Outcome::ReturnInt(0xFF00FF00u32 as i32));
+    vm.call_instance(
+        c2,
+        "drawCircle",
+        "(FFFLandroid/graphics/Paint;)V",
+        &[c2, fb(4.0), fb(4.0), fb(2.0), green_paint],
+    )
+    .unwrap();
+    assert_eq!(
+        pixel(&mut vm, bm2, 4, 4),
+        Outcome::ReturnInt(0xFF00FF00u32 as i32)
+    );
+    assert_eq!(
+        pixel(&mut vm, bm2, 4, 2),
+        Outcome::ReturnInt(0xFF00FF00u32 as i32)
+    );
     assert_eq!(pixel(&mut vm, bm2, 0, 0), Outcome::ReturnInt(0));
     let path = vm.alloc_object("Landroid/graphics/Path;").unwrap();
     vm.call_instance(path, "<init>", "()V", &[path]).unwrap();
@@ -6734,8 +9824,17 @@ fn canvas_basics() {
     path_call(&mut vm, path, "lineTo", "(FF)V", &[fb(1.0), fb(6.0)]);
     path_call(&mut vm, path, "close", "()V", &[]);
     let yellow_paint = color_paint(&mut vm, 0xFFFFFF00);
-    vm.call_instance(c2, "drawPath", "(Landroid/graphics/Path;Landroid/graphics/Paint;)V", &[c2, path, yellow_paint]).unwrap();
-    assert_eq!(pixel(&mut vm, bm2, 3, 3), Outcome::ReturnInt(0xFFFFFF00u32 as i32));
+    vm.call_instance(
+        c2,
+        "drawPath",
+        "(Landroid/graphics/Path;Landroid/graphics/Paint;)V",
+        &[c2, path, yellow_paint],
+    )
+    .unwrap();
+    assert_eq!(
+        pixel(&mut vm, bm2, 3, 3),
+        Outcome::ReturnInt(0xFFFFFF00u32 as i32)
+    );
     assert_eq!(pixel(&mut vm, bm2, 0, 0), Outcome::ReturnInt(0));
 
     // drawBitmap at an offset, then scaled Rect->RectF.
@@ -6757,16 +9856,29 @@ fn canvas_basics() {
     );
     let (c3, bm3) = make_canvas(&mut vm, 8, 8);
     let plain_paint = paint_new(&mut vm);
-    vm.call_instance(c3, "drawBitmap", "(Landroid/graphics/Bitmap;FFLandroid/graphics/Paint;)V", &[c3, src, fb(0.0), fb(0.0), plain_paint]).unwrap();
+    vm.call_instance(
+        c3,
+        "drawBitmap",
+        "(Landroid/graphics/Bitmap;FFLandroid/graphics/Paint;)V",
+        &[c3, src, fb(0.0), fb(0.0), plain_paint],
+    )
+    .unwrap();
     assert_eq!(pixel(&mut vm, bm3, 0, 0), Outcome::ReturnInt(src_colors[0]));
     assert_eq!(pixel(&mut vm, bm3, 1, 1), Outcome::ReturnInt(src_colors[3]));
     assert_eq!(pixel(&mut vm, bm3, 2, 2), Outcome::ReturnInt(0));
     let srect = vm.alloc_object("Landroid/graphics/Rect;").unwrap();
     vm.call_instance(srect, "<init>", "()V", &[srect]).unwrap();
-    vm.call_instance(srect, "set", "(IIII)V", &[srect, 0, 0, 2, 2]).unwrap();
+    vm.call_instance(srect, "set", "(IIII)V", &[srect, 0, 0, 2, 2])
+        .unwrap();
     let drect = vm.alloc_object("Landroid/graphics/RectF;").unwrap();
     vm.call_instance(drect, "<init>", "()V", &[drect]).unwrap();
-    vm.call_instance(drect, "set", "(FFFF)V", &[drect, fb(0.0), fb(0.0), fb(8.0), fb(8.0)]).unwrap();
+    vm.call_instance(
+        drect,
+        "set",
+        "(FFFF)V",
+        &[drect, fb(0.0), fb(0.0), fb(8.0), fb(8.0)],
+    )
+    .unwrap();
     vm.call_instance(c3, "drawBitmap", "(Landroid/graphics/Bitmap;Landroid/graphics/Rect;Landroid/graphics/RectF;Landroid/graphics/Paint;)V", &[c3, src, srect, drect, plain_paint]).unwrap();
     assert_eq!(pixel(&mut vm, bm3, 0, 0), Outcome::ReturnInt(src_colors[0]));
     assert_eq!(pixel(&mut vm, bm3, 7, 0), Outcome::ReturnInt(src_colors[1]));
@@ -6776,42 +9888,82 @@ fn canvas_basics() {
     // Unbound canvas, then setBitmap.
     let c4 = vm.alloc_object("Landroid/graphics/Canvas;").unwrap();
     vm.call_instance(c4, "<init>", "()V", &[c4]).unwrap();
-    assert_eq!(vm.call_instance(c4, "getWidth", "()I", &[c4]).unwrap(), Outcome::ReturnInt(0));
-    vm.call_instance(c4, "drawColor", "(I)V", &[c4, 0xFFFF0000]).unwrap();
-    vm.call_instance(c4, "setBitmap", "(Landroid/graphics/Bitmap;)V", &[c4, bm3]).unwrap();
-    assert_eq!(vm.call_instance(c4, "getWidth", "()I", &[c4]).unwrap(), Outcome::ReturnInt(8));
+    assert_eq!(
+        vm.call_instance(c4, "getWidth", "()I", &[c4]).unwrap(),
+        Outcome::ReturnInt(0)
+    );
+    vm.call_instance(c4, "drawColor", "(I)V", &[c4, 0xFFFF0000])
+        .unwrap();
+    vm.call_instance(c4, "setBitmap", "(Landroid/graphics/Bitmap;)V", &[c4, bm3])
+        .unwrap();
+    assert_eq!(
+        vm.call_instance(c4, "getWidth", "()I", &[c4]).unwrap(),
+        Outcome::ReturnInt(8)
+    );
 
     // PorterDuff CLEAR via drawColor(color, mode).
     let clear = paint_enum_const(&mut vm, "Landroid/graphics/PorterDuff$Mode;", "CLEAR");
-    vm.call_instance(c4, "drawColor", "(ILandroid/graphics/PorterDuff$Mode;)V", &[c4, 0, clear]).unwrap();
+    vm.call_instance(
+        c4,
+        "drawColor",
+        "(ILandroid/graphics/PorterDuff$Mode;)V",
+        &[c4, 0, clear],
+    )
+    .unwrap();
     assert_eq!(pixel(&mut vm, bm3, 0, 0), Outcome::ReturnInt(0));
 
     // concat post-multiplies: T(1,0) then scale(2,2) gives [2,0,1; ...].
     let (c5, _bm5) = make_canvas(&mut vm, 8, 8);
-    vm.call_instance(c5, "translate", "(FF)V", &[c5, fb(1.0), fb(0.0)]).unwrap();
+    vm.call_instance(c5, "translate", "(FF)V", &[c5, fb(1.0), fb(0.0)])
+        .unwrap();
     let sm = mat_new(&mut vm);
-    vm.call_instance(sm, "setScale", "(FF)V", &[sm, fb(2.0), fb(2.0)]).unwrap();
-    vm.call_instance(c5, "concat", "(Landroid/graphics/Matrix;)V", &[c5, sm]).unwrap();
+    vm.call_instance(sm, "setScale", "(FF)V", &[sm, fb(2.0), fb(2.0)])
+        .unwrap();
+    vm.call_instance(c5, "concat", "(Landroid/graphics/Matrix;)V", &[c5, sm])
+        .unwrap();
     let m5 = mat_new(&mut vm);
-    vm.call_instance(c5, "getMatrix", "(Landroid/graphics/Matrix;)V", &[c5, m5]).unwrap();
-    assert_eq!(mat_values(&mut vm, m5), [2.0, 0.0, 1.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0]);
+    vm.call_instance(c5, "getMatrix", "(Landroid/graphics/Matrix;)V", &[c5, m5])
+        .unwrap();
+    assert_eq!(
+        mat_values(&mut vm, m5),
+        [2.0, 0.0, 1.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0]
+    );
 
     // saveLayer returns a count restoreToCount can unwind.
     let layer_rect = vm.alloc_object("Landroid/graphics/RectF;").unwrap();
-    vm.call_instance(layer_rect, "<init>", "()V", &[layer_rect]).unwrap();
-    vm.call_instance(layer_rect, "set", "(FFFF)V", &[layer_rect, fb(0.0), fb(0.0), fb(8.0), fb(8.0)]).unwrap();
+    vm.call_instance(layer_rect, "<init>", "()V", &[layer_rect])
+        .unwrap();
+    vm.call_instance(
+        layer_rect,
+        "set",
+        "(FFFF)V",
+        &[layer_rect, fb(0.0), fb(0.0), fb(8.0), fb(8.0)],
+    )
+    .unwrap();
     let saved = vm
-        .call_instance(c5, "saveLayer", "(Landroid/graphics/RectF;Landroid/graphics/Paint;I)I", &[c5, layer_rect, plain_paint, 0x1F])
+        .call_instance(
+            c5,
+            "saveLayer",
+            "(Landroid/graphics/RectF;Landroid/graphics/Paint;I)I",
+            &[c5, layer_rect, plain_paint, 0x1F],
+        )
         .unwrap();
     assert_eq!(saved, Outcome::ReturnInt(1));
-    vm.call_instance(c5, "translate", "(FF)V", &[c5, fb(3.0), fb(0.0)]).unwrap();
-    vm.call_instance(c5, "restoreToCount", "(I)V", &[c5, 1]).unwrap();
+    vm.call_instance(c5, "translate", "(FF)V", &[c5, fb(3.0), fb(0.0)])
+        .unwrap();
+    vm.call_instance(c5, "restoreToCount", "(I)V", &[c5, 1])
+        .unwrap();
     let m6 = mat_new(&mut vm);
-    vm.call_instance(c5, "getMatrix", "(Landroid/graphics/Matrix;)V", &[c5, m6]).unwrap();
-    assert_eq!(mat_values(&mut vm, m6), [2.0, 0.0, 1.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0]);
+    vm.call_instance(c5, "getMatrix", "(Landroid/graphics/Matrix;)V", &[c5, m6])
+        .unwrap();
+    assert_eq!(
+        mat_values(&mut vm, m6),
+        [2.0, 0.0, 1.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0]
+    );
     restore_all(&mut vm, c5);
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn ninepatch_and_picture_basics() {
     use android2_vm::ObjectKind;
@@ -6829,11 +9981,13 @@ fn ninepatch_and_picture_basics() {
             .unwrap(),
         );
         let c = vm.alloc_object("Landroid/graphics/Canvas;").unwrap();
-        vm.call_instance(c, "<init>", "(Landroid/graphics/Bitmap;)V", &[c, bm]).unwrap();
+        vm.call_instance(c, "<init>", "(Landroid/graphics/Bitmap;)V", &[c, bm])
+            .unwrap();
         (c, bm)
     };
     let pixel = |vm: &mut Vm, bm: u32, x: u32, y: u32| {
-        vm.call_instance(bm, "getPixel", "(II)I", &[bm, x, y]).unwrap()
+        vm.call_instance(bm, "getPixel", "(II)I", &[bm, x, y])
+            .unwrap()
     };
     let color_paint = |vm: &mut Vm, color: u32| {
         let p = paint_new(vm);
@@ -6845,10 +9999,8 @@ fn ninepatch_and_picture_basics() {
     let mut src_colors = [0i32; 25];
     for y in 0..5 {
         for x in 0..5 {
-            src_colors[y * 5 + x] = (0xFF000000u32
-                | ((x as u32 * 50) << 16)
-                | ((y as u32 * 50) << 8)
-                | 0x40) as i32;
+            src_colors[y * 5 + x] =
+                (0xFF000000u32 | ((x as u32 * 50) << 16) | ((y as u32 * 50) << 8) | 0x40) as i32;
         }
     }
     let src_arr = int_array(&mut vm, &src_colors);
@@ -6882,18 +10034,33 @@ fn ninepatch_and_picture_basics() {
         vm.array_set_at(chunk, i, *b as u64).unwrap();
     }
     assert_eq!(
-        vm.call_static_sig("Landroid/graphics/NinePatch;", "isNinePatchChunk", "([B)Z", &[chunk])
-            .unwrap(),
+        vm.call_static_sig(
+            "Landroid/graphics/NinePatch;",
+            "isNinePatchChunk",
+            "([B)Z",
+            &[chunk]
+        )
+        .unwrap(),
         Outcome::ReturnInt(1)
     );
     let short_chunk = vm.alloc_array("[B", 2).unwrap();
     assert_eq!(
-        vm.call_static_sig("Landroid/graphics/NinePatch;", "isNinePatchChunk", "([B)Z", &[short_chunk])
-            .unwrap(),
+        vm.call_static_sig(
+            "Landroid/graphics/NinePatch;",
+            "isNinePatchChunk",
+            "([B)Z",
+            &[short_chunk]
+        )
+        .unwrap(),
         Outcome::ReturnInt(0)
     );
     let np_bad = vm.alloc_object("Landroid/graphics/NinePatch;").unwrap();
-    match vm.call_instance(np_bad, "<init>", "(Landroid/graphics/Bitmap;[BLjava/lang/String;)V", &[np_bad, src, short_chunk, 0]) {
+    match vm.call_instance(
+        np_bad,
+        "<init>",
+        "(Landroid/graphics/Bitmap;[BLjava/lang/String;)V",
+        &[np_bad, src, short_chunk, 0],
+    ) {
         Err(VmError::UncaughtException(h)) => {
             assert_eq!(vm.object_class(h), Some("Ljava/lang/RuntimeException;"));
         }
@@ -6901,34 +10068,72 @@ fn ninepatch_and_picture_basics() {
     }
 
     let np = vm.alloc_object("Landroid/graphics/NinePatch;").unwrap();
-    vm.call_instance(np, "<init>", "(Landroid/graphics/Bitmap;[BLjava/lang/String;)V", &[np, src, chunk, 0]).unwrap();
-    assert_eq!(vm.call_instance(np, "getWidth", "()I", &[np]).unwrap(), Outcome::ReturnInt(5));
+    vm.call_instance(
+        np,
+        "<init>",
+        "(Landroid/graphics/Bitmap;[BLjava/lang/String;)V",
+        &[np, src, chunk, 0],
+    )
+    .unwrap();
+    assert_eq!(
+        vm.call_instance(np, "getWidth", "()I", &[np]).unwrap(),
+        Outcome::ReturnInt(5)
+    );
 
     let trect = vm.alloc_object("Landroid/graphics/Rect;").unwrap();
     vm.call_instance(trect, "<init>", "()V", &[trect]).unwrap();
-    vm.call_instance(trect, "set", "(IIII)V", &[trect, 0, 0, 8, 8]).unwrap();
+    vm.call_instance(trect, "set", "(IIII)V", &[trect, 0, 0, 8, 8])
+        .unwrap();
     let region = expect_handle(
-        vm.call_instance(np, "getTransparentRegion", "(Landroid/graphics/Rect;)Landroid/graphics/Region;", &[np, trect])
+        vm.call_instance(
+            np,
+            "getTransparentRegion",
+            "(Landroid/graphics/Rect;)Landroid/graphics/Region;",
+            &[np, trect],
+        )
         .unwrap(),
     );
-    match &vm.object(named_field(&vm, region, "mNativeRegion")).unwrap().kind {
+    match &vm
+        .object(named_field(&vm, region, "mNativeRegion"))
+        .unwrap()
+        .kind
+    {
         ObjectKind::RustRegion(rects) => assert_eq!(*rects, vec![[1, 1, 6, 6]]),
         other => panic!("unexpected region kind {other:?}"),
     }
 
     let (c, bm) = make_canvas(&mut vm, 8, 8);
     let dst_rect = vm.alloc_object("Landroid/graphics/Rect;").unwrap();
-    vm.call_instance(dst_rect, "<init>", "()V", &[dst_rect]).unwrap();
-    vm.call_instance(dst_rect, "set", "(IIII)V", &[dst_rect, 0, 0, 8, 8]).unwrap();
-    vm.call_instance(np, "draw", "(Landroid/graphics/Canvas;Landroid/graphics/Rect;)V", &[np, c, dst_rect]).unwrap();
-    for (dx, dy, sx, sy) in [(0, 0, 0, 0), (1, 0, 1, 0), (6, 0, 3, 0), (0, 6, 0, 3), (7, 7, 4, 4), (2, 6, 1, 3)] {
+    vm.call_instance(dst_rect, "<init>", "()V", &[dst_rect])
+        .unwrap();
+    vm.call_instance(dst_rect, "set", "(IIII)V", &[dst_rect, 0, 0, 8, 8])
+        .unwrap();
+    vm.call_instance(
+        np,
+        "draw",
+        "(Landroid/graphics/Canvas;Landroid/graphics/Rect;)V",
+        &[np, c, dst_rect],
+    )
+    .unwrap();
+    for (dx, dy, sx, sy) in [
+        (0, 0, 0, 0),
+        (1, 0, 1, 0),
+        (6, 0, 3, 0),
+        (0, 6, 0, 3),
+        (7, 7, 4, 4),
+        (2, 6, 1, 3),
+    ] {
         assert_eq!(
             pixel(&mut vm, bm, dx, dy),
             pixel(&mut vm, src, sx, sy),
             "ninepatch ({dx},{dy}) <- src ({sx},{sy})"
         );
     }
-    assert_eq!(pixel(&mut vm, bm, 3, 3), Outcome::ReturnInt(0), "transparent center cell");
+    assert_eq!(
+        pixel(&mut vm, bm, 3, 3),
+        Outcome::ReturnInt(0),
+        "transparent center cell"
+    );
 
     // Picture recording -> playback, copy ctor, stream roundtrip.
     let dot_colors: [i32; 4] = [
@@ -6950,49 +10155,113 @@ fn ninepatch_and_picture_basics() {
     let pic = vm.alloc_object("Landroid/graphics/Picture;").unwrap();
     vm.call_instance(pic, "<init>", "()V", &[pic]).unwrap();
     let rc = expect_handle(
-        vm.call_instance(pic, "beginRecording", "(II)Landroid/graphics/Canvas;", &[pic, 8, 8]).unwrap(),
+        vm.call_instance(
+            pic,
+            "beginRecording",
+            "(II)Landroid/graphics/Canvas;",
+            &[pic, 8, 8],
+        )
+        .unwrap(),
     );
-    assert_eq!(vm.call_instance(pic, "getWidth", "()I", &[pic]).unwrap(), Outcome::ReturnInt(8));
-    vm.call_instance(rc, "drawColor", "(I)V", &[rc, 0xFF112233]).unwrap();
+    assert_eq!(
+        vm.call_instance(pic, "getWidth", "()I", &[pic]).unwrap(),
+        Outcome::ReturnInt(8)
+    );
+    vm.call_instance(rc, "drawColor", "(I)V", &[rc, 0xFF112233])
+        .unwrap();
     vm.call_instance(rc, "save", "()I", &[rc]).unwrap();
-    vm.call_instance(rc, "translate", "(FF)V", &[rc, fb(2.0), fb(2.0)]).unwrap();
+    vm.call_instance(rc, "translate", "(FF)V", &[rc, fb(2.0), fb(2.0)])
+        .unwrap();
     let red_paint = color_paint(&mut vm, 0xFFFF0000);
-    vm.call_instance(rc, "drawRect", "(FFFFLandroid/graphics/Paint;)V", &[rc, fb(0.0), fb(0.0), fb(3.0), fb(3.0), red_paint]).unwrap();
+    vm.call_instance(
+        rc,
+        "drawRect",
+        "(FFFFLandroid/graphics/Paint;)V",
+        &[rc, fb(0.0), fb(0.0), fb(3.0), fb(3.0), red_paint],
+    )
+    .unwrap();
     vm.call_instance(rc, "restore", "()V", &[rc]).unwrap();
     let plain_paint = paint_new(&mut vm);
-    vm.call_instance(rc, "drawBitmap", "(Landroid/graphics/Bitmap;FFLandroid/graphics/Paint;)V", &[rc, dot, fb(5.0), fb(5.0), plain_paint]).unwrap();
-    vm.call_instance(pic, "endRecording", "()V", &[pic]).unwrap();
+    vm.call_instance(
+        rc,
+        "drawBitmap",
+        "(Landroid/graphics/Bitmap;FFLandroid/graphics/Paint;)V",
+        &[rc, dot, fb(5.0), fb(5.0), plain_paint],
+    )
+    .unwrap();
+    vm.call_instance(pic, "endRecording", "()V", &[pic])
+        .unwrap();
 
     let (c2, bm2) = make_canvas(&mut vm, 8, 8);
-    vm.call_instance(pic, "draw", "(Landroid/graphics/Canvas;)V", &[pic, c2]).unwrap();
-    assert_eq!(pixel(&mut vm, bm2, 0, 0), Outcome::ReturnInt(0xFF112233u32 as i32));
-    assert_eq!(pixel(&mut vm, bm2, 2, 2), Outcome::ReturnInt(0xFFFF0000u32 as i32));
+    vm.call_instance(pic, "draw", "(Landroid/graphics/Canvas;)V", &[pic, c2])
+        .unwrap();
+    assert_eq!(
+        pixel(&mut vm, bm2, 0, 0),
+        Outcome::ReturnInt(0xFF112233u32 as i32)
+    );
+    assert_eq!(
+        pixel(&mut vm, bm2, 2, 2),
+        Outcome::ReturnInt(0xFFFF0000u32 as i32)
+    );
     assert_eq!(pixel(&mut vm, bm2, 5, 5), Outcome::ReturnInt(dot_colors[0]));
     assert_eq!(pixel(&mut vm, bm2, 6, 6), Outcome::ReturnInt(dot_colors[3]));
 
     // Playback under a translated canvas CTM.
     let (c3, bm3) = make_canvas(&mut vm, 8, 8);
-    vm.call_instance(c3, "translate", "(FF)V", &[c3, fb(3.0), fb(0.0)]).unwrap();
-    vm.call_instance(c3, "drawPicture", "(Landroid/graphics/Picture;)V", &[c3, pic]).unwrap();
-    assert_eq!(pixel(&mut vm, bm3, 5, 2), Outcome::ReturnInt(0xFFFF0000u32 as i32));
+    vm.call_instance(c3, "translate", "(FF)V", &[c3, fb(3.0), fb(0.0)])
+        .unwrap();
+    vm.call_instance(
+        c3,
+        "drawPicture",
+        "(Landroid/graphics/Picture;)V",
+        &[c3, pic],
+    )
+    .unwrap();
+    assert_eq!(
+        pixel(&mut vm, bm3, 5, 2),
+        Outcome::ReturnInt(0xFFFF0000u32 as i32)
+    );
     // Picture bounds shift with the base CTM: fill covers x>=3, not x=2.
     assert_eq!(pixel(&mut vm, bm3, 2, 2), Outcome::ReturnInt(0));
-    assert_eq!(pixel(&mut vm, bm3, 3, 2), Outcome::ReturnInt(0xFF112233u32 as i32));
+    assert_eq!(
+        pixel(&mut vm, bm3, 3, 2),
+        Outcome::ReturnInt(0xFF112233u32 as i32)
+    );
 
     // Copy constructor clones the recording.
     let pic2 = vm.alloc_object("Landroid/graphics/Picture;").unwrap();
-    vm.call_instance(pic2, "<init>", "(Landroid/graphics/Picture;)V", &[pic2, pic]).unwrap();
+    vm.call_instance(
+        pic2,
+        "<init>",
+        "(Landroid/graphics/Picture;)V",
+        &[pic2, pic],
+    )
+    .unwrap();
     let (c4, bm4) = make_canvas(&mut vm, 8, 8);
-    vm.call_instance(pic2, "draw", "(Landroid/graphics/Canvas;)V", &[pic2, c4]).unwrap();
-    assert_eq!(pixel(&mut vm, bm4, 2, 2), Outcome::ReturnInt(0xFFFF0000u32 as i32));
+    vm.call_instance(pic2, "draw", "(Landroid/graphics/Canvas;)V", &[pic2, c4])
+        .unwrap();
+    assert_eq!(
+        pixel(&mut vm, bm4, 2, 2),
+        Outcome::ReturnInt(0xFFFF0000u32 as i32)
+    );
 
     // writeToStream -> createFromStream roundtrip.
     let baos = vm.alloc_object("Ljava/io/ByteArrayOutputStream;").unwrap();
     vm.call_instance(baos, "<init>", "()V", &[baos]).unwrap();
-    vm.call_instance(pic, "writeToStream", "(Ljava/io/OutputStream;)V", &[pic, baos]).unwrap();
-    let bytes = expect_handle(vm.call_instance(baos, "toByteArray", "()[B", &[baos]).unwrap());
+    vm.call_instance(
+        pic,
+        "writeToStream",
+        "(Ljava/io/OutputStream;)V",
+        &[pic, baos],
+    )
+    .unwrap();
+    let bytes = expect_handle(
+        vm.call_instance(baos, "toByteArray", "()[B", &[baos])
+            .unwrap(),
+    );
     let bais = vm.alloc_object("Ljava/io/ByteArrayInputStream;").unwrap();
-    vm.call_instance(bais, "<init>", "([B)V", &[bais, bytes]).unwrap();
+    vm.call_instance(bais, "<init>", "([B)V", &[bais, bytes])
+        .unwrap();
     let pic3 = expect_handle(
         vm.call_static_sig(
             "Landroid/graphics/Picture;",
@@ -7002,13 +10271,21 @@ fn ninepatch_and_picture_basics() {
         )
         .unwrap(),
     );
-    assert_eq!(vm.call_instance(pic3, "getHeight", "()I", &[pic3]).unwrap(), Outcome::ReturnInt(8));
+    assert_eq!(
+        vm.call_instance(pic3, "getHeight", "()I", &[pic3]).unwrap(),
+        Outcome::ReturnInt(8)
+    );
     let (c5, bm5) = make_canvas(&mut vm, 8, 8);
-    vm.call_instance(pic3, "draw", "(Landroid/graphics/Canvas;)V", &[pic3, c5]).unwrap();
-    assert_eq!(pixel(&mut vm, bm5, 2, 2), Outcome::ReturnInt(0xFFFF0000u32 as i32));
+    vm.call_instance(pic3, "draw", "(Landroid/graphics/Canvas;)V", &[pic3, c5])
+        .unwrap();
+    assert_eq!(
+        pixel(&mut vm, bm5, 2, 2),
+        Outcome::ReturnInt(0xFFFF0000u32 as i32)
+    );
     assert_eq!(pixel(&mut vm, bm5, 6, 6), Outcome::ReturnInt(dot_colors[3]));
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn movie_gif_overlay() {
     let (_dex, mut vm) = load();
@@ -7024,11 +10301,13 @@ fn movie_gif_overlay() {
             .unwrap(),
         );
         let c = vm.alloc_object("Landroid/graphics/Canvas;").unwrap();
-        vm.call_instance(c, "<init>", "(Landroid/graphics/Bitmap;)V", &[c, bm]).unwrap();
+        vm.call_instance(c, "<init>", "(Landroid/graphics/Bitmap;)V", &[c, bm])
+            .unwrap();
         (c, bm)
     };
     let pixel = |vm: &mut Vm, bm: u32, x: u32, y: u32| {
-        vm.call_instance(bm, "getPixel", "(II)I", &[bm, x, y]).unwrap()
+        vm.call_instance(bm, "getPixel", "(II)I", &[bm, x, y])
+            .unwrap()
     };
     let byte_array = |vm: &mut Vm, bytes: &[u8]| {
         let a = vm.alloc_array("[B", bytes.len()).unwrap();
@@ -7059,15 +10338,28 @@ fn movie_gif_overlay() {
         )
         .unwrap(),
     );
-    assert_eq!(vm.call_instance(mov, "width", "()I", &[mov]).unwrap(), Outcome::ReturnInt(4));
-    assert_eq!(vm.call_instance(mov, "height", "()I", &[mov]).unwrap(), Outcome::ReturnInt(2));
-    assert_eq!(vm.call_instance(mov, "duration", "()I", &[mov]).unwrap(), Outcome::ReturnInt(150));
-    assert_eq!(vm.call_instance(mov, "isOpaque", "()Z", &[mov]).unwrap(), Outcome::ReturnInt(0));
+    assert_eq!(
+        vm.call_instance(mov, "width", "()I", &[mov]).unwrap(),
+        Outcome::ReturnInt(4)
+    );
+    assert_eq!(
+        vm.call_instance(mov, "height", "()I", &[mov]).unwrap(),
+        Outcome::ReturnInt(2)
+    );
+    assert_eq!(
+        vm.call_instance(mov, "duration", "()I", &[mov]).unwrap(),
+        Outcome::ReturnInt(150)
+    );
+    assert_eq!(
+        vm.call_instance(mov, "isOpaque", "()Z", &[mov]).unwrap(),
+        Outcome::ReturnInt(0)
+    );
 
     // SkMovie::setTime state machine: first call changes, same-time
     // and same-frame calls do not, times clamp to the duration.
     let set_time = |vm: &mut Vm, ms: u32| {
-        vm.call_instance(mov, "setTime", "(I)Z", &[mov, ms]).unwrap()
+        vm.call_instance(mov, "setTime", "(I)Z", &[mov, ms])
+            .unwrap()
     };
     assert_eq!(set_time(&mut vm, 0), Outcome::ReturnInt(1));
     assert_eq!(set_time(&mut vm, 0), Outcome::ReturnInt(0));
@@ -7079,8 +10371,13 @@ fn movie_gif_overlay() {
 
     // Frame 0 through the dex draw(Canvas,FF)V overload (null paint).
     let (c, bm) = make_canvas(&mut vm, 4, 2);
-    vm.call_instance(mov, "draw", "(Landroid/graphics/Canvas;FF)V", &[mov, c, fb(0.0), fb(0.0)])
-        .unwrap();
+    vm.call_instance(
+        mov,
+        "draw",
+        "(Landroid/graphics/Canvas;FF)V",
+        &[mov, c, fb(0.0), fb(0.0)],
+    )
+    .unwrap();
     let red = 0xFFFF0000u32 as i32;
     let green = 0xFF00FF00u32 as i32;
     let blue = 0xFF0000FFu32 as i32;
@@ -7095,7 +10392,11 @@ fn movie_gif_overlay() {
         (2, 1, green),
         (3, 1, blue),
     ] {
-        assert_eq!(pixel(&mut vm, bm, x, y), Outcome::ReturnInt(want), "frame0 ({x},{y})");
+        assert_eq!(
+            pixel(&mut vm, bm, x, y),
+            Outcome::ReturnInt(want),
+            "frame0 ({x},{y})"
+        );
     }
 
     // Frame 1 over it (native 4-arg draw with a real Paint): the
@@ -7119,7 +10420,11 @@ fn movie_gif_overlay() {
         (2, 1, blue),
         (3, 1, blue),
     ] {
-        assert_eq!(pixel(&mut vm, bm, x, y), Outcome::ReturnInt(want), "frame1 ({x},{y})");
+        assert_eq!(
+            pixel(&mut vm, bm, x, y),
+            Outcome::ReturnInt(want),
+            "frame1 ({x},{y})"
+        );
     }
 
     // A fresh movie drawn without setTime shows the t=0 frame
@@ -7134,14 +10439,20 @@ fn movie_gif_overlay() {
         .unwrap(),
     );
     let (c2, bm2) = make_canvas(&mut vm, 4, 2);
-    vm.call_instance(mov2, "draw", "(Landroid/graphics/Canvas;FF)V", &[mov2, c2, fb(0.0), fb(0.0)])
-        .unwrap();
+    vm.call_instance(
+        mov2,
+        "draw",
+        "(Landroid/graphics/Canvas;FF)V",
+        &[mov2, c2, fb(0.0), fb(0.0)],
+    )
+    .unwrap();
     assert_eq!(pixel(&mut vm, bm2, 0, 0), Outcome::ReturnInt(red));
     assert_eq!(pixel(&mut vm, bm2, 3, 1), Outcome::ReturnInt(blue));
 
     // decodeStream drains a real InputStream.
     let bais = vm.alloc_object("Ljava/io/ByteArrayInputStream;").unwrap();
-    vm.call_instance(bais, "<init>", "([B)V", &[bais, arr]).unwrap();
+    vm.call_instance(bais, "<init>", "([B)V", &[bais, arr])
+        .unwrap();
     let mov3 = expect_handle(
         vm.call_static_sig(
             "Landroid/graphics/Movie;",
@@ -7151,7 +10462,10 @@ fn movie_gif_overlay() {
         )
         .unwrap(),
     );
-    assert_eq!(vm.call_instance(mov3, "duration", "()I", &[mov3]).unwrap(), Outcome::ReturnInt(150));
+    assert_eq!(
+        vm.call_instance(mov3, "duration", "()I", &[mov3]).unwrap(),
+        Outcome::ReturnInt(150)
+    );
 
     // decodeFile / decodeTempStream are real dex bytecode over the
     // FileInputStream native; a missing file decodes to null.
@@ -7167,7 +10481,10 @@ fn movie_gif_overlay() {
         )
         .unwrap(),
     );
-    assert_eq!(vm.call_instance(mov4, "width", "()I", &[mov4]).unwrap(), Outcome::ReturnInt(4));
+    assert_eq!(
+        vm.call_instance(mov4, "width", "()I", &[mov4]).unwrap(),
+        Outcome::ReturnInt(4)
+    );
     let missing_s = vm.alloc_string("/nonexistent/android2_movie_test.gif");
     assert_eq!(
         vm.call_static_sig(
@@ -7226,15 +10543,27 @@ fn movie_gif_overlay() {
         )
         .unwrap(),
     );
-    assert_eq!(vm.call_instance(movd, "width", "()I", &[movd]).unwrap(), Outcome::ReturnInt(0));
-    assert_eq!(vm.call_instance(movd, "duration", "()I", &[movd]).unwrap(), Outcome::ReturnInt(0));
     assert_eq!(
-        vm.call_instance(movd, "setTime", "(I)Z", &[movd, 0]).unwrap(),
+        vm.call_instance(movd, "width", "()I", &[movd]).unwrap(),
+        Outcome::ReturnInt(0)
+    );
+    assert_eq!(
+        vm.call_instance(movd, "duration", "()I", &[movd]).unwrap(),
+        Outcome::ReturnInt(0)
+    );
+    assert_eq!(
+        vm.call_instance(movd, "setTime", "(I)Z", &[movd, 0])
+            .unwrap(),
         Outcome::ReturnInt(0)
     );
     let (cd, bd) = make_canvas(&mut vm, 2, 2);
-    vm.call_instance(movd, "draw", "(Landroid/graphics/Canvas;FF)V", &[movd, cd, fb(0.0), fb(0.0)])
-        .unwrap();
+    vm.call_instance(
+        movd,
+        "draw",
+        "(Landroid/graphics/Canvas;FF)V",
+        &[movd, cd, fb(0.0), fb(0.0)],
+    )
+    .unwrap();
     assert_eq!(pixel(&mut vm, bd, 0, 0), Outcome::ReturnInt(0));
 
     // Interlaced single frame (2x8): file rows arrive in passes
@@ -7257,15 +10586,31 @@ fn movie_gif_overlay() {
         )
         .unwrap(),
     );
-    assert_eq!(vm.call_instance(movb, "duration", "()I", &[movb]).unwrap(), Outcome::ReturnInt(100));
+    assert_eq!(
+        vm.call_instance(movb, "duration", "()I", &[movb]).unwrap(),
+        Outcome::ReturnInt(100)
+    );
     let (cb, bb) = make_canvas(&mut vm, 2, 8);
-    vm.call_instance(movb, "draw", "(Landroid/graphics/Canvas;FF)V", &[movb, cb, fb(0.0), fb(0.0)])
-        .unwrap();
+    vm.call_instance(
+        movb,
+        "draw",
+        "(Landroid/graphics/Canvas;FF)V",
+        &[movb, cb, fb(0.0), fb(0.0)],
+    )
+    .unwrap();
     for y in 0..8u32 {
         let v = y * 36;
         let want = (0xFF00_0000u32 | (v << 16) | (v << 8) | v) as i32;
-        assert_eq!(pixel(&mut vm, bb, 0, y), Outcome::ReturnInt(want), "interlaced row {y}");
-        assert_eq!(pixel(&mut vm, bb, 1, y), Outcome::ReturnInt(want), "interlaced row {y}");
+        assert_eq!(
+            pixel(&mut vm, bb, 0, y),
+            Outcome::ReturnInt(want),
+            "interlaced row {y}"
+        );
+        assert_eq!(
+            pixel(&mut vm, bb, 1, y),
+            Outcome::ReturnInt(want),
+            "interlaced row {y}"
+        );
     }
 
     // SkMovie prefers the GLOBAL color map over a frame's local one:
@@ -7288,12 +10633,22 @@ fn movie_gif_overlay() {
         .unwrap(),
     );
     let (cc, bc) = make_canvas(&mut vm, 2, 1);
-    vm.call_instance(movc, "draw", "(Landroid/graphics/Canvas;FF)V", &[movc, cc, fb(0.0), fb(0.0)])
-        .unwrap();
-    assert_eq!(pixel(&mut vm, bc, 0, 0), Outcome::ReturnInt(red), "global cmap wins over local");
+    vm.call_instance(
+        movc,
+        "draw",
+        "(Landroid/graphics/Canvas;FF)V",
+        &[movc, cc, fb(0.0), fb(0.0)],
+    )
+    .unwrap();
+    assert_eq!(
+        pixel(&mut vm, bc, 0, 0),
+        Outcome::ReturnInt(red),
+        "global cmap wins over local"
+    );
     assert_eq!(pixel(&mut vm, bc, 1, 0), Outcome::ReturnInt(black));
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn bitmap_factory_gif_bmp() {
     use android2_dex::FieldRef;
@@ -7317,7 +10672,8 @@ fn bitmap_factory_gif_bmp() {
         .unwrap()
     };
     let pixel = |vm: &mut Vm, bm: u32, x: u32, y: u32| {
-        vm.call_instance(bm, "getPixel", "(II)I", &[bm, x, y]).unwrap()
+        vm.call_instance(bm, "getPixel", "(II)I", &[bm, x, y])
+            .unwrap()
     };
     let set_opt = |vm: &mut Vm, opts: u32, name: &str, ty: &str, value: u32| {
         vm.set_field(
@@ -7332,7 +10688,9 @@ fn bitmap_factory_gif_bmp() {
         .unwrap();
     };
     let new_opts = |vm: &mut Vm| {
-        let o = vm.alloc_object("Landroid/graphics/BitmapFactory$Options;").unwrap();
+        let o = vm
+            .alloc_object("Landroid/graphics/BitmapFactory$Options;")
+            .unwrap();
         vm.call_instance(o, "<init>", "()V", &[o]).unwrap();
         o
     };
@@ -7355,7 +10713,8 @@ fn bitmap_factory_gif_bmp() {
     let arr = byte_array(&mut vm, GIF_A);
     let bm = expect_handle(decode(&mut vm, 0, arr, GIF_A.len() as u32));
     assert_eq!(
-        vm.call_instance(bm, "getConfig", "()Landroid/graphics/Bitmap$Config;", &[bm]).unwrap(),
+        vm.call_instance(bm, "getConfig", "()Landroid/graphics/Bitmap$Config;", &[bm])
+            .unwrap(),
         Outcome::ReturnObject(cfg_argb)
     );
     for (x, y, want) in [
@@ -7368,16 +10727,26 @@ fn bitmap_factory_gif_bmp() {
         (2, 1, green),
         (3, 1, blue),
     ] {
-        assert_eq!(pixel(&mut vm, bm, x, y), Outcome::ReturnInt(want), "gif frame0 ({x},{y})");
+        assert_eq!(
+            pixel(&mut vm, bm, x, y),
+            Outcome::ReturnInt(want),
+            "gif frame0 ({x},{y})"
+        );
     }
 
     // Bounds-only decode reports logical-screen dims and the GIF mime.
     let opts = new_opts(&mut vm);
     set_opt(&mut vm, opts, "inJustDecodeBounds", "Z", 1);
-    assert_eq!(decode(&mut vm, opts, arr, GIF_A.len() as u32), Outcome::ReturnObject(0));
+    assert_eq!(
+        decode(&mut vm, opts, arr, GIF_A.len() as u32),
+        Outcome::ReturnObject(0)
+    );
     assert_eq!(named_field(&vm, opts, "outWidth"), 4);
     assert_eq!(named_field(&vm, opts, "outHeight"), 2);
-    assert_eq!(vm.string_value(named_field(&vm, opts, "outMimeType")), Some("image/gif"));
+    assert_eq!(
+        vm.string_value(named_field(&vm, opts, "outMimeType")),
+        Some("image/gif")
+    );
 
     // GIF_C has a local map (green at 1) vs global (red at 1):
     // BitmapFactory prefers the LOCAL map (SkMovie prefers global).
@@ -7389,7 +10758,11 @@ fn bitmap_factory_gif_bmp() {
     ];
     let carr = byte_array(&mut vm, GIF_C);
     let bmc = expect_handle(decode(&mut vm, 0, carr, GIF_C.len() as u32));
-    assert_eq!(pixel(&mut vm, bmc, 0, 0), Outcome::ReturnInt(green), "local cmap wins here");
+    assert_eq!(
+        pixel(&mut vm, bmc, 0, 0),
+        Outcome::ReturnInt(green),
+        "local cmap wins here"
+    );
     assert_eq!(pixel(&mut vm, bmc, 1, 0), Outcome::ReturnInt(black));
 
     // GIF_E: 2x2 frame at (1,1) inside a 4x3 logical screen whose
@@ -7411,7 +10784,11 @@ fn bitmap_factory_gif_bmp() {
         (2, 2, red),
         (3, 2, green),
     ] {
-        assert_eq!(pixel(&mut vm, bme, x, y), Outcome::ReturnInt(want), "gif subset ({x},{y})");
+        assert_eq!(
+            pixel(&mut vm, bme, x, y),
+            Outcome::ReturnInt(want),
+            "gif subset ({x},{y})"
+        );
     }
 
     // Interlaced GIF_B decodes with per-frame deinterlacing.
@@ -7427,7 +10804,11 @@ fn bitmap_factory_gif_bmp() {
     for y in 0..8u32 {
         let v = y * 36;
         let want = (0xFF00_0000u32 | (v << 16) | (v << 8) | v) as i32;
-        assert_eq!(pixel(&mut vm, bmb, 1, y), Outcome::ReturnInt(want), "gif interlaced row {y}");
+        assert_eq!(
+            pixel(&mut vm, bmb, 1, y),
+            Outcome::ReturnInt(want),
+            "gif interlaced row {y}"
+        );
     }
 
     // Truncated GIF (cut inside the first frame) decodes to null.
@@ -7445,21 +10826,42 @@ fn bitmap_factory_gif_bmp() {
     let parr = byte_array(&mut vm, BMP24);
     let bmp = expect_handle(decode(&mut vm, 0, parr, BMP24.len() as u32));
     for (x, y, want) in [(0, 0, red), (1, 0, green), (0, 1, blue), (1, 1, white)] {
-        assert_eq!(pixel(&mut vm, bmp, x, y), Outcome::ReturnInt(want), "bmp24 ({x},{y})");
+        assert_eq!(
+            pixel(&mut vm, bmp, x, y),
+            Outcome::ReturnInt(want),
+            "bmp24 ({x},{y})"
+        );
     }
 
     // BMP bounds report + RGB_565 preference go through finish().
     let opts = new_opts(&mut vm);
     set_opt(&mut vm, opts, "inJustDecodeBounds", "Z", 1);
-    assert_eq!(decode(&mut vm, opts, parr, BMP24.len() as u32), Outcome::ReturnObject(0));
+    assert_eq!(
+        decode(&mut vm, opts, parr, BMP24.len() as u32),
+        Outcome::ReturnObject(0)
+    );
     assert_eq!(named_field(&vm, opts, "outWidth"), 2);
-    assert_eq!(vm.string_value(named_field(&vm, opts, "outMimeType")), Some("image/bmp"));
+    assert_eq!(
+        vm.string_value(named_field(&vm, opts, "outMimeType")),
+        Some("image/bmp")
+    );
     let opts565 = new_opts(&mut vm);
-    set_opt(&mut vm, opts565, "inPreferredConfig", "Landroid/graphics/Bitmap$Config;", cfg_565);
+    set_opt(
+        &mut vm,
+        opts565,
+        "inPreferredConfig",
+        "Landroid/graphics/Bitmap$Config;",
+        cfg_565,
+    );
     let bmp565 = expect_handle(decode(&mut vm, opts565, parr, BMP24.len() as u32));
     assert_eq!(
-        vm.call_instance(bmp565, "getConfig", "()Landroid/graphics/Bitmap$Config;", &[bmp565])
-            .unwrap(),
+        vm.call_instance(
+            bmp565,
+            "getConfig",
+            "()Landroid/graphics/Bitmap$Config;",
+            &[bmp565]
+        )
+        .unwrap(),
         Outcome::ReturnObject(cfg_565)
     );
     assert_eq!(pixel(&mut vm, bmp565, 0, 0), Outcome::ReturnInt(red));
@@ -7475,8 +10877,14 @@ fn bitmap_factory_gif_bmp() {
     ];
     let a32 = byte_array(&mut vm, BMP32);
     let b32 = expect_handle(decode(&mut vm, 0, a32, BMP32.len() as u32));
-    assert_eq!(pixel(&mut vm, b32, 0, 0), Outcome::ReturnInt(0xFF1E140Au32 as i32));
-    assert_eq!(pixel(&mut vm, b32, 1, 0), Outcome::ReturnInt(0xFF463C32u32 as i32));
+    assert_eq!(
+        pixel(&mut vm, b32, 0, 0),
+        Outcome::ReturnInt(0xFF1E140Au32 as i32)
+    );
+    assert_eq!(
+        pixel(&mut vm, b32, 1, 0),
+        Outcome::ReturnInt(0xFF463C32u32 as i32)
+    );
 
     const BMP16: &[u8] = &[
         0x42, 0x4d, 0x36, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x36, 0x00, 0x00, 0x00, 0x28,
@@ -7486,8 +10894,14 @@ fn bitmap_factory_gif_bmp() {
     ];
     let a16 = byte_array(&mut vm, BMP16);
     let b16 = expect_handle(decode(&mut vm, 0, a16, BMP16.len() as u32));
-    assert_eq!(pixel(&mut vm, b16, 0, 0), Outcome::ReturnInt(0xFFF80000u32 as i32));
-    assert_eq!(pixel(&mut vm, b16, 1, 0), Outcome::ReturnInt(0xFF00F800u32 as i32));
+    assert_eq!(
+        pixel(&mut vm, b16, 0, 0),
+        Outcome::ReturnInt(0xFFF80000u32 as i32)
+    );
+    assert_eq!(
+        pixel(&mut vm, b16, 1, 0),
+        Outcome::ReturnInt(0xFF00F800u32 as i32)
+    );
 
     // BMP8 with an explicit 3-entry palette, indices [0,1,2].
     const BMP8S: &[u8] = &[
@@ -7525,7 +10939,8 @@ fn bitmap_factory_gif_bmp() {
 
     // decodeStream over the BMP bytes.
     let bais = vm.alloc_object("Ljava/io/ByteArrayInputStream;").unwrap();
-    vm.call_instance(bais, "<init>", "([B)V", &[bais, parr]).unwrap();
+    vm.call_instance(bais, "<init>", "([B)V", &[bais, parr])
+        .unwrap();
     let bs = expect_handle(
         vm.call_static_sig(
             "Landroid/graphics/BitmapFactory;",
@@ -7538,6 +10953,7 @@ fn bitmap_factory_gif_bmp() {
     assert_eq!(pixel(&mut vm, bs, 1, 1), Outcome::ReturnInt(white));
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn bitmap_factory_jpeg() {
     use android2_dex::FieldRef;
@@ -7561,7 +10977,8 @@ fn bitmap_factory_jpeg() {
         .unwrap()
     };
     let pixel = |vm: &mut Vm, bm: u32, x: u32, y: u32| {
-        vm.call_instance(bm, "getPixel", "(II)I", &[bm, x, y]).unwrap()
+        vm.call_instance(bm, "getPixel", "(II)I", &[bm, x, y])
+            .unwrap()
     };
     let rgb = |vm: &mut Vm, bm: u32, x: u32, y: u32| -> (i32, i32, i32) {
         match pixel(vm, bm, x, y) {
@@ -7569,13 +10986,16 @@ fn bitmap_factory_jpeg() {
             other => panic!("getPixel({x},{y}) -> {other:?}"),
         }
     };
-    let assert_px = |vm: &mut Vm, bm: u32, x: u32, y: u32, want: (i32, i32, i32), tol: i32, label: &str| {
-        let got = rgb(vm, bm, x, y);
-        assert!(
-            (got.0 - want.0).abs() <= tol && (got.1 - want.1).abs() <= tol && (got.2 - want.2).abs() <= tol,
-            "{label} pixel ({x},{y}): got {got:?}, want {want:?} +- {tol}"
-        );
-    };
+    let assert_px =
+        |vm: &mut Vm, bm: u32, x: u32, y: u32, want: (i32, i32, i32), tol: i32, label: &str| {
+            let got = rgb(vm, bm, x, y);
+            assert!(
+                (got.0 - want.0).abs() <= tol
+                    && (got.1 - want.1).abs() <= tol
+                    && (got.2 - want.2).abs() <= tol,
+                "{label} pixel ({x},{y}): got {got:?}, want {want:?} +- {tol}"
+            );
+        };
     let set_opt = |vm: &mut Vm, opts: u32, name: &str, ty: &str, value: u32| {
         vm.set_field(
             opts,
@@ -7589,7 +11009,9 @@ fn bitmap_factory_jpeg() {
         .unwrap();
     };
     let new_opts = |vm: &mut Vm| {
-        let o = vm.alloc_object("Landroid/graphics/BitmapFactory$Options;").unwrap();
+        let o = vm
+            .alloc_object("Landroid/graphics/BitmapFactory$Options;")
+            .unwrap();
         vm.call_instance(o, "<init>", "()V", &[o]).unwrap();
         o
     };
@@ -7597,57 +11019,61 @@ fn bitmap_factory_jpeg() {
     // J444 (quality 92, 4:4:4 gradient). Reference pixels come from
     // Pillow/libjpeg; tolerance covers JDCT_IFAST vs ISLOW rounding.
     const J444: &[u8] = &[
-        0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01,
-        0x00, 0x01, 0x00, 0x00, 0xff, 0xdb, 0x00, 0x43, 0x00, 0x03, 0x02, 0x02, 0x02, 0x02, 0x02, 0x03,
-        0x02, 0x02, 0x02, 0x03, 0x03, 0x03, 0x03, 0x04, 0x06, 0x04, 0x04, 0x04, 0x04, 0x04, 0x08, 0x06,
-        0x06, 0x05, 0x06, 0x09, 0x08, 0x0a, 0x0a, 0x09, 0x08, 0x09, 0x09, 0x0a, 0x0c, 0x0f, 0x0c, 0x0a,
-        0x0b, 0x0e, 0x0b, 0x09, 0x09, 0x0d, 0x11, 0x0d, 0x0e, 0x0f, 0x10, 0x10, 0x11, 0x10, 0x0a, 0x0c,
-        0x12, 0x13, 0x12, 0x10, 0x13, 0x0f, 0x10, 0x10, 0x10, 0xff, 0xdb, 0x00, 0x43, 0x01, 0x03, 0x03,
-        0x03, 0x04, 0x03, 0x04, 0x08, 0x04, 0x04, 0x08, 0x10, 0x0b, 0x09, 0x0b, 0x10, 0x10, 0x10, 0x10,
-        0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10,
-        0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10,
-        0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0xff, 0xc0,
-        0x00, 0x11, 0x08, 0x00, 0x10, 0x00, 0x10, 0x03, 0x01, 0x11, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11,
-        0x01, 0xff, 0xc4, 0x00, 0x1f, 0x00, 0x00, 0x01, 0x05, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09,
-        0x0a, 0x0b, 0xff, 0xc4, 0x00, 0xb5, 0x10, 0x00, 0x02, 0x01, 0x03, 0x03, 0x02, 0x04, 0x03, 0x05,
-        0x05, 0x04, 0x04, 0x00, 0x00, 0x01, 0x7d, 0x01, 0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12, 0x21,
-        0x31, 0x41, 0x06, 0x13, 0x51, 0x61, 0x07, 0x22, 0x71, 0x14, 0x32, 0x81, 0x91, 0xa1, 0x08, 0x23,
-        0x42, 0xb1, 0xc1, 0x15, 0x52, 0xd1, 0xf0, 0x24, 0x33, 0x62, 0x72, 0x82, 0x09, 0x0a, 0x16, 0x17,
-        0x18, 0x19, 0x1a, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a,
-        0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a,
-        0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6a, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a,
-        0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99,
-        0x9a, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7,
-        0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4, 0xd5,
-        0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xe1, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf1,
-        0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa, 0xff, 0xc4, 0x00, 0x1f, 0x01, 0x00, 0x03,
-        0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
-        0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0xff, 0xc4, 0x00, 0xb5, 0x11, 0x00,
-        0x02, 0x01, 0x02, 0x04, 0x04, 0x03, 0x04, 0x07, 0x05, 0x04, 0x04, 0x00, 0x01, 0x02, 0x77, 0x00,
-        0x01, 0x02, 0x03, 0x11, 0x04, 0x05, 0x21, 0x31, 0x06, 0x12, 0x41, 0x51, 0x07, 0x61, 0x71, 0x13,
-        0x22, 0x32, 0x81, 0x08, 0x14, 0x42, 0x91, 0xa1, 0xb1, 0xc1, 0x09, 0x23, 0x33, 0x52, 0xf0, 0x15,
-        0x62, 0x72, 0xd1, 0x0a, 0x16, 0x24, 0x34, 0xe1, 0x25, 0xf1, 0x17, 0x18, 0x19, 0x1a, 0x26, 0x27,
-        0x28, 0x29, 0x2a, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49,
-        0x4a, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69,
-        0x6a, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88,
-        0x89, 0x8a, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6,
-        0xa7, 0xa8, 0xa9, 0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4,
-        0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xe2,
-        0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9,
-        0xfa, 0xff, 0xda, 0x00, 0x0c, 0x03, 0x01, 0x00, 0x02, 0x11, 0x03, 0x11, 0x00, 0x3f, 0x00, 0xf8,
-        0xff, 0x00, 0xc1, 0x7f, 0x08, 0x7f, 0xd5, 0xff, 0x00, 0xa2, 0xfa, 0x76, 0xa3, 0x0f, 0x88, 0x0e,
-        0x12, 0xe2, 0xdf, 0x87, 0xde, 0x3d, 0xe7, 0xc1, 0x7f, 0x08, 0x7f, 0xd5, 0xff, 0x00, 0xa2, 0xff,
-        0x00, 0xe3, 0xb5, 0xee, 0x61, 0xf1, 0x07, 0xf4, 0xef, 0x09, 0x71, 0x6f, 0xc3, 0xef, 0x1e, 0xc7,
-        0xe0, 0xbf, 0x84, 0x3f, 0xea, 0xff, 0x00, 0xd1, 0x7f, 0xf1, 0xda, 0xf8, 0x7c, 0x3e, 0x20, 0xff,
-        0x00, 0x31, 0x78, 0x4b, 0x8b, 0x7e, 0x1f, 0x78, 0xf7, 0x9f, 0x05, 0xfc, 0x21, 0xff, 0x00, 0x57,
-        0xfe, 0x8b, 0xe9, 0xda, 0xbd, 0xcc, 0x3e, 0x20, 0xfe, 0x9d, 0xe1, 0x2e, 0x2d, 0xf8, 0x7d, 0xe3,
+        0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00,
+        0x01, 0x00, 0x01, 0x00, 0x00, 0xff, 0xdb, 0x00, 0x43, 0x00, 0x03, 0x02, 0x02, 0x02, 0x02,
+        0x02, 0x03, 0x02, 0x02, 0x02, 0x03, 0x03, 0x03, 0x03, 0x04, 0x06, 0x04, 0x04, 0x04, 0x04,
+        0x04, 0x08, 0x06, 0x06, 0x05, 0x06, 0x09, 0x08, 0x0a, 0x0a, 0x09, 0x08, 0x09, 0x09, 0x0a,
+        0x0c, 0x0f, 0x0c, 0x0a, 0x0b, 0x0e, 0x0b, 0x09, 0x09, 0x0d, 0x11, 0x0d, 0x0e, 0x0f, 0x10,
+        0x10, 0x11, 0x10, 0x0a, 0x0c, 0x12, 0x13, 0x12, 0x10, 0x13, 0x0f, 0x10, 0x10, 0x10, 0xff,
+        0xdb, 0x00, 0x43, 0x01, 0x03, 0x03, 0x03, 0x04, 0x03, 0x04, 0x08, 0x04, 0x04, 0x08, 0x10,
+        0x0b, 0x09, 0x0b, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10,
+        0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10,
+        0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10,
+        0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x10,
+        0x00, 0x10, 0x03, 0x01, 0x11, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, 0xff, 0xc4, 0x00,
+        0x1f, 0x00, 0x00, 0x01, 0x05, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b,
+        0xff, 0xc4, 0x00, 0xb5, 0x10, 0x00, 0x02, 0x01, 0x03, 0x03, 0x02, 0x04, 0x03, 0x05, 0x05,
+        0x04, 0x04, 0x00, 0x00, 0x01, 0x7d, 0x01, 0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12, 0x21,
+        0x31, 0x41, 0x06, 0x13, 0x51, 0x61, 0x07, 0x22, 0x71, 0x14, 0x32, 0x81, 0x91, 0xa1, 0x08,
+        0x23, 0x42, 0xb1, 0xc1, 0x15, 0x52, 0xd1, 0xf0, 0x24, 0x33, 0x62, 0x72, 0x82, 0x09, 0x0a,
+        0x16, 0x17, 0x18, 0x19, 0x1a, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x34, 0x35, 0x36, 0x37,
+        0x38, 0x39, 0x3a, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x53, 0x54, 0x55, 0x56,
+        0x57, 0x58, 0x59, 0x5a, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6a, 0x73, 0x74, 0x75,
+        0x76, 0x77, 0x78, 0x79, 0x7a, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x92, 0x93,
+        0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9,
+        0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6,
+        0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xe1, 0xe2,
+        0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7,
+        0xf8, 0xf9, 0xfa, 0xff, 0xc4, 0x00, 0x1f, 0x01, 0x00, 0x03, 0x01, 0x01, 0x01, 0x01, 0x01,
+        0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05,
+        0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0xff, 0xc4, 0x00, 0xb5, 0x11, 0x00, 0x02, 0x01, 0x02,
+        0x04, 0x04, 0x03, 0x04, 0x07, 0x05, 0x04, 0x04, 0x00, 0x01, 0x02, 0x77, 0x00, 0x01, 0x02,
+        0x03, 0x11, 0x04, 0x05, 0x21, 0x31, 0x06, 0x12, 0x41, 0x51, 0x07, 0x61, 0x71, 0x13, 0x22,
+        0x32, 0x81, 0x08, 0x14, 0x42, 0x91, 0xa1, 0xb1, 0xc1, 0x09, 0x23, 0x33, 0x52, 0xf0, 0x15,
+        0x62, 0x72, 0xd1, 0x0a, 0x16, 0x24, 0x34, 0xe1, 0x25, 0xf1, 0x17, 0x18, 0x19, 0x1a, 0x26,
+        0x27, 0x28, 0x29, 0x2a, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x43, 0x44, 0x45, 0x46, 0x47,
+        0x48, 0x49, 0x4a, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a, 0x63, 0x64, 0x65, 0x66,
+        0x67, 0x68, 0x69, 0x6a, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a, 0x82, 0x83, 0x84,
+        0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a,
+        0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7,
+        0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4,
+        0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea,
+        0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa, 0xff, 0xda, 0x00, 0x0c, 0x03, 0x01,
+        0x00, 0x02, 0x11, 0x03, 0x11, 0x00, 0x3f, 0x00, 0xf8, 0xff, 0x00, 0xc1, 0x7f, 0x08, 0x7f,
+        0xd5, 0xff, 0x00, 0xa2, 0xfa, 0x76, 0xa3, 0x0f, 0x88, 0x0e, 0x12, 0xe2, 0xdf, 0x87, 0xde,
+        0x3d, 0xe7, 0xc1, 0x7f, 0x08, 0x7f, 0xd5, 0xff, 0x00, 0xa2, 0xff, 0x00, 0xe3, 0xb5, 0xee,
+        0x61, 0xf1, 0x07, 0xf4, 0xef, 0x09, 0x71, 0x6f, 0xc3, 0xef, 0x1e, 0xc7, 0xe0, 0xbf, 0x84,
+        0x3f, 0xea, 0xff, 0x00, 0xd1, 0x7f, 0xf1, 0xda, 0xf8, 0x7c, 0x3e, 0x20, 0xff, 0x00, 0x31,
+        0x78, 0x4b, 0x8b, 0x7e, 0x1f, 0x78, 0xf7, 0x9f, 0x05, 0xfc, 0x21, 0xff, 0x00, 0x57, 0xfe,
+        0x8b, 0xe9, 0xda, 0xbd, 0xcc, 0x3e, 0x20, 0xfe, 0x9d, 0xe1, 0x2e, 0x2d, 0xf8, 0x7d, 0xe3,
         0xff, 0xd9,
     ];
     let a444 = byte_array(&mut vm, J444);
     let bm = expect_handle(decode(&mut vm, 0, a444, J444.len() as u32));
     assert_eq!(
-        vm.call_instance(bm, "getConfig", "()Landroid/graphics/Bitmap$Config;", &[bm]).unwrap(),
+        vm.call_instance(bm, "getConfig", "()Landroid/graphics/Bitmap$Config;", &[bm])
+            .unwrap(),
         Outcome::ReturnObject(cfg_argb)
     );
     for (x, y, want) in [
@@ -7666,25 +11092,49 @@ fn bitmap_factory_jpeg() {
     // Bounds-only decode reports dims and the JPEG mime.
     let opts = new_opts(&mut vm);
     set_opt(&mut vm, opts, "inJustDecodeBounds", "Z", 1);
-    assert_eq!(decode(&mut vm, opts, a444, J444.len() as u32), Outcome::ReturnObject(0));
+    assert_eq!(
+        decode(&mut vm, opts, a444, J444.len() as u32),
+        Outcome::ReturnObject(0)
+    );
     assert_eq!(named_field(&vm, opts, "outWidth"), 16);
     assert_eq!(named_field(&vm, opts, "outHeight"), 16);
-    assert_eq!(vm.string_value(named_field(&vm, opts, "outMimeType")), Some("image/jpeg"));
+    assert_eq!(
+        vm.string_value(named_field(&vm, opts, "outMimeType")),
+        Some("image/jpeg")
+    );
 
     // inSampleSize=2 quarters the image through finish().
     let opts = new_opts(&mut vm);
     set_opt(&mut vm, opts, "inSampleSize", "I", 2);
     let bms = expect_handle(decode(&mut vm, opts, a444, J444.len() as u32));
-    assert_eq!(vm.call_instance(bms, "getWidth", "()I", &[bms]).unwrap(), Outcome::ReturnInt(8));
-    assert_eq!(vm.call_instance(bms, "getHeight", "()I", &[bms]).unwrap(), Outcome::ReturnInt(8));
+    assert_eq!(
+        vm.call_instance(bms, "getWidth", "()I", &[bms]).unwrap(),
+        Outcome::ReturnInt(8)
+    );
+    assert_eq!(
+        vm.call_instance(bms, "getHeight", "()I", &[bms]).unwrap(),
+        Outcome::ReturnInt(8)
+    );
     assert_px(&mut vm, bms, 0, 0, (0, 0, 0), 4, "jpeg444 sampled");
 
     // RGB_565 preference also goes through finish().
     let opts = new_opts(&mut vm);
-    set_opt(&mut vm, opts, "inPreferredConfig", "Landroid/graphics/Bitmap$Config;", cfg_565);
+    set_opt(
+        &mut vm,
+        opts,
+        "inPreferredConfig",
+        "Landroid/graphics/Bitmap$Config;",
+        cfg_565,
+    );
     let bm565 = expect_handle(decode(&mut vm, opts, a444, J444.len() as u32));
     assert_eq!(
-        vm.call_instance(bm565, "getConfig", "()Landroid/graphics/Bitmap$Config;", &[bm565]).unwrap(),
+        vm.call_instance(
+            bm565,
+            "getConfig",
+            "()Landroid/graphics/Bitmap$Config;",
+            &[bm565]
+        )
+        .unwrap(),
         Outcome::ReturnObject(cfg_565)
     );
     assert_px(&mut vm, bm565, 8, 8, (128, 128, 126), 10, "jpeg444 565");
@@ -7700,36 +11150,38 @@ fn bitmap_factory_jpeg() {
     // JDCT_IFAST references (djpeg -dct fast); they differ from
     // the Pillow/ISLOW values by up to ~10 at block corners.
     const JGRAY: &[u8] = &[
-        0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01,
-        0x00, 0x01, 0x00, 0x00, 0xff, 0xdb, 0x00, 0x43, 0x00, 0x02, 0x01, 0x01, 0x01, 0x01, 0x01, 0x02,
-        0x01, 0x01, 0x01, 0x02, 0x02, 0x02, 0x02, 0x02, 0x04, 0x03, 0x02, 0x02, 0x02, 0x02, 0x05, 0x04,
-        0x04, 0x03, 0x04, 0x06, 0x05, 0x06, 0x06, 0x06, 0x05, 0x06, 0x06, 0x06, 0x07, 0x09, 0x08, 0x06,
-        0x07, 0x09, 0x07, 0x06, 0x06, 0x08, 0x0b, 0x08, 0x09, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x06, 0x08,
-        0x0b, 0x0c, 0x0b, 0x0a, 0x0c, 0x09, 0x0a, 0x0a, 0x0a, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x10,
-        0x00, 0x10, 0x01, 0x01, 0x11, 0x00, 0xff, 0xc4, 0x00, 0x1f, 0x00, 0x00, 0x01, 0x05, 0x01, 0x01,
-        0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04,
-        0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0xff, 0xc4, 0x00, 0xb5, 0x10, 0x00, 0x02, 0x01, 0x03,
-        0x03, 0x02, 0x04, 0x03, 0x05, 0x05, 0x04, 0x04, 0x00, 0x00, 0x01, 0x7d, 0x01, 0x02, 0x03, 0x00,
-        0x04, 0x11, 0x05, 0x12, 0x21, 0x31, 0x41, 0x06, 0x13, 0x51, 0x61, 0x07, 0x22, 0x71, 0x14, 0x32,
-        0x81, 0x91, 0xa1, 0x08, 0x23, 0x42, 0xb1, 0xc1, 0x15, 0x52, 0xd1, 0xf0, 0x24, 0x33, 0x62, 0x72,
-        0x82, 0x09, 0x0a, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x34, 0x35,
-        0x36, 0x37, 0x38, 0x39, 0x3a, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x53, 0x54, 0x55,
-        0x56, 0x57, 0x58, 0x59, 0x5a, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6a, 0x73, 0x74, 0x75,
-        0x76, 0x77, 0x78, 0x79, 0x7a, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x92, 0x93, 0x94,
-        0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xb2,
-        0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9,
-        0xca, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xe1, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6,
-        0xe7, 0xe8, 0xe9, 0xea, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa, 0xff, 0xda,
-        0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00, 0xf9, 0x3f, 0xfe, 0x09, 0xb7, 0xfb, 0x36, 0xff,
-        0x00, 0xc7, 0x87, 0xfa, 0x07, 0xf7, 0x7f, 0x86, 0xbf, 0x50, 0x3f, 0x6b, 0x0f, 0xda, 0x1b, 0xfe,
-        0x1d, 0x89, 0xff, 0x00, 0x04, 0xe1, 0xf1, 0x27, 0xc7, 0xef, 0x0d, 0xb7, 0x91, 0xe3, 0x7d, 0x67,
-        0xca, 0xf0, 0xc7, 0xc3, 0x3f, 0xf4, 0x7d, 0xdb, 0x75, 0xeb, 0xc8, 0xe4, 0xf2, 0xae, 0x3e, 0x6b,
-        0x79, 0xe1, 0x3f, 0x65, 0x86, 0x2b, 0x9b, 0xdd, 0x93, 0xa0, 0x8a, 0x6f, 0xb1, 0xf9, 0x25, 0x83,
-        0x4a, 0xb9, 0xf3, 0xff, 0x00, 0xf8, 0x26, 0xdf, 0xec, 0xdb, 0xff, 0x00, 0x1e, 0x1f, 0xe8, 0x1f,
-        0xdd, 0xfe, 0x1a, 0xf8, 0xff, 0x00, 0xfe, 0x0b, 0x31, 0xfb, 0x43, 0x7f, 0xc3, 0x69, 0x7f, 0xc1,
-        0x47, 0xa2, 0xf8, 0x03, 0xe0, 0xa6, 0xf3, 0x7c, 0x11, 0xf0, 0x0f, 0xed, 0x3e, 0x18, 0xb0, 0xff,
-        0x00, 0x47, 0xdb, 0xf6, 0x9d, 0x79, 0xa4, 0x4f, 0xed, 0x9b, 0x8f, 0xde, 0x5b, 0xc5, 0x32, 0x6d,
-        0x9a, 0x08, 0x6c, 0xb6, 0x17, 0x96, 0x23, 0xfd, 0x9b, 0xe7, 0x44, 0xdb, 0x6e, 0x0e, 0x7f, 0xff,
+        0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00,
+        0x01, 0x00, 0x01, 0x00, 0x00, 0xff, 0xdb, 0x00, 0x43, 0x00, 0x02, 0x01, 0x01, 0x01, 0x01,
+        0x01, 0x02, 0x01, 0x01, 0x01, 0x02, 0x02, 0x02, 0x02, 0x02, 0x04, 0x03, 0x02, 0x02, 0x02,
+        0x02, 0x05, 0x04, 0x04, 0x03, 0x04, 0x06, 0x05, 0x06, 0x06, 0x06, 0x05, 0x06, 0x06, 0x06,
+        0x07, 0x09, 0x08, 0x06, 0x07, 0x09, 0x07, 0x06, 0x06, 0x08, 0x0b, 0x08, 0x09, 0x0a, 0x0a,
+        0x0a, 0x0a, 0x0a, 0x06, 0x08, 0x0b, 0x0c, 0x0b, 0x0a, 0x0c, 0x09, 0x0a, 0x0a, 0x0a, 0xff,
+        0xc0, 0x00, 0x0b, 0x08, 0x00, 0x10, 0x00, 0x10, 0x01, 0x01, 0x11, 0x00, 0xff, 0xc4, 0x00,
+        0x1f, 0x00, 0x00, 0x01, 0x05, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b,
+        0xff, 0xc4, 0x00, 0xb5, 0x10, 0x00, 0x02, 0x01, 0x03, 0x03, 0x02, 0x04, 0x03, 0x05, 0x05,
+        0x04, 0x04, 0x00, 0x00, 0x01, 0x7d, 0x01, 0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12, 0x21,
+        0x31, 0x41, 0x06, 0x13, 0x51, 0x61, 0x07, 0x22, 0x71, 0x14, 0x32, 0x81, 0x91, 0xa1, 0x08,
+        0x23, 0x42, 0xb1, 0xc1, 0x15, 0x52, 0xd1, 0xf0, 0x24, 0x33, 0x62, 0x72, 0x82, 0x09, 0x0a,
+        0x16, 0x17, 0x18, 0x19, 0x1a, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x34, 0x35, 0x36, 0x37,
+        0x38, 0x39, 0x3a, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x53, 0x54, 0x55, 0x56,
+        0x57, 0x58, 0x59, 0x5a, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6a, 0x73, 0x74, 0x75,
+        0x76, 0x77, 0x78, 0x79, 0x7a, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x92, 0x93,
+        0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9,
+        0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6,
+        0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xe1, 0xe2,
+        0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7,
+        0xf8, 0xf9, 0xfa, 0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00, 0xf9, 0x3f,
+        0xfe, 0x09, 0xb7, 0xfb, 0x36, 0xff, 0x00, 0xc7, 0x87, 0xfa, 0x07, 0xf7, 0x7f, 0x86, 0xbf,
+        0x50, 0x3f, 0x6b, 0x0f, 0xda, 0x1b, 0xfe, 0x1d, 0x89, 0xff, 0x00, 0x04, 0xe1, 0xf1, 0x27,
+        0xc7, 0xef, 0x0d, 0xb7, 0x91, 0xe3, 0x7d, 0x67, 0xca, 0xf0, 0xc7, 0xc3, 0x3f, 0xf4, 0x7d,
+        0xdb, 0x75, 0xeb, 0xc8, 0xe4, 0xf2, 0xae, 0x3e, 0x6b, 0x79, 0xe1, 0x3f, 0x65, 0x86, 0x2b,
+        0x9b, 0xdd, 0x93, 0xa0, 0x8a, 0x6f, 0xb1, 0xf9, 0x25, 0x83, 0x4a, 0xb9, 0xf3, 0xff, 0x00,
+        0xf8, 0x26, 0xdf, 0xec, 0xdb, 0xff, 0x00, 0x1e, 0x1f, 0xe8, 0x1f, 0xdd, 0xfe, 0x1a, 0xf8,
+        0xff, 0x00, 0xfe, 0x0b, 0x31, 0xfb, 0x43, 0x7f, 0xc3, 0x69, 0x7f, 0xc1, 0x47, 0xa2, 0xf8,
+        0x03, 0xe0, 0xa6, 0xf3, 0x7c, 0x11, 0xf0, 0x0f, 0xed, 0x3e, 0x18, 0xb0, 0xff, 0x00, 0x47,
+        0xdb, 0xf6, 0x9d, 0x79, 0xa4, 0x4f, 0xed, 0x9b, 0x8f, 0xde, 0x5b, 0xc5, 0x32, 0x6d, 0x9a,
+        0x08, 0x6c, 0xb6, 0x17, 0x96, 0x23, 0xfd, 0x9b, 0xe7, 0x44, 0xdb, 0x6e, 0x0e, 0x7f, 0xff,
         0xd9,
     ];
     let agray = byte_array(&mut vm, JGRAY);
@@ -7749,48 +11201,50 @@ fn bitmap_factory_jpeg() {
     // 4:2:0: flat areas match; the red/blue seam at x=8 stays sharp
     // under nearest (non-fancy) upsampling.
     const J420: &[u8] = &[
-        0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01,
-        0x00, 0x01, 0x00, 0x00, 0xff, 0xdb, 0x00, 0x43, 0x00, 0x03, 0x02, 0x02, 0x03, 0x02, 0x02, 0x03,
-        0x03, 0x03, 0x03, 0x04, 0x03, 0x03, 0x04, 0x05, 0x08, 0x05, 0x05, 0x04, 0x04, 0x05, 0x0a, 0x07,
-        0x07, 0x06, 0x08, 0x0c, 0x0a, 0x0c, 0x0c, 0x0b, 0x0a, 0x0b, 0x0b, 0x0d, 0x0e, 0x12, 0x10, 0x0d,
-        0x0e, 0x11, 0x0e, 0x0b, 0x0b, 0x10, 0x16, 0x10, 0x11, 0x13, 0x14, 0x15, 0x15, 0x15, 0x0c, 0x0f,
-        0x17, 0x18, 0x16, 0x14, 0x18, 0x12, 0x14, 0x15, 0x14, 0xff, 0xdb, 0x00, 0x43, 0x01, 0x03, 0x04,
-        0x04, 0x05, 0x04, 0x05, 0x09, 0x05, 0x05, 0x09, 0x14, 0x0d, 0x0b, 0x0d, 0x14, 0x14, 0x14, 0x14,
-        0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14,
-        0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14,
-        0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0xff, 0xc0,
-        0x00, 0x11, 0x08, 0x00, 0x10, 0x00, 0x10, 0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11,
-        0x01, 0xff, 0xc4, 0x00, 0x1f, 0x00, 0x00, 0x01, 0x05, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09,
-        0x0a, 0x0b, 0xff, 0xc4, 0x00, 0xb5, 0x10, 0x00, 0x02, 0x01, 0x03, 0x03, 0x02, 0x04, 0x03, 0x05,
-        0x05, 0x04, 0x04, 0x00, 0x00, 0x01, 0x7d, 0x01, 0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12, 0x21,
-        0x31, 0x41, 0x06, 0x13, 0x51, 0x61, 0x07, 0x22, 0x71, 0x14, 0x32, 0x81, 0x91, 0xa1, 0x08, 0x23,
-        0x42, 0xb1, 0xc1, 0x15, 0x52, 0xd1, 0xf0, 0x24, 0x33, 0x62, 0x72, 0x82, 0x09, 0x0a, 0x16, 0x17,
-        0x18, 0x19, 0x1a, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a,
-        0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a,
-        0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6a, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a,
-        0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99,
-        0x9a, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7,
-        0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4, 0xd5,
-        0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xe1, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf1,
-        0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa, 0xff, 0xc4, 0x00, 0x1f, 0x01, 0x00, 0x03,
-        0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
-        0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0xff, 0xc4, 0x00, 0xb5, 0x11, 0x00,
-        0x02, 0x01, 0x02, 0x04, 0x04, 0x03, 0x04, 0x07, 0x05, 0x04, 0x04, 0x00, 0x01, 0x02, 0x77, 0x00,
-        0x01, 0x02, 0x03, 0x11, 0x04, 0x05, 0x21, 0x31, 0x06, 0x12, 0x41, 0x51, 0x07, 0x61, 0x71, 0x13,
-        0x22, 0x32, 0x81, 0x08, 0x14, 0x42, 0x91, 0xa1, 0xb1, 0xc1, 0x09, 0x23, 0x33, 0x52, 0xf0, 0x15,
-        0x62, 0x72, 0xd1, 0x0a, 0x16, 0x24, 0x34, 0xe1, 0x25, 0xf1, 0x17, 0x18, 0x19, 0x1a, 0x26, 0x27,
-        0x28, 0x29, 0x2a, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49,
-        0x4a, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69,
-        0x6a, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88,
-        0x89, 0x8a, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6,
-        0xa7, 0xa8, 0xa9, 0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4,
-        0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xe2,
-        0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9,
-        0xfa, 0xff, 0xda, 0x00, 0x0c, 0x03, 0x01, 0x00, 0x02, 0x11, 0x03, 0x11, 0x00, 0x3f, 0x00, 0xf9,
-        0xd2, 0xbc, 0x0a, 0xbd, 0xf6, 0xbc, 0x0a, 0xbf, 0x70, 0xfa, 0x32, 0xff, 0x00, 0xcc, 0xe3, 0xfe,
-        0xe0, 0x7f, 0xee, 0x63, 0xfa, 0x37, 0xe9, 0x0d, 0xff, 0x00, 0x32, 0xaf, 0xfb, 0x8d, 0xff, 0x00,
-        0xb8, 0x8f, 0xff, 0xd9,
+        0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00,
+        0x01, 0x00, 0x01, 0x00, 0x00, 0xff, 0xdb, 0x00, 0x43, 0x00, 0x03, 0x02, 0x02, 0x03, 0x02,
+        0x02, 0x03, 0x03, 0x03, 0x03, 0x04, 0x03, 0x03, 0x04, 0x05, 0x08, 0x05, 0x05, 0x04, 0x04,
+        0x05, 0x0a, 0x07, 0x07, 0x06, 0x08, 0x0c, 0x0a, 0x0c, 0x0c, 0x0b, 0x0a, 0x0b, 0x0b, 0x0d,
+        0x0e, 0x12, 0x10, 0x0d, 0x0e, 0x11, 0x0e, 0x0b, 0x0b, 0x10, 0x16, 0x10, 0x11, 0x13, 0x14,
+        0x15, 0x15, 0x15, 0x0c, 0x0f, 0x17, 0x18, 0x16, 0x14, 0x18, 0x12, 0x14, 0x15, 0x14, 0xff,
+        0xdb, 0x00, 0x43, 0x01, 0x03, 0x04, 0x04, 0x05, 0x04, 0x05, 0x09, 0x05, 0x05, 0x09, 0x14,
+        0x0d, 0x0b, 0x0d, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14,
+        0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14,
+        0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14,
+        0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x10,
+        0x00, 0x10, 0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, 0xff, 0xc4, 0x00,
+        0x1f, 0x00, 0x00, 0x01, 0x05, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b,
+        0xff, 0xc4, 0x00, 0xb5, 0x10, 0x00, 0x02, 0x01, 0x03, 0x03, 0x02, 0x04, 0x03, 0x05, 0x05,
+        0x04, 0x04, 0x00, 0x00, 0x01, 0x7d, 0x01, 0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12, 0x21,
+        0x31, 0x41, 0x06, 0x13, 0x51, 0x61, 0x07, 0x22, 0x71, 0x14, 0x32, 0x81, 0x91, 0xa1, 0x08,
+        0x23, 0x42, 0xb1, 0xc1, 0x15, 0x52, 0xd1, 0xf0, 0x24, 0x33, 0x62, 0x72, 0x82, 0x09, 0x0a,
+        0x16, 0x17, 0x18, 0x19, 0x1a, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x34, 0x35, 0x36, 0x37,
+        0x38, 0x39, 0x3a, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x53, 0x54, 0x55, 0x56,
+        0x57, 0x58, 0x59, 0x5a, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6a, 0x73, 0x74, 0x75,
+        0x76, 0x77, 0x78, 0x79, 0x7a, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x92, 0x93,
+        0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9,
+        0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6,
+        0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xe1, 0xe2,
+        0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7,
+        0xf8, 0xf9, 0xfa, 0xff, 0xc4, 0x00, 0x1f, 0x01, 0x00, 0x03, 0x01, 0x01, 0x01, 0x01, 0x01,
+        0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05,
+        0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0xff, 0xc4, 0x00, 0xb5, 0x11, 0x00, 0x02, 0x01, 0x02,
+        0x04, 0x04, 0x03, 0x04, 0x07, 0x05, 0x04, 0x04, 0x00, 0x01, 0x02, 0x77, 0x00, 0x01, 0x02,
+        0x03, 0x11, 0x04, 0x05, 0x21, 0x31, 0x06, 0x12, 0x41, 0x51, 0x07, 0x61, 0x71, 0x13, 0x22,
+        0x32, 0x81, 0x08, 0x14, 0x42, 0x91, 0xa1, 0xb1, 0xc1, 0x09, 0x23, 0x33, 0x52, 0xf0, 0x15,
+        0x62, 0x72, 0xd1, 0x0a, 0x16, 0x24, 0x34, 0xe1, 0x25, 0xf1, 0x17, 0x18, 0x19, 0x1a, 0x26,
+        0x27, 0x28, 0x29, 0x2a, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x43, 0x44, 0x45, 0x46, 0x47,
+        0x48, 0x49, 0x4a, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a, 0x63, 0x64, 0x65, 0x66,
+        0x67, 0x68, 0x69, 0x6a, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a, 0x82, 0x83, 0x84,
+        0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a,
+        0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7,
+        0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4,
+        0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea,
+        0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa, 0xff, 0xda, 0x00, 0x0c, 0x03, 0x01,
+        0x00, 0x02, 0x11, 0x03, 0x11, 0x00, 0x3f, 0x00, 0xf9, 0xd2, 0xbc, 0x0a, 0xbd, 0xf6, 0xbc,
+        0x0a, 0xbf, 0x70, 0xfa, 0x32, 0xff, 0x00, 0xcc, 0xe3, 0xfe, 0xe0, 0x7f, 0xee, 0x63, 0xfa,
+        0x37, 0xe9, 0x0d, 0xff, 0x00, 0x32, 0xaf, 0xfb, 0x8d, 0xff, 0x00, 0xb8, 0x8f, 0xff, 0xd9,
     ];
     let a420 = byte_array(&mut vm, J420);
     let bm420 = expect_handle(decode(&mut vm, 0, a420, J420.len() as u32));
@@ -7805,53 +11259,63 @@ fn bitmap_factory_jpeg() {
         assert_px(&mut vm, bm420, x, y, want, 5, "jpeg420");
     }
     let (r, g, b) = rgb(&mut vm, bm420, 7, 0);
-    assert!(r > g && r > b, "420 left of seam should be red-dominant: {:?}", (r, g, b));
+    assert!(
+        r > g && r > b,
+        "420 left of seam should be red-dominant: {:?}",
+        (r, g, b)
+    );
     let (r, g, b) = rgb(&mut vm, bm420, 8, 0);
-    assert!(b > r && b > g, "420 right of seam should be blue-dominant: {:?}", (r, g, b));
+    assert!(
+        b > r && b > g,
+        "420 right of seam should be blue-dominant: {:?}",
+        (r, g, b)
+    );
 
     // 4:2:2: green/magenta seam at y=8.
     const J422: &[u8] = &[
-        0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01,
-        0x00, 0x01, 0x00, 0x00, 0xff, 0xdb, 0x00, 0x43, 0x00, 0x03, 0x02, 0x02, 0x03, 0x02, 0x02, 0x03,
-        0x03, 0x03, 0x03, 0x04, 0x03, 0x03, 0x04, 0x05, 0x08, 0x05, 0x05, 0x04, 0x04, 0x05, 0x0a, 0x07,
-        0x07, 0x06, 0x08, 0x0c, 0x0a, 0x0c, 0x0c, 0x0b, 0x0a, 0x0b, 0x0b, 0x0d, 0x0e, 0x12, 0x10, 0x0d,
-        0x0e, 0x11, 0x0e, 0x0b, 0x0b, 0x10, 0x16, 0x10, 0x11, 0x13, 0x14, 0x15, 0x15, 0x15, 0x0c, 0x0f,
-        0x17, 0x18, 0x16, 0x14, 0x18, 0x12, 0x14, 0x15, 0x14, 0xff, 0xdb, 0x00, 0x43, 0x01, 0x03, 0x04,
-        0x04, 0x05, 0x04, 0x05, 0x09, 0x05, 0x05, 0x09, 0x14, 0x0d, 0x0b, 0x0d, 0x14, 0x14, 0x14, 0x14,
-        0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14,
-        0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14,
-        0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0xff, 0xc0,
-        0x00, 0x11, 0x08, 0x00, 0x10, 0x00, 0x10, 0x03, 0x01, 0x21, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11,
-        0x01, 0xff, 0xc4, 0x00, 0x1f, 0x00, 0x00, 0x01, 0x05, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09,
-        0x0a, 0x0b, 0xff, 0xc4, 0x00, 0xb5, 0x10, 0x00, 0x02, 0x01, 0x03, 0x03, 0x02, 0x04, 0x03, 0x05,
-        0x05, 0x04, 0x04, 0x00, 0x00, 0x01, 0x7d, 0x01, 0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12, 0x21,
-        0x31, 0x41, 0x06, 0x13, 0x51, 0x61, 0x07, 0x22, 0x71, 0x14, 0x32, 0x81, 0x91, 0xa1, 0x08, 0x23,
-        0x42, 0xb1, 0xc1, 0x15, 0x52, 0xd1, 0xf0, 0x24, 0x33, 0x62, 0x72, 0x82, 0x09, 0x0a, 0x16, 0x17,
-        0x18, 0x19, 0x1a, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a,
-        0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a,
-        0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6a, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a,
-        0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99,
-        0x9a, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7,
-        0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4, 0xd5,
-        0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xe1, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf1,
-        0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa, 0xff, 0xc4, 0x00, 0x1f, 0x01, 0x00, 0x03,
-        0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
-        0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0xff, 0xc4, 0x00, 0xb5, 0x11, 0x00,
-        0x02, 0x01, 0x02, 0x04, 0x04, 0x03, 0x04, 0x07, 0x05, 0x04, 0x04, 0x00, 0x01, 0x02, 0x77, 0x00,
-        0x01, 0x02, 0x03, 0x11, 0x04, 0x05, 0x21, 0x31, 0x06, 0x12, 0x41, 0x51, 0x07, 0x61, 0x71, 0x13,
-        0x22, 0x32, 0x81, 0x08, 0x14, 0x42, 0x91, 0xa1, 0xb1, 0xc1, 0x09, 0x23, 0x33, 0x52, 0xf0, 0x15,
-        0x62, 0x72, 0xd1, 0x0a, 0x16, 0x24, 0x34, 0xe1, 0x25, 0xf1, 0x17, 0x18, 0x19, 0x1a, 0x26, 0x27,
-        0x28, 0x29, 0x2a, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49,
-        0x4a, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69,
-        0x6a, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88,
-        0x89, 0x8a, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6,
-        0xa7, 0xa8, 0xa9, 0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4,
-        0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xe2,
-        0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9,
-        0xfa, 0xff, 0xda, 0x00, 0x0c, 0x03, 0x01, 0x00, 0x02, 0x11, 0x03, 0x11, 0x00, 0x3f, 0x00, 0xee,
-        0xe8, 0xaf, 0xe1, 0xf3, 0xfc, 0xe2, 0x3c, 0x1e, 0x8a, 0xff, 0x00, 0x70, 0x0f, 0xfa, 0x3a, 0x3f,
-        0xff, 0xd9,
+        0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00,
+        0x01, 0x00, 0x01, 0x00, 0x00, 0xff, 0xdb, 0x00, 0x43, 0x00, 0x03, 0x02, 0x02, 0x03, 0x02,
+        0x02, 0x03, 0x03, 0x03, 0x03, 0x04, 0x03, 0x03, 0x04, 0x05, 0x08, 0x05, 0x05, 0x04, 0x04,
+        0x05, 0x0a, 0x07, 0x07, 0x06, 0x08, 0x0c, 0x0a, 0x0c, 0x0c, 0x0b, 0x0a, 0x0b, 0x0b, 0x0d,
+        0x0e, 0x12, 0x10, 0x0d, 0x0e, 0x11, 0x0e, 0x0b, 0x0b, 0x10, 0x16, 0x10, 0x11, 0x13, 0x14,
+        0x15, 0x15, 0x15, 0x0c, 0x0f, 0x17, 0x18, 0x16, 0x14, 0x18, 0x12, 0x14, 0x15, 0x14, 0xff,
+        0xdb, 0x00, 0x43, 0x01, 0x03, 0x04, 0x04, 0x05, 0x04, 0x05, 0x09, 0x05, 0x05, 0x09, 0x14,
+        0x0d, 0x0b, 0x0d, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14,
+        0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14,
+        0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14,
+        0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x10,
+        0x00, 0x10, 0x03, 0x01, 0x21, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, 0xff, 0xc4, 0x00,
+        0x1f, 0x00, 0x00, 0x01, 0x05, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b,
+        0xff, 0xc4, 0x00, 0xb5, 0x10, 0x00, 0x02, 0x01, 0x03, 0x03, 0x02, 0x04, 0x03, 0x05, 0x05,
+        0x04, 0x04, 0x00, 0x00, 0x01, 0x7d, 0x01, 0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12, 0x21,
+        0x31, 0x41, 0x06, 0x13, 0x51, 0x61, 0x07, 0x22, 0x71, 0x14, 0x32, 0x81, 0x91, 0xa1, 0x08,
+        0x23, 0x42, 0xb1, 0xc1, 0x15, 0x52, 0xd1, 0xf0, 0x24, 0x33, 0x62, 0x72, 0x82, 0x09, 0x0a,
+        0x16, 0x17, 0x18, 0x19, 0x1a, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x34, 0x35, 0x36, 0x37,
+        0x38, 0x39, 0x3a, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x53, 0x54, 0x55, 0x56,
+        0x57, 0x58, 0x59, 0x5a, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6a, 0x73, 0x74, 0x75,
+        0x76, 0x77, 0x78, 0x79, 0x7a, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x92, 0x93,
+        0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9,
+        0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6,
+        0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xe1, 0xe2,
+        0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7,
+        0xf8, 0xf9, 0xfa, 0xff, 0xc4, 0x00, 0x1f, 0x01, 0x00, 0x03, 0x01, 0x01, 0x01, 0x01, 0x01,
+        0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05,
+        0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0xff, 0xc4, 0x00, 0xb5, 0x11, 0x00, 0x02, 0x01, 0x02,
+        0x04, 0x04, 0x03, 0x04, 0x07, 0x05, 0x04, 0x04, 0x00, 0x01, 0x02, 0x77, 0x00, 0x01, 0x02,
+        0x03, 0x11, 0x04, 0x05, 0x21, 0x31, 0x06, 0x12, 0x41, 0x51, 0x07, 0x61, 0x71, 0x13, 0x22,
+        0x32, 0x81, 0x08, 0x14, 0x42, 0x91, 0xa1, 0xb1, 0xc1, 0x09, 0x23, 0x33, 0x52, 0xf0, 0x15,
+        0x62, 0x72, 0xd1, 0x0a, 0x16, 0x24, 0x34, 0xe1, 0x25, 0xf1, 0x17, 0x18, 0x19, 0x1a, 0x26,
+        0x27, 0x28, 0x29, 0x2a, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x43, 0x44, 0x45, 0x46, 0x47,
+        0x48, 0x49, 0x4a, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a, 0x63, 0x64, 0x65, 0x66,
+        0x67, 0x68, 0x69, 0x6a, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a, 0x82, 0x83, 0x84,
+        0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a,
+        0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7,
+        0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4,
+        0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea,
+        0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa, 0xff, 0xda, 0x00, 0x0c, 0x03, 0x01,
+        0x00, 0x02, 0x11, 0x03, 0x11, 0x00, 0x3f, 0x00, 0xee, 0xe8, 0xaf, 0xe1, 0xf3, 0xfc, 0xe2,
+        0x3c, 0x1e, 0x8a, 0xff, 0x00, 0x70, 0x0f, 0xfa, 0x3a, 0x3f, 0xff, 0xd9,
     ];
     let a422 = byte_array(&mut vm, J422);
     let bm422 = expect_handle(decode(&mut vm, 0, a422, J422.len() as u32));
@@ -7866,58 +11330,69 @@ fn bitmap_factory_jpeg() {
         assert_px(&mut vm, bm422, x, y, want, 5, "jpeg422");
     }
     let (r, g, b) = rgb(&mut vm, bm422, 0, 7);
-    assert!(g > r && g > b, "422 above seam should be green-dominant: {:?}", (r, g, b));
+    assert!(
+        g > r && g > b,
+        "422 above seam should be green-dominant: {:?}",
+        (r, g, b)
+    );
     let (r, g, b) = rgb(&mut vm, bm422, 0, 8);
-    assert!(r > g && b > g, "422 below seam should be magenta: {:?}", (r, g, b));
+    assert!(
+        r > g && b > g,
+        "422 below seam should be magenta: {:?}",
+        (r, g, b)
+    );
 
     // Restart markers every 2 rows (DRI segment present): DC
     // prediction resets and RSTn markers are consumed. Wider
     // tolerance: Pillow uses fancy upsampling here.
     const JRST: &[u8] = &[
-        0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01,
-        0x00, 0x01, 0x00, 0x00, 0xff, 0xdb, 0x00, 0x43, 0x00, 0x03, 0x02, 0x02, 0x03, 0x02, 0x02, 0x03,
-        0x03, 0x03, 0x03, 0x04, 0x03, 0x03, 0x04, 0x05, 0x08, 0x05, 0x05, 0x04, 0x04, 0x05, 0x0a, 0x07,
-        0x07, 0x06, 0x08, 0x0c, 0x0a, 0x0c, 0x0c, 0x0b, 0x0a, 0x0b, 0x0b, 0x0d, 0x0e, 0x12, 0x10, 0x0d,
-        0x0e, 0x11, 0x0e, 0x0b, 0x0b, 0x10, 0x16, 0x10, 0x11, 0x13, 0x14, 0x15, 0x15, 0x15, 0x0c, 0x0f,
-        0x17, 0x18, 0x16, 0x14, 0x18, 0x12, 0x14, 0x15, 0x14, 0xff, 0xdb, 0x00, 0x43, 0x01, 0x03, 0x04,
-        0x04, 0x05, 0x04, 0x05, 0x09, 0x05, 0x05, 0x09, 0x14, 0x0d, 0x0b, 0x0d, 0x14, 0x14, 0x14, 0x14,
-        0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14,
-        0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14,
-        0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0xff, 0xc0,
-        0x00, 0x11, 0x08, 0x00, 0x10, 0x00, 0x10, 0x03, 0x01, 0x21, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11,
-        0x01, 0xff, 0xc4, 0x00, 0x1f, 0x00, 0x00, 0x01, 0x05, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09,
-        0x0a, 0x0b, 0xff, 0xc4, 0x00, 0xb5, 0x10, 0x00, 0x02, 0x01, 0x03, 0x03, 0x02, 0x04, 0x03, 0x05,
-        0x05, 0x04, 0x04, 0x00, 0x00, 0x01, 0x7d, 0x01, 0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12, 0x21,
-        0x31, 0x41, 0x06, 0x13, 0x51, 0x61, 0x07, 0x22, 0x71, 0x14, 0x32, 0x81, 0x91, 0xa1, 0x08, 0x23,
-        0x42, 0xb1, 0xc1, 0x15, 0x52, 0xd1, 0xf0, 0x24, 0x33, 0x62, 0x72, 0x82, 0x09, 0x0a, 0x16, 0x17,
-        0x18, 0x19, 0x1a, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a,
-        0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a,
-        0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6a, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a,
-        0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99,
-        0x9a, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7,
-        0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4, 0xd5,
-        0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xe1, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf1,
-        0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa, 0xff, 0xc4, 0x00, 0x1f, 0x01, 0x00, 0x03,
-        0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
-        0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0xff, 0xc4, 0x00, 0xb5, 0x11, 0x00,
-        0x02, 0x01, 0x02, 0x04, 0x04, 0x03, 0x04, 0x07, 0x05, 0x04, 0x04, 0x00, 0x01, 0x02, 0x77, 0x00,
-        0x01, 0x02, 0x03, 0x11, 0x04, 0x05, 0x21, 0x31, 0x06, 0x12, 0x41, 0x51, 0x07, 0x61, 0x71, 0x13,
-        0x22, 0x32, 0x81, 0x08, 0x14, 0x42, 0x91, 0xa1, 0xb1, 0xc1, 0x09, 0x23, 0x33, 0x52, 0xf0, 0x15,
-        0x62, 0x72, 0xd1, 0x0a, 0x16, 0x24, 0x34, 0xe1, 0x25, 0xf1, 0x17, 0x18, 0x19, 0x1a, 0x26, 0x27,
-        0x28, 0x29, 0x2a, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49,
-        0x4a, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69,
-        0x6a, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88,
-        0x89, 0x8a, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6,
-        0xa7, 0xa8, 0xa9, 0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4,
-        0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xe2,
-        0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9,
-        0xfa, 0xff, 0xdd, 0x00, 0x04, 0x00, 0x02, 0xff, 0xda, 0x00, 0x0c, 0x03, 0x01, 0x00, 0x02, 0x11,
-        0x03, 0x11, 0x00, 0x3f, 0x00, 0xf8, 0xff, 0x00, 0xc1, 0x7f, 0x08, 0x7f, 0xd5, 0xfe, 0xe3, 0xf4,
-        0xaf, 0x79, 0xf0, 0x5f, 0xc2, 0x1f, 0xf5, 0x7f, 0xb8, 0xfd, 0x2b, 0xbb, 0x07, 0x5b, 0x63, 0xf4,
-        0xef, 0x0f, 0x38, 0x8b, 0xe0, 0xf7, 0x8f, 0x63, 0xf0, 0x5f, 0xc2, 0x1f, 0xf5, 0x7f, 0xb8, 0xfd,
-        0x2b, 0xde, 0x7c, 0x17, 0xf0, 0x87, 0xfd, 0x5f, 0xee, 0x3f, 0x4a, 0xf0, 0xf0, 0x75, 0xb6, 0x3f,
-        0x98, 0xfc, 0x3c, 0xe2, 0x2f, 0x83, 0xde, 0x3f, 0xff, 0xd9,
+        0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00,
+        0x01, 0x00, 0x01, 0x00, 0x00, 0xff, 0xdb, 0x00, 0x43, 0x00, 0x03, 0x02, 0x02, 0x03, 0x02,
+        0x02, 0x03, 0x03, 0x03, 0x03, 0x04, 0x03, 0x03, 0x04, 0x05, 0x08, 0x05, 0x05, 0x04, 0x04,
+        0x05, 0x0a, 0x07, 0x07, 0x06, 0x08, 0x0c, 0x0a, 0x0c, 0x0c, 0x0b, 0x0a, 0x0b, 0x0b, 0x0d,
+        0x0e, 0x12, 0x10, 0x0d, 0x0e, 0x11, 0x0e, 0x0b, 0x0b, 0x10, 0x16, 0x10, 0x11, 0x13, 0x14,
+        0x15, 0x15, 0x15, 0x0c, 0x0f, 0x17, 0x18, 0x16, 0x14, 0x18, 0x12, 0x14, 0x15, 0x14, 0xff,
+        0xdb, 0x00, 0x43, 0x01, 0x03, 0x04, 0x04, 0x05, 0x04, 0x05, 0x09, 0x05, 0x05, 0x09, 0x14,
+        0x0d, 0x0b, 0x0d, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14,
+        0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14,
+        0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14,
+        0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x10,
+        0x00, 0x10, 0x03, 0x01, 0x21, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, 0xff, 0xc4, 0x00,
+        0x1f, 0x00, 0x00, 0x01, 0x05, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b,
+        0xff, 0xc4, 0x00, 0xb5, 0x10, 0x00, 0x02, 0x01, 0x03, 0x03, 0x02, 0x04, 0x03, 0x05, 0x05,
+        0x04, 0x04, 0x00, 0x00, 0x01, 0x7d, 0x01, 0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12, 0x21,
+        0x31, 0x41, 0x06, 0x13, 0x51, 0x61, 0x07, 0x22, 0x71, 0x14, 0x32, 0x81, 0x91, 0xa1, 0x08,
+        0x23, 0x42, 0xb1, 0xc1, 0x15, 0x52, 0xd1, 0xf0, 0x24, 0x33, 0x62, 0x72, 0x82, 0x09, 0x0a,
+        0x16, 0x17, 0x18, 0x19, 0x1a, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x34, 0x35, 0x36, 0x37,
+        0x38, 0x39, 0x3a, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x53, 0x54, 0x55, 0x56,
+        0x57, 0x58, 0x59, 0x5a, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6a, 0x73, 0x74, 0x75,
+        0x76, 0x77, 0x78, 0x79, 0x7a, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x92, 0x93,
+        0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9,
+        0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6,
+        0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xe1, 0xe2,
+        0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7,
+        0xf8, 0xf9, 0xfa, 0xff, 0xc4, 0x00, 0x1f, 0x01, 0x00, 0x03, 0x01, 0x01, 0x01, 0x01, 0x01,
+        0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05,
+        0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0xff, 0xc4, 0x00, 0xb5, 0x11, 0x00, 0x02, 0x01, 0x02,
+        0x04, 0x04, 0x03, 0x04, 0x07, 0x05, 0x04, 0x04, 0x00, 0x01, 0x02, 0x77, 0x00, 0x01, 0x02,
+        0x03, 0x11, 0x04, 0x05, 0x21, 0x31, 0x06, 0x12, 0x41, 0x51, 0x07, 0x61, 0x71, 0x13, 0x22,
+        0x32, 0x81, 0x08, 0x14, 0x42, 0x91, 0xa1, 0xb1, 0xc1, 0x09, 0x23, 0x33, 0x52, 0xf0, 0x15,
+        0x62, 0x72, 0xd1, 0x0a, 0x16, 0x24, 0x34, 0xe1, 0x25, 0xf1, 0x17, 0x18, 0x19, 0x1a, 0x26,
+        0x27, 0x28, 0x29, 0x2a, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x43, 0x44, 0x45, 0x46, 0x47,
+        0x48, 0x49, 0x4a, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a, 0x63, 0x64, 0x65, 0x66,
+        0x67, 0x68, 0x69, 0x6a, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a, 0x82, 0x83, 0x84,
+        0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a,
+        0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7,
+        0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4,
+        0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea,
+        0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa, 0xff, 0xdd, 0x00, 0x04, 0x00, 0x02,
+        0xff, 0xda, 0x00, 0x0c, 0x03, 0x01, 0x00, 0x02, 0x11, 0x03, 0x11, 0x00, 0x3f, 0x00, 0xf8,
+        0xff, 0x00, 0xc1, 0x7f, 0x08, 0x7f, 0xd5, 0xfe, 0xe3, 0xf4, 0xaf, 0x79, 0xf0, 0x5f, 0xc2,
+        0x1f, 0xf5, 0x7f, 0xb8, 0xfd, 0x2b, 0xbb, 0x07, 0x5b, 0x63, 0xf4, 0xef, 0x0f, 0x38, 0x8b,
+        0xe0, 0xf7, 0x8f, 0x63, 0xf0, 0x5f, 0xc2, 0x1f, 0xf5, 0x7f, 0xb8, 0xfd, 0x2b, 0xde, 0x7c,
+        0x17, 0xf0, 0x87, 0xfd, 0x5f, 0xee, 0x3f, 0x4a, 0xf0, 0xf0, 0x75, 0xb6, 0x3f, 0x98, 0xfc,
+        0x3c, 0xe2, 0x2f, 0x83, 0xde, 0x3f, 0xff, 0xd9,
     ];
     let arst = byte_array(&mut vm, JRST);
     let bmrst = expect_handle(decode(&mut vm, 0, arst, JRST.len() as u32));
@@ -7934,64 +11409,74 @@ fn bitmap_factory_jpeg() {
 
     // Odd dimensions (13x11) exercise partial edge MCUs.
     const JODD: &[u8] = &[
-        0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01,
-        0x00, 0x01, 0x00, 0x00, 0xff, 0xdb, 0x00, 0x43, 0x00, 0x03, 0x02, 0x02, 0x02, 0x02, 0x02, 0x03,
-        0x02, 0x02, 0x02, 0x03, 0x03, 0x03, 0x03, 0x04, 0x06, 0x04, 0x04, 0x04, 0x04, 0x04, 0x08, 0x06,
-        0x06, 0x05, 0x06, 0x09, 0x08, 0x0a, 0x0a, 0x09, 0x08, 0x09, 0x09, 0x0a, 0x0c, 0x0f, 0x0c, 0x0a,
-        0x0b, 0x0e, 0x0b, 0x09, 0x09, 0x0d, 0x11, 0x0d, 0x0e, 0x0f, 0x10, 0x10, 0x11, 0x10, 0x0a, 0x0c,
-        0x12, 0x13, 0x12, 0x10, 0x13, 0x0f, 0x10, 0x10, 0x10, 0xff, 0xdb, 0x00, 0x43, 0x01, 0x03, 0x03,
-        0x03, 0x04, 0x03, 0x04, 0x08, 0x04, 0x04, 0x08, 0x10, 0x0b, 0x09, 0x0b, 0x10, 0x10, 0x10, 0x10,
-        0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10,
-        0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10,
-        0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0xff, 0xc0,
-        0x00, 0x11, 0x08, 0x00, 0x0b, 0x00, 0x0d, 0x03, 0x01, 0x11, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11,
-        0x01, 0xff, 0xc4, 0x00, 0x1f, 0x00, 0x00, 0x01, 0x05, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09,
-        0x0a, 0x0b, 0xff, 0xc4, 0x00, 0xb5, 0x10, 0x00, 0x02, 0x01, 0x03, 0x03, 0x02, 0x04, 0x03, 0x05,
-        0x05, 0x04, 0x04, 0x00, 0x00, 0x01, 0x7d, 0x01, 0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12, 0x21,
-        0x31, 0x41, 0x06, 0x13, 0x51, 0x61, 0x07, 0x22, 0x71, 0x14, 0x32, 0x81, 0x91, 0xa1, 0x08, 0x23,
-        0x42, 0xb1, 0xc1, 0x15, 0x52, 0xd1, 0xf0, 0x24, 0x33, 0x62, 0x72, 0x82, 0x09, 0x0a, 0x16, 0x17,
-        0x18, 0x19, 0x1a, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a,
-        0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a,
-        0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6a, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a,
-        0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99,
-        0x9a, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7,
-        0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4, 0xd5,
-        0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xe1, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf1,
-        0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa, 0xff, 0xc4, 0x00, 0x1f, 0x01, 0x00, 0x03,
-        0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
-        0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0xff, 0xc4, 0x00, 0xb5, 0x11, 0x00,
-        0x02, 0x01, 0x02, 0x04, 0x04, 0x03, 0x04, 0x07, 0x05, 0x04, 0x04, 0x00, 0x01, 0x02, 0x77, 0x00,
-        0x01, 0x02, 0x03, 0x11, 0x04, 0x05, 0x21, 0x31, 0x06, 0x12, 0x41, 0x51, 0x07, 0x61, 0x71, 0x13,
-        0x22, 0x32, 0x81, 0x08, 0x14, 0x42, 0x91, 0xa1, 0xb1, 0xc1, 0x09, 0x23, 0x33, 0x52, 0xf0, 0x15,
-        0x62, 0x72, 0xd1, 0x0a, 0x16, 0x24, 0x34, 0xe1, 0x25, 0xf1, 0x17, 0x18, 0x19, 0x1a, 0x26, 0x27,
-        0x28, 0x29, 0x2a, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49,
-        0x4a, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69,
-        0x6a, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88,
-        0x89, 0x8a, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6,
-        0xa7, 0xa8, 0xa9, 0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4,
-        0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xe2,
-        0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9,
-        0xfa, 0xff, 0xda, 0x00, 0x0c, 0x03, 0x01, 0x00, 0x02, 0x11, 0x03, 0x11, 0x00, 0x3f, 0x00, 0xf0,
-        0x6f, 0x01, 0x7e, 0xcd, 0xd0, 0x5b, 0xac, 0x4f, 0x71, 0x6d, 0x1c, 0x4a, 0x48, 0x00, 0xbe, 0x14,
-        0x67, 0xd3, 0x9a, 0xfd, 0x12, 0x59, 0x76, 0x5f, 0x93, 0x52, 0x8d, 0x7c, 0xca, 0xb4, 0x28, 0xc1,
-        0xbb, 0x29, 0x4e, 0x51, 0x82, 0x6e, 0xcd, 0xda, 0xf2, 0x69, 0x5e, 0xc9, 0xbb, 0x6f, 0x64, 0xfb,
-        0x1e, 0x3f, 0x02, 0xf8, 0x89, 0x3a, 0x8e, 0x2a, 0x12, 0xbf, 0xa1, 0xee, 0x5a, 0x17, 0xc1, 0x7b,
-        0x38, 0x6c, 0x82, 0x5a, 0x68, 0xed, 0x70, 0x38, 0xcb, 0x11, 0xb0, 0x74, 0xed, 0x91, 0x9f, 0xd0,
-        0x74, 0xaf, 0xcd, 0xf3, 0x7f, 0x19, 0xb2, 0x6c, 0xbe, 0xa2, 0xa3, 0x93, 0x61, 0x65, 0x89, 0x8a,
-        0xde, 0x6d, 0xfb, 0x28, 0xec, 0x9a, 0xe5, 0x4e, 0x12, 0x93, 0xdd, 0xa7, 0xcd, 0x18, 0x59, 0xad,
-        0x39, 0x93, 0xb9, 0xfd, 0x85, 0xc3, 0x3c, 0x63, 0x52, 0x78, 0x4b, 0xd4, 0xa9, 0x6f, 0xc4, 0xf5,
-        0xaf, 0x02, 0xe9, 0x1a, 0x6d, 0xdc, 0xb1, 0xcd, 0x73, 0x68, 0x92, 0x39, 0xee, 0xd9, 0xe3, 0xbe,
-        0x07, 0xa0, 0xe7, 0xa5, 0x7f, 0x3f, 0xe2, 0x73, 0x4c, 0x6f, 0x11, 0x62, 0x9e, 0x37, 0x35, 0xab,
-        0x2a, 0xb5, 0x1f, 0x59, 0x3b, 0xd9, 0x5d, 0xbb, 0x45, 0x6d, 0x18, 0xa6, 0xdd, 0xa3, 0x14, 0xa2,
-        0xaf, 0xa2, 0x47, 0xf9, 0x59, 0xc0, 0x98, 0xba, 0xf4, 0x63, 0x18, 0xc2, 0x56, 0x47, 0xd1, 0x3e,
-        0x17, 0xf0, 0xf6, 0x8b, 0xfd, 0x9e, 0x3f, 0xe2, 0x5d, 0x0f, 0x6e, 0xc6, 0xbd, 0xdc, 0x36, 0x1e,
-        0x97, 0x27, 0xc2, 0x7f, 0x59, 0x70, 0xf6, 0x61, 0x89, 0xfa, 0xaf, 0xc6, 0xcf, 0xff, 0xd9,
+        0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00,
+        0x01, 0x00, 0x01, 0x00, 0x00, 0xff, 0xdb, 0x00, 0x43, 0x00, 0x03, 0x02, 0x02, 0x02, 0x02,
+        0x02, 0x03, 0x02, 0x02, 0x02, 0x03, 0x03, 0x03, 0x03, 0x04, 0x06, 0x04, 0x04, 0x04, 0x04,
+        0x04, 0x08, 0x06, 0x06, 0x05, 0x06, 0x09, 0x08, 0x0a, 0x0a, 0x09, 0x08, 0x09, 0x09, 0x0a,
+        0x0c, 0x0f, 0x0c, 0x0a, 0x0b, 0x0e, 0x0b, 0x09, 0x09, 0x0d, 0x11, 0x0d, 0x0e, 0x0f, 0x10,
+        0x10, 0x11, 0x10, 0x0a, 0x0c, 0x12, 0x13, 0x12, 0x10, 0x13, 0x0f, 0x10, 0x10, 0x10, 0xff,
+        0xdb, 0x00, 0x43, 0x01, 0x03, 0x03, 0x03, 0x04, 0x03, 0x04, 0x08, 0x04, 0x04, 0x08, 0x10,
+        0x0b, 0x09, 0x0b, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10,
+        0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10,
+        0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10,
+        0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x0b,
+        0x00, 0x0d, 0x03, 0x01, 0x11, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, 0xff, 0xc4, 0x00,
+        0x1f, 0x00, 0x00, 0x01, 0x05, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b,
+        0xff, 0xc4, 0x00, 0xb5, 0x10, 0x00, 0x02, 0x01, 0x03, 0x03, 0x02, 0x04, 0x03, 0x05, 0x05,
+        0x04, 0x04, 0x00, 0x00, 0x01, 0x7d, 0x01, 0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12, 0x21,
+        0x31, 0x41, 0x06, 0x13, 0x51, 0x61, 0x07, 0x22, 0x71, 0x14, 0x32, 0x81, 0x91, 0xa1, 0x08,
+        0x23, 0x42, 0xb1, 0xc1, 0x15, 0x52, 0xd1, 0xf0, 0x24, 0x33, 0x62, 0x72, 0x82, 0x09, 0x0a,
+        0x16, 0x17, 0x18, 0x19, 0x1a, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x34, 0x35, 0x36, 0x37,
+        0x38, 0x39, 0x3a, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x53, 0x54, 0x55, 0x56,
+        0x57, 0x58, 0x59, 0x5a, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6a, 0x73, 0x74, 0x75,
+        0x76, 0x77, 0x78, 0x79, 0x7a, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x92, 0x93,
+        0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9,
+        0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6,
+        0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xe1, 0xe2,
+        0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7,
+        0xf8, 0xf9, 0xfa, 0xff, 0xc4, 0x00, 0x1f, 0x01, 0x00, 0x03, 0x01, 0x01, 0x01, 0x01, 0x01,
+        0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05,
+        0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0xff, 0xc4, 0x00, 0xb5, 0x11, 0x00, 0x02, 0x01, 0x02,
+        0x04, 0x04, 0x03, 0x04, 0x07, 0x05, 0x04, 0x04, 0x00, 0x01, 0x02, 0x77, 0x00, 0x01, 0x02,
+        0x03, 0x11, 0x04, 0x05, 0x21, 0x31, 0x06, 0x12, 0x41, 0x51, 0x07, 0x61, 0x71, 0x13, 0x22,
+        0x32, 0x81, 0x08, 0x14, 0x42, 0x91, 0xa1, 0xb1, 0xc1, 0x09, 0x23, 0x33, 0x52, 0xf0, 0x15,
+        0x62, 0x72, 0xd1, 0x0a, 0x16, 0x24, 0x34, 0xe1, 0x25, 0xf1, 0x17, 0x18, 0x19, 0x1a, 0x26,
+        0x27, 0x28, 0x29, 0x2a, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x43, 0x44, 0x45, 0x46, 0x47,
+        0x48, 0x49, 0x4a, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a, 0x63, 0x64, 0x65, 0x66,
+        0x67, 0x68, 0x69, 0x6a, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a, 0x82, 0x83, 0x84,
+        0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a,
+        0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7,
+        0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4,
+        0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea,
+        0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa, 0xff, 0xda, 0x00, 0x0c, 0x03, 0x01,
+        0x00, 0x02, 0x11, 0x03, 0x11, 0x00, 0x3f, 0x00, 0xf0, 0x6f, 0x01, 0x7e, 0xcd, 0xd0, 0x5b,
+        0xac, 0x4f, 0x71, 0x6d, 0x1c, 0x4a, 0x48, 0x00, 0xbe, 0x14, 0x67, 0xd3, 0x9a, 0xfd, 0x12,
+        0x59, 0x76, 0x5f, 0x93, 0x52, 0x8d, 0x7c, 0xca, 0xb4, 0x28, 0xc1, 0xbb, 0x29, 0x4e, 0x51,
+        0x82, 0x6e, 0xcd, 0xda, 0xf2, 0x69, 0x5e, 0xc9, 0xbb, 0x6f, 0x64, 0xfb, 0x1e, 0x3f, 0x02,
+        0xf8, 0x89, 0x3a, 0x8e, 0x2a, 0x12, 0xbf, 0xa1, 0xee, 0x5a, 0x17, 0xc1, 0x7b, 0x38, 0x6c,
+        0x82, 0x5a, 0x68, 0xed, 0x70, 0x38, 0xcb, 0x11, 0xb0, 0x74, 0xed, 0x91, 0x9f, 0xd0, 0x74,
+        0xaf, 0xcd, 0xf3, 0x7f, 0x19, 0xb2, 0x6c, 0xbe, 0xa2, 0xa3, 0x93, 0x61, 0x65, 0x89, 0x8a,
+        0xde, 0x6d, 0xfb, 0x28, 0xec, 0x9a, 0xe5, 0x4e, 0x12, 0x93, 0xdd, 0xa7, 0xcd, 0x18, 0x59,
+        0xad, 0x39, 0x93, 0xb9, 0xfd, 0x85, 0xc3, 0x3c, 0x63, 0x52, 0x78, 0x4b, 0xd4, 0xa9, 0x6f,
+        0xc4, 0xf5, 0xaf, 0x02, 0xe9, 0x1a, 0x6d, 0xdc, 0xb1, 0xcd, 0x73, 0x68, 0x92, 0x39, 0xee,
+        0xd9, 0xe3, 0xbe, 0x07, 0xa0, 0xe7, 0xa5, 0x7f, 0x3f, 0xe2, 0x73, 0x4c, 0x6f, 0x11, 0x62,
+        0x9e, 0x37, 0x35, 0xab, 0x2a, 0xb5, 0x1f, 0x59, 0x3b, 0xd9, 0x5d, 0xbb, 0x45, 0x6d, 0x18,
+        0xa6, 0xdd, 0xa3, 0x14, 0xa2, 0xaf, 0xa2, 0x47, 0xf9, 0x59, 0xc0, 0x98, 0xba, 0xf4, 0x63,
+        0x18, 0xc2, 0x56, 0x47, 0xd1, 0x3e, 0x17, 0xf0, 0xf6, 0x8b, 0xfd, 0x9e, 0x3f, 0xe2, 0x5d,
+        0x0f, 0x6e, 0xc6, 0xbd, 0xdc, 0x36, 0x1e, 0x97, 0x27, 0xc2, 0x7f, 0x59, 0x70, 0xf6, 0x61,
+        0x89, 0xfa, 0xaf, 0xc6, 0xcf, 0xff, 0xd9,
     ];
     let aodd = byte_array(&mut vm, JODD);
     let bmo = expect_handle(decode(&mut vm, 0, aodd, JODD.len() as u32));
-    assert_eq!(vm.call_instance(bmo, "getWidth", "()I", &[bmo]).unwrap(), Outcome::ReturnInt(13));
-    assert_eq!(vm.call_instance(bmo, "getHeight", "()I", &[bmo]).unwrap(), Outcome::ReturnInt(11));
+    assert_eq!(
+        vm.call_instance(bmo, "getWidth", "()I", &[bmo]).unwrap(),
+        Outcome::ReturnInt(13)
+    );
+    assert_eq!(
+        vm.call_instance(bmo, "getHeight", "()I", &[bmo]).unwrap(),
+        Outcome::ReturnInt(11)
+    );
     for (x, y, want) in [
         (0, 0, (0, 1, 0)),
         (12, 10, (238, 230, 165)),
@@ -8003,6 +11488,7 @@ fn bitmap_factory_jpeg() {
     }
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn bitmap_factory_fd() {
     use android2_dex::FieldRef;
@@ -8011,11 +11497,11 @@ fn bitmap_factory_fd() {
     let (_dex, mut vm) = load();
     // BMP24 2x2 bottom-up: file rows [blue,white] then [red,green].
     const BMP24: &[u8] = &[
-        0x42, 0x4d, 0x36, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x36, 0x00, 0x00, 0x00, 0x28, 0x00,
-        0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01, 0x00, 0x18, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x13, 0x0b, 0x00, 0x00, 0x13, 0x0b, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0x00, 0x00, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00,
-        0xff, 0x00, 0xff, 0x00, 0x00, 0x00,
+        0x42, 0x4d, 0x36, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x36, 0x00, 0x00, 0x00, 0x28,
+        0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01, 0x00, 0x18, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x13, 0x0b, 0x00, 0x00, 0x13, 0x0b, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0x00, 0x00, 0xff, 0xff, 0xff,
+        0x00, 0x00, 0x00, 0x00, 0xff, 0x00, 0xff, 0x00, 0x00, 0x00,
     ];
     let path = std::env::temp_dir().join(format!("android2-fd-{}.bmp", std::process::id()));
     std::fs::write(&path, BMP24).unwrap();
@@ -8047,7 +11533,8 @@ fn bitmap_factory_fd() {
         .unwrap()
     };
     let pixel = |vm: &mut Vm, bm: u32, x: u32, y: u32| {
-        vm.call_instance(bm, "getPixel", "(II)I", &[bm, x, y]).unwrap()
+        vm.call_instance(bm, "getPixel", "(II)I", &[bm, x, y])
+            .unwrap()
     };
     let red = 0xFFFF0000u32 as i32;
     let white = 0xFFFFFFFFu32 as i32;
@@ -8061,7 +11548,9 @@ fn bitmap_factory_fd() {
     // Bounds decode fills the outPadding rect and the options.
     let rect = vm.alloc_object("Landroid/graphics/Rect;").unwrap();
     vm.call_instance(rect, "<init>", "()V", &[rect]).unwrap();
-    let opts = vm.alloc_object("Landroid/graphics/BitmapFactory$Options;").unwrap();
+    let opts = vm
+        .alloc_object("Landroid/graphics/BitmapFactory$Options;")
+        .unwrap();
     vm.call_instance(opts, "<init>", "()V", &[opts]).unwrap();
     vm.set_field(
         opts,
@@ -8073,11 +11562,17 @@ fn bitmap_factory_fd() {
         1,
     )
     .unwrap();
-    assert_eq!(decode_fd(&mut vm, fdh, rect, opts), Outcome::ReturnObject(0));
+    assert_eq!(
+        decode_fd(&mut vm, fdh, rect, opts),
+        Outcome::ReturnObject(0)
+    );
     assert_eq!(named_field(&vm, rect, "right"), 2);
     assert_eq!(named_field(&vm, rect, "bottom"), 2);
     assert_eq!(named_field(&vm, opts, "outWidth"), 2);
-    assert_eq!(vm.string_value(named_field(&vm, opts, "outMimeType")), Some("image/bmp"));
+    assert_eq!(
+        vm.string_value(named_field(&vm, opts, "outMimeType")),
+        Some("image/bmp")
+    );
     assert_eq!(file.stream_position().unwrap(), 5);
 
     // Invalid descriptor word (0xFFFF_FFFF, as Parcel produces for
@@ -8096,12 +11591,19 @@ fn bitmap_factory_fd() {
         )
         .unwrap(),
     );
-    assert_eq!(pixel(&mut vm, bf, 1, 0), Outcome::ReturnInt(0xFF00FF00u32 as i32));
-    assert_eq!(pixel(&mut vm, bf, 0, 1), Outcome::ReturnInt(0xFF0000FFu32 as i32));
+    assert_eq!(
+        pixel(&mut vm, bf, 1, 0),
+        Outcome::ReturnInt(0xFF00FF00u32 as i32)
+    );
+    assert_eq!(
+        pixel(&mut vm, bf, 0, 1),
+        Outcome::ReturnInt(0xFF0000FFu32 as i32)
+    );
 
     let _ = std::fs::remove_file(&path);
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn bitmap_factory_ninepatch_chunk() {
     let (_dex, mut vm) = load();
@@ -8109,15 +11611,15 @@ fn bitmap_factory_ninepatch_chunk() {
     // (big-endian) form: one x-div and one y-div at 2, paddings
     // all 1, one color 0.
     const PNG9: &[u8] = &[
-        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
-        0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x04, 0x08, 0x02, 0x00, 0x00, 0x00, 0x26, 0x93, 0x09,
-        0x29, 0x00, 0x00, 0x00, 0x2c, 0x6e, 0x70, 0x54, 0x63, 0x00, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
-        0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00,
-        0x02, 0x00, 0x00, 0x00, 0x00, 0xab, 0x25, 0x08, 0xe4, 0x00, 0x00, 0x00, 0x10, 0x49, 0x44, 0x41,
-        0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0x00, 0x47, 0x0c, 0xc4, 0x71, 0x00, 0xae, 0x93, 0x0f,
-        0xf1, 0xd0, 0x5f, 0x23, 0x9e, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60,
-        0x82,
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x04, 0x08, 0x02, 0x00, 0x00, 0x00, 0x26,
+        0x93, 0x09, 0x29, 0x00, 0x00, 0x00, 0x2c, 0x6e, 0x70, 0x54, 0x63, 0x00, 0x01, 0x01, 0x01,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+        0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x02, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0xab, 0x25, 0x08, 0xe4, 0x00,
+        0x00, 0x00, 0x10, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0x00, 0x47,
+        0x0c, 0xc4, 0x71, 0x00, 0xae, 0x93, 0x0f, 0xf1, 0xd0, 0x5f, 0x23, 0x9e, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
     ];
     let byte_array = |vm: &mut Vm, bytes: &[u8]| {
         let a = vm.alloc_array("[B", bytes.len()).unwrap();
@@ -8136,7 +11638,10 @@ fn bitmap_factory_ninepatch_chunk() {
         .unwrap()
     };
     let chunk_of = |vm: &mut Vm, bm: u32| -> Vec<u8> {
-        let h = match vm.call_instance(bm, "getNinePatchChunk", "()[B", &[bm]).unwrap() {
+        let h = match vm
+            .call_instance(bm, "getNinePatchChunk", "()[B", &[bm])
+            .unwrap()
+        {
             Outcome::ReturnObject(h) => h,
             other => panic!("getNinePatchChunk -> {other:?}"),
         };
@@ -8149,16 +11654,23 @@ fn bitmap_factory_ninepatch_chunk() {
 
     let arr = byte_array(&mut vm, PNG9);
     let bm = expect_handle(decode(&mut vm, 0, arr, PNG9.len() as u32));
-    assert_eq!(vm.call_instance(bm, "getWidth", "()I", &[bm]).unwrap(), Outcome::ReturnInt(4));
+    assert_eq!(
+        vm.call_instance(bm, "getWidth", "()I", &[bm]).unwrap(),
+        Outcome::ReturnInt(4)
+    );
     let c = chunk_of(&mut vm, bm);
     assert_eq!(c.len(), 44);
     assert_eq!(c[0], 1); // wasDeserialized (device form)
     assert_eq!(&c[1..4], &[1, 1, 1]);
-    assert_eq!((0..4).map(|i| le_i32(&c, 12 + 4 * i)).collect::<Vec<_>>(), vec![1, 1, 1, 1]);
+    assert_eq!(
+        (0..4).map(|i| le_i32(&c, 12 + 4 * i)).collect::<Vec<_>>(),
+        vec![1, 1, 1, 1]
+    );
     assert_eq!(le_i32(&c, 32), 2);
     assert_eq!(le_i32(&c, 36), 2);
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn pixel_format_and_options_cancel() {
     let (_dex, mut vm) = load();
@@ -8174,25 +11686,37 @@ fn pixel_format_and_options_cancel() {
         )
     };
     for (format, bytes, bits) in [
-        (1i32, 4u32, 32u32),  // RGBA_8888
-        (2, 4, 24),           // RGBX_8888
-        (3, 3, 24),           // RGB_888
-        (4, 2, 16),           // RGB_565
-        (5, 4, 32),           // BGRA_8888
-        (6, 2, 16),           // RGBA_5551
-        (7, 2, 16),           // RGBA_4444
-        (8, 1, 8),            // A_8
-        (9, 1, 8),            // L_8
-        (10, 2, 16),          // LA_88
-        (11, 1, 8),           // RGB_332
-        (16, 1, 16),          // YCbCr_422_SP
-        (17, 1, 12),          // YCbCr_420_SP
-        (20, 1, 16),          // YCbCr_422_I
-        (21, 1, 12),          // YCbCr_420_I
+        (1i32, 4u32, 32u32), // RGBA_8888
+        (2, 4, 24),          // RGBX_8888
+        (3, 3, 24),          // RGB_888
+        (4, 2, 16),          // RGB_565
+        (5, 4, 32),          // BGRA_8888
+        (6, 2, 16),          // RGBA_5551
+        (7, 2, 16),          // RGBA_4444
+        (8, 1, 8),           // A_8
+        (9, 1, 8),           // L_8
+        (10, 2, 16),         // LA_88
+        (11, 1, 8),          // RGB_332
+        (16, 1, 16),         // YCbCr_422_SP
+        (17, 1, 12),         // YCbCr_420_SP
+        (20, 1, 16),         // YCbCr_422_I
+        (21, 1, 12),         // YCbCr_420_I
     ] {
-        assert_eq!(get_info(&mut vm, format).unwrap(), Outcome::ReturnVoid, "format {format}");
-        assert_eq!(named_field(&vm, info, "bytesPerPixel"), bytes, "format {format}");
-        assert_eq!(named_field(&vm, info, "bitsPerPixel"), bits, "format {format}");
+        assert_eq!(
+            get_info(&mut vm, format).unwrap(),
+            Outcome::ReturnVoid,
+            "format {format}"
+        );
+        assert_eq!(
+            named_field(&vm, info, "bytesPerPixel"),
+            bytes,
+            "format {format}"
+        );
+        assert_eq!(
+            named_field(&vm, info, "bitsPerPixel"),
+            bits,
+            "format {format}"
+        );
     }
     // Negative formats (TRANSLUCENT=-3, OPAQUE=-1), UNKNOWN/holes,
     // depth/stencil entries and out-of-table indices all raise
@@ -8205,29 +11729,50 @@ fn pixel_format_and_options_cancel() {
     }
     // The pure-Java formatHasAlpha helper runs on top.
     assert_eq!(
-        vm.call_static_sig("Landroid/graphics/PixelFormat;", "formatHasAlpha", "(I)Z", &[1]).unwrap(),
+        vm.call_static_sig(
+            "Landroid/graphics/PixelFormat;",
+            "formatHasAlpha",
+            "(I)Z",
+            &[1]
+        )
+        .unwrap(),
         Outcome::ReturnInt(1)
     );
     assert_eq!(
-        vm.call_static_sig("Landroid/graphics/PixelFormat;", "formatHasAlpha", "(I)Z", &[4]).unwrap(),
+        vm.call_static_sig(
+            "Landroid/graphics/PixelFormat;",
+            "formatHasAlpha",
+            "(I)Z",
+            &[4]
+        )
+        .unwrap(),
         Outcome::ReturnInt(0)
     );
     // Options.requestCancel() is a native no-op in this VM.
-    let opts = vm.alloc_object("Landroid/graphics/BitmapFactory$Options;").unwrap();
+    let opts = vm
+        .alloc_object("Landroid/graphics/BitmapFactory$Options;")
+        .unwrap();
     vm.call_instance(opts, "<init>", "()V", &[opts]).unwrap();
     assert_eq!(
-        vm.call_instance(opts, "requestCancel", "()V", &[opts]).unwrap(),
+        vm.call_instance(opts, "requestCancel", "()V", &[opts])
+            .unwrap(),
         Outcome::ReturnVoid
     );
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn base64_utils_decode() {
     let (_dex, mut vm) = load();
     let decode = |vm: &mut Vm, s: &str| -> Vec<u8> {
         let h = vm.alloc_string(s);
         match vm
-            .call_static_sig("Landroid/os/Base64Utils;", "decodeBase64", "(Ljava/lang/String;)[B", &[h])
+            .call_static_sig(
+                "Landroid/os/Base64Utils;",
+                "decodeBase64",
+                "(Ljava/lang/String;)[B",
+                &[h],
+            )
             .unwrap()
         {
             Outcome::ReturnObject(a) => (0..vm.array_len(a).unwrap())
@@ -8253,7 +11798,12 @@ fn base64_utils_decode() {
     // Excess padding: error -3 memsets with 3.
     assert_eq!(decode(&mut vm, "====="), vec![3]);
     // Null input raises NullPointerException through the VM error.
-    match vm.call_static_sig("Landroid/os/Base64Utils;", "decodeBase64", "(Ljava/lang/String;)[B", &[0]) {
+    match vm.call_static_sig(
+        "Landroid/os/Base64Utils;",
+        "decodeBase64",
+        "(Ljava/lang/String;)[B",
+        &[0],
+    ) {
         Err(VmError::UncaughtException(h)) => {
             assert_eq!(vm.object_class(h), Some("Ljava/lang/NullPointerException;"));
         }
@@ -8261,6 +11811,7 @@ fn base64_utils_decode() {
     }
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn statfs_real_values() {
     #[cfg(unix)]
@@ -8284,7 +11835,8 @@ fn statfs_real_values() {
         let (_dex, mut vm) = load();
         let tmp = std::env::temp_dir().to_string_lossy().into_owned();
         let fs = vm.alloc_object("Landroid/os/StatFs;").unwrap();
-        let get = |vm: &mut Vm, name: &str| match vm.call_instance(fs, name, "()I", &[fs]).unwrap() {
+        let get = |vm: &mut Vm, name: &str| match vm.call_instance(fs, name, "()I", &[fs]).unwrap()
+        {
             Outcome::ReturnInt(v) => v,
             other => panic!("{name} -> {other:?}"),
         };
@@ -8300,8 +11852,14 @@ fn statfs_real_values() {
         assert_eq!(get(&mut vm, "getBlockCount") as u32, h_blocks);
         let free = get(&mut vm, "getFreeBlocks") as u32;
         let avail = get(&mut vm, "getAvailableBlocks") as u32;
-        assert!((free as i64 - h_bfree as i64).abs() <= 2048, "free {free} vs host {h_bfree}");
-        assert!((avail as i64 - h_bavail as i64).abs() <= 2048, "avail {avail} vs host {h_bavail}");
+        assert!(
+            (free as i64 - h_bfree as i64).abs() <= 2048,
+            "free {free} vs host {h_bfree}"
+        );
+        assert!(
+            (avail as i64 - h_bavail as i64).abs() <= 2048,
+            "avail {avail} vs host {h_bavail}"
+        );
 
         // restat() on another path re-reads that filesystem.
         let root_h = vm.alloc_string("/");
@@ -8344,7 +11902,8 @@ fn statfs_real_values() {
         // native_finalize drops the context; a later restat() then
         // raises NoSuchFieldException (the AOSP null-stat branch).
         assert_eq!(
-            vm.call_instance(fs, "native_finalize", "()V", &[fs]).unwrap(),
+            vm.call_instance(fs, "native_finalize", "()V", &[fs])
+                .unwrap(),
             Outcome::ReturnVoid
         );
         assert_eq!(get(&mut vm, "getBlockCount"), 0);
@@ -8355,6 +11914,7 @@ fn statfs_real_values() {
     }
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn event_log_write_and_read() {
     let (_dex, mut vm) = load();
@@ -8377,7 +11937,12 @@ fn event_log_write_and_read() {
     );
     // Null string/list values are IllegalArgumentException in the JNI.
     assert!(matches!(
-        vm.call_static_sig("Landroid/util/EventLog;", "writeEvent", "(ILjava/lang/String;)I", &[1003, 0]),
+        vm.call_static_sig(
+            "Landroid/util/EventLog;",
+            "writeEvent",
+            "(ILjava/lang/String;)I",
+            &[1003, 0]
+        ),
         Err(VmError::IllegalArgument(_))
     ));
     assert!(matches!(
@@ -8393,7 +11958,8 @@ fn event_log_write_and_read() {
     // A nested List: [Integer(7), Long(-9), "x", List[Integer(1)]].
     let boxed_int = |vm: &mut Vm, v: i32| {
         let h = vm.alloc_object("Ljava/lang/Integer;").unwrap();
-        vm.call_instance(h, "<init>", "(I)V", &[h, v as u32]).unwrap();
+        vm.call_instance(h, "<init>", "(I)V", &[h, v as u32])
+            .unwrap();
         h
     };
     let boxed_long = |vm: &mut Vm, v: i64| {
@@ -8415,12 +11981,7 @@ fn event_log_write_and_read() {
     let one = boxed_int(&mut vm, 1);
     let inner = make_list(&mut vm, &[one]);
     let x_str = vm.alloc_string("x");
-    let outer_items = [
-        boxed_int(&mut vm, 7),
-        boxed_long(&mut vm, -9),
-        x_str,
-        inner,
-    ];
+    let outer_items = [boxed_int(&mut vm, 7), boxed_long(&mut vm, -9), x_str, inner];
     let outer = make_list(&mut vm, &outer_items);
     // tag(4) + list(2 + int5 + long9 + string6 + nested7) + '\n' = 34.
     assert_eq!(
@@ -8436,26 +11997,38 @@ fn event_log_write_and_read() {
     let out = vm.alloc_object("Ljava/util/ArrayList;").unwrap();
     vm.call_instance(out, "<init>", "()V", &[out]).unwrap();
     assert_eq!(
-        vm.call_static_sig("Landroid/util/EventLog;", "readEvents", "([ILjava/util/Collection;)V", &[tags, out])
-            .unwrap(),
+        vm.call_static_sig(
+            "Landroid/util/EventLog;",
+            "readEvents",
+            "([ILjava/util/Collection;)V",
+            &[tags, out]
+        )
+        .unwrap(),
         Outcome::ReturnVoid
     );
-    let get_i = |vm: &mut Vm, h: u32, name: &str, sig: &str, args: &[u32]| match vm.call_instance(h, name, sig, args).unwrap() {
+    let get_i = |vm: &mut Vm, h: u32, name: &str, sig: &str, args: &[u32]| match vm
+        .call_instance(h, name, sig, args)
+        .unwrap()
+    {
         Outcome::ReturnInt(v) => v,
         other => panic!("{name} -> {other:?}"),
     };
-    let event_at = |vm: &mut Vm, i: i32| {
-        match vm.call_instance(out, "get", "(I)Ljava/lang/Object;", &[out, i as u32]).unwrap() {
-            Outcome::ReturnObject(h) => h,
-            other => panic!("get({i}) -> {other:?}"),
-        }
+    let event_at = |vm: &mut Vm, i: i32| match vm
+        .call_instance(out, "get", "(I)Ljava/lang/Object;", &[out, i as u32])
+        .unwrap()
+    {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("get({i}) -> {other:?}"),
     };
     assert_eq!(get_i(&mut vm, out, "size", "()I", &[out]), 3);
 
     let ev_int = event_at(&mut vm, 0);
     assert_eq!(get_i(&mut vm, ev_int, "getTag", "()I", &[ev_int]), 1001);
     assert!(get_i(&mut vm, ev_int, "getProcessId", "()I", &[ev_int]) > 0);
-    let data = match vm.call_instance(ev_int, "getData", "()Ljava/lang/Object;", &[ev_int]).unwrap() {
+    let data = match vm
+        .call_instance(ev_int, "getData", "()Ljava/lang/Object;", &[ev_int])
+        .unwrap()
+    {
         Outcome::ReturnObject(h) => h,
         other => panic!("getData -> {other:?}"),
     };
@@ -8463,7 +12036,10 @@ fn event_log_write_and_read() {
 
     let ev_str = event_at(&mut vm, 1);
     assert_eq!(get_i(&mut vm, ev_str, "getTag", "()I", &[ev_str]), 1003);
-    let data = match vm.call_instance(ev_str, "getData", "()Ljava/lang/Object;", &[ev_str]).unwrap() {
+    let data = match vm
+        .call_instance(ev_str, "getData", "()Ljava/lang/Object;", &[ev_str])
+        .unwrap()
+    {
         Outcome::ReturnObject(h) => h,
         other => panic!("getData -> {other:?}"),
     };
@@ -8471,7 +12047,10 @@ fn event_log_write_and_read() {
 
     let ev_list = event_at(&mut vm, 2);
     assert_eq!(get_i(&mut vm, ev_list, "getTag", "()I", &[ev_list]), 1004);
-    let data = match vm.call_instance(ev_list, "getData", "()Ljava/lang/Object;", &[ev_list]).unwrap() {
+    let data = match vm
+        .call_instance(ev_list, "getData", "()Ljava/lang/Object;", &[ev_list])
+        .unwrap()
+    {
         Outcome::ReturnObject(h) => h,
         other => panic!("getData -> {other:?}"),
     };
@@ -8494,7 +12073,10 @@ fn event_log_write_and_read() {
     assert_eq!(vm.string_value(i2), Some("x"));
     let i3 = item_at(&mut vm, 3);
     assert_eq!(vm.object_class(i3), Some("Landroid/util/EventLog$List;"));
-    let nested = match vm.call_instance(i3, "getItem", "(I)Ljava/lang/Object;", &[i3, 0]).unwrap() {
+    let nested = match vm
+        .call_instance(i3, "getItem", "(I)Ljava/lang/Object;", &[i3, 0])
+        .unwrap()
+    {
         Outcome::ReturnObject(h) => h,
         other => panic!("nested getItem -> {other:?}"),
     };
@@ -8503,11 +12085,19 @@ fn event_log_write_and_read() {
     // The long event (tag 1002) was filtered out above; read it now.
     let tags2 = vm.alloc_array("[I", 1).unwrap();
     vm.array_set_at(tags2, 0, 1002u64).unwrap();
-    vm.call_static_sig("Landroid/util/EventLog;", "readEvents", "([ILjava/util/Collection;)V", &[tags2, out])
-        .unwrap();
+    vm.call_static_sig(
+        "Landroid/util/EventLog;",
+        "readEvents",
+        "([ILjava/util/Collection;)V",
+        &[tags2, out],
+    )
+    .unwrap();
     assert_eq!(get_i(&mut vm, out, "size", "()I", &[out]), 4);
     let ev_long = event_at(&mut vm, 3);
-    let data = match vm.call_instance(ev_long, "getData", "()Ljava/lang/Object;", &[ev_long]).unwrap() {
+    let data = match vm
+        .call_instance(ev_long, "getData", "()Ljava/lang/Object;", &[ev_long])
+        .unwrap()
+    {
         Outcome::ReturnObject(h) => h,
         other => panic!("getData -> {other:?}"),
     };
@@ -8518,15 +12108,26 @@ fn event_log_write_and_read() {
 
     // Empty tag filter matches nothing; null tags/output is NPE.
     let none = vm.alloc_array("[I", 0).unwrap();
-    vm.call_static_sig("Landroid/util/EventLog;", "readEvents", "([ILjava/util/Collection;)V", &[none, out])
-        .unwrap();
+    vm.call_static_sig(
+        "Landroid/util/EventLog;",
+        "readEvents",
+        "([ILjava/util/Collection;)V",
+        &[none, out],
+    )
+    .unwrap();
     assert_eq!(get_i(&mut vm, out, "size", "()I", &[out]), 4);
     assert!(matches!(
-        vm.call_static_sig("Landroid/util/EventLog;", "readEvents", "([ILjava/util/Collection;)V", &[0, out]),
+        vm.call_static_sig(
+            "Landroid/util/EventLog;",
+            "readEvents",
+            "([ILjava/util/Collection;)V",
+            &[0, out]
+        ),
         Err(VmError::NullPointer { .. })
     ));
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn file_utils_status_and_permissions() {
     #[cfg(unix)]
@@ -8542,7 +12143,9 @@ fn file_utils_status_and_permissions() {
 
         // getFileStatus fills the stat fields (rdev is never set by
         // the JNI layer) and returns true; longs split lo/#hi.
-        let status = vm.alloc_object("Landroid/os/FileUtils$FileStatus;").unwrap();
+        let status = vm
+            .alloc_object("Landroid/os/FileUtils$FileStatus;")
+            .unwrap();
         assert_eq!(
             vm.call_static_sig(
                 "Landroid/os/FileUtils;",
@@ -8594,28 +12197,48 @@ fn file_utils_status_and_permissions() {
         // failures return errno (ENOENT=2).
         let out = vm.alloc_array("[I", 3).unwrap();
         assert_eq!(
-            vm.call_static_sig("Landroid/os/FileUtils;", "getPermissions", "(Ljava/lang/String;[I)I", &[path_h, out])
-                .unwrap(),
+            vm.call_static_sig(
+                "Landroid/os/FileUtils;",
+                "getPermissions",
+                "(Ljava/lang/String;[I)I",
+                &[path_h, out]
+            )
+            .unwrap(),
             Outcome::ReturnInt(0)
         );
         assert_eq!(vm.array_get_at(out, 0).unwrap() as u32, md.mode());
         assert_eq!(vm.array_get_at(out, 1).unwrap() as u32, md.uid());
         assert_eq!(vm.array_get_at(out, 2).unwrap() as u32, md.gid());
         assert_eq!(
-            vm.call_static_sig("Landroid/os/FileUtils;", "getPermissions", "(Ljava/lang/String;[I)I", &[missing_h, out])
-                .unwrap(),
+            vm.call_static_sig(
+                "Landroid/os/FileUtils;",
+                "getPermissions",
+                "(Ljava/lang/String;[I)I",
+                &[missing_h, out]
+            )
+            .unwrap(),
             Outcome::ReturnInt(2)
         );
         let empty_h = vm.alloc_string("");
         assert_eq!(
-            vm.call_static_sig("Landroid/os/FileUtils;", "getPermissions", "(Ljava/lang/String;[I)I", &[empty_h, out])
-                .unwrap(),
+            vm.call_static_sig(
+                "Landroid/os/FileUtils;",
+                "getPermissions",
+                "(Ljava/lang/String;[I)I",
+                &[empty_h, out]
+            )
+            .unwrap(),
             Outcome::ReturnInt(2)
         );
         let short = vm.alloc_array("[I", 1).unwrap();
         assert_eq!(
-            vm.call_static_sig("Landroid/os/FileUtils;", "getPermissions", "(Ljava/lang/String;[I)I", &[path_h, short])
-                .unwrap(),
+            vm.call_static_sig(
+                "Landroid/os/FileUtils;",
+                "getPermissions",
+                "(Ljava/lang/String;[I)I",
+                &[path_h, short]
+            )
+            .unwrap(),
             Outcome::ReturnInt(0)
         );
         assert_eq!(vm.array_get_at(short, 0).unwrap() as u32, md.mode());
@@ -8669,12 +12292,22 @@ fn file_utils_status_and_permissions() {
         // getFatVolumeId: -1 (no VFAT ioctl on this host/file), and
         // IllegalArgumentException for a null path.
         assert_eq!(
-            vm.call_static_sig("Landroid/os/FileUtils;", "getFatVolumeId", "(Ljava/lang/String;)I", &[path_h])
-                .unwrap(),
+            vm.call_static_sig(
+                "Landroid/os/FileUtils;",
+                "getFatVolumeId",
+                "(Ljava/lang/String;)I",
+                &[path_h]
+            )
+            .unwrap(),
             Outcome::ReturnInt(-1)
         );
         assert!(matches!(
-            vm.call_static_sig("Landroid/os/FileUtils;", "getFatVolumeId", "(Ljava/lang/String;)I", &[0]),
+            vm.call_static_sig(
+                "Landroid/os/FileUtils;",
+                "getFatVolumeId",
+                "(Ljava/lang/String;)I",
+                &[0]
+            ),
             Err(VmError::IllegalArgument(_))
         ));
 
@@ -8682,6 +12315,7 @@ fn file_utils_status_and_permissions() {
     }
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn message_digests_md5_sha1() {
     let (_dex, mut vm) = load();
@@ -8713,26 +12347,46 @@ fn message_digests_md5_sha1() {
 
     // MD5: ctor runs native init(); chunked updates; digest()
     // frees the context (second digest hashes the empty input).
-    let md5 = vm.alloc_object("Landroid/security/Md5MessageDigest;").unwrap();
+    let md5 = vm
+        .alloc_object("Landroid/security/Md5MessageDigest;")
+        .unwrap();
     vm.call_instance(md5, "<init>", "()V", &[md5]).unwrap();
     assert_ne!(named_field(&vm, md5, "mNativeMd5Context"), 0);
     update(&mut vm, md5, b"ab");
     update(&mut vm, md5, b"c");
-    assert_eq!(digest_hex(&mut vm, md5, 16), "900150983cd24fb0d6963f7d28e17f72");
+    assert_eq!(
+        digest_hex(&mut vm, md5, 16),
+        "900150983cd24fb0d6963f7d28e17f72"
+    );
     assert_eq!(named_field(&vm, md5, "mNativeMd5Context"), 0);
-    assert_eq!(digest_hex(&mut vm, md5, 16), "d41d8cd98f00b204e9800998ecf8427e");
+    assert_eq!(
+        digest_hex(&mut vm, md5, 16),
+        "d41d8cd98f00b204e9800998ecf8427e"
+    );
     // update() after digest auto-inits a fresh context (JNI null check).
     update(&mut vm, md5, b"a");
-    assert_eq!(digest_hex(&mut vm, md5, 16), "0cc175b9c0f1b6a831c399e269772661");
+    assert_eq!(
+        digest_hex(&mut vm, md5, 16),
+        "0cc175b9c0f1b6a831c399e269772661"
+    );
     // reset() discards pending input.
     update(&mut vm, md5, b"abc");
     vm.call_instance(md5, "reset", "()V", &[md5]).unwrap();
-    assert_eq!(digest_hex(&mut vm, md5, 16), "d41d8cd98f00b204e9800998ecf8427e");
+    assert_eq!(
+        digest_hex(&mut vm, md5, 16),
+        "d41d8cd98f00b204e9800998ecf8427e"
+    );
     // The Java digest(byte[]) wrapper over the remaining RFC 1321 suite.
     let long80 = "1234567890".repeat(8);
     for (input, expected) in [
-        ("message digest".to_string(), "f96b697d7cb7938d525a2f31aaf161d0"),
-        ("abcdefghijklmnopqrstuvwxyz".to_string(), "c3fcd3d76192e4007dfb496cca67e13b"),
+        (
+            "message digest".to_string(),
+            "f96b697d7cb7938d525a2f31aaf161d0",
+        ),
+        (
+            "abcdefghijklmnopqrstuvwxyz".to_string(),
+            "c3fcd3d76192e4007dfb496cca67e13b",
+        ),
         (
             "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789".to_string(),
             "d174ab98d277d9f5a5611c2c9f419d9f",
@@ -8740,7 +12394,10 @@ fn message_digests_md5_sha1() {
         (long80, "57edf4a22be3c955ac49da2e2107b67a"),
     ] {
         let a = bytes_of(&mut vm, input.as_bytes());
-        match vm.call_instance(md5, "digest", "([B)[B", &[md5, a]).unwrap() {
+        match vm
+            .call_instance(md5, "digest", "([B)[B", &[md5, a])
+            .unwrap()
+        {
             Outcome::ReturnObject(d) => assert_eq!(hex_of(&vm, d, 16), expected, "MD5({input})"),
             other => panic!("digest(byte[]) -> {other:?}"),
         }
@@ -8765,15 +12422,33 @@ fn message_digests_md5_sha1() {
         Outcome::ReturnObject(h) => h,
         other => panic!("getInstance(SHA-1) -> {other:?}"),
     };
-    assert_eq!(vm.object_class(sha), Some("Landroid/security/Sha1MessageDigest;"));
-    assert_eq!(digest_hex(&mut vm, sha, 20), "da39a3ee5e6b4b0d3255bfef95601890afd80709");
+    assert_eq!(
+        vm.object_class(sha),
+        Some("Landroid/security/Sha1MessageDigest;")
+    );
+    assert_eq!(
+        digest_hex(&mut vm, sha, 20),
+        "da39a3ee5e6b4b0d3255bfef95601890afd80709"
+    );
     update(&mut vm, sha, b"abc");
-    assert_eq!(digest_hex(&mut vm, sha, 20), "a9993e364706816aba3e25717850c26c9cd0d89d");
+    assert_eq!(
+        digest_hex(&mut vm, sha, 20),
+        "a9993e364706816aba3e25717850c26c9cd0d89d"
+    );
     // FIPS 180-1 56-byte vector (padding boundary), via digest(byte[]).
-    let a = bytes_of(&mut vm, b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq");
-    match vm.call_instance(sha, "digest", "([B)[B", &[sha, a]).unwrap() {
+    let a = bytes_of(
+        &mut vm,
+        b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
+    );
+    match vm
+        .call_instance(sha, "digest", "([B)[B", &[sha, a])
+        .unwrap()
+    {
         Outcome::ReturnObject(d) => {
-            assert_eq!(hex_of(&vm, d, 20), "84983e441c3bd26ebaae4aa1f95129e5e54670f1")
+            assert_eq!(
+                hex_of(&vm, d, 20),
+                "84983e441c3bd26ebaae4aa1f95129e5e54670f1"
+            )
         }
         other => panic!("sha1 digest(byte[]) -> {other:?}"),
     }
@@ -8781,7 +12456,10 @@ fn message_digests_md5_sha1() {
     let big = vec![b'a'; 1_000_000];
     let a = bytes_of(&mut vm, &big);
     vm.call_instance(sha, "update", "([B)V", &[sha, a]).unwrap();
-    assert_eq!(digest_hex(&mut vm, sha, 20), "34aa973cd4c4daa4f61eeb2bdbad27316534016f");
+    assert_eq!(
+        digest_hex(&mut vm, sha, 20),
+        "34aa973cd4c4daa4f61eeb2bdbad27316534016f"
+    );
 
     // getInstance("MD5") works too; null yields null; unknown
     // algorithms raise NoSuchAlgorithmException from the dex code.
@@ -8799,7 +12477,10 @@ fn message_digests_md5_sha1() {
         other => panic!("getInstance(MD5) -> {other:?}"),
     };
     update(&mut vm, m2, b"abc");
-    assert_eq!(digest_hex(&mut vm, m2, 16), "900150983cd24fb0d6963f7d28e17f72");
+    assert_eq!(
+        digest_hex(&mut vm, m2, 16),
+        "900150983cd24fb0d6963f7d28e17f72"
+    );
     assert_eq!(
         vm.call_static_sig(
             "Landroid/security/MessageDigest;",
@@ -8818,12 +12499,16 @@ fn message_digests_md5_sha1() {
         &[bogus_name],
     ) {
         Err(VmError::UncaughtException(h)) => {
-            assert_eq!(vm.object_class(h), Some("Ljava/security/NoSuchAlgorithmException;"));
+            assert_eq!(
+                vm.object_class(h),
+                Some("Ljava/security/NoSuchAlgorithmException;")
+            );
         }
         other => panic!("getInstance(bogus) -> {other:?}"),
     }
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn process_host_natives() {
     let (_dex, mut vm) = load();
@@ -8832,7 +12517,10 @@ fn process_host_natives() {
             .unwrap()
     };
     let my_pid = std::process::id() as i32;
-    assert_eq!(call(&mut vm, "myPid", "()I", &[]), Outcome::ReturnInt(my_pid));
+    assert_eq!(
+        call(&mut vm, "myPid", "()I", &[]),
+        Outcome::ReturnInt(my_pid)
+    );
     match call(&mut vm, "myTid", "()I", &[]) {
         Outcome::ReturnInt(t) => {
             assert!(t > 0);
@@ -8848,7 +12536,10 @@ fn process_host_natives() {
     }
     // No binder driver in the VM: supportsProcesses() is false,
     // and setOomAdj short-circuits on it (JNI guard) untouched.
-    assert_eq!(call(&mut vm, "supportsProcesses", "()Z", &[]), Outcome::ReturnInt(0));
+    assert_eq!(
+        call(&mut vm, "supportsProcesses", "()Z", &[]),
+        Outcome::ReturnInt(0)
+    );
     assert_eq!(
         call(&mut vm, "setOomAdj", "(II)Z", &[999_999_999, 0]),
         Outcome::ReturnInt(0)
@@ -8857,19 +12548,51 @@ fn process_host_natives() {
     // Name lookups go through getpwnam/getgrnam; all-digit names
     // take the atoi() path; empty/unknown yield -1; null throws.
     let root = vm.alloc_string("root");
-    assert_eq!(call(&mut vm, "getUidForName", "(Ljava/lang/String;)I", &[root]), Outcome::ReturnInt(0));
+    assert_eq!(
+        call(&mut vm, "getUidForName", "(Ljava/lang/String;)I", &[root]),
+        Outcome::ReturnInt(0)
+    );
     // Gid 0's group is "root" on Linux, "wheel" on macOS.
-    let root_group = vm.alloc_string(if cfg!(target_os = "linux") { "root" } else { "wheel" });
-    assert_eq!(call(&mut vm, "getGidForName", "(Ljava/lang/String;)I", &[root_group]), Outcome::ReturnInt(0));
+    let root_group = vm.alloc_string(if cfg!(target_os = "linux") {
+        "root"
+    } else {
+        "wheel"
+    });
+    assert_eq!(
+        call(
+            &mut vm,
+            "getGidForName",
+            "(Ljava/lang/String;)I",
+            &[root_group]
+        ),
+        Outcome::ReturnInt(0)
+    );
     let digits = vm.alloc_string("12345");
-    assert_eq!(call(&mut vm, "getUidForName", "(Ljava/lang/String;)I", &[digits]), Outcome::ReturnInt(12345));
+    assert_eq!(
+        call(&mut vm, "getUidForName", "(Ljava/lang/String;)I", &[digits]),
+        Outcome::ReturnInt(12345)
+    );
     let empty = vm.alloc_string("");
-    assert_eq!(call(&mut vm, "getUidForName", "(Ljava/lang/String;)I", &[empty]), Outcome::ReturnInt(-1));
+    assert_eq!(
+        call(&mut vm, "getUidForName", "(Ljava/lang/String;)I", &[empty]),
+        Outcome::ReturnInt(-1)
+    );
     let bogus = vm.alloc_string("no_such_user_xyz_123");
-    assert_eq!(call(&mut vm, "getUidForName", "(Ljava/lang/String;)I", &[bogus]), Outcome::ReturnInt(-1));
-    assert_eq!(call(&mut vm, "getGidForName", "(Ljava/lang/String;)I", &[bogus]), Outcome::ReturnInt(-1));
+    assert_eq!(
+        call(&mut vm, "getUidForName", "(Ljava/lang/String;)I", &[bogus]),
+        Outcome::ReturnInt(-1)
+    );
+    assert_eq!(
+        call(&mut vm, "getGidForName", "(Ljava/lang/String;)I", &[bogus]),
+        Outcome::ReturnInt(-1)
+    );
     assert!(matches!(
-        vm.call_static_sig("Landroid/os/Process;", "getUidForName", "(Ljava/lang/String;)I", &[0]),
+        vm.call_static_sig(
+            "Landroid/os/Process;",
+            "getUidForName",
+            "(Ljava/lang/String;)I",
+            &[0]
+        ),
         Err(VmError::NullPointer { .. })
     ));
 
@@ -8889,17 +12612,33 @@ fn process_host_natives() {
         Outcome::ReturnVoid
     );
     assert_eq!(
-        call(&mut vm, "setThreadPriority", "(II)V", &[my_tid as u32, pri as u32]),
+        call(
+            &mut vm,
+            "setThreadPriority",
+            "(II)V",
+            &[my_tid as u32, pri as u32]
+        ),
         Outcome::ReturnVoid
     );
     assert!(matches!(
-        vm.call_static_sig("Landroid/os/Process;", "getThreadPriority", "(I)I", &[i32::MAX as u32]),
+        vm.call_static_sig(
+            "Landroid/os/Process;",
+            "getThreadPriority",
+            "(I)I",
+            &[i32::MAX as u32]
+        ),
         Err(VmError::IllegalArgument(_))
     ));
 
     // Signal 0 is an existence probe; pid <= 0 is ignored entirely.
-    assert_eq!(call(&mut vm, "sendSignal", "(II)V", &[my_pid as u32, 0]), Outcome::ReturnVoid);
-    assert_eq!(call(&mut vm, "sendSignal", "(II)V", &[0, 0]), Outcome::ReturnVoid);
+    assert_eq!(
+        call(&mut vm, "sendSignal", "(II)V", &[my_pid as u32, 0]),
+        Outcome::ReturnVoid
+    );
+    assert_eq!(
+        call(&mut vm, "sendSignal", "(II)V", &[0, 0]),
+        Outcome::ReturnVoid
+    );
     assert_eq!(
         call(&mut vm, "sendSignal", "(II)V", &[(-5i32) as u32, 9]),
         Outcome::ReturnVoid
@@ -8913,13 +12652,24 @@ fn process_host_natives() {
             fn getgid() -> u32;
         }
         let (uid, gid) = (unsafe { getuid() }, unsafe { getgid() });
-        assert_eq!(call(&mut vm, "setUid", "(I)I", &[uid]), Outcome::ReturnInt(0));
-        assert_eq!(call(&mut vm, "setGid", "(I)I", &[gid]), Outcome::ReturnInt(0));
+        assert_eq!(
+            call(&mut vm, "setUid", "(I)I", &[uid]),
+            Outcome::ReturnInt(0)
+        );
+        assert_eq!(
+            call(&mut vm, "setGid", "(I)I", &[gid]),
+            Outcome::ReturnInt(0)
+        );
     }
 
     // setArgV0: null throws, anything else is a void no-op.
     assert!(matches!(
-        vm.call_static_sig("Landroid/os/Process;", "setArgV0", "(Ljava/lang/String;)V", &[0]),
+        vm.call_static_sig(
+            "Landroid/os/Process;",
+            "setArgV0",
+            "(Ljava/lang/String;)V",
+            &[0]
+        ),
         Err(VmError::NullPointer { .. })
     ));
     let arg0 = vm.alloc_string("com.example.test");
@@ -8932,7 +12682,10 @@ fn process_host_natives() {
     // /proc is absent, and real values on Linux.
     #[cfg(not(target_os = "linux"))]
     {
-        assert_eq!(call(&mut vm, "getFreeMemory", "()I", &[]), Outcome::ReturnInt(-1));
+        assert_eq!(
+            call(&mut vm, "getFreeMemory", "()I", &[]),
+            Outcome::ReturnInt(-1)
+        );
         assert_eq!(
             call(&mut vm, "getPss", "(I)J", &[my_pid as u32]),
             Outcome::ReturnWide(-1)
@@ -8961,7 +12714,10 @@ fn process_host_natives() {
     .unwrap();
     let lines_h = vm.alloc_string(&lines_path.to_string_lossy());
     let req = vm.alloc_array("[Ljava/lang/String;", 4).unwrap();
-    for (i, f) in ["MemFree:", "Cached:", "VmRSS:", "NoSuch:"].iter().enumerate() {
+    for (i, f) in ["MemFree:", "Cached:", "VmRSS:", "NoSuch:"]
+        .iter()
+        .enumerate()
+    {
         let fh = vm.alloc_string(f);
         vm.array_set_at(req, i, fh as u64).unwrap();
     }
@@ -8970,27 +12726,49 @@ fn process_host_natives() {
         vm.array_set_at(out, i, 777).unwrap();
     }
     assert_eq!(
-        call(&mut vm, "readProcLines", "(Ljava/lang/String;[Ljava/lang/String;[J)V", &[lines_h, req, out]),
+        call(
+            &mut vm,
+            "readProcLines",
+            "(Ljava/lang/String;[Ljava/lang/String;[J)V",
+            &[lines_h, req, out]
+        ),
         Outcome::ReturnVoid
     );
-    let vals: Vec<i64> = (0..6).map(|i| vm.array_get_at(out, i).unwrap() as i64).collect();
+    let vals: Vec<i64> = (0..6)
+        .map(|i| vm.array_get_at(out, i).unwrap() as i64)
+        .collect();
     assert_eq!(vals, vec![4096, 2048, 123, 0, 777, 777]);
     // count > out length and a null element are the JNI errors;
     // a missing file just zero-fills the requested slots.
     let short = vm.alloc_array("[J", 2).unwrap();
     assert!(matches!(
-        vm.call_static_sig("Landroid/os/Process;", "readProcLines", "(Ljava/lang/String;[Ljava/lang/String;[J)V", &[lines_h, req, short]),
+        vm.call_static_sig(
+            "Landroid/os/Process;",
+            "readProcLines",
+            "(Ljava/lang/String;[Ljava/lang/String;[J)V",
+            &[lines_h, req, short]
+        ),
         Err(VmError::IllegalArgument(_))
     ));
     let req_null = vm.alloc_array("[Ljava/lang/String;", 2).unwrap();
     assert!(matches!(
-        vm.call_static_sig("Landroid/os/Process;", "readProcLines", "(Ljava/lang/String;[Ljava/lang/String;[J)V", &[lines_h, req_null, out]),
+        vm.call_static_sig(
+            "Landroid/os/Process;",
+            "readProcLines",
+            "(Ljava/lang/String;[Ljava/lang/String;[J)V",
+            &[lines_h, req_null, out]
+        ),
         Err(VmError::NullPointer { .. })
     ));
     let missing_h = vm.alloc_string(&dir.join("absent.txt").to_string_lossy());
     vm.array_set_at(out, 0, 555).unwrap();
     assert_eq!(
-        call(&mut vm, "readProcLines", "(Ljava/lang/String;[Ljava/lang/String;[J)V", &[missing_h, req, out]),
+        call(
+            &mut vm,
+            "readProcLines",
+            "(Ljava/lang/String;[Ljava/lang/String;[J)V",
+            &[missing_h, req, out]
+        ),
         Outcome::ReturnVoid
     );
     assert_eq!(vm.array_get_at(out, 0).unwrap(), 0);
@@ -9011,20 +12789,37 @@ fn process_host_natives() {
         other => panic!("getPids -> {other:?}"),
     };
     assert_eq!(vm.array_len(pids), Some(10));
-    let got: Vec<i32> = (0..10).map(|i| vm.array_get_at(pids, i).unwrap() as u32 as i32).collect();
+    let got: Vec<i32> = (0..10)
+        .map(|i| vm.array_get_at(pids, i).unwrap() as u32 as i32)
+        .collect();
     assert_eq!(got, vec![5, 7, 30, -1, -1, -1, -1, -1, -1, -1]);
-    let reused = match call(&mut vm, "getPids", "(Ljava/lang/String;[I)[I", &[dir_h, pids]) {
+    let reused = match call(
+        &mut vm,
+        "getPids",
+        "(Ljava/lang/String;[I)[I",
+        &[dir_h, pids],
+    ) {
         Outcome::ReturnObject(h) => h,
         other => panic!("getPids reuse -> {other:?}"),
     };
     assert_eq!(reused, pids);
     let absent_h = vm.alloc_string(&dir.join("no-such-dir").to_string_lossy());
     assert_eq!(
-        call(&mut vm, "getPids", "(Ljava/lang/String;[I)[I", &[absent_h, 0]),
+        call(
+            &mut vm,
+            "getPids",
+            "(Ljava/lang/String;[I)[I",
+            &[absent_h, 0]
+        ),
         Outcome::ReturnObject(0)
     );
     assert!(matches!(
-        vm.call_static_sig("Landroid/os/Process;", "getPids", "(Ljava/lang/String;[I)[I", &[0, 0]),
+        vm.call_static_sig(
+            "Landroid/os/Process;",
+            "getPids",
+            "(Ljava/lang/String;[I)[I",
+            &[0, 0]
+        ),
         Err(VmError::NullPointer { .. })
     ));
 
@@ -9035,9 +12830,14 @@ fn process_host_natives() {
     let stat_h = vm.alloc_string(&stat_path.to_string_lossy());
     // modes: LONG/' ', STRING|PARENS/' ', FLOAT/' ', LONG|COMBINE/'\n'
     let format = vm.alloc_array("[I", 4).unwrap();
-    for (i, m) in [0x2000u32 | 0x20, 0x1000 | 0x200 | 0x20, 0x4000 | 0x20, 0x2000 | 0x100 | 0x0a]
-        .iter()
-        .enumerate()
+    for (i, m) in [
+        0x2000u32 | 0x20,
+        0x1000 | 0x200 | 0x20,
+        0x4000 | 0x20,
+        0x2000 | 0x100 | 0x0a,
+    ]
+    .iter()
+    .enumerate()
     {
         vm.array_set_at(format, i, *m as u64).unwrap();
     }
@@ -9056,7 +12856,10 @@ fn process_host_natives() {
     assert_eq!(vm.array_get_at(out_l, 0).unwrap() as i32, 42);
     let s1 = vm.array_get_at(out_s, 1).unwrap() as u32;
     assert_eq!(vm.string_value(s1), Some("my app"));
-    assert_eq!(f32::from_bits(vm.array_get_at(out_f, 2).unwrap() as u32), 2.5);
+    assert_eq!(
+        f32::from_bits(vm.array_get_at(out_f, 2).unwrap() as u32),
+        2.5
+    );
     assert_eq!(vm.array_get_at(out_l, 3).unwrap() as i32, 77);
     // Missing file -> false; null format -> NPE.
     assert_eq!(
@@ -9081,6 +12884,7 @@ fn process_host_natives() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn android_character_bidi_and_mirror() {
     let (_dex, mut vm) = load();
@@ -9120,7 +12924,12 @@ fn android_character_bidi_and_mirror() {
     // A surrogate pair (U+10400 DESERET CAPITAL) stamps both slots.
     let src2 = chars_of(&mut vm, &[0xD801, 0xDC00, 0x61]);
     let dest2 = vm.alloc_array("[B", 3).unwrap();
-    call(&mut vm, "getDirectionalities", "([C[BI)V", &[src2, dest2, 3]);
+    call(
+        &mut vm,
+        "getDirectionalities",
+        "([C[BI)V",
+        &[src2, dest2, 3],
+    );
     let dirs2: Vec<i8> = (0..3)
         .map(|i| vm.array_get_at(dest2, i).unwrap() as u8 as i8)
         .collect();
@@ -9137,7 +12946,12 @@ fn android_character_bidi_and_mirror() {
         Err(VmError::ArrayIndexOutOfBounds { .. })
     ));
     assert!(matches!(
-        vm.call_static_sig("Landroid/text/AndroidCharacter;", "getDirectionalities", "([C[BI)V", &[0, dest, 1]),
+        vm.call_static_sig(
+            "Landroid/text/AndroidCharacter;",
+            "getDirectionalities",
+            "([C[BI)V",
+            &[0, dest, 1]
+        ),
         Err(VmError::NullPointer { .. })
     ));
 
@@ -9156,32 +12970,50 @@ fn android_character_bidi_and_mirror() {
         call(&mut vm, "mirror", "([CII)Z", &[text, 0, 4]),
         Outcome::ReturnInt(1)
     );
-    let after: Vec<u16> = (0..4).map(|i| vm.array_get_at(text, i).unwrap() as u16).collect();
+    let after: Vec<u16> = (0..4)
+        .map(|i| vm.array_get_at(text, i).unwrap() as u16)
+        .collect();
     assert_eq!(after, vec![0x61, 0x29, 0x62, 0x28]);
     assert_eq!(
         call(&mut vm, "mirror", "([CII)Z", &[text, 0, 1]),
         Outcome::ReturnInt(0)
     );
     assert!(matches!(
-        vm.call_static_sig("Landroid/text/AndroidCharacter;", "mirror", "([CII)Z", &[text, 0, 99]),
+        vm.call_static_sig(
+            "Landroid/text/AndroidCharacter;",
+            "mirror",
+            "([CII)Z",
+            &[text, 0, 99]
+        ),
         Err(VmError::ArrayIndexOutOfBounds { .. })
     ));
     assert!(matches!(
-        vm.call_static_sig("Landroid/text/AndroidCharacter;", "mirror", "([CII)Z", &[0, 0, 1]),
+        vm.call_static_sig(
+            "Landroid/text/AndroidCharacter;",
+            "mirror",
+            "([CII)Z",
+            &[0, 0, 1]
+        ),
         Err(VmError::NullPointer { .. })
     ));
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn debug_memory_and_heap() {
     let (_dex, mut vm) = load();
     let call = |vm: &mut Vm, name: &str, sig: &str, args: &[u32]| {
-        vm.call_static_sig("Landroid/os/Debug;", name, sig, args).unwrap()
+        vm.call_static_sig("Landroid/os/Debug;", name, sig, args)
+            .unwrap()
     };
 
     // Heap sizes come from mallinfo() on Linux; the JNI returns
     // -1 where HAVE_MALLOC_H is absent (this host).
-    for name in ["getNativeHeapSize", "getNativeHeapAllocatedSize", "getNativeHeapFreeSize"] {
+    for name in [
+        "getNativeHeapSize",
+        "getNativeHeapAllocatedSize",
+        "getNativeHeapFreeSize",
+    ] {
         match call(&mut vm, name, "()J", &[]) {
             Outcome::ReturnWide(v) => {
                 #[cfg(target_os = "linux")]
@@ -9206,7 +13038,12 @@ fn debug_memory_and_heap() {
     // without /proc/self/smaps they are the JNI's zeroed stats.
     let info = vm.alloc_object("Landroid/os/Debug$MemoryInfo;").unwrap();
     assert_eq!(
-        call(&mut vm, "getMemoryInfo", "(Landroid/os/Debug$MemoryInfo;)V", &[info]),
+        call(
+            &mut vm,
+            "getMemoryInfo",
+            "(Landroid/os/Debug$MemoryInfo;)V",
+            &[info]
+        ),
         Outcome::ReturnVoid
     );
     let field = |vm: &Vm, f: &str| named_field(vm, info, f) as i32;
@@ -9238,11 +13075,17 @@ fn debug_memory_and_heap() {
         }
     }
     assert!(matches!(
-        vm.call_static_sig("Landroid/os/Debug;", "getMemoryInfo", "(Landroid/os/Debug$MemoryInfo;)V", &[0]),
+        vm.call_static_sig(
+            "Landroid/os/Debug;",
+            "getMemoryInfo",
+            "(Landroid/os/Debug$MemoryInfo;)V",
+            &[0]
+        ),
         Err(VmError::NullPointer { .. })
     ));
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn visibility_natives() {
     fn farr(vm: &mut Vm, vals: &[f32]) -> u32 {
@@ -9274,23 +13117,39 @@ fn visibility_natives() {
 
     // computeBoundingSphere: box diagonal sphere over
     // (0,0,0),(2,0,0),(0,4,0),(2,4,6) -> center (1,2,3), r=sqrt(56)/2.
-    let positions = farr(&mut vm, &[0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 4.0, 0.0, 2.0, 4.0, 6.0]);
+    let positions = farr(
+        &mut vm,
+        &[0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 4.0, 0.0, 2.0, 4.0, 6.0],
+    );
     let sphere = farr(&mut vm, &[0.0; 4]);
     assert_eq!(
-        vm.call_static_sig(vis, "computeBoundingSphere", "([FII[FI)V", &[positions, 0, 4, sphere, 0])
-            .unwrap(),
+        vm.call_static_sig(
+            vis,
+            "computeBoundingSphere",
+            "([FII[FI)V",
+            &[positions, 0, 4, sphere, 0]
+        )
+        .unwrap(),
         Outcome::ReturnVoid
     );
     let expected_r = 56f32.sqrt() * 0.5f32;
     assert_eq!(
-        [fget(&vm, sphere, 0), fget(&vm, sphere, 1), fget(&vm, sphere, 2), fget(&vm, sphere, 3)],
+        [
+            fget(&vm, sphere, 0),
+            fget(&vm, sphere, 1),
+            fget(&vm, sphere, 2),
+            fget(&vm, sphere, 3)
+        ],
         [1.0, 2.0, 3.0, expected_r]
     );
 
     // Same with nonzero offsets into both arrays.
-    let positions_off = farr(&mut vm, &[
-        9.0, 9.0, 9.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 4.0, 0.0, 2.0, 4.0, 6.0,
-    ]);
+    let positions_off = farr(
+        &mut vm,
+        &[
+            9.0, 9.0, 9.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 4.0, 0.0, 2.0, 4.0, 6.0,
+        ],
+    );
     let sphere_off = farr(&mut vm, &[7.0, 7.0, 0.0, 0.0, 0.0, 0.0]);
     vm.call_static_sig(
         vis,
@@ -9300,26 +13159,63 @@ fn visibility_natives() {
     )
     .unwrap();
     assert_eq!(
-        [fget(&vm, sphere_off, 2), fget(&vm, sphere_off, 3), fget(&vm, sphere_off, 4), fget(&vm, sphere_off, 5)],
+        [
+            fget(&vm, sphere_off, 2),
+            fget(&vm, sphere_off, 3),
+            fget(&vm, sphere_off, 4),
+            fget(&vm, sphere_off, 5)
+        ],
         [1.0, 2.0, 3.0, expected_r]
     );
 
     // ArrayHelper::check failures, in C order.
     assert_eq!(
-        iae_msg(vm.call_static_sig(vis, "computeBoundingSphere", "([FII[FI)V", &[positions, 0, 0, sphere, 0]).unwrap_err()),
+        iae_msg(
+            vm.call_static_sig(
+                vis,
+                "computeBoundingSphere",
+                "([FII[FI)V",
+                &[positions, 0, 0, sphere, 0]
+            )
+            .unwrap_err()
+        ),
         "positionsCount < 1"
     );
     assert_eq!(
-        iae_msg(vm.call_static_sig(vis, "computeBoundingSphere", "([FII[FI)V", &[0, 0, 4, sphere, 0]).unwrap_err()),
+        iae_msg(
+            vm.call_static_sig(
+                vis,
+                "computeBoundingSphere",
+                "([FII[FI)V",
+                &[0, 0, 4, sphere, 0]
+            )
+            .unwrap_err()
+        ),
         "array == null"
     );
     assert_eq!(
-        iae_msg(vm.call_static_sig(vis, "computeBoundingSphere", "([FII[FI)V", &[positions, (-1i32) as u32, 4, sphere, 0]).unwrap_err()),
+        iae_msg(
+            vm.call_static_sig(
+                vis,
+                "computeBoundingSphere",
+                "([FII[FI)V",
+                &[positions, (-1i32) as u32, 4, sphere, 0]
+            )
+            .unwrap_err()
+        ),
         "offset < 0"
     );
     let short_sphere = farr(&mut vm, &[0.0; 3]);
     assert_eq!(
-        iae_msg(vm.call_static_sig(vis, "computeBoundingSphere", "([FII[FI)V", &[positions, 0, 4, short_sphere, 0]).unwrap_err()),
+        iae_msg(
+            vm.call_static_sig(
+                vis,
+                "computeBoundingSphere",
+                "([FII[FI)V",
+                &[positions, 0, 4, short_sphere, 0]
+            )
+            .unwrap_err()
+        ),
         "length - offset < n"
     );
 
@@ -9332,19 +13228,25 @@ fn visibility_natives() {
     mvp[11] = -1.0;
     mvp[14] = -20.0 / 9.0;
     let mvp_h = farr(&mut vm, &mvp);
-    let spheres = farr(&mut vm, &[
-        0.0, 0.0, -5.0, 1.0,
-        10.0, 0.0, -5.0, 1.0,
-        0.0, 0.0, 5.0, 1.0,
-        0.0, 0.0, -1.5, 1.0,
-    ]);
+    let spheres = farr(
+        &mut vm,
+        &[
+            0.0, 0.0, -5.0, 1.0, 10.0, 0.0, -5.0, 1.0, 0.0, 0.0, 5.0, 1.0, 0.0, 0.0, -1.5, 1.0,
+        ],
+    );
     let results = vm.alloc_array("[I", 4).unwrap();
     for i in 0..4 {
         vm.array_set_at(results, i, (-7i32) as u32 as u64).unwrap();
     }
     let sig = "([FI[FII[III)I";
     assert_eq!(
-        vm.call_static_sig(vis, "frustumCullSpheres", sig, &[mvp_h, 0, spheres, 0, 4, results, 0, 4]).unwrap(),
+        vm.call_static_sig(
+            vis,
+            "frustumCullSpheres",
+            sig,
+            &[mvp_h, 0, spheres, 0, 4, results, 0, 4]
+        )
+        .unwrap(),
         Outcome::ReturnInt(2)
     );
     assert_eq!(vm.array_get_at(results, 0).unwrap() as i32, 0);
@@ -9354,17 +13256,39 @@ fn visibility_natives() {
     let results1 = vm.alloc_array("[I", 1).unwrap();
     vm.array_set_at(results1, 0, (-7i32) as u32 as u64).unwrap();
     assert_eq!(
-        vm.call_static_sig(vis, "frustumCullSpheres", sig, &[mvp_h, 0, spheres, 0, 4, results1, 0, 1]).unwrap(),
+        vm.call_static_sig(
+            vis,
+            "frustumCullSpheres",
+            sig,
+            &[mvp_h, 0, spheres, 0, 4, results1, 0, 1]
+        )
+        .unwrap(),
         Outcome::ReturnInt(2)
     );
     assert_eq!(vm.array_get_at(results1, 0).unwrap() as i32, 0);
     let short_mvp = farr(&mut vm, &[0.0; 15]);
     assert_eq!(
-        iae_msg(vm.call_static_sig(vis, "frustumCullSpheres", sig, &[short_mvp, 0, spheres, 0, 4, results, 0, 4]).unwrap_err()),
+        iae_msg(
+            vm.call_static_sig(
+                vis,
+                "frustumCullSpheres",
+                sig,
+                &[short_mvp, 0, spheres, 0, 4, results, 0, 4]
+            )
+            .unwrap_err()
+        ),
         "length - offset < n"
     );
     assert_eq!(
-        iae_msg(vm.call_static_sig(vis, "frustumCullSpheres", sig, &[mvp_h, 0, 0, 0, 4, results, 0, 4]).unwrap_err()),
+        iae_msg(
+            vm.call_static_sig(
+                vis,
+                "frustumCullSpheres",
+                sig,
+                &[mvp_h, 0, 0, 0, 4, results, 0, 4]
+            )
+            .unwrap_err()
+        ),
         "array == null"
     );
 
@@ -9378,22 +13302,42 @@ fn visibility_natives() {
     let vt = |vm: &mut Vm, pos: &[f32], idx: &[u16], count: u32| {
         let pos_h = farr(vm, pos);
         let idx_h = carr(vm, idx);
-        vm.call_static_sig(vis, "visibilityTest", vt_sig, &[ws, 0, pos_h, 0, idx_h, 0, count])
-            .unwrap()
+        vm.call_static_sig(
+            vis,
+            "visibilityTest",
+            vt_sig,
+            &[ws, 0, pos_h, 0, idx_h, 0, count],
+        )
+        .unwrap()
     };
     // Fully inside -> IN (2).
     assert_eq!(
-        vt(&mut vm, &[0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.5, 0.0], &[0, 1, 2], 3),
+        vt(
+            &mut vm,
+            &[0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.5, 0.0],
+            &[0, 1, 2],
+            3
+        ),
         Outcome::ReturnInt(2)
     );
     // Entirely right of the frustum -> OUT (0).
     assert_eq!(
-        vt(&mut vm, &[2.0, 0.0, 0.0, 3.0, 0.0, 0.0, 2.0, 1.0, 0.0], &[0, 1, 2], 3),
+        vt(
+            &mut vm,
+            &[2.0, 0.0, 0.0, 3.0, 0.0, 0.0, 2.0, 1.0, 0.0],
+            &[0, 1, 2],
+            3
+        ),
         Outcome::ReturnInt(0)
     );
     // Straddling the left plane -> PARTIAL (1).
     assert_eq!(
-        vt(&mut vm, &[-2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0], &[0, 1, 2], 3),
+        vt(
+            &mut vm,
+            &[-2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            &[0, 1, 2],
+            3
+        ),
         Outcome::ReturnInt(1)
     );
     // First triangle out, second in -> IN.
@@ -9401,8 +13345,8 @@ fn visibility_natives() {
         vt(
             &mut vm,
             &[
-                2.0, 0.0, 0.0, 3.0, 0.0, 0.0, 2.0, 1.0, 0.0,
-                0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.5, 0.0,
+                2.0, 0.0, 0.0, 3.0, 0.0, 0.0, 2.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0,
+                0.5, 0.0,
             ],
             &[0, 1, 2, 3, 4, 5],
             6
@@ -9411,28 +13355,55 @@ fn visibility_natives() {
     );
     // Fewer than 3 indices -> OUT; index past the positions -> -1.
     assert_eq!(
-        vt(&mut vm, &[0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.5, 0.0], &[0, 1], 2),
+        vt(
+            &mut vm,
+            &[0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.5, 0.0],
+            &[0, 1],
+            2
+        ),
         Outcome::ReturnInt(0)
     );
     assert_eq!(
-        vt(&mut vm, &[0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.5, 0.0], &[0, 1, 4], 3),
+        vt(
+            &mut vm,
+            &[0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.5, 0.0],
+            &[0, 1, 4],
+            3
+        ),
         Outcome::ReturnInt(-1)
     );
     // Index count beyond the indices array -> IllegalArgument.
     let pos_h = farr(&mut vm, &[0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.5, 0.0]);
     let idx_short = carr(&mut vm, &[0, 1]);
     assert_eq!(
-        iae_msg(vm.call_static_sig(vis, "visibilityTest", vt_sig, &[ws, 0, pos_h, 0, idx_short, 0, 3]).unwrap_err()),
+        iae_msg(
+            vm.call_static_sig(
+                vis,
+                "visibilityTest",
+                vt_sig,
+                &[ws, 0, pos_h, 0, idx_short, 0, 3]
+            )
+            .unwrap_err()
+        ),
         "length < offset + indexCount"
     );
     let ws_short = farr(&mut vm, &[0.0; 15]);
     let idx_h = carr(&mut vm, &[0, 1, 2]);
     assert_eq!(
-        iae_msg(vm.call_static_sig(vis, "visibilityTest", vt_sig, &[ws_short, 0, pos_h, 0, idx_h, 0, 3]).unwrap_err()),
+        iae_msg(
+            vm.call_static_sig(
+                vis,
+                "visibilityTest",
+                vt_sig,
+                &[ws_short, 0, pos_h, 0, idx_h, 0, 3]
+            )
+            .unwrap_err()
+        ),
         "length - offset < n"
     );
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn string_block_pool() {
     fn w16(v: &mut Vec<u8>, x: u16) {
@@ -9545,18 +13516,29 @@ fn string_block_pool() {
     assert!(token > 0);
 
     let get_size = |vm: &mut Vm, t: i32| {
-        vm.call_static_sig(sb, "nativeGetSize", "(I)I", &[t as u32]).unwrap()
+        vm.call_static_sig(sb, "nativeGetSize", "(I)I", &[t as u32])
+            .unwrap()
     };
     assert_eq!(get_size(&mut vm, token), Outcome::ReturnInt(3));
     for (idx, want) in [(0u32, "hello"), (1, "b"), (2, "world")] {
         let out = vm
-            .call_static_sig(sb, "nativeGetString", "(II)Ljava/lang/String;", &[token as u32, idx])
+            .call_static_sig(
+                sb,
+                "nativeGetString",
+                "(II)Ljava/lang/String;",
+                &[token as u32, idx],
+            )
             .unwrap();
         assert_eq!(expect_string(&vm, out), want, "string {idx}");
     }
     for idx in [3u32, (-1i32) as u32] {
         assert!(matches!(
-            vm.call_static_sig(sb, "nativeGetString", "(II)Ljava/lang/String;", &[token as u32, idx]),
+            vm.call_static_sig(
+                sb,
+                "nativeGetString",
+                "(II)Ljava/lang/String;",
+                &[token as u32, idx]
+            ),
             Err(VmError::IndexOutOfBounds(_))
         ));
     }
@@ -9572,7 +13554,8 @@ fn string_block_pool() {
         .collect();
     assert_eq!(style, vec![1, 0, 5]);
     assert_eq!(
-        vm.call_static_sig(sb, "nativeGetStyle", "(II)[I", &[token as u32, 1]).unwrap(),
+        vm.call_static_sig(sb, "nativeGetStyle", "(II)[I", &[token as u32, 1])
+            .unwrap(),
         Outcome::ReturnObject(0)
     );
 
@@ -9580,7 +13563,12 @@ fn string_block_pool() {
     let index_of = |vm: &mut Vm, t: i32, s: &str| {
         let sh = vm.alloc_string(s);
         match vm
-            .call_static_sig(sb, "nativeIndexOfString", "(ILjava/lang/String;)I", &[t as u32, sh])
+            .call_static_sig(
+                sb,
+                "nativeIndexOfString",
+                "(ILjava/lang/String;)I",
+                &[t as u32, sh],
+            )
             .unwrap()
         {
             Outcome::ReturnInt(i) => i,
@@ -9591,7 +13579,12 @@ fn string_block_pool() {
     assert_eq!(index_of(&mut vm, token, "hello"), 0);
     assert_eq!(index_of(&mut vm, token, "missing"), -2);
     assert!(matches!(
-        vm.call_static_sig(sb, "nativeIndexOfString", "(ILjava/lang/String;)I", &[token as u32, 0]),
+        vm.call_static_sig(
+            sb,
+            "nativeIndexOfString",
+            "(ILjava/lang/String;)I",
+            &[token as u32, 0]
+        ),
         Err(VmError::NullPointer { .. })
     ));
 
@@ -9602,11 +13595,7 @@ fn string_block_pool() {
     assert_eq!(index_of(&mut vm, dup_token, "x"), 2);
 
     // Sorted pools binary-search.
-    let sorted_bytes = build_pool(
-        &[units("app"), units("apple"), units("banana")],
-        &[],
-        true,
-    );
+    let sorted_bytes = build_pool(&[units("app"), units("apple"), units("banana")], &[], true);
     let sorted_arr = barr(&mut vm, &sorted_bytes);
     let sorted_token = create(&mut vm, sorted_arr, 0, sorted_bytes.len() as u32);
     assert_eq!(index_of(&mut vm, sorted_token, "apple"), 1);
@@ -9620,7 +13609,12 @@ fn string_block_pool() {
     let long_arr = barr(&mut vm, &long_bytes);
     let long_token = create(&mut vm, long_arr, 0, long_bytes.len() as u32);
     let long_out = vm
-        .call_static_sig(sb, "nativeGetString", "(II)Ljava/lang/String;", &[long_token as u32, 0])
+        .call_static_sig(
+            sb,
+            "nativeGetString",
+            "(II)Ljava/lang/String;",
+            &[long_token as u32, 0],
+        )
         .unwrap();
     assert_eq!(expect_string(&vm, long_out).len(), 70_000);
 
@@ -9629,7 +13623,12 @@ fn string_block_pool() {
     let uni_arr = barr(&mut vm, &uni_bytes);
     let uni_token = create(&mut vm, uni_arr, 0, uni_bytes.len() as u32);
     let uni_out = vm
-        .call_static_sig(sb, "nativeGetString", "(II)Ljava/lang/String;", &[uni_token as u32, 0])
+        .call_static_sig(
+            sb,
+            "nativeGetString",
+            "(II)Ljava/lang/String;",
+            &[uni_token as u32, 0],
+        )
         .unwrap();
     assert_eq!(expect_string(&vm, uni_out), "héllo𐍈");
 
@@ -9647,7 +13646,12 @@ fn string_block_pool() {
     ));
     let plain_arr = barr(&mut vm, &pool_bytes);
     let plen = pool_bytes.len() as u32;
-    for (off, len) in [((-1i32) as u32, 1u32), (plen, 0), (0, (-1i32) as u32), (0, plen + 1)] {
+    for (off, len) in [
+        ((-1i32) as u32, 1u32),
+        (plen, 0),
+        (0, (-1i32) as u32),
+        (0, plen + 1),
+    ] {
         assert!(
             matches!(
                 vm.call_static_sig(sb, "nativeCreate", "([BII)I", &[plain_arr, off, len]),
@@ -9666,7 +13670,12 @@ fn string_block_pool() {
     bad_size[5] = 0xFF;
     let bad_arr = barr(&mut vm, &bad_size);
     assert!(matches!(
-        vm.call_static_sig(sb, "nativeCreate", "([BII)I", &[bad_arr, 0, bad_size.len() as u32]),
+        vm.call_static_sig(
+            sb,
+            "nativeCreate",
+            "([BII)I",
+            &[bad_arr, 0, bad_size.len() as u32]
+        ),
         Err(VmError::IllegalArgument(_))
     ));
     let mut bad_term = build_pool(&[units("abc")], &[], false);
@@ -9674,13 +13683,19 @@ fn string_block_pool() {
     bad_term[last] = 0x41;
     let bad_arr = barr(&mut vm, &bad_term);
     assert!(matches!(
-        vm.call_static_sig(sb, "nativeCreate", "([BII)I", &[bad_arr, 0, bad_term.len() as u32]),
+        vm.call_static_sig(
+            sb,
+            "nativeCreate",
+            "([BII)I",
+            &[bad_arr, 0, bad_term.len() as u32]
+        ),
         Err(VmError::IllegalArgument(_))
     ));
 
     // Destroy retires the token; zero/destroyed tokens read as NULL.
     assert_eq!(
-        vm.call_static_sig(sb, "nativeDestroy", "(I)V", &[token as u32]).unwrap(),
+        vm.call_static_sig(sb, "nativeDestroy", "(I)V", &[token as u32])
+            .unwrap(),
         Outcome::ReturnVoid
     );
     for call in [
@@ -9693,6 +13708,7 @@ fn string_block_pool() {
     }
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn glutils_tex_formats() {
     const UB: i32 = 0x1401;
@@ -9709,7 +13725,8 @@ fn glutils_tex_formats() {
     let (_dex, mut vm) = load();
     let gl = "Landroid/opengl/GLUtils;";
     assert_eq!(
-        vm.call_static_sig(gl, "nativeClassInit", "()V", &[]).unwrap(),
+        vm.call_static_sig(gl, "nativeClassInit", "()V", &[])
+            .unwrap(),
         Outcome::ReturnVoid
     );
 
@@ -9732,8 +13749,13 @@ fn glutils_tex_formats() {
     // Index8 has no Java Config constant; reach it through nativeCopy.
     let argb_token = named_field(&vm, argb, "mNativeBitmap");
     let index8 = expect_handle(
-        vm.call_static_sig("Landroid/graphics/Bitmap;", "nativeCopy", "(IIZ)Landroid/graphics/Bitmap;", &[argb_token, 3, 1])
-            .unwrap(),
+        vm.call_static_sig(
+            "Landroid/graphics/Bitmap;",
+            "nativeCopy",
+            "(IIZ)Landroid/graphics/Bitmap;",
+            &[argb_token, 3, 1],
+        )
+        .unwrap(),
     );
 
     let tex = |vm: &mut Vm, ifmt: i32, bmp: u32, ty: i32| -> i32 {
@@ -9802,11 +13824,17 @@ fn glutils_tex_formats() {
     // Null bitmap: the JNI dereferences mNativeBitmap through the
     // null object; here that is a catchable NullPointerException.
     assert!(matches!(
-        vm.call_static_sig(gl, "native_texImage2D", "(IIILandroid/graphics/Bitmap;II)I", &[0x0DE1, 0, RGBA as u32, 0, UB as u32, 0]),
+        vm.call_static_sig(
+            gl,
+            "native_texImage2D",
+            "(IIILandroid/graphics/Bitmap;II)I",
+            &[0x0DE1, 0, RGBA as u32, 0, UB as u32, 0]
+        ),
         Err(VmError::NullPointer { .. })
     ));
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn sqlite_debug_natives() {
     let (_dex, mut vm) = load();
@@ -9814,16 +13842,34 @@ fn sqlite_debug_natives() {
 
     // No SQLite database is ever open in the VM: pager stats are
     // zeroed and the sqlite heap reports empty on every branch.
-    let stats = vm.alloc_object("Landroid/database/sqlite/SQLiteDebug$PagerStats;").unwrap();
+    let stats = vm
+        .alloc_object("Landroid/database/sqlite/SQLiteDebug$PagerStats;")
+        .unwrap();
     assert_eq!(
-        vm.call_static_sig(sd, "getPagerStats", "(Landroid/database/sqlite/SQLiteDebug$PagerStats;)V", &[stats]).unwrap(),
+        vm.call_static_sig(
+            sd,
+            "getPagerStats",
+            "(Landroid/database/sqlite/SQLiteDebug$PagerStats;)V",
+            &[stats]
+        )
+        .unwrap(),
         Outcome::ReturnVoid
     );
-    for field in ["totalBytes", "referencedBytes", "databaseBytes", "numPagers"] {
+    for field in [
+        "totalBytes",
+        "referencedBytes",
+        "databaseBytes",
+        "numPagers",
+    ] {
         assert_eq!(named_field(&vm, stats, field), 0, "{field}");
     }
     assert!(matches!(
-        vm.call_static_sig(sd, "getPagerStats", "(Landroid/database/sqlite/SQLiteDebug$PagerStats;)V", &[0]),
+        vm.call_static_sig(
+            sd,
+            "getPagerStats",
+            "(Landroid/database/sqlite/SQLiteDebug$PagerStats;)V",
+            &[0]
+        ),
         Err(VmError::NullPointer { .. })
     ));
     for getter in ["getHeapSize", "getHeapAllocatedSize", "getHeapFreeSize"] {
@@ -9839,11 +13885,15 @@ fn sqlite_debug_natives() {
     // parser reports [0, 0]; null and short arrays are rejected.
     let pages = iarr(&mut vm, &[-1, -1, -1]);
     assert_eq!(
-        vm.call_static_sig(sd, "getHeapDirtyPages", "([I)V", &[pages]).unwrap(),
+        vm.call_static_sig(sd, "getHeapDirtyPages", "([I)V", &[pages])
+            .unwrap(),
         Outcome::ReturnVoid
     );
     assert_eq!(
-        [vm.array_get_at(pages, 0).unwrap() as u32 as i32, vm.array_get_at(pages, 1).unwrap() as u32 as i32],
+        [
+            vm.array_get_at(pages, 0).unwrap() as u32 as i32,
+            vm.array_get_at(pages, 1).unwrap() as u32 as i32
+        ],
         [0, 0]
     );
     assert!(matches!(
@@ -9858,6 +13908,7 @@ fn sqlite_debug_natives() {
 }
 
 #[cfg(unix)]
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn exec_subprocess_pty() {
     use std::io::Read;
@@ -9902,15 +13953,21 @@ fn exec_subprocess_pty() {
     let (fd_obj, pid) = run(&mut vm, "/bin/echo", Some("hello"), Some("exec"));
     assert!(pid > 0);
     assert_eq!(
-        vm.call_static_sig(ex, "setPtyWindowSize", "(Ljava/io/FileDescriptor;IIII)V", &[fd_obj, 24, 80, 640, 480])
-            .unwrap(),
+        vm.call_static_sig(
+            ex,
+            "setPtyWindowSize",
+            "(Ljava/io/FileDescriptor;IIII)V",
+            &[fd_obj, 24, 80, 640, 480]
+        )
+        .unwrap(),
         Outcome::ReturnVoid
     );
     // Drain before waitFor: some hosts discard unread pty output
     // once the slave side closes.
     assert!(drain(fd_obj, &vm).contains("hello exec"));
     assert_eq!(
-        vm.call_static_sig(ex, "waitFor", "(I)I", &[pid as u32]).unwrap(),
+        vm.call_static_sig(ex, "waitFor", "(I)I", &[pid as u32])
+            .unwrap(),
         Outcome::ReturnInt(0)
     );
 
@@ -9920,20 +13977,26 @@ fn exec_subprocess_pty() {
     assert!(pid > 0);
     let _ = drain(fd_obj, &vm);
     assert_eq!(
-        vm.call_static_sig(ex, "waitFor", "(I)I", &[pid as u32]).unwrap(),
+        vm.call_static_sig(ex, "waitFor", "(I)I", &[pid as u32])
+            .unwrap(),
         Outcome::ReturnInt(255)
     );
 
     // Plain exit-code propagation.
     let (fd_obj, pid) = run(&mut vm, "/usr/bin/true", None, None);
     assert!(pid > 0, "true pid={pid}");
-    assert!(named_field(&vm, fd_obj, "descriptor") != (-1i32) as u32, "true fd");
+    assert!(
+        named_field(&vm, fd_obj, "descriptor") != (-1i32) as u32,
+        "true fd"
+    );
     assert_eq!(
-        vm.call_static_sig(ex, "waitFor", "(I)I", &[pid as u32]).unwrap(),
+        vm.call_static_sig(ex, "waitFor", "(I)I", &[pid as u32])
+            .unwrap(),
         Outcome::ReturnInt(0)
     );
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn file_observer_natives() {
     let (_dex, mut vm) = load();
@@ -9954,17 +14017,28 @@ fn file_observer_natives() {
     // stopWatching is a silent no-op.
     let path_h = vm.alloc_string("/tmp");
     assert_eq!(
-        vm.call_instance(thread, "startWatching", "(ILjava/lang/String;I)I", &[thread, (-1i32) as u32, path_h, 0xFFF])
-            .unwrap(),
+        vm.call_instance(
+            thread,
+            "startWatching",
+            "(ILjava/lang/String;I)I",
+            &[thread, (-1i32) as u32, path_h, 0xFFF]
+        )
+        .unwrap(),
         Outcome::ReturnInt(-1)
     );
     assert_eq!(
-        vm.call_instance(thread, "observe", "(I)V", &[thread, (-1i32) as u32]).unwrap(),
+        vm.call_instance(thread, "observe", "(I)V", &[thread, (-1i32) as u32])
+            .unwrap(),
         Outcome::ReturnVoid
     );
     assert_eq!(
-        vm.call_instance(thread, "stopWatching", "(II)V", &[thread, (-1i32) as u32, 1])
-            .unwrap(),
+        vm.call_instance(
+            thread,
+            "stopWatching",
+            "(II)V",
+            &[thread, (-1i32) as u32, 1]
+        )
+        .unwrap(),
         Outcome::ReturnVoid
     );
 
@@ -9972,7 +14046,12 @@ fn file_observer_natives() {
     {
         use std::os::unix::io::FromRawFd;
         let wd = vm
-            .call_instance(thread, "startWatching", "(ILjava/lang/String;I)I", &[thread, fd as u32, path_h, 0xFFF])
+            .call_instance(
+                thread,
+                "startWatching",
+                "(ILjava/lang/String;I)I",
+                &[thread, fd as u32, path_h, 0xFFF],
+            )
             .unwrap();
         let wd = match wd {
             Outcome::ReturnInt(i) => i,
@@ -9980,14 +14059,18 @@ fn file_observer_natives() {
         };
         assert!(wd >= 0, "watch descriptor");
         assert_eq!(
-            vm.call_instance(thread, "stopWatching", "(II)V", &[thread, fd as u32, wd as u32])
-                .unwrap(),
+            vm.call_instance(
+                thread,
+                "stopWatching",
+                "(II)V",
+                &[thread, fd as u32, wd as u32]
+            )
+            .unwrap(),
             Outcome::ReturnVoid
         );
         drop(unsafe { std::fs::File::from_raw_fd(fd) });
     }
 }
-
 
 fn type_idx_st(dex: &DexFile, desc: &str) -> u16 {
     dex.types
@@ -9997,23 +14080,34 @@ fn type_idx_st(dex: &DexFile, desc: &str) -> u16 {
 }
 
 fn ste_string(vm: &mut Vm, elem: u32, getter: &str) -> String {
-    let out = vm.call_instance(elem, getter, "()Ljava/lang/String;", &[elem]).unwrap();
+    let out = vm
+        .call_instance(elem, getter, "()Ljava/lang/String;", &[elem])
+        .unwrap();
     expect_string(vm, out)
 }
 
 fn ste_line(vm: &mut Vm, elem: u32) -> i32 {
-    match vm.call_instance(elem, "getLineNumber", "()I", &[elem]).unwrap() {
+    match vm
+        .call_instance(elem, "getLineNumber", "()I", &[elem])
+        .unwrap()
+    {
         Outcome::ReturnInt(n) => n,
         other => panic!("getLineNumber: {other:?}"),
     }
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn stack_trace_from_crafted_calls() {
     let (dex, mut vm) = load();
     let rex_type = type_idx_st(&dex, "Ljava/lang/RuntimeException;");
     let rex_init = method_idx(&dex, "Ljava/lang/RuntimeException;", "<init>", "()V");
-    let tostring_idx = method_idx(&dex, "Landroid/graphics/Rect;", "toString", "()Ljava/lang/String;");
+    let tostring_idx = method_idx(
+        &dex,
+        "Landroid/graphics/Rect;",
+        "toString",
+        "()Ljava/lang/String;",
+    );
 
     // Rect.toString: new RuntimeException, <init>, return it.
     let mut inner = vec![0x0022, rex_type];
@@ -10031,7 +14125,12 @@ fn stack_trace_from_crafted_calls() {
         line_table: vec![(0, 42)],
         debug_file: None,
     };
-    assert!(vm.register_code("Landroid/graphics/Rect;", "toString", "()Ljava/lang/String;", inner_code));
+    assert!(vm.register_code(
+        "Landroid/graphics/Rect;",
+        "toString",
+        "()Ljava/lang/String;",
+        inner_code
+    ));
 
     // Rect.equals: invoke-static Rect.toString, return the result.
     let mut outer = invoke35(0x71, tostring_idx, &[0]);
@@ -10048,10 +14147,20 @@ fn stack_trace_from_crafted_calls() {
         line_table: vec![(0, 7)],
         debug_file: None,
     };
-    assert!(vm.register_code("Landroid/graphics/Rect;", "equals", "(Ljava/lang/Object;)Z", outer_code));
+    assert!(vm.register_code(
+        "Landroid/graphics/Rect;",
+        "equals",
+        "(Ljava/lang/Object;)Z",
+        outer_code
+    ));
 
     let outcome = vm
-        .call_static_sig("Landroid/graphics/Rect;", "equals", "(Ljava/lang/Object;)Z", &[0])
+        .call_static_sig(
+            "Landroid/graphics/Rect;",
+            "equals",
+            "(Ljava/lang/Object;)Z",
+            &[0],
+        )
         .unwrap();
     let exc = match outcome {
         Outcome::ReturnObject(h) => h,
@@ -10060,7 +14169,12 @@ fn stack_trace_from_crafted_calls() {
     assert_eq!(vm.object_class(exc), Some("Ljava/lang/RuntimeException;"));
 
     let trace = vm
-        .call_instance(exc, "getStackTrace", "()[Ljava/lang/StackTraceElement;", &[exc])
+        .call_instance(
+            exc,
+            "getStackTrace",
+            "()[Ljava/lang/StackTraceElement;",
+            &[exc],
+        )
         .unwrap();
     let trace_h = match trace {
         Outcome::ReturnObject(h) => h,
@@ -10069,21 +14183,35 @@ fn stack_trace_from_crafted_calls() {
     assert_eq!(vm.array_len(trace_h), Some(2));
     let e0 = vm.array_get_at(trace_h, 0).unwrap() as u32;
     let e1 = vm.array_get_at(trace_h, 1).unwrap() as u32;
-    assert_eq!(ste_string(&mut vm, e0, "getClassName"), "android.graphics.Rect");
+    assert_eq!(
+        ste_string(&mut vm, e0, "getClassName"),
+        "android.graphics.Rect"
+    );
     assert_eq!(ste_string(&mut vm, e0, "getMethodName"), "toString");
     assert_eq!(ste_string(&mut vm, e0, "getFileName"), "Rect.java");
     assert_eq!(ste_line(&mut vm, e0), 42);
-    assert_eq!(ste_string(&mut vm, e1, "getClassName"), "android.graphics.Rect");
+    assert_eq!(
+        ste_string(&mut vm, e1, "getClassName"),
+        "android.graphics.Rect"
+    );
     assert_eq!(ste_string(&mut vm, e1, "getMethodName"), "equals");
     assert_eq!(ste_line(&mut vm, e1), 7);
 
-    vm.call_instance(exc, "printStackTrace", "()V", &[exc]).unwrap();
+    vm.call_instance(exc, "printStackTrace", "()V", &[exc])
+        .unwrap();
     let out = vm.output().to_string();
     assert!(out.contains("java.lang.RuntimeException"), "{out:?}");
-    assert!(out.contains("\tat android.graphics.Rect.toString(Rect.java:42)"), "{out:?}");
-    assert!(out.contains("\tat android.graphics.Rect.equals(Rect.java:7)"), "{out:?}");
+    assert!(
+        out.contains("\tat android.graphics.Rect.toString(Rect.java:42)"),
+        "{out:?}"
+    );
+    assert!(
+        out.contains("\tat android.graphics.Rect.equals(Rect.java:7)"),
+        "{out:?}"
+    );
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn stack_trace_host_created_and_cause_chain() {
     let (_dex, mut vm) = load();
@@ -10092,7 +14220,12 @@ fn stack_trace_host_created_and_cause_chain() {
     let exc = vm.alloc_object("Ljava/lang/RuntimeException;").unwrap();
     vm.call_instance(exc, "<init>", "()V", &[exc]).unwrap();
     let trace = vm
-        .call_instance(exc, "getStackTrace", "()[Ljava/lang/StackTraceElement;", &[exc])
+        .call_instance(
+            exc,
+            "getStackTrace",
+            "()[Ljava/lang/StackTraceElement;",
+            &[exc],
+        )
         .unwrap();
     let trace_h = match trace {
         Outcome::ReturnObject(h) => h,
@@ -10101,7 +14234,9 @@ fn stack_trace_host_created_and_cause_chain() {
     assert_eq!(vm.array_len(trace_h), Some(0));
 
     // Cause chain: outer (String, Throwable) printed with "Caused by:".
-    let inner = vm.alloc_object("Ljava/lang/IllegalStateException;").unwrap();
+    let inner = vm
+        .alloc_object("Ljava/lang/IllegalStateException;")
+        .unwrap();
     let boom = vm.alloc_string("boom");
     vm.call_instance(inner, "<init>", "(Ljava/lang/String;)V", &[inner, boom])
         .unwrap();
@@ -10120,16 +14255,25 @@ fn stack_trace_host_created_and_cause_chain() {
         Outcome::ReturnObject(inner)
     );
     let before = vm.output().len();
-    vm.call_instance(outer, "printStackTrace", "()V", &[outer]).unwrap();
+    vm.call_instance(outer, "printStackTrace", "()V", &[outer])
+        .unwrap();
     let out = &vm.output()[before..];
     assert!(out.contains("java.lang.RuntimeException: wrap"), "{out:?}");
-    assert!(out.contains("Caused by: java.lang.IllegalStateException: boom"), "{out:?}");
+    assert!(
+        out.contains("Caused by: java.lang.IllegalStateException: boom"),
+        "{out:?}"
+    );
 
     // fillInStackTrace recaptures (still no dex frames from host).
     vm.call_instance(exc, "fillInStackTrace", "()Ljava/lang/Throwable;", &[exc])
         .unwrap();
     let trace = vm
-        .call_instance(exc, "getStackTrace", "()[Ljava/lang/StackTraceElement;", &[exc])
+        .call_instance(
+            exc,
+            "getStackTrace",
+            "()[Ljava/lang/StackTraceElement;",
+            &[exc],
+        )
         .unwrap();
     let trace_h = match trace {
         Outcome::ReturnObject(h) => h,
@@ -10138,26 +14282,45 @@ fn stack_trace_host_created_and_cause_chain() {
     assert_eq!(vm.array_len(trace_h), Some(0));
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn system_gc_runs_and_vm_still_works() {
     let (_dex, mut vm) = load();
 
     // Force GC via System.gc() — should not crash.
-    vm.call_static_sig("Ljava/lang/System;", "gc", "()V", &[]).unwrap();
+    vm.call_static_sig("Ljava/lang/System;", "gc", "()V", &[])
+        .unwrap();
 
     // The VM should still work after GC: allocate and use a fresh object.
     let s = vm.alloc_object("Ljava/lang/StringBuilder;").unwrap();
     vm.call_instance(s, "<init>", "()V", &[s]).unwrap();
     let hello_h = vm.alloc_string("hello");
-    vm.call_instance(s, "append", "(Ljava/lang/String;)Ljava/lang/StringBuilder;", &[s, hello_h]).unwrap();
-    let out = vm.call_instance(s, "toString", "()Ljava/lang/String;", &[s]).unwrap();
-    assert_eq!(vm.string_value(match out { Outcome::ReturnObject(h)=>h, _=>panic!() }), Some("hello"));
+    vm.call_instance(
+        s,
+        "append",
+        "(Ljava/lang/String;)Ljava/lang/StringBuilder;",
+        &[s, hello_h],
+    )
+    .unwrap();
+    let out = vm
+        .call_instance(s, "toString", "()Ljava/lang/String;", &[s])
+        .unwrap();
+    assert_eq!(
+        vm.string_value(match out {
+            Outcome::ReturnObject(h) => h,
+            _ => panic!(),
+        }),
+        Some("hello")
+    );
 
     // Repeated GC is safe.
-    vm.call_static_sig("Ljava/lang/System;", "gc", "()V", &[]).unwrap();
-    vm.call_static_sig("Ljava/lang/System;", "gc", "()V", &[]).unwrap();
+    vm.call_static_sig("Ljava/lang/System;", "gc", "()V", &[])
+        .unwrap();
+    vm.call_static_sig("Ljava/lang/System;", "gc", "()V", &[])
+        .unwrap();
 }
 
+#[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn system_gc_collects_unreachable_objects() {
     let (_dex, mut vm) = load();
@@ -10170,13 +14333,28 @@ fn system_gc_collects_unreachable_objects() {
     }
 
     // GC should not crash and the VM should still work.
-    vm.call_static_sig("Ljava/lang/System;", "gc", "()V", &[]).unwrap();
+    vm.call_static_sig("Ljava/lang/System;", "gc", "()V", &[])
+        .unwrap();
 
     // A new object allocated after GC works fine.
     let s = vm.alloc_object("Ljava/lang/StringBuilder;").unwrap();
     vm.call_instance(s, "<init>", "()V", &[s]).unwrap();
     let after_h = vm.alloc_string("after-gc");
-    vm.call_instance(s, "append", "(Ljava/lang/String;)Ljava/lang/StringBuilder;", &[s, after_h]).unwrap();
-    let out = vm.call_instance(s, "toString", "()Ljava/lang/String;", &[s]).unwrap();
-    assert_eq!(vm.string_value(match out { Outcome::ReturnObject(h)=>h, _=>panic!() }), Some("after-gc"));
+    vm.call_instance(
+        s,
+        "append",
+        "(Ljava/lang/String;)Ljava/lang/StringBuilder;",
+        &[s, after_h],
+    )
+    .unwrap();
+    let out = vm
+        .call_instance(s, "toString", "()Ljava/lang/String;", &[s])
+        .unwrap();
+    assert_eq!(
+        vm.string_value(match out {
+            Outcome::ReturnObject(h) => h,
+            _ => panic!(),
+        }),
+        Some("after-gc")
+    );
 }
