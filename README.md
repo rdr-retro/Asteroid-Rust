@@ -52,7 +52,10 @@ component by component in dependency order.
   `armv5te-unknown-linux-gnueabi` Rust targets are installed (rust-std
   components) and the workspace compiles for both — verified
   `cargo build --workspace --target armv7-linux-androideabi` and
-  `--target armv5te-unknown-linux-gnueabi`. Remaining: a C cross-compiler for
+  `--target armv5te-unknown-linux-gnueabi` (libraries; the `android2-init`
+  CLI binary in `crates/init/cli` is built for the host and its e2e tests
+  run via `cargo test --manifest-path crates/init/cli/Cargo.toml`).
+  Remaining: a C cross-compiler for
   linking (only binutils installed) and a bootable ramdisk/rootfs.
 - Userland built as `armv7-linux-androideabi` (Bionic) or static musl
   for the standalone Rust services, packaged in a ramdisk/system image
@@ -746,6 +749,7 @@ referents collectable),
   `al_elems_mut`, following the same pattern as LinkedList.
   (`cargo test -p android2-vm --test arraydeque`: 5 integration tests.)
 - [x] `java.io.File`: `exists`/`isFile`/`isDirectory`/`canRead`/`canWrite`/`canExecute`/`length`/`lastModified`/`delete`/`mkdir`/`mkdirs`/`list`/`listFiles`/`renameTo`/`getCanonicalPath`/`deleteOnExit`/`setWritable`/`setReadable`/`setExecutable`/`getFreeSpace`/`getTotalSpace`/`getUsableSpace`/`createNewFile`/`setLastModified`/`isHidden`/`setReadOnly`/`isAbsolute`/`compareTo`/`hashCode`/`equals`/`getPath`/`getName`/`getParent`/`getParentFile`/`getAbsolutePath`/`toString` plus static `listRoots()` returning `["/"].
+- [x] `android2-init` CLI (`crates/init/cli`, standalone crate): `--rc`/`--root`/`--timeout` runner that executes the `boot` action, spawns services, waits for them and reports exit status; host e2e tests (2) cover a real service child and a missing `boot` trigger. It is not a workspace member because linking an ARM binary still needs the cross C toolchain.
 - [x] `android2-framework` (Phase 6): the 18 SystemServer services (`ActivityManagerService`, `PackageManagerService`, `WindowManagerService`, `PowerManagerService`, `TelephonyManagerService`, `LocationManagerService`, `AlarmManagerService`, `BluetoothManagerService`, `SensorService`, `VibratorService`, `StatusBarService`, `InputManagerService`, `DropBoxManagerService`, `CommonTimeManagementService`, `MountService`, `NetworkManagementService`, `UsbService`, `CameraService`), all stateful (`&mut self` Binder handlers) and registered by `SystemServer` — 20 tests.
 - [~] VM phase 3 rest: GC, more libcore natives, verified invocation
   (super/interface dispatch). **Per-thread VM state**: `ThreadContext`
