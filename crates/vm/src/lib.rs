@@ -643,6 +643,13 @@ impl Vm {
             .unwrap_or_else(|| self.statics.get(&key).copied().unwrap_or(0) as u64)
     }
 
+    pub fn set_static(&mut self, class: &str, name: &str, field_type: &str, handle: u32) {
+        self.statics.insert(
+            (class.to_string(), name.to_string(), field_type.to_string()),
+            handle,
+        );
+    }
+
     pub fn alloc_object(&mut self, class: &str) -> Result<u32, VmError> {
         if !self.classes.contains_key(class) {
             return Err(VmError::UnknownClass(class.to_string()));
