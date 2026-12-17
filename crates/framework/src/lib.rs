@@ -69,6 +69,13 @@ mod sensor {
     pub const UNREGISTER_LISTENER: u32 = 3;
 }
 
+/// Transaction codes understood by the VibratorService.
+mod vibrator {
+    pub const VIBRATE: u32 = 1;
+    pub const CANCEL: u32 = 2;
+    pub const HAS_VIBRATOR: u32 = 3;
+}
+
 /// The Android ActivityManagerService, a Binder-bound service that tracks
 /// running services and activities.
 #[derive(Debug, Default)]
@@ -456,6 +463,46 @@ impl Binder for SensorService {
     }
 }
 
+/// The Android VibratorService, a Binder-bound service that controls
+/// the device vibrator.
+#[derive(Debug, Default)]
+pub struct VibratorService {}
+
+impl VibratorService {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register_with(self, sm: &mut ServiceManager) -> u32 {
+        sm.add_service("vibrator", Box::new(self))
+    }
+}
+
+impl Binder for VibratorService {
+    fn on_transact(
+        &self,
+        code: u32,
+        data: &[u8],
+        reply: &mut Vec<u8>,
+    ) -> Result<(), BinderError> {
+        match code {
+            vibrator::VIBRATE => {
+                let _ = data;
+                reply.extend_from_slice(b"OK");
+            }
+            vibrator::CANCEL => {
+                let _ = data;
+                reply.extend_from_slice(b"OK");
+            }
+            vibrator::HAS_VIBRATOR => {
+                reply.extend_from_slice(b"1");
+            }
+            _ => return Err(BinderError::TransactionFailed("unknown code".to_string())),
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -725,6 +772,39 @@ mod tests {
             .transact(handle, sensor::UNREGISTER_LISTENER, &[], &mut reply)
             .unwrap();
         assert_eq!(reply, b"OK");
+
+        let mut reply = Vec::new();
+        assert_eq!(
+            sm.driver().transact(handle, 999, &[], &mut reply),
+            Err(BinderError::TransactionFailed("unknown code".to_string()))
+        );
+    }
+
+    #[test]
+    fn vibrator_registers_and_replies() {
+        let mut sm = ServiceManager::new();
+        let vibrator = VibratorService::new();
+        let handle = vibrator.register_with(&mut sm);
+        assert!(sm.check_service("vibrator").is_some());
+        assert_eq!(handle, sm.check_service("vibrator").unwrap());
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, vibrator::VIBRATE, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"OK");
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, vibrator::CANCEL, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"OK");
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, vibrator::HAS_VIBRATOR, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"1");
 
         let mut reply = Vec::new();
         assert_eq!(
