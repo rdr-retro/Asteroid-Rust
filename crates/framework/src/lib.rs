@@ -1069,6 +1069,39 @@ mod tests {
     }
 
     #[test]
+    fn system_server_alarm_pending_roundtrip() {
+        let mut server = SystemServer::new();
+        server.register_all_services();
+        let handle = server.check_service("alarm").expect("alarm registered");
+
+        let mut reply = Vec::new();
+        server
+            .driver()
+            .transact(handle, alarm::SET, &1u32.to_le_bytes(), &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"OK");
+
+        let mut reply = Vec::new();
+        server
+            .driver()
+            .transact(handle, alarm::GET_PENDING, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, 1u32.to_le_bytes());
+
+        let mut reply = Vec::new();
+        server
+            .driver()
+            .transact(handle, alarm::CANCEL, &1u32.to_le_bytes(), &mut reply)
+            .unwrap();
+        let mut reply = Vec::new();
+        server
+            .driver()
+            .transact(handle, alarm::GET_PENDING, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, 0u32.to_le_bytes());
+    }
+
+    #[test]
     fn ams_registers_and_replies() {
         let mut sm = ServiceManager::new();
         let ams = ActivityManagerService::new();
