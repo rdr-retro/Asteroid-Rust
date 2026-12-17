@@ -248,7 +248,10 @@ collects unreachable objects and clears weak references),
   `java.lang.Character` boxing plus classification/conversion statics
    (including `highSurrogate`/`lowSurrogate`/`isSurrogate`/
    `isSurrogatePair`/`isHighSurrogate`/`isLowSurrogate`/
-   `isSupplementaryCodePoint`)
+   `isSupplementaryCodePoint`, and `codePointAt`/`codePointBefore`/
+    `codePointCount`/`offsetByCodePoints` for `char[]` with surrogate-pair
+    handling and bounds checks; 4 tests in
+    `crates/vm/tests/character_codepoint_array.rs`)
   with pre-populated constants, host-backed `java.io.File`
   (path queries, `mkdir`/`mkdirs`/`delete`, sorted `list()`),
   `String.split` backed by a Rust mini-regex engine (Pike VM:

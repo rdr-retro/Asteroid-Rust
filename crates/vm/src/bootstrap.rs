@@ -385,6 +385,12 @@ impl Vm {
                 native_method("isHighSurrogate", "(C)Z", NativeFn::CharacterFn),
                 native_method("isLowSurrogate", "(C)Z", NativeFn::CharacterFn),
                 native_method("isSupplementaryCodePoint", "(I)Z", NativeFn::CharacterFn),
+                native_method("codePointAt", "([CI)I", NativeFn::CharacterFn),
+                native_method("codePointAt", "([CII)I", NativeFn::CharacterFn),
+                native_method("codePointBefore", "([CI)I", NativeFn::CharacterFn),
+                native_method("codePointBefore", "([CII)I", NativeFn::CharacterFn),
+                native_method("codePointCount", "([CII)I", NativeFn::CharacterFn),
+                native_method("offsetByCodePoints", "([CII)I", NativeFn::CharacterFn),
                 native_method("getType", "(C)I", NativeFn::CharacterFn),
             ],
         });

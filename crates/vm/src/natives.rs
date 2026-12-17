@@ -14653,6 +14653,32 @@ impl Vm {
         fn as_char(v: u32) -> char {
             char::from_u32(v).unwrap_or('\0')
         }
+        let read_units = |handle: u32| -> Result<Vec<u32>, VmError> {
+            Ok(self
+                .array_elems_snapshot(handle, pc)?
+                .into_iter()
+                .map(|v| v as u32)
+                .collect())
+        };
+        let oob = |index: usize, len: usize| VmError::ArrayIndexOutOfBounds {
+            index: index as i32,
+            len,
+            pc,
+        };
+        fn cp_at(units: &[u32], index: usize, end: usize) -> Option<u32> {
+            if index >= end {
+                return None;
+            }
+            let c = *units.get(index)?;
+            if (0xD800..=0xDBFF).contains(&c)
+                && index + 1 < end
+                && (0xDC00..=0xDFFF).contains(&units[index + 1])
+            {
+                Some(0x10000 + ((c - 0xD800) << 10) + (units[index + 1] - 0xDC00))
+            } else {
+                Some(c)
+            }
+        }
         match (name, sig) {
             ("charValue", "()C") => {
                 let v = self.boxed_char_value(args.first().copied().unwrap_or(0), pc)?;
@@ -14805,6 +14831,125 @@ impl Vm {
             ("isSupplementaryCodePoint", "(I)Z") => {
                 let cp = args.first().copied().unwrap_or(0);
                 Ok(Outcome::ReturnInt((0x10000..=0x10FFFF).contains(&cp) as i32))
+            }
+            ("codePointAt", "([CI)I") => {
+                let units = read_units(args.first().copied().unwrap_or(0))?;
+                let index = args[1] as usize;
+                match cp_at(&units, index, units.len()) {
+                    Some(cp) => Ok(Outcome::ReturnInt(cp as i32)),
+                    None => Err(oob(index, units.len())),
+                }
+            }
+            ("codePointAt", "([CII)I") => {
+                let units = read_units(args.first().copied().unwrap_or(0))?;
+                let index = args[1] as usize;
+                let end = args[2] as usize;
+                if index > end || end > units.len() {
+                    return Err(oob(index, units.len()));
+                }
+                match cp_at(&units, index, end) {
+                    Some(cp) => Ok(Outcome::ReturnInt(cp as i32)),
+                    None => Err(oob(index, units.len())),
+                }
+            }
+            ("codePointBefore", "([CI)I") => {
+                let units = read_units(args.first().copied().unwrap_or(0))?;
+                let index = args[1] as usize;
+                if index == 0 || index > units.len() {
+                    return Err(oob(index, units.len()));
+                }
+                let i = index - 1;
+                let mut cp = units[i];
+                if (0xDC00..=0xDFFF).contains(&cp)
+                    && i > 0
+                    && (0xD800..=0xDBFF).contains(&units[i - 1])
+                {
+                    cp = 0x10000 + ((units[i - 1] - 0xD800) << 10) + (cp - 0xDC00);
+                }
+                Ok(Outcome::ReturnInt(cp as i32))
+            }
+            ("codePointBefore", "([CII)I") => {
+                let units = read_units(args.first().copied().unwrap_or(0))?;
+                let index = args[1] as usize;
+                let start = args[2] as usize;
+                if start > index || index > units.len() || index == 0 {
+                    return Err(oob(index, units.len()));
+                }
+                let i = index - 1;
+                let mut cp = units[i];
+                if (0xDC00..=0xDFFF).contains(&cp)
+                    && i > 0
+                    && i > start
+                    && (0xD800..=0xDBFF).contains(&units[i - 1])
+                {
+                    cp = 0x10000 + ((units[i - 1] - 0xD800) << 10) + (cp - 0xDC00);
+                }
+                Ok(Outcome::ReturnInt(cp as i32))
+            }
+            ("codePointCount", "([CII)I") => {
+                let units = read_units(args.first().copied().unwrap_or(0))?;
+                let offset = args[1] as usize;
+                let count = args[2] as usize;
+                let end = match offset.checked_add(count) {
+                    Some(e) if e <= units.len() => e,
+                    _ => return Err(oob(offset, units.len())),
+                };
+                let mut i = offset;
+                let mut n = 0usize;
+                while i < end {
+                    if (0xD800..=0xDBFF).contains(&units[i])
+                        && i + 1 < end
+                        && (0xDC00..=0xDFFF).contains(&units[i + 1])
+                    {
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                    n += 1;
+                }
+                Ok(Outcome::ReturnInt(n as i32))
+            }
+            ("offsetByCodePoints", "([CII)I") => {
+                let units = read_units(args.first().copied().unwrap_or(0))?;
+                let index = args[1] as usize;
+                let offset = args[2] as i32;
+                if index > units.len() {
+                    return Err(oob(index, units.len()));
+                }
+                let mut i = index;
+                let mut remaining = offset;
+                if remaining >= 0 {
+                    while remaining > 0 {
+                        if i >= units.len() {
+                            return Err(oob(i, units.len()));
+                        }
+                        if (0xD800..=0xDBFF).contains(&units[i])
+                            && i + 1 < units.len()
+                            && (0xDC00..=0xDFFF).contains(&units[i + 1])
+                        {
+                            i += 2;
+                        } else {
+                            i += 1;
+                        }
+                        remaining -= 1;
+                    }
+                } else {
+                    while remaining < 0 {
+                        if i == 0 {
+                            return Err(oob(i, units.len()));
+                        }
+                        if (0xDC00..=0xDFFF).contains(&units[i - 1])
+                            && i >= 2
+                            && (0xD800..=0xDBFF).contains(&units[i - 2])
+                        {
+                            i -= 2;
+                        } else {
+                            i -= 1;
+                        }
+                        remaining += 1;
+                    }
+                }
+                Ok(Outcome::ReturnInt(i as i32))
             }
             ("getType", "(C)I") => {
                 let c = as_char(args.first().copied().unwrap_or(0));
