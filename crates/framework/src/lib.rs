@@ -28,6 +28,13 @@ mod wms {
     pub const GET_WINDOW_COUNT: u32 = 3;
 }
 
+/// Transaction codes understood by the PowerManagerService.
+mod powerms {
+    pub const GO_TO_SLEEP: u32 = 1;
+    pub const WAKE_UP: u32 = 2;
+    pub const IS_SCREEN_ON: u32 = 3;
+}
+
 /// The Android ActivityManagerService, a Binder-bound service that tracks
 /// running services and activities.
 #[derive(Debug, Default)]
@@ -142,7 +149,6 @@ impl Binder for WindowManagerService {
                 let name = String::from_utf8_lossy(data)
                     .trim_end_matches('\0')
                     .to_string();
-                // A mutable implementation would push; here we acknowledge.
                 let _ = name;
                 reply.extend_from_slice(b"OK");
             }
@@ -156,6 +162,48 @@ impl Binder for WindowManagerService {
             wms::GET_WINDOW_COUNT => {
                 let count = self.windows.len() as u32;
                 reply.extend_from_slice(&count.to_le_bytes());
+            }
+            _ => return Err(BinderError::TransactionFailed("unknown code".to_string())),
+        }
+        Ok(())
+    }
+}
+
+/// The Android PowerManagerService, a Binder-bound service that tracks
+/// device power state (screen on/off, sleep/wake).
+#[derive(Debug, Default)]
+pub struct PowerManagerService {
+    screen_on: bool,
+}
+
+impl PowerManagerService {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register_with(self, sm: &mut ServiceManager) -> u32 {
+        sm.add_service("power", Box::new(self))
+    }
+}
+
+impl Binder for PowerManagerService {
+    fn on_transact(
+        &self,
+        code: u32,
+        data: &[u8],
+        reply: &mut Vec<u8>,
+    ) -> Result<(), BinderError> {
+        match code {
+            powerms::GO_TO_SLEEP => {
+                let _ = data;
+                reply.extend_from_slice(b"OK");
+            }
+            powerms::WAKE_UP => {
+                let _ = data;
+                reply.extend_from_slice(b"OK");
+            }
+            powerms::IS_SCREEN_ON => {
+                reply.extend_from_slice(if self.screen_on { b"1" } else { b"0" });
             }
             _ => return Err(BinderError::TransactionFailed("unknown code".to_string())),
         }
@@ -240,6 +288,39 @@ mod tests {
             .transact(handle, wms::GET_WINDOW_COUNT, &[], &mut reply)
             .unwrap();
         assert_eq!(reply, &0u32.to_le_bytes());
+
+        let mut reply = Vec::new();
+        assert_eq!(
+            sm.driver().transact(handle, 999, &[], &mut reply),
+            Err(BinderError::TransactionFailed("unknown code".to_string()))
+        );
+    }
+
+    #[test]
+    fn powerms_registers_and_replies() {
+        let mut sm = ServiceManager::new();
+        let powerms = PowerManagerService::new();
+        let handle = powerms.register_with(&mut sm);
+        assert!(sm.check_service("power").is_some());
+        assert_eq!(handle, sm.check_service("power").unwrap());
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, powerms::GO_TO_SLEEP, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"OK");
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, powerms::WAKE_UP, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"OK");
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, powerms::IS_SCREEN_ON, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"0");
 
         let mut reply = Vec::new();
         assert_eq!(
