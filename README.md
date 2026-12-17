@@ -178,7 +178,10 @@ component by component in dependency order.
   invoke), `Object`/`Class`/`System` natives (identity hashCode/equals,
   `getClass`, `Class.forName`/`getName`, times, `identityHashCode`),
   numeric parse/boxing for `Integer`/`Long`/`Float`/`Double`/`Boolean`
-   with catchable `NumberFormatException`,
+   with catchable `NumberFormatException`, including Float/Double bit
+    conversions (`floatToIntBits`/`floatToRawIntBits`/`intBitsToFloat`/
+    `doubleToLongBits`/`doubleToRawLongBits`/`longBitsToDouble`) and
+    `isNaN`/`isInfinite`,
    bootstrap `java.lang.Byte`/`java.lang.Short` (primitive-returning
    `parseByte`/`parseShort` incl. radix forms, `decode` via
    `Integer.decode` semantics plus range check, `valueOf` in the

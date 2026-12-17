@@ -17914,6 +17914,63 @@ impl Vm {
         }
     }
 
+    pub(super) fn native_float_double_bits(
+        &mut self,
+        args: &[u32],
+        name: &str,
+        sig: &str,
+        _pc: usize,
+    ) -> Result<Outcome, VmError> {
+        match (name, sig) {
+            ("floatToIntBits", "(F)I") => {
+                let f = f32::from_bits(args.first().copied().unwrap_or(0));
+                let canonical = if f.is_nan() { 0x7FC00000u32 } else { f.to_bits() };
+                Ok(Outcome::ReturnInt(canonical as i32))
+            }
+            ("floatToRawIntBits", "(F)I") => Ok(Outcome::ReturnInt(
+                f32::from_bits(args.first().copied().unwrap_or(0)).to_bits() as i32,
+            )),
+            ("intBitsToFloat", "(I)F") => Ok(Outcome::ReturnInt(
+                f32::from_bits(args.first().copied().unwrap_or(0)).to_bits() as i32,
+            )),
+            ("doubleToLongBits", "(D)J") => {
+                let d = wide_double_arg(args, 0);
+                let canonical = if d.is_nan() {
+                    0x7FF8_0000_0000_0000u64
+                } else {
+                    d.to_bits()
+                };
+                Ok(Outcome::ReturnWide(canonical as i64))
+            }
+            ("doubleToRawLongBits", "(D)J") => {
+                Ok(Outcome::ReturnWide(wide_double_arg(args, 0).to_bits() as i64))
+            }
+            ("longBitsToDouble", "(J)D") => {
+                let bits = wide_arg(args, 0) as u64;
+                Ok(Outcome::ReturnWide(f64::from_bits(bits).to_bits() as i64))
+            }
+            ("isNaN", "(F)Z") => {
+                let f = f32::from_bits(args.first().copied().unwrap_or(0));
+                Ok(Outcome::ReturnInt(f.is_nan() as i32))
+            }
+            ("isInfinite", "(F)Z") => {
+                let f = f32::from_bits(args.first().copied().unwrap_or(0));
+                Ok(Outcome::ReturnInt(f.is_infinite() as i32))
+            }
+            ("isNaN", "(D)Z") => {
+                let d = wide_double_arg(args, 0);
+                Ok(Outcome::ReturnInt(d.is_nan() as i32))
+            }
+            ("isInfinite", "(D)Z") => {
+                let d = wide_double_arg(args, 0);
+                Ok(Outcome::ReturnInt(d.is_infinite() as i32))
+            }
+            _ => Err(VmError::NoSuchMethod(format!(
+                "Float/Double.{name}{sig}"
+            ))),
+        }
+    }
+
     pub(super) fn native_math_signum_ulp(
         &mut self,
         args: &[u32],

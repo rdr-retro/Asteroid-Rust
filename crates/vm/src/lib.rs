@@ -1738,6 +1738,9 @@ impl Vm {
             MethodKind::Native(NativeFn::FloatMathFn) => {
                 self.native_float_math_fn(args, &method.name, pc)
             }
+            MethodKind::Native(NativeFn::FloatDoubleBitsFn) => {
+                self.native_float_double_bits(args, &method.name, sig, pc)
+            }
             MethodKind::Native(NativeFn::ObjectClone) => self.native_object_clone(args, pc),
             MethodKind::Native(NativeFn::ObjectWait) => self.native_object_wait(args, pc),
             MethodKind::Native(NativeFn::ObjectNotify) => self.native_object_notify(args, pc),

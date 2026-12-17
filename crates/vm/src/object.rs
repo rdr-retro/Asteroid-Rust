@@ -1010,6 +1010,7 @@ pub enum NativeFn {
     LogPrintln,
     LogIsLoggable,
     FloatMathFn,
+    FloatDoubleBitsFn,
     EnumInit,
     EnumName,
     EnumOrdinal,
