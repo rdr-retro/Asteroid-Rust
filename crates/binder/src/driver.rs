@@ -25,9 +25,10 @@ pub enum BinderError {
 pub trait Binder: Send + Sync {
     /// Handle a transaction. `data` is the marshalled parcel; `reply` is
     /// filled with the outgoing parcel. Returning an error surfaces as
-    /// `BR_ERROR` to the caller.
+    /// `BR_ERROR` to the caller. Takes `&mut self` so services can hold
+    /// mutable state (screen on/off, package lists, pending alarms, …).
     fn on_transact(
-        &self,
+        &mut self,
         code: u32,
         data: &[u8],
         reply: &mut Vec<u8>,
@@ -116,7 +117,7 @@ impl BinderDriver {
             .ok_or(BinderError::BadHandle)?;
         let binder = self
             .locals
-            .get(&cookie)
+            .get_mut(&cookie)
             .ok_or(BinderError::DeadBinder)?;
         binder.on_transact(code, data, reply)?;
         Ok(())
@@ -140,7 +141,7 @@ impl BinderDriver {
             .ok_or(BinderError::BadHandle)?;
         let binder = self
             .locals
-            .get(&cookie)
+            .get_mut(&cookie)
             .ok_or(BinderError::DeadBinder)?;
         let mut _reply = Vec::new();
         binder.on_transact(code, data, &mut _reply)?;
@@ -346,7 +347,7 @@ mod tests {
 
     impl Binder for Recorder {
         fn on_transact(
-            &self,
+            &mut self,
             code: u32,
             data: &[u8],
             reply: &mut Vec<u8>,
@@ -362,7 +363,7 @@ mod tests {
     struct Echo;
     impl Binder for Echo {
         fn on_transact(
-            &self,
+            &mut self,
             _code: u32,
             data: &[u8],
             reply: &mut Vec<u8>,

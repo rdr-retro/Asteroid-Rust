@@ -3,7 +3,7 @@ use android2_binder::{Binder, BinderDriver, BinderError};
 struct EchoService;
 impl Binder for EchoService {
     fn on_transact(
-        &self,
+        &mut self,
         _code: u32,
         data: &[u8],
         reply: &mut Vec<u8>,
@@ -16,7 +16,7 @@ impl Binder for EchoService {
 struct FailService;
 impl Binder for FailService {
     fn on_transact(
-        &self,
+        &mut self,
         _code: u32,
         _data: &[u8],
         _reply: &mut Vec<u8>,

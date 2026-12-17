@@ -4,7 +4,7 @@ use android2_vm::Vm;
 struct EchoService;
 impl Binder for EchoService {
     fn on_transact(
-        &self,
+        &mut self,
         _code: u32,
         data: &[u8],
         reply: &mut Vec<u8>,

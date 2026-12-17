@@ -150,7 +150,7 @@ impl ActivityManagerService {
 
 impl Binder for ActivityManagerService {
     fn on_transact(
-        &self,
+        &mut self,
         code: u32,
         data: &[u8],
         reply: &mut Vec<u8>,
@@ -164,6 +164,7 @@ impl Binder for ActivityManagerService {
                 let name = String::from_utf8_lossy(data)
                     .trim_end_matches('\0')
                     .to_string();
+                self.services.push(name.clone());
                 reply.extend_from_slice(b"OK");
                 let _ = name;
             }
@@ -193,7 +194,7 @@ impl PackageManagerService {
 
 impl Binder for PackageManagerService {
     fn on_transact(
-        &self,
+        &mut self,
         code: u32,
         data: &[u8],
         reply: &mut Vec<u8>,
@@ -235,7 +236,7 @@ impl WindowManagerService {
 
 impl Binder for WindowManagerService {
     fn on_transact(
-        &self,
+        &mut self,
         code: u32,
         data: &[u8],
         reply: &mut Vec<u8>,
@@ -284,7 +285,7 @@ impl PowerManagerService {
 
 impl Binder for PowerManagerService {
     fn on_transact(
-        &self,
+        &mut self,
         code: u32,
         data: &[u8],
         reply: &mut Vec<u8>,
@@ -292,10 +293,12 @@ impl Binder for PowerManagerService {
         match code {
             powerms::GO_TO_SLEEP => {
                 let _ = data;
+                self.screen_on = false;
                 reply.extend_from_slice(b"OK");
             }
             powerms::WAKE_UP => {
                 let _ = data;
+                self.screen_on = true;
                 reply.extend_from_slice(b"OK");
             }
             powerms::IS_SCREEN_ON => {
@@ -328,7 +331,7 @@ impl TelephonyManagerService {
 
 impl Binder for TelephonyManagerService {
     fn on_transact(
-        &self,
+        &mut self,
         code: u32,
         data: &[u8],
         reply: &mut Vec<u8>,
@@ -371,7 +374,7 @@ impl LocationManagerService {
 
 impl Binder for LocationManagerService {
     fn on_transact(
-        &self,
+        &mut self,
         code: u32,
         data: &[u8],
         reply: &mut Vec<u8>,
@@ -412,7 +415,7 @@ impl AlarmManagerService {
 
 impl Binder for AlarmManagerService {
     fn on_transact(
-        &self,
+        &mut self,
         code: u32,
         data: &[u8],
         reply: &mut Vec<u8>,
@@ -451,7 +454,7 @@ impl BluetoothManagerService {
 
 impl Binder for BluetoothManagerService {
     fn on_transact(
-        &self,
+        &mut self,
         code: u32,
         data: &[u8],
         reply: &mut Vec<u8>,
@@ -493,7 +496,7 @@ impl SensorService {
 
 impl Binder for SensorService {
     fn on_transact(
-        &self,
+        &mut self,
         code: u32,
         data: &[u8],
         reply: &mut Vec<u8>,
@@ -535,7 +538,7 @@ impl VibratorService {
 
 impl Binder for VibratorService {
     fn on_transact(
-        &self,
+        &mut self,
         code: u32,
         data: &[u8],
         reply: &mut Vec<u8>,
@@ -575,7 +578,7 @@ impl StatusBarService {
 
 impl Binder for StatusBarService {
     fn on_transact(
-        &self,
+        &mut self,
         code: u32,
         data: &[u8],
         reply: &mut Vec<u8>,
@@ -618,7 +621,7 @@ impl InputManagerService {
 
 impl Binder for InputManagerService {
     fn on_transact(
-        &self,
+        &mut self,
         code: u32,
         data: &[u8],
         reply: &mut Vec<u8>,
@@ -658,7 +661,7 @@ impl DropBoxManagerService {
 
 impl Binder for DropBoxManagerService {
     fn on_transact(
-        &self,
+        &mut self,
         code: u32,
         data: &[u8],
         reply: &mut Vec<u8>,
@@ -702,7 +705,7 @@ impl CommonTimeManagementService {
 
 impl Binder for CommonTimeManagementService {
     fn on_transact(
-        &self,
+        &mut self,
         code: u32,
         data: &[u8],
         reply: &mut Vec<u8>,
@@ -745,7 +748,7 @@ impl MountService {
 
 impl Binder for MountService {
     fn on_transact(
-        &self,
+        &mut self,
         code: u32,
         data: &[u8],
         reply: &mut Vec<u8>,
@@ -789,7 +792,7 @@ impl NetworkManagementService {
 
 impl Binder for NetworkManagementService {
     fn on_transact(
-        &self,
+        &mut self,
         code: u32,
         data: &[u8],
         reply: &mut Vec<u8>,
@@ -832,7 +835,7 @@ impl UsbService {
 
 impl Binder for UsbService {
     fn on_transact(
-        &self,
+        &mut self,
         code: u32,
         data: &[u8],
         reply: &mut Vec<u8>,
@@ -875,7 +878,7 @@ impl CameraService {
 
 impl Binder for CameraService {
     fn on_transact(
-        &self,
+        &mut self,
         code: u32,
         data: &[u8],
         reply: &mut Vec<u8>,
@@ -1004,6 +1007,41 @@ mod tests {
     }
 
     #[test]
+    fn ams_start_activity_registers_and_counts() {
+        let mut sm = ServiceManager::new();
+        let ams = ActivityManagerService::new();
+        let handle = ams.register_with(&mut sm);
+
+        // Initially no services.
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, ams::GET_SERVICES, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, &0u32.to_le_bytes());
+
+        // Start activities; each START_ACTIVITY appends to the service list.
+        for name in ["com.android.app.A", "com.android.app.B", "com.android.app.C"] {
+            let mut reply = Vec::new();
+            sm.driver()
+                .transact(
+                    handle,
+                    ams::START_ACTIVITY,
+                    name.as_bytes(),
+                    &mut reply,
+                )
+                .unwrap();
+            assert_eq!(reply, b"OK");
+        }
+
+        // GET_SERVICES now returns the real count.
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, ams::GET_SERVICES, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, &3u32.to_le_bytes());
+    }
+
+    #[test]
     fn pms_registers_and_replies() {
         let mut sm = ServiceManager::new();
         let pms = PackageManagerService::new();
@@ -1079,6 +1117,12 @@ mod tests {
 
         let mut reply = Vec::new();
         sm.driver()
+            .transact(handle, powerms::IS_SCREEN_ON, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"0");
+
+        let mut reply = Vec::new();
+        sm.driver()
             .transact(handle, powerms::WAKE_UP, &[], &mut reply)
             .unwrap();
         assert_eq!(reply, b"OK");
@@ -1087,7 +1131,7 @@ mod tests {
         sm.driver()
             .transact(handle, powerms::IS_SCREEN_ON, &[], &mut reply)
             .unwrap();
-        assert_eq!(reply, b"0");
+        assert_eq!(reply, b"1");
 
         let mut reply = Vec::new();
         assert_eq!(
