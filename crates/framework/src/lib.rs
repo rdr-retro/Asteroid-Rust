@@ -55,6 +55,13 @@ mod alarm {
     pub const CANCEL: u32 = 2;
 }
 
+/// Transaction codes understood by the BluetoothManagerService.
+mod bluetooth {
+    pub const ENABLE: u32 = 1;
+    pub const DISABLE: u32 = 2;
+    pub const IS_ENABLED: u32 = 3;
+}
+
 /// The Android ActivityManagerService, a Binder-bound service that tracks
 /// running services and activities.
 #[derive(Debug, Default)]
@@ -356,6 +363,48 @@ impl Binder for AlarmManagerService {
     }
 }
 
+/// The Android BluetoothManagerService, a Binder-bound service that tracks
+/// Bluetooth adapter state (enabled/disabled).
+#[derive(Debug, Default)]
+pub struct BluetoothManagerService {
+    enabled: bool,
+}
+
+impl BluetoothManagerService {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register_with(self, sm: &mut ServiceManager) -> u32 {
+        sm.add_service("bluetooth", Box::new(self))
+    }
+}
+
+impl Binder for BluetoothManagerService {
+    fn on_transact(
+        &self,
+        code: u32,
+        data: &[u8],
+        reply: &mut Vec<u8>,
+    ) -> Result<(), BinderError> {
+        match code {
+            bluetooth::ENABLE => {
+                let _ = data;
+                reply.extend_from_slice(b"OK");
+            }
+            bluetooth::DISABLE => {
+                let _ = data;
+                reply.extend_from_slice(b"OK");
+            }
+            bluetooth::IS_ENABLED => {
+                reply.extend_from_slice(if self.enabled { b"1" } else { b"0" });
+            }
+            _ => return Err(BinderError::TransactionFailed("unknown code".to_string())),
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -559,6 +608,39 @@ mod tests {
             .transact(handle, alarm::CANCEL, &[], &mut reply)
             .unwrap();
         assert_eq!(reply, b"OK");
+
+        let mut reply = Vec::new();
+        assert_eq!(
+            sm.driver().transact(handle, 999, &[], &mut reply),
+            Err(BinderError::TransactionFailed("unknown code".to_string()))
+        );
+    }
+
+    #[test]
+    fn bluetooth_registers_and_replies() {
+        let mut sm = ServiceManager::new();
+        let bluetooth = BluetoothManagerService::new();
+        let handle = bluetooth.register_with(&mut sm);
+        assert!(sm.check_service("bluetooth").is_some());
+        assert_eq!(handle, sm.check_service("bluetooth").unwrap());
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, bluetooth::ENABLE, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"OK");
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, bluetooth::DISABLE, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"OK");
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, bluetooth::IS_ENABLED, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"0");
 
         let mut reply = Vec::new();
         assert_eq!(
