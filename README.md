@@ -214,9 +214,10 @@ collects unreachable objects and clears weak references),
   `endsWith`, the remaining `indexOf`/`lastIndexOf` overloads, the
   `StringBuilder`/`StringBuffer` mutator family (`insert`/`delete`/
   `setCharAt`/`setLength`/`reverse`/`getChars`/`indexOf`), `String.hashCode`,
-  `Integer`/`Long` radix rendering (`toHexString`/`toOctalString`/
-  `toBinaryString`/`toString(i,radix)` with two's-complement and
-invalid-radix semantics), `Arrays.asList` (write-through),
+`Integer`/`Long` radix rendering (`toHexString`/`toOctalString`/
+   `toBinaryString`/`toString(i,radix)` with two's-complement and
+   invalid-radix semantics), unsigned `compare`/`parseUnsigned*`/`toUnsignedString`/`divideUnsigned`/
+   `remainderUnsigned`, `Arrays.asList` (write-through),
    `Arrays.fill`, `Arrays.copyOf`/`copyOfRange` (primitives and
 `Object[]`, with AIOOBE on bad ranges), `Arrays.deepEquals`
     (recursive, cycle-safe, null-aware), `Arrays.deepHashCode` (recursive

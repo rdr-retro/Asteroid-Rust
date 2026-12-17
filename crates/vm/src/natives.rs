@@ -17972,6 +17972,19 @@ fn format_unsigned(u: u64, radix: i32) -> String {
             let h = self.alloc_string(&Self::format_unsigned(u, radix));
             return Ok(Outcome::ReturnObject(h));
         }
+        if name == "compareUnsigned" {
+            let ord = if long {
+                (wide_arg(args, 0) as u64).cmp(&(wide_arg(args, 2) as u64))
+            } else {
+                args.first().copied().unwrap_or(0)
+                    .cmp(&(args.get(1).copied().unwrap_or(0)))
+            };
+            return Ok(Outcome::ReturnInt(match ord {
+                std::cmp::Ordering::Less => -1,
+                std::cmp::Ordering::Equal => 0,
+                std::cmp::Ordering::Greater => 1,
+            }));
+        }
         let (a, b): (i64, i64) = if long {
             (wide_arg(args, 0), if two { wide_arg(args, 2) } else { 0 })
         } else {
