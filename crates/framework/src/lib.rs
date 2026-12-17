@@ -42,6 +42,13 @@ mod telephony {
     pub const GET_NETWORK_TYPE: u32 = 3;
 }
 
+/// Transaction codes understood by the LocationManagerService.
+mod location {
+    pub const GET_LAST_LOCATION: u32 = 1;
+    pub const REQUEST_LOCATION_UPDATES: u32 = 2;
+    pub const REMOVE_UPDATES: u32 = 3;
+}
+
 /// The Android ActivityManagerService, a Binder-bound service that tracks
 /// running services and activities.
 #[derive(Debug, Default)]
@@ -263,6 +270,49 @@ impl Binder for TelephonyManagerService {
     }
 }
 
+/// The Android LocationManagerService, a Binder-bound service that provides
+/// location information (last known location, location updates).
+#[derive(Debug, Default)]
+pub struct LocationManagerService {
+    last_location: String,
+}
+
+impl LocationManagerService {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register_with(self, sm: &mut ServiceManager) -> u32 {
+        sm.add_service("location", Box::new(self))
+    }
+}
+
+impl Binder for LocationManagerService {
+    fn on_transact(
+        &self,
+        code: u32,
+        data: &[u8],
+        reply: &mut Vec<u8>,
+    ) -> Result<(), BinderError> {
+        match code {
+            location::GET_LAST_LOCATION => {
+                let _ = data;
+                reply.extend_from_slice(self.last_location.as_bytes());
+            }
+            location::REQUEST_LOCATION_UPDATES => {
+                let _ = data;
+                reply.extend_from_slice(b"OK");
+            }
+            location::REMOVE_UPDATES => {
+                let _ = data;
+                reply.extend_from_slice(b"OK");
+            }
+            _ => return Err(BinderError::TransactionFailed("unknown code".to_string())),
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -406,6 +456,39 @@ mod tests {
             .transact(handle, telephony::GET_NETWORK_TYPE, &[], &mut reply)
             .unwrap();
         assert_eq!(reply, &0u32.to_le_bytes());
+
+        let mut reply = Vec::new();
+        assert_eq!(
+            sm.driver().transact(handle, 999, &[], &mut reply),
+            Err(BinderError::TransactionFailed("unknown code".to_string()))
+        );
+    }
+
+    #[test]
+    fn location_registers_and_replies() {
+        let mut sm = ServiceManager::new();
+        let location = LocationManagerService::new();
+        let handle = location.register_with(&mut sm);
+        assert!(sm.check_service("location").is_some());
+        assert_eq!(handle, sm.check_service("location").unwrap());
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, location::GET_LAST_LOCATION, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"");
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, location::REQUEST_LOCATION_UPDATES, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"OK");
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, location::REMOVE_UPDATES, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"OK");
 
         let mut reply = Vec::new();
         assert_eq!(
