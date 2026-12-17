@@ -282,3 +282,34 @@ fn init_binary_rejects_unknown_boot_trigger_with_failure() {
 
     fs::remove_dir_all(&dir).ok();
 }
+#[test]
+fn init_binary_executes_chown_in_boot() {
+    let dir = temp_dir("chown");
+    let rc = dir.join("init.rc");
+    fs::write(
+        &rc,
+        "on boot\n    mkdir data\n    write data/file hello\n    chown -1 -1 data/file\n",
+    )
+    .unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_android2-init"))
+        .arg("--rc")
+        .arg(&rc)
+        .arg("--root")
+        .arg(&dir)
+        .arg("--timeout")
+        .arg("10")
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stdout.contains("init: done"), "missing completion: {}", stdout);
+    assert!(dir.join("data/file").is_file(), "chown target missing");
+
+    fs::remove_dir_all(&dir).ok();
+}
