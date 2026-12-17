@@ -9632,59 +9632,72 @@ impl Vm {
                 use std::sync::{Arc, Mutex};
                 
                 let class_name = self.object_class(receiver).unwrap_or("Ljava/lang/Thread;");
-                let method_idx = self.dex.methods.iter().position(|m| {
-                    m.class_type == class_name && m.name == "run"
-                }).map(|idx| idx as u32);
                 
-                if let Some(method_idx) = method_idx {
-                    // Get thread ID from registry
-                    let thread_id = {
-                        if let Some(thread) = self.thread_registry.get(receiver) {
-                            thread.id
-                        } else {
-                            return Ok(Outcome::ReturnVoid);
-                        }
-                    };
-                    
-                    // Create a new Vm instance for the thread (shares heap/classes via Arc)
-                    // For now, we clone the VM - not true sharing but allows real thread execution
-                    let mut vm_clone = Vm {
-                        dex: self.dex.clone(),
-                        heap: self.heap.clone(),
-                        current_thread: 0,
-                        service_manager: ServiceManager::new(),
-                        thread_contexts: HashMap::new(),
-                        classes: self.classes.clone(),
-                        statics: self.statics.clone(),
-                        statics_wide: self.statics_wide.clone(),
-                        class_objects: self.class_objects.clone(),
-                        output: self.output.clone(),
-                        resources: self.resources.clone(),
-                        resource_roots: self.resource_roots.clone(),
-                        monitors: self.monitors.clone(),
-                        thread_registry: self.thread_registry.clone(),
-                        rng_state: self.rng_state,
-                        runtime: self.runtime,
-                        initialized: self.initialized.clone(),
-                        initializing: self.initializing.clone(),
-                        system_props: self.system_props.clone(),
-                        default_locale: self.default_locale,
-                        boot_instant: self.boot_instant,
-                        headless: self.headless,
-                        event_log: self.event_log.clone(),
-                        trace_frames: Vec::new(),
-                        pending_trace: None,
-                    };
-                    vm_clone.thread_contexts.insert(thread_id, ThreadContext::new(thread_id));
-                    
-                    let vm_arc = Arc::new(Mutex::new(vm_clone));
-                    let handle = spawn_thread(vm_arc, thread_id, method_idx, vec![receiver]);
-                    
-                    // Store the join handle in the thread registry
-                    if let Some(thread) = self.thread_registry.get_mut(receiver) {
-                        thread.alive = true;
-                        thread.join_handle = Some(handle);
+                // Find the run() method: check bootstrap classes first, then DEX methods.
+                let Some((run_class, run_sig)) = self.classes.get(class_name)
+                    .and_then(|info| info.methods.iter().find(|m| m.name == "run"))
+                    .map(|m| (class_name.to_string(), m.signature.clone()))
+                    .or_else(|| {
+                        self.dex.methods.iter()
+                            .position(|m| m.class_type == class_name && m.name == "run")
+                            .and_then(|idx| {
+                                let mref = &self.dex.methods[idx];
+                                let proto = self.dex.protos.get(mref.proto_index)?;
+                                Some((mref.class_type.clone(),
+                                      crate::signature(&proto.parameters, &proto.return_type)))
+                            })
+                    })
+                else {
+                    return Ok(Outcome::ReturnVoid);
+                };
+                
+                // Get thread ID from registry
+                let thread_id = {
+                    if let Some(thread) = self.thread_registry.get(receiver) {
+                        thread.id
+                    } else {
+                        return Ok(Outcome::ReturnVoid);
                     }
+                };
+                
+                // Create a new Vm instance for the thread (shares heap/classes via Arc)
+                // For now, we clone the VM - not true sharing but allows real thread execution
+                let mut vm_clone = Vm {
+                    dex: self.dex.clone(),
+                    heap: self.heap.clone(),
+                    current_thread: 0,
+                    service_manager: ServiceManager::new(),
+                    thread_contexts: HashMap::new(),
+                    classes: self.classes.clone(),
+                    statics: self.statics.clone(),
+                    statics_wide: self.statics_wide.clone(),
+                    class_objects: self.class_objects.clone(),
+                    output: self.output.clone(),
+                    resources: self.resources.clone(),
+                    resource_roots: self.resource_roots.clone(),
+                    monitors: self.monitors.clone(),
+                    thread_registry: self.thread_registry.clone(),
+                    rng_state: self.rng_state,
+                    runtime: self.runtime,
+                    initialized: self.initialized.clone(),
+                    initializing: self.initializing.clone(),
+                    system_props: self.system_props.clone(),
+                    default_locale: self.default_locale,
+                    boot_instant: self.boot_instant,
+                    headless: self.headless,
+                    event_log: self.event_log.clone(),
+                    trace_frames: Vec::new(),
+                    pending_trace: None,
+                };
+                vm_clone.thread_contexts.insert(thread_id, ThreadContext::new(thread_id));
+                
+                let vm_arc = Arc::new(Mutex::new(vm_clone));
+                let handle = spawn_thread(vm_arc, thread_id, run_class, "run".to_string(), run_sig, vec![receiver]);
+                
+                // Store the join handle in the thread registry
+                if let Some(thread) = self.thread_registry.get_mut(receiver) {
+                    thread.alive = true;
+                    thread.join_handle = Some(handle);
                 }
                 Ok(Outcome::ReturnVoid)
             }

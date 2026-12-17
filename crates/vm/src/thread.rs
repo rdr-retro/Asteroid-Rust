@@ -280,7 +280,9 @@ impl ThreadRegistry {
 pub fn spawn_thread(
     vm: Arc<Mutex<Vm>>,
     thread_id: u32,
-    method_idx: u32,
+    class_type: String,
+    name: String,
+    sig: String,
     args: Vec<u32>,
 ) -> thread::JoinHandle<Result<crate::Outcome, VmError>> {
     thread::spawn(move || {
@@ -288,17 +290,9 @@ pub fn spawn_thread(
         // Set the current thread
         set_current_thread(&mut vm, thread_id);
         // Execute the method
-        let dex = vm.dex.clone();
-        let mref = dex.methods.get(method_idx as usize);
-        if let Some(mref) = mref {
-            let proto = dex.protos.get(mref.proto_index);
-            if let Some(proto) = proto {
-                let sig = crate::signature(&proto.parameters, &proto.return_type);
-                let method = vm.find_method(&mref.class_type, &mref.name, &sig);
-                if let Some(method) = method {
-                    return vm.exec_method(&method, &sig, &args, 0);
-                }
-            }
+        let method = vm.find_method(&class_type, &name, &sig);
+        if let Some(method) = method {
+            return vm.exec_method(&method, &sig, &args, 0);
         }
         Err(VmError::NoSuchMethod("thread target method not found".into()))
     })

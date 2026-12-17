@@ -792,11 +792,10 @@ referents collectable),
   `crates/vm/tests/invoke_super.rs` (2 tests). **Per-thread VM state**: `ThreadContext`
   (frame_roots as GC roots, pending exception, move-result values) is now
   keyed by thread id in `Vm.thread_contexts`, so `Thread.start()` spawns a
-  real Rust thread with its own register-frame stack. `Monitor.wait()` now
-  blocks on a condvar (required by Looper/MessageQueue). Still pending:
-  fully concurrent execution (threads currently share `Arc<Mutex<Vm>>` so
-  only one runs at a time). Large object graphs are covered by
-  `crates/vm/tests/gc_large_graph.rs` (200k-element array retained across
-  gc through a static root); more `android.text`/`android.util` classes
+  real Rust thread with its own register-frame stack (verified by
+  `crates/vm/tests/thread_start.rs`). `Monitor.wait()` now blocks on a
+  condvar (required by Looper/MessageQueue). Still pending: truly shared
+  heap across threads (threads currently clone the VM via `Arc<Mutex<Vm>>`
+  so only one runs at a time); more `android.text`/`android.util` classes
   with real constructors and formatting paths remain.
 - [ ] Everything else.
