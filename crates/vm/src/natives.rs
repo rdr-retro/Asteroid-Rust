@@ -20732,6 +20732,55 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         Ok(Outcome::ReturnInt(h))
     }
 
+    /// `java.util.Arrays.compareUnsigned` for primitive arrays (Java 9):
+    /// lexicographic unsigned comparison, shorter prefix sorts first.
+    pub(super) fn native_arrays_compare_unsigned(
+        &mut self,
+        args: &[u32],
+        sig: &str,
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let a = args.first().copied().unwrap_or(0);
+        let b = args.get(1).copied().unwrap_or(0);
+        if a == 0 || b == 0 {
+            return Err(VmError::NullPointer { pc });
+        }
+        let ea = self.array_elems_snapshot(a, pc)?;
+        let eb = self.array_elems_snapshot(b, pc)?;
+        let mut i = 0usize;
+        while i < ea.len() && i < eb.len() {
+            let ord = match sig {
+                "([I[I)I" => (ea[i] as u32).cmp(&(eb[i] as u32)),
+                "([J[J)I" => ea[i].cmp(&eb[i]),
+                "([C[C)I" => (ea[i] as u16).cmp(&(eb[i] as u16)),
+                "([B[B)I" => (ea[i] as u8).cmp(&(eb[i] as u8)),
+                "([S[S)I" => (ea[i] as u16).cmp(&(eb[i] as u16)),
+                _ => {
+                    return Err(VmError::NoSuchMethod(format!(
+                        "Arrays.compareUnsigned{sig}"
+                    )))
+                }
+            };
+            if ord != std::cmp::Ordering::Equal {
+                return Ok(Outcome::ReturnInt(match ord {
+                    std::cmp::Ordering::Less => -1,
+                    std::cmp::Ordering::Equal => 0,
+                    std::cmp::Ordering::Greater => 1,
+                }));
+            }
+            i += 1;
+        }
+        Ok(Outcome::ReturnInt(if ea.len() != eb.len() {
+            if ea.len() < eb.len() {
+                -1
+            } else {
+                1
+            }
+        } else {
+            0
+        }))
+    }
+
     /// `java.util.Arrays.deepHashCode(Object[])` — recursive hash code:
     /// reference arrays recurse per element, primitive arrays delegate to
     /// `Arrays.hashCode`, nulls are 0.

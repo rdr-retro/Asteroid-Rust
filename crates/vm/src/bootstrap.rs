@@ -1545,6 +1545,11 @@ impl Vm {
                 native_method("compare", "([F[F)I", NativeFn::ArraysCompare),
                 native_method("compare", "([D[D)I", NativeFn::ArraysCompare),
                 native_method("compare", "([Ljava/lang/Object;[Ljava/lang/Object;)I", NativeFn::ArraysCompare),
+                native_method("compareUnsigned", "([B[B)I", NativeFn::ArraysCompareUnsignedFn),
+                native_method("compareUnsigned", "([C[C)I", NativeFn::ArraysCompareUnsignedFn),
+                native_method("compareUnsigned", "([S[S)I", NativeFn::ArraysCompareUnsignedFn),
+                native_method("compareUnsigned", "([I[I)I", NativeFn::ArraysCompareUnsignedFn),
+                native_method("compareUnsigned", "([J[J)I", NativeFn::ArraysCompareUnsignedFn),
             ],
         });
         self.classes.insert("Ljava/util/Arrays$ArrayList;".into(), ClassInfo {

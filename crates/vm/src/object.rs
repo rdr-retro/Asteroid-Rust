@@ -968,6 +968,7 @@ pub enum NativeFn {
     ArraysHashCode,
     ArraysDeepToString,
     ArraysDeepHashCodeFn,
+    ArraysCompareUnsignedFn,
     BoxedCompareTo,
     StringCompareTo,
     ZipEntryInit,

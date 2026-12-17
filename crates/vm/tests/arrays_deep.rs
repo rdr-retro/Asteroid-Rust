@@ -60,3 +60,48 @@ fn arrays_deep_hash_code_is_recursive() {
         Outcome::ReturnInt(expected)
     );
 }
+
+#[test]
+fn arrays_compare_unsigned_uses_unsigned_order() {
+    let mut vm = load();
+    let neg = vm.alloc_array("[B", 1).unwrap();
+    vm.array_set_at(neg, 0, 0xFF).unwrap();
+    let zero = vm.alloc_array("[B", 1).unwrap();
+    vm.array_set_at(zero, 0, 0).unwrap();
+    assert_eq!(
+        vm.call_static("Ljava/util/Arrays;", "compareUnsigned", &[neg, zero])
+            .unwrap(),
+        Outcome::ReturnInt(1)
+    );
+    assert_eq!(
+        vm.call_static("Ljava/util/Arrays;", "compareUnsigned", &[zero, neg])
+            .unwrap(),
+        Outcome::ReturnInt(-1)
+    );
+    assert_eq!(
+        vm.call_static("Ljava/util/Arrays;", "compareUnsigned", &[zero, zero])
+            .unwrap(),
+        Outcome::ReturnInt(0)
+    );
+
+    let ineg = vm.alloc_array("[I", 1).unwrap();
+    vm.array_set_at(ineg, 0, u32::MAX as u64).unwrap();
+    let izero = vm.alloc_array("[I", 1).unwrap();
+    vm.array_set_at(izero, 0, 0).unwrap();
+    assert_eq!(
+        vm.call_static("Ljava/util/Arrays;", "compareUnsigned", &[ineg, izero])
+            .unwrap(),
+        Outcome::ReturnInt(1)
+    );
+
+    let short = vm.alloc_array("[I", 1).unwrap();
+    vm.array_set_at(short, 0, 1).unwrap();
+    let long = vm.alloc_array("[I", 2).unwrap();
+    vm.array_set_at(long, 0, 1).unwrap();
+    vm.array_set_at(long, 1, 0).unwrap();
+    assert_eq!(
+        vm.call_static("Ljava/util/Arrays;", "compareUnsigned", &[short, long])
+            .unwrap(),
+        Outcome::ReturnInt(-1)
+    );
+}

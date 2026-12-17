@@ -1675,6 +1675,7 @@ impl Vm {
             }
             MethodKind::Native(NativeFn::ArraysHashCode) => self.native_arrays_hash_code(args, sig, pc),
             MethodKind::Native(NativeFn::ArraysDeepHashCodeFn) => self.native_arrays_deep_hash_code(args, pc),
+            MethodKind::Native(NativeFn::ArraysCompareUnsignedFn) => self.native_arrays_compare_unsigned(args, sig, pc),
             MethodKind::Native(NativeFn::ArraysDeepToString) => self.native_arrays_deep_to_string(args, pc),
             MethodKind::Native(NativeFn::BoxedCompareTo) => {
                 self.native_boxed_compare_to(args, pc)

@@ -218,10 +218,13 @@ collects unreachable objects and clears weak references),
   `toBinaryString`/`toString(i,radix)` with two's-complement and
 invalid-radix semantics), `Arrays.asList` (write-through),
    `Arrays.fill`, `Arrays.copyOf`/`copyOfRange` (primitives and
-   `Object[]`, with AIOOBE on bad ranges), `Arrays.deepEquals`
-   (recursive, cycle-safe, null-aware) and `Arrays.compare`
-   (lexicographic; primitives with Java NaN-greatest float/double
-   ordering, `Object[]` via `compareTo`), `Arrays.mismatch` (Java 9,
+`Object[]`, with AIOOBE on bad ranges), `Arrays.deepEquals`
+    (recursive, cycle-safe, null-aware), `Arrays.deepHashCode` (recursive
+    with 31-folding, null-aware), `Arrays.compare`
+    (lexicographic; primitives with Java NaN-greatest float/double
+    ordering, `Object[]` via `compareTo`), `Arrays.compareUnsigned`
+    (Java 9; primitives as unsigned, shorter prefix first),
+    `Arrays.mismatch` (Java 9,
    first-mismatch index or `-min-1` for a prefix), `Arrays.sort` with a
    `Comparator`, and primitive `hashCode` (Java element hashes incl.
    Long/Double bit folding, Boolean 1231/1237),
