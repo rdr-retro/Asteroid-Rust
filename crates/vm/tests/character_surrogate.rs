@@ -44,6 +44,17 @@ fn character_surrogate_helpers() {
     assert!(!call_z(&mut vm, "isSurrogatePair", &[0xD83D, 0x0041]));
     assert!(!call_z(&mut vm, "isSurrogatePair", &[0x0041, 0xDE00]));
 
+    assert!(call_z(&mut vm, "isHighSurrogate", &[0xD800]));
+    assert!(call_z(&mut vm, "isHighSurrogate", &[0xDBFF]));
+    assert!(!call_z(&mut vm, "isHighSurrogate", &[0xDC00]));
+    assert!(call_z(&mut vm, "isLowSurrogate", &[0xDC00]));
+    assert!(call_z(&mut vm, "isLowSurrogate", &[0xDFFF]));
+    assert!(!call_z(&mut vm, "isLowSurrogate", &[0xD800]));
+    assert!(call_z(&mut vm, "isSupplementaryCodePoint", &[0x10000]));
+    assert!(call_z(&mut vm, "isSupplementaryCodePoint", &[0x1F600]));
+    assert!(!call_z(&mut vm, "isSupplementaryCodePoint", &[0xD800]));
+    assert!(!call_z(&mut vm, "isSupplementaryCodePoint", &[0x110000]));
+
     assert!(vm
         .call_static("Ljava/lang/Character;", "highSurrogate", &[0x110000])
         .is_err());

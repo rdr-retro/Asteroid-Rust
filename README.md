@@ -201,7 +201,8 @@ component by component in dependency order.
    (null → false), and every wrapper declares its primitive `TYPE`
    Class object,
    `String.getBytes`, `String([B)`
-  constructors, `String.lastIndexOf`, `StringBuffer`, `ByteArrayInputStream`,
+  constructors, `String.lastIndexOf`, `String.codePointAt`/`codePointBefore`/
+   `codePointCount`/`offsetByCodePoints`, `StringBuffer`, `ByteArrayInputStream`,
   reentrant monitor hold counts with catchable
   `IllegalMonitorStateException`, and `java.util.Arrays`
   `sort`/`binarySearch`/`equals`/`toString` (including Object sort via
@@ -246,7 +247,8 @@ collects unreachable objects and clears weak references),
    bootstrap `HashSet` (dedup by value equality, sum hashCode),
   `java.lang.Character` boxing plus classification/conversion statics
    (including `highSurrogate`/`lowSurrogate`/`isSurrogate`/
-   `isSurrogatePair`)
+   `isSurrogatePair`/`isHighSurrogate`/`isLowSurrogate`/
+   `isSupplementaryCodePoint`)
   with pre-populated constants, host-backed `java.io.File`
   (path queries, `mkdir`/`mkdirs`/`delete`, sorted `list()`),
   `String.split` backed by a Rust mini-regex engine (Pike VM:

@@ -8627,6 +8627,56 @@ impl Vm {
         Ok(Outcome::ReturnInt(ch as u32 as i32))
     }
 
+    pub(super) fn native_string_codepoint(
+        &mut self,
+        args: &[u32],
+        name: &str,
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let s = self.receiver_string(args.first().copied().unwrap_or(0), pc)?;
+        let chars: Vec<char> = s.chars().collect();
+        let len = chars.len();
+        let idx = args.get(1).copied().unwrap_or(0) as i64;
+        let oob = |index: i64| VmError::ArrayIndexOutOfBounds {
+            index: index as i32,
+            len,
+            pc,
+        };
+        match name {
+            "codePointAt" => {
+                if idx < 0 || idx >= len as i64 {
+                    return Err(oob(idx));
+                }
+                Ok(Outcome::ReturnInt(chars[idx as usize] as u32 as i32))
+            }
+            "codePointBefore" => {
+                if idx <= 0 || idx > len as i64 {
+                    return Err(oob(idx));
+                }
+                Ok(Outcome::ReturnInt(chars[(idx - 1) as usize] as u32 as i32))
+            }
+            "codePointCount" => {
+                let end = args.get(2).copied().unwrap_or(0) as i64;
+                if idx < 0 || end > len as i64 || idx > end {
+                    return Err(oob(idx));
+                }
+                Ok(Outcome::ReturnInt((end - idx) as i32))
+            }
+            "offsetByCodePoints" => {
+                let offset = args.get(2).copied().unwrap_or(0) as i64;
+                if idx < 0 || idx > len as i64 {
+                    return Err(oob(idx));
+                }
+                let result = idx + offset;
+                if result < 0 || result > len as i64 {
+                    return Err(oob(result));
+                }
+                Ok(Outcome::ReturnInt(result as i32))
+            }
+            _ => Err(VmError::NoSuchMethod(format!("String.{name}"))),
+        }
+    }
+
     pub(super) fn native_string_equals(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
         let s = self.receiver_string(args.first().copied().unwrap_or(0), pc)?;
         let other = args.get(1).copied().unwrap_or(0);
@@ -14724,6 +14774,18 @@ impl Vm {
                 let low = args.get(1).copied().unwrap_or(0);
                 let v = matches!(high, 0xD800..=0xDBFF) && matches!(low, 0xDC00..=0xDFFF);
                 Ok(Outcome::ReturnInt(v as i32))
+            }
+            ("isHighSurrogate", "(C)Z") => {
+                let c = args.first().copied().unwrap_or(0);
+                Ok(Outcome::ReturnInt(matches!(c, 0xD800..=0xDBFF) as i32))
+            }
+            ("isLowSurrogate", "(C)Z") => {
+                let c = args.first().copied().unwrap_or(0);
+                Ok(Outcome::ReturnInt(matches!(c, 0xDC00..=0xDFFF) as i32))
+            }
+            ("isSupplementaryCodePoint", "(I)Z") => {
+                let cp = args.first().copied().unwrap_or(0);
+                Ok(Outcome::ReturnInt((0x10000..=0x10FFFF).contains(&cp) as i32))
             }
             ("getType", "(C)I") => {
                 let c = as_char(args.first().copied().unwrap_or(0));
