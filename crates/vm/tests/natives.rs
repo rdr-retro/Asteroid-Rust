@@ -217,6 +217,29 @@ fn system_time_math_random_and_numeric_parsing() {
     }
     assert!(seen.windows(2).any(|w| w[0] != w[1]));
 
+    // StrictMath mirrors Math's native implementations.
+    let arg = 0.5f64.to_bits();
+    let sin = vm.call_static_sig("Ljava/lang/StrictMath;", "sin", "(D)D", &[arg as u32, (arg >> 32) as u32]);
+    match sin.unwrap() {
+        Outcome::ReturnWide(b) => {
+            let d = f64::from_bits(b as u64);
+            assert!((d - 0.479425538604203).abs() < 1e-10, "sin(0.5)={d}");
+        }
+        other => panic!("expected wide, got {other:?}"),
+    }
+    let abs = vm.call_static_sig("Ljava/lang/StrictMath;", "abs", "(I)I", &[-5i32 as u32]);
+    assert_eq!(abs.unwrap(), Outcome::ReturnInt(5));
+    let floor = vm.call_static_sig("Ljava/lang/StrictMath;", "floor", "(D)D", &[2.9f64.to_bits() as u32, (2.9f64.to_bits() >> 32) as u32]);
+    match floor.unwrap() {
+        Outcome::ReturnWide(b) => assert_eq!(f64::from_bits(b as u64), 2.0),
+        other => panic!("expected wide, got {other:?}"),
+    }
+    let pow = vm.call_static_sig("Ljava/lang/StrictMath;", "pow", "(DD)D", &[2f64.to_bits() as u32, (2f64.to_bits() >> 32) as u32, 10f64.to_bits() as u32, (10f64.to_bits() >> 32) as u32]);
+    match pow.unwrap() {
+        Outcome::ReturnWide(b) => assert!((f64::from_bits(b as u64) - 1024.0).abs() < 1e-6),
+        other => panic!("expected wide, got {other:?}"),
+    }
+
     // Integer.parseInt / valueOf(String) / instance toString / compareTo.
     let n = vm.alloc_string("4242");
     assert_eq!(
