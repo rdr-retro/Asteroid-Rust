@@ -1225,6 +1225,8 @@ pub enum NativeFn {
     StringStrip,
     StringStripLeading,
     StringStripTrailing,
+    StringIndent,
+    StringStripIndent,
     StringTranslateEscapes,
     MathExactFn,
 }

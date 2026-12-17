@@ -218,6 +218,10 @@ collects unreachable objects and clears weak references),
   `endsWith`, the remaining `indexOf`/`lastIndexOf` overloads, the
   `StringBuilder`/`StringBuffer` mutator family (`insert`/`delete`/
   `setCharAt`/`setLength`/`reverse`/`getChars`/`indexOf`), `String.hashCode`,
+  `indent`/`stripIndent` (Java 12/15 semantics per JDK 17: line splitting,
+  whitespace-based indentation, EOL normalization to '\n', trailing
+  newline for `indent`, common-indent plus trailing-whitespace removal for
+  `stripIndent`; 2 tests in `crates/vm/tests/string_indent.rs`),
 `Integer`/`Long` radix rendering (`toHexString`/`toOctalString`/
    `toBinaryString`/`toString(i,radix)` with two's-complement and
    invalid-radix semantics), unsigned `compare`/`parseUnsigned*`/`toUnsignedString`/`divideUnsigned`/

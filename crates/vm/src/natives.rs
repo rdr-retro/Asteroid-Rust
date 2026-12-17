@@ -35959,6 +35959,135 @@ impl Vm {
         Ok(Outcome::ReturnObject(self.alloc_string(&t)))
     }
 
+    fn java_indent_whitespace(c: char) -> bool {
+        c.is_whitespace() && !matches!(c, '\u{a0}' | '\u{2007}' | '\u{202f}')
+    }
+
+    fn normalize_java_eol(s: &str) -> String {
+        s.replace("\r\n", "\n").replace('\r', "\n")
+    }
+
+    fn split_java_lines(norm: &str) -> Vec<&str> {
+        let mut lines: Vec<&str> = norm.split('\n').collect();
+        if norm.ends_with('\n') {
+            lines.pop();
+        }
+        lines
+    }
+
+    /// `String.indent(int)` (Java 12+) — shift every line by n spaces of
+    /// indentation, normalizing terminators to '\n' and ensuring a
+    /// trailing '\n'. Negative n removes up to -n whitespace characters.
+    fn indent_string(s: &str, n: i32) -> String {
+        if s.is_empty() {
+            return String::new();
+        }
+        let norm = Self::normalize_java_eol(s);
+        let lines = Self::split_java_lines(&norm);
+        let remove = if n < 0 { (-n) as usize } else { 0 };
+        let mut out = String::with_capacity(norm.len() + n.max(0) as usize + 1);
+        for (i, line) in lines.iter().enumerate() {
+            if i > 0 {
+                out.push('\n');
+            }
+            if n > 0 {
+                for _ in 0..n {
+                    out.push(' ');
+                }
+                out.push_str(line);
+            } else if n < 0 {
+                let mut start = 0;
+                let mut removed = 0;
+                for (idx, c) in line.char_indices() {
+                    if removed < remove && Self::java_indent_whitespace(c) {
+                        removed += 1;
+                        start = idx + c.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                out.push_str(&line[start..]);
+            } else {
+                out.push_str(line);
+            }
+        }
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out
+    }
+
+    /// `String.stripIndent()` (Java 15+) — remove the common leading
+    /// whitespace of every line plus trailing whitespace.
+    fn strip_indent_string(s: &str) -> String {
+        if s.is_empty() {
+            return String::new();
+        }
+        let norm = Self::normalize_java_eol(s);
+        let lines = Self::split_java_lines(&norm);
+        let min = lines
+            .iter()
+            .filter(|line| line.chars().any(|c| !Self::java_indent_whitespace(c)))
+            .map(|line| {
+                line.chars()
+                    .take_while(|c| Self::java_indent_whitespace(*c))
+                    .count()
+            })
+            .min()
+            .unwrap_or(0);
+        let mut out = String::with_capacity(norm.len());
+        for (i, line) in lines.iter().enumerate() {
+            if i > 0 {
+                out.push('\n');
+            }
+            let mut removed = 0;
+            for c in line.chars() {
+                if removed < min && Self::java_indent_whitespace(c) {
+                    removed += 1;
+                } else {
+                    break;
+                }
+            }
+            let body = &line[removed..];
+            if body.chars().all(Self::java_indent_whitespace) {
+                continue;
+            }
+            let end = body
+                .char_indices()
+                .rev()
+                .find(|(_, c)| !Self::java_indent_whitespace(*c))
+                .map(|(idx, c)| idx + c.len_utf8())
+                .unwrap_or(0);
+            out.push_str(&body[..end]);
+        }
+        out
+    }
+
+    /// `String.indent(int)` (Java 12+) — shift every line by n spaces of
+    /// indentation; negative values remove up to -n whitespace characters.
+    pub(super) fn native_string_indent(
+        &mut self,
+        args: &[u32],
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let s = self.receiver_string(args.first().copied().unwrap_or(0), pc)?;
+        let n = *args.get(1).unwrap_or(&0) as i32;
+        let t = Self::indent_string(&s, n);
+        Ok(Outcome::ReturnObject(self.alloc_string(&t)))
+    }
+
+    /// `String.stripIndent()` (Java 15+) — remove the common indentation of
+    /// every line plus trailing whitespace.
+    pub(super) fn native_string_strip_indent(
+        &mut self,
+        args: &[u32],
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let s = self.receiver_string(args.first().copied().unwrap_or(0), pc)?;
+        let t = Self::strip_indent_string(&s);
+        Ok(Outcome::ReturnObject(self.alloc_string(&t)))
+    }
+
     /// `String.translateEscapes()` (Java 15) — translate the standard escape
     /// sequences (`\b \t \n \f \r \" \' \\`), `\uXXXX`, and octal `\0`-`\777`.
     /// Malformed escapes are left literal (lenient) rather than throwing.

@@ -2195,6 +2195,12 @@ impl Vm {
             MethodKind::Native(NativeFn::StringStripTrailing) => {
                 self.native_string_strip_trailing(args, pc)
             }
+            MethodKind::Native(NativeFn::StringIndent) => {
+                self.native_string_indent(args, pc)
+            }
+            MethodKind::Native(NativeFn::StringStripIndent) => {
+                self.native_string_strip_indent(args, pc)
+            }
             MethodKind::Native(NativeFn::StringTranslateEscapes) => {
                 self.native_string_translate_escapes(args, pc)
             }

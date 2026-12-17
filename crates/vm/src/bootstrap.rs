@@ -184,6 +184,8 @@ impl Vm {
                 native_method("stripLeading", "()Ljava/lang/String;", NativeFn::StringStripLeading),
                 native_method("stripTrailing", "()Ljava/lang/String;", NativeFn::StringStripTrailing),
                 native_method("translateEscapes", "()Ljava/lang/String;", NativeFn::StringTranslateEscapes),
+                native_method("indent", "(I)Ljava/lang/String;", NativeFn::StringIndent),
+                native_method("stripIndent", "()Ljava/lang/String;", NativeFn::StringStripIndent),
                 native_method("toLowerCase", "()Ljava/lang/String;", NativeFn::StringToLowerCase),
                 native_method("toLowerCase", "(Ljava/util/Locale;)Ljava/lang/String;", NativeFn::StringToLowerCase),
                 native_method("toUpperCase", "()Ljava/lang/String;", NativeFn::StringToUpperCase),
