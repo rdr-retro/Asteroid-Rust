@@ -124,6 +124,13 @@ mod usb {
     pub const DISCONNECT: u32 = 3;
 }
 
+/// Transaction codes understood by the CameraService.
+mod camera {
+    pub const GET_NUMBER_OF_CAMERAS: u32 = 1;
+    pub const CONNECT: u32 = 2;
+    pub const DISCONNECT: u32 = 3;
+}
+
 /// The Android ActivityManagerService, a Binder-bound service that tracks
 /// running services and activities.
 #[derive(Debug, Default)]
@@ -850,6 +857,48 @@ impl Binder for UsbService {
     }
 }
 
+/// The Android CameraService, a Binder-bound service that manages cameras.
+#[derive(Debug, Default)]
+pub struct CameraService {
+    camera_count: u32,
+}
+
+impl CameraService {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register_with(self, sm: &mut ServiceManager) -> u32 {
+        sm.add_service("camera", Box::new(self))
+    }
+}
+
+impl Binder for CameraService {
+    fn on_transact(
+        &self,
+        code: u32,
+        data: &[u8],
+        reply: &mut Vec<u8>,
+    ) -> Result<(), BinderError> {
+        match code {
+            camera::GET_NUMBER_OF_CAMERAS => {
+                let _ = data;
+                reply.extend_from_slice(&self.camera_count.to_le_bytes());
+            }
+            camera::CONNECT => {
+                let _ = data;
+                reply.extend_from_slice(b"OK");
+            }
+            camera::DISCONNECT => {
+                let _ = data;
+                reply.extend_from_slice(b"OK");
+            }
+            _ => return Err(BinderError::TransactionFailed("unknown code".to_string())),
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1375,6 +1424,39 @@ mod tests {
         let mut reply = Vec::new();
         sm.driver()
             .transact(handle, usb::DISCONNECT, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"OK");
+
+        let mut reply = Vec::new();
+        assert_eq!(
+            sm.driver().transact(handle, 999, &[], &mut reply),
+            Err(BinderError::TransactionFailed("unknown code".to_string()))
+        );
+    }
+
+    #[test]
+    fn camera_registers_and_replies() {
+        let mut sm = ServiceManager::new();
+        let camera = CameraService::new();
+        let handle = camera.register_with(&mut sm);
+        assert!(sm.check_service("camera").is_some());
+        assert_eq!(handle, sm.check_service("camera").unwrap());
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, camera::GET_NUMBER_OF_CAMERAS, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, &0u32.to_le_bytes());
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, camera::CONNECT, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"OK");
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, camera::DISCONNECT, &[], &mut reply)
             .unwrap();
         assert_eq!(reply, b"OK");
 
