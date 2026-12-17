@@ -18136,6 +18136,33 @@ impl Vm {
         }
     }
 
+    pub(super) fn native_byte_short_compare(
+        &mut self,
+        args: &[u32],
+        name: &str,
+        sig: &str,
+        _pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let v = match sig {
+            "(BB)B" => {
+                let a = args.first().copied().unwrap_or(0) as i8 as i32;
+                let b = args.get(1).copied().unwrap_or(0) as i8 as i32;
+                a.cmp(&b) as i32
+            }
+            "(SS)S" => {
+                let a = args.first().copied().unwrap_or(0) as i16 as i32;
+                let b = args.get(1).copied().unwrap_or(0) as i16 as i32;
+                a.cmp(&b) as i32
+            }
+            _ => {
+                return Err(VmError::NoSuchMethod(format!(
+                    "Byte/Short.{name}{sig}"
+                )))
+            }
+        };
+        Ok(Outcome::ReturnInt(v))
+    }
+
     pub(super) fn native_math_signum_ulp(
         &mut self,
         args: &[u32],

@@ -952,6 +952,7 @@ pub enum NativeFn {
     BoxedHashCode,
     BooleanParseString,
     BooleanLogicalFn,
+    ByteShortCompareFn,
     StringGetBytes,
     StringInitBytes,
     StringInitString,

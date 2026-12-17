@@ -185,7 +185,7 @@ component by component in dependency order.
    bootstrap `java.lang.Byte`/`java.lang.Short` (primitive-returning
    `parseByte`/`parseShort` incl. radix forms, `decode` via
    `Integer.decode` semantics plus range check, `valueOf` in the
-   primitive/String/String+radix forms, `compareTo`, boxed `<init>(B)/(S)`,
+   primitive/String/String+radix forms, `compare`/`compareTo`, boxed `<init>(B)/(S)`,
    `MIN_VALUE`/`MAX_VALUE`/`SIZE` statics, value equality as collection
    keys) and `java.lang.Void` (`TYPE` = the `void` Class object; likewise
    `Byte.TYPE`/`Short.TYPE` are the `byte`/`short` Class objects); all six

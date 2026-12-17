@@ -1617,6 +1617,9 @@ impl Vm {
             MethodKind::Native(NativeFn::BooleanLogicalFn) => {
                 self.native_boolean_logical(args, &method.name, pc)
             }
+            MethodKind::Native(NativeFn::ByteShortCompareFn) => {
+                self.native_byte_short_compare(args, &method.name, sig, pc)
+            }
             MethodKind::Native(NativeFn::BoxedEquals) => {
                 self.native_boxed_equals(args, pc)
             }
