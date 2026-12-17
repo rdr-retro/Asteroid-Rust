@@ -42,6 +42,35 @@ fn setprop_fires_matching_property_triggers() {
 }
 
 #[test]
+fn property_trigger_feedback_is_depth_capped() {
+    let dir = temp_dir("feedback");
+    let rc = InitRc::parse(
+        "on property:service.loop=1
+            setprop service.loop 1
+        on boot
+            setprop service.loop 1
+",
+    )
+    .unwrap();
+
+    let mut init = Init::new(rc, &dir);
+    init.run_action("boot").unwrap();
+
+    assert_eq!(init.props.get("service.loop").map(String::as_str), Some("1"));
+    let iterations = init
+        .log
+        .iter()
+        .filter(|line| line.starts_with("setprop service.loop"))
+        .count();
+    assert!(
+        iterations <= 40,
+        "property trigger feedback not capped: {iterations} iterations"
+    );
+
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn property_trigger_rejects_different_value() {
     let dir = temp_dir("value");
 
