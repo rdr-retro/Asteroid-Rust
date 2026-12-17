@@ -20,7 +20,7 @@ NDK="${ANDROID_NDK_ROOT:-$(ls -d "$SDK"/ndk/* | sort -V | tail -1)}"
 export JAVA_HOME="${JAVA_HOME:?set JAVA_HOME to a JDK 17}"
 export PATH="$JAVA_HOME/bin:$HOME/.cargo/bin:$PATH"
 
-OUT="${1:-$REPO_ROOT/target/Android2Rust-0.1.1.apk}"
+OUT="${1:-$REPO_ROOT/target/Android2Rust-0.1.2.apk}"
 WORK="$REPO_ROOT/target/apk-build"
 rm -rf "$WORK"
 mkdir -p "$WORK/classes" "$WORK/dex" "$WORK/stage/lib/arm64-v8a"

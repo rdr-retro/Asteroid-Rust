@@ -95,6 +95,11 @@ enum ANativeWindow {}
 enum AInputQueue {}
 enum AInputEvent {}
 
+// ANativeWindow_*/AInputQueue_*/AMotionEvent_* live in libandroid.so.
+// Without this link the cdylib carried them as undefined symbols with
+// no DT_NEEDED entry, so dlopen failed on the phone (BIND_NOW) and
+// the app closed on open (0.1.1 crash on Xperia 5 III).
+#[cfg_attr(target_os = "android", link(name = "android"))]
 extern "C" {
     fn ANativeWindow_acquire(window: *mut ANativeWindow);
     fn ANativeWindow_release(window: *mut ANativeWindow);
@@ -136,6 +141,8 @@ struct Shared {
     queue: Option<usize>,  // *mut AInputQueue as usize
     destroyed: bool,
     started: bool,
+    data_path: Option<String>,
+    error: Option<String>,
 }
 
 static SHARED: Mutex<Shared> = Mutex::new(Shared {
@@ -143,7 +150,20 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
     queue: None,
     destroyed: false,
     started: false,
+    data_path: None,
+    error: None,
 });
+
+/// Record a fatal boot/runtime error: logcat, a log file in the app's
+/// internal storage, and an on-screen error page (never a silent close).
+fn report_error(msg: String) {
+    log(&format!("ERROR: {msg}"));
+    let path = SHARED.lock().unwrap().data_path.clone();
+    if let Some(dir) = path {
+        let _ = std::fs::write(format!("{dir}/android2rust-error.log"), format!("{msg}\n"));
+    }
+    SHARED.lock().unwrap().error = Some(msg);
+}
 
 extern "C" fn on_window_created(_a: *mut ANativeActivity, window: *mut ANativeWindow) {
     unsafe { ANativeWindow_acquire(window) };
@@ -190,10 +210,25 @@ pub extern "C" fn ANativeActivity_onCreate(
         callbacks.on_input_queue_destroyed = Some(on_queue_destroyed);
         callbacks.on_destroy = Some(on_destroy);
     }
+    let data_path = unsafe {
+        let p = (*activity).internal_data_path;
+        if p.is_null() {
+            None
+        } else {
+            std::ffi::CStr::from_ptr(p).to_str().ok().map(str::to_string)
+        }
+    };
     let mut s = SHARED.lock().unwrap();
+    if s.data_path.is_none() {
+        s.data_path = data_path;
+    }
     if !s.started {
         s.started = true;
-        std::thread::spawn(run_system);
+        // Big stack: the Dalvik interpreter recurses per Java call.
+        let _ = std::thread::Builder::new()
+            .name("android2-system".into())
+            .stack_size(64 * 1024 * 1024)
+            .spawn(run_system_guarded);
     }
 }
 
@@ -287,11 +322,101 @@ fn boot() -> Result<Vm, String> {
     Ok(vm)
 }
 
+fn run_system_guarded() {
+    let result = std::panic::catch_unwind(run_system);
+    if let Err(payload) = result {
+        let msg = if let Some(s) = payload.downcast_ref::<&str>() {
+            s.to_string()
+        } else if let Some(s) = payload.downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "panic sin mensaje".to_string()
+        };
+        report_error(format!("El sistema se ha detenido (panic): {msg}"));
+        error_loop();
+    }
+}
+
+/// Keep the window alive showing the recorded error until destroyed.
+fn error_loop() {
+    loop {
+        let (window, destroyed, error) = {
+            let s = SHARED.lock().unwrap();
+            (s.window, s.destroyed, s.error.clone())
+        };
+        if destroyed {
+            return;
+        }
+        if let (Some(w), Some(msg)) = (window, error) {
+            let fb = error_framebuffer(&msg);
+            blit(w as *mut ANativeWindow, &fb);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// White error page with Droid Sans text, wrapped to 320px.
+fn error_framebuffer(msg: &str) -> Vec<u32> {
+    use ab_glyph::{Font, FontArc, PxScale, ScaleFont};
+    let mut px = vec![0xffff_ffffu32; WIDTH * HEIGHT];
+    for y in 0..44 {
+        for x in 0..WIDTH {
+            px[y * WIDTH + x] = 0xffb0_0020;
+        }
+    }
+    let Ok(font) = FontArc::try_from_slice(include_bytes!(
+        "../../vm/assets/fonts/DroidSans.ttf"
+    )) else {
+        return px;
+    };
+    let mut draw = |text: &str, x0: f32, y0: f32, size: f32, color: u32, px: &mut Vec<u32>| {
+        let scaled = font.as_scaled(PxScale::from(size));
+        let mut cx = x0;
+        for ch in text.chars() {
+            let glyph = scaled.scaled_glyph(ch);
+            let advance = scaled.h_advance(glyph.id);
+            if let Some(outlined) = font.outline_glyph(glyph) {
+                let bounds = outlined.px_bounds();
+                outlined.draw(|gx, gy, cov| {
+                    let x = (cx + bounds.min.x) as i32 + gx as i32;
+                    let y = (y0 + bounds.min.y) as i32 + gy as i32;
+                    if x >= 0 && (x as usize) < WIDTH && y >= 0 && (y as usize) < HEIGHT && cov > 0.3 {
+                        px[y as usize * WIDTH + x as usize] = color;
+                    }
+                });
+            }
+            cx += advance;
+        }
+    };
+    draw("Android2Rust: error", 12.0, 8.0, 20.0, 0xffff_ffff, &mut px);
+    // Word-wrap the message at ~34 chars.
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for word in msg.split_whitespace() {
+        if cur.len() + word.len() > 34 && !cur.is_empty() {
+            lines.push(std::mem::take(&mut cur));
+        }
+        if !cur.is_empty() {
+            cur.push(' ');
+        }
+        cur.push_str(word);
+    }
+    if !cur.is_empty() {
+        lines.push(cur);
+    }
+    for (i, line) in lines.iter().take(18).enumerate() {
+        draw(line, 12.0, 60.0 + i as f32 * 20.0, 15.0, 0xff11_1111, &mut px);
+    }
+    draw("Dile a Muse este mensaje.", 12.0, 440.0, 15.0, 0xff55_5555, &mut px);
+    px
+}
+
 fn run_system() {
     let mut vm = match boot() {
         Ok(vm) => vm,
         Err(e) => {
-            log(&format!("arranque bloqueado: {e}"));
+            report_error(format!("No se pudo arrancar el sistema: {e}"));
+            error_loop();
             return;
         }
     };
@@ -371,7 +496,14 @@ fn blit(window: *mut ANativeWindow, pixels: &[u32]) -> (f32, f32, f32) {
         reserved: [0; 6],
     };
     let rc = unsafe { ANativeWindow_lock(window, &mut buffer, std::ptr::null_mut()) };
-    if rc != 0 || buffer.bits.is_null() || buffer.width <= 0 || buffer.height <= 0 {
+    // Only 32-bit formats (RGBA_8888=1, RGBX_8888=2): writing u32
+    // pixels into e.g. RGB_565 would overflow the buffer.
+    if rc != 0 || buffer.bits.is_null() || buffer.width <= 0 || buffer.height <= 0
+        || !(1..=2).contains(&buffer.format) || buffer.stride < buffer.width
+    {
+        if rc == 0 {
+            unsafe { ANativeWindow_unlockAndPost(window) };
+        }
         return (0.0, 0.0, 1.0);
     }
     let (ww, wh, stride) = (buffer.width as usize, buffer.height as usize, buffer.stride as usize);

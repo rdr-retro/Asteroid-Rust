@@ -453,3 +453,27 @@ Hecho:
   apksigner verify: v1+v2+v3 true; zipalign -c -p OK; aapt2 badging
   OK (MainActivity lanzable, icono). Sin emulador en la VM: pendiente
   confirmar instalación en el Xperia real.
+
+## Sesión 2026-12-17 (noche 6): APK 0.1.2, cierre al abrir
+
+- Raúl: la 0.1.1 se instala en el Xperia 5 III pero se cierra al
+  abrirla. Causa raíz (revisión estática, sin emulador: la VM no
+  tiene KVM): libandroid2_app.so usaba ANativeWindow_*/AInputQueue_*/
+  AMotionEvent_* (libandroid.so) como símbolos no definidos SIN
+  entrada DT_NEEDED para libandroid.so y con BIND_NOW; dlopen fallaba
+  y NativeActivity cerraba. ANativeActivity_onCreate sí estaba
+  exportado; Launcher/Music/notPipe y Droid Sans van embebidos con
+  include_bytes, no faltaban assets.
+- Arreglo: #[link(name = "android")] en el bloque extern (solo
+  target_os=android); NEEDED ahora incluye libandroid.so. Además:
+  hilo del sistema con pila de 64 MB, catch_unwind + pantalla de
+  error legible en la propia app (nunca cierre silencioso), log en
+  almacenamiento interno (android2rust-error.log), y blit solo con
+  formatos 32-bit (RGBA/RGBX_8888) para no desbordar el buffer.
+- APK: Android2Rust-0.1.2.apk, 11 MB, arm64, minSdk 24, target 34,
+  versionCode 3, sha256
+  c739600681aa88ee10372a061e8d40d5c55f22f1389622e1b069aefd63e46d0c.
+  apksigner verify: v2+v3 true (v1 no aplica con minSdk 24);
+  zipalign -c -p OK; aapt2 badging OK. Boot del Launcher
+  reproducido en host con apk-run (ciclo completo, captura OK,
+  incluso con pila de 1 MB). Pendiente confirmar en el Xperia real.

@@ -1,6 +1,6 @@
 [package]
 name = "android2-app"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 description = "Android2Rust: host APK that runs the Android 2 Rust port (Launcher2) on a modern phone"
 license = "Apache-2.0"
@@ -10,6 +10,7 @@ name = "android2_app"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+ab_glyph = "0.2"
 android2-apk = { path = "../apk", default-features = false }
 android2-vm = { path = "../vm" }
 
