@@ -52,6 +52,8 @@ pub enum Command {
     Copy { src: String, dst: String },
     /// Start a previously defined service (`start <name>`).
     Start { name: String },
+    /// Restart a running service (`restart <name>`).
+    Restart { name: String },
     /// Start all services of a class (`class_start <class>`).
     ClassStart { class: String },
     /// Fire an init action (`trigger <trigger>`).
@@ -277,6 +279,12 @@ fn parse_command(line_no: usize, line: &str) -> Result<Command, ParseError> {
                 name: args[0].to_string(),
             }
         }
+        "restart" => {
+            need!(1, "restart");
+            Command::Restart {
+                name: args[0].to_string(),
+            }
+        }
         "trigger" => {
             need!(1, "trigger");
             Command::Trigger {
@@ -469,6 +477,13 @@ impl Init {
                 }
                 self.started.insert(name.clone());
                 self.log.push(format!("start {}", name));
+            }
+            Command::Restart { name } => {
+                if !self.rc.services.iter().any(|s| s.name == *name) {
+                    return Err(ExecError::ServiceNotFound(name.clone()));
+                }
+                self.started.insert(name.clone());
+                self.log.push(format!("restart {}", name));
             }
             Command::Trigger { trigger } => {
                 self.run_action(trigger)?;
@@ -832,5 +847,32 @@ on boot
             name: "b".to_string(),
         }).is_ok());
         assert!(init.started.contains("b"));
+    }
+
+    #[test]
+    fn executor_restart_service() {
+        let rc = InitRc::parse("service adbd /sbin/adbd\n").unwrap();
+        let root = temp_root("restart");
+        let mut init = Init::new(rc, &root);
+        assert!(init.run_command(&Command::Start {
+            name: "adbd".to_string(),
+        }).is_ok());
+        assert!(init.run_command(&Command::Restart {
+            name: "adbd".to_string(),
+        }).is_ok());
+        assert!(init.started.contains("adbd"));
+    }
+
+    #[test]
+    fn executor_restart_unknown_service() {
+        let rc = InitRc::parse("").unwrap();
+        let root = temp_root("restartunk");
+        let mut init = Init::new(rc, &root);
+        assert_eq!(
+            init.run_command(&Command::Restart {
+                name: "nosuch".to_string(),
+            }),
+            Err(ExecError::ServiceNotFound("nosuch".to_string()))
+        );
     }
 }
