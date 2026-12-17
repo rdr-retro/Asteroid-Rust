@@ -1,0 +1,13 @@
+[package]
+name = "android2-init-cli"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+android2-init = { path = ".." }
+
+[[bin]]
+name = "android2-init"
+path = "src/main.rs"
