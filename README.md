@@ -795,7 +795,8 @@ referents collectable),
   real Rust thread with its own register-frame stack. `Monitor.wait()` now
   blocks on a condvar (required by Looper/MessageQueue). Still pending:
   fully concurrent execution (threads currently share `Arc<Mutex<Vm>>` so
-  only one runs at a time), running whole framework classes with larger
-  object graphs (more `android.text`/`android.util` classes with real
-  constructors and formatting paths).
+  only one runs at a time). Large object graphs are covered by
+  `crates/vm/tests/gc_large_graph.rs` (200k-element array retained across
+  gc through a static root); more `android.text`/`android.util` classes
+  with real constructors and formatting paths remain.
 - [ ] Everything else.
