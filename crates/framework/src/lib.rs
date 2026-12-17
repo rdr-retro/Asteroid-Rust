@@ -89,6 +89,13 @@ mod input {
     pub const SET_INPUT_DEVICE_ENABLED: u32 = 2;
 }
 
+/// Transaction codes understood by the DropBoxManagerService.
+mod dropbox {
+    pub const ADD: u32 = 1;
+    pub const GET: u32 = 2;
+    pub const LIST: u32 = 3;
+}
+
 /// The Android ActivityManagerService, a Binder-bound service that tracks
 /// running services and activities.
 #[derive(Debug, Default)]
@@ -597,6 +604,49 @@ impl Binder for InputManagerService {
     }
 }
 
+/// The Android DropBoxManagerService, a Binder-bound service that records
+/// system and application crash dumps.
+#[derive(Debug, Default)]
+pub struct DropBoxManagerService {
+    entries: Vec<String>,
+}
+
+impl DropBoxManagerService {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register_with(self, sm: &mut ServiceManager) -> u32 {
+        sm.add_service("dropbox", Box::new(self))
+    }
+}
+
+impl Binder for DropBoxManagerService {
+    fn on_transact(
+        &self,
+        code: u32,
+        data: &[u8],
+        reply: &mut Vec<u8>,
+    ) -> Result<(), BinderError> {
+        match code {
+            dropbox::ADD => {
+                let _ = data;
+                reply.extend_from_slice(b"OK");
+            }
+            dropbox::GET => {
+                let _ = data;
+                reply.extend_from_slice(b"");
+            }
+            dropbox::LIST => {
+                let count = self.entries.len() as u32;
+                reply.extend_from_slice(&count.to_le_bytes());
+            }
+            _ => return Err(BinderError::TransactionFailed("unknown code".to_string())),
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -959,6 +1009,39 @@ mod tests {
             .transact(handle, input::SET_INPUT_DEVICE_ENABLED, &[], &mut reply)
             .unwrap();
         assert_eq!(reply, b"OK");
+
+        let mut reply = Vec::new();
+        assert_eq!(
+            sm.driver().transact(handle, 999, &[], &mut reply),
+            Err(BinderError::TransactionFailed("unknown code".to_string()))
+        );
+    }
+
+    #[test]
+    fn dropbox_registers_and_replies() {
+        let mut sm = ServiceManager::new();
+        let dropbox = DropBoxManagerService::new();
+        let handle = dropbox.register_with(&mut sm);
+        assert!(sm.check_service("dropbox").is_some());
+        assert_eq!(handle, sm.check_service("dropbox").unwrap());
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, dropbox::ADD, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"OK");
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, dropbox::GET, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"");
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, dropbox::LIST, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, &0u32.to_le_bytes());
 
         let mut reply = Vec::new();
         assert_eq!(
