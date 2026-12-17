@@ -83,6 +83,12 @@ mod statusbar {
     pub const SHOW_NOTIFICATION: u32 = 3;
 }
 
+/// Transaction codes understood by the InputManagerService.
+mod input {
+    pub const GET_INPUT_DEVICE_LIST: u32 = 1;
+    pub const SET_INPUT_DEVICE_ENABLED: u32 = 2;
+}
+
 /// The Android ActivityManagerService, a Binder-bound service that tracks
 /// running services and activities.
 #[derive(Debug, Default)]
@@ -551,6 +557,46 @@ impl Binder for StatusBarService {
     }
 }
 
+/// The Android InputManagerService, a Binder-bound service that tracks
+/// input devices (touchscreen, keyboard, etc.).
+#[derive(Debug, Default)]
+pub struct InputManagerService {
+    devices: Vec<String>,
+}
+
+impl InputManagerService {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register_with(self, sm: &mut ServiceManager) -> u32 {
+        sm.add_service("input", Box::new(self))
+    }
+}
+
+impl Binder for InputManagerService {
+    fn on_transact(
+        &self,
+        code: u32,
+        data: &[u8],
+        reply: &mut Vec<u8>,
+    ) -> Result<(), BinderError> {
+        match code {
+            input::GET_INPUT_DEVICE_LIST => {
+                let _ = data;
+                let count = self.devices.len() as u32;
+                reply.extend_from_slice(&count.to_le_bytes());
+            }
+            input::SET_INPUT_DEVICE_ENABLED => {
+                let _ = data;
+                reply.extend_from_slice(b"OK");
+            }
+            _ => return Err(BinderError::TransactionFailed("unknown code".to_string())),
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -884,6 +930,33 @@ mod tests {
         let mut reply = Vec::new();
         sm.driver()
             .transact(handle, statusbar::SHOW_NOTIFICATION, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"OK");
+
+        let mut reply = Vec::new();
+        assert_eq!(
+            sm.driver().transact(handle, 999, &[], &mut reply),
+            Err(BinderError::TransactionFailed("unknown code".to_string()))
+        );
+    }
+
+    #[test]
+    fn input_registers_and_replies() {
+        let mut sm = ServiceManager::new();
+        let input = InputManagerService::new();
+        let handle = input.register_with(&mut sm);
+        assert!(sm.check_service("input").is_some());
+        assert_eq!(handle, sm.check_service("input").unwrap());
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, input::GET_INPUT_DEVICE_LIST, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, &0u32.to_le_bytes());
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, input::SET_INPUT_DEVICE_ENABLED, &[], &mut reply)
             .unwrap();
         assert_eq!(reply, b"OK");
 
