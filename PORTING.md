@@ -523,3 +523,26 @@ Hecho:
 - Apps: dibujan con ciclo completo 3/4, enteras 0/4. ES parcial.
 - Siguiente hito: seguir ES desde su NPE, abrir apps entre paquetes
   desde el Launcher, reproducción/metadatos en Music, widgets/fondo.
+
+## Sesión 2026-12-17 (noche 8): paquete para AEmulator Plus
+
+- Raúl preguntó si el sistema se puede meter en AEmulator Plus
+  (somerandomusernam2/AEmulator-Plus, solo lectura de referencia).
+- Ese emulador importa firmware real (ZIP CWM/TWRP, system.img
+  ext4/sparse, qcow2, factory tgz; docs/import-format-support.md) y
+  su plan genérico levanta servicemanager/SurfaceFlinger/zygote del
+  guest; la ruta sin framework existe solo para Firefox OS detectado
+  por /system/b2g/b2g (docs/firefox-os.md).
+- Preparado lo preparable: tools/aemulator/build-image.sh genera
+  system.img ext4 (build.prop 2.3.7/API 10 armeabi-v7a,
+  app/Launcher2.apk+Music.apk+notPipe.apk reales, fonts Droid Sans,
+  etc/init.android2rust.rc con servicio disabled a propósito) y
+  android2-rust-aemulator-plus.zip importable. Verificado con
+  debugfs. Artefactos en files/aemulator-plus/ del objetivo:
+  system.img 38 MB sha256 cb9937c0…, zip 6,0 MB sha256 d7c8144d….
+- Sin boot demostrado ni fingido: faltan ejecutable guest ARM del
+  port (fb0+evdev), vía de arranque sin framework, y para el plan
+  genérico zygote/app_process/SurfaceFlinger/framework.jar/bionic,
+  que es justo el AOSP completo descartado. Detalle y pasos de
+  importación en docs/aemulator-plus.md.
+- Sin cambios de código Rust; tests no afectados.
