@@ -49,6 +49,12 @@ mod location {
     pub const REMOVE_UPDATES: u32 = 3;
 }
 
+/// Transaction codes understood by the AlarmManagerService.
+mod alarm {
+    pub const SET: u32 = 1;
+    pub const CANCEL: u32 = 2;
+}
+
 /// The Android ActivityManagerService, a Binder-bound service that tracks
 /// running services and activities.
 #[derive(Debug, Default)]
@@ -313,6 +319,43 @@ impl Binder for LocationManagerService {
     }
 }
 
+/// The Android AlarmManagerService, a Binder-bound service that tracks
+/// pending alarms (set/cancel).
+#[derive(Debug, Default)]
+pub struct AlarmManagerService {}
+
+impl AlarmManagerService {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register_with(self, sm: &mut ServiceManager) -> u32 {
+        sm.add_service("alarm", Box::new(self))
+    }
+}
+
+impl Binder for AlarmManagerService {
+    fn on_transact(
+        &self,
+        code: u32,
+        data: &[u8],
+        reply: &mut Vec<u8>,
+    ) -> Result<(), BinderError> {
+        match code {
+            alarm::SET => {
+                let _ = data;
+                reply.extend_from_slice(b"OK");
+            }
+            alarm::CANCEL => {
+                let _ = data;
+                reply.extend_from_slice(b"OK");
+            }
+            _ => return Err(BinderError::TransactionFailed("unknown code".to_string())),
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -487,6 +530,33 @@ mod tests {
         let mut reply = Vec::new();
         sm.driver()
             .transact(handle, location::REMOVE_UPDATES, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"OK");
+
+        let mut reply = Vec::new();
+        assert_eq!(
+            sm.driver().transact(handle, 999, &[], &mut reply),
+            Err(BinderError::TransactionFailed("unknown code".to_string()))
+        );
+    }
+
+    #[test]
+    fn alarm_registers_and_replies() {
+        let mut sm = ServiceManager::new();
+        let alarm = AlarmManagerService::new();
+        let handle = alarm.register_with(&mut sm);
+        assert!(sm.check_service("alarm").is_some());
+        assert_eq!(handle, sm.check_service("alarm").unwrap());
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, alarm::SET, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"OK");
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, alarm::CANCEL, &[], &mut reply)
             .unwrap();
         assert_eq!(reply, b"OK");
 
