@@ -1210,6 +1210,7 @@ pub enum NativeFn {
     ObjectsCheckIndexFn,
     ObjectsCheckFromIndexSizeFn,
     ObjectsCheckFromToIndexFn,
+    ObjectsHashFn,
     StringRepeat,
     StringIsBlank,
     StringStrip,

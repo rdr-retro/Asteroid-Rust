@@ -2160,6 +2160,9 @@ impl Vm {
             MethodKind::Native(NativeFn::ObjectsCheckFromToIndexFn) => {
                 self.native_objects_check_from_to_index_fn(args, pc)
             }
+            MethodKind::Native(NativeFn::ObjectsHashFn) => {
+                self.native_objects_hash_fn(args, pc)
+            }
             MethodKind::Native(NativeFn::StringRepeat) => {
                 self.native_string_repeat(args, pc)
             }

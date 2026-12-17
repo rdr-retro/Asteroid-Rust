@@ -3405,6 +3405,7 @@ impl Vm {
                 native_method("checkIndex", "(II)I", NativeFn::ObjectsCheckIndexFn),
                 native_method("checkFromIndexSize", "(III)I", NativeFn::ObjectsCheckFromIndexSizeFn),
                 native_method("checkFromToIndex", "(III)I", NativeFn::ObjectsCheckFromToIndexFn),
+                native_method("hash", "([Ljava/lang/Object;)I", NativeFn::ObjectsHashFn),
             ],
         });
         self.classes.insert("Ljava/util/concurrent/CountDownLatch;".into(), ClassInfo {

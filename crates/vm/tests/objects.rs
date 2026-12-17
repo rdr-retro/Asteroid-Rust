@@ -67,3 +67,25 @@ fn objects_require_non_null_else_and_check_index() {
         Err(VmError::IndexOutOfBounds(_))
     ));
 }
+#[test]
+fn objects_hash_hashes_varargs_array() {
+    let mut vm = load();
+    let a = vm.alloc_string("a");
+    let b = vm.alloc_string("b");
+    let arr = vm.alloc_array("[Ljava/lang/Object;", 2).unwrap();
+    vm.array_set_at(arr, 0, a as u64).unwrap();
+    vm.array_set_at(arr, 1, b as u64).unwrap();
+
+    let expected = vm
+        .call_static("Ljava/util/Arrays;", "hashCode", &[arr])
+        .unwrap();
+
+    assert_eq!(
+        vm.call_static("Ljava/util/Objects;", "hash", &[arr]).unwrap(),
+        expected
+    );
+    assert_eq!(
+        vm.call_static("Ljava/util/Objects;", "hash", &[0]).unwrap(),
+        Outcome::ReturnInt(0)
+    );
+}

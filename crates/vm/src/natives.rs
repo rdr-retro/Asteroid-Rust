@@ -35108,6 +35108,25 @@ impl Vm {
         Ok(Outcome::ReturnInt(from as i32))
     }
 
+    /// `java.util.Objects.hash(Object...)` — hashes the varargs array.
+    pub(super) fn native_objects_hash_fn(
+        &mut self,
+        args: &[u32],
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let arr = args.first().copied().unwrap_or(0);
+        if arr == 0 {
+            return Ok(Outcome::ReturnInt(0));
+        }
+        let elems = self.array_elems_snapshot(arr, pc)?;
+        let mut h: i32 = 1;
+        for v in elems {
+            let eh = if v == 0 { 0 } else { self.java_hash_code_of(v as u32, pc) };
+            h = h.wrapping_mul(31).wrapping_add(eh);
+        }
+        Ok(Outcome::ReturnInt(h))
+    }
+
     /// `java.util.Objects.isNull(Object)` — true when the handle is null (0).
     pub(super) fn native_objects_is_null_fn(
         &mut self,
