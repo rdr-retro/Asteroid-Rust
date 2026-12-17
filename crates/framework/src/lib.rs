@@ -15,6 +15,12 @@ mod ams {
     pub const START_ACTIVITY: u32 = 2;
 }
 
+/// Transaction codes understood by the PackageManagerService.
+mod pms {
+    pub const GET_PACKAGES: u32 = 1;
+    pub const HAS_FEATURE: u32 = 2;
+}
+
 /// The Android ActivityManagerService, a Binder-bound service that tracks
 /// running services and activities.
 #[derive(Debug, Default)]
@@ -45,14 +51,54 @@ impl Binder for ActivityManagerService {
                 reply.extend_from_slice(&count.to_le_bytes());
             }
             ams::START_ACTIVITY => {
-                // data is expected to be a null-terminated activity name.
                 let name = String::from_utf8_lossy(data)
                     .trim_end_matches('\0')
                     .to_string();
                 reply.extend_from_slice(b"OK");
-                // Note: the service list is not mutated here because &self;
-                // a real implementation would need interior mutability.
                 let _ = name;
+            }
+            _ => return Err(BinderError::TransactionFailed("unknown code".to_string())),
+        }
+        Ok(())
+    }
+}
+
+/// The Android PackageManagerService, a Binder-bound service that tracks
+/// installed packages and system features.
+#[derive(Debug, Default)]
+pub struct PackageManagerService {
+    packages: Vec<String>,
+    features: Vec<String>,
+}
+
+impl PackageManagerService {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register_with(self, sm: &mut ServiceManager) -> u32 {
+        sm.add_service("package", Box::new(self))
+    }
+}
+
+impl Binder for PackageManagerService {
+    fn on_transact(
+        &self,
+        code: u32,
+        data: &[u8],
+        reply: &mut Vec<u8>,
+    ) -> Result<(), BinderError> {
+        match code {
+            pms::GET_PACKAGES => {
+                let count = self.packages.len() as u32;
+                reply.extend_from_slice(&count.to_le_bytes());
+            }
+            pms::HAS_FEATURE => {
+                let feature = String::from_utf8_lossy(data)
+                    .trim_end_matches('\0')
+                    .to_string();
+                let has = self.features.contains(&feature);
+                reply.extend_from_slice(if has { b"1" } else { b"0" });
             }
             _ => return Err(BinderError::TransactionFailed("unknown code".to_string())),
         }
@@ -72,14 +118,39 @@ mod tests {
         assert!(sm.check_service("activity").is_some());
         assert_eq!(handle, sm.check_service("activity").unwrap());
 
-        // GET_SERVICES returns 0 initially.
         let mut reply = Vec::new();
         sm.driver()
             .transact(handle, ams::GET_SERVICES, &[], &mut reply)
             .unwrap();
         assert_eq!(reply, &0u32.to_le_bytes());
 
-        // Unknown code returns an error.
+        let mut reply = Vec::new();
+        assert_eq!(
+            sm.driver().transact(handle, 999, &[], &mut reply),
+            Err(BinderError::TransactionFailed("unknown code".to_string()))
+        );
+    }
+
+    #[test]
+    fn pms_registers_and_replies() {
+        let mut sm = ServiceManager::new();
+        let pms = PackageManagerService::new();
+        let handle = pms.register_with(&mut sm);
+        assert!(sm.check_service("package").is_some());
+        assert_eq!(handle, sm.check_service("package").unwrap());
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, pms::GET_PACKAGES, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, &0u32.to_le_bytes());
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, pms::HAS_FEATURE, b"android.hardware.wifi\0", &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"0");
+
         let mut reply = Vec::new();
         assert_eq!(
             sm.driver().transact(handle, 999, &[], &mut reply),
