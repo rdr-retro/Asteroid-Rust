@@ -49,10 +49,11 @@ component by component in dependency order.
   and would *not* execute ARMv7 binaries; using it is a latent bug).
   Pending: a bootable ramdisk/rootfs to run a "hello world" on the 2.6.29 kernel and
   confirm the Rust std works on it. `armv7-linux-androideabi` and
-  `armv5te-unknown-linux-gnueabi` Rust targets are installed and the workspace
-  compiles for both (via the `stable` toolchain; the default `1.98.1` toolchain
-  lacks the ARM std). Remaining: a C cross-compiler for linking (only binutils
-  installed) and a bootable ramdisk/rootfs.
+  `armv5te-unknown-linux-gnueabi` Rust targets are installed (rust-std
+  components) and the workspace compiles for both — verified
+  `cargo build --workspace --target armv7-linux-androideabi` and
+  `--target armv5te-unknown-linux-gnueabi`. Remaining: a C cross-compiler for
+  linking (only binutils installed) and a bootable ramdisk/rootfs.
 - Userland built as `armv7-linux-androideabi` (Bionic) or static musl
   for the standalone Rust services, packaged in a ramdisk/system image
   following the 2.0 layout.
@@ -720,7 +721,7 @@ referents collectable),
   VM-raised exceptions (exact type, supertype, catch-all, uncaught,
   native-raised, and cross-frame propagation — the last against a
   minimal DEX built in-memory by the test)
-   (`cargo test --workspace`: 168 tests).
+   (`cargo test --workspace`: 285 tests).
 - [x] `android2-binder`: Binder wire protocol (BC_TRANSACTION/BR_REPLY/BR_ERROR),
   flat binder object marshalling in Parcel, an in-process BinderDriver that
   routes transactions to exported local binder handles, and a ServiceManager
@@ -745,6 +746,7 @@ referents collectable),
   `al_elems_mut`, following the same pattern as LinkedList.
   (`cargo test -p android2-vm --test arraydeque`: 5 integration tests.)
 - [x] `java.io.File`: `exists`/`isFile`/`isDirectory`/`canRead`/`canWrite`/`canExecute`/`length`/`lastModified`/`delete`/`mkdir`/`mkdirs`/`list`/`listFiles`/`renameTo`/`getCanonicalPath`/`deleteOnExit`/`setWritable`/`setReadable`/`setExecutable`/`getFreeSpace`/`getTotalSpace`/`getUsableSpace`/`createNewFile`/`setLastModified`/`isHidden`/`setReadOnly`/`isAbsolute`/`compareTo`/`hashCode`/`equals`/`getPath`/`getName`/`getParent`/`getParentFile`/`getAbsolutePath`/`toString` plus static `listRoots()` returning `["/"].
+- [x] `android2-framework` (Phase 6): the 18 SystemServer services (`ActivityManagerService`, `PackageManagerService`, `WindowManagerService`, `PowerManagerService`, `TelephonyManagerService`, `LocationManagerService`, `AlarmManagerService`, `BluetoothManagerService`, `SensorService`, `VibratorService`, `StatusBarService`, `InputManagerService`, `DropBoxManagerService`, `CommonTimeManagementService`, `MountService`, `NetworkManagementService`, `UsbService`, `CameraService`), all stateful (`&mut self` Binder handlers) and registered by `SystemServer` — 20 tests.
 - [~] VM phase 3 rest: GC, more libcore natives, verified invocation
   (super/interface dispatch). **Per-thread VM state**: `ThreadContext`
   (frame_roots as GC roots, pending exception, move-result values) is now
