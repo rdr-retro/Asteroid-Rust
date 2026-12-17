@@ -379,6 +379,11 @@ Hecho:
   221/222, 144 ignorados AOSP, fallo flaky de init en paralelo.
   Apps que dibujan: 3/4. Funcionando enteras: 0/4.
 - Push: reintentado, sigue 403 de la integración al escribir.
+  Actualización 2026-12-17 22:31 CET: escritura concedida; los 8
+  commits locales subieron como snapshot UTF-8 a la rama remota
+  `apk-open` (commit d547578), sin binarios (.ttf/.apk/.png quedan
+  en el bundle). El historial local completo sigue en `apk-open`
+  local y en el bundle entregado a Raúl.
 - Siguiente hito: proveedor SQLite/favoritos del Launcher,
   MediaStore para Music, rasterizar Canvas/iconos reales.
 
