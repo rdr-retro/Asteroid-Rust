@@ -17896,6 +17896,15 @@ impl Vm {
                 let x = f32::from_bits(args.first().copied().unwrap_or(0));
                 Ok(Outcome::ReturnInt(x.next_up().to_bits() as i32))
             }
+            ("nextAfter", "(D)D") => Ok(Outcome::ReturnWide(
+                Self::math_next_after(wide_double_arg(args, 0), wide_double_arg(args, 2))
+                    .to_bits() as i64,
+            )),
+            ("nextAfter", "(F)F") => {
+                let x = f32::from_bits(args.first().copied().unwrap_or(0));
+                let dir = f32::from_bits(args.get(1).copied().unwrap_or(0));
+                Ok(Outcome::ReturnInt(Self::math_next_after_f(x, dir).to_bits() as i32))
+            }
             _ => Err(VmError::NoSuchMethod(format!("Math.{name}{sig}"))),
         }
     }
@@ -18048,6 +18057,64 @@ impl Vm {
             _ => return Err(VmError::NoSuchMethod(format!("Boolean.{name}"))),
         };
         Ok(Outcome::ReturnInt(v as i32))
+    }
+
+    fn math_next_after(x: f64, dir: f64) -> f64 {
+        if x.is_nan() || dir.is_nan() {
+            return f64::NAN;
+        }
+        if x == dir {
+            return x;
+        }
+        if x == 0.0 {
+            return f64::copysign(f64::from_bits(1), dir);
+        }
+        if x == f64::INFINITY {
+            return f64::MAX;
+        }
+        if x == f64::NEG_INFINITY {
+            return -f64::MAX;
+        }
+        if dir == f64::INFINITY {
+            return x.next_up();
+        }
+        if dir == f64::NEG_INFINITY {
+            return x.next_down();
+        }
+        if x < dir {
+            x.next_up()
+        } else {
+            x.next_down()
+        }
+    }
+
+    fn math_next_after_f(x: f32, dir: f32) -> f32 {
+        if x.is_nan() || dir.is_nan() {
+            return f32::NAN;
+        }
+        if x == dir {
+            return x;
+        }
+        if x == 0.0 {
+            return f32::copysign(f32::from_bits(1), dir);
+        }
+        if x == f32::INFINITY {
+            return f32::MAX;
+        }
+        if x == f32::NEG_INFINITY {
+            return -f32::MAX;
+        }
+        if dir == f32::INFINITY {
+            return x.next_up();
+        }
+        if dir == f32::NEG_INFINITY {
+            return x.next_down();
+        }
+        if x < dir {
+            x.next_up()
+        } else {
+            x.next_down()
+        }
     }
 
     pub(super) fn native_math_signum_ulp(
