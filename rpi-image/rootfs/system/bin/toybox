@@ -1,0 +1,3 @@
+#!/bin/sh
+# Toybox placeholder - replace with actual binary
+echo "toybox: $*"

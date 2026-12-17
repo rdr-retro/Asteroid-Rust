@@ -1,0 +1,144 @@
+# Android 2.0 init.rc for Raspberry Pi Zero
+# Adapted from AOSP android-2.0_r1 system/core/rootdir/init.rc
+
+on early-init
+    export PATH /sbin:/system/bin:/system/xbin
+    export ANDROID_ROOT /system
+    export ANDROID_DATA /data
+    export ANDROID_CACHE /cache
+    export ANDROID_ASSETS /system/app
+    export EXTERNAL_STORAGE /sdcard
+    export ASEC_MOUNTPOINT /mnt/asec
+    export LOOP_MOUNTPOINT /mnt/obb
+    export BOOTCLASSPATH /system/framework/core.jar
+
+on init
+    sysclktz 0
+    loglevel 3
+    
+    # Mount essential filesystems
+    mkdir /proc
+    mkdir /sys
+    mkdir /dev
+    mkdir /dev/block
+    mkdir /dev/input
+    mkdir /dev/graphics
+    mkdir /dev/socket
+    
+    mount proc /proc proc defaults 0 0
+    mount sysfs /sys sysfs defaults 0 0
+    mount tmpfs /dev tmpfs mode=0755,nosuid 0 0
+    mount tmpfs /mnt tmpfs mode=0755,nosuid,nodev 0 0
+    
+    # Create device nodes
+    mknod /dev/null c 1 3
+    mknod /dev/zero c 1 5
+    mknod /dev/tty c 5 0
+    mknod /dev/ttyAMA0 c 204 64
+    mknod /dev/block/mmcblk0 b 179 0
+    mknod /dev/block/mmcblk0p1 b 179 1
+    mknod /dev/block/mmcblk0p2 b 179 2
+    
+    # Symlinks
+    symlink /system/bin /bin
+    symlink /system/etc /etc
+    
+    # Set properties
+    setprop ro.build.version.sdk 5
+    setprop ro.build.version.release 2.0
+    setprop ro.build.id ECLAIR
+    setprop ro.product.model "Android Rust on RPi Zero"
+    setprop ro.product.brand "android2-rust"
+    setprop ro.product.device "rpi_zero"
+    setprop ro.product.board "bcm2835"
+    setprop ro.product.cpu.abi armeabi-v6
+    setprop ro.product.cpu.abi2 armeabi
+    setprop ro.hardware bcm2835
+    setprop ro.kernel.android.checkjni 0
+    setprop dalvik.vm.heapsize 32m
+    setprop dalvik.vm.heapgrowthlimit 8m
+
+on boot
+    # Mount data partition
+    mkdir /data 0771 system system
+    mount ext4 /dev/block/mmcblk0p2 /data noatime,nosuid,nodev,barrier=1
+    
+    # Mount cache partition
+    mkdir /cache 0770 system cache
+    mount tmpfs /cache tmpfs size=16m,mode=0770,nosuid,nodev 0 0
+    
+    # Create system directories
+    mkdir /system 0755 root root
+    mkdir /system/bin 0755 root root
+    mkdir /system/lib 0755 root root
+    mkdir /system/framework 0755 root root
+    mkdir /system/app 0755 root root
+    mkdir /system/xbin 0755 root root
+    mkdir /system/etc 0755 root root
+    
+    # Start core services
+    start servicemanager
+    start vold
+    start netd
+    start debuggerd
+    
+    # Start system server
+    start system_server
+
+on late-init
+    # Start additional services
+    start adbd
+
+# Core Android services
+service servicemanager /system/bin/servicemanager
+    class core
+    user system
+    group system
+    critical
+    onrestart restart system_server
+
+service vold /system/bin/vold
+    class core
+    user root
+    group mount
+    critical
+    ioprio be 2
+
+service netd /system/bin/netd
+    class core
+    user root
+    group net_admin
+    critical
+
+service debuggerd /system/bin/debuggerd
+    class core
+    user root
+    group log
+
+service system_server /system/bin/system_server
+    class main
+    user system
+    group system
+    critical
+    onrestart restart zygote
+
+service zygote /system/bin/app_process -Xzygote /system/bin --zygote --start-system-server
+    class main
+    user root
+    group root
+    critical
+    onrestart restart system_server
+
+service adbd /system/bin/adbd
+    class main
+    user root
+    group root
+    disabled
+    oneshot
+
+# Our Rust android-init (runs once at boot)
+service android2_init /system/bin/android2-init
+    class core
+    user root
+    group root
+    oneshot

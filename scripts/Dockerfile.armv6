@@ -1,0 +1,58 @@
+# Dockerfile for ARMv6 (Raspberry Pi Zero) cross-compilation
+# Target: arm-unknown-linux-gnueabihf (ARMv6 with VFPv2 hard float)
+
+FROM debian:bookworm-slim
+
+# Install dependencies
+RUN apt-get update && apt-get install -y \
+    curl \
+    ca-certificates \
+    gcc-arm-linux-gnueabihf \
+    g++-arm-linux-gnueabihf \
+    binutils-arm-linux-gnueabihf \
+    libc6-dev-armhf-cross \
+    libstdc++6-armhf-cross \
+    pkg-config \
+    build-essential \
+    git \
+    python3 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install Rust
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+ENV PATH="/root/.cargo/bin:${PATH}"
+
+# Add ARMv6 target
+RUN rustup target add arm-unknown-linux-gnueabihf
+
+# Set up cargo config for cross-compilation
+RUN mkdir -p /root/.cargo
+RUN echo '[target.arm-unknown-linux-gnueabihf]\nlinker = "arm-linux-gnueabihf-gcc"\n' > /root/.cargo/config.toml
+
+WORKDIR /workspace
+
+# Copy Cargo files first for caching
+COPY Cargo.toml .
+COPY crates/dex/Cargo.toml crates/dex/
+COPY crates/vm/Cargo.toml crates/vm/
+COPY crates/binder/Cargo.toml crates/binder/
+COPY crates/init/Cargo.toml crates/init/
+COPY crates/init/cli/Cargo.toml crates/init/cli/
+COPY crates/framework/Cargo.toml crates/framework/
+
+# Build dependencies first
+RUN cargo build --workspace --target arm-unknown-linux-gnueabihf --release 2>&1 | tail -20
+
+# Copy source code
+COPY crates/dex/src crates/dex/src/
+COPY crates/vm/src crates/vm/src/
+COPY crates/binder/src crates/binder/src/
+COPY crates/init/src crates/init/src/
+COPY crates/init/cli/src crates/init/cli/src/
+COPY crates/framework/src crates/framework/src/
+
+# Build the project
+RUN cargo build --workspace --target arm-unknown-linux-gnueabihf --release
+
+# Verify binaries
+RUN file target/arm-unknown-linux-gnueabihf/release/android2-init

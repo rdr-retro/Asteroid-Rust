@@ -1,0 +1,41 @@
+# Cargo configuration for ARMv6 cross-compilation
+# Target: arm-unknown-linux-gnueabihf (ARMv6 with VFPv2 hard float)
+
+[target.arm-unknown-linux-gnueabihf]
+linker = "arm-linux-gnueabihf-gcc"
+runner = "qemu-arm-static"
+
+# Alternative: if using musl libc
+# [target.arm-unknown-linux-musleabihf]
+# linker = "arm-linux-musleabihf-gcc"
+# runner = "qemu-arm-static"
+
+# Profile for release builds targeting embedded
+[profile.release]
+opt-level = "z"  # Optimize for size
+lto = true       # Link-time optimization
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# Reduce debug info for smaller binaries
+debug = false
+
+# For ARMv6, we might want to disable some features
+[build]
+rustflags = [
+    "-C", "target-feature=+v6,+vfp2",  # ARMv6 with VFPv2
+    "-C", "link-arg=-Wl,--gc-sections",
+]
+
+# Target-specific rustflags
+[target.arm-unknown-linux-gnueabihf]
+rustflags = [
+    "-C", "target-cpu=arm1176jzf-s",
+    "-C", "target-feature=+v6,+vfp2,+strict-align",
+    "-C", "link-arg=-Wl,--gc-sections",
+]
+
+# Strip symbols from binaries
+[profile.release]
+strip = "debuginfo"

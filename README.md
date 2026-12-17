@@ -61,6 +61,81 @@ component by component in dependency order.
   for the standalone Rust services, packaged in a ramdisk/system image
   following the 2.0 layout.
 
+## Raspberry Pi Zero (ARMv6) Target
+
+**Hardware:** Raspberry Pi Zero v1.2/v1.3 (BCM2835, ARM1176JZF-S, ARMv6, 512MB RAM)
+
+**Rust target:** `arm-unknown-linux-gnueabihf` (ARMv6 with VFPv2 hard float)
+
+**Build status:** Infrastructure complete, cross-compilation ready
+
+### Quick Start (on Linux build machine)
+
+```bash
+# Install dependencies
+sudo apt-get install -y rustup gcc-arm-linux-gnueabihf qemu-system-arm parted dosfstools e2fsprogs
+
+# Add ARMv6 target
+rustup target add arm-unknown-linux-gnueabihf
+
+# Build image
+./scripts/build_rpi_image_linux.sh
+
+# Flash to SD card
+sudo dd if=output/android-rust-rpi-zero.img of=/dev/sdX bs=4M status=progress conv=fsync
+```
+
+### Image Structure
+
+```
+android-rust-rpi-zero.img (1GB)
+├── BOOT (FAT32, 128MB)
+│   ├── bootcode.bin          # GPU bootloader
+│   ├── start.elf             # GPU firmware
+│   ├── fixup.dat             # GPU memory fixup
+│   ├── kernel.img            # Linux kernel (zImage)
+│   ├── bcm2708-rpi-zero.dtb  # Device tree
+│   ├── config.txt            # Boot configuration
+│   └── cmdline.txt           # Kernel command line
+└── ROOTFS (EXT4, ~896MB)
+    ├── init → /system/bin/android2-init
+    ├── sbin/init → /system/bin/android2-init
+    ├── system/
+    │   ├── bin/
+    │   │   ├── android2-init   # Our Rust init (ARMv6)
+    │   │   ├── servicemanager  # Placeholder
+    │   │   ├── vold            # Placeholder
+    │   │   ├── netd            # Placeholder
+    │   │   ├── debuggerd       # Placeholder
+    │   │   ├── system_server   # Placeholder
+    │   │   ├── app_process     # Placeholder
+    │   │   ├── adbd            # Placeholder
+    │   │   ├── sh              # Shell
+    │   │   └── toybox          # Toybox (placeholder)
+    │   ├── lib/
+    │   ├── framework/
+    │   ├── app/
+    │   └── etc/
+    ├── data/
+    ├── cache/
+    └── etc/
+        ├── init.rc             # Android init script
+        ├── fstab
+        ├── passwd
+        └── group
+```
+
+### Required for Full Android Boot
+
+1. **Custom BCM2835 kernel** with Android config (`CONFIG_ANDROID_BINDER_IPC`, `CONFIG_ASHMEM`, etc.)
+2. **Binder kernel module** for IPC
+3. **Real Android services** (servicemanager, vold, netd, etc.) ported to Rust
+4. **Toybox/busybox** for shell utilities
+5. **SurfaceFlinger** with VideoCore IV driver
+6. **Dalvik VM** integration for DEX execution
+
+See `RPI_ZERO_BUILD.md` for detailed documentation.
+
 ## Status
 
 - [x] `android2-dex`: DEX v035 header, string/type/proto/field/method ids,

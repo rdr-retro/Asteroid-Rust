@@ -1,0 +1,5 @@
+#!/bin/sh
+# Placeholder for Android service
+# Replace with actual binary in production build
+echo "[$0] Placeholder service started"
+sleep infinity

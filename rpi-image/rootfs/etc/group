@@ -1,0 +1,7 @@
+root:x:0:
+system:x:1000:
+shell:x:2000:
+mount:x:1001:
+net_admin:x:3001:
+cache:x:2001:
+log:x:1002:

@@ -1,0 +1,26 @@
+# Android 2.0 Rust on Raspberry Pi Zero
+# ARMv6 (BCM2835) configuration
+
+# GPU memory (minimum for headless)
+gpu_mem=16
+
+# Disable audio
+dtparam=audio=off
+
+# Enable UART for serial console
+enable_uart=1
+
+# Device tree
+device_tree=bcm2708-rpi-zero.dtb
+
+# Kernel
+kernel=kernel.img
+
+# ARMv6 specific settings
+arm_control=0x200
+
+# Disable Bluetooth
+dtoverlay=disable-bt
+
+# Boot delay
+boot_delay=1

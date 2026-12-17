@@ -1,0 +1,44 @@
+# Dockerfile for building BCM2835 kernel for Raspberry Pi Zero (ARMv6)
+FROM debian:bookworm-slim
+
+# Install dependencies
+RUN apt-get update && apt-get install -y \
+    git \
+    make \
+    gcc-arm-linux-gnueabihf \
+    bc \
+    flex \
+    bison \
+    libssl-dev \
+    libelf-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /workspace
+
+# Clone kernel source
+ARG KERNEL_VERSION=rpi-4.19.y
+RUN git clone --depth 1 --branch ${KERNEL_VERSION} https://github.com/raspberrypi/linux.git linux
+
+WORKDIR /workspace/linux
+
+# Configure for Pi Zero (BCM2835)
+RUN make ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- bcmrpi_defconfig
+
+# Add Android config
+RUN echo -e "\n# Android config\nCONFIG_ANDROID=y\nCONFIG_ANDROID_BINDER_IPC=y\nCONFIG_ANDROID_BINDERFS=y\nCONFIG_ANDROID_BINDER_DEVICES=\"binder,hwbinder,vndbinder\"\nCONFIG_ASHMEM=y\nCONFIG_ION=y\nCONFIG_ANDROID_LOGGER=y\nCONFIG_EXT4_FS=y\nCONFIG_VFAT_FS=y\nCONFIG_MMC_BCM2835=y\nCONFIG_SERIAL_AMBA_PL011=y\nCONFIG_SERIAL_AMBA_PL011_CONSOLE=y\nCONFIG_DEBUG_FS=y\nCONFIG_MODULES=y\n" >> .config
+
+RUN make ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- olddefconfig
+
+# Build
+RUN make -j$(nproc) ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- zImage dtbs modules
+
+# Output directory
+RUN mkdir -p /output/boot /output/rootfs
+RUN cp arch/arm/boot/zImage /output/boot/kernel.img
+RUN cp arch/arm/boot/dts/bcm2708-rpi-zero.dtb /output/boot/
+RUN cp arch/arm/boot/dts/bcm2708-rpi-zero-w.dtb /output/boot/ 2>/dev/null || true
+RUN make ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- INSTALL_MOD_PATH=/output/rootfs modules_install
+
+# Verify
+RUN file /output/boot/kernel.img
+RUN ls -la /output/boot/*.dtb

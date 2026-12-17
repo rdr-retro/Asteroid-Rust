@@ -1,0 +1,3 @@
+#!/bin/sh
+# Minimal shell - replace with busybox or toybox in production
+exec /system/bin/toybox sh "$@"
