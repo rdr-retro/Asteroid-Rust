@@ -33,6 +33,8 @@ pub struct Service {
     pub path: String,
     pub args: Vec<String>,
     pub class: Option<String>,
+    pub disabled: bool,
+    pub oneshot: bool,
     pub commands: Vec<Command>,
 }
 
@@ -111,9 +113,17 @@ impl InitRc {
             // A command: belongs to the innermost open section (service wins
             // over action, mirroring init's scoping).
             if let Some(service) = current_service.as_mut() {
-                // `class <name>` is a service attribute, not a command.
+                // Service attributes are not commands.
                 if let Some(class) = line.strip_prefix("class ") {
                     service.class = Some(class.trim().to_string());
+                    continue;
+                }
+                if line == "disabled" {
+                    service.disabled = true;
+                    continue;
+                }
+                if line == "oneshot" {
+                    service.oneshot = true;
                     continue;
                 }
                 service.commands.push(parse_command(line_no + 1, line)?);
@@ -147,6 +157,8 @@ impl InitRc {
             path,
             args,
             class: None,
+            disabled: false,
+            oneshot: false,
             commands: Vec::new(),
         });
         self.services.last_mut().unwrap()
@@ -319,6 +331,17 @@ impl Init {
         }
     }
 
+    /// Names of services that are not disabled and therefore eligible to be
+    /// started automatically (e.g. via `class_start` or at boot).
+    pub fn startable_services(&self) -> Vec<String> {
+        self.rc
+            .services
+            .iter()
+            .filter(|s| !s.disabled)
+            .map(|s| s.name.clone())
+            .collect()
+    }
+
     /// Resolve a path under the init root.
     fn resolve(&self, p: &str) -> PathBuf {
         let path = Path::new(p);
@@ -456,7 +479,7 @@ impl Init {
                     .rc
                     .services
                     .iter()
-                    .filter(|s| s.class.as_deref() == Some(class))
+                    .filter(|s| s.class.as_deref() == Some(class) && !s.disabled)
                     .map(|s| s.name.clone())
                     .collect();
                 for name in &started {
@@ -766,5 +789,48 @@ on boot
             class: "nosuch".to_string(),
         }).is_ok());
         assert!(!init.started.contains("a"));
+    }
+
+    #[test]
+    fn parse_service_disabled_oneshot() {
+        let rc = InitRc::parse(
+            "service adbd /sbin/adbd\n    class main\n    disabled\n    oneshot\n",
+        )
+        .unwrap();
+        assert_eq!(rc.services[0].class, Some("main".to_string()));
+        assert!(rc.services[0].disabled);
+        assert!(rc.services[0].oneshot);
+    }
+
+    #[test]
+    fn startable_services_excludes_disabled() {
+        let rc = InitRc::parse(
+            "service a /bin/a\nservice b /bin/b\n    disabled\nservice c /bin/c\n    class main\n",
+        )
+        .unwrap();
+        let init = Init::new(rc, temp_root("startable"));
+        let mut startable = init.startable_services();
+        startable.sort();
+        assert_eq!(startable, vec!["a".to_string(), "c".to_string()]);
+    }
+
+    #[test]
+    fn class_start_skips_disabled_services() {
+        let rc = InitRc::parse(
+            "service a /bin/a\n    class main\nservice b /bin/b\n    class main\n    disabled\n",
+        )
+        .unwrap();
+        let root = temp_root("classskip");
+        let mut init = Init::new(rc, &root);
+        assert!(init.run_command(&Command::ClassStart {
+            class: "main".to_string(),
+        }).is_ok());
+        assert!(init.started.contains("a"));
+        assert!(!init.started.contains("b"));
+        // start explicitly can still start a disabled service
+        assert!(init.run_command(&Command::Start {
+            name: "b".to_string(),
+        }).is_ok());
+        assert!(init.started.contains("b"));
     }
 }
