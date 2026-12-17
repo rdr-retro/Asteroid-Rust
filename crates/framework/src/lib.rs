@@ -62,6 +62,13 @@ mod bluetooth {
     pub const IS_ENABLED: u32 = 3;
 }
 
+/// Transaction codes understood by the SensorService.
+mod sensor {
+    pub const GET_SENSOR_LIST: u32 = 1;
+    pub const REGISTER_LISTENER: u32 = 2;
+    pub const UNREGISTER_LISTENER: u32 = 3;
+}
+
 /// The Android ActivityManagerService, a Binder-bound service that tracks
 /// running services and activities.
 #[derive(Debug, Default)]
@@ -405,6 +412,50 @@ impl Binder for BluetoothManagerService {
     }
 }
 
+/// The Android SensorService, a Binder-bound service that tracks
+/// hardware sensors (accelerometer, compass, light, etc.).
+#[derive(Debug, Default)]
+pub struct SensorService {
+    sensors: Vec<String>,
+}
+
+impl SensorService {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register_with(self, sm: &mut ServiceManager) -> u32 {
+        sm.add_service("sensor", Box::new(self))
+    }
+}
+
+impl Binder for SensorService {
+    fn on_transact(
+        &self,
+        code: u32,
+        data: &[u8],
+        reply: &mut Vec<u8>,
+    ) -> Result<(), BinderError> {
+        match code {
+            sensor::GET_SENSOR_LIST => {
+                let _ = data;
+                let count = self.sensors.len() as u32;
+                reply.extend_from_slice(&count.to_le_bytes());
+            }
+            sensor::REGISTER_LISTENER => {
+                let _ = data;
+                reply.extend_from_slice(b"OK");
+            }
+            sensor::UNREGISTER_LISTENER => {
+                let _ = data;
+                reply.extend_from_slice(b"OK");
+            }
+            _ => return Err(BinderError::TransactionFailed("unknown code".to_string())),
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -641,6 +692,39 @@ mod tests {
             .transact(handle, bluetooth::IS_ENABLED, &[], &mut reply)
             .unwrap();
         assert_eq!(reply, b"0");
+
+        let mut reply = Vec::new();
+        assert_eq!(
+            sm.driver().transact(handle, 999, &[], &mut reply),
+            Err(BinderError::TransactionFailed("unknown code".to_string()))
+        );
+    }
+
+    #[test]
+    fn sensor_registers_and_replies() {
+        let mut sm = ServiceManager::new();
+        let sensor = SensorService::new();
+        let handle = sensor.register_with(&mut sm);
+        assert!(sm.check_service("sensor").is_some());
+        assert_eq!(handle, sm.check_service("sensor").unwrap());
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, sensor::GET_SENSOR_LIST, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, &0u32.to_le_bytes());
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, sensor::REGISTER_LISTENER, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"OK");
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, sensor::UNREGISTER_LISTENER, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"OK");
 
         let mut reply = Vec::new();
         assert_eq!(
