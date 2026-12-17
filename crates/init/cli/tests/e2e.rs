@@ -60,6 +60,95 @@ fn init_binary_runs_boot_service_and_waits_for_it() {
 }
 
 #[test]
+fn init_binary_starts_every_service_in_a_class() {
+    let dir = temp_dir("class");
+    let a = dir.join("a.sh");
+    let b = dir.join("b.sh");
+    fs::write(&a, "#!/bin/sh\necho hello-a\nexit 0\n").unwrap();
+    fs::write(&b, "#!/bin/sh\necho hello-b\nexit 0\n").unwrap();
+    fs::set_permissions(&a, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&b, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let rc = dir.join("init.rc");
+    fs::write(
+        &rc,
+        format!(
+            "service a {}\nclass main\nservice b {}\nclass main\non boot\n    class_start main\n",
+            a.display(),
+            b.display()
+        ),
+    )
+    .unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_android2-init"))
+        .arg("--rc")
+        .arg(&rc)
+        .arg("--root")
+        .arg("/")
+        .arg("--timeout")
+        .arg("10")
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stdout.contains("hello-a"), "missing a output: {}", stdout);
+    assert!(stdout.contains("hello-b"), "missing b output: {}", stdout);
+    assert!(stdout.contains("init: done"), "missing completion: {}", stdout);
+
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn init_binary_reports_nonzero_service_exit() {
+    let dir = temp_dir("exit");
+    let script = dir.join("fail.sh");
+    fs::write(&script, "#!/bin/sh\necho hello-before-failure\nexit 3\n").unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let rc = dir.join("init.rc");
+    fs::write(
+        &rc,
+        format!("on boot\n    start hello\nservice hello {}\n", script.display()),
+    )
+    .unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_android2-init"))
+        .arg("--rc")
+        .arg(&rc)
+        .arg("--root")
+        .arg("/")
+        .arg("--timeout")
+        .arg("10")
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "init should succeed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        stdout.contains("hello-before-failure"),
+        "missing service output: {}",
+        stdout
+    );
+    assert!(
+        stdout.contains("exit status: 3"),
+        "missing exit code: {}",
+        stdout
+    );
+    assert!(stdout.contains("init: done"), "missing completion: {}", stdout);
+
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn init_binary_rejects_unknown_boot_trigger_with_failure() {
     let dir = temp_dir("missing-trigger");
     let rc = dir.join("init.rc");
