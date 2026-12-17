@@ -53,6 +53,7 @@ mod location {
 mod alarm {
     pub const SET: u32 = 1;
     pub const CANCEL: u32 = 2;
+    pub const GET_PENDING: u32 = 3;
 }
 
 /// Transaction codes understood by the BluetoothManagerService.
@@ -404,17 +405,35 @@ impl Binder for LocationManagerService {
 }
 
 /// The Android AlarmManagerService, a Binder-bound service that tracks
-/// pending alarms (set/cancel).
+/// pending alarms (set/cancel). Each transaction carries a little-endian
+/// u32 alarm ID in its first four bytes (the full payload when shorter)
+/// followed by the opaque alarm payload; SET upserts by ID and CANCEL
+/// removes by ID.
 #[derive(Debug, Default)]
-pub struct AlarmManagerService {}
+pub struct AlarmManagerService {
+    alarms: Vec<(u32, Vec<u8>)>,
+}
 
 impl AlarmManagerService {
     pub fn new() -> Self {
         Self::default()
     }
 
+    pub fn pending_count(&self) -> usize {
+        self.alarms.len()
+    }
+
     pub fn register_with(self, sm: &mut ServiceManager) -> u32 {
         sm.add_service("alarm", Box::new(self))
+    }
+}
+
+fn alarm_parts(data: &[u8]) -> (u32, &[u8]) {
+    if data.len() >= 4 {
+        let id = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+        (id, &data[4..])
+    } else {
+        (0, data)
     }
 }
 
@@ -427,12 +446,21 @@ impl Binder for AlarmManagerService {
     ) -> Result<(), BinderError> {
         match code {
             alarm::SET => {
-                let _ = data;
+                let (id, payload) = alarm_parts(data);
+                if let Some(existing) = self.alarms.iter_mut().find(|(a, _)| *a == id) {
+                    existing.1 = payload.to_vec();
+                } else {
+                    self.alarms.push((id, payload.to_vec()));
+                }
                 reply.extend_from_slice(b"OK");
             }
             alarm::CANCEL => {
-                let _ = data;
+                let (id, _) = alarm_parts(data);
+                self.alarms.retain(|(a, _)| *a != id);
                 reply.extend_from_slice(b"OK");
+            }
+            alarm::GET_PENDING => {
+                reply.extend_from_slice(&(self.alarms.len() as u32).to_le_bytes());
             }
             _ => return Err(BinderError::TransactionFailed("unknown code".to_string())),
         }
@@ -1283,24 +1311,42 @@ mod tests {
     }
 
     #[test]
-    fn alarm_registers_and_replies() {
+    fn alarm_registers_and_tracks_pending_alarms() {
         let mut sm = ServiceManager::new();
         let alarm = AlarmManagerService::new();
         let handle = alarm.register_with(&mut sm);
         assert!(sm.check_service("alarm").is_some());
         assert_eq!(handle, sm.check_service("alarm").unwrap());
 
-        let mut reply = Vec::new();
-        sm.driver()
-            .transact(handle, alarm::SET, &[], &mut reply)
-            .unwrap();
-        assert_eq!(reply, b"OK");
+        let set = |id: u32, payload: &[u8]| {
+            let mut data = Vec::with_capacity(4 + payload.len());
+            data.extend_from_slice(&id.to_le_bytes());
+            data.extend_from_slice(payload);
+            data
+        };
 
-        let mut reply = Vec::new();
-        sm.driver()
-            .transact(handle, alarm::CANCEL, &[], &mut reply)
-            .unwrap();
-        assert_eq!(reply, b"OK");
+        {
+            let mut call = |code: u32, data: &[u8]| {
+                let mut reply = Vec::new();
+                sm.driver().transact(handle, code, data, &mut reply).unwrap();
+                reply
+            };
+
+            assert_eq!(call(alarm::SET, &set(1, b"a")), b"OK");
+            assert_eq!(call(alarm::SET, &set(2, b"b")), b"OK");
+            assert_eq!(call(alarm::SET, &set(1, b"a2")), b"OK");
+            assert_eq!(call(alarm::GET_PENDING, &[]), 2u32.to_le_bytes());
+
+            assert_eq!(call(alarm::CANCEL, &set(2, b"b")), b"OK");
+            assert_eq!(call(alarm::GET_PENDING, &[]), 1u32.to_le_bytes());
+
+            // Cancelling by ID ignores the payload of the same ID.
+            assert_eq!(call(alarm::CANCEL, &set(2, b"ignored")), b"OK");
+            assert_eq!(call(alarm::GET_PENDING, &[]), 1u32.to_le_bytes());
+
+            assert_eq!(call(alarm::CANCEL, &set(1, b"a2")), b"OK");
+            assert_eq!(call(alarm::GET_PENDING, &[]), 0u32.to_le_bytes());
+        }
 
         let mut reply = Vec::new();
         assert_eq!(
