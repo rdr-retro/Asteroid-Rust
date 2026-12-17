@@ -1128,6 +1128,7 @@ pub enum NativeFn {
     StringRegionMatches,
     StringFormat,
     StringFormattedFn,
+    StringJoin,
     PatternFn,
     MatcherFn,
     SystemGetProperty,

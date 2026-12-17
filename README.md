@@ -218,6 +218,9 @@ collects unreachable objects and clears weak references),
   `endsWith`, the remaining `indexOf`/`lastIndexOf` overloads, the
   `StringBuilder`/`StringBuffer` mutator family (`insert`/`delete`/
   `setCharAt`/`setLength`/`reverse`/`getChars`/`indexOf`), `String.hashCode`,
+  `join`/`join` over `Iterable` (Java 8; null elements render as "null",
+  NPE on null delimiter/iterable/array; 3 tests in
+  `crates/vm/tests/string_join.rs`),
   `indent`/`stripIndent` (Java 12/15 semantics per JDK 17: line splitting,
   whitespace-based indentation, EOL normalization to '\n', trailing
   newline for `indent`, common-indent plus trailing-whitespace removal for

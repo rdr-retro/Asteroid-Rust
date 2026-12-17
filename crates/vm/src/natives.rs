@@ -36088,6 +36088,121 @@ impl Vm {
         Ok(Outcome::ReturnObject(self.alloc_string(&t)))
     }
 
+    /// `String.join(CharSequence, Iterable)` / `String.join(CharSequence,
+    /// CharSequence...)` (Java 8) — concatenate elements with the delimiter,
+    /// rendering null elements as "null" and throwing NPE on a null
+    /// delimiter/iterable/array.
+    pub(super) fn native_string_join(
+        &mut self,
+        args: &[u32],
+        sig: &str,
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let delim = self.join_delimiter(args.first().copied().unwrap_or(0), pc)?;
+        let mut out = String::new();
+        match sig {
+            "(Ljava/lang/CharSequence;Ljava/lang/Iterable;)Ljava/lang/String;" => {
+                let iterable = args.get(1).copied().unwrap_or(0);
+                if iterable == 0 {
+                    return Err(VmError::NullPointer { pc });
+                }
+                let it = match self.call_instance(
+                    iterable,
+                    "iterator",
+                    "()Ljava/util/Iterator;",
+                    &[iterable],
+                ) {
+                    Ok(Outcome::ReturnObject(h)) => h,
+                    Ok(_) => return Err(VmError::NoSuchMethod("Iterable.iterator".into())),
+                    Err(e) => return Err(e),
+                };
+                let mut first = true;
+                loop {
+                    let has = match self.call_instance(it, "hasNext", "()Z", &[it]) {
+                        Ok(Outcome::ReturnInt(v)) => v != 0,
+                        Ok(_) => return Err(VmError::NoSuchMethod("Iterator.hasNext".into())),
+                        Err(e) => return Err(e),
+                    };
+                    if !has {
+                        break;
+                    }
+                    let elem = match self.call_instance(it, "next", "()Ljava/lang/Object;", &[it]) {
+                        Ok(Outcome::ReturnObject(h)) => h,
+                        Ok(_) => return Err(VmError::NoSuchMethod("Iterator.next".into())),
+                        Err(e) => return Err(e),
+                    };
+                    if !first {
+                        out.push_str(&delim);
+                    }
+                    first = false;
+                    self.join_append_elem(&mut out, elem, pc)?;
+                }
+            }
+            "(Ljava/lang/CharSequence;[Ljava/lang/CharSequence;)Ljava/lang/String;" => {
+                let arr = args.get(1).copied().unwrap_or(0);
+                if arr == 0 {
+                    return Err(VmError::NullPointer { pc });
+                }
+                let n = self
+                    .array_len(arr)
+                    .ok_or(VmError::BadHandle { handle: arr, pc })?;
+                for i in 0..n {
+                    if i > 0 {
+                        out.push_str(&delim);
+                    }
+                    let elem = self.array_get(arr, i as i32, pc)? as u32;
+                    self.join_append_elem(&mut out, elem, pc)?;
+                }
+            }
+            _ => return Err(VmError::NoSuchMethod(format!("String.join{sig}"))),
+        }
+        Ok(Outcome::ReturnObject(self.alloc_string(&out)))
+    }
+
+    fn join_delimiter(&mut self, handle: u32, pc: usize) -> Result<String, VmError> {
+        if handle == 0 {
+            return Err(VmError::NullPointer { pc });
+        }
+        if let Some(s) = self.string_value(handle) {
+            return Ok(s.to_string());
+        }
+        match self.call_instance(handle, "toString", "()Ljava/lang/String;", &[handle]) {
+            Ok(Outcome::ReturnObject(h)) => self
+                .string_value(h)
+                .map(|s| s.to_string())
+                .ok_or(VmError::BadHandle { handle: h, pc }),
+            Ok(_) => Err(VmError::NoSuchMethod("toString".into())),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn join_append_elem(
+        &mut self,
+        out: &mut String,
+        element: u32,
+        pc: usize,
+    ) -> Result<(), VmError> {
+        if element == 0 {
+            out.push_str("null");
+            return Ok(());
+        }
+        if let Some(s) = self.string_value(element) {
+            out.push_str(s);
+            return Ok(());
+        }
+        match self.call_instance(element, "toString", "()Ljava/lang/String;", &[element]) {
+            Ok(Outcome::ReturnObject(h)) => match self.string_value(h) {
+                Some(s) => {
+                    out.push_str(s);
+                    Ok(())
+                }
+                None => Err(VmError::BadHandle { handle: h, pc }),
+            },
+            Ok(_) => Err(VmError::NoSuchMethod("toString".into())),
+            Err(e) => Err(e),
+        }
+    }
+
     /// `String.translateEscapes()` (Java 15) — translate the standard escape
     /// sequences (`\b \t \n \f \r \" \' \\`), `\uXXXX`, and octal `\0`-`\777`.
     /// Malformed escapes are left literal (lenient) rather than throwing.

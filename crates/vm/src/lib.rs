@@ -2029,6 +2029,7 @@ impl Vm {
             }
             MethodKind::Native(NativeFn::StringFormat) => self.native_string_format(args, sig, pc),
             MethodKind::Native(NativeFn::StringFormattedFn) => self.native_string_formatted(args, pc),
+            MethodKind::Native(NativeFn::StringJoin) => self.native_string_join(args, sig, pc),
             MethodKind::Native(NativeFn::PatternFn) => {
                 self.native_pattern_fn(args, &method.name, sig, pc)
             }
