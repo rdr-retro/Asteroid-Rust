@@ -379,7 +379,13 @@ impl Init {
     }
 }
 
-    fn set_prop(&mut self, key: &str, value: &str) -> Result<(), ExecError> {
+    /// Get the current value of a property, if set.
+    pub fn get_prop(&self, key: &str) -> Option<&str> {
+        self.props.get(key).map(String::as_str)
+    }
+
+    /// Set a property and fire matching property triggers.
+    pub fn set_prop(&mut self, key: &str, value: &str) -> Result<(), ExecError> {
         self.props.insert(key.to_string(), value.to_string());
         self.log.push(format!("setprop {}={}", key, value));
         if self.property_depth >= 32 {
@@ -469,6 +475,51 @@ impl Init {
             return Ok(());
         }
         Err(ExecError::ServiceNotFound(name.to_string()))
+    }
+
+    /// Restart any started, non-oneshot, non-disabled service whose child has
+    /// exited. Returns the names of services that were restarted.
+    pub fn restart_dead_services(&mut self) -> Vec<String> {
+        let mut restarted: Vec<String> = Vec::new();
+        let to_restart: Vec<String> = self
+            .rc
+            .services
+            .iter()
+            .filter(|s| !s.disabled && !s.oneshot)
+            .filter(|s| self.started.contains(&s.name) && !self.running.contains_key(&s.name))
+            .map(|s| s.name.clone())
+            .collect();
+        for name in to_restart {
+            if self.spawn_service(&name).is_ok() {
+                restarted.push(name.clone());
+                self.log.push(format!("restart {name}"));
+            }
+        }
+        restarted
+    }
+
+    /// Reap any exited child processes. Returns (name, exit_status) for each
+    /// service that exited.
+    pub fn reap_children(&mut self) -> Vec<(String, std::process::ExitStatus)> {
+        let mut exited: Vec<(String, std::process::ExitStatus)> = Vec::new();
+        let names: Vec<String> = self.running.keys().cloned().collect();
+        for name in names {
+            let Some(child) = self.running.get_mut(&name) else {
+                continue;
+            };
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    self.log.push(format!("service {} exited: {}", name, status));
+                    self.running.remove(&name);
+                    exited.push((name, status));
+                }
+                Ok(None) => {}
+                Err(_) => {
+                    self.running.remove(&name);
+                }
+            }
+        }
+        exited
     }
 
     pub fn run_command(&mut self, cmd: &Command) -> Result<(), ExecError> {

@@ -1,8 +1,11 @@
 use std::fs;
+use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 fn temp_dir(tag: &str) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -35,6 +38,7 @@ fn run_init(dir: &Path, rc: &str, timeout: &str) -> std::process::Output {
         .arg(&rc_path)
         .arg("--root")
         .arg(dir)
+        .arg("--once")
         .arg("--timeout")
         .arg(timeout)
         .output()
@@ -246,5 +250,70 @@ fn init_binary_executes_chown_in_boot() {
     );
     assert!(dir.join("data/file").is_file(), "chown target missing");
 
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn init_property_service_socket_getprop_and_setprop() {
+    let dir = temp_dir("propsvc");
+    fs::write(dir.join("init.rc"), "on boot\nexport PATH /sbin\n").unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_android2-init"))
+        .arg("--rc")
+        .arg(dir.join("init.rc"))
+        .arg("--root")
+        .arg(&dir)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("failed to spawn android2-init");
+
+    std::thread::sleep(Duration::from_secs(1));
+
+    // Check the child is still running
+    match child.try_wait() {
+        Ok(Some(status)) => panic!("android2-init exited early with status: {status}"),
+        Ok(None) => {} // still running
+        Err(e) => panic!("failed to wait on child: {e}"),
+    }
+
+    let socket_path = dir.join("property_service");
+    let mut socket_exists = socket_path.exists();
+    for _ in 0..30 {
+        if socket_exists {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        socket_exists = socket_path.exists();
+    }
+    assert!(socket_exists, "property service socket not created");
+
+    fn prop_req(dir: &Path, req: &[u8]) -> String {
+        let mut stream =
+            UnixStream::connect(dir.join("property_service")).expect("connect to property service");
+        stream.write_all(req).expect("write request");
+        let mut resp = [0u8; 256];
+        let n = stream.read(&mut resp).expect("read response");
+        String::from_utf8_lossy(&resp[..n]).trim().to_string()
+    }
+
+    assert_eq!(
+        prop_req(&dir, b"getprop ro.build.version\n"),
+        "",
+        "getprop unset should return empty"
+    );
+    assert_eq!(
+        prop_req(&dir, b"setprop ro.build.version 2.0\n"),
+        "OK",
+        "setprop should return OK"
+    );
+    assert_eq!(
+        prop_req(&dir, b"getprop ro.build.version\n"),
+        "2.0",
+        "getprop should return 2.0"
+    );
+
+    let _ = child.kill();
+    let _ = child.wait();
     fs::remove_dir_all(&dir).ok();
 }
