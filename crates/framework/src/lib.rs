@@ -76,6 +76,13 @@ mod vibrator {
     pub const HAS_VIBRATOR: u32 = 3;
 }
 
+/// Transaction codes understood by the StatusBarService.
+mod statusbar {
+    pub const EXPAND: u32 = 1;
+    pub const COLLAPSE: u32 = 2;
+    pub const SHOW_NOTIFICATION: u32 = 3;
+}
+
 /// The Android ActivityManagerService, a Binder-bound service that tracks
 /// running services and activities.
 #[derive(Debug, Default)]
@@ -503,6 +510,47 @@ impl Binder for VibratorService {
     }
 }
 
+/// The Android StatusBarService, a Binder-bound service that controls
+/// the status bar (expand/collapse, show notifications).
+#[derive(Debug, Default)]
+pub struct StatusBarService {}
+
+impl StatusBarService {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register_with(self, sm: &mut ServiceManager) -> u32 {
+        sm.add_service("statusbar", Box::new(self))
+    }
+}
+
+impl Binder for StatusBarService {
+    fn on_transact(
+        &self,
+        code: u32,
+        data: &[u8],
+        reply: &mut Vec<u8>,
+    ) -> Result<(), BinderError> {
+        match code {
+            statusbar::EXPAND => {
+                let _ = data;
+                reply.extend_from_slice(b"OK");
+            }
+            statusbar::COLLAPSE => {
+                let _ = data;
+                reply.extend_from_slice(b"OK");
+            }
+            statusbar::SHOW_NOTIFICATION => {
+                let _ = data;
+                reply.extend_from_slice(b"OK");
+            }
+            _ => return Err(BinderError::TransactionFailed("unknown code".to_string())),
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -805,6 +853,39 @@ mod tests {
             .transact(handle, vibrator::HAS_VIBRATOR, &[], &mut reply)
             .unwrap();
         assert_eq!(reply, b"1");
+
+        let mut reply = Vec::new();
+        assert_eq!(
+            sm.driver().transact(handle, 999, &[], &mut reply),
+            Err(BinderError::TransactionFailed("unknown code".to_string()))
+        );
+    }
+
+    #[test]
+    fn statusbar_registers_and_replies() {
+        let mut sm = ServiceManager::new();
+        let statusbar = StatusBarService::new();
+        let handle = statusbar.register_with(&mut sm);
+        assert!(sm.check_service("statusbar").is_some());
+        assert_eq!(handle, sm.check_service("statusbar").unwrap());
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, statusbar::EXPAND, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"OK");
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, statusbar::COLLAPSE, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"OK");
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, statusbar::SHOW_NOTIFICATION, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"OK");
 
         let mut reply = Vec::new();
         assert_eq!(
