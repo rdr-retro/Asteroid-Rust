@@ -35,6 +35,13 @@ mod powerms {
     pub const IS_SCREEN_ON: u32 = 3;
 }
 
+/// Transaction codes understood by the TelephonyManagerService.
+mod telephony {
+    pub const GET_LINE1_NUMBER: u32 = 1;
+    pub const GET_DEVICE_ID: u32 = 2;
+    pub const GET_NETWORK_TYPE: u32 = 3;
+}
+
 /// The Android ActivityManagerService, a Binder-bound service that tracks
 /// running services and activities.
 #[derive(Debug, Default)]
@@ -211,6 +218,51 @@ impl Binder for PowerManagerService {
     }
 }
 
+/// The Android TelephonyManagerService, a Binder-bound service that provides
+/// telephony information (line1 number, device id, network type).
+#[derive(Debug, Default)]
+pub struct TelephonyManagerService {
+    line1_number: String,
+    device_id: String,
+    network_type: u32,
+}
+
+impl TelephonyManagerService {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register_with(self, sm: &mut ServiceManager) -> u32 {
+        sm.add_service("phone", Box::new(self))
+    }
+}
+
+impl Binder for TelephonyManagerService {
+    fn on_transact(
+        &self,
+        code: u32,
+        data: &[u8],
+        reply: &mut Vec<u8>,
+    ) -> Result<(), BinderError> {
+        match code {
+            telephony::GET_LINE1_NUMBER => {
+                let _ = data;
+                reply.extend_from_slice(self.line1_number.as_bytes());
+            }
+            telephony::GET_DEVICE_ID => {
+                let _ = data;
+                reply.extend_from_slice(self.device_id.as_bytes());
+            }
+            telephony::GET_NETWORK_TYPE => {
+                let _ = data;
+                reply.extend_from_slice(&self.network_type.to_le_bytes());
+            }
+            _ => return Err(BinderError::TransactionFailed("unknown code".to_string())),
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -321,6 +373,39 @@ mod tests {
             .transact(handle, powerms::IS_SCREEN_ON, &[], &mut reply)
             .unwrap();
         assert_eq!(reply, b"0");
+
+        let mut reply = Vec::new();
+        assert_eq!(
+            sm.driver().transact(handle, 999, &[], &mut reply),
+            Err(BinderError::TransactionFailed("unknown code".to_string()))
+        );
+    }
+
+    #[test]
+    fn telephony_registers_and_replies() {
+        let mut sm = ServiceManager::new();
+        let telephony = TelephonyManagerService::new();
+        let handle = telephony.register_with(&mut sm);
+        assert!(sm.check_service("phone").is_some());
+        assert_eq!(handle, sm.check_service("phone").unwrap());
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, telephony::GET_LINE1_NUMBER, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"");
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, telephony::GET_DEVICE_ID, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"");
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, telephony::GET_NETWORK_TYPE, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, &0u32.to_le_bytes());
 
         let mut reply = Vec::new();
         assert_eq!(
