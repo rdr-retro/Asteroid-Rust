@@ -215,6 +215,12 @@ impl Vm {
                     signature: "(Ljava/util/Locale;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;".into(),
                     kind: MethodKind::Native(NativeFn::StringFormat),
                 },
+                MethodInfo {
+                    name: "formatted".into(),
+                    access_flags: 0x0001,
+                    signature: "(Ljava/lang/Object;)Ljava/lang/String;".into(),
+                    kind: MethodKind::Native(NativeFn::StringFormattedFn),
+                },
             ],
         });
         self.classes.insert("Ljava/lang/StringBuilder;".into(), ClassInfo {

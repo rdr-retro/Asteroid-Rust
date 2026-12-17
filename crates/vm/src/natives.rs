@@ -9099,6 +9099,25 @@ impl Vm {
         })
     }
 
+    pub(super) fn native_string_formatted(
+        &mut self,
+        args: &[u32],
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        // Instance `formatted(Object...)`: same rendering as the static
+        // `String.format(String, Object[])`, with the receiver as the format.
+        let mut fmt_args: Vec<u32> = Vec::with_capacity(args.len().saturating_add(1));
+        fmt_args.push(args.first().copied().unwrap_or(0));
+        if let Some(a) = args.get(1) {
+            fmt_args.push(*a);
+        }
+        self.native_string_format(
+            &fmt_args,
+            "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;",
+            pc,
+        )
+    }
+
     pub(super) fn native_string_format(&mut self, args: &[u32], sig: &str, pc: usize) -> Result<Outcome, VmError> {
         let (fmt_h, arr_h) = if sig.starts_with("(Ljava/util/Locale;") {
             (

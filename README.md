@@ -103,7 +103,7 @@ component by component in dependency order.
   `Math.abs/min/max/floor/ceil/sqrt` (Java float min/max NaN and
   signed-zero semantics), extended `Math` (`cbrt`/`expm1`/`log1p`/
 `rint` half-even/`IEEEremainder`/`signum`/`ulp`, with `PI`/`E` as
-   wide statics), plus `asinh`/`acosh`/`atanh`, `nextDown`/`nextUp`, `getExponent`/`scalb` for `D`/`F`, exact-arithmetic methods (`addExact`/`subtractExact`/
+   wide statics), plus `asinh`/`acosh`/`atanh`, `nextDown`/`nextUp`/`nextAfter`, `getExponent`/`scalb` for `D`/`F`, exact-arithmetic methods (`addExact`/`subtractExact`/
    `multiplyExact`/`incrementExact`/`decrementExact`/`negateExact`/
    `absExact`/`toIntExact`/`floorDiv`/`floorMod`/`multiplyHigh` with
    `int` and `long` overloads) that throw `ArithmeticException`
@@ -320,7 +320,7 @@ referents collectable),
    (all 14 ctors: internal/external `StringBuilder`, `Locale`s,
    `PrintStream` with catchable NPE on null, `OutputStream`, and
    file-name/`File` via `FileOutputStream`; `format` reuses the
-   `String.format` engine and appends through
+   `String.format` engine (and `String.formatted`, which delegates to it) and appends through
    builder/writer/stream dispatch, `flush`/`close`/`out`/`locale`/
    `ioException`, post-close use raises the new catchable
    `VmError::FormatterClosed` mapped to `FormatterClosedException`;
