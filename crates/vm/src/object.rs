@@ -1231,6 +1231,7 @@ pub enum NativeFn {
     StringStripIndent,
     StringTranslateEscapes,
     MathExactFn,
+    TextUtilsFn,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

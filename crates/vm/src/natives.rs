@@ -36534,6 +36534,60 @@ pub(super) fn native_math_exact_fn(
         Some(v) => Ok(Outcome::ReturnInt(v as i32)),
         None => Err(arith("overflow")),
     }
+}
+
+pub(super) fn native_text_utils_fn(
+    &mut self,
+    args: &[u32],
+    _sig: &str,
+    name: &str,
+    _pc: usize,
+) -> Result<Outcome, VmError> {
+    match name {
+        "isEmpty" => {
+            let cs = args.first().copied().unwrap_or(0);
+            let empty = match cs {
+                0 => true,
+                h => match self.string_value(h) {
+                    Some(s) => s.is_empty(),
+                    None => true,
+                },
+            };
+            Ok(Outcome::ReturnInt(if empty { 1 } else { 0 }))
+        }
+        "join" => {
+            let delimiter_h = args.first().copied().unwrap_or(0);
+            let array_h = args.get(1).copied().unwrap_or(0);
+            let delimiter: String = self.string_value(delimiter_h).unwrap_or_default().to_string();
+            let mut result = String::new();
+            if array_h != 0 {
+                let elem_handles: Vec<u32> = {
+                    if let Some(obj) = self.heap.get_mut(array_h.wrapping_sub(1) as usize) {
+                        if let ObjectKind::Array { elems, .. } = &obj.kind {
+                            elems.iter().map(|e| *e as u32).collect()
+                        } else {
+                            Vec::new()
+                        }
+                    } else {
+                        Vec::new()
+                    }
+                };
+                for (i, elem_h) in elem_handles.into_iter().enumerate() {
+                    if elem_h != 0 {
+                        if i > 0 {
+                            result.push_str(&delimiter);
+                        }
+                        if let Some(s) = self.string_value(elem_h) {
+                            result.push_str(s);
+                        }
+                    }
+                }
+            }
+            let h = self.alloc_string(&result);
+            Ok(Outcome::ReturnObject(h))
+        }
+        _ => Err(VmError::NoSuchMethod(name.into())),
     }
+}
 }
 

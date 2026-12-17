@@ -4224,6 +4224,18 @@ impl Vm {
             ],
         });
 
+        // android.text.TextUtils: text utility methods.
+        self.classes.insert("Landroid/text/TextUtils;".into(), ClassInfo {
+            descriptor: "Landroid/text/TextUtils;".into(),
+            superclass: Some("Ljava/lang/Object;".into()),
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            methods: vec![
+                native_method("isEmpty", "(Ljava/lang/CharSequence;)Z", NativeFn::TextUtilsFn),
+                native_method("join", "(Ljava/lang/CharSequence;[Ljava/lang/CharSequence;)Ljava/lang/String;", NativeFn::TextUtilsFn),
+            ],
+        });
+
         // android.os.ServiceManager: the system service registry. DEX code
         // calls ServiceManager.getService/checkService/addService to discover
         // and register system services backed by local binder objects.

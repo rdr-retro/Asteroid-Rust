@@ -2211,6 +2211,9 @@ impl Vm {
             MethodKind::Native(NativeFn::MathExactFn) => {
                 self.native_math_exact_fn(args, sig, &method.name, pc)
             }
+            MethodKind::Native(NativeFn::TextUtilsFn) => {
+                self.native_text_utils_fn(args, sig, &method.name, pc)
+            }
             MethodKind::Native(NativeFn::ThreadInit) => self.native_thread_init(args, pc),
             MethodKind::Native(NativeFn::ThreadFn) => {
                 self.native_thread_fn(args, &method.name, pc)
