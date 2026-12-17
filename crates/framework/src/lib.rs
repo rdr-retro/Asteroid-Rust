@@ -246,14 +246,15 @@ impl Binder for WindowManagerService {
                 let name = String::from_utf8_lossy(data)
                     .trim_end_matches('\0')
                     .to_string();
-                let _ = name;
+                self.windows.push(name.clone());
                 reply.extend_from_slice(b"OK");
+                let _ = name;
             }
             wms::REMOVE_WINDOW => {
                 let name = String::from_utf8_lossy(data)
                     .trim_end_matches('\0')
                     .to_string();
-                let _ = name;
+                self.windows.retain(|w| w != &name);
                 reply.extend_from_slice(b"OK");
             }
             wms::GET_WINDOW_COUNT => {
@@ -1082,17 +1083,38 @@ mod tests {
             .unwrap();
         assert_eq!(reply, b"OK");
 
+        // Window count is now 1.
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, wms::GET_WINDOW_COUNT, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, &1u32.to_le_bytes());
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, wms::ADD_WINDOW, b"Window2\0", &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"OK");
+
+        // Window count is now 2.
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, wms::GET_WINDOW_COUNT, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, &2u32.to_le_bytes());
+
         let mut reply = Vec::new();
         sm.driver()
             .transact(handle, wms::REMOVE_WINDOW, b"Window1\0", &mut reply)
             .unwrap();
         assert_eq!(reply, b"OK");
 
+        // Window count is now 1.
         let mut reply = Vec::new();
         sm.driver()
             .transact(handle, wms::GET_WINDOW_COUNT, &[], &mut reply)
             .unwrap();
-        assert_eq!(reply, &0u32.to_le_bytes());
+        assert_eq!(reply, &1u32.to_le_bytes());
 
         let mut reply = Vec::new();
         assert_eq!(
