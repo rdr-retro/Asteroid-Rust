@@ -4252,5 +4252,46 @@ impl Vm {
                 ],
             ),
         );
+        self.classes.insert("Ljava/lang/ref/ReferenceQueue;".into(), ClassInfo {
+            descriptor: "Ljava/lang/ref/ReferenceQueue;".into(),
+            superclass: None,
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            methods: vec![
+                MethodInfo { name: "poll".into(), access_flags: 0x0001, signature: "()Ljava/lang/ref/Reference;".into(), kind: MethodKind::Abstract },
+                MethodInfo { name: "remove".into(), access_flags: 0x0001, signature: "()Ljava/lang/ref/Reference;".into(), kind: MethodKind::Abstract },
+                MethodInfo { name: "remove".into(), access_flags: 0x0001, signature: "(J)Ljava/lang/ref/Reference;".into(), kind: MethodKind::Abstract },
+            ],
+        });
+        self.classes.insert("Ljava/lang/ref/SoftReference;".into(), ClassInfo {
+            descriptor: "Ljava/lang/ref/SoftReference;".into(),
+            superclass: None,
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            methods: vec![
+                MethodInfo { name: "<init>".into(), access_flags: 0x0001, signature: "(Ljava/lang/Object;)V".into(), kind: MethodKind::Abstract },
+                MethodInfo { name: "get".into(), access_flags: 0x0001, signature: "()Ljava/lang/Object;".into(), kind: MethodKind::Abstract },
+            ],
+        });
+        self.classes.insert("Ljava/lang/ref/PhantomReference;".into(), ClassInfo {
+            descriptor: "Ljava/lang/ref/PhantomReference;".into(),
+            superclass: None,
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            methods: vec![
+                MethodInfo { name: "<init>".into(), access_flags: 0x0001, signature: "(Ljava/lang/Object;Ljava/lang/ref/ReferenceQueue;)V".into(), kind: MethodKind::Abstract },
+                MethodInfo { name: "get".into(), access_flags: 0x0001, signature: "()Ljava/lang/Object;".into(), kind: MethodKind::Abstract },
+            ],
+        });
+        self.classes.insert("Ljava/lang/Thread$State;".into(), ClassInfo {
+            descriptor: "Ljava/lang/Thread$State;".into(),
+            superclass: None,
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            methods: vec![
+                MethodInfo { name: "values".into(), access_flags: 0x0009, signature: "()[Ljava/lang/Thread$State;".into(), kind: MethodKind::Abstract },
+                MethodInfo { name: "valueOf".into(), access_flags: 0x0009, signature: "(Ljava/lang/String;)Ljava/lang/Thread$State;".into(), kind: MethodKind::Abstract },
+            ],
+        });
     }
 }
