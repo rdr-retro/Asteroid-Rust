@@ -724,7 +724,7 @@ referents collectable),
   VM-raised exceptions (exact type, supertype, catch-all, uncaught,
   native-raised, and cross-frame propagation — the last against a
   minimal DEX built in-memory by the test)
-   (`cargo test --workspace`: 289 tests).
+   (`cargo test --workspace`: 294 tests).
 - [x] `android2-binder`: Binder wire protocol (BC_TRANSACTION/BR_REPLY/BR_ERROR),
   flat binder object marshalling in Parcel, an in-process BinderDriver that
   routes transactions to exported local binder handles, and a ServiceManager
@@ -750,6 +750,13 @@ referents collectable),
   (`cargo test -p android2-vm --test arraydeque`: 5 integration tests.)
 - [x] `java.io.File`: `exists`/`isFile`/`isDirectory`/`canRead`/`canWrite`/`canExecute`/`length`/`lastModified`/`delete`/`mkdir`/`mkdirs`/`list`/`listFiles`/`renameTo`/`getCanonicalPath`/`deleteOnExit`/`setWritable`/`setReadable`/`setExecutable`/`getFreeSpace`/`getTotalSpace`/`getUsableSpace`/`createNewFile`/`setLastModified`/`isHidden`/`setReadOnly`/`isAbsolute`/`compareTo`/`hashCode`/`equals`/`getPath`/`getName`/`getParent`/`getParentFile`/`getAbsolutePath`/`toString` plus static `listRoots()` returning `["/"].
 - [x] `android2-init` CLI (`crates/init/cli`, standalone crate): `--rc`/`--root`/`--timeout` runner that executes the `early-boot`/`init`/`boot`/`late-init` trigger sequence, fires `on property:key=value` / `on property:key` actions from `setprop`, spawns services, waits for them and reports exit status; host e2e tests (6) cover a real service child, trigger ordering, a property trigger fired from boot, a missing `boot` trigger, class-based startup and nonzero exits. It is not a workspace member because linking an ARM binary still needs the cross C toolchain.
+- [x] `android2-init` library (`crates/init`): parses the real AOSP 2.0
+  `init.rc` and executes it against an isolated root. `mount` now calls
+  `mount(2)` on Linux (fs type, device, target, `ro/nosuid/nodev/noexec/noatime/remount/bind/recursive`
+  flags plus comma-joined data; failures return `ExecError::Io`), and `chown`
+  resolves numeric or named users/groups (`getpwnam`/`getgrnam`, `-1` = no
+  change) and calls `chown(2)`. Non-Linux hosts report mount as unsupported;
+  unknown users/groups and missing paths are errors. (`cargo test -p android2-init`: 35 tests, including 5 privileged execution tests.)
 - [x] `android2-framework` (Phase 6): the 18 SystemServer services (`ActivityManagerService`, `PackageManagerService`, `WindowManagerService`, `PowerManagerService`, `TelephonyManagerService`, `LocationManagerService`, `AlarmManagerService`, `BluetoothManagerService`, `SensorService`, `VibratorService`, `StatusBarService`, `InputManagerService`, `DropBoxManagerService`, `CommonTimeManagementService`, `MountService`, `NetworkManagementService`, `UsbService`, `CameraService`), all stateful (`&mut self` Binder handlers; `AlarmManagerService` upserts and cancels pending alarms by u32 ID and answers `GET_PENDING`) and registered by `SystemServer` — 21 tests.
 - [~] VM phase 3 rest: GC, more libcore natives, verified invocation
   (super/interface dispatch). **Per-thread VM state**: `ThreadContext`

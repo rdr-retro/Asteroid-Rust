@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::ffi::CString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -512,9 +513,17 @@ impl Init {
                 }
                 self.log.push(format!("mkdir {}", path));
             }
-            Command::Mount { .. } => {
-                self.log.push(format!("mount {:?}", cmd));
-            }
+            Command::Mount { fs_type, device, mount_point, options } => {
+            let target = self.resolve(mount_point);
+            mount_device(fs_type, device, &target, options)?;
+            self.log.push(format!(
+                "mount {} {} {} {}",
+                fs_type,
+                device,
+                mount_point,
+                options.join(",")
+            ));
+        }
             Command::Write { path, content } => {
                 let dst = self.resolve(path);
                 if let Some(parent) = dst.parent() {
@@ -523,9 +532,21 @@ impl Init {
                 fs::write(&dst, content).map_err(|e| ExecError::Io(e.to_string()))?;
                 self.log.push(format!("write {}", path));
             }
-            Command::Chown { .. } => {
-                self.log.push(format!("chown {:?}", cmd));
+            Command::Chown { path, uid, gid } => {
+            #[cfg(unix)]
+            {
+                let uid_id = resolve_uid(uid)?;
+                let gid_id = resolve_gid(gid)?;
+                let dst = self.resolve(path);
+                chown_path(&dst, uid_id, gid_id)?;
+                self.log.push(format!("chown {} {} {}", uid, gid, path));
             }
+            #[cfg(not(unix))]
+            {
+                let _ = (path, uid, gid);
+                self.log.push(format!("chown {} {} {}", uid, gid, path));
+            }
+        }
             Command::Chmod { path, mode } => {
                 let dst = self.resolve(path);
                 #[cfg(unix)]
@@ -589,6 +610,130 @@ impl Drop for Init {
             let _ = child.wait();
         }
     }
+}
+
+#[cfg(unix)]
+extern "C" {
+    fn getgrnam(name: *const libc::c_char) -> *mut libc::group;
+}
+
+#[cfg(unix)]
+fn cstring_path(path: &Path) -> Result<CString, ExecError> {
+    CString::new(path.to_string_lossy().as_bytes()).map_err(|e| ExecError::Io(e.to_string()))
+}
+
+#[cfg(unix)]
+fn resolve_id(spec: &str, is_group: bool) -> Result<u32, ExecError> {
+    if spec == "-1" {
+        return Ok(u32::MAX);
+    }
+    if let Ok(id) = spec.parse::<u32>() {
+        return Ok(id);
+    }
+    let c_name = CString::new(spec).map_err(|e| ExecError::Io(e.to_string()))?;
+    let id: u32 = unsafe {
+        if is_group {
+            let entry = getgrnam(c_name.as_ptr());
+            if entry.is_null() {
+                return Err(ExecError::Io(format!("unknown group {}", spec)));
+            }
+            (*entry).gr_gid
+        } else {
+            let entry = libc::getpwnam(c_name.as_ptr());
+            if entry.is_null() {
+                return Err(ExecError::Io(format!("unknown user {}", spec)));
+            }
+            (*entry).pw_uid
+        }
+    };
+    Ok(id)
+}
+
+#[cfg(unix)]
+fn resolve_uid(spec: &str) -> Result<libc::uid_t, ExecError> {
+    Ok(resolve_id(spec, false)? as libc::uid_t)
+}
+
+#[cfg(unix)]
+fn resolve_gid(spec: &str) -> Result<libc::gid_t, ExecError> {
+    Ok(resolve_id(spec, true)? as libc::gid_t)
+}
+
+#[cfg(unix)]
+fn chown_path(path: &Path, uid: u32, gid: u32) -> Result<(), ExecError> {
+    let c_path = cstring_path(path)?;
+    let rc = unsafe { libc::chown(c_path.as_ptr(), uid as libc::uid_t, gid as libc::gid_t) };
+    if rc != 0 {
+        return Err(ExecError::Io(format!(
+            "chown {}: {}",
+            path.display(),
+            std::io::Error::last_os_error()
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn mount_device(
+    fs_type: &str,
+    device: &str,
+    mount_point: &Path,
+    options: &[String],
+) -> Result<(), ExecError> {
+    let mut flags: libc::c_ulong = 0;
+    let mut data: Vec<String> = Vec::new();
+    for option in options {
+        match option.as_str() {
+            "ro" => flags |= libc::MS_RDONLY,
+            "nosuid" => flags |= libc::MS_NOSUID,
+            "nodev" => flags |= libc::MS_NODEV,
+            "noexec" => flags |= libc::MS_NOEXEC,
+            "noatime" => flags |= libc::MS_NOATIME,
+            "remount" => flags |= libc::MS_REMOUNT,
+            "bind" => flags |= libc::MS_BIND,
+            "recursive" => flags |= libc::MS_REC,
+            _ => data.push(option.clone()),
+        }
+    }
+    let data = if data.is_empty() {
+        String::new()
+    } else {
+        data.join(",")
+    };
+    let c_fs = CString::new(fs_type).map_err(|e| ExecError::Io(e.to_string()))?;
+    let c_device = CString::new(device).map_err(|e| ExecError::Io(e.to_string()))?;
+    let c_target = cstring_path(mount_point)?;
+    let c_data = CString::new(data).map_err(|e| ExecError::Io(e.to_string()))?;
+    let rc = unsafe {
+        libc::mount(
+            c_device.as_ptr(),
+            c_target.as_ptr(),
+            c_fs.as_ptr(),
+            flags,
+            c_data.as_ptr() as *const libc::c_void,
+        )
+    };
+    if rc != 0 {
+        return Err(ExecError::Io(format!(
+            "mount {} on {}: {}",
+            device,
+            mount_point.display(),
+            std::io::Error::last_os_error()
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn mount_device(
+    _fs_type: &str,
+    _device: &str,
+    _mount_point: &Path,
+    _options: &[String],
+) -> Result<(), ExecError> {
+    Err(ExecError::Io(
+        "mount is only implemented on Linux".to_string(),
+    ))
 }
 
 #[cfg(test)]
