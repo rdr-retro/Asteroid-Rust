@@ -7,17 +7,12 @@ use std::time::Duration;
 use crate::{VmError, Vm};
 
 /// Thread-local monitor state for a Java object.
-/// Each object that can be used as a monitor has an associated `MonitorState`.
+/// Interior mutability: wait() must not hold an outer lock while
+/// blocked on the condvar, or notify() can never reach it.
 #[derive(Debug)]
 pub struct MonitorState {
-    /// The owning thread ID (0 if unlocked).
-    owner: u32,
-    /// Reentrant lock count.
-    count: u32,
-    /// Condition variable for wait/notify.
+    state: Mutex<(u32, u32)>, // (owner, reentrant count)
     condvar: Condvar,
-    /// Mutex protecting the state.
-    mutex: Mutex<()>,
 }
 
 impl Default for MonitorState {
@@ -29,133 +24,112 @@ impl Default for MonitorState {
 impl MonitorState {
     pub fn new() -> Self {
         Self {
-            owner: 0,
-            count: 0,
+            state: Mutex::new((0, 0)),
             condvar: Condvar::new(),
-            mutex: Mutex::new(()),
         }
     }
 
-    /// Try to enter the monitor. Returns true if successful.
-    pub fn try_enter(&mut self, thread_id: u32) -> bool {
-        let mut _guard = self.mutex.lock().unwrap();
-        if self.count == 0 || self.owner == thread_id {
-            self.owner = thread_id;
-            self.count += 1;
+    pub fn try_enter(&self, thread_id: u32) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if state.1 == 0 || state.0 == thread_id {
+            state.0 = thread_id;
+            state.1 += 1;
             true
         } else {
             false
         }
     }
 
-    /// Enter the monitor, blocking until available.
-    pub fn enter(&mut self, thread_id: u32) {
-        let mut _guard = self.mutex.lock().unwrap();
+    pub fn enter(&self, thread_id: u32) {
+        let mut state = self.state.lock().unwrap();
         loop {
-            if self.count == 0 || self.owner == thread_id {
+            if state.1 == 0 || state.0 == thread_id {
                 break;
             }
-            _guard = self.condvar.wait(_guard).unwrap();
+            state = self.condvar.wait(state).unwrap();
         }
-        self.owner = thread_id;
-        self.count += 1;
+        state.0 = thread_id;
+        state.1 += 1;
     }
 
-    /// Exit the monitor. Returns true if fully released.
-    pub fn exit(&mut self, thread_id: u32) -> Result<bool, VmError> {
-        let mut _guard = self.mutex.lock().unwrap();
-        if self.count == 0 || self.owner != thread_id {
+    pub fn exit(&self, thread_id: u32) -> Result<bool, VmError> {
+        let mut state = self.state.lock().unwrap();
+        if state.1 == 0 || state.0 != thread_id {
             return Err(VmError::IllegalMonitorState);
         }
-        self.count -= 1;
-        let released = self.count == 0;
+        state.1 -= 1;
+        let released = state.1 == 0;
         if released {
-            self.owner = 0;
+            state.0 = 0;
             self.condvar.notify_all();
         }
         Ok(released)
     }
 
-    /// Wait on the monitor with optional timeout.
-    /// Returns true if notified, false if timed out.
     pub fn wait(
-        &mut self,
+        &self,
         thread_id: u32,
         timeout_ms: Option<u64>,
         timeout_ns: Option<u64>,
     ) -> Result<bool, VmError> {
-        let mut _guard = self.mutex.lock().unwrap();
-        // Allow waiting on unlocked monitor (for backward compat with stub behavior)
-        // In real Java, you must hold the monitor to call wait.
-        if self.count != 0 && self.owner != thread_id {
+        let mut state = self.state.lock().unwrap();
+        if state.1 != 0 && state.0 != thread_id {
             return Err(VmError::IllegalMonitorState);
         }
-
-        // Release the monitor
-        let count = self.count;
-        self.count = 0;
-        self.owner = 0;
+        let count = state.1;
+        state.1 = 0;
+        state.0 = 0;
         self.condvar.notify_all();
-
-        // Wait with timeout
-        // For backward compatibility: if no timeout specified, return immediately (like old stub)
-        // If timeout specified, actually wait with timeout
         if let Some(ms) = timeout_ms {
             let duration = Duration::from_millis(ms).add(Duration::from_nanos(timeout_ns.unwrap_or(0)));
-            let (new_guard, result) = self.condvar.wait_timeout(_guard, duration).unwrap();
-            _guard = new_guard;
+            let (new_state, result) = self.condvar.wait_timeout(state, duration).unwrap();
+            state = new_state;
             let notified = !result.timed_out();
-            // Re-acquire the monitor
-            self.owner = thread_id;
-            self.count = count;
+            state.0 = thread_id;
+            state.1 = count;
             Ok(notified)
         } else {
-            // No timeout - block until notified (required by Looper/MessageQueue wait()).
-            let wait_guard = self.condvar.wait(_guard);
-            self.owner = thread_id;
-            self.count = count;
-            drop(wait_guard);
+            state = self.condvar.wait(state).unwrap();
+            state.0 = thread_id;
+            state.1 = count;
             Ok(true)
         }
     }
 
-    /// Notify one waiting thread.
-    pub fn notify(&mut self, thread_id: u32) -> Result<(), VmError> {
-        let _guard = self.mutex.lock().unwrap();
-        if self.count != 0 && self.owner != thread_id {
+    pub fn notify(&self, thread_id: u32) -> Result<(), VmError> {
+        let state = self.state.lock().unwrap();
+        if state.1 != 0 && state.0 != thread_id {
             return Err(VmError::IllegalMonitorState);
         }
         self.condvar.notify_one();
         Ok(())
     }
 
-    /// Notify all waiting threads.
-    pub fn notify_all(&mut self, thread_id: u32) -> Result<(), VmError> {
-        let _guard = self.mutex.lock().unwrap();
-        if self.count != 0 && self.owner != thread_id {
+    pub fn notify_all(&self, thread_id: u32) -> Result<(), VmError> {
+        let state = self.state.lock().unwrap();
+        if state.1 != 0 && state.0 != thread_id {
             return Err(VmError::IllegalMonitorState);
         }
         self.condvar.notify_all();
         Ok(())
     }
 
-    /// Check if the monitor is owned by the given thread.
     pub fn is_owned_by(&self, thread_id: u32) -> bool {
-        let _guard = self.mutex.lock().unwrap();
-        self.count != 0 && self.owner == thread_id
+        let state = self.state.lock().unwrap();
+        state.1 != 0 && state.0 == thread_id
     }
 
-    /// Get the current lock count.
     pub fn lock_count(&self) -> u32 {
-        let _guard = self.mutex.lock().unwrap();
-        self.count
+        self.state.lock().unwrap().1
     }
 }
 
 /// Global monitor registry - maps object handles to their monitor state.
 #[derive(Debug, Default, Clone)]
 pub struct MonitorRegistry {
-    monitors: HashMap<u32, Arc<Mutex<MonitorState>>>,
+    // Shared across VM clones (threads): a monitor created after
+    // Thread.start() must be the same Arc in every thread.
+    monitors: Arc<Mutex<HashMap<u32, Arc<MonitorState>>>>,
 }
 
 impl MonitorRegistry {
@@ -164,21 +138,23 @@ impl MonitorRegistry {
     }
 
     /// Get or create a monitor for the given object handle.
-    pub fn get_or_create(&mut self, handle: u32) -> Arc<Mutex<MonitorState>> {
+    pub fn get_or_create(&mut self, handle: u32) -> Arc<MonitorState> {
         self.monitors
+            .lock()
+            .unwrap()
             .entry(handle)
-            .or_insert_with(|| Arc::new(Mutex::new(MonitorState::new())))
+            .or_insert_with(|| Arc::new(MonitorState::new()))
             .clone()
     }
 
     /// Remove a monitor (when object is GC'd).
     pub fn remove(&mut self, handle: u32) {
-        self.monitors.remove(&handle);
+        self.monitors.lock().unwrap().remove(&handle);
     }
 
     /// Get all monitored object handles (for GC roots).
-    pub fn keys(&self) -> impl Iterator<Item = &u32> {
-        self.monitors.keys()
+    pub fn keys(&self) -> Vec<u32> {
+        self.monitors.lock().unwrap().keys().copied().collect()
     }
 }
 

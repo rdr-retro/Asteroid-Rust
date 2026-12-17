@@ -422,3 +422,115 @@ fn notification_manager_posts_shade_and_pending_intent_fires() {
     vm.call_instance(nm, "cancel", "(I)V", &[nm, 1]).unwrap();
     assert_eq!(vm.notification_items().len(), 0);
 }
+
+#[test]
+fn system_services_clipboard_audio_power_connectivity() {
+    let mut vm = Vm::empty();
+    vm.set_package_name("com.example.app");
+    let act = new_instance(&mut vm, "Landroid/app/Activity;");
+    let service = |vm: &mut Vm, name: &str| -> u32 {
+        let n = vm.alloc_string(name);
+        match vm
+            .call_instance(act, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", &[act, n])
+            .unwrap()
+        {
+            Outcome::ReturnObject(h) => h,
+            other => panic!("getSystemService({name}): {other:?}"),
+        }
+    };
+    // Clipboard: real in-memory text.
+    let clip = service(&mut vm, "clipboard");
+    assert_ne!(clip, 0);
+    let text = vm.alloc_string("hola");
+    vm.call_instance(clip, "setText", "(Ljava/lang/CharSequence;)V", &[clip, text]).unwrap();
+    match vm.call_instance(clip, "getText", "()Ljava/lang/CharSequence;", &[clip]).unwrap() {
+        Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some("hola")),
+        other => panic!("clipboard getText: {other:?}"),
+    }
+    // AudioManager: real per-stream volume with clamping.
+    let audio = service(&mut vm, "audio");
+    vm.call_instance(audio, "setStreamVolume", "(III)V", &[audio, 3, 99, 0]).unwrap();
+    match vm.call_instance(audio, "getStreamVolume", "(I)I", &[audio, 3]).unwrap() {
+        Outcome::ReturnInt(v) => assert_eq!(v, 15),
+        other => panic!("getStreamVolume: {other:?}"),
+    }
+    // PowerManager WakeLock acquire/release.
+    let power = service(&mut vm, "power");
+    let tag = vm.alloc_string("test");
+    let lock = match vm
+        .call_instance(power, "newWakeLock", "(ILjava/lang/String;)Landroid/os/PowerManager$WakeLock;", &[power, 1, tag])
+        .unwrap()
+    {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("newWakeLock: {other:?}"),
+    };
+    vm.call_instance(lock, "acquire", "()V", &[lock]).unwrap();
+    match vm.call_instance(lock, "isHeld", "()Z", &[lock]).unwrap() {
+        Outcome::ReturnInt(v) => assert_eq!(v, 1),
+        other => panic!("isHeld: {other:?}"),
+    }
+    vm.call_instance(lock, "release", "()V", &[lock]).unwrap();
+    // Connectivity: declared Wi-Fi connected (host network), no SIM.
+    let conn = service(&mut vm, "connectivity");
+    let info = match vm
+        .call_instance(conn, "getActiveNetworkInfo", "()Landroid/net/NetworkInfo;", &[conn])
+        .unwrap()
+    {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("getActiveNetworkInfo: {other:?}"),
+    };
+    assert_ne!(info, 0);
+    match vm.call_instance(info, "isConnected", "()Z", &[info]).unwrap() {
+        Outcome::ReturnInt(v) => assert_eq!(v, 1),
+        other => panic!("isConnected: {other:?}"),
+    }
+    let tel = service(&mut vm, "phone");
+    match vm.call_instance(tel, "getSimState", "()I", &[tel]).unwrap() {
+        Outcome::ReturnInt(v) => assert_eq!(v, 1), // SIM_STATE_ABSENT, declared
+        other => panic!("getSimState: {other:?}"),
+    }
+}
+
+#[test]
+fn media_player_wav_duration_and_position() {
+    // Minimal 1-second 8 kHz 16-bit mono WAV written by the test.
+    let dir = std::env::temp_dir().join("a2-mediaplayer-test");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("tone.wav");
+    let data_len = 8000u32 * 2;
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&8000u32.to_le_bytes());
+    wav.extend_from_slice(&16000u32.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    wav.resize(wav.len() + data_len as usize, 0);
+    std::fs::write(&path, &wav).unwrap();
+
+    let mut vm = Vm::empty();
+    let player = new_instance(&mut vm, "Landroid/media/MediaPlayer;");
+    let p = vm.alloc_string(path.to_str().unwrap());
+    vm.call_instance(player, "setDataSource", "(Ljava/lang/String;)V", &[player, p]).unwrap();
+    vm.call_instance(player, "prepare", "()V", &[player]).unwrap();
+    match vm.call_instance(player, "getDuration", "()I", &[player]).unwrap() {
+        Outcome::ReturnInt(v) => assert_eq!(v, 1000),
+        other => panic!("getDuration: {other:?}"),
+    }
+    vm.call_instance(player, "start", "()V", &[player]).unwrap();
+    match vm.call_instance(player, "isPlaying", "()Z", &[player]).unwrap() {
+        Outcome::ReturnInt(v) => assert_eq!(v, 1),
+        other => panic!("isPlaying: {other:?}"),
+    }
+    vm.call_instance(player, "pause", "()V", &[player]).unwrap();
+    match vm.call_instance(player, "isPlaying", "()Z", &[player]).unwrap() {
+        Outcome::ReturnInt(v) => assert_eq!(v, 0),
+        other => panic!("isPlaying after pause: {other:?}"),
+    }
+}

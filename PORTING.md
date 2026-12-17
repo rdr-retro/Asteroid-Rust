@@ -546,3 +546,53 @@ Hecho:
   que es justo el AOSP completo descartado. Detalle y pasos de
   importación en docs/aemulator-plus.md.
 - Sin cambios de código Rust; tests no afectados.
+
+## Sesión 2026-12-17 (noche 9): servicios del sistema
+
+- ActivityManager/PackageManager entre paquetes: VM multi-DEX (cada
+  paquete con su DEX/recursos/Application), pila de actividades con
+  back/home/finish/startActivityForResult+setResult, resolución de
+  intents explícitos e implícitos contra manifest registrados.
+  Demostrado: clic en icono Music del escritorio y de all-apps abre
+  Music real (pila 3), notPipe abre desde escritorio, home/back
+  vuelven al Launcher sin título heredado.
+- Servicios getSystemService genéricos: WindowManager/Display
+  (métricas reales del framebuffer), PowerManager/WakeLock real,
+  AlarmManager (dispara PendingIntent vencidos en poll),
+  ConnectivityManager/NetworkInfo (Wi-Fi conectado declarado, red
+  del host), TelephonyManager (sin SIM declarado), LocationManager
+  (sin proveedores activos), SensorManager (lista vacía),
+  Vibrator (sin motor), ClipboardManager real en memoria,
+  InputMethodManager, WallpaperManager, SearchManager,
+  AccountManager (sin cuentas), AudioManager (volúmenes reales por
+  stream). Estado fijo declarado donde no hay hardware.
+- bindService/startService/stopService reales: instancia el Service
+  del paquete desde su DEX, onCreate/onBind/onStartCommand,
+  ServiceConnection.onServiceConnected con el binder real (AIDL
+  local de la app). Broadcasts: registerReceiver/sendBroadcast/
+  sendStickyBroadcast entregan onReceive a receptores por acción.
+  Handler: cola de mensajes retardados real (postDelayed/
+  sendMessageDelayed/sendEmptyMessageDelayed despachan al vencer en
+  poll, ya no recursión síncrona). Thread.start cooperativo inline
+  hasta Looper.loop()/retorno (declarado; heap único), Runnable del
+  constructor despachado en run(), monitores compartidos entre
+  clones y wait/notify sin deadlock.
+- Music completo de principio a fin: Launcher -> Artists ->
+  expandir artista (ExpandableListView + getChildrenCursor real de
+  la app + CursorWrapper) -> álbum -> TrackBrowser -> clic canción
+  -> MediaPlaybackService enlazado -> MediaPlayer.setDataSource
+  content://media resuelto al fichero real escaneado, prepare con
+  duración WAV real (1000 ms), start reproduciendo (posición real;
+  sin salida audible en esta VM, declarado), MediaPlaybackActivity
+  en primer plano con artista/álbum/canción y 0:00/0:01.
+- ES File Explorer: enlaza su ESTaskService real; sigue bloqueado
+  después en onCreate con NPE de navegación. Parcial, no cuenta.
+- Capturas: android2-rust-launcher-abre-music.png,
+  android2-rust-music-reproduciendo.png,
+  android2-rust-vuelta-escritorio.png en files/ del objetivo.
+- Tests workspace: 223/224, 144 ignorados AOSP, flaky init
+  executor_restart_service en paralelo. Nuevos tests de servicios
+  y MediaPlayer WAV.
+- Apps: dibujan con ciclo completo 3/4, enteras 0/4. ES parcial.
+- Siguiente hito: ES desde su NPE, metadatos reales en MediaStore
+  (artista/álbum/duración), widgets/fondo, salida audible.

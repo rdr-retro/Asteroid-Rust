@@ -184,6 +184,10 @@ pub struct ViewNode {
     pub on_item_click_listener: u32,
     /// Adapter position when this node is a list/grid row (-1 = not a row).
     pub item_position: i32,
+    /// ExpandableListView group position (-1 = not expandable row).
+    pub group_position: i32,
+    /// ExpandableListView child position (-1 = group row).
+    pub child_position: i32,
     /// EditText focus (cursor drawn, host typing goes here).
     pub focused: bool,
     /// GridView columns (0 = auto, we use 2).
@@ -238,6 +242,8 @@ impl ViewNode {
             adapter_handle: 0,
             on_item_click_listener: 0,
             item_position: -1,
+            group_position: -1,
+            child_position: -1,
             focused: false,
             num_columns: 0,
             relative_rules: Vec::new(),
@@ -1649,10 +1655,12 @@ pub struct Hit {
     pub list: u32,
     pub item_position: i32,
     pub on_item_click_listener: u32,
+    pub group_position: i32,
+    pub child_position: i32,
 }
 
 pub fn hit_test_full(node: &ViewNode, x: i32, y: i32) -> Option<Hit> {
-    fn walk(node: &ViewNode, x: i32, y: i32, list: u32, item: i32, item_listener: u32, row_view: u32) -> Option<Hit> {
+    fn walk(node: &ViewNode, x: i32, y: i32, list: u32, item: i32, item_listener: u32, row_view: u32, grp: i32, ch: i32) -> Option<Hit> {
         if node.visibility != 0 {
             return None;
         }
@@ -1660,15 +1668,15 @@ pub fn hit_test_full(node: &ViewNode, x: i32, y: i32) -> Option<Hit> {
         if x < bx || y < by || x >= bx + bw || y >= by + bh {
             return None;
         }
-        let (list, item, item_listener, row_view) = if node.item_position >= 0 {
-            (list, node.item_position, item_listener, node.handle)
-        } else if matches!(node.simple_name(), "ListView" | "GridView") {
-            (node.handle, item, node.on_item_click_listener, row_view)
+        let (list, item, item_listener, row_view, grp, ch) = if node.item_position >= 0 {
+            (list, node.item_position, item_listener, node.handle, node.group_position, node.child_position)
+        } else if matches!(node.simple_name(), "ListView" | "GridView" | "ExpandableListView") {
+            (node.handle, item, node.on_item_click_listener, row_view, grp, ch)
         } else {
-            (list, item, item_listener, row_view)
+            (list, item, item_listener, row_view, grp, ch)
         };
         for child in node.children.iter().rev() {
-            if let Some(hit) = walk(child, x, y, list, item, item_listener, row_view) {
+            if let Some(hit) = walk(child, x, y, list, item, item_listener, row_view, grp, ch) {
                 return Some(hit);
             }
         }
@@ -1693,11 +1701,13 @@ pub fn hit_test_full(node: &ViewNode, x: i32, y: i32) -> Option<Hit> {
                 list,
                 item_position: item,
                 on_item_click_listener: item_listener,
+                group_position: grp,
+                child_position: ch,
             });
         }
         None
     }
-    walk(node, x, y, 0, -1, 0, 0)
+    walk(node, x, y, 0, -1, 0, 0, -1, -1)
 }
 
 /// Deepest visible node at (x, y) that can receive a click (has a

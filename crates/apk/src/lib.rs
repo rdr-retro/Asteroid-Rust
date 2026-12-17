@@ -191,6 +191,7 @@ pub struct Manifest {
     /// android:icon resource id of <application>, if declared.
     pub application_icon: Option<u32>,
     pub activities: Vec<ActivityInfo>,
+    pub services: Vec<ActivityInfo>,
 }
 
 impl Manifest {
@@ -306,6 +307,29 @@ fn parse_manifest(root: &Element, pool: &StringPool) -> Result<Manifest, ApkErro
                             .iter()
                             .any(|c| c == "android.intent.category.LAUNCHER");
                     m.activities.push(info);
+                }
+                for svc in child.children_named("service") {
+                    let Some(name) = attr_string(svc, pool, "name") else {
+                        continue;
+                    };
+                    let mut info = ActivityInfo {
+                        name,
+                        label: attr_string(svc, pool, "label"),
+                        ..Default::default()
+                    };
+                    for filter in svc.children_named("intent-filter") {
+                        for action in filter.children_named("action") {
+                            if let Some(v) = attr_string(action, pool, "name") {
+                                info.intent_actions.push(v);
+                            }
+                        }
+                        for cat in filter.children_named("category") {
+                            if let Some(v) = attr_string(cat, pool, "name") {
+                                info.intent_categories.push(v);
+                            }
+                        }
+                    }
+                    m.services.push(info);
                 }
             }
             _ => {}

@@ -284,8 +284,87 @@ pub(crate) struct DbHandle {
     pub path: String,
 }
 
+/// One activity declared by an installed package (manifest data the
+/// host registered): descriptor plus intent-filter surface used by
+/// ActivityManager resolution across packages.
+#[derive(Debug, Clone)]
+pub struct PackageActivity {
+    pub descriptor: String,
+    pub actions: Vec<String>,
+    pub categories: Vec<String>,
+    pub mime_types: Vec<String>,
+}
+
+/// Runtime of one installed package: its DEX (already loaded into
+/// the VM), Application class, activities and resources. Resources
+/// move in/out as its activities become foreground/background.
+pub(crate) struct PackageRuntime {
+    pub dex_id: usize,
+    pub application: String,
+    pub activities: Vec<PackageActivity>,
+    pub services: Vec<PackageActivity>,
+    pub resources: Option<Box<dyn gui::ResourceProvider>>,
+    pub app_handle: u32,
+}
+
+/// One entry of the activity stack (ActivityManager). The foreground
+/// record's content view/title/resources live in the Vm fields; a
+/// background record keeps its own saved copies here.
+pub(crate) struct ActivityStackRecord {
+    pub handle: u32,
+    pub package: String,
+    pub descriptor: String,
+    pub content_view: Option<gui::ViewNode>,
+    pub window_title: String,
+    pub resources: Option<Box<dyn gui::ResourceProvider>>,
+    pub request_code: i32,
+    pub result_code: i32,
+    pub result_data: u32,
+    pub finishing: bool,
+}
+
+/// State behind the system services (getSystemService). Declared
+/// fixed values where the port has no hardware; real storage where
+/// the service is pure software (clipboard, volumes, alarms...).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SystemServices {
+    pub clipboard_text: String,
+    pub audio_volumes: std::collections::HashMap<i32, i32>,
+    pub audio_mode: i32,
+    pub ringer_mode: i32,
+    pub alarms: Vec<(i32, i64, u32)>, // (type, trigger_ms, pending_intent)
+    pub wakelocks_held: i32,
+    pub last_render_height: i32,
+    pub media_players: std::collections::HashMap<u32, MediaPlayerState>,
+    pub wallpaper_dims: (i32, i32),
+    pub expandable_expanded: std::collections::HashMap<u32, Vec<i32>>,
+    /// Running bound/started services: "package/descriptor" ->
+    /// (service handle, binder handle).
+    pub running_services: std::collections::HashMap<String, (u32, u32)>,
+    /// Registered broadcast receivers: (receiver, actions).
+    pub receivers: Vec<(u32, Vec<String>)>,
+    /// Delayed Handler messages: (due, handler, message, runnable).
+    /// Exactly one of message/runnable is non-zero.
+    pub message_queue: Vec<(std::time::Instant, u32, u32, u32)>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct MediaPlayerState {
+    pub path: String,
+    pub duration_ms: i32,
+    pub playing: bool,
+    pub started_at: Option<std::time::Instant>,
+    pub base_position_ms: i32,
+    pub prepared: bool,
+    pub completion_listener: u32,
+    pub looping: bool,
+}
+
 pub struct Vm {
     dex: Arc<DexFile>,
+    /// Every DEX loaded into this VM (index 0 = first app). Classes
+    /// from later packages resolve references against their own DEX.
+    dexes: Vec<Arc<DexFile>>,
     /// Heap of all objects. Handles are 1-based indices into this vec
     /// (0 = null); GC sweeps in place (`<freed>` slots) instead of
     /// compacting so handles stay valid.
@@ -380,6 +459,12 @@ pub struct Vm {
     data_dir: Option<std::path::PathBuf>,
     /// ContentValues entries behind ContentValues handles.
     content_values: HashMap<u32, Vec<(String, CursorCell)>>,
+    /// Runtime per installed package (cross-package startActivity).
+    package_runtimes: HashMap<String, PackageRuntime>,
+    /// Activity stack, foreground last (ActivityManager).
+    activity_stack: Vec<ActivityStackRecord>,
+    /// System-service state (clipboard, audio, alarms, ...).
+    services: SystemServices,
 }
 
 impl std::fmt::Debug for Vm {
@@ -397,8 +482,10 @@ fn signature(params: &[String], ret: &str) -> String {
 
 impl Vm {
     pub fn new(dex: DexFile) -> Vm {
+        let dex_arc = Arc::new(dex);
         let mut vm = Vm {
-            dex: Arc::new(dex),
+            dex: dex_arc.clone(),
+            dexes: vec![dex_arc],
             heap: Vec::new(),
             current_thread: 0,
             service_manager: ServiceManager::new(),
@@ -453,6 +540,9 @@ impl Vm {
             media_dir: None,
             data_dir: None,
             content_values: HashMap::new(),
+            package_runtimes: HashMap::new(),
+            activity_stack: Vec::new(),
+            services: SystemServices::default(),
         };
         for (k, v) in [
             ("line.separator", "\n"),
@@ -515,6 +605,15 @@ impl Vm {
 
     fn load_classes(&mut self) {
         let dex = self.dex.clone();
+        self.load_classes_from(&dex, 0);
+    }
+
+    /// Register every class defined by `dex` (index `dex_id`).
+    /// Existing registrations win: framework/bootstrap stubs and
+    /// classes from an earlier package are not replaced by a later
+    /// package defining the same descriptor (shared-library model).
+    fn load_classes_from(&mut self, dex: &Arc<DexFile>, dex_id: usize) {
+        let dex = dex.clone();
         for cdef in &dex.classes {
             let mut info = ClassInfo {
                 descriptor: cdef.class_descriptor.clone(),
@@ -552,7 +651,7 @@ impl Vm {
                         signature: sig,
                         access_flags: em.access_flags,
                         kind: match &em.code {
-                            Some(code) => MethodKind::Code(code.clone()),
+                            Some(code) => MethodKind::Code { code: code.clone(), dex: dex_id },
                             None => MethodKind::Abstract,
                         },
                     });
@@ -561,7 +660,7 @@ impl Vm {
             // Bootstrap stubs must win for PrintStream even if a DEX also
             // references it (it never defines it); nothing to do: load only
             // inserts when the class is defined in this DEX.
-            self.classes.insert(info.descriptor.clone(), info);
+            self.classes.entry(info.descriptor.clone()).or_insert(info);
         }
     }
 
@@ -590,7 +689,7 @@ impl Vm {
         roots.extend(self.class_objects.values().copied());
         if self.current_thread != 0 { roots.push(self.current_thread); }
         if self.default_locale != 0 { roots.push(self.default_locale); }
-        roots.extend(self.monitors.keys().copied());
+        roots.extend(self.monitors.keys());
         for ctx in self.thread_contexts.values() {
             for frame in &ctx.frame_roots {
                 roots.extend(frame.iter().copied());
@@ -762,12 +861,12 @@ impl Vm {
                 .iter()
                 .find(|m| m.name == "<clinit>" && m.signature == "()V")
                 .and_then(|m| match &m.kind {
-                    MethodKind::Code(code) => Some(code.clone()),
+                    MethodKind::Code { code, dex } => Some((code.clone(), *dex)),
                     _ => None,
                 }),
             None => None,
         };
-        let Some(code) = code else {
+        let Some((code, dex_id)) = code else {
             self.initialized.insert(class.to_string());
             return Ok(());
         };
@@ -778,7 +877,7 @@ impl Vm {
             signature: "()V".to_string(),
             pc: 0,
         });
-        let result = self.execute_code(&code, &[]);
+        let result = self.execute_code_in_dex(&code, &[], dex_id);
         self.initializing.remove(class);
         result?;
         self.initialized.insert(class.to_string());
@@ -969,6 +1068,95 @@ impl Vm {
         self.installed_packages.push(pkg);
     }
 
+    /// Register the runtime of an installed package so the system
+    /// can actually open it (cross-package startActivity from the
+    /// Launcher): loads its DEX into this VM and keeps its
+    /// Application class, manifest activities and resources.
+    /// `dex: None` for the first/foreground package, whose DEX is
+    /// already DEX 0 and whose resources are already current.
+    pub fn register_package_runtime(
+        &mut self,
+        package: &str,
+        dex: Option<DexFile>,
+        application_descriptor: &str,
+        activities: Vec<PackageActivity>,
+        resources: Option<Box<dyn gui::ResourceProvider>>,
+    ) {
+        self.register_package_runtime_services(package, dex, application_descriptor, activities, Vec::new(), resources);
+    }
+
+    pub fn register_package_runtime_services(
+        &mut self,
+        package: &str,
+        dex: Option<DexFile>,
+        application_descriptor: &str,
+        activities: Vec<PackageActivity>,
+        services: Vec<PackageActivity>,
+        resources: Option<Box<dyn gui::ResourceProvider>>,
+    ) {
+        let dex_id = match dex {
+            Some(d) => self.load_dex(d),
+            None => 0,
+        };
+        self.package_runtimes.insert(
+            package.to_string(),
+            PackageRuntime {
+                dex_id,
+                application: application_descriptor.to_string(),
+                activities,
+                services,
+                resources,
+                app_handle: 0,
+            },
+        );
+        self.log_framework(format!(
+            "ActivityManager: runtime registrado para {package} (dex #{dex_id})"
+        ));
+    }
+
+    /// Record the host-created Application for a package so
+    /// ensure_application does not create a second one (which
+    /// recursed when Application.onCreate bound a service).
+    pub fn set_application_handle(&mut self, package: &str, handle: u32) {
+        if let Some(runtime) = self.package_runtimes.get_mut(package) {
+            runtime.app_handle = handle;
+        }
+    }
+
+    /// Record the host-started root activity on the stack (the
+    /// Launcher or single app apk-run booted), so back/home and
+    /// cross-package launches have a foreground to return to.
+    pub fn push_root_activity(&mut self, handle: u32, package: &str, descriptor: &str) {
+        if self.activity_stack.iter().any(|r| r.handle == handle) {
+            return;
+        }
+        self.activity_stack.push(ActivityStackRecord {
+            handle,
+            package: package.to_string(),
+            descriptor: descriptor.to_string(),
+            content_view: None,
+            window_title: String::new(),
+            resources: None,
+            request_code: -1,
+            result_code: 0,
+            result_data: 0,
+            finishing: false,
+        });
+        self.log_framework(format!(
+            "ActivityManager: actividad raíz {descriptor} ({package}) en la pila"
+        ));
+    }
+
+    /// Foreground activity descriptor, if the stack is known.
+    pub fn foreground_activity(&self) -> Option<&str> {
+        self.activity_stack.last().map(|r| r.descriptor.as_str())
+    }
+
+    /// Activity stack depth (1 = only the root/Launcher).
+    pub fn activity_stack_depth(&self) -> usize {
+        self.activity_stack.len()
+    }
+
     /// Directory treated as external storage for MediaStore scans.
     pub fn set_media_dir(&mut self, dir: std::path::PathBuf) {
         self.media_dir = Some(dir);
@@ -984,6 +1172,9 @@ impl Vm {
     }
 
     pub(crate) fn log_framework(&mut self, line: String) {
+        if std::env::var_os("A2_LOG").is_some() {
+            eprintln!("framework: {line}");
+        }
         self.framework_log.push(line);
     }
 
@@ -1016,6 +1207,7 @@ impl Vm {
     /// Render the current content view (title bar + tree + toast)
     /// into a software framebuffer. None until setContentView.
     pub fn render_gui(&mut self, width: usize, height: usize) -> Option<gui::Framebuffer> {
+        self.poll_system_services();
         let title = self.window_title.clone();
         let toast = self.toast_text.clone();
         let items: Vec<gui::NotificationItem> =
@@ -1023,6 +1215,7 @@ impl Vm {
         let shade = self.shade_open;
         let status_bar = self.status_bar;
         self.last_render_width = width as i32;
+        self.services.last_render_height = height as i32;
         let root = self.content_view.as_mut()?;
         Some(gui::render_system(
             root,
@@ -1233,6 +1426,12 @@ impl Vm {
             self.log_framework(format!("click en {class} -> OnClickListener.onClick"));
             return Ok(Some(format!("{class} onClick")));
         }
+        if hit.group_position >= 0 && hit.list != 0 {
+            let list_class = self.object_class(hit.list).unwrap_or("").to_string();
+            if list_class.contains("ExpandableListView") {
+                return self.expandable_click(&hit);
+            }
+        }
         if hit.item_position >= 0 && hit.on_item_click_listener != 0 {
             // AdapterView.OnItemClickListener.onItemClick(parent, view, position, id)
             let id = self
@@ -1256,6 +1455,32 @@ impl Vm {
                 hit.item_position
             ));
             return Ok(Some(format!("fila {} onItemClick", hit.item_position)));
+        }
+        if hit.item_position >= 0 {
+            // ListActivity.onListItemClick override (no listener).
+            if let Some(activity) = self.activity_stack.last().map(|r| r.handle) {
+                let id = self
+                    .adapter_item_id(hit.list, hit.item_position)
+                    .unwrap_or(hit.item_position as i64);
+                self.call_instance(
+                    activity,
+                    "onListItemClick",
+                    "(Landroid/widget/ListView;Landroid/view/View;IJ)V",
+                    &[
+                        activity,
+                        hit.list,
+                        hit.view,
+                        hit.item_position as u32,
+                        (id as u64 & 0xffff_ffff) as u32,
+                        ((id as u64) >> 32) as u32,
+                    ],
+                )?;
+                self.log_framework(format!(
+                    "click en fila {} -> Activity.onListItemClick",
+                    hit.item_position
+                ));
+                return Ok(Some(format!("fila {} onListItemClick", hit.item_position)));
+            }
         }
         if is_edit {
             self.log_framework(format!("click en {class} -> foco de edición"));
@@ -1438,6 +1663,10 @@ impl Vm {
         // themselves) declare, for check-cast/instance-of: ClassInfo
         // tracks superclasses only, so this table supplies the rest.
         match class {
+            "Landroid/database/CursorWrapper;"
+            | "Landroid/database/AbstractCursor;"
+            | "Landroid/database/MatrixCursor;"
+            | "Landroid/database/sqlite/SQLiteCursor;" => &["Landroid/database/Cursor;"],
             "Ljava/lang/String;" => &[
                 "Ljava/lang/CharSequence;",
                 "Ljava/lang/Comparable;",
@@ -1602,7 +1831,7 @@ impl Vm {
                 queue.push((*iface).to_string());
             }
             // Interfaces declared by app classes in the DEX itself.
-            if let Some(def) = self.dex.classes.iter().find(|d| d.class_descriptor == cname) {
+            if let Some(def) = self.dexes.iter().flat_map(|d| d.classes.iter()).find(|d| d.class_descriptor == cname) {
                 for iface in &def.interfaces {
                     queue.push(iface.clone());
                 }
@@ -1830,7 +2059,7 @@ impl Vm {
                 })
             }
         };
-        if matches!(method.kind, MethodKind::Code(_)) {
+        if matches!(method.kind, MethodKind::Code { .. }) {
             self.pending_trace = Some(TraceFrame {
                 class: declaring,
                 name: mref.name.clone(),
@@ -1849,6 +2078,9 @@ impl Vm {
         args: &[u32],
         pc: usize,
     ) -> Result<Outcome, VmError> {
+        if std::env::var_os("A2_TRACE").is_some() {
+            eprintln!("exec: {}{}", method.name, sig);
+        }
         match method.kind.clone() {
             MethodKind::Native(NativeFn::AndroidFrameworkFn) => {
                 self.native_android_framework_fn(args, sig, &method.name, pc)
@@ -2943,7 +3175,7 @@ impl Vm {
             MethodKind::Native(NativeFn::ThreadStart) => self.native_thread_fn(args, "start", pc),
             MethodKind::Native(NativeFn::ThreadJoin) => self.native_thread_fn(args, "join", pc),
             MethodKind::Native(NativeFn::LogFn) => self.native_log_fn(args, &method.name, pc),
-            MethodKind::Code(code) => self.execute_code(&code, args),
+            MethodKind::Code { code, dex } => self.execute_code_in_dex(&code, args, dex),
             MethodKind::Abstract => Err(VmError::NoSuchMethod(format!(
                 "abstract/no-code method ->{}{}",
                 method.name, sig
@@ -2980,7 +3212,7 @@ impl Vm {
                 }
             })
             .ok_or_else(|| VmError::NoSuchMethod(format!("{class}->{name}{sig}")))?;
-        if matches!(method.kind, MethodKind::Code(_)) {
+        if matches!(method.kind, MethodKind::Code { .. }) {
             self.pending_trace = Some(TraceFrame {
                 class: declaring,
                 name: name.to_string(),
@@ -3136,14 +3368,14 @@ impl Vm {
             self.ensure_initialized(class)?;
         }
         match method.kind {
-            MethodKind::Code(code) => {
+            MethodKind::Code { code, dex } => {
                 self.pending_trace = Some(TraceFrame {
                     class: class.to_string(),
                     name: method.name.clone(),
                     signature: method.signature.clone(),
                     pc: 0,
                 });
-                self.execute_code(&code, args)
+                self.execute_code_in_dex(&code, args, dex)
             }
             MethodKind::Native(_) => self.exec_method(&method, &method.signature, args, 0),
             MethodKind::Abstract => Err(VmError::NoSuchMethod(format!(
@@ -3157,12 +3389,38 @@ impl Vm {
         self.execute_code_with_limit(code, incoming, DEFAULT_STEP_LIMIT)
     }
 
+    /// Execute bytecode resolving references against DEX `dex_id`.
+    pub fn execute_code_in_dex(
+        &mut self,
+        code: &CodeItem,
+        incoming: &[u32],
+        dex_id: usize,
+    ) -> Result<Outcome, VmError> {
+        self.execute_code_with_limit_in_dex(code, incoming, DEFAULT_STEP_LIMIT, dex_id)
+    }
+
+    /// Load another package's DEX into this VM (multi-app system:
+    /// Launcher + the apps it opens share one VM, each with its own
+    /// DEX). Returns the DEX index. Classes already registered win.
+    pub fn load_dex(&mut self, dex: DexFile) -> usize {
+        let arc = Arc::new(dex);
+        let id = self.dexes.len();
+        self.dexes.push(arc.clone());
+        self.load_classes_from(&arc, id);
+        id
+    }
+
+    /// Number of DEX files loaded (1 = single app).
+    pub fn dex_count(&self) -> usize {
+        self.dexes.len()
+    }
+
     /// Replace a registered method's body with crafted DEX code.
     /// Returns false when the class or method is not registered.
     pub fn register_code(&mut self, class: &str, name: &str, sig: &str, code: CodeItem) -> bool {
         if let Some(info) = self.classes.get_mut(class) {
             if let Some(m) = info.methods.iter_mut().find(|m| m.name == name && m.signature == sig) {
-                m.kind = MethodKind::Code(code);
+                m.kind = MethodKind::Code { code, dex: 0 };
                 return true;
             }
         }
@@ -3196,7 +3454,7 @@ impl Vm {
         else {
             return -1;
         };
-        let MethodKind::Code(code) = &m.kind else {
+        let MethodKind::Code { code, .. } = &m.kind else {
             return -1;
         };
         let mut line = -1;
@@ -5350,7 +5608,17 @@ impl Vm {
         incoming: &[u32],
         step_limit: u64,
     ) -> Result<Outcome, VmError> {
-        let dex = self.dex.clone();
+        self.execute_code_with_limit_in_dex(code, incoming, step_limit, 0)
+    }
+
+    pub fn execute_code_with_limit_in_dex(
+        &mut self,
+        code: &CodeItem,
+        incoming: &[u32],
+        step_limit: u64,
+        dex_id: usize,
+    ) -> Result<Outcome, VmError> {
+        let dex = self.dexes.get(dex_id).cloned().unwrap_or_else(|| self.dex.clone());
         let mut frame = Frame::new(code, incoming)?;
     frame.code_len = code.insns.len();
     let len = code.insns.len();
@@ -5449,10 +5717,10 @@ impl Vm {
                     let monitor = self.monitors.get_or_create(h);
                     if dec.opcode == 0x1d {
                         // monitor-enter
-                        monitor.lock().unwrap().enter(thread_id);
+                        monitor.enter(thread_id);
                     } else {
                         // monitor-exit
-                        match monitor.lock().unwrap().exit(thread_id) {
+                        match monitor.exit(thread_id) {
                             Ok(_released) => {}
                             Err(e) => {
                                 if self.raise_at(&dex, code, &mut frame, pc, &e)? {

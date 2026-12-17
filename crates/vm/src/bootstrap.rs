@@ -4111,6 +4111,8 @@ impl Vm {
                 native_method("<init>", "(Ljava/lang/Runnable;)V", NativeFn::ThreadInit),
                 native_method("<init>", "(Ljava/lang/Runnable;Ljava/lang/String;)V", NativeFn::ThreadInit),
                 native_method("<init>", "(Ljava/lang/ThreadGroup;Ljava/lang/String;)V", NativeFn::ThreadInit),
+                native_method("<init>", "(Ljava/lang/ThreadGroup;Ljava/lang/Runnable;Ljava/lang/String;)V", NativeFn::ThreadInit),
+                native_method("<init>", "(Ljava/lang/ThreadGroup;Ljava/lang/Runnable;)V", NativeFn::ThreadInit),
                 native_method("currentThread", "()Ljava/lang/Thread;", NativeFn::ThreadCurrentThread),
                 native_method("sleep", "(J)V", NativeFn::ThreadSleep),
                 native_method("sleep", "(JI)V", NativeFn::ThreadSleep),
@@ -4126,6 +4128,10 @@ impl Vm {
                 native_method("isAlive", "()Z", NativeFn::ThreadFn),
                 native_method("isInterrupted", "()Z", NativeFn::ThreadFn),
                 native_method("getId", "()J", NativeFn::ThreadFn),
+                native_method("setPriority", "(I)V", NativeFn::ThreadFn),
+                native_method("getPriority", "()I", NativeFn::ThreadFn),
+                native_method("setDaemon", "(Z)V", NativeFn::ThreadFn),
+                native_method("isDaemon", "()Z", NativeFn::ThreadFn),
             ],
         });
         self.classes.insert("Ljava/lang/Thread$UncaughtExceptionHandler;".into(), ClassInfo {

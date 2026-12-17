@@ -31,8 +31,8 @@ small{color:#aaa}
 <p><small>Abrió 4 APK reales el 2026-12-17: notPipe 0.3.0, ES File Explorer, Music 2.3.3 de Android Market 2 y Launcher2 2.3.7 de la imagen oficial Google API 10. Muestra pequeña: 4 apps, no el corpus completo.</small></p>
 
 <h2>Tests del workspace</h2>
-<div class="bar"><div class="fill" style="width:99%">221/222</div></div>
-<p><small><code>cargo test --workspace --no-fail-fast</code> el 2026-12-17: 221 pasan, 1 falla (<code>executor_restart_service</code> de init, flaky en paralelo; en serie init pasa 26/26), 144 ignorados que necesitan el árbol AOSP.</small></p>
+<div class="bar"><div class="fill" style="width:99%">223/224</div></div>
+<p><small><code>cargo test --workspace --no-fail-fast</code> el 2026-12-17: 223 pasan, 1 falla (<code>executor_restart_service</code> de init, flaky en paralelo; en serie init pasa 26/26), 144 ignorados que necesitan el árbol AOSP.</small></p>
 
 <h2>Apps de Android 2.x funcionando (API 5-10)</h2>
 <div class="bar"><div class="fill" style="width:0%">0/4</div></div>
@@ -42,5 +42,7 @@ small{color:#aaa}
 <div class="bar"><div class="fill" style="width:0%">0%</div></div>
 <p><small>Init es daemon con socket de propiedades; el Launcher ya corre en la VM del host, pero no hay pantalla ni launcher en QEMU todavía.</small></p>
 <p><small>Texto con la fuente original de Android 2: Droid Sans / Droid Sans Bold (AOSP frameworks/base data/fonts, android-2.3.7_r1, Apache 2.0), rasterizada con ab_glyph al tamaño px que pide cada TextView.</small></p>
-<p><small>Librería añadida en este hito: rusqlite 0.32 (bundled) para SQLite real de favoritos y bases de apps. APK host para teléfono: cancelado por Raúl el 2026-12-17; no se sigue con él.</small></p></body>
+<p><small>Librería añadida en este hito: rusqlite 0.32 (bundled) para SQLite real de favoritos y bases de apps. APK host para teléfono: cancelado por Raúl el 2026-12-17; no se sigue con él.</small></p><h2>Servicios del sistema</h2>
+<p><small>2026-12-17: abrir apps entre paquetes desde el Launcher (Music y notPipe reales, back/home a la pila), bindService/startService con el Service real del paquete (MediaPlaybackService de Music, ESTaskService de ES), broadcasts a receptores registrados, cola Handler retardada real, y getSystemService: WindowManager, PowerManager/WakeLock, AlarmManager, ConnectivityManager, TelephonyManager (sin SIM declarado), LocationManager, SensorManager (vacío), Vibrator (sin motor), ClipboardManager, InputMethodManager, WallpaperManager, SearchManager, AccountManager (sin cuentas), AudioManager. Music reproduce un WAV real de principio a fin (posición real, sin salida audible en la VM). ES sigue parcial con NPE de navegación.</small></p>
+</body>
 </html>

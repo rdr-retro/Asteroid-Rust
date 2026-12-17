@@ -7503,6 +7503,23 @@ impl Vm {
             Some(ObjectKind::ClassObject(d)) => format!("class {d}"),
             _ => {
                 let cls = self.object_class(handle).unwrap_or("?");
+                // Framework value objects whose toString is their
+                // stored string (Uri, URL, File).
+                for (class, field) in [
+                    ("Landroid/net/Uri;", "mUri"),
+                    ("Ljava/net/URL;", "mUrl"),
+                    ("Ljava/io/File;", "path"),
+                ] {
+                    if cls == class {
+                        if let Some(o) = self.object(handle) {
+                            if let Some(v) = o.fields.get(&(class.to_string(), field.to_string(), "Ljava/lang/String;".to_string())) {
+                                if let Some(text) = self.string_value(*v) {
+                                    return text.to_string();
+                                }
+                            }
+                        }
+                    }
+                }
                 let name = cls.trim_start_matches('L').trim_end_matches(';');
                 format!("{name}@{handle:x}")
             }
@@ -9602,7 +9619,20 @@ impl Vm {
             "Thread".to_string()
         };
         self.thread_registry.register(name, receiver);
-        
+        // Runnable target: first non-String, non-ThreadGroup arg.
+        let target = args.iter().skip(1).copied().find(|&h| {
+            h != 0
+                && !matches!(self.object(h).map(|o| &o.kind), Some(ObjectKind::RustString(_)))
+                && self.object_class(h) != Some("Ljava/lang/ThreadGroup;")
+        }).unwrap_or(0);
+        if target != 0 {
+            if let Some(obj) = self.heap.get_mut(receiver.wrapping_sub(1) as usize) {
+                obj.fields.insert(
+                    ("Ljava/lang/Thread;".to_string(), "target".to_string(), "Ljava/lang/Runnable;".to_string()),
+                    target,
+                );
+            }
+        }
         Ok(Outcome::ReturnVoid)
     }
 
@@ -9644,6 +9674,9 @@ impl Vm {
                 Ok(Outcome::ReturnVoid)
             }
             "getId" => Ok(Outcome::ReturnWide(receiver as i64)),
+            "setPriority" | "setDaemon" => Ok(Outcome::ReturnVoid),
+            "getPriority" => Ok(Outcome::ReturnInt(5)),
+            "isDaemon" => Ok(Outcome::ReturnInt(0)),
             "isAlive" => {
                 // Check if thread is alive in thread registry
                 let alive = self.thread_registry.get(receiver)
@@ -9652,109 +9685,46 @@ impl Vm {
                 Ok(Outcome::ReturnInt(alive))
             }
             "start" => {
-                // Thread.start() - spawn a real Rust thread to execute run()
-                use crate::thread::spawn_thread;
-                use std::sync::{Arc, Mutex};
-                
-                let class_name = self.object_class(receiver).unwrap_or("Ljava/lang/Thread;");
-                
-                // Find the run() method: check bootstrap classes first, then DEX methods.
-                let Some((run_class, run_sig)) = self.classes.get(class_name)
-                    .and_then(|info| info.methods.iter().find(|m| m.name == "run"))
-                    .map(|m| (class_name.to_string(), m.signature.clone()))
-                    .or_else(|| {
-                        self.dex.methods.iter()
-                            .position(|m| m.class_type == class_name && m.name == "run")
-                            .and_then(|idx| {
-                                let mref = &self.dex.methods[idx];
-                                let proto = self.dex.protos.get(mref.proto_index)?;
-                                Some((mref.class_type.clone(),
-                                      crate::signature(&proto.parameters, &proto.return_type)))
-                            })
-                    })
-                else {
-                    return Ok(Outcome::ReturnVoid);
-                };
-                
-                // Get thread ID from registry
-                let thread_id = {
-                    if let Some(thread) = self.thread_registry.get(receiver) {
-                        thread.id
-                    } else {
-                        return Ok(Outcome::ReturnVoid);
-                    }
-                };
-                
-                // Create a new Vm instance for the thread (shares heap/classes via Arc)
-                // For now, we clone the VM - not true sharing but allows real thread execution
-                let mut vm_clone = Vm {
-                    dex: self.dex.clone(),
-                    heap: self.heap.clone(),
-                    current_thread: 0,
-                    service_manager: ServiceManager::new(),
-                    thread_contexts: HashMap::new(),
-                    classes: self.classes.clone(),
-                    statics: self.statics.clone(),
-                    statics_wide: self.statics_wide.clone(),
-                    class_objects: self.class_objects.clone(),
-                    output: self.output.clone(),
-                    resources: self.resources.clone(),
-                    resource_roots: self.resource_roots.clone(),
-                    monitors: self.monitors.clone(),
-                    thread_registry: self.thread_registry.clone(),
-                    rng_state: self.rng_state,
-                    runtime: self.runtime,
-                    initialized: self.initialized.clone(),
-                    initializing: self.initializing.clone(),
-                    system_props: self.system_props.clone(),
-                    default_locale: self.default_locale,
-                    boot_instant: self.boot_instant,
-                    headless: self.headless,
-                    event_log: self.event_log.clone(),
-                    trace_frames: Vec::new(),
-                    pending_trace: None,
-                    framework_log: Vec::new(),
-                    package_name: self.package_name.clone(),
-                    installed_packages: self.installed_packages.clone(),
-                    resource_provider: None,
-                    content_view: self.content_view.clone(),
-                    window_title: self.window_title.clone(),
-                    status_bar: self.status_bar,
-                    notifications: self.notifications.clone(),
-                    shade_open: self.shade_open,
-                    last_render_width: self.last_render_width,
-                    toast_text: self.toast_text.clone(),
-                    resources_object: self.resources_object,
-                    detached_views: Vec::new(),
-                    focused_view: 0,
-                    refreshing_adapters: false,
-                    activity_depth: 0,
-                    window_object: 0,
-                    layout_inflater_object: 0,
-                    bitmaps: self.bitmaps.clone(),
-                    canvas_targets: self.canvas_targets.clone(),
-                    cursors: self.cursors.clone(),
-                    #[cfg(feature = "sqlite")]
-                    databases: HashMap::new(),
-                    media_dir: self.media_dir.clone(),
-                    data_dir: self.data_dir.clone(),
-                    content_values: self.content_values.clone(),
-                };
-                vm_clone.thread_contexts.insert(thread_id, ThreadContext::new(thread_id));
-                
-                let vm_arc = Arc::new(Mutex::new(vm_clone));
-                let handle = spawn_thread(vm_arc, thread_id, run_class, "run".to_string(), run_sig, vec![receiver]);
-                
-                // Store the join handle in the thread registry
+                // Cooperative thread model (declared): this VM has
+                // one heap and a synchronous Handler/Looper, so a
+                // spawned Rust thread with a cloned heap cannot
+                // publish fields back (Music's AlbumArtWorker sets
+                // mAlbumArtHandler then notifyAll; the waiter would
+                // re-wait forever on a null field). run() therefore
+                // executes inline until it returns or reaches
+                // Looper.loop(), which returns immediately in this
+                // model. isAlive is false afterwards.
                 if let Some(thread) = self.thread_registry.get_mut(receiver) {
                     thread.alive = true;
-                    thread.join_handle = Some(handle);
                 }
-                Ok(Outcome::ReturnVoid)
+                self.log_framework(
+                    "Thread.start: modelo cooperativo, run() inline hasta Looper.loop()/retorno".into(),
+                );
+                let result = self.call_instance(receiver, "run", "()V", &[receiver]);
+                if let Some(thread) = self.thread_registry.get_mut(receiver) {
+                    thread.alive = false;
+                }
+                match result {
+                    Ok(_) => Ok(Outcome::ReturnVoid),
+                    Err(e) => {
+                        let detail = match &e {
+                            VmError::UncaughtException(h) => self.describe_exception(*h),
+                            other => format!("{other:?}"),
+                        };
+                        self.log_framework(format!("Thread.run falló: {detail}"));
+                        Ok(Outcome::ReturnVoid)
+                    }
+                }
             }
             "run" => {
-                // Thread.run() - default implementation does nothing
-                // Subclasses should override this
+                // Thread.run(): dispatch to the Runnable target
+                // given to the constructor, if any.
+                let target = self.object(receiver)
+                    .and_then(|o| o.fields.get(&("Ljava/lang/Thread;".to_string(), "target".to_string(), "Ljava/lang/Runnable;".to_string())).copied())
+                    .unwrap_or(0);
+                if target != 0 && target != receiver {
+                    self.call_instance(target, "run", "()V", &[target])?;
+                }
                 Ok(Outcome::ReturnVoid)
             }
             "interrupt" => {
@@ -19207,7 +19177,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         let thread_id = self.current_thread;
 
         // Check if current thread owns the monitor, or if monitor is unlocked (for backward compat)
-        let mut monitor_guard = monitor.lock().unwrap();
+        let monitor_guard = &monitor;
         if !monitor_guard.is_owned_by(thread_id) && monitor_guard.lock_count() > 0 {
             return Err(VmError::IllegalMonitorState);
         }
@@ -19227,7 +19197,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         let monitor = self.monitors.get_or_create(receiver);
         let thread_id = self.current_thread;
 
-        let mut monitor_guard = monitor.lock().unwrap();
+        let monitor_guard = &monitor;
         if !monitor_guard.is_owned_by(thread_id) && monitor_guard.lock_count() > 0 {
             return Err(VmError::IllegalMonitorState);
         }
@@ -19245,7 +19215,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         let monitor = self.monitors.get_or_create(receiver);
         let thread_id = self.current_thread;
 
-        let mut monitor_guard = monitor.lock().unwrap();
+        let monitor_guard = &monitor;
         if !monitor_guard.is_owned_by(thread_id) && monitor_guard.lock_count() > 0 {
             return Err(VmError::IllegalMonitorState);
         }

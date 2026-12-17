@@ -1241,7 +1241,10 @@ pub enum NativeFn {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MethodKind {
-    Code(CodeItem),
+    /// DEX bytecode plus index of the DEX it came from (multi-app:
+    /// each installed package brings its own DEX; references in the
+    /// bytecode resolve against that DEX, not the first app's).
+    Code { code: CodeItem, dex: usize },
     Native(NativeFn),
     /// Declared in DEX without code (abstract or native); not yet backed.
     Abstract,

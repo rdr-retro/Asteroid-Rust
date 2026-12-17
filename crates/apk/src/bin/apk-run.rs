@@ -9,7 +9,7 @@
 
 use android2_apk::layout::ApkResources;
 use android2_apk::Apk;
-use android2_vm::{InstalledPackage, Vm, VmError};
+use android2_vm::{InstalledPackage, PackageActivity, Vm, VmError};
 
 const WIDTH: usize = 320;
 const HEIGHT: usize = 480;
@@ -17,18 +17,19 @@ const HEIGHT: usize = 480;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(path) = args.first().cloned() else {
-        eprintln!("uso: apk-run <archivo.apk> [--screenshot out.png] [--window] [--click x,y] [--type texto] [--shade] [--install apk] [--media-dir dir] [--data-dir dir] [--scroll x,y,dy]");
+        eprintln!("uso: apk-run <archivo.apk> [--screenshot out.png] [--window] [--click x,y] [--back] [--home] [--type texto] [--shade] [--install apk] [--media-dir dir] [--data-dir dir] [--scroll x,y,dy]");
         std::process::exit(2);
     };
     let mut screenshot: Option<String> = None;
     let mut window = false;
-    let mut clicks: Vec<(i32, i32)> = Vec::new();
+    #[derive(Clone)]
+    enum Action { Click(i32, i32), Back, Home, Scroll(i32, i32, i32) }
+    let mut actions: Vec<Action> = Vec::new();
     let mut type_text: Option<String> = None;
     let mut shade = false;
     let mut install_paths: Vec<String> = Vec::new();
     let mut media_dir: Option<String> = None;
     let mut data_dir: Option<String> = None;
-    let mut scrolls: Vec<(i32, i32, i32)> = Vec::new();
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -50,7 +51,7 @@ fn main() {
             "--scroll" => {
                 if let Some(spec) = args.get(i + 1) {
                     let v: Vec<i32> = spec.split(',').filter_map(|t| t.trim().parse().ok()).collect();
-                    if v.len() == 3 { scrolls.push((v[0], v[1], v[2])); }
+                    if v.len() == 3 { actions.push(Action::Scroll(v[0], v[1], v[2])); }
                 }
                 i += 2;
             }
@@ -58,6 +59,8 @@ fn main() {
                 type_text = args.get(i + 1).cloned();
                 i += 2;
             }
+            "--back" => { actions.push(Action::Back); i += 1; }
+            "--home" => { actions.push(Action::Home); i += 1; }
             "--shade" => {
                 shade = true;
                 i += 1;
@@ -73,7 +76,7 @@ fn main() {
                     if let (Ok(x), Ok(y)) =
                         (x.trim().parse::<i32>(), y.trim().parse::<i32>())
                     {
-                        clicks.push((x, y));
+                        actions.push(Action::Click(x, y));
                     }
                 }
                 }
@@ -135,7 +138,8 @@ fn main() {
     vm.set_package_name(&package);
     // Installed-package registry for PackageManager: the running app
     // plus every --install APK (real manifests, real labels).
-    let register = |vm: &mut Vm, apk: &Apk| {
+    let register = |vm: &mut Vm, apk: Apk| {
+        let apk = &apk;
         let label = apk
             .manifest
             .application_label
@@ -161,13 +165,78 @@ fn main() {
                 .home_activity()
                 .map(|a| apk.manifest.qualified(a)),
         });
+        // Runtime so the Launcher can actually open this package:
+        // its DEX, Application, manifest activities and resources.
+        let activities: Vec<PackageActivity> = apk
+            .manifest
+            .activities
+            .iter()
+            .map(|a| PackageActivity {
+                descriptor: format!("L{};", apk.manifest.qualified(a).replace('.', "/")),
+                actions: a.intent_actions.clone(),
+                categories: a.intent_categories.clone(),
+                mime_types: a.intent_mime_types.clone(),
+            })
+            .collect();
+        let app_descriptor = apk
+            .manifest
+            .qualified_application()
+            .map(|q| format!("L{};", q.replace('.', "/")))
+            .unwrap_or_else(|| "Landroid/app/Application;".to_string());
+        let package = apk.manifest.package.clone();
+        let resources = ApkResources::from_apk(apk);
+        let dex = apk.dex.clone();
+        let services: Vec<PackageActivity> = apk
+            .manifest
+            .services
+            .iter()
+            .map(|a| PackageActivity {
+                descriptor: format!("L{};", apk.manifest.qualified(a).replace('.', "/")),
+                actions: a.intent_actions.clone(),
+                categories: a.intent_categories.clone(),
+                mime_types: a.intent_mime_types.clone(),
+            })
+            .collect();
+        vm.register_package_runtime_services(
+            &package,
+            Some(dex),
+            &app_descriptor,
+            activities,
+            services,
+            Some(Box::new(resources)),
+        );
     };
     vm.install_package(self_installed);
+    {
+        let activities: Vec<PackageActivity> = apk
+            .manifest
+            .activities
+            .iter()
+            .map(|a| PackageActivity {
+                descriptor: format!("L{};", apk.manifest.qualified(a).replace('.', "/")),
+                actions: a.intent_actions.clone(),
+                categories: a.intent_categories.clone(),
+                mime_types: a.intent_mime_types.clone(),
+            })
+            .collect();
+        let services: Vec<PackageActivity> = apk
+            .manifest
+            .services
+            .iter()
+            .map(|a| PackageActivity {
+                descriptor: format!("L{};", apk.manifest.qualified(a).replace('.', "/")),
+                actions: a.intent_actions.clone(),
+                categories: a.intent_categories.clone(),
+                mime_types: a.intent_mime_types.clone(),
+            })
+            .collect();
+        vm.register_package_runtime_services(&package, None, &app_descriptor, activities, services, None);
+    }
     for path in &install_paths {
         match Apk::open_path(std::path::Path::new(path)) {
             Ok(other) => {
                 println!("instalado: {} ({path})", other.manifest.package);
-                register(&mut vm, &other);
+                register(&mut vm, other);
             }
             Err(e) => eprintln!("--install {path}: {e}"),
         }
@@ -205,6 +274,7 @@ fn main() {
             &[app, app],
         )
         .map_err(|e| format!("Application.attachBaseContext: {}", describe(vm, &e)))?;
+        vm.set_application_handle(&package, app);
         vm.call_instance(app, "onCreate", "()V", &[app])
             .map_err(|e| format!("Application.onCreate()V: {}", describe(vm, &e)))?;
         println!("Application.onCreate()V ok");
@@ -214,6 +284,7 @@ fn main() {
         vm.call_instance(act, "<init>", "()V", &[act])
             .map_err(|e| format!("<init>()V: {}", describe(vm, &e)))?;
         println!("<init>()V ok");
+        vm.push_root_activity(act, &package, &descriptor);
         vm.call_instance(
             act,
             "attachBaseContext",
@@ -258,29 +329,43 @@ fn main() {
             println!("refresh_adapters tras teclear bloqueado: {}", describe(&vm, &e));
         }
     }
-    // Simulated clicks after lifecycle, before final render
-    // (repeatable: e.g. tap status bar, then tap a shade row).
-    for (cx, cy) in clicks {
-        // Layout pass first so bounds exist.
+    // Simulated input after lifecycle, in command-line order:
+    // clicks, back/home buttons and scrolls, so a script can open
+    // an app from the Launcher, go back, and screenshot each state
+    // (screenshot is the final state; run once per state).
+    for action in &actions {
         let _ = vm.render_gui(WIDTH, HEIGHT);
-        match vm.click_at(cx, cy) {
-            Ok(Some(what)) => println!("click ({cx},{cy}): {what}"),
-            Ok(None) => println!("click ({cx},{cy}): nada clicable ahí"),
-            Err(e) => println!("click ({cx},{cy}) bloqueado: {}", describe(&vm, &e)),
+        match action {
+            Action::Click(cx, cy) => {
+                match vm.click_at(*cx, *cy) {
+                    Ok(Some(what)) => println!("click ({cx},{cy}): {what}"),
+                    Ok(None) => println!("click ({cx},{cy}): nada clicable ahí"),
+                    Err(e) => println!("click ({cx},{cy}) bloqueado: {}", describe(&vm, &e)),
+                }
+            }
+            Action::Back => match vm.press_back() {
+                Ok(what) => println!("back: {what}"),
+                Err(e) => println!("back bloqueado: {}", describe(&vm, &e)),
+            },
+            Action::Home => match vm.press_home() {
+                Ok(what) => println!("home: {what}"),
+                Err(e) => println!("home bloqueado: {}", describe(&vm, &e)),
+            },
+            Action::Scroll(sx, sy, dy) => {
+                match vm.scroll_at(*sx, *sy, *dy) {
+                    Some(what) => println!("scroll ({sx},{sy},{dy}): {what}"),
+                    None => println!("scroll ({sx},{sy},{dy}): nada desplazable ahí"),
+                }
+            }
         }
         if let Err(e) = vm.refresh_adapters() {
-            println!("refresh_adapters tras click bloqueado: {}", describe(&vm, &e));
+            println!("refresh_adapters tras acción bloqueado: {}", describe(&vm, &e));
         }
-    }
-    for (sx, sy, dy) in scrolls {
-        let _ = vm.render_gui(WIDTH, HEIGHT);
-        match vm.scroll_at(sx, sy, dy) {
-            Some(what) => println!("scroll ({sx},{sy},{dy}): {what}"),
-            None => println!("scroll ({sx},{sy},{dy}): nada desplazable ahí"),
-        }
-        if let Err(e) = vm.refresh_adapters() {
-            println!("refresh_adapters tras scroll bloqueado: {}", describe(&vm, &e));
-        }
+        println!(
+            "primer plano: {} (pila {})",
+            vm.foreground_activity().unwrap_or("(ninguna)"),
+            vm.activity_stack_depth()
+        );
     }
     if shade {
         vm.set_shade_open(true);
