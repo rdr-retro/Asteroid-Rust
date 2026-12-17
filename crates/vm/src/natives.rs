@@ -29620,10 +29620,10 @@ fn format_unsigned(u: u64, radix: i32) -> String {
                     #[allow(unused_imports)]
                     use std::os::unix::io::AsRawFd;
                     extern "C" {
-                        fn ioctl(fd: i32, request: u64, ...) -> i32;
+                        fn ioctl(fd: i32, request: std::os::raw::c_ulong, ...) -> i32;
                     }
                     // _IOR('r', 0x12, __u32) from linux/msdos_fs.h.
-                    const VFAT_IOCTL_GET_VOLUME_ID: u64 = 0x8004_7216;
+                    const VFAT_IOCTL_GET_VOLUME_ID: std::os::raw::c_ulong = 0x8004_7216;
                     let result = match std::fs::File::open(&path) {
                         Ok(f) => {
                             let mut volume_id: u32 = 0;
@@ -30502,9 +30502,8 @@ fn format_unsigned(u: u64, radix: i32) -> String {
             // The C variables deliberately carry over between
             // mappings when a field line is absent; keep that.
             let (mut pss, mut priv_dirty, mut shared_dirty) = (0i32, 0i32, 0i32);
-            let mut idx = 0usize;
+            let mut idx = 1usize;
             let mut header = lines[0];
-            idx = 1;
             loop {
                 let skip = header.len() > 18 && header.as_bytes().get(17) == Some(&b'-');
                 let (is_native, is_dalvik, is_sqlite) = if header.contains("[heap]") {
@@ -31480,8 +31479,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
                 if let Ok(text) = std::fs::read_to_string("/proc/self/smaps") {
                     let mut lines = text.lines();
                     let mut is_heap = false;
-                    'outer: loop {
-                        let Some(header) = lines.next() else { break };
+                    'outer: while let Some(header) = lines.next() {
                         if header.is_empty() {
                             break;
                         }
@@ -31517,7 +31515,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
                         }
                     }
                 }
-                return pages;
+                pages
             }
             #[cfg(not(target_os = "linux"))]
             {
