@@ -1538,6 +1538,7 @@ impl Vm {
                 self.native_buffered_output_close(args, pc)
             }
             MethodKind::Native(NativeFn::MathTrig) => self.native_math_trig(args, &method.name, pc),
+            MethodKind::Native(NativeFn::MathNextFn) => self.native_math_next(args, &method.name, sig, pc),
             MethodKind::Native(NativeFn::ObjectGetClass) => self.native_object_get_class(args, pc),
             MethodKind::Native(NativeFn::ObjectHashCode) => self.native_object_hash_code(args, pc),
             MethodKind::Native(NativeFn::ObjectEquals) => self.native_object_equals(args, pc),

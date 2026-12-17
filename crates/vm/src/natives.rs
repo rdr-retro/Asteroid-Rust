@@ -17747,6 +17747,9 @@ impl Vm {
             "asin" => x.asin(),
             "acos" => x.acos(),
             "atan" => x.atan(),
+            "asinh" => x.asinh(),
+            "acosh" => x.acosh(),
+            "atanh" => x.atanh(),
             "sinh" => x.sinh(),
             "cosh" => x.cosh(),
             "tanh" => x.tanh(),
@@ -17775,6 +17778,32 @@ impl Vm {
             _ => return Err(VmError::NoSuchMethod(format!("Math.{name}"))),
         };
         Ok(Outcome::ReturnWide(v.to_bits() as i64))
+    }
+
+    pub(super) fn native_math_next(
+        &mut self,
+        args: &[u32],
+        name: &str,
+        sig: &str,
+        _pc: usize,
+    ) -> Result<Outcome, VmError> {
+        match (name, sig) {
+            ("nextDown", "(D)D") => Ok(Outcome::ReturnWide(
+                wide_double_arg(args, 0).next_down().to_bits() as i64,
+            )),
+            ("nextUp", "(D)D") => Ok(Outcome::ReturnWide(
+                wide_double_arg(args, 0).next_up().to_bits() as i64,
+            )),
+            ("nextDown", "(F)F") => {
+                let x = f32::from_bits(args.first().copied().unwrap_or(0));
+                Ok(Outcome::ReturnInt(x.next_down().to_bits() as i32))
+            }
+            ("nextUp", "(F)F") => {
+                let x = f32::from_bits(args.first().copied().unwrap_or(0));
+                Ok(Outcome::ReturnInt(x.next_up().to_bits() as i32))
+            }
+            _ => Err(VmError::NoSuchMethod(format!("Math.{name}{sig}"))),
+        }
     }
 
     pub(super) fn native_math_signum_ulp(
