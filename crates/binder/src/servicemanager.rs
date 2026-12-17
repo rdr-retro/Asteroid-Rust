@@ -50,6 +50,14 @@ impl ServiceManager {
         self.services.get(name).copied()
     }
 
+    /// Look up a service by name (the `SVC_MGR_GET_SERVICE` transaction
+    /// code), returning its exported handle. Mirrors `check_service` in this
+    /// in-process model; kept as a distinct method for protocol parity with
+    /// the real `servicemanager`.
+    pub fn get_service(&self, name: &str) -> Option<u32> {
+        self.check_service(name)
+    }
+
     /// Return every registered service name.
     pub fn list_service(&self) -> Vec<String> {
         self.services.keys().cloned().collect()
@@ -135,5 +143,13 @@ mod tests {
             sm.add_service_unique("dup", Box::new(EchoService)),
             Err(ServiceManagerError::AlreadyExists)
         ));
+    }
+
+    #[test]
+    fn get_service_returns_registered_handle() {
+        let mut sm = ServiceManager::new();
+        let h = sm.add_service("power", Box::new(EchoService));
+        assert_eq!(sm.get_service("power"), Some(h));
+        assert_eq!(sm.get_service("unknown"), None);
     }
 }
