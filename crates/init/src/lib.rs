@@ -6,6 +6,7 @@
 //! each followed by indented commands (`export`, `setprop`, `symlink`,
 //! `mkdir`, `mount`, `write`, `chown`, `chmod`, `copy`, …).
 
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -314,7 +315,9 @@ pub enum ExecError {
 
 /// The init executor: runs parsed `init.rc` actions and services against a
 /// root directory (so it is testable without touching the real filesystem).
-#[derive(Debug, Clone)]
+/// Services started via `start <name>` are spawned as child processes whose
+/// paths are resolved under `root`.
+#[derive(Debug)]
 pub struct Init {
     pub rc: InitRc,
     /// All file paths are resolved under this root.
@@ -323,6 +326,8 @@ pub struct Init {
     pub props: std::collections::HashMap<String, String>,
     /// Services started via `start <name>`.
     pub started: HashSet<String>,
+    /// Services currently running as child processes.
+    pub running: HashMap<String, std::process::Child>,
     /// Log of executed commands (for testing).
     pub log: Vec<String>,
 }
@@ -335,6 +340,7 @@ impl Init {
             env: std::collections::HashMap::new(),
             props: std::collections::HashMap::new(),
             started: HashSet::new(),
+            running: HashMap::new(),
             log: Vec::new(),
         }
     }
@@ -388,6 +394,43 @@ impl Init {
             self.run_command(&cmd)?;
         }
         Ok(())
+    }
+
+    /// Spawn the service's binary as a child process and mark it started.
+    fn spawn_service(&mut self, name: &str) -> Result<(), ExecError> {
+        let service = self
+            .rc
+            .services
+            .iter()
+            .find(|s| s.name == name)
+            .ok_or_else(|| ExecError::ServiceNotFound(name.to_string()))?;
+        if self.running.contains_key(name) {
+            return Ok(());
+        }
+        let mut cmd = std::process::Command::new(self.resolve(&service.path));
+        cmd.args(&service.args)
+            .current_dir(&self.root)
+            .envs(self.env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+        let child = cmd
+            .spawn()
+            .map_err(|e| ExecError::Io(format!("spawn {}: {}", name, e)))?;
+        self.running.insert(name.to_string(), child);
+        self.started.insert(name.to_string());
+        self.log.push(format!("start {}", name));
+        Ok(())
+    }
+
+    /// Stop a running service by killing its child process.
+    pub fn stop_service(&mut self, name: &str) -> Result<(), ExecError> {
+        if let Some(mut child) = self.running.remove(name) {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        if self.started.remove(name) {
+            self.log.push(format!("stop {}", name));
+            return Ok(());
+        }
+        Err(ExecError::ServiceNotFound(name.to_string()))
     }
 
     pub fn run_command(&mut self, cmd: &Command) -> Result<(), ExecError> {
@@ -472,34 +515,26 @@ impl Init {
                 self.log.push(format!("copy {} -> {}", src, dst));
             }
             Command::Start { name } => {
-                if !self.rc.services.iter().any(|s| s.name == *name) {
-                    return Err(ExecError::ServiceNotFound(name.clone()));
-                }
-                self.started.insert(name.clone());
-                self.log.push(format!("start {}", name));
+                self.spawn_service(name)?;
             }
             Command::Restart { name } => {
-                if !self.rc.services.iter().any(|s| s.name == *name) {
-                    return Err(ExecError::ServiceNotFound(name.clone()));
-                }
-                self.started.insert(name.clone());
-                self.log.push(format!("restart {}", name));
+                let _ = self.stop_service(name);
+                self.spawn_service(name)?;
             }
             Command::Trigger { trigger } => {
                 self.run_action(trigger)?;
                 self.log.push(format!("trigger {}", trigger));
             }
             Command::ClassStart { class } => {
-                let started: Vec<String> = self
+                let names: Vec<String> = self
                     .rc
                     .services
                     .iter()
                     .filter(|s| s.class.as_deref() == Some(class) && !s.disabled)
                     .map(|s| s.name.clone())
                     .collect();
-                for name in &started {
-                    self.started.insert(name.clone());
-                    self.log.push(format!("start {}", name));
+                for name in names {
+                    self.spawn_service(&name)?;
                 }
                 self.log.push(format!("class_start {}", class));
             }
@@ -508,6 +543,15 @@ impl Init {
             }
         }
         Ok(())
+    }
+}
+
+impl Drop for Init {
+    fn drop(&mut self) {
+        for (_name, mut child) in self.running.drain() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 
@@ -716,11 +760,12 @@ on boot
 
     #[test]
     fn executor_start_service() {
+        let root = temp_root("start");
+        let _script = sleep_script(&root, "adbd");
         let rc = InitRc::parse(
-            "service adbd /sbin/adbd\n",
+            "service adbd /bin/adbd\n",
         )
         .unwrap();
-        let root = temp_root("start");
         let mut init = Init::new(rc, &root);
         assert!(init.run_command(&Command::Start {
             name: "adbd".to_string(),
@@ -780,11 +825,13 @@ on boot
 
     #[test]
     fn executor_class_start_starts_services_of_class() {
+        let root = temp_root("classstart");
+        let _a = sleep_script(&root, "a");
+        let _b = sleep_script(&root, "b");
         let rc = InitRc::parse(
             "service a /bin/a\n    class main\nservice b /bin/b\n    class main\nservice c /bin/c\n    class other\n",
         )
         .unwrap();
-        let root = temp_root("classstart");
         let mut init = Init::new(rc, &root);
         assert!(init.run_command(&Command::ClassStart {
             class: "main".to_string(),
@@ -831,11 +878,14 @@ on boot
 
     #[test]
     fn class_start_skips_disabled_services() {
+        let root = temp_root("classskip");
+        let _a = sleep_script(&root, "a");
+        let _b = sleep_script(&root, "b");
+        let _c = sleep_script(&root, "c");
         let rc = InitRc::parse(
             "service a /bin/a\n    class main\nservice b /bin/b\n    class main\n    disabled\n",
         )
         .unwrap();
-        let root = temp_root("classskip");
         let mut init = Init::new(rc, &root);
         assert!(init.run_command(&Command::ClassStart {
             class: "main".to_string(),
@@ -851,8 +901,9 @@ on boot
 
     #[test]
     fn executor_restart_service() {
-        let rc = InitRc::parse("service adbd /sbin/adbd\n").unwrap();
         let root = temp_root("restart");
+        let _script = sleep_script(&root, "adbd");
+        let rc = InitRc::parse("service adbd /bin/adbd\n").unwrap();
         let mut init = Init::new(rc, &root);
         assert!(init.run_command(&Command::Start {
             name: "adbd".to_string(),
@@ -874,5 +925,70 @@ on boot
             }),
             Err(ExecError::ServiceNotFound("nosuch".to_string()))
         );
+    }
+
+    fn sleep_script(root: &Path, name: &str) -> PathBuf {
+        let bin = root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let script = bin.join(name);
+        fs::write(&script, "#!/bin/sh\nsleep 30\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&script, fs::Permissions::from_mode(0o755));
+        }
+        script
+    }
+
+    #[test]
+    fn executor_starts_and_stops_service() {
+        let root = temp_root("spawn");
+        let _script = sleep_script(&root, "sleepy");
+        let rc = InitRc::parse("service sleepy /bin/sleepy\n").unwrap();
+        let mut init = Init::new(rc, &root);
+        assert!(init
+            .run_command(&Command::Start {
+                name: "sleepy".to_string(),
+            })
+            .is_ok());
+        assert!(init.running.contains_key("sleepy"));
+        assert!(init.started.contains("sleepy"));
+        assert!(init.log.iter().any(|l| l == "start sleepy"));
+        assert!(init.stop_service("sleepy").is_ok());
+        assert!(!init.running.contains_key("sleepy"));
+        assert!(!init.started.contains("sleepy"));
+        assert!(init.log.iter().any(|l| l == "stop sleepy"));
+    }
+
+    #[test]
+    fn executor_start_missing_binary_errors() {
+        let rc = InitRc::parse("service ghost /bin/ghost\n").unwrap();
+        let mut init = Init::new(rc, temp_root("ghost"));
+        assert!(matches!(
+            init.run_command(&Command::Start {
+                name: "ghost".to_string(),
+            }),
+            Err(ExecError::Io(_))
+        ));
+    }
+
+    #[test]
+    fn executor_restart_spawns_again() {
+        let root = temp_root("restart");
+        let _script = sleep_script(&root, "tick");
+        let rc = InitRc::parse("service tick /bin/tick\n").unwrap();
+        let mut init = Init::new(rc, &root);
+        assert!(init
+            .run_command(&Command::Start {
+                name: "tick".to_string(),
+            })
+            .is_ok());
+        assert!(init.running.contains_key("tick"));
+        assert!(init
+            .run_command(&Command::Restart {
+                name: "tick".to_string(),
+            })
+            .is_ok());
+        assert!(init.running.contains_key("tick"));
     }
 }
