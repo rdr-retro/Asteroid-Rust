@@ -724,7 +724,7 @@ referents collectable),
   VM-raised exceptions (exact type, supertype, catch-all, uncaught,
   native-raised, and cross-frame propagation — the last against a
   minimal DEX built in-memory by the test)
-   (`cargo test --workspace`: 294 tests).
+   (`cargo test --workspace`: 296 tests).
 - [x] `android2-binder`: Binder wire protocol (BC_TRANSACTION/BR_REPLY/BR_ERROR),
   flat binder object marshalling in Parcel, an in-process BinderDriver that
   routes transactions to exported local binder handles, and a ServiceManager
@@ -758,8 +758,11 @@ referents collectable),
   change) and calls `chown(2)`. Non-Linux hosts report mount as unsupported;
   unknown users/groups and missing paths are errors. (`cargo test -p android2-init`: 35 tests, including 5 privileged execution tests.)
 - [x] `android2-framework` (Phase 6): the 18 SystemServer services (`ActivityManagerService`, `PackageManagerService`, `WindowManagerService`, `PowerManagerService`, `TelephonyManagerService`, `LocationManagerService`, `AlarmManagerService`, `BluetoothManagerService`, `SensorService`, `VibratorService`, `StatusBarService`, `InputManagerService`, `DropBoxManagerService`, `CommonTimeManagementService`, `MountService`, `NetworkManagementService`, `UsbService`, `CameraService`), all stateful (`&mut self` Binder handlers; `AlarmManagerService` upserts and cancels pending alarms by u32 ID and answers `GET_PENDING`) and registered by `SystemServer` — 21 tests.
-- [~] VM phase 3 rest: GC, more libcore natives, verified invocation
-  (super/interface dispatch). **Per-thread VM state**: `ThreadContext`
+- [~] VM phase 3 rest: more libcore natives, larger object graphs.
+  **Invoke dispatch verified**: `invoke-super` calls the superclass
+  implementation (not the override), while `invoke-virtual`/`invoke-interface`
+  dispatch to the receiver's override — covered by
+  `crates/vm/tests/invoke_super.rs` (2 tests). **Per-thread VM state**: `ThreadContext`
   (frame_roots as GC roots, pending exception, move-result values) is now
   keyed by thread id in `Vm.thread_contexts`, so `Thread.start()` spawns a
   real Rust thread with its own register-frame stack. `Monitor.wait()` now
