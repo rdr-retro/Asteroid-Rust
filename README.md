@@ -103,7 +103,7 @@ component by component in dependency order.
   `Math.abs/min/max/floor/ceil/sqrt` (Java float min/max NaN and
   signed-zero semantics), extended `Math` (`cbrt`/`expm1`/`log1p`/
 `rint` half-even/`IEEEremainder`/`signum`/`ulp`, with `PI`/`E` as
-   wide statics), plus `asinh`/`acosh`/`atanh` and `nextDown`/`nextUp` for `D`/`F`, exact-arithmetic methods (`addExact`/`subtractExact`/
+   wide statics), plus `asinh`/`acosh`/`atanh`, `nextDown`/`nextUp`, `getExponent`/`scalb` for `D`/`F`, exact-arithmetic methods (`addExact`/`subtractExact`/
    `multiplyExact`/`incrementExact`/`decrementExact`/`negateExact`/
    `absExact`/`toIntExact`/`floorDiv`/`floorMod`/`multiplyHigh` with
    `int` and `long` overloads) that throw `ArithmeticException`

@@ -17806,6 +17806,82 @@ impl Vm {
         }
     }
 
+    fn math_scalb(x: f64, n: i32) -> f64 {
+        if x == 0.0 || x.is_nan() || x.is_infinite() {
+            x
+        } else {
+            x * 2f64.powi(n)
+        }
+    }
+
+    fn math_scalb_f(x: f32, n: i32) -> f32 {
+        if x == 0.0 || x.is_nan() || x.is_infinite() {
+            x
+        } else {
+            x * 2f32.powi(n)
+        }
+    }
+
+    fn math_get_exponent(x: f64) -> i32 {
+        if x.is_nan() || x.is_infinite() {
+            1023
+        } else if x == 0.0 {
+            -1023
+        } else {
+            let bits = x.abs().to_bits();
+            let exp = ((bits >> 52) & 0x7FF) as i32;
+            if exp == 0 {
+                -1022
+            } else {
+                exp - 1023
+            }
+        }
+    }
+
+    fn math_get_exponent_f(x: f32) -> i32 {
+        if x.is_nan() || x.is_infinite() {
+            127
+        } else if x == 0.0 {
+            -127
+        } else {
+            let bits = x.abs().to_bits();
+            let exp = ((bits >> 23) & 0xFF) as i32;
+            if exp == 0 {
+                -126
+            } else {
+                exp - 127
+            }
+        }
+    }
+
+    pub(super) fn native_math_scale(
+        &mut self,
+        args: &[u32],
+        name: &str,
+        sig: &str,
+        _pc: usize,
+    ) -> Result<Outcome, VmError> {
+        match (name, sig) {
+            ("getExponent", "(D)I") => Ok(Outcome::ReturnInt(Self::math_get_exponent(
+                wide_double_arg(args, 0),
+            ))),
+            ("getExponent", "(F)I") => Ok(Outcome::ReturnInt(Self::math_get_exponent_f(
+                f32::from_bits(args.first().copied().unwrap_or(0)),
+            ))),
+            ("scalb", "(DI)D") => {
+                let x = wide_double_arg(args, 0);
+                let n = args.get(2).copied().unwrap_or(0) as i32;
+                Ok(Outcome::ReturnWide(Self::math_scalb(x, n).to_bits() as i64))
+            }
+            ("scalb", "(FI)F") => {
+                let x = f32::from_bits(args.first().copied().unwrap_or(0));
+                let n = args.get(1).copied().unwrap_or(0) as i32;
+                Ok(Outcome::ReturnInt(Self::math_scalb_f(x, n).to_bits() as i32))
+            }
+            _ => Err(VmError::NoSuchMethod(format!("Math.{name}{sig}"))),
+        }
+    }
+
     pub(super) fn native_math_signum_ulp(
         &mut self,
         args: &[u32],

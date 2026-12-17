@@ -907,6 +907,7 @@ pub enum NativeFn {
     BufferedOutputClose,
     MathTrig,
     MathNextFn,
+    MathScaleFn,
     ObjectGetClass,
     ObjectHashCode,
     ObjectEquals,
