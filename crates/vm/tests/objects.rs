@@ -89,3 +89,38 @@ fn objects_hash_hashes_varargs_array() {
         Outcome::ReturnInt(0)
     );
 }
+
+#[test]
+fn objects_hash_code_matches_array_element_hash() {
+    let mut vm = load();
+    let a = vm.alloc_string("a");
+    let arr = vm.alloc_array("[Ljava/lang/Object;", 1).unwrap();
+    vm.array_set_at(arr, 0, a as u64).unwrap();
+    let Outcome::ReturnInt(ah) = vm.call_static("Ljava/util/Arrays;", "hashCode", &[arr]).unwrap() else { panic!() };
+    let Outcome::ReturnInt(oh) = vm.call_static("Ljava/util/Objects;", "hashCode", &[a]).unwrap() else { panic!() };
+    assert_eq!(ah, 31i32.wrapping_add(oh), "Arrays.hashCode([x]) = 31 + Objects.hashCode(x)");
+}
+
+#[test]
+fn objects_equals_dispatches_to_equals() {
+    let mut vm = load();
+    let a = vm.alloc_string("a");
+    let b = vm.alloc_string("a");
+    let c = vm.alloc_string("b");
+    assert_eq!(
+        vm.call_static("Ljava/util/Objects;", "equals", &[a, b]).unwrap(),
+        Outcome::ReturnInt(1)
+    );
+    assert_eq!(
+        vm.call_static("Ljava/util/Objects;", "equals", &[a, c]).unwrap(),
+        Outcome::ReturnInt(0)
+    );
+    assert_eq!(
+        vm.call_static("Ljava/util/Objects;", "equals", &[0, a]).unwrap(),
+        Outcome::ReturnInt(0)
+    );
+    assert_eq!(
+        vm.call_static("Ljava/util/Objects;", "equals", &[0, 0]).unwrap(),
+        Outcome::ReturnInt(1)
+    );
+}

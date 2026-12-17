@@ -14492,6 +14492,23 @@ impl Vm {
         }
     }
 
+    fn java_equals_of(&mut self, a: u32, b: u32, pc: usize) -> bool {
+        if a == 0 || b == 0 {
+            return a == 0 && b == 0;
+        }
+        let cls = match self.object_class(a) {
+            Some(c) => c.to_string(),
+            None => return a == b,
+        };
+        match self.find_method(&cls, "equals", "(Ljava/lang/Object;)Z") {
+            Some(m) => matches!(
+                self.exec_method(&m, "(Ljava/lang/Object;)Z", &[a, b], pc),
+                Ok(Outcome::ReturnInt(1))
+            ),
+            None => a == b,
+        }
+    }
+
     pub(super) fn native_hashset_hash_code(
         &mut self,
         args: &[u32],
@@ -35161,7 +35178,7 @@ impl Vm {
         } else if a == 0 || b == 0 {
             Ok(Outcome::ReturnInt(0))
         } else {
-            self.native_object_equals(&[a, b], pc)
+            Ok(Outcome::ReturnInt(self.java_equals_of(a, b, pc) as i32))
         }
     }
 
@@ -35176,7 +35193,7 @@ impl Vm {
         if a == 0 {
             Ok(Outcome::ReturnInt(0))
         } else {
-            self.native_object_hash_code(&[a], pc)
+            Ok(Outcome::ReturnInt(self.java_hash_code_of(a, pc)))
         }
     }
 

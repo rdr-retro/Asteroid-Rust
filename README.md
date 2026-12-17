@@ -533,7 +533,7 @@ referents collectable),
    on null, returns the argument)/`requireNonNullElse`/`isNull`/`nonNull`/
    `equals`/`hashCode`/`toString` (null-safe, delegating to `Object`) plus
    `checkIndex`/`checkFromIndexSize`/`checkFromToIndex` (throw
-   `IndexOutOfBoundsException` out of range) and `hash` (varargs),
+   `IndexOutOfBoundsException` out of range) `hash` (varargs), and `hashCode`/`equals` that dispatch to the class override (parity with `Arrays.hashCode`/content equality),
    `java.lang` interfaces: Runnable, Cloneable, Serializable, Comparable,
    CharSequence, Appendable, Readable registered with abstract methods,
    `java.lang` inner/derived classes: InheritableThreadLocal (extends
