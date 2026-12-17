@@ -32,6 +32,7 @@ pub struct Service {
     pub name: String,
     pub path: String,
     pub args: Vec<String>,
+    pub class: Option<String>,
     pub commands: Vec<Command>,
 }
 
@@ -49,6 +50,8 @@ pub enum Command {
     Copy { src: String, dst: String },
     /// Start a previously defined service (`start <name>`).
     Start { name: String },
+    /// Start all services of a class (`class_start <class>`).
+    ClassStart { class: String },
     /// Fire an init action (`trigger <trigger>`).
     Trigger { trigger: String },
     /// Any command not (yet) modelled explicitly.
@@ -108,6 +111,11 @@ impl InitRc {
             // A command: belongs to the innermost open section (service wins
             // over action, mirroring init's scoping).
             if let Some(service) = current_service.as_mut() {
+                // `class <name>` is a service attribute, not a command.
+                if let Some(class) = line.strip_prefix("class ") {
+                    service.class = Some(class.trim().to_string());
+                    continue;
+                }
                 service.commands.push(parse_command(line_no + 1, line)?);
                 continue;
             }
@@ -138,6 +146,7 @@ impl InitRc {
             name,
             path,
             args,
+            class: None,
             commands: Vec::new(),
         });
         self.services.last_mut().unwrap()
@@ -260,6 +269,12 @@ fn parse_command(line_no: usize, line: &str) -> Result<Command, ParseError> {
             need!(1, "trigger");
             Command::Trigger {
                 trigger: args[0].to_string(),
+            }
+        }
+        "class_start" => {
+            need!(1, "class_start");
+            Command::ClassStart {
+                class: args[0].to_string(),
             }
         }
         _ => Command::Other {
@@ -435,6 +450,20 @@ impl Init {
             Command::Trigger { trigger } => {
                 self.run_action(trigger)?;
                 self.log.push(format!("trigger {}", trigger));
+            }
+            Command::ClassStart { class } => {
+                let started: Vec<String> = self
+                    .rc
+                    .services
+                    .iter()
+                    .filter(|s| s.class.as_deref() == Some(class))
+                    .map(|s| s.name.clone())
+                    .collect();
+                for name in &started {
+                    self.started.insert(name.clone());
+                    self.log.push(format!("start {}", name));
+                }
+                self.log.push(format!("class_start {}", class));
             }
             Command::Other { verb, args } => {
                 self.log.push(format!("{} {}", verb, args.join(" ")));
@@ -700,5 +729,42 @@ on boot
             }),
             Err(ExecError::TriggerNotFound("nosuch".to_string()))
         );
+    }
+
+    #[test]
+    fn parse_service_class_attribute() {
+        let rc = InitRc::parse(
+            "service adbd /sbin/adbd\n    class main\n    disabled\n",
+        )
+        .unwrap();
+        assert_eq!(rc.services[0].class, Some("main".to_string()));
+    }
+
+    #[test]
+    fn executor_class_start_starts_services_of_class() {
+        let rc = InitRc::parse(
+            "service a /bin/a\n    class main\nservice b /bin/b\n    class main\nservice c /bin/c\n    class other\n",
+        )
+        .unwrap();
+        let root = temp_root("classstart");
+        let mut init = Init::new(rc, &root);
+        assert!(init.run_command(&Command::ClassStart {
+            class: "main".to_string(),
+        }).is_ok());
+        assert!(init.started.contains("a"));
+        assert!(init.started.contains("b"));
+        assert!(!init.started.contains("c"));
+    }
+
+    #[test]
+    fn executor_class_start_unknown_class() {
+        let rc = InitRc::parse("service a /bin/a\n    class main\n").unwrap();
+        let root = temp_root("classunk");
+        let mut init = Init::new(rc, &root);
+        // class_start with no matching services is a no-op, not an error
+        assert!(init.run_command(&Command::ClassStart {
+            class: "nosuch".to_string(),
+        }).is_ok());
+        assert!(!init.started.contains("a"));
     }
 }
