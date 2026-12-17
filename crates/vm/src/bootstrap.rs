@@ -1493,6 +1493,7 @@ impl Vm {
                 native_method("hashCode", "([F)F", NativeFn::ArraysHashCode),
                 native_method("hashCode", "([D)D", NativeFn::ArraysHashCode),
                 native_method("deepToString", "([Ljava/lang/Object;)Ljava/lang/String;", NativeFn::ArraysDeepToString),
+                native_method("deepHashCode", "([Ljava/lang/Object;)I", NativeFn::ArraysDeepHashCodeFn),
                 native_method("asList", "([Ljava/lang/Object;)Ljava/util/List;", NativeFn::ArraysAsList),
                 native_method("fill", "([II)V", NativeFn::ArraysFill),
                 native_method("fill", "([JJ)V", NativeFn::ArraysFill),

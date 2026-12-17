@@ -20732,6 +20732,52 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         Ok(Outcome::ReturnInt(h))
     }
 
+    /// `java.util.Arrays.deepHashCode(Object[])` — recursive hash code:
+    /// reference arrays recurse per element, primitive arrays delegate to
+    /// `Arrays.hashCode`, nulls are 0.
+    pub(super) fn native_arrays_deep_hash_code(
+        &mut self,
+        args: &[u32],
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        fn deep_hash(vm: &mut Vm, h: u32, pc: usize) -> Result<i32, VmError> {
+            if h == 0 {
+                return Ok(0);
+            }
+            let Some(class) = vm.object_class(h).map(|s| s.to_string()) else {
+                return Err(VmError::BadHandle { handle: h, pc });
+            };
+            if let Some(component) = class.strip_prefix('[') {
+                if component.starts_with('[') || component.starts_with('L') {
+                    let elems = vm.array_elems_snapshot(h, pc)?;
+                    let mut hash = 1i32;
+                    for v in elems {
+                        hash = hash.wrapping_mul(31).wrapping_add(deep_hash(vm, v as u32, pc)?);
+                    }
+                    return Ok(hash);
+                }
+                let sig = match component {
+                    "I" => "([I)I",
+                    "J" => "([J)J",
+                    "C" => "([C)C",
+                    "B" => "([B)B",
+                    "S" => "([S)S",
+                    "Z" => "([Z)Z",
+                    "F" => "([F)F",
+                    "D" => "([D)D",
+                    _ => return Err(VmError::BadArrayDescriptor(class.clone())),
+                };
+                return match vm.native_arrays_hash_code(&[h], sig, pc)? {
+                    Outcome::ReturnInt(v) => Ok(v),
+                    _ => Ok(0),
+                };
+            }
+            Ok(vm.java_hash_code_of(h, pc))
+        }
+        let arr = args.first().copied().unwrap_or(0);
+        Ok(Outcome::ReturnInt(deep_hash(self, arr, pc)?))
+    }
+
     pub(super) fn native_arrays_deep_to_string(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
         let arr = args.first().copied().unwrap_or(0);
         if arr == 0 {
