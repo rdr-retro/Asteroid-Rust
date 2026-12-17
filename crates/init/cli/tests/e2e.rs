@@ -149,6 +149,68 @@ fn init_binary_reports_nonzero_service_exit() {
 }
 
 #[test]
+fn init_binary_runs_boot_triggers_in_order() {
+    let dir = temp_dir("triggers");
+    let make_script = |name: &str| {
+        let path = dir.join(format!("{name}.sh"));
+        fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    };
+    let a = make_script("a");
+    let b = make_script("b");
+    let c = make_script("c");
+
+    let rc = dir.join("init.rc");
+    fs::write(
+        &rc,
+        format!(
+            "on early-boot\n    start a\nservice a {}\non boot\n    start b\nservice b {}\non late-init\n    start c\nservice c {}\n",
+            a.display(),
+            b.display(),
+            c.display()
+        ),
+    )
+    .unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_android2-init"))
+        .arg("--rc")
+        .arg(&rc)
+        .arg("--root")
+        .arg("/")
+        .arg("--timeout")
+        .arg("10")
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stdout.contains("init: done"), "missing completion: {}", stdout);
+
+    let positions = ["early-boot", "boot", "late-init"]
+        .iter()
+        .map(|trigger| stdout.find(&format!("init: trigger {trigger}")).unwrap())
+        .collect::<Vec<_>>();
+    assert!(
+        positions.windows(2).all(|w| w[0] < w[1]),
+        "triggers out of order: {positions:?}"
+    );
+    for name in ["a", "b", "c"] {
+        assert!(
+            stdout.contains(&format!("service {name} exited")),
+            "missing {name} exit: {}",
+            stdout
+        );
+    }
+
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn init_binary_rejects_unknown_boot_trigger_with_failure() {
     let dir = temp_dir("missing-trigger");
     let rc = dir.join("init.rc");

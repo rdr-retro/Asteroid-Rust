@@ -4,11 +4,25 @@ use std::path::PathBuf;
 use std::process::exit;
 use std::time::{Duration, Instant};
 
-use android2_init::{Init, InitRc};
+use android2_init::{ExecError, Init, InitRc};
+
+const BOOT_TRIGGERS: [&str; 4] = ["early-boot", "init", "boot", "late-init"];
 
 fn usage() -> ! {
     eprintln!("usage: android2-init [--rc <init.rc>] [--root <dir>] [--timeout <secs>]");
     exit(2);
+}
+
+fn run_boot_sequence(init: &mut Init) -> Result<(), ExecError> {
+    for trigger in BOOT_TRIGGERS {
+        println!("init: trigger {trigger}");
+        match init.run_action(trigger) {
+            Ok(()) => {}
+            Err(ExecError::TriggerNotFound(_)) if trigger != "boot" => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 fn main() {
@@ -45,7 +59,7 @@ fn main() {
     });
 
     let mut init = Init::new(rc, &root);
-    if let Err(e) = init.run_action("boot") {
+    if let Err(e) = run_boot_sequence(&mut init) {
         eprintln!("init: boot failed: {:?}", e);
         exit(1);
     }
