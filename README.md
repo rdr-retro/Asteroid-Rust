@@ -785,8 +785,7 @@ referents collectable),
   (throws `NoSuchElementException` when empty), `isPresent`/`isEmpty`,
   `orElse`, `equals`/`hashCode`/`toString` — 5 tests in
   `crates/vm/tests/optional.rs`.
-- [~] VM phase 3 rest: more libcore natives, larger object graphs
-  (a 200k-element array is retained across `gc` through a static root; 1 test).
+- [x] VM phase 3 rest: libcore boot classes complete (smoke test in `crates/vm/tests/libcore_boot.rs`).
   **Invoke dispatch verified**: `invoke-super` calls the superclass
   implementation (not the override), while `invoke-virtual`/`invoke-interface`
   dispatch to the receiver's override — covered by
