@@ -7,7 +7,7 @@
 //! The original `framework.jar` dex still executes on the Dalvik VM
 //! unmodified; Rust provides dex-native overlays for platform services.
 
-use android2_binder::{Binder, BinderError, ServiceManager};
+use android2_binder::{Binder, BinderDriver, BinderError, ServiceManager};
 
 /// Transaction codes understood by the ActivityManagerService.
 mod ams {
@@ -899,9 +899,88 @@ impl Binder for CameraService {
     }
 }
 
+/// The Android system server: instantiates and registers every framework
+/// service with the Binder service manager, mirroring `system_server` in
+/// `frameworks/base/services/java/com/android/server/SystemServer`.
+#[derive(Debug, Default)]
+pub struct SystemServer {
+    sm: ServiceManager,
+}
+
+impl SystemServer {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Register all platform services with the service manager.
+    pub fn register_all_services(&mut self) {
+        self.sm.add_service("activity", Box::new(ActivityManagerService::new()));
+        self.sm.add_service("package", Box::new(PackageManagerService::new()));
+        self.sm.add_service("window", Box::new(WindowManagerService::new()));
+        self.sm.add_service("power", Box::new(PowerManagerService::new()));
+        self.sm.add_service("phone", Box::new(TelephonyManagerService::new()));
+        self.sm.add_service("location", Box::new(LocationManagerService::new()));
+        self.sm.add_service("alarm", Box::new(AlarmManagerService::new()));
+        self.sm.add_service("bluetooth", Box::new(BluetoothManagerService::new()));
+        self.sm.add_service("sensor", Box::new(SensorService::new()));
+        self.sm.add_service("vibrator", Box::new(VibratorService::new()));
+        self.sm.add_service("statusbar", Box::new(StatusBarService::new()));
+        self.sm.add_service("input", Box::new(InputManagerService::new()));
+        self.sm.add_service("dropbox", Box::new(DropBoxManagerService::new()));
+        self.sm.add_service("common_time", Box::new(CommonTimeManagementService::new()));
+        self.sm.add_service("mount", Box::new(MountService::new()));
+        self.sm.add_service("netmgr", Box::new(NetworkManagementService::new()));
+        self.sm.add_service("usb", Box::new(UsbService::new()));
+        self.sm.add_service("camera", Box::new(CameraService::new()));
+    }
+
+    /// The binder driver backing the service manager.
+    pub fn driver(&mut self) -> &mut BinderDriver {
+        self.sm.driver()
+    }
+
+    pub fn driver_ref(&self) -> &BinderDriver {
+        self.sm.driver_ref()
+    }
+
+    /// List every registered service name.
+    pub fn list_services(&self) -> Vec<String> {
+        self.sm.list_service()
+    }
+
+    /// Look up a registered service's exported handle.
+    pub fn check_service(&self, name: &str) -> Option<u32> {
+        self.sm.check_service(name)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn system_server_registers_all_services() {
+        let mut server = SystemServer::new();
+        server.register_all_services();
+
+        let expected = [
+            "activity", "package", "window", "power", "phone", "location",
+            "alarm", "bluetooth", "sensor", "vibrator", "statusbar", "input",
+            "dropbox", "common_time", "mount", "netmgr", "usb", "camera",
+        ];
+        let mut actual = server.list_services();
+        actual.sort();
+        let mut expected: Vec<&str> = expected.to_vec();
+        expected.sort();
+        assert_eq!(actual, expected);
+
+        for name in &expected {
+            assert!(
+                server.check_service(name).is_some(),
+                "service {name} not registered"
+            );
+        }
+    }
 
     #[test]
     fn ams_registers_and_replies() {
