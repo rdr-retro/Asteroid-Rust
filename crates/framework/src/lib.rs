@@ -103,6 +103,13 @@ mod common_time {
     pub const GET_TIME_ZONE: u32 = 3;
 }
 
+/// Transaction codes understood by the MountService.
+mod mount {
+    pub const MOUNT: u32 = 1;
+    pub const UNMOUNT: u32 = 2;
+    pub const GET_VOLUME_LIST: u32 = 3;
+}
+
 /// The Android ActivityManagerService, a Binder-bound service that tracks
 /// running services and activities.
 #[derive(Debug, Default)]
@@ -698,6 +705,50 @@ impl Binder for CommonTimeManagementService {
     }
 }
 
+/// The Android MountService, a Binder-bound service that manages
+/// filesystem mounts.
+#[derive(Debug, Default)]
+pub struct MountService {
+    mounts: Vec<String>,
+}
+
+impl MountService {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register_with(self, sm: &mut ServiceManager) -> u32 {
+        sm.add_service("mount", Box::new(self))
+    }
+}
+
+impl Binder for MountService {
+    fn on_transact(
+        &self,
+        code: u32,
+        data: &[u8],
+        reply: &mut Vec<u8>,
+    ) -> Result<(), BinderError> {
+        match code {
+            mount::MOUNT => {
+                let _ = data;
+                reply.extend_from_slice(b"OK");
+            }
+            mount::UNMOUNT => {
+                let _ = data;
+                reply.extend_from_slice(b"OK");
+            }
+            mount::GET_VOLUME_LIST => {
+                let _ = data;
+                let count = self.mounts.len() as u32;
+                reply.extend_from_slice(&count.to_le_bytes());
+            }
+            _ => return Err(BinderError::TransactionFailed("unknown code".to_string())),
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1126,6 +1177,39 @@ mod tests {
             .transact(handle, common_time::GET_TIME_ZONE, &[], &mut reply)
             .unwrap();
         assert_eq!(reply, b"");
+
+        let mut reply = Vec::new();
+        assert_eq!(
+            sm.driver().transact(handle, 999, &[], &mut reply),
+            Err(BinderError::TransactionFailed("unknown code".to_string()))
+        );
+    }
+
+    #[test]
+    fn mount_registers_and_replies() {
+        let mut sm = ServiceManager::new();
+        let mount = MountService::new();
+        let handle = mount.register_with(&mut sm);
+        assert!(sm.check_service("mount").is_some());
+        assert_eq!(handle, sm.check_service("mount").unwrap());
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, mount::MOUNT, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"OK");
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, mount::UNMOUNT, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, b"OK");
+
+        let mut reply = Vec::new();
+        sm.driver()
+            .transact(handle, mount::GET_VOLUME_LIST, &[], &mut reply)
+            .unwrap();
+        assert_eq!(reply, &0u32.to_le_bytes());
 
         let mut reply = Vec::new();
         assert_eq!(
