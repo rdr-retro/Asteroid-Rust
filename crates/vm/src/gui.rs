@@ -4537,7 +4537,7 @@ fn stroke_polyline(fb: &mut Framebuffer, pts: &[(f32, f32)], width_px: f32, colo
     }
 }
 
-/// White navigation bar with black back (curved arrow) / home
+/// White navigation bar with black back (straight arrow, no circle) / home
 /// (house) / recents (overlapping rectangles), own line drawing
 /// in the style Raúl asked for. `pressed` highlights one button
 /// with a light grey zone while touched.
@@ -4561,27 +4561,19 @@ pub fn draw_nav_bar(fb: &mut Framebuffer, pressed: Option<NavButton>) {
     let black = 0xff00_0000;
     let cy = top as f32 + bar_h as f32 / 2.0;
     let stroke = (1.9 * density()).max(1.5);
-    // Back: curved arrow (undo style), head pointing left.
+    // Back: straight arrow pointing left, no circle/arc
+    // (Raúl, v16: «quita el círculo»).
     {
         let cx = width as f32 / 6.0;
-        let r = 11.0 * density();
-        // Arc from upper right, over the top, down the left side.
-        let mut pts = Vec::new();
-        let steps = 28;
-        for i in 0..=steps {
-            let t = i as f32 / steps as f32;
-            // -20deg (upper right) over the top to the lower
-            // left, like the stock curved back arrow.
-            let ang = (-20.0 - t * 195.0).to_radians();
-            pts.push((cx + r * ang.cos(), cy + r * 0.92 * ang.sin()));
-        }
-        stroke_polyline(fb, &pts, stroke, black);
-        // Arrow head at the left end of the arc, pointing left-down
-        // along the arc tangent, with the classic two barbs.
-        let tip = pts[pts.len() - 1];
-        let barb = 9.0 * density();
-        stroke_segment(fb, tip.0, tip.1, tip.0 + barb * 0.15, tip.1 - barb * 0.95, stroke, black);
-        stroke_segment(fb, tip.0, tip.1, tip.0 + barb * 0.95, tip.1 + barb * 0.15, stroke, black);
+        let u = density();
+        let tip_x = cx - 12.0 * u;
+        let tail_x = cx + 12.0 * u;
+        let barb = 9.0 * u;
+        // Shaft.
+        stroke_segment(fb, tip_x, cy, tail_x, cy, stroke, black);
+        // Arrow head: two barbs from the tip.
+        stroke_segment(fb, tip_x, cy, tip_x + barb, cy - barb * 0.85, stroke, black);
+        stroke_segment(fb, tip_x, cy, tip_x + barb, cy + barb * 0.85, stroke, black);
     }
     // Home: house outline with door.
     {
