@@ -17,16 +17,17 @@ const HEIGHT: usize = 480;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(path) = args.first().cloned() else {
-        eprintln!("uso: apk-run <archivo.apk> [--screenshot out.png] [--window] [--click x,y] [--back] [--home] [--type texto] [--shade] [--install apk] [--media-dir dir] [--data-dir dir] [--scroll x,y,dy] [--menu]");
+        eprintln!("uso: apk-run <archivo.apk> [--screenshot out.png] [--window] [--click x,y] [--back] [--home] [--type texto] [--shade] [--install apk] [--media-dir dir] [--data-dir dir]  [--scroll x,y,dy] [--menu] [--nav] [--recents]");
         std::process::exit(2);
     };
     let mut screenshot: Option<String> = None;
     let mut window = false;
     #[derive(Clone)]
-    enum Action { Click(i32, i32), Back, Home, Menu, Scroll(i32, i32, i32), Wait(u64) }
+    enum Action { Click(i32, i32), Back, Home, Recents, Menu, Scroll(i32, i32, i32), Wait(u64) }
     let mut actions: Vec<Action> = Vec::new();
     let mut type_text: Option<String> = None;
     let mut shade = false;
+    let mut nav = false;
     let mut install_paths: Vec<String> = Vec::new();
     let mut media_dir: Option<String> = None;
     let mut data_dir: Option<String> = None;
@@ -93,6 +94,8 @@ fn main() {
             }
             "--menu" => { actions.push(Action::Menu); i += 1; }
             "--home" => { actions.push(Action::Home); i += 1; }
+            "--nav" => { nav = true; i += 1; }
+            "--recents" => { actions.push(Action::Recents); i += 1; }
             "--shade" => {
                 shade = true;
                 i += 1;
@@ -286,6 +289,7 @@ fn main() {
     // always on top, like the original; HOME apps have no title
     // bar under it, other apps keep their title bar.
     vm.set_status_bar(true);
+    vm.set_nav_bar(nav);
     if is_home {
         vm.set_window_title("");
     } else {
@@ -437,6 +441,9 @@ fn main() {
                 Ok(what) => println!("home: {what}"),
                 Err(e) => println!("home bloqueado: {}", describe(&vm, &e)),
             },
+            Action::Recents => {
+                println!("recents: {}", vm.press_recents());
+            }
             Action::Wait(ms) => {
                 // Let delayed Handler work (animations, scrolls)
                 // actually elapse, pumping the queue like a looper.

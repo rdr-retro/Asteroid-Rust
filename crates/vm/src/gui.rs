@@ -452,6 +452,106 @@ pub fn shade_hit(x: i32, y: i32, width: i32, count: usize) -> Option<ShadeHit> {
     None
 }
 
+
+/// Navigation bar (SystemUI of the port, v15): white bar at the
+/// bottom with black back / home / recents buttons, like the
+/// Galaxy M11 stock bar Raúl asked for (curved arrow, house,
+/// overlapping rectangles). It is NOT a system APK: the port has
+/// no system-APK/SystemUI process, so it lives here next to the
+/// status bar/shade and the host (galaxy-m11-init) enables it.
+/// The bar reserves its height: app content is laid out above it,
+/// never underneath.
+pub const NAV_BAR_H: i32 = 48;
+pub fn nav_bar_h() -> i32 {
+    dp(NAV_BAR_H as f32)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NavButton {
+    Back,
+    Home,
+    Recents,
+}
+
+/// Hit-test the navigation bar: three equal zones, back left,
+/// home centre, recents right. None above the bar.
+pub fn nav_hit(x: i32, y: i32, width: i32, height: i32) -> Option<NavButton> {
+    if width <= 0 || y < height - nav_bar_h() || y >= height || x < 0 || x >= width {
+        return None;
+    }
+    Some(match x * 3 / width {
+        0 => NavButton::Back,
+        1 => NavButton::Home,
+        _ => NavButton::Recents,
+    })
+}
+
+/// One entry of the recents panel: a real activity the user
+/// opened (label/icon from its installed package), most recent
+/// first. Tapping it brings that activity back to the front.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecentItem {
+    pub label: String,
+    /// Secondary line: package / activity, as recorded.
+    pub detail: String,
+    pub icon: Option<GuiImage>,
+    /// True for the activity currently in the foreground.
+    pub foreground: bool,
+}
+
+pub const RECENTS_HEADER_H: i32 = 44;
+pub const RECENTS_ROW_H: i32 = 64;
+pub fn recents_header_h() -> i32 {
+    dp(RECENTS_HEADER_H as f32)
+}
+pub fn recents_row_h() -> i32 {
+    dp(RECENTS_ROW_H as f32)
+}
+/// Panel height for `count` recents (capped so it never covers
+/// the status bar; extra entries are not shown).
+pub fn recents_panel_h(count: usize, height: i32) -> i32 {
+    let rows = count.clamp(1, 8) as i32;
+    let want = recents_header_h() + rows * recents_row_h() + dp(8.0);
+    want.min((height - nav_bar_h() - status_bar_h()).max(dp(80.0)))
+}
+pub fn recents_visible_rows(count: usize, height: i32) -> usize {
+    let panel = recents_panel_h(count, height);
+    let rows = (panel - recents_header_h() - dp(8.0)) / recents_row_h().max(1);
+    (rows.max(0) as usize).min(count)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RecentsHit {
+    Row(usize),
+    /// Tap on the dimmed area above the panel: close it.
+    Close,
+}
+
+/// Hit-test the open recents panel at framebuffer coordinates.
+/// The navigation bar itself is not part of the panel (nav_hit
+/// wins there, so recents toggles and back/home still work).
+pub fn recents_hit(x: i32, y: i32, width: i32, height: i32, count: usize) -> Option<RecentsHit> {
+    let _ = x;
+    let _ = width;
+    let panel_top = height - nav_bar_h() - recents_panel_h(count, height);
+    if y >= height - nav_bar_h() {
+        return None;
+    }
+    if y < panel_top {
+        return Some(RecentsHit::Close);
+    }
+    let rows_y = panel_top + recents_header_h();
+    if y < rows_y {
+        return None; // header
+    }
+    let row = ((y - rows_y) / recents_row_h().max(1)) as usize;
+    if row < recents_visible_rows(count, height) {
+        Some(RecentsHit::Row(row))
+    } else {
+        None
+    }
+}
+
 /// Paint/TextView shadow layer: blurred copy of the text alpha
 /// mask offset by (dx, dy), as Android's setShadowLayer.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -4400,6 +4500,202 @@ fn battery_icon_name(state: &StatusBarState, charge_frame: usize) -> String {
     format!("stat_sys_battery_{level}")
 }
 
+/// Stroke one segment with round caps, anti-aliased by coverage
+/// of the distance to the segment. Own drawing for the nav icons
+/// (no copied Samsung assets).
+fn stroke_segment(fb: &mut Framebuffer, x0: f32, y0: f32, x1: f32, y1: f32, width_px: f32, color: u32) {
+    let pad = width_px / 2.0 + 1.0;
+    let min_x = (x0.min(x1) - pad).floor() as i32;
+    let max_x = (x0.max(x1) + pad).ceil() as i32;
+    let min_y = (y0.min(y1) - pad).floor() as i32;
+    let max_y = (y0.max(y1) + pad).ceil() as i32;
+    let (dx, dy) = (x1 - x0, y1 - y0);
+    let len2 = dx * dx + dy * dy;
+    for py in min_y..=max_y {
+        for px in min_x..=max_x {
+            let (cx, cy) = (px as f32 + 0.5, py as f32 + 0.5);
+            let t = if len2 > 0.0 {
+                (((cx - x0) * dx + (cy - y0) * dy) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let (qx, qy) = (x0 + t * dx, y0 + t * dy);
+            let dist = ((cx - qx).powi(2) + (cy - qy).powi(2)).sqrt();
+            let cov = (width_px / 2.0 + 0.5 - dist).clamp(0.0, 1.0);
+            if cov > 0.0 {
+                let a = (cov * 255.0).round() as u32;
+                fb.blend_pixel(px, py, (a << 24) | (color & 0x00ff_ffff));
+            }
+        }
+    }
+}
+
+/// Stroke a polyline (points in px).
+fn stroke_polyline(fb: &mut Framebuffer, pts: &[(f32, f32)], width_px: f32, color: u32) {
+    for pair in pts.windows(2) {
+        stroke_segment(fb, pair[0].0, pair[0].1, pair[1].0, pair[1].1, width_px, color);
+    }
+}
+
+/// White navigation bar with black back (curved arrow) / home
+/// (house) / recents (overlapping rectangles), own line drawing
+/// in the style Raúl asked for. `pressed` highlights one button
+/// with a light grey zone while touched.
+pub fn draw_nav_bar(fb: &mut Framebuffer, pressed: Option<NavButton>) {
+    let width = fb.width as i32;
+    let height = fb.height as i32;
+    let bar_h = nav_bar_h();
+    let top = height - bar_h;
+    fb.fill_rect(0, top, width, bar_h, 0xffff_ffff);
+    fb.fill_rect(0, top, width, dp(1.0).max(1), 0xffd9_d9d9);
+    if let Some(btn) = pressed {
+        let idx = match btn {
+            NavButton::Back => 0,
+            NavButton::Home => 1,
+            NavButton::Recents => 2,
+        };
+        let x0 = width * idx / 3;
+        let x1 = width * (idx + 1) / 3;
+        fb.fill_rect(x0, top + dp(1.0).max(1), x1 - x0, bar_h - dp(1.0).max(1), 0xffe8_e8e8);
+    }
+    let black = 0xff00_0000;
+    let cy = top as f32 + bar_h as f32 / 2.0;
+    let stroke = (1.9 * density()).max(1.5);
+    // Back: curved arrow (undo style), head pointing left.
+    {
+        let cx = width as f32 / 6.0;
+        let r = 11.0 * density();
+        // Arc from upper right, over the top, down the left side.
+        let mut pts = Vec::new();
+        let steps = 28;
+        for i in 0..=steps {
+            let t = i as f32 / steps as f32;
+            // -20deg (upper right) over the top to the lower
+            // left, like the stock curved back arrow.
+            let ang = (-20.0 - t * 195.0).to_radians();
+            pts.push((cx + r * ang.cos(), cy + r * 0.92 * ang.sin()));
+        }
+        stroke_polyline(fb, &pts, stroke, black);
+        // Arrow head at the left end of the arc, pointing left-down
+        // along the arc tangent, with the classic two barbs.
+        let tip = pts[pts.len() - 1];
+        let barb = 9.0 * density();
+        stroke_segment(fb, tip.0, tip.1, tip.0 + barb * 0.15, tip.1 - barb * 0.95, stroke, black);
+        stroke_segment(fb, tip.0, tip.1, tip.0 + barb * 0.95, tip.1 + barb * 0.15, stroke, black);
+    }
+    // Home: house outline with door.
+    {
+        let cx = width as f32 / 2.0;
+        let u = density();
+        let pts = [
+            (cx - 11.0 * u, cy - 1.0 * u),
+            (cx, cy - 11.5 * u),
+            (cx + 11.0 * u, cy - 1.0 * u),
+            (cx + 8.5 * u, cy - 1.0 * u),
+            (cx + 8.5 * u, cy + 10.0 * u),
+            (cx - 8.5 * u, cy + 10.0 * u),
+            (cx - 8.5 * u, cy - 1.0 * u),
+        ];
+        stroke_polyline(fb, &pts, stroke, black);
+        // Door.
+        let door = [
+            (cx - 3.0 * u, cy + 10.0 * u),
+            (cx - 3.0 * u, cy + 3.5 * u),
+            (cx + 3.0 * u, cy + 3.5 * u),
+            (cx + 3.0 * u, cy + 10.0 * u),
+        ];
+        stroke_polyline(fb, &door, stroke * 0.85, black);
+    }
+    // Recents: two overlapping rectangles.
+    {
+        let cx = width as f32 * 5.0 / 6.0;
+        let u = density();
+        let rect = |fb: &mut Framebuffer, x0: f32, y0: f32, x1: f32, y1: f32| {
+            let pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)];
+            stroke_polyline(fb, &pts, stroke, black);
+        };
+        // Back rectangle (upper right), then front one (lower
+        // left) with white fill so the overlap reads clearly.
+        rect(fb, cx - 3.0 * u, cy - 11.0 * u, cx + 11.0 * u, cy + 5.0 * u);
+        fb.fill_rect(
+            (cx - 11.0 * u) as i32,
+            (cy - 5.0 * u) as i32,
+            (14.0 * u) as i32,
+            (16.0 * u) as i32,
+            0xffff_ffff,
+        );
+        rect(fb, cx - 11.0 * u, cy - 5.0 * u, cx + 3.0 * u, cy + 11.0 * u);
+    }
+}
+
+/// Recents panel above the navigation bar: dimmed content, white
+/// panel, one row per recent activity (icon + label + detail).
+/// Honest empty state when nothing was opened yet.
+pub fn draw_recents(fb: &mut Framebuffer, items: &[RecentItem]) {
+    let width = fb.width as i32;
+    let height = fb.height as i32;
+    let panel_h = recents_panel_h(items.len(), height);
+    let panel_top = height - nav_bar_h() - panel_h;
+    fb.fill_rect(0, 0, width, panel_top, 0x9900_0000);
+    fb.fill_rect(0, panel_top, width, panel_h, 0xfff7_f7f7);
+    fb.fill_rect(0, panel_top, width, dp(2.0).max(1), 0xff99_9999);
+    let title = "Recientes";
+    draw_text(
+        fb,
+        (0, panel_top, width, recents_header_h()),
+        dp(16.0),
+        panel_top + dp(11.0),
+        title,
+        sp(17.0),
+        true,
+        0xff22_2222,
+    );
+    let rows_y = panel_top + recents_header_h();
+    if items.is_empty() {
+        let msg = "Sin apps recientes";
+        let tw = measure_text(msg, sp(15.0), false);
+        draw_text(
+            fb,
+            (0, rows_y, width, recents_row_h()),
+            (width - tw) / 2,
+            rows_y + dp(18.0),
+            msg,
+            sp(15.0),
+            false,
+            0xff66_6666,
+        );
+        return;
+    }
+    for (i, item) in items.iter().take(recents_visible_rows(items.len(), height)).enumerate() {
+        let y = rows_y + i as i32 * recents_row_h();
+        if item.foreground {
+            fb.fill_rect(0, y, width, recents_row_h(), 0xffe3_f0ff);
+        }
+        if i > 0 {
+            fb.fill_rect(dp(72.0), y, width - dp(72.0), 1, 0xffdd_dddd);
+        }
+        // Icon (real package icon when known, else a plain box).
+        let icon_sz = dp(44.0);
+        let icon_x = dp(14.0);
+        let icon_y = y + (recents_row_h() - icon_sz) / 2;
+        match &item.icon {
+            Some(icon) => {
+                icon.blit(fb, (0, y, width, recents_row_h()), icon_x, icon_y, icon_sz, icon_sz);
+            }
+            None => {
+                fb.fill_rect(icon_x, icon_y, icon_sz, icon_sz, 0xffcc_cccc);
+                border(fb, icon_x, icon_y, icon_sz, icon_sz, 0xff99_9999);
+            }
+        }
+        let text_x = dp(72.0);
+        let max_w = width - text_x - dp(16.0);
+        let label = truncate_text(&item.label, max_w, sp(16.0), true);
+        draw_text(fb, (text_x, y, max_w, recents_row_h()), text_x, y + dp(10.0), &label, sp(16.0), true, 0xff22_2222);
+        let detail = truncate_text(&item.detail, max_w, sp(12.5), false);
+        draw_text(fb, (text_x, y, max_w, recents_row_h()), text_x, y + dp(34.0), &detail, sp(12.5), false, 0xff77_7777);
+    }
+}
+
 /// Classic white Android 2.2 (Froyo) status bar: light grey-white
 /// gradient, dark clock text, and the original Froyo battery /
 /// signal / wifi PNGs on the right. Signal/wifi/battery levels are
@@ -4628,8 +4924,31 @@ pub fn render_system_with_state(
     shade_open: bool,
     state: &StatusBarState,
 ) -> Framebuffer {
+    render_system_full(root, width, height, title, toast, status_bar, notifications, shade_open, state, false, None)
+}
+
+/// Full SystemUI frame: status bar + shade + navigation bar +
+/// recents panel. With `nav_bar` on, app content (and toast) is
+/// laid out above the bar: the bar reserves its 48dp, it does not
+/// cover the app. `recents` Some(items) draws the recents panel
+/// above the bar; the bar itself is always drawn last, on top.
+#[allow(clippy::too_many_arguments)]
+pub fn render_system_full(
+    root: &mut ViewNode,
+    width: usize,
+    height: usize,
+    title: &str,
+    toast: Option<&str>,
+    status_bar: bool,
+    notifications: &[NotificationItem],
+    shade_open: bool,
+    state: &StatusBarState,
+    nav_bar: bool,
+    recents: Option<&[RecentItem]>,
+) -> Framebuffer {
     let mut fb = Framebuffer::new(width, height, COLOR_WINDOW_BG);
     let status_h = if status_bar { status_bar_h() } else { 0 };
+    let nav_h = if nav_bar { nav_bar_h() } else { 0 };
     let title_h = if title.is_empty() { 0 } else { dp(25.0) };
     let top = status_h + title_h;
     if title_h > 0 {
@@ -4659,14 +4978,14 @@ pub fn render_system_with_state(
             fb.pixels.copy_from_slice(&wp.pixels);
         }
     }
-    layout(root, 0, top, width as i32, height as i32 - top);
-    draw_node(&mut fb, root, (0, top, width as i32, height as i32 - top));
+    layout(root, 0, top, width as i32, height as i32 - top - nav_h);
+    draw_node(&mut fb, root, (0, top, width as i32, height as i32 - top - nav_h));
     if let Some(text) = toast {
         let bw = (width as i32 - dp(32.0)).min(measure_text(text, sp(14.0), false) + dp(32.0));
         let lines = wrap_text(text, bw - dp(24.0), sp(14.0), false);
         let bh = lines.len() as i32 * line_height(sp(14.0)) + dp(20.0);
         let bx = (width as i32 - bw) / 2;
-        let by = height as i32 - bh - dp(24.0);
+        let by = height as i32 - nav_h - bh - dp(24.0);
         fb.fill_rect(bx, by, bw, bh, 0xdd33_3333);
         border(&mut fb, bx, by, bw, bh, 0xff66_6666);
         let mut ty = by + dp(10.0);
@@ -4688,8 +5007,14 @@ pub fn render_system_with_state(
     if status_bar {
         draw_status_bar(&mut fb, width as i32, notifications, state);
         if shade_open {
-            draw_shade(&mut fb, width as i32, height as i32, notifications);
+            draw_shade(&mut fb, width as i32, height as i32 - nav_h, notifications);
         }
+    }
+    if let Some(items) = recents {
+        draw_recents(&mut fb, items);
+    }
+    if nav_bar {
+        draw_nav_bar(&mut fb, None);
     }
     fb
 }
@@ -4869,8 +5194,21 @@ pub fn draw_overlays(
     menu: Option<&MenuPanel>,
     keyboard: bool,
 ) {
+    draw_overlays_inset(fb, dialog, menu, keyboard, 0)
+}
+
+/// Overlays with a reserved bottom inset (navigation bar height):
+/// menu/keyboard sit above the bar and the dialog centres in the
+/// area above it, so the bar never covers them and stays visible.
+pub fn draw_overlays_inset(
+    fb: &mut Framebuffer,
+    dialog: Option<&DialogItem>,
+    menu: Option<&MenuPanel>,
+    keyboard: bool,
+    bottom_inset: i32,
+) {
     let width = fb.width as i32;
-    let height = fb.height as i32;
+    let height = fb.height as i32 - bottom_inset.max(0);
     if keyboard {
         let top = height - keyboard_h();
         fb.fill_rect(0, top, width, keyboard_h(), 0xff1c_1c1c);

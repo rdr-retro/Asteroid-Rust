@@ -286,6 +286,20 @@ pub(crate) struct ActiveDialog {
     pub cancel_listener: u32,
 }
 
+/// One recent task for the SystemUI recents panel (v15): an
+/// activity the user really opened, most recent first. The port
+/// keeps a single activity stack (home/back destroy what they
+/// pop), so switching to a recent that is no longer in the stack
+/// relaunches its activity fresh; one still in the stack is
+/// brought to the front by popping what is above it. Declared
+/// honestly in docs/galaxy-m11.md, not faked as retained tasks.
+#[derive(Debug, Clone)]
+pub(crate) struct RecentTask {
+    pub package: String,
+    pub descriptor: String,
+    pub label: String,
+}
+
 /// Options/context menu currently open.
 #[derive(Debug, Clone)]
 pub(crate) struct ActiveMenu {
@@ -478,6 +492,13 @@ pub struct Vm {
     notifications: Vec<PostedNotification>,
     /// Notification shade (cortina) currently pulled down.
     shade_open: bool,
+    /// White navigation bar at the bottom (SystemUI, v15):
+    /// back/home/recents, content laid out above it.
+    nav_bar: bool,
+    /// Recents panel currently open above the navigation bar.
+    recents_open: bool,
+    /// Recent activities, most recent first (recents panel).
+    recent_tasks: Vec<RecentTask>,
     pub(crate) active_dialog: Option<ActiveDialog>,
     pub(crate) active_menu: Option<ActiveMenu>,
     pub(crate) keyboard_open: bool,
@@ -627,6 +648,9 @@ impl Vm {
             status_state: gui::StatusBarState::default(),
             notifications: Vec::new(),
             shade_open: false,
+            nav_bar: false,
+            recents_open: false,
+            recent_tasks: Vec::new(),
             active_dialog: None,
             active_menu: None,
             keyboard_open: false,
@@ -1452,6 +1476,128 @@ impl Vm {
         self.force_render = true;
     }
 
+    /// Enable the white navigation bar (back/home/recents) at the
+    /// bottom. SystemUI component of the port, enabled by the
+    /// host (galaxy-m11-init on the M11); app content is laid out
+    /// above it, never covered by it.
+    pub fn set_nav_bar(&mut self, on: bool) {
+        self.nav_bar = on;
+        if !on {
+            self.recents_open = false;
+        }
+        self.force_render = true;
+    }
+
+    pub fn nav_bar(&self) -> bool {
+        self.nav_bar
+    }
+
+    pub fn recents_open(&self) -> bool {
+        self.recents_open
+    }
+
+    /// Record an activity the user opened for the recents panel
+    /// (most recent first, one entry per activity).
+    pub(crate) fn record_recent(&mut self, package: &str, descriptor: &str, label: &str) {
+        self.recent_tasks
+            .retain(|r| !(r.package == package && r.descriptor == descriptor));
+        self.recent_tasks.insert(
+            0,
+            RecentTask {
+                package: package.to_string(),
+                descriptor: descriptor.to_string(),
+                label: label.to_string(),
+            },
+        );
+        self.recent_tasks.truncate(12);
+    }
+
+    /// Recents panel items, most recent first, with the real
+    /// package icon/label when the package is installed.
+    pub fn recent_items(&self) -> Vec<gui::RecentItem> {
+        let fg = self.activity_stack.last();
+        self.recent_tasks
+            .iter()
+            .map(|r| {
+                let installed = self.installed_packages.iter().find(|p| p.package == r.package);
+                gui::RecentItem {
+                    label: if r.label.is_empty() {
+                        installed.map(|p| p.label.clone()).unwrap_or_else(|| r.package.clone())
+                    } else {
+                        r.label.clone()
+                    },
+                    detail: r.package.clone(),
+                    icon: installed.and_then(|p| p.icon.clone()),
+                    foreground: fg
+                        .map(|f| f.package == r.package && f.descriptor == r.descriptor)
+                        .unwrap_or(false),
+                }
+            })
+            .collect()
+    }
+
+    /// Recents button: toggle the recents panel.
+    pub fn press_recents(&mut self) -> String {
+        self.force_render = true;
+        self.recents_open = !self.recents_open;
+        if self.recents_open {
+            self.shade_open = false;
+        }
+        let n = self.recent_tasks.len();
+        self.log_framework(format!(
+            "recientes: panel {} ({n} apps)",
+            if self.recents_open { "abierto" } else { "cerrado" }
+        ));
+        if self.recents_open {
+            format!("recientes: {n} apps")
+        } else {
+            "recientes: cerrado".into()
+        }
+    }
+
+    /// Bring a recent activity to the front: pop back to it if it
+    /// is still in the stack, relaunch it if home/back already
+    /// destroyed it (single-stack model, see RecentTask).
+    pub fn switch_to_recent(&mut self, idx: usize) -> Result<String, VmError> {
+        self.force_render = true;
+        self.recents_open = false;
+        let Some(task) = self.recent_tasks.get(idx).cloned() else {
+            return Ok("recientes: sin esa app".into());
+        };
+        if self
+            .activity_stack
+            .last()
+            .map(|f| f.package == task.package && f.descriptor == task.descriptor)
+            .unwrap_or(false)
+        {
+            return Ok(format!("recientes: {} ya en primer plano", task.label));
+        }
+        if let Some(pos) = self
+            .activity_stack
+            .iter()
+            .rposition(|r| r.package == task.package && r.descriptor == task.descriptor)
+        {
+            while self.activity_stack.len() > pos + 1 {
+                self.finish_top_activity()?;
+            }
+            self.log_framework(format!(
+                "recientes: vuelta a {} (seguía en la pila)",
+                task.descriptor
+            ));
+            return Ok(format!("recientes: vuelta a {}", task.label));
+        }
+        // Relaunch fresh through the normal startActivity path.
+        let intent = self.alloc_object("Landroid/content/Intent;")?;
+        let comp = self.alloc_string(&task.descriptor);
+        self.set_obj_field(intent, "Landroid/content/Intent;", "mComponent", "Ljava/lang/String;", comp);
+        let pkg = self.alloc_string(&task.package);
+        self.set_obj_field(intent, "Landroid/content/Intent;", "mPackage", "Ljava/lang/String;", pkg);
+        let context = self.activity_stack.last().map(|r| r.handle).unwrap_or(0);
+        let desc = self.start_activity_intent(intent, context)?;
+        self.log_framework(format!("recientes: relanzada {desc}"));
+        Ok(format!("recientes: relanzada {}", task.label))
+    }
+
     /// Declared battery/signal/wifi state shown by the original
     /// Froyo status icons; changing it changes the icon drawn.
     pub fn set_status_bar_state(&mut self, state: gui::StatusBarState) {
@@ -1566,7 +1712,13 @@ impl Vm {
         let mut h = 0xcbf2_9ce4_8422_2325u64;
         mix_str(&mut h, &self.window_title);
         mix_str(&mut h, self.toast_text.as_deref().unwrap_or(""));
-        for b in [self.status_bar, self.shade_open, self.keyboard_open] { mix(&mut h, b as u64); }
+        for b in [self.status_bar, self.shade_open, self.keyboard_open, self.nav_bar, self.recents_open] { mix(&mut h, b as u64); }
+        mix(&mut h, self.recent_tasks.len() as u64);
+        for r in &self.recent_tasks {
+            mix_str(&mut h, &r.package);
+            mix_str(&mut h, &r.descriptor);
+            mix_str(&mut h, &r.label);
+        }
         mix(&mut h, self.focused_view as u64);
         mix(&mut h, self.status_state.battery_percent as u64);
         mix(&mut h, self.status_state.charging as u64);
@@ -1660,6 +1812,12 @@ impl Vm {
             self.notifications.iter().map(|n| n.item.clone()).collect();
         let shade = self.shade_open;
         let status_bar = self.status_bar;
+        let nav_bar = self.nav_bar;
+        let recents_items = if self.recents_open {
+            Some(self.recent_items())
+        } else {
+            None
+        };
         let status_state = self.status_state;
         let dialog_item = self.active_dialog.as_ref().map(|d| d.item.clone());
         let menu_panel = self.active_menu.as_ref().map(|m| m.panel.clone());
@@ -1670,9 +1828,10 @@ impl Vm {
         self.sync_animations();
         self.dispatch_gl_frames(width, height);
         let render_tree = |root: &mut gui::ViewNode| {
-            gui::render_system_with_state(
+            gui::render_system_full(
                 root, width, height, &title, toast.as_deref(),
                 status_bar, &items, shade, &status_state,
+                nav_bar, recents_items.as_deref(),
             )
         };
         let Some(root) = self.content_view.as_mut() else {
@@ -1695,7 +1854,21 @@ impl Vm {
             }
             self.dispatch_custom_on_draw(&mut fb);
         }
-        gui::draw_overlays(&mut fb, dialog_item.as_ref(), menu_panel.as_ref(), keyboard);
+        gui::draw_overlays_inset(
+            &mut fb,
+            dialog_item.as_ref(),
+            menu_panel.as_ref(),
+            keyboard,
+            if nav_bar { gui::nav_bar_h() } else { 0 },
+        );
+        // Recents + navigation bar always on top: custom onDraw
+        // views paint over the whole frame, panel included.
+        if let Some(items) = &recents_items {
+            gui::draw_recents(&mut fb, items);
+        }
+        if nav_bar {
+            gui::draw_nav_bar(&mut fb, None);
+        }
         // The frame honoured every invalidate(): dirty rects clear.
         fn clear_dirty(node: &mut gui::ViewNode) {
             node.dirty_rect = None;
@@ -1877,10 +2050,16 @@ impl Vm {
     /// Android windows above the activity.
     fn overlay_click(&mut self, x: i32, y: i32) -> Result<Option<String>, VmError> {
         let width = self.last_render_width;
-        let height = if self.services.last_render_height > 0 {
+        let full_height = if self.services.last_render_height > 0 {
             self.services.last_render_height
         } else {
             self.display_height
+        };
+        // Menu/keyboard/dialog live above the navigation bar.
+        let height = if self.nav_bar {
+            full_height - gui::nav_bar_h()
+        } else {
+            full_height
         };
         if let Some(dialog) = self.active_dialog.clone() {
             match gui::dialog_hit(x, y, width, height, &dialog.item) {
@@ -1962,6 +2141,34 @@ impl Vm {
     pub fn click_at(&mut self, x: i32, y: i32) -> Result<Option<String>, VmError> {
         gui::set_density(self.density);
         self.force_render = true;
+        // Navigation bar first: back/home/recents work over
+        // dialogs, menus, keyboard, shade and the recents panel.
+        if self.nav_bar {
+            let height = if self.services.last_render_height > 0 {
+                self.services.last_render_height
+            } else {
+                self.display_height
+            };
+            if let Some(btn) = gui::nav_hit(x, y, self.last_render_width, height) {
+                return Ok(Some(match btn {
+                    gui::NavButton::Back => self.press_back()?,
+                    gui::NavButton::Home => self.press_home()?,
+                    gui::NavButton::Recents => self.press_recents(),
+                }));
+            }
+            if self.recents_open {
+                match gui::recents_hit(x, y, self.last_render_width, height, self.recent_tasks.len()) {
+                    Some(gui::RecentsHit::Row(i)) => {
+                        return Ok(Some(self.switch_to_recent(i)?));
+                    }
+                    Some(gui::RecentsHit::Close) => {
+                        self.recents_open = false;
+                        return Ok(Some("recientes: cerrado".into()));
+                    }
+                    None => return Ok(Some("recientes: zona no clicable".into())),
+                }
+            }
+        }
         if let Some(what) = self.overlay_click(x, y)? {
             return Ok(Some(what));
         }

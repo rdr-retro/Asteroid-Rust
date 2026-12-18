@@ -8777,6 +8777,15 @@ impl Vm {
         })();
         match launch {
             Ok(act) => {
+                if !is_home {
+                    let label = self
+                        .installed_packages
+                        .iter()
+                        .find(|p| p.package == package)
+                        .map(|p| p.label.clone())
+                        .unwrap_or_else(|| package.to_string());
+                    self.record_recent(package, descriptor, &label);
+                }
                 self.log_framework(format!(
                     "ActivityManager: {descriptor} en primer plano (pila {})",
                     self.activity_stack.len()
@@ -8885,6 +8894,10 @@ impl Vm {
     /// root (Launcher) back does nothing, like Android home.
     pub fn press_back(&mut self) -> Result<String, VmError> {
         self.force_render = true;
+        if self.recents_open {
+            self.recents_open = false;
+            return Ok("atrás: recientes cerrado".into());
+        }
         if self.active_dialog.is_some() {
             let d = self.active_dialog.take().unwrap();
             if d.cancel_listener != 0 {
@@ -8924,6 +8937,8 @@ impl Vm {
     /// Host home button: pop everything above the root activity.
     pub fn press_home(&mut self) -> Result<String, VmError> {
         self.force_render = true;
+        self.recents_open = false;
+        self.shade_open = false;
         let mut closed = 0;
         while self.activity_stack.len() > 1 {
             self.finish_top_activity()?;

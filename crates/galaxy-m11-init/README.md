@@ -52,19 +52,20 @@ preparan las herramientas de `tools/galaxy-m11/` en este repo
 2. Vbmeta con verificación desactivada y firmado (el vacío sin
    firmar lo rechaza Samsung con «No sign info»).
 3. Backup en TWRP y copia del boot original en la SD.
-4. TWRP → Install → zip `galaxy-m11-android2rust-twrp-v14.zip`
+4. TWRP → Install → zip `galaxy-m11-android2rust-twrp-v15.zip`
    (o la versión vigente). Sin wipe cache: el sistema vive en
    `/cache/android2rust`.
 5. Reiniciar y pulsar Power en el aviso de bootloader
    desbloqueado. Esperado: logo Samsung y directamente el escritorio
-   Froyo a pantalla completa, sin colores ni vibraciones.
+   Froyo a pantalla completa, sin colores ni vibraciones, con la
+   barra de navegación blanca abajo.
 
 El instalador parchea solo el ramdisk del boot (kernel Samsung
 intacto), corrige `skip_initramfs → want_initramfs` y verifica la
 escritura por SHA-256. Para volver: restaurar la copia del boot
 desde TWRP o flashear la ROM oficial por Odin.
 
-Guía completa, historial de versiones v1–v14 y riesgos:
+Guía completa, historial de versiones v1–v15 y riesgos:
 [`docs/galaxy-m11.md`](../../docs/galaxy-m11.md).
 
 ## Repo propio

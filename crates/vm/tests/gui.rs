@@ -1235,3 +1235,81 @@ fn density_two_scales_status_bar_dialog_and_text() {
     assert_eq!(root.bounds.3, 1560 - 50);
     set_density(1.0);
 }
+
+#[test]
+fn nav_bar_white_black_buttons_content_above_and_clicks() {
+    // v15 M11: white navigation bar 48dp = 96px at density 2,
+    // black back/home/recents, app content laid out above it.
+    use android2_vm::gui::{
+        nav_bar_h, nav_hit, recents_hit, render_system_full, set_density, NavButton,
+        RecentItem, RecentsHit, StatusBarState, ViewNode, MATCH_PARENT,
+    };
+    set_density(2.0);
+    assert_eq!(nav_bar_h(), 96);
+    assert_eq!(nav_hit(120, 1512, 720, 1560), Some(NavButton::Back));
+    assert_eq!(nav_hit(360, 1512, 720, 1560), Some(NavButton::Home));
+    assert_eq!(nav_hit(600, 1512, 720, 1560), Some(NavButton::Recents));
+    assert_eq!(nav_hit(360, 1463, 720, 1560), None, "encima de la barra no es barra");
+
+    let mut root = ViewNode::new("Landroid/widget/LinearLayout;");
+    root.layout_width = MATCH_PARENT;
+    root.layout_height = MATCH_PARENT;
+    root.background = Some(0xff10_2030);
+    let fb = render_system_full(
+        &mut root, 720, 1560, "", None, true, &[], false,
+        &StatusBarState::default(), true, None,
+    );
+    // Content: below status bar (50), above nav bar (1560-96).
+    assert_eq!(root.bounds.1, 50);
+    assert_eq!(root.bounds.1 + root.bounds.3, 1560 - 96, "la barra no tapa la app");
+    // Bar is white with black icon pixels in each third.
+    let px = |x: usize, y: usize| fb.pixels[y * fb.width + x];
+    assert_eq!(px(10, 1550), 0xffff_ffff, "barra blanca");
+    assert_eq!(px(710, 1550), 0xffff_ffff, "barra blanca");
+    for (name, x0, x1) in [("atrás", 0usize, 240usize), ("inicio", 240, 480), ("recientes", 480, 720)] {
+        let dark = (1464..1560)
+            .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+            .filter(|(x, y)| {
+                let p = px(*x, *y);
+                (p >> 16) & 0xff < 60 && (p >> 8) & 0xff < 60 && p & 0xff < 60
+            })
+            .count();
+        assert!(dark > 80, "icono negro de {name}: solo {dark} píxeles oscuros");
+    }
+
+    // Recents panel geometry: rows above the bar, dim area closes.
+    let items = vec![
+        RecentItem { label: "Calculator".into(), detail: "com.android.calculator2".into(), icon: None, foreground: true },
+        RecentItem { label: "Music".into(), detail: "com.android.music".into(), icon: None, foreground: false },
+    ];
+    let panel_top = 1560 - 96 - android2_vm::gui::recents_panel_h(2, 1560);
+    assert_eq!(recents_hit(360, panel_top + 88 + 10, 720, 1560, 2), Some(RecentsHit::Row(0)));
+    assert_eq!(recents_hit(360, panel_top + 88 + 128 + 10, 720, 1560, 2), Some(RecentsHit::Row(1)));
+    assert_eq!(recents_hit(360, 200, 720, 1560, 2), Some(RecentsHit::Close));
+    assert_eq!(recents_hit(600, 1512, 720, 1560, 2), None, "la barra manda sobre el panel");
+    let mut root2 = ViewNode::new("Landroid/widget/LinearLayout;");
+    root2.layout_width = MATCH_PARENT;
+    root2.layout_height = MATCH_PARENT;
+    let fb2 = render_system_full(
+        &mut root2, 720, 1560, "", None, true, &[], false,
+        &StatusBarState::default(), true, Some(&items),
+    );
+    assert_eq!(fb2.pixels[1550 * 720 + 10], 0xffff_ffff, "barra visible con recientes abierto");
+
+    // VM clicks on the bar: recents toggles, back closes it,
+    // home/back at the root are honest no-ops.
+    let mut vm = android2_vm::Vm::empty();
+    vm.set_display(720, 1560, 2.0);
+    vm.set_status_bar(true);
+    vm.set_nav_bar(true);
+    assert!(vm.recent_items().is_empty());
+    let what = vm.click_at(600, 1512).unwrap().unwrap();
+    assert!(what.contains("recientes"), "{what}");
+    assert!(vm.recents_open());
+    let what = vm.click_at(120, 1512).unwrap().unwrap();
+    assert!(what.contains("recientes cerrado"), "{what}");
+    assert!(!vm.recents_open());
+    let what = vm.click_at(360, 1512).unwrap().unwrap();
+    assert!(what.contains("home"), "{what}");
+    set_density(1.0);
+}
