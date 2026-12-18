@@ -139,12 +139,13 @@ comunidad para M115F, verificando hash y origen.
    - TWRP: Install > Install Image >
      `vbmeta-disabled-signed-m115f.img` > partición **vbmeta**, solo
      si TWRP la expone en la lista. Si no aparece, vía Odin.
-3. En TWRP: Install > `galaxy-m11-android2rust-twrp-v7.zip`
-   (el v7, no el v1-v6). **Sin wipe cache**: el sistema vive en
+3. En TWRP: Install > `galaxy-m11-android2rust-twrp-v8.zip`
+   (el v8, no el v1-v7). **Sin wipe cache**: el sistema vive en
    /cache o en la SD externa, un wipe cache se lo cargaría.
 4. Reiniciar y pulsar Power en el aviso de bootloader.
-   Esperado: vibra 1 vez (init vivo), vibra 2 (framebuffer
-   abierto), 6 s de colores, vibra 3 (Launcher) y escritorio
+   Esperado: vibra 3 veces nada más arrancar (primera señal del
+   init v8), luego 1, 2 (framebuffer abierto), 6 s de colores,
+   3 (Launcher) y escritorio
    Froyo con barra blanca, tacto funcionando.
 5. Si se salta el vbmeta: el bootloader rechaza el boot
    parcheado y no arranca el sistema (error de verificación /
@@ -280,3 +281,70 @@ hardware. Zip v7 (16632647 bytes) sha256
 `eafacb00ba265141f53bf860cc8627aa5b01a38c1fbb724953aa91aae30e414e`,
 init sha256
 `2713eb31fb0c393fa83e3483faa7ca911ae10827f55641163d1e12d9e047678e`.
+
+## El v7 instaló sin error pero el init nunca corrió, y v8 (2026-12-18)
+
+Raúl flasheó el v7 sin error (tras liberar la SD de copias de
+boot de 67 MB acumuladas), reinició y se quedó en el logo
+normal, sin stage.txt ni log en cache ni SD. Es decir: el init
+nunca corrió o no pudo escribir nada. El ELF es aarch64 musl
+estático correcto y el ramdisk newc gzip con init 0755 en raíz
+se verificó en el instalador, así que el fallo está antes de
+ejecutar /init o en su primer instante.
+
+Causa probable principal: system-as-root legacy. El M11 salió
+con Android 10; en esos dispositivos el kernel recibe
+`skip_initramfs` y **ignora el ramdisk del boot**, montando
+system como raíz. Nuestro /init nunca se ejecuta y el Android
+stock (vbmeta desactivado vacío, data formateada por Raúl)
+se cuelga en el logo. Es el caso que Magisk resuelve con
+hexpatch del kernel `skip_initramfs -> want_initramfs`, más
+parches Samsung defex/PROCA/RKP que pueden bloquear un init
+no firmado. Agravantes en v4-v7: ramdisk construido desde
+cero (sin fstab/prop.default stock), id SHA-1 de cabecera sin
+actualizar y primera vibración tras montar almacenamiento
+(espera de hasta 10 s a cache), así que ni la señal de vida
+separaba «no corre» de «corre y se bloquea».
+
+El v8 ataca todo eso:
+
+- Helper nuevo `tools/galaxy-m11/bootpatch.rs` (Rust std,
+  aarch64 musl estático en el zip): diagnóstico de cabecera,
+  cmdline, formatos y presencia de skip_initramfs/defex/
+  PROCA/RKP en kernel/dtb; hexpatch estilo Magisk en kernel
+  crudo, dtb, recovery_dtbo y cmdline/extra_cmdline;
+  `androidboot.selinux=permissive` añadido a la cmdline;
+  repack completo desplazando secciones, actualizando
+  kernel_size/ramdisk_size/recovery_dtbo_offset y el id
+  SHA-1 como mkbootimg, trailer SEANDROIDENFORCE conservado.
+- Si el kernel es gzip y skip_initramfs no se ve en crudo, el
+  instalador lo descomprime, parchea y recomprime; si gzip
+  avisa (datos tras el stream), no recomprime y lo deja crudo.
+- Ramdisk sobre el stock completo si se encuentra (boot
+  actual o copia más antigua de la SD, gzip/lz4/cpio según
+  herramienta en TWRP), sustituyendo solo /init y conservando
+  el original como /init.stock; si no, desde cero con puntos
+  de montaje proc/sys/dev/cache/external_sd/android2rust/tmp.
+- Diagnóstico en `/external_sd/android2rust-diag-v8.txt`
+  (cmdline, formatos, parches aplicados, base del ramdisk).
+- Instalador poda las copias de boot con fecha conservando la
+  más antigua (stock): la SD se llenó con copias de 67 MB.
+- Init: primera señal inconfundible antes de hilos y de
+  montar almacenamiento: monta proc/sys/dev y vibra 3 veces.
+  Si vibra, el init corre; si no, sigue sin ejecutarse y el
+  diag de la SD dice si skip_initramfs estaba y se parcheó.
+
+Probado en seco: bootpatch x86_64 sobre boot v2 sintético de
+tamaños M11 con skip_initramfs en kernel/dtb/cmdline y
+patrones defex/PROCA (parcheados, id SHA-1 verificado contra
+hashlib, trailer y offsets correctos); kernel gzip sintético
+descomprimido/parcheado/recomprimido; init y bootpatch
+aarch64 musl estáticos compilados; sintaxis del instalador.
+Sin cpio en esta máquina no se simuló el cpio del instalador
+(en TWRP funcionó en v7). Sin probar en hardware. Zip v8
+(17935886 bytes) sha256
+`23df126952995dc9d0ca27b9341bbfc996f525b90866602d3e94bc794bddd4bc`,
+init sha256
+`da80d4babeae22ce69e13ede0b628dfd13d29b61bf277e4cc5263391d7cd4b4a`,
+bootpatch sha256
+`982cf306f0ffb2f241d1f4faaacb9002e43b8a0d324656a43e0933efcce33deb`.

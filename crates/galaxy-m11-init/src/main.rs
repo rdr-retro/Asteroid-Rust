@@ -371,6 +371,9 @@ fn cstr(s: &str) -> CString {
 }
 
 fn mount(source: &str, target: &str, fstype: &str) -> bool {
+    if is_mounted(target) {
+        return true;
+    }
     let _ = std::fs::create_dir_all(target);
     let rc = unsafe {
         libc::mount(
@@ -537,7 +540,7 @@ fn early_mounts() {
             }
         }
         None => {
-            log("sistema no encontrado ni en cache ni en SD externa: ¿zip v7 instalado?");
+            log("sistema no encontrado ni en cache ni en SD externa: ¿zip v8 instalado?");
             // Aunque no haya sistema, montar cache/SD solo para
             // que el log persistente quede en algún sitio legible
             // desde TWRP.
@@ -1209,14 +1212,14 @@ fn reap_zombies() {
 fn console_banner() {
     for path in ["/dev/tty0", "/dev/console"] {
         if let Ok(mut f) = OpenOptions::new().write(true).open(path) {
-            let _ = f.write_all(b"\nandroid2-rust init v7 Galaxy M11\n");
+            let _ = f.write_all(b"\nandroid2-rust init v8 Galaxy M11\n");
             log(&format!("banner escrito en {path}"));
         }
     }
 }
 
 fn run() {
-    log("android2-rust init v7 para Galaxy M11 SM-M115F (PID 1 vivo)");
+    log("android2-rust init v8 para Galaxy M11 SM-M115F (PID 1 vivo)");
     early_mounts();
     marker("01-init-vivo-almacenamiento-montado");
     set_led(true);
@@ -1357,7 +1360,25 @@ fn run() {
     }
 }
 
+/// Primera señal inconfundible (v8): antes de crear hilos y antes
+/// de esperar/montar almacenamiento. Con v4-v7 no hubo log ni
+/// stage.txt ni vibración: o el init nunca corrió (skip_initramfs
+/// de system-as-root legacy, que el instalador v8 parchea en el
+/// kernel) o se bloqueó antes de la primera vibración, que iba
+/// tras early_mounts con su espera de hasta 10 s a cache. Ahora
+/// lo primero es montar proc/sys/dev y vibrar 3 veces: si vibra,
+/// el init corre y el fallo está después.
+fn first_signal() {
+    mount("proc", "/proc", "proc");
+    mount("sysfs", "/sys", "sysfs");
+    mount("devtmpfs", "/dev", "devtmpfs");
+    log("android2-rust init v8: PRIMERA SEÑAL, PID 1 vivo, vibrando 3 veces");
+    set_led(true);
+    vibrate_pattern(3);
+}
+
 fn main() {
+    first_signal();
     std::panic::set_hook(Box::new(|info| {
         log(&format!("PANIC hook: {info}"));
     }));

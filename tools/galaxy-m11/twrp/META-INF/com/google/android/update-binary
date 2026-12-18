@@ -19,6 +19,16 @@
 #    así que repack-boot.sh reconstruye la imagen boot v0/v1/v2
 #    completa desplazando second/recovery_dtbo/dtb y verificando
 #    que cabe en la partición. Si no cabe, aborta sin escribir.
+# v8: con v4-v7 no hubo log ni stage.txt ni vibración y el
+# teléfono se quedó en el logo: el init nunca corrió. Causa
+# probable: system-as-root legacy (M11 salió con Android 10):
+# skip_initramfs hace que el kernel ignore el ramdisk del boot y
+# monte system como raíz. El helper bootpatch (Rust estático en
+# el zip) parchea skip_initramfs->want_initramfs en kernel, dtb
+# y cmdline (como Magisk), más defex/PROCA/RKP de Samsung,
+# actualiza el id SHA-1 y deja diagnóstico en la SD. El ramdisk
+# se construye sobre el stock completo si se encuentra (boot
+# actual o copia más antigua de la SD), sustituyendo solo /init.
 # Restaurar: flashear la copia con restore-boot.sh o desde TWRP
 # Install > Install Image > boot.
 OUTFD=$2
@@ -26,7 +36,7 @@ ZIP=$3
 ui() { echo "ui_print $1" > /proc/self/fd/$OUTFD; echo "ui_print" > /proc/self/fd/$OUTFD; }
 fail() { ui "ERROR: $1"; exit 1; }
 
-ui "android2-rust para Galaxy M11 SM-M115F (v7, SIN wipe cache)"
+ui "android2-rust para Galaxy M11 SM-M115F (v8, SIN wipe cache)"
 BOOT=/dev/block/by-name/boot
 [ -e "$BOOT" ] || BOOT=/dev/block/bootdevice/by-name/boot
 [ -e "$BOOT" ] || fail "no encuentro la partición boot"
@@ -44,6 +54,21 @@ for d in /external_sd /sdcard; do
   if grep -q " $d " /proc/mounts; then BACKUP_DIR=$d; break; fi
 done
 [ -n "$BACKUP_DIR" ] || fail "ni /sdcard ni /external_sd están montados: sin copia segura no sigo. Monta la SD en TWRP (Mount) y reintenta"
+
+# Podar copias viejas: cada intento guardaba 67 MB y la SD se
+# llenó (v7 abortó por eso en el M11 de Raúl). Se conserva la
+# copia con fecha MÁS ANTIGUA (la stock, la que vale para
+# restaurar y para rescatar el ramdisk original) y se borran
+# las demás con fecha.
+ls $BACKUP_DIR/android2rust-backup-boot-2*.img >/dev/null 2>&1 && {
+  OLDEST=$(ls $BACKUP_DIR/android2rust-backup-boot-2*.img | sort | head -n 1)
+  for old in $BACKUP_DIR/android2rust-backup-boot-2*.img; do
+    if [ "$old" != "$OLDEST" ]; then
+      rm -f "$old" && ui "copia vieja borrada: $(basename $old)"
+    fi
+  done
+  ui "copia stock conservada: $(basename $OLDEST)"
+}
 
 # --- 1) Copia previa obligatoria ---
 STAMP=$(date +%Y%m%d-%H%M%S)
@@ -109,99 +134,124 @@ INIT_MAGIC=$(od -An -tx1 -N4 "$SYSROOT/android2rust-init" | tr -d ' ')
 [ "$INIT_MAGIC" = "7f454c46" ] || fail "android2rust-init no es ELF (magic $INIT_MAGIC), boot NO tocado"
 INIT_SIZE=$(stat -c %s "$SYSROOT/android2rust-init")
 ui "init ELF aarch64 estático: $INIT_SIZE bytes"
-echo "v7 instalado $STAMP en $SYSROOT init=$INIT_SIZE" > "$SYSROOT/install-v7.txt"
+echo "v8 instalado $STAMP en $SYSROOT init=$INIT_SIZE" > "$SYSROOT/install-v8.txt"
 sync
 
-# --- 3) Parche del ramdisk (sin tocar kernel) ---
-ui "Parcheando ramdisk del boot (kernel intacto)"
+# --- 3) Parche boot v8: kernel + ramdisk (bootpatch) ---
+ui "Parcheando boot v8 (skip_initramfs, Samsung, ramdisk)"
+cd /tmp/a2r && unzip -o "$ZIP" 'bootpatch' >/dev/null || fail "zip sin bootpatch, boot NO tocado"
+chmod 755 /tmp/a2r/bootpatch
 dd if=$BOOT of=/tmp/a2r/boot.img bs=4096 || fail "lectura boot falló"
 MAGIC=$(dd if=/tmp/a2r/boot.img bs=8 count=1 2>/dev/null)
 [ "$MAGIC" = "ANDROID!" ] || fail "boot.img sin cabecera ANDROID! ($MAGIC), aborto sin escribir"
-u32() { od -An -tu4 -j $1 -N 4 /tmp/a2r/boot.img | tr -d ' '; }
-KERNEL_SIZE=$(u32 8)
-RAMDISK_SIZE=$(u32 16)
-PAGE=$(u32 36)
-HEADER_VER=$(u32 40)
-ui "cabecera boot v$HEADER_VER"
-[ "$HEADER_VER" -le 2 ] || fail "cabecera boot v$HEADER_VER no soportada por este instalador, aborto sin escribir"
-[ "$PAGE" -gt 0 ] || PAGE=2048
-align() { echo $(( ($1 + PAGE - 1) / PAGE * PAGE )); }
-RAMDISK_OFF=$(( PAGE + $(align $KERNEL_SIZE) ))
-ui "kernel=$KERNEL_SIZE ramdisk=$RAMDISK_SIZE page=$PAGE off=$RAMDISK_OFF"
-dd if=/tmp/a2r/boot.img of=/tmp/a2r/ramdisk.gz bs=1 skip=$RAMDISK_OFF count=$RAMDISK_SIZE 2>/dev/null
-RD_MAGIC=$(od -An -tx1 -N2 /tmp/a2r/ramdisk.gz | tr -d ' ')
-# Extracción OPCIONAL del ramdisk actual, solo para detectar si
-# ya es nuestro (marcador android2rust-version de v3/v4/v5) y
-# conservar el /init stock si sale. Que falle NO aborta: el v5
-# abortó así sobre el boot ya parcheado v4 («ramdisk no es
-# cpio.gz») y el ramdisk nuevo se construye desde cero, porque
-# android2rust-init no usa ningún archivo del ramdisk stock
-# (ni fstab, ni prop.default, ni init.stock: monta y busca el
-# sistema en cache/SD por su cuenta). Así v6 es idempotente:
-# vale sobre stock, sobre v4/v5 y sobre sí mismo.
-mkdir -p /tmp/a2r/rd-old
-YA_PARCHEADO=""
-INIT_STOCK=""
-if [ "$RD_MAGIC" = "1f8b" ] && \
-   (cd /tmp/a2r/rd-old && gzip -dc /tmp/a2r/ramdisk.gz 2>/dev/null | cpio -idm 2>/dev/null); then
-  if [ -e /tmp/a2r/rd-old/android2rust-version ]; then
-    YA_PARCHEADO=$(cat /tmp/a2r/rd-old/android2rust-version 2>/dev/null)
-    ui "boot ya parcheado por android2-rust ($YA_PARCHEADO): ramdisk desde cero"
-    # Si aquel ramdisk conservó el init stock, se arrastra.
-    [ -e /tmp/a2r/rd-old/init.stock ] && INIT_STOCK=/tmp/a2r/rd-old/init.stock
-  elif [ -e /tmp/a2r/rd-old/init ]; then
-    ui "boot stock: conservo su /init como /init.stock"
-    INIT_STOCK=/tmp/a2r/rd-old/init
-  fi
+# Diagnóstico a la SD: si v8 tampoco arranca, este archivo dice
+# cmdline, formatos y si skip_initramfs estaba en kernel/dtb.
+DIAG=$BACKUP_DIR/android2rust-diag-v8.txt
+{
+  echo "=== boot actual $STAMP ==="
+  /tmp/a2r/bootpatch diag /tmp/a2r/boot.img
+  echo "=== particiones ==="
+  ls /dev/block/by-name/ 2>/dev/null
+  cat /proc/cmdline 2>/dev/null
+} > $DIAG 2>&1
+while IFS= read -r line; do ui "$line"; done < $DIAG
+ui "diagnóstico guardado en $DIAG"
+
+# Ramdisk base: el stock COMPLETO si se encuentra, sustituyendo
+# solo /init. Fuentes, en orden: boot actual si es stock, y la
+# copia más antigua de la SD (la stock de antes de parchear).
+# Si ninguno extrae, ramdisk desde cero como v6/v7.
+extract_ramdisk() {
+  # $1=boot.img $2=directorio destino; devuelve 0 si es stock
+  rm -rf "$2" && mkdir -p "$2"
+  /tmp/a2r/bootpatch extract "$1" ramdisk /tmp/a2r/rd-extract.bin >/dev/null 2>&1 || return 1
+  RD_MAGIC=$(od -An -tx1 -N4 /tmp/a2r/rd-extract.bin | tr -d ' ')
+  case "$RD_MAGIC" in
+    1f8b*) gzip -dc /tmp/a2r/rd-extract.bin 2>/dev/null | (cd "$2" && cpio -idm 2>/dev/null) ;;
+    02214c18|04224d18)
+      # Ramdisk LZ4: solo si TWRP trae herramienta.
+      if command -v unlz4 >/dev/null 2>&1; then
+        unlz4 -c /tmp/a2r/rd-extract.bin 2>/dev/null | (cd "$2" && cpio -idm 2>/dev/null)
+      elif command -v lz4 >/dev/null 2>&1; then
+        lz4 -dc /tmp/a2r/rd-extract.bin 2>/dev/null | (cd "$2" && cpio -idm 2>/dev/null)
+      else
+        ui "ramdisk stock LZ4 sin unlz4 en TWRP: no puedo conservarlo"
+        return 1
+      fi ;;
+    30373037) (cd "$2" && cpio -idm < /tmp/a2r/rd-extract.bin 2>/dev/null) ;;
+    *) ui "ramdisk formato desconocido magic=$RD_MAGIC"; return 1 ;;
+  esac
+  [ -e "$2/init" ] || return 1
+  [ -e "$2/android2rust-version" ] && return 1
+  return 0
+}
+mkdir -p /tmp/a2r/rd
+BASE="desde-cero"
+if extract_ramdisk /tmp/a2r/boot.img /tmp/a2r/rd; then
+  BASE="stock-del-boot-actual"
+  ui "ramdisk stock del boot actual: conservo todo, sustituyo /init"
 else
-  ui "ramdisk actual no extraíble (magic $RD_MAGIC): no importa, ramdisk desde cero"
+  for cand in $(ls $BACKUP_DIR/android2rust-backup-boot-2*.img $BACKUP_DIR/android2rust-backup-boot.img 2>/dev/null | sort); do
+    ui "probando ramdisk stock de $(basename $cand)"
+    if extract_ramdisk "$cand" /tmp/a2r/rd; then
+      BASE="stock-de-$(basename $cand)"
+      ui "ramdisk stock rescatado de $(basename $cand): conservo todo, sustituyo /init"
+      break
+    fi
+  done
 fi
-mkdir -p /tmp/a2r/rd && cd /tmp/a2r/rd
+if [ "$BASE" = "desde-cero" ]; then
+  ui "sin ramdisk stock extraíble: ramdisk desde cero"
+  rm -rf /tmp/a2r/rd && mkdir -p /tmp/a2r/rd
+fi
+echo "ramdisk_base=$BASE" >> $DIAG
+ls /tmp/a2r/rd >> $DIAG 2>&1
+cd /tmp/a2r/rd
+[ -e init ] && cp init init.stock && chmod 755 init.stock
+rm -f init
 cp "$SYSROOT/android2rust-init" init || fail "no pude copiar el init al ramdisk, boot NO tocado"
 chmod 755 init
-echo v7 > android2rust-version
-if [ -n "$INIT_STOCK" ]; then
-  cp "$INIT_STOCK" init.stock 2>/dev/null && chmod 755 init.stock 2>/dev/null
-fi
-# Nodos mínimos de consola: el kernel abre /dev/console para el
-# init; si el ramdisk no lo trae y devtmpfs no se automonta, el
-# init corre sin stdio. Se crean si TWRP deja mknod (root).
-mkdir -p dev
-mknod dev/console c 5 1 2>/dev/null && chmod 620 dev/console 2>/dev/null
-mknod dev/null c 1 3 2>/dev/null && chmod 666 dev/null 2>/dev/null
-mknod dev/kmsg c 1 11 2>/dev/null && chmod 620 dev/kmsg 2>/dev/null
-# Lista explícita, entradas SIN ./ (v7): el initramfs del kernel
-# las desempaqueta tal cual en la raíz. Sin symlinks del ramdisk
-# viejo que hagan fallar cpio al crear o al extraer.
-{
-  echo init
-  echo android2rust-version
-  [ -e init.stock ] && echo init.stock
-  if [ -e dev/console ]; then
-    echo dev
-    echo dev/console
-    [ -e dev/null ] && echo dev/null
-    [ -e dev/kmsg ] && echo dev/kmsg
-  fi
-} | cpio -o -H newc 2>/dev/null | gzip -9 > /tmp/a2r/ramdisk-new.gz
-# Verificar el ramdisk generado antes de tocar el boot: tiene
-# que descomprimir y listar init en la raíz.
+echo v8 > android2rust-version
+# Puntos de montaje y nodos mínimos, por si el ramdisk stock no
+# los trae o es desde cero.
+mkdir -p proc sys dev cache external_sd android2rust tmp sdcard dev/pts
+mknod dev/console c 5 1 2>/dev/null; chmod 620 dev/console 2>/dev/null
+mknod dev/null c 1 3 2>/dev/null; chmod 666 dev/null 2>/dev/null
+mknod dev/kmsg c 1 11 2>/dev/null; chmod 620 dev/kmsg 2>/dev/null
+find . | cpio -o -H newc 2>/dev/null | gzip -9 > /tmp/a2r/ramdisk-new.gz
 RD_LIST=$(gzip -dc /tmp/a2r/ramdisk-new.gz 2>/dev/null | cpio -t 2>/dev/null)
-echo "$RD_LIST" | grep -qx 'init' || fail "ramdisk nuevo sin init en raíz, boot NO tocado"
-echo "$RD_LIST" | grep -qx 'android2rust-version' || fail "ramdisk nuevo sin marcador, boot NO tocado"
-ui "ramdisk v7 verificado: $(echo "$RD_LIST" | tr '\n' ' ')"
-NEW_SIZE=$(stat -c %s /tmp/a2r/ramdisk-new.gz)
-ui "ramdisk nuevo=$NEW_SIZE original=$RAMDISK_SIZE"
-# Reconstruir la imagen completa con el ramdisk mayor (v4):
-# desplaza second/recovery_dtbo/dtb, actualiza ramdisk_size y
-# recovery_dtbo_offset, verifica que cabe en la partición
-# (BACKUP_SIZE = tamaño de la partición boot leída entera).
-cd /tmp/a2r && unzip -o "$ZIP" 'repack-boot.sh' >/dev/null || fail "zip sin repack-boot.sh, boot NO tocado"
-if ! sh /tmp/a2r/repack-boot.sh /tmp/a2r/boot.img /tmp/a2r/ramdisk-new.gz /tmp/a2r/boot-new.img "$BACKUP_SIZE" > /tmp/a2r/repack.log 2>&1; then
-  while IFS= read -r line; do ui "$line"; done < /tmp/a2r/repack.log
-  fail "repack del boot falló; boot NO tocado. Sistema quedó en $SYSROOT."
+echo "$RD_LIST" | grep -qx 'init' || echo "$RD_LIST" | grep -qx './init' || fail "ramdisk nuevo sin init en raíz, boot NO tocado"
+ui "ramdisk v8 ($BASE) verificado: $(stat -c %s /tmp/a2r/ramdisk-new.gz) bytes"
+
+# Kernel comprimido: si es gzip y skip_initramfs no se ve en
+# crudo, descomprimir, parchear y recomprimir. Si la
+# descompresión avisa (datos tras el stream gzip, p. ej. dtb
+# pegado), NO se recomprime: se deja el kernel crudo y solo se
+# parchean dtb/cmdline.
+KERNEL_ARG=""
+/tmp/a2r/bootpatch extract /tmp/a2r/boot.img kernel /tmp/a2r/kernel.bin >/dev/null 2>&1
+K_MAGIC=$(od -An -tx1 -N2 /tmp/a2r/kernel.bin | tr -d ' ')
+if [ "$K_MAGIC" = "1f8b" ] && ! grep -aq 'skip_initramfs' /tmp/a2r/kernel.bin; then
+  ui "kernel gzip sin skip_initramfs visible: descomprimo para parchear"
+  if gzip -dc /tmp/a2r/kernel.bin > /tmp/a2r/kernel.Image 2>/tmp/a2r/gzip-kernel.log; then
+    /tmp/a2r/bootpatch hexpatch-file /tmp/a2r/kernel.Image > /tmp/a2r/kernel-patch.log 2>&1
+    while IFS= read -r line; do ui "$line"; done < /tmp/a2r/kernel-patch.log
+    cat /tmp/a2r/kernel-patch.log >> $DIAG
+    gzip -9 -c /tmp/a2r/kernel.Image > /tmp/a2r/kernel-new.gz
+    KERNEL_ARG=/tmp/a2r/kernel-new.gz
+    ui "kernel recomprimido: $(stat -c %s $KERNEL_ARG) bytes"
+  else
+    ui "gzip del kernel avisó/falló: no recomprimo, kernel crudo"
+    cat /tmp/a2r/gzip-kernel.log >> $DIAG
+  fi
 fi
-while IFS= read -r line; do ui "$line"; done < /tmp/a2r/repack.log
+if ! /tmp/a2r/bootpatch patch /tmp/a2r/boot.img /tmp/a2r/ramdisk-new.gz /tmp/a2r/boot-new.img "$BACKUP_SIZE" $KERNEL_ARG > /tmp/a2r/patch.log 2>&1; then
+  while IFS= read -r line; do ui "$line"; done < /tmp/a2r/patch.log
+  cat /tmp/a2r/patch.log >> $DIAG
+  fail "parcheo del boot falló; boot NO tocado. Sistema quedó en $SYSROOT."
+fi
+while IFS= read -r line; do ui "$line"; done < /tmp/a2r/patch.log
+cat /tmp/a2r/patch.log >> $DIAG
 NEW_BOOT_SIZE=$(stat -c %s /tmp/a2r/boot-new.img)
 [ "$NEW_BOOT_SIZE" -le "$BACKUP_SIZE" ] || fail "boot nuevo ($NEW_BOOT_SIZE) mayor que la partición ($BACKUP_SIZE); boot NO tocado"
 ui "Escribiendo boot parcheado"
@@ -251,16 +301,16 @@ else
   fail "verificación del boot falló de verdad; boot restaurado desde $BACKUP"
 fi
 {
-  echo "android2-rust v7 instalado $STAMP"
+  echo "android2-rust v8 instalado $STAMP"
   echo "sistema en $SYSROOT"
   echo "boot nuevo $NEW_BOOT_SIZE bytes verificado $VERIFIED"
   echo "sha256 $HASH_NEW"
   echo "copia previa $BACKUP"
-} > "$BACKUP_DIR/android2rust-install-v7.log" 2>/dev/null
-cp "$BACKUP_DIR/android2rust-install-v7.log" "$SYSROOT/install-v7.log" 2>/dev/null
+} > "$BACKUP_DIR/android2rust-install-v8.log" 2>/dev/null
+cp "$BACKUP_DIR/android2rust-install-v8.log" "$SYSROOT/install-v8.log" 2>/dev/null
 sync
-ui "Hecho v7. Reinicia y pulsa Power en el aviso."
-ui "Esperado: vibra 1 vez, luego 2, 6 s de colores, vibra 3 y Froyo."
+ui "Hecho v8. Reinicia y pulsa Power en el aviso."
+ui "Esperado: vibra 3 veces (init vivo), luego 1, 2, 6 s de colores, 3 y Froyo."
 ui "Log: /cache/android2rust/init.log y $BACKUP_DIR/android2rust-init.log"
 ui "Etapas: /cache/android2rust/stage.txt y $BACKUP_DIR/android2rust-stage.txt"
 ui "Si no arranca: TWRP > Install Image > $BACKUP en boot."
