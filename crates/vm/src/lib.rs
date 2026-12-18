@@ -1614,6 +1614,43 @@ impl Vm {
             }
             set_focus(root, self.focused_view);
         }
+        // Preference row click: open its declared intent.
+        fn tag_of(node: &gui::ViewNode, handle: u32) -> Option<String> {
+            if node.handle == handle { return Some(node.tag.clone()); }
+            node.children.iter().find_map(|c| tag_of(c, handle))
+        }
+        let pref_tag = self.content_view.as_ref()
+            .and_then(|r| tag_of(r, hit.view))
+            .unwrap_or_default();
+        if let Some(spec) = pref_tag.strip_prefix("pref-intent:") {
+            let parts: Vec<&str> = spec.split('|').collect();
+            let (action, pkg, cls) = (parts.first().copied().unwrap_or(""), parts.get(1).copied().unwrap_or(""), parts.get(2).copied().unwrap_or(""));
+            let intent = self.alloc_object("Landroid/content/Intent;")?;
+            if !action.is_empty() {
+                let h = self.alloc_string(action);
+                self.set_obj_field(intent, "Landroid/content/Intent;", "mAction", "Ljava/lang/String;", h);
+            }
+            if !pkg.is_empty() {
+                let h = self.alloc_string(pkg);
+                self.set_obj_field(intent, "Landroid/content/Intent;", "mPackage", "Ljava/lang/String;", h);
+            }
+            if !cls.is_empty() {
+                let desc = format!("L{};", cls.replace('.', "/"));
+                let h = self.alloc_string(&desc);
+                self.set_obj_field(intent, "Landroid/content/Intent;", "mComponent", "Ljava/lang/String;", h);
+            }
+            let activity = self.activity_stack.last().map(|r| r.handle).unwrap_or(hit.view);
+            match self.start_activity_intent(intent, activity) {
+                Ok(desc) => {
+                    self.log_framework(format!("click en preferencia -> startActivity {desc}"));
+                    return Ok(Some(format!("preferencia -> {desc}")));
+                }
+                Err(e) => {
+                    self.log_framework(format!("click en preferencia sin resolver: {e:?}"));
+                    return Ok(Some("preferencia sin resolver".into()));
+                }
+            }
+        }
         if hit.on_click_listener != 0 {
             self.call_instance(
                 hit.on_click_listener,

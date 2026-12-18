@@ -2286,6 +2286,41 @@ impl Vm {
                 native_method("toArray", "([Ljava/lang/Object;)[Ljava/lang/Object;", NativeFn::CollectionToArray),
             ],
         });
+        self.classes.insert("Ljava/util/concurrent/ConcurrentHashMap;".into(), ClassInfo {
+            descriptor: "Ljava/util/concurrent/ConcurrentHashMap;".into(),
+            superclass: Some("Ljava/util/HashMap;".into()),
+            static_fields: Vec::new(), instance_fields: Vec::new(),
+            methods: vec![
+                native_method("<init>", "()V", NativeFn::HashMapInit),
+                native_method("<init>", "(I)V", NativeFn::HashMapInit),
+                native_method("<init>", "(IF)V", NativeFn::HashMapInit),
+                native_method("<init>", "(IFI)V", NativeFn::HashMapInit),
+                native_method("<init>", "(Ljava/util/Map;)V", NativeFn::HashMapInit),
+                native_method("putIfAbsent", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", NativeFn::HashMapPut),
+                native_method("replace", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", NativeFn::HashMapPut),
+                native_method("remove", "(Ljava/lang/Object;Ljava/lang/Object;)Z", NativeFn::HashMapRemoveObject),
+            ],
+        });
+        self.classes.insert("Ljava/util/concurrent/CopyOnWriteArrayList;".into(), ClassInfo {
+            descriptor: "Ljava/util/concurrent/CopyOnWriteArrayList;".into(),
+            superclass: Some("Ljava/util/ArrayList;".into()),
+            static_fields: Vec::new(), instance_fields: Vec::new(),
+            methods: vec![
+                native_method("<init>", "()V", NativeFn::ArrayListInit),
+                native_method("<init>", "(Ljava/util/Collection;)V", NativeFn::ArrayListInit),
+                native_method("<init>", "([Ljava/lang/Object;)V", NativeFn::ArrayListInit),
+                native_method("addIfAbsent", "(Ljava/lang/Object;)Z", NativeFn::ArrayListAdd),
+            ],
+        });
+        self.classes.insert("Ljava/util/concurrent/CopyOnWriteArraySet;".into(), ClassInfo {
+            descriptor: "Ljava/util/concurrent/CopyOnWriteArraySet;".into(),
+            superclass: Some("Ljava/util/HashSet;".into()),
+            static_fields: Vec::new(), instance_fields: Vec::new(),
+            methods: vec![
+                native_method("<init>", "()V", NativeFn::ArrayListInit),
+                native_method("<init>", "(Ljava/util/Collection;)V", NativeFn::ArrayListInit),
+            ],
+        });
         self.classes.insert("Ljava/util/TreeMap;".into(), ClassInfo {
             descriptor: "Ljava/util/TreeMap;".into(),
             superclass: Some("Ljava/lang/Object;".into()),

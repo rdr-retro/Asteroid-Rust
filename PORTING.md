@@ -740,3 +740,62 @@ Hecho:
   flaky `executor_restart_service` de init en paralelo.
 - Binarios PNG excluidos del push snapshot por límite del conector,
   como las fuentes; quedan en el clon local.
+
+## 2026-12-18 — Apps básicas originales (Settings etc.)
+
+- Origen: imagen oficial Google API 10 `armeabi-v7a-10_r05.zip`
+  (sha256 b3c6188ca95bea7299b8325bd3bbd4f504fc85545befec979728f2ed169878df),
+  Android 2.3.7/API 10, `system/app/*.apk` + `.odex` desodexados con
+  baksmali/smali 2.5.2 y el bootclasspath de la propia imagen, DEX
+  reinyectado. Apache 2.0 (AOSP). Añadidas: Settings
+  (206102bd...), Browser (349d6fc1...), Gallery (91302c03...),
+  Contacts (0d2fd4d9...), Phone (b17958d5...), Mms (44cc3f34...),
+  DeskClock (fa5e8dd6...), Email (78bb1581...), Camera
+  (fa467ab7...) — sha256 de los APK originales de la imagen.
+  Calendar no viene en esa imagen. Binarios fuera del push snapshot
+  por límite del conector; quedan en el corpus local.
+- Instaladas en el Launcher (`--install`): all-apps 13 filas con
+  iconos reales (Browser, Calculator, Camera x2 —Gallery se anuncia
+  como Camera—, Clock, Contacts, Email, ES, Messaging, Music,
+  notPipe, Settings, Torch). Phone sin activity LAUNCHER.
+- Abren y dibujan primera pantalla con ciclo completo: Settings,
+  Gallery, DeskClock, Email. Settings: PreferenceActivity ahora
+  infla su XML de preferencias de verdad (15 entradas reales:
+  Wireless & networks, Call settings, Sound, Display, Location &
+  security, Applications, Accounts & sync, Privacy, Storage,
+  Language & keyboard, Voice input & output, Accessibility, Dock,
+  Date & time...), categorías como cabeceras, título/resumen
+  resueltos de resources, intent de cada fila clicable (clic en
+  Applications entra en ApplicationSettings e infla sus 8
+  preferencias; WirelessSettings infla pero su onCreate lanza
+  excepción todavía), findPreference por clave real.
+- Bloqueadas con NPE sin resolver: Browser
+  (WebStorageSizeManager.getAppCacheSizeBytes), Contacts
+  (DialtactsActivity.onCreate), Camera (Switcher.setOnSwitchListener,
+  findViewById null), Mms (MmsConfig.loadMmsSettings).
+- Superficie genérica añadida según bloqueos: PreferenceGroup/
+  Screen/Category con jerarquía real y handlers de Preference,
+  ActivityGroup/LocalActivityManager, TabHost/TabWidget (superclase
+  LinearLayout; regresión Music corregida), CookieSyncManager/
+  CookieManager sin persistencia declarada, WebSettings enums,
+  TelephonyManager.getDefault, VMRuntime setTargetHeapUtilization,
+  MediaStore Thumbnails/Files, ConcurrentHashMap/
+  CopyOnWriteArrayList/Set, Charset, Timer sin disparo retardado
+  declarado, android.text.format.DateFormat.format con tokens
+  reales, StatFs, Debug, CamcorderProfile sin cámara declarado,
+  Bluetooth/Wifi/PhoneState declarados sin hardware,
+  Intent getLong/FloatExtra, Uri.Builder completo, ContentValues
+  putNull, SharedPreferences listeners, Activity.getCurrentFocus.
+- Corpus total medido: dibujan con ciclo completo 10/16 (Launcher,
+  Music, notPipe, ES, Torch, Calculator, Settings, Gallery,
+  DeskClock, Email), bloqueadas 4 (Browser, Contacts, Camera,
+  Mms), sin LAUNCHER 2 (Easy Note, Phone). Enteras: 0/16.
+- Capturas: android2-rust-allapps-basicas.png,
+  android2-rust-settings-primera-pantalla.png,
+  android2-rust-deskclock-primera-pantalla.png,
+  android2-rust-email-primera-pantalla.png,
+  android2-rust-gallery-primera-pantalla.png en files/.
+- Tests: workspace 227/228, 144 ignorados AOSP; único fallo el
+  flaky `executor_restart_service` de init en paralelo.
+- Siguiente hito: NPE de Browser/Contacts/Camera/Mms, ES lista de
+  archivos, WirelessSettings onCreate, Calendar desde otra imagen.
