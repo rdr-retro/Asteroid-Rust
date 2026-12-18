@@ -509,7 +509,7 @@ fn basic_mounts() {
     if let Ok(cmdline) = std::fs::read_to_string("/proc/cmdline") {
         log(&format!("cmdline: {}", cmdline.trim()));
     }
-    mount("selinuxfs", "/sys/fs/selinux", "selinuxfs");
+    mount_bounded("selinuxfs", "/sys/fs/selinux", "selinuxfs", 3);
     if let Ok(enforce) = std::fs::read_to_string("/sys/fs/selinux/enforce") {
         log(&format!("selinux enforce={}", enforce.trim()));
         if enforce.trim() == "1" {
@@ -517,10 +517,26 @@ fn basic_mounts() {
         }
     }
     mount("devtmpfs", "/dev", "devtmpfs");
-    mount("devpts", "/dev/pts", "devpts");
-    mount("tmpfs", "/tmp", "tmpfs");
-    mknod("/dev/graphics/fb0", libc::S_IFCHR | 0o660, 29, 0);
-    mknod("/dev/fb0", libc::S_IFCHR | 0o660, 29, 0);
+    mount_bounded("devpts", "/dev/pts", "devpts", 3);
+    mount_bounded("tmpfs", "/tmp", "tmpfs", 3);
+    // Nodo fb0 con major:minor REAL de sysfs si el driver MDSS ya
+    // registró fb0; si no, el clásico 29,0. devtmpfs puede no
+    // poblar /dev/graphics y el ramdisk stock tampoco traerlo.
+    let (fb_maj, fb_min) = std::fs::read_to_string("/sys/class/graphics/fb0/dev")
+        .ok()
+        .and_then(|d| {
+            let (a, b) = d.trim().split_once(':')?;
+            Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+        })
+        .unwrap_or((29, 0));
+    log(&format!(
+        "fb0 sysfs: existe={} dev={fb_maj}:{fb_min} nodo_graphics={} nodo_fb0={}",
+        Path::new("/sys/class/graphics/fb0").exists(),
+        Path::new("/dev/graphics/fb0").exists(),
+        Path::new("/dev/fb0").exists()
+    ));
+    mknod("/dev/graphics/fb0", libc::S_IFCHR | 0o660, fb_maj, fb_min);
+    mknod("/dev/fb0", libc::S_IFCHR | 0o660, fb_maj, fb_min);
     for i in 0..16 {
         mknod(&format!("/dev/input/event{i}"), libc::S_IFCHR | 0o660, 13, 64 + i);
     }
@@ -814,51 +830,96 @@ impl Framebuffer {
     /// Patrón de prueba a pantalla completa ANTES del Launcher:
     /// si se ven los colores, fb+panel+backlight funcionan y el
     /// fallo está en el arranque de apps; si no, es display.
-    fn test_pattern(&mut self) {
-        let colors = [0xffff_0000u32, 0xff00_ff00, 0xff00_00ff, 0xffff_ffff];
-        for y in 0..self.height {
-            for x in 0..self.width {
-                let q = (if x >= self.width / 2 { 1 } else { 0 })
-                    + (if y >= self.height / 2 { 2 } else { 0 });
-                let border = x < 8 || y < 8 || x >= self.width - 8 || y >= self.height - 8;
-                self.put_pixel(x, y, if border { 0xffff_ff00 } else { colors[q] });
+    fn pixel_value(&self, argb: u32) -> u32 {
+        let r = (argb >> 16) & 0xff;
+        let g = (argb >> 8) & 0xff;
+        let b = argb & 0xff;
+        let alpha = if self.transp_len > 0 {
+            (0xffu32 >> (8 - self.transp_len.min(8))) << self.transp_off
+        } else { 0 };
+        (r << self.red_off) | (g << self.green_off) | (b << self.blue_off) | alpha
+    }
+
+    /// Relleno rápido por filas. El v9 pintaba 720x1560 píxeles
+    /// con write_volatile uno a uno sobre memoria write-combining
+    /// del MDSS: eso puede tardar una eternidad y parecer un
+    /// cuelgue en el logo. Ahora slice fill por fila y el commit
+    /// hace de barrera.
+    fn fill_rect(&mut self, x0: usize, y0: usize, w: usize, h: usize, argb: u32) {
+        if self.bpp != 4 {
+            for y in y0..(y0 + h).min(self.height) {
+                for x in x0..(x0 + w).min(self.width) { self.put_pixel(x, y, argb); }
+            }
+            return;
+        }
+        let v = self.pixel_value(argb);
+        let stride_px = self.stride / 4;
+        for y in y0..(y0 + h).min(self.height) {
+            let start = y * stride_px + x0.min(self.width);
+            let end = (y * stride_px + (x0 + w).min(self.width)).min(self.len / 4);
+            if start < end {
+                unsafe {
+                    let row = std::slice::from_raw_parts_mut((self.ptr as *mut u32).add(start), end - start);
+                    row.fill(v);
+                }
             }
         }
-        self.commit();
-        log("patrón de prueba pintado (rojo/verde/azul/blanco, borde amarillo)");
+    }
+
+    fn test_pattern(&mut self) {
+        let (w, h) = (self.width, self.height);
+        self.fill_rect(0, 0, w / 2, h / 2, 0xffff_0000);
+        self.fill_rect(w / 2, 0, w - w / 2, h / 2, 0xff00_ff00);
+        self.fill_rect(0, h / 2, w / 2, h - h / 2, 0xff00_00ff);
+        self.fill_rect(w / 2, h / 2, w - w / 2, h - h / 2, 0xffff_ffff);
+        self.fill_rect(0, 0, w, 8, 0xffff_ff00);
+        self.fill_rect(0, h - 8, w, 8, 0xffff_ff00);
+        self.fill_rect(0, 0, 8, h, 0xffff_ff00);
+        self.fill_rect(w - 8, 0, 8, h, 0xffff_ff00);
+        log("patrón de prueba pintado en RAM (rojo/verde/azul/blanco, borde amarillo), falta commit");
     }
 
     fn solid(&mut self, argb: u32) {
-        for y in 0..self.height {
-            for x in 0..self.width {
-                self.put_pixel(x, y, argb);
-            }
-        }
+        let (w, h) = (self.width, self.height);
+        self.fill_rect(0, 0, w, h, argb);
         self.commit();
     }
 
     fn open_path(path: &str) -> Result<Framebuffer, String> {
-        let file = OpenOptions::new().read(true).write(true).open(path).map_err(|e| e.to_string())?;
+        marker(&format!("fb-open-intentando-{path}"));
+        let file = OpenOptions::new().read(true).write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)
+            .map_err(|e| format!("open errno={:?} {e}", e.raw_os_error()))?;
+        marker("fb-open-ok");
         let fd = file.as_raw_fd();
         let mut var = FbVarScreeninfo::default();
         let mut fix = FbFixScreeninfo::default();
         unsafe {
             if libc::ioctl(fd, FBIOGET_VSCREENINFO as _, &mut var) != 0 {
-                return Err("FBIOGET_VSCREENINFO falló".into());
+                return Err(format!("FBIOGET_VSCREENINFO errno={}", *libc::__errno_location()));
             }
             if libc::ioctl(fd, FBIOGET_FSCREENINFO as _, &mut fix) != 0 {
-                return Err("FBIOGET_FSCREENINFO falló".into());
+                return Err(format!("FBIOGET_FSCREENINFO errno={}", *libc::__errno_location()));
             }
             // Despertar pantalla y fijar offset 0. FORCE para que
             // MDSS reaplique el modo aunque no cambie nada.
-            libc::ioctl(fd, FBIOBLANK as _, 0usize);
-            var.xoffset = 0;
-            var.yoffset = 0;
-            var.activate = FB_ACTIVATE_NOW | FB_ACTIVATE_FORCE;
-            if libc::ioctl(fd, FBIOPUT_VSCREENINFO as _, &mut var) != 0 {
-                log(&format!("FBIOPUT_VSCREENINFO falló (errno {})", *libc::__errno_location()));
+            // FBIOBLANK/FBIOPUT pueden bloquear esperando al panel
+            // DSI: solo si hace falta (offset != 0) y con errno al
+            // log. Si el modo ya es el del bootloader, no tocarlo:
+            // el logo Samsung ya se ve con este modo.
+            let blank_rc = libc::ioctl(fd, FBIOBLANK as _, 0usize);
+            log(&format!("FBIOBLANK unblank rc={blank_rc} errno={}", *libc::__errno_location()));
+            if var.xoffset != 0 || var.yoffset != 0 {
+                var.xoffset = 0;
+                var.yoffset = 0;
+                var.activate = FB_ACTIVATE_NOW | FB_ACTIVATE_FORCE;
+                if libc::ioctl(fd, FBIOPUT_VSCREENINFO as _, &mut var) != 0 {
+                    log(&format!("FBIOPUT_VSCREENINFO falló (errno {})", *libc::__errno_location()));
+                }
+            } else {
+                log("modo fb ya con offset 0: no hago FBIOPUT (evita cuelgue de panel)");
             }
-            libc::ioctl(fd, FBIOBLANK as _, 0usize);
         }
         let id = String::from_utf8_lossy(&fix.id).trim_matches('\0').trim().to_string();
         log(&format!(
@@ -890,8 +951,9 @@ impl Framebuffer {
             libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, fd, 0)
         };
         if ptr == libc::MAP_FAILED {
-            return Err("mmap del framebuffer falló".into());
+            return Err(format!("mmap framebuffer errno={}", unsafe { *libc::__errno_location() }));
         }
+        marker("fb-mmap-ok");
         Ok(Framebuffer {
             file,
             ptr: ptr as *mut u8,
@@ -956,10 +1018,10 @@ impl Framebuffer {
                     0
                 };
                 let v = (r << self.red_off) | (g << self.green_off) | (b << self.blue_off) | alpha;
-                (p as *mut u32).write_volatile(v);
+                (p as *mut u32).write(v);
             } else if self.bpp == 2 {
                 let v = (((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)) as u16;
-                (p as *mut u16).write_volatile(v);
+                (p as *mut u16).write(v);
             }
         }
     }
@@ -982,6 +1044,87 @@ fn sample_bilinear(pixels: &[u32], sx: f32, sy: f32) -> u32 {
         out |= (v.round() as u32) << shift;
     }
     out
+}
+
+
+/// Ejecuta `f` en un hijo fork con timeout: si open/ioctl/mmap/
+/// commit del fb se atasca (panel DSI que no responde), se mata
+/// al hijo y el init sigue vivo. El hijo deja marker/log antes
+/// de cada paso, así el último marker dice dónde se colgó.
+/// Devuelve el código de salida del hijo o None si timeout.
+fn run_bounded(name: &str, secs: u64, f: fn() -> i32) -> Option<i32> {
+    let pid = unsafe { libc::fork() };
+    if pid == 0 {
+        let code = f();
+        unsafe { libc::_exit(code) };
+    }
+    if pid < 0 {
+        log(&format!("fork para {name} falló (errno {}); ejecuto directo", unsafe { *libc::__errno_location() }));
+        return Some(f());
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(secs);
+    loop {
+        let mut status = 0;
+        let r = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+        if r == pid {
+            return Some(if libc::WIFEXITED(status) { libc::WEXITSTATUS(status) } else { -1 });
+        }
+        if std::time::Instant::now() >= deadline {
+            log(&format!("{name}: TIMEOUT {secs}s, mato al hijo y sigo"));
+            marker(&format!("ERROR-{name}-timeout"));
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+                let mut st = 0;
+                libc::waitpid(pid, &mut st, 0);
+            }
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Sonda de pantalla en hijo fork (v10): cada paso vibra distinto
+/// y deja marker con errno si falla. Códigos: 0 ok, 2 sin nodo/
+/// sysfs fb0, 3 open, 4 ioctl/mmap, 5 commit.
+/// Vibraciones: 4 nodo fb0 existe, 5 open+ioctl+mmap ok,
+/// 6 colores+commit ok, larga error.
+fn fb_probe() -> i32 {
+    // Esperar uevent del driver MDSS: sysfs fb0 hasta 5 s.
+    let mut seen = false;
+    for _ in 0..25 {
+        if Path::new("/sys/class/graphics/fb0/dev").exists() { seen = true; break; }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    log(&format!("sonda fb: sysfs fb0={seen} /proc/fb={:?}",
+        std::fs::read_to_string("/proc/fb").map(|t| t.trim().to_string())));
+    log_dir("/sys/class/graphics");
+    log_dir("/dev/graphics");
+    if !seen && !Path::new("/dev/graphics/fb0").exists() && !Path::new("/dev/fb0").exists() {
+        marker("ERROR-fb-sin-nodo-ni-sysfs");
+        vibrate(900);
+        return 2;
+    }
+    marker("fb-nodo-existe");
+    vibrate_pattern(4);
+    wake_display();
+    marker("fb-wake-display-hecho");
+    let mut fb = match Framebuffer::open() {
+        Ok(fb) => fb,
+        Err(e) => {
+            log(&format!("ERROR sonda framebuffer: {e}"));
+            marker(&format!("ERROR-fb-open-{e}"));
+            vibrate(900);
+            return 3;
+        }
+    };
+    marker("fb-open-ioctl-mmap-ok");
+    vibrate_pattern(5);
+    fb.test_pattern();
+    marker("fb-colores-en-ram-commit");
+    fb.commit();
+    marker("fb-commit-ok");
+    vibrate_pattern(6);
+    0
 }
 
 // ---- Táctil evdev ----
@@ -1282,19 +1425,56 @@ fn reap_zombies() {
 fn console_banner() {
     for path in ["/dev/tty0", "/dev/console"] {
         if let Ok(mut f) = OpenOptions::new().write(true).open(path) {
-            let _ = f.write_all(b"\nandroid2-rust init v9 Galaxy M11\n");
+            let _ = f.write_all(b"\nandroid2-rust init v10 Galaxy M11\n");
             log(&format!("banner escrito en {path}"));
         }
     }
 }
 
 fn run() {
-    log("android2-rust init v9 para Galaxy M11 SM-M115F (PID 1 vivo)");
+    log("android2-rust init v10 para Galaxy M11 SM-M115F (PID 1 vivo)");
     basic_mounts();
     set_led(true);
+    marker("00-montajes-basicos");
+    vibrate_pattern(1);
+    // v10: primero almacenamiento acotado para tener log/stage
+    // persistente ANTES de tocar pantalla (v9 se colgó entre la
+    // vibración 3 y la de pantalla sin dejar ningún txt), y la
+    // pantalla se prueba en hijo fork con timeout por paso.
+    // console_banner y watchdog open van DESPUÉS de colores:
+    // abrir /dev/tty0 o /dev/watchdog también puede bloquear.
+    let mut found_root = discover_storage();
+    if is_mounted("/cache") || is_mounted("/external_sd") {
+        marker("01-log-persistente-listo");
+        vibrate_pattern(2);
+    } else {
+        log("sin cache ni SD montadas: log solo en kmsg/ramdisk");
+        marker("01-sin-log-persistente");
+        vibrate(900);
+    }
+    diagnostics();
+    // Sonda de pantalla con reintentos: nunca logo eterno.
+    let mut fb = loop {
+        match run_bounded("sonda-fb", 20, fb_probe) {
+            Some(0) => {
+                match Framebuffer::open() {
+                    Ok(mut fb) => {
+                        fb.test_pattern();
+                        fb.commit();
+                        break fb;
+                    }
+                    Err(e) => log(&format!("sonda ok pero reapertura fb falló: {e}; reintento")),
+                }
+            }
+            Some(code) => log(&format!("sonda fb falló código {code}; ver marker/errno en log, reintento en 5 s")),
+            None => log("sonda fb colgada y matada por timeout; último marker dice el paso, reintento en 5 s"),
+        }
+        vibrate(900);
+        reap_zombies();
+        std::thread::sleep(Duration::from_secs(5));
+    };
+    marker("02-pantalla-colores-ok");
     console_banner();
-    // Watchdog alimentado por hilo independiente: aunque una
-    // etapa se atasque, el SoC no reinicia en bucle.
     let mut watchdog = open_watchdog();
     if let Some(mut wd) = watchdog.take() {
         std::thread::spawn(move || loop {
@@ -1302,42 +1482,13 @@ fn run() {
             std::thread::sleep(Duration::from_secs(2));
         });
     }
-    // Pantalla ANTES que almacenamiento: en v8 el init vibró 3
-    // veces y se quedó en el logo sin stage.txt ni log, atascado
-    // en early_mounts (mount sin timeout) antes de abrir fb0.
-    // Ahora: fb0 temprano, vibración 1 y colores; el
-    // almacenamiento se busca en un hilo con timeout global
-    // mientras se repinta el patrón y se alimenta el watchdog.
-    wake_display();
-    let mut fb = match Framebuffer::open() {
-        Ok(fb) => fb,
-        Err(e) => {
-            log(&format!("ERROR framebuffer: {e}"));
-            vibrate(900);
-            // Sin pantalla, al menos buscar almacenamiento para
-            // dejar log persistente, reintentando sin colgarse.
-            loop {
-                let _ = discover_storage();
-                marker("ERROR-sin-framebuffer");
-                diagnostics();
-                wake_display();
-                set_led(true);
-                reap_zombies();
-                std::thread::sleep(Duration::from_secs(5));
-                set_led(false);
-                std::thread::sleep(Duration::from_secs(1));
-            }
-        }
-    };
-    marker("01-framebuffer-abierto");
-    wake_display();
-    vibrate_pattern(1);
-    marker("02-patron-colores");
-    fb.test_pattern();
-
-    // Almacenamiento en hilo: timeout global de 30 s por
-    // intento; si vence, se pinta error y se reintenta. Nunca
-    // logo Samsung eterno sin pista.
+    if let Some(root) = found_root.take() {
+        // Sistema ya encontrado en la primera pasada.
+        log(&format!("sistema listo desde {root}"));
+        marker("03-sistema-encontrado");
+        vibrate_pattern(2);
+        return run_launcher(&mut fb, &mut watchdog);
+    }
     let mut attempt = 0u32;
     let found_root = loop {
         attempt += 1;
@@ -1355,6 +1506,7 @@ fn run() {
                     wake_display();
                     if tick % 2 == 0 {
                         fb.test_pattern();
+                        fb.commit();
                     } else {
                         fb.solid(0xff00_ffff);
                     }
@@ -1401,6 +1553,10 @@ fn run() {
     log(&format!("sistema listo desde {found_root}"));
     marker("03-sistema-encontrado");
     vibrate_pattern(2);
+    run_launcher(&mut fb, &mut watchdog);
+}
+
+fn run_launcher(fb: &mut Framebuffer, watchdog: &mut Option<File>) {
     diagnostics();
     // Colores sólidos breves tras encontrar sistema, antes de
     // cargar apps: separa fallo de display de fallo de apps.
@@ -1436,7 +1592,7 @@ fn run() {
     let mut none_frames: u64 = 0;
     loop {
         reap_zombies();
-        pet_watchdog(&mut watchdog);
+        pet_watchdog(watchdog);
         for (kind, x, y) in touch.poll(fb.width, fb.height) {
             let (ox, oy, scale) = view_rect;
             let sx = (x - ox) / scale;
@@ -1506,7 +1662,7 @@ fn first_signal() {
     mount("proc", "/proc", "proc");
     mount("sysfs", "/sys", "sysfs");
     mount("devtmpfs", "/dev", "devtmpfs");
-    log("android2-rust init v9: PRIMERA SEÑAL, PID 1 vivo, vibrando 3 veces");
+    log("android2-rust init v10: PRIMERA SEÑAL, PID 1 vivo, vibrando 3 veces");
     set_led(true);
     vibrate_pattern(3);
 }

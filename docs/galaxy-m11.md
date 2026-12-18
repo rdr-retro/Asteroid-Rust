@@ -139,8 +139,8 @@ comunidad para M115F, verificando hash y origen.
    - TWRP: Install > Install Image >
      `vbmeta-disabled-signed-m115f.img` > partición **vbmeta**, solo
      si TWRP la expone en la lista. Si no aparece, vía Odin.
-3. En TWRP: Install > `galaxy-m11-android2rust-twrp-v9.zip`
-   (el v9, no el v1-v8). **Sin wipe cache**: el sistema vive en
+3. En TWRP: Install > `galaxy-m11-android2rust-twrp-v10.zip`
+   (el v10, no el v1-v9). **Sin wipe cache**: el sistema vive en
    /cache o en la SD externa, un wipe cache se lo cargaría.
 4. Reiniciar y pulsar Power en el aviso de bootloader.
    Esperado: vibra 3 veces nada más arrancar (primera señal del
@@ -394,4 +394,42 @@ Probado en seco: init aarch64 musl estático compilado
 (sha256 `62f41ddf797cd7874d414868d27f2a61e87b0ecb3008ecb59abfb24f3c4c9706`),
 instalador con sintaxis verificada, zip v9 integridad OK
 (sha256 `e35b40a491f35b3d92b74440ebb018433456a4b5aa1f6927af38c4a27dec680d`).
+Sin probar en hardware.
+
+## El v9 vibró 3 y solo logo, y v10 (2026-12-18)
+
+Raúl flasheó el v9: vibró 3 veces (init vivo) y se quedó en el
+logo Samsung, sin vibración de pantalla, sin colores y sin
+error pintado. Es decir, se atasca entre la primera señal y
+abrir/pintar fb0: candidatos `basic_mounts` (selinux/devpts/
+tmpfs), `console_banner` abriendo `/dev/tty0`, abrir watchdog,
+`wake_display` escribiendo sysfs de backlight, `open` de fb0
+sin O_NONBLOCK, `FBIOBLANK`/`FBIOPUT_VSCREENINFO` esperando al
+panel DSI ft8165, mmap, pintar 720x1560 píxeles con
+write_volatile uno a uno, o el commit MDSS esperando vsync.
+
+El v10 ataca la pantalla paso a paso, sin poder colgarse:
+
+- Almacenamiento acotado primero para log/stage persistente en
+  cache/SD antes de tocar pantalla; marker con errno exacto.
+- Sonda de pantalla en hijo fork con timeout de 20 s: espera
+  uevent sysfs fb0 (5 s), nodo con major:minor real de
+  `/sys/class/graphics/fb0/dev`, open O_NONBLOCK, FBIOGET con
+  errno, sin FBIOPUT si el modo ya tiene offset 0, mmap,
+  wake/backlight y commit. Si un paso se cuelga, se mata al
+  hijo, vibración larga y reintento; el último marker dice
+  dónde.
+- Vibraciones: 3 init, 1 montajes básicos, 2 log listo,
+  4 nodo fb0 existe, 5 open+ioctl+mmap ok, 6 colores+commit
+  ok, 2 sistema encontrado, 3 Launcher, larga error en el
+  paso siguiente a la última cuenta.
+- Colores con relleno rápido por filas, sin write_volatile
+  píxel a píxel; console_banner y watchdog después de colores;
+  montajes selinux/devpts/tmpfs con timeout en hijo fork.
+
+Probado en seco: init aarch64 musl estático compilado
+(sha256 `be5ead77edcf3bf3d44b67992448b0bb0fbd604e8cf94b8804b67140ee468e92`),
+instalador con sintaxis verificada, zip v10 integridad OK
+(17951010 bytes, sha256
+`6c7c0a968f97e206f210de2aaf7d64ba879b5c4cf62ba7c66364b084df5e55a2`).
 Sin probar en hardware.
