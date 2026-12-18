@@ -404,6 +404,42 @@ pub(crate) struct SystemServices {
     /// SurfaceHolder callbacks pending surfaceCreated dispatch
     /// (after onResume, like Android): (callback, holder).
     pub surface_callbacks: Vec<(u32, u32)>,
+    /// BackupManager.dataChanged() calls, package names in call
+    /// order. No backup transport exists in the port, so the
+    /// request is recorded and declared, never restored from.
+    pub backup_data_changed: Vec<String>,
+    /// DropBoxManager entries, append-only in arrival order.
+    pub dropbox_entries: Vec<DropBoxEntryState>,
+    /// DownloadManager registry: enqueued downloads stay
+    /// STATUS_PENDING (no download engine runs them yet, and
+    /// that is declared in the framework log at enqueue time).
+    pub downloads: Vec<DownloadState>,
+    pub next_download_id: i64,
+}
+
+/// One DropBoxManager entry (addText/addData/addFile).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DropBoxEntryState {
+    pub tag: String,
+    pub time_ms: i64,
+    pub data: Vec<u8>,
+    pub flags: i32,
+}
+
+/// One DownloadManager registry row (enqueue/query/remove).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DownloadState {
+    pub id: i64,
+    pub uri: String,
+    pub title: String,
+    pub description: String,
+    pub mime_type: String,
+    pub status: i32,
+    pub reason: i32,
+    pub total_bytes: i64,
+    pub downloaded_bytes: i64,
+    pub last_modified_ms: i64,
+    pub local_uri: String,
 }
 
 #[derive(Debug, Clone)]

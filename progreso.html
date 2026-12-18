@@ -75,5 +75,14 @@ small{color:#aaa}
 <h2>APIs gráficas (2026-12-18, tarde)</h2>
 <p><small>Canvas/Paint/Path completos con rasterizador software antialiased: formas fill/stroke, Path con curvas y even-odd, clip rect/path/region, matriz afín save/restore, shaders Linear/Radial/Sweep/Bitmap con TileMode, PorterDuff xfermodes, ColorFilter, BlurMaskFilter, PathEffect dash/corner, drawBitmapMesh, measureText/breakText reales. BitmapFactory con inSampleSize/densidad/inScaled y Bitmap.Config cuantizado. Animaciones Alpha/Scale/Translate/Rotate con interpoladores aplicadas al render, invalidate(Rect), SurfaceHolder lockCanvas real, GLSurfaceView honesto sin fingir OpenGL. Regresión corpus: dibujan 14/16, enteras 1/16 (Calculator). Tests workspace 250/250, 144 ignorados AOSP. Límites: saveLayer sin offscreen, drawVertices/drawTextOnPath y JPEG no implementados.</small></p>
 <h2>Port en host: visual, animaciones, Email (2026-12-18 noche)</h2><p><small>Email ya no desborda la pila al abrirlo desde el Launcher (registro de Application/Service antes de onCreate + guarda de profundidad Java). Contacts desbloqueada a 720x1560 (ITelephony$Stub, null declarado sin telefonía). Filas de preferencias centradas verticalmente con minHeight 64dp, EditText centrado. Animaciones del sistema: transición de actividad 220ms y entrada de diálogos/menú/cortina/recientes 180ms; las de vistas ya existían. Medido corpus 16 a 720x1560: dibujan 14/16, sin LAUNCHER 2/16, enteras 1/16 (Calculator). Sigue mal: hotseat desplazado a 720, pestaña Music estirada, franja amarilla Calculator, ES sin etiquetas a 720. Tests vm+apk en verde. Sin zip M11.</small></p>
+<h2>Servicios del sistema: auditoría 2026-12-18</h2>
+<table border="1" cellpadding="4" style="border-collapse:collapse">
+<tr><th>Estado</th><th>Conteo /29</th><th>Servicios</th></tr>
+<tr><td>Completo</td><td>1</td><td>clipboard</td></tr>
+<tr><td>Parcial</td><td>15</td><td>window, layout_inflater, activity, power, alarm, notification, connectivity, audio, appwidget, statusbar, uimode, storage, download, dropbox, device_policy</td></tr>
+<tr><td>Declarado sin hardware</td><td>13</td><td>keyguard, location, search, vibrator, wifi, phone, sensor, input_method, wallpaper, account, accessibility, backup, nfc</td></tr>
+<tr><td>Ausente</td><td>0</td><td>— (accessibility/backup/device_policy/dropbox/download/nfc implementados hoy)</td></tr>
+</table>
+<p><small>ContentProviders con datos: 2 (favoritos Launcher SQLite, MediaStore audio). Contacts/Settings/Telephony/CallLog/Browser: cursor vacío/stub; Calendar/UserDictionary ausentes. Binder: modelo en proceso sin /dev/binder; bindService/startService locales reales. Detalle medido en docs/servicios-android2.md. Tests android_framework 12/12.</small></p>
 </body>
 </html>

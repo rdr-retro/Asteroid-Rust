@@ -4669,10 +4669,10 @@ impl Vm {
                     "()I" => Ok(Outcome::ReturnInt(self.read_input_one(inner))),
                     "([B)I" => {
                         let arr = args.get(1).copied().unwrap_or(0);
-                        let len = args.get(2).copied().unwrap_or(0) as usize;
                         if arr == 0 { return Err(VmError::NullPointer { pc }); }
+                        let len = self.array_len(arr).unwrap_or(0);
                         let n = if inner == 0 { -1 } else {
-                            self.call_instance(inner, "read", "([B)I", &[inner, arr, 0, len as u32]).ok()
+                            self.call_instance(inner, "read", "([BII)I", &[inner, arr, 0, len as u32]).ok()
                                 .and_then(|o| match o { Outcome::ReturnInt(v) => Some(v), _ => None })
                                 .unwrap_or(-1)
                         };
@@ -7389,8 +7389,45 @@ impl Vm {
         if receiver == 0 {
             return Err(VmError::NullPointer { pc });
         }
+        // read() / read(byte[]) / read(byte[], off, len).
+        if args.len() == 1 {
+            let obj = self
+                .heap
+                .get_mut((receiver - 1) as usize)
+                .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+            return match &mut obj.kind {
+                ObjectKind::InputStream { data, pos } => {
+                    if *pos >= data.len() {
+                        Ok(Outcome::ReturnInt(-1))
+                    } else {
+                        let b = data[*pos];
+                        *pos += 1;
+                        Ok(Outcome::ReturnInt(b as i32))
+                    }
+                }
+                _ => Err(VmError::NoSuchMethod(
+                    "read called on non-InputStream receiver".into(),
+                )),
+            };
+        }
         let buf = args.get(1).copied().unwrap_or(0);
         let buf_len = self.array_len_checked(buf, pc)?;
+        let offset = args.get(2).copied().unwrap_or(0) as i32;
+        let want = if args.len() >= 4 {
+            args[3] as i32
+        } else {
+            buf_len as i32
+        };
+        if offset < 0 || want < 0 || offset as usize + want as usize > buf_len {
+            return Err(VmError::ArrayIndexOutOfBounds {
+                index: offset,
+                len: buf_len,
+                pc,
+            });
+        }
+        if want == 0 {
+            return Ok(Outcome::ReturnInt(0));
+        }
         let chunk: Vec<u8> = {
             let obj = self
                 .heap
@@ -7401,7 +7438,7 @@ impl Vm {
                     if *pos >= data.len() {
                         return Ok(Outcome::ReturnInt(-1));
                     }
-                    let n = buf_len.min(data.len() - *pos);
+                    let n = (want as usize).min(data.len() - *pos);
                     let c = data[*pos..*pos + n].to_vec();
                     *pos += n;
                     c
@@ -7414,7 +7451,7 @@ impl Vm {
             }
         };
         for (i, b) in chunk.iter().enumerate() {
-            self.array_set(buf, i as i32, *b as u64, pc)?;
+            self.array_set(buf, offset + i as i32, *b as u64, pc)?;
         }
         Ok(Outcome::ReturnInt(chunk.len() as i32))
     }

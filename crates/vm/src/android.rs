@@ -42,6 +42,16 @@ fn field(name: &str, ty: &str) -> FieldInfo {
     }
 }
 
+/// Wall-clock epoch milliseconds (DropBox entry times and
+/// DownloadManager last-modified stamps are epoch-based in
+/// Android, unlike the VM boot-relative clock).
+fn wall_clock_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 /// Duration of a local media file in ms: WAV from its header
 /// (byte rate), MP3 estimated from size at 128 kbps when no Xing
 /// header parse is available. None when unreadable.
@@ -6097,7 +6107,8 @@ impl Vm {
     /// System services surface (Android 2 getSystemService):
     /// Window/Power/Alarm/Connectivity/Telephony/Location/Sensor/
     /// Vibrator/Clipboard/InputMethod/Wallpaper/Search/Account/
-    /// Audio/Activity managers plus MediaPlayer. Semantics in the
+    /// Audio/Activity/Accessibility/Backup/DevicePolicy/DropBox/
+    /// Download/NFC managers plus MediaPlayer. Semantics in the
     /// dispatch (`system_service_dispatch`); declared fixed state
     /// where the port has no hardware, never invented readings.
     fn register_system_services(&mut self) {
@@ -6240,6 +6251,147 @@ impl Vm {
             nm("getRefreshRate", "()F"),
             nm("getDisplayId", "()I"),
         ]);
+        // Accessibility (API 4 surface as of 2.2): no accessibility
+        // services run in the port, so isEnabled is honestly false
+        // and events are discarded with a log line.
+        extend(self, "Landroid/view/accessibility/AccessibilityManager;", vec![
+            nm("<init>", "()V"),
+            nm("getInstance", "(Landroid/content/Context;)Landroid/view/accessibility/AccessibilityManager;"),
+            nm("isEnabled", "()Z"),
+            nm("sendAccessibilityEvent", "(Landroid/view/accessibility/AccessibilityEvent;)V"),
+            nm("interrupt", "()V"),
+        ]);
+        // Backup (API 8): dataChanged is recorded; there is no
+        // backup transport, so restore requests fail declared.
+        extend(self, "Landroid/app/backup/BackupManager;", vec![
+            nm("<init>", "(Landroid/content/Context;)V"),
+            nm("dataChanged", "()V"),
+            nm("dataChanged", "(Ljava/lang/String;)V"),
+            nm("requestRestore", "(Landroid/app/backup/RestoreObserver;)I"),
+            nm("beginRestoreSession", "()Landroid/app/backup/RestoreSession;"),
+        ]);
+        extend(self, "Landroid/app/backup/RestoreObserver;", vec![
+            nm("<init>", "()V"),
+            nm("onRestoreStarting", "()V"),
+            nm("onRestoreProgress", "(ILjava/lang/String;)V"),
+            nm("onUpdate", "(ILjava/lang/String;)V"),
+            nm("onRestoreFinished", "()V"),
+        ]);
+        extend(self, "Landroid/app/backup/RestoreSession;", vec![
+            nm("<init>", "()V"),
+            nm("restoreAll", "(Landroid/app/backup/RestoreObserver;)I"),
+            nm("restoreSome", "([JLandroid/app/backup/RestoreObserver;)I"),
+            nm("restorePackages", "([Ljava/lang/String;Landroid/app/backup/RestoreObserver;)I"),
+            nm("endRestoreSession", "()V"),
+        ]);
+        // Device policy (API 8): no device admin is active, so
+        // getters return the no-policy defaults and admin-only
+        // setters/actions are logged as not applied.
+        extend(self, "Landroid/app/admin/DevicePolicyManager;", vec![
+            nm("<init>", "()V"),
+            nm("isAdminActive", "(Landroid/content/ComponentName;)Z"),
+            nm("getActiveAdmins", "()Ljava/util/List;"),
+            nm("removeActiveAdmin", "(Landroid/content/ComponentName;)V"),
+            nm("getPasswordQuality", "(Landroid/content/ComponentName;)I"),
+            nm("setPasswordQuality", "(Landroid/content/ComponentName;I)V"),
+            nm("getPasswordMinimumLength", "(Landroid/content/ComponentName;)I"),
+            nm("setPasswordMinimumLength", "(Landroid/content/ComponentName;I)V"),
+            nm("getPasswordMinimumUpperCase", "(Landroid/content/ComponentName;)I"),
+            nm("setPasswordMinimumUpperCase", "(Landroid/content/ComponentName;I)V"),
+            nm("getPasswordMinimumLowerCase", "(Landroid/content/ComponentName;)I"),
+            nm("setPasswordMinimumLowerCase", "(Landroid/content/ComponentName;I)V"),
+            nm("getPasswordMinimumLetters", "(Landroid/content/ComponentName;)I"),
+            nm("setPasswordMinimumLetters", "(Landroid/content/ComponentName;I)V"),
+            nm("getPasswordMinimumNumeric", "(Landroid/content/ComponentName;)I"),
+            nm("setPasswordMinimumNumeric", "(Landroid/content/ComponentName;I)V"),
+            nm("getPasswordMinimumSymbols", "(Landroid/content/ComponentName;)I"),
+            nm("setPasswordMinimumSymbols", "(Landroid/content/ComponentName;I)V"),
+            nm("getPasswordMinimumNonLetter", "(Landroid/content/ComponentName;)I"),
+            nm("setPasswordMinimumNonLetter", "(Landroid/content/ComponentName;I)V"),
+            nm("getPasswordHistoryLength", "(Landroid/content/ComponentName;)I"),
+            nm("setPasswordHistoryLength", "(Landroid/content/ComponentName;I)V"),
+            nm("getPasswordExpirationTimeout", "(Landroid/content/ComponentName;)J"),
+            nm("setPasswordExpirationTimeout", "(Landroid/content/ComponentName;J)V"),
+            nm("getPasswordExpiration", "(Landroid/content/ComponentName;)J"),
+            nm("isActivePasswordSufficient", "()Z"),
+            nm("getCurrentFailedPasswordAttempts", "()I"),
+            nm("getMaximumFailedPasswordsForWipe", "(Landroid/content/ComponentName;)I"),
+            nm("setMaximumFailedPasswordsForWipe", "(Landroid/content/ComponentName;I)V"),
+            nm("getMaximumTimeToLock", "(Landroid/content/ComponentName;)J"),
+            nm("setMaximumTimeToLock", "(Landroid/content/ComponentName;J)V"),
+            nm("lockNow", "()V"),
+            nm("wipeData", "(I)V"),
+            nm("resetPassword", "(Ljava/lang/String;I)Z"),
+            nm("getStorageEncryptionStatus", "()I"),
+            nm("getStorageEncryption", "(Landroid/content/ComponentName;)Z"),
+            nm("setStorageEncryption", "(Landroid/content/ComponentName;Z)Z"),
+        ]);
+        // DropBox (API 8): real in-memory entry store.
+        extend(self, "Landroid/os/DropBoxManager;", vec![
+            nm("<init>", "()V"),
+            nm("addText", "(Ljava/lang/String;Ljava/lang/String;)V"),
+            nm("addData", "(Ljava/lang/String;[BI)V"),
+            nm("addFile", "(Ljava/lang/String;Ljava/io/File;I)V"),
+            nm("getNextEntry", "(Ljava/lang/String;J)Landroid/os/DropBoxManager$Entry;"),
+            nm("isTagEnabled", "(Ljava/lang/String;)Z"),
+        ]);
+        // DownloadManager (API 9): real registry; downloads stay
+        // STATUS_PENDING because no download engine runs them yet
+        // (declared in the log at enqueue, never faked complete).
+        extend(self, "Landroid/app/DownloadManager;", vec![
+            nm("<init>", "()V"),
+            nm("enqueue", "(Landroid/app/DownloadManager$Request;)J"),
+            nm("query", "(Landroid/app/DownloadManager$Query;)Landroid/database/Cursor;"),
+            nm("remove", "([J)I"),
+            nm("getUriForDownloadedFile", "(J)Landroid/net/Uri;"),
+            nm("getMimeTypeForDownloadedFile", "(J)Ljava/lang/String;"),
+            nm("openDownloadedFile", "(J)Landroid/os/ParcelFileDescriptor;"),
+        ]);
+        extend(self, "Landroid/app/DownloadManager$Request;", vec![
+            nm("<init>", "(Landroid/net/Uri;)V"),
+            nm("setDestinationUri", "(Landroid/net/Uri;)Landroid/app/DownloadManager$Request;"),
+            nm("setDestinationInExternalPublicDir", "(Ljava/lang/String;Ljava/lang/String;)Landroid/app/DownloadManager$Request;"),
+            nm("setDestinationInExternalFilesDir", "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)Landroid/app/DownloadManager$Request;"),
+            nm("setAllowedNetworkTypes", "(I)Landroid/app/DownloadManager$Request;"),
+            nm("setAllowedOverRoaming", "(Z)Landroid/app/DownloadManager$Request;"),
+            nm("setTitle", "(Ljava/lang/CharSequence;)Landroid/app/DownloadManager$Request;"),
+            nm("setDescription", "(Ljava/lang/CharSequence;)Landroid/app/DownloadManager$Request;"),
+            nm("setMimeType", "(Ljava/lang/String;)Landroid/app/DownloadManager$Request;"),
+            nm("setShowRunningNotification", "(Z)Landroid/app/DownloadManager$Request;"),
+            nm("addRequestHeader", "(Ljava/lang/String;Ljava/lang/String;)Landroid/app/DownloadManager$Request;"),
+        ]);
+        extend(self, "Landroid/app/DownloadManager$Query;", vec![
+            nm("<init>", "()V"),
+            nm("setFilterById", "([J)Landroid/app/DownloadManager$Query;"),
+            nm("setFilterByStatus", "(I)Landroid/app/DownloadManager$Query;"),
+        ]);
+        // NFC (API 9): no NFC hardware in the port, so the
+        // default adapter is honestly null.
+        extend(self, "Landroid/nfc/NfcManager;", vec![
+            nm("<init>", "()V"),
+            nm("getDefaultAdapter", "()Landroid/nfc/NfcAdapter;"),
+        ]);
+        extend(self, "Landroid/nfc/NfcAdapter;", vec![
+            nm("<init>", "()V"),
+            nm("getDefaultAdapter", "(Landroid/content/Context;)Landroid/nfc/NfcAdapter;"),
+            nm("isEnabled", "()Z"),
+            nm("enableForegroundDispatch", "(Landroid/app/Activity;Landroid/app/PendingIntent;[Landroid/content/IntentFilter;[[Ljava/lang/String;)V"),
+            nm("disableForegroundDispatch", "(Landroid/app/Activity;)V"),
+            nm("enableForegroundNdefPush", "(Landroid/app/Activity;Landroid/nfc/NdefMessage;)V"),
+            nm("disableForegroundNdefPush", "(Landroid/app/Activity;)V"),
+        ]);
+        extend(self, "Landroid/nfc/NdefMessage;", vec![
+            nm("<init>", "([Landroid/nfc/NdefRecord;)V"),
+            nm("getRecords", "()[Landroid/nfc/NdefRecord;"),
+            nm("toByteArray", "()[B"),
+        ]);
+        extend(self, "Landroid/nfc/NdefRecord;", vec![
+            nm("<init>", "(S[B[B[B)V"),
+            nm("getTnf", "()S"),
+            nm("getType", "()[B"),
+            nm("getId", "()[B"),
+            nm("getPayload", "()[B"),
+        ]);
         // Helper/result classes.
         for (desc, fields, methods) in [
             ("Landroid/os/PowerManager$WakeLock;",
@@ -6290,6 +6442,35 @@ impl Vm {
              vec![field("availMem", "J"), field("lowMemory", "Z"), field("threshold", "J")],
              vec![nm("<init>", "()V")]),
             ("Landroid/app/SearchableInfo;", vec![], vec![nm("<init>", "()V")]),
+            ("Landroid/os/DropBoxManager$Entry;",
+             vec![field("mIndex", "I"), field("mClosed", "Z")],
+             vec![nm("<init>", "()V"), nm("getTag", "()Ljava/lang/String;"),
+                  nm("getTimeMillis", "()J"), nm("getText", "(I)Ljava/lang/String;"),
+                  nm("getInputStream", "()Ljava/io/InputStream;"), nm("close", "()V")]),
+            ("Landroid/app/DownloadManager$Request;",
+             vec![field("mUri", "Landroid/net/Uri;"),
+                  field("mDestinationUri", "Landroid/net/Uri;"),
+                  field("mTitle", "Ljava/lang/CharSequence;"),
+                  field("mDescription", "Ljava/lang/CharSequence;"),
+                  field("mMimeType", "Ljava/lang/String;"),
+                  field("mAllowedNetworkTypes", "I"),
+                  field("mAllowedOverRoaming", "Z"),
+                  field("mShowRunningNotification", "Z"),
+                  field("mHeaderCount", "I")],
+             vec![]),
+            ("Landroid/app/DownloadManager$Query;",
+             vec![field("mFilterIds", "Ljava/lang/String;"),
+                  field("mFilterStatus", "I")],
+             vec![]),
+            ("Landroid/nfc/NdefMessage;",
+             vec![field("mRecords", "[Landroid/nfc/NdefRecord;")],
+             vec![]),
+            ("Landroid/nfc/NdefRecord;",
+             vec![field("mTnf", "I"), field("mType", "[B"),
+                  field("mId", "[B"), field("mPayload", "[B")],
+             vec![]),
+            ("Landroid/os/ParcelFileDescriptor;", vec![],
+             vec![nm("<init>", "()V"), nm("close", "()V")]),
             ("Landroid/media/MediaPlayer;", vec![],
              vec![nm("<init>", "()V"),
                   nm("setDataSource", "(Ljava/lang/String;)V"),
@@ -6327,26 +6508,114 @@ impl Vm {
                 }
             }
         }
-        // ACCOUNT_SERVICE name constant for getSystemService.
+        // Context *_SERVICE name constants (full public set as of
+        // Android 2.3 / API 10) for getSystemService.
+        let context_services: [(&str, &str); 28] = [
+            ("ACCESSIBILITY_SERVICE", "accessibility"),
+            ("ACCOUNT_SERVICE", "account"),
+            ("ACTIVITY_SERVICE", "activity"),
+            ("ALARM_SERVICE", "alarm"),
+            ("APPWIDGET_SERVICE", "appwidget"),
+            ("AUDIO_SERVICE", "audio"),
+            ("BACKUP_SERVICE", "backup"),
+            ("CLIPBOARD_SERVICE", "clipboard"),
+            ("CONNECTIVITY_SERVICE", "connectivity"),
+            ("DEVICE_POLICY_SERVICE", "device_policy"),
+            ("DOWNLOAD_SERVICE", "download"),
+            ("DROPBOX_SERVICE", "dropbox"),
+            ("INPUT_METHOD_SERVICE", "input_method"),
+            ("KEYGUARD_SERVICE", "keyguard"),
+            ("LAYOUT_INFLATER_SERVICE", "layout_inflater"),
+            ("LOCATION_SERVICE", "location"),
+            ("NFC_SERVICE", "nfc"),
+            ("NOTIFICATION_SERVICE", "notification"),
+            ("POWER_SERVICE", "power"),
+            ("SEARCH_SERVICE", "search"),
+            ("SENSOR_SERVICE", "sensor"),
+            ("STORAGE_SERVICE", "storage"),
+            ("TELEPHONY_SERVICE", "phone"),
+            ("UI_MODE_SERVICE", "uimode"),
+            ("VIBRATOR_SERVICE", "vibrator"),
+            ("WALLPAPER_SERVICE", "wallpaper"),
+            ("WIFI_SERVICE", "wifi"),
+            ("WINDOW_SERVICE", "window"),
+        ];
         if let Some(ctx) = self.classes.get_mut("Landroid/content/Context;") {
-            if !ctx.static_fields.iter().any(|f| f.name == "ACCOUNT_SERVICE") {
-                ctx.static_fields.push(field("ACCOUNT_SERVICE", "Ljava/lang/String;"));
-                ctx.static_fields.push(field("ALARM_SERVICE", "Ljava/lang/String;"));
-                ctx.static_fields.push(field("KEYGUARD_SERVICE", "Ljava/lang/String;"));
-                ctx.static_fields.push(field("STORAGE_SERVICE", "Ljava/lang/String;"));
+            for (name, _) in context_services {
+                if !ctx.static_fields.iter().any(|f| f.name == name) {
+                    ctx.static_fields.push(field(name, "Ljava/lang/String;"));
+                }
             }
         }
-        for (name, value) in [
-            ("ACCOUNT_SERVICE", "account"),
-            ("ALARM_SERVICE", "alarm"),
-            ("KEYGUARD_SERVICE", "keyguard"),
-            ("STORAGE_SERVICE", "storage"),
-        ] {
+        for (name, value) in context_services {
             let h = self.alloc_string(value);
             self.statics.insert(
                 ("Landroid/content/Context;".into(), name.into(), "Ljava/lang/String;".into()),
                 h,
             );
+        }
+        // Public constants of the services above (real API 8-10
+        // values), so reflective reads agree with the dispatch.
+        for (class, name, value) in [
+            ("Landroid/app/DownloadManager;", "STATUS_PENDING", 1),
+            ("Landroid/app/DownloadManager;", "STATUS_RUNNING", 2),
+            ("Landroid/app/DownloadManager;", "STATUS_PAUSED", 4),
+            ("Landroid/app/DownloadManager;", "STATUS_SUCCESSFUL", 8),
+            ("Landroid/app/DownloadManager;", "STATUS_FAILED", 16),
+            ("Landroid/os/DropBoxManager;", "IS_TEXT", 1),
+            ("Landroid/os/DropBoxManager;", "IS_GZIP", 2),
+            ("Landroid/os/DropBoxManager;", "IS_EMPTY", 4),
+            ("Landroid/app/admin/DevicePolicyManager;", "PASSWORD_QUALITY_UNSPECIFIED", 0),
+            ("Landroid/app/admin/DevicePolicyManager;", "PASSWORD_QUALITY_BIOMETRIC_WEAK", 0x8000),
+            ("Landroid/app/admin/DevicePolicyManager;", "PASSWORD_QUALITY_SOMETHING", 0x10000),
+            ("Landroid/app/admin/DevicePolicyManager;", "PASSWORD_QUALITY_NUMERIC", 0x20000),
+            ("Landroid/app/admin/DevicePolicyManager;", "PASSWORD_QUALITY_ALPHABETIC", 0x40000),
+            ("Landroid/app/admin/DevicePolicyManager;", "PASSWORD_QUALITY_ALPHANUMERIC", 0x60000),
+            ("Landroid/app/admin/DevicePolicyManager;", "PASSWORD_QUALITY_COMPLEX", 0x80000),
+            ("Landroid/app/admin/DevicePolicyManager;", "ENCRYPTION_STATUS_UNSUPPORTED", 0),
+            ("Landroid/app/admin/DevicePolicyManager;", "ENCRYPTION_STATUS_INACTIVE", 1),
+            ("Landroid/app/admin/DevicePolicyManager;", "ENCRYPTION_STATUS_ACTIVATING", 2),
+            ("Landroid/app/admin/DevicePolicyManager;", "ENCRYPTION_STATUS_ACTIVE", 3),
+            ("Landroid/app/admin/DevicePolicyManager;", "WIPE_EXTERNAL_STORAGE", 1),
+        ] {
+            if let Some(info) = self.classes.get_mut(class) {
+                if !info.static_fields.iter().any(|f| f.name == name) {
+                    info.static_fields.push(field(name, "I"));
+                }
+            }
+            self.statics.insert((class.into(), name.into(), "I".into()), value as u32);
+        }
+        for (class, name, value) in [
+            ("Landroid/app/DownloadManager;", "COLUMN_ID", "_id"),
+            ("Landroid/app/DownloadManager;", "COLUMN_TITLE", "title"),
+            ("Landroid/app/DownloadManager;", "COLUMN_DESCRIPTION", "description"),
+            ("Landroid/app/DownloadManager;", "COLUMN_URI", "uri"),
+            ("Landroid/app/DownloadManager;", "COLUMN_LOCAL_URI", "local_uri"),
+            ("Landroid/app/DownloadManager;", "COLUMN_MIME_TYPE", "media_type"),
+            ("Landroid/app/DownloadManager;", "COLUMN_TOTAL_SIZE_BYTES", "total_size"),
+            ("Landroid/app/DownloadManager;", "COLUMN_BYTES_DOWNLOADED_SO_FAR", "bytes_so_far"),
+            ("Landroid/app/DownloadManager;", "COLUMN_LAST_MODIFIED_TIMESTAMP", "last_modified_timestamp"),
+            ("Landroid/app/DownloadManager;", "COLUMN_STATUS", "status"),
+            ("Landroid/app/DownloadManager;", "COLUMN_REASON", "reason"),
+            ("Landroid/app/DownloadManager;", "ACTION_DOWNLOAD_COMPLETE", "android.intent.action.DOWNLOAD_COMPLETE"),
+            ("Landroid/app/DownloadManager;", "ACTION_NOTIFICATION_CLICKED", "android.intent.action.DOWNLOAD_NOTIFICATION_CLICKED"),
+            ("Landroid/app/DownloadManager;", "EXTRA_DOWNLOAD_ID", "extra_download_id"),
+            ("Landroid/app/admin/DevicePolicyManager;", "ACTION_ADD_DEVICE_ADMIN", "android.app.action.ADD_DEVICE_ADMIN"),
+            ("Landroid/app/admin/DevicePolicyManager;", "EXTRA_DEVICE_ADMIN", "android.app.extra.DEVICE_ADMIN"),
+            ("Landroid/nfc/NfcAdapter;", "ACTION_NDEF_DISCOVERED", "android.nfc.action.NDEF_DISCOVERED"),
+            ("Landroid/nfc/NfcAdapter;", "ACTION_TAG_DISCOVERED", "android.nfc.action.TAG_DISCOVERED"),
+            ("Landroid/nfc/NfcAdapter;", "ACTION_TECH_DISCOVERED", "android.nfc.action.TECH_DISCOVERED"),
+            ("Landroid/nfc/NfcAdapter;", "EXTRA_TAG", "android.nfc.extra.TAG"),
+            ("Landroid/nfc/NfcAdapter;", "EXTRA_NDEF_MESSAGES", "android.nfc.extra.NDEF_MESSAGES"),
+            ("Landroid/nfc/NfcAdapter;", "EXTRA_ID", "android.nfc.extra.ID"),
+        ] {
+            if let Some(info) = self.classes.get_mut(class) {
+                if !info.static_fields.iter().any(|f| f.name == name) {
+                    info.static_fields.push(field(name, "Ljava/lang/String;"));
+                }
+            }
+            let h = self.alloc_string(value);
+            self.statics.insert((class.into(), name.into(), "Ljava/lang/String;".into()), h);
         }
     }
 
@@ -9198,6 +9467,16 @@ impl Vm {
             let hi = args.get(i + 1).copied().unwrap_or(0) as u64;
             ((hi << 32) | lo) as i64
         };
+        // Declared-empty outcome matching the return type, for
+        // service methods with no state to report.
+        let default_for = |sig: &str| -> Outcome {
+            match sig.rsplit(')').next().unwrap_or("V") {
+                "V" => Outcome::ReturnVoid,
+                "J" | "D" => Outcome::ReturnWide(0),
+                "Z" | "B" | "C" | "S" | "I" | "F" => Outcome::ReturnInt(0),
+                _ => Outcome::ReturnObject(0),
+            }
+        };
         match class.as_str() {
             "Landroid/os/PowerManager;" => Some(match name {
                 "newWakeLock" => {
@@ -9602,6 +9881,492 @@ impl Vm {
                     Ok(Outcome::ReturnVoid)
                 }
                 _ => Ok(Outcome::ReturnVoid),
+            }),
+            "Landroid/view/accessibility/AccessibilityManager;" => Some(match name {
+                // No accessibility services run in the port.
+                "isEnabled" => Ok(Outcome::ReturnInt(0)),
+                "sendAccessibilityEvent" => {
+                    self.log_framework("AccessibilityManager.sendAccessibilityEvent descartado: sin servicios de accesibilidad activos en el port".into());
+                    Ok(Outcome::ReturnVoid)
+                }
+                "interrupt" => {
+                    self.log_framework("AccessibilityManager.interrupt registrado: sin servicios de accesibilidad activos en el port".into());
+                    Ok(Outcome::ReturnVoid)
+                }
+                "getInstance" => match self.alloc_object(&class) {
+                    Ok(h) => Ok(Outcome::ReturnObject(h)),
+                    Err(e) => Err(e),
+                },
+                _ => Ok(default_for(sig)),
+            }),
+            "Landroid/app/backup/BackupManager;" => Some(match name {
+                "dataChanged" => {
+                    let package = if sig == "(Ljava/lang/String;)V" {
+                        arg_str(self, 1)
+                    } else {
+                        self.package_name.clone().unwrap_or_default()
+                    };
+                    self.services.backup_data_changed.push(package.clone());
+                    self.log_framework(format!(
+                        "BackupManager.dataChanged({package}) registrado ({} en total); sin transporte de backup en el port",
+                        self.services.backup_data_changed.len()
+                    ));
+                    Ok(Outcome::ReturnVoid)
+                }
+                "requestRestore" => {
+                    self.log_framework("BackupManager.requestRestore: -1 (sin transporte de backup en el port)".into());
+                    Ok(Outcome::ReturnInt(-1))
+                }
+                "beginRestoreSession" => {
+                    match self.alloc_object("Landroid/app/backup/RestoreSession;") {
+                        Ok(h) => Ok(Outcome::ReturnObject(h)),
+                        Err(e) => Err(e),
+                    }
+                }
+                _ => Ok(default_for(sig)),
+            }),
+            "Landroid/app/backup/RestoreSession;" => Some(match name {
+                "restoreAll" | "restoreSome" | "restorePackages" => {
+                    self.log_framework(format!(
+                        "RestoreSession.{name}: -1 (sin transporte de backup en el port)"
+                    ));
+                    Ok(Outcome::ReturnInt(-1))
+                }
+                _ => Ok(default_for(sig)),
+            }),
+            "Landroid/app/admin/DevicePolicyManager;" => Some(match name {
+                // No device admin is active on this system.
+                "isAdminActive" | "getStorageEncryption" => Ok(Outcome::ReturnInt(0)),
+                "getActiveAdmins" => match self.alloc_object("Ljava/util/ArrayList;") {
+                    Ok(list) => Ok(Outcome::ReturnObject(list)),
+                    Err(e) => Err(e),
+                },
+                // No password policy is imposed, so the current
+                // password trivially satisfies it.
+                "isActivePasswordSufficient" => Ok(Outcome::ReturnInt(1)),
+                "resetPassword" | "setStorageEncryption" => {
+                    self.log_framework(format!(
+                        "DevicePolicyManager.{name}: false (sin admin de dispositivo activo)"
+                    ));
+                    Ok(Outcome::ReturnInt(0))
+                }
+                _ if name.starts_with("set") || name == "lockNow" || name == "wipeData"
+                    || name == "removeActiveAdmin" =>
+                {
+                    self.log_framework(format!(
+                        "DevicePolicyManager.{name} no aplicado: sin admin de dispositivo activo"
+                    ));
+                    Ok(Outcome::ReturnVoid)
+                }
+                // Password/encryption getters: no-policy defaults.
+                _ => Ok(default_for(sig)),
+            }),
+            "Landroid/os/DropBoxManager;" => Some(match name {
+                "addText" => {
+                    let tag = arg_str(self, 1);
+                    let data = arg_str(self, 2).into_bytes();
+                    // Entry times strictly increase so getNextEntry(tag, t)
+                    // always finds the next entry even within one ms.
+                    let time_ms = wall_clock_ms().max(
+                        self.services.dropbox_entries.last().map(|e| e.time_ms + 1).unwrap_or(0),
+                    );
+                    self.services.dropbox_entries.push(DropBoxEntryState {
+                        tag: tag.clone(),
+                        time_ms,
+                        data,
+                        flags: 1, // IS_TEXT
+                    });
+                    self.log_framework(format!(
+                        "DropBoxManager.addText({tag}) registrado ({} entradas)",
+                        self.services.dropbox_entries.len()
+                    ));
+                    Ok(Outcome::ReturnVoid)
+                }
+                "addData" => {
+                    let tag = arg_str(self, 1);
+                    let arr = args.get(2).copied().unwrap_or(0);
+                    let flags = args.get(3).copied().unwrap_or(0) as i32;
+                    let len = self.array_len(arr).unwrap_or(0);
+                    let data: Vec<u8> = (0..len)
+                        .map(|i| self.array_get_at(arr, i).unwrap_or(0) as u8)
+                        .collect();
+                    let time_ms = wall_clock_ms().max(
+                        self.services.dropbox_entries.last().map(|e| e.time_ms + 1).unwrap_or(0),
+                    );
+                    self.services.dropbox_entries.push(DropBoxEntryState {
+                        tag: tag.clone(),
+                        time_ms,
+                        data,
+                        flags,
+                    });
+                    self.log_framework(format!(
+                        "DropBoxManager.addData({tag}, flags={flags}) registrado ({} entradas)",
+                        self.services.dropbox_entries.len()
+                    ));
+                    Ok(Outcome::ReturnVoid)
+                }
+                "addFile" => {
+                    let tag = arg_str(self, 1);
+                    let file = args.get(2).copied().unwrap_or(0);
+                    let flags = args.get(3).copied().unwrap_or(0) as i32;
+                    let path_h = self.obj_field(file, "Ljava/io/File;", "path", "Ljava/lang/String;");
+                    let path = self.string_value(path_h).unwrap_or("").to_string();
+                    match std::fs::read(&path) {
+                        Ok(data) => {
+                            let time_ms = wall_clock_ms().max(
+                                self.services.dropbox_entries.last().map(|e| e.time_ms + 1).unwrap_or(0),
+                            );
+                            self.services.dropbox_entries.push(DropBoxEntryState {
+                                tag: tag.clone(),
+                                time_ms,
+                                data,
+                                flags,
+                            });
+                            self.log_framework(format!(
+                                "DropBoxManager.addFile({tag}, {path}) registrado ({} entradas)",
+                                self.services.dropbox_entries.len()
+                            ));
+                        }
+                        Err(e) => {
+                            self.log_framework(format!(
+                                "DropBoxManager.addFile({tag}, {path}) no registrado: {e}"
+                            ));
+                        }
+                    }
+                    Ok(Outcome::ReturnVoid)
+                }
+                "getNextEntry" => {
+                    let tag = arg_str(self, 1);
+                    let after = wide(2);
+                    let found = self.services.dropbox_entries.iter().position(|e| {
+                        (tag.is_empty() || e.tag == tag) && e.time_ms > after
+                    });
+                    match found {
+                        Some(index) => match self.alloc_object("Landroid/os/DropBoxManager$Entry;") {
+                            Ok(h) => {
+                                self.set_obj_field(h, "Landroid/os/DropBoxManager$Entry;", "mIndex", "I", index as u32);
+                                Ok(Outcome::ReturnObject(h))
+                            }
+                            Err(e) => Err(e),
+                        },
+                        None => Ok(Outcome::ReturnObject(0)),
+                    }
+                }
+                // Every tag is stored, so every tag is enabled.
+                "isTagEnabled" => Ok(Outcome::ReturnInt(1)),
+                _ => Ok(default_for(sig)),
+            }),
+            "Landroid/os/DropBoxManager$Entry;" => Some({
+                let index = self.obj_field(recv, &class, "mIndex", "I") as usize;
+                let closed = self.obj_field(recv, &class, "mClosed", "Z") != 0;
+                let entry = self.services.dropbox_entries.get(index).cloned();
+                match (name, entry) {
+                    ("close", _) => {
+                        self.set_obj_field(recv, &class, "mClosed", "Z", 1);
+                        Ok(Outcome::ReturnVoid)
+                    }
+                    ("getTag", Some(e)) => {
+                        let h = self.alloc_string(&e.tag);
+                        Ok(Outcome::ReturnObject(h))
+                    }
+                    ("getTimeMillis", Some(e)) => Ok(Outcome::ReturnWide(e.time_ms)),
+                    ("getText", Some(e)) if !closed && e.flags & 1 != 0 => {
+                        let max = args.get(1).copied().unwrap_or(0) as i32;
+                        let bytes = if max > 0 && e.data.len() > max as usize {
+                            &e.data[..max as usize]
+                        } else {
+                            &e.data[..]
+                        };
+                        let h = self.alloc_string(&String::from_utf8_lossy(bytes));
+                        Ok(Outcome::ReturnObject(h))
+                    }
+                    ("getInputStream", Some(e)) if !closed => {
+                        let h = self.push_object(Object {
+                            class: "Ljava/io/ByteArrayInputStream;".into(),
+                            fields: std::collections::HashMap::new(),
+                            kind: ObjectKind::InputStream { data: e.data, pos: 0 },
+                            marked: false,
+                        });
+                        Ok(Outcome::ReturnObject(h))
+                    }
+                    _ => Ok(default_for(sig)),
+                }
+            }),
+            "Landroid/app/DownloadManager;" => Some(match name {
+                "enqueue" => {
+                    let request = args.get(1).copied().unwrap_or(0);
+                    let req_class = "Landroid/app/DownloadManager$Request;";
+                    let uri_h = self.obj_field(request, req_class, "mUri", "Landroid/net/Uri;");
+                    let uri_str_h = self.obj_field(uri_h, "Landroid/net/Uri;", "mUri", "Ljava/lang/String;");
+                    let uri = self.string_value(uri_str_h).unwrap_or("").to_string();
+                    let text_field = |vm: &Vm, field: &str, ty: &str| -> String {
+                        let h = vm.obj_field(request, req_class, field, ty);
+                        vm.string_value(h).unwrap_or("").to_string()
+                    };
+                    let title = text_field(self, "mTitle", "Ljava/lang/CharSequence;");
+                    let description = text_field(self, "mDescription", "Ljava/lang/CharSequence;");
+                    let mime_type = text_field(self, "mMimeType", "Ljava/lang/String;");
+                    self.services.next_download_id += 1;
+                    let id = self.services.next_download_id;
+                    self.services.downloads.push(DownloadState {
+                        id,
+                        uri: uri.clone(),
+                        title,
+                        description,
+                        mime_type,
+                        status: 1, // STATUS_PENDING
+                        reason: 0,
+                        total_bytes: -1,
+                        downloaded_bytes: 0,
+                        last_modified_ms: wall_clock_ms(),
+                        local_uri: String::new(),
+                    });
+                    self.log_framework(format!(
+                        "DownloadManager.enqueue({uri}) -> id {id} STATUS_PENDING registrado; sin motor de descarga en el port, no se finge completada"
+                    ));
+                    Ok(Outcome::ReturnWide(id))
+                }
+                "query" => {
+                    let query = args.get(1).copied().unwrap_or(0);
+                    let query_class = "Landroid/app/DownloadManager$Query;";
+                    let ids_h = self.obj_field(query, query_class, "mFilterIds", "Ljava/lang/String;");
+                    let ids: Vec<i64> = self
+                        .string_value(ids_h)
+                        .unwrap_or("")
+                        .split(',')
+                        .filter_map(|s| s.parse().ok())
+                        .collect();
+                    let status = self.obj_field(query, query_class, "mFilterStatus", "I") as i32;
+                    let columns: Vec<String> = [
+                        "_id", "title", "description", "uri", "local_uri", "media_type",
+                        "total_size", "bytes_so_far", "last_modified_timestamp", "status",
+                        "reason",
+                    ]
+                    .iter()
+                    .map(|c| c.to_string())
+                    .collect();
+                    let rows: Vec<Vec<CursorCell>> = self
+                        .services
+                        .downloads
+                        .iter()
+                        .filter(|d| ids.is_empty() || ids.contains(&d.id))
+                        .filter(|d| status == 0 || d.status & status != 0)
+                        .map(|d| {
+                            vec![
+                                CursorCell::Int(d.id),
+                                CursorCell::Text(d.title.clone()),
+                                CursorCell::Text(d.description.clone()),
+                                CursorCell::Text(d.uri.clone()),
+                                CursorCell::Text(d.local_uri.clone()),
+                                CursorCell::Text(d.mime_type.clone()),
+                                CursorCell::Int(d.total_bytes),
+                                CursorCell::Int(d.downloaded_bytes),
+                                CursorCell::Int(d.last_modified_ms),
+                                CursorCell::Int(d.status as i64),
+                                CursorCell::Int(d.reason as i64),
+                            ]
+                        })
+                        .collect();
+                    match self.make_cursor(columns, rows) {
+                        Ok(h) => Ok(Outcome::ReturnObject(h)),
+                        Err(e) => Err(e),
+                    }
+                }
+                "remove" => {
+                    let arr = args.get(1).copied().unwrap_or(0);
+                    let len = self.array_len(arr).unwrap_or(0);
+                    let ids: Vec<i64> = (0..len)
+                        .map(|i| self.array_get_at(arr, i).unwrap_or(0) as i64)
+                        .collect();
+                    let before = self.services.downloads.len();
+                    self.services.downloads.retain(|d| !ids.contains(&d.id));
+                    let removed = before - self.services.downloads.len();
+                    self.log_framework(format!(
+                        "DownloadManager.remove({ids:?}): {removed} descargas eliminadas del registro"
+                    ));
+                    Ok(Outcome::ReturnInt(removed as i32))
+                }
+                "getUriForDownloadedFile" => {
+                    let id = wide(1);
+                    let local = self
+                        .services
+                        .downloads
+                        .iter()
+                        .find(|d| d.id == id && d.status == 8 && !d.local_uri.is_empty())
+                        .map(|d| d.local_uri.clone());
+                    match local {
+                        Some(local_uri) => match self.alloc_object("Landroid/net/Uri;") {
+                            Ok(h) => {
+                                let sh = self.alloc_string(&local_uri);
+                                self.set_obj_field(h, "Landroid/net/Uri;", "mUri", "Ljava/lang/String;", sh);
+                                Ok(Outcome::ReturnObject(h))
+                            }
+                            Err(e) => Err(e),
+                        },
+                        None => Ok(Outcome::ReturnObject(0)),
+                    }
+                }
+                "getMimeTypeForDownloadedFile" => {
+                    let id = wide(1);
+                    let mime = self
+                        .services
+                        .downloads
+                        .iter()
+                        .find(|d| d.id == id && !d.mime_type.is_empty())
+                        .map(|d| d.mime_type.clone());
+                    match mime {
+                        Some(mime) => {
+                            let h = self.alloc_string(&mime);
+                            Ok(Outcome::ReturnObject(h))
+                        }
+                        None => Ok(Outcome::ReturnObject(0)),
+                    }
+                }
+                "openDownloadedFile" => {
+                    let id = wide(1);
+                    self.log_framework(format!(
+                        "DownloadManager.openDownloadedFile({id}): sin fichero descargado (registro en STATUS_PENDING)"
+                    ));
+                    Err(VmError::FileNotFound(format!("download {id}")))
+                }
+                _ => Ok(default_for(sig)),
+            }),
+            "Landroid/app/DownloadManager$Request;" => Some(match name {
+                "<init>" => {
+                    let uri = args.get(1).copied().unwrap_or(0);
+                    self.set_obj_field(recv, &class, "mUri", "Landroid/net/Uri;", uri);
+                    Ok(Outcome::ReturnVoid)
+                }
+                "setDestinationUri" => {
+                    let uri = args.get(1).copied().unwrap_or(0);
+                    self.set_obj_field(recv, &class, "mDestinationUri", "Landroid/net/Uri;", uri);
+                    Ok(Outcome::ReturnObject(recv))
+                }
+                "setTitle" | "setDescription" => {
+                    let field = if name == "setTitle" { "mTitle" } else { "mDescription" };
+                    let value = args.get(1).copied().unwrap_or(0);
+                    self.set_obj_field(recv, &class, field, "Ljava/lang/CharSequence;", value);
+                    Ok(Outcome::ReturnObject(recv))
+                }
+                "setMimeType" => {
+                    let value = args.get(1).copied().unwrap_or(0);
+                    self.set_obj_field(recv, &class, "mMimeType", "Ljava/lang/String;", value);
+                    Ok(Outcome::ReturnObject(recv))
+                }
+                "setAllowedNetworkTypes" => {
+                    let value = args.get(1).copied().unwrap_or(0);
+                    self.set_obj_field(recv, &class, "mAllowedNetworkTypes", "I", value);
+                    Ok(Outcome::ReturnObject(recv))
+                }
+                "setAllowedOverRoaming" | "setShowRunningNotification" => {
+                    let field = if name == "setAllowedOverRoaming" {
+                        "mAllowedOverRoaming"
+                    } else {
+                        "mShowRunningNotification"
+                    };
+                    let value = args.get(1).copied().unwrap_or(0);
+                    self.set_obj_field(recv, &class, field, "Z", value);
+                    Ok(Outcome::ReturnObject(recv))
+                }
+                "addRequestHeader" => {
+                    let count = self.obj_field(recv, &class, "mHeaderCount", "I") + 1;
+                    self.set_obj_field(recv, &class, "mHeaderCount", "I", count);
+                    Ok(Outcome::ReturnObject(recv))
+                }
+                // Destination dir setters: recorded as a declared
+                // destination string, the Request chain continues.
+                "setDestinationInExternalPublicDir" | "setDestinationInExternalFilesDir" => {
+                    let dir = arg_str(self, args.len().saturating_sub(2));
+                    let file = arg_str(self, args.len().saturating_sub(1));
+                    if let Ok(dest) = self.alloc_object("Landroid/net/Uri;") {
+                        let dest_str = self.alloc_string(&format!("file://{dir}/{file}"));
+                        self.set_obj_field(dest, "Landroid/net/Uri;", "mUri", "Ljava/lang/String;", dest_str);
+                        self.set_obj_field(recv, &class, "mDestinationUri", "Landroid/net/Uri;", dest);
+                    }
+                    Ok(Outcome::ReturnObject(recv))
+                }
+                _ => Ok(default_for(sig)),
+            }),
+            "Landroid/app/DownloadManager$Query;" => Some(match name {
+                "setFilterById" => {
+                    let arr = args.get(1).copied().unwrap_or(0);
+                    let len = self.array_len(arr).unwrap_or(0);
+                    let ids: Vec<String> = (0..len)
+                        .map(|i| (self.array_get_at(arr, i).unwrap_or(0) as i64).to_string())
+                        .collect();
+                    let h = self.alloc_string(&ids.join(","));
+                    self.set_obj_field(recv, &class, "mFilterIds", "Ljava/lang/String;", h);
+                    Ok(Outcome::ReturnObject(recv))
+                }
+                "setFilterByStatus" => {
+                    let status = args.get(1).copied().unwrap_or(0);
+                    self.set_obj_field(recv, &class, "mFilterStatus", "I", status);
+                    Ok(Outcome::ReturnObject(recv))
+                }
+                _ => Ok(default_for(sig)),
+            }),
+            "Landroid/nfc/NfcManager;" => Some(match name {
+                // No NFC hardware in the port: adapter is null,
+                // exactly like a device without NFC.
+                "getDefaultAdapter" => {
+                    self.log_framework("NfcManager.getDefaultAdapter: null (sin hardware NFC en el port)".into());
+                    Ok(Outcome::ReturnObject(0))
+                }
+                _ => Ok(default_for(sig)),
+            }),
+            "Landroid/nfc/NfcAdapter;" => Some(match name {
+                "getDefaultAdapter" => {
+                    self.log_framework("NfcAdapter.getDefaultAdapter: null (sin hardware NFC en el port)".into());
+                    Ok(Outcome::ReturnObject(0))
+                }
+                "isEnabled" => Ok(Outcome::ReturnInt(0)),
+                _ => {
+                    self.log_framework(format!(
+                        "NfcAdapter.{name} registrado: sin hardware NFC en el port"
+                    ));
+                    Ok(default_for(sig))
+                }
+            }),
+            "Landroid/nfc/NdefMessage;" => Some(match name {
+                "<init>" => {
+                    let records = args.get(1).copied().unwrap_or(0);
+                    self.set_obj_field(recv, &class, "mRecords", "[Landroid/nfc/NdefRecord;", records);
+                    Ok(Outcome::ReturnVoid)
+                }
+                "getRecords" => {
+                    let records = self.obj_field(recv, &class, "mRecords", "[Landroid/nfc/NdefRecord;");
+                    if records != 0 {
+                        Ok(Outcome::ReturnObject(records))
+                    } else {
+                        match self.alloc_array("[Landroid/nfc/NdefRecord;", 0) {
+                            Ok(arr) => Ok(Outcome::ReturnObject(arr)),
+                            Err(e) => Err(e),
+                        }
+                    }
+                }
+                _ => Ok(default_for(sig)),
+            }),
+            "Landroid/nfc/NdefRecord;" => Some(match name {
+                "<init>" => {
+                    self.set_obj_field(recv, &class, "mTnf", "I", args.get(1).copied().unwrap_or(0));
+                    self.set_obj_field(recv, &class, "mType", "[B", args.get(2).copied().unwrap_or(0));
+                    self.set_obj_field(recv, &class, "mId", "[B", args.get(3).copied().unwrap_or(0));
+                    self.set_obj_field(recv, &class, "mPayload", "[B", args.get(4).copied().unwrap_or(0));
+                    Ok(Outcome::ReturnVoid)
+                }
+                "getTnf" => Ok(Outcome::ReturnInt(
+                    self.obj_field(recv, &class, "mTnf", "I") as i32,
+                )),
+                "getType" => Ok(Outcome::ReturnObject(
+                    self.obj_field(recv, &class, "mType", "[B"),
+                )),
+                "getId" => Ok(Outcome::ReturnObject(
+                    self.obj_field(recv, &class, "mId", "[B"),
+                )),
+                "getPayload" => Ok(Outcome::ReturnObject(
+                    self.obj_field(recv, &class, "mPayload", "[B"),
+                )),
+                _ => Ok(default_for(sig)),
             }),
             "Landroid/media/MediaPlayer;" => Some(self.media_player_dispatch(recv, args, sig, name)),
             _ => None,
@@ -22382,6 +23147,12 @@ impl Vm {
                     "devicestoragemonitor" => Some("Landroid/os/storage/StorageManager;"),
                     "storage" => Some("Landroid/os/storage/StorageManager;"),
                     "account" => Some("Landroid/accounts/AccountManager;"),
+                    "accessibility" => Some("Landroid/view/accessibility/AccessibilityManager;"),
+                    "backup" => Some("Landroid/app/backup/BackupManager;"),
+                    "device_policy" => Some("Landroid/app/admin/DevicePolicyManager;"),
+                    "dropbox" => Some("Landroid/os/DropBoxManager;"),
+                    "download" => Some("Landroid/app/DownloadManager;"),
+                    "nfc" => Some("Landroid/nfc/NfcManager;"),
                     _ => None,
                 };
                 match class {
@@ -22399,6 +23170,31 @@ impl Vm {
                         )))
                     }
                 }
+            }
+            // BackupManager.dataChanged(String) is static: args[0]
+            // is the package name, there is no receiver object.
+            ("dataChanged", "(Ljava/lang/String;)V") => {
+                let package = args
+                    .first()
+                    .and_then(|h| self.string_value(*h))
+                    .unwrap_or("")
+                    .to_string();
+                self.services.backup_data_changed.push(package.clone());
+                self.log_framework(format!(
+                    "BackupManager.dataChanged({package}) registrado ({} en total); sin transporte de backup en el port",
+                    self.services.backup_data_changed.len()
+                ));
+                Ok(Outcome::ReturnVoid)
+            }
+            ("getInstance", "(Landroid/content/Context;)Landroid/view/accessibility/AccessibilityManager;") => {
+                let h = self.alloc_object("Landroid/view/accessibility/AccessibilityManager;")?;
+                Ok(Outcome::ReturnObject(h))
+            }
+            // No NFC hardware: the default adapter is null, like
+            // on a device without NFC.
+            ("getDefaultAdapter", "(Landroid/content/Context;)Landroid/nfc/NfcAdapter;") => {
+                self.log_framework("NfcAdapter.getDefaultAdapter: null (sin hardware NFC en el port)".into());
+                Ok(Outcome::ReturnObject(0))
             }
             ("getInstance", "(Ljava/lang/String;)Ljavax/net/ssl/SSLContext;") => {
                 let proto = args.first().and_then(|h| self.string_value(*h)).unwrap_or("TLS").to_string();

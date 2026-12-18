@@ -1551,7 +1551,19 @@ impl Vm {
                 MethodInfo {
                     name: "read".into(),
                     access_flags: 0x0001 | 0x0400, // public abstract
+                    signature: "()I".into(),
+                    kind: MethodKind::Native(NativeFn::InputStreamRead),
+                },
+                MethodInfo {
+                    name: "read".into(),
+                    access_flags: 0x0001 | 0x0400, // public abstract
                     signature: "([B)I".into(),
+                    kind: MethodKind::Native(NativeFn::InputStreamRead),
+                },
+                MethodInfo {
+                    name: "read".into(),
+                    access_flags: 0x0001 | 0x0400, // public abstract
+                    signature: "([BII)I".into(),
                     kind: MethodKind::Native(NativeFn::InputStreamRead),
                 },
                 native_method("available", "()I", NativeFn::StreamAvailable),

@@ -565,3 +565,234 @@ fn render_if_needed_skips_idle_and_redraws_on_change() {
     assert_eq!(vm.display_size(), (720, 1560));
     assert_eq!(vm.density_dpi(), 320);
 }
+
+#[test]
+fn system_services_accessibility_backup_policy_dropbox_download_nfc() {
+    let mut vm = Vm::empty();
+    vm.set_package_name("com.example.app");
+    let act = new_instance(&mut vm, "Landroid/app/Activity;");
+    let service = |vm: &mut Vm, name: &str, class: &str| -> u32 {
+        let n = vm.alloc_string(name);
+        let h = match vm
+            .call_instance(act, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", &[act, n])
+            .unwrap()
+        {
+            Outcome::ReturnObject(h) => h,
+            other => panic!("getSystemService({name}): {other:?}"),
+        };
+        assert_ne!(h, 0, "getSystemService({name})");
+        assert_eq!(vm.object_class(h), Some(class), "getSystemService({name})");
+        h
+    };
+    let int_of = |vm: &mut Vm, recv: u32, name: &str, sig: &str, args: &[u32]| -> i32 {
+        match vm.call_instance(recv, name, sig, args).unwrap() {
+            Outcome::ReturnInt(v) => v,
+            other => panic!("{name}{sig}: {other:?}"),
+        }
+    };
+
+    // Accessibility: no services run, declared disabled.
+    let acc = service(&mut vm, "accessibility", "Landroid/view/accessibility/AccessibilityManager;");
+    assert_eq!(int_of(&mut vm, acc, "isEnabled", "()Z", &[acc]), 0);
+    let event = new_instance(&mut vm, "Landroid/view/accessibility/AccessibilityEvent;");
+    vm.call_instance(acc, "sendAccessibilityEvent", "(Landroid/view/accessibility/AccessibilityEvent;)V", &[acc, event]).unwrap();
+    vm.call_instance(acc, "interrupt", "()V", &[acc]).unwrap();
+    match vm.call_static_sig(
+        "Landroid/view/accessibility/AccessibilityManager;",
+        "getInstance",
+        "(Landroid/content/Context;)Landroid/view/accessibility/AccessibilityManager;",
+        &[act],
+    ).unwrap() {
+        Outcome::ReturnObject(h) => assert_ne!(h, 0),
+        other => panic!("AccessibilityManager.getInstance: {other:?}"),
+    }
+
+    // Backup: dataChanged recorded, restore honestly refused.
+    let backup = service(&mut vm, "backup", "Landroid/app/backup/BackupManager;");
+    vm.call_instance(backup, "dataChanged", "()V", &[backup]).unwrap();
+    let pkg = vm.alloc_string("com.example.app");
+    vm.call_static_sig("Landroid/app/backup/BackupManager;", "dataChanged", "(Ljava/lang/String;)V", &[pkg]).unwrap();
+    let observer = new_instance(&mut vm, "Landroid/app/backup/RestoreObserver;");
+    assert_eq!(
+        int_of(&mut vm, backup, "requestRestore", "(Landroid/app/backup/RestoreObserver;)I", &[backup, observer]),
+        -1
+    );
+    let session = match vm.call_instance(backup, "beginRestoreSession", "()Landroid/app/backup/RestoreSession;", &[backup]).unwrap() {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("beginRestoreSession: {other:?}"),
+    };
+    assert_ne!(session, 0);
+    assert_eq!(
+        int_of(&mut vm, session, "restoreAll", "(Landroid/app/backup/RestoreObserver;)I", &[session, observer]),
+        -1
+    );
+    vm.call_instance(session, "endRestoreSession", "()V", &[session]).unwrap();
+
+    // Device policy: no admin active, no-policy defaults.
+    let policy = service(&mut vm, "device_policy", "Landroid/app/admin/DevicePolicyManager;");
+    let cn = vm.alloc_object("Landroid/content/ComponentName;").unwrap();
+    assert_eq!(int_of(&mut vm, policy, "isAdminActive", "(Landroid/content/ComponentName;)Z", &[policy, cn]), 0);
+    let admins = match vm.call_instance(policy, "getActiveAdmins", "()Ljava/util/List;", &[policy]).unwrap() {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("getActiveAdmins: {other:?}"),
+    };
+    assert_ne!(admins, 0);
+    assert_eq!(int_of(&mut vm, admins, "size", "()I", &[admins]), 0);
+    assert_eq!(int_of(&mut vm, policy, "getPasswordQuality", "(Landroid/content/ComponentName;)I", &[policy, cn]), 0);
+    assert_eq!(int_of(&mut vm, policy, "isActivePasswordSufficient", "()Z", &[policy]), 1);
+    assert_eq!(int_of(&mut vm, policy, "getStorageEncryptionStatus", "()I", &[policy]), 0);
+    let pw = vm.alloc_string("1234");
+    assert_eq!(int_of(&mut vm, policy, "resetPassword", "(Ljava/lang/String;I)Z", &[policy, pw, 0]), 0);
+    // Admin-only actions are logged, never applied.
+    vm.call_instance(policy, "lockNow", "()V", &[policy]).unwrap();
+    vm.call_instance(policy, "wipeData", "(I)V", &[policy, 0]).unwrap();
+
+    // DropBox: real in-memory entries.
+    let dropbox = service(&mut vm, "dropbox", "Landroid/os/DropBoxManager;");
+    let tag = vm.alloc_string("mi_tag");
+    assert_eq!(int_of(&mut vm, dropbox, "isTagEnabled", "(Ljava/lang/String;)Z", &[dropbox, tag]), 1);
+    let text = vm.alloc_string("hola dropbox");
+    vm.call_instance(dropbox, "addText", "(Ljava/lang/String;Ljava/lang/String;)V", &[dropbox, tag, text]).unwrap();
+    let entry = match vm.call_instance(dropbox, "getNextEntry", "(Ljava/lang/String;J)Landroid/os/DropBoxManager$Entry;", &[dropbox, tag, 0, 0]).unwrap() {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("getNextEntry: {other:?}"),
+    };
+    assert_ne!(entry, 0);
+    match vm.call_instance(entry, "getTag", "()Ljava/lang/String;", &[entry]).unwrap() {
+        Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some("mi_tag")),
+        other => panic!("Entry.getTag: {other:?}"),
+    }
+    match vm.call_instance(entry, "getText", "(I)Ljava/lang/String;", &[entry, 1024]).unwrap() {
+        Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some("hola dropbox")),
+        other => panic!("Entry.getText: {other:?}"),
+    }
+    let entry_time = match vm.call_instance(entry, "getTimeMillis", "()J", &[entry]).unwrap() {
+        Outcome::ReturnWide(v) => v,
+        other => panic!("Entry.getTimeMillis: {other:?}"),
+    };
+    assert!(entry_time > 0);
+    // Nothing strictly after that entry for the tag.
+    match vm.call_instance(
+        dropbox,
+        "getNextEntry",
+        "(Ljava/lang/String;J)Landroid/os/DropBoxManager$Entry;",
+        &[dropbox, tag, entry_time as u32, (entry_time >> 32) as u32],
+    ).unwrap() {
+        Outcome::ReturnObject(h) => assert_eq!(h, 0),
+        other => panic!("getNextEntry(after): {other:?}"),
+    }
+    vm.call_instance(entry, "close", "()V", &[entry]).unwrap();
+    // Binary entry round-trips through getInputStream.
+    let bytes = vm.alloc_array("[B", 3).unwrap();
+    for (i, b) in [0x41u64, 0x42, 0x43].iter().enumerate() {
+        vm.array_set_at(bytes, i, *b).unwrap();
+    }
+    vm.call_instance(dropbox, "addData", "(Ljava/lang/String;[BI)V", &[dropbox, tag, bytes, 0]).unwrap();
+    let bin_entry = match vm.call_instance(
+        dropbox,
+        "getNextEntry",
+        "(Ljava/lang/String;J)Landroid/os/DropBoxManager$Entry;",
+        &[dropbox, tag, entry_time as u32, (entry_time >> 32) as u32],
+    ).unwrap() {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("getNextEntry(binary): {other:?}"),
+    };
+    assert_ne!(bin_entry, 0);
+    let stream = match vm.call_instance(bin_entry, "getInputStream", "()Ljava/io/InputStream;", &[bin_entry]).unwrap() {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("Entry.getInputStream: {other:?}"),
+    };
+    assert_eq!(int_of(&mut vm, stream, "read", "()I", &[stream]), 0x41);
+
+    // DownloadManager: real registry, honestly STATUS_PENDING.
+    let downloads = service(&mut vm, "download", "Landroid/app/DownloadManager;");
+    let url = vm.alloc_string("http://example.com/fichero.zip");
+    let uri = match vm.call_static_sig("Landroid/net/Uri;", "parse", "(Ljava/lang/String;)Landroid/net/Uri;", &[url]).unwrap() {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("Uri.parse: {other:?}"),
+    };
+    let request = vm.alloc_object("Landroid/app/DownloadManager$Request;").unwrap();
+    vm.call_instance(request, "<init>", "(Landroid/net/Uri;)V", &[request, uri]).unwrap();
+    let title = vm.alloc_string("Fichero");
+    match vm.call_instance(request, "setTitle", "(Ljava/lang/CharSequence;)Landroid/app/DownloadManager$Request;", &[request, title]).unwrap() {
+        Outcome::ReturnObject(h) => assert_eq!(h, request, "setTitle encadena"),
+        other => panic!("Request.setTitle: {other:?}"),
+    }
+    let download_id = match vm.call_instance(downloads, "enqueue", "(Landroid/app/DownloadManager$Request;)J", &[downloads, request]).unwrap() {
+        Outcome::ReturnWide(v) => v,
+        other => panic!("enqueue: {other:?}"),
+    };
+    assert!(download_id > 0);
+    let query = new_instance(&mut vm, "Landroid/app/DownloadManager$Query;");
+    let cursor = match vm.call_instance(downloads, "query", "(Landroid/app/DownloadManager$Query;)Landroid/database/Cursor;", &[downloads, query]).unwrap() {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("DownloadManager.query: {other:?}"),
+    };
+    assert_eq!(int_of(&mut vm, cursor, "getCount", "()I", &[cursor]), 1);
+    assert_eq!(int_of(&mut vm, cursor, "moveToFirst", "()Z", &[cursor]), 1);
+    let status_col = vm.alloc_string("status");
+    let status_idx = int_of(&mut vm, cursor, "getColumnIndex", "(Ljava/lang/String;)I", &[cursor, status_col]);
+    assert!(status_idx >= 0);
+    assert_eq!(int_of(&mut vm, cursor, "getInt", "(I)I", &[cursor, status_idx as u32]), 1); // STATUS_PENDING
+    let title_col = vm.alloc_string("title");
+    let title_idx = int_of(&mut vm, cursor, "getColumnIndex", "(Ljava/lang/String;)I", &[cursor, title_col]);
+    match vm.call_instance(cursor, "getString", "(I)Ljava/lang/String;", &[cursor, title_idx as u32]).unwrap() {
+        Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some("Fichero")),
+        other => panic!("Cursor.getString(title): {other:?}"),
+    }
+    // No successful downloads, and no downloaded file yet.
+    let done_query = new_instance(&mut vm, "Landroid/app/DownloadManager$Query;");
+    vm.call_instance(done_query, "setFilterByStatus", "(I)Landroid/app/DownloadManager$Query;", &[done_query, 8]).unwrap();
+    let done_cursor = match vm.call_instance(downloads, "query", "(Landroid/app/DownloadManager$Query;)Landroid/database/Cursor;", &[downloads, done_query]).unwrap() {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("query(STATUS_SUCCESSFUL): {other:?}"),
+    };
+    assert_eq!(int_of(&mut vm, done_cursor, "getCount", "()I", &[done_cursor]), 0);
+    match vm.call_instance(
+        downloads,
+        "getUriForDownloadedFile",
+        "(J)Landroid/net/Uri;",
+        &[downloads, download_id as u32, (download_id >> 32) as u32],
+    ).unwrap() {
+        Outcome::ReturnObject(h) => assert_eq!(h, 0),
+        other => panic!("getUriForDownloadedFile: {other:?}"),
+    }
+    // remove() really drops it from the registry.
+    let ids = vm.alloc_array("[J", 1).unwrap();
+    vm.array_set_at(ids, 0, download_id as u64).unwrap();
+    assert_eq!(int_of(&mut vm, downloads, "remove", "([J)I", &[downloads, ids]), 1);
+    let empty_cursor = match vm.call_instance(downloads, "query", "(Landroid/app/DownloadManager$Query;)Landroid/database/Cursor;", &[downloads, query]).unwrap() {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("query(after remove): {other:?}"),
+    };
+    assert_eq!(int_of(&mut vm, empty_cursor, "getCount", "()I", &[empty_cursor]), 0);
+
+    // NFC: manager exists, adapter honestly null (no hardware).
+    let nfc = service(&mut vm, "nfc", "Landroid/nfc/NfcManager;");
+    match vm.call_instance(nfc, "getDefaultAdapter", "()Landroid/nfc/NfcAdapter;", &[nfc]).unwrap() {
+        Outcome::ReturnObject(h) => assert_eq!(h, 0),
+        other => panic!("NfcManager.getDefaultAdapter: {other:?}"),
+    }
+    match vm.call_static_sig(
+        "Landroid/nfc/NfcAdapter;",
+        "getDefaultAdapter",
+        "(Landroid/content/Context;)Landroid/nfc/NfcAdapter;",
+        &[act],
+    ).unwrap() {
+        Outcome::ReturnObject(h) => assert_eq!(h, 0),
+        other => panic!("NfcAdapter.getDefaultAdapter: {other:?}"),
+    }
+
+    // The no-hardware/no-engine states are declared in the log.
+    let log = vm.framework_log().join("\n");
+    for needle in [
+        "sin servicios de accesibilidad",
+        "sin transporte de backup",
+        "sin admin de dispositivo activo",
+        "DropBoxManager.addText(mi_tag)",
+        "STATUS_PENDING",
+        "sin hardware NFC",
+    ] {
+        assert!(log.contains(needle), "falta «{needle}» en el log:\n{log}");
+    }
+}
