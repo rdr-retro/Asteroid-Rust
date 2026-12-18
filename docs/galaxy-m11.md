@@ -139,8 +139,8 @@ comunidad para M115F, verificando hash y origen.
    - TWRP: Install > Install Image >
      `vbmeta-disabled-signed-m115f.img` > partición **vbmeta**, solo
      si TWRP la expone en la lista. Si no aparece, vía Odin.
-3. En TWRP: Install > `galaxy-m11-android2rust-twrp-v10.zip`
-   (el v10, no el v1-v9). **Sin wipe cache**: el sistema vive en
+3. En TWRP: Install > `galaxy-m11-android2rust-twrp-v11.zip`
+   (el v11, no el v1-v10). **Sin wipe cache**: el sistema vive en
    /cache o en la SD externa, un wipe cache se lo cargaría.
 4. Reiniciar y pulsar Power en el aviso de bootloader.
    Esperado: vibra 3 veces nada más arrancar (primera señal del
@@ -433,3 +433,35 @@ instalador con sintaxis verificada, zip v10 integridad OK
 (17951010 bytes, sha256
 `6c7c0a968f97e206f210de2aaf7d64ba879b5c4cf62ba7c66364b084df5e55a2`).
 Sin probar en hardware.
+
+## El v10 pintó colores y error propio, y v11 (2026-12-18)
+
+Raúl flasheó el v10: vibró mucho, mostró colores y pintó la
+pantalla de error propia del init: excepción no capturada
+`ClassCastException: Landroid/app/Application; no es
+Lcom/android/launcher2/LauncherApplication;` en
+`Launcher.onCreate`. Es decir: pantalla, init, sistema y
+Launcher arrancan en el M11; falla solo instanciar la
+Application. Causa: la ruta de dispositivo instanciaba la
+subclase del manifiesto pero no registraba el runtime del
+paquete en la VM ni `set_application_handle`, así que
+`getApplication()` creaba una `android.app.Application`
+genérica y el cast de `Launcher.onCreate` moría. En host
+(`apk-run`) sí se registraba, por eso allí dibuja.
+
+El v11 iguala la ruta de dispositivo con host: registra el
+runtime completo de cada paquete (Application del manifiesto,
+actividades, servicios, DEX y recursos) para Launcher y resto
+de apps, `set_application_handle` antes de
+`Application.onCreate` y `push_root_activity` del Launcher.
+
+Verificado en host: `apk-run launcher2.apk` instancia
+`Lcom/android/launcher2/LauncherApplication;`,
+`Application.onCreate` ok, Launcher dibuja escritorio Froyo
+320×480. Tests vm/apk/galaxy-m11-init en verde; workspace solo
+falla el flaky conocido `executor_restart_service` de init en
+paralelo. Init aarch64 musl estático compilado (sha256
+`1fe5baf3ffbd1d57c3fdd950f2b5a64c1cc419ca3f86e9b48607f5645a6f91c5`),
+zip v11 integridad OK (17956936 bytes, sha256
+`d16f1c87310ca7236ca9fd18e7467bd6b022ccf355907f597554f50d76508aa7`).
+Sin probar en hardware todavía.

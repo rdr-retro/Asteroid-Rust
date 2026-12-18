@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use android2_apk::layout::ApkResources;
 use android2_apk::Apk;
-use android2_vm::{InstalledPackage, Vm};
+use android2_vm::{InstalledPackage, PackageActivity, Vm};
 
 const WIDTH: usize = 320;
 const HEIGHT: usize = 480;
@@ -1288,6 +1288,49 @@ fn register(vm: &mut Vm, apk: &Apk) {
         home_activity: apk.manifest.home_activity().map(|a| apk.manifest.qualified(a)),
         widget_providers: apk.widget_providers(),
     });
+    // Runtime completo, igual que apk-run en host: sin esto,
+    // ensure_application no conoce la clase Application del
+    // manifiesto y crea una android.app.Application genérica.
+    // Launcher.onCreate hace cast a LauncherApplication y muere
+    // con ClassCastException (visto en el M11 con v10).
+    let activities: Vec<PackageActivity> = apk
+        .manifest
+        .activities
+        .iter()
+        .map(|a| PackageActivity {
+            descriptor: format!("L{};", apk.manifest.qualified(a).replace('.', "/")),
+            actions: a.intent_actions.clone(),
+            categories: a.intent_categories.clone(),
+            mime_types: a.intent_mime_types.clone(),
+        })
+        .collect();
+    let services: Vec<PackageActivity> = apk
+        .manifest
+        .services
+        .iter()
+        .map(|a| PackageActivity {
+            descriptor: format!("L{};", apk.manifest.qualified(a).replace('.', "/")),
+            actions: a.intent_actions.clone(),
+            categories: a.intent_categories.clone(),
+            mime_types: a.intent_mime_types.clone(),
+        })
+        .collect();
+    let app_descriptor = apk
+        .manifest
+        .qualified_application()
+        .map(|q| format!("L{};", q.replace('.', "/")))
+        .unwrap_or_else(|| "Landroid/app/Application;".to_string());
+    let package = apk.manifest.package.clone();
+    let resources = ApkResources::from_apk(apk);
+    let dex = apk.dex.clone();
+    vm.register_package_runtime_services(
+        &package,
+        Some(dex),
+        &app_descriptor,
+        activities,
+        services,
+        Some(Box::new(resources)),
+    );
 }
 
 fn boot() -> Result<Vm, String> {
@@ -1322,6 +1365,41 @@ fn boot() -> Result<Vm, String> {
         home_activity,
         widget_providers,
     });
+    // Runtime del Launcher con su Application del manifiesto
+    // (com.android.launcher2.LauncherApplication), igual que
+    // apk-run: dex None porque ya es el DEX 0 de la VM.
+    {
+        let activities: Vec<PackageActivity> = apk
+            .manifest
+            .activities
+            .iter()
+            .map(|a| PackageActivity {
+                descriptor: format!("L{};", apk.manifest.qualified(a).replace('.', "/")),
+                actions: a.intent_actions.clone(),
+                categories: a.intent_categories.clone(),
+                mime_types: a.intent_mime_types.clone(),
+            })
+            .collect();
+        let services: Vec<PackageActivity> = apk
+            .manifest
+            .services
+            .iter()
+            .map(|a| PackageActivity {
+                descriptor: format!("L{};", apk.manifest.qualified(a).replace('.', "/")),
+                actions: a.intent_actions.clone(),
+                categories: a.intent_categories.clone(),
+                mime_types: a.intent_mime_types.clone(),
+            })
+            .collect();
+        vm.register_package_runtime_services(
+            &package,
+            None,
+            &app_descriptor,
+            activities,
+            services,
+            None,
+        );
+    }
     if let Ok(entries) = std::fs::read_dir(&apps_dir) {
         let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
         paths.sort();
@@ -1349,9 +1427,16 @@ fn boot() -> Result<Vm, String> {
     let app = vm.alloc_object(&app_descriptor).map_err(|e| describe(&vm, &e))?;
     vm.call_instance(app, "<init>", "()V", &[app]).map_err(|e| describe(&vm, &e))?;
     vm.call_instance(app, "attachBaseContext", "(Landroid/content/Context;)V", &[app, app]).map_err(|e| describe(&vm, &e))?;
+    // Registrar ESTA Application (la subclase del manifiesto)
+    // antes de onCreate: getApplication() debe devolverla, no
+    // crear una genérica. Sin esto, Launcher.onCreate muere con
+    // ClassCastException Application -> LauncherApplication.
+    vm.set_application_handle(&package, app);
+    log(&format!("Application {app_descriptor} de {package} instanciada"));
     vm.call_instance(app, "onCreate", "()V", &[app]).map_err(|e| describe(&vm, &e))?;
     let act = vm.alloc_object(&descriptor).map_err(|e| describe(&vm, &e))?;
     vm.call_instance(act, "<init>", "()V", &[act]).map_err(|e| describe(&vm, &e))?;
+    vm.push_root_activity(act, &package, &descriptor);
     vm.call_instance(act, "attachBaseContext", "(Landroid/content/Context;)V", &[act, app]).map_err(|e| describe(&vm, &e))?;
     let bundle = vm.alloc_object("Landroid/os/Bundle;").map_err(|e| describe(&vm, &e))?;
     vm.call_instance(bundle, "<init>", "()V", &[bundle]).map_err(|e| describe(&vm, &e))?;
