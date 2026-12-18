@@ -45,7 +45,7 @@ fn cstr(s: &str) -> CString {
     CString::new(s).unwrap()
 }
 
-fn mount(source: &str, target: &str, fstype: &str) {
+fn mount(source: &str, target: &str, fstype: &str) -> bool {
     let _ = std::fs::create_dir_all(target);
     let rc = unsafe {
         libc::mount(
@@ -57,8 +57,35 @@ fn mount(source: &str, target: &str, fstype: &str) {
         )
     };
     if rc != 0 {
-        log(&format!("mount {fstype} en {target} falló (errno {}), sigo", unsafe { *libc::__errno_location() }));
+        log(&format!("mount {source} ({fstype}) en {target} falló (errno {})", unsafe { *libc::__errno_location() }));
+        false
+    } else {
+        true
     }
+}
+
+/// ¿Está el sistema instalado bajo este directorio?
+fn system_at(dir: &str) -> bool {
+    Path::new(dir).join("android2rust/apps/launcher2.apk").exists()
+}
+
+/// Monta `dev` en `target` probando los fstype posibles y devuelve
+/// true si ahí dentro está el sistema. Cache Samsung puede ser
+/// ext4 o f2fs según firmware; la SD externa, vfat o exfat.
+fn try_system_mount(dev: &str, target: &str) -> bool {
+    if system_at(target) {
+        return true;
+    }
+    for fstype in ["ext4", "f2fs", "vfat", "exfat"] {
+        if mount(dev, target, fstype) {
+            if system_at(target) {
+                log(&format!("sistema encontrado en {dev} ({fstype}) montado en {target}"));
+                return true;
+            }
+            unsafe { libc::umount(cstr(target).as_ptr()) };
+        }
+    }
+    false
 }
 
 fn mknod(path: &str, mode: u32, major: u64, minor: u64) {
@@ -86,46 +113,62 @@ fn early_mounts() {
     }
     mknod("/dev/console", libc::S_IFCHR | 0o620, 5, 1);
     mknod("/dev/kmsg", libc::S_IFCHR | 0o620, 1, 11);
-    let _ = std::fs::create_dir_all(DATA_DIR);
-    // Sistema instalado por el zip TWRP en /cache (sin cifrar, a
-    // diferencia de /data con FBE): montar cache y enlazar.
+    // Sistema instalado por el zip TWRP v3: primero en /cache
+    // (sin cifrar, a diferencia de /data con FBE) y, si cache no
+    // montó en TWRP, en la SD externa (/external_sd/android2rust).
     // Ojo: acabamos de montar devtmpfs encima de /dev, y los enlaces
     // /dev/block/by-name/* los crea el init de Android, no el kernel:
-    // no existen aquí. La partición se busca por PARTNAME en sysfs.
+    // no existen aquí. Las particiones se buscan en sysfs.
     let mut cache_devs: Vec<String> = vec![
         "/dev/block/by-name/cache".into(),
         "/dev/block/bootdevice/by-name/cache".into(),
     ];
+    let mut sd_devs: Vec<String> = Vec::new();
     if let Ok(entries) = std::fs::read_dir("/sys/class/block") {
         for e in entries.flatten() {
-            let uevent = e.path().join("uevent");
-            if let Ok(txt) = std::fs::read_to_string(&uevent) {
-                if txt.lines().any(|l| l.trim() == "PARTNAME=cache") {
-                    cache_devs.push(format!("/dev/{}", e.file_name().to_string_lossy()));
-                }
+            let name = e.file_name().to_string_lossy().to_string();
+            let uevent = std::fs::read_to_string(e.path().join("uevent")).unwrap_or_default();
+            if uevent.lines().any(|l| l.trim() == "PARTNAME=cache") {
+                cache_devs.push(format!("/dev/{name}"));
+            }
+            // SD externa: particiones mmcblk1p* (la interna es
+            // mmcblk0) o sd* si el lector va por USB/SCSI.
+            if (name.starts_with("mmcblk1p") || (name.starts_with("sd") && name.len() > 3 && name[3..].chars().all(|c| c.is_ascii_digit())))
+                && uevent.contains("DEVTYPE=partition")
+            {
+                sd_devs.push(format!("/dev/{name}"));
             }
         }
     }
+    sd_devs.sort();
+    let mut found: Option<String> = None; // directorio raíz con android2rust/
     for dev in &cache_devs {
-        if !Path::new(dev).exists() {
-            continue;
-        }
-        mount(dev, "/cache", "ext4");
-        if Path::new("/cache/android2rust/apps/launcher2.apk").exists() {
-            log(&format!("cache montada desde {dev}"));
+        if Path::new(dev).exists() && try_system_mount(dev, "/cache") {
+            found = Some("/cache".into());
             break;
         }
     }
-    if Path::new("/cache/android2rust/apps/launcher2.apk").exists()
-        && !Path::new("/android2rust/apps/launcher2.apk").exists()
-    {
-        let _ = std::fs::create_dir_all("/android2rust");
-        mount("/cache/android2rust", "/android2rust", "none");
-        // bind mount de verdad:
-        unsafe {
-            libc::mount(cstr("/cache/android2rust").as_ptr(), cstr("/android2rust").as_ptr(),
-                std::ptr::null(), libc::MS_BIND, std::ptr::null());
+    if found.is_none() {
+        for dev in &sd_devs {
+            if Path::new(dev).exists() && try_system_mount(dev, "/external_sd") {
+                found = Some("/external_sd".into());
+                break;
+            }
         }
+    }
+    match &found {
+        Some(root) => {
+            let src = format!("{root}/android2rust");
+            let _ = std::fs::create_dir_all("/android2rust");
+            let rc = unsafe {
+                libc::mount(cstr(&src).as_ptr(), cstr("/android2rust").as_ptr(),
+                    std::ptr::null(), libc::MS_BIND, std::ptr::null())
+            };
+            if rc != 0 {
+                log(&format!("bind {src} -> /android2rust falló (errno {})", unsafe { *libc::__errno_location() }));
+            }
+        }
+        None => log("sistema no encontrado ni en cache ni en SD externa: ¿zip v3 instalado?"),
     }
     let _ = std::fs::create_dir_all(DATA_DIR);
     let _ = std::fs::create_dir_all("/android2rust/storage");

@@ -41,7 +41,19 @@ Compilar:
 
 1. Copia previa del boot a `/sdcard/android2rust-backup-boot-<fecha>.img`
    (y copia fija `android2rust-backup-boot.img`). Sin copia, aborta.
-2. Instala el sistema en `/cache/android2rust`.
+2. Instala el sistema en `/cache/android2rust`. El v2 falló en
+   el M11 de Raúl (2026-12-18) con «no pude montar cache» tras
+   verificar la copia del boot; abortó sin escribir el boot.
+   Causa probable: v2 solo probaba `/dev/block/by-name/cache`
+   (y bootdevice) con `mount -t ext4` forzado, sin mirar si TWRP
+   ya tenía cache montada ni probar auto/f2fs ni las rutas
+   `platform/*/by-name`. El v3 prueba todo eso y, si cache sigue
+   sin montar, instala en la SD externa
+   (`/external_sd/android2rust`, montada de verdad: ahí cayó la
+   copia del boot). El init busca el sistema en ambos sitios:
+   cache por PARTNAME en sysfs (ext4/f2fs) y particiones de SD
+   externa mmcblk1p*/sd* (vfat/exfat/ext4/f2fs). Si el sistema
+   quedó en la SD, no sacarla: vive en ella.
 3. Parchea solo el ramdisk: `/init` pasa a ser android2rust-init
    (original como `/init.stock`). Kernel intacto. Si el ramdisk
    nuevo no cabe en el hueco original, aborta sin escribir el boot.
@@ -110,8 +122,9 @@ comunidad para M115F, verificando hash y origen.
    - TWRP: Install > Install Image >
      `vbmeta-disabled-signed-m115f.img` > partición **vbmeta**, solo
      si TWRP la expone en la lista. Si no aparece, vía Odin.
-3. En TWRP: Install > `galaxy-m11-android2rust-twrp-v2.zip`
-   (el v2, no el v1).
+3. En TWRP: Install > `galaxy-m11-android2rust-twrp-v3.zip`
+   (el v3, no el v1 ni el v2). **Sin wipe**: el sistema vive en
+   /cache o en la SD externa, un wipe se lo cargaría.
 4. Reiniciar. Esperado: log breve y escritorio Froyo con barra
    blanca, tacto funcionando.
 5. Si se salta el vbmeta: el bootloader rechaza el boot

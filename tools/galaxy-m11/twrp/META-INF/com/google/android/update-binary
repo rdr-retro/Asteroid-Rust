@@ -1,7 +1,10 @@
 #!/sbin/sh
 # Instalador TWRP android2-rust para Galaxy M11 SM-M115F.
 # 1) Copia previa de la partición boot a /sdcard.
-# 2) Instala el sistema en /cache/android2rust (sin cifrar).
+# 2) Instala el sistema en /cache/android2rust (sin cifrar); si
+#    cache no monta en este TWRP (v2 falló así en el M11 de Raúl:
+#    solo probaba una ruta y mount -t ext4), cae a la SD externa
+#    ($BACKUP_DIR/android2rust), que el init también busca.
 # 3) Parchea SOLO el ramdisk del boot: /init pasa a ser
 #    android2rust-init (el original queda como /init.stock en el
 #    ramdisk). Kernel intacto. Si el ramdisk nuevo no cabe en el
@@ -13,34 +16,76 @@ ZIP=$3
 ui() { echo "ui_print $1" > /proc/self/fd/$OUTFD; echo "ui_print" > /proc/self/fd/$OUTFD; }
 fail() { ui "ERROR: $1"; exit 1; }
 
-ui "android2-rust para Galaxy M11 SM-M115F"
+ui "android2-rust para Galaxy M11 SM-M115F (v3, SIN wipe)"
 BOOT=/dev/block/by-name/boot
 [ -e "$BOOT" ] || BOOT=/dev/block/bootdevice/by-name/boot
 [ -e "$BOOT" ] || fail "no encuentro la partición boot"
-CACHE=/dev/block/by-name/cache
-[ -e "$CACHE" ] || CACHE=/dev/block/bootdevice/by-name/cache
 
 mkdir -p /tmp/a2r /sdcard
 mount /data 2>/dev/null
 mount /sdcard 2>/dev/null
+mount /external_sd 2>/dev/null
+
+# La copia tiene que caer en almacenamiento real montado, no en el
+# ramdisk de TWRP (se perdería al reiniciar). Si /sdcard no está
+# montado de verdad, se prueba la SD externa; si ninguna, aborto.
+BACKUP_DIR=""
+for d in /external_sd /sdcard; do
+  if grep -q " $d " /proc/mounts; then BACKUP_DIR=$d; break; fi
+done
+[ -n "$BACKUP_DIR" ] || fail "ni /sdcard ni /external_sd están montados: sin copia segura no sigo. Monta la SD en TWRP (Mount) y reintenta"
 
 # --- 1) Copia previa obligatoria ---
 STAMP=$(date +%Y%m%d-%H%M%S)
-BACKUP=/sdcard/android2rust-backup-boot-$STAMP.img
+BACKUP=$BACKUP_DIR/android2rust-backup-boot-$STAMP.img
 ui "Copia previa del boot en $BACKUP"
 dd if=$BOOT of=$BACKUP bs=4096 || fail "no pude copiar el boot, no sigo"
-cp $BACKUP /sdcard/android2rust-backup-boot.img
+cp $BACKUP $BACKUP_DIR/android2rust-backup-boot.img || fail "no pude dejar la copia fija, no sigo"
 sync
+BACKUP_SIZE=$(stat -c %s $BACKUP)
+[ "$BACKUP_SIZE" -gt 1048576 ] || fail "copia del boot sospechosamente pequeña ($BACKUP_SIZE), no sigo"
+ui "Copia verificada: $BACKUP_SIZE bytes en $BACKUP_DIR"
 
-# --- 2) Sistema a /cache/android2rust ---
-ui "Instalando sistema en /cache/android2rust"
-mkdir -p /cache
-mount -t ext4 $CACHE /cache || fail "no pude montar cache"
-rm -rf /cache/android2rust
-mkdir -p /cache/android2rust
+# --- 2) Sistema a /cache/android2rust o, si no monta, a la SD ---
 cd /tmp/a2r && unzip -o "$ZIP" 'system/*' >/dev/null || fail "zip ilegible"
-cp -r /tmp/a2r/system/* /cache/android2rust/ || fail "copia del sistema falló"
-chmod 755 /cache/android2rust/android2rust-init
+SYSROOT=""
+mkdir -p /cache
+if grep -q " /cache " /proc/mounts; then
+  ui "cache ya montada por TWRP"
+  SYSROOT=/cache/android2rust
+else
+  # Rutas conocidas de la partición cache en Samsung/Qualcomm.
+  for dev in /dev/block/by-name/cache \
+             /dev/block/bootdevice/by-name/cache \
+             /dev/block/platform/*/by-name/cache \
+             /dev/block/platform/soc/*/by-name/cache; do
+    [ -e "$dev" ] || continue
+    ui "cache en $dev, probando montar"
+    # Sin -t (auto), ext4 y f2fs: el fstype varía por firmware y
+    # forzar ext4 fue el fallo de v2. SELinux en TWRP va permisivo.
+    if mount "$dev" /cache 2>/dev/null || \
+       mount -t ext4 "$dev" /cache 2>/dev/null || \
+       mount -t f2fs "$dev" /cache 2>/dev/null || \
+       mount -o rw "$dev" /cache 2>/dev/null; then
+      SYSROOT=/cache/android2rust
+      ui "cache montada desde $dev"
+      break
+    fi
+  done
+fi
+if [ -z "$SYSROOT" ]; then
+  # Alternativa segura: la SD externa ya está montada de verdad
+  # (ahí cayó la copia del boot) y el init la busca al arrancar.
+  # Ojo: no saques la SD, el sistema vive en ella.
+  ui "cache no monta en este TWRP: instalo en $BACKUP_DIR/android2rust"
+  SYSROOT=$BACKUP_DIR/android2rust
+fi
+ui "Instalando sistema en $SYSROOT"
+rm -rf "$SYSROOT"
+mkdir -p "$SYSROOT" || fail "no pude crear $SYSROOT"
+cp -r /tmp/a2r/system/* "$SYSROOT"/ || fail "copia del sistema falló"
+chmod 755 "$SYSROOT/android2rust-init" 2>/dev/null
+[ -e "$SYSROOT/apps/launcher2.apk" ] || fail "sistema incompleto en $SYSROOT, boot NO tocado"
 sync
 
 # --- 3) Parche del ramdisk (sin tocar kernel) ---
@@ -52,22 +97,27 @@ u32() { od -An -tu4 -j $1 -N 4 /tmp/a2r/boot.img | tr -d ' '; }
 KERNEL_SIZE=$(u32 8)
 RAMDISK_SIZE=$(u32 16)
 PAGE=$(u32 36)
+HEADER_VER=$(u32 40)
+ui "cabecera boot v$HEADER_VER"
+[ "$HEADER_VER" -le 2 ] || fail "cabecera boot v$HEADER_VER no soportada por este instalador, aborto sin escribir"
 [ "$PAGE" -gt 0 ] || PAGE=2048
 align() { echo $(( ($1 + PAGE - 1) / PAGE * PAGE )); }
 RAMDISK_OFF=$(( PAGE + $(align $KERNEL_SIZE) ))
 ui "kernel=$KERNEL_SIZE ramdisk=$RAMDISK_SIZE page=$PAGE off=$RAMDISK_OFF"
 dd if=/tmp/a2r/boot.img of=/tmp/a2r/ramdisk.gz bs=1 skip=$RAMDISK_OFF count=$RAMDISK_SIZE 2>/dev/null
+RD_MAGIC=$(od -An -tx1 -N2 /tmp/a2r/ramdisk.gz | tr -d ' ')
+[ "$RD_MAGIC" = "1f8b" ] || fail "ramdisk no es gzip (magic $RD_MAGIC, puede ser lz4), aborto sin escribir boot. Pásame este dato"
 mkdir -p /tmp/a2r/rd && cd /tmp/a2r/rd
 gzip -dc /tmp/a2r/ramdisk.gz | cpio -idm 2>/dev/null || fail "ramdisk no es cpio.gz, aborto sin escribir boot"
 [ -e init ] || fail "ramdisk sin /init, aborto sin escribir boot"
 cp init init.stock 2>/dev/null
-cp /cache/android2rust/android2rust-init init
+cp "$SYSROOT/android2rust-init" init
 chmod 755 init
 find . | cpio -o -H newc 2>/dev/null | gzip -9 > /tmp/a2r/ramdisk-new.gz
 NEW_SIZE=$(stat -c %s /tmp/a2r/ramdisk-new.gz)
 ui "ramdisk nuevo=$NEW_SIZE original=$RAMDISK_SIZE"
 if [ "$NEW_SIZE" -gt "$RAMDISK_SIZE" ]; then
-  fail "ramdisk nuevo no cabe en el hueco original; boot NO tocado. Sistema quedó en /cache."
+  fail "ramdisk nuevo no cabe en el hueco original; boot NO tocado. Sistema quedó en $SYSROOT."
 fi
 # Reconstruir: cabecera+kernel originales, ramdisk nuevo rellenado
 # al tamaño original, resto de secciones tal cual.
