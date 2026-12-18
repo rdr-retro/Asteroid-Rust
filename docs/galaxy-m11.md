@@ -139,21 +139,28 @@ comunidad para M115F, verificando hash y origen.
    - TWRP: Install > Install Image >
      `vbmeta-disabled-signed-m115f.img` > partición **vbmeta**, solo
      si TWRP la expone en la lista. Si no aparece, vía Odin.
-3. En TWRP: Install > `galaxy-m11-android2rust-twrp-v6.zip`
-   (el v6, no el v1-v5). **Sin wipe**: el sistema vive en
-   /cache o en la SD externa, un wipe se lo cargaría.
-4. Reiniciar. Esperado: vibración corta, 3 s de patrón de
-   colores (rojo/verde/azul/blanco, borde amarillo) y luego
-   escritorio Froyo con barra blanca, tacto funcionando.
+3. En TWRP: Install > `galaxy-m11-android2rust-twrp-v7.zip`
+   (el v7, no el v1-v6). **Sin wipe cache**: el sistema vive en
+   /cache o en la SD externa, un wipe cache se lo cargaría.
+4. Reiniciar y pulsar Power en el aviso de bootloader.
+   Esperado: vibra 1 vez (init vivo), vibra 2 (framebuffer
+   abierto), 6 s de colores, vibra 3 (Launcher) y escritorio
+   Froyo con barra blanca, tacto funcionando.
 5. Si se salta el vbmeta: el bootloader rechaza el boot
    parcheado y no arranca el sistema (error de verificación /
    vuelta a download o recovery). No se rompe nada: se flashea
    el vbmeta y se repite.
 6. Si no arranca o pantalla negra: entrar en TWRP (Vol+ +
-   Power) y leer el log: `/cache/android2rust/init.log` y
-   `/external_sd/android2rust-init.log` (File Manager de TWRP o
-   copiarlos a la SD). El log dice si el init corrió, si fb0
-   abrió, si el commit MDSS falló y si hubo panic. Para volver:
+   Power), Advanced > File Manager, y leer primero las etapas
+   (`/cache/android2rust/stage.txt` o
+   `/external_sd/android2rust-stage.txt`: última línea = hasta
+   dónde llegó) y luego el log completo
+   (`/cache/android2rust/init.log` y
+   `/external_sd/android2rust-init.log`). Si no hay ni etapas ni
+   log nuevos, el init no corrió o no montó almacenamiento. El
+   log dice cmdline, particiones, fb0/formato/stride, commit
+   MDSS, backlight, dmesg de display y panic. Foto de eso y
+   seguimos. Para volver:
    TWRP > Install > Install Image >
    `/external_sd/android2rust-backup-boot.img` en boot,
    restaurar también el vbmeta original del backup y reiniciar.
@@ -227,3 +234,49 @@ que v5. Zip v6 sha256
   con las apps del corpus, sobre el kernel Samsung.
 - Restauración siempre posible con la copia del boot o firmware
   stock por Odin (modo download).
+
+## El v6 escribió el boot, verificación falsa y v7 (2026-12-18)
+
+Raúl flasheó el v6: repack OK (17197072 bytes), escribió el boot
+parcheado y la verificación de relectura falló («el boot leído no
+coincide»), sin restaurar automáticamente la copia. Reinició y
+pantalla negra igual que v4. Causa probable de la verificación:
+la imagen acaba en trailer SEANDROIDENFORCE de 16 bytes, su
+tamaño no es múltiplo de 4096, el instalador releía bloques de
+4096 de más y comparaba con `cmp -n`, opción que el BusyBox/
+Toybox de TWRP puede no soportar. Falso negativo: el boot v6
+probablemente quedó bien escrito y el fallo sigue siendo de
+arranque/display, sin log leído todavía.
+
+El v7 ataca las dos cosas:
+
+- Instalador: relectura de exactamente los bytes generados
+  (bloques completos + resto), `sync` y drop_caches, comparación
+  SHA-256 de generado contra releído (o cmp de archivos del
+  mismo tamaño exacto si TWRP no tiene sha256sum). Si de verdad
+  no coincide, restaura la copia previa automáticamente. Logs y
+  etapas del intento anterior se preservan en la SD con fecha
+  antes de borrar el sistema. Ramdisk con entradas sin `./`
+  (`init`, `android2rust-version`, `init.stock`, `dev/console`,
+  `dev/null`, `dev/kmsg`) y comprobación ELF del init.
+- Init recompilado: log temprano en memoria volcado al log
+  persistente al montar cache/SD (antes cmdline/montajes se
+  perdían), marcadores de etapa en
+  `/cache/android2rust/stage.txt` y
+  `/external_sd/android2rust-stage.txt`, vibraciones por etapa
+  (1 init vivo, 2 framebuffer, 3 Launcher, larga error), LED,
+  banner en consola, diagnóstico al log (cmdline, /proc/fb,
+  /sys/class/graphics, /dev/dri, backlight/leds, montajes y
+  dmesg filtrado de display), fb con fallback de stride/smem y
+  log de fix/var completos, primer commit MDSS registrado con
+  errno, patrón de 6 s con colores sólidos por segundo, commit
+  repetido y backlight reencendido cada segundo.
+
+Probado en seco: init aarch64 musl estático compilado, ramdisk
+newc simulado con init 0100755 y nodos dev, repack sobre boot v2
+sintético de tamaños M11 y relectura exacta con SHA-256
+coincidente sobre partición simulada con relleno. Sin probar en
+hardware. Zip v7 (16632647 bytes) sha256
+`eafacb00ba265141f53bf860cc8627aa5b01a38c1fbb724953aa91aae30e414e`,
+init sha256
+`2713eb31fb0c393fa83e3483faa7ca911ae10827f55641163d1e12d9e047678e`.

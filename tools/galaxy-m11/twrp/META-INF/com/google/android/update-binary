@@ -26,7 +26,7 @@ ZIP=$3
 ui() { echo "ui_print $1" > /proc/self/fd/$OUTFD; echo "ui_print" > /proc/self/fd/$OUTFD; }
 fail() { ui "ERROR: $1"; exit 1; }
 
-ui "android2-rust para Galaxy M11 SM-M115F (v6, SIN wipe)"
+ui "android2-rust para Galaxy M11 SM-M115F (v7, SIN wipe cache)"
 BOOT=/dev/block/by-name/boot
 [ -e "$BOOT" ] || BOOT=/dev/block/bootdevice/by-name/boot
 [ -e "$BOOT" ] || fail "no encuentro la partición boot"
@@ -91,14 +91,25 @@ if [ -z "$SYSROOT" ]; then
   SYSROOT=$BACKUP_DIR/android2rust
 fi
 ui "Instalando sistema en $SYSROOT"
-# Apartar el log del intento anterior antes de borrar: es la
-# pista de por qué el v4 dio pantalla negra.
-[ -e "$SYSROOT/init.log" ] && cp "$SYSROOT/init.log" "$BACKUP_DIR/android2rust-init-anterior.log" && ui "log anterior guardado en $BACKUP_DIR/android2rust-init-anterior.log"
+# Apartar los logs del intento anterior antes de borrar: son la
+# pista de por qué dio pantalla negra. Con fecha, sin pisar los
+# de intentos previos.
+for oldlog in "$SYSROOT/init.log" "$SYSROOT/stage.txt" "$BACKUP_DIR/android2rust-init.log" "$BACKUP_DIR/android2rust-stage.txt"; do
+  if [ -e "$oldlog" ]; then
+    cp "$oldlog" "$BACKUP_DIR/android2rust-anterior-$STAMP-$(basename "$oldlog")" 2>/dev/null && \
+      ui "log anterior guardado: android2rust-anterior-$STAMP-$(basename "$oldlog")"
+  fi
+done
 rm -rf "$SYSROOT"
 mkdir -p "$SYSROOT" || fail "no pude crear $SYSROOT"
 cp -r /tmp/a2r/system/* "$SYSROOT"/ || fail "copia del sistema falló"
 chmod 755 "$SYSROOT/android2rust-init" 2>/dev/null
 [ -e "$SYSROOT/apps/launcher2.apk" ] || fail "sistema incompleto en $SYSROOT, boot NO tocado"
+INIT_MAGIC=$(od -An -tx1 -N4 "$SYSROOT/android2rust-init" | tr -d ' ')
+[ "$INIT_MAGIC" = "7f454c46" ] || fail "android2rust-init no es ELF (magic $INIT_MAGIC), boot NO tocado"
+INIT_SIZE=$(stat -c %s "$SYSROOT/android2rust-init")
+ui "init ELF aarch64 estático: $INIT_SIZE bytes"
+echo "v7 instalado $STAMP en $SYSROOT init=$INIT_SIZE" > "$SYSROOT/install-v7.txt"
 sync
 
 # --- 3) Parche del ramdisk (sin tocar kernel) ---
@@ -148,20 +159,37 @@ fi
 mkdir -p /tmp/a2r/rd && cd /tmp/a2r/rd
 cp "$SYSROOT/android2rust-init" init || fail "no pude copiar el init al ramdisk, boot NO tocado"
 chmod 755 init
-echo v6 > android2rust-version
+echo v7 > android2rust-version
 if [ -n "$INIT_STOCK" ]; then
   cp "$INIT_STOCK" init.stock 2>/dev/null && chmod 755 init.stock 2>/dev/null
 fi
-# Lista explícita de archivos, sin find: nada de nodos de
-# dispositivo ni symlinks del ramdisk viejo que hagan fallar
-# cpio al crear o al extraer en el siguiente flasheo.
-{ echo ./init; echo ./android2rust-version; [ -e init.stock ] && echo ./init.stock; } \
-  | cpio -o -H newc 2>/dev/null | gzip -9 > /tmp/a2r/ramdisk-new.gz
+# Nodos mínimos de consola: el kernel abre /dev/console para el
+# init; si el ramdisk no lo trae y devtmpfs no se automonta, el
+# init corre sin stdio. Se crean si TWRP deja mknod (root).
+mkdir -p dev
+mknod dev/console c 5 1 2>/dev/null && chmod 620 dev/console 2>/dev/null
+mknod dev/null c 1 3 2>/dev/null && chmod 666 dev/null 2>/dev/null
+mknod dev/kmsg c 1 11 2>/dev/null && chmod 620 dev/kmsg 2>/dev/null
+# Lista explícita, entradas SIN ./ (v7): el initramfs del kernel
+# las desempaqueta tal cual en la raíz. Sin symlinks del ramdisk
+# viejo que hagan fallar cpio al crear o al extraer.
+{
+  echo init
+  echo android2rust-version
+  [ -e init.stock ] && echo init.stock
+  if [ -e dev/console ]; then
+    echo dev
+    echo dev/console
+    [ -e dev/null ] && echo dev/null
+    [ -e dev/kmsg ] && echo dev/kmsg
+  fi
+} | cpio -o -H newc 2>/dev/null | gzip -9 > /tmp/a2r/ramdisk-new.gz
 # Verificar el ramdisk generado antes de tocar el boot: tiene
-# que descomprimir y listar ./init.
-if ! gzip -dc /tmp/a2r/ramdisk-new.gz 2>/dev/null | cpio -t 2>/dev/null | grep -q 'init$'; then
-  fail "ramdisk nuevo no verifica (gzip/cpio), boot NO tocado"
-fi
+# que descomprimir y listar init en la raíz.
+RD_LIST=$(gzip -dc /tmp/a2r/ramdisk-new.gz 2>/dev/null | cpio -t 2>/dev/null)
+echo "$RD_LIST" | grep -qx 'init' || fail "ramdisk nuevo sin init en raíz, boot NO tocado"
+echo "$RD_LIST" | grep -qx 'android2rust-version' || fail "ramdisk nuevo sin marcador, boot NO tocado"
+ui "ramdisk v7 verificado: $(echo "$RD_LIST" | tr '\n' ' ')"
 NEW_SIZE=$(stat -c %s /tmp/a2r/ramdisk-new.gz)
 ui "ramdisk nuevo=$NEW_SIZE original=$RAMDISK_SIZE"
 # Reconstruir la imagen completa con el ramdisk mayor (v4):
@@ -179,14 +207,61 @@ NEW_BOOT_SIZE=$(stat -c %s /tmp/a2r/boot-new.img)
 ui "Escribiendo boot parcheado"
 dd if=/tmp/a2r/boot-new.img of=$BOOT bs=4096 || fail "escritura boot falló: restaura $BACKUP"
 sync
-# Verificar leyendo de vuelta: lo escrito tiene que ser lo generado.
-dd if=$BOOT of=/tmp/a2r/boot-check.img bs=4096 count=$(( (NEW_BOOT_SIZE + 4095) / 4096 )) 2>/dev/null
-if cmp -n "$NEW_BOOT_SIZE" /tmp/a2r/boot-new.img /tmp/a2r/boot-check.img; then
-  ui "boot verificado tras escribir ($NEW_BOOT_SIZE bytes)"
-else
-  fail "el boot leído no coincide con el generado: restaura $BACKUP"
+# Verificar leyendo de vuelta EXACTAMENTE los bytes generados.
+# v6 leía bloques de 4096 de más (la imagen acaba en trailer de
+# 16 bytes, tamaño no múltiplo de 4096) y comparaba con cmp -n,
+# que el BusyBox/Toybox de TWRP puede no soportar: falso
+# negativo con el boot bien escrito. v7 lee bloques completos +
+# resto exacto y compara SHA-256 (o cmp de archivos del mismo
+# tamaño exacto si no hay sha256sum).
+echo 3 > /proc/sys/vm/drop_caches 2>/dev/null
+FULL_BLOCKS=$((NEW_BOOT_SIZE / 4096))
+REST_BYTES=$((NEW_BOOT_SIZE % 4096))
+dd if=$BOOT of=/tmp/a2r/boot-check.img bs=4096 count=$FULL_BLOCKS 2>/dev/null || fail "no pude releer el boot para verificar"
+if [ "$REST_BYTES" -gt 0 ]; then
+  dd if=$BOOT bs=1 skip=$((FULL_BLOCKS * 4096)) count=$REST_BYTES >> /tmp/a2r/boot-check.img 2>/dev/null || fail "no pude releer el resto del boot"
 fi
-ui "Hecho v6. Reinicia: 3 s de colores de prueba y luego Froyo."
-ui "Log en /cache/android2rust/init.log y $BACKUP_DIR/android2rust-init.log"
+CHECK_SIZE=$(stat -c %s /tmp/a2r/boot-check.img)
+[ "$CHECK_SIZE" -eq "$NEW_BOOT_SIZE" ] || fail "relectura de $CHECK_SIZE bytes, esperaba $NEW_BOOT_SIZE"
+hash_file() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" 2>/dev/null | cut -d' ' -f1
+  elif command -v busybox >/dev/null 2>&1; then
+    busybox sha256sum "$1" 2>/dev/null | cut -d' ' -f1
+  elif command -v toybox >/dev/null 2>&1; then
+    toybox sha256sum "$1" 2>/dev/null | cut -d' ' -f1
+  fi
+}
+HASH_NEW=$(hash_file /tmp/a2r/boot-new.img)
+HASH_CHECK=$(hash_file /tmp/a2r/boot-check.img)
+VERIFIED=""
+if [ -n "$HASH_NEW" ] && [ -n "$HASH_CHECK" ]; then
+  ui "sha256 generado: $HASH_NEW"
+  ui "sha256 releído:  $HASH_CHECK"
+  [ "$HASH_NEW" = "$HASH_CHECK" ] && VERIFIED=sha256
+else
+  ui "sin sha256sum en TWRP: comparo archivos de tamaño exacto"
+  cmp /tmp/a2r/boot-new.img /tmp/a2r/boot-check.img && VERIFIED=cmp-exacto
+fi
+if [ -n "$VERIFIED" ]; then
+  ui "boot verificado tras escribir ($NEW_BOOT_SIZE bytes, $VERIFIED)"
+else
+  ui "ERROR: el boot releído NO coincide; restauro la copia previa"
+  dd if=$BACKUP of=$BOOT bs=4096 2>/dev/null && sync && ui "copia previa restaurada"
+  fail "verificación del boot falló de verdad; boot restaurado desde $BACKUP"
+fi
+{
+  echo "android2-rust v7 instalado $STAMP"
+  echo "sistema en $SYSROOT"
+  echo "boot nuevo $NEW_BOOT_SIZE bytes verificado $VERIFIED"
+  echo "sha256 $HASH_NEW"
+  echo "copia previa $BACKUP"
+} > "$BACKUP_DIR/android2rust-install-v7.log" 2>/dev/null
+cp "$BACKUP_DIR/android2rust-install-v7.log" "$SYSROOT/install-v7.log" 2>/dev/null
+sync
+ui "Hecho v7. Reinicia y pulsa Power en el aviso."
+ui "Esperado: vibra 1 vez, luego 2, 6 s de colores, vibra 3 y Froyo."
+ui "Log: /cache/android2rust/init.log y $BACKUP_DIR/android2rust-init.log"
+ui "Etapas: /cache/android2rust/stage.txt y $BACKUP_DIR/android2rust-stage.txt"
 ui "Si no arranca: TWRP > Install Image > $BACKUP en boot."
 exit 0

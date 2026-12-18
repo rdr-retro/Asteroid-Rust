@@ -19,6 +19,7 @@ use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use android2_apk::layout::ApkResources;
@@ -43,21 +44,110 @@ const LOG_PATHS: [&str; 4] = [
     "/sdcard/android2rust-init.log",
 ];
 
+/// Líneas generadas antes de montar cache/SD. En v5/v6 el log de
+/// cmdline/montajes se escribía cuando /cache aún no existía y se
+/// perdía: si el arranque moría ahí, no quedaba pista. Ahora se
+/// guardan en memoria y se vuelcan al log persistente en cuanto
+/// hay un sitio montado de verdad.
+static EARLY_LOG: Mutex<Option<Vec<String>>> = Mutex::new(Some(Vec::new()));
+
+fn is_mounted(target: &str) -> bool {
+    let Ok(mounts) = std::fs::read_to_string("/proc/mounts") else {
+        return false;
+    };
+    let needle = format!(" {target} ");
+    mounts.lines().any(|l| l.contains(&needle))
+}
+
+fn persistent_log_ready(path: &str) -> bool {
+    // Solo escribir si el directorio padre está en un montaje real;
+    // si no, el archivo caería en el ramdisk y se perdería (y daría
+    // falsa sensación de log guardado).
+    if path.starts_with("/cache/") {
+        is_mounted("/cache")
+    } else if path.starts_with("/external_sd/") {
+        is_mounted("/external_sd")
+    } else if path.starts_with("/android2rust/") {
+        is_mounted("/android2rust") || is_mounted("/cache") || is_mounted("/external_sd")
+    } else if path.starts_with("/sdcard/") {
+        is_mounted("/sdcard")
+    } else {
+        false
+    }
+}
+
+fn write_persistent(line: &str) -> bool {
+    let mut wrote = false;
+    for path in LOG_PATHS {
+        if !persistent_log_ready(path) {
+            continue;
+        }
+        if let Some(parent) = Path::new(path).parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
+            if f.write_all(line.as_bytes()).is_ok() {
+                let _ = f.sync_all();
+                wrote = true;
+            }
+        }
+    }
+    wrote
+}
+
+fn flush_early_log() {
+    let lines = {
+        let mut guard = EARLY_LOG.lock().unwrap();
+        guard.take()
+    };
+    if let Some(lines) = lines {
+        if !lines.is_empty() {
+            write_persistent(&format!(
+                "[android2rust-init] --- log temprano ({} líneas, antes de montar cache/SD) ---\n",
+                lines.len()
+            ));
+            for line in &lines {
+                write_persistent(line);
+            }
+            write_persistent("[android2rust-init] --- fin log temprano ---\n");
+        }
+    }
+}
+
 fn log(msg: &str) {
     let line = format!("[android2rust-init] {msg}\n");
     let _ = std::io::stdout().write_all(line.as_bytes());
     if let Ok(mut f) = OpenOptions::new().write(true).open("/dev/kmsg") {
         let _ = f.write_all(line.as_bytes());
     }
-    for path in LOG_PATHS {
-        if let Some(parent) = Path::new(path).parent() {
-            if !parent.exists() {
-                continue;
+    if !write_persistent(&line) {
+        if let Ok(mut guard) = EARLY_LOG.lock() {
+            if let Some(buf) = guard.as_mut() {
+                if buf.len() < 400 {
+                    buf.push(line);
+                }
             }
         }
-        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
-            let _ = f.write_all(line.as_bytes());
-            let _ = f.sync_all();
+    }
+}
+
+/// Marcador de etapa: log + archivo stage.txt en cache/SD. Si la
+/// pantalla sigue negra, en TWRP se ve hasta qué etapa llegó el
+/// init aunque el log completo no se pueda abrir bien.
+fn marker(stage: &str) {
+    log(&format!("ETAPA {stage}"));
+    for (mount, path) in [
+        ("/cache", "/cache/android2rust/stage.txt"),
+        ("/external_sd", "/external_sd/android2rust-stage.txt"),
+    ] {
+        if is_mounted(mount) {
+            if let Some(parent) = Path::new(path).parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
+                let _ = f.write_all(format!("{stage}\n").as_bytes());
+                let _ = f.sync_all();
+            }
         }
     }
 }
@@ -66,7 +156,17 @@ fn write_sysfs(path: &str, value: &str) -> bool {
     match std::fs::write(path, value) {
         Ok(()) => true,
         Err(e) => {
-            log(&format!("sysfs {path} = {value}: {e}"));
+            // Solo la primera vez por ruta: wake_display se repite
+            // y no debe inundar el log persistente.
+            use std::collections::HashSet;
+            static FAILED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+            let first = {
+                let mut guard = FAILED.lock().unwrap();
+                guard.get_or_insert_with(HashSet::new).insert(path.to_string())
+            };
+            if first {
+                log(&format!("sysfs {path} = {value}: {e}"));
+            }
             false
         }
     }
@@ -76,25 +176,43 @@ fn write_sysfs(path: &str, value: &str) -> bool {
 /// venir apagado del bootloader y FBIOBLANK solo no basta:
 /// hay que quitar el blank de fb0 y subir el brillo.
 fn wake_display() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    let verbose = !LOGGED.swap(true, Ordering::Relaxed);
     write_sysfs("/sys/class/graphics/fb0/blank", "0");
     for base in ["/sys/class/backlight", "/sys/class/leds"] {
-        if let Ok(entries) = std::fs::read_dir(base) {
-            for e in entries.flatten() {
-                let dir = e.path();
-                let name = e.file_name().to_string_lossy().to_string();
-                if base.ends_with("leds") && !name.contains("backlight") && !name.contains("lcd") {
-                    continue;
+        match std::fs::read_dir(base) {
+            Ok(entries) => {
+                for e in entries.flatten() {
+                    let dir = e.path();
+                    let name = e.file_name().to_string_lossy().to_string();
+                    let cur = std::fs::read_to_string(dir.join("brightness"))
+                        .map(|s| s.trim().to_string())
+                        .unwrap_or_else(|_| "?".into());
+                    if verbose {
+                        log(&format!("{base}/{name}: brightness={cur}"));
+                    }
+                    if base.ends_with("leds") && !name.contains("backlight") && !name.contains("lcd") {
+                        continue;
+                    }
+                    let max = std::fs::read_to_string(dir.join("max_brightness"))
+                        .ok()
+                        .and_then(|s| s.trim().parse::<u32>().ok())
+                        .unwrap_or(255);
+                    if dir.join("brightness").exists() {
+                        if verbose {
+                            log(&format!("backlight {name}: brillo -> {max}"));
+                        }
+                        write_sysfs(&dir.join("brightness").to_string_lossy(), &max.to_string());
+                    }
+                    if dir.join("bl_power").exists() {
+                        write_sysfs(&dir.join("bl_power").to_string_lossy(), "0");
+                    }
                 }
-                let max = std::fs::read_to_string(dir.join("max_brightness"))
-                    .ok()
-                    .and_then(|s| s.trim().parse::<u32>().ok())
-                    .unwrap_or(255);
-                if dir.join("brightness").exists() {
-                    log(&format!("backlight {name}: brillo -> {max}"));
-                    write_sysfs(&dir.join("brightness").to_string_lossy(), &max.to_string());
-                }
-                if dir.join("bl_power").exists() {
-                    write_sysfs(&dir.join("bl_power").to_string_lossy(), "0");
+            }
+            Err(e) => {
+                if verbose {
+                    log(&format!("sin {base}: {e}"));
                 }
             }
         }
@@ -104,14 +222,127 @@ fn wake_display() {
 /// Vibra un poco como señal de vida del init: si vibra pero la
 /// pantalla sigue negra, el init corre y el problema es display.
 fn vibrate(ms: u32) {
-    for path in [
-        "/sys/class/timed_output/vibrator/enable",
-        "/sys/class/leds/vibrator/activate",
-    ] {
-        if Path::new(path).exists() {
-            write_sysfs(path, &ms.to_string());
-            return;
+    // timed_output: escribir ms vibra ese tiempo.
+    if Path::new("/sys/class/timed_output/vibrator/enable").exists() {
+        write_sysfs("/sys/class/timed_output/vibrator/enable", &ms.to_string());
+        return;
+    }
+    // LED-class vibrator: duration + activate.
+    if Path::new("/sys/class/leds/vibrator/activate").exists() {
+        if Path::new("/sys/class/leds/vibrator/duration").exists() {
+            write_sysfs("/sys/class/leds/vibrator/duration", &ms.to_string());
         }
+        write_sysfs("/sys/class/leds/vibrator/activate", "1");
+        return;
+    }
+    log("sin vibrador sysfs conocido (timed_output ni leds/vibrator)");
+}
+
+/// Vibraciones por etapa para saber hasta dónde llegó el arranque
+/// aunque la pantalla siga negra: 1 = init vivo, 2 = framebuffer
+/// abierto/patrón, 3 = Launcher arrancado, larga = error.
+fn vibrate_pattern(count: u32) {
+    for i in 0..count {
+        vibrate(180);
+        std::thread::sleep(Duration::from_millis(320));
+        let _ = i;
+    }
+}
+
+/// LED de notificación como señal de vida si existe (sin tocar
+/// flash/torch de cámara).
+fn set_led(on: bool) {
+    if let Ok(entries) = std::fs::read_dir("/sys/class/leds") {
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().to_lowercase();
+            if name.contains("flash") || name.contains("torch") || name.contains("camera")
+                || name.contains("backlight") || name.contains("vibrator")
+            {
+                continue;
+            }
+            if ["led", "notification", "red", "green", "blue", "white", "charging"]
+                .iter()
+                .any(|k| name.contains(k))
+            {
+                let dir = e.path();
+                let max = std::fs::read_to_string(dir.join("max_brightness"))
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u32>().ok())
+                    .unwrap_or(255);
+                write_sysfs(
+                    &dir.join("brightness").to_string_lossy(),
+                    &(if on { max } else { 0 }).to_string(),
+                );
+            }
+        }
+    }
+}
+
+fn log_file_head(path: &str, max_lines: usize) {
+    match std::fs::read_to_string(path) {
+        Ok(text) => {
+            for line in text.lines().take(max_lines) {
+                log(&format!("{path}: {}", line.trim()));
+            }
+        }
+        Err(e) => log(&format!("{path}: no legible ({e})")),
+    }
+}
+
+fn log_dir(path: &str) {
+    match std::fs::read_dir(path) {
+        Ok(entries) => {
+            let mut names: Vec<String> = entries
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .collect();
+            names.sort();
+            log(&format!("{path}: {}", names.join(" ")));
+        }
+        Err(e) => log(&format!("{path}: no legible ({e})")),
+    }
+}
+
+/// Diagnóstico de pantalla/kernel al log persistente: qué fb hay,
+/// si existe DRM, cmdline y líneas del dmesg sobre display. Es la
+/// pista que faltaba con la pantalla negra de v4/v6.
+fn diagnostics() {
+    log_file_head("/proc/cmdline", 2);
+    log_file_head("/proc/fb", 8);
+    log_dir("/sys/class/graphics");
+    log_dir("/dev/graphics");
+    log_dir("/dev/dri");
+    log_dir("/sys/class/backlight");
+    log_dir("/sys/class/leds");
+    if let Ok(mounts) = std::fs::read_to_string("/proc/mounts") {
+        for line in mounts.lines() {
+            if line.contains(" /cache ") || line.contains(" /external_sd ")
+                || line.contains(" /android2rust ") || line.contains(" /dev ")
+            {
+                log(&format!("mount: {line}"));
+            }
+        }
+    }
+    // dmesg filtrado (SYSLOG_ACTION_READ_ALL = 3).
+    let mut buf = vec![0u8; 256 * 1024];
+    let n = unsafe { libc::klogctl(3, buf.as_mut_ptr() as *mut libc::c_char, buf.len() as i32) };
+    if n > 0 {
+        let text = String::from_utf8_lossy(&buf[..n as usize]);
+        let keys = [
+            "mdss", "fb0", "framebuffer", "display", "panel", "dsi", "backlight",
+            "initramfs", "selinux", "android2rust", "panic", "watchdog", "drm",
+        ];
+        let mut shown = 0;
+        for line in text.lines() {
+            let low = line.to_lowercase();
+            if keys.iter().any(|k| low.contains(k)) && shown < 80 {
+                log(&format!("dmesg: {}", line.trim()));
+                shown += 1;
+            }
+        }
+        log(&format!("dmesg: {shown} líneas de display/kernel copiadas al log"));
+    } else {
+        log("dmesg no legible vía klogctl");
     }
 }
 
@@ -276,6 +507,8 @@ fn early_mounts() {
         }
     }
     sd_devs.sort();
+    log(&format!("particiones cache candidatas: {}", cache_devs.join(" ")));
+    log(&format!("particiones SD candidatas: {}", sd_devs.join(" ")));
     let mut found: Option<String> = None; // directorio raíz con android2rust/
     for dev in &cache_devs {
         if Path::new(dev).exists() && try_system_mount(dev, "/cache") {
@@ -304,7 +537,7 @@ fn early_mounts() {
             }
         }
         None => {
-            log("sistema no encontrado ni en cache ni en SD externa: ¿zip v5 instalado?");
+            log("sistema no encontrado ni en cache ni en SD externa: ¿zip v7 instalado?");
             // Aunque no haya sistema, montar cache/SD solo para
             // que el log persistente quede en algún sitio legible
             // desde TWRP.
@@ -330,6 +563,14 @@ fn early_mounts() {
             }
             log("log persistente en /cache/android2rust/init.log y /external_sd/android2rust-init.log");
         }
+    }
+    // Ya hay (o debería haber) cache/SD montados: volcar el log
+    // temprano y dejar marcador. Si ni esto aparece en TWRP, el
+    // init no llegó a montar almacenamiento o ni siquiera corrió.
+    flush_early_log();
+    match &found {
+        Some(root) => marker(&format!("02-sistema-encontrado-en-{root}")),
+        None => marker("02-sin-sistema-cache-sd-solo-para-log"),
     }
     let _ = std::fs::create_dir_all(DATA_DIR);
     let _ = std::fs::create_dir_all("/android2rust/storage");
@@ -435,6 +676,7 @@ struct Framebuffer {
     transp_len: u32,
     var: FbVarScreeninfo,
     commit_ok: bool,
+    commit_logged: bool,
 }
 
 impl Framebuffer {
@@ -446,10 +688,11 @@ impl Framebuffer {
                 match Self::open_path(path) {
                     Ok(fb) => {
                         log(&format!(
-                            "framebuffer {path}: {}x{} virtual {}x{} {}bpp stride {} smem {} offsets r{} g{} b{} a{}/{}",
+                            "framebuffer {path}: {}x{} virtual {}x{} {}bpp stride {} smem {} offsets r{} g{} b{} a{}/{} rotate {} vmode {} grayscale {}",
                             fb.width, fb.height, fb.var.xres_virtual, fb.var.yres_virtual,
                             fb.bpp * 8, fb.stride, fb.len,
-                            fb.red_off, fb.green_off, fb.blue_off, fb.transp_off, fb.transp_len
+                            fb.red_off, fb.green_off, fb.blue_off, fb.transp_off, fb.transp_len,
+                            fb.var.rotate, fb.var.vmode, fb.var.grayscale
                         ));
                         return Ok(fb);
                     }
@@ -469,17 +712,24 @@ impl Framebuffer {
     fn commit(&mut self) {
         let fd = self.file.as_raw_fd();
         unsafe {
-            libc::ioctl(fd, FBIOPAN_DISPLAY as _, &self.var);
+            let pan_rc = libc::ioctl(fd, FBIOPAN_DISPLAY as _, &self.var);
+            let pan_errno = *libc::__errno_location();
             let commit = MsmfbDisplayCommit {
                 flags: MSMFB_COMMIT_PRESENT,
                 var: self.var,
             };
             let rc = libc::ioctl(fd, MSMFB_DISPLAY_COMMIT as _, &commit);
+            let errno = *libc::__errno_location();
+            if !self.commit_logged {
+                self.commit_logged = true;
+                log(&format!(
+                    "primer commit: FBIOPAN rc={pan_rc} errno={pan_errno}, MSMFB_DISPLAY_COMMIT rc={rc} errno={errno}"
+                ));
+            }
             if rc != 0 && self.commit_ok {
                 self.commit_ok = false;
                 log(&format!(
-                    "MSMFB_DISPLAY_COMMIT falló (errno {}): puede que este kernel presente solo con pan/deferred-io",
-                    *libc::__errno_location()
+                    "MSMFB_DISPLAY_COMMIT falló (errno {errno}): puede que este kernel presente solo con pan/deferred-io"
                 ));
             } else if rc == 0 && !self.commit_ok {
                 self.commit_ok = true;
@@ -505,6 +755,15 @@ impl Framebuffer {
         log("patrón de prueba pintado (rojo/verde/azul/blanco, borde amarillo)");
     }
 
+    fn solid(&mut self, argb: u32) {
+        for y in 0..self.height {
+            for x in 0..self.width {
+                self.put_pixel(x, y, argb);
+            }
+        }
+        self.commit();
+    }
+
     fn open_path(path: &str) -> Result<Framebuffer, String> {
         let file = OpenOptions::new().read(true).write(true).open(path).map_err(|e| e.to_string())?;
         let fd = file.as_raw_fd();
@@ -528,7 +787,32 @@ impl Framebuffer {
             }
             libc::ioctl(fd, FBIOBLANK as _, 0usize);
         }
-        let len = fix.smem_len as usize;
+        let id = String::from_utf8_lossy(&fix.id).trim_matches('\0').trim().to_string();
+        log(&format!(
+            "fb fix {path}: id={id} smem_len={} type={} visual={} line_length={} accel={} capabilities={}",
+            fix.smem_len, fix.type_, fix.visual, fix.line_length, fix.accel, fix.capabilities
+        ));
+        if var.xres == 0 || var.yres == 0 || var.bits_per_pixel == 0 {
+            return Err(format!(
+                "fb con modo inválido {}x{} {}bpp",
+                var.xres, var.yres, var.bits_per_pixel
+            ));
+        }
+        let bpp = (var.bits_per_pixel / 8) as usize;
+        let mut stride = fix.line_length as usize;
+        if stride < var.xres as usize * bpp {
+            log(&format!(
+                "line_length {stride} menor que ancho*bpp {}; uso ancho*bpp como stride",
+                var.xres as usize * bpp
+            ));
+            stride = var.xres as usize * bpp;
+        }
+        let mut len = fix.smem_len as usize;
+        let need = stride * var.yres as usize;
+        if len < need {
+            log(&format!("smem_len {len} menor que stride*alto {need}; mmap de {need}"));
+            len = need;
+        }
         let ptr = unsafe {
             libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, fd, 0)
         };
@@ -541,8 +825,8 @@ impl Framebuffer {
             len,
             width: var.xres as usize,
             height: var.yres as usize,
-            stride: fix.line_length as usize,
-            bpp: (var.bits_per_pixel / 8) as usize,
+            stride,
+            bpp,
             red_off: var.red.offset,
             green_off: var.green.offset,
             blue_off: var.blue.offset,
@@ -550,6 +834,7 @@ impl Framebuffer {
             transp_len: var.transp.length,
             var,
             commit_ok: true,
+            commit_logged: false,
         })
     }
 
@@ -921,47 +1206,94 @@ fn reap_zombies() {
     }
 }
 
+fn console_banner() {
+    for path in ["/dev/tty0", "/dev/console"] {
+        if let Ok(mut f) = OpenOptions::new().write(true).open(path) {
+            let _ = f.write_all(b"\nandroid2-rust init v7 Galaxy M11\n");
+            log(&format!("banner escrito en {path}"));
+        }
+    }
+}
+
 fn run() {
+    log("android2-rust init v7 para Galaxy M11 SM-M115F (PID 1 vivo)");
     early_mounts();
-    log("android2-rust init v5 para Galaxy M11 SM-M115F");
-    vibrate(200);
+    marker("01-init-vivo-almacenamiento-montado");
+    set_led(true);
+    vibrate_pattern(1);
+    console_banner();
+    diagnostics();
     let mut watchdog = open_watchdog();
     wake_display();
     let mut fb = match Framebuffer::open() {
         Ok(fb) => fb,
         Err(e) => {
+            marker("ERROR-sin-framebuffer");
             log(&format!("ERROR framebuffer: {e}"));
+            diagnostics();
+            vibrate(900);
             loop {
                 pet_watchdog(&mut watchdog);
                 wake_display();
+                set_led(true);
                 reap_zombies();
                 std::thread::sleep(Duration::from_secs(5));
+                set_led(false);
+                std::thread::sleep(Duration::from_secs(1));
             }
         }
     };
+    marker("03-framebuffer-abierto");
     wake_display();
-    // Patrón de prueba 3 s antes de cargar apps: separa fallo de
+    vibrate_pattern(2);
+    // Patrón de prueba antes de cargar apps: separa fallo de
     // display (ni colores) de fallo de arranque (colores sí).
+    // v7: 6 s, cuadrantes y luego colores sólidos por segundo,
+    // commit repetido y backlight reencendido cada segundo, por
+    // si el panel command-mode necesita refresco continuo.
+    marker("04-patron-colores");
     fb.test_pattern();
-    for _ in 0..3 {
+    for (i, color) in [
+        0xffff_0000u32, 0xff00_ff00, 0xff00_00ff,
+        0xffff_ffff, 0xffff_ff00, 0xff00_ffff,
+    ]
+    .iter()
+    .enumerate()
+    {
         pet_watchdog(&mut watchdog);
-        std::thread::sleep(Duration::from_secs(1));
-        fb.commit();
+        wake_display();
+        if i == 0 {
+            fb.test_pattern();
+        } else {
+            fb.solid(*color);
+        }
+        for _ in 0..5 {
+            std::thread::sleep(Duration::from_millis(200));
+            fb.commit();
+        }
+        log(&format!("patrón segundo {} presentado", i + 1));
     }
+    marker("05-patron-hecho-cargando-launcher");
     let mut touch = Touch::open();
     let mut vm = match boot() {
         Ok(vm) => vm,
         Err(e) => {
+            marker("ERROR-arranque-launcher");
             log(&format!("ERROR arranque: {e}"));
+            diagnostics();
+            vibrate(900);
             let px = error_framebuffer(&e);
             loop {
                 fb.blit(&px);
                 pet_watchdog(&mut watchdog);
+                wake_display();
                 reap_zombies();
                 std::thread::sleep(Duration::from_secs(1));
             }
         }
     };
+    marker("06-launcher-arrancado");
+    vibrate_pattern(3);
     let mut press: Option<(f32, f32)> = None;
     let mut view_rect = (0.0f32, 0.0f32, 1.0f32);
     let mut frames: u64 = 0;
@@ -1001,6 +1333,7 @@ fn run() {
                 view_rect = fb.blit(&frame.pixels);
                 frames += 1;
                 if frames == 1 {
+                    marker("07-primer-frame-launcher");
                     log("primer frame del Launcher presentado en pantalla");
                 }
             }
@@ -1046,7 +1379,12 @@ fn main() {
         Ok(handle) => {
             let _ = handle.join();
         }
-        Err(e) => log(&format!("no se pudo crear hilo del sistema: {e}")),
+        Err(e) => {
+            log(&format!("no se pudo crear hilo del sistema: {e}; ejecuto en el hilo principal"));
+            if let Err(payload) = std::panic::catch_unwind(run) {
+                log(&format!("PANIC en hilo principal: {:?}", payload.downcast_ref::<&str>()));
+            }
+        }
     }
     // PID 1 no debe morir: si el hilo acabó, quedarse vivo.
     loop {
