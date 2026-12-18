@@ -294,6 +294,29 @@ pub struct ViewNode {
     pub checked: bool,
     /// GridView columns (0 = auto, we use 2).
     pub num_columns: i32,
+    /// TableLayout stretchColumns (column indexes; -1 = all).
+    pub stretch_columns: Vec<i32>,
+    /// TableLayout shrinkColumns (column indexes; -1 = all).
+    pub shrink_columns: Vec<i32>,
+    /// TableRow child layout_span (columns occupied).
+    pub layout_span: i32,
+    pub min_width: i32,
+    pub min_height: i32,
+    /// True when the class extends ViewAnimator (set by the VM):
+    /// only the displayed child is laid out/drawn/hit.
+    pub view_animator: bool,
+    pub displayed_child: i32,
+    /// EditText selection (char indexes, -1 = none yet).
+    pub selection_start: i32,
+    pub selection_end: i32,
+    /// Bounds set explicitly via View.layout() by a custom
+    /// parent's onLayout; the tree layout must not overwrite.
+    pub manual_bounds: bool,
+    /// ViewStub: layout resource to inflate on inflate().
+    pub stub_layout: u32,
+    pub stub_inflated_id: i32,
+    /// Raw layout attributes: (resource id, typed data, data type).
+    pub raw_attrs: Vec<(u32, i32, u8)>,
     /// RelativeLayout rules: (rule name, anchor id or bool as 0/1).
     pub relative_rules: Vec<(String, i32)>,
     pub tag: String,
@@ -351,6 +374,19 @@ impl ViewNode {
             selected: false,
             checked: false,
             num_columns: 0,
+            stretch_columns: Vec::new(),
+            shrink_columns: Vec::new(),
+            layout_span: 1,
+            min_width: 0,
+            min_height: 0,
+            view_animator: false,
+            displayed_child: 0,
+            selection_start: -1,
+            selection_end: -1,
+            manual_bounds: false,
+            stub_layout: 0,
+            stub_inflated_id: -1,
+            raw_attrs: Vec::new(),
             relative_rules: Vec::new(),
             tag: String::new(),
             relative_layout: false,
@@ -877,6 +913,8 @@ fn measure(node: &ViewNode, avail_w: i32, avail_h: i32) -> (i32, i32) {
     if node.layout_height >= 0 {
         h = node.layout_height;
     }
+    w = w.max(node.min_width);
+    h = h.max(node.min_height);
     (w.min(avail_w.max(w)), h)
 }
 
@@ -896,11 +934,33 @@ fn child_size(node: &ViewNode, avail_w: i32, avail_h: i32) -> (i32, i32) {
         WRAP_CONTENT => mh.min(avail_h),
         px => px,
     };
-    (w.max(0), h.max(0))
+    (
+        w.max(node.min_width).max(0),
+        h.max(node.min_height).max(0),
+    )
 }
 
 /// Lay out `node` into rect (x, y, w, h), recursing into children.
 pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
+    if node.manual_bounds {
+        // Placed by a custom parent's onLayout via View.layout();
+        // keep those bounds and lay out only non-manual children
+        // inside their own bounds.
+        let bounds = node.bounds;
+        for child in &mut node.children {
+            if !child.manual_bounds {
+                let cb = child.bounds;
+                if cb.2 > 0 && cb.3 > 0 {
+                    layout(child, cb.0, cb.1, cb.2, cb.3);
+                }
+            } else {
+                let cb = child.bounds;
+                layout(child, cb.0, cb.1, cb.2, cb.3);
+            }
+        }
+        node.bounds = bounds;
+        return;
+    }
     node.bounds = (x, y, w, h);
     if node.children.is_empty() {
         return;
@@ -942,7 +1002,7 @@ pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
             let span_y = child.cell_span_y.max(1);
             layout(child, ix + cx * cell_w, iy + cy * cell_h, cell_w * span_x, cell_h * span_y);
         }
-    } else if name == "ListView" || name == "ExpandableListView" {
+    } else if name.contains("ListView") {
         // Rows stack vertically, full width, shifted by the scroll
         // offset; clipped at draw to the list bounds.
         let mut cy = iy - node.scroll_offset;
@@ -957,7 +1017,7 @@ pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
             cy += ch + child.margin[1] + child.margin[3] + 1; // divider
         }
         node.content_height = cy - (iy - node.scroll_offset);
-    } else if name == "GridView" {
+    } else if name.contains("GridView") {
         let cols = if node.num_columns > 0 { node.num_columns } else { 2 };
         let cell_w = (iw / cols).max(1);
         let mut cy = iy - node.scroll_offset;
@@ -979,6 +1039,200 @@ pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
             idx += 1;
         }
         node.content_height = cy + row_h - (iy - node.scroll_offset);
+    } else if name == "TableLayout" {
+        // Rows stack vertically; columns sized by widest cell,
+        // stretchColumns absorb leftover, shrinkColumns give it
+        // back, layout_span cells cover several columns.
+        let rows: Vec<usize> = (0..node.children.len())
+            .filter(|&i| node.children[i].visibility != 8)
+            .collect();
+        let cols = rows
+            .iter()
+            .map(|&i| {
+                let row = &node.children[i];
+                if row.simple_name() == "TableRow" {
+                    row.children
+                        .iter()
+                        .filter(|c| c.visibility != 8)
+                        .map(|c| c.layout_span.max(1))
+                        .sum::<i32>()
+                } else {
+                    1
+                }
+            })
+            .max()
+            .unwrap_or(0)
+            .max(1) as usize;
+        let mut col_w = vec![0i32; cols];
+        for &i in &rows {
+            let row = &node.children[i];
+            if row.simple_name() != "TableRow" {
+                continue;
+            }
+            let mut col = 0usize;
+            for cell in row.children.iter().filter(|c| c.visibility != 8) {
+                let span = cell.layout_span.max(1) as usize;
+                let (cw, _) = child_size(cell, iw, ih);
+                let need = cw + cell.margin[0] + cell.margin[2];
+                if span == 1 && col < cols {
+                    col_w[col] = col_w[col].max(need);
+                } else if col < cols {
+                    let have: i32 = col_w[col..(col + span).min(cols)].iter().sum();
+                    if need > have {
+                        let extra = (need - have) / span as i32;
+                        for c in col..(col + span).min(cols) {
+                            col_w[c] += extra;
+                        }
+                    }
+                }
+                col += span;
+            }
+        }
+        let total: i32 = col_w.iter().sum();
+        let stretch: Vec<usize> = if node.stretch_columns.contains(&-1) {
+            (0..cols).collect()
+        } else {
+            node.stretch_columns
+                .iter()
+                .filter(|&&c| c >= 0 && (c as usize) < cols)
+                .map(|&c| c as usize)
+                .collect()
+        };
+        if total < iw && !stretch.is_empty() {
+            let extra = iw - total;
+            let each = extra / stretch.len() as i32;
+            let mut rem = extra - each * stretch.len() as i32;
+            for c in stretch {
+                col_w[c] += each + if rem > 0 { rem -= 1; 1 } else { 0 };
+            }
+        }
+        let total: i32 = col_w.iter().sum();
+        let shrink: Vec<usize> = if node.shrink_columns.contains(&-1) {
+            (0..cols).collect()
+        } else {
+            node.shrink_columns
+                .iter()
+                .filter(|&&c| c >= 0 && (c as usize) < cols)
+                .map(|&c| c as usize)
+                .collect()
+        };
+        if total > iw && !shrink.is_empty() {
+            let excess = total - iw;
+            let shrinkable: i32 = shrink.iter().map(|&c| col_w[c]).sum();
+            if shrinkable > 0 {
+                let mut cuts: Vec<(usize, i32)> = shrink
+                    .iter()
+                    .map(|&c| (c, (excess * col_w[c] / shrinkable).min(col_w[c])))
+                    .collect();
+                let mut left = excess - cuts.iter().map(|(_, cut)| cut).sum::<i32>();
+                for (_, cut) in cuts.iter_mut() {
+                    if left <= 0 {
+                        break;
+                    }
+                    *cut += 1;
+                    left -= 1;
+                }
+                for (c, cut) in cuts {
+                    col_w[c] = (col_w[c] - cut).max(0);
+                }
+            }
+        }
+        // Row heights, weights share leftover like LinearLayout.
+        let total_weight: f32 = rows
+            .iter()
+            .map(|&i| node.children[i].weight.max(0.0))
+            .sum();
+        let mut row_h: Vec<i32> = rows
+            .iter()
+            .map(|&i| {
+                let row = &node.children[i];
+                if row.weight > 0.0 {
+                    0
+                } else {
+                    child_size(row, iw, ih).1 + row.margin[1] + row.margin[3]
+                }
+            })
+            .collect();
+        let fixed: i32 = row_h.iter().sum();
+        let leftover = (ih - fixed).max(0);
+        if total_weight > 0.0 {
+            for (k, &i) in rows.iter().enumerate() {
+                let wgt = node.children[i].weight;
+                if wgt > 0.0 {
+                    row_h[k] = (leftover as f32 * wgt / total_weight) as i32;
+                }
+            }
+        }
+        let mut cy = iy;
+        for (k, &i) in rows.iter().enumerate() {
+            let rh = row_h[k];
+            let row = &mut node.children[i];
+            if row.simple_name() == "TableRow" {
+                let row_bounds = (ix, cy, iw, rh);
+                row.bounds = row_bounds;
+                let mut col = 0usize;
+                let mut cx = ix;
+                for cell in &mut row.children {
+                    if cell.visibility == 8 {
+                        cell.bounds = (cx, cy, 0, 0);
+                        continue;
+                    }
+                    let span = cell.layout_span.max(1) as usize;
+                    let cell_w: i32 = col_w[col.min(cols - 1)..(col + span).min(cols)]
+                        .iter()
+                        .sum();
+                    let (_, ch) = child_size(cell, cell_w, rh);
+                    let ch = if cell.layout_height == MATCH_PARENT {
+                        rh - cell.margin[1] - cell.margin[3]
+                    } else {
+                        ch
+                    };
+                    let mut cell_y = cy + cell.margin[1];
+                    let grav = if cell.layout_gravity >= 0 {
+                        cell.layout_gravity
+                    } else {
+                        row.gravity
+                    };
+                    if grav & 0x70 == 0x10 {
+                        cell_y = cy + (rh - ch) / 2;
+                    } else if grav & 0x70 == 0x50 {
+                        cell_y = cy + rh - ch - cell.margin[3];
+                    }
+                    layout(
+                        cell,
+                        cx + cell.margin[0],
+                        cell_y,
+                        (cell_w - cell.margin[0] - cell.margin[2]).max(0),
+                        ch.max(0),
+                    );
+                    cx += cell_w;
+                    col += span;
+                }
+                row.bounds = row_bounds;
+            } else {
+                let (cw, ch) = child_size(row, iw, rh);
+                let cw = if row.layout_width == MATCH_PARENT { iw } else { cw };
+                layout(row, ix + row.margin[0], cy + row.margin[1], cw, ch.min(rh));
+            }
+            cy += rh;
+        }
+        for child in &mut node.children {
+            if child.visibility == 8 {
+                child.bounds = (ix, cy, 0, 0);
+            }
+        }
+    } else if name == "TableRow" {
+        // Standalone row: horizontal linear.
+        let mut cx = ix;
+        for child in &mut node.children {
+            if child.visibility == 8 {
+                child.bounds = (cx, iy, 0, 0);
+                continue;
+            }
+            let (cw, ch) = child_size(child, iw, ih);
+            layout(child, cx + child.margin[0], iy + child.margin[1], cw, ch);
+            cx += cw + child.margin[0] + child.margin[2];
+        }
     } else if name == "LinearLayout" && orientation_vertical {
         // First pass: non-weighted heights; leftover goes to weights.
         let total_weight: f32 = node
@@ -1233,8 +1487,10 @@ pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
         // Frame/Scroll/List: stack at top-left with gravity.
         let scroll_off = node.scroll_offset;
         let mut content_h = 0;
-        for child in &mut node.children {
-            if child.visibility == 8 {
+        let animator = node.view_animator;
+        let displayed = node.displayed_child;
+        for (idx, child) in node.children.iter_mut().enumerate() {
+            if child.visibility == 8 || (animator && idx as i32 != displayed) {
                 child.bounds = (ix, iy, 0, 0);
                 continue;
             }
@@ -1382,18 +1638,27 @@ fn draw_node(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i32)) 
             }
             let showing_hint = node.text.is_empty();
             let text = if showing_hint { &node.hint } else { &node.text };
-            let color = if showing_hint { COLOR_HINT } else { COLOR_EDIT_TEXT };
-            let ty = y + ((h - line_height(node.text_size_sp)) / 2).max(0);
-            draw_text(
-                fb,
-                inner_clip,
-                x + node.padding[0] + 6,
-                ty,
-                text,
-                node.text_size_sp,
-                node.bold,
-                color,
-            );
+            let color = if showing_hint {
+                COLOR_HINT
+            } else {
+                node.text_color.unwrap_or(COLOR_EDIT_TEXT)
+            };
+            let ty = if node.gravity & 0x70 == 0x10 {
+                y + ((h - line_height(node.text_size_sp)) / 2).max(0)
+            } else if node.gravity & 0x70 == 0x50 {
+                y + h - node.padding[3] - line_height(node.text_size_sp)
+            } else {
+                y + node.padding[1]
+            };
+            let tw = measure_text(text, node.text_size_sp, node.bold);
+            let tx = if node.gravity & 0x07 == 0x05 {
+                x + w - node.padding[2] - tw
+            } else if node.gravity & 0x07 == 0x01 {
+                x + ((w - tw) / 2).max(0)
+            } else {
+                x + node.padding[0] + 6
+            };
+            draw_text(fb, inner_clip, tx, ty, text, node.text_size_sp, node.bold, color);
             if node.focused {
                 border(fb, x, y, w, h, 0xffff_8800);
                 let cx = x + node.padding[0] + 6
@@ -1423,7 +1688,7 @@ fn draw_node(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i32)) 
                 fb.fill_rect(cx + dx - 2, cy + dy - 2, 4, 4, (alpha << 24) | 0x00ff_ffff);
             }
         }
-        "ListView" | "GridView" => {
+        _ if name.contains("ListView") || name.contains("GridView") => {
             // Empty adapter: background only, plus top divider.
             fb.fill_rect(x, y, w, 1, COLOR_DIVIDER);
         }
@@ -1441,7 +1706,10 @@ fn draw_node(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i32)) 
         }
         _ => {}
     }
-    for child in &node.children {
+    for (idx, child) in node.children.iter().enumerate() {
+        if node.view_animator && idx as i32 != node.displayed_child {
+            continue;
+        }
         // DrawerLayout closed drawers are off-canvas: children with
         // horizontal layout_gravity (left/right) are not drawn
         // until opened (no open state modelled yet, declared).
@@ -1453,7 +1721,7 @@ fn draw_node(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i32)) 
         }
         draw_node(fb, child, inner_clip);
     }
-    if name == "ListView" || name == "GridView" {
+    if name.contains("ListView") || name.contains("GridView") {
         for child in &node.children {
             if child.visibility == 0 && child.bounds.3 > 0 {
                 let dy = child.bounds.1 + child.bounds.3;

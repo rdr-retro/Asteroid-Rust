@@ -4484,9 +4484,16 @@ impl Vm {
             first
         } else if first != 0 && self.object(first).map(|o| o.class == "Ljava/lang/String;").unwrap_or(false) {
             // FileReader: open file input stream
-            // create FileInputStream
             let fis = self.alloc_object("Ljava/io/FileInputStream;").unwrap();
             self.call_instance(fis, "<init>", "(Ljava/lang/String;)V", &[fis, first]).unwrap();
+            fis
+        } else if let Some(ObjectKind::RustFilePath(path)) =
+            self.object(first).map(|o| o.kind.clone())
+        {
+            // FileReader(File)
+            let fis = self.alloc_object("Ljava/io/FileInputStream;").unwrap();
+            let ph = self.alloc_string(&path);
+            self.call_instance(fis, "<init>", "(Ljava/lang/String;)V", &[fis, ph]).unwrap();
             fis
         } else {
             first
@@ -4549,6 +4556,13 @@ impl Vm {
         } else if first != 0 && self.object(first).map(|o| o.class == "Ljava/lang/String;").unwrap_or(false) {
             let fos = self.alloc_object("Ljava/io/FileOutputStream;").unwrap();
             self.call_instance(fos, "<init>", "(Ljava/lang/String;)V", &[fos, first]).unwrap();
+            fos
+        } else if let Some(ObjectKind::RustFilePath(path)) =
+            self.object(first).map(|o| o.kind.clone())
+        {
+            let fos = self.alloc_object("Ljava/io/FileOutputStream;").unwrap();
+            let ph = self.alloc_string(&path);
+            self.call_instance(fos, "<init>", "(Ljava/lang/String;)V", &[fos, ph]).unwrap();
             fos
         } else {
             first
@@ -11124,7 +11138,12 @@ impl Vm {
                 let declared_only = name.starts_with("getDeclared");
                 let (declaring, method) = self
                     .find_declaring_method(&desc, &mname, Some(&params), declared_only)
-                    .ok_or_else(|| VmError::NoSuchMethod(format!("{desc}.{mname}")))?;
+                    .ok_or_else(|| {
+                        self.log_framework(format!(
+                            "reflexión: {desc}.{mname}({params:?}) no encontrado"
+                        ));
+                        VmError::NoSuchMethod(format!("{desc}.{mname}"))
+                    })?;
                 let h = self.alloc_reflect_method(&declaring, &method.name, &method.signature, false);
                 Ok(Outcome::ReturnObject(h))
             }
@@ -11186,7 +11205,12 @@ impl Vm {
                         let h = self.alloc_reflect_field(declaring, &fname, &ty);
                         Ok(Outcome::ReturnObject(h))
                     }
-                    None => Err(VmError::NoSuchField(fname)),
+                    None => {
+                        self.log_framework(format!(
+                            "reflexión: campo {desc}.{fname} no encontrado"
+                        ));
+                        Err(VmError::NoSuchField(fname))
+                    }
                 }
             }
             "getFields" | "getDeclaredFields" => {
@@ -14083,14 +14107,35 @@ impl Vm {
         })
     }
 
+    fn stream_path_arg(&self, handle: u32, pc: usize) -> Result<String, VmError> {
+        if let Some(ObjectKind::RustFilePath(path)) =
+            self.object(handle).map(|o| o.kind.clone())
+        {
+            return Ok(path);
+        }
+        self.receiver_string(handle, pc)
+    }
+
     pub(super) fn native_file_input_stream_init(
         &mut self,
         args: &[u32],
         pc: usize,
     ) -> Result<Outcome, VmError> {
         let receiver = args.first().copied().unwrap_or(0);
-        let path = self.receiver_string(args.get(1).copied().unwrap_or(0), pc)?;
-        let data = std::fs::read(&path).map_err(|_| VmError::FileNotFound(path.clone()))?;
+        let path = self.stream_path_arg(args.get(1).copied().unwrap_or(0), pc)?;
+        let data = if path == "/proc/mounts" {
+            // The port's mount table: real roots behind Android
+            // mount points, like vold would report them.
+            let sd = self.storage_root();
+            format!(
+                "rootfs / rootfs ro,relatime 0 0\n                 /dev/block/mtdblock3 /system yaffs2 ro,relatime 0 0\n                 /dev/block/mtdblock5 /data yaffs2 rw,nosuid,nodev,relatime 0 0\n                 /dev/block/mtdblock4 /cache yaffs2 rw,nosuid,nodev,relatime 0 0\n                 /dev/block/vold/179:1 /mnt/sdcard vfat rw,dirsync,nosuid,nodev,noexec,relatime 0 0\n                 # sdcard host root: {}\n",
+                sd.display()
+            )
+            .into_bytes()
+        } else {
+            let host = self.host_path_for(&path);
+            std::fs::read(&host).map_err(|_| VmError::FileNotFound(path.clone()))?
+        };
         let obj = self
             .heap
             .get_mut(receiver.wrapping_sub(1) as usize)
@@ -14105,14 +14150,19 @@ impl Vm {
         pc: usize,
     ) -> Result<Outcome, VmError> {
         let receiver = args.first().copied().unwrap_or(0);
-        let path = self.receiver_string(args.get(1).copied().unwrap_or(0), pc)?;
-        // Java truncates/creates the file on open.
-        std::fs::File::create(&path).map_err(|_| VmError::FileNotFound(path.clone()))?;
+        let path = self.stream_path_arg(args.get(1).copied().unwrap_or(0), pc)?;
+        // Java truncates/creates the file on open (append variant
+        // keeps content; write appends through HostFileOutput).
+        let host = self.host_path_for(&path);
+        if let Some(parent) = host.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        std::fs::File::create(&host).map_err(|_| VmError::FileNotFound(path.clone()))?;
         let obj = self
             .heap
             .get_mut(receiver.wrapping_sub(1) as usize)
             .ok_or(VmError::BadHandle { handle: receiver, pc })?;
-        obj.kind = ObjectKind::HostFileOutput(std::path::PathBuf::from(path));
+        obj.kind = ObjectKind::HostFileOutput(host);
         Ok(Outcome::ReturnVoid)
     }
 
@@ -15333,6 +15383,37 @@ impl Vm {
         }
     }
 
+    /// Translate an Android-namespace path to the host path that
+    /// backs it. Unknown absolute paths pass through unchanged.
+    pub(crate) fn host_path_for(&self, path: &str) -> std::path::PathBuf {
+        for prefix in [
+            "/storage/emulated/0",
+            "/storage/sdcard0",
+            "/mnt/sdcard",
+            "/sdcard",
+        ] {
+            if path == prefix {
+                return self.storage_root();
+            }
+            if let Some(rest) = path.strip_prefix(&format!("{prefix}/")) {
+                return self.storage_root().join(rest);
+            }
+        }
+        if path == "/data" {
+            return self.data_root();
+        }
+        if let Some(rest) = path.strip_prefix("/data/") {
+            return self.data_root().join(rest);
+        }
+        if path == "/system" {
+            return self.data_root().join("system");
+        }
+        if let Some(rest) = path.strip_prefix("/system/") {
+            return self.data_root().join("system").join(rest);
+        }
+        std::path::PathBuf::from(path)
+    }
+
     pub(super) fn native_file_init(
         &mut self,
         args: &[u32],
@@ -15387,7 +15468,11 @@ impl Vm {
             return Ok(Outcome::ReturnObject(h));
         }
         let path = self.file_path_of(receiver, pc)?;
-        let p = std::path::Path::new(&path);
+        // Android namespace -> host: /sdcard & friends are the
+        // declared storage root, /data the data root, /system a
+        // dir under it. Apps keep seeing Android paths.
+        let host = self.host_path_for(&path);
+        let p = host.as_path();
         let metadata = std::fs::metadata(p).ok();
         let bool_out = |v: bool| Ok(Outcome::ReturnInt(v as i32));
         match name {
@@ -15543,7 +15628,12 @@ impl Vm {
                 Ok(rd) => {
                     let mut files: Vec<String> = rd
                         .filter_map(|e| e.ok())
-                        .map(|e| e.path().to_string_lossy().into_owned())
+                        .map(|e| {
+                            Self::file_join(
+                                &path,
+                                &e.file_name().to_string_lossy(),
+                            )
+                        })
                         .collect();
                     files.sort();
                     let h = self.alloc_array("[Ljava/io/File;", files.len())?;
@@ -15562,7 +15652,7 @@ impl Vm {
                     _ => String::new(),
                 };
                 let ok = if other_path.is_empty() { false } else {
-                    std::fs::rename(p, std::path::Path::new(&other_path)).is_ok()
+                    std::fs::rename(p, self.host_path_for(&other_path)).is_ok()
                 };
                 bool_out(ok)
             }
@@ -15622,6 +15712,38 @@ impl Vm {
                 bool_out(ok)
             }
             "getFreeSpace" | "getTotalSpace" | "getUsableSpace" => {
+                // Real statvfs of the host filesystem holding it.
+                #[cfg(unix)]
+                {
+                    extern "C" {
+                        fn statvfs(path: *const u8, buf: *mut u8) -> i32;
+                    }
+                    if let Ok(cpath) =
+                        std::ffi::CString::new(p.to_string_lossy().as_bytes())
+                    {
+                        let mut buf = [0u8; 1024];
+                        let rc = unsafe {
+                            statvfs(cpath.as_ptr().cast(), buf.as_mut_ptr())
+                        };
+                        if rc == 0 {
+                            let word = |i: usize| -> u64 {
+                                let off = i * std::mem::size_of::<usize>();
+                                let ptr = unsafe {
+                                    buf.as_ptr().add(off).cast::<usize>()
+                                };
+                                (unsafe { std::ptr::read_unaligned(ptr) }) as u64
+                            };
+                            // f_bsize, f_frsize, f_blocks, f_bfree, f_bavail
+                            let frsize = word(1);
+                            let v = match name {
+                                "getTotalSpace" => word(2) * frsize,
+                                "getUsableSpace" => word(4) * frsize,
+                                _ => word(3) * frsize,
+                            };
+                            return Ok(Outcome::ReturnWide(v as i64));
+                        }
+                    }
+                }
                 Ok(Outcome::ReturnWide(0))
             }
             _ => Err(VmError::NoSuchMethod(format!("File.{name}"))),
@@ -30268,7 +30390,8 @@ fn format_unsigned(u: u64, radix: i32) -> String {
                     Some(s) => s.to_string(),
                     None => return Err(VmError::IllegalArgument(String::new())),
                 };
-                match statvfs_words(&path) {
+                let host = self.host_path_for(&path);
+                match statvfs_words(&host.to_string_lossy()) {
                     Some([bsize, blocks, bfree, bavail]) => {
                         self.set_field_by_name(receiver, "mBlockSize", "I", bsize);
                         self.set_field_by_name(receiver, "mBlockCount", "I", blocks);

@@ -339,6 +339,98 @@ fn class_descriptor(element_name: &str) -> (String, Option<String>) {
 }
 
 impl ApkResources {
+    fn theme_id(&self) -> Option<u32> {
+        self.manifest
+            .entry_activity()
+            .and_then(|a| a.theme)
+            .or(self.manifest.application_theme)
+    }
+
+    fn bag(&self, res_id: u32) -> Option<(u32, Vec<(u32, res::TypedValue)>)> {
+        self.arsc_bytes
+            .as_deref()
+            .and_then(|bytes| res::resolve_bag_entries_in(bytes, res_id))
+    }
+
+    /// Style/theme bag as attributes, parent first (explicit
+    /// attributes in the layout override these, as in Android).
+    /// Framework (android:) parents contribute no attributes here:
+    /// the port's Android 2 widget defaults already cover them.
+    fn style_attributes(&self, style_id: u32, depth: usize) -> Vec<Attribute> {
+        if depth > 8 || style_id >> 24 == 0x01 {
+            return Vec::new();
+        }
+        let Some((parent, items)) = self.bag(style_id) else {
+            return Vec::new();
+        };
+        let mut out = if parent != 0 {
+            self.style_attributes(parent, depth + 1)
+        } else {
+            Vec::new()
+        };
+        for (key, value) in items {
+            let Some(name) = android_attr_name(key) else {
+                continue; // app-private attr (AppCompat etc.): no generic meaning yet
+            };
+            out.push(Attribute {
+                namespace: Some("http://schemas.android.com/apk/res/android".into()),
+                name: name.to_string(),
+                resource_id: Some(key),
+                raw_value: value.string.clone(),
+                data_type: value.data_type,
+                data: value.data,
+            });
+        }
+        out
+    }
+
+    /// Resolve ?attr/... against the manifest theme bag (and its
+    /// parents). Returns the typed value the theme assigns.
+    fn theme_attribute(&self, attr_id: u32) -> Option<res::TypedValue> {
+        fn lookup(
+            res: &ApkResources,
+            style_id: u32,
+            attr_id: u32,
+            depth: usize,
+        ) -> Option<res::TypedValue> {
+            if depth > 8 || style_id >> 24 == 0x01 {
+                return None;
+            }
+            let (parent, items) = res.bag(style_id)?;
+            for (key, value) in &items {
+                if *key == attr_id {
+                    if value.data_type == 0x02 {
+                        return lookup(res, style_id, value.data, depth + 1);
+                    }
+                    return Some(value.clone());
+                }
+            }
+            if parent != 0 {
+                return lookup(res, parent, attr_id, depth + 1);
+            }
+            None
+        }
+        self.theme_id()
+            .and_then(|theme| lookup(self, theme, attr_id, 0))
+    }
+
+    /// Effective attribute: ?attr resolved through the theme.
+    fn deref_attr(&self, attr: &Attribute) -> Attribute {
+        if let Some(attr_id) = attr.as_attribute() {
+            if let Some(value) = self.theme_attribute(attr_id) {
+                return Attribute {
+                    namespace: attr.namespace.clone(),
+                    name: attr.name.clone(),
+                    resource_id: attr.resource_id,
+                    raw_value: value.string.clone(),
+                    data_type: value.data_type,
+                    data: value.data,
+                };
+            }
+        }
+        attr.clone()
+    }
+
     fn dimension(&self, attr: &Attribute) -> Option<i32> {
         if let Some(px) = attr.as_dimension_px() {
             return Some(px.round() as i32);
@@ -445,6 +537,11 @@ impl ApkResources {
         };
         let (descriptor, _) = class_descriptor(&element_class);
         let mut node = ViewNode::new(&descriptor);
+        node.raw_attrs = el
+            .attributes
+            .iter()
+            .filter_map(|a| a.resource_id.map(|id| (id, a.data as i32, a.data_type)))
+            .collect();
         // Android 2 defaults: buttons/edit texts are clickable.
         if matches!(
             el.name.as_str(),
@@ -453,7 +550,24 @@ impl ApkResources {
         ) {
             node.clickable = true;
         }
-        for attr in &el.attributes {
+        // Style first, explicit layout attributes override it.
+        let mut effective: Vec<Attribute> = Vec::new();
+        if let Some(style_id) = el.attr("style").and_then(|a| a.as_reference()) {
+            effective.extend(self.style_attributes(style_id, 0));
+        }
+        // textAppearance is a style applied to text attributes.
+        if let Some(style_id) = el.attr("textAppearance").and_then(|a| a.as_reference()) {
+            effective.extend(self.style_attributes(style_id, 0));
+        }
+        effective.extend(
+            el.attributes
+                .iter()
+                .filter(|a| a.name != "style" && a.name != "textAppearance")
+                .cloned(),
+        );
+        let effective: Vec<Attribute> =
+            effective.iter().map(|a| self.deref_attr(a)).collect();
+        for attr in &effective {
             match attr.name.as_str() {
                 "id" => {
                     if let Some(reference) = attr.as_reference() {
@@ -505,6 +619,8 @@ impl ApkResources {
                 "textSize" => {
                     if let Some(px) = attr.as_dimension_px() {
                         node.text_size_sp = px;
+                    } else if let Some(px) = self.dimension(attr) {
+                        node.text_size_sp = px as f32;
                     }
                 }
                 "textColor" => {
@@ -528,6 +644,16 @@ impl ApkResources {
                     };
                 }
                 "enabled" => node.enabled = attr.as_bool().unwrap_or(true),
+                "layout" => {
+                    if let Some(r) = attr.as_reference() {
+                        node.stub_layout = r;
+                    }
+                }
+                "inflatedId" => {
+                    if let Some(r) = attr.as_reference() {
+                        node.stub_inflated_id = r as i32;
+                    }
+                }
                 "clickable" => node.clickable = attr.as_bool().unwrap_or(false),
                 "background" => {
                     if let Some(c) = attr.as_color() {
@@ -549,10 +675,20 @@ impl ApkResources {
                         }
                     }
                 }
-                "style" => {
-                    node.warnings
-                        .push("style= no aplicado (temas/estilos no implementados)".into());
+                "stretchColumns" => {
+                    node.stretch_columns = parse_column_list(attr, pool);
                 }
+                "shrinkColumns" => {
+                    node.shrink_columns = parse_column_list(attr, pool);
+                }
+                "layout_span" => {
+                    node.layout_span = attr.as_int().unwrap_or(1).max(1);
+                }
+                "minWidth" => node.min_width = self.dimension(attr).unwrap_or(0),
+                "minHeight" => node.min_height = self.dimension(attr).unwrap_or(0),
+                "singleLine" | "maxLines" | "lines" | "ellipsize" | "scrollbars"
+                | "focusable" | "focusableInTouchMode" | "inputType" | "ems"
+                | "maxLength" | "cursorVisible" | "selectAllOnFocus" => {}
                 name if name.starts_with("layout_") && name != "layout_width" => {
                     // RelativeLayout rules: bool parent rules and
                     // sibling anchors by id reference.
@@ -606,4 +742,86 @@ fn framework_drawable(res_id: u32) -> Option<Drawable> {
         height: size,
         pixels,
     }))
+}
+
+/// android.R.attr id -> attribute name for the attributes the
+/// generic inflater understands (ids from AOSP R.attr, stable
+/// since Android 2). Unknown ids return None.
+fn android_attr_name(id: u32) -> Option<&'static str> {
+    Some(match id {
+        0x0101_0034 => "textAppearance",
+        0x0101_0095 => "textSize",
+        0x0101_0096 => "typeface",
+        0x0101_0097 => "textStyle",
+        0x0101_0098 => "textColor",
+        0x0101_00ab => "ellipsize",
+        0x0101_00af => "gravity",
+        0x0101_00b3 => "layout_gravity",
+        0x0101_00c4 => "orientation",
+        0x0101_00d0 => "id",
+        0x0101_00d1 => "tag",
+        0x0101_00d4 => "background",
+        0x0101_00d5 => "padding",
+        0x0101_00d6 => "paddingLeft",
+        0x0101_00d7 => "paddingTop",
+        0x0101_00d8 => "paddingRight",
+        0x0101_00d9 => "paddingBottom",
+        0x0101_00da => "focusable",
+        0x0101_00dc => "visibility",
+        0x0101_00e5 => "clickable",
+        0x0101_00f2 => "layout",
+        0x0101_00f3 => "inflatedId",
+        0x0101_00f4 => "layout_width",
+        0x0101_00f5 => "layout_height",
+        0x0101_00f6 => "layout_margin",
+        0x0101_00f7 => "layout_marginLeft",
+        0x0101_00f8 => "layout_marginTop",
+        0x0101_00f9 => "layout_marginRight",
+        0x0101_00fa => "layout_marginBottom",
+        0x0101_0106 => "checked",
+        0x0101_0118 => "numColumns",
+        0x0101_0119 => "src",
+        0x0101_013f => "minWidth",
+        0x0101_0140 => "minHeight",
+        0x0101_0149 => "stretchColumns",
+        0x0101_014a => "shrinkColumns",
+        0x0101_014d => "layout_span",
+        0x0101_014f => "text",
+        0x0101_0150 => "hint",
+        0x0101_0153 => "maxLines",
+        0x0101_015d => "singleLine",
+        0x0101_017f => "layout_x",
+        0x0101_0180 => "layout_y",
+        0x0101_0181 => "layout_weight",
+        0x0101_0182 => "layout_toLeftOf",
+        0x0101_0183 => "layout_toRightOf",
+        0x0101_0184 => "layout_above",
+        0x0101_0185 => "layout_below",
+        0x0101_0187 => "layout_alignLeft",
+        0x0101_0188 => "layout_alignTop",
+        0x0101_0189 => "layout_alignRight",
+        0x0101_018a => "layout_alignBottom",
+        0x0101_018b => "layout_alignParentLeft",
+        0x0101_018c => "layout_alignParentTop",
+        0x0101_018d => "layout_alignParentRight",
+        0x0101_018e => "layout_alignParentBottom",
+        0x0101_018f => "layout_centerInParent",
+        0x0101_0190 => "layout_centerHorizontal",
+        0x0101_0191 => "layout_centerVertical",
+        _ => return None,
+    })
+}
+
+/// stretchColumns/shrinkColumns: "*" (all, stored as -1) or a
+/// comma-separated list of column indexes.
+fn parse_column_list(attr: &Attribute, pool: &StringPool) -> Vec<i32> {
+    let Some(text) = attr.as_string(pool) else {
+        return Vec::new();
+    };
+    if text.trim() == "*" {
+        return vec![-1];
+    }
+    text.split(',')
+        .filter_map(|t| t.trim().parse::<i32>().ok())
+        .collect()
 }

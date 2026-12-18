@@ -172,6 +172,8 @@ pub struct ActivityInfo {
     pub name: String,
     pub label: Option<String>,
     pub icon: Option<u32>,
+    /// android:theme style resource id, if declared.
+    pub theme: Option<u32>,
     pub is_launcher: bool,
     pub intent_actions: Vec<String>,
     pub intent_categories: Vec<String>,
@@ -190,6 +192,8 @@ pub struct Manifest {
     pub application_name: Option<String>,
     /// android:icon resource id of <application>, if declared.
     pub application_icon: Option<u32>,
+    /// android:theme style resource id of <application>.
+    pub application_theme: Option<u32>,
     pub activities: Vec<ActivityInfo>,
     pub services: Vec<ActivityInfo>,
 }
@@ -271,6 +275,7 @@ fn parse_manifest(root: &Element, pool: &StringPool) -> Result<Manifest, ApkErro
                 m.application_label = attr_string(child, pool, "label");
                 m.application_name = attr_string(child, pool, "name");
                 m.application_icon = child.attr("icon").and_then(|a| a.as_reference());
+                m.application_theme = child.attr("theme").and_then(|a| a.as_reference());
                 for act in child.children_named("activity") {
                     let Some(name) = attr_string(act, pool, "name") else {
                         continue;
@@ -279,6 +284,7 @@ fn parse_manifest(root: &Element, pool: &StringPool) -> Result<Manifest, ApkErro
                         name,
                         label: attr_string(act, pool, "label"),
                         icon: act.attr("icon").and_then(|a| a.as_reference()),
+                        theme: act.attr("theme").and_then(|a| a.as_reference()),
                         ..Default::default()
                     };
                     for filter in act.children_named("intent-filter") {

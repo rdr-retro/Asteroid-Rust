@@ -2148,6 +2148,7 @@ impl Vm {
             instance_fields: Vec::new(),
             methods: vec![
                 native_method("<init>", "(Ljava/lang/String;)V", NativeFn::FileInputStreamInit),
+                native_method("<init>", "(Ljava/io/File;)V", NativeFn::FileInputStreamInit),
                 native_method("close", "()V", NativeFn::StreamClose),
             ],
         });
@@ -2158,6 +2159,9 @@ impl Vm {
             instance_fields: Vec::new(),
             methods: vec![
                 native_method("<init>", "(Ljava/lang/String;)V", NativeFn::FileOutputStreamInit),
+                native_method("<init>", "(Ljava/io/File;)V", NativeFn::FileOutputStreamInit),
+                native_method("<init>", "(Ljava/lang/String;Z)V", NativeFn::FileOutputStreamInit),
+                native_method("<init>", "(Ljava/io/File;Z)V", NativeFn::FileOutputStreamInit),
                 native_method("write", "(I)V", NativeFn::FileOutputStreamWrite),
                 native_method("write", "([B)V", NativeFn::FileOutputStreamWrite),
                 native_method("write", "([BII)V", NativeFn::FileOutputStreamWrite),

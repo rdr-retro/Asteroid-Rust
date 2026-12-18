@@ -368,6 +368,12 @@ pub(crate) struct SystemServices {
     /// Delayed Handler messages: (due, handler, message, runnable).
     /// Exactly one of message/runnable is non-zero.
     pub message_queue: Vec<(std::time::Instant, u32, u32, u32)>,
+    /// A view called requestLayout(): next render runs a layout
+    /// pass (onLayout) even if bounds did not change.
+    pub layout_requested: bool,
+    /// ViewTreeObserver listeners: (kind, listener handle).
+    pub tree_observers: Vec<(String, u32)>,
+    pub dispatching_tree_observers: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -485,6 +491,7 @@ pub struct Vm {
     media_dir: Option<std::path::PathBuf>,
     /// Data directory for databases/preferences (persistent).
     data_dir: Option<std::path::PathBuf>,
+    storage_dir: Option<std::path::PathBuf>,
     /// ContentValues entries behind ContentValues handles.
     content_values: HashMap<u32, Vec<(String, CursorCell)>>,
     /// Runtime per installed package (cross-package startActivity).
@@ -572,6 +579,7 @@ impl Vm {
             databases: HashMap::new(),
             media_dir: None,
             data_dir: None,
+            storage_dir: None,
             content_values: HashMap::new(),
             package_runtimes: HashMap::new(),
             activity_stack: Vec::new(),
@@ -1199,6 +1207,13 @@ impl Vm {
         self.data_dir = Some(dir);
     }
 
+    /// Declared external-storage root (the port's SD card): a real
+    /// host directory whose files apps list through Environment /
+    /// StorageManager. Default: <data-dir>/sdcard.
+    pub fn set_storage_dir(&mut self, dir: std::path::PathBuf) {
+        self.storage_dir = Some(dir);
+    }
+
     /// Framework calls recorded while running app code, in order.
     pub fn framework_log(&self) -> &[String] {
         &self.framework_log
@@ -1252,17 +1267,54 @@ impl Vm {
         let dialog_item = self.active_dialog.as_ref().map(|d| d.item.clone());
         let menu_panel = self.active_menu.as_ref().map(|m| m.panel.clone());
         let keyboard = self.keyboard_open && self.focused_view != 0;
-        let root = self.content_view.as_mut()?;
-        let mut fb = gui::render_system(
-            root,
-            width,
-            height,
-            &title,
-            toast.as_deref(),
-            status_bar,
-            &items,
-            shade,
-        );
+        if self.content_view.is_none() {
+            return None;
+        }
+        let mut fb = {
+            let root = self.content_view.as_mut()?;
+            gui::render_system(
+                root,
+                width,
+                height,
+                &title,
+                toast.as_deref(),
+                status_bar,
+                &items,
+                shade,
+            )
+        };
+        // Custom parents lay out children in onLayout; that can
+        // move/hide views, so render again after dispatching.
+        if self.dispatch_custom_layout() {
+            let root = self.content_view.as_mut()?;
+            fb = gui::render_system(
+                root,
+                width,
+                height,
+                &title,
+                toast.as_deref(),
+                status_bar,
+                &items,
+                shade,
+            );
+        }
+        self.dispatch_tree_observers();
+        // Custom views draw themselves / advance scroll state in
+        // onDraw; if that changed the tree, render it once more.
+        if self.dispatch_custom_on_draw(&mut fb) {
+            let root = self.content_view.as_mut()?;
+            fb = gui::render_system(
+                root,
+                width,
+                height,
+                &title,
+                toast.as_deref(),
+                status_bar,
+                &items,
+                shade,
+            );
+            self.dispatch_custom_on_draw(&mut fb);
+        }
         gui::draw_overlays(&mut fb, dialog_item.as_ref(), menu_panel.as_ref(), keyboard);
         Some(fb)
     }

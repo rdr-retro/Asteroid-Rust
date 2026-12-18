@@ -674,3 +674,44 @@ Hecho:
 - Apps: dibujan con ciclo completo 6/7 (Launcher, Music, notPipe,
   ES, Torch, Calculator), enteras 0/7, Easy Note sin LAUNCHER.
   Regresión verificada de las 6. Tests 224/225, flaky init.
+
+## 2026-12-18 — ES almacenamiento y Calculator temas/estilos
+
+- Temas/estilos Android 2 resueltos de verdad: styles/themes del
+  `resources.arsc` con padres, atributos `?attr` contra el tema del
+  manifest (activity o application), `textAppearance`, dimensiones y
+  TableLayout/TableRow con `stretchColumns`/`shrinkColumns`/`layout_span`,
+  pesos y gravedad. `obtainStyledAttributes` lee los valores crudos del
+  AttributeSet del layout; TypedArray getInt/getDimensionPixelSize/
+  getBoolean/getDimension devuelven el valor real o el default.
+- Calculator 2.3.6 se ve como el original: rejilla completa a pantalla
+  completa (antes botones agrupados a la izquierda), display blanco con
+  texto gris alineado a la derecha. Calcula con clics reales: 7+8=15
+  (tras el primer `=` muestra la fórmula y el resultado queda en el
+  segundo EditText; tras el segundo `=` se ve 15). Selección de texto
+  real (Spannable/Editable mutables) para que la inserción no salga al
+  revés, onDraw/onLayout/onSizeChanged despachados a vistas custom.
+- Almacenamiento real del port: `Environment` (external storage, public
+  dirs, estado mounted), `StorageManager`/`StorageVolume` (getVolumeList,
+  getPath, isEmulated...), `StatFs` y `File.getFreeSpace` con statvfs
+  real, mapeo de namespace `/sdcard`, `/mnt/sdcard`,
+  `/storage/emulated/0`, `/data`, `/system` a directorios host declarados
+  (`--storage-dir`, `--data-dir`), `/proc/mounts` virtual del port,
+  `SystemProperties`, `Formatter.formatFileSize`. ES File Explorer ya
+  detecta 6 volúmenes (`Refresh storage info done.6`, antes fallaba con
+  `Failed to get all the storage info`), pero su ventana principal sigue
+  sin mostrar la lista de archivos: el DragLayer queda vacío y el
+  adaptador de navegación tiene count=0. No cuenta como funcionando.
+- ViewStub.inflate real, ViewTreeObserver (OnGlobalLayout/OnPreDraw),
+  SurfaceHolder.addCallback despacha surfaceCreated/Changed (Torch
+  completa el ciclo), Dialog.setContentView(View,LayoutParams),
+  ProgressBar drawable, GestureLibraries vacío declarado.
+- Regresión corpus 2026-12-18: Music, notPipe, Torch y Calculator
+  completan el ciclo sin excepciones; ES completa el ciclo sin mostrar
+  archivos; Launcher2 bloqueado en onCreate con
+  ArrayIndexOutOfBounds en CellLayout.findIntersectingVacantCells con
+  data-dir limpio (pendiente de depurar). Apps que dibujan con ciclo
+  completo en esta corrida: 5/7. Funcionando enteras: 0/7.
+- Tests: `cargo test --workspace --no-fail-fast` 226/227 pasan, 144
+  ignorados (AOSP); el único fallo es `executor_restart_service` de
+  init, flaky en paralelo (en serie init 26/26).

@@ -253,3 +253,75 @@ fn dialog_menu_keyboard_overlays_hit_test() {
     assert_eq!(keyboard_hit(304, 430, 320, 480), Some(KeyHit::Backspace));
     assert_eq!(keyboard_hit(160, 465, 320, 480), Some(KeyHit::Space));
 }
+
+#[test]
+fn table_layout_stretch_span_and_shrink() {
+    // 2 columns, stretch all: cells share the full width even
+    // though their intrinsic widths are small; a span=2 cell
+    // covers both columns.
+    let mut table = node("Landroid/widget/TableLayout;");
+    table.layout_width = MATCH_PARENT;
+    table.layout_height = WRAP_CONTENT;
+    table.stretch_columns = vec![-1];
+    let mut row1 = node("Landroid/widget/TableRow;");
+    for text in ["7", "8"] {
+        let mut b = node("Landroid/widget/Button;");
+        b.text = text.into();
+        b.layout_width = WRAP_CONTENT;
+        b.layout_height = WRAP_CONTENT;
+        row1.children.push(b);
+    }
+    let mut row2 = node("Landroid/widget/TableRow;");
+    let mut wide = node("Landroid/widget/Button;");
+    wide.text = "DEL".into();
+    wide.layout_span = 2;
+    wide.layout_width = WRAP_CONTENT;
+    wide.layout_height = WRAP_CONTENT;
+    row2.children.push(wide);
+    table.children = vec![row1, row2];
+    layout(&mut table, 0, 0, 320, 200);
+    let c0 = table.children[0].children[0].bounds;
+    let c1 = table.children[0].children[1].bounds;
+    assert_eq!(c0.0, 0);
+    assert_eq!(c0.2 + c1.2, 320, "stretch reparte todo el ancho");
+    assert_eq!(c1.0, c0.2);
+    let wide_b = table.children[1].children[0].bounds;
+    assert_eq!(wide_b.2, 320, "span=2 cubre las dos columnas");
+
+    // Shrink: intrinsic widths overflow, shrinkable columns give back.
+    let mut table2 = node("Landroid/widget/TableLayout;");
+    table2.shrink_columns = vec![-1];
+    let mut row = node("Landroid/widget/TableRow;");
+    for _ in 0..2 {
+        let mut t = node("Landroid/widget/TextView;");
+        t.text = "una celda muy larga que no cabe".into();
+        t.layout_width = WRAP_CONTENT;
+        t.layout_height = WRAP_CONTENT;
+        row.children.push(t);
+    }
+    table2.children = vec![row];
+    layout(&mut table2, 0, 0, 200, 100);
+    let total: i32 = table2.children[0]
+        .children
+        .iter()
+        .map(|c| c.bounds.2)
+        .sum();
+    assert!(total <= 200, "shrink ajusta al ancho: {total}");
+}
+
+#[test]
+fn view_animator_shows_only_displayed_child() {
+    let mut anim = node("Landroid/widget/ViewFlipper;");
+    anim.view_animator = true;
+    anim.displayed_child = 1;
+    for text in ["uno", "dos"] {
+        let mut t = node("Landroid/widget/TextView;");
+        t.text = text.into();
+        t.layout_width = MATCH_PARENT;
+        t.layout_height = MATCH_PARENT;
+        anim.children.push(t);
+    }
+    layout(&mut anim, 0, 0, 320, 200);
+    assert_eq!(anim.children[0].bounds.2, 0);
+    assert_eq!(anim.children[1].bounds.2, 320);
+}

@@ -23,13 +23,16 @@ fn main() {
     let mut screenshot: Option<String> = None;
     let mut window = false;
     #[derive(Clone)]
-    enum Action { Click(i32, i32), Back, Home, Menu, Scroll(i32, i32, i32) }
+    enum Action { Click(i32, i32), Back, Home, Menu, Scroll(i32, i32, i32), Wait(u64) }
     let mut actions: Vec<Action> = Vec::new();
     let mut type_text: Option<String> = None;
     let mut shade = false;
     let mut install_paths: Vec<String> = Vec::new();
     let mut media_dir: Option<String> = None;
     let mut data_dir: Option<String> = None;
+    let mut storage_dir: Option<String> = None;
+    let mut intent_action: Option<String> = None;
+    let mut intent_data: Option<String> = None;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -48,6 +51,9 @@ fn main() {
             }
             "--media-dir" => { media_dir = args.get(i + 1).cloned(); i += 2; }
             "--data-dir" => { data_dir = args.get(i + 1).cloned(); i += 2; }
+            "--storage-dir" => { storage_dir = args.get(i + 1).cloned(); i += 2; }
+            "--intent-action" => { intent_action = args.get(i + 1).cloned(); i += 2; }
+            "--intent-data" => { intent_data = args.get(i + 1).cloned(); i += 2; }
             "--scroll" => {
                 if let Some(spec) = args.get(i + 1) {
                     let v: Vec<i32> = spec.split(',').filter_map(|t| t.trim().parse().ok()).collect();
@@ -60,6 +66,12 @@ fn main() {
                 i += 2;
             }
             "--back" => { actions.push(Action::Back); i += 1; }
+            "--wait" => {
+                if let Some(ms) = args.get(i + 1).and_then(|v| v.parse::<u64>().ok()) {
+                    actions.push(Action::Wait(ms));
+                }
+                i += 2;
+            }
             "--menu" => { actions.push(Action::Menu); i += 1; }
             "--home" => { actions.push(Action::Home); i += 1; }
             "--shade" => {
@@ -244,6 +256,7 @@ fn main() {
     }
     if let Some(dir) = &media_dir { vm.set_media_dir(std::path::PathBuf::from(dir)); }
     if let Some(dir) = &data_dir { vm.set_data_dir(std::path::PathBuf::from(dir)); }
+    if let Some(dir) = &storage_dir { vm.set_storage_dir(std::path::PathBuf::from(dir)); }
     vm.set_resource_provider(Box::new(resources));
     // Classic white Android 2 status bar (SystemUI of the port) is
     // always on top, like the original; HOME apps have no title
@@ -294,6 +307,29 @@ fn main() {
         )
         .map_err(|e| format!("Activity.attachBaseContext: {}", describe(vm, &e)))?;
         println!("Activity.attachBaseContext(Application) ok");
+        if intent_action.is_some() || intent_data.is_some() {
+            // Launch intent like Android would deliver it.
+            let intent = vm.alloc_object("Landroid/content/Intent;")
+                .map_err(|e| describe(vm, &e))?;
+            let action = vm.alloc_string(intent_action.as_deref().unwrap_or("android.intent.action.VIEW"));
+            let uri = match &intent_data {
+                Some(data) => {
+                    let ds = vm.alloc_string(data);
+                    match vm.call_static_sig("Landroid/net/Uri;", "parse", "(Ljava/lang/String;)Landroid/net/Uri;", &[ds]) {
+                        Ok(android2_vm::Outcome::ReturnObject(h)) => h,
+                        _ => 0,
+                    }
+                }
+                None => 0,
+            };
+            if uri != 0 {
+                let _ = vm.call_instance(intent, "<init>", "(Ljava/lang/String;Landroid/net/Uri;)V", &[intent, action, uri]);
+            } else {
+                let _ = vm.call_instance(intent, "<init>", "(Ljava/lang/String;)V", &[intent, action]);
+            }
+            let _ = vm.call_instance(act, "setIntent", "(Landroid/content/Intent;)V", &[act, intent]);
+            println!("intent de lanzamiento: {:?} {:?}", intent_action, intent_data);
+        }
         let bundle = vm
             .alloc_object("Landroid/os/Bundle;")
             .map_err(|e| format!("alloc Bundle: {}", describe(vm, &e)))?;
@@ -308,6 +344,10 @@ fn main() {
         vm.call_instance(act, "onResume", "()V", &[act])
             .map_err(|e| format!("onResume()V: {}", describe(vm, &e)))?;
         println!("onResume()V completado");
+        // Real lifecycle continues: post-resume + window focus.
+        let _ = vm.call_instance(act, "onPostResume", "()V", &[act]);
+        let _ = vm.call_instance(act, "onWindowFocusChanged", "(Z)V", &[act, 1]);
+        println!("onPostResume/onWindowFocusChanged despachados");
         Ok(())
     };
     let result = run(&mut vm);
@@ -356,6 +396,20 @@ fn main() {
                 Ok(what) => println!("home: {what}"),
                 Err(e) => println!("home bloqueado: {}", describe(&vm, &e)),
             },
+            Action::Wait(ms) => {
+                // Let delayed Handler work (animations, scrolls)
+                // actually elapse, pumping the queue like a looper.
+                let deadline = std::time::Instant::now()
+                    + std::time::Duration::from_millis(*ms);
+                while std::time::Instant::now() < deadline {
+                    vm.poll_system_services();
+                    // Frames: onDraw-driven animations advance here.
+                    let _ = vm.render_gui(WIDTH, HEIGHT);
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                vm.poll_system_services();
+                println!("wait {ms}ms: cola Handler bombeada");
+            }
             Action::Scroll(sx, sy, dy) => {
                 match vm.scroll_at(*sx, *sy, *dy) {
                     Some(what) => println!("scroll ({sx},{sy},{dy}): {what}"),

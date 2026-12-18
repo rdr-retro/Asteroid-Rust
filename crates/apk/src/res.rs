@@ -221,6 +221,14 @@ impl Attribute {
             None
         }
     }
+    /// Theme attribute reference (?attr/...), TYPE_ATTRIBUTE.
+    pub fn as_attribute(&self) -> Option<u32> {
+        if self.data_type == 0x02 {
+            Some(self.data)
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -536,6 +544,17 @@ fn resolve_in_package(
 /// Resolve a bag (array/style) resource: complex entry with
 /// ResTable_map entries. Returns values ordered by map key.
 pub fn resolve_bag_in(data: &[u8], res_id: u32) -> Option<Vec<TypedValue>> {
+    resolve_bag_entries_in(data, res_id)
+        .map(|(_, items)| items.into_iter().map(|(_, v)| v).collect())
+}
+
+/// Resolve a bag keeping its parent style id and the map keys
+/// (attribute resource ids for styles/themes). Parent is 0 when
+/// the style has no explicit parent.
+pub fn resolve_bag_entries_in(
+    data: &[u8],
+    res_id: u32,
+) -> Option<(u32, Vec<(u32, TypedValue)>)> {
     let pkg_id = res_id >> 24;
     let type_id = ((res_id >> 16) & 0xff) as u8;
     let entry_idx = (res_id & 0xffff) as usize;
@@ -561,7 +580,7 @@ pub fn resolve_bag_in(data: &[u8], res_id: u32) -> Option<Vec<TypedValue>> {
     None
 }
 
-fn bag_in_package(data: &[u8], off: usize, size: usize, type_id: u8, entry_idx: usize, global: &[String]) -> Option<Vec<TypedValue>> {
+fn bag_in_package(data: &[u8], off: usize, size: usize, type_id: u8, entry_idx: usize, global: &[String]) -> Option<(u32, Vec<(u32, TypedValue)>)> {
     let header_size = u16le(data, off + 2, "package").ok()? as usize;
     let mut pos = off + header_size;
     let end = off + size;
@@ -581,6 +600,7 @@ fn bag_in_package(data: &[u8], off: usize, size: usize, type_id: u8, entry_idx: 
                     if eflags & 0x0001 != 0 {
                         // ResTable_map_entry after 8-byte entry:
                         // parent u32, count u32, then maps.
+                        let parent = u32le(data, eoff + 8, "bag parent").ok()?;
                         let count = u32le(data, eoff + 8 + 4, "bag count").ok()? as usize;
                         let mut items: Vec<(u32, TypedValue)> = Vec::new();
                         for i in 0..count {
@@ -595,7 +615,7 @@ fn bag_in_package(data: &[u8], off: usize, size: usize, type_id: u8, entry_idx: 
                             }));
                         }
                         items.sort_by_key(|(k, _)| *k);
-                        return Some(items.into_iter().map(|(_, v)| v).collect());
+                        return Some((parent, items));
                     }
                 }
             }
