@@ -267,6 +267,7 @@ fn register(vm: &mut Vm, apk: &Apk) {
             .manifest
             .home_activity()
             .map(|a| apk.manifest.qualified(a)),
+        widget_providers: apk.widget_providers(),
     });
 }
 
@@ -296,6 +297,7 @@ fn boot() -> Result<Vm, String> {
     let icon = apk.icon_image();
     let launcher_activity = apk.manifest.launcher_activity().map(|a| apk.manifest.qualified(a));
     let home_activity = apk.manifest.home_activity().map(|a| apk.manifest.qualified(a));
+    let widget_providers = apk.widget_providers();
     let mut vm = Vm::new(apk.dex);
     vm.set_package_name(&package);
     vm.install_package(InstalledPackage {
@@ -304,6 +306,7 @@ fn boot() -> Result<Vm, String> {
         icon,
         launcher_activity,
         home_activity,
+        widget_providers,
     });
     let mut corpus: Vec<(String, Vec<u8>)> = Vec::new();
     if let Some(dir) = &system_dir {

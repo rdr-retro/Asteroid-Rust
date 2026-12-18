@@ -1076,6 +1076,103 @@ impl Vm {
                 ),
             );
         }
+        // java.net.Proxy / ServerSocket / SocketAddress: declared
+        // surface; no listening server or proxy routing yet, so
+        // accept()/connect() fail through the generic handler
+        // instead of UnknownClass killing worker threads (ES/Baidu).
+        for (desc, methods) in [
+            ("Ljava/net/SocketAddress;", vec![nm("<init>", "()V")]),
+            ("Ljava/net/InetSocketAddress;", vec![
+                nm("<init>", "(Ljava/lang/String;I)V"),
+                nm("<init>", "(Ljava/net/InetAddress;I)V"),
+                nm("<init>", "(I)V"),
+                nm("getHostName", "()Ljava/lang/String;"),
+                nm("getPort", "()I"),
+                nm("getAddress", "()Ljava/net/InetAddress;"),
+                sm("createUnresolved", "(Ljava/lang/String;I)Ljava/net/InetSocketAddress;"),
+            ]),
+            ("Ljava/net/Proxy;", vec![
+                nm("<init>", "(Ljava/net/Proxy$Type;Ljava/net/SocketAddress;)V"),
+                nm("type", "()Ljava/net/Proxy$Type;"),
+                nm("address", "()Ljava/net/SocketAddress;"),
+            ]),
+            ("Ljava/net/Proxy$Type;", vec![
+                nm("<init>", "()V"),
+                sm("valueOf", "(Ljava/lang/String;)Ljava/net/Proxy$Type;"),
+                sm("values", "()[Ljava/net/Proxy$Type;"),
+            ]),
+            ("Ljava/net/ServerSocket;", vec![
+                nm("<init>", "()V"),
+                nm("<init>", "(I)V"),
+                nm("<init>", "(II)V"),
+                nm("<init>", "(IILjava/net/InetAddress;)V"),
+                nm("accept", "()Ljava/net/Socket;"),
+                nm("close", "()V"),
+                nm("bind", "(Ljava/net/SocketAddress;)V"),
+                nm("bind", "(Ljava/net/SocketAddress;I)V"),
+                nm("getLocalPort", "()I"),
+                nm("isClosed", "()Z"),
+                nm("isBound", "()Z"),
+                nm("setSoTimeout", "(I)V"),
+                nm("getSoTimeout", "()I"),
+            ]),
+            ("Ljava/net/Socket;", vec![
+                nm("<init>", "()V"),
+                nm("<init>", "(Ljava/lang/String;I)V"),
+                nm("<init>", "(Ljava/net/InetAddress;I)V"),
+                nm("<init>", "(Ljava/net/Proxy;)V"),
+                nm("connect", "(Ljava/net/SocketAddress;)V"),
+                nm("connect", "(Ljava/net/SocketAddress;I)V"),
+                nm("close", "()V"),
+                nm("getInputStream", "()Ljava/io/InputStream;"),
+                nm("getOutputStream", "()Ljava/io/OutputStream;"),
+                nm("isConnected", "()Z"),
+                nm("isClosed", "()Z"),
+                nm("setSoTimeout", "(I)V"),
+                nm("getPort", "()I"),
+                nm("getLocalPort", "()I"),
+            ]),
+        ] {
+            self.classes.entry(desc.into()).or_insert_with(|| {
+                cls(desc, Some("Ljava/lang/Object;"), vec![], methods)
+            });
+        }
+        // javax.crypto surface: key specs hold their bytes; Cipher
+        // itself is not implemented (declared), so analytics code
+        // that encrypts telemetry fails in its own thread instead
+        // of UnknownClass. No fake encryption.
+        for (desc, methods) in [
+            ("Ljavax/crypto/spec/SecretKeySpec;", vec![
+                nm("<init>", "([BLjava/lang/String;)V"),
+                nm("<init>", "([BIILjava/lang/String;)V"),
+                nm("getAlgorithm", "()Ljava/lang/String;"),
+                nm("getEncoded", "()[B"),
+                nm("getFormat", "()Ljava/lang/String;"),
+            ]),
+            ("Ljavax/crypto/spec/IvParameterSpec;", vec![
+                nm("<init>", "([B)V"),
+                nm("<init>", "([BII)V"),
+                nm("getIV", "()[B"),
+            ]),
+            ("Ljavax/crypto/Cipher;", vec![
+                nm("<init>", "()V"),
+                sm("getInstance", "(Ljava/lang/String;)Ljavax/crypto/Cipher;"),
+                nm("init", "(ILjava/security/Key;)V"),
+                nm("init", "(ILjava/security/Key;Ljava/security/spec/AlgorithmParameterSpec;)V"),
+                nm("doFinal", "([B)[B"),
+                nm("update", "([B)[B"),
+            ]),
+            ("Ljava/security/Key;", vec![
+                nm("getAlgorithm", "()Ljava/lang/String;"),
+                nm("getEncoded", "()[B"),
+                nm("getFormat", "()Ljava/lang/String;"),
+            ]),
+            ("Ljava/security/spec/AlgorithmParameterSpec;", vec![]),
+        ] {
+            self.classes.entry(desc.into()).or_insert_with(|| {
+                cls(desc, Some("Ljava/lang/Object;"), vec![], methods)
+            });
+        }
         // android.preference: default shared preferences surface.
         self.classes.insert(
             "Landroid/preference/PreferenceManager;".into(),
@@ -1758,6 +1855,8 @@ impl Vm {
                         nm("<init>", "(Landroid/content/Context;)V"),
                         nm("<init>", "(Landroid/content/Context;Landroid/util/AttributeSet;)V"),
                         nm("setOrientation", "(I)V"),
+                        nm("setAppWidget", "(ILandroid/appwidget/AppWidgetProviderInfo;)V"),
+                        nm("updateAppWidget", "(Landroid/widget/RemoteViews;)V"),
                         nm("getOrientation", "()I"),
                         nm("setGravity", "(I)V"),
                         nm("setWeightSum", "(F)V"),
@@ -4054,6 +4153,9 @@ impl Vm {
             nm("newTabSpec", "(Ljava/lang/String;)Landroid/widget/TabHost$TabSpec;"),
             nm("addTab", "(Landroid/widget/TabHost$TabSpec;)V"),
             nm("setCurrentTab", "(I)V"),
+                        nm("setAppWidget", "(ILandroid/appwidget/AppWidgetProviderInfo;)V"),
+                        nm("updateAppWidget", "(Landroid/widget/RemoteViews;)V"),
+                        nm("getAppWidgetId", "()I"),
             nm("setCurrentTabByTag", "(Ljava/lang/String;)V"),
             nm("getCurrentTab", "()I"),
             nm("getCurrentTabTag", "()Ljava/lang/String;"),
@@ -5193,7 +5295,7 @@ impl Vm {
             nm("deleteAppWidgetId", "(I)V"),
             nm("createView", "(Landroid/content/Context;ILandroid/appwidget/AppWidgetProviderInfo;)Landroid/appwidget/AppWidgetHostView;")]));
         self.classes.entry("Landroid/appwidget/AppWidgetManager;".into()).or_insert_with(|| cls("Landroid/appwidget/AppWidgetManager;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("bindAppWidgetId", "(ILandroid/content/ComponentName;)V"), nm("getAppWidgetInfo", "(I)Landroid/appwidget/AppWidgetProviderInfo;"), nm("getInstalledProviders", "()Ljava/util/List;"), nm("getInstance", "(Landroid/content/Context;)Landroid/appwidget/AppWidgetManager;"), nm("getAppWidgetIds", "(Landroid/content/ComponentName;)[I"), nm("updateAppWidget", "([ILandroid/widget/RemoteViews;)V"), nm("updateAppWidget", "(ILandroid/widget/RemoteViews;)V")]));
-        self.classes.entry("Landroid/appwidget/AppWidgetProviderInfo;".into()).or_insert_with(|| cls("Landroid/appwidget/AppWidgetProviderInfo;", Some("Ljava/lang/Object;"), vec![field("configure", "Landroid/content/ComponentName;"), field("minHeight", "I"), field("minWidth", "I"), field("provider", "Landroid/content/ComponentName;")], vec![nm("<init>", "()V")]));
+        self.classes.entry("Landroid/appwidget/AppWidgetProviderInfo;".into()).or_insert_with(|| cls("Landroid/appwidget/AppWidgetProviderInfo;", Some("Ljava/lang/Object;"), vec![field("configure", "Landroid/content/ComponentName;"), field("minHeight", "I"), field("minWidth", "I"), field("provider", "Landroid/content/ComponentName;"), field("label", "Ljava/lang/String;"), field("initialLayout", "I")], vec![nm("<init>", "()V")]));
         self.classes.entry("Landroid/content/ActivityNotFoundException;".into()).or_insert_with(|| cls("Landroid/content/ActivityNotFoundException;", Some("Ljava/lang/RuntimeException;"), vec![], vec![nm("<init>", "()V")]));
         self.classes.entry("Landroid/content/ContentProvider;".into()).or_insert_with(|| cls("Landroid/content/ContentProvider;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V")]));
         self.classes.entry("Landroid/content/ContentProviderClient;".into()).or_insert_with(|| cls("Landroid/content/ContentProviderClient;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("delete", "(Landroid/net/Uri;Ljava/lang/String;[Ljava/lang/String;)I")]));
@@ -5214,7 +5316,7 @@ impl Vm {
         self.classes.entry("Landroid/graphics/drawable/TransitionDrawable;".into()).or_insert_with(|| cls("Landroid/graphics/drawable/TransitionDrawable;", Some("Landroid/graphics/drawable/Drawable;"), vec![], vec![nm("<init>", "()V"), nm("resetTransition", "()V"), nm("reverseTransition", "(I)V")]));
         self.classes.entry("Landroid/net/NetworkInfo;".into()).or_insert_with(|| cls("Landroid/net/NetworkInfo;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V")]));
         self.classes.entry("Landroid/net/http/AndroidHttpClient;".into()).or_insert_with(|| cls("Landroid/net/http/AndroidHttpClient;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("parseDate", "(Ljava/lang/String;)J")]));
-        self.classes.entry("Landroid/os/HandlerThread;".into()).or_insert_with(|| cls("Landroid/os/HandlerThread;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("<init>", "(Ljava/lang/String;)V"), nm("getLooper", "()Landroid/os/Looper;"), nm("start", "()V")]));
+        self.classes.entry("Landroid/os/HandlerThread;".into()).or_insert_with(|| cls("Landroid/os/HandlerThread;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("<init>", "(Ljava/lang/String;)V"), nm("<init>", "(Ljava/lang/String;I)V"), nm("getLooper", "()Landroid/os/Looper;"), nm("start", "()V"), nm("setPriority", "(I)V"), nm("getPriority", "()I"), nm("quit", "()Z"), nm("isAlive", "()Z"), nm("getThreadId", "()I")]));
         self.classes.entry("Landroid/os/IBinder;".into()).or_insert_with(|| cls("Landroid/os/IBinder;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("queryLocalInterface", "(Ljava/lang/String;)Landroid/os/IInterface;"), nm("getInterfaceDescriptor", "()Ljava/lang/String;"), nm("isBinderAlive", "()Z"), nm("pingBinder", "()Z")]));
         self.classes.entry("Landroid/os/Binder;".into()).or_insert_with(|| cls("Landroid/os/Binder;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("attachInterface", "(Landroid/os/IInterface;Ljava/lang/String;)V"), nm("queryLocalInterface", "(Ljava/lang/String;)Landroid/os/IInterface;"), nm("getInterfaceDescriptor", "()Ljava/lang/String;")]));
         self.classes.entry("Landroid/os/IInterface;".into()).or_insert_with(|| cls("Landroid/os/IInterface;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("asBinder", "()Landroid/os/IBinder;")]));
@@ -5245,6 +5347,16 @@ impl Vm {
             ]));
         }
         self.classes.entry("Landroid/content/ServiceConnection;".into()).or_insert_with(|| cls("Landroid/content/ServiceConnection;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("onServiceConnected", "(Landroid/content/ComponentName;Landroid/os/IBinder;)V"), nm("onServiceDisconnected", "(Landroid/content/ComponentName;)V")]));
+        // KeyStore: no credential store in the port yet; empty and
+        // declared (contains() false, list() empty via defaults).
+        self.classes.entry("Landroid/security/KeyStore;".into()).or_insert_with(|| cls("Landroid/security/KeyStore;", Some("Ljava/lang/Object;"), vec![], vec![
+            nm("<init>", "()V"), sm("getInstance", "()Landroid/security/KeyStore;"),
+            nm("contains", "(Ljava/lang/String;)Z"), nm("list", "(Ljava/lang/String;)[Ljava/lang/String;"),
+            nm("get", "(Ljava/lang/String;)[B"), nm("put", "(Ljava/lang/String;[BII)Z"),
+            nm("delete", "(Ljava/lang/String;)Z"), nm("state", "()I"),
+            nm("unlock", "(Ljava/lang/String;)Z"), nm("lock", "()Z"),
+            nm("isUnlocked", "()Z"), nm("reset", "()Z"),
+        ]));
         self.classes.entry("Landroid/os/MessageQueue$IdleHandler;".into()).or_insert_with(|| cls("Landroid/os/MessageQueue$IdleHandler;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("queueIdle", "()Z")]));
         self.classes.entry("Landroid/os/MessageQueue;".into()).or_insert_with(|| cls("Landroid/os/MessageQueue;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("addIdleHandler", "(Landroid/os/MessageQueue$IdleHandler;)V"), nm("removeIdleHandler", "(Landroid/os/MessageQueue$IdleHandler;)V")]));
         self.classes.entry("Landroid/os/Parcelable$Creator;".into()).or_insert_with(|| cls("Landroid/os/Parcelable$Creator;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V")]));
@@ -6136,6 +6248,131 @@ impl Vm {
         self.data_dir.clone().unwrap_or_else(|| std::path::PathBuf::from("/tmp/android2-rust-data"))
     }
 
+    /// SharedPreferences persistence: one file per prefs name under
+    /// <data>/shared_prefs/, lines `type<TAB>key<TAB>value` with
+    /// %-escaping. Real disk persistence like Android, so a setting
+    /// changed in Settings survives the next run with the same
+    /// data dir.
+    fn prefs_path(&self, name: &str) -> std::path::PathBuf {
+        let safe: String = name
+            .chars()
+            .map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+            .collect();
+        self.data_root().join("shared_prefs").join(format!("{safe}.txt"))
+    }
+
+    fn prefs_load(&mut self, handle: u32, name: &str) {
+        let Ok(text) = std::fs::read_to_string(self.prefs_path(name)) else {
+            return;
+        };
+        let unesc = |s: &str| {
+            s.replace("%09", "\t").replace("%0A", "\n").replace("%25", "%")
+        };
+        let mut count = 0usize;
+        for line in text.lines() {
+            let mut parts = line.splitn(3, '\t');
+            let (Some(ty), Some(key), Some(value)) = (parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            let key = unesc(key);
+            let value = unesc(value);
+            let stored = match ty {
+                "s" => self.alloc_string(&value),
+                "b" => u32::from(value == "1"),
+                "f" => value.parse::<f32>().unwrap_or(0.0).to_bits(),
+                _ => value.parse::<i64>().unwrap_or(0) as u32,
+            };
+            self.set_obj_field(
+                handle,
+                "Landroid/content/SharedPreferences;",
+                &format!("extra:{key}"),
+                "Ljava/lang/Object;",
+                stored,
+            );
+            let ty_handle = self.alloc_string(ty);
+            self.set_obj_field(
+                handle,
+                "Landroid/content/SharedPreferences;",
+                &format!("extra-type:{key}"),
+                "Ljava/lang/String;",
+                ty_handle,
+            );
+            count += 1;
+        }
+        if count > 0 {
+            self.log_framework(format!(
+                "SharedPreferences \"{name}\": {count} valores cargados de disco"
+            ));
+        }
+    }
+
+    pub(crate) fn prefs_default(&mut self) -> Result<u32, VmError> {
+        let key = (
+            "Landroid/content/SharedPreferences;".to_string(),
+            "prefs:default".to_string(),
+            "Landroid/content/SharedPreferences;".to_string(),
+        );
+        if let Some(h) = self.statics.get(&key).copied().filter(|h| *h != 0) {
+            return Ok(h);
+        }
+        let h = self.alloc_object("Landroid/content/SharedPreferences;")?;
+        let name_handle = self.alloc_string("default");
+        self.set_obj_field(h, "Landroid/content/SharedPreferences;", "mName", "Ljava/lang/String;", name_handle);
+        self.prefs_load(h, "default");
+        self.statics.insert(key, h);
+        Ok(h)
+    }
+
+    pub(crate) fn prefs_save(&mut self, handle: u32) {
+        let name_handle = self.obj_field(
+            handle,
+            "Landroid/content/SharedPreferences;",
+            "mName",
+            "Ljava/lang/String;",
+        );
+        let name = self.string_value(name_handle).unwrap_or("default").to_string();
+        let esc = |s: &str| s.replace('%', "%25").replace('\t', "%09").replace('\n', "%0A");
+        let fields: Vec<((String, String, String), u32)> = self
+            .object(handle)
+            .map(|o| o.fields.iter().map(|(k, v)| (k.clone(), *v)).collect())
+            .unwrap_or_default();
+        let mut lines: Vec<String> = Vec::new();
+        for ((_, field, _), value) in &fields {
+            let Some(key) = field.strip_prefix("extra:") else { continue };
+            let ty_handle = self.obj_field(
+                handle,
+                "Landroid/content/SharedPreferences;",
+                &format!("extra-type:{key}"),
+                "Ljava/lang/String;",
+            );
+            let ty = self.string_value(ty_handle).unwrap_or("i").to_string();
+            let rendered = match ty.as_str() {
+                "s" => self.string_value(*value).unwrap_or("").to_string(),
+                "b" => if *value != 0 { "1".into() } else { "0".into() },
+                "f" => f32::from_bits(*value).to_string(),
+                _ => (*value as i32).to_string(),
+            };
+            lines.push(format!("{ty}\t{}\t{}", esc(key), esc(&rendered)));
+        }
+        lines.sort();
+        let path = self.prefs_path(&name);
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        match std::fs::write(&path, lines.join("\n")) {
+            Ok(()) => self.log_framework(format!(
+                "SharedPreferences \"{name}\": {} valores guardados en {}",
+                lines.len(),
+                path.display()
+            )),
+            Err(e) => self.log_framework(format!(
+                "SharedPreferences \"{name}\": no se pudo guardar en {}: {e}",
+                path.display()
+            )),
+        }
+    }
+
     /// External storage root: declared --storage-dir, else
     /// <data>/sdcard. Real host directory; standard Android 2
     /// public dirs are created empty, no user files invented.
@@ -6270,7 +6507,28 @@ impl Vm {
         }
         if count == 0 {
             let pkgs = self.installed_packages.clone();
+            // Default workspace widget: first real provider from an
+            // installed package (e.g. DeskClock), 4x1 on screen 2;
+            // app shortcuts start on the next row. No provider, no
+            // widget invented.
             let mut cell = 0i64;
+            if let Some((pkg, provider)) = pkgs.iter().find_map(|p| {
+                p.widget_providers.first().map(|w| (p.package.clone(), w.clone()))
+            }) {
+                self.app_widgets.insert(1, (pkg.clone(), provider.class_name.clone()));
+                let intent = format!("#Intent;component={}/{};end", pkg, provider.class_name);
+                let span_x = ((provider.min_width + 2 + 73) / 74).clamp(1, 4) as i64;
+                let span_y = ((provider.min_height + 2 + 73) / 74).clamp(1, 4) as i64;
+                self.sql_exec(db, "INSERT INTO favorites (title,intent,container,screen,cellX,cellY,spanX,spanY,itemType,appWidgetId,isShortcut,iconType,iconPackage,iconResource,icon) VALUES (?,?,?,?,?,?,?,?,?,1,0,0,?,?,NULL)",
+                    &[CursorCell::Text(provider.label.clone()), CursorCell::Text(intent),
+                      CursorCell::Int(-100), CursorCell::Int(2),
+                      CursorCell::Int(0), CursorCell::Int(0),
+                      CursorCell::Int(span_x), CursorCell::Int(span_y), CursorCell::Int(4),
+                      CursorCell::Text(pkg.clone()),
+                      CursorCell::Text(format!("{pkg}:drawable/ic_launcher"))])?;
+                cell = span_y * 4;
+                self.log_framework(format!("favoritos: widget {} ({}) sembrado {span_x}x{span_y} en pantalla 2", provider.label, provider.class_name));
+            }
             for pkg in pkgs.iter().filter(|p| p.launcher_activity.is_some() && p.home_activity.is_none()) {
                 // 4x4 grid, screens 2..=4: never seed a cell the
                 // Workspace cannot hold; extra apps stay in all-apps.
@@ -6747,26 +7005,94 @@ impl Vm {
                 continue;
             }
             if title.is_empty() { continue; }
-            let mut row = crate::gui::ViewNode::new("Landroid/widget/LinearLayout;");
-            row.orientation_vertical = true;
-            row.layout_width = crate::gui::MATCH_PARENT;
-            row.padding = [12, 8, 12, 8];
-            row.clickable = !intent_spec.is_empty();
-            row.tag = intent_spec;
+            // android:icon of the preference (Settings rows carry
+            // their own drawable), drawn left like Froyo.
+            let icon = attr(ev, "icon").and_then(|(_, t, d)| {
+                if t == 1 && d != 0 {
+                    self.resource_provider.as_ref().and_then(|p| p.drawable_image(d))
+                } else {
+                    None
+                }
+            });
+            let mut texts = crate::gui::ViewNode::new("Landroid/widget/LinearLayout;");
+            texts.orientation_vertical = true;
+            texts.layout_width = 0;
+            texts.weight = 1.0;
             let mut t = crate::gui::ViewNode::new("Landroid/widget/TextView;");
             t.text = title;
             t.text_size_sp = 16.0;
             t.layout_width = crate::gui::MATCH_PARENT;
-            row.children.push(t);
+            texts.children.push(t);
             if !summary.is_empty() {
                 let mut sm = crate::gui::ViewNode::new("Landroid/widget/TextView;");
                 sm.text = summary;
                 sm.text_size_sp = 12.0;
                 sm.text_color = Some(0xffaaaaaa);
                 sm.layout_width = crate::gui::MATCH_PARENT;
-                row.children.push(sm);
+                texts.children.push(sm);
+            }
+            let is_check = matches!(tag.as_str(), "CheckBoxPreference" | "TwoStatePreference")
+                && !key.is_empty();
+            let mut row = crate::gui::ViewNode::new("Landroid/widget/LinearLayout;");
+            row.orientation_vertical = false;
+            row.layout_width = crate::gui::MATCH_PARENT;
+            row.padding = [12, 8, 12, 8];
+            row.clickable = !intent_spec.is_empty() || is_check;
+            row.tag = if is_check {
+                format!("pref-check:{key}")
+            } else {
+                intent_spec
+            };
+            if let Some(img) = icon {
+                let mut iv = crate::gui::ViewNode::new("Landroid/widget/ImageView;");
+                iv.src_image = Some(img);
+                iv.layout_width = 40;
+                iv.layout_height = 40;
+                iv.margin = [0, 0, 10, 0];
+                row.children.push(iv);
+            }
+            row.children.push(texts);
+            if is_check {
+                // Checked state from persisted prefs, else the
+                // XML android:defaultValue.
+                let default_checked = attr(ev, "defaultValue")
+                    .map(|(v, _, d)| v == "true" || d != 0)
+                    .unwrap_or(false);
+                let prefs = self.prefs_default()?;
+                let has = self
+                    .object(prefs)
+                    .map(|o| {
+                        o.fields.contains_key(&(
+                            "Landroid/content/SharedPreferences;".to_string(),
+                            format!("extra:{key}"),
+                            "Ljava/lang/Object;".to_string(),
+                        ))
+                    })
+                    .unwrap_or(false);
+                let checked = if has {
+                    self.obj_field(
+                        prefs,
+                        "Landroid/content/SharedPreferences;",
+                        &format!("extra:{key}"),
+                        "Ljava/lang/Object;",
+                    ) != 0
+                } else {
+                    default_checked
+                };
+                let mut cb = crate::gui::ViewNode::new("Landroid/widget/CheckBox;");
+                cb.checked = checked;
+                cb.background = Some(0);
+                cb.layout_width = 36;
+                cb.layout_height = 36;
+                row.children.push(cb);
             }
             rows.push(row);
+            // Froyo preference divider between rows.
+            let mut divider = crate::gui::ViewNode::new("Landroid/view/View;");
+            divider.layout_width = crate::gui::MATCH_PARENT;
+            divider.layout_height = 1;
+            divider.background = Some(0xff33_3333);
+            rows.push(divider);
         }
         if screen == 0 {
             screen = self.alloc_object("Landroid/preference/PreferenceScreen;")?;
@@ -7612,6 +7938,24 @@ impl Vm {
         Ok(cn)
     }
 
+    fn make_widget_info(&mut self, package: &str, provider: &crate::WidgetProvider) -> Result<u32, VmError> {
+        let info = self.alloc_object("Landroid/appwidget/AppWidgetProviderInfo;")?;
+        let cn = self.make_component_name(package, &provider.class_name)?;
+        self.set_obj_field(info, "Landroid/appwidget/AppWidgetProviderInfo;", "provider", "Landroid/content/ComponentName;", cn);
+        self.set_obj_field(info, "Landroid/appwidget/AppWidgetProviderInfo;", "minWidth", "I", provider.min_width as u32);
+        self.set_obj_field(info, "Landroid/appwidget/AppWidgetProviderInfo;", "minHeight", "I", provider.min_height as u32);
+        self.set_obj_field(info, "Landroid/appwidget/AppWidgetProviderInfo;", "initialLayout", "I", provider.initial_layout);
+        let label = self.alloc_string(&provider.label);
+        self.set_obj_field(info, "Landroid/appwidget/AppWidgetProviderInfo;", "label", "Ljava/lang/String;", label);
+        Ok(info)
+    }
+
+    fn widget_provider(&self, package: &str, class_name: &str) -> Option<crate::WidgetProvider> {
+        self.installed_packages.iter()
+            .find(|p| p.package == package)
+            .and_then(|p| p.widget_providers.iter().find(|w| w.class_name == class_name).cloned())
+    }
+
     /// Instantiate (once) the real Service class from the package
     /// DEX, attach its Application context and call onCreate.
     fn ensure_service(&mut self, package: &str, descriptor: &str) -> Result<(u32, u32), VmError> {
@@ -8041,6 +8385,12 @@ impl Vm {
     /// host render loop; single-threaded model, no background
     /// thread pretending to be system_server.
     pub fn poll_system_services(&mut self) {
+        let surface_cbs = std::mem::take(&mut self.services.surface_callbacks);
+        for (cb, holder) in surface_cbs {
+            let _ = self.call_instance(cb, "surfaceCreated", "(Landroid/view/SurfaceHolder;)V", &[cb, holder]);
+            let _ = self.call_instance(cb, "surfaceChanged", "(Landroid/view/SurfaceHolder;III)V", &[cb, holder, 1, 320, 480]);
+            self.log_framework("SurfaceHolder: surfaceCreated/surfaceChanged despachados".into());
+        }
         // Due delayed Handler messages (real queue, real delays).
         let now = std::time::Instant::now();
         let mut due_msgs = Vec::new();
@@ -9091,9 +9441,10 @@ impl Vm {
                     let cb = args.get(1).copied().unwrap_or(0);
                     if cb != 0 {
                         self.set_obj_field(recv, &recv_class, "mCallback", "Landroid/view/SurfaceHolder$Callback;", cb);
-                        let _ = self.call_instance(cb, "surfaceCreated", "(Landroid/view/SurfaceHolder;)V", &[cb, recv]);
-                        let _ = self.call_instance(cb, "surfaceChanged", "(Landroid/view/SurfaceHolder;III)V", &[cb, recv, 1, 320, 480]);
-                        self.log_framework("SurfaceHolder: surfaceCreated/surfaceChanged despachados".into());
+                        // Android delivers surfaceCreated after the
+                        // activity resumes (Torch opens its camera in
+                        // onResume and expects it non-null there).
+                        self.services.surface_callbacks.push((cb, recv));
                     }
                     return Ok(Outcome::ReturnVoid);
                 }
@@ -9431,6 +9782,9 @@ impl Vm {
                 Ok(Outcome::ReturnVoid)
             }
             ("<init>", _) => {
+                if sig == "(Landroid/os/Looper;)V" {
+                    self.set_obj_field(recv, "Landroid/os/Handler;", "mLooper", "Landroid/os/Looper;", args.get(1).copied().unwrap_or(0));
+                }
                 if self.object_class(recv) == Some("Landroid/content/IntentFilter;") {
                     if sig == "(Ljava/lang/String;)V" {
                         let action = args.get(1).copied().unwrap_or(0);
@@ -9843,6 +10197,11 @@ impl Vm {
                 Ok(Outcome::ReturnObject(h))
             }
             // ---- Handler / Message / Looper ----
+            ("<init>", "(Landroid/os/Looper;)V") =>
+            {
+                self.set_obj_field(recv, "Landroid/os/Handler;", "mLooper", "Landroid/os/Looper;", args.get(1).copied().unwrap_or(0));
+                Ok(Outcome::ReturnVoid)
+            }
             ("post", "(Ljava/lang/Runnable;)Z")
             | ("postDelayed", "(Ljava/lang/Runnable;J)Z")
             | ("postAtFrontOfQueue", "(Ljava/lang/Runnable;)Z")
@@ -9852,6 +10211,15 @@ impl Vm {
                     let delay = args.get(2).copied().unwrap_or(0) as u64;
                     let due = std::time::Instant::now() + std::time::Duration::from_millis(delay.min(3_600_000));
                     self.services.message_queue.push((due, recv, 0, runnable));
+                    return Ok(Outcome::ReturnInt(1));
+                }
+                // Worker-looper handlers queue like Android: the
+                // runnable runs when the host pumps the queue, not
+                // inline inside the caller (Baidu/ES deadlocked
+                // waiting on their own worker that way).
+                let looper = self.obj_field(recv, "Landroid/os/Handler;", "mLooper", "Landroid/os/Looper;");
+                if looper != 0 && looper != self.main_looper {
+                    self.services.message_queue.push((std::time::Instant::now(), recv, 0, runnable));
                     return Ok(Outcome::ReturnInt(1));
                 }
                 if runnable != 0 {
@@ -9865,6 +10233,11 @@ impl Vm {
                     let delay = args.get(2).copied().unwrap_or(0) as u64;
                     let due = std::time::Instant::now() + std::time::Duration::from_millis(delay.min(3_600_000));
                     self.services.message_queue.push((due, recv, msg, 0));
+                    return Ok(Outcome::ReturnInt(1));
+                }
+                let looper = self.obj_field(recv, "Landroid/os/Handler;", "mLooper", "Landroid/os/Looper;");
+                if looper != 0 && looper != self.main_looper {
+                    self.services.message_queue.push((std::time::Instant::now(), recv, msg, 0));
                     return Ok(Outcome::ReturnInt(1));
                 }
                 if msg != 0 {
@@ -9904,6 +10277,15 @@ impl Vm {
             }
             ("recycle", _) => Ok(Outcome::ReturnVoid),
             ("hasMessages", _) => Ok(Outcome::ReturnInt(0)),
+            ("getLooper", _) if self.object_class(recv) == Some("Landroid/os/HandlerThread;") => {
+                let existing = self.obj_field(recv, "Landroid/os/HandlerThread;", "mLooper", "Landroid/os/Looper;");
+                if existing != 0 {
+                    return Ok(Outcome::ReturnObject(existing));
+                }
+                let looper = self.alloc_object("Landroid/os/Looper;")?;
+                self.set_obj_field(recv, "Landroid/os/HandlerThread;", "mLooper", "Landroid/os/Looper;", looper);
+                Ok(Outcome::ReturnObject(looper))
+            }
             ("getLooper", _) | ("myLooper", _) | ("getMainLooper", _) => {
                 // Singleton main looper: identity matters
                 // (FragmentManager checks myLooper == main looper).
@@ -10739,18 +11121,7 @@ impl Vm {
             ("getDefaultSharedPreferences", _) => {
                 // Static: args = context. Same in-memory store as
                 // Context.getSharedPreferences("default").
-                let key = (
-                    "Landroid/content/SharedPreferences;".to_string(),
-                    "prefs:default".to_string(),
-                    "Landroid/content/SharedPreferences;".to_string(),
-                );
-                if let Some(h) = self.statics.get(&key).copied().filter(|h| *h != 0) {
-                    return Ok(Outcome::ReturnObject(h));
-                }
-                let h = self.alloc_object("Landroid/content/SharedPreferences;")?;
-                self.statics.insert(key, h);
-                self.log_framework("PreferenceManager.getDefaultSharedPreferences en memoria".into());
-                Ok(Outcome::ReturnObject(h))
+                Ok(Outcome::ReturnObject(self.prefs_default()?))
             }
             ("setDefaultValues", _) => {
                 self.log_framework("PreferenceManager.setDefaultValues registrado; defaults del XML no aplicados todavía".into());
@@ -12290,6 +12661,7 @@ impl Vm {
             | ("setClipToPadding", _) | ("clearChildFocus", _)
             | ("requestChildFocus", _) | ("requestDisallowInterceptTouchEvent", _)
             | ("offsetChildrenTopAndBottom", _)
+            | ("setPriority", _) | ("setAppWidget", _)
             | ("offsetChildrenLeftAndRight", _) => Ok(Outcome::ReturnVoid),
             ("isAlwaysDrawnWithCacheEnabled", _) | ("isAnimationCacheEnabled", _)
             | ("addStatesFromChildren", _) | ("onInterceptTouchEvent", _)
@@ -12298,10 +12670,10 @@ impl Vm {
                 Ok(Outcome::ReturnObject(0))
             }
             ("getChildCount", _) => {
+                // Detached trees count too: apps build/bind home
+                // screens before attaching them (ES File Explorer).
                 let n = self
-                    .content_view
-                    .as_mut()
-                    .and_then(|root| root.find_by_handle(recv))
+                    .find_view_node_mut(recv)
                     .map(|n| n.children.len() as i32)
                     .unwrap_or(0);
                 Ok(Outcome::ReturnInt(n))
@@ -12309,9 +12681,7 @@ impl Vm {
             ("getChildAt", _) => {
                 let idx = args.get(1).copied().unwrap_or(0) as usize;
                 let h = self
-                    .content_view
-                    .as_mut()
-                    .and_then(|root| root.find_by_handle(recv))
+                    .find_view_node_mut(recv)
                     .and_then(|n| n.children.get(idx))
                     .map(|c| c.handle)
                     .unwrap_or(0);
@@ -12320,9 +12690,7 @@ impl Vm {
             ("indexOfChild", _) => {
                 let child = args.get(1).copied().unwrap_or(0);
                 let idx = self
-                    .content_view
-                    .as_mut()
-                    .and_then(|root| root.find_by_handle(recv))
+                    .find_view_node_mut(recv)
                     .and_then(|n| n.children.iter().position(|c| c.handle == child))
                     .map(|i| i as i32)
                     .unwrap_or(-1);
@@ -16192,6 +16560,17 @@ impl Vm {
                     .unwrap_or("Landroid/os/Bundle;")
                     .to_string();
                 self.set_obj_field(target, &target_class, &format!("extra:{key}"), "Ljava/lang/Object;", value);
+                if class == "Landroid/content/SharedPreferences$Editor;" {
+                    let ty = match name {
+                        "putString" | "putCharSequence" => "s",
+                        "putBoolean" => "b",
+                        "putFloat" => "f",
+                        _ => "i",
+                    };
+                    let ty_handle = self.alloc_string(ty);
+                    self.set_obj_field(target, &target_class, &format!("extra-type:{key}"), "Ljava/lang/String;", ty_handle);
+                    self.prefs_save(target);
+                }
                 if name == "putExtra"
                     || class == "Landroid/content/SharedPreferences$Editor;"
                 {
@@ -16558,10 +16937,8 @@ impl Vm {
                 let h = self.alloc_object("Landroid/content/SharedPreferences;")?;
                 let name_handle = self.alloc_string(&name);
                 self.set_obj_field(h, "Landroid/content/SharedPreferences;", "mName", "Ljava/lang/String;", name_handle);
+                self.prefs_load(h, &name);
                 self.statics.insert(key, h);
-                self.log_framework(format!(
-                    "getSharedPreferences(\"{name}\") en memoria (sin persistencia en disco todavía)"
-                ));
                 Ok(Outcome::ReturnObject(h))
             }
             ("edit", "()Landroid/content/SharedPreferences$Editor;") => {
@@ -16866,6 +17243,71 @@ impl Vm {
                 self.log_framework("TableMaskFilter creado; máscara no rasterizada todavía".into());
                 Ok(Outcome::ReturnObject(h))
             }
+            // ---- javax.crypto.Cipher (AES ECB/CBC PKCS5 real) ----
+            ("getInstance", "(Ljava/lang/String;)Ljavax/crypto/Cipher;") => {
+                let transformation = self.string_value(recv)
+                    .or_else(|| args.get(1).and_then(|h| self.string_value(*h)))
+                    .unwrap_or("AES")
+                    .to_string();
+                let cipher = self.alloc_object("Ljavax/crypto/Cipher;")?;
+                let th = self.alloc_string(&transformation);
+                self.set_obj_field(cipher, "Ljavax/crypto/Cipher;", "mTransformation", "Ljava/lang/String;", th);
+                self.log_framework(format!("Cipher.getInstance({transformation})"));
+                Ok(Outcome::ReturnObject(cipher))
+            }
+            ("<init>", "([BLjava/lang/String;)V")
+                if self.object_class(recv) == Some("Ljavax/crypto/spec/SecretKeySpec;") =>
+            {
+                self.set_obj_field(recv, "Ljavax/crypto/spec/SecretKeySpec;", "mKey", "[B", args.get(1).copied().unwrap_or(0));
+                self.set_obj_field(recv, "Ljavax/crypto/spec/SecretKeySpec;", "mAlgorithm", "Ljava/lang/String;", args.get(2).copied().unwrap_or(0));
+                Ok(Outcome::ReturnVoid)
+            }
+            ("<init>", "([B)V")
+                if self.object_class(recv) == Some("Ljavax/crypto/spec/IvParameterSpec;") =>
+            {
+                self.set_obj_field(recv, "Ljavax/crypto/spec/IvParameterSpec;", "mIv", "[B", args.get(1).copied().unwrap_or(0));
+                Ok(Outcome::ReturnVoid)
+            }
+            ("init", _) if self.object_class(recv) == Some("Ljavax/crypto/Cipher;") => {
+                self.set_obj_field(recv, "Ljavax/crypto/Cipher;", "mMode", "I", args.get(1).copied().unwrap_or(1));
+                self.set_obj_field(recv, "Ljavax/crypto/Cipher;", "mKeySpec", "Ljava/security/Key;", args.get(2).copied().unwrap_or(0));
+                if let Some(iv_spec) = args.get(3).copied().filter(|h| *h != 0) {
+                    let iv = self.obj_field(iv_spec, "Ljavax/crypto/spec/IvParameterSpec;", "mIv", "[B");
+                    self.set_obj_field(recv, "Ljavax/crypto/Cipher;", "mIv", "[B", iv);
+                }
+                Ok(Outcome::ReturnVoid)
+            }
+            ("doFinal", _) if self.object_class(recv) == Some("Ljavax/crypto/Cipher;") => {
+                let transformation_h = self.obj_field(recv, "Ljavax/crypto/Cipher;", "mTransformation", "Ljava/lang/String;");
+                let transformation = self.string_value(transformation_h).unwrap_or("AES").to_string();
+                if !transformation.to_ascii_uppercase().starts_with("AES") {
+                    return Err(VmError::Runtime(format!("Cipher {transformation} no implementado (solo AES)")));
+                }
+                let key_spec = self.obj_field(recv, "Ljavax/crypto/Cipher;", "mKeySpec", "Ljava/security/Key;");
+                let key_arr = self.obj_field(key_spec, "Ljavax/crypto/spec/SecretKeySpec;", "mKey", "[B");
+                let bytes_of = |vm: &Self, arr: u32| -> Vec<u8> {
+                    let len = vm.array_len(arr).unwrap_or(0);
+                    (0..len).map(|i| vm.array_get_at(arr, i).unwrap_or(0) as u8).collect()
+                };
+                let key = bytes_of(self, key_arr);
+                let iv_arr = self.obj_field(recv, "Ljavax/crypto/Cipher;", "mIv", "[B");
+                let iv = bytes_of(self, iv_arr);
+                let data_arr = args.get(1).copied().unwrap_or(0);
+                let data = bytes_of(self, data_arr);
+                let mode = self.obj_field(recv, "Ljavax/crypto/Cipher;", "mMode", "I");
+                let encrypt = mode != 2;
+                let cbc = transformation.to_ascii_uppercase().contains("CBC");
+                match aes_cipher(&key, if iv.is_empty() { None } else { Some(&iv) }, &data, encrypt, cbc) {
+                    Some(out) => {
+                        let arr = self.alloc_array("[B", out.len())?;
+                        for (i, b) in out.iter().enumerate() {
+                            let _ = self.array_set(arr, i as i32, *b as u64, pc);
+                        }
+                        Ok(Outcome::ReturnObject(arr))
+                    }
+                    None => Err(VmError::Runtime(format!("Cipher.doFinal falló ({transformation}, clave {} bytes, datos {} bytes)", key.len(), data.len()))),
+                }
+            }
             // ---- Launcher/SystemUI services (generic Android 2) ----
             ("getRuntime", "()Ldalvik/system/VMRuntime;") => {
                 let key = ("Ldalvik/system/VMRuntime;".to_string(), "singleton".to_string(), "Ldalvik/system/VMRuntime;".to_string());
@@ -16918,14 +17360,47 @@ impl Vm {
             ("getDesiredMinimumWidth", _) => Ok(Outcome::ReturnInt(320)),
             ("getDesiredMinimumHeight", _) => Ok(Outcome::ReturnInt(480)),
             ("getInstalledProviders", _) => {
-                self.log_framework("AppWidgetManager.getInstalledProviders: lista vacía (sin proveedores de widgets instalados)".into());
+                let pkgs = self.installed_packages.clone();
                 let list = self.alloc_object("Ljava/util/ArrayList;")?;
+                let mut count = 0usize;
+                for pkg in &pkgs {
+                    for provider in &pkg.widget_providers {
+                        let info = self.make_widget_info(&pkg.package, provider)?;
+                        let _ = self.call_instance(list, "add", "(Ljava/lang/Object;)Z", &[list, info]);
+                        count += 1;
+                    }
+                }
+                self.log_framework(format!("AppWidgetManager.getInstalledProviders: {count} proveedores reales de paquetes instalados"));
                 Ok(Outcome::ReturnObject(list))
             }
-            ("getAppWidgetInfo", _) => Ok(Outcome::ReturnObject(0)),
-            ("bindAppWidgetId", _) | ("deleteAppWidgetId", _) | ("deleteHost", _)
-            | ("startListening", _) | ("stopListening", _) => {
-                self.log_framework(format!("AppWidget.{name} registrado; widgets no implementados todavía"));
+            ("getAppWidgetInfo", _) => {
+                let id = args.get(1).copied().unwrap_or(0) as i32;
+                match self.app_widgets.get(&id).cloned() {
+                    Some((package, class_name)) => match self.widget_provider(&package, &class_name) {
+                        Some(provider) => Ok(Outcome::ReturnObject(self.make_widget_info(&package, &provider)?)),
+                        None => Ok(Outcome::ReturnObject(0)),
+                    },
+                    None => Ok(Outcome::ReturnObject(0)),
+                }
+            }
+            ("bindAppWidgetId", _) => {
+                let id = args.get(1).copied().unwrap_or(0) as i32;
+                let cn = args.get(2).copied().unwrap_or(0);
+                let pkg_h = self.obj_field(cn, "Landroid/content/ComponentName;", "mPackage", "Ljava/lang/String;");
+                let cls_h = self.obj_field(cn, "Landroid/content/ComponentName;", "mClass", "Ljava/lang/String;");
+                let package = self.string_value(pkg_h).unwrap_or("").to_string();
+                let class_name = self.string_value(cls_h).unwrap_or("").to_string();
+                self.log_framework(format!("AppWidgetManager.bindAppWidgetId({id}, {package}/{class_name})"));
+                self.app_widgets.insert(id, (package, class_name));
+                Ok(Outcome::ReturnVoid)
+            }
+            ("deleteAppWidgetId", _) => {
+                let id = args.get(1).copied().unwrap_or(0) as i32;
+                self.app_widgets.remove(&id);
+                Ok(Outcome::ReturnVoid)
+            }
+            ("deleteHost", _) | ("startListening", _) | ("stopListening", _) => {
+                self.log_framework(format!("AppWidget.{name} registrado"));
                 Ok(Outcome::ReturnVoid)
             }
             ("allocateAppWidgetId", _) => {
@@ -16935,8 +17410,47 @@ impl Vm {
                 Ok(Outcome::ReturnInt(next as i32))
             }
             ("createView", _) => {
-                self.log_framework("AppWidgetHost.createView: sin widgets, vista vacía".into());
-                let h = self.alloc_object("Landroid/appwidget/AppWidgetHostView;")?;
+                // Inflate the provider's real initialLayout from
+                // its own package resources into a host view tree.
+                let id = args.get(2).copied().unwrap_or(0) as i32;
+                let info = args.get(3).copied().unwrap_or(0);
+                let bound = self.app_widgets.get(&id).cloned();
+                let (package, class_name) = match bound {
+                    Some(pair) => pair,
+                    None => {
+                        let cn = self.obj_field(info, "Landroid/appwidget/AppWidgetProviderInfo;", "provider", "Landroid/content/ComponentName;");
+                        let pkg_h = self.obj_field(cn, "Landroid/content/ComponentName;", "mPackage", "Ljava/lang/String;");
+                        let cls_h = self.obj_field(cn, "Landroid/content/ComponentName;", "mClass", "Ljava/lang/String;");
+                        (self.string_value(pkg_h).unwrap_or("").to_string(),
+                         self.string_value(cls_h).unwrap_or("").to_string())
+                    }
+                };
+                let mut host = crate::gui::ViewNode::new("Landroid/appwidget/AppWidgetHostView;");
+                host.layout_width = crate::gui::MATCH_PARENT;
+                host.layout_height = crate::gui::MATCH_PARENT;
+                if let Some(provider) = self.widget_provider(&package, &class_name) {
+                    if provider.initial_layout != 0 {
+                        let inflated = self.package_runtimes.get(&package)
+                            .and_then(|r| r.resources.as_ref())
+                            .map(|res| res.inflate_layout(provider.initial_layout));
+                        match inflated {
+                            Some(Ok(mut tree)) => {
+                                tree.layout_width = crate::gui::MATCH_PARENT;
+                                tree.layout_height = crate::gui::MATCH_PARENT;
+                                host.children.push(tree);
+                                self.log_framework(format!("AppWidgetHost.createView: widget {package}/{class_name} layout inicial 0x{:08x} inflado", provider.initial_layout));
+                            }
+                            Some(Err(e)) => self.log_framework(format!("AppWidgetHost.createView: layout del widget no inflado: {e}")),
+                            None => self.log_framework(format!("AppWidgetHost.createView: sin recursos de {package} para el widget")),
+                        }
+                    }
+                } else {
+                    self.log_framework(format!("AppWidgetHost.createView: proveedor {package}/{class_name} no instalado, vista vacía"));
+                }
+                let context = args.get(1).copied().unwrap_or(recv);
+                self.assign_view_handles(&mut host, context);
+                let h = host.handle;
+                self.detached_views.push(host);
                 Ok(Outcome::ReturnObject(h))
             }
             ("getGlobalSearchActivity", _) => Ok(Outcome::ReturnObject(0)),
@@ -17102,6 +17616,13 @@ impl Vm {
                 Ok(Outcome::ReturnObject(h))
             }
             ("is24HourFormat", _) => Ok(Outcome::ReturnInt(1)),
+            ("isSupported", "(Ljava/lang/String;)Z") => {
+                // Charset.isSupported: the port decodes UTF-8/16,
+                // ISO-8859-1 and US-ASCII for real.
+                let name = self.string_value(args.get(1).copied().unwrap_or(0)).unwrap_or("").to_ascii_uppercase();
+                let ok = matches!(name.as_str(), "UTF-8" | "UTF-16" | "UTF-16BE" | "UTF-16LE" | "ISO-8859-1" | "US-ASCII" | "ASCII");
+                Ok(Outcome::ReturnInt(i32::from(ok)))
+            }
             ("getBlockSize", _) | ("getBlockCount", _) | ("getFreeBlocks", _)
             | ("getAvailableBlocks", _) => Ok(Outcome::ReturnInt(4096)),
             ("schedule", _) | ("scheduleAtFixedRate", _) => {
@@ -17558,8 +18079,15 @@ fn http_get(url: &str) -> Result<(i32, Vec<u8>), String> {
             Some((h, p)) => (h, p.parse::<u16>().unwrap_or(80)),
             None => (host_port, 80),
         };
-        let mut stream = std::net::TcpStream::connect((host, port))
-            .map_err(|e| format!("connect {host}:{port}: {e}"))?;
+        let addr = std::net::ToSocketAddrs::to_socket_addrs(&(host, port))
+            .map_err(|e| format!("resolve {host}:{port}: {e}"))?
+            .next()
+            .ok_or_else(|| format!("resolve {host}:{port}: sin direcciones"))?;
+        let mut stream = std::net::TcpStream::connect_timeout(
+            &addr,
+            std::time::Duration::from_secs(5),
+        )
+        .map_err(|e| format!("connect {host}:{port}: {e}"))?;
         stream
             .set_read_timeout(Some(std::time::Duration::from_secs(10)))
             .ok();
@@ -17873,4 +18401,137 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
     let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+// ---- AES (FIPS-197) for javax.crypto.Cipher: ECB/CBC, PKCS5 ----
+// S-box generated from GF(2^8) inverse + affine transform, no tables
+// copied. Key expansion for 128/192/256-bit keys.
+fn gf_mul(mut a: u8, mut b: u8) -> u8 {
+    let mut p = 0u8;
+    for _ in 0..8 {
+        if b & 1 != 0 { p ^= a; }
+        let hi = a & 0x80;
+        a <<= 1;
+        if hi != 0 { a ^= 0x1b; }
+        b >>= 1;
+    }
+    p
+}
+fn aes_sbox(x: u8) -> u8 {
+    let inv = if x == 0 { 0 } else {
+        (1..=255u16).map(|i| i as u8).find(|&i| gf_mul(x, i) == 1).unwrap_or(0)
+    };
+    let mut s = inv;
+    for i in 1..=4 {
+        s ^= inv.rotate_left(i);
+    }
+    s ^ 0x63
+}
+fn aes_round_keys(key: &[u8]) -> Option<Vec<[u8; 16]>> {
+    let nk = key.len() / 4;
+    if !matches!(nk, 4 | 6 | 8) { return None; }
+    let nr = nk + 6;
+    let mut w: Vec<[u8; 4]> = key.chunks(4).map(|c| [c[0], c[1], c[2], c[3]]).collect();
+    let mut rcon = 1u8;
+    for i in nk..4 * (nr + 1) {
+        let mut t = w[i - 1];
+        if i % nk == 0 {
+            t = [aes_sbox(t[1]) ^ rcon, aes_sbox(t[2]), aes_sbox(t[3]), aes_sbox(t[0])];
+            rcon = gf_mul(rcon, 2);
+        } else if nk > 6 && i % nk == 4 {
+            t = [aes_sbox(t[0]), aes_sbox(t[1]), aes_sbox(t[2]), aes_sbox(t[3])];
+        }
+        let prev = w[i - nk];
+        w.push([prev[0] ^ t[0], prev[1] ^ t[1], prev[2] ^ t[2], prev[3] ^ t[3]]);
+    }
+    Some((0..=nr).map(|r| {
+        let mut k = [0u8; 16];
+        for c in 0..4 { k[c * 4..c * 4 + 4].copy_from_slice(&w[r * 4 + c]); }
+        k
+    }).collect())
+}
+fn aes_block(key: &[u8], input: &[u8; 16], encrypt: bool) -> Option<[u8; 16]> {
+    let keys = aes_round_keys(key)?;
+    let nr = keys.len() - 1;
+    let mut s = *input;
+    let add = |s: &mut [u8; 16], k: &[u8; 16]| for i in 0..16 { s[i] ^= k[i]; };
+    let shift = |s: &mut [u8; 16], inv: bool| {
+        let old = *s;
+        for r in 0..4 {
+            for c in 0..4 {
+                let src = if inv { (c + 4 - r) % 4 } else { (c + r) % 4 };
+                s[c * 4 + r] = old[src * 4 + r];
+            }
+        }
+    };
+    let mix = |s: &mut [u8; 16], inv: bool| {
+        for c in 0..4 {
+            let a = [s[c*4], s[c*4+1], s[c*4+2], s[c*4+3]];
+            let m: [[u8;4];4] = if inv {
+                [[14,11,13,9],[9,14,11,13],[13,9,14,11],[11,13,9,14]]
+            } else {
+                [[2,3,1,1],[1,2,3,1],[1,1,2,3],[3,1,1,2]]
+            };
+            for r in 0..4 {
+                s[c*4+r] = gf_mul(a[0],m[r][0]) ^ gf_mul(a[1],m[r][1]) ^ gf_mul(a[2],m[r][2]) ^ gf_mul(a[3],m[r][3]);
+            }
+        }
+    };
+    if encrypt {
+        add(&mut s, &keys[0]);
+        for round in 1..nr {
+            for b in &mut s { *b = aes_sbox(*b); }
+            shift(&mut s, false);
+            mix(&mut s, false);
+            add(&mut s, &keys[round]);
+        }
+        for b in &mut s { *b = aes_sbox(*b); }
+        shift(&mut s, false);
+        add(&mut s, &keys[nr]);
+    } else {
+        let inv_sbox = |x: u8| (0..=255u16).map(|i| i as u8).find(|&i| aes_sbox(i) == x).unwrap_or(0);
+        add(&mut s, &keys[nr]);
+        for round in (1..nr).rev() {
+            shift(&mut s, true);
+            for b in &mut s { *b = inv_sbox(*b); }
+            add(&mut s, &keys[round]);
+            mix(&mut s, true);
+        }
+        shift(&mut s, true);
+        for b in &mut s { *b = inv_sbox(*b); }
+        add(&mut s, &keys[0]);
+    }
+    Some(s)
+}
+pub(crate) fn aes_cipher(key: &[u8], iv: Option<&[u8]>, data: &[u8], encrypt: bool, cbc: bool) -> Option<Vec<u8>> {
+    let mut input = data.to_vec();
+    if encrypt {
+        let pad = 16 - (input.len() % 16);
+        input.extend(std::iter::repeat(pad as u8).take(pad));
+    } else if input.is_empty() || input.len() % 16 != 0 {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut prev: [u8; 16] = iv.and_then(|v| v.get(..16)).and_then(|v| v.try_into().ok()).unwrap_or([0; 16]);
+    for chunk in input.chunks(16) {
+        let mut block: [u8; 16] = chunk.try_into().ok()?;
+        if encrypt {
+            if cbc { for i in 0..16 { block[i] ^= prev[i]; } }
+            let enc = aes_block(key, &block, true)?;
+            prev = enc;
+            out.extend_from_slice(&enc);
+        } else {
+            let dec = aes_block(key, &block, false)?;
+            let mut plain = dec;
+            if cbc { for i in 0..16 { plain[i] ^= prev[i]; } }
+            prev = block;
+            out.extend_from_slice(&plain);
+        }
+    }
+    if !encrypt {
+        let pad = *out.last()? as usize;
+        if pad == 0 || pad > 16 || pad > out.len() { return None; }
+        out.truncate(out.len() - pad);
+    }
+    Some(out)
 }

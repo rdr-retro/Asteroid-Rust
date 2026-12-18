@@ -234,6 +234,18 @@ struct TraceFrame {
 /// Shared VM state (heap, classes, monitors, thread registry).
 /// This is the global state shared across all threads.
 /// One installed package known to PackageManager.
+/// One AppWidget provider declared by an installed package
+/// (receiver with APPWIDGET_UPDATE + android.appwidget.provider
+/// meta-data; sizes/layout from its appwidget-provider XML).
+#[derive(Debug, Clone)]
+pub struct WidgetProvider {
+    pub class_name: String,
+    pub label: String,
+    pub min_width: i32,
+    pub min_height: i32,
+    pub initial_layout: u32,
+}
+
 #[derive(Debug, Clone)]
 pub struct InstalledPackage {
     pub package: String,
@@ -244,6 +256,7 @@ pub struct InstalledPackage {
     pub launcher_activity: Option<String>,
     /// Fully qualified HOME activity class, if any.
     pub home_activity: Option<String>,
+    pub widget_providers: Vec<WidgetProvider>,
 }
 
 /// A notification posted by an app through NotificationManager,
@@ -374,6 +387,9 @@ pub(crate) struct SystemServices {
     /// ViewTreeObserver listeners: (kind, listener handle).
     pub tree_observers: Vec<(String, u32)>,
     pub dispatching_tree_observers: bool,
+    /// SurfaceHolder callbacks pending surfaceCreated dispatch
+    /// (after onResume, like Android): (callback, holder).
+    pub surface_callbacks: Vec<(u32, u32)>,
 }
 
 #[derive(Debug, Clone)]
@@ -436,6 +452,11 @@ pub struct Vm {
     framework_log: Vec<String>,
     /// Depth of inline Thread.start execution (cooperative model).
     inline_thread_depth: u32,
+    /// Exception currently being raised/unwound (GC root).
+    pending_exception: u32,
+    spurious_waits: u32,
+    /// Bound appWidgetId -> (package, provider class).
+    app_widgets: std::collections::HashMap<i32, (String, String)>,
     /// Package of the app being run (set by the host from the manifest).
     package_name: Option<String>,
     /// Packages installed on this system (host-registered from real
@@ -556,6 +577,9 @@ impl Vm {
             pending_trace: None,
             framework_log: Vec::new(),
             inline_thread_depth: 0,
+            pending_exception: 0,
+            spurious_waits: 0,
+            app_widgets: std::collections::HashMap::new(),
             package_name: None,
             installed_packages: Vec::new(),
             resource_provider: None,
@@ -716,6 +740,10 @@ impl Vm {
         obj.marked = false;
         self.heap.push(obj);
         let h = self.heap.len() as u32;
+        // The just-allocated object is only in a Rust local until
+        // the caller stores it; root it across the GC this very
+        // allocation may trigger, or it is swept instantly.
+        self.pending_exception = h;
         self.maybe_gc();
         h
     }
@@ -744,17 +772,59 @@ impl Vm {
             }
         }
         roots.push(self.runtime);
+        if self.pending_exception != 0 { roots.push(self.pending_exception); }
         // GUI tree handles are live roots (children may only be
         // reachable through the host view tree, not Java fields).
         fn view_roots(node: &gui::ViewNode, roots: &mut Vec<u32>) {
-            if node.handle != 0 { roots.push(node.handle); }
-            if node.adapter_handle != 0 { roots.push(node.adapter_handle); }
+            // Listeners/adapters live only in the host tree; without
+            // rooting them GC freed live click handlers (ES).
+            for h in [node.handle, node.adapter_handle, node.on_click_listener,
+                      node.on_touch_listener, node.on_item_click_listener] {
+                if h != 0 { roots.push(h); }
+            }
             for child in &node.children { view_roots(child, roots); }
         }
         if let Some(root) = &self.content_view { view_roots(root, &mut roots); }
         for node in &self.detached_views { view_roots(node, &mut roots); }
-        if self.resources_object != 0 { roots.push(self.resources_object); }
-        if self.focused_view != 0 { roots.push(self.focused_view); }
+        // Handles held only by Rust-side system state are roots too.
+        for record in &self.activity_stack {
+            roots.push(record.handle);
+            roots.push(record.result_data);
+            if let Some(root) = &record.content_view { view_roots(root, &mut roots); }
+        }
+        for runtime in self.package_runtimes.values() { roots.push(runtime.app_handle); }
+        for n in &self.notifications {
+            roots.push(n.content_intent);
+            roots.push(n.delete_intent);
+        }
+        if let Some(d) = &self.active_dialog {
+            roots.push(d.handle);
+            roots.push(d.item_listener);
+            roots.push(d.dismiss_listener);
+            roots.push(d.cancel_listener);
+            roots.extend(d.button_listeners.iter().map(|(_, h)| *h));
+        }
+        if let Some(m) = &self.active_menu {
+            roots.push(m.activity);
+            roots.extend(m.item_handles.iter().copied());
+        }
+        if let Some(items) = &self.building_menu {
+            roots.extend(items.iter().map(|(h, _, _)| *h));
+        }
+        roots.extend(self.cursors.keys().copied());
+        for (_, handler, msg, runnable) in &self.services.message_queue {
+            roots.push(*handler); roots.push(*msg); roots.push(*runnable);
+        }
+        roots.extend(self.content_values.keys().copied());
+        roots.extend(self.bitmaps.keys().copied());
+        roots.extend(self.canvas_targets.keys().copied());
+        roots.extend(self.canvas_targets.values().copied());
+        #[cfg(feature = "sqlite")]
+        roots.extend(self.databases.keys().copied());
+        for h in [self.resources_object, self.focused_view, self.main_looper,
+                  self.window_object, self.layout_inflater_object] {
+            if h != 0 { roots.push(h); }
+        }
         let mut stack = roots;
         while let Some(h) = stack.pop() {
             if h == 0 { continue; }
@@ -858,7 +928,11 @@ impl Vm {
         // Sweep: we cannot compact because handles are indices. Null out unmarked slots.
         for (i, obj) in self.heap.iter_mut().enumerate() {
             if !obj.marked && obj.class != "<freed>" {
-                let _ = i;
+                if std::env::var_os("A2_GC_LOG").is_some()
+                    && !matches!(obj.class.as_str(), "Ljava/lang/String;" | "Ljava/lang/Integer;" | "Ljava/lang/Long;")
+                {
+                    eprintln!("[gc] sweep #{} {}", i + 1, obj.class);
+                }
                 obj.class = "<freed>".into();
                 obj.fields.clear();
                 obj.kind = ObjectKind::Ordinary;
@@ -1626,6 +1700,81 @@ impl Vm {
         let pref_tag = self.content_view.as_ref()
             .and_then(|r| tag_of(r, hit.view))
             .unwrap_or_default();
+        if let Some(key) = pref_tag.strip_prefix("pref-check:") {
+            // CheckBoxPreference row: toggle persisted value and
+            // the drawn checkbox, like Froyo Settings.
+            let prefs = self.prefs_default()?;
+            let has = self
+                .object(prefs)
+                .map(|o| {
+                    o.fields.contains_key(&(
+                        "Landroid/content/SharedPreferences;".to_string(),
+                        format!("extra:{key}"),
+                        "Ljava/lang/Object;".to_string(),
+                    ))
+                })
+                .unwrap_or(false);
+            let current = if has {
+                self.obj_field(
+                    prefs,
+                    "Landroid/content/SharedPreferences;",
+                    &format!("extra:{key}"),
+                    "Ljava/lang/Object;",
+                ) != 0
+            } else {
+                // No persisted value yet: current drawn state.
+                fn drawn(node: &gui::ViewNode, handle: u32) -> Option<bool> {
+                    if node.handle == handle {
+                        return node
+                            .children
+                            .iter()
+                            .find(|c| c.simple_name() == "CheckBox")
+                            .map(|c| c.checked);
+                    }
+                    node.children.iter().find_map(|c| drawn(c, handle))
+                }
+                self.content_view
+                    .as_ref()
+                    .and_then(|r| drawn(r, hit.view))
+                    .unwrap_or(false)
+            };
+            let next = !current;
+            self.set_obj_field(
+                prefs,
+                "Landroid/content/SharedPreferences;",
+                &format!("extra:{key}"),
+                "Ljava/lang/Object;",
+                u32::from(next),
+            );
+            let ty_handle = self.alloc_string("b");
+            self.set_obj_field(
+                prefs,
+                "Landroid/content/SharedPreferences;",
+                &format!("extra-type:{key}"),
+                "Ljava/lang/String;",
+                ty_handle,
+            );
+            self.prefs_save(prefs);
+            if let Some(root) = self.content_view.as_mut() {
+                fn flip(node: &mut gui::ViewNode, handle: u32, next: bool) {
+                    if node.handle == handle {
+                        for child in &mut node.children {
+                            if child.simple_name() == "CheckBox" {
+                                child.checked = next;
+                            }
+                        }
+                    }
+                    for child in &mut node.children {
+                        flip(child, handle, next);
+                    }
+                }
+                flip(root, hit.view, next);
+            }
+            self.log_framework(format!(
+                "click en preferencia {key} -> {next} (persistido)"
+            ));
+            return Ok(Some(format!("preferencia {key}={next}")));
+        }
         if let Some(spec) = pref_tag.strip_prefix("pref-intent:") {
             let parts: Vec<&str> = spec.split('|').collect();
             let (action, pkg, cls) = (parts.first().copied().unwrap_or(""), parts.get(1).copied().unwrap_or(""), parts.get(2).copied().unwrap_or(""));
@@ -3610,6 +3759,7 @@ impl Vm {
             other => return Err(other.clone()),
         };
         let h = self.alloc_object(class)?;
+        self.pending_exception = h;
         if !msg.is_empty() {
             let mh = self.alloc_string(&msg);
             let field = android2_dex::FieldRef {
@@ -6522,6 +6672,7 @@ impl Vm {
                     unreachable!()
                 }
                 frame.exception = h;
+                self.pending_exception = h;
                 match self.find_handler(&dex, code, pc, h) {
                     Some(addr) => frame.pc = addr,
                     None => return Err(VmError::UncaughtException(h)),
@@ -6567,6 +6718,7 @@ impl Vm {
                     Ok(o) => o,
                     Err(VmError::UncaughtException(h)) => {
                         frame.exception = h;
+                        self.pending_exception = h;
                         match self.find_handler(&dex, code, pc, h) {
                             Some(addr) => {
                                 frame.pc = addr;
@@ -6595,6 +6747,7 @@ impl Vm {
                     Ok(o) => o,
                     Err(VmError::UncaughtException(h)) => {
                         frame.exception = h;
+                        self.pending_exception = h;
                         match self.find_handler(&dex, code, pc, h) {
                             Some(addr) => {
                                 frame.pc = addr;
@@ -6616,7 +6769,12 @@ impl Vm {
         }
         if let Some(ctx) = self.thread_contexts.get_mut(&self.current_thread) {
             if frame_slot < ctx.frame_roots.len() {
-                ctx.frame_roots[frame_slot] = frame.regs.clone();
+                // Pending exception is a root too: it lives outside
+                // regs until move-exception, and GC during unwind
+                // freed it, hiding the real error as "<freed>".
+                let mut roots = frame.regs.clone();
+                if frame.exception != 0 { roots.push(frame.exception); }
+                ctx.frame_roots[frame_slot] = roots;
             }
         }
     }

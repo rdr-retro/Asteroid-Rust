@@ -29,6 +29,33 @@ impl GuiImage {
     pub fn pixel(&self, x: usize, y: usize) -> u32 {
         if x >= self.width || y >= self.height { 0 } else { self.pixels[y * self.width + x] }
     }
+    /// Content padding declared by a nine-patch: black marks on the
+    /// right and bottom 1px borders delimit the content box, as in
+    /// Android's NinePatchDrawable.getPadding. Returns
+    /// [left, top, right, bottom] in px, None for plain images or
+    /// nine-patches without padding marks.
+    pub fn nine_patch_padding(&self) -> Option<[i32; 4]> {
+        if !self.nine_patch || self.width <= 2 || self.height <= 2 {
+            return None;
+        }
+        // Right border marks the vertical content span, bottom
+        // border the horizontal one (inner coordinates, border
+        // excluded).
+        let v: Vec<usize> = (1..self.height - 1)
+            .filter(|&y| self.pixel(self.width - 1, y) >> 24 != 0)
+            .collect();
+        let h: Vec<usize> = (1..self.width - 1)
+            .filter(|&x| self.pixel(x, self.height - 1) >> 24 != 0)
+            .collect();
+        if v.is_empty() && h.is_empty() {
+            return None;
+        }
+        let left = h.first().map(|&x| x as i32 - 1).unwrap_or(0);
+        let right = h.last().map(|&x| (self.width - 2 - x) as i32).unwrap_or(0);
+        let top = v.first().map(|&y| y as i32 - 1).unwrap_or(0);
+        let bottom = v.last().map(|&y| (self.height - 2 - y) as i32).unwrap_or(0);
+        Some([left, top, right, bottom])
+    }
     /// Blit scaled into rect (x,y,w,h) of a framebuffer, alpha-blended,
     /// clipped. Nine-patch borders are honoured segment by segment.
     pub fn blit(&self, fb: &mut Framebuffer, clip: (i32,i32,i32,i32), x: i32, y: i32, w: i32, h: i32) {
@@ -930,6 +957,7 @@ fn measure(node: &ViewNode, avail_w: i32, avail_h: i32) -> (i32, i32) {
             let min_h = if name == "TextView" { 0 } else { 40 };
             (tw + pad_w, (th + pad_h).max(min_h))
         }
+        "AnalogClock" => (72, 72),
         "EditText" | "AutoCompleteTextView" => {
             let text = if node.text.is_empty() { &node.hint } else { &node.text };
             let tw = measure_text(text, node.text_size_sp, node.bold);
@@ -1766,6 +1794,40 @@ fn draw_node(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i32)) 
                 draw_text(fb, inner_clip, tx, ty, line, node.text_size_sp, node.bold, color);
                 ty += line_height(node.text_size_sp);
             }
+        }
+        "AnalogClock" => {
+            // Framework AnalogClock: face + hour/minute hands from
+            // the host clock (UTC, declared like the status bar).
+            let secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let (cx, cy) = (x + w / 2, y + h / 2);
+            let r = (w.min(h) / 2 - 2).max(4);
+            // Real dial drawable (android:dial) already drawn as
+            // src_image; only paint our face when there is none.
+            if node.src_image.is_none() {
+            for py in (cy - r)..=(cy + r) {
+                for px in (cx - r)..=(cx + r) {
+                    let (dx, dy) = (px - cx, py - cy);
+                    let d2 = dx * dx + dy * dy;
+                    if d2 <= r * r {
+                        fb.blend_pixel(px, py, if d2 >= (r - 2) * (r - 2) { 0xff22_2222 } else { 0xffff_ffff });
+                    }
+                }
+            }
+            }
+            let hand = |fb: &mut Framebuffer, angle: f32, len: i32, color: u32| {
+                for i in 0..=len {
+                    let px = cx + (angle.sin() * i as f32) as i32;
+                    let py = cy - (angle.cos() * i as f32) as i32;
+                    fb.fill_rect(px, py, 2, 2, color);
+                }
+            };
+            let minute = (secs / 60) % 60;
+            let hour = (secs / 3600) % 12;
+            hand(fb, minute as f32 * std::f32::consts::TAU / 60.0, r - 4, 0xff22_2222);
+            hand(fb, (hour as f32 + minute as f32 / 60.0) * std::f32::consts::TAU / 12.0, r * 2 / 3, 0xff22_2222);
         }
         "EditText" | "AutoCompleteTextView" => {
             if node.background.is_none() {

@@ -178,6 +178,9 @@ pub struct ActivityInfo {
     pub intent_actions: Vec<String>,
     pub intent_categories: Vec<String>,
     pub intent_mime_types: Vec<String>,
+    /// <meta-data android:name android:resource> pairs (widget
+    /// provider info lives here: android.appwidget.provider).
+    pub meta_data: Vec<(String, Option<u32>)>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -196,6 +199,7 @@ pub struct Manifest {
     pub application_theme: Option<u32>,
     pub activities: Vec<ActivityInfo>,
     pub services: Vec<ActivityInfo>,
+    pub receivers: Vec<ActivityInfo>,
 }
 
 impl Manifest {
@@ -337,6 +341,38 @@ fn parse_manifest(root: &Element, pool: &StringPool) -> Result<Manifest, ApkErro
                     }
                     m.services.push(info);
                 }
+                for recv in child.children_named("receiver") {
+                    let Some(name) = attr_string(recv, pool, "name") else {
+                        continue;
+                    };
+                    let mut info = ActivityInfo {
+                        name,
+                        label: attr_string(recv, pool, "label"),
+                        icon: recv.attr("icon").and_then(|a| a.as_reference()),
+                        ..Default::default()
+                    };
+                    for filter in recv.children_named("intent-filter") {
+                        for action in filter.children_named("action") {
+                            if let Some(v) = attr_string(action, pool, "name") {
+                                info.intent_actions.push(v);
+                            }
+                        }
+                        for cat in filter.children_named("category") {
+                            if let Some(v) = attr_string(cat, pool, "name") {
+                                info.intent_categories.push(v);
+                            }
+                        }
+                    }
+                    for meta in recv.children_named("meta-data") {
+                        if let Some(name) = attr_string(meta, pool, "name") {
+                            info.meta_data.push((
+                                name,
+                                meta.attr("resource").and_then(|a| a.as_reference()),
+                            ));
+                        }
+                    }
+                    m.receivers.push(info);
+                }
             }
             _ => {}
         }
@@ -420,6 +456,44 @@ impl Apk {
             .or_else(|| self.manifest.home_activity().and_then(|a| a.icon))?;
         let resources = crate::layout::ApkResources::from_apk(self);
         resources.drawable_image(res_id)
+    }
+
+    /// AppWidget providers declared in the manifest, with sizes
+    /// and initial layout from each appwidget-provider XML.
+    pub fn widget_providers(&self) -> Vec<android2_vm::WidgetProvider> {
+        use android2_vm::gui::ResourceProvider;
+        let resources = crate::layout::ApkResources::from_apk(self);
+        let mut out = Vec::new();
+        for recv in &self.manifest.receivers {
+            if !recv.intent_actions.iter().any(|a| a == "android.appwidget.action.APPWIDGET_UPDATE") {
+                continue;
+            }
+            let Some((_, Some(info_id))) = recv.meta_data.iter().find(|(n, _)| n == "android.appwidget.provider") else {
+                continue;
+            };
+            let mut provider = android2_vm::WidgetProvider {
+                class_name: self.manifest.qualified(recv),
+                label: recv.label.clone()
+                    .and_then(|l| l.strip_prefix("@0x").and_then(|h| u32::from_str_radix(h, 16).ok()).and_then(|id| self.resolve_string(id)).or(Some(l)))
+                    .unwrap_or_else(|| self.manifest.package.clone()),
+                min_width: 0,
+                min_height: 0,
+                initial_layout: 0,
+            };
+            for ev in resources.xml_events(*info_id) {
+                if ev.event_type != 2 { continue; }
+                for (_, name, value, _ty, data, _res) in &ev.attributes {
+                    match name.as_str() {
+                        "minWidth" => provider.min_width = value.parse().unwrap_or(*data as i32),
+                        "minHeight" => provider.min_height = value.parse().unwrap_or(*data as i32),
+                        "initialLayout" => provider.initial_layout = *data,
+                        _ => {}
+                    }
+                }
+            }
+            out.push(provider);
+        }
+        out
     }
 
     /// Is the launcher activity's class actually defined in classes.dex?

@@ -145,6 +145,7 @@ fn main() {
         icon: apk.icon_image(),
         launcher_activity: apk.manifest.launcher_activity().map(|a| apk.manifest.qualified(a)),
         home_activity: apk.manifest.home_activity().map(|a| apk.manifest.qualified(a)),
+        widget_providers: apk.widget_providers(),
     };
     let resources = ApkResources::from_apk(&apk);
     let mut vm = Vm::new(apk.dex);
@@ -177,6 +178,7 @@ fn main() {
                 .manifest
                 .home_activity()
                 .map(|a| apk.manifest.qualified(a)),
+            widget_providers: apk.widget_providers(),
         });
         // Runtime so the Launcher can actually open this package:
         // its DEX, Application, manifest activities and resources.

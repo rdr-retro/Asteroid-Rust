@@ -885,3 +885,33 @@ Hecho:
 - Límites: hotseat sin su fondo nine-patch translúcido, puntos
   de página solo a la derecha, all-apps 3D no (2D fiel),
   widgets sin dibujar.
+
+## Sesión 2026-12-18 (tarde): GUI, widgets, persistencia, Calculator entera
+
+- Corpus regresión completa: dibujan primera pantalla con ciclo
+  completo 14/16; sin LAUNCHER 2/16 (Easy Note, Phone); enteras
+  1/16: Calculator (clics reales 7+8=15, 1.5×4=6, 9÷3=3, DEL).
+- Settings: iconos reales de preferencias, divisores, checkbox
+  clicable; SharedPreferences persiste en disco
+  (`<data>/shared_prefs/<nombre>.txt`), Unknown sources sobrevive
+  entre ejecuciones con el mismo data-dir.
+- Widgets: manifest receivers + meta-data parseados;
+  AppWidgetManager.getInstalledProviders/bind/getAppWidgetInfo y
+  AppWidgetHost.createView inflando el initialLayout real del
+  proveedor. Launcher siembra el Analog clock de DeskClock 2x2,
+  esfera original + agujas (hora host UTC declarada).
+- Tema framework: Theme.Light* ventana blanca/texto oscuro;
+  windowBackground transparente no forzado. Nine-patch padding
+  desde marcas del borde + test unitario.
+- ES File Explorer: getChildCount/getChildAt/indexOfChild ahora
+  cuentan árboles detached (causa raíz de la home sin enlazar);
+  home enlazada, sdcard/Images y almacenamiento visibles, clic sin
+  cuelgue (Handler worker encola, Cipher AES/ECB/PKCS5 real, GC
+  raíces listeners/excepción/recién asignado, wait/sleep acotados
+  declarados). Lista de archivos navegable: sigue sin aparecer,
+  adaptador count=0. Pendiente honesto.
+- Music reproduce WAV real al tocar la fila (duración real, sin
+  salida audible en VM). Torch clicable, flash sin hardware
+  declarado, interruptor no cambia de imagen.
+- Tests workspace: 230/231, 144 ignorados AOSP; único fallo
+  `executor_restart_service` flaky en paralelo.

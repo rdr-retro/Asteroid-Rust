@@ -330,7 +330,27 @@ impl ResourceProvider for ApkResources {
             .ok_or_else(|| format!("layout {path} no está en el APK"))?;
         let (root, pool) =
             res::parse_axml(&bytes).map_err(|e| format!("layout {path}: {e}"))?;
-        Ok(self.convert(&root, &pool))
+        let mut node = self.convert(&root, &pool);
+        // Framework theme window background + default text color
+        // (Theme.Light = white window, dark text, like Froyo).
+        if let Some((bg, text)) = self.window_theme_colors() {
+            if node.background.is_none() && node.background_image.is_none() {
+                node.background = Some(bg);
+            }
+            fn apply_text(node: &mut ViewNode, text: u32) {
+                if node.text_color.is_none()
+                    && node.text_color_states.is_empty()
+                    && matches!(node.simple_name(), "TextView" | "Button" | "CheckBox" | "RadioButton" | "ToggleButton")
+                {
+                    node.text_color = Some(text);
+                }
+                for child in &mut node.children {
+                    apply_text(child, text);
+                }
+            }
+            apply_text(&mut node, text);
+        }
+        Ok(node)
     }
 
     fn string(&self, res_id: u32) -> Option<String> {
@@ -548,6 +568,48 @@ impl ApkResources {
         }
         self.theme_id()
             .and_then(|theme| lookup(self, theme, attr_id, 0))
+    }
+
+    /// Window background from the manifest theme: explicit
+    /// android:windowBackground / colorBackground in the theme bag,
+    /// else the Froyo framework parent (Theme.Light and variants
+    /// are white with dark text; Theme/Black/Wallpaper stay dark).
+    /// Returns (background, default text color).
+    fn window_theme_colors(&self) -> Option<(u32, u32)> {
+        // Explicit theme attributes win.
+        for attr_id in [0x0101_0054u32, 0x0101_0031] {
+            if let Some(value) = self.theme_attribute(attr_id) {
+                if let Some(color) = typed_color(&value) {
+                    // Transparent windowBackground (Wallpaper themes)
+                    // means wallpaper shows through, not white.
+                    if color >> 24 == 0 {
+                        continue;
+                    }
+                    let lum = ((color >> 16) & 0xff) * 3 + ((color >> 8) & 0xff) * 6 + (color & 0xff);
+                    let text = if lum > 1270 { 0xff00_0000 } else { 0xffff_ffff };
+                    return Some((color | 0xff00_0000, text));
+                }
+            }
+        }
+        // Walk the theme parent chain to a framework theme.
+        let mut cur = self.theme_id()?;
+        for _ in 0..8 {
+            match cur {
+                // Theme.Light, .NoTitleBar, .NoTitleBar.Fullscreen,
+                // Theme.Light.Panel (framework-res Android 2.2).
+                0x0103_000c | 0x0103_000d | 0x0103_000e | 0x0103_005a => {
+                    return Some((0xffff_ffff, 0xff00_0000));
+                }
+                _ if cur >> 24 == 0x01 => return None,
+                _ => {}
+            }
+            let (parent, _) = self.bag(cur)?;
+            if parent == 0 {
+                return None;
+            }
+            cur = parent;
+        }
+        None
     }
 
     /// Effective attribute: ?attr resolved through the theme.
@@ -813,7 +875,7 @@ impl ApkResources {
                         }
                     }
                 }
-                "src" => {
+                "src" | "dial" => {
                     if let Some(reference) = attr.as_reference() {
                         match self.drawable(reference) {
                             Ok(Drawable::Image(img)) => node.src_image = Some(img),
@@ -887,6 +949,21 @@ impl ApkResources {
                     }
                 }
                 _ => {}
+            }
+        }
+        // Nine-patch background padding: Android applies the
+        // drawable's content padding when the layout does not set
+        // padding explicitly (View.setBackgroundDrawable).
+        let explicit_padding = effective.iter().any(|a| {
+            matches!(a.name.as_str(), "padding" | "paddingLeft" | "paddingTop" | "paddingRight" | "paddingBottom")
+        });
+        if !explicit_padding {
+            if let Some(pad) = node
+                .background_image
+                .as_ref()
+                .and_then(|img| img.nine_patch_padding())
+            {
+                node.padding = pad;
             }
         }
         if el.name == "WebView" {
@@ -988,6 +1065,7 @@ fn android_attr_name(id: u32) -> Option<&'static str> {
         0x0101_0106 => "checked",
         0x0101_0118 => "numColumns",
         0x0101_0119 => "src",
+        0x0101_0102 => "dial",
         0x0101_013f => "minWidth",
         0x0101_0140 => "minHeight",
         0x0101_0149 => "stretchColumns",

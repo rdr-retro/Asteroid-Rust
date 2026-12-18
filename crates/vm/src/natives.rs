@@ -19421,8 +19421,38 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         if self.inline_thread_depth > 0 && timeout_ms.unwrap_or(0) == 0 {
             return Err(VmError::ThreadParked);
         }
-        // Wait with timeout
-        monitor_guard.wait(thread_id, timeout_ms, timeout_ns)?;
+        // Cooperative single-heap model: nobody else can notify
+        // while the main thread blocks here (worker threads run
+        // inline and park), so an unbounded wait would deadlock
+        // the whole system (ES/Baidu latch). Java allows spurious
+        // wakeups: cap the wait and return, declared in the log.
+        let capped = match timeout_ms {
+            None | Some(0) => Some(250),
+            Some(ms) if ms > 1000 => Some(1000),
+            other => other,
+        };
+        // Any repeated wait loop whose condition never changes in
+        // the cooperative model parks instead of spinning (ES
+        // polls wait(J) forever for a worker that already failed).
+        self.spurious_waits += 1;
+        if self.spurious_waits > 200 {
+            self.log_framework("Object.wait: bucle de espera inalcanzable en modelo cooperativo, hilo aparcado".into());
+            return Err(VmError::ThreadParked);
+        }
+        if capped != timeout_ms {
+            if self.spurious_waits > 20 {
+                // Condition never becomes true in the cooperative
+                // model (worker parked/failed): park instead of
+                // spinning forever, declared.
+                self.log_framework("Object.wait: condición inalcanzable en modelo cooperativo, hilo aparcado".into());
+                return Err(VmError::ThreadParked);
+            }
+            self.log_framework(format!(
+                "Object.wait({:?}) acotado a {:?}ms: modelo cooperativo, despertar espurio permitido",
+                timeout_ms, capped
+            ));
+        }
+        monitor_guard.wait(thread_id, capped, timeout_ns)?;
 
         Ok(Outcome::ReturnVoid)
     }
@@ -19441,7 +19471,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
             return Err(VmError::IllegalMonitorState);
         }
         monitor_guard.notify(thread_id)?;
-
+        self.spurious_waits = 0;
         Ok(Outcome::ReturnVoid)
     }
 
@@ -19459,7 +19489,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
             return Err(VmError::IllegalMonitorState);
         }
         monitor_guard.notify_all(thread_id)?;
-
+        self.spurious_waits = 0;
         Ok(Outcome::ReturnVoid)
     }
 
@@ -19495,6 +19525,12 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         if self.inline_thread_depth > 0 && millis >= 500 {
             return Err(VmError::ThreadParked);
         }
+        // Main-thread long sleep would freeze the whole cooperative
+        // system (analytics retry loops); cap it, declared.
+        let millis = if millis > 1000 {
+            self.log_framework(format!("Thread.sleep({millis}ms) acotado a 1000ms en el hilo principal cooperativo"));
+            1000
+        } else { millis };
         let duration = std::time::Duration::from_millis(millis) + std::time::Duration::from_nanos(nanos as u64);
         std::thread::sleep(duration);
         Ok(Outcome::ReturnVoid)
