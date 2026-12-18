@@ -1,0 +1,78 @@
+# AEmulator Plus + android2-rust
+
+Fecha: 2026-12-18. Repo analizado: somerandomusernam2/AEmulator-Plus,
+commit local be052f3 «Version 0.0.0.3.22», clon de solo lectura.
+No se sube nada a ese repo; solo se toca rdr-retro/android2-rust.
+
+## Qué es AEmulator Plus
+
+App Android (GPL-3.0, fork de uxazu/AEmulator) que arranca imágenes
+reales de Android 1.0-17 desde un firmware que aporta el usuario
+(system.img, qcow2, ZIP CWM/TWRP, factory tgz, sparse, ISO x86...).
+Traduce el ARM del guest con un QEMU parcheado, emula el binder del
+kernel, dibuja con la GPU del teléfono y suena por la pila de audio
+de Android, todo dentro de una app normal. Requisitos: Android 8+,
+arm64-v8a, 1-3 GB por firmware. Build con JDK 21 + Android SDK 36
+(`./gradlew copyReleaseApks`).
+
+Su plan genérico de arranque levanta servicemanager, SurfaceFlinger
+y zygote del guest; por eso el paquete anterior de android2-rust
+falló con «no Android framework (framework.jar) and no native
+MMI/FTM test program»: android2-rust no es un firmware, es VM
+Dalvik + framework + GUI en un proceso Rust.
+
+## Dónde enganchar el motor Rust
+
+No como firmware guest en QEMU, sino como motor alternativo dentro
+de la app anfitriona, en paralelo al motor QEMU:
+
+1. Entrada nueva en la biblioteca: «Android2Rust» junto a los ROM.
+2. Al abrirla, la app descarga el paquete del sistema desde la
+   release de GitHub de rdr-retro/android2-rust
+   (`android2-rust-system-<version>.zip` + `.sha256`), verifica el
+   hash y lo descomprime en su almacenamiento interno.
+3. La librería nativa arm64 del port (`libandroid2_app.so`, crate
+   `crates/android-app`) se carga con `System.loadLibrary` dentro
+   de try/catch Throwable: si falla, pantalla de error con el log,
+   nunca cierre silencioso (lección del APK 0.1.1/0.1.2 en el
+   Xperia 5 III de Raúl).
+4. La superficie y el tacto los pone la UI de VM de AEmulator
+   (barra, temas, logs); el port pinta su framebuffer 320x480 con
+   barra blanca Froyo y recibe clics/arrastres como en el host
+   NativeActivity actual.
+5. Las apps del sistema salen del paquete descargado (Launcher
+   Froyo 2.2, Settings, Browser, Gallery, Contacts, Phone, Mms,
+   DeskClock, Email, Camera, Music, Calculator, Torch, notPipe),
+   no embebidas en el APK modificado: actualizar el sistema es
+   publicar una release nueva, sin recompilar la app.
+
+## Licencia
+
+AEmulator Plus es GPL-3.0: la app modificada, si se distribuye,
+debe distribuirse con su código fuente bajo GPL-3.0 y avisos de
+modificación. El propio repo advierte de una auditoría de
+licencias pendiente sobre precompilados. android2-rust declara
+Apache-2.0 en sus crates; mezclarlo en un binario GPL es viable
+(Apache-2.0 es compatible con GPL-3.0), pero el conjunto
+distribuido queda bajo GPL-3.0. Las apps del paquete son
+originales de Google/AOSP y de Android Market 2: cada una con su
+licencia; ES File Explorer (propietario) queda fuera del paquete.
+
+## Estado y bloqueo
+
+- Paquete del sistema: generado con
+  `tools/aemulator-rust/package-system.py`, manifiesto con
+  versión y sha256 por archivo.
+- Release: el conector de GitHub no crea releases ni sube
+  binarios. `.github/workflows/release-system.yml` genera el
+  paquete y crea la release al empujar un tag `system-v*`.
+  Paso de Raúl: `git tag system-v0.1.0 && git push origin system-v0.1.0`
+  desde un clon con los binarios del corpus (o dejar que CI los
+  tome de `crates/android-app/assets` y `corpus/` si se suben).
+- App modificada: el clon de AEmulator-Plus falló una
+  comprobación de riesgo de ejecución al descargarlo, así que no
+  se ha modificado ni compilado su código sin confirmación
+  expresa de Raúl. Con su sí, el trabajo es: actividad/modo
+  Android2Rust en la app, descargador con verificación hash,
+  carga protegida de la .so, build con JDK 21/SDK 36 y prueba en
+  emulador antes de entregar APK.
