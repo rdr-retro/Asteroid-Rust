@@ -1197,3 +1197,41 @@ fn custom_on_draw_view_text_not_drawn_by_tree() {
     assert!(bright(false) > 50, "sin onDraw propio el arbol dibuja el texto");
     assert_eq!(bright(true), 0, "con onDraw propio el arbol no duplica el texto");
 }
+
+#[test]
+fn density_two_scales_status_bar_dialog_and_text() {
+    // v13 M11: 720x1560 @ density 2.0 (360x780dp). GUI-hardcoded
+    // geometry is dp/sp and must double; host density 1 unchanged.
+    use android2_vm::gui::{
+        dialog_rect, dp, measure_text, render_system, set_density, shade_hit, sp,
+        status_bar_h, DialogItem, ShadeHit, ViewNode, MATCH_PARENT,
+    };
+    set_density(1.0);
+    assert_eq!(status_bar_h(), 25);
+    assert_eq!(dp(48.0), 48);
+    let w1 = measure_text("Music", sp(14.0), false);
+
+    set_density(2.0);
+    assert_eq!(status_bar_h(), 50, "barra blanca 25dp = 50px en M11");
+    assert_eq!(dp(48.0), 96, "icono 48dp = 96px");
+    assert_eq!(sp(14.0), 28.0);
+    let w2 = measure_text("Music", sp(14.0), false);
+    assert!(w2 > w1 * 3 / 2, "texto sp escala: {w1} -> {w2}");
+    let dialog = DialogItem { title: "Hola".into(), ..Default::default() };
+    let (_, _, dw, _) = dialog_rect(720, 1560, &dialog);
+    assert_eq!(dw, 560, "diálogo 280dp = 560px");
+    // Shade hit-testing in native px: header 50+60, first row after.
+    assert_eq!(shade_hit(360, 25, 720, 1), None, "dentro de la barra");
+    assert_eq!(shade_hit(360, 50 + 60 + 10, 720, 1), Some(ShadeHit::Row(0)));
+
+    // Full native frame: status bar occupies top 50px, content below.
+    let mut root = ViewNode::new("Landroid/widget/LinearLayout;");
+    root.layout_width = MATCH_PARENT;
+    root.layout_height = MATCH_PARENT;
+    root.background = Some(0xff10_2030);
+    let fb = render_system(&mut root, 720, 1560, "", None, true, &[], false);
+    assert_eq!((fb.width, fb.height), (720, 1560));
+    assert_eq!(root.bounds.1, 50, "contenido bajo la barra de 50px");
+    assert_eq!(root.bounds.3, 1560 - 50);
+    set_density(1.0);
+}

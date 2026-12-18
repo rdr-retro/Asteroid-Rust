@@ -7481,7 +7481,7 @@ impl Vm {
                 header.text_size_sp = 12.0;
                 header.bold = true;
                 header.text_color = Some(0xff33b5e5);
-                header.padding = [12, 14, 12, 4];
+                header.padding = [self.dp(12.0), self.dp(14.0), self.dp(12.0), self.dp(4.0)];
                 header.layout_width = crate::gui::MATCH_PARENT;
                 rows.push(header);
                 continue;
@@ -7518,7 +7518,7 @@ impl Vm {
             let mut row = crate::gui::ViewNode::new("Landroid/widget/LinearLayout;");
             row.orientation_vertical = false;
             row.layout_width = crate::gui::MATCH_PARENT;
-            row.padding = [12, 8, 12, 8];
+            row.padding = [self.dp(12.0), self.dp(8.0), self.dp(12.0), self.dp(8.0)];
             row.clickable = !intent_spec.is_empty() || is_check;
             row.tag = if is_check {
                 format!("pref-check:{key}")
@@ -7528,8 +7528,8 @@ impl Vm {
             if let Some(img) = icon {
                 let mut iv = crate::gui::ViewNode::new("Landroid/widget/ImageView;");
                 iv.src_image = Some(img);
-                iv.layout_width = 40;
-                iv.layout_height = 40;
+                iv.layout_width = self.dp(40.0);
+                iv.layout_height = self.dp(40.0);
                 iv.margin = [0, 0, 10, 0];
                 row.children.push(iv);
             }
@@ -7564,7 +7564,7 @@ impl Vm {
                 let mut cb = crate::gui::ViewNode::new("Landroid/widget/CheckBox;");
                 cb.checked = checked;
                 cb.background = Some(0);
-                cb.layout_width = 36;
+                cb.layout_width = self.dp(36.0);
                 cb.layout_height = 36;
                 row.children.push(cb);
             }
@@ -7842,17 +7842,32 @@ impl Vm {
 
     /// Resolve a string resource id: APK resources first, then the
     /// android: framework table. None stays unresolved.
-    /// Dimension resource in px (density 1.0 mdpi screen).
+    /// Fill a DisplayMetrics object with the configured display:
+    /// px size, density/scaledDensity, densityDpi, xdpi/ydpi.
+    pub(crate) fn fill_display_metrics(&mut self, m: u32) {
+        if m == 0 { return; }
+        let (w, h) = (self.display_width, self.display_height);
+        let dpi = self.density_dpi();
+        self.set_obj_field(m, "Landroid/util/DisplayMetrics;", "widthPixels", "I", w as u32);
+        self.set_obj_field(m, "Landroid/util/DisplayMetrics;", "heightPixels", "I", h as u32);
+        self.set_obj_field(m, "Landroid/util/DisplayMetrics;", "density", "F", self.density.to_bits());
+        self.set_obj_field(m, "Landroid/util/DisplayMetrics;", "scaledDensity", "F", self.density.to_bits());
+        self.set_obj_field(m, "Landroid/util/DisplayMetrics;", "densityDpi", "I", dpi as u32);
+        self.set_obj_field(m, "Landroid/util/DisplayMetrics;", "xdpi", "F", (dpi as f32).to_bits());
+        self.set_obj_field(m, "Landroid/util/DisplayMetrics;", "ydpi", "F", (dpi as f32).to_bits());
+    }
+
+    /// Dimension resource in px at the configured density.
     pub(crate) fn dimension_px(&self, res_id: u32) -> Option<f32> {
-        // Framework dimensions (android.R.dimen) at mdpi density 1.
+        // Framework dimensions (android.R.dimen), dp values.
         match res_id {
-            0x0105_0000 => return Some(48.0), // app_icon_size
-            0x0105_0001 => return Some(25.0), // status_bar_height
+            0x0105_0000 => return Some(48.0 * self.density), // app_icon_size
+            0x0105_0001 => return Some(25.0 * self.density), // status_bar_height
             _ => {}
         }
         let (t, data) = self.resource_provider.as_ref()?.typed_value(res_id)?;
         match t {
-            0x05 => Some(complex_to_float(data)),
+            0x05 => Some(complex_to_dimension(data, self.density)),
             0x10 => Some(data as i32 as f32),
             0x04 => Some(f32::from_bits(data)),
             _ => None,
@@ -8075,7 +8090,7 @@ impl Vm {
                 row.layout_width = crate::gui::MATCH_PARENT;
             }
             if row.padding == [0; 4] {
-                row.padding = [8, 8, 8, 8];
+                row.padding = [self.dp(8.0), self.dp(8.0), self.dp(8.0), self.dp(8.0)];
             }
             rows.push(row);
             // Expanded group: real child rows via getChildView.
@@ -8130,7 +8145,7 @@ impl Vm {
                         child_row.layout_width = crate::gui::MATCH_PARENT;
                     }
                     if child_row.padding == [0; 4] {
-                        child_row.padding = [8, 8, 8, 24];
+                        child_row.padding = [self.dp(8.0), self.dp(8.0), self.dp(8.0), self.dp(24.0)];
                     }
                     rows.push(child_row);
                 }
@@ -8869,6 +8884,7 @@ impl Vm {
     /// (onBackPressed default finishes), else finish it. At the
     /// root (Launcher) back does nothing, like Android home.
     pub fn press_back(&mut self) -> Result<String, VmError> {
+        self.force_render = true;
         if self.active_dialog.is_some() {
             let d = self.active_dialog.take().unwrap();
             if d.cancel_listener != 0 {
@@ -8907,6 +8923,7 @@ impl Vm {
 
     /// Host home button: pop everything above the root activity.
     pub fn press_home(&mut self) -> Result<String, VmError> {
+        self.force_render = true;
         let mut closed = 0;
         while self.activity_stack.len() > 1 {
             self.finish_top_activity()?;
@@ -8922,8 +8939,14 @@ impl Vm {
     /// Fire due alarms and MediaPlayer completions. Called by the
     /// host render loop; single-threaded model, no background
     /// thread pretending to be system_server.
-    pub fn poll_system_services(&mut self) {
+    /// Run due Handler messages/alarms/surface callbacks/media
+    /// completions. Returns true if any app code ran (the frame
+    /// may have changed in ways the view fingerprint cannot see,
+    /// e.g. a custom view field read by onDraw).
+    pub fn poll_system_services(&mut self) -> bool {
+        let mut executed = false;
         let surface_cbs = std::mem::take(&mut self.services.surface_callbacks);
+        if !surface_cbs.is_empty() { executed = true; }
         for (cb, holder) in surface_cbs {
             let _ = self.call_instance(cb, "surfaceCreated", "(Landroid/view/SurfaceHolder;)V", &[cb, holder]);
             let (sw, sh) = self.surface_size(holder);
@@ -8941,6 +8964,7 @@ impl Vm {
                 true
             }
         });
+        if !due_msgs.is_empty() { executed = true; }
         for (handler, msg, runnable) in due_msgs {
             if runnable != 0 {
                 let _ = self.call_instance(runnable, "run", "()V", &[runnable]);
@@ -8963,6 +8987,7 @@ impl Vm {
                 true
             }
         });
+        if !due.is_empty() { executed = true; }
         for pi in due {
             if pi != 0 {
                 self.log_framework("AlarmManager: alarma vencida, disparando PendingIntent".into());
@@ -8987,6 +9012,7 @@ impl Vm {
                 }
             }
         }
+        if !completed.is_empty() { executed = true; }
         for (handle, listener) in completed {
             self.log_framework("MediaPlayer: reproducción completada".into());
             if listener != 0 {
@@ -8998,6 +9024,7 @@ impl Vm {
                 );
             }
         }
+        executed
     }
 
     pub(crate) fn send_pending_intent(&mut self, handle: u32) -> Result<String, VmError> {
@@ -9504,10 +9531,10 @@ impl Vm {
             "Landroid/app/WallpaperManager;" => Some(match name {
                 "getDrawable" | "peekDrawable" => Ok(Outcome::ReturnObject(0)),
                 "getDesiredMinimumWidth" => Ok(Outcome::ReturnInt(
-                    if self.services.wallpaper_dims.0 > 0 { self.services.wallpaper_dims.0 } else { 640 },
+                    if self.services.wallpaper_dims.0 > 0 { self.services.wallpaper_dims.0 } else { self.display_width * 2 },
                 )),
                 "getDesiredMinimumHeight" => Ok(Outcome::ReturnInt(
-                    if self.services.wallpaper_dims.1 > 0 { self.services.wallpaper_dims.1 } else { 480 },
+                    if self.services.wallpaper_dims.1 > 0 { self.services.wallpaper_dims.1 } else { self.display_height },
                 )),
                 "suggestDesiredDimensions" => {
                     self.services.wallpaper_dims = (
@@ -9522,25 +9549,15 @@ impl Vm {
                 }
             }),
             "Landroid/view/Display;" => Some(match name {
-                "getWidth" => Ok(Outcome::ReturnInt(
-                    if self.last_render_width > 0 { self.last_render_width } else { 320 },
-                )),
-                "getHeight" => Ok(Outcome::ReturnInt(
-                    if self.services.last_render_height > 0 { self.services.last_render_height } else { 480 },
-                )),
+                "getWidth" => Ok(Outcome::ReturnInt(self.display_width)),
+                "getHeight" => Ok(Outcome::ReturnInt(self.display_height)),
                 "getRotation" | "getOrientation" | "getDisplayId" => Ok(Outcome::ReturnInt(0)),
                 "getPixelFormat" => Ok(Outcome::ReturnInt(1)), // RGBA_8888
                 "getRefreshRate" => Ok(Outcome::ReturnInt(60.0f32.to_bits() as i32)),
                 "getMetrics" => {
                     let m = args.get(1).copied().unwrap_or(0);
                     if m != 0 {
-                        let w = if self.last_render_width > 0 { self.last_render_width } else { 320 };
-                        let h = if self.services.last_render_height > 0 { self.services.last_render_height } else { 480 };
-                        self.set_obj_field(m, "Landroid/util/DisplayMetrics;", "widthPixels", "I", w as u32);
-                        self.set_obj_field(m, "Landroid/util/DisplayMetrics;", "heightPixels", "I", h as u32);
-                        self.set_obj_field(m, "Landroid/util/DisplayMetrics;", "density", "F", 1.0f32.to_bits());
-                        self.set_obj_field(m, "Landroid/util/DisplayMetrics;", "scaledDensity", "F", 1.0f32.to_bits());
-                        self.set_obj_field(m, "Landroid/util/DisplayMetrics;", "densityDpi", "I", 160);
+                        self.fill_display_metrics(m);
                     }
                     Ok(Outcome::ReturnVoid)
                 }
@@ -9812,6 +9829,7 @@ impl Vm {
     /// Host menu key: ask the foreground activity to build its
     /// options menu and draw the classic bottom panel.
     pub fn open_options_menu(&mut self) -> Result<String, VmError> {
+        self.force_render = true;
         if self.active_menu.is_some() {
             self.active_menu = None;
             return Ok("menú cerrado".into());
@@ -12652,6 +12670,35 @@ impl Vm {
         (1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, started, ended)
     }
 
+    /// True while a view animation is running or a GLSurfaceView
+    /// is visible: those change every frame by definition, so
+    /// render_gui_if_needed must not skip. Ended animations
+    /// (fillAfter transform is static, in the fingerprint) and
+    /// plain SurfaceViews (posted frame in the fingerprint) do
+    /// not force renders.
+    pub(crate) fn has_active_animation_or_gl(&self) -> bool {
+        fn walk(vm: &Vm, node: &gui::ViewNode) -> bool {
+            if node.visibility == 0 && node.simple_name().contains("GLSurfaceView") {
+                return true;
+            }
+            if node.handle != 0 {
+                let anim = vm.obj_field(
+                    node.handle, "Landroid/view/View;", "mAnimation",
+                    "Landroid/view/animation/Animation;",
+                );
+                if anim != 0
+                    && vm.anim_field(anim, "anim:endFired", "I") == 0
+                    && (vm.anim_field(anim, "anim:started", "I") != 0
+                        || vm.anim_field(anim, "anim:pendingStart", "I") != 0)
+                {
+                    return true;
+                }
+            }
+            node.children.iter().any(|c| walk(vm, c))
+        }
+        self.content_view.as_ref().map(|r| walk(self, r)).unwrap_or(false)
+    }
+
     /// Advance every view animation on the animation clock and
     /// sync transforms into the view tree before rendering.
     /// Fires onAnimationEnd (view + listener) once per run.
@@ -15045,7 +15092,7 @@ impl Vm {
                     tree.id = crate::gui::FRAMEWORK_ID_TEXT1;
                     tree.layout_width = crate::gui::MATCH_PARENT;
                     tree.layout_height = crate::gui::WRAP_CONTENT;
-                    tree.padding = [8, 12, 8, 12];
+                    tree.padding = [self.dp(8.0), self.dp(12.0), self.dp(8.0), self.dp(12.0)];
                     tree.text_size_sp = 18.0;
                     if layout as u32 == crate::gui::FRAMEWORK_LAYOUT_SIMPLE_LIST_ITEM_2 {
                         let mut root = crate::gui::ViewNode::new("Landroid/widget/LinearLayout;");
@@ -15056,7 +15103,7 @@ impl Vm {
                         text2.id = crate::gui::FRAMEWORK_ID_TEXT2;
                         text2.layout_width = crate::gui::MATCH_PARENT;
                         text2.layout_height = crate::gui::WRAP_CONTENT;
-                        text2.padding = [8, 0, 8, 12];
+                        text2.padding = [self.dp(8.0), self.dp(0.0), self.dp(8.0), self.dp(12.0)];
                         text2.text_size_sp = 14.0;
                         root.children = vec![tree, text2];
                         tree = root;
@@ -15987,23 +16034,23 @@ impl Vm {
                 let h = self.alloc_object("Landroid/view/ViewConfiguration;")?;
                 Ok(Outcome::ReturnObject(h))
             }
-            ("getScaledTouchSlop", _) | ("getTouchSlop", _) => Ok(Outcome::ReturnInt(8)),
-            ("getScaledDoubleTapSlop", _) | ("getDoubleTapSlop", _) => Ok(Outcome::ReturnInt(100)),
+            ("getScaledTouchSlop", _) | ("getTouchSlop", _) => Ok(Outcome::ReturnInt((8.0 * self.density) as i32)),
+            ("getScaledDoubleTapSlop", _) | ("getDoubleTapSlop", _) => Ok(Outcome::ReturnInt((100.0 * self.density) as i32)),
             ("getScaledMinimumFlingVelocity", _) | ("getMinimumFlingVelocity", _)
-            | ("getScaledFlingVelocity", _) => Ok(Outcome::ReturnInt(50)),
+            | ("getScaledFlingVelocity", _) => Ok(Outcome::ReturnInt((50.0 * self.density) as i32)),
             ("getScaledMaximumFlingVelocity", _) | ("getMaximumFlingVelocity", _) => {
-                Ok(Outcome::ReturnInt(8000))
+                Ok(Outcome::ReturnInt((8000.0 * self.density) as i32))
             }
-            ("getScaledEdgeSlop", _) | ("getEdgeSlop", _) => Ok(Outcome::ReturnInt(12)),
-            ("getScaledPagingTouchSlop", _) => Ok(Outcome::ReturnInt(16)),
-            ("getScaledScrollBarSize", _) | ("getScrollBarSize", _) => Ok(Outcome::ReturnInt(4)),
-            ("getScaledWindowTouchSlop", _) | ("getWindowTouchSlop", _) => Ok(Outcome::ReturnInt(16)),
+            ("getScaledEdgeSlop", _) | ("getEdgeSlop", _) => Ok(Outcome::ReturnInt((12.0 * self.density) as i32)),
+            ("getScaledPagingTouchSlop", _) => Ok(Outcome::ReturnInt((16.0 * self.density) as i32)),
+            ("getScaledScrollBarSize", _) | ("getScrollBarSize", _) => Ok(Outcome::ReturnInt((4.0 * self.density) as i32)),
+            ("getScaledWindowTouchSlop", _) | ("getWindowTouchSlop", _) => Ok(Outcome::ReturnInt((16.0 * self.density) as i32)),
             ("getScaledOverscrollDistance", _) => Ok(Outcome::ReturnInt(0)),
-            ("getScaledOverflingDistance", _) => Ok(Outcome::ReturnInt(6)),
+            ("getScaledOverflingDistance", _) => Ok(Outcome::ReturnInt((6.0 * self.density) as i32)),
             ("getScaledMinimumDrawingCacheSize", _) => Ok(Outcome::ReturnInt(0)),
             ("getScrollBarFadeDuration", _) => Ok(Outcome::ReturnInt(250)),
             ("getScrollDefaultDelay", _) => Ok(Outcome::ReturnInt(300)),
-            ("getFadingEdgeLength", _) | ("getScaledFadingEdgeLength", _) => Ok(Outcome::ReturnInt(12)),
+            ("getFadingEdgeLength", _) | ("getScaledFadingEdgeLength", _) => Ok(Outcome::ReturnInt((12.0 * self.density) as i32)),
             ("getPressedStateDuration", _) => Ok(Outcome::ReturnInt(64)),
             ("getLongPressTimeout", _) => Ok(Outcome::ReturnInt(500)),
             ("getKeyRepeatTimeout", _) => Ok(Outcome::ReturnInt(500)),
@@ -16014,16 +16061,22 @@ impl Vm {
             ("getZoomControlsTimeout", _) => Ok(Outcome::ReturnInt(3000)),
             ("hasPermanentMenuKey", _) => Ok(Outcome::ReturnInt(0)),
             ("applyDimension", _) => {
-                // Static: unit, value(float bits), metrics. Density 1.
+                // Static: unit, value(float bits), metrics. Use
+                // the metrics object's density when the app
+                // filled one, else the display density.
                 let unit = args.first().copied().unwrap_or(0) as i32;
                 let value = f32::from_bits(args.get(1).copied().unwrap_or(0));
+                let metrics = args.get(2).copied().unwrap_or(0);
+                let m_density = if metrics != 0 {
+                    let d = f32::from_bits(self.obj_field(metrics, "Landroid/util/DisplayMetrics;", "density", "F"));
+                    if d > 0.0 { d } else { self.density }
+                } else { self.density };
                 let px = match unit {
-                    0 => value,               // px
-                    1 => value,               // dip at density 1
-                    2 => value,               // sp at density 1
-                    3 => value * 160.0 / 72.0, // pt
-                    4 => value * 160.0,       // in
-                    5 => value * 160.0 / 25.4, // mm
+                    0 => value,                          // px
+                    1 | 2 => value * m_density,          // dp, sp
+                    3 => value * m_density * 160.0 / 72.0, // pt
+                    4 => value * m_density * 160.0,      // in
+                    5 => value * m_density * 160.0 / 25.4, // mm
                     _ => value,
                 };
                 Ok(Outcome::ReturnInt(px.to_bits() as i32))
@@ -16032,17 +16085,17 @@ impl Vm {
             | ("complexToDimensionPixelSize", _) | ("complexToDimensionPixelOffset", _)
             | ("complexToFraction", _) => {
                 let data = args.first().copied().unwrap_or(0);
-                let mantissa = ((data >> 8) & 0xffffff) as i32;
-                let mantissa = if mantissa & 0x800000 != 0 {
-                    mantissa - 0x1000000
+                let value = if name == "complexToFloat" || name == "complexToFraction" {
+                    complex_to_float(data)
                 } else {
-                    mantissa
+                    complex_to_dimension(data, self.density)
                 };
-                let radix = (data >> 4) & 0x3;
-                let scale = [1.0f32 / 256.0, 1.0 / 32768.0, 1.0 / 8388608.0, 1.0][radix as usize];
-                let value = mantissa as f32 * scale;
-                if name.contains("Pixel") {
-                    Ok(Outcome::ReturnInt(value.round() as i32))
+                if name.contains("PixelSize") {
+                    // Android: round, non-zero stays non-zero.
+                    let v = value.round() as i32;
+                    Ok(Outcome::ReturnInt(if v == 0 && value != 0.0 { if value > 0.0 { 1 } else { -1 } } else { v }))
+                } else if name.contains("Pixel") {
+                    Ok(Outcome::ReturnInt(value as i32))
                 } else {
                     Ok(Outcome::ReturnInt(value.to_bits() as i32))
                 }
@@ -16690,7 +16743,7 @@ impl Vm {
                     node.id = crate::gui::FRAMEWORK_ID_TEXT1;
                     node.layout_width = crate::gui::MATCH_PARENT;
                     node.layout_height = crate::gui::WRAP_CONTENT;
-                    node.padding = [8, 12, 8, 12];
+                    node.padding = [self.dp(8.0), self.dp(12.0), self.dp(8.0), self.dp(12.0)];
                     node.text_size_sp = 18.0;
                     node.text = text.clone();
                     if resource >> 24 == 0x7f {
@@ -16720,7 +16773,7 @@ impl Vm {
                     let mut node = crate::gui::ViewNode::new("Landroid/widget/TextView;");
                     node.layout_width = crate::gui::MATCH_PARENT;
                     node.layout_height = crate::gui::WRAP_CONTENT;
-                    node.padding = [8, 12, 8, 12];
+                    node.padding = [self.dp(8.0), self.dp(12.0), self.dp(8.0), self.dp(12.0)];
                     node.text = text.clone();
                     node
                 };
@@ -16948,7 +17001,7 @@ impl Vm {
             }
             ("getWidth", _) | ("getMeasuredWidth", _) => {
                 if self.object_class(recv) == Some("Landroid/view/Display;") {
-                    return Ok(Outcome::ReturnInt(320));
+                    return Ok(Outcome::ReturnInt(self.display_width));
                 }
                 if self.object_class(recv) == Some("Landroid/graphics/Bitmap;") {
                     return Ok(Outcome::ReturnInt(self.obj_field(recv, "Landroid/graphics/Bitmap;", "mWidth", "I") as i32));
@@ -16963,7 +17016,7 @@ impl Vm {
             }
             ("getHeight", _) | ("getMeasuredHeight", _) => {
                 if self.object_class(recv) == Some("Landroid/view/Display;") {
-                    return Ok(Outcome::ReturnInt(480));
+                    return Ok(Outcome::ReturnInt(self.display_height));
                 }
                 if self.object_class(recv) == Some("Landroid/graphics/Bitmap;") {
                     return Ok(Outcome::ReturnInt(self.obj_field(recv, "Landroid/graphics/Bitmap;", "mHeight", "I") as i32));
@@ -17099,13 +17152,7 @@ impl Vm {
             ("getMetrics", "(Landroid/util/DisplayMetrics;)V") => {
                 let m = args.get(1).copied().unwrap_or(0);
                 if m != 0 {
-                    let w = if self.last_render_width > 0 { self.last_render_width } else { 320 };
-                    let h = if self.services.last_render_height > 0 { self.services.last_render_height } else { 480 };
-                    self.set_obj_field(m, "Landroid/util/DisplayMetrics;", "widthPixels", "I", w as u32);
-                    self.set_obj_field(m, "Landroid/util/DisplayMetrics;", "heightPixels", "I", h as u32);
-                    self.set_obj_field(m, "Landroid/util/DisplayMetrics;", "density", "F", 1.0f32.to_bits());
-                    self.set_obj_field(m, "Landroid/util/DisplayMetrics;", "scaledDensity", "F", 1.0f32.to_bits());
-                    self.set_obj_field(m, "Landroid/util/DisplayMetrics;", "densityDpi", "I", 160);
+                    self.fill_display_metrics(m);
                 }
                 Ok(Outcome::ReturnVoid)
             }
@@ -17393,6 +17440,7 @@ impl Vm {
                         let text = if showing_hint { hint } else { text };
                         if !text.is_empty() {
                             let (w, h) = (bounds.2, bounds.3);
+                            let size = size * self.density;
                             let tw = gui::measure_text(&text, size, bold);
                             let tx = if gravity & 0x07 == 0x05 {
                                 w - padding[2] - tw
@@ -17985,33 +18033,45 @@ impl Vm {
                 Ok(Outcome::ReturnInt(c as i32))
             }
             ("setTextSize", _) => {
-                let size = if sig == "(IF)V" {
-                    f32::from_bits(args.get(2).copied().unwrap_or(0))
+                // setTextSize(float) is sp; setTextSize(unit, size)
+                // converts via TypedValue.applyDimension to px.
+                // Node stores sp, Paint/getTextSize are px.
+                let (sp_size, px_size) = if sig == "(IF)V" {
+                    let unit = args.get(1).copied().unwrap_or(0) as i32;
+                    let size = f32::from_bits(args.get(2).copied().unwrap_or(0));
+                    let px = match unit {
+                        0 => size,
+                        1 | 2 => size * self.density,
+                        3 => size * self.density * 160.0 / 72.0,
+                        4 => size * self.density * 160.0,
+                        5 => size * self.density * 160.0 / 25.4,
+                        _ => size,
+                    };
+                    (px / self.density, px)
                 } else {
-                    f32::from_bits(args.get(1).copied().unwrap_or(0))
+                    let size = f32::from_bits(args.get(1).copied().unwrap_or(0));
+                    (size, size * self.density)
                 };
-                if size > 0.0 {
-                    self.set_obj_field(recv, "Landroid/widget/TextView;", "view:textSize", "F", size.to_bits());
-                    if let Some(root) = self.content_view.as_mut() {
-                        if let Some(node) = root.find_by_handle(recv) {
-                            node.text_size_sp = size;
-                        }
+                if sp_size > 0.0 {
+                    self.set_obj_field(recv, "Landroid/widget/TextView;", "view:textSize", "F", sp_size.to_bits());
+                    if let Some(node) = self.find_view_node_mut(recv) {
+                        node.text_size_sp = sp_size;
                     }
                     // TextView.setTextSize drives mTextPaint; custom
-                    // onDraw measures/draws through getPaint().
+                    // onDraw measures/draws through getPaint() (px).
                     let class = self.object_class(recv).unwrap_or("").to_string();
                     if self.class_is(&class, "Landroid/widget/TextView;") {
                         let paint = self.text_view_paint(recv)?;
-                        self.set_paint_field(paint, "paintTextSize", "F", size.to_bits());
+                        self.set_paint_field(paint, "paintTextSize", "F", px_size.to_bits());
                     }
+                    self.force_render = true;
                 }
                 Ok(Outcome::ReturnVoid)
             }
             ("getTextSize", _) => {
-                let size = self
-                    .content_view
-                    .as_mut()
-                    .and_then(|root| root.find_by_handle(recv))
+                // Android returns px.
+                let sp_size = self
+                    .find_view_node_mut(recv)
                     .map(|n| n.text_size_sp)
                     .filter(|s| *s > 0.0)
                     .unwrap_or_else(|| {
@@ -18020,7 +18080,7 @@ impl Vm {
                         ));
                         if field > 0.0 { field } else { 14.0 }
                     });
-                Ok(Outcome::ReturnInt(size.to_bits() as i32))
+                Ok(Outcome::ReturnInt((sp_size * self.density).to_bits() as i32))
             }
             ("setGravity", "(I)V") => {
                 let g = args.get(1).copied().unwrap_or(0) as i32;
@@ -20227,7 +20287,7 @@ impl Vm {
                 node.text = text;
                 node.layout_width = crate::gui::MATCH_PARENT;
                 node.layout_height = 56;
-                node.padding = [12, 12, 12, 12];
+                node.padding = [self.dp(12.0), self.dp(12.0), self.dp(12.0), self.dp(12.0)];
                 self.detached_views.push(node);
                 Ok(Outcome::ReturnObject(view))
             }
@@ -21260,9 +21320,7 @@ impl Vm {
                     let v = self.obj_field(recv, "Landroid/content/res/TypedArray;", &format!("typedarray:value:{index}"), "I") as i32;
                     // Dimension typed values pack unit+value; decode px.
                     let v = if ty == 0x05 {
-                        let mantissa = (v >> 8) as f32;
-                        let radix = match (v >> 4) & 0x3 { 0 => 1.0, 1 => 128.0, 2 => 32768.0, _ => 8388608.0 };
-                        (mantissa / radix) as i32
+                        complex_to_dimension(v as u32, self.density).round() as i32
                     } else { v };
                     Ok(Outcome::ReturnInt(v))
                 } else {
@@ -21273,10 +21331,8 @@ impl Vm {
                 let index = args.get(1).copied().unwrap_or(0) as i32;
                 let ty = self.obj_field(recv, "Landroid/content/res/TypedArray;", &format!("typedarray:type:{index}"), "I");
                 if ty == 0x05 {
-                    let v = self.obj_field(recv, "Landroid/content/res/TypedArray;", &format!("typedarray:value:{index}"), "I") as i32;
-                    let mantissa = (v >> 8) as f32;
-                    let radix = match (v >> 4) & 0x3 { 0 => 1.0, 1 => 128.0, 2 => 32768.0, _ => 8388608.0 };
-                    Ok(Outcome::ReturnInt((mantissa / radix).to_bits() as i32))
+                    let v = self.obj_field(recv, "Landroid/content/res/TypedArray;", &format!("typedarray:value:{index}"), "I");
+                    Ok(Outcome::ReturnInt(complex_to_dimension(v, self.density).to_bits() as i32))
                 } else {
                     Ok(Outcome::ReturnInt(args.get(2).copied().unwrap_or(0) as i32))
                 }
@@ -21285,7 +21341,17 @@ impl Vm {
                 Ok(Outcome::ReturnInt(args.get(2).copied().unwrap_or(0) as i32))
             }
             ("getDimensionPixelOffset", "(II)I") | ("getLayoutDimension", _) => {
-                Ok(Outcome::ReturnInt(args.get(2).copied().unwrap_or(0) as i32))
+                let index = args.get(1).copied().unwrap_or(0) as i32;
+                let ty = self.obj_field(recv, "Landroid/content/res/TypedArray;", &format!("typedarray:type:{index}"), "I");
+                if ty == 0x05 {
+                    let v = self.obj_field(recv, "Landroid/content/res/TypedArray;", &format!("typedarray:value:{index}"), "I");
+                    Ok(Outcome::ReturnInt(complex_to_dimension(v, self.density) as i32))
+                } else if ty != 0 {
+                    let v = self.obj_field(recv, "Landroid/content/res/TypedArray;", &format!("typedarray:value:{index}"), "I") as i32;
+                    Ok(Outcome::ReturnInt(v))
+                } else {
+                    Ok(Outcome::ReturnInt(args.get(2).copied().unwrap_or(0) as i32))
+                }
             }
             ("getResourceId", "(II)I") => {
                 let index = args.get(1).copied().unwrap_or(0) as i32;
@@ -21393,11 +21459,7 @@ impl Vm {
             }
             ("getDisplayMetrics", _) => {
                 let h = self.alloc_object("Landroid/util/DisplayMetrics;")?;
-                self.set_obj_field(h, "Landroid/util/DisplayMetrics;", "widthPixels", "I", 320);
-                self.set_obj_field(h, "Landroid/util/DisplayMetrics;", "heightPixels", "I", 480);
-                self.set_obj_field(h, "Landroid/util/DisplayMetrics;", "density", "F", 1.0f32.to_bits());
-                self.set_obj_field(h, "Landroid/util/DisplayMetrics;", "scaledDensity", "F", 1.0f32.to_bits());
-                self.set_obj_field(h, "Landroid/util/DisplayMetrics;", "densityDpi", "I", 160);
+                self.fill_display_metrics(h);
                 Ok(Outcome::ReturnObject(h))
             }
             ("getConfiguration", _) => {
@@ -21406,6 +21468,9 @@ impl Vm {
                 self.set_obj_field(h, "Landroid/content/res/Configuration;", "fontScale", "F", 1.0f32.to_bits());
                 self.set_obj_field(h, "Landroid/content/res/Configuration;", "touchscreen", "I", 3);
                 self.set_obj_field(h, "Landroid/content/res/Configuration;", "screenLayout", "I", 0x02);
+                self.set_obj_field(h, "Landroid/content/res/Configuration;", "densityDpi", "I", self.density_dpi() as u32);
+                self.set_obj_field(h, "Landroid/content/res/Configuration;", "screenWidthDp", "I", (self.display_width as f32 / self.density) as u32);
+                self.set_obj_field(h, "Landroid/content/res/Configuration;", "screenHeightDp", "I", (self.display_height as f32 / self.density) as u32);
                 if let Ok(locale) = self.alloc_object("Ljava/util/Locale;") {
                     self.set_obj_field(h, "Landroid/content/res/Configuration;", "locale", "Ljava/util/Locale;", locale);
                 }
@@ -22432,8 +22497,8 @@ impl Vm {
                 self.log_framework(format!("WallpaperManager.{name} registrado; fondo del sistema no implementado todavía"));
                 Ok(Outcome::ReturnVoid)
             }
-            ("getDesiredMinimumWidth", _) => Ok(Outcome::ReturnInt(320)),
-            ("getDesiredMinimumHeight", _) => Ok(Outcome::ReturnInt(480)),
+            ("getDesiredMinimumWidth", _) => Ok(Outcome::ReturnInt(self.display_width * 2)),
+            ("getDesiredMinimumHeight", _) => Ok(Outcome::ReturnInt(self.display_height)),
             ("getInstalledProviders", _) => {
                 let pkgs = self.installed_packages.clone();
                 let list = self.alloc_object("Ljava/util/ArrayList;")?;
@@ -23401,19 +23466,29 @@ fn valid_ident(s: &str) -> bool {
 }
 
 
-/// Android complex dimension -> float (unit ignored: mdpi density 1,
-/// dp/sp/pt/in/mm all treated as px at this density; declared).
-pub(crate) fn complex_to_float(data: u32) -> f32 {
+/// Android complex dimension -> px at `density` (TypedValue
+/// COMPLEX_UNIT_*: px as-is, dp/sp * density, pt/in/mm via
+/// xdpi = density*160).
+pub(crate) fn complex_to_dimension(data: u32, density: f32) -> f32 {
     let mantissa = (data & 0xffff_ff00) as i32;
     let radix = (data >> 4) & 0x3;
     let scale = [1.0f32 / 256.0, 1.0 / 32768.0, 1.0 / 8388608.0, 1.0 / 2147483648.0][radix as usize];
     let unit_scale = match data & 0x0f {
-        3 => 160.0 / 72.0,
-        4 => 160.0,
-        5 => 160.0 / 25.4,
-        _ => 1.0,
+        1 | 2 => density,                    // dp, sp
+        3 => density * 160.0 / 72.0,         // pt
+        4 => density * 160.0,                // in
+        5 => density * 160.0 / 25.4,         // mm
+        _ => 1.0,                            // px
     };
     mantissa as f32 * scale * unit_scale
+}
+
+/// Raw complex value without unit conversion (complexToFloat).
+pub(crate) fn complex_to_float(data: u32) -> f32 {
+    let mantissa = (data & 0xffff_ff00) as i32;
+    let radix = (data >> 4) & 0x3;
+    let scale = [1.0f32 / 256.0, 1.0 / 32768.0, 1.0 / 8388608.0, 1.0 / 2147483648.0][radix as usize];
+    mantissa as f32 * scale
 }
 
 

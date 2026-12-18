@@ -500,3 +500,32 @@ es la aceleración honesta de esta versión.
 Zip v12 sha256
 `387ea37a0aafb107387c6eff63a5581061e139233991f47dbad233d3fa40a8fe`.
 Pasos: TWRP > Install > v12 > reiniciar > Power. Sin wipe cache.
+
+## v13 pantalla completa y rendimiento (2026-12-18)
+
+El v12 seguía lento en hardware y el escritorio 320×480 iba
+escalado con bandas negras en el panel 720×1560. v13 renderiza
+a resolución nativa 720×1560 con densidad 2.0 (320 dpi, lógico
+360×780 dp): Launcher Froyo, barra blanca (25 dp = 50 px) y
+hotseat a pantalla completa, sin bandas ni escalado, tacto 1:1.
+Densidad coherente en inflación dp/sp, texto, iconos 48 dp,
+DisplayMetrics/Configuration y drawables por bucket. Host por
+defecto sigue 320×480 @1.0; apk-run gana `--size/--density`.
+
+Cuello real: render completo cada 16 ms aunque nada cambiara,
+más decodificar wallpaper e iconos de estado en cada frame.
+v13: `render_gui_if_needed` con huella del árbol+SystemUI+
+minuto (quieto = sin render), caché de wallpaper e iconos de
+barra, blit nativo memcpy por filas del dirty-rect, commit solo
+si cambió, log `fps v13:` cada 5 s. Bench host release con
+Launcher real: render 720×1560 252,9 → 25,9 ms/frame; loop
+quieto 0,21 ms/vuelta con 0 dibujados de 1000. Captura host
+720×1560 verificada visualmente; tests workspace en verde salvo
+flaky conocido de init en paralelo (26/26 en serie).
+
+Zip v13 (17970470 bytes) sha256
+`efc41e1b03c8c49149972286230d5a9db0cb55bd0b1e450a3a0c7c2ce9628927`.
+Init aarch64 musl estático sha256
+`5e658378b07eb4e92d2941fef0cd9bcf102493afd035d3ba53bb5f20a4bf1058`.
+Pasos: TWRP > Install > v13 > reiniciar > Power. Sin wipe cache.
+Sin probar en hardware: falta línea `fps v13` del log de Raúl.

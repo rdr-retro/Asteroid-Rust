@@ -534,3 +534,34 @@ fn media_player_wav_duration_and_position() {
         other => panic!("isPlaying after pause: {other:?}"),
     }
 }
+
+#[test]
+fn render_if_needed_skips_idle_and_redraws_on_change() {
+    // v13: idle desktop must not re-render every frame; a real
+    // change (setText) or explicit invalidate must redraw.
+    use android2_vm::FrameState;
+    let mut vm = Vm::empty();
+    vm.set_display(720, 1560, 2.0);
+    vm.set_status_bar(true);
+    let act = new_instance(&mut vm, "Landroid/app/Activity;");
+    let tv = vm.alloc_object("Landroid/widget/TextView;").unwrap();
+    vm.call_instance(tv, "<init>", "(Landroid/content/Context;)V", &[tv, act]).unwrap();
+    let hola = vm.alloc_string("hola");
+    vm.call_instance(tv, "setText", "(Ljava/lang/CharSequence;)V", &[tv, hola]).unwrap();
+    vm.call_instance(act, "setContentView", "(Landroid/view/View;)V", &[act, tv]).unwrap();
+
+    assert!(matches!(vm.render_gui_if_needed(720, 1560), FrameState::Drawn(_)), "primer frame");
+    assert!(matches!(vm.render_gui_if_needed(720, 1560), FrameState::Unchanged), "quieto: sin render");
+    assert!(matches!(vm.render_gui_if_needed(720, 1560), FrameState::Unchanged), "sigue quieto");
+
+    let adios = vm.alloc_string("adiós");
+    vm.call_instance(tv, "setText", "(Ljava/lang/CharSequence;)V", &[tv, adios]).unwrap();
+    assert!(matches!(vm.render_gui_if_needed(720, 1560), FrameState::Drawn(_)), "setText redibuja");
+    assert!(matches!(vm.render_gui_if_needed(720, 1560), FrameState::Unchanged));
+
+    vm.invalidate_render();
+    assert!(matches!(vm.render_gui_if_needed(720, 1560), FrameState::Drawn(_)), "invalidate redibuja");
+    // Display answers agree with the configured native display.
+    assert_eq!(vm.display_size(), (720, 1560));
+    assert_eq!(vm.density_dpi(), 320);
+}

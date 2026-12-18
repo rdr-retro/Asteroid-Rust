@@ -31,6 +31,11 @@ fn main() {
     let mut media_dir: Option<String> = None;
     let mut data_dir: Option<String> = None;
     let mut storage_dir: Option<String> = None;
+    let mut width: usize = WIDTH;
+    let mut height: usize = HEIGHT;
+    let mut bench_render: usize = 0;
+    let mut bench_idle: usize = 0;
+    let mut density: f32 = 1.0;
     let mut intent_action: Option<String> = None;
     let mut intent_data: Option<String> = None;
     let mut i = 1;
@@ -50,6 +55,20 @@ fn main() {
                 i += 2;
             }
             "--media-dir" => { media_dir = args.get(i + 1).cloned(); i += 2; }
+            "--size" => {
+                if let Some(spec) = args.get(i + 1) {
+                    let mut parts = spec.split('x');
+                    if let (Some(w), Some(h)) = (parts.next(), parts.next()) {
+                        if let (Ok(w), Ok(h)) = (w.parse::<usize>(), h.parse::<usize>()) {
+                            width = w; height = h;
+                        }
+                    }
+                }
+                i += 2;
+            }
+            "--bench-render" => { bench_render = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(0); i += 2; }
+            "--bench-idle" => { bench_idle = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(0); i += 2; }
+            "--density" => { density = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(1.0); i += 2; }
             "--data-dir" => { data_dir = args.get(i + 1).cloned(); i += 2; }
             "--storage-dir" => { storage_dir = args.get(i + 1).cloned(); i += 2; }
             "--intent-action" => { intent_action = args.get(i + 1).cloned(); i += 2; }
@@ -149,6 +168,9 @@ fn main() {
     };
     let resources = ApkResources::from_apk(&apk);
     let mut vm = Vm::new(apk.dex);
+    // Display before install/boot so DisplayMetrics, dimens and
+    // layout inflation agree (M11: --size 720x1560 --density 2).
+    vm.set_display(width as i32, height as i32, density);
     vm.set_package_name(&package);
     // Installed-package registry for PackageManager: the running app
     // plus every --install APK (real manifests, real labels).
@@ -394,7 +416,7 @@ fn main() {
     // an app from the Launcher, go back, and screenshot each state
     // (screenshot is the final state; run once per state).
     for action in &actions {
-        let _ = vm.render_gui(WIDTH, HEIGHT);
+        let _ = vm.render_gui(width, height);
         match action {
             Action::Click(cx, cy) => {
                 match vm.click_at(*cx, *cy) {
@@ -423,7 +445,7 @@ fn main() {
                 while std::time::Instant::now() < deadline {
                     vm.poll_system_services();
                     // Frames: onDraw-driven animations advance here.
-                    let _ = vm.render_gui(WIDTH, HEIGHT);
+                    let _ = vm.render_gui(width, height);
                     std::thread::sleep(std::time::Duration::from_millis(10));
                 }
                 vm.poll_system_services();
@@ -454,7 +476,7 @@ fn main() {
             println!("refresh_adapters al asentar bloqueado: {}", describe(&vm, &e));
             break;
         }
-        let _ = vm.render_gui(WIDTH, HEIGHT);
+        let _ = vm.render_gui(width, height);
     }
     if shade {
         vm.set_shade_open(true);
@@ -471,7 +493,7 @@ fn main() {
         }
     }
     if std::env::args().any(|a| a == "--dump-tree") {
-        let _ = vm.render_gui(WIDTH, HEIGHT);
+        let _ = vm.render_gui(width, height);
         if let Some(root) = vm.content_view() {
             fn dump(node: &android2_vm::gui::ViewNode, depth: usize) {
                 println!(
@@ -499,10 +521,33 @@ fn main() {
             dump(root, 0);
         }
     }
+    if bench_render > 0 {
+        let t = std::time::Instant::now();
+        let mut drawn = 0usize;
+        for _ in 0..bench_render {
+            if vm.render_gui(width, height).is_some() { drawn += 1; }
+        }
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        println!("bench-render: {drawn} frames {width}x{height} en {ms:.1} ms ({:.2} ms/frame)", ms / drawn.max(1) as f64);
+    }
+    if bench_idle > 0 {
+        // Idle frame loop like the M11 init: render only if needed.
+        let t = std::time::Instant::now();
+        let (mut drawn, mut unchanged) = (0usize, 0usize);
+        for _ in 0..bench_idle {
+            match vm.render_gui_if_needed(width, height) {
+                android2_vm::FrameState::Drawn(_) => drawn += 1,
+                android2_vm::FrameState::Unchanged => unchanged += 1,
+                android2_vm::FrameState::NoContent => {}
+            }
+        }
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        println!("bench-idle: {bench_idle} vueltas {width}x{height} densidad {density}: {drawn} dibujados, {unchanged} sin cambio, {ms:.1} ms ({:.3} ms/vuelta)", ms / bench_idle as f64);
+    }
     if let Some(shot) = &screenshot {
-        match vm.render_gui(WIDTH, HEIGHT) {
+        match vm.render_gui(width, height) {
             Some(fb) => match std::fs::write(shot, fb.to_png()) {
-                Ok(()) => println!("captura: {shot} ({WIDTH}x{HEIGHT})"),
+                Ok(()) => println!("captura: {shot} ({width}x{height})"),
                 Err(e) => {
                     eprintln!("error escribiendo captura {shot}: {e}");
                     exit_code = 1;

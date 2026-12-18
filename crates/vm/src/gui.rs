@@ -11,6 +11,43 @@
 pub const MATCH_PARENT: i32 = -1;
 pub const WRAP_CONTENT: i32 = -2;
 
+// ---- Display density (v13) ----
+//
+// The view tree stores layout sizes/padding/margins in px (the
+// inflater converts dp with the density it was given) and text
+// sizes in sp. Everything the GUI itself hardcodes (status bar
+// 25dp, shade rows, dialog/menu/keyboard geometry, icon size,
+// intrinsic minimums, its own text) is in dp/sp and scaled here
+// by the current density. Density 1.0 = mdpi host default
+// (320x480); the Galaxy M11 runs 720x1560 at density 2.0
+// (320dpi, 360x780dp logical). Thread-local because rendering
+// is single-threaded per VM and tests run in parallel threads;
+// the VM sets it before every render/click, so no state leaks
+// between frames of different densities.
+thread_local! {
+    static DENSITY: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+}
+pub fn set_density(d: f32) {
+    if d > 0.0 && d.is_finite() {
+        DENSITY.with(|c| c.set(d));
+    }
+}
+pub fn density() -> f32 {
+    DENSITY.with(|c| c.get())
+}
+/// dp -> px at the current density (rounded, Android style).
+pub fn dp(v: f32) -> i32 {
+    (v * density()).round() as i32
+}
+/// sp -> px text size at the current density (fontScale 1).
+pub fn sp(v: f32) -> f32 {
+    v * density()
+}
+/// Status bar height in px at the current density (25dp).
+pub fn status_bar_h() -> i32 {
+    dp(STATUS_BAR_H as f32)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct GuiImage {
     pub width: usize,
@@ -136,12 +173,23 @@ impl GuiImage {
     pub fn blit(&self, fb: &mut Framebuffer, clip: (i32,i32,i32,i32), x: i32, y: i32, w: i32, h: i32) {
         if !self.nine_patch {
             if self.width == 0 || self.height == 0 || w <= 0 || h <= 0 { return; }
+            // Only iterate the visible part: a cover-scaled
+            // wallpaper is wider than the screen, and sampling
+            // the off-screen columns every frame was pure waste.
+            let vx0 = x.max(clip.0).max(0);
+            let vy0 = y.max(clip.1).max(0);
+            let vx1 = (x + w).min(clip.0 + clip.2).min(fb.width as i32);
+            let vy1 = (y + h).min(clip.1 + clip.3).min(fb.height as i32);
+            if vx0 >= vx1 || vy0 >= vy1 { return; }
             if w as usize == self.width && h as usize == self.height {
-                for py in 0..h {
-                    for px in 0..w {
-                        let (fx, fy) = (x + px, y + py);
-                        if fx >= clip.0 && fy >= clip.1 && fx < clip.0 + clip.2 && fy < clip.1 + clip.3 {
-                            fb.blend_pixel(fx, fy, self.pixel(px as usize, py as usize));
+                for fy in vy0..vy1 {
+                    let sy = (fy - y) as usize;
+                    for fx in vx0..vx1 {
+                        let p = self.pixels[sy * self.width + (fx - x) as usize];
+                        if p >> 24 == 0xff {
+                            fb.pixels[fy as usize * fb.width + fx as usize] = p;
+                        } else if p >> 24 != 0 {
+                            fb.blend_pixel(fx, fy, p);
                         }
                     }
                 }
@@ -149,14 +197,11 @@ impl GuiImage {
             }
             let foot_w = self.width as f32 / w as f32;
             let foot_h = self.height as f32 / h as f32;
-            for py in 0..h {
-                let cy = (py as f32 + 0.5) * foot_h - 0.5;
-                for px in 0..w {
-                    let (fx, fy) = (x + px, y + py);
-                    if fx >= clip.0 && fy >= clip.1 && fx < clip.0 + clip.2 && fy < clip.1 + clip.3 {
-                        let cx = (px as f32 + 0.5) * foot_w - 0.5;
-                        fb.blend_pixel(fx, fy, self.sample_area(cx, cy, foot_w, foot_h));
-                    }
+            for fy in vy0..vy1 {
+                let cy = ((fy - y) as f32 + 0.5) * foot_h - 0.5;
+                for fx in vx0..vx1 {
+                    let cx = ((fx - x) as f32 + 0.5) * foot_w - 0.5;
+                    fb.blend_pixel(fx, fy, self.sample_area(cx, cy, foot_w, foot_h));
                 }
             }
             return;
@@ -265,31 +310,34 @@ pub struct DialogItem {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum DialogHit { Button(usize), Item(usize), Outside }
 
+/// Dialog width in dp (280dp, Froyo phone dialog).
 pub const DIALOG_W: i32 = 280;
+pub fn dialog_width() -> i32 { dp(DIALOG_W as f32) }
 pub fn dialog_height(d: &DialogItem) -> i32 {
-    let mut h = 16;
-    if !d.title.is_empty() { h += 34; }
-    if !d.message.is_empty() { h += wrap_text(&d.message, DIALOG_W - 32, 15.0, false).len() as i32 * line_height(15.0) + 10; }
-    h += d.items.len().min(8) as i32 * 44;
-    if d.progress >= 0 || d.indeterminate { h += 34; }
-    if !d.buttons.is_empty() { h += 52; }
-    h.max(90)
+    let mut h = dp(16.0);
+    if !d.title.is_empty() { h += dp(34.0); }
+    if !d.message.is_empty() { h += wrap_text(&d.message, dialog_width() - dp(32.0), sp(15.0), false).len() as i32 * line_height(sp(15.0)) + dp(10.0); }
+    h += d.items.len().min(8) as i32 * dp(44.0);
+    if d.progress >= 0 || d.indeterminate { h += dp(34.0); }
+    if !d.buttons.is_empty() { h += dp(52.0); }
+    h.max(dp(90.0))
 }
 pub fn dialog_rect(width: i32, height: i32, d: &DialogItem) -> (i32,i32,i32,i32) {
     let h = dialog_height(d);
-    ((width - DIALOG_W) / 2, ((height - h) / 2).max(30), DIALOG_W, h)
+    let dw = dialog_width().min(width);
+    ((width - dw) / 2, ((height - h) / 2).max(dp(30.0)), dw, h)
 }
 pub fn dialog_hit(x: i32, y: i32, width: i32, height: i32, d: &DialogItem) -> DialogHit {
     let (dx, dy, dw, dh) = dialog_rect(width, height, d);
     if x < dx || y < dy || x >= dx + dw || y >= dy + dh { return DialogHit::Outside; }
     // Items area
-    let mut cy = dy + 16;
-    if !d.title.is_empty() { cy += 34; }
-    if !d.message.is_empty() { cy += wrap_text(&d.message, DIALOG_W - 32, 15.0, false).len() as i32 * line_height(15.0) + 10; }
-    if !d.items.is_empty() && y >= cy && y < cy + d.items.len().min(8) as i32 * 44 {
-        return DialogHit::Item(((y - cy) / 44) as usize);
+    let mut cy = dy + dp(16.0);
+    if !d.title.is_empty() { cy += dp(34.0); }
+    if !d.message.is_empty() { cy += wrap_text(&d.message, dialog_width() - dp(32.0), sp(15.0), false).len() as i32 * line_height(sp(15.0)) + dp(10.0); }
+    if !d.items.is_empty() && y >= cy && y < cy + d.items.len().min(8) as i32 * dp(44.0) {
+        return DialogHit::Item(((y - cy) / dp(44.0)) as usize);
     }
-    if !d.buttons.is_empty() && y >= dy + dh - 52 {
+    if !d.buttons.is_empty() && y >= dy + dh - dp(52.0) {
         let bw = dw / d.buttons.len() as i32;
         let idx = ((x - dx) / bw.max(1)) as usize;
         return DialogHit::Button(idx.min(d.buttons.len() - 1));
@@ -300,36 +348,40 @@ pub fn dialog_hit(x: i32, y: i32, width: i32, height: i32, d: &DialogItem) -> Di
 /// Options/context menu panel (classic Android 2 bottom panel).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct MenuPanel { pub title: String, pub items: Vec<String> }
+/// Menu row height in dp.
 pub const MENU_ROW_H: i32 = 52;
+pub fn menu_row_h() -> i32 { dp(MENU_ROW_H as f32) }
 pub fn menu_height(m: &MenuPanel) -> i32 {
     let rows = (m.items.len() as i32).clamp(1, 6);
     let cols = if m.items.len() > 3 { 3 } else { m.items.len().max(1) as i32 };
     let grid_rows = (m.items.len() as i32 + cols - 1) / cols;
     let _ = rows;
-    grid_rows.max(1) * MENU_ROW_H + if m.title.is_empty() { 0 } else { 30 }
+    grid_rows.max(1) * menu_row_h() + if m.title.is_empty() { 0 } else { dp(30.0) }
 }
 pub fn menu_hit(x: i32, y: i32, width: i32, height: i32, m: &MenuPanel) -> Option<usize> {
     let mh = menu_height(m);
     let top = height - mh;
     if y < top { return None; }
     let mut cy = top;
-    if !m.title.is_empty() { cy += 30; if y < cy { return None; } }
+    if !m.title.is_empty() { cy += dp(30.0); if y < cy { return None; } }
     let cols = if m.items.len() > 3 { 3 } else { m.items.len().max(1) as i32 };
     let col = (x * cols / width.max(1)).min(cols - 1);
-    let row = (y - cy) / MENU_ROW_H;
+    let row = (y - cy) / menu_row_h();
     let idx = (row * cols + col) as usize;
     if idx < m.items.len() { Some(idx) } else { None }
 }
 
 /// On-screen keyboard (basic QWERTY, Android 2 style dark keys).
+/// Keyboard height in dp.
 pub const KEYBOARD_H: i32 = 168;
+pub fn keyboard_h() -> i32 { dp(KEYBOARD_H as f32) }
 pub const KEY_ROWS: [&str; 4] = ["1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"];
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum KeyHit { Char(char), Backspace, Enter, Space, Hide }
 pub fn keyboard_hit(x: i32, y: i32, width: i32, height: i32) -> Option<KeyHit> {
-    let top = height - KEYBOARD_H;
+    let top = height - keyboard_h();
     if y < top { return None; }
-    let row_h = KEYBOARD_H / 5;
+    let row_h = keyboard_h() / 5;
     let row = ((y - top) / row_h).min(4);
     if row == 4 {
         // bottom row: hide | space | enter
@@ -344,17 +396,21 @@ pub fn keyboard_hit(x: i32, y: i32, width: i32, height: i32) -> Option<KeyHit> {
     keys.chars().nth(idx as usize).map(KeyHit::Char)
 }
 
-/// Classic Android 2 status bar height (25dp at density 1).
+/// Classic Android 2 status bar height in dp (25dp; px via
+/// status_bar_h() at the current density).
 pub const STATUS_BAR_H: i32 = 25;
 pub const SHADE_HEADER_H: i32 = 30;
 pub const SHADE_ROW_H: i32 = 58;
 pub const SHADE_CLEAR_H: i32 = 38;
+pub fn shade_header_h() -> i32 { dp(SHADE_HEADER_H as f32) }
+pub fn shade_row_h() -> i32 { dp(SHADE_ROW_H as f32) }
+pub fn shade_clear_h() -> i32 { dp(SHADE_CLEAR_H as f32) }
 
 /// Height of the notification shade panel below the status bar.
 pub fn shade_height(count: usize) -> i32 {
-    let rows = (count.max(1)) as i32 * SHADE_ROW_H;
-    let clear = if count > 0 { SHADE_CLEAR_H } else { 0 };
-    SHADE_HEADER_H + rows + clear
+    let rows = (count.max(1)) as i32 * shade_row_h();
+    let clear = if count > 0 { shade_clear_h() } else { 0 };
+    shade_header_h() + rows + clear
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -367,26 +423,26 @@ pub enum ShadeHit {
 
 /// Hit-test the open shade at framebuffer coordinates.
 pub fn shade_hit(x: i32, y: i32, width: i32, count: usize) -> Option<ShadeHit> {
-    if y < STATUS_BAR_H {
+    if y < status_bar_h() {
         return None;
     }
     let panel_h = shade_height(count);
-    if y >= STATUS_BAR_H + panel_h {
+    if y >= status_bar_h() + panel_h {
         return Some(ShadeHit::Close);
     }
-    let rows_y = STATUS_BAR_H + SHADE_HEADER_H;
+    let rows_y = status_bar_h() + shade_header_h();
     if y < rows_y {
         return None; // header: date/carrier area, not clickable
     }
     let rel = y - rows_y;
-    let row = (rel / SHADE_ROW_H) as usize;
+    let row = (rel / shade_row_h()) as usize;
     if row < count {
         return Some(ShadeHit::Row(row));
     }
     // Clear button, centred, below the rows.
-    let clear_y = rows_y + count as i32 * SHADE_ROW_H;
-    if count > 0 && y >= clear_y && y < clear_y + SHADE_CLEAR_H {
-        let bw = 130;
+    let clear_y = rows_y + count as i32 * shade_row_h();
+    if count > 0 && y >= clear_y && y < clear_y + shade_clear_h() {
+        let bw = dp(130.0);
         let bx = (width - bw) / 2;
         if x >= bx && x < bx + bw {
             return Some(ShadeHit::Clear);
@@ -781,6 +837,10 @@ pub trait ResourceProvider: Send {
     fn typed_value(&self, _res_id: u32) -> Option<(u8, u32)> {
         None
     }
+    /// Display density for dp/sp conversion during inflation and
+    /// drawable scaling. Set by the VM before apps boot; layout
+    /// sizes already inflated are px and do not rescale.
+    fn set_density(&mut self, _density: f32) {}
 }
 
 #[derive(Debug, Clone)]
@@ -830,8 +890,25 @@ impl Framebuffer {
     }
 
     pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, argb: u32) {
-        for yy in y..y + h {
-            for xx in x..x + w {
+        let x0 = x.max(0);
+        let y0 = y.max(0);
+        let x1 = (x + w).min(self.width as i32);
+        let y1 = (y + h).min(self.height as i32);
+        if x0 >= x1 || y0 >= y1 || argb >> 24 == 0 {
+            return;
+        }
+        if argb >> 24 == 0xff {
+            // Opaque: slice fill per row (memset), not per-pixel
+            // blend with bounds checks. Backgrounds/status bar/
+            // shade are mostly opaque fills over 720x1560.
+            for yy in y0..y1 {
+                let start = yy as usize * self.width + x0 as usize;
+                self.pixels[start..start + (x1 - x0) as usize].fill(argb);
+            }
+            return;
+        }
+        for yy in y0..y1 {
+            for xx in x0..x1 {
                 self.blend_pixel(xx, yy, argb);
             }
         }
@@ -3075,31 +3152,31 @@ fn measure(node: &ViewNode, avail_w: i32, avail_h: i32) -> (i32, i32) {
     let (mut w, mut h) = match name {
         "TextView" | "Button" | "CheckBox" | "RadioButton" | "ToggleButton" | "BubbleTextView" => {
             let text = if node.text.is_empty() { &node.hint } else { &node.text };
-            let lines = wrap_text(text, inner_w.max(1), node.text_size_sp, node.bold);
+            let lines = wrap_text(text, inner_w.max(1), sp(node.text_size_sp), node.bold);
             let tw = lines
                 .iter()
-                .map(|l| measure_text(l, node.text_size_sp, node.bold))
+                .map(|l| measure_text(l, sp(node.text_size_sp), node.bold))
                 .max()
                 .unwrap_or(0);
-            let th = lines.len() as i32 * line_height(node.text_size_sp);
-            let min_h = if name == "TextView" { 0 } else { 40 };
+            let th = lines.len() as i32 * line_height(sp(node.text_size_sp));
+            let min_h = if name == "TextView" { 0 } else { dp(40.0) };
             (tw + pad_w, (th + pad_h).max(min_h))
         }
-        "AnalogClock" => (72, 72),
+        "AnalogClock" => (dp(72.0), dp(72.0)),
         "EditText" | "AutoCompleteTextView" => {
             let text = if node.text.is_empty() { &node.hint } else { &node.text };
-            let tw = measure_text(text, node.text_size_sp, node.bold);
-            (tw + pad_w + 12, (line_height(node.text_size_sp) + pad_h).max(44))
+            let tw = measure_text(text, sp(node.text_size_sp), node.bold);
+            (tw + pad_w + dp(12.0), (line_height(sp(node.text_size_sp)) + pad_h).max(dp(44.0)))
         }
         "ImageView" | "ImageButton" => match &node.src_image {
             Some(img) => (
                 img.width as i32 + pad_w,
                 img.height as i32 + pad_h,
             ),
-            None => (48, 48),
+            None => (dp(48.0), dp(48.0)),
         },
-        "ProgressBar" => (48, 48),
-        "TabWidget" if !node.tabs.is_empty() => (avail_w, 48),
+        "ProgressBar" => (dp(48.0), dp(48.0)),
+        "TabWidget" if !node.tabs.is_empty() => (avail_w, dp(48.0)),
         "ListView" | "ExpandableListView" | "GridView" => (avail_w, avail_h),
         _ if is_container(node) => {
             if (name == "LinearLayout" && !node.orientation_vertical) || name == "TabWidget" {
@@ -3138,8 +3215,8 @@ fn measure(node: &ViewNode, avail_w: i32, avail_h: i32) -> (i32, i32) {
         _ if node.children.is_empty() && (!node.text.is_empty() || !node.hint.is_empty()) => {
             // Custom TextView/Button subclasses (ColorButton etc.)
             let text = if node.text.is_empty() { &node.hint } else { &node.text };
-            let tw = measure_text(text, node.text_size_sp, node.bold);
-            (tw + pad_w + 16, (line_height(node.text_size_sp) + pad_h).max(40))
+            let tw = measure_text(text, sp(node.text_size_sp), node.bold);
+            (tw + pad_w + dp(16.0), (line_height(sp(node.text_size_sp)) + pad_h).max(dp(40.0)))
         }
         _ => match (&node.src_image, &node.background_image) {
             (Some(img), _) | (_, Some(img)) => {
@@ -3222,7 +3299,7 @@ pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
     let orientation_vertical = node.orientation_vertical && node.simple_name() != "TabWidget";
     if name == "TabHost" {
         // Tab strip on top (48px Froyo), content below it.
-        let tab_h = if node.children.iter().any(|c| c.simple_name() == "TabWidget" && !c.tabs.is_empty()) { 48 } else { 0 };
+        let tab_h = if node.children.iter().any(|c| c.simple_name() == "TabWidget" && !c.tabs.is_empty()) { dp(48.0) } else { 0 };
         for child in &mut node.children {
             if child.visibility == 8 { child.bounds = (ix, iy, 0, 0); continue; }
             child.manual_bounds = false;
@@ -3246,7 +3323,11 @@ pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
         // 4x4 home-screen grid (Android 2 phone default).
         let cols = 4; let rows = 4;
         let cell_w = (iw / cols).max(1);
-        let cell_h = (ih / rows).max(1);
+        // Froyo cells are ~100dp tall; on a tall screen (M11
+        // 780dp) dividing the whole height by 4 would strand
+        // the icons mid-screen. Cap and top-align, extra space
+        // stays below the grid like a taller workspace.
+        let cell_h = (ih / rows).min(dp(110.0)).max(1);
         let mut auto = 0i32;
         for child in &mut node.children {
             if child.visibility == 8 { child.bounds = (ix, iy, 0, 0); continue; }
@@ -3272,7 +3353,7 @@ pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
             let (_, ch) = child_size(child, iw, ih);
             let ch = ch.max(1);
             layout(child, ix + child.margin[0], cy + child.margin[1], iw - child.margin[0] - child.margin[2], ch);
-            cy += ch + child.margin[1] + child.margin[3] + 1; // divider
+            cy += ch + child.margin[1] + child.margin[3] + dp(1.0).max(1); // divider
         }
         node.content_height = cy - (iy - node.scroll_offset);
     } else if name.contains("GridView") {
@@ -3287,7 +3368,7 @@ pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
                 continue;
             }
             if idx > 0 && idx % cols == 0 {
-                cy += row_h + 1;
+                cy += row_h + dp(1.0).max(1);
                 row_h = 0;
             }
             let (_, ch) = child_size(child, cell_w, ih);
@@ -3796,7 +3877,7 @@ fn draw_image(fb: &mut Framebuffer, clip: (i32, i32, i32, i32), img: &GuiImage, 
     let (dw, dh, dx, dy) = if stretch {
         (w, h, x, y)
     } else {
-        let scale = (w as f32 / img.width as f32).min(h as f32 / img.height as f32).min(2.0);
+        let scale = (w as f32 / img.width as f32).min(h as f32 / img.height as f32).min(2.0 * density().max(1.0));
         let dw = ((img.width as f32 * scale) as i32).max(1);
         let dh = ((img.height as f32 * scale) as i32).max(1);
         (dw, dh, x + (w - dw) / 2, y + (h - dh) / 2)
@@ -3910,15 +3991,15 @@ fn draw_node_inner(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, 
                 // Compound drawable on top (home-screen icon + label).
                 // Android 2 mdpi launcher icon is 48x48dp; hdpi
                 // artwork must not fill the whole cell.
-                let icon = 48.min(w).min((h - 26).max(24));
-                draw_image(fb, inner_clip, img, x + (w - icon) / 2, y + 4, icon, icon, false);
+                let icon = dp(48.0).min(w).min((h - dp(26.0)).max(dp(24.0)));
+                draw_image(fb, inner_clip, img, x + (w - icon) / 2, y + dp(4.0), icon, icon, false);
             }
             if name == "CheckBox" || name == "RadioButton" || name == "ToggleButton" {
-                let bx = x + 6; let by = y + (h - 18) / 2;
-                fb.fill_rect(bx, by, 18, 18, 0xffff_ffff);
-                border(fb, bx, by, 18, 18, 0xff33_3333);
+                let bx = x + dp(6.0); let by = y + (h - dp(18.0)) / 2;
+                fb.fill_rect(bx, by, dp(18.0), dp(18.0), 0xffff_ffff);
+                border(fb, bx, by, dp(18.0), dp(18.0), 0xff33_3333);
                 if node.checked {
-                    fb.fill_rect(bx + 4, by + 4, 10, 10, 0xffff_8800);
+                    fb.fill_rect(bx + dp(4.0), by + dp(4.0), dp(10.0), dp(10.0), 0xffff_8800);
                 }
             }
             let showing_hint = node.text.is_empty() && !node.hint.is_empty();
@@ -3928,14 +4009,14 @@ fn draw_node_inner(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, 
             let compound_right_w = node.compound_drawables[2].as_ref().map(|i| i.width as i32 + node.compound_padding).unwrap_or(0);
             let avail_w = (w - node.padding[0] - node.padding[2] - compound_left_w - compound_right_w).max(1);
             let mut lines = if node.single_line || node.ellipsize != 0 {
-                vec![ellipsize_text(text, avail_w, node.text_size_sp, node.bold, node.ellipsize)]
+                vec![ellipsize_text(text, avail_w, sp(node.text_size_sp), node.bold, node.ellipsize)]
             } else {
-                wrap_text(text, avail_w, node.text_size_sp, node.bold)
+                wrap_text(text, avail_w, sp(node.text_size_sp), node.bold)
             };
             if node.max_lines > 0 && lines.len() > node.max_lines as usize {
                 lines.truncate(node.max_lines as usize);
                 if let Some(last) = lines.last_mut() {
-                    *last = ellipsize_text(&format!("{last}…"), avail_w, node.text_size_sp, node.bold, 3);
+                    *last = ellipsize_text(&format!("{last}…"), avail_w, sp(node.text_size_sp), node.bold, 3);
                 }
             }
             // Compound drawables left/right/bottom (top handled via src_image legacy).
@@ -3948,22 +4029,22 @@ fn draw_node_inner(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, 
             if let Some(img) = &node.compound_drawables[3] {
                 draw_image(fb, inner_clip, img, x, y + h - img.height as i32, w, img.height as i32, false);
             }
-            let total_h = lines.len() as i32 * line_height(node.text_size_sp);
+            let total_h = lines.len() as i32 * line_height(sp(node.text_size_sp));
             let mut ty = y + node.padding[1];
             if node.src_image.is_some() {
                 // Label sits right under the icon, like the
                 // original BubbleTextView, not at the cell bottom.
-                ty = y + 4 + 48.min(w).min((h - 26).max(24)) + 2;
+                ty = y + dp(4.0) + dp(48.0).min(w).min((h - dp(26.0)).max(dp(24.0))) + dp(2.0);
             } else if node.gravity & 0x70 == 0x50 {
                 ty = y + h - node.padding[3] - total_h;
             } else if node.gravity & 0x70 == 0x10 || (name != "TextView" && name != "CheckBox" && name != "RadioButton") {
                 ty = y + ((h - total_h) / 2).max(0);
             }
             for line in &lines {
-                let tw = measure_text(line, node.text_size_sp, node.bold);
+                let tw = measure_text(line, sp(node.text_size_sp), node.bold);
                 let mut tx = x + node.padding[0] + compound_left_w;
                 if name == "CheckBox" || name == "RadioButton" {
-                    tx = x + 30;
+                    tx = x + dp(30.0);
                 } else if node.gravity & 0x07 == 0x01 || (name != "TextView" && node.gravity == 0) {
                     tx = x + compound_left_w + ((avail_w - tw) / 2).max(0);
                 } else if node.gravity & 0x07 == 0x05 {
@@ -3973,15 +4054,15 @@ fn draw_node_inner(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, 
                 // falls back to the Froyo workspace label shadow
                 // (radius 2, dy 1, black) from the original style.
                 let shadow = node.text_shadow.or(if name == "BubbleTextView" {
-                    Some(TextShadow { radius: 2.0, dx: 0.0, dy: 1.0, color: 0xff00_0000 })
+                    Some(TextShadow { radius: 2.0 * density(), dx: 0.0, dy: density(), color: 0xff00_0000 })
                 } else {
                     None
                 });
                 match shadow {
-                    Some(sh) => draw_text_shadowed(fb, inner_clip, tx, ty, line, node.text_size_sp, node.bold, color, sh),
-                    None => draw_text(fb, inner_clip, tx, ty, line, node.text_size_sp, node.bold, color),
+                    Some(sh) => draw_text_shadowed(fb, inner_clip, tx, ty, line, sp(node.text_size_sp), node.bold, color, sh),
+                    None => draw_text(fb, inner_clip, tx, ty, line, sp(node.text_size_sp), node.bold, color),
                 }
-                ty += line_height(node.text_size_sp);
+                ty += line_height(sp(node.text_size_sp));
             }
         }
         "AnalogClock" => {
@@ -4031,26 +4112,26 @@ fn draw_node_inner(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, 
                 node.text_color.unwrap_or(COLOR_EDIT_TEXT)
             };
             let ty = if node.gravity & 0x70 == 0x10 {
-                y + ((h - line_height(node.text_size_sp)) / 2).max(0)
+                y + ((h - line_height(sp(node.text_size_sp))) / 2).max(0)
             } else if node.gravity & 0x70 == 0x50 {
-                y + h - node.padding[3] - line_height(node.text_size_sp)
+                y + h - node.padding[3] - line_height(sp(node.text_size_sp))
             } else {
                 y + node.padding[1]
             };
-            let tw = measure_text(text, node.text_size_sp, node.bold);
+            let tw = measure_text(text, sp(node.text_size_sp), node.bold);
             let tx = if node.gravity & 0x07 == 0x05 {
                 x + w - node.padding[2] - tw
             } else if node.gravity & 0x07 == 0x01 {
                 x + ((w - tw) / 2).max(0)
             } else {
-                x + node.padding[0] + 6
+                x + node.padding[0] + dp(6.0)
             };
-            draw_text(fb, inner_clip, tx, ty, text, node.text_size_sp, node.bold, color);
+            draw_text(fb, inner_clip, tx, ty, text, sp(node.text_size_sp), node.bold, color);
             if node.focused {
                 border(fb, x, y, w, h, 0xffff_8800);
-                let cx = x + node.padding[0] + 6
-                    + measure_text(&node.text, node.text_size_sp, node.bold);
-                fb.fill_rect(cx.min(x + w - 3), ty, 2, line_height(node.text_size_sp), COLOR_EDIT_TEXT);
+                let cx = x + node.padding[0] + dp(6.0)
+                    + measure_text(&node.text, sp(node.text_size_sp), node.bold);
+                fb.fill_rect(cx.min(x + w - dp(3.0)), ty, dp(2.0).max(1), line_height(sp(node.text_size_sp)), COLOR_EDIT_TEXT);
             }
         }
         "ImageView" | "ImageButton" => {
@@ -4091,10 +4172,10 @@ fn draw_node_inner(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, 
             // super.onDraw call still draws through the VM.
             if !node.custom_on_draw {
                 let color = node.text_color.unwrap_or(COLOR_TEXT);
-                let tw = measure_text(&node.text, node.text_size_sp, node.bold);
+                let tw = measure_text(&node.text, sp(node.text_size_sp), node.bold);
                 let tx = x + ((w - tw) / 2).max(0);
-                let ty = y + ((h - line_height(node.text_size_sp)) / 2).max(0);
-                draw_text(fb, inner_clip, tx, ty, &node.text, node.text_size_sp, node.bold, color);
+                let ty = y + ((h - line_height(sp(node.text_size_sp))) / 2).max(0);
+                draw_text(fb, inner_clip, tx, ty, &node.text, sp(node.text_size_sp), node.bold, color);
             }
         }
         _ => {}
@@ -4137,15 +4218,15 @@ fn draw_node_inner(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, 
             let selected = i as i32 == node.current_tab;
             fb.fill_rect(tx, y, tw, h, if selected { 0xff33_3333 } else { 0xff22_2222 });
             if selected {
-                fb.fill_rect(tx, y + h - 3, tw, 3, 0xffff_8800);
+                fb.fill_rect(tx, y + h - dp(3.0), tw, dp(3.0), 0xffff_8800);
             }
             if i > 0 {
-                fb.fill_rect(tx, y + 6, 1, h - 12, 0xff55_5555);
+                fb.fill_rect(tx, y + dp(6.0), 1, h - dp(12.0), 0xff55_5555);
             }
-            let label_w = measure_text(label, 14.0, selected);
+            let label_w = measure_text(label, sp(14.0), selected);
             let lx = tx + ((tw - label_w) / 2).max(2);
-            let ly = y + ((h - line_height(14.0)) / 2).max(0);
-            draw_text(fb, clip, lx, ly, label, 14.0, selected, 0xffff_ffff);
+            let ly = y + ((h - line_height(sp(14.0))) / 2).max(0);
+            draw_text(fb, clip, lx, ly, label, sp(14.0), selected, 0xffff_ffff);
         }
         fb.fill_rect(x, y + h - 1, w, 1, 0xff00_0000);
     }
@@ -4237,14 +4318,15 @@ fn draw_notification_icon(fb: &mut Framebuffer, x: i32, y: i32, size: i32, label
         .next()
         .unwrap_or('!');
     let s = initial.to_string();
-    let tw = measure_text(&s, 14.0, true);
+    let text_px = sp(14.0);
+    let tw = measure_text(&s, text_px, true);
     draw_text(
         fb,
         (x, y, size, size),
         x + (size - tw) / 2,
-        y + (size - 16) / 2,
+        y + (size - line_height(text_px)) / 2,
         &s,
-        14.0,
+        text_px,
         true,
         0xffff_ffff,
     );
@@ -4283,11 +4365,24 @@ fn status_icon(name: &str) -> Option<GuiImage> {
         "stat_sys_wifi_signal_4" => include_bytes!("../assets/statusbar/stat_sys_wifi_signal_4.png"),
         _ => return None,
     };
-    crate::png::decode_png(bytes).ok().map(|img| GuiImage {
-        width: img.width,
-        height: img.height,
-        pixels: img.pixels,
-        nine_patch: false,
+    // Decode once per icon per thread: the status bar redraws
+    // every rendered frame and PNG inflate is not free.
+    thread_local! {
+        static ICON_CACHE: std::cell::RefCell<std::collections::HashMap<String, GuiImage>> =
+            std::cell::RefCell::new(std::collections::HashMap::new());
+    }
+    ICON_CACHE.with(|cache| {
+        if let Some(img) = cache.borrow().get(name) {
+            return Some(img.clone());
+        }
+        let img = crate::png::decode_png(bytes).ok().map(|img| GuiImage {
+            width: img.width,
+            height: img.height,
+            pixels: img.pixels,
+            nine_patch: false,
+        })?;
+        cache.borrow_mut().insert(name.to_string(), img.clone());
+        Some(img)
     })
 }
 
@@ -4312,23 +4407,24 @@ fn battery_icon_name(state: &StatusBarState, charge_frame: usize) -> String {
 /// clock is the host clock in UTC. Notification icons sit on the
 /// left with the latest ticker text, like the original ticker.
 fn draw_status_bar(fb: &mut Framebuffer, width: i32, notifications: &[NotificationItem], state: &StatusBarState) {
+    let bar_h = status_bar_h();
     // White/grey vertical gradient.
-    for y in 0..STATUS_BAR_H {
-        let v = 0xf8 - (y as u32 * 0x38 / STATUS_BAR_H as u32);
+    for y in 0..bar_h {
+        let v = 0xf8 - (y as u32 * 0x38 / bar_h.max(1) as u32);
         fb.fill_rect(0, y, width, 1, 0xff00_0000 | (v << 16) | (v << 8) | v);
     }
-    fb.fill_rect(0, STATUS_BAR_H - 1, width, 1, 0xff88_8888);
+    fb.fill_rect(0, bar_h - 1, width, 1, 0xff88_8888);
     let dark = 0xff33_3333;
     // Notification icons, left side.
-    let mut x = 4;
+    let mut x = dp(4.0);
     for n in notifications.iter().take(6) {
-        draw_notification_icon(fb, x, 3, 19, &n.app_label);
-        x += 23;
+        draw_notification_icon(fb, x, dp(3.0), dp(19.0), &n.app_label);
+        x += dp(23.0);
     }
     // Right side, original order: wifi, signal, battery, clock.
     let (clock, _) = host_clock();
-    let tw = measure_text(&clock, 14.0, true);
-    let clock_x = width - tw - 8;
+    let tw = measure_text(&clock, sp(14.0), true);
+    let clock_x = width - tw - dp(8.0);
     let charge_frame = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as usize)
@@ -4339,22 +4435,24 @@ fn draw_status_bar(fb: &mut Framebuffer, width: i32, notifications: &[Notificati
     }
     names.push(format!("stat_sys_signal_{}", state.signal_level.min(4)));
     names.push(battery_icon_name(state, charge_frame));
-    let icons_w = names.len() as i32 * 25;
-    let mut ix = clock_x - icons_w - 2;
+    // Original mdpi 25x25 artwork drawn at 25dp (50px on M11).
+    let icon_px = dp(25.0);
+    let icons_w = names.len() as i32 * icon_px;
+    let mut ix = clock_x - icons_w - dp(2.0);
     let icons_left = ix;
     for name in &names {
         if let Some(icon) = status_icon(name) {
-            icon.blit(fb, (0, 0, width, STATUS_BAR_H), ix, 0, 25, 25);
+            icon.blit(fb, (0, 0, width, bar_h), ix, 0, icon_px, icon_px);
         }
-        ix += 25;
+        ix += icon_px;
     }
-    draw_text(fb, (0, 0, width, STATUS_BAR_H), clock_x, 4, &clock, 14.0, true, dark);
+    draw_text(fb, (0, 0, width, bar_h), clock_x, dp(4.0), &clock, sp(14.0), true, dark);
     // Ticker text of the newest notification, after its icons.
     if let Some(last) = notifications.iter().rev().find(|n| !n.ticker.is_empty()) {
-        let max_w = icons_left - x - 4;
-        if max_w > 30 {
-            let ticker = truncate_text(&last.ticker, max_w, 13.0, false);
-            draw_text(fb, (x, 0, max_w, STATUS_BAR_H), x + 2, 4, &ticker, 13.0, false, dark);
+        let max_w = icons_left - x - dp(4.0);
+        if max_w > dp(30.0) {
+            let ticker = truncate_text(&last.ticker, max_w, sp(13.0), false);
+            draw_text(fb, (x, 0, max_w, bar_h), x + dp(2.0), dp(4.0), &ticker, sp(13.0), false, dark);
         }
     }
 }
@@ -4365,17 +4463,17 @@ fn draw_status_bar(fb: &mut Framebuffer, width: i32, notifications: &[Notificati
 fn draw_shade(fb: &mut Framebuffer, width: i32, height: i32, notifications: &[NotificationItem]) {
     let panel_h = shade_height(notifications.len());
     // Dim everything below the panel.
-    fb.fill_rect(0, STATUS_BAR_H + panel_h, width, height - STATUS_BAR_H - panel_h, 0xaa00_0000);
+    fb.fill_rect(0, status_bar_h() + panel_h, width, height - status_bar_h() - panel_h, 0xaa00_0000);
     // Header: dark band with date, like the original shade.
-    fb.fill_rect(0, STATUS_BAR_H, width, SHADE_HEADER_H, 0xff2b_2b2b);
+    fb.fill_rect(0, status_bar_h(), width, shade_header_h(), 0xff2b_2b2b);
     let (_, date) = host_clock();
     draw_text(
         fb,
-        (0, STATUS_BAR_H, width, SHADE_HEADER_H),
-        10,
-        STATUS_BAR_H + 6,
+        (0, status_bar_h(), width, shade_header_h()),
+        dp(10.0),
+        status_bar_h() + dp(6.0),
         &date,
-        14.0,
+        sp(14.0),
         true,
         0xffff_ffff,
     );
@@ -4384,88 +4482,121 @@ fn draw_shade(fb: &mut Framebuffer, width: i32, height: i32, notifications: &[No
     } else {
         format!("Notifications ({})", notifications.len())
     };
-    let cw = measure_text(&count_label, 13.0, false);
+    let cw = measure_text(&count_label, sp(13.0), false);
     draw_text(
         fb,
-        (0, STATUS_BAR_H, width, SHADE_HEADER_H),
-        width - cw - 10,
-        STATUS_BAR_H + 7,
+        (0, status_bar_h(), width, shade_header_h()),
+        width - cw - dp(10.0),
+        status_bar_h() + dp(7.0),
         &count_label,
-        13.0,
+        sp(13.0),
         false,
         0xffcc_cccc,
     );
-    let rows_y = STATUS_BAR_H + SHADE_HEADER_H;
+    let rows_y = status_bar_h() + shade_header_h();
     if notifications.is_empty() {
-        fb.fill_rect(0, rows_y, width, SHADE_ROW_H, 0xfff2_f2f2);
+        fb.fill_rect(0, rows_y, width, shade_row_h(), 0xfff2_f2f2);
         let msg = "No notifications";
-        let mw = measure_text(msg, 14.0, false);
+        let mw = measure_text(msg, sp(14.0), false);
         draw_text(
             fb,
-            (0, rows_y, width, SHADE_ROW_H),
+            (0, rows_y, width, shade_row_h()),
             (width - mw) / 2,
-            rows_y + 20,
+            rows_y + dp(20.0),
             msg,
-            14.0,
+            sp(14.0),
             false,
             0xff77_7777,
         );
     }
     for (i, n) in notifications.iter().enumerate() {
-        let y = rows_y + i as i32 * SHADE_ROW_H;
-        fb.fill_rect(0, y, width, SHADE_ROW_H, 0xfff7_f7f7);
-        fb.fill_rect(0, y + SHADE_ROW_H - 1, width, 1, 0xffcc_cccc);
-        draw_notification_icon(fb, 8, y + 8, 42, &n.app_label);
-        let tx = 60;
+        let y = rows_y + i as i32 * shade_row_h();
+        fb.fill_rect(0, y, width, shade_row_h(), 0xfff7_f7f7);
+        fb.fill_rect(0, y + shade_row_h() - 1, width, 1, 0xffcc_cccc);
+        draw_notification_icon(fb, dp(8.0), y + dp(8.0), dp(42.0), &n.app_label);
+        let tx = dp(60.0);
         let title_raw = if n.title.is_empty() { &n.app_label } else { &n.title };
-        let title = truncate_text(title_raw, width - tx - 64, 15.0, true);
-        draw_text(fb, (tx, y, width - tx - 60, 24), tx, y + 6, &title, 15.0, true, 0xff11_1111);
+        let title = truncate_text(title_raw, width - tx - dp(64.0), sp(15.0), true);
+        draw_text(fb, (tx, y, width - tx - dp(60.0), dp(24.0)), tx, y + dp(6.0), &title, sp(15.0), true, 0xff11_1111);
         if !n.text.is_empty() {
-            let reserve = if n.ongoing { 64 } else { 16 };
-            let text = truncate_text(&n.text, width - tx - reserve, 13.0, false);
-            draw_text(fb, (tx, y + 26, width - tx - 16, 22), tx, y + 28, &text, 13.0, false, 0xff55_5555);
+            let reserve = if n.ongoing { dp(64.0) } else { dp(16.0) };
+            let text = truncate_text(&n.text, width - tx - reserve, sp(13.0), false);
+            draw_text(fb, (tx, y + dp(26.0), width - tx - dp(16.0), dp(22.0)), tx, y + dp(28.0), &text, sp(13.0), false, 0xff55_5555);
         }
         if !n.when_label.is_empty() {
-            let ww = measure_text(&n.when_label, 12.0, false);
+            let ww = measure_text(&n.when_label, sp(12.0), false);
             draw_text(
                 fb,
-                (0, y, width, 20),
-                width - ww - 10,
-                y + 7,
+                (0, y, width, dp(20.0)),
+                width - ww - dp(10.0),
+                y + dp(7.0),
                 &n.when_label,
-                12.0,
+                sp(12.0),
                 false,
                 0xff88_8888,
             );
         }
         if n.ongoing {
             let label = "Ongoing";
-            let lw = measure_text(label, 11.0, false);
-            draw_text(fb, (0, y + 24, width, 16), width - lw - 10, y + 26, label, 11.0, false, 0xff99_9999);
+            let lw = measure_text(label, sp(11.0), false);
+            draw_text(fb, (0, y + dp(24.0), width, dp(16.0)), width - lw - dp(10.0), y + dp(26.0), label, sp(11.0), false, 0xff99_9999);
         }
     }
     if !notifications.is_empty() {
-        let clear_y = rows_y + notifications.len() as i32 * SHADE_ROW_H;
-        fb.fill_rect(0, clear_y, width, SHADE_CLEAR_H, 0xffdd_dddd);
-        let bw = 130;
+        let clear_y = rows_y + notifications.len() as i32 * shade_row_h();
+        fb.fill_rect(0, clear_y, width, shade_clear_h(), 0xffdd_dddd);
+        let bw = dp(130.0);
         let bx = (width - bw) / 2;
-        fb.fill_rect(bx, clear_y + 5, bw, SHADE_CLEAR_H - 10, 0xff44_4444);
-        border(fb, bx, clear_y + 5, bw, SHADE_CLEAR_H - 10, 0xff22_2222);
+        fb.fill_rect(bx, clear_y + dp(5.0), bw, shade_clear_h() - dp(10.0), 0xff44_4444);
+        border(fb, bx, clear_y + dp(5.0), bw, shade_clear_h() - dp(10.0), 0xff22_2222);
         let label = "Clear";
-        let lw = measure_text(label, 14.0, true);
+        let lw = measure_text(label, sp(14.0), true);
         draw_text(
             fb,
-            (bx, clear_y, bw, SHADE_CLEAR_H),
+            (bx, clear_y, bw, shade_clear_h()),
             bx + (bw - lw) / 2,
-            clear_y + 10,
+            clear_y + dp(10.0),
             label,
-            14.0,
+            sp(14.0),
             true,
             0xffff_ffff,
         );
     }
     // Bottom edge of the panel (the drag handle strip).
-    fb.fill_rect(0, STATUS_BAR_H + panel_h - 3, width, 3, 0xff99_9999);
+    fb.fill_rect(0, status_bar_h() + panel_h - dp(3.0), width, dp(3.0), 0xff99_9999);
+}
+
+/// Default Froyo wallpaper cover-cropped to exactly (width,
+/// height), cached per size per thread. None if the bundled PNG
+/// fails to decode (then the window background shows, as before).
+fn wallpaper_frame(width: usize, height: usize) -> Option<GuiImage> {
+    thread_local! {
+        static WALLPAPER: std::cell::RefCell<Option<(usize, usize, GuiImage)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    WALLPAPER.with(|cache| {
+        if let Some((w, h, img)) = &*cache.borrow() {
+            if *w == width && *h == height {
+                return Some(img.clone());
+            }
+        }
+        let img = crate::png::decode_png(include_bytes!("../assets/wallpaper/default_wallpaper.png")).ok()?;
+        let wp = GuiImage { width: img.width, height: img.height, pixels: img.pixels, nine_patch: false };
+        let scale = (width as f32 / wp.width as f32).max(height as f32 / wp.height as f32);
+        let dw = ((wp.width as f32 * scale).ceil() as usize).max(width);
+        let dh = ((wp.height as f32 * scale).ceil() as usize).max(height);
+        let scaled = wp.resized(dw, dh);
+        let ox = (dw - width) / 2;
+        let oy = (dh - height) / 2;
+        let mut pixels = vec![0u32; width * height];
+        for y in 0..height {
+            let src = (oy + y) * dw + ox;
+            pixels[y * width..(y + 1) * width].copy_from_slice(&scaled.pixels[src..src + width]);
+        }
+        let frame = GuiImage { width, height, pixels, nine_patch: false };
+        *cache.borrow_mut() = Some((width, height, frame.clone()));
+        Some(frame)
+    })
 }
 
 /// `status_bar`: draw the classic white Android 2 status bar
@@ -4498,8 +4629,8 @@ pub fn render_system_with_state(
     state: &StatusBarState,
 ) -> Framebuffer {
     let mut fb = Framebuffer::new(width, height, COLOR_WINDOW_BG);
-    let status_h = if status_bar { STATUS_BAR_H } else { 0 };
-    let title_h = if title.is_empty() { 0 } else { 25 };
+    let status_h = if status_bar { status_bar_h() } else { 0 };
+    let title_h = if title.is_empty() { 0 } else { dp(25.0) };
     let top = status_h + title_h;
     if title_h > 0 {
         fb.fill_rect(0, status_h, width as i32, title_h, 0xff2a_2a2a);
@@ -4507,10 +4638,10 @@ pub fn render_system_with_state(
         draw_text(
             &mut fb,
             (0, status_h, width as i32, title_h),
-            8,
-            status_h + 4,
+            dp(8.0),
+            status_h + dp(4.0),
             title,
-            16.0,
+            sp(16.0),
             true,
             COLOR_TEXT,
         );
@@ -4520,38 +4651,38 @@ pub fn render_system_with_state(
     // default_wallpaper from framework-res Android 2.2, centre
     // crop of the 640x480 image. See assets/wallpaper/NOTICE.
     if title.is_empty() && status_bar {
-        if let Ok(img) = crate::png::decode_png(include_bytes!("../assets/wallpaper/default_wallpaper.png")) {
-            let wp = GuiImage { width: img.width, height: img.height, pixels: img.pixels, nine_patch: false };
-            let scale = (width as f32 / wp.width as f32).max(height as f32 / wp.height as f32);
-            let dw = (wp.width as f32 * scale) as i32;
-            let dh = (wp.height as f32 * scale) as i32;
-            wp.blit(&mut fb, (0, 0, width as i32, height as i32), (width as i32 - dw) / 2, (height as i32 - dh) / 2, dw, dh);
+        // Cached cover-crop at exactly frame size: decoding the
+        // 640x480 PNG and bilinear-sampling a 2080x1560 cover
+        // rect on every frame was the single biggest render cost
+        // on the M11. Now one memcpy of the cached frame.
+        if let Some(wp) = wallpaper_frame(width, height) {
+            fb.pixels.copy_from_slice(&wp.pixels);
         }
     }
     layout(root, 0, top, width as i32, height as i32 - top);
     draw_node(&mut fb, root, (0, top, width as i32, height as i32 - top));
     if let Some(text) = toast {
-        let bw = (width as i32 - 32).min(measure_text(text, 14.0, false) + 32);
-        let lines = wrap_text(text, bw - 24, 14.0, false);
-        let bh = lines.len() as i32 * line_height(14.0) + 20;
+        let bw = (width as i32 - dp(32.0)).min(measure_text(text, sp(14.0), false) + dp(32.0));
+        let lines = wrap_text(text, bw - dp(24.0), sp(14.0), false);
+        let bh = lines.len() as i32 * line_height(sp(14.0)) + dp(20.0);
         let bx = (width as i32 - bw) / 2;
-        let by = height as i32 - bh - 24;
+        let by = height as i32 - bh - dp(24.0);
         fb.fill_rect(bx, by, bw, bh, 0xdd33_3333);
         border(&mut fb, bx, by, bw, bh, 0xff66_6666);
-        let mut ty = by + 10;
+        let mut ty = by + dp(10.0);
         for line in &lines {
-            let tw = measure_text(line, 14.0, false);
+            let tw = measure_text(line, sp(14.0), false);
             draw_text(
                 &mut fb,
                 (bx, by, bw, bh),
                 bx + (bw - tw) / 2,
                 ty,
                 line,
-                14.0,
+                sp(14.0),
                 false,
                 COLOR_TEXT,
             );
-            ty += line_height(14.0);
+            ty += line_height(sp(14.0));
         }
     }
     if status_bar {
@@ -4741,9 +4872,9 @@ pub fn draw_overlays(
     let width = fb.width as i32;
     let height = fb.height as i32;
     if keyboard {
-        let top = height - KEYBOARD_H;
-        fb.fill_rect(0, top, width, KEYBOARD_H, 0xff1c_1c1c);
-        let row_h = KEYBOARD_H / 5;
+        let top = height - keyboard_h();
+        fb.fill_rect(0, top, width, keyboard_h(), 0xff1c_1c1c);
+        let row_h = keyboard_h() / 5;
         for (r, keys) in KEY_ROWS.iter().enumerate() {
             let extra = if r == 3 { 1 } else { 0 };
             let n = keys.chars().count() as i32 + extra;
@@ -4751,41 +4882,41 @@ pub fn draw_overlays(
             for (i, ch) in keys.chars().enumerate() {
                 let x = i as i32 * kw;
                 let y = top + r as i32 * row_h;
-                fb.fill_rect(x + 2, y + 3, kw - 4, row_h - 6, 0xff3a_3a3a);
-                border(fb, x + 2, y + 3, kw - 4, row_h - 6, 0xff11_1111);
+                fb.fill_rect(x + dp(2.0), y + dp(3.0), kw - dp(4.0), row_h - dp(6.0), 0xff3a_3a3a);
+                border(fb, x + dp(2.0), y + dp(3.0), kw - dp(4.0), row_h - dp(6.0), 0xff11_1111);
                 let s = ch.to_string();
-                let tw = measure_text(&s, 16.0, false);
-                draw_text(fb, (x, y, kw, row_h), x + (kw - tw) / 2, y + 7, &s, 16.0, false, 0xffff_ffff);
+                let tw = measure_text(&s, sp(16.0), false);
+                draw_text(fb, (x, y, kw, row_h), x + (kw - tw) / 2, y + dp(7.0), &s, sp(16.0), false, 0xffff_ffff);
             }
             if r == 3 {
                 let x = (n - 1) * kw;
                 let y = top + r as i32 * row_h;
-                fb.fill_rect(x + 2, y + 3, kw - 4, row_h - 6, 0xff55_5555);
-                border(fb, x + 2, y + 3, kw - 4, row_h - 6, 0xff11_1111);
-                let tw = measure_text("<x", 14.0, true);
-                draw_text(fb, (x, y, kw, row_h), x + (kw - tw) / 2, y + 8, "<x", 14.0, true, 0xffff_ffff);
+                fb.fill_rect(x + dp(2.0), y + dp(3.0), kw - dp(4.0), row_h - dp(6.0), 0xff55_5555);
+                border(fb, x + dp(2.0), y + dp(3.0), kw - dp(4.0), row_h - dp(6.0), 0xff11_1111);
+                let tw = measure_text("<x", sp(14.0), true);
+                draw_text(fb, (x, y, kw, row_h), x + (kw - tw) / 2, y + dp(8.0), "<x", sp(14.0), true, 0xffff_ffff);
             }
         }
         let y = top + 4 * row_h;
-        fb.fill_rect(2, y + 3, width / 5 - 4, row_h - 6, 0xff55_5555);
-        border(fb, 2, y + 3, width / 5 - 4, row_h - 6, 0xff11_1111);
-        draw_text(fb, (0, y, width / 5, row_h), 8, y + 8, "v", 16.0, true, 0xffff_ffff);
-        fb.fill_rect(width / 5 + 2, y + 3, width * 3 / 5 - 4, row_h - 6, 0xff3a_3a3a);
-        border(fb, width / 5 + 2, y + 3, width * 3 / 5 - 4, row_h - 6, 0xff11_1111);
-        fb.fill_rect(width * 4 / 5 + 2, y + 3, width / 5 - 4, row_h - 6, 0xff55_5555);
-        border(fb, width * 4 / 5 + 2, y + 3, width / 5 - 4, row_h - 6, 0xff11_1111);
-        let tw = measure_text("Enter", 13.0, true);
-        draw_text(fb, (width * 4 / 5, y, width / 5, row_h), width * 4 / 5 + (width / 5 - tw) / 2, y + 8, "Enter", 13.0, true, 0xffff_ffff);
+        fb.fill_rect(dp(2.0), y + dp(3.0), width / 5 - dp(4.0), row_h - dp(6.0), 0xff55_5555);
+        border(fb, dp(2.0), y + dp(3.0), width / 5 - dp(4.0), row_h - dp(6.0), 0xff11_1111);
+        draw_text(fb, (0, y, width / 5, row_h), dp(8.0), y + dp(8.0), "v", sp(16.0), true, 0xffff_ffff);
+        fb.fill_rect(width / 5 + dp(2.0), y + dp(3.0), width * 3 / 5 - dp(4.0), row_h - dp(6.0), 0xff3a_3a3a);
+        border(fb, width / 5 + dp(2.0), y + dp(3.0), width * 3 / 5 - dp(4.0), row_h - dp(6.0), 0xff11_1111);
+        fb.fill_rect(width * 4 / 5 + dp(2.0), y + dp(3.0), width / 5 - dp(4.0), row_h - dp(6.0), 0xff55_5555);
+        border(fb, width * 4 / 5 + dp(2.0), y + dp(3.0), width / 5 - dp(4.0), row_h - dp(6.0), 0xff11_1111);
+        let tw = measure_text("Enter", sp(13.0), true);
+        draw_text(fb, (width * 4 / 5, y, width / 5, row_h), width * 4 / 5 + (width / 5 - tw) / 2, y + dp(8.0), "Enter", sp(13.0), true, 0xffff_ffff);
     }
     if let Some(m) = menu {
         let mh = menu_height(m);
         let top = height - mh;
         fb.fill_rect(0, 0, width, top, 0x6600_0000);
         fb.fill_rect(0, top, width, mh, 0xff2b_2b2b);
-        fb.fill_rect(0, top, width, 2, 0xffff_8800);
+        fb.fill_rect(0, top, width, dp(2.0).max(1), 0xffff_8800);
         let mut cy = top;
         if !m.title.is_empty() {
-            let t = truncate_text(&m.title, width - 20, 15.0, true);
+            let t = truncate_text(&m.title, width - dp(20.0), sp(15.0), true);
             draw_text(fb, (0, cy, width, 30), 10, cy + 6, &t, 15.0, true, 0xffff_ffff);
             cy += 30;
         }
@@ -4793,15 +4924,15 @@ pub fn draw_overlays(
         let cw = width / cols;
         for (i, item) in m.items.iter().enumerate() {
             let x = (i as i32 % cols) * cw;
-            let y = cy + (i as i32 / cols) * MENU_ROW_H;
-            fb.fill_rect(x + 3, y + 3, cw - 6, MENU_ROW_H - 6, 0xff44_4444);
-            border(fb, x + 3, y + 3, cw - 6, MENU_ROW_H - 6, 0xff66_6666);
-            let lines = wrap_text(item, cw - 12, 13.0, false);
-            let mut ty = y + ((MENU_ROW_H - lines.len() as i32 * line_height(13.0)) / 2).max(2);
+            let y = cy + (i as i32 / cols) * menu_row_h();
+            fb.fill_rect(x + dp(3.0), y + dp(3.0), cw - dp(6.0), menu_row_h() - dp(6.0), 0xff44_4444);
+            border(fb, x + dp(3.0), y + dp(3.0), cw - dp(6.0), menu_row_h() - dp(6.0), 0xff66_6666);
+            let lines = wrap_text(item, cw - dp(12.0), sp(13.0), false);
+            let mut ty = y + ((menu_row_h() - lines.len() as i32 * line_height(sp(13.0))) / 2).max(dp(2.0));
             for line in &lines {
-                let tw = measure_text(line, 13.0, false);
-                draw_text(fb, (x, y, cw, MENU_ROW_H), x + (cw - tw) / 2, ty, line, 13.0, false, 0xffff_ffff);
-                ty += line_height(13.0);
+                let tw = measure_text(line, sp(13.0), false);
+                draw_text(fb, (x, y, cw, menu_row_h()), x + (cw - tw) / 2, ty, line, sp(13.0), false, 0xffff_ffff);
+                ty += line_height(sp(13.0));
             }
         }
     }
@@ -4810,53 +4941,53 @@ pub fn draw_overlays(
         let (dx, dy, dw, dh) = dialog_rect(width, height, d);
         fb.fill_rect(dx, dy, dw, dh, 0xff2e_2e2e);
         border(fb, dx, dy, dw, dh, 0xff77_7777);
-        let mut cy = dy + 8;
+        let mut cy = dy + dp(8.0);
         if !d.title.is_empty() {
-            let t = truncate_text(&d.title, dw - 24, 17.0, true);
+            let t = truncate_text(&d.title, dw - dp(24.0), sp(17.0), true);
             draw_text(fb, (dx, cy, dw, 28), dx + 14, cy + 2, &t, 17.0, true, 0xffff_ffff);
             cy += 30;
             fb.fill_rect(dx + 10, cy, dw - 20, 2, 0xffff_8800);
             cy += 10;
         } else {
-            cy += 8;
+            cy += dp(8.0);
         }
         if !d.message.is_empty() {
-            for line in wrap_text(&d.message, dw - 32, 15.0, false) {
+            for line in wrap_text(&d.message, dw - dp(32.0), sp(15.0), false) {
                 draw_text(fb, (dx, cy, dw, 22), dx + 16, cy, &line, 15.0, false, 0xffdd_dddd);
-                cy += line_height(15.0);
+                cy += line_height(sp(15.0));
             }
-            cy += 10;
+            cy += dp(10.0);
         }
         for item in d.items.iter().take(8) {
-            fb.fill_rect(dx + 6, cy + 2, dw - 12, 40, 0xff3d_3d3d);
-            border(fb, dx + 6, cy + 2, dw - 12, 40, 0xff55_5555);
-            let t = truncate_text(item, dw - 36, 15.0, false);
+            fb.fill_rect(dx + dp(6.0), cy + dp(2.0), dw - dp(12.0), dp(40.0), 0xff3d_3d3d);
+            border(fb, dx + dp(6.0), cy + dp(2.0), dw - dp(12.0), dp(40.0), 0xff55_5555);
+            let t = truncate_text(item, dw - dp(36.0), sp(15.0), false);
             draw_text(fb, (dx, cy, dw, 44), dx + 18, cy + 12, &t, 15.0, false, 0xffff_ffff);
             cy += 44;
         }
         if d.indeterminate || d.progress >= 0 {
-            let bx = dx + 16;
-            let bw = dw - 32;
-            fb.fill_rect(bx, cy + 8, bw, 12, 0xff55_5555);
+            let bx = dx + dp(16.0);
+            let bw = dw - dp(32.0);
+            fb.fill_rect(bx, cy + dp(8.0), bw, dp(12.0), 0xff55_5555);
             if d.indeterminate {
-                fb.fill_rect(bx + bw / 3, cy + 8, bw / 3, 12, 0xffff_8800);
+                fb.fill_rect(bx + bw / 3, cy + dp(8.0), bw / 3, dp(12.0), 0xffff_8800);
             } else if d.progress_max > 0 {
                 let fill = bw * d.progress.clamp(0, d.progress_max) / d.progress_max;
-                fb.fill_rect(bx, cy + 8, fill, 12, 0xffff_8800);
+                fb.fill_rect(bx, cy + dp(8.0), fill, dp(12.0), 0xffff_8800);
             }
-            cy += 34;
+            cy += dp(34.0);
         }
         let _ = cy;
         if !d.buttons.is_empty() {
-            let by = dy + dh - 52;
+            let by = dy + dh - dp(52.0);
             fb.fill_rect(dx, by, dw, 1, 0xff55_5555);
             let bw = dw / d.buttons.len() as i32;
             for (i, b) in d.buttons.iter().enumerate() {
                 let x = dx + i as i32 * bw;
-                fb.fill_rect(x + 4, by + 6, bw - 8, 40, 0xff44_4444);
-                border(fb, x + 4, by + 6, bw - 8, 40, 0xff77_7777);
-                let t = truncate_text(&b.label, bw - 16, 15.0, true);
-                let tw = measure_text(&t, 15.0, true);
+                fb.fill_rect(x + dp(4.0), by + dp(6.0), bw - dp(8.0), dp(40.0), 0xff44_4444);
+                border(fb, x + dp(4.0), by + dp(6.0), bw - dp(8.0), dp(40.0), 0xff77_7777);
+                let t = truncate_text(&b.label, bw - dp(16.0), sp(15.0), true);
+                let tw = measure_text(&t, sp(15.0), true);
                 draw_text(fb, (x, by, bw, 52), x + (bw - tw) / 2, by + 16, &t, 15.0, true, 0xffff_ffff);
             }
         }

@@ -16,6 +16,10 @@ pub struct ApkResources {
     entries: Vec<ZipEntry>,
     arsc_bytes: Option<Vec<u8>>,
     manifest: crate::Manifest,
+    /// Display density for dp/sp -> px during inflation and
+    /// drawable density scaling. 1.0 mdpi default; VM sets it
+    /// (M11: 2.0) before apps boot.
+    density: f32,
 }
 
 impl ApkResources {
@@ -25,7 +29,13 @@ impl ApkResources {
             entries: apk.entries.clone(),
             arsc_bytes: apk.arsc_bytes.clone(),
             manifest: apk.manifest.clone(),
+            density: 1.0,
         }
+    }
+
+    /// dp -> px at this provider's density.
+    fn dp(&self, v: f32) -> i32 {
+        (v * self.density).round() as i32
     }
 
     fn entry_bytes(&self, name: &str) -> Option<Vec<u8>> {
@@ -37,10 +47,10 @@ impl ApkResources {
     pub fn drawable_image(&self, res_id: u32) -> Option<GuiImage> {
         match self.drawable(res_id) {
             Ok(Drawable::States(states)) => states.iter().find(|(st,_,_)| st.is_empty())
-                .or_else(|| states.first()).and_then(|(_,c,img)| img.clone().or_else(|| c.map(|col| GuiImage::new(48,48,col)))),
+                .or_else(|| states.first()).and_then(|(_,c,img)| img.clone().or_else(|| c.map(|col| GuiImage::new(self.dp(48.0) as usize, self.dp(48.0) as usize, col)))),
             Ok(Drawable::Image(img)) => Some(img),
             Ok(Drawable::Color(color)) => {
-                let mut img = GuiImage::new(48, 48, color);
+                let mut img = GuiImage::new(self.dp(48.0) as usize, self.dp(48.0) as usize, color);
                 img.nine_patch = false;
                 Some(img)
             }
@@ -50,7 +60,7 @@ impl ApkResources {
 
     fn shape_image(&self, el: &Element, pool: &StringPool) -> Option<GuiImage> {
         // <shape>: solid/gradient, corners, stroke, padding, size.
-        let mut w = 48usize; let mut h = 48usize;
+        let mut w = self.dp(48.0) as usize; let mut h = self.dp(48.0) as usize;
         let mut solid: Option<u32> = None;
         let mut grad: Option<(u32,u32,u32)> = None;
         let mut radius = 0i32;
@@ -62,15 +72,15 @@ impl ApkResources {
                     let c = |n:&str| child.attr(n).and_then(|a| a.as_color().or_else(|| a.as_reference().and_then(|r| self.resolve_value(r)).and_then(|v| typed_color(&v))));
                     grad = Some((c("startColor").unwrap_or(0xff00_0000), c("centerColor").unwrap_or(c("startColor").unwrap_or(0)), c("endColor").unwrap_or(0xff00_0000)));
                 }
-                "corners" => { radius = child.attr("radius").and_then(|a| a.as_dimension_px()).unwrap_or(0.0) as i32; }
+                "corners" => { radius = child.attr("radius").and_then(|a| a.as_dimension_px_density(self.density)).unwrap_or(0.0) as i32; }
                 "stroke" => {
-                    let width = child.attr("width").and_then(|a| a.as_dimension_px()).unwrap_or(1.0) as i32;
+                    let width = child.attr("width").and_then(|a| a.as_dimension_px_density(self.density)).unwrap_or(1.0) as i32;
                     let color = child.attr("color").and_then(|a| a.as_color().or_else(|| a.as_reference().and_then(|r| self.resolve_value(r)).and_then(|v| typed_color(&v)))).unwrap_or(0xff00_0000);
                     stroke = Some((width.max(1), color));
                 }
                 "size" => {
-                    if let Some(v)=child.attr("width").and_then(|a| a.as_dimension_px()) { w=(v as usize).max(1); }
-                    if let Some(v)=child.attr("height").and_then(|a| a.as_dimension_px()) { h=(v as usize).max(1); }
+                    if let Some(v)=child.attr("width").and_then(|a| a.as_dimension_px_density(self.density)) { w=(v as usize).max(1); }
+                    if let Some(v)=child.attr("height").and_then(|a| a.as_dimension_px_density(self.density)) { h=(v as usize).max(1); }
                 }
                 _ => {}
             }
@@ -137,16 +147,16 @@ impl ApkResources {
             "layer-list" => {
                 let mut layers: Vec<(i32,i32,i32,i32,GuiImage)> = Vec::new();
                 for item in &root.children {
-                    let dim = |n:&str| item.attr(n).and_then(|a| a.as_dimension_px()).unwrap_or(0.0) as i32;
+                    let dim = |n:&str| item.attr(n).and_then(|a| a.as_dimension_px_density(self.density)).unwrap_or(0.0) as i32;
                     let (l,t,r,b) = (dim("left"), dim("top"), dim("right"), dim("bottom"));
                     let mut img = None;
                     if let Some(reference) = item.attr("drawable").and_then(|a| a.as_reference()) {
                         match self.drawable(reference) {
                             Ok(Drawable::Image(i)) => img = Some(i),
-                            Ok(Drawable::Color(c)) => img = Some(GuiImage::new(48,48,c)),
+                            Ok(Drawable::Color(c)) => img = Some(GuiImage::new(self.dp(48.0) as usize, self.dp(48.0) as usize, c)),
                             Ok(Drawable::States(st)) => {
                                 if let Some((_,c,i)) = st.into_iter().next() {
-                                    img = i.or_else(|| c.map(|col| GuiImage::new(48,48,col)));
+                                    img = i.or_else(|| c.map(|col| GuiImage::new(self.dp(48.0) as usize, self.dp(48.0) as usize, col)));
                                 }
                             }
                             Err(_) => {}
@@ -157,7 +167,7 @@ impl ApkResources {
                             if child.name == "shape" { img = self.shape_image(child, pool); }
                             if child.name == "selector" {
                                 if let Ok(Drawable::States(st)) = self.drawable_xml(child, pool, path) {
-                                    if let Some((_,c,i)) = st.into_iter().next() { img = i.or_else(|| c.map(|col| GuiImage::new(48,48,col))); }
+                                    if let Some((_,c,i)) = st.into_iter().next() { img = i.or_else(|| c.map(|col| GuiImage::new(self.dp(48.0) as usize, self.dp(48.0) as usize, col))); }
                                 }
                             }
                         }
@@ -165,8 +175,8 @@ impl ApkResources {
                     if let Some(i) = img { layers.push((l,t,r,b,i)); }
                 }
                 if layers.is_empty() { return Err(format!("layer-list {path} sin capas")); }
-                let w = layers.iter().map(|(l,_,r,_,i)| (*l+*r) as usize + i.width).max().unwrap_or(48).max(1);
-                let h = layers.iter().map(|(_,t,_,b,i)| (*t+*b) as usize + i.height).max().unwrap_or(48).max(1);
+                let w = layers.iter().map(|(l,_,r,_,i)| (*l+*r) as usize + i.width).max().unwrap_or(self.dp(48.0) as usize).max(1);
+                let h = layers.iter().map(|(_,t,_,b,i)| (*t+*b) as usize + i.height).max().unwrap_or(self.dp(48.0) as usize).max(1);
                 let mut canvas = GuiImage::new(w,h,0);
                 let mut fb = android2_vm::gui::Framebuffer { width: w, height: h, pixels: std::mem::take(&mut canvas.pixels) };
                 for (l,t,r,b,img) in &layers {
@@ -244,10 +254,14 @@ impl ApkResources {
             .ok_or_else(|| format!("drawable {path} no está en el APK"))?;
         if path.ends_with(".png") {
             let img = decode_png(&bytes)?;
-            let (num, den) = density_scale(&path);
             let base = GuiImage { width: img.width, height: img.height, pixels: img.pixels, nine_patch: path.ends_with(".9.png") };
-            // Nine-patch borders must not be resampled naively.
-            return Ok(Drawable::Image(if base.nine_patch { base } else { scale_image(base, num, den) }));
+            // Scale from the artwork's density bucket to the
+            // display density (mdpi icon on M11 x2 = 96px), like
+            // Android. Nine-patch borders must not be resampled
+            // naively; they stretch to bounds at draw time and
+            // their content padding scales in convert().
+            let factor = self.density / source_density(&path);
+            return Ok(Drawable::Image(if base.nine_patch { base } else { scale_image_factor(base, factor) }));
         }
         if path.ends_with(".xml") {
             let (root, pool) = res::parse_axml(&bytes)
@@ -263,18 +277,19 @@ enum Drawable {
     Image(GuiImage),
     States(Vec<(Vec<(String,bool)>, Option<u32>, Option<GuiImage>)>),
 }
-fn scale_image(img: GuiImage, num: usize, den: usize) -> GuiImage {
-    if num == den || img.width == 0 { return img; }
-    let w = ((img.width * num + den/2) / den).max(1);
-    let h = ((img.height * num + den/2) / den).max(1);
+fn scale_image_factor(img: GuiImage, factor: f32) -> GuiImage {
+    if (factor - 1.0).abs() < 0.001 || img.width == 0 { return img; }
+    let w = ((img.width as f32 * factor).round() as usize).max(1);
+    let h = ((img.height as f32 * factor).round() as usize).max(1);
     // Bilinear/area filtering like Android's density scaling; the old
     // nearest-neighbour pick made hdpi artwork look jagged at mdpi.
     img.resized(w, h)
 }
-fn density_scale(path: &str) -> (usize, usize) {
-    if path.contains("-ldpi") { (4,3) } else if path.contains("-hdpi") { (2,3) }
-    else if path.contains("-xhdpi") { (1,2) } else if path.contains("-xxhdpi") { (1,3) }
-    else if path.contains("-xxxhdpi") { (1,4) } else { (1,1) }
+/// Density bucket of a drawable path (drawable-hdpi etc.).
+fn source_density(path: &str) -> f32 {
+    if path.contains("-ldpi") { 0.75 } else if path.contains("-hdpi") { 1.5 }
+    else if path.contains("-xhdpi") { 2.0 } else if path.contains("-xxhdpi") { 3.0 }
+    else if path.contains("-xxxhdpi") { 4.0 } else { 1.0 }
 }
 fn state_attrs(el: &Element) -> Vec<(String,bool)> {
     el.attributes.iter().filter(|a| a.name.starts_with("state_"))
@@ -390,6 +405,12 @@ impl ResourceProvider for ApkResources {
 
     fn typed_value(&self, res_id: u32) -> Option<(u8, u32)> {
         self.resolve_value(res_id).map(|v| (v.data_type, v.data))
+    }
+
+    fn set_density(&mut self, density: f32) {
+        if density > 0.0 && density.is_finite() {
+            self.density = density;
+        }
     }
 
     fn xml_events(&self, res_id: u32) -> Vec<XmlEvent> {
@@ -626,19 +647,13 @@ impl ApkResources {
     }
 
     fn dimension(&self, attr: &Attribute) -> Option<i32> {
-        if let Some(px) = attr.as_dimension_px() {
+        if let Some(px) = attr.as_dimension_px_density(self.density) {
             return Some(px.round() as i32);
         }
         if let Some(reference) = attr.as_reference() {
             if let Some(value) = self.resolve_value(reference) {
                 if value.data_type == 0x05 {
-                    let unit_scale = match value.data & 0x0f {
-                        3 => 160.0 / 72.0,
-                        4 => 160.0,
-                        5 => 160.0 / 25.4,
-                        _ => 1.0,
-                    };
-                    return Some((res::complex_to_float(value.data) * unit_scale).round() as i32);
+                    return Some(res::complex_dimension_px(value.data, self.density).round() as i32);
                 }
             }
         }
@@ -811,10 +826,23 @@ impl ApkResources {
                 "numColumns" => node.num_columns = attr.as_int().unwrap_or(0),
                 "hint" => node.hint = self.text_value(attr, pool, &mut node),
                 "textSize" => {
-                    if let Some(px) = attr.as_dimension_px() {
-                        node.text_size_sp = px;
-                    } else if let Some(px) = self.dimension(attr) {
-                        node.text_size_sp = px as f32;
+                    // Node stores sp; render scales by density.
+                    // sp/dp values are already sp, px converts back.
+                    if let Some((value, unit)) = attr.as_dimension_raw() {
+                        node.text_size_sp = match unit {
+                            0 => value / self.density, // px -> sp
+                            3 => value * 160.0 / 72.0,
+                            4 => value * 160.0,
+                            5 => value * 160.0 / 25.4,
+                            _ => value, // dp/sp
+                        };
+                    } else if let Some(reference) = attr.as_reference() {
+                        if let Some(value) = self.resolve_value(reference) {
+                            if value.data_type == 0x05 {
+                                let px = res::complex_dimension_px(value.data, self.density);
+                                node.text_size_sp = px / self.density;
+                            }
+                        }
                     }
                 }
                 "textColor" => {
@@ -844,15 +872,15 @@ impl ApkResources {
                     }
                 }
                 "shadowDx" => {
-                    let v = attr.as_float().or_else(|| attr.as_dimension_px()).unwrap_or(0.0);
+                    let v = attr.as_float().map(|f| f * self.density).or_else(|| attr.as_dimension_px_density(self.density)).unwrap_or(0.0);
                     node.text_shadow.get_or_insert(TextShadow { radius: 0.0, dx: 0.0, dy: 0.0, color: 0xff00_0000 }).dx = v;
                 }
                 "shadowDy" => {
-                    let v = attr.as_float().or_else(|| attr.as_dimension_px()).unwrap_or(0.0);
+                    let v = attr.as_float().map(|f| f * self.density).or_else(|| attr.as_dimension_px_density(self.density)).unwrap_or(0.0);
                     node.text_shadow.get_or_insert(TextShadow { radius: 0.0, dx: 0.0, dy: 0.0, color: 0xff00_0000 }).dy = v;
                 }
                 "shadowRadius" => {
-                    let v = attr.as_float().or_else(|| attr.as_dimension_px()).unwrap_or(0.0);
+                    let v = attr.as_float().map(|f| f * self.density).or_else(|| attr.as_dimension_px_density(self.density)).unwrap_or(0.0);
                     node.text_shadow.get_or_insert(TextShadow { radius: 0.0, dx: 0.0, dy: 0.0, color: 0xff00_0000 }).radius = v;
                 }
                 "visibility" => {
@@ -981,7 +1009,8 @@ impl ApkResources {
                 .as_ref()
                 .and_then(|img| img.nine_patch_padding())
             {
-                node.padding = pad;
+                // Padding marks are in source-density px.
+                node.padding = pad.map(|v| (v as f32 * self.density).round() as i32);
             }
         }
         if el.name == "WebView" {

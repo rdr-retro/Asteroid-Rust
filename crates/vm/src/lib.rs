@@ -486,6 +486,20 @@ pub struct Vm {
     pub(crate) main_looper: u32,
     /// Last rendered framebuffer width (shade hit-testing).
     last_render_width: i32,
+    /// Display size in px and density (v13). Default host
+    /// 320x480 density 1.0 (mdpi); Galaxy M11 set_display
+    /// (720, 1560, 2.0) before boot so Display/DisplayMetrics,
+    /// dimens and inflation all agree. 360x780dp logical.
+    display_width: i32,
+    display_height: i32,
+    density: f32,
+    /// Fingerprint of the last rendered frame + its size/density;
+    /// render_gui_if_needed skips the full render when nothing
+    /// visible changed (idle desktop cost ~0 instead of a full
+    /// 720x1560 software render every 16ms).
+    last_frame_fingerprint: Option<u64>,
+    last_frame_size: (usize, usize, u32),
+    force_render: bool,
     /// Toast text currently shown, if any.
     toast_text: Option<String>,
     /// Singleton android.content.res.Resources object handle.
@@ -556,6 +570,15 @@ fn signature(params: &[String], ret: &str) -> String {
     format!("({}){}", params.join(""), ret)
 }
 
+/// Result of render_gui_if_needed: a fresh frame, proof nothing
+/// visible changed since the last frame (host keeps presenting
+/// the previous one; no blit/commit needed), or no content view.
+pub enum FrameState {
+    Drawn(gui::Framebuffer),
+    Unchanged,
+    NoContent,
+}
+
 impl Vm {
     pub fn new(dex: DexFile) -> Vm {
         let dex_arc = Arc::new(dex);
@@ -610,6 +633,12 @@ impl Vm {
             building_menu: None,
             main_looper: 0,
             last_render_width: 320,
+            display_width: 320,
+            display_height: 480,
+            density: 1.0,
+            last_frame_fingerprint: None,
+            last_frame_size: (0, 0, 0),
+            force_render: true,
             toast_text: None,
             resources_object: 0,
             detached_views: Vec::new(),
@@ -1218,7 +1247,20 @@ impl Vm {
     /// Register a real installed package (from its APK manifest) so
     /// PackageManager can list/resolve it, e.g. the home screen
     /// listing the corpus apps. Re-registering replaces the entry.
-    pub fn install_package(&mut self, pkg: InstalledPackage) {
+    pub fn install_package(&mut self, mut pkg: InstalledPackage) {
+        // Launcher icons are mdpi artwork; at density 2 their
+        // intrinsic size is 96px (48dp), like Android scaling a
+        // drawable-mdpi bitmap on an xhdpi screen.
+        if self.density != 1.0 {
+            if let Some(icon) = &pkg.icon {
+                if !icon.nine_patch {
+                    pkg.icon = Some(icon.resized(
+                        ((icon.width as f32 * self.density).round() as usize).max(1),
+                        ((icon.height as f32 * self.density).round() as usize).max(1),
+                    ));
+                }
+            }
+        }
         self.installed_packages.retain(|p| p.package != pkg.package);
         self.installed_packages.push(pkg);
     }
@@ -1253,6 +1295,10 @@ impl Vm {
             Some(d) => self.load_dex(d),
             None => 0,
         };
+        let mut resources = resources;
+        if let Some(provider) = resources.as_mut() {
+            provider.set_density(self.density);
+        }
         self.package_runtimes.insert(
             package.to_string(),
             PackageRuntime {
@@ -1342,22 +1388,75 @@ impl Vm {
 
     /// Give the VM the host's APK resources so setContentView can
     /// inflate real layouts and getString can resolve real strings.
-    pub fn set_resource_provider(&mut self, provider: Box<dyn gui::ResourceProvider>) {
+    pub fn set_resource_provider(&mut self, mut provider: Box<dyn gui::ResourceProvider>) {
+        provider.set_density(self.density);
         self.resource_provider = Some(provider);
+    }
+
+    /// Configure the display before booting apps: px size +
+    /// density (M11: 720x1560 @ 2.0 = 320dpi, 360x780dp; host
+    /// default 320x480 @ 1.0). Propagates to resource providers
+    /// already registered (inflation dp->px, drawable scaling)
+    /// and to Display/DisplayMetrics/dimens answers. Layouts
+    /// inflated before a density change keep their px sizes.
+    pub fn set_display(&mut self, width: i32, height: i32, density: f32) {
+        if width > 0 { self.display_width = width; }
+        if height > 0 { self.display_height = height; }
+        if density > 0.0 && density.is_finite() { self.density = density; }
+        self.last_render_width = self.display_width;
+        self.services.last_render_height = self.display_height;
+        gui::set_density(self.density);
+        if let Some(provider) = self.resource_provider.as_mut() {
+            provider.set_density(self.density);
+        }
+        for runtime in self.package_runtimes.values_mut() {
+            if let Some(provider) = runtime.resources.as_mut() {
+                provider.set_density(self.density);
+            }
+        }
+        self.force_render = true;
+    }
+
+    pub fn display_size(&self) -> (i32, i32) {
+        (self.display_width, self.display_height)
+    }
+
+    pub fn density(&self) -> f32 {
+        self.density
+    }
+
+    /// dp -> px at the display density (framework-constructed
+    /// rows/padding in android.rs are dp design values).
+    pub(crate) fn dp(&self, v: f32) -> i32 {
+        (v * self.density).round() as i32
+    }
+
+    /// densityDpi for DisplayMetrics (density * 160).
+    pub fn density_dpi(&self) -> i32 {
+        (self.density * 160.0).round() as i32
+    }
+
+    /// Mark the next render_gui_if_needed as needed regardless of
+    /// the fingerprint (host input, external state change).
+    pub fn invalidate_render(&mut self) {
+        self.force_render = true;
     }
 
     pub fn set_window_title(&mut self, title: &str) {
         self.window_title = title.to_string();
+        self.force_render = true;
     }
 
     pub fn set_status_bar(&mut self, on: bool) {
         self.status_bar = on;
+        self.force_render = true;
     }
 
     /// Declared battery/signal/wifi state shown by the original
     /// Froyo status icons; changing it changes the icon drawn.
     pub fn set_status_bar_state(&mut self, state: gui::StatusBarState) {
         self.status_state = state;
+        self.force_render = true;
     }
 
     pub fn status_bar_state(&self) -> gui::StatusBarState {
@@ -1381,10 +1480,180 @@ impl Vm {
         self.toast_text.as_deref()
     }
 
+    /// Fingerprint of everything visible in a frame: view tree
+    /// (class/text/state/layout params/images sampled), title,
+    /// toast, shade, notifications, dialog/menu/keyboard, status
+    /// state and the status-bar clock minute (second while the
+    /// battery charge animation runs). Cheap walk, no drawing:
+    /// this is what lets an idle desktop skip rendering entirely
+    /// instead of repainting 720x1560 every 16ms on the M11.
+    fn frame_fingerprint(&self) -> u64 {
+        fn mix(h: &mut u64, v: u64) {
+            *h ^= v.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            *h = (*h).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            *h ^= *h >> 27;
+        }
+        fn mix_str(h: &mut u64, s: &str) {
+            mix(h, s.len() as u64);
+            for b in s.bytes() { mix(h, b as u64); }
+        }
+        fn mix_img(h: &mut u64, img: &Option<gui::GuiImage>) {
+            match img {
+                None => mix(h, 0),
+                Some(img) => {
+                    mix(h, img.width as u64);
+                    mix(h, img.height as u64);
+                    mix(h, img.nine_patch as u64);
+                    // Sampled checksum: full hash of a wallpaper-
+                    // sized bitmap would cost more than it saves;
+                    // icons are small enough to hash fully.
+                    let step = (img.pixels.len() / 4096).max(1);
+                    let mut i = 0;
+                    while i < img.pixels.len() {
+                        mix(h, img.pixels[i] as u64);
+                        i += step;
+                    }
+                    if let Some(last) = img.pixels.last() { mix(h, *last as u64); }
+                }
+            }
+        }
+        fn walk(h: &mut u64, node: &gui::ViewNode) {
+            mix_str(h, &node.class);
+            for v in [
+                node.id, node.visibility, node.layout_width, node.layout_height,
+                node.gravity, node.layout_gravity, node.min_width, node.min_height,
+                node.scroll_offset, node.displayed_child, node.current_tab,
+                node.item_position, node.adapter_handle as i32, node.handle as i32,
+                node.on_click_listener as i32, node.ellipsize, node.max_lines,
+                node.divider_height, node.scale_type, node.compound_padding,
+                node.cell_x, node.cell_y, node.cell_span_x, node.cell_span_y,
+                node.selection_start, node.selection_end,
+            ] { mix(h, v as i64 as u64); }
+            for v in node.padding.iter().chain(node.margin.iter()) { mix(h, *v as i64 as u64); }
+            for b in [node.enabled, node.clickable, node.bold, node.orientation_vertical,
+                      node.focused, node.pressed, node.selected, node.checked,
+                      node.single_line, node.manual_bounds, node.custom_on_draw] {
+                mix(h, b as u64);
+            }
+            if node.manual_bounds {
+                for v in [node.bounds.0, node.bounds.1, node.bounds.2, node.bounds.3] {
+                    mix(h, v as i64 as u64);
+                }
+            }
+            mix(h, node.text_size_sp.to_bits() as u64);
+            mix(h, node.weight.to_bits() as u64);
+            mix(h, node.background.map(|c| c as u64).unwrap_or(0));
+            mix(h, node.text_color.map(|c| c as u64).unwrap_or(0));
+            mix(h, node.divider_color.map(|c| c as u64).unwrap_or(0));
+            mix_str(h, &node.text);
+            mix_str(h, &node.hint);
+            mix_str(h, &node.tag);
+            for t in &node.tabs { mix_str(h, t); }
+            if let Some((l, t, r, b)) = node.dirty_rect {
+                for v in [l, t, r, b] { mix(h, v as i64 as u64); }
+            }
+            for v in [node.anim_alpha, node.anim_dx, node.anim_dy, node.anim_sx,
+                      node.anim_sy, node.anim_rotate_deg] {
+                mix(h, v.to_bits() as u64);
+            }
+            mix_img(h, &node.background_image);
+            mix_img(h, &node.src_image);
+            mix_img(h, &node.surface_image);
+            for img in &node.compound_drawables { mix_img(h, img); }
+            mix(h, node.children.len() as u64);
+            for child in &node.children { walk(h, child); }
+        }
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        mix_str(&mut h, &self.window_title);
+        mix_str(&mut h, self.toast_text.as_deref().unwrap_or(""));
+        for b in [self.status_bar, self.shade_open, self.keyboard_open] { mix(&mut h, b as u64); }
+        mix(&mut h, self.focused_view as u64);
+        mix(&mut h, self.status_state.battery_percent as u64);
+        mix(&mut h, self.status_state.charging as u64);
+        mix(&mut h, self.status_state.signal_level as u64);
+        mix(&mut h, self.status_state.wifi_level.map(|v| v as u64 + 1).unwrap_or(0));
+        // Status clock: one render per minute idle (per second
+        // while charging, for the charge animation frames).
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        mix(&mut h, if self.status_state.charging { secs } else { secs / 60 });
+        mix(&mut h, self.notifications.len() as u64);
+        for n in &self.notifications {
+            mix_str(&mut h, &n.item.app_label);
+            mix_str(&mut h, &n.item.title);
+            mix_str(&mut h, &n.item.text);
+            mix_str(&mut h, &n.item.ticker);
+            mix_str(&mut h, &n.item.when_label);
+            mix(&mut h, n.item.ongoing as u64);
+        }
+        if let Some(d) = &self.active_dialog {
+            mix_str(&mut h, &d.item.title);
+            mix_str(&mut h, &d.item.message);
+            for i in &d.item.items { mix_str(&mut h, i); }
+            for b in &d.item.buttons { mix_str(&mut h, &b.label); }
+            mix(&mut h, d.item.progress as i64 as u64);
+            mix(&mut h, d.item.indeterminate as u64);
+        }
+        if let Some(m) = &self.active_menu {
+            mix_str(&mut h, &m.panel.title);
+            for i in &m.panel.items { mix_str(&mut h, i); }
+        }
+        if let Some(root) = &self.content_view { walk(&mut h, root); }
+        h
+    }
+
+    fn tree_has_dirty_rect(&self) -> bool {
+        fn walk(node: &gui::ViewNode) -> bool {
+            node.dirty_rect.is_some() || node.children.iter().any(walk)
+        }
+        self.content_view.as_ref().map(|r| walk(r)).unwrap_or(false)
+    }
+
     /// Render the current content view (title bar + tree + toast)
     /// into a software framebuffer. None until setContentView.
+    /// Always renders; hosts in a frame loop should prefer
+    /// render_gui_if_needed so an idle screen costs ~nothing.
     pub fn render_gui(&mut self, width: usize, height: usize) -> Option<gui::Framebuffer> {
-        self.poll_system_services();
+        match self.render_gui_inner(width, height, true) {
+            FrameState::Drawn(fb) => Some(fb),
+            _ => None,
+        }
+    }
+
+    /// Render only when something visible changed since the last
+    /// frame: host input (invalidate_render), due Handler/alarm
+    /// work, invalidate()/requestLayout, a running animation or
+    /// GLSurfaceView, the clock minute, or any fingerprint change
+    /// in the tree/SystemUI state. Unchanged means the previous
+    /// frame is still exact: skip blit and commit too.
+    pub fn render_gui_if_needed(&mut self, width: usize, height: usize) -> FrameState {
+        self.render_gui_inner(width, height, false)
+    }
+
+    fn render_gui_inner(&mut self, width: usize, height: usize, force: bool) -> FrameState {
+        gui::set_density(self.density);
+        let executed = self.poll_system_services();
+        self.last_render_width = width as i32;
+        self.services.last_render_height = height as i32;
+        if self.content_view.is_none() {
+            return FrameState::NoContent;
+        }
+        self.sync_view_visibility();
+        let fingerprint = self.frame_fingerprint();
+        let size_key = (width, height, self.density.to_bits());
+        if !force
+            && !self.force_render
+            && !executed
+            && !self.services.layout_requested
+            && !self.tree_has_dirty_rect()
+            && !self.has_active_animation_or_gl()
+            && self.last_frame_size == size_key
+            && self.last_frame_fingerprint == Some(fingerprint)
+        {
+            return FrameState::Unchanged;
+        }
         let title = self.window_title.clone();
         let toast = self.toast_text.clone();
         let items: Vec<gui::NotificationItem> =
@@ -1392,66 +1661,38 @@ impl Vm {
         let shade = self.shade_open;
         let status_bar = self.status_bar;
         let status_state = self.status_state;
-        self.last_render_width = width as i32;
-        self.services.last_render_height = height as i32;
         let dialog_item = self.active_dialog.as_ref().map(|d| d.item.clone());
         let menu_panel = self.active_menu.as_ref().map(|m| m.panel.clone());
         let keyboard = self.keyboard_open && self.focused_view != 0;
-        if self.content_view.is_none() {
-            return None;
-        }
-        self.sync_view_visibility();
         // View animations advance on the animation clock and
         // GLSurfaceView renderers draw their software frame
         // before the tree renders.
         self.sync_animations();
         self.dispatch_gl_frames(width, height);
-        let mut fb = {
-            let root = self.content_view.as_mut()?;
+        let render_tree = |root: &mut gui::ViewNode| {
             gui::render_system_with_state(
-                root,
-                width,
-                height,
-                &title,
-                toast.as_deref(),
-                status_bar,
-                &items,
-                shade,
-                &status_state,
-                )
+                root, width, height, &title, toast.as_deref(),
+                status_bar, &items, shade, &status_state,
+            )
         };
+        let Some(root) = self.content_view.as_mut() else {
+            return FrameState::NoContent;
+        };
+        let mut fb = render_tree(root);
         // Custom parents lay out children in onLayout; that can
         // move/hide views, so render again after dispatching.
         if self.dispatch_custom_layout() {
-            let root = self.content_view.as_mut()?;
-            fb = gui::render_system_with_state(
-                root,
-                width,
-                height,
-                &title,
-                toast.as_deref(),
-                status_bar,
-                &items,
-                shade,
-                &status_state,
-                );
+            if let Some(root) = self.content_view.as_mut() {
+                fb = render_tree(root);
+            }
         }
         self.dispatch_tree_observers();
         // Custom views draw themselves / advance scroll state in
         // onDraw; if that changed the tree, render it once more.
         if self.dispatch_custom_on_draw(&mut fb) {
-            let root = self.content_view.as_mut()?;
-            fb = gui::render_system_with_state(
-                root,
-                width,
-                height,
-                &title,
-                toast.as_deref(),
-                status_bar,
-                &items,
-                shade,
-                &status_state,
-                );
+            if let Some(root) = self.content_view.as_mut() {
+                fb = render_tree(root);
+            }
             self.dispatch_custom_on_draw(&mut fb);
         }
         gui::draw_overlays(&mut fb, dialog_item.as_ref(), menu_panel.as_ref(), keyboard);
@@ -1463,7 +1704,13 @@ impl Vm {
         if let Some(root) = self.content_view.as_mut() {
             clear_dirty(root);
         }
-        Some(fb)
+        // Store the pre-render fingerprint: state changed by
+        // onLayout/onDraw during this frame differs from it and
+        // correctly triggers one more frame next time.
+        self.last_frame_fingerprint = Some(fingerprint);
+        self.last_frame_size = size_key;
+        self.force_render = false;
+        FrameState::Drawn(fb)
     }
 
     /// Notifications currently posted, oldest first.
@@ -1477,6 +1724,7 @@ impl Vm {
 
     pub fn set_shade_open(&mut self, open: bool) {
         if self.shade_open != open {
+            self.force_render = true;
             self.shade_open = open;
             self.log_framework(format!(
                 "cortina de notificaciones {}",
@@ -1489,14 +1737,15 @@ impl Vm {
     /// pulling down from the bar opens the shade, pushing up
     /// closes it, like the original.
     pub fn swipe_vertical(&mut self, from_y: i32, to_y: i32) -> bool {
+        gui::set_density(self.density);
         if !self.status_bar {
             return false;
         }
-        if !self.shade_open && from_y < gui::STATUS_BAR_H && to_y - from_y > 24 {
+        if !self.shade_open && from_y < gui::status_bar_h() && to_y - from_y > gui::dp(24.0) {
             self.set_shade_open(true);
             return true;
         }
-        if self.shade_open && from_y - to_y > 24 {
+        if self.shade_open && from_y - to_y > gui::dp(24.0) {
             self.set_shade_open(false);
             return true;
         }
@@ -1511,7 +1760,7 @@ impl Vm {
         if !self.status_bar {
             return Ok(None);
         }
-        if y < gui::STATUS_BAR_H {
+        if y < gui::status_bar_h() {
             let open = !self.shade_open;
             self.set_shade_open(open);
             return Ok(Some(format!(
@@ -1593,6 +1842,8 @@ impl Vm {
     /// ScrollView) at (x,y) by dy px (positive = content moves up,
     /// like dragging up / wheel down). Clamped to content height.
     pub fn scroll_at(&mut self, x: i32, y: i32, dy: i32) -> Option<String> {
+        gui::set_density(self.density);
+        self.force_render = true;
         fn find(node: &mut gui::ViewNode, x: i32, y: i32) -> Option<&mut gui::ViewNode> {
             if node.visibility != 0 { return None; }
             let (bx, by, bw, bh) = node.bounds;
@@ -1626,7 +1877,11 @@ impl Vm {
     /// Android windows above the activity.
     fn overlay_click(&mut self, x: i32, y: i32) -> Result<Option<String>, VmError> {
         let width = self.last_render_width;
-        let height = self.services.last_render_height.max(480);
+        let height = if self.services.last_render_height > 0 {
+            self.services.last_render_height
+        } else {
+            self.display_height
+        };
         if let Some(dialog) = self.active_dialog.clone() {
             match gui::dialog_hit(x, y, width, height, &dialog.item) {
                 gui::DialogHit::Button(i) => {
@@ -1705,6 +1960,8 @@ impl Vm {
     /// deepest clickable view: calls its OnClickListener.onClick(view)
     /// in the VM when one is set. Returns what was hit, if anything.
     pub fn click_at(&mut self, x: i32, y: i32) -> Result<Option<String>, VmError> {
+        gui::set_density(self.density);
+        self.force_render = true;
         if let Some(what) = self.overlay_click(x, y)? {
             return Ok(Some(what));
         }
@@ -1986,6 +2243,7 @@ impl Vm {
     /// text the app reads via getText, and fires TextWatcher
     /// callbacks the app registered. Returns the new text.
     pub fn type_text(&mut self, text: &str) -> Result<Option<String>, VmError> {
+        self.force_render = true;
         if self.focused_view == 0 {
             // Focus the first EditText in the tree, like tapping it.
             fn first_edit(node: &gui::ViewNode) -> Option<u32> {

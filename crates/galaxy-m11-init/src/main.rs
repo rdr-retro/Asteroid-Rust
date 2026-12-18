@@ -6,8 +6,11 @@
 //! (/dev/input/event* con ABS_MT_POSITION_X/Y), arranca el
 //! Launcher Froyo 2.2 del paquete del sistema
 //! (/android2rust/apps/*.apk) con la VM/framework/GUI Rust del
-//! port y pinta el framebuffer 320x480 escalado a la pantalla.
-//! Tacto = clics del port; KEY_BACK = atrás.
+//! port y pinta a resolución nativa del panel (720x1560 en el
+//! M11, densidad 2.0/320dpi = 360x780dp lógicos, sin bandas ni
+//! escalado; v13). Tacto 1:1 = clics del port; KEY_BACK = atrás.
+//! El loop solo renderiza/blitea/commitea si algo cambió
+//! (render_gui_if_needed); el escritorio quieto cuesta ~0.
 //!
 //! Como PID 1 nunca sale: si algo falla, log en consola/kmsg y
 //! página de error en pantalla, y sigue vivo (un init que muere
@@ -27,8 +30,11 @@ use android2_apk::layout::ApkResources;
 use android2_apk::Apk;
 use android2_vm::{InstalledPackage, PackageActivity, Vm};
 
-const WIDTH: usize = 320;
-const HEIGHT: usize = 480;
+/// Densidad para un ancho de panel: lógico ~360dp de ancho
+/// (720px -> 2.0 exacto en el M11), acotada 1.0..=3.0.
+fn density_for_width(width: usize) -> f32 {
+    (width as f32 / 360.0).clamp(1.0, 3.0)
+}
 const SYSTEM_DIR: &str = "/android2rust";
 const DATA_DIR: &str = "/android2rust/data";
 
@@ -766,7 +772,6 @@ struct Framebuffer {
     var: FbVarScreeninfo,
     commit_ok: bool,
     commit_logged: bool,
-    bars_done: bool,
 }
 
 impl Framebuffer {
@@ -971,77 +976,54 @@ impl Framebuffer {
             var,
             commit_ok: true,
             commit_logged: false,
-            bars_done: false,
         })
     }
 
-    /// v12: blit rápido. El v11 hacía bilineal en float con
-    /// put_pixel() sobre los 720x1560 píxeles (1,12 M) en cada
-    /// frame, incluidas las bandas negras, escribiendo uno a uno
-    /// en memoria write-combining del MDSS: ~2 fps en el M11.
-    /// Ahora: solo viewport (720x1080), bilineal en punto fijo
-    /// con mapa X precalculado, escritura u32 directa por filas,
-    /// bandas negras una sola vez y dirty-rect del frame 320x480.
-    fn blit(&mut self, pixels: &[u32]) -> (f32, f32, f32) {
-        self.blit_rect(pixels, (0, 0, WIDTH, HEIGHT))
+    /// v13: blit nativo 1:1. El frame ya viene a resolución del
+    /// panel (720x1560, densidad 2): sin escalado ni bandas.
+    /// Formato estándar (ARGB8888): memcpy por filas del
+    /// dirty-rect; otro formato: conversión por píxel solo del
+    /// rect. Commit solo aquí, y solo se llama si el frame
+    /// cambió. Devuelve (blit_ms, commit_ms).
+    fn blit(&mut self, pixels: &[u32]) -> (f64, f64) {
+        self.blit_rect(pixels, (0, 0, self.width, self.height))
     }
 
-    fn blit_rect(&mut self, pixels: &[u32], dirty: (usize, usize, usize, usize)) -> (f32, f32, f32) {
-        let scale = (self.width as f32 / WIDTH as f32).min(self.height as f32 / HEIGHT as f32);
-        let dw = (WIDTH as f32 * scale) as usize;
-        let dh = (HEIGHT as f32 * scale) as usize;
-        let ox = (self.width - dw) / 2;
-        let oy = (self.height - dh) / 2;
-        if !self.bars_done {
-            self.fill_rect(0, 0, self.width, oy, 0xff00_0000);
-            self.fill_rect(0, oy + dh, self.width, self.height - oy - dh, 0xff00_0000);
-            self.fill_rect(0, oy, ox, dh, 0xff00_0000);
-            self.fill_rect(ox + dw, oy, self.width - ox - dw, dh, 0xff00_0000);
-            self.bars_done = true;
-        }
-        // Rect destino desde el dirty-rect fuente (con 1px de margen
-        // por el bilineal).
-        let (dx0, dy0, dx1, dy1) = dirty;
-        let tx0 = ox + ((dx0 as f32 * scale) as usize).saturating_sub(1);
-        let ty0 = oy + ((dy0 as f32 * scale) as usize).saturating_sub(1);
-        let tx1 = (ox + (dx1 as f32 * scale).ceil() as usize + 1).min(ox + dw);
-        let ty1 = (oy + (dy1 as f32 * scale).ceil() as usize + 1).min(oy + dh);
-        let standard = self.bpp == 4 && self.red_off == 16 && self.green_off == 8 && self.blue_off == 0;
-        // Mapa X en punto fijo 8.8: x0, x1, fracción.
-        let inv = 256.0 / scale;
-        let xmap: Vec<(usize, usize, u32)> = (tx0..tx1).map(|x| {
-            let sx = ((x - ox) as f32 * inv) as i32 - 128;
-            let x0 = (sx >> 8).clamp(0, WIDTH as i32 - 1) as usize;
-            let x1 = (x0 + 1).min(WIDTH - 1);
-            (x0, x1, (sx & 0xff) as u32)
-        }).collect();
-        let stride_px = self.stride / 4;
-        for y in ty0..ty1 {
-            let sy = ((y - oy) as f32 * inv) as i32 - 128;
-            let y0 = (sy >> 8).clamp(0, HEIGHT as i32 - 1) as usize;
-            let y1 = (y0 + 1).min(HEIGHT - 1);
-            let fy = (sy & 0xff) as u32;
-            let row0 = &pixels[y0 * WIDTH..y0 * WIDTH + WIDTH];
-            let row1 = &pixels[y1 * WIDTH..y1 * WIDTH + WIDTH];
+    fn blit_rect(&mut self, pixels: &[u32], dirty: (usize, usize, usize, usize)) -> (f64, f64) {
+        let t = std::time::Instant::now();
+        let (x0, y0, x1, y1) = (
+            dirty.0.min(self.width),
+            dirty.1.min(self.height),
+            dirty.2.min(self.width),
+            dirty.3.min(self.height),
+        );
+        if x0 < x1 && y0 < y1 && pixels.len() >= self.width * self.height {
+            let standard = self.bpp == 4 && self.red_off == 16 && self.green_off == 8 && self.blue_off == 0;
             if standard {
-                let start = y * stride_px + tx0;
-                let out = unsafe {
-                    std::slice::from_raw_parts_mut((self.ptr as *mut u32).add(start), tx1 - tx0)
-                };
-                for (i, &(x0, x1, fx)) in xmap.iter().enumerate() {
-                    out[i] = bilinear_fixed(row0[x0], row0[x1], row1[x0], row1[x1], fx, fy);
+                let stride_px = self.stride / 4;
+                for y in y0..y1 {
+                    let src = &pixels[y * self.width + x0..y * self.width + x1];
+                    let start = y * stride_px + x0;
+                    if start + src.len() <= self.len / 4 {
+                        let out = unsafe {
+                            std::slice::from_raw_parts_mut((self.ptr as *mut u32).add(start), src.len())
+                        };
+                        out.copy_from_slice(src);
+                    }
                 }
             } else {
-                for (i, &(x0, x1, fx)) in xmap.iter().enumerate() {
-                    let argb = bilinear_fixed(row0[x0], row0[x1], row1[x0], row1[x1], fx, fy);
-                    self.put_pixel(tx0 + i, y, argb);
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        self.put_pixel(x, y, pixels[y * self.width + x]);
+                    }
                 }
             }
         }
+        let blit_ms = t.elapsed().as_secs_f64() * 1000.0;
+        let t = std::time::Instant::now();
         self.commit();
-        (ox as f32, oy as f32, scale)
+        (blit_ms, t.elapsed().as_secs_f64() * 1000.0)
     }
-
     fn put_pixel(&mut self, x: usize, y: usize, argb: u32) {
         let r = (argb >> 16) & 0xff;
         let g = (argb >> 8) & 0xff;
@@ -1071,36 +1053,24 @@ impl Framebuffer {
     }
 }
 
-/// Bilineal ARGB en punto fijo (fx, fy en 0..=255), sin float
-/// por píxel: dos interpolaciones horizontales y una vertical.
-#[inline]
-fn bilinear_fixed(c00: u32, c10: u32, c01: u32, c11: u32, fx: u32, fy: u32) -> u32 {
-    #[inline]
-    fn lerp(a: u32, b: u32, f: u32) -> u32 {
-        // RB y G en paralelo (truco clásico, sin desbordar con f<=255).
-        let rb = ((a & 0x00ff_00ff) * (256 - f) + (b & 0x00ff_00ff) * f) >> 8;
-        let g = ((a & 0x0000_ff00) * (256 - f) + (b & 0x0000_ff00) * f) >> 8;
-        (rb & 0x00ff_00ff) | (g & 0x0000_ff00)
-    }
-    0xff00_0000 | lerp(lerp(c00, c10, fx), lerp(c01, c11, fx), fy)
-}
-
-/// Dirty-rect entre dos frames 320x480; None si idénticos.
-fn dirty_rect(prev: &[u32], cur: &[u32]) -> Option<(usize, usize, usize, usize)> {
-    if prev.len() != cur.len() { return Some((0, 0, WIDTH, HEIGHT)); }
-    let (mut x0, mut y0, mut x1, mut y1) = (WIDTH, HEIGHT, 0usize, 0usize);
-    for y in 0..HEIGHT {
-        let r = y * WIDTH;
-        if prev[r..r + WIDTH] == cur[r..r + WIDTH] { continue; }
+/// Dirty-rect entre dos frames nativos (w x h); None si idénticos.
+/// Comparación por filas (memcmp) y solo escanea píxeles en las
+/// filas que difieren.
+fn dirty_rect(prev: &[u32], cur: &[u32], w: usize, h: usize) -> Option<(usize, usize, usize, usize)> {
+    if prev.len() != cur.len() || cur.len() < w * h { return Some((0, 0, w, h)); }
+    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0usize, 0usize);
+    for y in 0..h {
+        let r = y * w;
+        if prev[r..r + w] == cur[r..r + w] { continue; }
         y0 = y0.min(y); y1 = y1.max(y + 1);
-        for x in 0..WIDTH {
+        for x in 0..w {
             if prev[r + x] != cur[r + x] { x0 = x0.min(x); x1 = x1.max(x + 1); }
         }
     }
     if y1 == 0 { None } else { Some((x0, y0, x1, y1)) }
 }
 
-/// Sonda GPU v12 (Adreno 506): qué expone el kernel/vendor a un
+/// Sonda GPU (v12, sigue válida en v13) (Adreno 506): qué expone el kernel/vendor a un
 /// init sin Android HAL. Los blobs EGL/GLES de vendor son bionic
 /// (linker Android + gralloc/HIDL): un binario musl estático no
 /// puede dlopen-arlos. Mesa freedreno exige DRM/msm, y este
@@ -1116,7 +1086,7 @@ fn gpu_probe() {
     for dir in ["/vendor/lib64/egl", "/vendor/lib/egl", "/system/lib64", "/dev/block/by-name"] {
         log_dir(dir);
     }
-    log("GPU sonda: aceleración EGL vendor no cargable desde init musl (blobs bionic + gralloc/HAL); freedreno exige DRM/msm ausente. v12 acelera por software: blit punto fijo + dirty-rect + salto de frames idénticos.");
+    log("GPU sonda: aceleración EGL vendor no cargable desde init musl (blobs bionic + gralloc/HAL); freedreno exige DRM/msm ausente. v13 acelera por software: render nativo solo si algo cambió + blit memcpy dirty-rect + commit solo con cambio.");
 }
 
 /// Ejecuta `f` en un hijo fork con timeout: si open/ioctl/mmap/
@@ -1405,7 +1375,7 @@ fn register(vm: &mut Vm, apk: &Apk) {
     );
 }
 
-fn boot() -> Result<Vm, String> {
+fn boot(display_w: usize, display_h: usize) -> Result<Vm, String> {
     let apps_dir = PathBuf::from(SYSTEM_DIR).join("apps");
     let launcher_path = apps_dir.join("launcher2.apk");
     let launcher_bytes = std::fs::read(&launcher_path)
@@ -1426,6 +1396,17 @@ fn boot() -> Result<Vm, String> {
     let home_activity = apk.manifest.home_activity().map(|a| apk.manifest.qualified(a));
     let widget_providers = apk.widget_providers();
     let mut vm = Vm::new(apk.dex);
+    // Pantalla completa nativa ANTES de instalar/arrancar apps:
+    // DisplayMetrics/dimens/inflación con la densidad real
+    // (M11 720x1560 @2.0). Sin esto la UI saldría diminuta.
+    let density = density_for_width(display_w);
+    vm.set_display(display_w as i32, display_h as i32, density);
+    log(&format!(
+        "display nativo {display_w}x{display_h} densidad {density} ({}dpi, {}x{}dp lógicos)",
+        (density * 160.0).round() as i32,
+        (display_w as f32 / density).round() as i32,
+        (display_h as f32 / density).round() as i32
+    ));
     vm.set_package_name(&package);
     vm.set_data_dir(PathBuf::from(DATA_DIR));
     vm.set_storage_dir(PathBuf::from(SYSTEM_DIR).join("storage"));
@@ -1520,20 +1501,21 @@ fn boot() -> Result<Vm, String> {
     Ok(vm)
 }
 
-fn error_framebuffer(msg: &str) -> Vec<u32> {
+fn error_framebuffer(msg: &str, width: usize, height: usize) -> Vec<u32> {
     use ab_glyph::{Font, FontArc, PxScale, ScaleFont};
-    let mut px = vec![0xffff_ffffu32; WIDTH * HEIGHT];
-    for y in 0..44 {
-        for x in 0..WIDTH {
-            px[y * WIDTH + x] = 0xffb0_0020;
-        }
+    // Escala tipográfica según ancho nativo (720 -> x2.25 sobre
+    // el diseño 320; legible a pantalla completa, sin bandas).
+    let scale = (width as f32 / 320.0).max(1.0);
+    let mut px = vec![0xffff_ffffu32; width * height];
+    for y in 0..((44.0 * scale) as usize).min(height) {
+        px[y * width..(y + 1) * width].fill(0xffb0_0020);
     }
     let Ok(font) = FontArc::try_from_slice(include_bytes!("../../vm/assets/fonts/DroidSans.ttf")) else {
         return px;
     };
-    let mut draw = |text: &str, x0: f32, y0: f32, size: f32, color: u32, px: &mut Vec<u32>| {
-        let scaled = font.as_scaled(PxScale::from(size));
-        let mut cx = x0;
+    let draw = |text: &str, x0: f32, y0: f32, size: f32, color: u32, px: &mut Vec<u32>| {
+        let scaled = font.as_scaled(PxScale::from(size * scale));
+        let mut cx = x0 * scale;
         for ch in text.chars() {
             let glyph = scaled.scaled_glyph(ch);
             let advance = scaled.h_advance(glyph.id);
@@ -1541,9 +1523,9 @@ fn error_framebuffer(msg: &str) -> Vec<u32> {
                 let bounds = outlined.px_bounds();
                 outlined.draw(|gx, gy, cov| {
                     let x = (cx + bounds.min.x) as i32 + gx as i32;
-                    let y = (y0 + bounds.min.y) as i32 + gy as i32;
-                    if x >= 0 && (x as usize) < WIDTH && y >= 0 && (y as usize) < HEIGHT && cov > 0.3 {
-                        px[y as usize * WIDTH + x as usize] = color;
+                    let y = (y0 * scale + bounds.min.y) as i32 + gy as i32;
+                    if x >= 0 && (x as usize) < width && y >= 0 && (y as usize) < height && cov > 0.3 {
+                        px[y as usize * width + x as usize] = color;
                     }
                 });
             }
@@ -1565,10 +1547,10 @@ fn error_framebuffer(msg: &str) -> Vec<u32> {
     if !cur.is_empty() {
         lines.push(cur);
     }
-    for (i, line) in lines.iter().take(18).enumerate() {
+    for (i, line) in lines.iter().take(24).enumerate() {
         draw(line, 12.0, 60.0 + i as f32 * 20.0, 15.0, 0xff11_1111, &mut px);
     }
-    draw("Log en /android2rust/init.log", 12.0, 440.0, 15.0, 0xff55_5555, &mut px);
+    draw("Log en /android2rust/init.log", 12.0, height as f32 / scale - 40.0, 15.0, 0xff55_5555, &mut px);
     px
 }
 
@@ -1582,14 +1564,14 @@ fn reap_zombies() {
 fn console_banner() {
     for path in ["/dev/tty0", "/dev/console"] {
         if let Ok(mut f) = OpenOptions::new().write(true).open(path) {
-            let _ = f.write_all(b"\nandroid2-rust init v12 Galaxy M11\n");
+            let _ = f.write_all(b"\nandroid2-rust init v13 Galaxy M11\n");
             log(&format!("banner escrito en {path}"));
         }
     }
 }
 
 fn run() {
-    log("android2-rust init v12 para Galaxy M11 SM-M115F (PID 1 vivo)");
+    log("android2-rust init v13 para Galaxy M11 SM-M115F (PID 1 vivo)");
     basic_mounts();
     set_led(true);
     marker("00-montajes-basicos");
@@ -1683,9 +1665,10 @@ fn run() {
                 vibrate(900);
                 let px = error_framebuffer(
                     "Sistema no encontrado en cache ni SD. Log en external_sd/android2rust-init.log. Reintentando...",
+                    fb.width, fb.height,
                 );
+                fb.blit(&px);
                 for _ in 0..10 {
-                    fb.blit(&px);
                     wake_display();
                     reap_zombies();
                     std::thread::sleep(Duration::from_secs(1));
@@ -1697,9 +1680,10 @@ fn run() {
                 vibrate(900);
                 let px = error_framebuffer(
                     "Cache/SD no responden (timeout). Log en external_sd/android2rust-init.log. Reintentando...",
+                    fb.width, fb.height,
                 );
+                fb.blit(&px);
                 for _ in 0..10 {
-                    fb.blit(&px);
                     wake_display();
                     reap_zombies();
                     std::thread::sleep(Duration::from_secs(1));
@@ -1725,16 +1709,16 @@ fn run_launcher(fb: &mut Framebuffer, watchdog: &mut Option<File>) {
     }
     marker("04-cargando-launcher");
     let mut touch = Touch::open();
-    let mut vm = match boot() {
+    let mut vm = match boot(fb.width, fb.height) {
         Ok(vm) => vm,
         Err(e) => {
             marker("ERROR-arranque-launcher");
             log(&format!("ERROR arranque: {e}"));
             diagnostics();
             vibrate(900);
-            let px = error_framebuffer(&e);
+            let px = error_framebuffer(&e, fb.width, fb.height);
+            fb.blit(&px);
             loop {
-                fb.blit(&px);
                 wake_display();
                 reap_zombies();
                 std::thread::sleep(Duration::from_secs(1));
@@ -1745,27 +1729,32 @@ fn run_launcher(fb: &mut Framebuffer, watchdog: &mut Option<File>) {
     marker("06-launcher-arrancado");
     vibrate_pattern(3);
     let mut press: Option<(f32, f32)> = None;
-    let mut view_rect = (0.0f32, 0.0f32, 1.0f32);
     let mut frames: u64 = 0;
-    let mut none_frames: u64 = 0;
+    let mut diag_shown = false;
     let mut prev_pixels: Vec<u32> = Vec::new();
-    let mut skipped: u64 = 0;
+    // Estadísticas v13 por ventana de 5 s.
     let mut stat_start = std::time::Instant::now();
-    let mut stat_frames: u64 = 0;
-    let mut stat_render_ms: f64 = 0.0;
+    let mut stat_frames: u64 = 0;      // presentados (blit+commit)
+    let mut stat_idle: u64 = 0;        // vueltas sin cambio (sin render)
+    let mut stat_identical: u64 = 0;   // renderizados pero idénticos
+    let mut stat_render_ms: f64 = 0.0; // solo frames dibujados
     let mut stat_blit_ms: f64 = 0.0;
+    let mut stat_commit_ms: f64 = 0.0;
+    let mut idle_streak: u64 = 0;
+    log(&format!(
+        "loop v13: render nativo {}x{} densidad {}, solo si cambia",
+        fb.width, fb.height, density_for_width(fb.width)
+    ));
     loop {
         reap_zombies();
         pet_watchdog(watchdog);
+        // Táctil 1:1 con el frame nativo (sin view_rect/escala).
         for (kind, x, y) in touch.poll(fb.width, fb.height) {
-            let (ox, oy, scale) = view_rect;
-            let sx = (x - ox) / scale;
-            let sy = (y - oy) / scale;
             match kind {
-                0 => press = Some((sx, sy)),
+                0 => press = Some((x, y)),
                 1 => {
                     if let Some((px, py)) = press.take() {
-                        if vm.swipe_vertical(py as i32, sy as i32) {
+                        if vm.swipe_vertical(py as i32, y as i32) {
                             log("cortina conmutada");
                         } else {
                             match vm.click_at(px as i32, py as i32) {
@@ -1775,29 +1764,35 @@ fn run_launcher(fb: &mut Framebuffer, watchdog: &mut Option<File>) {
                             }
                         }
                         let _ = vm.refresh_adapters();
+                        idle_streak = 0;
                     }
                 }
-                2 => match vm.press_back() {
-                    Ok(what) => log(&format!("atrás: {what}")),
-                    Err(e) => log(&format!("atrás bloqueado: {e:?}")),
-                },
+                2 => {
+                    match vm.press_back() {
+                        Ok(what) => log(&format!("atrás: {what}")),
+                        Err(e) => log(&format!("atrás bloqueado: {e:?}")),
+                    }
+                    idle_streak = 0;
+                }
                 _ => {}
             }
         }
         let t_render = std::time::Instant::now();
-        let rendered = vm.render_gui(WIDTH, HEIGHT);
-        stat_render_ms += t_render.elapsed().as_secs_f64() * 1000.0;
+        let rendered = vm.render_gui_if_needed(fb.width, fb.height);
+        let render_ms = t_render.elapsed().as_secs_f64() * 1000.0;
         match rendered {
-            Some(frame) => {
-                // v12: frame idéntico no se presenta (el escritorio
-                // quieto costaba un blit completo a 2 fps); si solo
-                // cambió un rect (reloj, icono), blit solo de ahí.
-                match dirty_rect(&prev_pixels, &frame.pixels) {
-                    None => { skipped += 1; }
+            android2_vm::FrameState::Drawn(frame) => {
+                diag_shown = false;
+                idle_streak = 0;
+                stat_render_ms += render_ms;
+                // Dirty-rect nativo: blit+commit solo del rect
+                // que cambió (reloj, un icono); idéntico = nada.
+                match dirty_rect(&prev_pixels, &frame.pixels, fb.width, fb.height) {
+                    None => { stat_identical += 1; }
                     Some(rect) => {
-                        let t_blit = std::time::Instant::now();
-                        view_rect = fb.blit_rect(&frame.pixels, rect);
-                        stat_blit_ms += t_blit.elapsed().as_secs_f64() * 1000.0;
+                        let (blit_ms, commit_ms) = fb.blit_rect(&frame.pixels, rect);
+                        stat_blit_ms += blit_ms;
+                        stat_commit_ms += commit_ms;
                         prev_pixels = frame.pixels;
                         frames += 1;
                         stat_frames += 1;
@@ -1805,34 +1800,46 @@ fn run_launcher(fb: &mut Framebuffer, watchdog: &mut Option<File>) {
                 }
                 if frames == 1 {
                     marker("07-primer-frame-launcher");
-                    log("primer frame del Launcher presentado en pantalla");
+                    log("primer frame del Launcher presentado en pantalla (nativo, sin bandas)");
                 }
             }
-            None => {
-                // Sin content view el v4 no pintaba nada: negro
-                // eterno sin pista. Ahora página de diagnóstico.
-                none_frames += 1;
-                if none_frames == 1 || none_frames % 300 == 0 {
-                    log(&format!("render_gui sin content view ({none_frames} veces): pintando diagnóstico"));
+            android2_vm::FrameState::Unchanged => {
+                // Escritorio quieto: ni render, ni blit, ni commit.
+                stat_idle += 1;
+                idle_streak += 1;
+            }
+            android2_vm::FrameState::NoContent => {
+                idle_streak += 1;
+                if !diag_shown {
+                    diag_shown = true;
+                    log("render sin content view: pintando diagnóstico una vez");
                     let px = error_framebuffer(
                         "Launcher arrancó pero no hay content view (setContentView no llegó). Log en cache/android2rust/init.log",
+                        fb.width, fb.height,
                     );
                     fb.blit(&px);
+                    prev_pixels = px;
                 }
             }
         }
         if stat_start.elapsed() >= Duration::from_secs(5) {
             let secs = stat_start.elapsed().as_secs_f64();
             log(&format!(
-                "fps v12: {:.1} presentados/s, {} idénticos saltados, render medio {:.1} ms, blit medio {:.1} ms",
-                stat_frames as f64 / secs, skipped,
-                stat_render_ms / (stat_frames + skipped).max(1) as f64,
-                if stat_frames > 0 { stat_blit_ms / stat_frames as f64 } else { 0.0 }
+                "fps v13: {:.1} presentados/s, {} vueltas sin cambio (sin render), {} idénticos, render medio {:.1} ms, blit medio {:.1} ms, commit medio {:.1} ms",
+                stat_frames as f64 / secs, stat_idle, stat_identical,
+                if stat_frames + stat_identical > 0 {
+                    stat_render_ms / (stat_frames + stat_identical) as f64
+                } else { 0.0 },
+                if stat_frames > 0 { stat_blit_ms / stat_frames as f64 } else { 0.0 },
+                if stat_frames > 0 { stat_commit_ms / stat_frames as f64 } else { 0.0 }
             ));
             stat_start = std::time::Instant::now();
-            stat_frames = 0; skipped = 0; stat_render_ms = 0.0; stat_blit_ms = 0.0;
+            stat_frames = 0; stat_idle = 0; stat_identical = 0;
+            stat_render_ms = 0.0; stat_blit_ms = 0.0; stat_commit_ms = 0.0;
         }
-        std::thread::sleep(Duration::from_millis(16));
+        // Activo: sondeo táctil a 16 ms. Quieto >1 s: 50 ms
+        // (huella+poll cuestan ~0; menos despertares de CPU).
+        std::thread::sleep(Duration::from_millis(if idle_streak > 60 { 50 } else { 16 }));
     }
 }
 
@@ -1849,7 +1856,7 @@ fn first_signal() {
     mount("proc", "/proc", "proc");
     mount("sysfs", "/sys", "sysfs");
     mount("devtmpfs", "/dev", "devtmpfs");
-    log("android2-rust init v12: PRIMERA SEÑAL, PID 1 vivo, vibrando 3 veces");
+    log("android2-rust init v13: PRIMERA SEÑAL, PID 1 vivo, vibrando 3 veces");
     set_led(true);
     vibrate_pattern(3);
 }

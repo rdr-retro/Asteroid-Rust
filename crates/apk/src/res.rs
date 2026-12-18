@@ -188,10 +188,23 @@ impl Attribute {
     }
     /// Dimension in px at density 1 (dp/sp/pt/in/mm converted, px as-is).
     pub fn as_dimension_px(&self) -> Option<f32> {
+        self.as_dimension_px_density(1.0)
+    }
+    /// Dimension in px at `density`: dp/sp scale with density,
+    /// pt/in/mm via xdpi = density*160, px as-is.
+    pub fn as_dimension_px_density(&self, density: f32) -> Option<f32> {
         if self.data_type != 0x05 {
             return None;
         }
-        Some(complex_to_float(self.data) * dimension_unit_scale(self.data & 0x0f))
+        Some(complex_to_float(self.data) * dimension_unit_scale(self.data & 0x0f, density))
+    }
+    /// Raw dimension value + unit (0 px, 1 dp, 2 sp, 3 pt, 4 in,
+    /// 5 mm), for textSize where sp must stay sp in the node.
+    pub fn as_dimension_raw(&self) -> Option<(f32, u32)> {
+        if self.data_type != 0x05 {
+            return None;
+        }
+        Some((complex_to_float(self.data), self.data & 0x0f))
     }
     pub fn as_float(&self) -> Option<f32> {
         if self.data_type == 0x04 {
@@ -758,14 +771,19 @@ pub fn complex_to_float(data: u32) -> f32 {
     mantissa as f32 * scale
 }
 
-fn dimension_unit_scale(unit: u32) -> f32 {
+fn dimension_unit_scale(unit: u32, density: f32) -> f32 {
     match unit {
-        0 => 1.0,       // px
-        1 => 1.0,       // dp at density 1
-        2 => 1.0,       // sp at density 1
-        3 => 160.0 / 72.0, // pt
-        4 => 160.0,     // in
-        5 => 160.0 / 25.4, // mm
+        0 => 1.0,                    // px
+        1 | 2 => density,            // dp, sp
+        3 => density * 160.0 / 72.0, // pt
+        4 => density * 160.0,        // in
+        5 => density * 160.0 / 25.4, // mm
         _ => 1.0,
     }
+}
+
+/// Complex dimension data -> px at `density` (resources.arsc
+/// dimension values referenced from layouts/code).
+pub fn complex_dimension_px(data: u32, density: f32) -> f32 {
+    complex_to_float(data) * dimension_unit_scale(data & 0x0f, density)
 }
