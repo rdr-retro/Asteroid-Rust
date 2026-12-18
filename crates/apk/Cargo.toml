@@ -7,11 +7,12 @@ license = "Apache-2.0"
 
 [dependencies]
 android2-dex = { path = "../dex" }
-android2-vm = { path = "../vm" }
+android2-vm = { path = "../vm", default-features = false }
 minifb = { version = "0.26", optional = true }
 
 [features]
-default = ["window"]
+default = ["window", "sqlite"]
+sqlite = ["android2-vm/sqlite"]
 window = ["dep:minifb"]
 
 [[bin]]

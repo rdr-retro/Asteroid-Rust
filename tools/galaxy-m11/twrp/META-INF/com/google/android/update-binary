@@ -1,0 +1,86 @@
+#!/sbin/sh
+# Instalador TWRP android2-rust para Galaxy M11 SM-M115F.
+# 1) Copia previa de la partición boot a /sdcard.
+# 2) Instala el sistema en /cache/android2rust (sin cifrar).
+# 3) Parchea SOLO el ramdisk del boot: /init pasa a ser
+#    android2rust-init (el original queda como /init.stock en el
+#    ramdisk). Kernel intacto. Si el ramdisk nuevo no cabe en el
+#    hueco original, aborta sin escribir el boot.
+# Restaurar: flashear la copia con restore-boot.sh o desde TWRP
+# Install > Install Image > boot.
+OUTFD=$2
+ZIP=$3
+ui() { echo "ui_print $1" > /proc/self/fd/$OUTFD; echo "ui_print" > /proc/self/fd/$OUTFD; }
+fail() { ui "ERROR: $1"; exit 1; }
+
+ui "android2-rust para Galaxy M11 SM-M115F"
+BOOT=/dev/block/by-name/boot
+[ -e "$BOOT" ] || BOOT=/dev/block/bootdevice/by-name/boot
+[ -e "$BOOT" ] || fail "no encuentro la partición boot"
+CACHE=/dev/block/by-name/cache
+[ -e "$CACHE" ] || CACHE=/dev/block/bootdevice/by-name/cache
+
+mkdir -p /tmp/a2r /sdcard
+mount /data 2>/dev/null
+mount /sdcard 2>/dev/null
+
+# --- 1) Copia previa obligatoria ---
+STAMP=$(date +%Y%m%d-%H%M%S)
+BACKUP=/sdcard/android2rust-backup-boot-$STAMP.img
+ui "Copia previa del boot en $BACKUP"
+dd if=$BOOT of=$BACKUP bs=4096 || fail "no pude copiar el boot, no sigo"
+cp $BACKUP /sdcard/android2rust-backup-boot.img
+sync
+
+# --- 2) Sistema a /cache/android2rust ---
+ui "Instalando sistema en /cache/android2rust"
+mkdir -p /cache
+mount -t ext4 $CACHE /cache || fail "no pude montar cache"
+rm -rf /cache/android2rust
+mkdir -p /cache/android2rust
+cd /tmp/a2r && unzip -o "$ZIP" 'system/*' >/dev/null || fail "zip ilegible"
+cp -r /tmp/a2r/system/* /cache/android2rust/ || fail "copia del sistema falló"
+chmod 755 /cache/android2rust/android2rust-init
+sync
+
+# --- 3) Parche del ramdisk (sin tocar kernel) ---
+ui "Parcheando ramdisk del boot (kernel intacto)"
+dd if=$BOOT of=/tmp/a2r/boot.img bs=4096 || fail "lectura boot falló"
+MAGIC=$(dd if=/tmp/a2r/boot.img bs=8 count=1 2>/dev/null)
+[ "$MAGIC" = "ANDROID!" ] || fail "boot.img sin cabecera ANDROID! ($MAGIC), aborto sin escribir"
+u32() { od -An -tu4 -j $1 -N 4 /tmp/a2r/boot.img | tr -d ' '; }
+KERNEL_SIZE=$(u32 8)
+RAMDISK_SIZE=$(u32 16)
+PAGE=$(u32 36)
+[ "$PAGE" -gt 0 ] || PAGE=2048
+align() { echo $(( ($1 + PAGE - 1) / PAGE * PAGE )); }
+RAMDISK_OFF=$(( PAGE + $(align $KERNEL_SIZE) ))
+ui "kernel=$KERNEL_SIZE ramdisk=$RAMDISK_SIZE page=$PAGE off=$RAMDISK_OFF"
+dd if=/tmp/a2r/boot.img of=/tmp/a2r/ramdisk.gz bs=1 skip=$RAMDISK_OFF count=$RAMDISK_SIZE 2>/dev/null
+mkdir -p /tmp/a2r/rd && cd /tmp/a2r/rd
+gzip -dc /tmp/a2r/ramdisk.gz | cpio -idm 2>/dev/null || fail "ramdisk no es cpio.gz, aborto sin escribir boot"
+[ -e init ] || fail "ramdisk sin /init, aborto sin escribir boot"
+cp init init.stock 2>/dev/null
+cp /cache/android2rust/android2rust-init init
+chmod 755 init
+find . | cpio -o -H newc 2>/dev/null | gzip -9 > /tmp/a2r/ramdisk-new.gz
+NEW_SIZE=$(stat -c %s /tmp/a2r/ramdisk-new.gz)
+ui "ramdisk nuevo=$NEW_SIZE original=$RAMDISK_SIZE"
+if [ "$NEW_SIZE" -gt "$RAMDISK_SIZE" ]; then
+  fail "ramdisk nuevo no cabe en el hueco original; boot NO tocado. Sistema quedó en /cache."
+fi
+# Reconstruir: cabecera+kernel originales, ramdisk nuevo rellenado
+# al tamaño original, resto de secciones tal cual.
+dd if=/tmp/a2r/boot.img of=/tmp/a2r/boot-new.img bs=1 count=$RAMDISK_OFF 2>/dev/null
+dd if=/tmp/a2r/ramdisk-new.gz of=/tmp/a2r/boot-new.img bs=1 seek=$RAMDISK_OFF conv=notrunc 2>/dev/null
+dd if=/dev/zero of=/tmp/a2r/boot-new.img bs=1 seek=$((RAMDISK_OFF+NEW_SIZE)) count=$((RAMDISK_SIZE-NEW_SIZE)) conv=notrunc 2>/dev/null
+REST_OFF=$((RAMDISK_OFF + RAMDISK_SIZE))
+dd if=/tmp/a2r/boot.img of=/tmp/a2r/boot-new.img bs=1 skip=$REST_OFF seek=$REST_OFF conv=notrunc 2>/dev/null
+# Actualizar tamaño de ramdisk en cabecera (offset 16) al nuevo.
+printf "$(printf '\\x%02x\\x%02x\\x%02x\\x%02x' $((NEW_SIZE&255)) $(((NEW_SIZE>>8)&255)) $(((NEW_SIZE>>16)&255)) $(((NEW_SIZE>>24)&255)))" | dd of=/tmp/a2r/boot-new.img bs=1 seek=16 conv=notrunc 2>/dev/null
+ui "Escribiendo boot parcheado"
+dd if=/tmp/a2r/boot-new.img of=$BOOT bs=4096 || fail "escritura boot falló: restaura $BACKUP"
+sync
+ui "Hecho. Reinicia: debería pintar el Launcher Froyo."
+ui "Si no arranca: TWRP > Install Image > $BACKUP en boot."
+exit 0

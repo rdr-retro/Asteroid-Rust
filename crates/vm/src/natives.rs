@@ -31687,7 +31687,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         // keeps the JNI failure values: no HAVE_MALLOC_H -> -1,
         // unreadable smaps -> all-zero stats written through,
         // unreadable /proc/binder/stats -> -1.
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
         fn mallinfo_field(field: usize) -> i64 {
             #[repr(C)]
             struct MallInfo {
@@ -31710,6 +31710,11 @@ fn format_unsigned(u: u64, radix: i32) -> String {
                 info.arena, info.ordblks, info.smblks, info.hblks, info.uordblks,
                 info.fordblks, info.keepcost, info.mxordblks, info.usmblks, info.fsmblks,
             ][field] as i64
+        }
+        #[cfg(all(target_os = "linux", not(target_env = "gnu")))]
+        fn mallinfo_field(_field: usize) -> i64 {
+            // musl no tiene mallinfo (glibc): valores JNI de fallo.
+            -1
         }
         #[cfg(target_os = "linux")]
         fn load_maps(pid: i32) -> [i32; 9] {
