@@ -50,16 +50,56 @@ Requisitos: bootloader desbloqueado (Raúl lo tiene), TWRP
 instalado, vbmeta con verificación desactivada (si no, el boot
 parcheado no arranca: flashear vbmeta desactivado antes).
 
+## vbmeta desactivado
+
+Generado como cabecera AVB mínima compatible con
+`avbtool make_vbmeta_image --flags 3 --padding_size 4096`
+(avbtool no estaba instalado; construcción documentada del
+header `AvbVBMetaImageHeader` de 256 bytes y verificada
+parseándola: magic `AVB0`, libavb 1.0, algoritmo NONE,
+bloques auth/aux 0, sin descriptores, rollback 0,
+**flags 3** = hashtree desactivado + verificación desactivada,
+tamaño 4096):
+
+- `vbmeta-disabled-m115f.img` — sha256
+  `e67e844409a71b286f7d05839ce27130111289b279e58e514b6bcfc5aefc3ddc`
+- `vbmeta-disabled-m115f-odin-AP.tar` (ustar con `vbmeta.img`
+  en la raíz, para Odin) — sha256
+  `96aa2a3ad940aec56fb01a8179b2faaab2198518582929c2dfb3c8a5b82650cf`
+
+Aviso: es un vbmeta vacío sin descriptores. Desactiva la
+verificación de arranque y dm-verity, baja la seguridad del
+arranque, y el Android stock puede no arrancar con él hasta
+restaurar el vbmeta original (backup TWRP si lo incluía, o
+reflashear la ROM oficial por Odin). No probado en hardware.
+
 ## Pasos para Raúl
 
-1. En TWRP: Backup completo (boot, system, data) a la SD.
-2. Install > `galaxy-m11-android2rust-twrp.zip`.
-3. Reiniciar. Esperado: log breve y escritorio Froyo con barra
+1. En TWRP: Backup completo (boot, system, data y vbmeta si
+   TWRP lo expone) a la SD. Hecho por Raúl el 2026-12-18.
+2. Vbmeta, una de dos vías:
+   - Odin (vía Samsung habitual en el M115F): modo download
+     (Vol+ y Vol- con USB), Odin > casilla **AP** >
+     `vbmeta-disabled-m115f-odin-AP.tar` > Start. Al terminar,
+     entrar directo en TWRP (Vol+ + Power), sin arrancar el
+     sistema stock entre medias.
+   - TWRP: Install > Install Image >
+     `vbmeta-disabled-m115f.img` > partición **vbmeta**, solo
+     si TWRP la expone en la lista. Si no aparece, vía Odin.
+3. En TWRP: Install > `galaxy-m11-android2rust-twrp-v2.zip`
+   (el v2, no el v1).
+4. Reiniciar. Esperado: log breve y escritorio Froyo con barra
    blanca, tacto funcionando.
-4. Si no arranca o pantalla negra: TWRP > Install > Install Image
-   > `/sdcard/android2rust-backup-boot.img` en la partición boot,
-   reiniciar, y decir a Muse qué se vio (o el log si se puede
-   leer `/cache/android2rust/init.log` desde TWRP).
+5. Si se salta el vbmeta: el bootloader rechaza el boot
+   parcheado y no arranca el sistema (error de verificación /
+   vuelta a download o recovery). No se rompe nada: se flashea
+   el vbmeta y se repite.
+6. Si no arranca o pantalla negra: TWRP > Install > Install
+   Image > `/sdcard/android2rust-backup-boot.img` en boot,
+   restaurar también el vbmeta original del backup, reiniciar,
+   y decir a Muse qué se vio. Vuelta completa: ROM oficial
+   por Odin (AP/BL/CP/CSC de su firmware) restaura boot y
+   vbmeta stock.
 
 ## Riesgos y qué falta
 
