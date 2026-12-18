@@ -259,6 +259,28 @@ pub(crate) struct PostedNotification {
     pub flags: i32,
 }
 
+/// Dialog currently shown (AlertDialog/ProgressDialog drawn by the
+/// port; button/item listeners are the app's own objects).
+#[derive(Debug, Clone)]
+pub(crate) struct ActiveDialog {
+    pub handle: u32,
+    pub item: gui::DialogItem,
+    /// (which, DialogInterface.OnClickListener handle) per button.
+    pub button_listeners: Vec<(i32, u32)>,
+    pub item_listener: u32,
+    pub cancelable: bool,
+    pub dismiss_listener: u32,
+    pub cancel_listener: u32,
+}
+
+/// Options/context menu currently open.
+#[derive(Debug, Clone)]
+pub(crate) struct ActiveMenu {
+    pub panel: gui::MenuPanel,
+    pub item_handles: Vec<u32>,
+    pub activity: u32,
+}
+
 /// One cell of a real cursor row (SQLite / MatrixCursor / provider).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum CursorCell {
@@ -424,6 +446,12 @@ pub struct Vm {
     notifications: Vec<PostedNotification>,
     /// Notification shade (cortina) currently pulled down.
     shade_open: bool,
+    pub(crate) active_dialog: Option<ActiveDialog>,
+    pub(crate) active_menu: Option<ActiveMenu>,
+    pub(crate) keyboard_open: bool,
+    /// Menu items collected while onCreateOptionsMenu runs: (item handle, id, title).
+    pub(crate) building_menu: Option<Vec<(u32, i32, String)>>,
+    pub(crate) main_looper: u32,
     /// Last rendered framebuffer width (shade hit-testing).
     last_render_width: i32,
     /// Toast text currently shown, if any.
@@ -523,6 +551,11 @@ impl Vm {
             status_bar: false,
             notifications: Vec::new(),
             shade_open: false,
+            active_dialog: None,
+            active_menu: None,
+            keyboard_open: false,
+            building_menu: None,
+            main_looper: 0,
             last_render_width: 320,
             toast_text: None,
             resources_object: 0,
@@ -1216,8 +1249,11 @@ impl Vm {
         let status_bar = self.status_bar;
         self.last_render_width = width as i32;
         self.services.last_render_height = height as i32;
+        let dialog_item = self.active_dialog.as_ref().map(|d| d.item.clone());
+        let menu_panel = self.active_menu.as_ref().map(|m| m.panel.clone());
+        let keyboard = self.keyboard_open && self.focused_view != 0;
         let root = self.content_view.as_mut()?;
-        Some(gui::render_system(
+        let mut fb = gui::render_system(
             root,
             width,
             height,
@@ -1226,7 +1262,9 @@ impl Vm {
             status_bar,
             &items,
             shade,
-        ))
+        );
+        gui::draw_overlays(&mut fb, dialog_item.as_ref(), menu_panel.as_ref(), keyboard);
+        Some(fb)
     }
 
     /// Notifications currently posted, oldest first.
@@ -1385,10 +1423,92 @@ impl Vm {
         Some(what)
     }
 
+    /// Dialog/menu/keyboard overlay clicks take priority, like
+    /// Android windows above the activity.
+    fn overlay_click(&mut self, x: i32, y: i32) -> Result<Option<String>, VmError> {
+        let width = self.last_render_width;
+        let height = self.services.last_render_height.max(480);
+        if let Some(dialog) = self.active_dialog.clone() {
+            match gui::dialog_hit(x, y, width, height, &dialog.item) {
+                gui::DialogHit::Button(i) => {
+                    let (which, listener) = dialog.button_listeners.get(i).copied().unwrap_or((0, 0));
+                    self.active_dialog = None;
+                    if listener != 0 {
+                        self.call_instance(listener, "onClick", "(Landroid/content/DialogInterface;I)V", &[listener, dialog.handle, which as u32])?;
+                    }
+                    if dialog.dismiss_listener != 0 {
+                        let _ = self.call_instance(dialog.dismiss_listener, "onDismiss", "(Landroid/content/DialogInterface;)V", &[dialog.dismiss_listener, dialog.handle]);
+                    }
+                    self.log_framework(format!("diálogo: botón {which} pulsado"));
+                    return Ok(Some(format!("diálogo botón {which}")));
+                }
+                gui::DialogHit::Item(i) => {
+                    let listener = dialog.item_listener;
+                    self.active_dialog = None;
+                    if listener != 0 {
+                        self.call_instance(listener, "onClick", "(Landroid/content/DialogInterface;I)V", &[listener, dialog.handle, i as u32])?;
+                    }
+                    self.log_framework(format!("diálogo: item {i} pulsado"));
+                    return Ok(Some(format!("diálogo item {i}")));
+                }
+                gui::DialogHit::Outside => {
+                    if dialog.cancelable {
+                        self.active_dialog = None;
+                        if dialog.cancel_listener != 0 {
+                            let _ = self.call_instance(dialog.cancel_listener, "onCancel", "(Landroid/content/DialogInterface;)V", &[dialog.cancel_listener, dialog.handle]);
+                        }
+                        return Ok(Some("diálogo cancelado (fuera)".into()));
+                    }
+                    return Ok(Some("diálogo modal: clic fuera ignorado".into()));
+                }
+            }
+        }
+        if let Some(menu) = self.active_menu.clone() {
+            match gui::menu_hit(x, y, width, height, &menu.panel) {
+                Some(i) => {
+                    let item = menu.item_handles.get(i).copied().unwrap_or(0);
+                    let activity = menu.activity;
+                    self.active_menu = None;
+                    let mut handled = false;
+                    if activity != 0 && item != 0 {
+                        if let Ok(Outcome::ReturnInt(v)) = self.call_instance(activity, "onOptionsItemSelected", "(Landroid/view/MenuItem;)Z", &[activity, item]) {
+                            handled = v != 0;
+                        }
+                    }
+                    self.log_framework(format!("menú: item {i} pulsado, onOptionsItemSelected={handled}"));
+                    return Ok(Some(format!("menú item {i}")));
+                }
+                None => {
+                    self.active_menu = None;
+                    return Ok(Some("menú cerrado".into()));
+                }
+            }
+        }
+        if self.keyboard_open && self.focused_view != 0 {
+            if let Some(key) = gui::keyboard_hit(x, y, width, height) {
+                return match key {
+                    gui::KeyHit::Char(c) => Ok(self.type_text(&c.to_string())?.map(|t| format!("teclado: {c:?} -> {t:?}"))),
+                    gui::KeyHit::Space => Ok(self.type_text(" ")?.map(|t| format!("teclado: espacio -> {t:?}"))),
+                    gui::KeyHit::Backspace => Ok(self.backspace_text()?.map(|t| format!("teclado: borrar -> {t:?}"))),
+                    gui::KeyHit::Enter => Ok(Some("teclado: Enter".into())),
+                    gui::KeyHit::Hide => { self.keyboard_open = false; Ok(Some("teclado oculto".into())) }
+                };
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn dialog_open(&self) -> bool { self.active_dialog.is_some() }
+    pub fn menu_open(&self) -> bool { self.active_menu.is_some() }
+    pub fn keyboard_open(&self) -> bool { self.keyboard_open && self.focused_view != 0 }
+
     /// Dispatch a host mouse click at framebuffer coordinates to the
     /// deepest clickable view: calls its OnClickListener.onClick(view)
     /// in the VM when one is set. Returns what was hit, if anything.
     pub fn click_at(&mut self, x: i32, y: i32) -> Result<Option<String>, VmError> {
+        if let Some(what) = self.overlay_click(x, y)? {
+            return Ok(Some(what));
+        }
         if let Some(what) = self.system_ui_click(x, y)? {
             return Ok(Some(what));
         }
@@ -1407,6 +1527,14 @@ impl Vm {
         // clicking elsewhere clears focus, like Android touch mode.
         let is_edit = class.contains("EditText") || class.contains("AutoComplete");
         self.focused_view = if is_edit { hit.view } else { 0 };
+        self.keyboard_open = is_edit;
+        if let Some(root) = self.content_view.as_mut() {
+            fn set_pressed(node: &mut gui::ViewNode, handle: u32) {
+                node.pressed = handle != 0 && node.handle == handle;
+                for child in &mut node.children { set_pressed(child, handle); }
+            }
+            set_pressed(root, hit.view);
+        }
         if let Some(root) = self.content_view.as_mut() {
             fn set_focus(node: &mut gui::ViewNode, handle: u32) {
                 node.focused = handle != 0 && node.handle == handle;
@@ -1586,6 +1714,10 @@ impl Vm {
             )?;
         }
         Ok(Some(new))
+    }
+
+    pub fn backspace_text(&mut self) -> Result<Option<String>, VmError> {
+        self.type_text("\u{8}")
     }
 
     pub fn focused_view(&self) -> u32 {
@@ -5624,7 +5756,8 @@ impl Vm {
     let len = code.insns.len();
     let mut steps: u64 = 0;
     let frame_slot = {
-        let ctx = self.thread_contexts.get_mut(&self.current_thread).unwrap();
+        let current = self.current_thread;
+        let ctx = self.thread_contexts.entry(current).or_insert_with(|| ThreadContext::new(current));
         ctx.frame_roots.push(frame.regs.clone());
         ctx.frame_roots.len() - 1
     };
@@ -6311,16 +6444,18 @@ impl Vm {
             }
             _ => return Err(VmError::UnsupportedOpcode { opcode: dec.opcode, pc }),
         }
-        if frame_slot < self.thread_contexts[&self.current_thread].frame_roots.len() {
-            self.thread_contexts.get_mut(&self.current_thread).unwrap()
-                .frame_roots[frame_slot] = frame.regs.clone();
+        if let Some(ctx) = self.thread_contexts.get_mut(&self.current_thread) {
+            if frame_slot < ctx.frame_roots.len() {
+                ctx.frame_roots[frame_slot] = frame.regs.clone();
+            }
         }
     }
     })();
     {
-        let ctx = self.thread_contexts.get_mut(&self.current_thread).unwrap();
-        if frame_slot < ctx.frame_roots.len() {
-            ctx.frame_roots.swap_remove(frame_slot);
+        if let Some(ctx) = self.thread_contexts.get_mut(&self.current_thread) {
+            if frame_slot < ctx.frame_roots.len() {
+                ctx.frame_roots.swap_remove(frame_slot);
+            }
         }
     }
     if traced {

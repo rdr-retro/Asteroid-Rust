@@ -596,3 +596,81 @@ Hecho:
 - Apps: dibujan con ciclo completo 3/4, enteras 0/4. ES parcial.
 - Siguiente hito: ES desde su NPE, metadatos reales en MediaStore
   (artista/álbum/duración), widgets/fondo, salida audible.
+
+## Sesión 2026-12-18 (noche 10): UI completa, ES desbloqueado, corpus ampliado
+
+- Pedido de Raúl antes de dormir: que funcionen las APK, Music
+  mejor, completar la UI. Sin APK host ni AEmulator (cancelados).
+- ES File Explorer completa onCreate/onStart/onResume sin
+  excepciones y dibuja su barra azul. Causa raíz del NPE:
+  getLayoutParams() null porque la inflación nunca materializaba
+  el objeto LayoutParams. Arreglo genérico: assign_view_handles
+  crea los params que generateLayoutParams(attrs) crearía (clase
+  $LayoutParams del padre caminando superclases, width/height/
+  gravity/weight/márgenes del XML), addView sin params asigna
+  default, raíz sin params (semántica inflate parent=null; el
+  cast CellLayout del Launcher lo exige). Después: WifiManager/
+  WifiInfo declarados sin radio, Looper singleton (identidad
+  main thread para FragmentManager), guardas de contexto de hilo
+  en el intérprete. Lista de archivos de ES aún vacía: su
+  detección de almacenamiento no devuelve volúmenes.
+- UI dibujada y clicable: AlertDialog/ProgressDialog reales
+  (Builder con título/mensaje/botones/items, show/dismiss/cancel/
+  isShowing, Activity.showDialog vía onCreateDialog, clic en
+  botón/item dispara el listener de la app), menú de opciones
+  clásico inferior (Menu/MenuItem reales, openOptionsMenu,
+  apk-run --menu, onOptionsItemSelected; demostrado en Music con
+  Party shuffle/Shuffle all), teclado en pantalla QWERTY al
+  enfocar EditText (clic en teclas teclea/borra, demostrado en
+  notPipe), estados pressed/selected/checked visuales,
+  setPressed/setSelected/isPressed/isSelected reales, drawers
+  cerrados fuera de pantalla, atrás cierra diálogo/menú/teclado.
+- Music: MediaStore lee metadatos ID3v2/ID3v1 reales (título/
+  artista/álbum/pista/año) y duración WAV exacta / MP3 estimada
+  por bitrate; demostrado con MP3 de prueba con ID3 (Artista Real
+  en Artists). Sin carátula todavía.
+- Corpus ampliado desde Android Market 2 (apps.txt de Raúl):
+  Torch 1.6.2 (com.swijaya.galaxytorch, minSdk 8) completa el
+  ciclo con Camera/SurfaceView/SurfaceHolder declarados sin
+  hardware; Calculator 2.3.6 (com.android.calculator2, API 10)
+  bloqueada en onCreate con SyntaxException de org.javia.arity
+  tras añadir Vector.copyInto/setSize, GestureDetector,
+  Paint.setStrokeWidth, TextView.getPaint; Easy Note 1.5 sin
+  activity LAUNCHER (nota-widget, no abrible por el harness).
+  Superficie genérica añadida: ReentrantLock/Semaphore/Condition,
+  Class.desiredAssertionStatus, Surface/Camera.
+- Capturas: android2-rust-esfile-primera-pantalla.png,
+  android2-rust-torch-primera-pantalla.png,
+  android2-rust-music-menu.png, android2-rust-notpipe-teclado.png,
+  android2-rust-music-metadatos.png en files/ del objetivo.
+- Tests workspace: 224/225, 144 ignorados AOSP, flaky init
+  executor_restart_service en paralelo. Nuevo test de overlays
+  diálogo/menú/teclado en crates/vm/tests/gui.rs.
+- Apps: dibujan con ciclo completo 5/7 (Launcher, Music, notPipe,
+  ES, Torch), enteras 0/7. Calculator bloqueada, Easy Note sin
+  LAUNCHER.
+- Siguiente hito: Calculator (SyntaxException arity), volúmenes
+  de almacenamiento para ES, carátula/widgets/fondo, temas.
+
+## Sesión 2026-12-18 (noche 10, continuación): Calculator desbloqueada
+
+- Causa raíz del SyntaxException de org.javia.arity: las
+  colecciones nativas (HashMap/Hashtable) comparaban claves solo
+  por identidad/String/boxed, sin invocar el equals() sobrescrito
+  por objetos DEX (Symbol). Arreglo genérico: key_equals_mut en
+  put/get/containsKey/remove de HashMap/Hashtable.
+- Después: NumberKeyListener/DigitsKeyListener y familia,
+  Editable.Factory/SpannableStringBuilder, setEditableFactory/
+  setKeyListener, ViewSwitcher.getCurrentView (el stub genérico
+  tapaba la clase real), SoundPool declarado sin salida audible,
+  Settings.System/Secure/Global sin proveedor (default declarado).
+- GUI: LinearLayout por defecto horizontal (como Android; antes
+  vertical), medida y dibujo de texto en subclases personalizadas
+  de TextView/Button (ColorButton). Los botones de Calculator se
+  agrupan a la izquierda porque sus pesos vienen de estilos, y
+  temas/estilos siguen sin aplicar.
+- Calculator 2.3.6 completa onCreate/onStart/onResume y dibuja.
+  Captura android2-rust-calculator-primera-pantalla.png.
+- Apps: dibujan con ciclo completo 6/7 (Launcher, Music, notPipe,
+  ES, Torch, Calculator), enteras 0/7, Easy Note sin LAUNCHER.
+  Regresión verificada de las 6. Tests 224/225, flaky init.

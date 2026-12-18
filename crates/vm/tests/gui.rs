@@ -212,3 +212,44 @@ fn classic_white_status_bar_and_shade() {
     assert_eq!(shade_hit(160, 300, 320, 1), Some(ShadeHit::Close));
     assert_eq!(shade_hit(160, 84, 320, 0), None);
 }
+
+#[test]
+fn dialog_menu_keyboard_overlays_hit_test() {
+    use android2_vm::gui::{
+        dialog_hit, keyboard_hit, menu_hit, DialogButton, DialogHit, DialogItem, KeyHit,
+        MenuPanel,
+    };
+    let dialog = DialogItem {
+        title: "Titulo".into(),
+        message: "Mensaje de prueba".into(),
+        items: vec![],
+        buttons: vec![
+            DialogButton { label: "Aceptar".into(), which: -1 },
+            DialogButton { label: "Cancelar".into(), which: -2 },
+        ],
+        progress: -1,
+        progress_max: 100,
+        indeterminate: false,
+    };
+    // Bottom-left button area vs outside.
+    assert_eq!(dialog_hit(80, 430, 320, 480, &dialog), DialogHit::Outside);
+    let (dx, dy, dw, dh) = android2_vm::gui::dialog_rect(320, 480, &dialog);
+    assert_eq!(
+        dialog_hit(dx + dw / 4, dy + dh - 20, 320, 480, &dialog),
+        DialogHit::Button(0)
+    );
+    assert_eq!(
+        dialog_hit(dx + dw * 3 / 4, dy + dh - 20, 320, 480, &dialog),
+        DialogHit::Button(1)
+    );
+    let menu = MenuPanel {
+        title: String::new(),
+        items: vec!["Party shuffle".into(), "Shuffle all".into()],
+    };
+    assert_eq!(menu_hit(80, 455, 320, 480, &menu), Some(0));
+    assert_eq!(menu_hit(240, 455, 320, 480, &menu), Some(1));
+    assert_eq!(menu_hit(160, 100, 320, 480, &menu), None);
+    assert_eq!(keyboard_hit(16, 330, 320, 480), Some(KeyHit::Char('1')));
+    assert_eq!(keyboard_hit(304, 430, 320, 480), Some(KeyHit::Backspace));
+    assert_eq!(keyboard_hit(160, 465, 320, 480), Some(KeyHit::Space));
+}

@@ -12,10 +12,10 @@ small{color:#aaa}
 </head>
 <body>
 <h1>Android 2 en Rust — progreso</h1>
-<p><small>Actualizado: 2026-12-17 · Porcentajes medidos, no estimados: cada uno sale de tests o de apps reales probadas. Si no hay medición, pone 0%.</small></p>
+<p><small>Actualizado: 2026-12-18 · Porcentajes medidos, no estimados: cada uno sale de tests o de apps reales probadas. Si no hay medición, pone 0%.</small></p>
 
 <h2>GUI de Android porteada a Rust — primera pantalla real</h2>
-<div class="bar"><div class="fill" style="width:75%">3/4 apps dibujan</div></div>
+<div class="bar"><div class="fill" style="width:86%">6/7 apps dibujan</div></div>
 <p><small>Medido el 2026-12-17 con 4 apps reales. Launcher2 2.3.7 oficial de Google (API 10, desodexado): escritorio con iconos reales de Music/notPipe/ES y etiquetas, favoritos persistentes en SQLite real (launcher.db, proveedor de favoritos con query/insert/update/delete), all-apps con iconos reales de las 3 apps del corpus vía PackageManager. Canvas/Bitmap rasterizan de verdad: drawBitmap/drawDrawable, Bitmap.compress PNG, nine-patch y drawables XML selector/layer-list básicos. notPipe 0.3.0: ciclo completo, texto tecleado «hola» con foco y cursor, Toast con su error de red real. Music 2.3.3: MediaStore local escanea una carpeta declarada (--media-dir) y lista audio real; con 3 WAV de prueba salen 3 filas &lt;unknown&gt; en Artists (sin metadatos, no inventados) y con 30 archivos el scroll desplaza la lista (0→200, máximo 1344). ES File Explorer: ya pasa DrawerLayout y dibuja pantalla parcial (título, Windows/Clipboard), pero sigue bloqueado en onCreate con NullPointerException posterior; no cuenta como ciclo completo. Primera pantalla no es app funcionando.</small></p>
 
 <h2>Barra de notificaciones blanca clásica y cortina</h2>
@@ -27,15 +27,15 @@ small{color:#aaa}
 <p><small>ListView/GridView/ExpandableListView inflan filas con getView/getGroupView real del adaptador, reciclado básico por posición y clic despachado a OnItemClickListener. Scroll de listas implementado por desplazamiento con clamp al contenido (apk-run --scroll y Vm::scroll_at); demostrado en Music con 30 archivos reales de prueba. notPipe sigue sin datos porque su servidor cae.</small></p>
 
 <h2>Abrir APK reales (zip + manifest + resources.arsc + DEX)</h2>
-<div class="bar"><div class="fill" style="width:100%">4/4 probadas</div></div>
+<div class="bar"><div class="fill" style="width:100%">7/7 probadas</div></div>
 <p><small>Abrió 4 APK reales el 2026-12-17: notPipe 0.3.0, ES File Explorer, Music 2.3.3 de Android Market 2 y Launcher2 2.3.7 de la imagen oficial Google API 10. Muestra pequeña: 4 apps, no el corpus completo.</small></p>
 
 <h2>Tests del workspace</h2>
-<div class="bar"><div class="fill" style="width:99%">223/224</div></div>
-<p><small><code>cargo test --workspace --no-fail-fast</code> el 2026-12-17: 223 pasan, 1 falla (<code>executor_restart_service</code> de init, flaky en paralelo; en serie init pasa 26/26), 144 ignorados que necesitan el árbol AOSP.</small></p>
+<div class="bar"><div class="fill" style="width:99%">224/225</div></div>
+<p><small><code>cargo test --workspace --no-fail-fast</code> el 2026-12-17: 224 pasan, 1 falla (<code>executor_restart_service</code> de init, flaky en paralelo; en serie init pasa 26/26), 144 ignorados que necesitan el árbol AOSP.</small></p>
 
 <h2>Apps de Android 2.x funcionando (API 5-10)</h2>
-<div class="bar"><div class="fill" style="width:0%">0/4</div></div>
+<div class="bar"><div class="fill" style="width:0%">0/7</div></div>
 <p><small>Ninguna funciona entera todavía: notPipe sin red ni datos, Music lista MediaStore local pero sin reproducción ni metadatos, ES File Explorer bloqueado en onCreate tras dibujar parcial, Launcher con favoritos e iconos pero sin widgets/fondo y sin abrir apps entre paquetes. Edición de texto básica sí: foco, teclear por host/--type, getText y TextWatcher.</small></p>
 
 <h2>Arranque como sistema gráfico (QEMU)</h2>
@@ -44,5 +44,7 @@ small{color:#aaa}
 <p><small>Texto con la fuente original de Android 2: Droid Sans / Droid Sans Bold (AOSP frameworks/base data/fonts, android-2.3.7_r1, Apache 2.0), rasterizada con ab_glyph al tamaño px que pide cada TextView.</small></p>
 <p><small>Librería añadida en este hito: rusqlite 0.32 (bundled) para SQLite real de favoritos y bases de apps. APK host para teléfono: cancelado por Raúl el 2026-12-17; no se sigue con él.</small></p><h2>Servicios del sistema</h2>
 <p><small>2026-12-17: abrir apps entre paquetes desde el Launcher (Music y notPipe reales, back/home a la pila), bindService/startService con el Service real del paquete (MediaPlaybackService de Music, ESTaskService de ES), broadcasts a receptores registrados, cola Handler retardada real, y getSystemService: WindowManager, PowerManager/WakeLock, AlarmManager, ConnectivityManager, TelephonyManager (sin SIM declarado), LocationManager, SensorManager (vacío), Vibrator (sin motor), ClipboardManager, InputMethodManager, WallpaperManager, SearchManager, AccountManager (sin cuentas), AudioManager. Music reproduce un WAV real de principio a fin (posición real, sin salida audible en la VM). ES sigue parcial con NPE de navegación.</small></p>
+<h2>UI completa y corpus ampliado (2026-12-18)</h2>
+<p><small>ES File Explorer completa onCreate/onStart/onResume sin excepciones y dibuja su barra azul (LayoutParams materializados al inflar como LayoutInflater real, WifiManager declarado sin radio, Looper singleton); su lista de archivos sigue vacía porque el almacenamiento que detecta no devuelve volúmenes. Corpus ampliado desde Android Market 2: Torch 1.6.2 completa el ciclo (Camera/SurfaceView declarados sin hardware de flash), Calculator 2.3.6 completa el ciclo y dibuja su teclado (causa raíz: las colecciones nativas no invocaban el equals() de objetos DEX; arreglado en HashMap/Hashtable, más NumberKeyListener, Editable.Factory, SoundPool y Settings declarados), Easy Note 1.5 sin activity LAUNCHER (es nota-widget). UI nueva dibujada y clicable: AlertDialog/ProgressDialog reales (Builder, botones, items, showDialog), menú de opciones clásico inferior (onCreateOptionsMenu/Menu.add/onOptionsItemSelected, demostrado en Music: Party shuffle/Shuffle all), teclado en pantalla QWERTY al enfocar EditText (demostrado en notPipe), estados pressed/selected/checked visuales y drawers cerrados fuera de pantalla. Music lee metadatos ID3 reales (artista/álbum/título/pista/año) y duración WAV/MP3 en MediaStore. Apps que dibujan primera pantalla con ciclo completo: 6/7 (Launcher, Music, notPipe, ES, Torch, Calculator). Funcionando enteras: 0/7.</small></p>
 </body>
 </html>

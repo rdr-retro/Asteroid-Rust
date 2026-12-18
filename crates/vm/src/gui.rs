@@ -95,6 +95,105 @@ pub struct NotificationItem {
     pub ongoing: bool,
 }
 
+/// One button/item row of a drawn AlertDialog (own Android 2 style
+/// drawing; labels come from the app's Builder calls).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DialogButton { pub label: String, pub which: i32 }
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DialogItem {
+    pub title: String,
+    pub message: String,
+    pub items: Vec<String>,
+    pub buttons: Vec<DialogButton>,
+    /// ProgressDialog: -1 = not a progress dialog, else 0..=max.
+    pub progress: i32,
+    pub progress_max: i32,
+    pub indeterminate: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DialogHit { Button(usize), Item(usize), Outside }
+
+pub const DIALOG_W: i32 = 280;
+pub fn dialog_height(d: &DialogItem) -> i32 {
+    let mut h = 16;
+    if !d.title.is_empty() { h += 34; }
+    if !d.message.is_empty() { h += wrap_text(&d.message, DIALOG_W - 32, 15.0, false).len() as i32 * line_height(15.0) + 10; }
+    h += d.items.len().min(8) as i32 * 44;
+    if d.progress >= 0 || d.indeterminate { h += 34; }
+    if !d.buttons.is_empty() { h += 52; }
+    h.max(90)
+}
+pub fn dialog_rect(width: i32, height: i32, d: &DialogItem) -> (i32,i32,i32,i32) {
+    let h = dialog_height(d);
+    ((width - DIALOG_W) / 2, ((height - h) / 2).max(30), DIALOG_W, h)
+}
+pub fn dialog_hit(x: i32, y: i32, width: i32, height: i32, d: &DialogItem) -> DialogHit {
+    let (dx, dy, dw, dh) = dialog_rect(width, height, d);
+    if x < dx || y < dy || x >= dx + dw || y >= dy + dh { return DialogHit::Outside; }
+    // Items area
+    let mut cy = dy + 16;
+    if !d.title.is_empty() { cy += 34; }
+    if !d.message.is_empty() { cy += wrap_text(&d.message, DIALOG_W - 32, 15.0, false).len() as i32 * line_height(15.0) + 10; }
+    if !d.items.is_empty() && y >= cy && y < cy + d.items.len().min(8) as i32 * 44 {
+        return DialogHit::Item(((y - cy) / 44) as usize);
+    }
+    if !d.buttons.is_empty() && y >= dy + dh - 52 {
+        let bw = dw / d.buttons.len() as i32;
+        let idx = ((x - dx) / bw.max(1)) as usize;
+        return DialogHit::Button(idx.min(d.buttons.len() - 1));
+    }
+    DialogHit::Outside
+}
+
+/// Options/context menu panel (classic Android 2 bottom panel).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MenuPanel { pub title: String, pub items: Vec<String> }
+pub const MENU_ROW_H: i32 = 52;
+pub fn menu_height(m: &MenuPanel) -> i32 {
+    let rows = (m.items.len() as i32).clamp(1, 6);
+    let cols = if m.items.len() > 3 { 3 } else { m.items.len().max(1) as i32 };
+    let grid_rows = (m.items.len() as i32 + cols - 1) / cols;
+    let _ = rows;
+    grid_rows.max(1) * MENU_ROW_H + if m.title.is_empty() { 0 } else { 30 }
+}
+pub fn menu_hit(x: i32, y: i32, width: i32, height: i32, m: &MenuPanel) -> Option<usize> {
+    let mh = menu_height(m);
+    let top = height - mh;
+    if y < top { return None; }
+    let mut cy = top;
+    if !m.title.is_empty() { cy += 30; if y < cy { return None; } }
+    let cols = if m.items.len() > 3 { 3 } else { m.items.len().max(1) as i32 };
+    let col = (x * cols / width.max(1)).min(cols - 1);
+    let row = (y - cy) / MENU_ROW_H;
+    let idx = (row * cols + col) as usize;
+    if idx < m.items.len() { Some(idx) } else { None }
+}
+
+/// On-screen keyboard (basic QWERTY, Android 2 style dark keys).
+pub const KEYBOARD_H: i32 = 168;
+pub const KEY_ROWS: [&str; 4] = ["1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"];
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum KeyHit { Char(char), Backspace, Enter, Space, Hide }
+pub fn keyboard_hit(x: i32, y: i32, width: i32, height: i32) -> Option<KeyHit> {
+    let top = height - KEYBOARD_H;
+    if y < top { return None; }
+    let row_h = KEYBOARD_H / 5;
+    let row = ((y - top) / row_h).min(4);
+    if row == 4 {
+        // bottom row: hide | space | enter
+        if x < width / 5 { return Some(KeyHit::Hide); }
+        if x > width * 4 / 5 { return Some(KeyHit::Enter); }
+        return Some(KeyHit::Space);
+    }
+    let keys = KEY_ROWS[row as usize];
+    let n = keys.chars().count() as i32 + if row == 3 { 1 } else { 0 };
+    let idx = (x * n / width.max(1)).min(n - 1);
+    if row == 3 && idx == n - 1 { return Some(KeyHit::Backspace); }
+    keys.chars().nth(idx as usize).map(KeyHit::Char)
+}
+
 /// Classic Android 2 status bar height (25dp at density 1).
 pub const STATUS_BAR_H: i32 = 25;
 pub const SHADE_HEADER_H: i32 = 30;
@@ -190,6 +289,9 @@ pub struct ViewNode {
     pub child_position: i32,
     /// EditText focus (cursor drawn, host typing goes here).
     pub focused: bool,
+    pub pressed: bool,
+    pub selected: bool,
+    pub checked: bool,
     /// GridView columns (0 = auto, we use 2).
     pub num_columns: i32,
     /// RelativeLayout rules: (rule name, anchor id or bool as 0/1).
@@ -221,7 +323,7 @@ impl ViewNode {
             text_size_sp: 14.0,
             text_color: None,
             bold: false,
-            orientation_vertical: true,
+            orientation_vertical: false, // LinearLayout default is horizontal
             layout_width: WRAP_CONTENT,
             layout_height: WRAP_CONTENT,
             weight: 0.0,
@@ -245,6 +347,9 @@ impl ViewNode {
             group_position: -1,
             child_position: -1,
             focused: false,
+            pressed: false,
+            selected: false,
+            checked: false,
             num_columns: 0,
             relative_rules: Vec::new(),
             tag: String::new(),
@@ -753,6 +858,12 @@ fn measure(node: &ViewNode, avail_w: i32, avail_h: i32) -> (i32, i32) {
                 (tw + pad_w, th + pad_h)
             }
         }
+        _ if node.children.is_empty() && (!node.text.is_empty() || !node.hint.is_empty()) => {
+            // Custom TextView/Button subclasses (ColorButton etc.)
+            let text = if node.text.is_empty() { &node.hint } else { &node.text };
+            let tw = measure_text(text, node.text_size_sp, node.bold);
+            (tw + pad_w + 16, (line_height(node.text_size_sp) + pad_h).max(40))
+        }
         _ => match (&node.src_image, &node.background_image) {
             (Some(img), _) | (_, Some(img)) => {
                 (img.width as i32 + pad_w, img.height as i32 + pad_h)
@@ -1195,6 +1306,10 @@ fn draw_node(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i32)) 
         return;
     }
     let name = node.simple_name();
+    // Pressed/selected state highlight (Android 2 orange), under bg image.
+    if node.pressed || node.selected {
+        fb.fill_rect(x, y, w, h, if node.pressed { 0xffff_8800 } else { 0xccff_8800 });
+    }
     // Background.
     if let Some(bg) = node.background {
         fb.fill_rect(x, y, w, h, bg);
@@ -1223,6 +1338,14 @@ fn draw_node(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i32)) 
                 // Compound drawable on top (home-screen icon + label).
                 let icon_h = (h - 22).max(24).min(64);
                 draw_image(fb, inner_clip, img, x, y + 2, w, icon_h, false);
+            }
+            if name == "CheckBox" || name == "RadioButton" || name == "ToggleButton" {
+                let bx = x + 6; let by = y + (h - 18) / 2;
+                fb.fill_rect(bx, by, 18, 18, 0xffff_ffff);
+                border(fb, bx, by, 18, 18, 0xff33_3333);
+                if node.checked {
+                    fb.fill_rect(bx + 4, by + 4, 10, 10, 0xffff_8800);
+                }
             }
             let showing_hint = node.text.is_empty() && !node.hint.is_empty();
             let text = if showing_hint { &node.hint } else { &node.text };
@@ -1304,9 +1427,30 @@ fn draw_node(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i32)) 
             // Empty adapter: background only, plus top divider.
             fb.fill_rect(x, y, w, 1, COLOR_DIVIDER);
         }
+        _ if node.children.is_empty() && !node.text.is_empty() => {
+            // Custom TextView/Button subclass (ColorButton etc.).
+            if node.background.is_none() && node.background_image.is_none() {
+                fb.fill_rect(x, y, w, h, COLOR_BUTTON_BG);
+                border(fb, x, y, w, h, COLOR_BUTTON_BORDER);
+            }
+            let color = node.text_color.unwrap_or(COLOR_TEXT);
+            let tw = measure_text(&node.text, node.text_size_sp, node.bold);
+            let tx = x + ((w - tw) / 2).max(0);
+            let ty = y + ((h - line_height(node.text_size_sp)) / 2).max(0);
+            draw_text(fb, inner_clip, tx, ty, &node.text, node.text_size_sp, node.bold, color);
+        }
         _ => {}
     }
     for child in &node.children {
+        // DrawerLayout closed drawers are off-canvas: children with
+        // horizontal layout_gravity (left/right) are not drawn
+        // until opened (no open state modelled yet, declared).
+        if name.contains("DrawerLayout") {
+            let g = child.layout_gravity;
+            if g == 3 || g == 5 || g == 0x800003u32 as i32 || g == 0x800005u32 as i32 {
+                continue;
+            }
+        }
         draw_node(fb, child, inner_clip);
     }
     if name == "ListView" || name == "GridView" {
@@ -1790,3 +1934,137 @@ pub const FRAMEWORK_LAYOUT_SIMPLE_SPINNER_ITEM: u32 = 0x0109_0008;
 /// android.R.id.text1 / text2 inside those layouts.
 pub const FRAMEWORK_ID_TEXT1: i32 = 0x0102_0014;
 pub const FRAMEWORK_ID_TEXT2: i32 = 0x0102_0015;
+
+/// Draw dialog / menu / keyboard overlays over a rendered frame.
+/// Classic Android 2 look, own drawing: dark dialog with orange
+/// title rule, bottom menu panel, dark QWERTY keyboard.
+pub fn draw_overlays(
+    fb: &mut Framebuffer,
+    dialog: Option<&DialogItem>,
+    menu: Option<&MenuPanel>,
+    keyboard: bool,
+) {
+    let width = fb.width as i32;
+    let height = fb.height as i32;
+    if keyboard {
+        let top = height - KEYBOARD_H;
+        fb.fill_rect(0, top, width, KEYBOARD_H, 0xff1c_1c1c);
+        let row_h = KEYBOARD_H / 5;
+        for (r, keys) in KEY_ROWS.iter().enumerate() {
+            let extra = if r == 3 { 1 } else { 0 };
+            let n = keys.chars().count() as i32 + extra;
+            let kw = width / n;
+            for (i, ch) in keys.chars().enumerate() {
+                let x = i as i32 * kw;
+                let y = top + r as i32 * row_h;
+                fb.fill_rect(x + 2, y + 3, kw - 4, row_h - 6, 0xff3a_3a3a);
+                border(fb, x + 2, y + 3, kw - 4, row_h - 6, 0xff11_1111);
+                let s = ch.to_string();
+                let tw = measure_text(&s, 16.0, false);
+                draw_text(fb, (x, y, kw, row_h), x + (kw - tw) / 2, y + 7, &s, 16.0, false, 0xffff_ffff);
+            }
+            if r == 3 {
+                let x = (n - 1) * kw;
+                let y = top + r as i32 * row_h;
+                fb.fill_rect(x + 2, y + 3, kw - 4, row_h - 6, 0xff55_5555);
+                border(fb, x + 2, y + 3, kw - 4, row_h - 6, 0xff11_1111);
+                let tw = measure_text("<x", 14.0, true);
+                draw_text(fb, (x, y, kw, row_h), x + (kw - tw) / 2, y + 8, "<x", 14.0, true, 0xffff_ffff);
+            }
+        }
+        let y = top + 4 * row_h;
+        fb.fill_rect(2, y + 3, width / 5 - 4, row_h - 6, 0xff55_5555);
+        border(fb, 2, y + 3, width / 5 - 4, row_h - 6, 0xff11_1111);
+        draw_text(fb, (0, y, width / 5, row_h), 8, y + 8, "v", 16.0, true, 0xffff_ffff);
+        fb.fill_rect(width / 5 + 2, y + 3, width * 3 / 5 - 4, row_h - 6, 0xff3a_3a3a);
+        border(fb, width / 5 + 2, y + 3, width * 3 / 5 - 4, row_h - 6, 0xff11_1111);
+        fb.fill_rect(width * 4 / 5 + 2, y + 3, width / 5 - 4, row_h - 6, 0xff55_5555);
+        border(fb, width * 4 / 5 + 2, y + 3, width / 5 - 4, row_h - 6, 0xff11_1111);
+        let tw = measure_text("Enter", 13.0, true);
+        draw_text(fb, (width * 4 / 5, y, width / 5, row_h), width * 4 / 5 + (width / 5 - tw) / 2, y + 8, "Enter", 13.0, true, 0xffff_ffff);
+    }
+    if let Some(m) = menu {
+        let mh = menu_height(m);
+        let top = height - mh;
+        fb.fill_rect(0, 0, width, top, 0x6600_0000);
+        fb.fill_rect(0, top, width, mh, 0xff2b_2b2b);
+        fb.fill_rect(0, top, width, 2, 0xffff_8800);
+        let mut cy = top;
+        if !m.title.is_empty() {
+            let t = truncate_text(&m.title, width - 20, 15.0, true);
+            draw_text(fb, (0, cy, width, 30), 10, cy + 6, &t, 15.0, true, 0xffff_ffff);
+            cy += 30;
+        }
+        let cols = if m.items.len() > 3 { 3 } else { m.items.len().max(1) as i32 };
+        let cw = width / cols;
+        for (i, item) in m.items.iter().enumerate() {
+            let x = (i as i32 % cols) * cw;
+            let y = cy + (i as i32 / cols) * MENU_ROW_H;
+            fb.fill_rect(x + 3, y + 3, cw - 6, MENU_ROW_H - 6, 0xff44_4444);
+            border(fb, x + 3, y + 3, cw - 6, MENU_ROW_H - 6, 0xff66_6666);
+            let lines = wrap_text(item, cw - 12, 13.0, false);
+            let mut ty = y + ((MENU_ROW_H - lines.len() as i32 * line_height(13.0)) / 2).max(2);
+            for line in &lines {
+                let tw = measure_text(line, 13.0, false);
+                draw_text(fb, (x, y, cw, MENU_ROW_H), x + (cw - tw) / 2, ty, line, 13.0, false, 0xffff_ffff);
+                ty += line_height(13.0);
+            }
+        }
+    }
+    if let Some(d) = dialog {
+        fb.fill_rect(0, 0, width, height, 0x9900_0000);
+        let (dx, dy, dw, dh) = dialog_rect(width, height, d);
+        fb.fill_rect(dx, dy, dw, dh, 0xff2e_2e2e);
+        border(fb, dx, dy, dw, dh, 0xff77_7777);
+        let mut cy = dy + 8;
+        if !d.title.is_empty() {
+            let t = truncate_text(&d.title, dw - 24, 17.0, true);
+            draw_text(fb, (dx, cy, dw, 28), dx + 14, cy + 2, &t, 17.0, true, 0xffff_ffff);
+            cy += 30;
+            fb.fill_rect(dx + 10, cy, dw - 20, 2, 0xffff_8800);
+            cy += 10;
+        } else {
+            cy += 8;
+        }
+        if !d.message.is_empty() {
+            for line in wrap_text(&d.message, dw - 32, 15.0, false) {
+                draw_text(fb, (dx, cy, dw, 22), dx + 16, cy, &line, 15.0, false, 0xffdd_dddd);
+                cy += line_height(15.0);
+            }
+            cy += 10;
+        }
+        for item in d.items.iter().take(8) {
+            fb.fill_rect(dx + 6, cy + 2, dw - 12, 40, 0xff3d_3d3d);
+            border(fb, dx + 6, cy + 2, dw - 12, 40, 0xff55_5555);
+            let t = truncate_text(item, dw - 36, 15.0, false);
+            draw_text(fb, (dx, cy, dw, 44), dx + 18, cy + 12, &t, 15.0, false, 0xffff_ffff);
+            cy += 44;
+        }
+        if d.indeterminate || d.progress >= 0 {
+            let bx = dx + 16;
+            let bw = dw - 32;
+            fb.fill_rect(bx, cy + 8, bw, 12, 0xff55_5555);
+            if d.indeterminate {
+                fb.fill_rect(bx + bw / 3, cy + 8, bw / 3, 12, 0xffff_8800);
+            } else if d.progress_max > 0 {
+                let fill = bw * d.progress.clamp(0, d.progress_max) / d.progress_max;
+                fb.fill_rect(bx, cy + 8, fill, 12, 0xffff_8800);
+            }
+            cy += 34;
+        }
+        let _ = cy;
+        if !d.buttons.is_empty() {
+            let by = dy + dh - 52;
+            fb.fill_rect(dx, by, dw, 1, 0xff55_5555);
+            let bw = dw / d.buttons.len() as i32;
+            for (i, b) in d.buttons.iter().enumerate() {
+                let x = dx + i as i32 * bw;
+                fb.fill_rect(x + 4, by + 6, bw - 8, 40, 0xff44_4444);
+                border(fb, x + 4, by + 6, bw - 8, 40, 0xff77_7777);
+                let t = truncate_text(&b.label, bw - 16, 15.0, true);
+                let tw = measure_text(&t, 15.0, true);
+                draw_text(fb, (x, by, bw, 52), x + (bw - tw) / 2, by + 16, &t, 15.0, true, 0xffff_ffff);
+            }
+        }
+    }
+}

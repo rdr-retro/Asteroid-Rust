@@ -17,13 +17,13 @@ const HEIGHT: usize = 480;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(path) = args.first().cloned() else {
-        eprintln!("uso: apk-run <archivo.apk> [--screenshot out.png] [--window] [--click x,y] [--back] [--home] [--type texto] [--shade] [--install apk] [--media-dir dir] [--data-dir dir] [--scroll x,y,dy]");
+        eprintln!("uso: apk-run <archivo.apk> [--screenshot out.png] [--window] [--click x,y] [--back] [--home] [--type texto] [--shade] [--install apk] [--media-dir dir] [--data-dir dir] [--scroll x,y,dy] [--menu]");
         std::process::exit(2);
     };
     let mut screenshot: Option<String> = None;
     let mut window = false;
     #[derive(Clone)]
-    enum Action { Click(i32, i32), Back, Home, Scroll(i32, i32, i32) }
+    enum Action { Click(i32, i32), Back, Home, Menu, Scroll(i32, i32, i32) }
     let mut actions: Vec<Action> = Vec::new();
     let mut type_text: Option<String> = None;
     let mut shade = false;
@@ -60,6 +60,7 @@ fn main() {
                 i += 2;
             }
             "--back" => { actions.push(Action::Back); i += 1; }
+            "--menu" => { actions.push(Action::Menu); i += 1; }
             "--home" => { actions.push(Action::Home); i += 1; }
             "--shade" => {
                 shade = true;
@@ -346,6 +347,10 @@ fn main() {
             Action::Back => match vm.press_back() {
                 Ok(what) => println!("back: {what}"),
                 Err(e) => println!("back bloqueado: {}", describe(&vm, &e)),
+            },
+            Action::Menu => match vm.open_options_menu() {
+                Ok(what) => println!("menu: {what}"),
+                Err(e) => println!("menu bloqueado: {}", describe(&vm, &e)),
             },
             Action::Home => match vm.press_home() {
                 Ok(what) => println!("home: {what}"),

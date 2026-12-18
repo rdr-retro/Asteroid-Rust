@@ -11069,6 +11069,7 @@ impl Vm {
                 self.exec_method(&method, "()V", &[obj], pc)?;
                 Ok(Outcome::ReturnObject(obj))
             }
+            "desiredAssertionStatus" => Ok(Outcome::ReturnInt(0)),
             "isPrimitive" => Ok(Outcome::ReturnInt(
                 (desc.len() == 1 && "ZBSIJCDF".contains(&desc)) as i32,
             )),
@@ -13351,6 +13352,22 @@ impl Vm {
                     });
                 }
                 elems.remove(index as usize);
+                Ok(Outcome::ReturnVoid)
+            }
+            "setSize" => {
+                let n = args.get(1).copied().unwrap_or(0) as i32;
+                if n < 0 { return Err(VmError::ArrayIndexOutOfBounds { index: n, len: 0, pc }); }
+                let elems = self.al_elems_mut(receiver, pc)?;
+                elems.resize(n as usize, 0);
+                Ok(Outcome::ReturnVoid)
+            }
+            "copyInto" => {
+                let target = args.get(1).copied().unwrap_or(0);
+                if target == 0 { return Err(VmError::NullPointer { pc }); }
+                let elems: Vec<u32> = self.al_elems_mut(receiver, pc)?.clone();
+                for (i, v) in elems.iter().enumerate() {
+                    let _ = self.array_set_at(target, i, *v as u64);
+                }
                 Ok(Outcome::ReturnVoid)
             }
             "removeAllElements" => {
@@ -15706,6 +15723,34 @@ impl Vm {
         }
     }
 
+    /// key_equals plus the app's own equals() for ordinary DEX
+    /// objects (arity Symbol keys in Calculator depend on it).
+    fn key_equals_mut(&mut self, a: u32, b: u32, pc: usize) -> bool {
+        if self.key_equals(a, b) {
+            return true;
+        }
+        if a == 0 || b == 0 {
+            return false;
+        }
+        let ordinary = matches!(self.object(a).map(|o| &o.kind), Some(ObjectKind::Ordinary))
+            || matches!(self.object(b).map(|o| &o.kind), Some(ObjectKind::Ordinary));
+        if !ordinary {
+            return false;
+        }
+        // HashMap semantics: lookup key's equals(stored) is not
+        // required; stored.equals(lookup) is what Harmony does.
+        self.java_equals_of(a, b, pc) || self.java_equals_of(b, a, pc)
+    }
+
+    fn map_pos(&mut self, snapshot: &[(u32, u32)], key: u32, pc: usize) -> Option<usize> {
+        for (i, (k, _)) in snapshot.iter().enumerate() {
+            if self.key_equals_mut(*k, key, pc) {
+                return Some(i);
+            }
+        }
+        None
+    }
+
     fn hm_entries_mut(
         &mut self,
         receiver: u32,
@@ -17480,7 +17525,7 @@ impl Vm {
         }
         let linked = self.is_instance(receiver, "Ljava/util/LinkedHashMap;");
         let snapshot: Vec<(u32, u32)> = self.hm_entries_mut(receiver, pc)?.clone();
-        let pos = snapshot.iter().position(|(k, _)| self.key_equals(*k, key));
+        let pos = self.map_pos(&snapshot, key, pc);
         match pos {
             Some(i) => {
                 let make_tail = linked && self.lhm_access_order(receiver);
@@ -17511,7 +17556,7 @@ impl Vm {
             return Err(VmError::NullPointer { pc });
         }
         let snapshot: Vec<(u32, u32)> = self.hm_entries_mut(receiver, pc)?.clone();
-        let pos = snapshot.iter().position(|(k, _)| self.key_equals(*k, key));
+        let pos = self.map_pos(&snapshot, key, pc);
         match pos {
             Some(i) => {
                 let value = snapshot[i].1;
@@ -17539,7 +17584,7 @@ impl Vm {
             return Err(VmError::NullPointer { pc });
         }
         let snapshot: Vec<(u32, u32)> = self.hm_entries_mut(receiver, pc)?.clone();
-        let found = snapshot.iter().any(|(k, _)| self.key_equals(*k, key));
+        let found = self.map_pos(&snapshot, key, pc).is_some();
         Ok(Outcome::ReturnInt(found as i32))
     }
 
@@ -17550,7 +17595,7 @@ impl Vm {
             return Err(VmError::NullPointer { pc });
         }
         let snapshot: Vec<(u32, u32)> = self.hm_entries_mut(receiver, pc)?.clone();
-        let pos = snapshot.iter().position(|(k, _)| self.key_equals(*k, key));
+        let pos = self.map_pos(&snapshot, key, pc);
         match pos {
             Some(i) => {
                 let (_, v) = self.hm_entries_mut(receiver, pc)?.remove(i);

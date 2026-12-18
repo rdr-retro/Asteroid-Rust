@@ -218,6 +218,11 @@ impl Vm {
                     nm("getWindowManager", "()Landroid/view/WindowManager;"),
                     nm("getMenuInflater", "()Landroid/view/MenuInflater;"),
                     nm("onCreateOptionsMenu", "(Landroid/view/Menu;)Z"),
+                    nm("openOptionsMenu", "()V"),
+                    nm("closeOptionsMenu", "()V"),
+                    nm("onPrepareOptionsMenu", "(Landroid/view/Menu;)Z"),
+                    nm("registerForContextMenu", "(Landroid/view/View;)V"),
+                    nm("openContextMenu", "(Landroid/view/View;)V"),
                     nm("onOptionsItemSelected", "(Landroid/view/MenuItem;)Z"),
                     nm("onBackPressed", "()V"),
                     nm("onKeyDown", "(ILandroid/view/KeyEvent;)Z"),
@@ -1396,6 +1401,15 @@ impl Vm {
             nm("setText", "(I)V"),
             nm("setText", "(Ljava/lang/CharSequence;Landroid/widget/TextView$BufferType;)V"),
             nm("getHint", "()Ljava/lang/CharSequence;"),
+            nm("getPaint", "()Landroid/text/TextPaint;"),
+            nm("setEditableFactory", "(Landroid/text/Editable$Factory;)V"),
+            nm("setSpannableFactory", "(Landroid/text/Spannable$Factory;)V"),
+            nm("setKeyListener", "(Landroid/text/method/KeyListener;)V"),
+            nm("getKeyListener", "()Landroid/text/method/KeyListener;"),
+            nm("setMovementMethod", "(Landroid/text/method/MovementMethod;)V"),
+            nm("getMovementMethod", "()Landroid/text/method/MovementMethod;"),
+            nm("setTransformationMethod", "(Landroid/text/method/TransformationMethod;)V"),
+            nm("getTransformationMethod", "()Landroid/text/method/TransformationMethod;"),
             nm("setHint", "(Ljava/lang/CharSequence;)V"),
             nm("setHint", "(I)V"),
             nm("setTextColor", "(I)V"),
@@ -1698,6 +1712,220 @@ impl Vm {
                 ],
             ),
         );
+        // Menu / MenuItem / MenuInflater: real item collection for
+        // the drawn options-menu panel.
+        if let Some(m) = self.classes.get_mut("Landroid/view/Menu;") {
+            m.methods.extend([
+                nm("add", "(IIILjava/lang/CharSequence;)Landroid/view/MenuItem;"),
+                nm("add", "(Ljava/lang/CharSequence;)Landroid/view/MenuItem;"),
+                nm("add", "(IIII)Landroid/view/MenuItem;"),
+                nm("size", "()I"),
+                nm("getItem", "(I)Landroid/view/MenuItem;"),
+                nm("clear", "()V"),
+                nm("removeItem", "(I)V"),
+                nm("findItem", "(I)Landroid/view/MenuItem;"),
+                nm("setGroupVisible", "(IZ)V"),
+                nm("setGroupEnabled", "(IZ)V"),
+                nm("hasVisibleItems", "()Z"),
+                nm("close", "()V"),
+            ]);
+        }
+        if let Some(m) = self.classes.get_mut("Landroid/view/MenuItem;") {
+            m.instance_fields.push(field("mItemId", "I"));
+            m.instance_fields.push(field("mTitle", "Ljava/lang/CharSequence;"));
+            m.methods.extend([
+                nm("getItemId", "()I"),
+                nm("getTitle", "()Ljava/lang/CharSequence;"),
+                nm("setTitle", "(Ljava/lang/CharSequence;)Landroid/view/MenuItem;"),
+                nm("setTitle", "(I)Landroid/view/MenuItem;"),
+                nm("setIcon", "(I)Landroid/view/MenuItem;"),
+                nm("setEnabled", "(Z)Landroid/view/MenuItem;"),
+                nm("isEnabled", "()Z"),
+                nm("setVisible", "(Z)Landroid/view/MenuItem;"),
+                nm("isVisible", "()Z"),
+                nm("setCheckable", "(Z)Landroid/view/MenuItem;"),
+                nm("setChecked", "(Z)Landroid/view/MenuItem;"),
+                nm("isChecked", "()Z"),
+                nm("setOnMenuItemClickListener", "(Landroid/view/MenuItem$OnMenuItemClickListener;)Landroid/view/MenuItem;"),
+                nm("getMenuInfo", "()Landroid/view/ContextMenu$ContextMenuInfo;"),
+            ]);
+        }
+        if let Some(m) = self.classes.get_mut("Landroid/view/MenuInflater;") {
+            m.methods.extend([nm("inflate", "(ILandroid/view/Menu;)V")]);
+        }
+        self.classes.entry("Landroid/view/MenuItem$OnMenuItemClickListener;".into())
+            .or_insert_with(|| cls("Landroid/view/MenuItem$OnMenuItemClickListener;", Some("Ljava/lang/Object;"), vec![], vec![nm("onMenuItemClick", "(Landroid/view/MenuItem;)Z")]));
+        // ProgressDialog.show statics + Dialog extra methods.
+        if let Some(d) = self.classes.get_mut("Landroid/app/ProgressDialog;") {
+            d.methods.extend([
+                sm("show", "(Landroid/content/Context;Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/app/ProgressDialog;"),
+                sm("show", "(Landroid/content/Context;Ljava/lang/CharSequence;Ljava/lang/CharSequence;ZZ)Landroid/app/ProgressDialog;"),
+            ]);
+        }
+        // java.util.concurrent locks: single-threaded cooperative
+        // model, lock/unlock are real no-ops with hold count field.
+        for desc in ["Ljava/util/concurrent/locks/ReentrantLock;", "Ljava/util/concurrent/locks/ReentrantReadWriteLock;",
+                     "Ljava/util/concurrent/Semaphore;"] {
+            self.classes.entry(desc.into()).or_insert_with(|| cls(desc, Some("Ljava/lang/Object;"),
+                vec![field("mHoldCount", "I")],
+                vec![nm("<init>", "()V"), nm("<init>", "(Z)V"), nm("<init>", "(I)V"), nm("<init>", "(IZ)V"),
+                     nm("lock", "()V"), nm("unlock", "()V"), nm("tryLock", "()Z"), nm("lockInterruptibly", "()V"),
+                     nm("isLocked", "()Z"), nm("getHoldCount", "()I"), nm("isHeldByCurrentThread", "()Z"),
+                     nm("newCondition", "()Ljava/util/concurrent/locks/Condition;"),
+                     nm("readLock", "()Ljava/util/concurrent/locks/ReentrantReadWriteLock$ReadLock;"),
+                     nm("writeLock", "()Ljava/util/concurrent/locks/ReentrantReadWriteLock$WriteLock;"),
+                     nm("acquire", "()V"), nm("release", "()V"), nm("availablePermits", "()I")]));
+        }
+        for desc in ["Ljava/util/concurrent/locks/Condition;", "Ljava/util/concurrent/locks/Lock;",
+                     "Ljava/util/concurrent/locks/ReentrantReadWriteLock$ReadLock;",
+                     "Ljava/util/concurrent/locks/ReentrantReadWriteLock$WriteLock;"] {
+            self.classes.entry(desc.into()).or_insert_with(|| cls(desc, Some("Ljava/lang/Object;"), vec![],
+                vec![nm("<init>", "()V"), nm("lock", "()V"), nm("unlock", "()V"), nm("tryLock", "()Z"),
+                     nm("await", "()V"), nm("signal", "()V"), nm("signalAll", "()V"),
+                     nm("newCondition", "()Ljava/util/concurrent/locks/Condition;")]));
+        }
+        // SurfaceView/SurfaceHolder: declared no-camera surface;
+        // callbacks registered, lockCanvas gives a real Bitmap canvas.
+        if let Some(sv) = self.classes.get_mut("Landroid/view/SurfaceView;") {
+            sv.methods.extend([
+                nm("getHolder", "()Landroid/view/SurfaceHolder;"),
+                nm("setZOrderOnTop", "(Z)V"), nm("setZOrderMediaOverlay", "(Z)V"),
+            ]);
+        }
+        if let Some(sh) = self.classes.get_mut("Landroid/view/SurfaceHolder;") {
+            sh.methods.extend([
+                nm("addCallback", "(Landroid/view/SurfaceHolder$Callback;)V"),
+                nm("removeCallback", "(Landroid/view/SurfaceHolder$Callback;)V"),
+                nm("setType", "(I)V"), nm("setFixedSize", "(II)V"), nm("setSizeFromLayout", "()V"),
+                nm("lockCanvas", "()Landroid/graphics/Canvas;"),
+                nm("lockCanvas", "(Landroid/graphics/Rect;)Landroid/graphics/Canvas;"),
+                nm("unlockCanvasAndPost", "(Landroid/graphics/Canvas;)V"),
+                nm("getSurfaceFrame", "()Landroid/graphics/Rect;"),
+                nm("getSurface", "()Landroid/view/Surface;"),
+                nm("isCreating", "()Z"),
+            ]);
+        }
+        self.classes.entry("Landroid/view/Surface;".into()).or_insert_with(|| cls(
+            "Landroid/view/Surface;", Some("Ljava/lang/Object;"), vec![],
+            vec![nm("<init>", "()V"), nm("isValid", "()Z"), nm("release", "()V")],
+        ));
+        for desc in ["Landroid/view/SurfaceHolder$Callback;", "Landroid/view/SurfaceHolder$Callback2;"] {
+            self.classes.entry(desc.into()).or_insert_with(|| cls(desc, Some("Ljava/lang/Object;"), vec![],
+                vec![nm("surfaceCreated", "(Landroid/view/SurfaceHolder;)V"),
+                     nm("surfaceChanged", "(Landroid/view/SurfaceHolder;III)V"),
+                     nm("surfaceDestroyed", "(Landroid/view/SurfaceHolder;)V"),
+                     nm("surfaceRedrawNeeded", "(Landroid/view/SurfaceHolder;)V")]));
+        }
+        // Camera: declared no flash hardware; open() returns an
+        // instance whose preview/flash calls are logged no-ops.
+        self.classes.entry("Landroid/hardware/Camera;".into()).or_insert_with(|| cls(
+            "Landroid/hardware/Camera;", Some("Ljava/lang/Object;"), vec![],
+            vec![nm("<init>", "()V"),
+                 sm("open", "()Landroid/hardware/Camera;"),
+                 sm("open", "(I)Landroid/hardware/Camera;"),
+                 sm("getNumberOfCameras", "()I"),
+                 nm("getParameters", "()Landroid/hardware/Camera$Parameters;"),
+                 nm("setParameters", "(Landroid/hardware/Camera$Parameters;)V"),
+                 nm("setPreviewDisplay", "(Landroid/view/SurfaceHolder;)V"),
+                 nm("setPreviewTexture", "(Landroid/graphics/SurfaceTexture;)V"),
+                 nm("startPreview", "()V"), nm("stopPreview", "()V"),
+                 nm("release", "()V"), nm("reconnect", "()V"), nm("unlock", "()V"), nm("lock", "()V"),
+                 nm("takePicture", "(Landroid/hardware/Camera$ShutterCallback;Landroid/hardware/Camera$PictureCallback;Landroid/hardware/Camera$PictureCallback;)V"),
+                 nm("autoFocus", "(Landroid/hardware/Camera$AutoFocusCallback;)V"),
+                 nm("setDisplayOrientation", "(I)V")],
+        ));
+        self.classes.entry("Landroid/hardware/Camera$Parameters;".into()).or_insert_with(|| cls(
+            "Landroid/hardware/Camera$Parameters;", Some("Ljava/lang/Object;"),
+            vec![field("mFlashMode", "Ljava/lang/String;")],
+            vec![nm("<init>", "()V"),
+                 nm("getFlashMode", "()Ljava/lang/String;"),
+                 nm("setFlashMode", "(Ljava/lang/String;)V"),
+                 nm("getSupportedFlashModes", "()Ljava/util/List;"),
+                 nm("getPreviewSize", "()Landroid/hardware/Camera$Size;"),
+                 nm("setPreviewSize", "(II)V"),
+                 nm("flatten", "()Ljava/lang/String;"),
+                 nm("unflatten", "(Ljava/lang/String;)V")],
+        ));
+        self.classes.entry("Landroid/hardware/Camera$Size;".into()).or_insert_with(|| cls(
+            "Landroid/hardware/Camera$Size;", Some("Ljava/lang/Object;"),
+            vec![field("width", "I"), field("height", "I")],
+            vec![nm("<init>", "(II)V")],
+        ));
+        for desc in ["Landroid/hardware/Camera$ShutterCallback;", "Landroid/hardware/Camera$PictureCallback;",
+                     "Landroid/hardware/Camera$AutoFocusCallback;", "Landroid/hardware/Camera$PreviewCallback;"] {
+            self.classes.entry(desc.into()).or_insert_with(|| cls(desc, Some("Ljava/lang/Object;"), vec![],
+                vec![nm("onShutter", "()V"), nm("onPictureTaken", "([BLandroid/hardware/Camera;)V"),
+                     nm("onAutoFocus", "(ZLandroid/hardware/Camera;)V"),
+                     nm("onPreviewFrame", "([BLandroid/hardware/Camera;)V")]));
+        }
+        // GestureDetector: registered listener, host clicks are
+        // dispatched as onSingleTapUp via View touch handling.
+        self.classes.entry("Landroid/view/GestureDetector;".into()).or_insert_with(|| cls(
+            "Landroid/view/GestureDetector;", Some("Ljava/lang/Object;"),
+            vec![field("mListener", "Landroid/view/GestureDetector$OnGestureListener;")],
+            vec![nm("<init>", "(Landroid/content/Context;Landroid/view/GestureDetector$OnGestureListener;)V"),
+                 nm("<init>", "(Landroid/view/GestureDetector$OnGestureListener;)V"),
+                 nm("<init>", "(Landroid/content/Context;Landroid/view/GestureDetector$OnGestureListener;Landroid/os/Handler;)V"),
+                 nm("onTouchEvent", "(Landroid/view/MotionEvent;)Z"),
+                 nm("setOnDoubleTapListener", "(Landroid/view/GestureDetector$OnDoubleTapListener;)V"),
+                 nm("setIsLongpressEnabled", "(Z)V"), nm("isLongpressEnabled", "()Z")],
+        ));
+        for desc in ["Landroid/view/GestureDetector$OnGestureListener;",
+                     "Landroid/view/GestureDetector$OnDoubleTapListener;",
+                     "Landroid/view/GestureDetector$SimpleOnGestureListener;",
+                     "Landroid/view/ScaleGestureDetector;",
+                     "Landroid/view/ScaleGestureDetector$OnScaleGestureListener;",
+                     "Landroid/view/ScaleGestureDetector$SimpleOnScaleGestureListener;"] {
+            self.classes.entry(desc.into()).or_insert_with(|| cls(desc, Some("Ljava/lang/Object;"), vec![],
+                vec![nm("<init>", "()V"),
+                     nm("<init>", "(Landroid/content/Context;Landroid/view/ScaleGestureDetector$OnScaleGestureListener;)V"),
+                     nm("onDown", "(Landroid/view/MotionEvent;)Z"),
+                     nm("onShowPress", "(Landroid/view/MotionEvent;)V"),
+                     nm("onSingleTapUp", "(Landroid/view/MotionEvent;)Z"),
+                     nm("onScroll", "(Landroid/view/MotionEvent;Landroid/view/MotionEvent;FF)Z"),
+                     nm("onLongPress", "(Landroid/view/MotionEvent;)V"),
+                     nm("onFling", "(Landroid/view/MotionEvent;Landroid/view/MotionEvent;FF)Z"),
+                     nm("onSingleTapConfirmed", "(Landroid/view/MotionEvent;)Z"),
+                     nm("onDoubleTap", "(Landroid/view/MotionEvent;)Z"),
+                     nm("onDoubleTapEvent", "(Landroid/view/MotionEvent;)Z"),
+                     nm("onTouchEvent", "(Landroid/view/MotionEvent;)Z"),
+                     nm("onScale", "(Landroid/view/ScaleGestureDetector;)Z"),
+                     nm("onScaleBegin", "(Landroid/view/ScaleGestureDetector;)Z"),
+                     nm("onScaleEnd", "(Landroid/view/ScaleGestureDetector;)V"),
+                     nm("getScaleFactor", "()F"), nm("getFocusX", "()F"), nm("getFocusY", "()F")]));
+        }
+        // WifiManager/WifiInfo: declared no-radio state (host has
+        // no wifi hardware behind the port; SSID null, IP 0).
+        self.classes.entry("Landroid/net/wifi/WifiInfo;".into()).or_insert_with(|| cls(
+            "Landroid/net/wifi/WifiInfo;", Some("Ljava/lang/Object;"), vec![],
+            vec![nm("<init>", "()V"), nm("getSSID", "()Ljava/lang/String;"), nm("getBSSID", "()Ljava/lang/String;"),
+                 nm("getIpAddress", "()I"), nm("getMacAddress", "()Ljava/lang/String;"), nm("getNetworkId", "()I"),
+                 nm("getRssi", "()I"), nm("getLinkSpeed", "()I"), nm("getHiddenSSID", "()Z"),
+                 nm("getSupplicantState", "()Landroid/net/wifi/SupplicantState;")],
+        ));
+        self.classes.entry("Landroid/net/wifi/SupplicantState;".into()).or_insert_with(|| cls(
+            "Landroid/net/wifi/SupplicantState;", Some("Ljava/lang/Enum;"), vec![], vec![nm("<init>", "()V")],
+        ));
+        if let Some(w) = self.classes.get_mut("Landroid/net/wifi/WifiManager;") {
+            w.methods.extend([
+                nm("getConnectionInfo", "()Landroid/net/wifi/WifiInfo;"),
+                nm("isWifiEnabled", "()Z"),
+                nm("getWifiState", "()I"),
+                nm("setWifiEnabled", "(Z)Z"),
+                nm("getDhcpInfo", "()Landroid/net/DhcpInfo;"),
+                nm("getConfiguredNetworks", "()Ljava/util/List;"),
+                nm("getScanResults", "()Ljava/util/List;"),
+                nm("startScan", "()Z"),
+                nm("reconnect", "()Z"),
+                nm("disconnect", "()Z"),
+                nm("pingSupplicant", "()Z"),
+            ]);
+        }
+        self.classes.entry("Landroid/net/DhcpInfo;".into()).or_insert_with(|| cls(
+            "Landroid/net/DhcpInfo;", Some("Ljava/lang/Object;"),
+            vec![field("ipAddress", "I"), field("gateway", "I"), field("netmask", "I"), field("dns1", "I"), field("dns2", "I"), field("serverAddress", "I"), field("leaseDuration", "I")],
+            vec![nm("<init>", "()V")],
+        ));
         // android.widget.Toast: recorded and drawn as an overlay.
         let mut toast = cls(
             "Landroid/widget/Toast;",
@@ -2529,6 +2757,23 @@ impl Vm {
                     nm("setTypeface", "(Landroid/graphics/Typeface;)Landroid/graphics/Typeface;"),
                     nm("getTypeface", "()Landroid/graphics/Typeface;"),
                     nm("getTextSize", "()F"),
+                    nm("setStrokeWidth", "(F)V"), nm("getStrokeWidth", "()F"),
+                    nm("setStrokeCap", "(Landroid/graphics/Paint$Cap;)V"),
+                    nm("setStrokeJoin", "(Landroid/graphics/Paint$Join;)V"),
+                    nm("setStrokeMiter", "(F)V"),
+                    nm("setShader", "(Landroid/graphics/Shader;)Landroid/graphics/Shader;"),
+                    nm("setXfermode", "(Landroid/graphics/Xfermode;)Landroid/graphics/Xfermode;"),
+                    nm("setPathEffect", "(Landroid/graphics/PathEffect;)Landroid/graphics/PathEffect;"),
+                    nm("setShadowLayer", "(FFFI)V"),
+                    nm("setTextAlign", "(Landroid/graphics/Paint$Align;)V"),
+                    nm("getTextAlign", "()Landroid/graphics/Paint$Align;"),
+                    nm("setSubpixelText", "(Z)V"), nm("setLinearText", "(Z)V"),
+                    nm("setDither", "(Z)V"), nm("setFilterBitmap", "(Z)V"),
+                    nm("reset", "()V"), nm("set", "(Landroid/graphics/Paint;)V"),
+                    nm("getStyle", "()Landroid/graphics/Paint$Style;"),
+                    nm("getFlags", "()I"), nm("setFlags", "(I)V"),
+                    nm("getFontSpacing", "()F"),
+                    nm("getTextBounds", "(Ljava/lang/String;IILandroid/graphics/Rect;)V"),
                 ],
             ),
             ("Landroid/graphics/Paint$Style;", vec![], vec![nm("<init>", "()V")]),
@@ -3811,8 +4056,18 @@ impl Vm {
                         nm("getMax", "()I"),
                         nm("setSecondaryProgress", "(I)V"),
                         nm("setOnSeekBarChangeListener", "(Landroid/widget/SeekBar$OnSeekBarChangeListener;)V"),
+                        nm("getHolder", "()Landroid/view/SurfaceHolder;"),
+                        nm("setZOrderOnTop", "(Z)V"),
                         nm("setRating", "(F)V"),
                         nm("getRating", "()F"),
+                        nm("getCurrentView", "()Landroid/view/View;"),
+                        nm("getNextView", "()Landroid/view/View;"),
+                        nm("getDisplayedChild", "()I"),
+                        nm("setDisplayedChild", "(I)V"),
+                        nm("showNext", "()V"), nm("showPrevious", "()V"),
+                        nm("setFactory", "(Landroid/widget/ViewSwitcher$ViewFactory;)V"),
+                        nm("setInAnimation", "(Landroid/view/animation/Animation;)V"),
+                        nm("setOutAnimation", "(Landroid/view/animation/Animation;)V"),
                     ],
                 )
             });
@@ -4012,12 +4267,110 @@ impl Vm {
         self.classes.entry("Landroid/text/Spanned;".into()).or_insert_with(|| cls("Landroid/text/Spanned;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("charAt", "(I)C")]));
         self.classes.entry("Landroid/text/StaticLayout;".into()).or_insert_with(|| cls("Landroid/text/StaticLayout;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("<init>", "(Ljava/lang/CharSequence;Landroid/text/TextPaint;ILandroid/text/Layout$Alignment;FFZ)V"), nm("getLineCount", "()I"), nm("getLineEnd", "(I)I"), nm("getLineStart", "(I)I"), nm("getLineTop", "(I)I"), nm("getLineBottom", "(I)I"), nm("getLineLeft", "(I)F"), nm("getLineRight", "(I)F"), nm("getHeight", "()I"), nm("getWidth", "()I")]));
         self.classes.entry("Landroid/text/method/TextKeyListener;".into()).or_insert_with(|| cls("Landroid/text/method/TextKeyListener;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("getInstance", "()Landroid/text/method/TextKeyListener;"), nm("onKeyDown", "(Landroid/view/View;Landroid/text/Editable;ILandroid/view/KeyEvent;)Z"), nm("release", "()V")]));
+        for desc in ["Landroid/text/method/KeyListener;",
+                     "Landroid/text/method/NumberKeyListener;",
+                     "Landroid/text/method/DigitsKeyListener;",
+                     "Landroid/text/method/DateKeyListener;",
+                     "Landroid/text/method/TimeKeyListener;",
+                     "Landroid/text/method/DateTimeKeyListener;",
+                     "Landroid/text/method/QwertyKeyListener;",
+                     "Landroid/text/method/MultiTapKeyListener;",
+                     "Landroid/text/method/BaseKeyListener;"] {
+            self.classes.entry(desc.into()).or_insert_with(|| cls(desc, Some("Ljava/lang/Object;"), vec![],
+                vec![nm("<init>", "()V"),
+                     nm("getInstance", "()Landroid/text/method/DigitsKeyListener;"),
+                     nm("getInstance", "(Z)Landroid/text/method/DigitsKeyListener;"),
+                     nm("getInstance", "(ZZ)Landroid/text/method/DigitsKeyListener;"),
+                     nm("getInstance", "(Ljava/lang/String;)Landroid/text/method/DigitsKeyListener;"),
+                     nm("getInputType", "()I"),
+                     nm("getAcceptedChars", "()[C"),
+                     nm("onKeyDown", "(Landroid/view/View;Landroid/text/Editable;ILandroid/view/KeyEvent;)Z"),
+                     nm("onKeyUp", "(Landroid/view/View;Landroid/text/Editable;ILandroid/view/KeyEvent;)Z"),
+                     nm("onKeyOther", "(Landroid/view/View;Landroid/text/Editable;Landroid/view/KeyEvent;)Z"),
+                     nm("clearMetaKeyState", "(Landroid/view/View;Landroid/text/Editable;I)V")]));
+        }
+        for desc in ["Landroid/text/Editable$Factory;",
+                     "Landroid/text/Spannable$Factory;",
+                     "Landroid/text/SpannableString;",
+                     "Landroid/text/SpannableStringBuilder;"] {
+            self.classes.entry(desc.into()).or_insert_with(|| cls(desc, Some("Ljava/lang/Object;"),
+                vec![field("mText", "Ljava/lang/String;")],
+                vec![nm("<init>", "()V"),
+                     nm("<init>", "(Ljava/lang/CharSequence;)V"),
+                     nm("getInstance", "()Landroid/text/Editable$Factory;"),
+                     nm("newEditable", "(Ljava/lang/CharSequence;)Landroid/text/Editable;"),
+                     nm("newSpannable", "(Ljava/lang/CharSequence;)Landroid/text/Spannable;"),
+                     nm("length", "()I"), nm("charAt", "(I)C"),
+                     nm("subSequence", "(II)Ljava/lang/CharSequence;"),
+                     nm("toString", "()Ljava/lang/String;"),
+                     nm("append", "(Ljava/lang/CharSequence;)Landroid/text/SpannableStringBuilder;"),
+                     nm("append", "(C)Landroid/text/SpannableStringBuilder;"),
+                     nm("delete", "(II)Landroid/text/Editable;"),
+                     nm("insert", "(ILjava/lang/CharSequence;)Landroid/text/Editable;"),
+                     nm("replace", "(IILjava/lang/CharSequence;)Landroid/text/Editable;"),
+                     nm("clear", "()V"),
+                     nm("setSpan", "(Ljava/lang/Object;II)V"),
+                     nm("removeSpan", "(Ljava/lang/Object;)V")]));
+        }
+        // SoundPool/AudioTrack: no audible output in the VM
+        // (declared); load/play ids are real bookkeeping.
+        for desc in ["Landroid/media/SoundPool;",
+                     "Landroid/media/SoundPool$OnLoadCompleteListener;",
+                     "Landroid/media/AudioTrack;",
+                     "Landroid/media/ToneGenerator;",
+                     "Landroid/media/MediaRecorder;",
+                     "Landroid/media/Ringtone;",
+                     "Landroid/media/RingtoneManager;"] {
+            self.classes.entry(desc.into()).or_insert_with(|| cls(desc, Some("Ljava/lang/Object;"),
+                vec![field("mNextId", "I")],
+                vec![nm("<init>", "()V"),
+                     nm("<init>", "(III)V"),
+                     nm("<init>", "(IIIIII)V"),
+                     nm("<init>", "(II)V"),
+                     nm("load", "(Landroid/content/Context;II)I"),
+                     nm("load", "(Ljava/lang/String;I)I"),
+                     nm("load", "(Landroid/content/res/AssetFileDescriptor;I)I"),
+                     nm("unload", "(I)Z"),
+                     nm("play", "(IFFIIF)I"),
+                     nm("pause", "(I)V"), nm("resume", "(I)V"), nm("stop", "(I)V"),
+                     nm("autoPause", "()V"), nm("autoResume", "()V"),
+                     nm("release", "()V"),
+                     nm("setOnLoadCompleteListener", "(Landroid/media/SoundPool$OnLoadCompleteListener;)V"),
+                     nm("setVolume", "(IFF)V"), nm("setLoop", "(II)V"),
+                     nm("setPriority", "(II)V"), nm("setRate", "(IF)V"),
+                     nm("write", "([BII)I"), nm("write", "([SII)I"),
+                     nm("getState", "()I"), nm("getPlaybackHeadPosition", "()I"),
+                     nm("startTone", "(I)Z"), nm("startTone", "(II)Z"),
+                     nm("isPlaying", "()Z"),
+                     nm("getRingtone", "(Landroid/content/Context;Landroid/net/Uri;)Landroid/media/Ringtone;"),
+                     nm("getDefaultUri", "(I)Landroid/net/Uri;"),
+                     nm("getActualDefaultRingtoneUri", "(Landroid/content/Context;I)Landroid/net/Uri;")]));
+        }
+        for desc in ["Landroid/provider/Settings;",
+                     "Landroid/provider/Settings$System;",
+                     "Landroid/provider/Settings$Secure;",
+                     "Landroid/provider/Settings$Global;"] {
+            self.classes.entry(desc.into()).or_insert_with(|| cls(desc, Some("Ljava/lang/Object;"), vec![],
+                vec![nm("<init>", "()V"),
+                     nm("getString", "(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;"),
+                     nm("getInt", "(Landroid/content/ContentResolver;Ljava/lang/String;)I"),
+                     nm("getInt", "(Landroid/content/ContentResolver;Ljava/lang/String;I)I"),
+                     nm("getFloat", "(Landroid/content/ContentResolver;Ljava/lang/String;)F"),
+                     nm("getFloat", "(Landroid/content/ContentResolver;Ljava/lang/String;F)F"),
+                     nm("getLong", "(Landroid/content/ContentResolver;Ljava/lang/String;)J"),
+                     nm("getLong", "(Landroid/content/ContentResolver;Ljava/lang/String;J)J"),
+                     nm("putString", "(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;)Z"),
+                     nm("putInt", "(Landroid/content/ContentResolver;Ljava/lang/String;I)Z"),
+                     nm("putFloat", "(Landroid/content/ContentResolver;Ljava/lang/String;F)Z"),
+                     nm("putLong", "(Landroid/content/ContentResolver;Ljava/lang/String;J)Z"),
+                     nm("getUriFor", "(Ljava/lang/String;)Landroid/net/Uri;")]));
+        }
         self.classes.entry("Landroid/text/util/Rfc822Token;".into()).or_insert_with(|| cls("Landroid/text/util/Rfc822Token;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("getAddress", "()Ljava/lang/String;"), nm("setAddress", "(Ljava/lang/String;)V"), nm("toString", "()Ljava/lang/String;")]));
         self.classes.entry("Landroid/text/util/Rfc822Tokenizer;".into()).or_insert_with(|| cls("Landroid/text/util/Rfc822Tokenizer;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("tokenize", "(Ljava/lang/CharSequence;)[Landroid/text/util/Rfc822Token;")]));
         self.classes.entry("Landroid/view/ContextMenu$ContextMenuInfo;".into()).or_insert_with(|| cls("Landroid/view/ContextMenu$ContextMenuInfo;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V")]));
         self.classes.entry("Landroid/view/Display;".into()).or_insert_with(|| cls("Landroid/view/Display;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("getHeight", "()I"), nm("getMetrics", "(Landroid/util/DisplayMetrics;)V"), nm("getWidth", "()I")]));
-        self.classes.entry("Landroid/view/Surface;".into()).or_insert_with(|| cls("Landroid/view/Surface;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V")]));
-        self.classes.entry("Landroid/view/SurfaceHolder;".into()).or_insert_with(|| cls("Landroid/view/SurfaceHolder;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("setFormat", "(I)V")]));
+        self.classes.entry("Landroid/view/Surface;".into()).or_insert_with(|| cls("Landroid/view/Surface;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("isValid", "()Z"), nm("release", "()V")]));
+        self.classes.entry("Landroid/view/SurfaceHolder;".into()).or_insert_with(|| cls("Landroid/view/SurfaceHolder;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("setFormat", "(I)V"), nm("addCallback", "(Landroid/view/SurfaceHolder$Callback;)V"), nm("removeCallback", "(Landroid/view/SurfaceHolder$Callback;)V"), nm("setType", "(I)V"), nm("setFixedSize", "(II)V"), nm("lockCanvas", "()Landroid/graphics/Canvas;"), nm("unlockCanvasAndPost", "(Landroid/graphics/Canvas;)V"), nm("getSurfaceFrame", "()Landroid/graphics/Rect;"), nm("getSurface", "()Landroid/view/Surface;"), nm("isCreating", "()Z")]));
         self.classes.entry("Landroid/view/VelocityTracker;".into()).or_insert_with(|| cls("Landroid/view/VelocityTracker;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("addMovement", "(Landroid/view/MotionEvent;)V"), nm("clear", "()V"), nm("computeCurrentVelocity", "(IF)V"), nm("getXVelocity", "(I)F"), nm("getYVelocity", "()F"), nm("obtain", "()Landroid/view/VelocityTracker;"), nm("recycle", "()V")]));
         self.classes.entry("Landroid/view/View$BaseSavedState;".into()).or_insert_with(|| cls("Landroid/view/View$BaseSavedState;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("<init>", "(Landroid/os/Parcel;)V"), nm("<init>", "(Landroid/os/Parcelable;)V"), nm("writeToParcel", "(Landroid/os/Parcel;I)V")]));
         self.classes.entry("Landroid/view/View$MeasureSpec;".into()).or_insert_with(|| cls("Landroid/view/View$MeasureSpec;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("getMode", "(I)I"), nm("getSize", "(I)I"), nm("makeMeasureSpec", "(II)I")]));
@@ -4541,9 +4894,118 @@ impl Vm {
         Ok(db)
     }
 
-    /// MediaStore scan of the declared media dir: real files, real
-    /// names/sizes; duration/artist/album unknown without a decoder
-    /// (declared "<unknown>", duration 0), never invented.
+    /// Real audio metadata: ID3v2 (TIT2/TPE1/TALB/TRCK/TYER) and
+    /// ID3v1 for MP3, WAV duration from fmt/data chunks, MP3
+    /// duration estimated from the first frame bitrate. Missing
+    /// tags stay "<unknown>"/0, never invented.
+    fn audio_metadata(path: &std::path::Path, ext: &str) -> (String, String, String, i64, i64, i64) {
+        let data = std::fs::read(path).unwrap_or_default();
+        let mut title = String::new();
+        let mut artist = String::new();
+        let mut album = String::new();
+        let mut track: i64 = 0;
+        let mut year: i64 = 0;
+        let mut duration_ms: i64 = 0;
+        let decode = |bytes: &[u8]| -> String {
+            if bytes.is_empty() { return String::new(); }
+            match bytes[0] {
+                1 => { // UTF-16 with BOM
+                    let body = &bytes[1..];
+                    let le = body.len() >= 2 && body[0] == 0xff && body[1] == 0xfe;
+                    let units: Vec<u16> = body[2.min(body.len())..].chunks_exact(2)
+                        .map(|c| if le { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) })
+                        .take_while(|u| *u != 0).collect();
+                    String::from_utf16_lossy(&units).trim().to_string()
+                }
+                2 => {
+                    let units: Vec<u16> = bytes[1..].chunks_exact(2)
+                        .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                        .take_while(|u| *u != 0).collect();
+                    String::from_utf16_lossy(&units).trim().to_string()
+                }
+                _ => String::from_utf8_lossy(&bytes[1..]).trim_matches('\0').trim().to_string(),
+            }
+        };
+        if data.len() > 10 && &data[0..3] == b"ID3" {
+            let major = data[3];
+            let tag_size = ((data[6] as usize & 0x7f) << 21) | ((data[7] as usize & 0x7f) << 14)
+                | ((data[8] as usize & 0x7f) << 7) | (data[9] as usize & 0x7f);
+            let end = (10 + tag_size).min(data.len());
+            let mut pos = 10usize;
+            while pos + 10 <= end {
+                let id = &data[pos..pos + 4];
+                if id[0] == 0 { break; }
+                let size = if major >= 4 {
+                    ((data[pos+4] as usize & 0x7f) << 21) | ((data[pos+5] as usize & 0x7f) << 14)
+                        | ((data[pos+6] as usize & 0x7f) << 7) | (data[pos+7] as usize & 0x7f)
+                } else {
+                    u32::from_be_bytes([data[pos+4], data[pos+5], data[pos+6], data[pos+7]]) as usize
+                };
+                let frame_end = (pos + 10 + size).min(end);
+                if size > 0 && pos + 10 < frame_end {
+                    let text = decode(&data[pos + 10..frame_end]);
+                    match id {
+                        b"TIT2" => title = text,
+                        b"TPE1" | b"TPE2" => if artist.is_empty() { artist = text },
+                        b"TALB" => album = text,
+                        b"TRCK" => track = text.split('/').next().and_then(|t| t.trim().parse().ok()).unwrap_or(0),
+                        b"TYER" | b"TDRC" => year = text.get(0..4).and_then(|t| t.parse().ok()).unwrap_or(0),
+                        _ => {}
+                    }
+                }
+                pos += 10 + size;
+            }
+        }
+        if title.is_empty() && data.len() >= 128 && &data[data.len()-128..data.len()-125] == b"TAG" {
+            let tag = &data[data.len()-128..];
+            let field = |a: usize, b: usize| String::from_utf8_lossy(&tag[a..b]).trim_matches('\0').trim().to_string();
+            title = field(3, 33);
+            artist = field(33, 63);
+            album = field(63, 93);
+            year = field(93, 97).parse().unwrap_or(0);
+            if tag[125] == 0 && tag[126] != 0 { track = tag[126] as i64; }
+        }
+        if ext == "wav" && data.len() > 44 && &data[0..4] == b"RIFF" {
+            let mut pos = 12usize;
+            let (mut byte_rate, mut data_bytes) = (0u64, 0u64);
+            while pos + 8 <= data.len() {
+                let id = &data[pos..pos+4];
+                let size = u32::from_le_bytes([data[pos+4], data[pos+5], data[pos+6], data[pos+7]]) as usize;
+                if id == b"fmt " && pos + 8 + 12 <= data.len() {
+                    byte_rate = u32::from_le_bytes([data[pos+16], data[pos+17], data[pos+18], data[pos+19]]) as u64;
+                }
+                if id == b"data" { data_bytes = size as u64; }
+                pos += 8 + size + (size % 2);
+            }
+            if byte_rate > 0 && data_bytes > 0 {
+                duration_ms = (data_bytes * 1000 / byte_rate) as i64;
+            }
+        }
+        if ext == "mp3" && duration_ms == 0 {
+            // First MPEG audio frame: duration = bytes*8/bitrate.
+            const BITRATES: [i64; 16] = [0,32,40,48,56,64,80,96,112,128,160,192,224,256,320,0];
+            let start = if data.len() > 10 && &data[0..3] == b"ID3" {
+                10 + (((data[6] as usize & 0x7f) << 21) | ((data[7] as usize & 0x7f) << 14)
+                    | ((data[8] as usize & 0x7f) << 7) | (data[9] as usize & 0x7f))
+            } else { 0 };
+            let mut pos = start.min(data.len());
+            while pos + 4 <= data.len() {
+                if data[pos] == 0xff && data[pos+1] & 0xe0 == 0xe0 {
+                    let br_idx = (data[pos+2] >> 4) as usize;
+                    let kbps = BITRATES.get(br_idx).copied().unwrap_or(0);
+                    if kbps > 0 {
+                        duration_ms = ((data.len() - start) as i64 * 8) / kbps;
+                        break;
+                    }
+                }
+                pos += 1;
+            }
+        }
+        (title, artist, album, duration_ms, track, year)
+    }
+
+    /// MediaStore scan of the declared media dir: real files with
+    /// real ID3/WAV metadata where present.
     fn media_rows(&self) -> Vec<Vec<CursorCell>> {
         let Some(dir) = &self.media_dir else { return Vec::new() };
         let mut files = Vec::new();
@@ -4562,19 +5024,23 @@ impl Vm {
         for (i, path) in files.iter().enumerate() {
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
             if !audio.contains(&ext.as_str()) { continue; }
-            let title = path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+            let file_title = path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
             let size = std::fs::metadata(path).map(|m| m.len() as i64).unwrap_or(0);
+            let (tag_title, artist, album, duration, track, year) = Self::audio_metadata(path, &ext);
+            let title = if tag_title.is_empty() { file_title } else { tag_title };
+            let artist = if artist.is_empty() { "<unknown>".to_string() } else { artist };
+            let album = if album.is_empty() { "<unknown>".to_string() } else { album };
             rows.push(vec![
                 CursorCell::Int(i as i64 + 1),
                 CursorCell::Text(title),
-                CursorCell::Text("<unknown>".into()),
-                CursorCell::Text("<unknown>".into()),
-                CursorCell::Int(0),
+                CursorCell::Text(artist),
+                CursorCell::Text(album),
+                CursorCell::Int(duration),
                 CursorCell::Text(path.to_string_lossy().into_owned()),
                 CursorCell::Int(1),
                 CursorCell::Int(1),
-                CursorCell::Int(0),
-                CursorCell::Int(0),
+                CursorCell::Int(track),
+                CursorCell::Int(year),
                 CursorCell::Text(format!("audio/{ext}")),
                 CursorCell::Int(size),
                 CursorCell::Int(1),
@@ -4649,7 +5115,9 @@ impl Vm {
                 }
                 let out: Vec<Vec<CursorCell>> = albums.iter().enumerate().map(|(i, a)| {
                     let n = rows.iter().filter(|r| matches!(r.get(3), Some(CursorCell::Text(x)) if x == a)).count();
-                    vec![CursorCell::Int(i as i64 + 1), CursorCell::Text(a.clone()), CursorCell::Text("<unknown>".into()), CursorCell::Int(1), CursorCell::Int(1), CursorCell::Int(n as i64)]
+                    let artist = rows.iter().find(|r| matches!(r.get(3), Some(CursorCell::Text(x)) if x == a))
+                        .and_then(|r| r.get(2)).cloned().unwrap_or(CursorCell::Text("<unknown>".into()));
+                    vec![CursorCell::Int(i as i64 + 1), CursorCell::Text(a.clone()), artist, CursorCell::Int(1), CursorCell::Int(1), CursorCell::Int(n as i64)]
                 }).collect();
                 self.log_framework(format!("ContentResolver.query({uri}): MediaStore álbumes, {} filas del escaneo real", out.len()));
                 return self.project_cursor(cols, out, projection);
@@ -4735,7 +5203,52 @@ impl Vm {
     /// classes from the dex are allocated but their constructors are
     /// not called yet; unknown classes fall back to android.view.View
     /// for the handle while the node keeps its real class for drawing).
+
+    /// LayoutParams class a parent generates for its children:
+    /// walk the parent superclass chain looking for
+    /// `{class}$LayoutParams;` (DrawerLayout, CellLayout, ...),
+    /// fallback MarginLayoutParams.
+    fn layout_params_class(&self, parent_class: &str) -> String {
+        let mut cur = Some(parent_class.to_string());
+        while let Some(c) = cur {
+            let inner = c.trim_start_matches('L').trim_end_matches(';');
+            let candidate = format!("L{inner}$LayoutParams;");
+            if self.classes.contains_key(&candidate) {
+                return candidate;
+            }
+            cur = self.classes.get(&c).and_then(|i| i.superclass.clone());
+        }
+        "Landroid/view/ViewGroup$MarginLayoutParams;".to_string()
+    }
+
+    /// Create and seed the LayoutParams object LayoutInflater
+    /// would assign: width/height/gravity/weight/margins from the
+    /// parsed XML node, stored on the child under its real class.
+    fn materialize_layout_params(&mut self, parent_class: &str, node: &crate::gui::ViewNode) {
+        if node.handle == 0 { return; }
+        let vclass = self.object_class(node.handle).unwrap_or("Landroid/view/View;").to_string();
+        if self.obj_field(node.handle, &vclass, "mLayoutParams", "Landroid/view/ViewGroup$LayoutParams;") != 0 {
+            return;
+        }
+        let pclass = self.layout_params_class(parent_class);
+        let Ok(params) = self.alloc_object(&pclass) else { return };
+        self.set_obj_field(params, &pclass, "width", "I", node.layout_width as u32);
+        self.set_obj_field(params, &pclass, "height", "I", node.layout_height as u32);
+        if node.layout_gravity >= 0 {
+            self.set_obj_field(params, &pclass, "gravity", "I", node.layout_gravity as u32);
+        }
+        self.set_obj_field(params, &pclass, "weight", "F", node.weight.to_bits());
+        for (key, v) in [("leftMargin", node.margin[0]), ("topMargin", node.margin[1]), ("rightMargin", node.margin[2]), ("bottomMargin", node.margin[3])] {
+            self.set_obj_field(params, &pclass, key, "I", v as u32);
+        }
+        self.set_obj_field(node.handle, &vclass, "mLayoutParams", "Landroid/view/ViewGroup$LayoutParams;", params);
+    }
+
     fn assign_view_handles(&mut self, node: &mut crate::gui::ViewNode, context: u32) {
+        self.assign_view_handles_inner(node, context, true);
+    }
+
+    fn assign_view_handles_inner(&mut self, node: &mut crate::gui::ViewNode, context: u32, is_root: bool) {
         // RelativeLayout subclass? Walk the superclass chain.
         {
             let mut cur = Some(node.class.clone());
@@ -4838,8 +5351,14 @@ impl Vm {
                 }
             }
         }
+        let parent_class = node.class.clone();
+        // Root gets no params: inflate(parent=null) semantics; the
+        // app assigns its own (CellLayout casts depend on it).
+        let _ = is_root;
         for child in &mut node.children {
-            self.assign_view_handles(child, context);
+            self.assign_view_handles_inner(child, context, false);
+            let child_snapshot = child.clone();
+            self.materialize_layout_params(&parent_class, &child_snapshot);
         }
     }
 
@@ -5880,6 +6399,21 @@ impl Vm {
     /// (onBackPressed default finishes), else finish it. At the
     /// root (Launcher) back does nothing, like Android home.
     pub fn press_back(&mut self) -> Result<String, VmError> {
+        if self.active_dialog.is_some() {
+            let d = self.active_dialog.take().unwrap();
+            if d.cancel_listener != 0 {
+                let _ = self.call_instance(d.cancel_listener, "onCancel", "(Landroid/content/DialogInterface;)V", &[d.cancel_listener, d.handle]);
+            }
+            return Ok("atrás: diálogo cerrado".into());
+        }
+        if self.active_menu.is_some() {
+            self.active_menu = None;
+            return Ok("atrás: menú cerrado".into());
+        }
+        if self.keyboard_open {
+            self.keyboard_open = false;
+            return Ok("atrás: teclado oculto".into());
+        }
         let Some(top) = self.activity_stack.last() else {
             return Ok("atrás: sin actividades".into());
         };
@@ -6719,6 +7253,110 @@ impl Vm {
         }
     }
 
+
+    fn dialog_field_str(&self, handle: u32, key: &str) -> String {
+        let class = self.object_class(handle).unwrap_or("Landroid/app/Dialog;").to_string();
+        let h = self.obj_field(handle, &class, key, "Ljava/lang/String;");
+        self.string_value(h).unwrap_or("").to_string()
+    }
+    fn set_dialog_field_str(&mut self, handle: u32, key: &str, value: &str) {
+        let class = self.object_class(handle).unwrap_or("Landroid/app/Dialog;").to_string();
+        let h = self.alloc_string(value);
+        self.set_obj_field(handle, &class, key, "Ljava/lang/String;", h);
+    }
+    fn resolve_text_arg(&self, sig: &str, handle_or_id: u32) -> String {
+        if sig.contains("(I") && !sig.contains("CharSequence") {
+            if let Some(s) = gui::framework_string(handle_or_id) { return s.to_string(); }
+            if let Some(s) = self.resource_provider.as_ref().and_then(|p| p.string(handle_or_id)) { return s; }
+            return String::new();
+        }
+        self.string_value(handle_or_id).unwrap_or("").to_string()
+    }
+    /// Build the drawn dialog from fields stored on a Builder/Dialog
+    /// object by the setter calls, and show it.
+    fn show_dialog_from(&mut self, source: u32, dialog_handle: u32) {
+        let class = self.object_class(source).unwrap_or("Landroid/app/Dialog;").to_string();
+        let get_i = |vm: &Vm, key: &str| vm.obj_field(source, &class, key, "I") as i32;
+        let mut item = gui::DialogItem {
+            title: self.dialog_field_str(source, "dialog:title"),
+            message: self.dialog_field_str(source, "dialog:message"),
+            items: Vec::new(),
+            buttons: Vec::new(),
+            progress: -1,
+            progress_max: 100,
+            indeterminate: false,
+        };
+        let items_joined = self.dialog_field_str(source, "dialog:items");
+        if !items_joined.is_empty() {
+            item.items = items_joined.split('\n').map(|x| x.to_string()).collect();
+        }
+        let mut listeners = Vec::new();
+        for (which, label_key, listener_key) in [
+            (-1i32, "dialog:pos_label", "dialog:pos_listener"),
+            (-2i32, "dialog:neg_label", "dialog:neg_listener"),
+            (-3i32, "dialog:neu_label", "dialog:neu_listener"),
+        ] {
+            let label = self.dialog_field_str(source, label_key);
+            if !label.is_empty() {
+                item.buttons.push(gui::DialogButton { label, which });
+                listeners.push((which, self.obj_field(source, &class, listener_key, "Landroid/content/DialogInterface$OnClickListener;")));
+            }
+        }
+        let is_progress = self.object_class(dialog_handle).map(|c| c.contains("ProgressDialog")).unwrap_or(false);
+        if is_progress {
+            item.indeterminate = get_i(self, "dialog:indeterminate") != 0 || get_i(self, "dialog:progress_style") == 0;
+            item.progress = if item.indeterminate { -1 } else { get_i(self, "dialog:progress") };
+            let max = get_i(self, "dialog:max");
+            if max > 0 { item.progress_max = max; }
+        }
+        let cancelable = get_i(self, "dialog:cancelable") != 2;
+        self.log_framework(format!("Dialog.show: título {:?} mensaje {:?} items {} botones {} (dibujado)", item.title, item.message, item.items.len(), item.buttons.len()));
+        self.active_dialog = Some(ActiveDialog {
+            handle: dialog_handle,
+            item,
+            button_listeners: listeners,
+            item_listener: self.obj_field(source, &class, "dialog:item_listener", "Landroid/content/DialogInterface$OnClickListener;"),
+            cancelable,
+            dismiss_listener: self.obj_field(source, &class, "dialog:dismiss_listener", "Landroid/content/DialogInterface$OnDismissListener;"),
+            cancel_listener: self.obj_field(source, &class, "dialog:cancel_listener", "Landroid/content/DialogInterface$OnCancelListener;"),
+        });
+    }
+
+    /// Host menu key: ask the foreground activity to build its
+    /// options menu and draw the classic bottom panel.
+    pub fn open_options_menu(&mut self) -> Result<String, VmError> {
+        if self.active_menu.is_some() {
+            self.active_menu = None;
+            return Ok("menú cerrado".into());
+        }
+        let Some(activity) = self.activity_stack.last().map(|r| r.handle) else {
+            return Ok("menú: sin actividad".into());
+        };
+        let menu = self.alloc_object("Landroid/view/Menu;")?;
+        self.building_menu = Some(Vec::new());
+        let created = self.call_instance(activity, "onCreateOptionsMenu", "(Landroid/view/Menu;)Z", &[activity, menu]);
+        let items = self.building_menu.take().unwrap_or_default();
+        match created {
+            Ok(Outcome::ReturnInt(0)) => {
+                self.log_framework("onCreateOptionsMenu devolvió false: sin menú".into());
+                return Ok("sin menú de opciones".into());
+            }
+            Ok(_) => {}
+            Err(e) => {
+                self.log_framework(format!("onCreateOptionsMenu falló: {e:?}"));
+                return Err(e);
+            }
+        }
+        if items.is_empty() {
+            self.log_framework("menú de opciones vacío".into());
+            return Ok("menú vacío".into());
+        }
+        let panel = gui::MenuPanel { title: String::new(), items: items.iter().map(|(_, _, t)| t.clone()).collect() };
+        self.log_framework(format!("menú de opciones abierto: {:?}", panel.items));
+        self.active_menu = Some(ActiveMenu { panel, item_handles: items.iter().map(|(h, _, _)| *h).collect(), activity });
+        Ok(format!("menú abierto ({} items)", items.len()))
+    }
+
     pub(crate) fn native_android_framework_fn(
         &mut self,
         args: &[u32],
@@ -6737,11 +7375,223 @@ impl Vm {
             return match name {
                 "create" | "show" => {
                     let dialog = self.alloc_object("Landroid/app/AlertDialog;")?;
-                    self.log_framework("AlertDialog creado; diálogo no dibujado todavía".into());
+                    // Copy builder fields onto the dialog object.
+                    let fields: Vec<((String,String,String),u32)> = self.object(recv).map(|o| o.fields.iter().map(|(k,v)| (k.clone(), *v)).collect()).unwrap_or_default();
+                    for ((cls, key, sig), v) in fields {
+                        self.set_obj_field(dialog, "Landroid/app/AlertDialog;", &key, &sig, v);
+                        let _ = cls;
+                    }
+                    if name == "show" {
+                        self.show_dialog_from(dialog, dialog);
+                    }
                     Ok(Outcome::ReturnObject(dialog))
+                }
+                "setTitle" => { let t = self.resolve_text_arg(sig, args.get(1).copied().unwrap_or(0)); self.set_dialog_field_str(recv, "dialog:title", &t); Ok(Outcome::ReturnObject(recv)) }
+                "setMessage" => { let t = self.resolve_text_arg(sig, args.get(1).copied().unwrap_or(0)); self.set_dialog_field_str(recv, "dialog:message", &t); Ok(Outcome::ReturnObject(recv)) }
+                "setPositiveButton" | "setNegativeButton" | "setNeutralButton" => {
+                    let (label_key, listener_key) = match name {
+                        "setPositiveButton" => ("dialog:pos_label", "dialog:pos_listener"),
+                        "setNegativeButton" => ("dialog:neg_label", "dialog:neg_listener"),
+                        _ => ("dialog:neu_label", "dialog:neu_listener"),
+                    };
+                    let t = self.resolve_text_arg(sig, args.get(1).copied().unwrap_or(0));
+                    self.set_dialog_field_str(recv, label_key, &t);
+                    let listener = args.get(2).copied().unwrap_or(0);
+                    self.set_obj_field(recv, "Landroid/app/AlertDialog$Builder;", listener_key, "Landroid/content/DialogInterface$OnClickListener;", listener);
+                    Ok(Outcome::ReturnObject(recv))
+                }
+                "setItems" => {
+                    let arr = args.get(1).copied().unwrap_or(0);
+                    let mut labels = Vec::new();
+                    if let Some(obj) = self.object(arr) {
+                        if let ObjectKind::Array { elems, .. } = &obj.kind {
+                            for e in elems { labels.push(self.string_value(*e as u32).unwrap_or("").to_string()); }
+                        }
+                    }
+                    if labels.is_empty() && sig.starts_with("(I") {
+                        if let Some(vals) = self.resource_provider.as_ref().map(|p| p.array_values(arr)) {
+                            for (_, _, st) in vals { if let Some(t) = st { labels.push(t); } }
+                        }
+                    }
+                    self.set_dialog_field_str(recv, "dialog:items", &labels.join("\n"));
+                    let listener = args.get(2).copied().unwrap_or(0);
+                    self.set_obj_field(recv, "Landroid/app/AlertDialog$Builder;", "dialog:item_listener", "Landroid/content/DialogInterface$OnClickListener;", listener);
+                    Ok(Outcome::ReturnObject(recv))
+                }
+                "setCancelable" => {
+                    let v = if args.get(1).copied().unwrap_or(1) != 0 { 1 } else { 2 };
+                    self.set_obj_field(recv, "Landroid/app/AlertDialog$Builder;", "dialog:cancelable", "I", v);
+                    Ok(Outcome::ReturnObject(recv))
+                }
+                "setOnCancelListener" => {
+                    let listener = args.get(1).copied().unwrap_or(0);
+                    self.set_obj_field(recv, "Landroid/app/AlertDialog$Builder;", "dialog:cancel_listener", "Landroid/content/DialogInterface$OnCancelListener;", listener);
+                    Ok(Outcome::ReturnObject(recv))
                 }
                 _ => Ok(Outcome::ReturnObject(recv)),
             };
+        }
+        {
+            let recv_class = self.object_class(recv).unwrap_or("").to_string();
+            if recv_class == "Landroid/net/wifi/WifiManager;" {
+                return match name {
+                    "getConnectionInfo" => Ok(Outcome::ReturnObject(self.alloc_object("Landroid/net/wifi/WifiInfo;")?)),
+                    "getDhcpInfo" => Ok(Outcome::ReturnObject(self.alloc_object("Landroid/net/DhcpInfo;")?)),
+                    "getConfiguredNetworks" | "getScanResults" => Ok(Outcome::ReturnObject(self.alloc_object("Ljava/util/ArrayList;")?)),
+                    "isWifiEnabled" | "setWifiEnabled" | "startScan" | "reconnect" | "disconnect" | "pingSupplicant" => Ok(Outcome::ReturnInt(0)),
+                    "getWifiState" => Ok(Outcome::ReturnInt(1)), // WIFI_STATE_DISABLED, declared
+                    _ => Ok(Outcome::ReturnVoid),
+                };
+            }
+            if recv_class == "Landroid/net/wifi/WifiInfo;" {
+                return match name {
+                    "getIpAddress" | "getNetworkId" | "getRssi" | "getLinkSpeed" => Ok(Outcome::ReturnInt(0)),
+                    "getHiddenSSID" => Ok(Outcome::ReturnInt(0)),
+                    "getSupplicantState" => Ok(Outcome::ReturnObject(self.alloc_object("Landroid/net/wifi/SupplicantState;")?)),
+                    _ => Ok(Outcome::ReturnObject(0)),
+                };
+            }
+        }
+        {
+            let recv_class = self.object_class(recv).unwrap_or("").to_string();
+            if recv_class.contains("concurrent/locks/") || recv_class == "Ljava/util/concurrent/Semaphore;" {
+                return match name {
+                    "lock" | "acquire" => {
+                        let c = self.obj_field(recv, &recv_class, "mHoldCount", "I") as i32;
+                        self.set_obj_field(recv, &recv_class, "mHoldCount", "I", (c + 1) as u32);
+                        Ok(Outcome::ReturnVoid)
+                    }
+                    "unlock" | "release" => {
+                        let c = self.obj_field(recv, &recv_class, "mHoldCount", "I") as i32;
+                        self.set_obj_field(recv, &recv_class, "mHoldCount", "I", (c - 1).max(0) as u32);
+                        Ok(Outcome::ReturnVoid)
+                    }
+                    "tryLock" => Ok(Outcome::ReturnInt(1)),
+                    "isLocked" | "isHeldByCurrentThread" => Ok(Outcome::ReturnInt(if self.obj_field(recv, &recv_class, "mHoldCount", "I") != 0 { 1 } else { 0 })),
+                    "getHoldCount" | "availablePermits" => Ok(Outcome::ReturnInt(self.obj_field(recv, &recv_class, "mHoldCount", "I") as i32)),
+                    "newCondition" => Ok(Outcome::ReturnObject(self.alloc_object("Ljava/util/concurrent/locks/Condition;")?)),
+                    "readLock" => Ok(Outcome::ReturnObject(self.alloc_object("Ljava/util/concurrent/locks/ReentrantReadWriteLock$ReadLock;")?)),
+                    "writeLock" => Ok(Outcome::ReturnObject(self.alloc_object("Ljava/util/concurrent/locks/ReentrantReadWriteLock$WriteLock;")?)),
+                    _ => Ok(Outcome::ReturnVoid),
+                };
+            }
+        }
+        {
+            let recv_class = self.object_class(recv).unwrap_or("").to_string();
+            if recv_class == "Landroid/view/SurfaceView;" && name == "getHolder" {
+                let existing = self.obj_field(recv, &recv_class, "mSurfaceHolder", "Landroid/view/SurfaceHolder;");
+                if existing != 0 { return Ok(Outcome::ReturnObject(existing)); }
+                let h = self.alloc_object("Landroid/view/SurfaceHolder;")?;
+                self.set_obj_field(recv, &recv_class, "mSurfaceHolder", "Landroid/view/SurfaceHolder;", h);
+                return Ok(Outcome::ReturnObject(h));
+            }
+            if recv_class == "Landroid/view/SurfaceHolder;" {
+                return match name {
+                    "lockCanvas" => {
+                        let bitmap = self.make_bitmap(gui::GuiImage::new(320, 480, 0xff00_0000))?;
+                        let canvas = self.alloc_object("Landroid/graphics/Canvas;")?;
+                        self.canvas_targets.insert(canvas, bitmap);
+                        Ok(Outcome::ReturnObject(canvas))
+                    }
+                    "getSurface" => Ok(Outcome::ReturnObject(self.alloc_object("Landroid/view/Surface;")?)),
+                    "getSurfaceFrame" => Ok(Outcome::ReturnObject(self.alloc_object("Landroid/graphics/Rect;")?)),
+                    "isCreating" => Ok(Outcome::ReturnInt(0)),
+                    _ => Ok(Outcome::ReturnVoid),
+                };
+            }
+            if recv_class == "Landroid/view/Surface;" && name == "isValid" {
+                return Ok(Outcome::ReturnInt(0));
+            }
+        }
+        {
+            let recv_class = self.object_class(recv).unwrap_or("").to_string();
+            if recv_class == "Landroid/hardware/Camera;" || recv_class == "Landroid/hardware/Camera$Parameters;" {
+                return match name {
+                    "open" => { self.log_framework("Camera.open: sin hardware de flash/cámara (declarado)".into()); Ok(Outcome::ReturnObject(self.alloc_object("Landroid/hardware/Camera;")?)) }
+                    "getNumberOfCameras" => Ok(Outcome::ReturnInt(0)),
+                    "getParameters" => Ok(Outcome::ReturnObject(self.alloc_object("Landroid/hardware/Camera$Parameters;")?)),
+                    "getFlashMode" => Ok(Outcome::ReturnObject(self.obj_field(recv, &recv_class, "mFlashMode", "Ljava/lang/String;"))),
+                    "setFlashMode" => { self.set_obj_field(recv, &recv_class, "mFlashMode", "Ljava/lang/String;", args.get(1).copied().unwrap_or(0)); Ok(Outcome::ReturnVoid) }
+                    "getSupportedFlashModes" => Ok(Outcome::ReturnObject(self.alloc_object("Ljava/util/ArrayList;")?)),
+                    "getPreviewSize" => Ok(Outcome::ReturnObject(self.alloc_object("Landroid/hardware/Camera$Size;")?)),
+                    "flatten" => Ok(Outcome::ReturnObject(self.alloc_string(""))),
+                    _ => Ok(Outcome::ReturnVoid),
+                };
+            }
+        }
+        if name == "getPaint" && sig == "()Landroid/text/TextPaint;" {
+            let existing = self.obj_field(recv, "Landroid/widget/TextView;", "mPaint", "Landroid/text/TextPaint;");
+            if existing != 0 { return Ok(Outcome::ReturnObject(existing)); }
+            let paint = self.alloc_object("Landroid/text/TextPaint;")?;
+            self.set_obj_field(recv, "Landroid/widget/TextView;", "mPaint", "Landroid/text/TextPaint;", paint);
+            return Ok(Outcome::ReturnObject(paint));
+        }
+        // Menu / MenuItem collection.
+        {
+            let recv_class = self.object_class(recv).unwrap_or("").to_string();
+            if recv_class == "Landroid/view/Menu;" {
+                return match name {
+                    "add" => {
+                        let (id, title) = if sig == "(IIILjava/lang/CharSequence;)Landroid/view/MenuItem;" {
+                            (args.get(2).copied().unwrap_or(0) as i32, self.string_value(args.get(4).copied().unwrap_or(0)).unwrap_or("").to_string())
+                        } else if sig == "(IIII)Landroid/view/MenuItem;" {
+                            let res = args.get(4).copied().unwrap_or(0);
+                            (args.get(2).copied().unwrap_or(0) as i32, self.resolve_text_arg("(I)", res))
+                        } else {
+                            (0, self.string_value(args.get(1).copied().unwrap_or(0)).unwrap_or("").to_string())
+                        };
+                        let item = self.alloc_object("Landroid/view/MenuItem;")?;
+                        self.set_obj_field(item, "Landroid/view/MenuItem;", "mItemId", "I", id as u32);
+                        let th = self.alloc_string(&title);
+                        self.set_obj_field(item, "Landroid/view/MenuItem;", "mTitle", "Ljava/lang/CharSequence;", th);
+                        if let Some(items) = self.building_menu.as_mut() {
+                            items.push((item, id, title));
+                        }
+                        Ok(Outcome::ReturnObject(item))
+                    }
+                    "size" => Ok(Outcome::ReturnInt(self.building_menu.as_ref().map(|v| v.len() as i32).unwrap_or(0))),
+                    "getItem" => {
+                        let i = args.get(1).copied().unwrap_or(0) as usize;
+                        Ok(Outcome::ReturnObject(self.building_menu.as_ref().and_then(|v| v.get(i)).map(|(h,_,_)| *h).unwrap_or(0)))
+                    }
+                    "findItem" => {
+                        let id = args.get(1).copied().unwrap_or(0) as i32;
+                        Ok(Outcome::ReturnObject(self.building_menu.as_ref().and_then(|v| v.iter().find(|(_, i, _)| *i == id)).map(|(h,_,_)| *h).unwrap_or(0)))
+                    }
+                    "clear" => { if let Some(v) = self.building_menu.as_mut() { v.clear(); } Ok(Outcome::ReturnVoid) }
+                    "removeItem" => {
+                        let id = args.get(1).copied().unwrap_or(0) as i32;
+                        if let Some(v) = self.building_menu.as_mut() { v.retain(|(_, i, _)| *i != id); }
+                        Ok(Outcome::ReturnVoid)
+                    }
+                    "hasVisibleItems" => Ok(Outcome::ReturnInt(if self.building_menu.as_ref().map(|v| !v.is_empty()).unwrap_or(false) { 1 } else { 0 })),
+                    _ => Ok(Outcome::ReturnVoid),
+                };
+            }
+            if recv_class == "Landroid/view/MenuItem;" {
+                return match name {
+                    "getItemId" => Ok(Outcome::ReturnInt(self.obj_field(recv, &recv_class, "mItemId", "I") as i32)),
+                    "getTitle" => Ok(Outcome::ReturnObject(self.obj_field(recv, &recv_class, "mTitle", "Ljava/lang/CharSequence;"))),
+                    "setTitle" => {
+                        let t = self.resolve_text_arg(sig, args.get(1).copied().unwrap_or(0));
+                        let th = self.alloc_string(&t);
+                        self.set_obj_field(recv, &recv_class, "mTitle", "Ljava/lang/CharSequence;", th);
+                        if let Some(items) = self.building_menu.as_mut() {
+                            for entry in items.iter_mut() { if entry.0 == recv { entry.2 = t.clone(); } }
+                        }
+                        Ok(Outcome::ReturnObject(recv))
+                    }
+                    "isEnabled" | "isVisible" => Ok(Outcome::ReturnInt(1)),
+                    "isChecked" => Ok(Outcome::ReturnInt(self.obj_field(recv, &recv_class, "mChecked", "I") as i32)),
+                    "setChecked" => { self.set_obj_field(recv, &recv_class, "mChecked", "I", args.get(1).copied().unwrap_or(0)); Ok(Outcome::ReturnObject(recv)) }
+                    _ => Ok(Outcome::ReturnObject(recv)),
+                };
+            }
+            if recv_class == "Landroid/view/MenuInflater;" && name == "inflate" {
+                let res = args.get(1).copied().unwrap_or(0);
+                self.log_framework(format!("MenuInflater.inflate(0x{res:x}) registrado; menús XML aún no inflados, usa Menu.add"));
+                return Ok(Outcome::ReturnVoid);
+            }
         }
         match (name, sig) {
             ("<init>", "(Ljava/lang/String;)V")
@@ -7302,8 +8152,12 @@ impl Vm {
             ("recycle", _) => Ok(Outcome::ReturnVoid),
             ("hasMessages", _) => Ok(Outcome::ReturnInt(0)),
             ("getLooper", _) | ("myLooper", _) | ("getMainLooper", _) => {
-                let h = self.alloc_object("Landroid/os/Looper;")?;
-                Ok(Outcome::ReturnObject(h))
+                // Singleton main looper: identity matters
+                // (FragmentManager checks myLooper == main looper).
+                if self.main_looper == 0 {
+                    self.main_looper = self.alloc_object("Landroid/os/Looper;")?;
+                }
+                Ok(Outcome::ReturnObject(self.main_looper))
             }
             ("prepare", _) | ("loop", _) => Ok(Outcome::ReturnVoid),
             ("start", "()V") if self.object_class(recv) == Some("Landroid/os/HandlerThread;") => {
@@ -8426,15 +9280,27 @@ impl Vm {
                 self.log_framework(format!("Toast.makeText(\"{text}\")"));
                 Ok(Outcome::ReturnObject(toast))
             }
+            ("show", "(Landroid/content/Context;Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/app/ProgressDialog;")
+            | ("show", "(Landroid/content/Context;Ljava/lang/CharSequence;Ljava/lang/CharSequence;ZZ)Landroid/app/ProgressDialog;") => {
+                let dialog = self.alloc_object("Landroid/app/ProgressDialog;")?;
+                let title = self.string_value(args.get(1).copied().unwrap_or(0)).unwrap_or("").to_string();
+                let message = self.string_value(args.get(2).copied().unwrap_or(0)).unwrap_or("").to_string();
+                self.set_dialog_field_str(dialog, "dialog:title", &title);
+                self.set_dialog_field_str(dialog, "dialog:message", &message);
+                self.set_obj_field(dialog, "Landroid/app/ProgressDialog;", "dialog:indeterminate", "I", 1);
+                self.show_dialog_from(dialog, dialog);
+                Ok(Outcome::ReturnObject(dialog))
+            }
             ("show", "()V") => {
                 let class = self.object_class(recv).unwrap_or("").to_string();
                 if class.contains("Dialog") {
-                    let msg_handle = self.obj_field(recv, &class, "mMessage", "Ljava/lang/CharSequence;");
-                    let msg = self.string_value(msg_handle).unwrap_or("").to_string();
-                    self.log_framework(format!("Dialog.show(\"{msg}\") registrado; diálogo no dibujado todavía"));
-                    if !msg.is_empty() {
-                        self.toast_text = Some(msg);
+                    // mMessage legacy field -> dialog:message if unset.
+                    if self.dialog_field_str(recv, "dialog:message").is_empty() {
+                        let msg_handle = self.obj_field(recv, &class, "mMessage", "Ljava/lang/CharSequence;");
+                        let msg = self.string_value(msg_handle).unwrap_or("").to_string();
+                        if !msg.is_empty() { self.set_dialog_field_str(recv, "dialog:message", &msg); }
                     }
+                    self.show_dialog_from(recv, recv);
                     return Ok(Outcome::ReturnVoid);
                 }
                 let text_handle = self.obj_field(recv, "Landroid/widget/Toast;", "mText", "Ljava/lang/CharSequence;");
@@ -8444,32 +9310,87 @@ impl Vm {
                 Ok(Outcome::ReturnVoid)
             }
             ("cancel", "()V") => {
+                if self.active_dialog.as_ref().map(|d| d.handle) == Some(recv) {
+                    let d = self.active_dialog.take().unwrap();
+                    if d.cancel_listener != 0 {
+                        let _ = self.call_instance(d.cancel_listener, "onCancel", "(Landroid/content/DialogInterface;)V", &[d.cancel_listener, recv]);
+                    }
+                }
                 self.toast_text = None;
                 Ok(Outcome::ReturnVoid)
             }
             ("dismiss", "()V") => {
+                if self.active_dialog.as_ref().map(|d| d.handle) == Some(recv) {
+                    let d = self.active_dialog.take().unwrap();
+                    if d.dismiss_listener != 0 {
+                        let _ = self.call_instance(d.dismiss_listener, "onDismiss", "(Landroid/content/DialogInterface;)V", &[d.dismiss_listener, recv]);
+                    }
+                    self.log_framework("Dialog.dismiss: diálogo cerrado".into());
+                }
                 self.toast_text = None;
                 Ok(Outcome::ReturnVoid)
             }
-            ("isShowing", _) => Ok(Outcome::ReturnInt(0)),
+            ("isShowing", _) => Ok(Outcome::ReturnInt(if self.active_dialog.as_ref().map(|d| d.handle) == Some(recv) { 1 } else { 0 })),
             ("setMessage", _) => {
                 let class = self.object_class(recv).unwrap_or("Landroid/app/Dialog;").to_string();
-                if sig == "(I)V" {
-                    let res_id = args.get(1).copied().unwrap_or(0);
-                    if let Some(s) = self.resource_provider.as_ref().and_then(|p| p.string(res_id)) {
-                        let h = self.alloc_string(&s);
-                        self.set_obj_field(recv, &class, "mMessage", "Ljava/lang/CharSequence;", h);
-                    }
-                } else {
-                    let v = args.get(1).copied().unwrap_or(0);
-                    self.set_obj_field(recv, &class, "mMessage", "Ljava/lang/CharSequence;", v);
+                let t = self.resolve_text_arg(sig, args.get(1).copied().unwrap_or(0));
+                let h = self.alloc_string(&t);
+                self.set_obj_field(recv, &class, "mMessage", "Ljava/lang/CharSequence;", h);
+                self.set_dialog_field_str(recv, "dialog:message", &t);
+                if self.active_dialog.as_ref().map(|d| d.handle) == Some(recv) {
+                    self.show_dialog_from(recv, recv);
                 }
                 Ok(Outcome::ReturnVoid)
             }
-            ("setCancelable", _) | ("setCanceledOnTouchOutside", _)
-            | ("setProgressStyle", _) | ("incrementProgressBy", _)
-            | ("setButton", _) | ("setOnDismissListener", _)
-            | ("setOnCancelListener", _) => Ok(Outcome::ReturnVoid),
+            ("setButton", _) => {
+                let which = args.get(1).copied().unwrap_or(0) as i32;
+                let (label_key, listener_key) = match which {
+                    -1 => ("dialog:pos_label", "dialog:pos_listener"),
+                    -2 => ("dialog:neg_label", "dialog:neg_listener"),
+                    _ => ("dialog:neu_label", "dialog:neu_listener"),
+                };
+                let t = self.string_value(args.get(2).copied().unwrap_or(0)).unwrap_or("").to_string();
+                self.set_dialog_field_str(recv, label_key, &t);
+                let class = self.object_class(recv).unwrap_or("Landroid/app/Dialog;").to_string();
+                self.set_obj_field(recv, &class, listener_key, "Landroid/content/DialogInterface$OnClickListener;", args.get(3).copied().unwrap_or(0));
+                Ok(Outcome::ReturnVoid)
+            }
+            ("setProgressStyle", _) | ("setIndeterminate", _) | ("setProgress", _) | ("setMax", _) | ("incrementProgressBy", _) => {
+                let class = self.object_class(recv).unwrap_or("Landroid/app/ProgressDialog;").to_string();
+                let v = args.get(1).copied().unwrap_or(0);
+                let key = match name {
+                    "setProgressStyle" => "dialog:progress_style",
+                    "setIndeterminate" => "dialog:indeterminate",
+                    "setMax" => "dialog:max",
+                    "incrementProgressBy" => {
+                        let cur = self.obj_field(recv, &class, "dialog:progress", "I") as i32;
+                        self.set_obj_field(recv, &class, "dialog:progress", "I", (cur + v as i32) as u32);
+                        if self.active_dialog.as_ref().map(|d| d.handle) == Some(recv) { self.show_dialog_from(recv, recv); }
+                        return Ok(Outcome::ReturnVoid);
+                    }
+                    _ => "dialog:progress",
+                };
+                self.set_obj_field(recv, &class, key, "I", v);
+                if self.active_dialog.as_ref().map(|d| d.handle) == Some(recv) { self.show_dialog_from(recv, recv); }
+                Ok(Outcome::ReturnVoid)
+            }
+            ("setCancelable", _) => {
+                let class = self.object_class(recv).unwrap_or("Landroid/app/Dialog;").to_string();
+                let v = if args.get(1).copied().unwrap_or(1) != 0 { 1 } else { 2 };
+                self.set_obj_field(recv, &class, "dialog:cancelable", "I", v);
+                Ok(Outcome::ReturnVoid)
+            }
+            ("setOnDismissListener", _) | ("setOnCancelListener", _) => {
+                let class = self.object_class(recv).unwrap_or("Landroid/app/Dialog;").to_string();
+                let (key, fsig) = if name == "setOnDismissListener" {
+                    ("dialog:dismiss_listener", "Landroid/content/DialogInterface$OnDismissListener;")
+                } else {
+                    ("dialog:cancel_listener", "Landroid/content/DialogInterface$OnCancelListener;")
+                };
+                self.set_obj_field(recv, &class, key, fsig, args.get(1).copied().unwrap_or(0));
+                Ok(Outcome::ReturnVoid)
+            }
+            ("setCanceledOnTouchOutside", _) => Ok(Outcome::ReturnVoid),
             ("setDuration", _) => {
                 let class = self.object_class(recv).unwrap_or("Landroid/widget/Toast;").to_string();
                 let d = args.get(1).copied().unwrap_or(0);
@@ -8600,7 +9521,7 @@ impl Vm {
                     .unwrap_or_else(|| {
                         self.obj_field(recv, "Landroid/view/View;", "mId", "I") as i32
                     });
-                Ok(Outcome::ReturnInt(id))
+                Ok(Outcome::ReturnInt(id as i32))
             }
             ("setId", _) => {
                 let id = args.get(1).copied().unwrap_or(0) as i32;
@@ -8679,7 +9600,10 @@ impl Vm {
             | ("setOnFocusChangeListener", _) | ("setOnKeyListener", _)
             | ("setOnCreateContextMenuListener", _) | ("setNextFocusDownId", _)
             | ("setNextFocusUpId", _) | ("setNextFocusLeftId", _)
-            | ("setNextFocusRightId", _) | ("setLongClickable", _) => {
+            | ("setNextFocusRightId", _) | ("setLongClickable", _)
+            | ("setEditableFactory", _) | ("setSpannableFactory", _)
+            | ("setKeyListener", _) | ("setMovementMethod", _)
+            | ("setTransformationMethod", _) => {
                 self.log_framework(format!("View.{name} registrado; toque/largo no despachado todavía"));
                 Ok(Outcome::ReturnVoid)
             }
@@ -8953,8 +9877,17 @@ impl Vm {
                     Ok(Outcome::ReturnVoid)
                 }
             }
-            ("setFocusable", _) | ("setFocusableInTouchMode", _) | ("setSelected", _)
-            | ("setPressed", _) => Ok(Outcome::ReturnVoid),
+            ("setFocusable", _) | ("setFocusableInTouchMode", _) => Ok(Outcome::ReturnVoid),
+            ("setSelected", _) | ("setPressed", _) => {
+                let v = args.get(1).copied().unwrap_or(0) != 0;
+                if let Some(node) = self.find_view_node_mut(recv) {
+                    if name == "setSelected" { node.selected = v; } else { node.pressed = v; }
+                }
+                Ok(Outcome::ReturnVoid)
+            }
+            ("isPressed", _) => Ok(Outcome::ReturnInt(
+                if self.find_view_node_mut(recv).map(|n| n.pressed).unwrap_or(false) { 1 } else { 0 },
+            )),
             ("requestFocus", _) => {
                 self.focused_view = recv;
                 if let Some(node) = self.find_view_node_mut(recv) {
@@ -8985,7 +9918,9 @@ impl Vm {
                 }
             }
             ("performLongClick", _) => Ok(Outcome::ReturnInt(0)),
-            ("isSelected", _) => Ok(Outcome::ReturnInt(0)),
+            ("isSelected", _) => Ok(Outcome::ReturnInt(
+                if self.find_view_node_mut(recv).map(|n| n.selected).unwrap_or(false) { 1 } else { 0 },
+            )),
             ("getParent", _) => {
                 fn parent_of(node: &crate::gui::ViewNode, handle: u32) -> Option<u32> {
                     for child in &node.children {
@@ -9034,6 +9969,17 @@ impl Vm {
                                 node.cell_span_y = (self.obj_field(params, class, "cellVSpan", "I") as i32).max(1);
                             }
                         }
+                    }
+                }
+                // addView(child) without params: Android assigns
+                // generateDefaultLayoutParams() when child has none.
+                {
+                    let vclass = self.object_class(child).unwrap_or("Landroid/view/View;").to_string();
+                    let has = self.obj_field(child, &vclass, "mLayoutParams", "Landroid/view/ViewGroup$LayoutParams;") != 0;
+                    if !has {
+                        let parent_class = self.object_class(recv).unwrap_or("Landroid/view/ViewGroup;").to_string();
+                        let snapshot = node.clone();
+                        self.materialize_layout_params(&parent_class, &snapshot);
                     }
                 }
                 let class = node.class.clone();
@@ -10109,6 +11055,10 @@ impl Vm {
                 Ok(Outcome::ReturnVoid)
             }
             ("setAntiAlias", _) | ("setStyle", _) | ("setDrawFilter", _)
+            | ("setStrokeWidth", _) | ("setStrokeCap", _) | ("setStrokeJoin", _)
+            | ("setStrokeMiter", _) | ("setShadowLayer", _) | ("setTextAlign", _)
+            | ("setSubpixelText", _) | ("setLinearText", _) | ("setDither", _)
+            | ("setFilterBitmap", _) | ("setFlags", _) | ("reset", _) | ("set", "(Landroid/graphics/Paint;)V")
             | ("scale", "(FF)V") | ("translate", "(FF)V")
             | ("restore", "()V") | ("restoreToCount", _) | ("setAlpha", _)
             | ("setSaturation", _) => Ok(Outcome::ReturnVoid),
@@ -12080,9 +13030,30 @@ impl Vm {
                 }
                 Ok(Outcome::ReturnVoid)
             }
-            ("showDialog", _) | ("dismissDialog", _) | ("removeDialog", _)
-            | ("onPrepareDialog", _) => {
-                self.log_framework(format!("Activity.{name} registrado; diálogos no dibujados todavía"));
+            ("showDialog", _) => {
+                let id = args.get(1).copied().unwrap_or(0);
+                match self.call_instance(recv, "onCreateDialog", "(I)Landroid/app/Dialog;", &[recv, id]) {
+                    Ok(Outcome::ReturnObject(dialog)) if dialog != 0 => {
+                        let _ = self.call_instance(recv, "onPrepareDialog", "(ILandroid/app/Dialog;)V", &[recv, id, dialog]);
+                        self.show_dialog_from(dialog, dialog);
+                    }
+                    Ok(_) => self.log_framework(format!("showDialog({id}): onCreateDialog devolvió null")),
+                    Err(e) => { self.log_framework(format!("showDialog({id}) falló: {e:?}")); return Err(e); }
+                }
+                Ok(Outcome::ReturnVoid)
+            }
+            ("dismissDialog", _) | ("removeDialog", _) => {
+                if self.active_dialog.is_some() {
+                    self.active_dialog = None;
+                    self.log_framework(format!("Activity.{name}: diálogo cerrado"));
+                }
+                Ok(Outcome::ReturnVoid)
+            }
+            ("onPrepareDialog", _) => Ok(Outcome::ReturnVoid),
+            ("openOptionsMenu", _) => { let _ = self.open_options_menu()?; Ok(Outcome::ReturnVoid) }
+            ("closeOptionsMenu", _) => { self.active_menu = None; Ok(Outcome::ReturnVoid) }
+            ("registerForContextMenu", _) | ("openContextMenu", _) => {
+                self.log_framework(format!("Activity.{name} registrado; menú contextual aún no dibujado"));
                 Ok(Outcome::ReturnVoid)
             }
             ("onCreateDialog", _) => Ok(Outcome::ReturnObject(0)),
@@ -12164,6 +13135,11 @@ impl Vm {
             }
             ("setTitle", "(Ljava/lang/CharSequence;)V") => {
                 let title = args.get(1).copied().unwrap_or(0);
+                if self.object_class(recv).map(|c| c.contains("Dialog")).unwrap_or(false) {
+                    let t = self.string_value(title).unwrap_or("").to_string();
+                    self.set_dialog_field_str(recv, "dialog:title", &t);
+                    return Ok(Outcome::ReturnVoid);
+                }
                 self.set_obj_field(
                     recv,
                     "Landroid/app/Activity;",
@@ -12180,6 +13156,11 @@ impl Vm {
             }
             ("setTitle", "(I)V") => {
                 let id = args.get(1).copied().unwrap_or(0);
+                if self.object_class(recv).map(|c| c.contains("Dialog")).unwrap_or(false) {
+                    let t = self.resolve_text_arg("(I)", id);
+                    self.set_dialog_field_str(recv, "dialog:title", &t);
+                    return Ok(Outcome::ReturnVoid);
+                }
                 if let Some(s) = self.resource_provider.as_ref().and_then(|p| p.string(id)) {
                     self.window_title = s.clone();
                     self.log_framework(format!("setTitle(\"{s}\")"));
@@ -12656,6 +13637,13 @@ impl Vm {
                 let arr = self.alloc_array("[I", 0)?;
                 Ok(Outcome::ReturnObject(arr))
             }
+            ("getCurrentView", _) | ("getNextView", _) => {
+                let idx = if name == "getCurrentView" { 0 } else { 1 };
+                let h = self.find_view_node_mut(recv)
+                    .and_then(|n| n.children.get(idx).or_else(|| n.children.first()).map(|c| c.handle))
+                    .unwrap_or(0);
+                Ok(Outcome::ReturnObject(h))
+            }
             ("getDisplayedChild", _) => {
                 let class = self.object_class(recv).unwrap_or("Landroid/widget/ViewAnimator;").to_string();
                 Ok(Outcome::ReturnInt(self.obj_field(recv, &class, "mDisplayedChild", "I") as i32))
@@ -12907,6 +13895,55 @@ impl Vm {
             ("release", "()Z") if self.object_class(recv) == Some("Landroid/content/ContentProviderClient;") => {
                 Ok(Outcome::ReturnInt(1))
             }
+            ("open", "()Landroid/hardware/Camera;") | ("open", "(I)Landroid/hardware/Camera;") => {
+                self.log_framework("Camera.open: sin hardware de flash/cámara (declarado)".into());
+                Ok(Outcome::ReturnObject(self.alloc_object("Landroid/hardware/Camera;")?))
+            }
+            ("getInstance", "()Landroid/text/method/DigitsKeyListener;")
+            | ("getInstance", "(Z)Landroid/text/method/DigitsKeyListener;")
+            | ("getInstance", "(ZZ)Landroid/text/method/DigitsKeyListener;")
+            | ("getInstance", "(Ljava/lang/String;)Landroid/text/method/DigitsKeyListener;") => {
+                Ok(Outcome::ReturnObject(self.alloc_object("Landroid/text/method/DigitsKeyListener;")?))
+            }
+            ("getInstance", "()Landroid/text/Editable$Factory;") => {
+                Ok(Outcome::ReturnObject(self.alloc_object("Landroid/text/Editable$Factory;")?))
+            }
+            ("newEditable", _) | ("newSpannable", _) => {
+                let src = args.get(1).copied().unwrap_or(0);
+                let text = self.string_value(src).unwrap_or("").to_string();
+                let e = self.alloc_object("Landroid/text/SpannableStringBuilder;")?;
+                let th = self.alloc_string(&text);
+                self.set_obj_field(e, "Landroid/text/SpannableStringBuilder;", "mText", "Ljava/lang/String;", th);
+                Ok(Outcome::ReturnObject(e))
+            }
+            ("load", "(Landroid/content/Context;II)I")
+            | ("load", "(Ljava/lang/String;I)I")
+            | ("load", "(Landroid/content/res/AssetFileDescriptor;I)I") => {
+                let class = self.object_class(recv).unwrap_or("Landroid/media/SoundPool;").to_string();
+                let id = self.obj_field(recv, &class, "mNextId", "I") + 1;
+                self.set_obj_field(recv, &class, "mNextId", "I", id);
+                self.log_framework("SoundPool.load: id real, sin salida audible en la VM (declarado)".into());
+                Ok(Outcome::ReturnInt(id as i32))
+            }
+            ("play", "(IFFIIF)I") => Ok(Outcome::ReturnInt(1)),
+            ("unload", "(I)Z") => Ok(Outcome::ReturnInt(1)),
+            ("startTone", "(I)Z") | ("startTone", "(II)Z") => Ok(Outcome::ReturnInt(1)),
+            ("getInt", "(Landroid/content/ContentResolver;Ljava/lang/String;)I")
+            | ("getInt", "(Landroid/content/ContentResolver;Ljava/lang/String;I)I") => {
+                // No settings provider yet: declared default (3rd arg or 0).
+                Ok(Outcome::ReturnInt(args.get(2).copied().unwrap_or(0) as i32))
+            }
+            ("getString", "(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;") => {
+                Ok(Outcome::ReturnObject(0))
+            }
+            ("putInt", "(Landroid/content/ContentResolver;Ljava/lang/String;I)Z")
+            | ("putString", "(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;)Z")
+            | ("putFloat", "(Landroid/content/ContentResolver;Ljava/lang/String;F)Z")
+            | ("putLong", "(Landroid/content/ContentResolver;Ljava/lang/String;J)Z") => {
+                self.log_framework("Settings.put*: sin proveedor de ajustes todavía (declarado)".into());
+                Ok(Outcome::ReturnInt(0))
+            }
+            ("getNumberOfCameras", _) => Ok(Outcome::ReturnInt(0)),
             ("beginDocument", _) => Ok(Outcome::ReturnVoid),
             ("addIdleHandler", _) => {
                 // Synchronous single-thread model: the queue is idle

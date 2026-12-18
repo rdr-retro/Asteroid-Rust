@@ -1268,6 +1268,7 @@ impl Vm {
             native_method("getFields", "()[Ljava/lang/reflect/Field;", NativeFn::ClassReflectFn),
             native_method("getDeclaredFields", "()[Ljava/lang/reflect/Field;", NativeFn::ClassReflectFn),
             native_method("isInstance", "(Ljava/lang/Object;)Z", NativeFn::ClassIsInstance),
+            native_method("desiredAssertionStatus", "()Z", NativeFn::ClassReflectFn),
             ],
         });
         self.classes.insert("Ljava/io/Reader;".into(), ClassInfo {
@@ -3176,6 +3177,8 @@ impl Vm {
                 native_method("listIterator", "()Ljava/util/ListIterator;", NativeFn::ListIteratorInit),
                 native_method("listIterator", "(I)Ljava/util/ListIterator;", NativeFn::ListIteratorInit),
                 native_method("elements", "()Ljava/util/Enumeration;", NativeFn::VectorFn),
+                native_method("copyInto", "([Ljava/lang/Object;)V", NativeFn::VectorFn),
+                native_method("setSize", "(I)V", NativeFn::VectorFn),
                 native_method("firstElement", "()Ljava/lang/Object;", NativeFn::VectorFn),
                 native_method("lastElement", "()Ljava/lang/Object;", NativeFn::VectorFn),
                 native_method("search", "(Ljava/lang/Object;)I", NativeFn::VectorFn),
