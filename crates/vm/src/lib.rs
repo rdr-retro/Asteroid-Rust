@@ -459,6 +459,9 @@ pub struct Vm {
     /// payload records in write order (see native_event_log_fn).
     event_log: Vec<Vec<u8>>,
     trace_frames: Vec<TraceFrame>,
+    /// Java call depth guard: recursion must raise a catchable
+    /// error, never overflow the native Rust stack.
+    call_depth: usize,
     pending_trace: Option<TraceFrame>,
     /// Ordered record of Android framework calls the app made that the
     /// host handled or refused (setContentView, Log, missing GUI...).
@@ -521,6 +524,15 @@ pub struct Vm {
     last_frame_fingerprint: Option<u64>,
     last_frame_size: (usize, usize, u32),
     force_render: bool,
+    /// Last presented frame (system transition snapshot source).
+    last_frame: Option<gui::Framebuffer>,
+    /// Foreground descriptor at last frame; a change starts the
+    /// Android 2 activity transition (slide/fade, 220ms).
+    last_foreground: String,
+    transition: Option<(gui::Framebuffer, std::time::Instant, bool)>,
+    /// Overlay (dialog/menu/shade/recents/keyboard) entry anim.
+    overlay_key: String,
+    overlay_since: Option<std::time::Instant>,
     /// Toast text currently shown, if any.
     toast_text: Option<String>,
     /// Singleton android.content.res.Resources object handle.
@@ -633,6 +645,7 @@ impl Vm {
             headless: false,
             event_log: Vec::new(),
             trace_frames: Vec::new(),
+            call_depth: 0,
             pending_trace: None,
             framework_log: Vec::new(),
             inline_thread_depth: 0,
@@ -663,6 +676,11 @@ impl Vm {
             last_frame_fingerprint: None,
             last_frame_size: (0, 0, 0),
             force_render: true,
+            last_frame: None,
+            last_foreground: String::new(),
+            transition: None,
+            overlay_key: String::new(),
+            overlay_since: None,
             toast_text: None,
             resources_object: 0,
             detached_views: Vec::new(),
@@ -1767,6 +1785,14 @@ impl Vm {
     /// into a software framebuffer. None until setContentView.
     /// Always renders; hosts in a frame loop should prefer
     /// render_gui_if_needed so an idle screen costs ~nothing.
+    /// True while a system animation (activity transition or
+    /// overlay entry) is running: hosts must keep presenting.
+    pub fn has_system_animation(&self) -> bool {
+        let t = self.transition.as_ref().map(|(_, since, _)| since.elapsed().as_millis() < 220).unwrap_or(false);
+        let o = self.overlay_since.map(|since| since.elapsed().as_millis() < 180).unwrap_or(false);
+        t || o
+    }
+
     pub fn render_gui(&mut self, width: usize, height: usize) -> Option<gui::Framebuffer> {
         match self.render_gui_inner(width, height, true) {
             FrameState::Drawn(fb) => Some(fb),
@@ -1821,6 +1847,7 @@ impl Vm {
             && !self.services.layout_requested
             && !self.tree_has_dirty_rect()
             && !self.has_active_animation_or_gl()
+            && !self.has_system_animation()
             && self.last_frame_size == size_key
             && self.last_frame_fingerprint == Some(fingerprint)
         {
@@ -1889,6 +1916,80 @@ impl Vm {
         if nav_bar {
             gui::draw_nav_bar(&mut fb, None);
         }
+        // ---- System animations (Android 2) ----
+        // Activity change: previous frame slides/fades out while
+        // the new one slides in (open: from right; close/home:
+        // new from left). Overlay entry: fade+rise over 180ms.
+        let fg = self.activity_stack.last().map(|r| format!("{}/{}", r.package, r.descriptor)).unwrap_or_default();
+        if !self.last_foreground.is_empty() && fg != self.last_foreground {
+            if let Some(prev) = self.last_frame.take() {
+                if prev.width == width && prev.height == height {
+                    let opening = self.activity_stack.len() > 1;
+                    self.transition = Some((prev, std::time::Instant::now(), opening));
+                }
+            }
+        }
+        self.last_foreground = fg;
+        let overlay_now = format!("d{}m{}s{}r{}k{}",
+            dialog_item.is_some() as u8, menu_panel.is_some() as u8,
+            shade as u8, recents_items.is_some() as u8, keyboard as u8);
+        if overlay_now != self.overlay_key {
+            let was_none = self.overlay_key.is_empty() || self.overlay_key == "d0m0s0r0k0";
+            self.overlay_key = overlay_now;
+            if !was_none || dialog_item.is_some() || menu_panel.is_some() || shade || recents_items.is_some() || keyboard {
+                if self.last_frame.is_some() {
+                    self.overlay_since = Some(std::time::Instant::now());
+                }
+            }
+        }
+        let ease = |t: f32| 1.0 - (1.0 - t).powi(3);
+        if let Some((prev, since, opening)) = self.transition.take() {
+            let t = (since.elapsed().as_millis() as f32 / 220.0).clamp(0.0, 1.0);
+            if t < 1.0 && prev.width == width && prev.height == height {
+                let e = ease(t);
+                let shift = ((1.0 - e) * width as f32) as i32;
+                let dir: i32 = if opening { 1 } else { -1 };
+                let mut out = prev.clone();
+                for y in 0..height {
+                    for x in 0..width {
+                        let sx = x as i32 - dir * shift;
+                        if sx >= 0 && (sx as usize) < width {
+                            out.pixels[y * width + x] = fb.pixels[y * width + sx as usize];
+                        } else {
+                            // old frame dimmed behind
+                            let p = prev.pixels[y * width + x];
+                            let dim = |c: u32| ((c as f32) * (1.0 - 0.35 * e)) as u32;
+                            out.pixels[y * width + x] = 0xff000000
+                                | (dim((p >> 16) & 0xff) << 16)
+                                | (dim((p >> 8) & 0xff) << 8)
+                                | dim(p & 0xff);
+                        }
+                    }
+                }
+                fb = out;
+                self.transition = Some((prev, since, opening));
+            }
+        } else if let Some(since) = self.overlay_since {
+            let t = (since.elapsed().as_millis() as f32 / 180.0).clamp(0.0, 1.0);
+            if t < 1.0 {
+                if let Some(prev) = &self.last_frame {
+                    if prev.width == width && prev.height == height {
+                        let e = ease(t);
+                        for i in 0..fb.pixels.len() {
+                            let a = prev.pixels[i]; let b = fb.pixels[i];
+                            let mix = |ca: u32, cb: u32| (ca as f32 + (cb as f32 - ca as f32) * e) as u32;
+                            fb.pixels[i] = 0xff000000
+                                | (mix((a >> 16) & 0xff, (b >> 16) & 0xff) << 16)
+                                | (mix((a >> 8) & 0xff, (b >> 8) & 0xff) << 8)
+                                | mix(a & 0xff, b & 0xff);
+                        }
+                    }
+                }
+            } else {
+                self.overlay_since = None;
+            }
+        }
+        self.last_frame = Some(fb.clone());
         // The frame honoured every invalidate(): dirty rects clear.
         fn clear_dirty(node: &mut gui::ViewNode) {
             node.dirty_rect = None;
@@ -6595,6 +6696,25 @@ impl Vm {
     }
 
     pub fn execute_code_with_limit_in_dex(
+        &mut self,
+        code: &CodeItem,
+        incoming: &[u32],
+        step_limit: u64,
+        dex_id: usize,
+    ) -> Result<Outcome, VmError> {
+        const MAX_CALL_DEPTH: usize = 384;
+        if self.call_depth >= MAX_CALL_DEPTH {
+            return Err(VmError::Runtime(format!(
+                "java.lang.StackOverflowError: profundidad Java {MAX_CALL_DEPTH} (guarda del port, pila nativa protegida)"
+            )));
+        }
+        self.call_depth += 1;
+        let result = self.execute_code_inner(code, incoming, step_limit, dex_id);
+        self.call_depth -= 1;
+        result
+    }
+
+    fn execute_code_inner(
         &mut self,
         code: &CodeItem,
         incoming: &[u32],

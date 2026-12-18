@@ -4211,12 +4211,13 @@ fn draw_node_inner(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, 
             } else {
                 node.text_color.unwrap_or(COLOR_EDIT_TEXT)
             };
-            let ty = if node.gravity & 0x70 == 0x10 {
-                y + ((h - line_height(sp(node.text_size_sp))) / 2).max(0)
-            } else if node.gravity & 0x70 == 0x50 {
+            let ty = if node.gravity & 0x70 == 0x50 {
                 y + h - node.padding[3] - line_height(sp(node.text_size_sp))
-            } else {
+            } else if node.gravity & 0x70 == 0x30 && h > line_height(sp(node.text_size_sp)) * 2 {
                 y + node.padding[1]
+            } else {
+                // EditText framework style: center_vertical.
+                y + ((h - line_height(sp(node.text_size_sp))) / 2).max(0)
             };
             let tw = measure_text(text, sp(node.text_size_sp), node.bold);
             let tx = if node.gravity & 0x07 == 0x05 {

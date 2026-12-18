@@ -15,6 +15,16 @@ const WIDTH: usize = 320;
 const HEIGHT: usize = 480;
 
 fn main() {
+    // Big stack like the M11 init: deep Java call chains recurse
+    // on the native stack (VM depth guard is the real protection).
+    let child = std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(real_main)
+        .expect("hilo principal");
+    std::process::exit(child.join().unwrap_or(1));
+}
+
+fn real_main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(path) = args.first().cloned() else {
         eprintln!("uso: apk-run <archivo.apk> [--screenshot out.png] [--window] [--click x,y] [--back] [--home] [--type texto] [--shade] [--install apk] [--media-dir dir] [--data-dir dir]  [--scroll x,y,dy] [--menu] [--nav] [--recents]");
@@ -552,6 +562,12 @@ fn main() {
         println!("bench-idle: {bench_idle} vueltas {width}x{height} densidad {density}: {drawn} dibujados, {unchanged} sin cambio, {ms:.1} ms ({:.3} ms/vuelta)", ms / bench_idle as f64);
     }
     if let Some(shot) = &screenshot {
+        // Let system animations finish: screenshot = final state.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(600);
+        while vm.has_system_animation() && std::time::Instant::now() < deadline {
+            let _ = vm.render_gui(width, height);
+            std::thread::sleep(std::time::Duration::from_millis(16));
+        }
         match vm.render_gui(width, height) {
             Some(fb) => match std::fs::write(shot, fb.to_png()) {
                 Ok(()) => println!("captura: {shot} ({width}x{height})"),
@@ -569,7 +585,7 @@ fn main() {
             exit_code = 1;
         }
     }
-    std::process::exit(exit_code);
+    exit_code
 }
 
 fn run_window(vm: &mut Vm) -> Result<(), String> {

@@ -1010,3 +1010,41 @@ Hecho:
   drawTextOnPath no implementados (log), JPEG sin codec,
   GLSurfaceView sin geometría, stroke en espacio de usuario,
   superficie sin doble buffer.
+
+## Sesión 2026-12-18 (noche): port en host, visual + animaciones + Email
+
+- Raúl: móvil M11 aparcado hasta que el port avance; en host.
+- Email desbordaba la pila al abrirlo desde Launcher: causa,
+  ensure_application/ensure_service registraban después de
+  onCreate y reentrar (bind/startService en onCreate) recursaba
+  sin fin. Ahora registro antes de onCreate (revertido si
+  falla), guarda de profundidad Java 384 que lanza
+  StackOverflowError en vez de abortar, y apk-run en hilo de
+  64 MB como el init. Verificado: Launcher -> cajón -> Email
+  abre MessageList sin desbordar.
+- Contacts bloqueada en 720x1560 por ITelephony$Stub ausente:
+  añadida con asInterface null declarado sin telefonía; ciclo
+  completo.
+- Visual: filas de preferencias Froyo con center_vertical y
+  minHeight 64dp (antes texto/icono pegados arriba), EditText
+  center_vertical por defecto. Capturas antes/después Settings
+  720 en files/.
+- Animaciones del sistema Android 2: transición de actividad
+  220ms (snapshot anterior, deslizamiento + oscurecido, abrir
+  desde derecha / cerrar desde izquierda) y entrada de
+  overlays 180ms (diálogo/menú/cortina/recientes/teclado).
+  Animaciones de vistas ya existían. apk-run espera a que la
+  animación termine antes de capturar. Cajón del Launcher usa
+  su animación real de vistas.
+- Medido corpus 16 a 720x1560 densidad 2 con barra: dibujan
+  primera pantalla con ciclo completo 14/16 (ES incluido con
+  timeout largo en debug); sin LAUNCHER 2/16 (Easy Note,
+  Phone); enteras 1/16 (Calculator, de antes). A 320x480
+  verificadas Calculator/Settings/Music/Launcher.
+- Sigue mal visualmente: hotseat Launcher desplazado a la
+  derecha a 720, indicador de pestaña Music estirado,
+  Calculator franja amarilla del panel avanzado, ES iconos
+  genéricos sin etiquetas a 720, Email/Contacts contenido
+  vacío (sin datos/dialpad). Declarado, no fingido.
+- Tests android2-vm + android2-apk en verde (0 fallos).
+  Sin zip M11 esta pasada.

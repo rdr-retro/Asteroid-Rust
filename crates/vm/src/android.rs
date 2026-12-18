@@ -5998,6 +5998,7 @@ impl Vm {
         for desc in [
             "Lcom/android/internal/telephony/PhoneStateIntentReceiver;",
             "Lcom/android/internal/telephony/ITelephony;",
+            "Lcom/android/internal/telephony/ITelephony$Stub;",
             "Lcom/android/internal/telephony/Phone;",
             "Lcom/android/internal/telephony/PhoneFactory;",
             "Landroid/telephony/PhoneStateListener;",
@@ -6014,6 +6015,8 @@ impl Vm {
                 nm("<init>", "()V"),
                 nm("<init>", "(Landroid/content/Context;)V"),
                 nm("<init>", "(Landroid/content/Context;Landroid/os/Handler;)V"),
+                nm("asInterface", "(Landroid/os/IBinder;)Lcom/android/internal/telephony/ITelephony;"),
+                nm("isIdle", "()Z"), nm("endCall", "()Z"), nm("answerRingingCall", "()V"),
                 nm("registerIntent", "(Ljava/lang/String;)V"),
                 nm("unregisterIntent", "(Ljava/lang/String;)V"),
                 nm("getServiceState", "()Landroid/telephony/ServiceState;"),
@@ -7519,6 +7522,8 @@ impl Vm {
             row.orientation_vertical = false;
             row.layout_width = crate::gui::MATCH_PARENT;
             row.padding = [self.dp(12.0), self.dp(8.0), self.dp(12.0), self.dp(8.0)];
+            row.gravity = 0x10; // center_vertical, Froyo preference row
+            row.min_height = self.dp(64.0);
             row.clickable = !intent_spec.is_empty() || is_check;
             row.tag = if is_check {
                 format!("pref-check:{key}")
@@ -7530,7 +7535,7 @@ impl Vm {
                 iv.src_image = Some(img);
                 iv.layout_width = self.dp(40.0);
                 iv.layout_height = self.dp(40.0);
-                iv.margin = [0, 0, 10, 0];
+                iv.margin = [0, 0, self.dp(10.0), 0];
                 row.children.push(iv);
             }
             row.children.push(texts);
@@ -7565,7 +7570,7 @@ impl Vm {
                 cb.checked = checked;
                 cb.background = Some(0);
                 cb.layout_width = self.dp(36.0);
-                cb.layout_height = 36;
+                cb.layout_height = self.dp(36.0);
                 row.children.push(cb);
             }
             rows.push(row);
@@ -8523,12 +8528,19 @@ impl Vm {
         let service = self.alloc_object(descriptor)?;
         self.call_instance(service, "<init>", "()V", &[service])?;
         self.call_instance(service, "attachBaseContext", "(Landroid/content/Context;)V", &[service, app])?;
+        // Register BEFORE onCreate: a service that starts/binds
+        // itself (or its Application) from onCreate must find
+        // itself, not recurse creating copies until the native
+        // stack dies (Email via Launcher).
+        self.services.running_services.insert(key.clone(), (service, 0));
         let saved_package = self.package_name.clone();
         self.package_name = Some(package.to_string());
         let result = self.call_instance(service, "onCreate", "()V", &[service]);
         self.package_name = saved_package;
+        if result.is_err() {
+            self.services.running_services.remove(&key);
+        }
         result?;
-        self.services.running_services.insert(key, (service, 0));
         self.log_framework(format!("ActivityManager: servicio {descriptor} de {package} creado (onCreate real)"));
         Ok((service, 0))
     }
@@ -8604,16 +8616,26 @@ impl Vm {
         let app = self.alloc_object(&descriptor)?;
         self.call_instance(app, "<init>", "()V", &[app])?;
         self.call_instance(app, "attachBaseContext", "(Landroid/content/Context;)V", &[app, app])?;
+        // Register BEFORE onCreate (same as host/root path):
+        // Application.onCreate binding/starting a service
+        // re-enters ensure_application via ensure_service;
+        // registering afterwards recursed forever and overflowed
+        // the native stack (Email opened from Launcher).
+        if let Some(runtime) = self.package_runtimes.get_mut(package) {
+            runtime.app_handle = app;
+        }
         // Application.onCreate runs with its own package/resources
         // foreground so getResources/getPackageName answer for it.
         let saved_package = self.package_name.clone();
         self.package_name = Some(package.to_string());
         let result = self.call_instance(app, "onCreate", "()V", &[app]);
         self.package_name = saved_package;
-        result?;
-        if let Some(runtime) = self.package_runtimes.get_mut(package) {
-            runtime.app_handle = app;
+        if result.is_err() {
+            if let Some(runtime) = self.package_runtimes.get_mut(package) {
+                if runtime.app_handle == app { runtime.app_handle = 0; }
+            }
         }
+        result?;
         self.log_framework(format!(
             "ActivityManager: Application {descriptor} de {package} creada"
         ));
@@ -22547,6 +22569,10 @@ impl Vm {
                 Ok(Outcome::ReturnInt(args.get(1).copied().unwrap_or(0) as i32))
             }
             ("getTargetHeapUtilization", _) => Ok(Outcome::ReturnInt(0.75f32.to_bits() as i32)),
+            ("asInterface", "(Landroid/os/IBinder;)Lcom/android/internal/telephony/ITelephony;") => {
+                self.log_framework("ITelephony.Stub.asInterface: sin telefonía en el port (null declarado)".into());
+                Ok(Outcome::ReturnObject(0))
+            }
             ("getDefault", "()Landroid/telephony/TelephonyManager;") => {
                 let key = ("Landroid/telephony/TelephonyManager;".to_string(), "singleton".to_string(), "Landroid/telephony/TelephonyManager;".to_string());
                 if let Some(h) = self.statics.get(&key).copied().filter(|h| *h != 0) {
