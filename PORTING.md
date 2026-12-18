@@ -966,3 +966,47 @@ Hecho:
   (Easy Note, Phone), enteras 1/16 (Calculator). Sin cambios.
 - Tests workspace: 232/233, 144 ignorados AOSP; único fallo
   `executor_restart_service` flaky en paralelo.
+
+## Sesión 2026-12-18 (tarde): APIs gráficas Android 2.2
+
+- Rasterizador software nuevo en gui.rs: antialias por cobertura
+  4x4, fill/stroke rect/roundRect/oval/circle/arc, líneas con
+  strokeWidth/cap/join/miter, Path move/line/quad/cubic/arcTo/
+  close + add* y fill winding/even-odd/inverse, clip rect/path/
+  region con Region.Op, matriz afín save/restore/translate/
+  scale/rotate/skew/concat con pivotes.
+- Paint completo: alpha/style/stroke/flags/fakeBold/underline/
+  strike/shadow; shaders Linear/Radial/Sweep/Bitmap/Compose con
+  TileMode clamp/repeat/mirror y matriz local; PorterDuff
+  xfermodes (18 modos); ColorFilter PorterDuff/Lighting/
+  ColorMatrix; BlurMaskFilter; PathEffect dash/corner/discrete/
+  compose/sum. drawBitmapMesh con colores por vértice.
+- Canvas Java sobre el rasterizador (draw* completo, clip,
+  matriz, getClipBounds, quickReject); measureText/breakText
+  reales con Droid Sans; getTextPath con outline de glifos.
+- BitmapFactory: inSampleSize potencia de dos, inDensity/
+  inTargetDensity/inScaled con reescalado real, inPreferredConfig,
+  inJustDecodeBounds/out*; Bitmap.Config con cuantización real
+  ALPHA_8/RGB_565/ARGB_4444/ARGB_8888, createBitmap mutable/
+  colores/copia/crop+Matrix, get/setPixels, compress PNG.
+- Animaciones Alpha/Scale/Translate/Rotate/Set con pivotes,
+  interpoladores (9 + de la app vía getInterpolation), repeat/
+  fillBefore/fillAfter/listeners, aplicadas al renderizar el
+  subárbol. invalidate(Rect) guarda rect sucio. SurfaceView/
+  SurfaceHolder lockCanvas/unlockCanvasAndPost sobre bitmap
+  persistente; GLSurfaceView honesto: onSurfaceCreated/Changed/
+  onDrawFrame y glClearColor/glClear/glViewport reales, resto
+  OpenGL registrado sin fingir geometría.
+- Regresión visual corregida: TextView.getPaint() sin tamaño
+  hacía que el onDraw propio de Calculator dibujara un
+  mini-dígito oscuro dentro de cada botón; Paint único por
+  vista sincronizado con el nodo y renderer que no duplica el
+  texto de subclases con onDraw propio. blend_pixel SrcOver
+  correcto sobre transparente.
+- Regresión corpus: dibujan 14/16, sin LAUNCHER 2/16, enteras
+  1/16 (Calculator). Tests workspace 250/250 en esta corrida
+  (el flaky init pasó), 144 ignorados AOSP.
+- Límites: saveLayer sin compositing offscreen, drawVertices y
+  drawTextOnPath no implementados (log), JPEG sin codec,
+  GLSurfaceView sin geometría, stroke en espacio de usuario,
+  superficie sin doble buffer.

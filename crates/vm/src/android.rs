@@ -3675,6 +3675,421 @@ impl Vm {
         if let Some(tp) = self.classes.get_mut("Landroid/text/TextPaint;") {
             tp.superclass = Some("Landroid/graphics/Paint;".to_string());
         }
+        // Graphics enums with real constants (ordinal + name), so
+        // sget-object Paint$Style.FILL etc. resolve like Android.
+        for (desc, constants) in [
+            ("Landroid/graphics/Paint$Style;", vec!["FILL", "STROKE", "FILL_AND_STROKE"]),
+            ("Landroid/graphics/Paint$Cap;", vec!["BUTT", "ROUND", "SQUARE"]),
+            ("Landroid/graphics/Paint$Join;", vec!["MITER", "ROUND", "BEVEL"]),
+            ("Landroid/graphics/Paint$Align;", vec!["LEFT", "CENTER", "RIGHT"]),
+            ("Landroid/graphics/Path$FillType;", vec!["WINDING", "EVEN_ODD", "INVERSE_WINDING", "INVERSE_EVEN_ODD"]),
+            ("Landroid/graphics/Path$Direction;", vec!["CW", "CCW"]),
+            ("Landroid/graphics/Shader$TileMode;", vec!["CLAMP", "REPEAT", "MIRROR"]),
+            ("Landroid/graphics/PorterDuff$Mode;", vec![
+                "CLEAR", "SRC", "DST", "SRC_OVER", "DST_OVER", "SRC_IN", "DST_IN",
+                "SRC_OUT", "DST_OUT", "SRC_ATOP", "DST_ATOP", "XOR", "DARKEN",
+                "LIGHTEN", "MULTIPLY", "SCREEN", "ADD", "OVERLAY",
+            ]),
+            ("Landroid/graphics/Bitmap$Config;", vec!["ALPHA_8", "RGB_565", "ARGB_4444", "ARGB_8888"]),
+            ("Landroid/graphics/Bitmap$CompressFormat;", vec!["JPEG", "PNG"]),
+            ("Landroid/graphics/BlurMaskFilter$Blur;", vec!["NORMAL", "SOLID", "OUTER", "INNER"]),
+            ("Landroid/graphics/Region$Op;", vec!["DIFFERENCE", "INTERSECT", "UNION", "XOR", "REVERSE_DIFFERENCE", "REPLACE"]),
+        ] {
+            let mut info = cls(desc, Some("Ljava/lang/Enum;"), vec![], vec![
+                nm("<init>", "(Ljava/lang/String;I)V"),
+                sm("valueOf", &format!("(Ljava/lang/String;){desc}")),
+                sm("values", &format!("()[{desc}")),
+                nm("ordinal", "()I"),
+                nm("name", "()Ljava/lang/String;"),
+            ]);
+            info.static_fields = constants.iter().map(|c| field(c, desc)).collect();
+            self.classes.insert(desc.into(), info);
+            for (i, c) in constants.iter().enumerate() {
+                let h = self.alloc_object(desc).unwrap_or(0);
+                let nh = self.alloc_string(c);
+                self.set_obj_field(h, "Ljava/lang/Enum;", "name", "Ljava/lang/String;", nh);
+                self.set_obj_field(h, "Ljava/lang/Enum;", "ordinal", "I", i as u32);
+                self.statics.insert((desc.into(), c.to_string(), desc.into()), h);
+            }
+        }
+        // Shader / filter / effect classes (state in VM maps keyed
+        // by handle; constructors store real parameters).
+        for (desc, sup, methods) in [
+            ("Landroid/graphics/Shader;", "Ljava/lang/Object;", vec![
+                nm("<init>", "()V"),
+                nm("setLocalMatrix", "(Landroid/graphics/Matrix;)V"),
+                nm("getLocalMatrix", "(Landroid/graphics/Matrix;)Z"),
+            ]),
+            ("Landroid/graphics/LinearGradient;", "Landroid/graphics/Shader;", vec![
+                nm("<init>", "(FFFFIILandroid/graphics/Shader$TileMode;)V"),
+                nm("<init>", "(FFFF[I[FLandroid/graphics/Shader$TileMode;)V"),
+            ]),
+            ("Landroid/graphics/RadialGradient;", "Landroid/graphics/Shader;", vec![
+                nm("<init>", "(FFFIILandroid/graphics/Shader$TileMode;)V"),
+                nm("<init>", "(FFF[I[FLandroid/graphics/Shader$TileMode;)V"),
+            ]),
+            ("Landroid/graphics/SweepGradient;", "Landroid/graphics/Shader;", vec![
+                nm("<init>", "(FFII)V"),
+                nm("<init>", "(FF[I[F)V"),
+            ]),
+            ("Landroid/graphics/BitmapShader;", "Landroid/graphics/Shader;", vec![
+                nm("<init>", "(Landroid/graphics/Bitmap;Landroid/graphics/Shader$TileMode;Landroid/graphics/Shader$TileMode;)V"),
+            ]),
+            ("Landroid/graphics/ComposeShader;", "Landroid/graphics/Shader;", vec![
+                nm("<init>", "(Landroid/graphics/Shader;Landroid/graphics/Shader;Landroid/graphics/PorterDuff$Mode;)V"),
+                nm("<init>", "(Landroid/graphics/Shader;Landroid/graphics/Shader;Landroid/graphics/Xfermode;)V"),
+            ]),
+            ("Landroid/graphics/ColorFilter;", "Ljava/lang/Object;", vec![nm("<init>", "()V")]),
+            ("Landroid/graphics/PorterDuffColorFilter;", "Landroid/graphics/ColorFilter;", vec![
+                nm("<init>", "(ILandroid/graphics/PorterDuff$Mode;)V"),
+            ]),
+            ("Landroid/graphics/LightingColorFilter;", "Landroid/graphics/ColorFilter;", vec![
+                nm("<init>", "(II)V"),
+            ]),
+            ("Landroid/graphics/ColorMatrix;", "Ljava/lang/Object;", vec![
+                nm("<init>", "()V"), nm("<init>", "([F)V"),
+                nm("set", "([F)V"), nm("reset", "()V"),
+                nm("setSaturation", "(F)V"), nm("setScale", "(FFFF)V"),
+                nm("getArray", "()[F"),
+            ]),
+            ("Landroid/graphics/ColorMatrixColorFilter;", "Landroid/graphics/ColorFilter;", vec![
+                nm("<init>", "(Landroid/graphics/ColorMatrix;)V"),
+                nm("<init>", "([F)V"),
+            ]),
+            ("Landroid/graphics/Xfermode;", "Ljava/lang/Object;", vec![nm("<init>", "()V")]),
+            ("Landroid/graphics/PorterDuffXfermode;", "Landroid/graphics/Xfermode;", vec![
+                nm("<init>", "(Landroid/graphics/PorterDuff$Mode;)V"),
+            ]),
+            ("Landroid/graphics/MaskFilter;", "Ljava/lang/Object;", vec![nm("<init>", "()V")]),
+            ("Landroid/graphics/BlurMaskFilter;", "Landroid/graphics/MaskFilter;", vec![
+                nm("<init>", "(FLandroid/graphics/BlurMaskFilter$Blur;)V"),
+            ]),
+            ("Landroid/graphics/PathEffect;", "Ljava/lang/Object;", vec![nm("<init>", "()V")]),
+            ("Landroid/graphics/DashPathEffect;", "Landroid/graphics/PathEffect;", vec![
+                nm("<init>", "([FF)V"),
+            ]),
+            ("Landroid/graphics/CornerPathEffect;", "Landroid/graphics/PathEffect;", vec![
+                nm("<init>", "(F)V"),
+            ]),
+            ("Landroid/graphics/DiscretePathEffect;", "Landroid/graphics/PathEffect;", vec![
+                nm("<init>", "(FF)V"),
+            ]),
+            ("Landroid/graphics/ComposePathEffect;", "Landroid/graphics/PathEffect;", vec![
+                nm("<init>", "(Landroid/graphics/PathEffect;Landroid/graphics/PathEffect;)V"),
+            ]),
+            ("Landroid/graphics/SumPathEffect;", "Landroid/graphics/PathEffect;", vec![
+                nm("<init>", "(Landroid/graphics/PathEffect;Landroid/graphics/PathEffect;)V"),
+            ]),
+            ("Landroid/graphics/DrawFilter;", "Ljava/lang/Object;", vec![nm("<init>", "()V")]),
+            ("Landroid/graphics/PaintFlagsDrawFilter;", "Landroid/graphics/DrawFilter;", vec![
+                nm("<init>", "(II)V"),
+            ]),
+        ] {
+            self.classes.insert(desc.into(), cls(desc, Some(sup), vec![], methods));
+        }
+        // Wider Paint/Canvas/Path/Matrix/Bitmap surface (Android 2.2).
+        if let Some(paint) = self.classes.get_mut("Landroid/graphics/Paint;") {
+            paint.methods.extend([
+                nm("<init>", "(Landroid/graphics/Paint;)V"),
+                nm("getStrokeCap", "()Landroid/graphics/Paint$Cap;"),
+                nm("getStrokeJoin", "()Landroid/graphics/Paint$Join;"),
+                nm("getStrokeMiter", "()F"),
+                nm("getShader", "()Landroid/graphics/Shader;"),
+                nm("getColorFilter", "()Landroid/graphics/ColorFilter;"),
+                nm("getMaskFilter", "()Landroid/graphics/MaskFilter;"),
+                nm("getXfermode", "()Landroid/graphics/Xfermode;"),
+                nm("getPathEffect", "()Landroid/graphics/PathEffect;"),
+                nm("setARGB", "(IIII)V"),
+                nm("isAntiAlias", "()Z"), nm("isFilterBitmap", "()Z"),
+                nm("isDither", "()Z"), nm("isUnderlineText", "()Z"),
+                nm("isStrikeThruText", "()Z"), nm("isFakeBoldText", "()Z"),
+                nm("setUnderlineText", "(Z)V"), nm("setStrikeThruText", "(Z)V"),
+                nm("setFakeBoldText", "(Z)V"),
+                nm("measureText", "(Ljava/lang/String;II)F"),
+                nm("measureText", "([CII)F"),
+                nm("measureText", "(Ljava/lang/CharSequence;II)F"),
+                nm("getTextWidths", "(Ljava/lang/String;[F)I"),
+                nm("getTextWidths", "([CII[F)I"),
+                nm("breakText", "(Ljava/lang/String;ZF[F)I"),
+                nm("breakText", "([CIIZFF[I)I"),
+                nm("breakText", "(Ljava/lang/CharSequence;IZF[F)I"),
+                nm("getTextBounds", "([CIILandroid/graphics/Rect;)V"),
+                nm("getTextPath", "(Ljava/lang/String;IIFFLandroid/graphics/Path;)V"),
+                nm("getFillPath", "(Landroid/graphics/Path;Landroid/graphics/Path;)Z"),
+            ]);
+            paint.static_fields.extend([
+                field("ANTI_ALIAS_FLAG", "I"), field("FILTER_BITMAP_FLAG", "I"),
+                field("DITHER_FLAG", "I"), field("UNDERLINE_TEXT_FLAG", "I"),
+                field("STRIKE_THRU_TEXT_FLAG", "I"), field("FAKE_BOLD_TEXT_FLAG", "I"),
+                field("LINEAR_TEXT_FLAG", "I"), field("SUBPIXEL_TEXT_FLAG", "I"),
+                field("DEV_KERN_TEXT_FLAG", "I"),
+            ]);
+        }
+        for (name, value) in [
+            ("ANTI_ALIAS_FLAG", 1u32), ("FILTER_BITMAP_FLAG", 2), ("DITHER_FLAG", 4),
+            ("UNDERLINE_TEXT_FLAG", 8), ("STRIKE_THRU_TEXT_FLAG", 16),
+            ("FAKE_BOLD_TEXT_FLAG", 32), ("LINEAR_TEXT_FLAG", 64),
+            ("SUBPIXEL_TEXT_FLAG", 128), ("DEV_KERN_TEXT_FLAG", 256),
+        ] {
+            self.statics.insert(
+                ("Landroid/graphics/Paint;".into(), name.into(), "I".into()), value,
+            );
+        }
+        if let Some(canvas) = self.classes.get_mut("Landroid/graphics/Canvas;") {
+            canvas.methods.extend([
+                nm("drawARGB", "(IIII)V"), nm("drawRGB", "(III)V"),
+                nm("drawPaint", "(Landroid/graphics/Paint;)V"),
+                nm("drawLines", "([FLandroid/graphics/Paint;)V"),
+                nm("drawLines", "([FIILandroid/graphics/Paint;)V"),
+                nm("drawPoints", "([FLandroid/graphics/Paint;)V"),
+                nm("drawPoints", "([FIILandroid/graphics/Paint;)V"),
+                nm("drawBitmap", "(Landroid/graphics/Bitmap;Landroid/graphics/Rect;Landroid/graphics/RectF;Landroid/graphics/Paint;)V"),
+                nm("drawBitmap", "([IIIIIILandroid/graphics/Paint;)V"),
+                nm("drawBitmapMesh", "(Landroid/graphics/Bitmap;II[FI[IILandroid/graphics/Paint;)V"),
+                nm("drawVertices", "(Landroid/graphics/Canvas$VertexMode;II[FI[FI[IILandroid/graphics/Paint;)V"),
+                nm("rotate", "(F)V"), nm("rotate", "(FFF)V"),
+                nm("scale", "(FFFF)V"), nm("skew", "(FF)V"),
+                nm("concat", "(Landroid/graphics/Matrix;)V"),
+                nm("setMatrix", "(Landroid/graphics/Matrix;)V"),
+                nm("getMatrix", "(Landroid/graphics/Matrix;)V"),
+                nm("clipRect", "(Landroid/graphics/Rect;Landroid/graphics/Region$Op;)Z"),
+                nm("clipRect", "(Landroid/graphics/RectF;)Z"),
+                nm("clipRect", "(Landroid/graphics/RectF;Landroid/graphics/Region$Op;)Z"),
+                nm("clipRect", "(FFFFLandroid/graphics/Region$Op;)Z"),
+                nm("clipPath", "(Landroid/graphics/Path;)Z"),
+                nm("clipPath", "(Landroid/graphics/Path;Landroid/graphics/Region$Op;)Z"),
+                nm("clipRegion", "(Landroid/graphics/Region;Landroid/graphics/Region$Op;)Z"),
+                nm("getClipBounds", "(Landroid/graphics/Rect;)Z"),
+                nm("getClipBounds", "()Landroid/graphics/Rect;"),
+                nm("quickReject", "(Landroid/graphics/RectF;Landroid/graphics/Canvas$EdgeType;)Z"),
+                nm("quickReject", "(FFFFLandroid/graphics/Canvas$EdgeType;)Z"),
+                nm("quickReject", "(Landroid/graphics/Path;Landroid/graphics/Canvas$EdgeType;)Z"),
+                nm("isOpaque", "()Z"), nm("getDensity", "()I"), nm("setDensity", "(I)V"),
+                nm("saveLayer", "(Landroid/graphics/RectF;Landroid/graphics/Paint;I)I"),
+                nm("saveLayer", "(FFFFLandroid/graphics/Paint;I)I"),
+                nm("saveLayerAlpha", "(Landroid/graphics/RectF;II)I"),
+                nm("saveLayerAlpha", "(FFFFII)I"),
+            ]);
+            canvas.static_fields.extend([
+                field("MATRIX_SAVE_FLAG", "I"), field("CLIP_SAVE_FLAG", "I"),
+                field("HAS_ALPHA_LAYER_SAVE_FLAG", "I"),
+                field("FULL_COLOR_LAYER_SAVE_FLAG", "I"),
+                field("CLIP_TO_LAYER_SAVE_FLAG", "I"), field("ALL_SAVE_FLAG", "I"),
+            ]);
+        }
+        for (name, value) in [
+            ("MATRIX_SAVE_FLAG", 1u32), ("CLIP_SAVE_FLAG", 2),
+            ("HAS_ALPHA_LAYER_SAVE_FLAG", 4), ("FULL_COLOR_LAYER_SAVE_FLAG", 8),
+            ("CLIP_TO_LAYER_SAVE_FLAG", 16), ("ALL_SAVE_FLAG", 31),
+        ] {
+            self.statics.insert(
+                ("Landroid/graphics/Canvas;".into(), name.into(), "I".into()), value,
+            );
+        }
+        for (desc, constants) in [
+            ("Landroid/graphics/Canvas$EdgeType;", vec!["BW", "AA"]),
+            ("Landroid/graphics/Canvas$VertexMode;", vec!["TRIANGLES", "TRIANGLE_STRIP", "TRIANGLE_FAN"]),
+        ] {
+            let mut info = cls(desc, Some("Ljava/lang/Enum;"), vec![], vec![
+                nm("<init>", "(Ljava/lang/String;I)V"), nm("ordinal", "()I"),
+            ]);
+            info.static_fields = constants.iter().map(|c| field(c, desc)).collect();
+            self.classes.insert(desc.into(), info);
+            for (i, c) in constants.iter().enumerate() {
+                let h = self.alloc_object(desc).unwrap_or(0);
+                let nh = self.alloc_string(c);
+                self.set_obj_field(h, "Ljava/lang/Enum;", "name", "Ljava/lang/String;", nh);
+                self.set_obj_field(h, "Ljava/lang/Enum;", "ordinal", "I", i as u32);
+                self.statics.insert((desc.into(), c.to_string(), desc.into()), h);
+            }
+        }
+        if let Some(path) = self.classes.get_mut("Landroid/graphics/Path;") {
+            path.methods.extend([
+                nm("rMoveTo", "(FF)V"), nm("rLineTo", "(FF)V"),
+                nm("rQuadTo", "(FFFF)V"), nm("rCubicTo", "(FFFFFF)V"),
+                nm("arcTo", "(Landroid/graphics/RectF;FF)V"),
+                nm("arcTo", "(Landroid/graphics/RectF;FFZ)V"),
+                nm("addRoundRect", "(Landroid/graphics/RectF;FFLandroid/graphics/Path$Direction;)V"),
+                nm("addRoundRect", "(Landroid/graphics/RectF;[FLandroid/graphics/Path$Direction;)V"),
+                nm("addArc", "(Landroid/graphics/RectF;FF)V"),
+                nm("addPath", "(Landroid/graphics/Path;FF)V"),
+                nm("addPath", "(Landroid/graphics/Path;Landroid/graphics/Matrix;)V"),
+                nm("offset", "(FFLandroid/graphics/Path;)V"),
+                nm("set", "(Landroid/graphics/Path;)V"),
+                nm("transform", "(Landroid/graphics/Matrix;)V"),
+                nm("transform", "(Landroid/graphics/Matrix;Landroid/graphics/Path;)V"),
+                nm("isInverseFillType", "()Z"),
+                nm("toggleInverseFillType", "()V"),
+                nm("incReserve", "(I)V"),
+            ]);
+        }
+        if let Some(matrix) = self.classes.get_mut("Landroid/graphics/Matrix;") {
+            matrix.methods.extend([
+                nm("<init>", "(Landroid/graphics/Matrix;)V"),
+                nm("getValues", "([F)V"), nm("setValues", "([F)V"),
+                nm("set", "(Landroid/graphics/Matrix;)V"),
+                nm("isIdentity", "()Z"), nm("isAffine", "()Z"),
+                nm("rectStaysRect", "()Z"),
+                nm("setTranslate", "(FF)V"),
+                nm("preTranslate", "(FF)Z"), nm("postTranslate", "(FF)Z"),
+                nm("setScale", "(FF)V"), nm("setScale", "(FFFF)V"),
+                nm("preScale", "(FF)Z"), nm("preScale", "(FFFF)Z"),
+                nm("postScale", "(FF)Z"), nm("postScale", "(FFFF)Z"),
+                nm("setRotate", "(F)V"), nm("setRotate", "(FFF)V"),
+                nm("preRotate", "(F)Z"), nm("preRotate", "(FFF)Z"),
+                nm("postRotate", "(F)Z"), nm("postRotate", "(FFF)Z"),
+                nm("setSkew", "(FF)V"), nm("setSkew", "(FFFF)V"),
+                nm("preSkew", "(FF)Z"), nm("preSkew", "(FFFF)Z"),
+                nm("postSkew", "(FF)Z"), nm("postSkew", "(FFFF)Z"),
+                nm("setConcat", "(Landroid/graphics/Matrix;Landroid/graphics/Matrix;)Z"),
+                nm("preConcat", "(Landroid/graphics/Matrix;)Z"),
+                nm("postConcat", "(Landroid/graphics/Matrix;)Z"),
+                nm("mapPoints", "([F)V"), nm("mapPoints", "([FI[FII)V"),
+                nm("mapVectors", "([F)V"),
+                nm("mapRadius", "(F)F"),
+                nm("mapRect", "(Landroid/graphics/RectF;Landroid/graphics/RectF;)Z"),
+                nm("invert", "(Landroid/graphics/Matrix;)Z"),
+            ]);
+        }
+        if let Some(bitmap) = self.classes.get_mut("Landroid/graphics/Bitmap;") {
+            bitmap.methods.extend([
+                sm("createBitmap", "([IIIIILandroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;"),
+                sm("createBitmap", "(Landroid/graphics/Bitmap;IIII)Landroid/graphics/Bitmap;"),
+                sm("createBitmap", "(Landroid/graphics/Bitmap;IIIILandroid/graphics/Matrix;Z)Landroid/graphics/Bitmap;"),
+                sm("createScaledBitmap", "(Landroid/graphics/Bitmap;IIZ)Landroid/graphics/Bitmap;"),
+                nm("copy", "(Landroid/graphics/Bitmap$Config;Z)Landroid/graphics/Bitmap;"),
+                nm("getWidth", "()I"), nm("getHeight", "()I"),
+                nm("getPixel", "(II)I"), nm("setPixel", "(III)V"),
+                nm("getPixels", "([IIIIIII)V"), nm("setPixels", "([IIIIIII)V"),
+                nm("isMutable", "()Z"), nm("hasAlpha", "()Z"),
+                nm("setHasAlpha", "(Z)V"), nm("eraseColor", "(I)V"),
+                nm("getRowBytes", "()I"), nm("prepareToDraw", "()V"),
+            ]);
+            bitmap.static_fields.push(field("DENSITY_NONE", "I"));
+        }
+        if let Some(factory) = self.classes.get_mut("Landroid/graphics/BitmapFactory;") {
+            factory.methods.extend([
+                sm("decodeByteArray", "([BIILandroid/graphics/BitmapFactory$Options;)Landroid/graphics/Bitmap;"),
+                sm("decodeStream", "(Ljava/io/InputStream;Landroid/graphics/Rect;Landroid/graphics/BitmapFactory$Options;)Landroid/graphics/Bitmap;"),
+                sm("decodeFileDescriptor", "(Ljava/io/FileDescriptor;Landroid/graphics/Rect;Landroid/graphics/BitmapFactory$Options;)Landroid/graphics/Bitmap;"),
+            ]);
+        }
+        if let Some(region) = self.classes.get_mut("Landroid/graphics/Region;") {
+            region.methods.extend([
+                nm("<init>", "(Landroid/graphics/Region;)V"),
+                nm("set", "(Landroid/graphics/Region;)Z"),
+                nm("set", "(Landroid/graphics/Rect;)Z"),
+                nm("op", "(Landroid/graphics/Rect;Landroid/graphics/Region$Op;)Z"),
+                nm("op", "(IIIIILandroid/graphics/Region$Op;)Z"),
+                nm("op", "(Landroid/graphics/Region;Landroid/graphics/Region$Op;)Z"),
+                nm("op", "(Landroid/graphics/Region;Landroid/graphics/Region;Landroid/graphics/Region$Op;)Z"),
+                nm("getBounds", "()Landroid/graphics/Rect;"),
+                nm("getBounds", "(Landroid/graphics/Rect;)Z"),
+                nm("contains", "(II)Z"), nm("isRect", "()Z"),
+                nm("isComplex", "()Z"), nm("translate", "(II)V"),
+                nm("setPath", "(Landroid/graphics/Path;Landroid/graphics/Region;)Z"),
+            ]);
+        }
+        // View.invalidate overloads (dirty rect is stored).
+        if let Some(view) = self.classes.get_mut("Landroid/view/View;") {
+            view.methods.extend([
+                nm("invalidate", "(Landroid/graphics/Rect;)V"),
+                nm("invalidate", "(IIII)V"),
+                nm("postInvalidate", "(IIII)V"),
+                nm("postInvalidateDelayed", "(J)V"),
+                nm("postInvalidateDelayed", "(JIIII)V"),
+                nm("setAnimation", "(Landroid/view/animation/Animation;)V"),
+            ]);
+        }
+        // GLSurfaceView: honest software renderer. The Renderer
+        // callbacks run against a stub GL10 whose clear calls fill
+        // the surface bitmap; other GL calls are logged no-ops
+        // (no OpenGL in the port, declared, never faked as drawn).
+        self.classes.insert(
+            "Landroid/opengl/GLSurfaceView;".into(),
+            cls(
+                "Landroid/opengl/GLSurfaceView;",
+                Some("Landroid/view/SurfaceView;"),
+                vec![],
+                vec![
+                    nm("<init>", "(Landroid/content/Context;)V"),
+                    nm("<init>", "(Landroid/content/Context;Landroid/util/AttributeSet;)V"),
+                    nm("setRenderer", "(Landroid/opengl/GLSurfaceView$Renderer;)V"),
+                    nm("setRenderMode", "(I)V"), nm("getRenderMode", "()I"),
+                    nm("requestRender", "()V"),
+                    nm("onPause", "()V"), nm("onResume", "()V"),
+                    nm("setEGLContextClientVersion", "(I)V"),
+                    nm("setEGLConfigChooser", "(Z)V"),
+                    nm("setEGLConfigChooser", "(IIIIII)V"),
+                    nm("queueEvent", "(Ljava/lang/Runnable;)V"),
+                    nm("setPreserveEGLContextOnPause", "(Z)V"),
+                ],
+            ),
+        );
+        self.classes.insert(
+            "Landroid/opengl/GLSurfaceView$Renderer;".into(),
+            cls(
+                "Landroid/opengl/GLSurfaceView$Renderer;",
+                Some("Ljava/lang/Object;"),
+                vec![],
+                vec![
+                    nm("onSurfaceCreated", "(Ljavax/microedition/khronos/opengles/GL10;Ljavax/microedition/khronos/egl/EGLConfig;)V"),
+                    nm("onSurfaceChanged", "(Ljavax/microedition/khronos/opengles/GL10;II)V"),
+                    nm("onDrawFrame", "(Ljavax/microedition/khronos/opengles/GL10;)V"),
+                ],
+            ),
+        );
+        for desc in [
+            "Ljavax/microedition/khronos/opengles/GL10;",
+            "Ljavax/microedition/khronos/egl/EGLConfig;",
+            "Ljavax/microedition/khronos/egl/EGL10;",
+            "Ljavax/microedition/khronos/egl/EGLContext;",
+            "Ljavax/microedition/khronos/egl/EGLDisplay;",
+            "Ljavax/microedition/khronos/egl/EGLSurface;",
+        ] {
+            self.classes.entry(desc.into()).or_insert_with(|| cls(
+                desc, Some("Ljava/lang/Object;"), vec![],
+                vec![
+                    nm("<init>", "()V"),
+                    nm("glClearColor", "(FFFF)V"), nm("glClear", "(I)V"),
+                    nm("glViewport", "(IIII)V"), nm("glEnable", "(I)V"),
+                    nm("glDisable", "(I)V"), nm("glLoadIdentity", "()V"),
+                    nm("glMatrixMode", "(I)V"), nm("glTranslatef", "(FFF)V"),
+                    nm("glRotatef", "(FFFF)V"), nm("glScalef", "(FFF)V"),
+                    nm("glColor4f", "(FFFF)V"), nm("glColor4x", "(IIII)V"),
+                    nm("glVertexPointer", "(IIILjava/nio/Buffer;)V"),
+                    nm("glColorPointer", "(IIILjava/nio/Buffer;)V"),
+                    nm("glTexCoordPointer", "(IIILjava/nio/Buffer;)V"),
+                    nm("glNormalPointer", "(IILjava/nio/Buffer;)V"),
+                    nm("glEnableClientState", "(I)V"),
+                    nm("glDisableClientState", "(I)V"),
+                    nm("glDrawArrays", "(III)V"),
+                    nm("glDrawElements", "(IIILjava/nio/Buffer;)V"),
+                    nm("glBindTexture", "(II)V"), nm("glGenTextures", "(I[II)V"),
+                    nm("glDeleteTextures", "(I[II)V"),
+                    nm("glTexParameterf", "(IIF)V"), nm("glTexParameteri", "(III)V"),
+                    nm("glTexImage2D", "(IIIIIIIIILjava/nio/Buffer;)V"),
+                    nm("glBlendFunc", "(II)V"), nm("glDepthFunc", "(I)V"),
+                    nm("glShadeModel", "(I)V"), nm("glHint", "(II)V"),
+                    nm("glClearDepthf", "(F)V"), nm("glFrustumf", "(FFFFFF)V"),
+                    nm("glOrthof", "(FFFFFF)V"), nm("glPushMatrix", "()V"),
+                    nm("glPopMatrix", "()V"), nm("glFinish", "()V"),
+                    nm("glFlush", "()V"), nm("glGetError", "()I"),
+                ],
+            ));
+        }
+        if let Some(glsv) = self.classes.get_mut("Landroid/opengl/GLSurfaceView;") {
+            glsv.static_fields.extend([
+                field("RENDERMODE_WHEN_DIRTY", "I"),
+                field("RENDERMODE_CONTINUOUSLY", "I"),
+            ]);
+        }
+        self.statics.insert(
+            ("Landroid/opengl/GLSurfaceView;".into(), "RENDERMODE_WHEN_DIRTY".into(), "I".into()), 0,
+        );
+        self.statics.insert(
+            ("Landroid/opengl/GLSurfaceView;".into(), "RENDERMODE_CONTINUOUSLY".into(), "I".into()), 1,
+        );
         // android.gesture (API 4): named-gesture store; no
         // gesture input in the port, recognition returns empty.
         for (desc, sup, methods) in [
@@ -4626,7 +5041,8 @@ impl Vm {
             cls("Lorg/apache/http/conn/ClientConnectionManager;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V")]),
         );
         // android.view.animation: interpolators compute real easing;
-        // Animation objects store timing, playback not rendered yet.
+        // Animation objects store timing; playback renders in
+        // sync_animations (alpha/translate/scale/rotate).
         for desc in [
             "Landroid/view/animation/Interpolator;",
             "Landroid/view/animation/BaseInterpolator;",
@@ -4692,6 +5108,12 @@ impl Vm {
                         nm("getAnimations", "()Ljava/util/List;"),
                         nm("setAlpha", "(F)V"),
                         nm("getAlpha", "()F"),
+                        nm("getMatrix", "()Landroid/graphics/Matrix;"),
+                        nm("clear", "()V"),
+                        nm("compose", "(Landroid/view/animation/Transformation;)V"),
+                        nm("postCompose", "(Landroid/view/animation/Transformation;)V"),
+                        nm("setTransformationType", "(I)V"),
+                        nm("getTransformationType", "()I"),
                         sm("loadAnimation", "(Landroid/content/Context;I)Landroid/view/animation/Animation;"),
                         sm("loadInterpolator", "(Landroid/content/Context;I)Landroid/view/animation/Interpolator;"),
                         sm("makeInAnimation", "(Landroid/content/Context;Z)Landroid/view/animation/Animation;"),
@@ -4699,6 +5121,66 @@ impl Vm {
                         sm("currentAnimationTimeMillis", "()J"),
                     ],
                 ),
+            );
+        }
+        // Animation hierarchy + exact constructor/method surface.
+        // Playback is rendered: startAnimation stamps the
+        // animation clock and render syncs alpha/translate/scale/
+        // rotate (with interpolator) into the view node.
+        for (desc, sup) in [
+            ("Landroid/view/animation/AlphaAnimation;", "Landroid/view/animation/Animation;"),
+            ("Landroid/view/animation/ScaleAnimation;", "Landroid/view/animation/Animation;"),
+            ("Landroid/view/animation/TranslateAnimation;", "Landroid/view/animation/Animation;"),
+            ("Landroid/view/animation/RotateAnimation;", "Landroid/view/animation/Animation;"),
+            ("Landroid/view/animation/AnimationSet;", "Landroid/view/animation/Animation;"),
+            ("Landroid/view/animation/LayoutAnimationController;", "Landroid/view/animation/Animation;"),
+            ("Landroid/view/animation/LinearInterpolator;", "Landroid/view/animation/BaseInterpolator;"),
+            ("Landroid/view/animation/AccelerateInterpolator;", "Landroid/view/animation/BaseInterpolator;"),
+            ("Landroid/view/animation/DecelerateInterpolator;", "Landroid/view/animation/BaseInterpolator;"),
+            ("Landroid/view/animation/AccelerateDecelerateInterpolator;", "Landroid/view/animation/BaseInterpolator;"),
+            ("Landroid/view/animation/AnticipateInterpolator;", "Landroid/view/animation/BaseInterpolator;"),
+            ("Landroid/view/animation/OvershootInterpolator;", "Landroid/view/animation/BaseInterpolator;"),
+            ("Landroid/view/animation/AnticipateOvershootInterpolator;", "Landroid/view/animation/BaseInterpolator;"),
+            ("Landroid/view/animation/BounceInterpolator;", "Landroid/view/animation/BaseInterpolator;"),
+            ("Landroid/view/animation/CycleInterpolator;", "Landroid/view/animation/BaseInterpolator;"),
+        ] {
+            if let Some(info) = self.classes.get_mut(desc) {
+                info.superclass = Some(sup.to_string());
+                info.methods.extend([
+                    nm("<init>", "(FFFFIFIF)V"),
+                    nm("<init>", "(IFIFIFIF)V"),
+                    nm("<init>", "(FFIFIF)V"),
+                    nm("<init>", "(Landroid/content/Context;Landroid/util/AttributeSet;)V"),
+                    nm("getTransformation", "(JLandroid/view/animation/Transformation;)Z"),
+                    nm("getTransformation", "(JLandroid/view/animation/Transformation;F)Z"),
+                    nm("setStartTime", "(J)V"), nm("getStartTime", "()J"),
+                    nm("restrictDuration", "(J)V"),
+                    nm("scaleCurrentDuration", "(F)V"),
+                    nm("willChangeTransformationMatrix", "()Z"),
+                    nm("willChangeBounds", "()Z"),
+                    nm("getInterpolator", "()Landroid/view/animation/Interpolator;"),
+                    nm("isFillBefore", "()Z"), nm("isFillAfter", "()Z"),
+                    nm("getMatrix", "()Landroid/graphics/Matrix;"),
+                    nm("compose", "(Landroid/view/animation/Transformation;)V"),
+                    nm("postCompose", "(Landroid/view/animation/Transformation;)V"),
+                    nm("clear", "()V"),
+                ]);
+            }
+        }
+        if let Some(info) = self.classes.get_mut("Landroid/view/animation/Animation;") {
+            info.static_fields.extend([
+                field("INFINITE", "I"), field("RESTART", "I"), field("REVERSE", "I"),
+                field("ABSOLUTE", "I"), field("RELATIVE_TO_SELF", "I"),
+                field("RELATIVE_TO_PARENT", "I"), field("START_ON_FIRST_FRAME", "I"),
+            ]);
+        }
+        for (name, value) in [
+            ("INFINITE", (-1i32) as u32), ("RESTART", 1), ("REVERSE", 2),
+            ("ABSOLUTE", 0), ("RELATIVE_TO_SELF", 1), ("RELATIVE_TO_PARENT", 2),
+            ("START_ON_FIRST_FRAME", (-1i32) as u32),
+        ] {
+            self.statics.insert(
+                ("Landroid/view/animation/Animation;".into(), name.into(), "I".into()), value,
             );
         }
         // android.database.sqlite: no SQL engine yet; calls are
@@ -6128,8 +6610,8 @@ impl Vm {
             if std::env::var_os("A2_TRACE").is_some() {
                 eprintln!("[draw] {draw_method} {class} handle={handle} bounds={bounds:?}");
             }
-            let w = (bounds.2 - bounds.0).max(1) as usize;
-            let h = (bounds.3 - bounds.1).max(1) as usize;
+            let w = bounds.2.max(1) as usize;
+            let h = bounds.3.max(1) as usize;
             let Ok(bitmap) = self.make_bitmap(gui::GuiImage::new(w, h, 0)) else {
                 continue;
             };
@@ -7121,6 +7603,13 @@ impl Vm {
     }
 
     fn assign_view_handles_inner(&mut self, node: &mut crate::gui::ViewNode, context: u32, is_root: bool) {
+        node.custom_on_draw = self.classes.get(&node.class).is_some_and(|info| {
+            info.methods.iter().any(|m| {
+                (m.name == "onDraw" || m.name == "draw")
+                    && m.signature == "(Landroid/graphics/Canvas;)V"
+                    && matches!(m.kind, crate::object::MethodKind::Code { .. })
+            })
+        });
         // Subclass flags: walk the superclass chain once.
         {
             let mut cur = Some(node.class.clone());
@@ -7173,6 +7662,29 @@ impl Vm {
                     "mText",
                     "Ljava/lang/CharSequence;",
                     th,
+                );
+            }
+            // Text state on the object itself: a custom constructor
+            // runs before the node joins any tree, so getTextSize /
+            // getPaint / setTextSize there cannot reach the node.
+            self.set_obj_field(
+                node.handle, "Landroid/widget/TextView;", "view:textSize",
+                "F", node.text_size_sp.to_bits(),
+            );
+            if let Some(c) = node.text_color {
+                self.set_obj_field(
+                    node.handle, "Landroid/widget/TextView;",
+                    "view:textColor", "I", c,
+                );
+                self.set_obj_field(
+                    node.handle, "Landroid/widget/TextView;",
+                    "view:textColorSet", "I", 1,
+                );
+            }
+            if node.bold {
+                self.set_obj_field(
+                    node.handle, "Landroid/widget/TextView;", "view:bold",
+                    "I", 1,
                 );
             }
         }
@@ -7243,6 +7755,32 @@ impl Vm {
         // constructor, before the tree is attached anywhere:
         // sync it from the object field onto the node.
         if node.handle != 0 {
+            // Same for text state changed in the constructor
+            // (setTextSize / getPaint().setColor): the object and
+            // its paint are the storage, the node is the mirror
+            // the tree renderer draws from.
+            let size = f32::from_bits(self.obj_field(
+                node.handle, "Landroid/widget/TextView;", "view:textSize", "F",
+            ));
+            if size > 0.0 {
+                node.text_size_sp = size;
+            }
+            if self.obj_field(
+                node.handle, "Landroid/widget/TextView;", "view:textColorSet", "I",
+            ) != 0 {
+                node.text_color = Some(self.obj_field(
+                    node.handle, "Landroid/widget/TextView;", "view:textColor", "I",
+                ));
+            }
+            let paint = self.obj_field(
+                node.handle, "Landroid/widget/TextView;", "mPaint",
+                "Landroid/text/TextPaint;",
+            );
+            if paint != 0
+                && self.paint_field(paint, "paintColorSet", "I") != 0
+            {
+                node.text_color = Some(self.paint_field(paint, "paintColor", "I"));
+            }
             let listener = self.obj_field(
                 node.handle,
                 "Landroid/view/View;",
@@ -8388,7 +8926,8 @@ impl Vm {
         let surface_cbs = std::mem::take(&mut self.services.surface_callbacks);
         for (cb, holder) in surface_cbs {
             let _ = self.call_instance(cb, "surfaceCreated", "(Landroid/view/SurfaceHolder;)V", &[cb, holder]);
-            let _ = self.call_instance(cb, "surfaceChanged", "(Landroid/view/SurfaceHolder;III)V", &[cb, holder, 1, 320, 480]);
+            let (sw, sh) = self.surface_size(holder);
+            let _ = self.call_instance(cb, "surfaceChanged", "(Landroid/view/SurfaceHolder;III)V", &[cb, holder, 1, sw as u32, sh as u32]);
             self.log_framework("SurfaceHolder: surfaceCreated/surfaceChanged despachados".into());
         }
         // Due delayed Handler messages (real queue, real delays).
@@ -9305,6 +9844,4441 @@ impl Vm {
         Ok(format!("menú abierto ({} items)", items.len()))
     }
 
+    // ---- Graphics dispatch (Canvas/Paint/Path/Bitmap/...) ----
+    //
+    // Real state lives on the Java objects (Paint fields, enum
+    // handles) plus VM maps for path commands / shaders / filters /
+    // matrices / canvas matrix+clip. Drawing rasterises through
+    // gui::Canvas2D into the Bitmap behind the Canvas.
+
+    fn class_is(&self, class: &str, target: &str) -> bool {
+        let mut cur = Some(class.to_string());
+        while let Some(c) = cur {
+            if c == target {
+                return true;
+            }
+            cur = self.classes.get(&c).and_then(|info| info.superclass.clone());
+        }
+        false
+    }
+
+    fn enum_names(class: &str) -> &'static [&'static str] {
+        match class {
+            "Landroid/graphics/Paint$Style;" => &["FILL", "STROKE", "FILL_AND_STROKE"],
+            "Landroid/graphics/Paint$Cap;" => &["BUTT", "ROUND", "SQUARE"],
+            "Landroid/graphics/Paint$Join;" => &["MITER", "ROUND", "BEVEL"],
+            "Landroid/graphics/Paint$Align;" => &["LEFT", "CENTER", "RIGHT"],
+            "Landroid/graphics/Path$FillType;" => {
+                &["WINDING", "EVEN_ODD", "INVERSE_WINDING", "INVERSE_EVEN_ODD"]
+            }
+            "Landroid/graphics/Path$Direction;" => &["CW", "CCW"],
+            "Landroid/graphics/Shader$TileMode;" => &["CLAMP", "REPEAT", "MIRROR"],
+            "Landroid/graphics/PorterDuff$Mode;" => &[
+                "CLEAR", "SRC", "DST", "SRC_OVER", "DST_OVER", "SRC_IN", "DST_IN",
+                "SRC_OUT", "DST_OUT", "SRC_ATOP", "DST_ATOP", "XOR", "DARKEN",
+                "LIGHTEN", "MULTIPLY", "SCREEN", "ADD", "OVERLAY",
+            ],
+            "Landroid/graphics/Bitmap$Config;" => {
+                &["ALPHA_8", "RGB_565", "ARGB_4444", "ARGB_8888"]
+            }
+            "Landroid/graphics/Bitmap$CompressFormat;" => &["JPEG", "PNG"],
+            "Landroid/graphics/BlurMaskFilter$Blur;" => &["NORMAL", "SOLID", "OUTER", "INNER"],
+            "Landroid/graphics/Region$Op;" => &[
+                "DIFFERENCE", "INTERSECT", "UNION", "XOR", "REVERSE_DIFFERENCE", "REPLACE",
+            ],
+            "Landroid/graphics/Canvas$EdgeType;" => &["BW", "AA"],
+            "Landroid/graphics/Canvas$VertexMode;" => {
+                &["TRIANGLES", "TRIANGLE_STRIP", "TRIANGLE_FAN"]
+            }
+            _ => &[],
+        }
+    }
+
+    fn enum_ordinal(&self, handle: u32) -> i32 {
+        if handle == 0 {
+            return 0;
+        }
+        self.obj_field(handle, "Ljava/lang/Enum;", "ordinal", "I") as i32
+    }
+
+    fn enum_handle(&self, class: &str, ordinal: i32) -> u32 {
+        let names = Self::enum_names(class);
+        let name = names.get(ordinal.max(0) as usize).copied().unwrap_or("");
+        self.statics
+            .get(&(class.to_string(), name.to_string(), class.to_string()))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn paint_field(&self, paint: u32, name: &str, ty: &str) -> u32 {
+        self.obj_field(paint, "Landroid/graphics/Paint;", name, ty)
+    }
+    fn set_paint_field(&mut self, paint: u32, name: &str, ty: &str, value: u32) {
+        self.set_obj_field(paint, "Landroid/graphics/Paint;", name, ty, value);
+    }
+
+    fn paint_defaults(&mut self, paint: u32, flags: i32) {
+        self.set_paint_field(paint, "paintColor", "I", 0xff00_0000);
+        self.set_paint_field(paint, "paintColorSet", "I", 1);
+        self.set_paint_field(paint, "paintTextSize", "F", 12.0f32.to_bits());
+        self.set_paint_field(paint, "paintFlags", "I", flags as u32);
+        self.set_paint_field(paint, "paintStyle", "I", 1); // FILL + 1
+        self.set_paint_field(paint, "paintCap", "I", 1);
+        self.set_paint_field(paint, "paintJoin", "I", 1);
+        self.set_paint_field(paint, "paintAlign", "I", 1);
+        self.set_paint_field(paint, "paintStrokeWidth", "F", 0.0f32.to_bits());
+        self.set_paint_field(paint, "paintMiter", "F", 4.0f32.to_bits());
+        self.set_paint_field(paint, "paintShader", "Landroid/graphics/Shader;", 0);
+        self.set_paint_field(paint, "paintXfermode", "Landroid/graphics/Xfermode;", 0);
+        self.set_paint_field(paint, "paintColorFilter", "Landroid/graphics/ColorFilter;", 0);
+        self.set_paint_field(paint, "paintMaskFilter", "Landroid/graphics/MaskFilter;", 0);
+        self.set_paint_field(paint, "paintPathEffect", "Landroid/graphics/PathEffect;", 0);
+        self.set_paint_field(paint, "paintShadowRadius", "F", 0);
+        self.set_paint_field(paint, "paintShadowColor", "I", 0);
+    }
+
+    fn paint_data(&self, paint: u32) -> gui::PaintData {
+        let mut data = gui::PaintData::default();
+        if paint == 0 {
+            return data;
+        }
+        let color_set = self.paint_field(paint, "paintColorSet", "I") != 0;
+        let color = self.paint_field(paint, "paintColor", "I");
+        data.color = if color_set || color != 0 { color } else { 0xff00_0000 };
+        let style = self.paint_field(paint, "paintStyle", "I") as i32;
+        data.style = gui::PaintStyle::from_ordinal(if style == 0 { 0 } else { style - 1 });
+        let cap = self.paint_field(paint, "paintCap", "I") as i32;
+        data.stroke_cap = gui::StrokeCap::from_ordinal(if cap == 0 { 0 } else { cap - 1 });
+        let join = self.paint_field(paint, "paintJoin", "I") as i32;
+        data.stroke_join = gui::StrokeJoin::from_ordinal(if join == 0 { 0 } else { join - 1 });
+        let align = self.paint_field(paint, "paintAlign", "I") as i32;
+        data.text_align = if align == 0 { 0 } else { align - 1 };
+        data.stroke_width =
+            f32::from_bits(self.paint_field(paint, "paintStrokeWidth", "F"));
+        let miter = f32::from_bits(self.paint_field(paint, "paintMiter", "F"));
+        data.stroke_miter = if miter > 0.0 { miter } else { 4.0 };
+        let flags = self.paint_field(paint, "paintFlags", "I") as i32;
+        data.anti_alias = flags & 1 != 0;
+        data.filter_bitmap = flags & 2 != 0;
+        data.dither = flags & 4 != 0;
+        data.underline = flags & 8 != 0;
+        data.strike_thru = flags & 16 != 0;
+        let typeface = self.paint_field(paint, "paintTypeface", "Landroid/graphics/Typeface;");
+        let tf_bold = typeface != 0
+            && self.obj_field(typeface, "Landroid/graphics/Typeface;", "tfStyle", "I") & 1 != 0;
+        data.fake_bold = flags & 32 != 0 || tf_bold;
+        let size = f32::from_bits(self.paint_field(paint, "paintTextSize", "F"));
+        data.text_size = if size > 0.0 { size } else { 12.0 };
+        let shader = self.paint_field(paint, "paintShader", "Landroid/graphics/Shader;");
+        data.shader = self.shaders.get(&shader).cloned();
+        let xfer = self.paint_field(paint, "paintXfermode", "Landroid/graphics/Xfermode;");
+        data.xfermode = self.xfermodes.get(&xfer).copied();
+        let filter = self.paint_field(paint, "paintColorFilter", "Landroid/graphics/ColorFilter;");
+        data.color_filter = self.color_filters.get(&filter).cloned();
+        let mask = self.paint_field(paint, "paintMaskFilter", "Landroid/graphics/MaskFilter;");
+        data.mask_filter = self.mask_filters.get(&mask).copied();
+        let effect = self.paint_field(paint, "paintPathEffect", "Landroid/graphics/PathEffect;");
+        data.path_effect = self.path_effects.get(&effect).cloned();
+        let radius = f32::from_bits(self.paint_field(paint, "paintShadowRadius", "F"));
+        let scolor = self.paint_field(paint, "paintShadowColor", "I");
+        if radius > 0.0 && scolor >> 24 != 0 {
+            data.shadow = Some(gui::TextShadow {
+                radius,
+                dx: f32::from_bits(self.paint_field(paint, "paintShadowDx", "F")),
+                dy: f32::from_bits(self.paint_field(paint, "paintShadowDy", "F")),
+                color: scolor,
+            });
+        }
+        data
+    }
+
+    /// TextView.getPaint(): the view's own TextPaint, created once
+    /// and seeded from the view's text state (node attrs when the
+    /// node is in a tree, else the object fields stashed before a
+    /// custom constructor runs while its node is not attached
+    /// yet). A bare alloc_object left Paint defaults (black,
+    /// 12px), so custom onDraw text (Calculator ColorButton)
+    /// rendered as a miniature glyph inside the real one.
+    fn text_view_paint(&mut self, view: u32) -> Result<u32, VmError> {
+        let existing = self.obj_field(
+            view, "Landroid/widget/TextView;", "mPaint",
+            "Landroid/text/TextPaint;",
+        );
+        if existing != 0 {
+            return Ok(existing);
+        }
+        let node_state = self
+            .find_view_node_mut(view)
+            .map(|n| (n.text_size_sp, n.text_color, n.bold, n.text_shadow));
+        let paint = self.alloc_object("Landroid/text/TextPaint;")?;
+        // TextView's mTextPaint carries ANTI_ALIAS_FLAG.
+        self.paint_defaults(paint, 1);
+        let (size, color, bold, shadow) = match node_state {
+            Some(state) => state,
+            None => {
+                let size = f32::from_bits(self.obj_field(
+                    view, "Landroid/widget/TextView;", "view:textSize", "F",
+                ));
+                let color = if self.obj_field(
+                    view, "Landroid/widget/TextView;", "view:textColorSet", "I",
+                ) != 0 {
+                    Some(self.obj_field(
+                        view, "Landroid/widget/TextView;", "view:textColor", "I",
+                    ))
+                } else {
+                    None
+                };
+                let bold = self.obj_field(
+                    view, "Landroid/widget/TextView;", "view:bold", "I",
+                ) != 0;
+                (size, color, bold, None)
+            }
+        };
+        if size > 0.0 {
+            self.set_paint_field(paint, "paintTextSize", "F", size.to_bits());
+        }
+        if let Some(c) = color {
+            self.set_paint_field(paint, "paintColor", "I", c);
+            self.set_paint_field(paint, "paintColorSet", "I", 1);
+        }
+        if bold {
+            let flags = self.paint_field(paint, "paintFlags", "I") | 32;
+            self.set_paint_field(paint, "paintFlags", "I", flags);
+        }
+        if let Some(sh) = shadow {
+            self.set_paint_field(paint, "paintShadowRadius", "F", sh.radius.to_bits());
+            self.set_paint_field(paint, "paintShadowDx", "F", sh.dx.to_bits());
+            self.set_paint_field(paint, "paintShadowDy", "F", sh.dy.to_bits());
+            self.set_paint_field(paint, "paintShadowColor", "I", sh.color);
+        }
+        self.set_obj_field(
+            view, "Landroid/widget/TextView;", "mPaint",
+            "Landroid/text/TextPaint;", paint,
+        );
+        Ok(paint)
+    }
+
+    fn rect_f_of(&self, handle: u32) -> (f32, f32, f32, f32) {
+        let class = self.object_class(handle).unwrap_or("");
+        if class.contains("RectF") {
+            let g = |n: &str| f32::from_bits(self.obj_field(handle, "Landroid/graphics/RectF;", n, "F"));
+            (g("left"), g("top"), g("right"), g("bottom"))
+        } else {
+            let g = |n: &str| self.obj_field(handle, "Landroid/graphics/Rect;", n, "I") as i32 as f32;
+            (g("left"), g("top"), g("right"), g("bottom"))
+        }
+    }
+
+    fn set_rect_f(&mut self, handle: u32, rect: (f32, f32, f32, f32)) {
+        for (name, v) in [("left", rect.0), ("top", rect.1), ("right", rect.2), ("bottom", rect.3)] {
+            self.set_obj_field(handle, "Landroid/graphics/RectF;", name, "F", v.to_bits());
+        }
+    }
+    fn set_rect_i(&mut self, handle: u32, rect: (i32, i32, i32, i32)) {
+        for (name, v) in [("left", rect.0), ("top", rect.1), ("right", rect.2), ("bottom", rect.3)] {
+            self.set_obj_field(handle, "Landroid/graphics/Rect;", name, "I", v as u32);
+        }
+    }
+
+    fn float_array(&self, handle: u32) -> Vec<f32> {
+        let len = self.array_len(handle).unwrap_or(0);
+        (0..len)
+            .map(|i| f32::from_bits(self.array_get_at(handle, i).unwrap_or(0) as u32))
+            .collect()
+    }
+    fn int_array(&self, handle: u32) -> Vec<i32> {
+        let len = self.array_len(handle).unwrap_or(0);
+        (0..len)
+            .map(|i| self.array_get_at(handle, i).unwrap_or(0) as u32 as i32)
+            .collect()
+    }
+
+    fn now_ms(&self) -> i64 {
+        self.boot_instant.elapsed().as_millis() as i64
+    }
+
+    fn matrix_of(&self, handle: u32) -> gui::Matrix2D {
+        self.matrices.get(&handle).copied().unwrap_or_default()
+    }
+
+    /// Canvas target bitmap + cloned state for one draw call.
+    fn canvas_draw_target(&self, canvas: u32) -> (u32, gui::Canvas2D) {
+        (
+            self.canvas_targets.get(&canvas).copied().unwrap_or(0),
+            self.canvas_states.get(&canvas).cloned().unwrap_or_default(),
+        )
+    }
+
+    fn paint_dispatch(
+        &mut self,
+        recv: u32,
+        args: &[u32],
+        sig: &str,
+        name: &str,
+    ) -> Option<Result<Outcome, VmError>> {
+        let f = |i: usize| f32::from_bits(args.get(i).copied().unwrap_or(0));
+        let ok = |o: Outcome| Some(Ok(o));
+        match name {
+            "<init>" => {
+                if sig == "(Landroid/graphics/Paint;)V" {
+                    let src = args.get(1).copied().unwrap_or(0);
+                    let fields: Vec<((String, String, String), u32)> = self
+                        .object(src)
+                        .map(|o| o.fields.iter().map(|(k, v)| (k.clone(), *v)).collect())
+                        .unwrap_or_default();
+                    self.paint_defaults(recv, 0);
+                    for ((_, key, ty), v) in fields {
+                        self.set_paint_field(recv, &key, &ty, v);
+                    }
+                } else {
+                    let flags = if sig == "(I)V" {
+                        args.get(1).copied().unwrap_or(0) as i32
+                    } else {
+                        0
+                    };
+                    self.paint_defaults(recv, flags);
+                }
+                ok(Outcome::ReturnVoid)
+            }
+            "reset" => {
+                self.paint_defaults(recv, 0);
+                ok(Outcome::ReturnVoid)
+            }
+            "set" if sig == "(Landroid/graphics/Paint;)V" => {
+                let src = args.get(1).copied().unwrap_or(0);
+                let fields: Vec<((String, String, String), u32)> = self
+                    .object(src)
+                    .map(|o| o.fields.iter().map(|(k, v)| (k.clone(), *v)).collect())
+                    .unwrap_or_default();
+                self.paint_defaults(recv, 0);
+                for ((_, key, ty), v) in fields {
+                    self.set_paint_field(recv, &key, &ty, v);
+                }
+                ok(Outcome::ReturnVoid)
+            }
+            "setColor" => {
+                self.set_paint_field(recv, "paintColor", "I", args.get(1).copied().unwrap_or(0));
+                self.set_paint_field(recv, "paintColorSet", "I", 1);
+                ok(Outcome::ReturnVoid)
+            }
+            "getColor" => ok(Outcome::ReturnInt(self.paint_data(recv).color as i32)),
+            "setARGB" => {
+                let a = args.get(1).copied().unwrap_or(0) & 0xff;
+                let r = args.get(2).copied().unwrap_or(0) & 0xff;
+                let g = args.get(3).copied().unwrap_or(0) & 0xff;
+                let b = args.get(4).copied().unwrap_or(0) & 0xff;
+                self.set_paint_field(recv, "paintColor", "I", (a << 24) | (r << 16) | (g << 8) | b);
+                self.set_paint_field(recv, "paintColorSet", "I", 1);
+                ok(Outcome::ReturnVoid)
+            }
+            "setAlpha" => {
+                let a = (args.get(1).copied().unwrap_or(0) as i32).clamp(0, 255) as u32;
+                let color = (self.paint_data(recv).color & 0x00ff_ffff) | (a << 24);
+                self.set_paint_field(recv, "paintColor", "I", color);
+                self.set_paint_field(recv, "paintColorSet", "I", 1);
+                ok(Outcome::ReturnVoid)
+            }
+            "getAlpha" => {
+                ok(Outcome::ReturnInt(((self.paint_data(recv).color >> 24) & 0xff) as i32))
+            }
+            "setTextSize" => {
+                self.set_paint_field(recv, "paintTextSize", "F", args.get(1).copied().unwrap_or(0));
+                ok(Outcome::ReturnVoid)
+            }
+            "getTextSize" => {
+                ok(Outcome::ReturnInt(self.paint_data(recv).text_size.to_bits() as i32))
+            }
+            "setStyle" => {
+                let ord = self.enum_ordinal(args.get(1).copied().unwrap_or(0));
+                self.set_paint_field(recv, "paintStyle", "I", (ord + 1) as u32);
+                ok(Outcome::ReturnVoid)
+            }
+            "getStyle" => ok(Outcome::ReturnObject(
+                self.enum_handle("Landroid/graphics/Paint$Style;", self.paint_data(recv).style.ordinal()),
+            )),
+            "setStrokeWidth" => {
+                self.set_paint_field(recv, "paintStrokeWidth", "F", args.get(1).copied().unwrap_or(0));
+                ok(Outcome::ReturnVoid)
+            }
+            "getStrokeWidth" => {
+                ok(Outcome::ReturnInt(self.paint_data(recv).stroke_width.to_bits() as i32))
+            }
+            "setStrokeCap" => {
+                let ord = self.enum_ordinal(args.get(1).copied().unwrap_or(0));
+                self.set_paint_field(recv, "paintCap", "I", (ord + 1) as u32);
+                ok(Outcome::ReturnVoid)
+            }
+            "getStrokeCap" => ok(Outcome::ReturnObject(
+                self.enum_handle("Landroid/graphics/Paint$Cap;", self.paint_data(recv).stroke_cap.ordinal()),
+            )),
+            "setStrokeJoin" => {
+                let ord = self.enum_ordinal(args.get(1).copied().unwrap_or(0));
+                self.set_paint_field(recv, "paintJoin", "I", (ord + 1) as u32);
+                ok(Outcome::ReturnVoid)
+            }
+            "getStrokeJoin" => ok(Outcome::ReturnObject(
+                self.enum_handle("Landroid/graphics/Paint$Join;", self.paint_data(recv).stroke_join.ordinal()),
+            )),
+            "setStrokeMiter" => {
+                self.set_paint_field(recv, "paintMiter", "F", args.get(1).copied().unwrap_or(0));
+                ok(Outcome::ReturnVoid)
+            }
+            "getStrokeMiter" => {
+                ok(Outcome::ReturnInt(self.paint_data(recv).stroke_miter.to_bits() as i32))
+            }
+            "setTextAlign" => {
+                let ord = self.enum_ordinal(args.get(1).copied().unwrap_or(0));
+                self.set_paint_field(recv, "paintAlign", "I", (ord + 1) as u32);
+                ok(Outcome::ReturnVoid)
+            }
+            "getTextAlign" => ok(Outcome::ReturnObject(
+                self.enum_handle("Landroid/graphics/Paint$Align;", self.paint_data(recv).text_align),
+            )),
+            "setFlags" => {
+                self.set_paint_field(recv, "paintFlags", "I", args.get(1).copied().unwrap_or(0));
+                ok(Outcome::ReturnVoid)
+            }
+            "getFlags" => {
+                ok(Outcome::ReturnInt(self.paint_field(recv, "paintFlags", "I") as i32))
+            }
+            "setAntiAlias" | "setFilterBitmap" | "setDither" | "setUnderlineText"
+            | "setStrikeThruText" | "setFakeBoldText" | "setSubpixelText"
+            | "setLinearText" => {
+                let bit = match name {
+                    "setAntiAlias" => 1,
+                    "setFilterBitmap" => 2,
+                    "setDither" => 4,
+                    "setUnderlineText" => 8,
+                    "setStrikeThruText" => 16,
+                    "setFakeBoldText" => 32,
+                    "setLinearText" => 64,
+                    _ => 128,
+                };
+                let mut flags = self.paint_field(recv, "paintFlags", "I") as i32;
+                if args.get(1).copied().unwrap_or(0) != 0 {
+                    flags |= bit;
+                } else {
+                    flags &= !bit;
+                }
+                self.set_paint_field(recv, "paintFlags", "I", flags as u32);
+                ok(Outcome::ReturnVoid)
+            }
+            "isAntiAlias" | "isFilterBitmap" | "isDither" | "isUnderlineText"
+            | "isStrikeThruText" | "isFakeBoldText" => {
+                let bit = match name {
+                    "isAntiAlias" => 1,
+                    "isFilterBitmap" => 2,
+                    "isDither" => 4,
+                    "isUnderlineText" => 8,
+                    "isStrikeThruText" => 16,
+                    _ => 32,
+                };
+                let flags = self.paint_field(recv, "paintFlags", "I") as i32;
+                ok(Outcome::ReturnInt(if flags & bit != 0 { 1 } else { 0 }))
+            }
+            "setShader" | "setXfermode" | "setColorFilter" | "setMaskFilter"
+            | "setPathEffect" | "setTypeface" => {
+                let (field, ty) = match name {
+                    "setShader" => ("paintShader", "Landroid/graphics/Shader;"),
+                    "setXfermode" => ("paintXfermode", "Landroid/graphics/Xfermode;"),
+                    "setColorFilter" => ("paintColorFilter", "Landroid/graphics/ColorFilter;"),
+                    "setMaskFilter" => ("paintMaskFilter", "Landroid/graphics/MaskFilter;"),
+                    "setPathEffect" => ("paintPathEffect", "Landroid/graphics/PathEffect;"),
+                    _ => ("paintTypeface", "Landroid/graphics/Typeface;"),
+                };
+                let value = args.get(1).copied().unwrap_or(0);
+                self.set_paint_field(recv, field, ty, value);
+                ok(Outcome::ReturnObject(value))
+            }
+            "getShader" => ok(Outcome::ReturnObject(
+                self.paint_field(recv, "paintShader", "Landroid/graphics/Shader;"),
+            )),
+            "getXfermode" => ok(Outcome::ReturnObject(
+                self.paint_field(recv, "paintXfermode", "Landroid/graphics/Xfermode;"),
+            )),
+            "getColorFilter" => ok(Outcome::ReturnObject(
+                self.paint_field(recv, "paintColorFilter", "Landroid/graphics/ColorFilter;"),
+            )),
+            "getMaskFilter" => ok(Outcome::ReturnObject(
+                self.paint_field(recv, "paintMaskFilter", "Landroid/graphics/MaskFilter;"),
+            )),
+            "getPathEffect" => ok(Outcome::ReturnObject(
+                self.paint_field(recv, "paintPathEffect", "Landroid/graphics/PathEffect;"),
+            )),
+            "getTypeface" => ok(Outcome::ReturnObject(
+                self.paint_field(recv, "paintTypeface", "Landroid/graphics/Typeface;"),
+            )),
+            "setShadowLayer" => {
+                for (field, arg) in [
+                    ("paintShadowRadius", 1usize),
+                    ("paintShadowDx", 2),
+                    ("paintShadowDy", 3),
+                ] {
+                    self.set_paint_field(recv, field, "F", args.get(arg).copied().unwrap_or(0));
+                }
+                self.set_paint_field(
+                    recv, "paintShadowColor", "I", args.get(4).copied().unwrap_or(0),
+                );
+                ok(Outcome::ReturnVoid)
+            }
+            "measureText" => {
+                let data = self.paint_data(recv);
+                let text = self.paint_text_arg(sig, args);
+                let w = gui::measure_text_width(&text, data.text_size, data.fake_bold);
+                ok(Outcome::ReturnInt(w.to_bits() as i32))
+            }
+            "getTextWidths" => {
+                let data = self.paint_data(recv);
+                let text = self.paint_text_arg(sig, args);
+                let widths_handle = *args.last().unwrap_or(&0);
+                let mut count = 0usize;
+                for (i, ch) in text.chars().enumerate() {
+                    let w = gui::measure_text_width(
+                        &ch.to_string(), data.text_size, data.fake_bold,
+                    );
+                    let _ = self.array_set_at(widths_handle, i, w.to_bits() as u64);
+                    count += 1;
+                }
+                ok(Outcome::ReturnInt(count as i32))
+            }
+            "breakText" => {
+                let data = self.paint_data(recv);
+                // (String, boolean, float, float[]) and friends;
+                // the legacy Rect variant is tolerated too.
+                let (text, forwards, max_width, measured) = if sig.starts_with("([C") {
+                    (
+                        self.paint_text_arg(sig, args),
+                        args.get(4).copied().unwrap_or(1) != 0,
+                        f(5),
+                        args.get(6).copied().unwrap_or(0),
+                    )
+                } else if sig.contains("CharSequence;I") {
+                    (
+                        self.paint_text_arg(sig, args),
+                        args.get(3).copied().unwrap_or(1) != 0,
+                        f(4),
+                        args.get(5).copied().unwrap_or(0),
+                    )
+                } else {
+                    (
+                        self.resolve_text_arg(sig, args.get(1).copied().unwrap_or(0)),
+                        args.get(2).copied().unwrap_or(1) != 0,
+                        f(3),
+                        args.get(4).copied().unwrap_or(0),
+                    )
+                };
+                let (count, width) = gui::break_text_width(
+                    &text, data.text_size, data.fake_bold, max_width, forwards,
+                );
+                if measured != 0 {
+                    if self.object_class(measured).map(|c| c.starts_with('[')).unwrap_or(false) {
+                        let _ = self.array_set_at(measured, 0, width.to_bits() as u64);
+                    } else {
+                        // Legacy Rect out-param: width in right.
+                        self.set_rect_i(measured, (0, 0, width.ceil() as i32, 0));
+                    }
+                }
+                ok(Outcome::ReturnInt(count as i32))
+            }
+            "getTextBounds" => {
+                let data = self.paint_data(recv);
+                let text = self.paint_text_arg(sig, args);
+                let rect = *args.last().unwrap_or(&0);
+                let w = gui::measure_text_width(&text, data.text_size, data.fake_bold);
+                let top = (-0.8 * data.text_size).floor() as i32;
+                let bottom = (0.2 * data.text_size).ceil() as i32;
+                if rect != 0 {
+                    self.set_rect_i(rect, (0, top, w.ceil() as i32, bottom));
+                }
+                ok(Outcome::ReturnVoid)
+            }
+            "ascent" => {
+                let size = self.paint_data(recv).text_size;
+                ok(Outcome::ReturnInt((-0.8 * size).to_bits() as i32))
+            }
+            "descent" => {
+                let size = self.paint_data(recv).text_size;
+                ok(Outcome::ReturnInt((0.2 * size).to_bits() as i32))
+            }
+            "getFontSpacing" => {
+                let size = self.paint_data(recv).text_size;
+                ok(Outcome::ReturnInt(
+                    (gui::line_height(size) as f32).to_bits() as i32,
+                ))
+            }
+            "getFontMetrics" => {
+                let size = self.paint_data(recv).text_size;
+                let fm = if sig == "()Landroid/graphics/Paint$FontMetrics;" {
+                    match self.alloc_object("Landroid/graphics/Paint$FontMetrics;") {
+                        Ok(h) => h,
+                        Err(e) => return Some(Err(e)),
+                    }
+                } else {
+                    args.get(1).copied().unwrap_or(0)
+                };
+                if fm != 0 {
+                    for (field, v) in [
+                        ("top", -0.9 * size),
+                        ("ascent", -0.8 * size),
+                        ("descent", 0.2 * size),
+                        ("bottom", 0.25 * size),
+                        ("leading", 0.0f32),
+                    ] {
+                        self.set_obj_field(
+                            fm, "Landroid/graphics/Paint$FontMetrics;", field, "F",
+                            v.to_bits(),
+                        );
+                    }
+                }
+                if sig == "()Landroid/graphics/Paint$FontMetrics;" {
+                    ok(Outcome::ReturnObject(fm))
+                } else {
+                    ok(Outcome::ReturnInt(
+                        (gui::line_height(size) as f32).to_bits() as i32,
+                    ))
+                }
+            }
+            "getTextPath" => {
+                let data = self.paint_data(recv);
+                // (String, int, int, float, float, Path)
+                let text = self.paint_text_arg(sig, args);
+                let path_handle = *args.last().unwrap_or(&0);
+                let outline = gui::text_outline_path(
+                    &text, f(4), f(5), data.text_size, data.fake_bold,
+                );
+                if path_handle != 0 {
+                    self.paths.insert(path_handle, outline);
+                }
+                ok(Outcome::ReturnVoid)
+            }
+            "getFillPath" => {
+                let src = args.get(1).copied().unwrap_or(0);
+                let dst = args.get(2).copied().unwrap_or(0);
+                let data = self.paint_data(recv);
+                let path = self.paths.get(&src).cloned().unwrap_or_default();
+                let subs = match &data.path_effect {
+                    Some(effect) => gui::apply_path_effect(path.flatten(), effect),
+                    None => path.flatten(),
+                };
+                let outline = gui::stroke_outline(&subs, &data, 1.0);
+                let mut out = gui::PathData::new();
+                for poly in outline {
+                    if poly.len() < 2 { continue; }
+                    out.move_to(poly[0].0, poly[0].1);
+                    for p in &poly[1..] {
+                        out.line_to(p.0, p.1);
+                    }
+                    out.close();
+                }
+                if dst != 0 {
+                    self.paths.insert(dst, out);
+                }
+                ok(Outcome::ReturnInt(1))
+            }
+            _ => None,
+        }
+    }
+
+    /// Text argument of measureText/breakText/getTextBounds in
+    /// their String / CharSequence / char[] forms.
+    fn paint_text_arg(&self, sig: &str, args: &[u32]) -> String {
+        if sig.starts_with("([C") {
+            let arr = args.get(1).copied().unwrap_or(0);
+            let start = args.get(2).copied().unwrap_or(0) as usize;
+            let count = args.get(3).copied().unwrap_or(0) as usize;
+            return (0..count)
+                .filter_map(|i| {
+                    let v = self.array_get_at(arr, start + i).ok()? as u32;
+                    char::from_u32(v)
+                })
+                .collect();
+        }
+        let full = self.resolve_text_arg(sig, args.get(1).copied().unwrap_or(0));
+        if sig.contains("IZF") {
+            // breakText(CharSequence, start, forwards, max, widths)
+            let start = args.get(2).copied().unwrap_or(0) as usize;
+            let chars: Vec<char> = full.chars().collect();
+            return chars.get(start.min(chars.len())..)
+                .map(|c| c.iter().collect()).unwrap_or_default();
+        }
+        if sig.contains("II") || sig.contains("CharSequence;I") {
+            let start = args.get(2).copied().unwrap_or(0) as usize;
+            let end = args.get(3).copied().unwrap_or(0) as usize;
+            let chars: Vec<char> = full.chars().collect();
+            return chars
+                .get(start.min(chars.len())..end.min(chars.len()))
+                .map(|c| c.iter().collect())
+                .unwrap_or_default();
+        }
+        full
+    }
+
+    fn canvas_java_dispatch(
+        &mut self,
+        recv: u32,
+        args: &[u32],
+        sig: &str,
+        name: &str,
+    ) -> Option<Result<Outcome, VmError>> {
+        let f = |i: usize| f32::from_bits(args.get(i).copied().unwrap_or(0));
+        let ok = |o: Outcome| Some(Ok(o));
+        match name {
+            "<init>" => {
+                if sig == "(Landroid/graphics/Bitmap;)V" {
+                    let bitmap = args.get(1).copied().unwrap_or(0);
+                    self.canvas_targets.insert(recv, bitmap);
+                }
+                self.canvas_states.insert(recv, gui::Canvas2D::new());
+                ok(Outcome::ReturnVoid)
+            }
+            "setBitmap" => {
+                let bitmap = args.get(1).copied().unwrap_or(0);
+                self.canvas_targets.insert(recv, bitmap);
+                self.canvas_states.insert(recv, gui::Canvas2D::new());
+                ok(Outcome::ReturnVoid)
+            }
+            "getWidth" | "getHeight" => {
+                let target = self.canvas_targets.get(&recv).copied().unwrap_or(0);
+                let size = self.bitmaps.get(&target).map(|img| {
+                    if name == "getWidth" { img.width } else { img.height }
+                }).unwrap_or(0);
+                ok(Outcome::ReturnInt(size as i32))
+            }
+            "isOpaque" => {
+                let target = self.canvas_targets.get(&recv).copied().unwrap_or(0);
+                let opaque = self.bitmaps.get(&target)
+                    .map(|img| img.pixels.iter().all(|p| p >> 24 == 0xff))
+                    .unwrap_or(false);
+                ok(Outcome::ReturnInt(opaque as i32))
+            }
+            "getDensity" => {
+                let d = self.obj_field(recv, "Landroid/graphics/Canvas;", "canvasDensity", "I");
+                ok(Outcome::ReturnInt(if d == 0 { 160 } else { d as i32 }))
+            }
+            "setDensity" => {
+                self.set_obj_field(
+                    recv, "Landroid/graphics/Canvas;", "canvasDensity", "I",
+                    args.get(1).copied().unwrap_or(0),
+                );
+                ok(Outcome::ReturnVoid)
+            }
+            "save" => {
+                let mut state = self.canvas_states.get(&recv).cloned().unwrap_or_default();
+                let count = state.save();
+                self.canvas_states.insert(recv, state);
+                ok(Outcome::ReturnInt(count))
+            }
+            "saveLayer" | "saveLayerAlpha" => {
+                // No offscreen layer compositing yet: the save is
+                // real, the layer alpha/paint is declared ignored.
+                self.log_framework(format!(
+                    "Canvas.{name}: capa fuera de pantalla no compuesta todavía (save real, alfa de capa declarado)"
+                ));
+                let mut state = self.canvas_states.get(&recv).cloned().unwrap_or_default();
+                let count = state.save();
+                self.canvas_states.insert(recv, state);
+                ok(Outcome::ReturnInt(count))
+            }
+            "restore" => {
+                let mut state = self.canvas_states.get(&recv).cloned().unwrap_or_default();
+                state.restore();
+                self.canvas_states.insert(recv, state);
+                ok(Outcome::ReturnVoid)
+            }
+            "restoreToCount" => {
+                let mut state = self.canvas_states.get(&recv).cloned().unwrap_or_default();
+                state.restore_to_count(args.get(1).copied().unwrap_or(1) as i32);
+                self.canvas_states.insert(recv, state);
+                ok(Outcome::ReturnVoid)
+            }
+            "getSaveCount" => {
+                let state = self.canvas_states.get(&recv).cloned().unwrap_or_default();
+                ok(Outcome::ReturnInt(state.save_count()))
+            }
+            "translate" | "scale" | "rotate" | "skew" | "concat" | "setMatrix" => {
+                let mut state = self.canvas_states.get(&recv).cloned().unwrap_or_default();
+                match (name, sig) {
+                    ("translate", _) => state.translate(f(1), f(2)),
+                    ("scale", "(FF)V") => state.scale(f(1), f(2)),
+                    ("scale", _) => state.scale_pivot(f(1), f(2), f(3), f(4)),
+                    ("rotate", "(F)V") => state.rotate(f(1)),
+                    ("rotate", _) => state.rotate_pivot(f(1), f(2), f(3)),
+                    ("skew", _) => state.skew(f(1), f(2)),
+                    ("concat", _) => {
+                        state.concat(self.matrix_of(args.get(1).copied().unwrap_or(0)))
+                    }
+                    _ => {
+                        let m = args.get(1).copied().unwrap_or(0);
+                        state.set_matrix(if m == 0 {
+                            gui::Matrix2D::identity()
+                        } else {
+                            self.matrix_of(m)
+                        });
+                    }
+                }
+                self.canvas_states.insert(recv, state);
+                ok(Outcome::ReturnVoid)
+            }
+            "getMatrix" => {
+                let state = self.canvas_states.get(&recv).cloned().unwrap_or_default();
+                let m = args.get(1).copied().unwrap_or(0);
+                if m != 0 {
+                    self.matrices.insert(m, state.matrix);
+                }
+                ok(Outcome::ReturnVoid)
+            }
+            "clipRect" | "clipPath" | "clipRegion" => {
+                let mut state = self.canvas_states.get(&recv).cloned().unwrap_or_default();
+                let op = if sig.contains("Region$Op") {
+                    gui::RegionOp::from_ordinal(
+                        self.enum_ordinal(*args.last().unwrap_or(&0)),
+                    )
+                } else {
+                    gui::RegionOp::Intersect
+                };
+                let nonempty = match name {
+                    "clipRect" if sig.starts_with("(FFFF") => {
+                        state.clip_rect(f(1), f(2), f(3), f(4), op)
+                    }
+                    "clipRect" => {
+                        let rect = self.rect_f_of(args.get(1).copied().unwrap_or(0));
+                        state.clip_rect(rect.0, rect.1, rect.2, rect.3, op)
+                    }
+                    "clipPath" => {
+                        let path = self.paths
+                            .get(&args.get(1).copied().unwrap_or(0))
+                            .cloned()
+                            .unwrap_or_default();
+                        state.clip_path(&path, op)
+                    }
+                    _ => {
+                        let region = self.regions
+                            .get(&args.get(1).copied().unwrap_or(0))
+                            .cloned()
+                            .unwrap_or_default();
+                        if op == gui::RegionOp::Intersect {
+                            for part in region.parts {
+                                state.clip.parts.push(part);
+                            }
+                            !state.clip.is_empty()
+                        } else {
+                            match region.bounds() {
+                                Some((l, t, r, b)) => {
+                                    // Region op against a complex
+                                    // region: bounds approximation,
+                                    // declared.
+                                    self.log_framework(
+                                        "Canvas.clipRegion con op: aproximado por bounds".into(),
+                                    );
+                                    let saved = state.matrix;
+                                    state.matrix = gui::Matrix2D::identity();
+                                    let v = state.clip_rect(l, t, r, b, op);
+                                    state.matrix = saved;
+                                    v
+                                }
+                                None => true,
+                            }
+                        }
+                    }
+                };
+                self.canvas_states.insert(recv, state);
+                ok(Outcome::ReturnInt(nonempty as i32))
+            }
+            "getClipBounds" => {
+                let (target, state) = self.canvas_draw_target(recv);
+                let (w, h) = self.bitmaps.get(&target)
+                    .map(|img| (img.width as i32, img.height as i32))
+                    .unwrap_or((0, 0));
+                let bounds = state.clip_bounds(w, h);
+                if sig == "()Landroid/graphics/Rect;" {
+                    match self.alloc_object("Landroid/graphics/Rect;") {
+                        Ok(rect) => {
+                            self.set_rect_i(rect, bounds);
+                            ok(Outcome::ReturnObject(rect))
+                        }
+                        Err(e) => Some(Err(e)),
+                    }
+                } else {
+                    let rect = args.get(1).copied().unwrap_or(0);
+                    if rect != 0 {
+                        self.set_rect_i(rect, bounds);
+                    }
+                    ok(Outcome::ReturnInt(
+                        if bounds.2 > bounds.0 && bounds.3 > bounds.1 { 1 } else { 0 },
+                    ))
+                }
+            }
+            "quickReject" => {
+                let (target, state) = self.canvas_draw_target(recv);
+                let (w, h) = self.bitmaps.get(&target)
+                    .map(|img| (img.width as i32, img.height as i32))
+                    .unwrap_or((0, 0));
+                let clip = state.clip_bounds(w, h);
+                let rect = if sig.starts_with("(FFFF") {
+                    (f(1), f(2), f(3), f(4))
+                } else if sig.contains("Path") {
+                    self.paths.get(&args.get(1).copied().unwrap_or(0))
+                        .and_then(|p| p.bounds())
+                        .unwrap_or((0.0, 0.0, 0.0, 0.0))
+                } else {
+                    self.rect_f_of(args.get(1).copied().unwrap_or(0))
+                };
+                let device = state.matrix.map_rect_bounds(rect.0, rect.1, rect.2, rect.3);
+                let outside = device.2 <= clip.0 as f32 || device.0 >= clip.2 as f32
+                    || device.3 <= clip.1 as f32 || device.1 >= clip.3 as f32;
+                ok(Outcome::ReturnInt(outside as i32))
+            }
+            "setDrawFilter" => {
+                self.set_obj_field(
+                    recv, "Landroid/graphics/Canvas;", "canvasDrawFilter",
+                    "Landroid/graphics/DrawFilter;", args.get(1).copied().unwrap_or(0),
+                );
+                ok(Outcome::ReturnVoid)
+            }
+            "drawColor" | "drawARGB" | "drawRGB" | "drawPaint" => {
+                let (target, state) = self.canvas_draw_target(recv);
+                let paint = self.paint_data(args.get(1).copied().unwrap_or(0));
+                let mode_arg = if sig.contains("PorterDuff") {
+                    gui::PorterDuffMode::from_ordinal(
+                        self.enum_ordinal(args.get(2).copied().unwrap_or(0)),
+                    )
+                } else {
+                    gui::PorterDuffMode::SrcOver
+                };
+                if let Some(img) = self.bitmaps.get_mut(&target) {
+                    match name {
+                        "drawPaint" => {
+                            state.draw_paint(img, &paint);
+                        }
+                        "drawARGB" => {
+                            let a = args.get(1).copied().unwrap_or(0) & 0xff;
+                            let r = args.get(2).copied().unwrap_or(0) & 0xff;
+                            let g = args.get(3).copied().unwrap_or(0) & 0xff;
+                            let b = args.get(4).copied().unwrap_or(0) & 0xff;
+                            state.draw_color(
+                                img, (a << 24) | (r << 16) | (g << 8) | b,
+                                gui::PorterDuffMode::SrcOver,
+                            );
+                        }
+                        "drawRGB" => {
+                            let r = args.get(1).copied().unwrap_or(0) & 0xff;
+                            let g = args.get(2).copied().unwrap_or(0) & 0xff;
+                            let b = args.get(3).copied().unwrap_or(0) & 0xff;
+                            state.draw_color(
+                                img, 0xff00_0000 | (r << 16) | (g << 8) | b,
+                                gui::PorterDuffMode::SrcOver,
+                            );
+                        }
+                        _ => {
+                            let color = args.get(1).copied().unwrap_or(0);
+                            state.draw_color(img, color, mode_arg);
+                        }
+                    }
+                }
+                ok(Outcome::ReturnVoid)
+            }
+            "drawRect" | "drawRoundRect" | "drawOval" | "drawCircle" | "drawArc"
+            | "drawPath" | "drawLine" | "drawLines" | "drawPoint" | "drawPoints" => {
+                let (target, state) = self.canvas_draw_target(recv);
+                let paint_handle = *args.last().unwrap_or(&0);
+                let paint = self.paint_data(paint_handle);
+                let rect_arg = self.rect_f_of(args.get(1).copied().unwrap_or(0));
+                let path_arg = self.paths
+                    .get(&args.get(1).copied().unwrap_or(0))
+                    .cloned()
+                    .unwrap_or_default();
+                let pts_arg = self.float_array(args.get(1).copied().unwrap_or(0));
+                if let Some(img) = self.bitmaps.get_mut(&target) {
+                    match name {
+                        "drawRect" if sig.starts_with("(FFFF") => {
+                            state.draw_rect(img, f(1), f(2), f(3), f(4), &paint);
+                        }
+                        "drawRect" => {
+                            let r = rect_arg;
+                            state.draw_rect(img, r.0, r.1, r.2, r.3, &paint);
+                        }
+                        "drawRoundRect" => {
+                            let r = rect_arg;
+                            state.draw_round_rect(img, r, f(2), f(3), &paint);
+                        }
+                        "drawOval" => {
+                            let r = rect_arg;
+                            state.draw_oval(img, r, &paint);
+                        }
+                        "drawCircle" => {
+                            state.draw_circle(img, f(1), f(2), f(3), &paint);
+                        }
+                        "drawArc" => {
+                            let r = rect_arg;
+                            state.draw_arc(
+                                img, r, f(2), f(3),
+                                args.get(4).copied().unwrap_or(0) != 0, &paint,
+                            );
+                        }
+                        "drawPath" => {
+                            state.draw_path(img, &path_arg, &paint);
+                        }
+                        "drawLine" => {
+                            state.draw_line(img, f(1), f(2), f(3), f(4), &paint);
+                        }
+                        "drawLines" | "drawPoints" => {
+                            let pts = &pts_arg;
+                            let (offset, count) = if sig.contains("II") {
+                                (
+                                    args.get(2).copied().unwrap_or(0) as usize,
+                                    args.get(3).copied().unwrap_or(0) as usize,
+                                )
+                            } else {
+                                (0, pts.len())
+                            };
+                            if name == "drawLines" {
+                                state.draw_lines(img, pts, offset, count, &paint);
+                            } else {
+                                state.draw_points(img, pts, offset, count, &paint);
+                            }
+                        }
+                        _ => {
+                            state.draw_point(img, f(1), f(2), &paint);
+                        }
+                    }
+                }
+                ok(Outcome::ReturnVoid)
+            }
+            "drawBitmap" => {
+                let (target, state) = self.canvas_draw_target(recv);
+                let paint_handle = *args.last().unwrap_or(&0);
+                let paint = self.paint_data(paint_handle);
+                if sig.starts_with("([I") {
+                    // drawBitmap(int[] colors, offset, stride, x, y, w, h, hasAlpha, paint)
+                    let colors = self.int_array(args.get(1).copied().unwrap_or(0));
+                    let offset = args.get(2).copied().unwrap_or(0) as usize;
+                    let stride = args.get(3).copied().unwrap_or(0) as i32;
+                    let (x, y) = (f(4), f(5));
+                    let w = args.get(6).copied().unwrap_or(0) as i32;
+                    let h = args.get(7).copied().unwrap_or(0) as i32;
+                    if w > 0 && h > 0 {
+                        let mut pixels = vec![0u32; (w * h) as usize];
+                        for row in 0..h {
+                            for col in 0..w {
+                                let idx = offset as i32 + row * stride + col;
+                                if idx >= 0 && (idx as usize) < colors.len() {
+                                    pixels[(row * w + col) as usize] = colors[idx as usize] as u32;
+                                }
+                            }
+                        }
+                        let src = gui::GuiImage {
+                            width: w as usize, height: h as usize,
+                            pixels, nine_patch: false,
+                        };
+                        if let Some(img) = self.bitmaps.get_mut(&target) {
+                            state.draw_bitmap(img, &src, x, y, &paint);
+                        }
+                    }
+                    return ok(Outcome::ReturnVoid);
+                }
+                let src_handle = args.get(1).copied().unwrap_or(0);
+                let Some(src) = self.drawable_image_of(src_handle) else {
+                    return ok(Outcome::ReturnVoid);
+                };
+                let matrix_arg = self.matrix_of(args.get(2).copied().unwrap_or(0));
+                let src_rect_arg = {
+                    let h = args.get(2).copied().unwrap_or(0);
+                    if h == 0 { None } else { Some(self.rect_f_of(h)) }
+                };
+                let dst_rect_arg = self.rect_f_of(args.get(3).copied().unwrap_or(0));
+                // Density scaling: bitmap density vs canvas.
+                let bmp_density = self.obj_field(
+                    src_handle, "Landroid/graphics/Bitmap;", "mDensity", "I",
+                ) as i32;
+                let canvas_density = {
+                    let d = self.obj_field(
+                        recv, "Landroid/graphics/Canvas;", "canvasDensity", "I",
+                    ) as i32;
+                    if d == 0 { 160 } else { d }
+                };
+                if let Some(img) = self.bitmaps.get_mut(&target) {
+                    if sig.contains("Matrix") {
+                        state.draw_bitmap_matrix(img, &src, matrix_arg, &paint);
+                    } else if sig.contains("Rect") {
+                        state.draw_bitmap_rect(img, &src, src_rect_arg, dst_rect_arg, &paint);
+                    } else {
+                        if bmp_density > 0 && bmp_density != canvas_density {
+                            let scale = canvas_density as f32 / bmp_density as f32;
+                            state.draw_bitmap_rect(
+                                img, &src, None,
+                                (f(2), f(3),
+                                 f(2) + src.width as f32 * scale,
+                                 f(3) + src.height as f32 * scale),
+                                &paint,
+                            );
+                        } else {
+                            state.draw_bitmap(img, &src, f(2), f(3), &paint);
+                        }
+                    }
+                }
+                ok(Outcome::ReturnVoid)
+            }
+            "drawBitmapMesh" => {
+                // (Bitmap, meshW, meshH, verts, vertOffset, colors,
+                //  colorOffset, paint)
+                let (target, state) = self.canvas_draw_target(recv);
+                let paint = self.paint_data(*args.last().unwrap_or(&0));
+                let src_handle = args.get(1).copied().unwrap_or(0);
+                if let Some(src) = self.drawable_image_of(src_handle) {
+                    let mesh_w = args.get(2).copied().unwrap_or(0) as usize;
+                    let mesh_h = args.get(3).copied().unwrap_or(0) as usize;
+                    let verts_all = self.float_array(args.get(4).copied().unwrap_or(0));
+                    let vert_offset = args.get(5).copied().unwrap_or(0) as usize;
+                    let verts: Vec<f32> = verts_all.iter().skip(vert_offset).copied().collect();
+                    let colors_handle = args.get(6).copied().unwrap_or(0);
+                    let colors = if colors_handle == 0 {
+                        None
+                    } else {
+                        let color_offset = args.get(7).copied().unwrap_or(0) as usize;
+                        Some(
+                            self.int_array(colors_handle)
+                                .iter().skip(color_offset).map(|c| *c as u32).collect::<Vec<u32>>(),
+                        )
+                    };
+                    if let Some(img) = self.bitmaps.get_mut(&target) {
+                        state.draw_bitmap_mesh(
+                            img, &src, mesh_w, mesh_h, &verts,
+                            colors.as_deref(), &paint,
+                        );
+                    }
+                }
+                ok(Outcome::ReturnVoid)
+            }
+            "drawVertices" => {
+                self.log_framework(
+                    "Canvas.drawVertices: no implementado todavía (declarado, no dibujado)".into(),
+                );
+                ok(Outcome::ReturnVoid)
+            }
+            "drawText" => {
+                let (target, state) = self.canvas_draw_target(recv);
+                let full = self.resolve_text_arg(sig, args.get(1).copied().unwrap_or(0));
+                let (text, x, y, paint_handle) = if sig.starts_with("([C") {
+                    let arr = args.get(1).copied().unwrap_or(0);
+                    let start = args.get(2).copied().unwrap_or(0) as usize;
+                    let count = args.get(3).copied().unwrap_or(0) as usize;
+                    let text: String = (0..count)
+                        .filter_map(|i| {
+                            char::from_u32(self.array_get_at(arr, start + i).ok()? as u32)
+                        })
+                        .collect();
+                    (text, f(4), f(5), args.get(6).copied().unwrap_or(0))
+                } else if sig.contains("IIFF") {
+                    let start = args.get(2).copied().unwrap_or(0) as usize;
+                    let end = args.get(3).copied().unwrap_or(0) as usize;
+                    let chars: Vec<char> = full.chars().collect();
+                    let text: String = chars
+                        .get(start.min(chars.len())..end.min(chars.len()))
+                        .map(|c| c.iter().collect())
+                        .unwrap_or_default();
+                    (text, f(4), f(5), args.get(6).copied().unwrap_or(0))
+                } else {
+                    (full, f(2), f(3), args.get(4).copied().unwrap_or(0))
+                };
+                let paint = self.paint_data(paint_handle);
+                if let Some(img) = self.bitmaps.get_mut(&target) {
+                    state.draw_text(img, &text, x, y, &paint);
+                }
+                ok(Outcome::ReturnVoid)
+            }
+            "drawTextOnPath" => {
+                self.log_framework(
+                    "Canvas.drawTextOnPath: no implementado todavía (declarado)".into(),
+                );
+                ok(Outcome::ReturnVoid)
+            }
+            _ => None,
+        }
+    }
+
+    fn path_dispatch(
+        &mut self,
+        recv: u32,
+        args: &[u32],
+        sig: &str,
+        name: &str,
+    ) -> Option<Result<Outcome, VmError>> {
+        let f = |i: usize| f32::from_bits(args.get(i).copied().unwrap_or(0));
+        let ok = |o: Outcome| Some(Ok(o));
+        // Current point for relative commands, from flattened tail.
+        let current = |path: &gui::PathData| -> (f32, f32) {
+            path.flatten()
+                .last()
+                .and_then(|(pts, _)| pts.last().copied())
+                .unwrap_or((0.0, 0.0))
+        };
+        match name {
+            "<init>" => {
+                let path = if sig == "(Landroid/graphics/Path;)V" {
+                    self.paths.get(&args.get(1).copied().unwrap_or(0))
+                        .cloned().unwrap_or_default()
+                } else {
+                    gui::PathData::new()
+                };
+                self.paths.insert(recv, path);
+                ok(Outcome::ReturnVoid)
+            }
+            "moveTo" | "lineTo" | "quadTo" | "cubicTo" | "rMoveTo" | "rLineTo"
+            | "rQuadTo" | "rCubicTo" | "arcTo" | "close" | "reset" | "rewind"
+            | "addRect" | "addRoundRect" | "addOval" | "addCircle" | "addArc"
+            | "addPath" | "offset" | "set" | "transform" | "setFillType"
+            | "toggleInverseFillType" | "incReserve" => {
+                // Sources that must be read before mutating recv.
+                let src_path = self.paths
+                    .get(&args.get(1).copied().unwrap_or(0))
+                    .cloned().unwrap_or_default();
+                let rect_arg = self.rect_f_of(args.get(1).copied().unwrap_or(0));
+                let matrix_arg = if sig.contains("Matrix") {
+                    let h = if name == "addPath" {
+                        args.get(2).copied().unwrap_or(0)
+                    } else {
+                        args.get(1).copied().unwrap_or(0)
+                    };
+                    self.matrix_of(h)
+                } else {
+                    gui::Matrix2D::identity()
+                };
+                let radii = self.float_array(args.get(2).copied().unwrap_or(0));
+                let ccw_arg = self.enum_ordinal(*args.last().unwrap_or(&0)) == 1;
+                let fill_arg = self.enum_ordinal(args.get(1).copied().unwrap_or(0));
+                let path = self.paths.entry(recv).or_default();
+                match name {
+                    "moveTo" => path.move_to(f(1), f(2)),
+                    "lineTo" => path.line_to(f(1), f(2)),
+                    "quadTo" => path.quad_to(f(1), f(2), f(3), f(4)),
+                    "cubicTo" => path.cubic_to(f(1), f(2), f(3), f(4), f(5), f(6)),
+                    "rMoveTo" => {
+                        let c = current(path);
+                        path.move_to(c.0 + f(1), c.1 + f(2));
+                    }
+                    "rLineTo" => {
+                        let c = current(path);
+                        path.line_to(c.0 + f(1), c.1 + f(2));
+                    }
+                    "rQuadTo" => {
+                        let c = current(path);
+                        path.quad_to(c.0 + f(1), c.1 + f(2), c.0 + f(3), c.1 + f(4));
+                    }
+                    "rCubicTo" => {
+                        let c = current(path);
+                        path.cubic_to(
+                            c.0 + f(1), c.1 + f(2), c.0 + f(3),
+                            c.1 + f(4), c.0 + f(5), c.1 + f(6),
+                        );
+                    }
+                    "arcTo" => {
+                        let force = sig.ends_with("Z)V")
+                            && args.get(4).copied().unwrap_or(0) != 0;
+                        path.arc_to(rect_arg, f(2), f(3), force);
+                    }
+                    "close" => path.close(),
+                    "reset" => path.reset(),
+                    "rewind" => path.rewind(),
+                    "addRect" => {
+                        let ccw = ccw_arg;
+                        if sig.starts_with("(FFFF") {
+                            path.add_rect(f(1), f(2), f(3), f(4), ccw);
+                        } else {
+                            path.add_rect(rect_arg.0, rect_arg.1, rect_arg.2, rect_arg.3, ccw);
+                        }
+                    }
+                    "addRoundRect" => {
+                        let ccw = ccw_arg;
+                        let (rx, ry) = if sig.contains("[F") {
+                            // Per-corner radii: use the max pair
+                            // (declared approximation).
+                            (
+                                radii.iter().step_by(2).copied().fold(0.0f32, f32::max),
+                                radii.iter().skip(1).step_by(2).copied().fold(0.0f32, f32::max),
+                            )
+                        } else {
+                            (f(2), f(3))
+                        };
+                        path.add_round_rect(rect_arg, rx, ry, ccw);
+                    }
+                    "addOval" => {
+                        let ccw = ccw_arg;
+                        path.add_oval(rect_arg, ccw);
+                    }
+                    "addCircle" => {
+                        let ccw = ccw_arg;
+                        path.add_circle(f(1), f(2), f(3), ccw);
+                    }
+                    "addArc" => path.add_arc(rect_arg, f(2), f(3)),
+                    "addPath" => {
+                        if sig.contains("Matrix") {
+                            let mut transformed = src_path.clone();
+                            transformed.transform(matrix_arg);
+                            path.add_path(&transformed, 0.0, 0.0);
+                        } else if sig == "(Landroid/graphics/Path;FF)V" {
+                            path.add_path(&src_path, f(2), f(3));
+                        } else {
+                            path.add_path(&src_path, 0.0, 0.0);
+                        }
+                    }
+                    "offset" => {
+                        if sig == "(FFLandroid/graphics/Path;)V" {
+                            let dst = args.get(3).copied().unwrap_or(0);
+                            let mut copy = path.clone();
+                            copy.offset(f(1), f(2));
+                            if dst != 0 && dst != recv {
+                                self.paths.insert(dst, copy);
+                            } else {
+                                *path = copy;
+                            }
+                        } else {
+                            path.offset(f(1), f(2));
+                        }
+                    }
+                    "set" => *path = src_path,
+                    "transform" => {
+                        if sig == "(Landroid/graphics/Matrix;Landroid/graphics/Path;)V" {
+                            let dst = args.get(2).copied().unwrap_or(0);
+                            let mut copy = path.clone();
+                            copy.transform(matrix_arg);
+                            if dst != 0 && dst != recv {
+                                self.paths.insert(dst, copy);
+                            } else {
+                                *path = copy;
+                            }
+                        } else {
+                            path.transform(matrix_arg);
+                        }
+                    }
+                    "setFillType" => {
+                        path.fill_type = gui::FillType::from_ordinal(fill_arg);
+                    }
+                    "toggleInverseFillType" => {
+                        path.fill_type = path.fill_type.toggled_inverse();
+                    }
+                    _ => {} // incReserve: capacity hint only
+                }
+                ok(Outcome::ReturnVoid)
+            }
+            "isEmpty" => {
+                let empty = self.paths.get(&recv).map(|p| p.is_empty()).unwrap_or(true);
+                ok(Outcome::ReturnInt(empty as i32))
+            }
+            "getFillType" => {
+                let fill = self.paths.get(&recv).map(|p| p.fill_type).unwrap_or_default();
+                ok(Outcome::ReturnObject(
+                    self.enum_handle("Landroid/graphics/Path$FillType;", fill.ordinal()),
+                ))
+            }
+            "isInverseFillType" => {
+                let inverse = self.paths.get(&recv)
+                    .map(|p| p.fill_type.is_inverse()).unwrap_or(false);
+                ok(Outcome::ReturnInt(inverse as i32))
+            }
+            "computeBounds" => {
+                let rect = args.get(1).copied().unwrap_or(0);
+                let bounds = self.paths.get(&recv).and_then(|p| p.bounds())
+                    .unwrap_or((0.0, 0.0, 0.0, 0.0));
+                if rect != 0 {
+                    self.set_rect_f(rect, bounds);
+                }
+                ok(Outcome::ReturnVoid)
+            }
+            _ => None,
+        }
+    }
+
+    fn matrix_dispatch(
+        &mut self,
+        recv: u32,
+        args: &[u32],
+        sig: &str,
+        name: &str,
+    ) -> Option<Result<Outcome, VmError>> {
+        let f = |i: usize| f32::from_bits(args.get(i).copied().unwrap_or(0));
+        let ok = |o: Outcome| Some(Ok(o));
+        let cur = self.matrix_of(recv);
+        let pivot = |m: gui::Matrix2D, px: f32, py: f32| {
+            gui::Matrix2D::translate(px, py)
+                .multiply(m)
+                .multiply(gui::Matrix2D::translate(-px, -py))
+        };
+        match name {
+            "<init>" => {
+                let m = if sig == "(Landroid/graphics/Matrix;)V" {
+                    self.matrix_of(args.get(1).copied().unwrap_or(0))
+                } else {
+                    gui::Matrix2D::identity()
+                };
+                self.matrices.insert(recv, m);
+                ok(Outcome::ReturnVoid)
+            }
+            "reset" => {
+                self.matrices.insert(recv, gui::Matrix2D::identity());
+                ok(Outcome::ReturnVoid)
+            }
+            "set" => {
+                let m = self.matrix_of(args.get(1).copied().unwrap_or(0));
+                self.matrices.insert(recv, m);
+                ok(Outcome::ReturnVoid)
+            }
+            "getValues" => {
+                let arr = args.get(1).copied().unwrap_or(0);
+                for (i, v) in cur.values().iter().enumerate() {
+                    let _ = self.array_set_at(arr, i, v.to_bits() as u64);
+                }
+                ok(Outcome::ReturnVoid)
+            }
+            "setValues" => {
+                let values = self.float_array(args.get(1).copied().unwrap_or(0));
+                self.matrices.insert(recv, gui::Matrix2D::from_values(&values));
+                ok(Outcome::ReturnVoid)
+            }
+            "isIdentity" => ok(Outcome::ReturnInt(cur.is_identity() as i32)),
+            "isAffine" | "rectStaysRect" => {
+                // Affine always; rect-stays-rect when no rotation
+                // mixing axes (declared check on the matrix).
+                let stays = (cur.b == 0.0 && cur.c == 0.0)
+                    || (cur.a == 0.0 && cur.d == 0.0);
+                ok(Outcome::ReturnInt(if name == "isAffine" { 1 } else { stays as i32 }))
+            }
+            "setTranslate" | "preTranslate" | "postTranslate"
+            | "setScale" | "preScale" | "postScale"
+            | "setRotate" | "preRotate" | "postRotate"
+            | "setSkew" | "preSkew" | "postSkew"
+            | "setConcat" | "preConcat" | "postConcat" => {
+                let op = if name.contains("Translate") {
+                    gui::Matrix2D::translate(f(1), f(2))
+                } else if name.contains("Scale") {
+                    let base = gui::Matrix2D::scale(f(1), f(2));
+                    if sig == "(FFFF)V" || sig == "(FFFF)Z" {
+                        pivot(base, f(3), f(4))
+                    } else {
+                        base
+                    }
+                } else if name.contains("Rotate") {
+                    let base = gui::Matrix2D::rotate_deg(f(1));
+                    if sig == "(FFF)V" || sig == "(FFF)Z" {
+                        pivot(base, f(2), f(3))
+                    } else {
+                        base
+                    }
+                } else if name.contains("Skew") {
+                    let base = gui::Matrix2D::skew(f(1), f(2));
+                    if sig == "(FFFF)V" || sig == "(FFFF)Z" {
+                        pivot(base, f(3), f(4))
+                    } else {
+                        base
+                    }
+                } else if name == "setConcat" {
+                    let a = self.matrix_of(args.get(1).copied().unwrap_or(0));
+                    let b = self.matrix_of(args.get(2).copied().unwrap_or(0));
+                    self.matrices.insert(recv, a.multiply(b));
+                    return ok(Outcome::ReturnInt(1));
+                } else {
+                    self.matrix_of(args.get(1).copied().unwrap_or(0))
+                };
+                let result = if name.starts_with("set") {
+                    op
+                } else if name.starts_with("pre") {
+                    op.multiply(cur)
+                } else {
+                    cur.multiply(op)
+                };
+                self.matrices.insert(recv, result);
+                if sig.ends_with(")Z") {
+                    ok(Outcome::ReturnInt(1))
+                } else {
+                    ok(Outcome::ReturnVoid)
+                }
+            }
+            "mapPoints" | "mapVectors" => {
+                if sig == "([F)V" {
+                    let arr = args.get(1).copied().unwrap_or(0);
+                    let pts = self.float_array(arr);
+                    let mut i = 0;
+                    while i + 1 < pts.len() {
+                        let (x, y) = if name == "mapVectors" {
+                            let (x0, y0) = cur.map(0.0, 0.0);
+                            let (x1, y1) = cur.map(pts[i], pts[i + 1]);
+                            (x1 - x0, y1 - y0)
+                        } else {
+                            cur.map(pts[i], pts[i + 1])
+                        };
+                        let _ = self.array_set_at(arr, i, x.to_bits() as u64);
+                        let _ = self.array_set_at(arr, i + 1, y.to_bits() as u64);
+                        i += 2;
+                    }
+                } else {
+                    // mapPoints(dst, dstIndex, src, srcIndex, count)
+                    let dst = args.get(1).copied().unwrap_or(0);
+                    let dst_index = args.get(2).copied().unwrap_or(0) as usize;
+                    let src = self.float_array(args.get(3).copied().unwrap_or(0));
+                    let src_index = args.get(4).copied().unwrap_or(0) as usize;
+                    let count = args.get(5).copied().unwrap_or(0) as usize;
+                    let mut i = 0;
+                    while i + 1 < count {
+                        let sx = src.get(src_index + i).copied().unwrap_or(0.0);
+                        let sy = src.get(src_index + i + 1).copied().unwrap_or(0.0);
+                        let (x, y) = cur.map(sx, sy);
+                        let _ = self.array_set_at(dst, dst_index + i, x.to_bits() as u64);
+                        let _ = self.array_set_at(dst, dst_index + i + 1, y.to_bits() as u64);
+                        i += 2;
+                    }
+                }
+                ok(Outcome::ReturnVoid)
+            }
+            "mapRadius" => {
+                ok(Outcome::ReturnInt((f(1) * cur.avg_scale()).to_bits() as i32))
+            }
+            "mapRect" => {
+                let (src_handle, dst_handle) = if sig == "(Landroid/graphics/RectF;)Z" {
+                    let h = args.get(1).copied().unwrap_or(0);
+                    (h, h)
+                } else {
+                    (
+                        args.get(2).copied().unwrap_or(0),
+                        args.get(1).copied().unwrap_or(0),
+                    )
+                };
+                let rect = self.rect_f_of(src_handle);
+                let mapped = cur.map_rect_bounds(rect.0, rect.1, rect.2, rect.3);
+                if dst_handle != 0 {
+                    self.set_rect_f(dst_handle, mapped);
+                }
+                let stays = (cur.b == 0.0 && cur.c == 0.0)
+                    || (cur.a == 0.0 && cur.d == 0.0);
+                ok(Outcome::ReturnInt(stays as i32))
+            }
+            "invert" => {
+                let dst = args.get(1).copied().unwrap_or(0);
+                match cur.invert() {
+                    Some(inv) => {
+                        if dst != 0 {
+                            self.matrices.insert(dst, inv);
+                        }
+                        ok(Outcome::ReturnInt(1))
+                    }
+                    None => ok(Outcome::ReturnInt(0)),
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn shader_filter_dispatch(
+        &mut self,
+        recv: u32,
+        args: &[u32],
+        sig: &str,
+        name: &str,
+        class: &str,
+    ) -> Option<Result<Outcome, VmError>> {
+        let f = |i: usize| f32::from_bits(args.get(i).copied().unwrap_or(0));
+        let ok = |o: Outcome| Some(Ok(o));
+        match name {
+            "<init>" => {
+                match class {
+                    "Landroid/graphics/LinearGradient;" => {
+                        let (colors, positions, tile) = if sig.contains("[I") {
+                            (
+                                self.int_array(args.get(5).copied().unwrap_or(0))
+                                    .iter().map(|c| *c as u32).collect(),
+                                self.float_array(args.get(6).copied().unwrap_or(0)),
+                                gui::TileMode::from_ordinal(
+                                    self.enum_ordinal(args.get(7).copied().unwrap_or(0)),
+                                ),
+                            )
+                        } else {
+                            (
+                                vec![
+                                    args.get(5).copied().unwrap_or(0),
+                                    args.get(6).copied().unwrap_or(0),
+                                ],
+                                Vec::new(),
+                                gui::TileMode::from_ordinal(
+                                    self.enum_ordinal(args.get(7).copied().unwrap_or(0)),
+                                ),
+                            )
+                        };
+                        self.shaders.insert(recv, gui::Shader::new(gui::ShaderKind::Linear {
+                            x0: f(1), y0: f(2), x1: f(3), y1: f(4),
+                            colors, positions, tile,
+                        }));
+                    }
+                    "Landroid/graphics/RadialGradient;" => {
+                        let (colors, positions, tile) = if sig.contains("[I") {
+                            (
+                                self.int_array(args.get(4).copied().unwrap_or(0))
+                                    .iter().map(|c| *c as u32).collect(),
+                                self.float_array(args.get(5).copied().unwrap_or(0)),
+                                gui::TileMode::from_ordinal(
+                                    self.enum_ordinal(args.get(6).copied().unwrap_or(0)),
+                                ),
+                            )
+                        } else {
+                            (
+                                vec![
+                                    args.get(4).copied().unwrap_or(0),
+                                    args.get(5).copied().unwrap_or(0),
+                                ],
+                                Vec::new(),
+                                gui::TileMode::from_ordinal(
+                                    self.enum_ordinal(args.get(6).copied().unwrap_or(0)),
+                                ),
+                            )
+                        };
+                        self.shaders.insert(recv, gui::Shader::new(gui::ShaderKind::Radial {
+                            cx: f(1), cy: f(2), radius: f(3),
+                            colors, positions, tile,
+                        }));
+                    }
+                    "Landroid/graphics/SweepGradient;" => {
+                        let (colors, positions) = if sig.contains("[I") {
+                            (
+                                self.int_array(args.get(3).copied().unwrap_or(0))
+                                    .iter().map(|c| *c as u32).collect(),
+                                self.float_array(args.get(4).copied().unwrap_or(0)),
+                            )
+                        } else {
+                            (
+                                vec![
+                                    args.get(3).copied().unwrap_or(0),
+                                    args.get(4).copied().unwrap_or(0),
+                                ],
+                                Vec::new(),
+                            )
+                        };
+                        self.shaders.insert(recv, gui::Shader::new(gui::ShaderKind::Sweep {
+                            cx: f(1), cy: f(2), colors, positions,
+                        }));
+                    }
+                    "Landroid/graphics/BitmapShader;" => {
+                        let bitmap = args.get(1).copied().unwrap_or(0);
+                        let image = self.drawable_image_of(bitmap)
+                            .unwrap_or_else(|| gui::GuiImage::new(1, 1, 0));
+                        self.shaders.insert(recv, gui::Shader::new(gui::ShaderKind::Bitmap {
+                            image,
+                            tile_x: gui::TileMode::from_ordinal(
+                                self.enum_ordinal(args.get(2).copied().unwrap_or(0)),
+                            ),
+                            tile_y: gui::TileMode::from_ordinal(
+                                self.enum_ordinal(args.get(3).copied().unwrap_or(0)),
+                            ),
+                        }));
+                    }
+                    "Landroid/graphics/ComposeShader;" => {
+                        let a = self.shaders
+                            .get(&args.get(1).copied().unwrap_or(0))
+                            .cloned()
+                            .unwrap_or_else(|| gui::Shader::new(gui::ShaderKind::Sweep {
+                                cx: 0.0, cy: 0.0, colors: vec![0], positions: Vec::new(),
+                            }));
+                        let b = self.shaders
+                            .get(&args.get(2).copied().unwrap_or(0))
+                            .cloned()
+                            .unwrap_or_else(|| gui::Shader::new(gui::ShaderKind::Sweep {
+                                cx: 0.0, cy: 0.0, colors: vec![0], positions: Vec::new(),
+                            }));
+                        let mode_handle = args.get(3).copied().unwrap_or(0);
+                        let mode = if sig.contains("Xfermode") {
+                            self.xfermodes.get(&mode_handle).copied()
+                                .unwrap_or(gui::PorterDuffMode::SrcOver)
+                        } else {
+                            gui::PorterDuffMode::from_ordinal(self.enum_ordinal(mode_handle))
+                        };
+                        self.shaders.insert(recv, gui::Shader::new(gui::ShaderKind::Compose {
+                            a: Box::new(a), b: Box::new(b), mode,
+                        }));
+                    }
+                    "Landroid/graphics/PorterDuffColorFilter;" => {
+                        self.color_filters.insert(recv, gui::ColorFilterKind::PorterDuff {
+                            color: args.get(1).copied().unwrap_or(0),
+                            mode: gui::PorterDuffMode::from_ordinal(
+                                self.enum_ordinal(args.get(2).copied().unwrap_or(0)),
+                            ),
+                        });
+                    }
+                    "Landroid/graphics/LightingColorFilter;" => {
+                        self.color_filters.insert(recv, gui::ColorFilterKind::Lighting {
+                            mul: args.get(1).copied().unwrap_or(0),
+                            add: args.get(2).copied().unwrap_or(0),
+                        });
+                    }
+                    "Landroid/graphics/ColorMatrixColorFilter;" => {
+                        let values = if sig == "([F)V" {
+                            self.float_array(args.get(1).copied().unwrap_or(0))
+                        } else {
+                            let cm = args.get(1).copied().unwrap_or(0);
+                            (0..20).map(|i| {
+                                f32::from_bits(self.obj_field(
+                                    cm, "Landroid/graphics/ColorMatrix;",
+                                    &format!("cm:{i}"), "F",
+                                ))
+                            }).collect()
+                        };
+                        let mut matrix = [0f32; 20];
+                        for (i, v) in values.iter().take(20).enumerate() {
+                            matrix[i] = *v;
+                        }
+                        self.color_filters.insert(
+                            recv, gui::ColorFilterKind::ColorMatrix(matrix),
+                        );
+                    }
+                    "Landroid/graphics/ColorMatrix;" => {
+                        let values = if sig == "([F)V" {
+                            self.float_array(args.get(1).copied().unwrap_or(0))
+                        } else {
+                            vec![
+                                1.0, 0.0, 0.0, 0.0, 0.0,
+                                0.0, 1.0, 0.0, 0.0, 0.0,
+                                0.0, 0.0, 1.0, 0.0, 0.0,
+                                0.0, 0.0, 0.0, 1.0, 0.0,
+                            ]
+                        };
+                        for i in 0..20 {
+                            let v = values.get(i).copied().unwrap_or(0.0);
+                            self.set_obj_field(
+                                recv, "Landroid/graphics/ColorMatrix;",
+                                &format!("cm:{i}"), "F", v.to_bits(),
+                            );
+                        }
+                    }
+                    "Landroid/graphics/PorterDuffXfermode;" => {
+                        self.xfermodes.insert(
+                            recv,
+                            gui::PorterDuffMode::from_ordinal(
+                                self.enum_ordinal(args.get(1).copied().unwrap_or(0)),
+                            ),
+                        );
+                    }
+                    "Landroid/graphics/BlurMaskFilter;" => {
+                        self.mask_filters.insert(recv, gui::MaskFilterKind {
+                            radius: f(1),
+                            style: gui::BlurStyle::from_ordinal(
+                                self.enum_ordinal(args.get(2).copied().unwrap_or(0)),
+                            ),
+                        });
+                    }
+                    "Landroid/graphics/DashPathEffect;" => {
+                        self.path_effects.insert(recv, gui::PathEffectKind::Dash {
+                            intervals: self.float_array(args.get(1).copied().unwrap_or(0)),
+                            phase: f(2),
+                        });
+                    }
+                    "Landroid/graphics/CornerPathEffect;" => {
+                        self.path_effects.insert(
+                            recv, gui::PathEffectKind::Corner { radius: f(1) },
+                        );
+                    }
+                    "Landroid/graphics/DiscretePathEffect;" => {
+                        self.path_effects.insert(recv, gui::PathEffectKind::Discrete {
+                            segment_length: f(1), deviation: f(2),
+                        });
+                    }
+                    "Landroid/graphics/ComposePathEffect;"
+                    | "Landroid/graphics/SumPathEffect;" => {
+                        let first = self.path_effects
+                            .get(&args.get(1).copied().unwrap_or(0))
+                            .cloned()
+                            .unwrap_or(gui::PathEffectKind::Corner { radius: 0.0 });
+                        let second = self.path_effects
+                            .get(&args.get(2).copied().unwrap_or(0))
+                            .cloned()
+                            .unwrap_or(gui::PathEffectKind::Corner { radius: 0.0 });
+                        let effect = if class.contains("Compose") {
+                            gui::PathEffectKind::Compose {
+                                outer: Box::new(first), inner: Box::new(second),
+                            }
+                        } else {
+                            gui::PathEffectKind::Sum {
+                                first: Box::new(first), second: Box::new(second),
+                            }
+                        };
+                        self.path_effects.insert(recv, effect);
+                    }
+                    _ => {}
+                }
+                ok(Outcome::ReturnVoid)
+            }
+            "setLocalMatrix" => {
+                let m = self.matrix_of(args.get(1).copied().unwrap_or(0));
+                if let Some(shader) = self.shaders.get_mut(&recv) {
+                    shader.local = m;
+                }
+                ok(Outcome::ReturnVoid)
+            }
+            "getLocalMatrix" => {
+                let dst = args.get(1).copied().unwrap_or(0);
+                let local = self.shaders.get(&recv).map(|s| s.local).unwrap_or_default();
+                if dst != 0 {
+                    self.matrices.insert(dst, local);
+                }
+                ok(Outcome::ReturnInt(if local.is_identity() { 0 } else { 1 }))
+            }
+            "set" if class == "Landroid/graphics/ColorMatrix;" => {
+                let values = self.float_array(args.get(1).copied().unwrap_or(0));
+                for i in 0..20 {
+                    let v = values.get(i).copied().unwrap_or(0.0);
+                    self.set_obj_field(
+                        recv, "Landroid/graphics/ColorMatrix;",
+                        &format!("cm:{i}"), "F", v.to_bits(),
+                    );
+                }
+                ok(Outcome::ReturnVoid)
+            }
+            "reset" if class == "Landroid/graphics/ColorMatrix;" => {
+                let identity: [f32; 20] = [
+                    1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
+                    0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+                ];
+                for i in 0..20 {
+                    self.set_obj_field(
+                        recv, "Landroid/graphics/ColorMatrix;",
+                        &format!("cm:{i}"), "F", identity[i].to_bits(),
+                    );
+                }
+                ok(Outcome::ReturnVoid)
+            }
+            "setSaturation" if class == "Landroid/graphics/ColorMatrix;" => {
+                let sat = f(1);
+                let inv = 1.0 - sat;
+                let (r, g, b) = (0.213 * inv, 0.715 * inv, 0.072 * inv);
+                let values = [
+                    r + sat, g, b, 0.0, 0.0,
+                    r, g + sat, b, 0.0, 0.0,
+                    r, g, b + sat, 0.0, 0.0,
+                    0.0, 0.0, 0.0, 1.0, 0.0,
+                ];
+                for i in 0..20 {
+                    self.set_obj_field(
+                        recv, "Landroid/graphics/ColorMatrix;",
+                        &format!("cm:{i}"), "F", values[i].to_bits(),
+                    );
+                }
+                ok(Outcome::ReturnVoid)
+            }
+            "setScale" if class == "Landroid/graphics/ColorMatrix;" => {
+                let values = [
+                    f(1), 0.0, 0.0, 0.0, 0.0,
+                    0.0, f(2), 0.0, 0.0, 0.0,
+                    0.0, 0.0, f(3), 0.0, 0.0,
+                    0.0, 0.0, 0.0, f(4), 0.0,
+                ];
+                for i in 0..20 {
+                    self.set_obj_field(
+                        recv, "Landroid/graphics/ColorMatrix;",
+                        &format!("cm:{i}"), "F", values[i].to_bits(),
+                    );
+                }
+                ok(Outcome::ReturnVoid)
+            }
+            "getArray" if class == "Landroid/graphics/ColorMatrix;" => {
+                match self.alloc_array("[F", 20) {
+                    Ok(arr) => {
+                        for i in 0..20 {
+                            let v = self.obj_field(
+                                recv, "Landroid/graphics/ColorMatrix;",
+                                &format!("cm:{i}"), "F",
+                            );
+                            let _ = self.array_set_at(arr, i, v as u64);
+                        }
+                        ok(Outcome::ReturnObject(arr))
+                    }
+                    Err(e) => Some(Err(e)),
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn region_dispatch(
+        &mut self,
+        recv: u32,
+        args: &[u32],
+        sig: &str,
+        name: &str,
+    ) -> Option<Result<Outcome, VmError>> {
+        let ok = |o: Outcome| Some(Ok(o));
+        let rect_region = |rect: (f32, f32, f32, f32)| -> gui::ClipRegion {
+            let mut region = gui::ClipRegion::default();
+            region.parts.push((
+                vec![(vec![
+                    (rect.0, rect.1), (rect.2, rect.1),
+                    (rect.2, rect.3), (rect.0, rect.3),
+                ], true)],
+                gui::FillType::Winding,
+                gui::RegionOp::Replace,
+            ));
+            region
+        };
+        match name {
+            "<init>" => {
+                let region = if sig == "(Landroid/graphics/Rect;)V" {
+                    rect_region(self.rect_f_of(args.get(1).copied().unwrap_or(0)))
+                } else if sig == "(IIII)V" {
+                    rect_region((
+                        args.get(1).copied().unwrap_or(0) as i32 as f32,
+                        args.get(2).copied().unwrap_or(0) as i32 as f32,
+                        args.get(3).copied().unwrap_or(0) as i32 as f32,
+                        args.get(4).copied().unwrap_or(0) as i32 as f32,
+                    ))
+                } else if sig == "(Landroid/graphics/Region;)V" {
+                    self.regions.get(&args.get(1).copied().unwrap_or(0))
+                        .cloned().unwrap_or_default()
+                } else {
+                    // Empty region: replace with nothing.
+                    let mut region = gui::ClipRegion::default();
+                    region.parts.push((Vec::new(), gui::FillType::Winding, gui::RegionOp::Replace));
+                    region
+                };
+                self.regions.insert(recv, region);
+                ok(Outcome::ReturnVoid)
+            }
+            "set" => {
+                let region = if sig == "(Landroid/graphics/Region;)Z" {
+                    self.regions.get(&args.get(1).copied().unwrap_or(0))
+                        .cloned().unwrap_or_default()
+                } else if sig == "(Landroid/graphics/Rect;)Z" {
+                    rect_region(self.rect_f_of(args.get(1).copied().unwrap_or(0)))
+                } else {
+                    rect_region((
+                        args.get(1).copied().unwrap_or(0) as i32 as f32,
+                        args.get(2).copied().unwrap_or(0) as i32 as f32,
+                        args.get(3).copied().unwrap_or(0) as i32 as f32,
+                        args.get(4).copied().unwrap_or(0) as i32 as f32,
+                    ))
+                };
+                let nonempty = !region.is_empty();
+                self.regions.insert(recv, region);
+                ok(Outcome::ReturnInt(nonempty as i32))
+            }
+            "op" => {
+                let op = gui::RegionOp::from_ordinal(
+                    self.enum_ordinal(*args.last().unwrap_or(&0)),
+                );
+                let other = if sig.starts_with("(Landroid/graphics/Rect;") {
+                    rect_region(self.rect_f_of(args.get(1).copied().unwrap_or(0)))
+                } else if sig.starts_with("(IIII") {
+                    rect_region((
+                        args.get(1).copied().unwrap_or(0) as i32 as f32,
+                        args.get(2).copied().unwrap_or(0) as i32 as f32,
+                        args.get(3).copied().unwrap_or(0) as i32 as f32,
+                        args.get(4).copied().unwrap_or(0) as i32 as f32,
+                    ))
+                } else if sig == "(Landroid/graphics/Region;Landroid/graphics/Region;Landroid/graphics/Region$Op;)Z" {
+                    // this = region1 op region2
+                    let base = self.regions
+                        .get(&args.get(1).copied().unwrap_or(0))
+                        .cloned().unwrap_or_default();
+                    self.regions.insert(recv, base);
+                    self.regions.get(&args.get(2).copied().unwrap_or(0))
+                        .cloned().unwrap_or_default()
+                } else {
+                    self.regions.get(&args.get(1).copied().unwrap_or(0))
+                        .cloned().unwrap_or_default()
+                };
+                let region = self.regions.entry(recv).or_default();
+                // Fold the other region's shape parts with the op.
+                // Exact for a single-shape other region (the common
+                // rect case); multi-part folds part by part.
+                for (subs, fill, _) in other.parts {
+                    region.parts.push((subs, fill, op));
+                }
+                let nonempty = !region.is_empty();
+                ok(Outcome::ReturnInt(nonempty as i32))
+            }
+            "setPath" => {
+                let path = self.paths.get(&args.get(1).copied().unwrap_or(0))
+                    .cloned().unwrap_or_default();
+                let clip = self.regions.get(&args.get(2).copied().unwrap_or(0))
+                    .cloned().unwrap_or_default();
+                let mut region = gui::ClipRegion::default();
+                region.parts.push((path.flatten(), path.fill_type, gui::RegionOp::Replace));
+                for part in clip.parts {
+                    region.parts.push(part);
+                }
+                let nonempty = !region.is_empty();
+                self.regions.insert(recv, region);
+                ok(Outcome::ReturnInt(nonempty as i32))
+            }
+            "isEmpty" => {
+                let empty = self.regions.get(&recv).map(|r| r.is_empty()).unwrap_or(true);
+                ok(Outcome::ReturnInt(empty as i32))
+            }
+            "isRect" => {
+                let is_rect = self.regions.get(&recv)
+                    .map(|r| r.parts.len() == 1)
+                    .unwrap_or(false);
+                ok(Outcome::ReturnInt(is_rect as i32))
+            }
+            "isComplex" => {
+                let complex = self.regions.get(&recv)
+                    .map(|r| r.parts.len() > 1)
+                    .unwrap_or(false);
+                ok(Outcome::ReturnInt(complex as i32))
+            }
+            "contains" => {
+                let x = args.get(1).copied().unwrap_or(0) as i32 as f32 + 0.5;
+                let y = args.get(2).copied().unwrap_or(0) as i32 as f32 + 0.5;
+                let inside = self.regions.get(&recv)
+                    .map(|r| r.contains(x, y)).unwrap_or(false);
+                ok(Outcome::ReturnInt(inside as i32))
+            }
+            "getBounds" => {
+                let bounds = self.regions.get(&recv)
+                    .and_then(|r| r.bounds())
+                    .map(|(l, t, r, b)| {
+                        (l.floor() as i32, t.floor() as i32, r.ceil() as i32, b.ceil() as i32)
+                    })
+                    .unwrap_or((0, 0, 0, 0));
+                if sig == "()Landroid/graphics/Rect;" {
+                    match self.alloc_object("Landroid/graphics/Rect;") {
+                        Ok(rect) => {
+                            self.set_rect_i(rect, bounds);
+                            ok(Outcome::ReturnObject(rect))
+                        }
+                        Err(e) => Some(Err(e)),
+                    }
+                } else {
+                    let rect = args.get(1).copied().unwrap_or(0);
+                    if rect != 0 {
+                        self.set_rect_i(rect, bounds);
+                    }
+                    ok(Outcome::ReturnInt(
+                        if bounds.2 > bounds.0 && bounds.3 > bounds.1 { 1 } else { 0 },
+                    ))
+                }
+            }
+            "translate" => {
+                let dx = args.get(1).copied().unwrap_or(0) as i32 as f32;
+                let dy = args.get(2).copied().unwrap_or(0) as i32 as f32;
+                if let Some(region) = self.regions.get_mut(&recv) {
+                    for (subs, _, _) in &mut region.parts {
+                        for (pts, _) in subs.iter_mut() {
+                            for p in pts.iter_mut() {
+                                p.0 += dx;
+                                p.1 += dy;
+                            }
+                        }
+                    }
+                }
+                ok(Outcome::ReturnVoid)
+            }
+            _ => None,
+        }
+    }
+
+    fn make_bitmap_full(
+        &mut self,
+        image: gui::GuiImage,
+        config_ordinal: i32,
+        mutable: bool,
+        density: i32,
+    ) -> Result<u32, VmError> {
+        let image = gui::quantize_config(&image, config_ordinal);
+        let h = self.make_bitmap(image)?;
+        self.set_obj_field(
+            h, "Landroid/graphics/Bitmap;", "bmpConfig", "I",
+            (config_ordinal + 1) as u32,
+        );
+        self.set_obj_field(
+            h, "Landroid/graphics/Bitmap;", "bmpMutable", "I",
+            if mutable { 2 } else { 1 },
+        );
+        self.set_obj_field(
+            h, "Landroid/graphics/Bitmap;", "mDensity", "I", density as u32,
+        );
+        Ok(h)
+    }
+
+    /// Apply BitmapFactory.Options (sample size, density scaling,
+    /// preferred config, bounds-only) to a decoded image. Returns
+    /// None for inJustDecodeBounds / undecodable, like Android.
+    fn apply_decode_options(
+        &mut self,
+        image: gui::GuiImage,
+        options: u32,
+        mime: &str,
+    ) -> Option<(gui::GuiImage, i32, i32)> {
+        if options == 0 {
+            return Some((image, 3, 160));
+        }
+        let class = "Landroid/graphics/BitmapFactory$Options;";
+        let get = |vm: &Self, name: &str| vm.obj_field(options, class, name, "I") as i32;
+        let just_bounds = self.obj_field(options, class, "inJustDecodeBounds", "Z") != 0;
+        let sample_raw = get(self, "inSampleSize");
+        // Android rounds the sample size down to a power of two.
+        let mut sample = 1i32;
+        while sample * 2 <= sample_raw {
+            sample *= 2;
+        }
+        let in_density = get(self, "inDensity");
+        let in_target = get(self, "inTargetDensity");
+        let in_scaled = self.obj_field(options, class, "inScaled", "Z") != 0;
+        let config_handle = self.obj_field(
+            options, class, "inPreferredConfig", "Landroid/graphics/Bitmap$Config;",
+        );
+        let config = if config_handle == 0 {
+            3
+        } else {
+            self.enum_ordinal(config_handle)
+        };
+        let (orig_w, orig_h) = (image.width, image.height);
+        let mut img = image;
+        if sample > 1 {
+            let w = ((orig_w as i32 + sample - 1) / sample).max(1) as usize;
+            let h = ((orig_h as i32 + sample - 1) / sample).max(1) as usize;
+            img = img.resized(w, h);
+        }
+        let mut density = 160;
+        if in_scaled && in_density > 0 && in_target > 0 && in_density != in_target {
+            let scale = in_target as f32 / in_density as f32;
+            let w = ((img.width as f32 * scale).round() as usize).max(1);
+            let h = ((img.height as f32 * scale).round() as usize).max(1);
+            img = img.resized(w, h);
+            density = in_target;
+        } else if in_target > 0 {
+            density = in_target;
+        } else if in_density > 0 {
+            density = in_density;
+        }
+        // out* fields: original size for bounds-only, final size
+        // otherwise; mime always set.
+        let (out_w, out_h) = if just_bounds {
+            (orig_w, orig_h)
+        } else {
+            (img.width, img.height)
+        };
+        self.set_obj_field(options, class, "outWidth", "I", out_w as u32);
+        self.set_obj_field(options, class, "outHeight", "I", out_h as u32);
+        let mime_handle = self.alloc_string(mime);
+        self.set_obj_field(
+            options, class, "outMimeType", "Ljava/lang/String;", mime_handle,
+        );
+        if just_bounds {
+            return None;
+        }
+        Some((img, config, density))
+    }
+
+    fn bitmap_dispatch(
+        &mut self,
+        recv: u32,
+        args: &[u32],
+        sig: &str,
+        name: &str,
+    ) -> Option<Result<Outcome, VmError>> {
+        let ok = |o: Outcome| Some(Ok(o));
+        // Static BitmapFactory / Bitmap.create* (args have no recv).
+        match name {
+            "decodeResource" | "decodeFile" | "decodeByteArray" | "decodeStream"
+            | "decodeFileDescriptor" => {
+                let options = if sig.contains("Options") {
+                    *args.last().unwrap_or(&0)
+                } else {
+                    0
+                };
+                let decoded: Option<(gui::GuiImage, &str)> = match name {
+                    "decodeResource" => {
+                        let res_id = args.get(1).copied().unwrap_or(0);
+                        self.resource_provider.as_ref()
+                            .and_then(|p| p.drawable_image(res_id))
+                            .map(|img| (img, "image/png"))
+                    }
+                    "decodeByteArray" => {
+                        let arr = args.get(0).copied().unwrap_or(0);
+                        let offset = args.get(1).copied().unwrap_or(0) as usize;
+                        let len = args.get(2).copied().unwrap_or(0) as usize;
+                        let bytes: Vec<u8> = (0..len)
+                            .map(|i| self.array_get_at(arr, offset + i).unwrap_or(0) as u8)
+                            .collect();
+                        crate::png::decode_png(&bytes).ok().map(|img| {
+                            (gui::GuiImage {
+                                width: img.width, height: img.height,
+                                pixels: img.pixels, nine_patch: false,
+                            }, "image/png")
+                        })
+                    }
+                    "decodeFile" => {
+                        let path = args.get(0)
+                            .and_then(|h| self.string_value(*h))
+                            .unwrap_or("").to_string();
+                        let host = self.host_path_for(&path);
+                        let bytes = std::fs::read(&host)
+                            .or_else(|_| std::fs::read(&path))
+                            .unwrap_or_default();
+                        crate::png::decode_png(&bytes).ok().map(|img| {
+                            (gui::GuiImage {
+                                width: img.width, height: img.height,
+                                pixels: img.pixels, nine_patch: false,
+                            }, "image/png")
+                        })
+                    }
+                    "decodeStream" => {
+                        let stream = args.get(0).copied().unwrap_or(0);
+                        let bytes = match self.object(stream).map(|o| &o.kind) {
+                            Some(ObjectKind::InputStream { data, pos }) => {
+                                data[*pos..].to_vec()
+                            }
+                            _ => Vec::new(),
+                        };
+                        crate::png::decode_png(&bytes).ok().map(|img| {
+                            (gui::GuiImage {
+                                width: img.width, height: img.height,
+                                pixels: img.pixels, nine_patch: false,
+                            }, "image/png")
+                        })
+                    }
+                    _ => None,
+                };
+                match decoded {
+                    Some((image, mime)) => {
+                        match self.apply_decode_options(image, options, mime) {
+                            Some((img, config, density)) => {
+                                match self.make_bitmap_full(img, config, false, density) {
+                                    Ok(h) => ok(Outcome::ReturnObject(h)),
+                                    Err(e) => Some(Err(e)),
+                                }
+                            }
+                            // inJustDecodeBounds: null, out* set.
+                            None => ok(Outcome::ReturnObject(0)),
+                        }
+                    }
+                    None => {
+                        self.log_framework(format!(
+                            "BitmapFactory.{name}: sin píxeles decodificables (solo PNG; JPEG declarado sin decodificador), null como Android"
+                        ));
+                        if options != 0 {
+                            let class = "Landroid/graphics/BitmapFactory$Options;";
+                            self.set_obj_field(options, class, "outWidth", "I", (-1i32) as u32);
+                            self.set_obj_field(options, class, "outHeight", "I", (-1i32) as u32);
+                        }
+                        ok(Outcome::ReturnObject(0))
+                    }
+                }
+            }
+            "createBitmap" | "createScaledBitmap" => {
+                // Static forms; distinguish by signature.
+                let result: Result<u32, VmError> = (|| {
+                    if name == "createScaledBitmap" {
+                        let src = args.get(0).copied().unwrap_or(0);
+                        let w = args.get(1).copied().unwrap_or(0) as i32;
+                        let h = args.get(2).copied().unwrap_or(0) as i32;
+                        let filter = if sig.ends_with("Z)Landroid/graphics/Bitmap;") {
+                            args.get(3).copied().unwrap_or(0) != 0
+                        } else {
+                            true
+                        };
+                        let img = self.drawable_image_of(src)
+                            .unwrap_or_else(|| gui::GuiImage::new(1, 1, 0));
+                        let resized = if filter {
+                            img.resized(w.max(1) as usize, h.max(1) as usize)
+                        } else {
+                            // Nearest-neighbour when filter=false.
+                            let mut pixels = vec![0u32; (w.max(1) * h.max(1)) as usize];
+                            for y in 0..h.max(1) {
+                                for x in 0..w.max(1) {
+                                    let sx = (x as usize * img.width / w.max(1) as usize)
+                                        .min(img.width.saturating_sub(1));
+                                    let sy = (y as usize * img.height / h.max(1) as usize)
+                                        .min(img.height.saturating_sub(1));
+                                    pixels[(y * w.max(1) + x) as usize] = img.pixel(sx, sy);
+                                }
+                            }
+                            gui::GuiImage {
+                                width: w.max(1) as usize, height: h.max(1) as usize,
+                                pixels, nine_patch: false,
+                            }
+                        };
+                        let density = self.obj_field(
+                            src, "Landroid/graphics/Bitmap;", "mDensity", "I",
+                        ) as i32;
+                        return self.make_bitmap_full(
+                            resized, 3, true, if density == 0 { 160 } else { density },
+                        );
+                    }
+                    if sig.starts_with("(II") {
+                        let w = args.get(0).copied().unwrap_or(0) as i32;
+                        let h = args.get(1).copied().unwrap_or(0) as i32;
+                        let config = self.enum_ordinal(args.get(2).copied().unwrap_or(0));
+                        let img = gui::GuiImage::new(
+                            w.clamp(1, 4096) as usize, h.clamp(1, 4096) as usize, 0,
+                        );
+                        return self.make_bitmap_full(img, config, true, 160);
+                    }
+                    if sig.starts_with("([I") {
+                        // createBitmap(colors, offset, stride, w, h, config)
+                        let colors = self.int_array(args.get(0).copied().unwrap_or(0));
+                        let offset = args.get(1).copied().unwrap_or(0) as usize;
+                        let stride = args.get(2).copied().unwrap_or(0) as i32;
+                        let w = args.get(3).copied().unwrap_or(0) as i32;
+                        let h = args.get(4).copied().unwrap_or(0) as i32;
+                        let config = self.enum_ordinal(args.get(5).copied().unwrap_or(0));
+                        let mut pixels = vec![0u32; (w.max(1) * h.max(1)) as usize];
+                        for row in 0..h.max(0) {
+                            for col in 0..w.max(0) {
+                                let idx = offset as i32 + row * stride + col;
+                                if idx >= 0 && (idx as usize) < colors.len() {
+                                    pixels[(row * w + col) as usize] = colors[idx as usize] as u32;
+                                }
+                            }
+                        }
+                        let img = gui::GuiImage {
+                            width: w.max(1) as usize, height: h.max(1) as usize,
+                            pixels, nine_patch: false,
+                        };
+                        return self.make_bitmap_full(img, config, true, 160);
+                    }
+                    // createBitmap(src[, x, y, w, h[, matrix, filter]])
+                    let src = args.get(0).copied().unwrap_or(0);
+                    let img = self.drawable_image_of(src)
+                        .unwrap_or_else(|| gui::GuiImage::new(1, 1, 0));
+                    let density = self.obj_field(
+                        src, "Landroid/graphics/Bitmap;", "mDensity", "I",
+                    ) as i32;
+                    let density = if density == 0 { 160 } else { density };
+                    if sig == "(Landroid/graphics/Bitmap;)Landroid/graphics/Bitmap;" {
+                        return self.make_bitmap_full(img, 3, true, density);
+                    }
+                    let x = args.get(1).copied().unwrap_or(0) as i32;
+                    let y = args.get(2).copied().unwrap_or(0) as i32;
+                    let w = args.get(3).copied().unwrap_or(0) as i32;
+                    let h = args.get(4).copied().unwrap_or(0) as i32;
+                    let mut crop = gui::GuiImage::new(
+                        w.max(1) as usize, h.max(1) as usize, 0,
+                    );
+                    for row in 0..h.max(0) {
+                        for col in 0..w.max(0) {
+                            let sx = x + col;
+                            let sy = y + row;
+                            if sx >= 0 && sy >= 0
+                                && (sx as usize) < img.width
+                                && (sy as usize) < img.height
+                            {
+                                crop.pixels[(row * w + col) as usize] =
+                                    img.pixel(sx as usize, sy as usize);
+                            }
+                        }
+                    }
+                    if sig.contains("Matrix") {
+                        let m = self.matrix_of(args.get(5).copied().unwrap_or(0));
+                        let filter = args.get(6).copied().unwrap_or(0) != 0;
+                        let bounds = m.map_rect_bounds(
+                            0.0, 0.0, crop.width as f32, crop.height as f32,
+                        );
+                        let out_w = ((bounds.2 - bounds.0).ceil() as i32).max(1);
+                        let out_h = ((bounds.3 - bounds.1).ceil() as i32).max(1);
+                        let mut out = gui::GuiImage::new(
+                            out_w as usize, out_h as usize, 0,
+                        );
+                        let mut paint = gui::PaintData::default();
+                        paint.filter_bitmap = filter;
+                        paint.color = 0xffff_ffff;
+                        let canvas = gui::Canvas2D::new();
+                        let total = gui::Matrix2D::translate(-bounds.0, -bounds.1)
+                            .multiply(m);
+                        canvas.draw_bitmap_matrix(&mut out, &crop, total, &paint);
+                        return self.make_bitmap_full(out, 3, true, density);
+                    }
+                    self.make_bitmap_full(crop, 3, true, density)
+                })();
+                match result {
+                    Ok(h) => ok(Outcome::ReturnObject(h)),
+                    Err(e) => Some(Err(e)),
+                }
+            }
+            _ => {
+                // Instance Bitmap methods.
+                let class = self.object_class(recv).unwrap_or("").to_string();
+                if class != "Landroid/graphics/Bitmap;" {
+                    return None;
+                }
+                match name {
+                    "getWidth" | "getHeight" => {
+                        let size = self.bitmaps.get(&recv).map(|img| {
+                            if name == "getWidth" { img.width } else { img.height }
+                        }).unwrap_or_else(|| {
+                            self.obj_field(
+                                recv, "Landroid/graphics/Bitmap;",
+                                if name == "getWidth" { "mWidth" } else { "mHeight" }, "I",
+                            ) as usize
+                        });
+                        ok(Outcome::ReturnInt(size as i32))
+                    }
+                    "getRowBytes" => {
+                        let w = self.bitmaps.get(&recv).map(|i| i.width).unwrap_or(0);
+                        ok(Outcome::ReturnInt((w * 4) as i32))
+                    }
+                    "getConfig" => {
+                        let config = self.obj_field(
+                            recv, "Landroid/graphics/Bitmap;", "bmpConfig", "I",
+                        ) as i32;
+                        let ordinal = if config == 0 { 3 } else { config - 1 };
+                        ok(Outcome::ReturnObject(
+                            self.enum_handle("Landroid/graphics/Bitmap$Config;", ordinal),
+                        ))
+                    }
+                    "isMutable" => {
+                        let mutable = self.obj_field(
+                            recv, "Landroid/graphics/Bitmap;", "bmpMutable", "I",
+                        );
+                        ok(Outcome::ReturnInt(if mutable == 1 { 0 } else { 1 }))
+                    }
+                    "isRecycled" => {
+                        let recycled = self.obj_field(
+                            recv, "Landroid/graphics/Bitmap;", "bmpRecycled", "I",
+                        );
+                        ok(Outcome::ReturnInt(recycled as i32))
+                    }
+                    "recycle" => {
+                        self.bitmaps.remove(&recv);
+                        self.set_obj_field(
+                            recv, "Landroid/graphics/Bitmap;", "bmpRecycled", "I", 1,
+                        );
+                        ok(Outcome::ReturnVoid)
+                    }
+                    "getDensity" => {
+                        let d = self.obj_field(
+                            recv, "Landroid/graphics/Bitmap;", "mDensity", "I",
+                        );
+                        ok(Outcome::ReturnInt(if d == 0 { 160 } else { d as i32 }))
+                    }
+                    "setDensity" => {
+                        self.set_obj_field(
+                            recv, "Landroid/graphics/Bitmap;", "mDensity", "I",
+                            args.get(1).copied().unwrap_or(0),
+                        );
+                        ok(Outcome::ReturnVoid)
+                    }
+                    "hasAlpha" => {
+                        let flag = self.obj_field(
+                            recv, "Landroid/graphics/Bitmap;", "bmpHasAlpha", "I",
+                        );
+                        ok(Outcome::ReturnInt(if flag == 1 { 0 } else { 1 }))
+                    }
+                    "setHasAlpha" => {
+                        let has = args.get(1).copied().unwrap_or(1) != 0;
+                        self.set_obj_field(
+                            recv, "Landroid/graphics/Bitmap;", "bmpHasAlpha", "I",
+                            if has { 2 } else { 1 },
+                        );
+                        ok(Outcome::ReturnVoid)
+                    }
+                    "eraseColor" => {
+                        let color = args.get(1).copied().unwrap_or(0);
+                        if let Some(img) = self.bitmaps.get_mut(&recv) {
+                            for p in img.pixels.iter_mut() {
+                                *p = color;
+                            }
+                        }
+                        ok(Outcome::ReturnVoid)
+                    }
+                    "getPixel" => {
+                        let x = args.get(1).copied().unwrap_or(0) as i32;
+                        let y = args.get(2).copied().unwrap_or(0) as i32;
+                        let pixel = self.bitmaps.get(&recv)
+                            .and_then(|img| {
+                                if x >= 0 && y >= 0
+                                    && (x as usize) < img.width
+                                    && (y as usize) < img.height
+                                {
+                                    Some(img.pixel(x as usize, y as usize))
+                                } else {
+                                    None
+                                }
+                            })
+                            .unwrap_or(0);
+                        ok(Outcome::ReturnInt(pixel as i32))
+                    }
+                    "setPixel" => {
+                        let x = args.get(1).copied().unwrap_or(0) as i32;
+                        let y = args.get(2).copied().unwrap_or(0) as i32;
+                        let color = args.get(3).copied().unwrap_or(0);
+                        if let Some(img) = self.bitmaps.get_mut(&recv) {
+                            if x >= 0 && y >= 0
+                                && (x as usize) < img.width
+                                && (y as usize) < img.height
+                            {
+                                let idx = y as usize * img.width + x as usize;
+                                img.pixels[idx] = color;
+                            }
+                        }
+                        ok(Outcome::ReturnVoid)
+                    }
+                    "getPixels" | "setPixels" => {
+                        // (pixels, offset, stride, x, y, width, height)
+                        let arr = args.get(1).copied().unwrap_or(0);
+                        let offset = args.get(2).copied().unwrap_or(0) as i32;
+                        let stride = args.get(3).copied().unwrap_or(0) as i32;
+                        let x = args.get(4).copied().unwrap_or(0) as i32;
+                        let y = args.get(5).copied().unwrap_or(0) as i32;
+                        let w = args.get(6).copied().unwrap_or(0) as i32;
+                        let h = args.get(7).copied().unwrap_or(0) as i32;
+                        if name == "getPixels" {
+                            let img = self.bitmaps.get(&recv).cloned();
+                            if let Some(img) = img {
+                                for row in 0..h.max(0) {
+                                    for col in 0..w.max(0) {
+                                        let sx = x + col;
+                                        let sy = y + row;
+                                        let pixel = if sx >= 0 && sy >= 0
+                                            && (sx as usize) < img.width
+                                            && (sy as usize) < img.height
+                                        {
+                                            img.pixel(sx as usize, sy as usize)
+                                        } else {
+                                            0
+                                        };
+                                        let idx = offset + row * stride + col;
+                                        if idx >= 0 {
+                                            let _ = self.array_set_at(
+                                                arr, idx as usize, pixel as u64,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            let values = self.int_array(arr);
+                            if let Some(img) = self.bitmaps.get_mut(&recv) {
+                                for row in 0..h.max(0) {
+                                    for col in 0..w.max(0) {
+                                        let idx = offset + row * stride + col;
+                                        let sx = x + col;
+                                        let sy = y + row;
+                                        if idx >= 0 && (idx as usize) < values.len()
+                                            && sx >= 0 && sy >= 0
+                                            && (sx as usize) < img.width
+                                            && (sy as usize) < img.height
+                                        {
+                                            let pidx = sy as usize * img.width + sx as usize;
+                                            img.pixels[pidx] = values[idx as usize] as u32;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        ok(Outcome::ReturnVoid)
+                    }
+                    "copy" => {
+                        let config = self.enum_ordinal(args.get(1).copied().unwrap_or(0));
+                        let mutable = args.get(2).copied().unwrap_or(0) != 0;
+                        let img = self.bitmaps.get(&recv).cloned()
+                            .unwrap_or_else(|| gui::GuiImage::new(1, 1, 0));
+                        let density = self.obj_field(
+                            recv, "Landroid/graphics/Bitmap;", "mDensity", "I",
+                        ) as i32;
+                        match self.make_bitmap_full(
+                            img, config, mutable,
+                            if density == 0 { 160 } else { density },
+                        ) {
+                            Ok(h) => ok(Outcome::ReturnObject(h)),
+                            Err(e) => Some(Err(e)),
+                        }
+                    }
+                    "compress" => {
+                        let format = self.enum_ordinal(args.get(1).copied().unwrap_or(0));
+                        let stream = args.get(3).copied().unwrap_or(0);
+                        if format != 1 {
+                            self.log_framework(
+                                "Bitmap.compress JPEG: sin codificador JPEG (declarado), false".into(),
+                            );
+                            return ok(Outcome::ReturnInt(0));
+                        }
+                        match self.bitmaps.get(&recv).cloned() {
+                            Some(img) => {
+                                let fb = gui::Framebuffer {
+                                    width: img.width, height: img.height,
+                                    pixels: img.pixels,
+                                };
+                                let png = fb.to_png();
+                                if stream != 0 {
+                                    if let Some(obj) = self.heap.get_mut((stream - 1) as usize) {
+                                        match &mut obj.kind {
+                                            ObjectKind::ByteArrayOutputStream(data) => {
+                                                data.extend_from_slice(&png)
+                                            }
+                                            other => {
+                                                *other = ObjectKind::ByteArrayOutputStream(png)
+                                            }
+                                        }
+                                    }
+                                }
+                                ok(Outcome::ReturnInt(1))
+                            }
+                            None => ok(Outcome::ReturnInt(0)),
+                        }
+                    }
+                    "extractAlpha" => {
+                        let paint_handle = args.get(1).copied().unwrap_or(0);
+                        let offset_xy = args.get(2).copied().unwrap_or(0);
+                        let img = self.bitmaps.get(&recv).cloned()
+                            .unwrap_or_else(|| gui::GuiImage::new(1, 1, 0));
+                        let mut alpha = gui::GuiImage {
+                            width: img.width, height: img.height, nine_patch: false,
+                            pixels: img.pixels.iter()
+                                .map(|p| p & 0xff00_0000).collect(),
+                        };
+                        // Paint mask blur blurs the extracted alpha.
+                        let paint = self.paint_data(paint_handle);
+                        if let Some(mask) = paint.mask_filter {
+                            if mask.radius > 0.05 {
+                                let mut grid: Vec<f32> = alpha.pixels.iter()
+                                    .map(|p| ((p >> 24) & 0xff) as f32 / 255.0)
+                                    .collect();
+                                // Reuse the text-shadow blur via a
+                                // full-canvas draw of the alpha as
+                                // a mask: simpler, blur directly.
+                                let (w, h) = (alpha.width, alpha.height);
+                                gui::gaussian_blur_alpha(&mut grid, w, h, mask.radius);
+                                for (i, v) in grid.iter().enumerate() {
+                                    alpha.pixels[i] =
+                                        ((v.clamp(0.0, 1.0) * 255.0).round() as u32) << 24;
+                                }
+                            }
+                        }
+                        if offset_xy != 0 {
+                            let _ = self.array_set_at(offset_xy, 0, 0);
+                            let _ = self.array_set_at(offset_xy, 1, 0);
+                        }
+                        match self.make_bitmap_full(alpha, 0, false, 160) {
+                            Ok(h) => ok(Outcome::ReturnObject(h)),
+                            Err(e) => Some(Err(e)),
+                        }
+                    }
+                    "sameAs" => {
+                        let other = args.get(1).copied().unwrap_or(0);
+                        let same = match (self.bitmaps.get(&recv), self.bitmaps.get(&other)) {
+                            (Some(a), Some(b)) => {
+                                a.width == b.width && a.height == b.height
+                                    && a.pixels == b.pixels
+                            }
+                            _ => false,
+                        };
+                        ok(Outcome::ReturnInt(same as i32))
+                    }
+                    "prepareToDraw" => ok(Outcome::ReturnVoid),
+                    _ => None,
+                }
+            }
+        }
+    }
+
+    // ---- View animations (rendered) ----
+
+    fn anim_field(&self, anim: u32, name: &str, ty: &str) -> u32 {
+        let class = self.object_class(anim).unwrap_or("Landroid/view/animation/Animation;");
+        self.obj_field(anim, class, name, ty)
+    }
+    fn set_anim_field(&mut self, anim: u32, name: &str, ty: &str, value: u32) {
+        let class = self.object_class(anim)
+            .unwrap_or("Landroid/view/animation/Animation;").to_string();
+        self.set_obj_field(anim, &class, name, ty, value);
+    }
+    fn anim_f(&self, anim: u32, name: &str) -> f32 {
+        f32::from_bits(self.anim_field(anim, name, "F"))
+    }
+
+    /// Interpolated fraction for an animation at `now`, plus
+    /// (started, ended). Handles start offset, repeats and the
+    /// interpolator (framework easing or app getInterpolation).
+    fn animation_fraction(&mut self, anim: u32, now: i64) -> (f32, bool, bool) {
+        if self.anim_field(anim, "anim:cancelled", "I") != 0 {
+            return (1.0, true, true);
+        }
+        let start = self.anim_field(anim, "anim:startTime", "J") as i32 as i64;
+        let started_flag = self.anim_field(anim, "anim:started", "I") != 0;
+        if !started_flag {
+            return (0.0, false, false);
+        }
+        let offset = self.anim_field(anim, "anim:startOffset", "J") as i32 as i64;
+        let duration = {
+            let d = self.anim_field(anim, "mDuration", "J") as i32 as i64;
+            if d <= 0 { 0 } else { d }
+        };
+        let elapsed = now - start - offset;
+        if elapsed < 0 {
+            return (0.0, false, false);
+        }
+        if duration == 0 {
+            return (self.interpolate(anim, 1.0), true, true);
+        }
+        let repeat_count = {
+            let r = self.anim_field(anim, "anim:repeatCount", "I") as i32;
+            if self.anim_field(anim, "anim:repeatSet", "I") == 0 { 0 } else { r }
+        };
+        let repeat_mode = self.anim_field(anim, "anim:repeatMode", "I") as i32;
+        let cycle = elapsed / duration;
+        if repeat_count >= 0 && cycle > repeat_count as i64 {
+            // Finished: rest at the end of the last cycle.
+            let end_fraction = if repeat_mode == 2 && repeat_count % 2 == 1 {
+                0.0
+            } else {
+                1.0
+            };
+            return (self.interpolate(anim, end_fraction), true, true);
+        }
+        let mut fraction = (elapsed % duration) as f32 / duration as f32;
+        if repeat_mode == 2 && cycle % 2 == 1 {
+            fraction = 1.0 - fraction;
+        }
+        (self.interpolate(anim, fraction), true, false)
+    }
+
+    fn interpolate(&mut self, anim: u32, fraction: f32) -> f32 {
+        let interpolator = self.anim_field(
+            anim, "anim:interpolator", "Landroid/view/animation/Interpolator;",
+        );
+        if interpolator == 0 {
+            return fraction;
+        }
+        match self.call_instance(
+            interpolator, "getInterpolation", "(F)F",
+            &[interpolator, fraction.to_bits()],
+        ) {
+            Ok(Outcome::ReturnInt(bits)) => f32::from_bits(bits as u32),
+            _ => fraction,
+        }
+    }
+
+    /// Transform an animation applies at `now` to a view of
+    /// (w,h) in a parent of (pw,ph): (alpha, dx, dy, sx, sy,
+    /// rotate_deg, pivot_x, pivot_y, started, ended).
+    #[allow(clippy::type_complexity)]
+    fn animation_transform(
+        &mut self,
+        anim: u32,
+        now: i64,
+        w: f32,
+        h: f32,
+        pw: f32,
+        ph: f32,
+    ) -> (f32, f32, f32, f32, f32, f32, f32, f32, bool, bool) {
+        let class = self.object_class(anim).unwrap_or("").to_string();
+        let (fraction, started, ended) = self.animation_fraction(anim, now);
+        let fill_before = self.anim_field(anim, "anim:fillBefore", "I") != 1;
+        let fill_after = self.anim_field(anim, "anim:fillAfter", "I") == 2;
+        let apply = if !started {
+            fill_before
+        } else if ended {
+            fill_after
+        } else {
+            true
+        };
+        if !apply {
+            return (1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, started, ended);
+        }
+        let lerp = |from: f32, to: f32| from + (to - from) * fraction;
+        let resolve = |value: f32, ty: i32, size: f32, parent: f32| -> f32 {
+            match ty {
+                1 => value * size,
+                2 => value * parent,
+                _ => value,
+            }
+        };
+        if class.contains("AlphaAnimation") {
+            let alpha = lerp(self.anim_f(anim, "anim:p0"), self.anim_f(anim, "anim:p1"));
+            return (alpha.clamp(0.0, 1.0), 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, started, ended);
+        }
+        if class.contains("ScaleAnimation") {
+            let sx = lerp(self.anim_f(anim, "anim:p0"), self.anim_f(anim, "anim:p1"));
+            let sy = lerp(self.anim_f(anim, "anim:p2"), self.anim_f(anim, "anim:p3"));
+            let pivot_x = resolve(
+                self.anim_f(anim, "anim:pivotX"),
+                self.anim_field(anim, "anim:pivotXType", "I") as i32, w, pw,
+            );
+            let pivot_y = resolve(
+                self.anim_f(anim, "anim:pivotY"),
+                self.anim_field(anim, "anim:pivotYType", "I") as i32, h, ph,
+            );
+            return (1.0, 0.0, 0.0, sx, sy, 0.0, pivot_x, pivot_y, started, ended);
+        }
+        if class.contains("TranslateAnimation") {
+            let dx = lerp(
+                resolve(self.anim_f(anim, "anim:p0"),
+                        self.anim_field(anim, "anim:p0Type", "I") as i32, w, pw),
+                resolve(self.anim_f(anim, "anim:p1"),
+                        self.anim_field(anim, "anim:p1Type", "I") as i32, w, pw),
+            );
+            let dy = lerp(
+                resolve(self.anim_f(anim, "anim:p2"),
+                        self.anim_field(anim, "anim:p2Type", "I") as i32, h, ph),
+                resolve(self.anim_f(anim, "anim:p3"),
+                        self.anim_field(anim, "anim:p3Type", "I") as i32, h, ph),
+            );
+            return (1.0, dx, dy, 1.0, 1.0, 0.0, 0.0, 0.0, started, ended);
+        }
+        if class.contains("RotateAnimation") {
+            let deg = lerp(self.anim_f(anim, "anim:p0"), self.anim_f(anim, "anim:p1"));
+            let pivot_x = resolve(
+                self.anim_f(anim, "anim:pivotX"),
+                self.anim_field(anim, "anim:pivotXType", "I") as i32, w, pw,
+            );
+            let pivot_y = resolve(
+                self.anim_f(anim, "anim:pivotY"),
+                self.anim_field(anim, "anim:pivotYType", "I") as i32, h, ph,
+            );
+            return (1.0, 0.0, 0.0, 1.0, 1.0, deg, pivot_x, pivot_y, started, ended);
+        }
+        if class.contains("AnimationSet") {
+            let count = self.anim_field(anim, "anim:childCount", "I") as usize;
+            let (mut alpha, mut dx, mut dy, mut sx, mut sy, mut deg) =
+                (1.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 0.0f32);
+            let (mut pivot_x, mut pivot_y) = (0.0f32, 0.0f32);
+            let (mut any_started, mut all_ended) = (false, count > 0);
+            for i in 0..count {
+                let child = self.anim_field(
+                    anim, &format!("anim:child:{i}"),
+                    "Landroid/view/animation/Animation;",
+                );
+                if child == 0 { continue; }
+                let t = self.animation_transform(child, now, w, h, pw, ph);
+                alpha *= t.0;
+                dx += t.1;
+                dy += t.2;
+                sx *= t.3;
+                sy *= t.4;
+                deg += t.5;
+                if t.6 != 0.0 || t.7 != 0.0 {
+                    pivot_x = t.6;
+                    pivot_y = t.7;
+                }
+                any_started |= t.8;
+                all_ended &= t.9;
+            }
+            return (alpha, dx, dy, sx, sy, deg, pivot_x, pivot_y, any_started, all_ended);
+        }
+        (1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, started, ended)
+    }
+
+    /// Advance every view animation on the animation clock and
+    /// sync transforms into the view tree before rendering.
+    /// Fires onAnimationEnd (view + listener) once per run.
+    pub(crate) fn sync_animations(&mut self) {
+        fn collect(
+            node: &gui::ViewNode,
+            parent: (i32, i32),
+            out: &mut Vec<(u32, (i32, i32, i32, i32), (i32, i32))>,
+        ) {
+            if node.handle != 0 {
+                out.push((node.handle, node.bounds, parent));
+            }
+            for child in &node.children {
+                collect(child, (node.bounds.2, node.bounds.3), out);
+            }
+        }
+        let mut views = Vec::new();
+        if let Some(root) = self.content_view.as_ref() {
+            collect(root, (320, 480), &mut views);
+        }
+        let now = self.now_ms();
+        for (handle, bounds, parent) in views {
+            let anim = self.obj_field(
+                handle, "Landroid/view/View;", "mAnimation",
+                "Landroid/view/animation/Animation;",
+            );
+            if anim == 0 {
+                continue;
+            }
+            // setAnimation without start: starts on first frame.
+            if self.anim_field(anim, "anim:started", "I") == 0
+                && self.anim_field(anim, "anim:pendingStart", "I") != 0
+            {
+                self.set_anim_field(anim, "anim:started", "I", 1);
+                self.set_anim_field(anim, "anim:startTime", "J", now as u32);
+                self.set_anim_field(anim, "anim:pendingStart", "I", 0);
+            }
+            let t = self.animation_transform(
+                anim, now,
+                bounds.2 as f32, bounds.3 as f32,
+                parent.0 as f32, parent.1 as f32,
+            );
+            if let Some(node) = self.find_view_node_mut(handle) {
+                node.anim_alpha = t.0;
+                node.anim_dx = t.1;
+                node.anim_dy = t.2;
+                node.anim_sx = t.3;
+                node.anim_sy = t.4;
+                node.anim_rotate_deg = t.5;
+                node.anim_pivot_x = t.6;
+                node.anim_pivot_y = t.7;
+            }
+            if t.9 && self.anim_field(anim, "anim:endFired", "I") == 0 {
+                self.set_anim_field(anim, "anim:endFired", "I", 1);
+                let listener = self.anim_field(
+                    anim, "mListener",
+                    "Landroid/view/animation/Animation$AnimationListener;",
+                );
+                let _ = self.call_instance(handle, "onAnimationEnd", "()V", &[handle]);
+                if listener != 0 {
+                    let _ = self.call_instance(
+                        listener, "onAnimationEnd",
+                        "(Landroid/view/animation/Animation;)V",
+                        &[listener, anim],
+                    );
+                }
+            }
+        }
+    }
+
+    fn animation_dispatch(
+        &mut self,
+        recv: u32,
+        args: &[u32],
+        sig: &str,
+        name: &str,
+    ) -> Option<Result<Outcome, VmError>> {
+        let class = self.object_class(recv).unwrap_or("").to_string();
+        let f = |i: usize| f32::from_bits(args.get(i).copied().unwrap_or(0));
+        let ok = |o: Outcome| Some(Ok(o));
+        // AnimationUtils statics.
+        if matches!(name, "loadAnimation" | "makeInAnimation" | "makeOutAnimation" | "loadInterpolator")
+            && sig.contains("Landroid/content/Context;")
+        {
+            return Some(self.animation_utils(name, args));
+        }
+        // View animation entry points.
+        if matches!(name, "startAnimation" | "setAnimation" | "clearAnimation" | "getAnimation")
+            && (self.find_view_node_mut(recv).is_some() || self.class_is(&class, "Landroid/view/View;"))
+        {
+            return match name {
+                "getAnimation" => ok(Outcome::ReturnObject(self.obj_field(
+                    recv, "Landroid/view/View;", "mAnimation",
+                    "Landroid/view/animation/Animation;",
+                ))),
+                "clearAnimation" => {
+                    self.set_obj_field(
+                        recv, "Landroid/view/View;", "mAnimation",
+                        "Landroid/view/animation/Animation;", 0,
+                    );
+                    if let Some(node) = self.find_view_node_mut(recv) {
+                        node.anim_alpha = 1.0;
+                        node.anim_dx = 0.0;
+                        node.anim_dy = 0.0;
+                        node.anim_sx = 1.0;
+                        node.anim_sy = 1.0;
+                        node.anim_rotate_deg = 0.0;
+                    }
+                    ok(Outcome::ReturnVoid)
+                }
+                _ => {
+                    let anim = args.get(1).copied().unwrap_or(0);
+                    self.set_obj_field(
+                        recv, "Landroid/view/View;", "mAnimation",
+                        "Landroid/view/animation/Animation;", anim,
+                    );
+                    if anim != 0 {
+                        if name == "startAnimation" {
+                            let now = self.now_ms();
+                            self.set_anim_field(anim, "anim:started", "I", 1);
+                            self.set_anim_field(anim, "anim:startTime", "J", now as u32);
+                            self.set_anim_field(anim, "anim:endFired", "I", 0);
+                            self.set_anim_field(anim, "anim:cancelled", "I", 0);
+                            self.start_animation_children(anim, now);
+                            let listener = self.anim_field(
+                                anim, "mListener",
+                                "Landroid/view/animation/Animation$AnimationListener;",
+                            );
+                            let _ = self.call_instance(
+                                recv, "onAnimationStart", "()V", &[recv],
+                            );
+                            if listener != 0 {
+                                let _ = self.call_instance(
+                                    listener, "onAnimationStart",
+                                    "(Landroid/view/animation/Animation;)V",
+                                    &[listener, anim],
+                                );
+                            }
+                        } else {
+                            self.set_anim_field(anim, "anim:pendingStart", "I", 1);
+                        }
+                    }
+                    ok(Outcome::ReturnVoid)
+                }
+            };
+        }
+        // View.invalidate family: dirty rect stored on the node.
+        if matches!(name, "invalidate" | "postInvalidate" | "postInvalidateDelayed")
+            && self.find_view_node_mut(recv).is_some()
+        {
+            let rect = if sig == "(Landroid/graphics/Rect;)V" {
+                let r = self.rect_f_of(args.get(1).copied().unwrap_or(0));
+                Some((r.0 as i32, r.1 as i32, r.2 as i32, r.3 as i32))
+            } else if sig == "(IIII)V" {
+                Some((
+                    args.get(1).copied().unwrap_or(0) as i32,
+                    args.get(2).copied().unwrap_or(0) as i32,
+                    args.get(3).copied().unwrap_or(0) as i32,
+                    args.get(4).copied().unwrap_or(0) as i32,
+                ))
+            } else if sig == "(JIIII)V" {
+                Some((
+                    args.get(2).copied().unwrap_or(0) as i32,
+                    args.get(3).copied().unwrap_or(0) as i32,
+                    args.get(4).copied().unwrap_or(0) as i32,
+                    args.get(5).copied().unwrap_or(0) as i32,
+                ))
+            } else {
+                None
+            };
+            if let Some(node) = self.find_view_node_mut(recv) {
+                let dirty = rect.unwrap_or((0, 0, node.bounds.2, node.bounds.3));
+                node.dirty_rect = Some(match node.dirty_rect {
+                    Some((l, t, r, b)) => (
+                        l.min(dirty.0), t.min(dirty.1),
+                        r.max(dirty.2), b.max(dirty.3),
+                    ),
+                    None => dirty,
+                });
+            }
+            return ok(Outcome::ReturnVoid);
+        }
+        if !class.contains("view/animation/") {
+            return None;
+        }
+        // Interpolators.
+        if class.contains("Interpolator") {
+            return match name {
+                "<init>" => {
+                    let factor = if sig == "(F)V" {
+                        f(1)
+                    } else if class.contains("AnticipateOvershoot") {
+                        3.0
+                    } else if class.contains("Anticipate") || class.contains("Overshoot") {
+                        2.0
+                    } else {
+                        1.0
+                    };
+                    self.set_anim_field(recv, "mFactor", "F", factor.to_bits());
+                    ok(Outcome::ReturnVoid)
+                }
+                "getInterpolation" => {
+                    let x = f(1).clamp(0.0, 1.0);
+                    let factor = {
+                        let v = f32::from_bits(self.anim_field(recv, "mFactor", "F"));
+                        if v == 0.0 { 1.0 } else { v }
+                    };
+                    let y = if class.contains("Decelerate") && !class.contains("Accelerate") {
+                        1.0 - (1.0 - x).powf(2.0 * factor)
+                    } else if class.contains("AccelerateDecelerate") {
+                        (x * std::f32::consts::PI).cos() * -0.5 + 0.5
+                    } else if class.contains("Accelerate") {
+                        x.powf(2.0 * factor)
+                    } else if class.contains("AnticipateOvershoot") {
+                        let s = factor * 1.5;
+                        if x < 0.5 {
+                            0.5 * ((2.0 * x).powi(2) * ((s + 1.0) * 2.0 * x - s))
+                        } else {
+                            0.5 * (((2.0 * x - 2.0).powi(2))
+                                * ((s + 1.0) * (2.0 * x - 2.0) + s) + 2.0)
+                        }
+                    } else if class.contains("Anticipate") {
+                        x * x * ((factor + 1.0) * x - factor)
+                    } else if class.contains("Overshoot") {
+                        let u = x - 1.0;
+                        u * u * ((factor + 1.0) * u + factor) + 1.0
+                    } else if class.contains("Bounce") {
+                        let t = x * 1.1226;
+                        if t < 0.3535 {
+                            8.0 * t * t
+                        } else if t < 0.7408 {
+                            8.0 * (t - 0.54719).powi(2) + 0.7
+                        } else if t < 0.9644 {
+                            8.0 * (t - 0.8526).powi(2) + 0.9
+                        } else {
+                            8.0 * (t - 1.0435).powi(2) + 0.95
+                        }
+                    } else if class.contains("Cycle") {
+                        (2.0 * std::f32::consts::PI * factor * x).sin()
+                    } else {
+                        x
+                    };
+                    ok(Outcome::ReturnInt(y.to_bits() as i32))
+                }
+                _ => None,
+            };
+        }
+        // Transformation.
+        if class.contains("Transformation") {
+            return match name {
+                "<init>" => {
+                    self.set_anim_field(recv, "trans:alpha", "F", 1.0f32.to_bits());
+                    ok(Outcome::ReturnVoid)
+                }
+                "setAlpha" => {
+                    self.set_anim_field(
+                        recv, "trans:alpha", "F", args.get(1).copied().unwrap_or(0),
+                    );
+                    ok(Outcome::ReturnVoid)
+                }
+                "getAlpha" => {
+                    let bits = self.anim_field(recv, "trans:alpha", "F");
+                    ok(Outcome::ReturnInt(
+                        if bits == 0 { 1.0f32.to_bits() as i32 } else { bits as i32 },
+                    ))
+                }
+                "getMatrix" => {
+                    let existing = self.anim_field(
+                        recv, "trans:matrix", "Landroid/graphics/Matrix;",
+                    );
+                    if existing != 0 {
+                        return ok(Outcome::ReturnObject(existing));
+                    }
+                    match self.alloc_object("Landroid/graphics/Matrix;") {
+                        Ok(m) => {
+                            self.set_anim_field(
+                                recv, "trans:matrix", "Landroid/graphics/Matrix;", m,
+                            );
+                            ok(Outcome::ReturnObject(m))
+                        }
+                        Err(e) => Some(Err(e)),
+                    }
+                }
+                "clear" => {
+                    self.set_anim_field(recv, "trans:alpha", "F", 1.0f32.to_bits());
+                    let m = self.anim_field(recv, "trans:matrix", "Landroid/graphics/Matrix;");
+                    if m != 0 {
+                        self.matrices.insert(m, gui::Matrix2D::identity());
+                    }
+                    ok(Outcome::ReturnVoid)
+                }
+                "compose" | "postCompose" => {
+                    let other = args.get(1).copied().unwrap_or(0);
+                    let other_alpha = f32::from_bits(
+                        self.anim_field(other, "trans:alpha", "F"),
+                    );
+                    let my_alpha = f32::from_bits(
+                        self.anim_field(recv, "trans:alpha", "F"),
+                    );
+                    let alpha = (if my_alpha == 0.0 { 1.0 } else { my_alpha })
+                        * (if other_alpha == 0.0 { 1.0 } else { other_alpha });
+                    self.set_anim_field(recv, "trans:alpha", "F", alpha.to_bits());
+                    ok(Outcome::ReturnVoid)
+                }
+                _ => None,
+            };
+        }
+        // Animation and subclasses.
+        match name {
+            "<init>" => {
+                // Store constructor parameters by class/signature.
+                let floats: Vec<f32> = (1..args.len()).map(|i| f(i)).collect();
+                let ints: Vec<i32> = (1..args.len())
+                    .map(|i| args.get(i).copied().unwrap_or(0) as i32)
+                    .collect();
+                if class.contains("AlphaAnimation") && floats.len() >= 2 {
+                    self.set_anim_field(recv, "anim:p0", "F", floats[0].to_bits());
+                    self.set_anim_field(recv, "anim:p1", "F", floats[1].to_bits());
+                } else if class.contains("ScaleAnimation") {
+                    for (i, v) in floats.iter().take(4).enumerate() {
+                        self.set_anim_field(
+                            recv, &format!("anim:p{i}"), "F", v.to_bits(),
+                        );
+                    }
+                    if sig == "(FFFFIFIF)V" {
+                        self.set_anim_field(recv, "anim:pivotXType", "I", ints[4] as u32);
+                        self.set_anim_field(recv, "anim:pivotX", "F", floats[5].to_bits());
+                        self.set_anim_field(recv, "anim:pivotYType", "I", ints[6] as u32);
+                        self.set_anim_field(recv, "anim:pivotY", "F", floats[7].to_bits());
+                    } else if floats.len() >= 6 {
+                        self.set_anim_field(recv, "anim:pivotX", "F", floats[4].to_bits());
+                        self.set_anim_field(recv, "anim:pivotY", "F", floats[5].to_bits());
+                    }
+                } else if class.contains("TranslateAnimation") {
+                    if sig == "(IFIFIFIF)V" {
+                        for (i, (ty, v)) in [
+                            (ints[0], floats[1]), (ints[2], floats[3]),
+                            (ints[4], floats[5]), (ints[6], floats[7]),
+                        ].iter().enumerate() {
+                            self.set_anim_field(
+                                recv, &format!("anim:p{i}Type"), "I", *ty as u32,
+                            );
+                            self.set_anim_field(
+                                recv, &format!("anim:p{i}"), "F", v.to_bits(),
+                            );
+                        }
+                    } else {
+                        for (i, v) in floats.iter().take(4).enumerate() {
+                            self.set_anim_field(
+                                recv, &format!("anim:p{i}"), "F", v.to_bits(),
+                            );
+                        }
+                    }
+                } else if class.contains("RotateAnimation") {
+                    if floats.len() >= 2 {
+                        self.set_anim_field(recv, "anim:p0", "F", floats[0].to_bits());
+                        self.set_anim_field(recv, "anim:p1", "F", floats[1].to_bits());
+                    }
+                    if sig == "(FFIFIF)V" {
+                        self.set_anim_field(recv, "anim:pivotXType", "I", ints[2] as u32);
+                        self.set_anim_field(recv, "anim:pivotX", "F", floats[3].to_bits());
+                        self.set_anim_field(recv, "anim:pivotYType", "I", ints[4] as u32);
+                        self.set_anim_field(recv, "anim:pivotY", "F", floats[5].to_bits());
+                    } else if floats.len() >= 4 {
+                        self.set_anim_field(recv, "anim:pivotX", "F", floats[2].to_bits());
+                        self.set_anim_field(recv, "anim:pivotY", "F", floats[3].to_bits());
+                    }
+                } else if class.contains("AnimationSet") {
+                    let share = args.get(1).copied().unwrap_or(0) != 0;
+                    self.set_anim_field(
+                        recv, "anim:shareInterpolator", "I", share as u32,
+                    );
+                }
+                ok(Outcome::ReturnVoid)
+            }
+            "setDuration" => {
+                self.set_anim_field(
+                    recv, "mDuration", "J", args.get(1).copied().unwrap_or(0),
+                );
+                // AnimationSet propagates duration to children.
+                let count = self.anim_field(recv, "anim:childCount", "I") as usize;
+                for i in 0..count {
+                    let child = self.anim_field(
+                        recv, &format!("anim:child:{i}"),
+                        "Landroid/view/animation/Animation;",
+                    );
+                    if child != 0 {
+                        self.set_anim_field(
+                            child, "mDuration", "J",
+                            args.get(1).copied().unwrap_or(0),
+                        );
+                    }
+                }
+                ok(Outcome::ReturnVoid)
+            }
+            "getDuration" => ok(Outcome::ReturnWide(
+                self.anim_field(recv, "mDuration", "J") as i32 as i64,
+            )),
+            "restrictDuration" | "scaleCurrentDuration" => {
+                let current = self.anim_field(recv, "mDuration", "J") as i32 as i64;
+                let next = if name == "restrictDuration" {
+                    current.min(args.get(1).copied().unwrap_or(0) as i32 as i64)
+                } else {
+                    (current as f32 * f(1)) as i64
+                };
+                self.set_anim_field(recv, "mDuration", "J", next as u32);
+                ok(Outcome::ReturnVoid)
+            }
+            "setStartOffset" => {
+                self.set_anim_field(
+                    recv, "anim:startOffset", "J", args.get(1).copied().unwrap_or(0),
+                );
+                ok(Outcome::ReturnVoid)
+            }
+            "getStartOffset" => ok(Outcome::ReturnWide(
+                self.anim_field(recv, "anim:startOffset", "J") as i32 as i64,
+            )),
+            "setStartTime" => {
+                let t = args.get(1).copied().unwrap_or(0);
+                self.set_anim_field(recv, "anim:startTime", "J", t);
+                self.set_anim_field(recv, "anim:started", "I", 1);
+                ok(Outcome::ReturnVoid)
+            }
+            "getStartTime" => ok(Outcome::ReturnWide(
+                self.anim_field(recv, "anim:startTime", "J") as i32 as i64,
+            )),
+            "start" | "startNow" => {
+                let now = self.now_ms();
+                self.set_anim_field(recv, "anim:started", "I", 1);
+                self.set_anim_field(recv, "anim:startTime", "J", now as u32);
+                self.set_anim_field(recv, "anim:endFired", "I", 0);
+                self.set_anim_field(recv, "anim:cancelled", "I", 0);
+                self.start_animation_children(recv, now);
+                ok(Outcome::ReturnVoid)
+            }
+            "cancel" => {
+                self.set_anim_field(recv, "anim:cancelled", "I", 1);
+                if self.anim_field(recv, "anim:endFired", "I") == 0 {
+                    self.set_anim_field(recv, "anim:endFired", "I", 1);
+                    let listener = self.anim_field(
+                        recv, "mListener",
+                        "Landroid/view/animation/Animation$AnimationListener;",
+                    );
+                    if listener != 0 {
+                        let _ = self.call_instance(
+                            listener, "onAnimationEnd",
+                            "(Landroid/view/animation/Animation;)V",
+                            &[listener, recv],
+                        );
+                    }
+                }
+                ok(Outcome::ReturnVoid)
+            }
+            "reset" => {
+                self.set_anim_field(recv, "anim:started", "I", 0);
+                self.set_anim_field(recv, "anim:cancelled", "I", 0);
+                self.set_anim_field(recv, "anim:endFired", "I", 0);
+                ok(Outcome::ReturnVoid)
+            }
+            "hasStarted" => {
+                let (_, started, _) = self.animation_fraction(recv, self.now_ms());
+                ok(Outcome::ReturnInt(started as i32))
+            }
+            "hasEnded" => {
+                let (_, _, ended) = self.animation_fraction(recv, self.now_ms());
+                ok(Outcome::ReturnInt(ended as i32))
+            }
+            "setFillAfter" => {
+                let v = args.get(1).copied().unwrap_or(0) != 0;
+                self.set_anim_field(recv, "anim:fillAfter", "I", if v { 2 } else { 1 });
+                ok(Outcome::ReturnVoid)
+            }
+            "setFillBefore" => {
+                let v = args.get(1).copied().unwrap_or(0) != 0;
+                self.set_anim_field(recv, "anim:fillBefore", "I", if v { 2 } else { 1 });
+                ok(Outcome::ReturnVoid)
+            }
+            "setFillEnabled" => {
+                let v = args.get(1).copied().unwrap_or(0) != 0;
+                self.set_anim_field(recv, "anim:fillEnabled", "I", v as u32);
+                ok(Outcome::ReturnVoid)
+            }
+            "isFillEnabled" => ok(Outcome::ReturnInt(
+                self.anim_field(recv, "anim:fillEnabled", "I") as i32,
+            )),
+            "isFillBefore" => ok(Outcome::ReturnInt(
+                if self.anim_field(recv, "anim:fillBefore", "I") != 1 { 1 } else { 0 },
+            )),
+            "isFillAfter" => ok(Outcome::ReturnInt(
+                if self.anim_field(recv, "anim:fillAfter", "I") == 2 { 1 } else { 0 },
+            )),
+            "setRepeatCount" => {
+                self.set_anim_field(
+                    recv, "anim:repeatCount", "I", args.get(1).copied().unwrap_or(0),
+                );
+                self.set_anim_field(recv, "anim:repeatSet", "I", 1);
+                ok(Outcome::ReturnVoid)
+            }
+            "getRepeatCount" => ok(Outcome::ReturnInt(
+                self.anim_field(recv, "anim:repeatCount", "I") as i32,
+            )),
+            "setRepeatMode" => {
+                self.set_anim_field(
+                    recv, "anim:repeatMode", "I", args.get(1).copied().unwrap_or(0),
+                );
+                ok(Outcome::ReturnVoid)
+            }
+            "getRepeatMode" => {
+                let mode = self.anim_field(recv, "anim:repeatMode", "I") as i32;
+                ok(Outcome::ReturnInt(if mode == 0 { 1 } else { mode }))
+            }
+            "setInterpolator" => {
+                if sig.contains("Interpolator") {
+                    self.set_anim_field(
+                        recv, "anim:interpolator",
+                        "Landroid/view/animation/Interpolator;",
+                        args.get(1).copied().unwrap_or(0),
+                    );
+                } else {
+                    self.log_framework(
+                        "Animation.setInterpolator(Context,resId): interpolador de framework no resuelto, lineal declarado".into(),
+                    );
+                }
+                ok(Outcome::ReturnVoid)
+            }
+            "getInterpolator" => ok(Outcome::ReturnObject(self.anim_field(
+                recv, "anim:interpolator",
+                "Landroid/view/animation/Interpolator;",
+            ))),
+            "setAnimationListener" => {
+                self.set_anim_field(
+                    recv, "mListener",
+                    "Landroid/view/animation/Animation$AnimationListener;",
+                    args.get(1).copied().unwrap_or(0),
+                );
+                ok(Outcome::ReturnVoid)
+            }
+            "initialize" => {
+                self.set_anim_field(recv, "anim:width", "I", args.get(1).copied().unwrap_or(0));
+                self.set_anim_field(recv, "anim:height", "I", args.get(2).copied().unwrap_or(0));
+                self.set_anim_field(recv, "anim:parentWidth", "I", args.get(3).copied().unwrap_or(0));
+                self.set_anim_field(recv, "anim:parentHeight", "I", args.get(4).copied().unwrap_or(0));
+                ok(Outcome::ReturnVoid)
+            }
+            "addAnimation" => {
+                let count = self.anim_field(recv, "anim:childCount", "I") as usize;
+                self.set_anim_field(
+                    recv, &format!("anim:child:{count}"),
+                    "Landroid/view/animation/Animation;",
+                    args.get(1).copied().unwrap_or(0),
+                );
+                self.set_anim_field(recv, "anim:childCount", "I", (count + 1) as u32);
+                ok(Outcome::ReturnVoid)
+            }
+            "getAnimations" => {
+                match self.alloc_object("Ljava/util/ArrayList;") {
+                    Ok(list) => {
+                        let count = self.anim_field(recv, "anim:childCount", "I") as usize;
+                        for i in 0..count {
+                            let child = self.anim_field(
+                                recv, &format!("anim:child:{i}"),
+                                "Landroid/view/animation/Animation;",
+                            );
+                            let _ = self.call_instance(
+                                list, "add", "(Ljava/lang/Object;)Z", &[list, child],
+                            );
+                        }
+                        ok(Outcome::ReturnObject(list))
+                    }
+                    Err(e) => Some(Err(e)),
+                }
+            }
+            "getTransformation" => {
+                let now = args.get(1).copied().unwrap_or(0) as i32 as i64;
+                let trans = args.get(2).copied().unwrap_or(0);
+                let w = self.anim_field(recv, "anim:width", "I") as f32;
+                let h = self.anim_field(recv, "anim:height", "I") as f32;
+                let pw = self.anim_field(recv, "anim:parentWidth", "I") as f32;
+                let ph = self.anim_field(recv, "anim:parentHeight", "I") as f32;
+                let t = self.animation_transform(
+                    recv, now,
+                    if w == 0.0 { 320.0 } else { w },
+                    if h == 0.0 { 480.0 } else { h },
+                    if pw == 0.0 { 320.0 } else { pw },
+                    if ph == 0.0 { 480.0 } else { ph },
+                );
+                if trans != 0 {
+                    self.set_anim_field(trans, "trans:alpha", "F", t.0.to_bits());
+                    let matrix_handle = {
+                        let existing = self.anim_field(
+                            trans, "trans:matrix", "Landroid/graphics/Matrix;",
+                        );
+                        if existing != 0 {
+                            existing
+                        } else {
+                            match self.alloc_object("Landroid/graphics/Matrix;") {
+                                Ok(m) => {
+                                    self.set_anim_field(
+                                        trans, "trans:matrix",
+                                        "Landroid/graphics/Matrix;", m,
+                                    );
+                                    m
+                                }
+                                Err(e) => return Some(Err(e)),
+                            }
+                        }
+                    };
+                    let m = gui::Matrix2D::translate(t.6 + t.1, t.7 + t.2)
+                        .multiply(gui::Matrix2D::rotate_deg(t.5))
+                        .multiply(gui::Matrix2D::scale(t.3, t.4))
+                        .multiply(gui::Matrix2D::translate(-t.6, -t.7));
+                    self.matrices.insert(matrix_handle, m);
+                }
+                ok(Outcome::ReturnInt(if t.8 && !t.9 { 1 } else { 0 }))
+            }
+            "willChangeTransformationMatrix" => ok(Outcome::ReturnInt(
+                if class.contains("Alpha") { 0 } else { 1 },
+            )),
+            "willChangeBounds" => ok(Outcome::ReturnInt(1)),
+            _ => None,
+        }
+    }
+
+    fn start_animation_children(&mut self, anim: u32, now: i64) {
+        let count = self.anim_field(anim, "anim:childCount", "I") as usize;
+        for i in 0..count {
+            let child = self.anim_field(
+                anim, &format!("anim:child:{i}"),
+                "Landroid/view/animation/Animation;",
+            );
+            if child != 0 {
+                self.set_anim_field(child, "anim:started", "I", 1);
+                self.set_anim_field(child, "anim:startTime", "J", now as u32);
+                self.set_anim_field(child, "anim:endFired", "I", 0);
+                self.set_anim_field(child, "anim:cancelled", "I", 0);
+                // Share duration/interpolator from the set when
+                // the child has none of its own.
+                if self.anim_field(child, "mDuration", "J") == 0 {
+                    let d = self.anim_field(anim, "mDuration", "J");
+                    self.set_anim_field(child, "mDuration", "J", d);
+                }
+                if self.anim_field(child, "anim:interpolator", "Landroid/view/animation/Interpolator;") == 0 {
+                    let interp = self.anim_field(
+                        anim, "anim:interpolator",
+                        "Landroid/view/animation/Interpolator;",
+                    );
+                    self.set_anim_field(
+                        child, "anim:interpolator",
+                        "Landroid/view/animation/Interpolator;", interp,
+                    );
+                }
+            }
+        }
+    }
+
+    fn animation_utils(
+        &mut self,
+        name: &str,
+        args: &[u32],
+    ) -> Result<Outcome, VmError> {
+        match name {
+            "loadInterpolator" => {
+                let h = self.alloc_object(
+                    "Landroid/view/animation/LinearInterpolator;",
+                )?;
+                self.log_framework(
+                    "AnimationUtils.loadInterpolator: lineal declarado (id de framework no resuelto)".into(),
+                );
+                Ok(Outcome::ReturnObject(h))
+            }
+            "makeInAnimation" | "makeOutAnimation" => {
+                // Translate + alpha set, 500ms (Android defaults).
+                let from_left = args.get(1).copied().unwrap_or(0) != 0;
+                let set = self.alloc_object("Landroid/view/animation/AnimationSet;")?;
+                let alpha = self.alloc_object("Landroid/view/animation/AlphaAnimation;")?;
+                let (from_a, to_a) = if name == "makeInAnimation" {
+                    (0.0f32, 1.0f32)
+                } else {
+                    (1.0f32, 0.0f32)
+                };
+                self.set_anim_field(alpha, "anim:p0", "F", from_a.to_bits());
+                self.set_anim_field(alpha, "anim:p1", "F", to_a.to_bits());
+                let translate =
+                    self.alloc_object("Landroid/view/animation/TranslateAnimation;")?;
+                let (from_x, to_x) = if name == "makeInAnimation" {
+                    (if from_left { -1.0f32 } else { 1.0 }, 0.0)
+                } else {
+                    (0.0, if from_left { 1.0f32 } else { -1.0 })
+                };
+                self.set_anim_field(translate, "anim:p0", "F", from_x.to_bits());
+                self.set_anim_field(translate, "anim:p0Type", "I", 1);
+                self.set_anim_field(translate, "anim:p1", "F", to_x.to_bits());
+                self.set_anim_field(translate, "anim:p1Type", "I", 1);
+                for (i, child) in [alpha, translate].iter().enumerate() {
+                    self.set_anim_field(
+                        set, &format!("anim:child:{i}"),
+                        "Landroid/view/animation/Animation;", *child,
+                    );
+                }
+                self.set_anim_field(set, "anim:childCount", "I", 2);
+                self.set_anim_field(set, "mDuration", "J", 500);
+                Ok(Outcome::ReturnObject(set))
+            }
+            _ => {
+                // loadAnimation: parse the anim XML resource when
+                // the provider can supply its events.
+                let res_id = args.get(1).copied().unwrap_or(0);
+                let events = self.resource_provider.as_ref()
+                    .map(|p| p.xml_events(res_id))
+                    .unwrap_or_default();
+                if events.is_empty() {
+                    let h = self.alloc_object(
+                        "Landroid/view/animation/AlphaAnimation;",
+                    )?;
+                    self.set_anim_field(h, "anim:p0", "F", 0.0f32.to_bits());
+                    self.set_anim_field(h, "anim:p1", "F", 1.0f32.to_bits());
+                    self.set_anim_field(h, "mDuration", "J", 300);
+                    self.log_framework(format!(
+                        "AnimationUtils.loadAnimation(0x{res_id:08x}): sin eventos XML, alpha genérica declarada"
+                    ));
+                    return Ok(Outcome::ReturnObject(h));
+                }
+                let anim = self.build_animation_from_xml(&events)?;
+                Ok(Outcome::ReturnObject(anim))
+            }
+        }
+    }
+
+    fn build_animation_from_xml(
+        &mut self,
+        events: &[gui::XmlEvent],
+    ) -> Result<u32, VmError> {
+        // First start tag is the root animation; a <set> collects
+        // its child start tags.
+        let starts: Vec<&gui::XmlEvent> = events
+            .iter()
+            .filter(|e| e.event_type == 2)
+            .collect();
+        let Some(root) = starts.first() else {
+            return self.alloc_object("Landroid/view/animation/AlphaAnimation;");
+        };
+        if root.name == "set" {
+            let set = self.alloc_object("Landroid/view/animation/AnimationSet;")?;
+            self.apply_anim_attrs(set, root);
+            let mut count = 0usize;
+            for event in starts.iter().skip(1) {
+                if event.depth <= root.depth {
+                    continue;
+                }
+                let child = self.build_single_animation(event)?;
+                self.set_anim_field(
+                    set, &format!("anim:child:{count}"),
+                    "Landroid/view/animation/Animation;", child,
+                );
+                count += 1;
+            }
+            self.set_anim_field(set, "anim:childCount", "I", count as u32);
+            return Ok(set);
+        }
+        self.build_single_animation(root)
+    }
+
+    fn build_single_animation(
+        &mut self,
+        event: &gui::XmlEvent,
+    ) -> Result<u32, VmError> {
+        let class = match event.name.as_str() {
+            "scale" => "Landroid/view/animation/ScaleAnimation;",
+            "translate" => "Landroid/view/animation/TranslateAnimation;",
+            "rotate" => "Landroid/view/animation/RotateAnimation;",
+            _ => "Landroid/view/animation/AlphaAnimation;",
+        };
+        let anim = self.alloc_object(class)?;
+        let attr = |name: &str| -> Option<f32> {
+            event.attributes.iter()
+                .find(|(_, n, _, _, _, _)| n == name)
+                .and_then(|(_, _, value, data_type, data, _)| {
+                    match data_type {
+                        4 => Some(f32::from_bits(*data)),
+                        16 | 17 => Some(*data as i32 as f32),
+                        5 => Some((*data >> 8) as i32 as f32 / 256.0),
+                        6 => Some((*data >> 8) as i32 as f32 / 25600.0),
+                        _ => value.trim_end_matches('%').parse::<f32>().ok()
+                            .map(|v| if value.ends_with('%') { v / 100.0 } else { v }),
+                    }
+                })
+        };
+        match event.name.as_str() {
+            "scale" => {
+                for (i, name) in ["fromXScale", "toXScale", "fromYScale", "toYScale"]
+                    .iter().enumerate()
+                {
+                    let v = attr(name).unwrap_or(1.0);
+                    self.set_anim_field(anim, &format!("anim:p{i}"), "F", v.to_bits());
+                }
+                if let Some(v) = attr("pivotX") {
+                    self.set_anim_field(anim, "anim:pivotX", "F", v.to_bits());
+                    self.set_anim_field(anim, "anim:pivotXType", "I", 1);
+                }
+                if let Some(v) = attr("pivotY") {
+                    self.set_anim_field(anim, "anim:pivotY", "F", v.to_bits());
+                    self.set_anim_field(anim, "anim:pivotYType", "I", 1);
+                }
+            }
+            "translate" => {
+                for (i, name) in ["fromXDelta", "toXDelta", "fromYDelta", "toYDelta"]
+                    .iter().enumerate()
+                {
+                    let v = attr(name).unwrap_or(0.0);
+                    self.set_anim_field(anim, &format!("anim:p{i}"), "F", v.to_bits());
+                    self.set_anim_field(anim, &format!("anim:p{i}Type"), "I", 1);
+                }
+            }
+            "rotate" => {
+                self.set_anim_field(
+                    anim, "anim:p0", "F", attr("fromDegrees").unwrap_or(0.0).to_bits(),
+                );
+                self.set_anim_field(
+                    anim, "anim:p1", "F", attr("toDegrees").unwrap_or(0.0).to_bits(),
+                );
+                if let Some(v) = attr("pivotX") {
+                    self.set_anim_field(anim, "anim:pivotX", "F", v.to_bits());
+                    self.set_anim_field(anim, "anim:pivotXType", "I", 1);
+                }
+                if let Some(v) = attr("pivotY") {
+                    self.set_anim_field(anim, "anim:pivotY", "F", v.to_bits());
+                    self.set_anim_field(anim, "anim:pivotYType", "I", 1);
+                }
+            }
+            _ => {
+                self.set_anim_field(
+                    anim, "anim:p0", "F", attr("fromAlpha").unwrap_or(0.0).to_bits(),
+                );
+                self.set_anim_field(
+                    anim, "anim:p1", "F", attr("toAlpha").unwrap_or(1.0).to_bits(),
+                );
+            }
+        }
+        self.apply_anim_attrs(anim, event);
+        Ok(anim)
+    }
+
+    fn apply_anim_attrs(&mut self, anim: u32, event: &gui::XmlEvent) {
+        for (_, name, value, data_type, data, _) in &event.attributes {
+            let int_value = match data_type {
+                16 | 17 => *data as i32,
+                18 => if *data != 0 { 1 } else { 0 },
+                _ => value.parse::<i32>().unwrap_or(0),
+            };
+            match name.as_str() {
+                "duration" => {
+                    self.set_anim_field(anim, "mDuration", "J", int_value as u32);
+                }
+                "startOffset" => {
+                    self.set_anim_field(anim, "anim:startOffset", "J", int_value as u32);
+                }
+                "repeatCount" => {
+                    self.set_anim_field(anim, "anim:repeatCount", "I", int_value as u32);
+                    self.set_anim_field(anim, "anim:repeatSet", "I", 1);
+                }
+                "repeatMode" => {
+                    // XML enum: restart=1, reverse=2.
+                    self.set_anim_field(
+                        anim, "anim:repeatMode", "I",
+                        if int_value == 2 { 2 } else { 1 },
+                    );
+                }
+                "fillAfter" => {
+                    self.set_anim_field(
+                        anim, "anim:fillAfter", "I",
+                        if int_value != 0 { 2 } else { 1 },
+                    );
+                }
+                "fillBefore" => {
+                    self.set_anim_field(
+                        anim, "anim:fillBefore", "I",
+                        if int_value != 0 { 2 } else { 1 },
+                    );
+                }
+                "interpolator" => {
+                    self.log_framework(
+                        "loadAnimation: interpolador XML no resuelto, lineal declarado".into(),
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // ---- SurfaceView / GLSurfaceView (software surfaces) ----
+
+    fn surface_size(&mut self, holder: u32) -> (usize, usize) {
+        let class = "Landroid/view/SurfaceHolder;";
+        let fixed_w = self.obj_field(holder, class, "holder:fixedW", "I") as i32;
+        let fixed_h = self.obj_field(holder, class, "holder:fixedH", "I") as i32;
+        if fixed_w > 0 && fixed_h > 0 {
+            return (fixed_w as usize, fixed_h as usize);
+        }
+        let view = self.obj_field(holder, class, "holder:view", "Landroid/view/View;");
+        if view != 0 {
+            if let Some(node) = self.find_view_node_mut(view) {
+                if node.bounds.2 > 0 && node.bounds.3 > 0 {
+                    return (node.bounds.2 as usize, node.bounds.3 as usize);
+                }
+            }
+        }
+        (320, 480)
+    }
+
+    /// The holder's persistent surface bitmap, (re)created at the
+    /// surface size. Contents survive lock/unlock cycles like a
+    /// real surface buffer (single-buffered, declared).
+    fn surface_bitmap(&mut self, holder: u32) -> Result<u32, VmError> {
+        let class = "Landroid/view/SurfaceHolder;";
+        let (w, h) = self.surface_size(holder);
+        let existing = self.obj_field(holder, class, "holder:bitmap", "Landroid/graphics/Bitmap;");
+        if existing != 0 {
+            if let Some(img) = self.bitmaps.get(&existing) {
+                if img.width == w && img.height == h {
+                    return Ok(existing);
+                }
+            }
+        }
+        let bitmap = self.make_bitmap(gui::GuiImage::new(w, h, 0xff00_0000))?;
+        self.set_obj_field(holder, class, "holder:bitmap", "Landroid/graphics/Bitmap;", bitmap);
+        Ok(bitmap)
+    }
+
+    fn surface_dispatch(
+        &mut self,
+        recv: u32,
+        args: &[u32],
+        sig: &str,
+        name: &str,
+    ) -> Option<Result<Outcome, VmError>> {
+        let class = self.object_class(recv).unwrap_or("").to_string();
+        let ok = |o: Outcome| Some(Ok(o));
+        if self.class_is(&class, "Landroid/opengl/GLSurfaceView;") {
+            return match name {
+                "setRenderer" => {
+                    self.set_obj_field(
+                        recv, "Landroid/opengl/GLSurfaceView;", "gl:renderer",
+                        "Landroid/opengl/GLSurfaceView$Renderer;",
+                        args.get(1).copied().unwrap_or(0),
+                    );
+                    self.set_obj_field(
+                        recv, "Landroid/opengl/GLSurfaceView;", "gl:created", "I", 0,
+                    );
+                    self.log_framework(
+                        "GLSurfaceView.setRenderer: renderer software (sin OpenGL; glClearColor/glClear pintan la superficie, resto declarado)".into(),
+                    );
+                    ok(Outcome::ReturnVoid)
+                }
+                "setRenderMode" => {
+                    self.set_obj_field(
+                        recv, "Landroid/opengl/GLSurfaceView;", "gl:renderMode", "I",
+                        args.get(1).copied().unwrap_or(0),
+                    );
+                    self.set_obj_field(
+                        recv, "Landroid/opengl/GLSurfaceView;", "gl:renderModeSet", "I", 1,
+                    );
+                    ok(Outcome::ReturnVoid)
+                }
+                "getRenderMode" => {
+                    // Default RENDERMODE_CONTINUOUSLY (1).
+                    let set = self.obj_field(
+                        recv, "Landroid/opengl/GLSurfaceView;", "gl:renderModeSet", "I",
+                    );
+                    let mode = self.obj_field(
+                        recv, "Landroid/opengl/GLSurfaceView;", "gl:renderMode", "I",
+                    );
+                    ok(Outcome::ReturnInt(if set == 0 { 1 } else { mode as i32 }))
+                }
+                "requestRender" => {
+                    self.set_obj_field(
+                        recv, "Landroid/opengl/GLSurfaceView;", "gl:requestRender", "I", 1,
+                    );
+                    ok(Outcome::ReturnVoid)
+                }
+                "onPause" | "onResume" => {
+                    self.set_obj_field(
+                        recv, "Landroid/opengl/GLSurfaceView;", "gl:paused", "I",
+                        if name == "onPause" { 1 } else { 0 },
+                    );
+                    ok(Outcome::ReturnVoid)
+                }
+                "queueEvent" => {
+                    let runnable = args.get(1).copied().unwrap_or(0);
+                    if runnable != 0 {
+                        let _ = self.call_instance(runnable, "run", "()V", &[runnable]);
+                    }
+                    ok(Outcome::ReturnVoid)
+                }
+                "setEGLContextClientVersion" | "setEGLConfigChooser"
+                | "setPreserveEGLContextOnPause" => {
+                    self.log_framework(format!(
+                        "GLSurfaceView.{name}: sin EGL en el port (declarado)"
+                    ));
+                    ok(Outcome::ReturnVoid)
+                }
+                "getHolder" => self.surface_view_get_holder(recv),
+                _ => None,
+            };
+        }
+        if self.class_is(&class, "Landroid/view/SurfaceView;") {
+            return match name {
+                "getHolder" => self.surface_view_get_holder(recv),
+                "setZOrderOnTop" | "setZOrderMediaOverlay" => {
+                    self.set_obj_field(
+                        recv, "Landroid/view/SurfaceView;", "surface:zOrder", "I",
+                        args.get(1).copied().unwrap_or(0),
+                    );
+                    ok(Outcome::ReturnVoid)
+                }
+                _ => None,
+            };
+        }
+        if class == "Landroid/view/SurfaceHolder;" {
+            let holder_class = "Landroid/view/SurfaceHolder;";
+            return match name {
+                "addCallback" => {
+                    let cb = args.get(1).copied().unwrap_or(0);
+                    if cb != 0 {
+                        self.set_obj_field(
+                            recv, holder_class, "mCallback",
+                            "Landroid/view/SurfaceHolder$Callback;", cb,
+                        );
+                        self.services.surface_callbacks.push((cb, recv));
+                    }
+                    ok(Outcome::ReturnVoid)
+                }
+                "removeCallback" => {
+                    self.set_obj_field(
+                        recv, holder_class, "mCallback",
+                        "Landroid/view/SurfaceHolder$Callback;", 0,
+                    );
+                    ok(Outcome::ReturnVoid)
+                }
+                "setFixedSize" => {
+                    self.set_obj_field(
+                        recv, holder_class, "holder:fixedW", "I",
+                        args.get(1).copied().unwrap_or(0),
+                    );
+                    self.set_obj_field(
+                        recv, holder_class, "holder:fixedH", "I",
+                        args.get(2).copied().unwrap_or(0),
+                    );
+                    ok(Outcome::ReturnVoid)
+                }
+                "setSizeFromLayout" => {
+                    self.set_obj_field(recv, holder_class, "holder:fixedW", "I", 0);
+                    self.set_obj_field(recv, holder_class, "holder:fixedH", "I", 0);
+                    ok(Outcome::ReturnVoid)
+                }
+                "setFormat" | "setType" => {
+                    self.set_obj_field(
+                        recv, holder_class, "holder:format", "I",
+                        args.get(1).copied().unwrap_or(0),
+                    );
+                    ok(Outcome::ReturnVoid)
+                }
+                "lockCanvas" => {
+                    let bitmap = match self.surface_bitmap(recv) {
+                        Ok(b) => b,
+                        Err(e) => return Some(Err(e)),
+                    };
+                    let canvas = match self.alloc_object("Landroid/graphics/Canvas;") {
+                        Ok(c) => c,
+                        Err(e) => return Some(Err(e)),
+                    };
+                    self.canvas_targets.insert(canvas, bitmap);
+                    let mut state = gui::Canvas2D::new();
+                    if sig == "(Landroid/graphics/Rect;)Landroid/graphics/Canvas;" {
+                        let rect = self.rect_f_of(args.get(1).copied().unwrap_or(0));
+                        state.clip_rect(
+                            rect.0, rect.1, rect.2, rect.3,
+                            gui::RegionOp::Intersect,
+                        );
+                    }
+                    self.canvas_states.insert(canvas, state);
+                    self.set_obj_field(
+                        recv, holder_class, "holder:lockedCanvas",
+                        "Landroid/graphics/Canvas;", canvas,
+                    );
+                    ok(Outcome::ReturnObject(canvas))
+                }
+                "unlockCanvasAndPost" => {
+                    let bitmap = self.obj_field(
+                        recv, holder_class, "holder:bitmap",
+                        "Landroid/graphics/Bitmap;",
+                    );
+                    let view = self.obj_field(
+                        recv, holder_class, "holder:view", "Landroid/view/View;",
+                    );
+                    if let Some(img) = self.bitmaps.get(&bitmap).cloned() {
+                        if view != 0 {
+                            if let Some(node) = self.find_view_node_mut(view) {
+                                node.surface_image = Some(img);
+                                node.dirty_rect =
+                                    Some((0, 0, node.bounds.2, node.bounds.3));
+                            }
+                        }
+                    }
+                    self.set_obj_field(
+                        recv, holder_class, "holder:lockedCanvas",
+                        "Landroid/graphics/Canvas;", 0,
+                    );
+                    ok(Outcome::ReturnVoid)
+                }
+                "getSurfaceFrame" => {
+                    let (w, h) = self.surface_size(recv);
+                    match self.alloc_object("Landroid/graphics/Rect;") {
+                        Ok(rect) => {
+                            self.set_rect_i(rect, (0, 0, w as i32, h as i32));
+                            ok(Outcome::ReturnObject(rect))
+                        }
+                        Err(e) => Some(Err(e)),
+                    }
+                }
+                "getSurface" => {
+                    let existing = self.obj_field(
+                        recv, holder_class, "holder:surface",
+                        "Landroid/view/Surface;",
+                    );
+                    if existing != 0 {
+                        return ok(Outcome::ReturnObject(existing));
+                    }
+                    match self.alloc_object("Landroid/view/Surface;") {
+                        Ok(surface) => {
+                            self.set_obj_field(
+                                surface, "Landroid/view/Surface;", "surface:holder",
+                                "Landroid/view/SurfaceHolder;", recv,
+                            );
+                            self.set_obj_field(
+                                recv, holder_class, "holder:surface",
+                                "Landroid/view/Surface;", surface,
+                            );
+                            ok(Outcome::ReturnObject(surface))
+                        }
+                        Err(e) => Some(Err(e)),
+                    }
+                }
+                "isCreating" => ok(Outcome::ReturnInt(0)),
+                _ => None,
+            };
+        }
+        if class == "Landroid/view/Surface;" {
+            return match name {
+                "isValid" => {
+                    let holder = self.obj_field(
+                        recv, "Landroid/view/Surface;", "surface:holder",
+                        "Landroid/view/SurfaceHolder;",
+                    );
+                    let valid = holder != 0 && self.obj_field(
+                        holder, "Landroid/view/SurfaceHolder;", "holder:bitmap",
+                        "Landroid/graphics/Bitmap;",
+                    ) != 0;
+                    ok(Outcome::ReturnInt(valid as i32))
+                }
+                "release" => ok(Outcome::ReturnVoid),
+                _ => None,
+            };
+        }
+        if class == "Ljavax/microedition/khronos/opengles/GL10;" {
+            return Some(self.gl_dispatch(recv, args, name));
+        }
+        None
+    }
+
+    fn surface_view_get_holder(&mut self, view: u32) -> Option<Result<Outcome, VmError>> {
+        let existing = self.obj_field(
+            view, "Landroid/view/SurfaceView;", "mSurfaceHolder",
+            "Landroid/view/SurfaceHolder;",
+        );
+        if existing != 0 {
+            return Some(Ok(Outcome::ReturnObject(existing)));
+        }
+        match self.alloc_object("Landroid/view/SurfaceHolder;") {
+            Ok(holder) => {
+                self.set_obj_field(
+                    view, "Landroid/view/SurfaceView;", "mSurfaceHolder",
+                    "Landroid/view/SurfaceHolder;", holder,
+                );
+                self.set_obj_field(
+                    holder, "Landroid/view/SurfaceHolder;", "holder:view",
+                    "Landroid/view/View;", view,
+                );
+                Some(Ok(Outcome::ReturnObject(holder)))
+            }
+            Err(e) => Some(Err(e)),
+        }
+    }
+
+    /// Stub GL10: clear colour + clear are real (they fill the
+    /// surface bitmap); every other call is a logged no-op. No
+    /// OpenGL is faked as drawn.
+    fn gl_dispatch(
+        &mut self,
+        recv: u32,
+        args: &[u32],
+        name: &str,
+    ) -> Result<Outcome, VmError> {
+        let class = "Ljavax/microedition/khronos/opengles/GL10;";
+        match name {
+            "glClearColor" => {
+                for (i, field) in ["gl:clearR", "gl:clearG", "gl:clearB", "gl:clearA"]
+                    .iter().enumerate()
+                {
+                    self.set_obj_field(
+                        recv, class, field, "F",
+                        args.get(1 + i).copied().unwrap_or(0),
+                    );
+                }
+                Ok(Outcome::ReturnVoid)
+            }
+            "glClear" => {
+                let ch = |field: &str, default: f32| -> u32 {
+                    let bits = self.obj_field(recv, class, field, "F");
+                    let v = if bits == 0 { default } else { f32::from_bits(bits) };
+                    (v.clamp(0.0, 1.0) * 255.0).round() as u32
+                };
+                let color = (ch("gl:clearA", 1.0) << 24)
+                    | (ch("gl:clearR", 0.0) << 16)
+                    | (ch("gl:clearG", 0.0) << 8)
+                    | ch("gl:clearB", 0.0);
+                let bitmap = self.obj_field(
+                    recv, class, "gl:bitmap", "Landroid/graphics/Bitmap;",
+                );
+                if let Some(img) = self.bitmaps.get_mut(&bitmap) {
+                    for p in img.pixels.iter_mut() {
+                        *p = color;
+                    }
+                }
+                Ok(Outcome::ReturnVoid)
+            }
+            "glViewport" => {
+                for (i, field) in ["gl:vpX", "gl:vpY", "gl:vpW", "gl:vpH"]
+                    .iter().enumerate()
+                {
+                    self.set_obj_field(
+                        recv, class, field, "I",
+                        args.get(1 + i).copied().unwrap_or(0),
+                    );
+                }
+                Ok(Outcome::ReturnVoid)
+            }
+            "glGetError" => Ok(Outcome::ReturnInt(0)),
+            _ => {
+                let logged = self.obj_field(
+                    recv, class, &format!("gl:logged:{name}"), "I",
+                );
+                if logged == 0 {
+                    self.set_obj_field(
+                        recv, class, &format!("gl:logged:{name}"), "I", 1,
+                    );
+                    self.log_framework(format!(
+                        "GL10.{name}: sin OpenGL en el port (declarado, no dibujado)"
+                    ));
+                }
+                Ok(Outcome::ReturnVoid)
+            }
+        }
+    }
+
+    /// Run GLSurfaceView renderers (software) before the tree
+    /// renders: onSurfaceCreated/Changed once, onDrawFrame per
+    /// frame in continuous mode or after requestRender.
+    pub(crate) fn dispatch_gl_frames(&mut self, _width: usize, _height: usize) {
+        fn collect(node: &gui::ViewNode, out: &mut Vec<(u32, (i32, i32, i32, i32))>) {
+            if node.handle != 0 {
+                out.push((node.handle, node.bounds));
+            }
+            for child in &node.children {
+                collect(child, out);
+            }
+        }
+        let mut views = Vec::new();
+        if let Some(root) = self.content_view.as_ref() {
+            collect(root, &mut views);
+        }
+        for (handle, bounds) in views {
+            let renderer = self.obj_field(
+                handle, "Landroid/opengl/GLSurfaceView;", "gl:renderer",
+                "Landroid/opengl/GLSurfaceView$Renderer;",
+            );
+            if renderer == 0 {
+                continue;
+            }
+            if self.obj_field(handle, "Landroid/opengl/GLSurfaceView;", "gl:paused", "I") != 0 {
+                continue;
+            }
+            let (w, h) = (
+                bounds.2.max(1) as usize,
+                bounds.3.max(1) as usize,
+            );
+            // Surface bitmap for this view.
+            let bitmap = {
+                let existing = self.obj_field(
+                    handle, "Landroid/opengl/GLSurfaceView;", "gl:bitmap",
+                    "Landroid/graphics/Bitmap;",
+                );
+                let reusable = existing != 0 && self.bitmaps.get(&existing)
+                    .map(|img| img.width == w && img.height == h)
+                    .unwrap_or(false);
+                if reusable {
+                    existing
+                } else {
+                    match self.make_bitmap(gui::GuiImage::new(w, h, 0xff00_0000)) {
+                        Ok(b) => {
+                            self.set_obj_field(
+                                handle, "Landroid/opengl/GLSurfaceView;",
+                                "gl:bitmap", "Landroid/graphics/Bitmap;", b,
+                            );
+                            b
+                        }
+                        Err(_) => continue,
+                    }
+                }
+            };
+            let gl = {
+                let existing = self.obj_field(
+                    handle, "Landroid/opengl/GLSurfaceView;", "gl:gl10",
+                    "Ljavax/microedition/khronos/opengles/GL10;",
+                );
+                if existing != 0 {
+                    existing
+                } else {
+                    match self.alloc_object(
+                        "Ljavax/microedition/khronos/opengles/GL10;",
+                    ) {
+                        Ok(g) => {
+                            self.set_obj_field(
+                                handle, "Landroid/opengl/GLSurfaceView;",
+                                "gl:gl10",
+                                "Ljavax/microedition/khronos/opengles/GL10;", g,
+                            );
+                            g
+                        }
+                        Err(_) => continue,
+                    }
+                }
+            };
+            self.set_obj_field(
+                gl, "Ljavax/microedition/khronos/opengles/GL10;", "gl:bitmap",
+                "Landroid/graphics/Bitmap;", bitmap,
+            );
+            let created = self.obj_field(
+                handle, "Landroid/opengl/GLSurfaceView;", "gl:created", "I",
+            ) != 0;
+            if !created {
+                let config = self.alloc_object(
+                    "Ljavax/microedition/khronos/egl/EGLConfig;",
+                ).unwrap_or(0);
+                if let Err(e) = self.call_instance(
+                    renderer, "onSurfaceCreated",
+                    "(Ljavax/microedition/khronos/opengles/GL10;Ljavax/microedition/khronos/egl/EGLConfig;)V",
+                    &[renderer, gl, config],
+                ) {
+                    self.log_framework(format!(
+                        "GLSurfaceView.Renderer.onSurfaceCreated bloqueado: {e:?}"
+                    ));
+                }
+                if let Err(e) = self.call_instance(
+                    renderer, "onSurfaceChanged",
+                    "(Ljavax/microedition/khronos/opengles/GL10;II)V",
+                    &[renderer, gl, w as u32, h as u32],
+                ) {
+                    self.log_framework(format!(
+                        "GLSurfaceView.Renderer.onSurfaceChanged bloqueado: {e:?}"
+                    ));
+                }
+                self.set_obj_field(
+                    handle, "Landroid/opengl/GLSurfaceView;", "gl:created", "I", 1,
+                );
+            }
+            let render_mode = if self.obj_field(
+                handle, "Landroid/opengl/GLSurfaceView;", "gl:renderModeSet", "I",
+            ) == 0 {
+                1 // RENDERMODE_CONTINUOUSLY default
+            } else {
+                self.obj_field(
+                    handle, "Landroid/opengl/GLSurfaceView;", "gl:renderMode", "I",
+                ) as i32
+            };
+            let requested = self.obj_field(
+                handle, "Landroid/opengl/GLSurfaceView;", "gl:requestRender", "I",
+            ) != 0;
+            let should_draw = render_mode == 1 || requested || !created;
+            if should_draw {
+                self.set_obj_field(
+                    handle, "Landroid/opengl/GLSurfaceView;",
+                    "gl:requestRender", "I", 0,
+                );
+                if let Err(e) = self.call_instance(
+                    renderer, "onDrawFrame",
+                    "(Ljavax/microedition/khronos/opengles/GL10;)V",
+                    &[renderer, gl],
+                ) {
+                    self.log_framework(format!(
+                        "GLSurfaceView.Renderer.onDrawFrame bloqueado: {e:?}"
+                    ));
+                }
+            }
+            if let Some(img) = self.bitmaps.get(&bitmap).cloned() {
+                if let Some(node) = self.find_view_node_mut(handle) {
+                    node.surface_image = Some(img);
+                }
+            }
+        }
+    }
+
+    /// Router for graphics/animation/surface framework calls.
+    /// Returns None to fall through to the generic handler.
+    fn graphics_dispatch(
+        &mut self,
+        recv: u32,
+        args: &[u32],
+        sig: &str,
+        name: &str,
+    ) -> Option<Result<Outcome, VmError>> {
+        // Static BitmapFactory / Bitmap.create* first (no recv).
+        if matches!(
+            name,
+            "decodeResource" | "decodeFile" | "decodeByteArray" | "decodeStream"
+                | "decodeFileDescriptor" | "createBitmap" | "createScaledBitmap"
+        ) {
+            return self.bitmap_dispatch(recv, args, sig, name);
+        }
+        // BitmapFactory.Options defaults.
+        if name == "<init>"
+            && self.object_class(recv)
+                == Some("Landroid/graphics/BitmapFactory$Options;")
+        {
+            let class = "Landroid/graphics/BitmapFactory$Options;";
+            self.set_obj_field(recv, class, "inSampleSize", "I", 1);
+            self.set_obj_field(recv, class, "inScaled", "Z", 1);
+            self.set_obj_field(recv, class, "outWidth", "I", (-1i32) as u32);
+            self.set_obj_field(recv, class, "outHeight", "I", (-1i32) as u32);
+            return Some(Ok(Outcome::ReturnVoid));
+        }
+        let class = self.object_class(recv).unwrap_or("").to_string();
+        // Static enum valueOf/values: recv is the first argument,
+        // the enum class comes from the signature return type.
+        if matches!(name, "valueOf" | "values") && sig.contains("Landroid/graphics/") {
+            let enum_class = sig.rsplit(')').next().unwrap_or("")
+                .trim_start_matches('[').to_string();
+            if !Self::enum_names(&enum_class).is_empty() {
+                return match name {
+                    "valueOf" => {
+                        let wanted = args.get(0)
+                            .and_then(|h| self.string_value(*h))
+                            .unwrap_or("").to_string();
+                        let names = Self::enum_names(&enum_class);
+                        let ordinal = names.iter().position(|n| *n == wanted)
+                            .unwrap_or(0) as i32;
+                        Some(Ok(Outcome::ReturnObject(
+                            self.enum_handle(&enum_class, ordinal),
+                        )))
+                    }
+                    _ => {
+                        let names = Self::enum_names(&enum_class);
+                        match self.alloc_array(&format!("[{enum_class}"), names.len()) {
+                            Ok(arr) => {
+                                for i in 0..names.len() {
+                                    let h = self.enum_handle(&enum_class, i as i32);
+                                    let _ = self.array_set_at(arr, i, h as u64);
+                                }
+                                Some(Ok(Outcome::ReturnObject(arr)))
+                            }
+                            Err(e) => Some(Err(e)),
+                        }
+                    }
+                };
+            }
+        }
+        if name == "create" && sig.ends_with("Landroid/graphics/Typeface;") {
+            return self.typeface_dispatch(recv, args, sig, name);
+        }
+        // Graphics enums: ordinal/name on the constant object.
+        if !Self::enum_names(&class).is_empty()
+            || matches!(
+                class.as_str(),
+                "Landroid/graphics/Canvas$EdgeType;"
+                    | "Landroid/graphics/Canvas$VertexMode;"
+            )
+        {
+            return match name {
+                "ordinal" => Some(Ok(Outcome::ReturnInt(self.enum_ordinal(recv)))),
+                "name" => {
+                    let h = self.obj_field(recv, "Ljava/lang/Enum;", "name", "Ljava/lang/String;");
+                    Some(Ok(Outcome::ReturnObject(h)))
+                }
+                "valueOf" => {
+                    let wanted = args.get(0)
+                        .and_then(|h| self.string_value(*h))
+                        .unwrap_or("").to_string();
+                    let names = Self::enum_names(&class);
+                    let ordinal = names.iter().position(|n| *n == wanted)
+                        .unwrap_or(0) as i32;
+                    Some(Ok(Outcome::ReturnObject(self.enum_handle(&class, ordinal))))
+                }
+                "values" => {
+                    let names = Self::enum_names(&class);
+                    match self.alloc_array(&format!("[{class}"), names.len()) {
+                        Ok(arr) => {
+                            for i in 0..names.len() {
+                                let h = self.enum_handle(&class, i as i32);
+                                let _ = self.array_set_at(arr, i, h as u64);
+                            }
+                            Some(Ok(Outcome::ReturnObject(arr)))
+                        }
+                        Err(e) => Some(Err(e)),
+                    }
+                }
+                _ => None,
+            };
+        }
+        if self.class_is(&class, "Landroid/graphics/Paint;")
+            || class == "Landroid/text/TextPaint;"
+        {
+            if let Some(result) = self.paint_dispatch(recv, args, sig, name) {
+                return Some(result);
+            }
+        }
+        if self.class_is(&class, "Landroid/graphics/Canvas;")
+            || self.canvas_targets.contains_key(&recv)
+        {
+            if let Some(result) = self.canvas_java_dispatch(recv, args, sig, name) {
+                return Some(result);
+            }
+        }
+        if self.class_is(&class, "Landroid/graphics/Path;") {
+            if let Some(result) = self.path_dispatch(recv, args, sig, name) {
+                return Some(result);
+            }
+        }
+        if self.class_is(&class, "Landroid/graphics/Matrix;") {
+            if let Some(result) = self.matrix_dispatch(recv, args, sig, name) {
+                return Some(result);
+            }
+        }
+        if self.class_is(&class, "Landroid/graphics/Region;") {
+            if let Some(result) = self.region_dispatch(recv, args, sig, name) {
+                return Some(result);
+            }
+        }
+        if class.starts_with("Landroid/graphics/")
+            && (class.contains("Shader")
+                || class.contains("Gradient")
+                || class.contains("ColorFilter")
+                || class.contains("ColorMatrix")
+                || class.contains("Xfermode")
+                || class.contains("MaskFilter")
+                || class.contains("PathEffect"))
+        {
+            if let Some(result) =
+                self.shader_filter_dispatch(recv, args, sig, name, &class)
+            {
+                return Some(result);
+            }
+        }
+        if class == "Landroid/graphics/Bitmap;" {
+            if let Some(result) = self.bitmap_dispatch(recv, args, sig, name) {
+                return Some(result);
+            }
+        }
+        if class == "Landroid/graphics/Typeface;" || name == "defaultFromStyle" {
+            return self.typeface_dispatch(recv, args, sig, name);
+        }
+        if let Some(result) = self.surface_dispatch(recv, args, sig, name) {
+            return Some(result);
+        }
+        if let Some(result) = self.animation_dispatch(recv, args, sig, name) {
+            return Some(result);
+        }
+        None
+    }
+
+    fn typeface_dispatch(
+        &mut self,
+        recv: u32,
+        args: &[u32],
+        sig: &str,
+        name: &str,
+    ) -> Option<Result<Outcome, VmError>> {
+        let ok = |o: Outcome| Some(Ok(o));
+        match name {
+            "create" | "defaultFromStyle" => {
+                // Static: style is the last int argument. Only
+                // bold is honoured by the bundled Droid Sans;
+                // italic has no face in the port (declared).
+                let style = if sig == "(Ljava/lang/String;I)Landroid/graphics/Typeface;"
+                    || sig == "(Landroid/graphics/Typeface;I)Landroid/graphics/Typeface;"
+                {
+                    args.get(1).copied().unwrap_or(0)
+                } else {
+                    args.get(0).copied().unwrap_or(0)
+                };
+                match self.alloc_object("Landroid/graphics/Typeface;") {
+                    Ok(h) => {
+                        self.set_obj_field(
+                            h, "Landroid/graphics/Typeface;", "tfStyle", "I", style,
+                        );
+                        if style & 2 != 0 {
+                            self.log_framework(
+                                "Typeface italic: sin cara itálica Droid en el port (declarado)".into(),
+                            );
+                        }
+                        ok(Outcome::ReturnObject(h))
+                    }
+                    Err(e) => Some(Err(e)),
+                }
+            }
+            "getStyle" => ok(Outcome::ReturnInt(
+                self.obj_field(recv, "Landroid/graphics/Typeface;", "tfStyle", "I") as i32,
+            )),
+            "isBold" => ok(Outcome::ReturnInt(
+                (self.obj_field(recv, "Landroid/graphics/Typeface;", "tfStyle", "I") & 1) as i32,
+            )),
+            "isItalic" => ok(Outcome::ReturnInt(
+                ((self.obj_field(recv, "Landroid/graphics/Typeface;", "tfStyle", "I") >> 1) & 1) as i32,
+            )),
+            "<init>" => ok(Outcome::ReturnVoid),
+            _ => None,
+        }
+    }
+
     pub(crate) fn native_android_framework_fn(
         &mut self,
         args: &[u32],
@@ -9317,6 +14291,9 @@ impl Vm {
             eprintln!("trace: {}.{}{}", self.object_class(recv).unwrap_or("?"), name, sig);
         }
         if let Some(result) = self.system_service_dispatch(recv, args, sig, name) {
+            return result;
+        }
+        if let Some(result) = self.graphics_dispatch(recv, args, sig, name) {
             return result;
         }
         if self.object_class(recv) == Some("Landroid/app/AlertDialog$Builder;") {
@@ -9577,10 +14554,7 @@ impl Vm {
             return Ok(Outcome::ReturnObject(layout));
         }
         if name == "getPaint" && sig == "()Landroid/text/TextPaint;" {
-            let existing = self.obj_field(recv, "Landroid/widget/TextView;", "mPaint", "Landroid/text/TextPaint;");
-            if existing != 0 { return Ok(Outcome::ReturnObject(existing)); }
-            let paint = self.alloc_object("Landroid/text/TextPaint;")?;
-            self.set_obj_field(recv, "Landroid/widget/TextView;", "mPaint", "Landroid/text/TextPaint;", paint);
+            let paint = self.text_view_paint(recv)?;
             return Ok(Outcome::ReturnObject(paint));
         }
         // Menu / MenuItem collection.
@@ -12395,7 +17369,66 @@ impl Vm {
                 let arr = self.alloc_array("[I", 0)?;
                 Ok(Outcome::ReturnObject(arr))
             }
-            ("refreshDrawableState", _) | ("onDraw", _) => Ok(Outcome::ReturnVoid),
+            ("refreshDrawableState", _) => Ok(Outcome::ReturnVoid),
+            ("onDraw", _) => {
+                // Reached via super.onDraw(canvas) from an app
+                // TextView subclass (its own override is DEX code
+                // and never lands here): paint the node text into
+                // the canvas bitmap, like TextView.onDraw does.
+                let class = self.object_class(recv).unwrap_or("").to_string();
+                if self.class_is(&class, "Landroid/widget/TextView;") {
+                    let canvas = args.get(1).copied().unwrap_or(0);
+                    let (target, state) = self.canvas_draw_target(canvas);
+                    let node = self.find_view_node_mut(recv).map(|n| {
+                        (
+                            n.text.clone(), n.hint.clone(), n.text_size_sp,
+                            n.resolved_text_color(), n.bold, n.gravity,
+                            n.padding, n.bounds, n.text_shadow,
+                        )
+                    });
+                    if let (Some((text, hint, size, color, bold, gravity, padding, bounds, shadow)), true) =
+                        (node, target != 0)
+                    {
+                        let showing_hint = text.is_empty() && !hint.is_empty();
+                        let text = if showing_hint { hint } else { text };
+                        if !text.is_empty() {
+                            let (w, h) = (bounds.2, bounds.3);
+                            let tw = gui::measure_text(&text, size, bold);
+                            let tx = if gravity & 0x07 == 0x05 {
+                                w - padding[2] - tw
+                            } else if gravity & 0x07 == 0x01 || gravity == 0 {
+                                ((w - tw) / 2).max(0)
+                            } else {
+                                padding[0]
+                            };
+                            let lh = gui::line_height(size);
+                            let ty = if gravity & 0x70 == 0x50 {
+                                h - padding[3] - lh
+                            } else if gravity & 0x70 == 0x30 {
+                                padding[1]
+                            } else {
+                                ((h - lh) / 2).max(0)
+                            };
+                            let paint = gui::PaintData {
+                                color: if showing_hint {
+                                    0xff80_8080
+                                } else {
+                                    color.unwrap_or(0xffff_ffff)
+                                },
+                                text_size: size,
+                                fake_bold: bold,
+                                shadow,
+                                ..gui::PaintData::default()
+                            };
+                            let baseline = ty as f32 + lh as f32 * 0.8;
+                            if let Some(img) = self.bitmaps.get_mut(&target) {
+                                state.draw_text(img, &text, tx as f32, baseline, &paint);
+                            }
+                        }
+                    }
+                }
+                Ok(Outcome::ReturnVoid)
+            }
             ("isSelected", _) => Ok(Outcome::ReturnInt(
                 if self.find_view_node_mut(recv).map(|n| n.selected).unwrap_or(false) { 1 } else { 0 },
             )),
@@ -12928,10 +17961,17 @@ impl Vm {
             }
             ("setTextColor", _) => {
                 let color = args.get(1).copied().unwrap_or(0);
-                if let Some(root) = self.content_view.as_mut() {
-                    if let Some(node) = root.find_by_handle(recv) {
-                        node.text_color = Some(color);
+                if sig == "(I)V" {
+                    self.set_obj_field(recv, "Landroid/widget/TextView;", "view:textColor", "I", color);
+                    self.set_obj_field(recv, "Landroid/widget/TextView;", "view:textColorSet", "I", 1);
+                    if let Some(root) = self.content_view.as_mut() {
+                        if let Some(node) = root.find_by_handle(recv) {
+                            node.text_color = Some(color);
+                        }
                     }
+                    let paint = self.text_view_paint(recv)?;
+                    self.set_paint_field(paint, "paintColor", "I", color);
+                    self.set_paint_field(paint, "paintColorSet", "I", 1);
                 }
                 Ok(Outcome::ReturnVoid)
             }
@@ -12951,11 +17991,18 @@ impl Vm {
                     f32::from_bits(args.get(1).copied().unwrap_or(0))
                 };
                 if size > 0.0 {
-                    self.set_obj_field(recv, "Landroid/graphics/Paint;", "paintTextSize", "F", size.to_bits());
+                    self.set_obj_field(recv, "Landroid/widget/TextView;", "view:textSize", "F", size.to_bits());
                     if let Some(root) = self.content_view.as_mut() {
                         if let Some(node) = root.find_by_handle(recv) {
                             node.text_size_sp = size;
                         }
+                    }
+                    // TextView.setTextSize drives mTextPaint; custom
+                    // onDraw measures/draws through getPaint().
+                    let class = self.object_class(recv).unwrap_or("").to_string();
+                    if self.class_is(&class, "Landroid/widget/TextView;") {
+                        let paint = self.text_view_paint(recv)?;
+                        self.set_paint_field(paint, "paintTextSize", "F", size.to_bits());
                     }
                 }
                 Ok(Outcome::ReturnVoid)
@@ -12966,7 +18013,13 @@ impl Vm {
                     .as_mut()
                     .and_then(|root| root.find_by_handle(recv))
                     .map(|n| n.text_size_sp)
-                    .unwrap_or(14.0);
+                    .filter(|s| *s > 0.0)
+                    .unwrap_or_else(|| {
+                        let field = f32::from_bits(self.obj_field(
+                            recv, "Landroid/widget/TextView;", "view:textSize", "F",
+                        ));
+                        if field > 0.0 { field } else { 14.0 }
+                    });
                 Ok(Outcome::ReturnInt(size.to_bits() as i32))
             }
             ("setGravity", "(I)V") => {

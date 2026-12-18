@@ -508,6 +508,21 @@ pub struct Vm {
     bitmaps: HashMap<u32, gui::GuiImage>,
     /// Canvas handle -> target Bitmap handle.
     canvas_targets: HashMap<u32, u32>,
+    /// Canvas handle -> matrix/clip/save stack (gui::Canvas2D).
+    canvas_states: HashMap<u32, gui::Canvas2D>,
+    /// Path handle -> path commands/fill type.
+    paths: HashMap<u32, gui::PathData>,
+    /// Shader handle -> shader definition.
+    shaders: HashMap<u32, gui::Shader>,
+    /// ColorFilter / PathEffect / MaskFilter / Xfermode handles.
+    color_filters: HashMap<u32, gui::ColorFilterKind>,
+    path_effects: HashMap<u32, gui::PathEffectKind>,
+    mask_filters: HashMap<u32, gui::MaskFilterKind>,
+    xfermodes: HashMap<u32, gui::PorterDuffMode>,
+    /// Matrix handle -> affine matrix.
+    matrices: HashMap<u32, gui::Matrix2D>,
+    /// Region handle -> clip region parts.
+    regions: HashMap<u32, gui::ClipRegion>,
     /// Cursor rows behind Cursor handles.
     cursors: HashMap<u32, CursorData>,
     /// Open SQLite databases behind SQLiteDatabase handles.
@@ -605,6 +620,15 @@ impl Vm {
             layout_inflater_object: 0,
             bitmaps: HashMap::new(),
             canvas_targets: HashMap::new(),
+            canvas_states: HashMap::new(),
+            paths: HashMap::new(),
+            shaders: HashMap::new(),
+            color_filters: HashMap::new(),
+            path_effects: HashMap::new(),
+            mask_filters: HashMap::new(),
+            xfermodes: HashMap::new(),
+            matrices: HashMap::new(),
+            regions: HashMap::new(),
             cursors: HashMap::new(),
             #[cfg(feature = "sqlite")]
             databases: HashMap::new(),
@@ -819,6 +843,15 @@ impl Vm {
         roots.extend(self.bitmaps.keys().copied());
         roots.extend(self.canvas_targets.keys().copied());
         roots.extend(self.canvas_targets.values().copied());
+        roots.extend(self.canvas_states.keys().copied());
+        roots.extend(self.paths.keys().copied());
+        roots.extend(self.shaders.keys().copied());
+        roots.extend(self.color_filters.keys().copied());
+        roots.extend(self.path_effects.keys().copied());
+        roots.extend(self.mask_filters.keys().copied());
+        roots.extend(self.xfermodes.keys().copied());
+        roots.extend(self.matrices.keys().copied());
+        roots.extend(self.regions.keys().copied());
         #[cfg(feature = "sqlite")]
         roots.extend(self.databases.keys().copied());
         for h in [self.resources_object, self.focused_view, self.main_looper,
@@ -1335,6 +1368,11 @@ impl Vm {
         &self.window_title
     }
 
+    /// Pixels behind a Bitmap handle (host/tests).
+    pub fn bitmap_image(&self, handle: u32) -> Option<gui::GuiImage> {
+        self.bitmaps.get(&handle).cloned()
+    }
+
     pub fn content_view(&self) -> Option<&gui::ViewNode> {
         self.content_view.as_ref()
     }
@@ -1363,6 +1401,11 @@ impl Vm {
             return None;
         }
         self.sync_view_visibility();
+        // View animations advance on the animation clock and
+        // GLSurfaceView renderers draw their software frame
+        // before the tree renders.
+        self.sync_animations();
+        self.dispatch_gl_frames(width, height);
         let mut fb = {
             let root = self.content_view.as_mut()?;
             gui::render_system_with_state(
@@ -1412,6 +1455,14 @@ impl Vm {
             self.dispatch_custom_on_draw(&mut fb);
         }
         gui::draw_overlays(&mut fb, dialog_item.as_ref(), menu_panel.as_ref(), keyboard);
+        // The frame honoured every invalidate(): dirty rects clear.
+        fn clear_dirty(node: &mut gui::ViewNode) {
+            node.dirty_rect = None;
+            for child in &mut node.children { clear_dirty(child); }
+        }
+        if let Some(root) = self.content_view.as_mut() {
+            clear_dirty(root);
+        }
         Some(fb)
     }
 

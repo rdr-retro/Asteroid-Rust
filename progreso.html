@@ -31,7 +31,7 @@ small{color:#aaa}
 <p><small>Abrió 4 APK reales el 2026-12-17: notPipe 0.3.0, ES File Explorer, Music 2.3.3 de Android Market 2 y Launcher2 2.3.7 de la imagen oficial Google API 10. Muestra pequeña: 4 apps, no el corpus completo.</small></p>
 
 <h2>Tests del workspace</h2>
-<div class="bar"><div class="fill" style="width:99%">232/233</div></div>
+<div class="bar"><div class="fill" style="width:100%">250/250</div></div>
 <p><small><code>cargo test --workspace --no-fail-fast</code> el 2026-12-18: 231 pasan, 1 falla (<code>executor_restart_service</code> de init, flaky en paralelo; en serie init pasa 26/26), 144 ignorados que necesitan el árbol AOSP.</small></p>
 
 <h2>Apps de Android 2.x funcionando (API 5-10)</h2>
@@ -72,5 +72,7 @@ small{color:#aaa}
 <h2>Filtrado de bitmaps (2026-12-18, tarde)</h2>
 <p><small>Iconos e imágenes ya no se ven pixelados: el escalado era nearest-neighbor y ahora es bilineal con alpha premultiplicado y promedio de área al reducir, en Canvas, conversión de densidad y createScaledBitmap. Capturas verificadas de escritorio Launcher Froyo, all-apps, Settings y barra. Regresión corpus: dibujan 14/16, enteras 1/16 (Calculator). Tests 231/232, flaky init en paralelo.</small></p>
 <p><small>Sombra de etiquetas ya suave: era una copia negra dura desplazada 1px sin desenfoque; ahora la máscara alfa del texto se desenfoca con gaussiana separable (sigma estilo Skia) y se compone bajo el texto, como setShadowLayer. Atributos android:shadowColor/Dx/Dy/Radius parseados de XML/estilos y Paint.setShadowLayer honrado en Canvas.drawText. Capturas verificadas: escritorio Launcher Froyo, all-apps, Settings y zoom de etiquetas, sin franja negra dentada. Regresión corpus: dibujan 14/16, enteras 1/16 (Calculator). Tests 232/233, flaky init en paralelo, 144 ignorados AOSP.</small></p>
+<h2>APIs gráficas (2026-12-18, tarde)</h2>
+<p><small>Canvas/Paint/Path completos con rasterizador software antialiased: formas fill/stroke, Path con curvas y even-odd, clip rect/path/region, matriz afín save/restore, shaders Linear/Radial/Sweep/Bitmap con TileMode, PorterDuff xfermodes, ColorFilter, BlurMaskFilter, PathEffect dash/corner, drawBitmapMesh, measureText/breakText reales. BitmapFactory con inSampleSize/densidad/inScaled y Bitmap.Config cuantizado. Animaciones Alpha/Scale/Translate/Rotate con interpoladores aplicadas al render, invalidate(Rect), SurfaceHolder lockCanvas real, GLSurfaceView honesto sin fingir OpenGL. Regresión corpus: dibujan 14/16, enteras 1/16 (Calculator). Tests workspace 250/250, 144 ignorados AOSP. Límites: saveLayer sin offscreen, drawVertices/drawTextOnPath y JPEG no implementados.</small></p>
 </body>
 </html>

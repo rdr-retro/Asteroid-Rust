@@ -410,3 +410,790 @@ fn text_shadow_is_blurred_not_hard_offset() {
     assert!(darkened > 20, "sombra suave apenas visible: {darkened} px");
     assert_eq!(hard_black, 0, "franja negra dura de sombra: {hard_black} px");
 }
+
+// ---- Canvas/Paint/Path rasterizer (Android 2.2 graphics) ----
+
+use android2_vm::gui::{
+    break_text_width, measure_text_width, porter_duff_composite, Canvas2D,
+    ColorFilterKind, FillType, GuiImage, MaskFilterKind, Matrix2D, PaintData,
+    PaintStyle, PathData, PathEffectKind, PorterDuffMode, RegionOp, Shader,
+    ShaderKind, StrokeCap, TileMode,
+};
+
+fn paint(color: u32) -> PaintData {
+    PaintData { color, anti_alias: true, ..PaintData::default() }
+}
+fn px(img: &GuiImage, x: usize, y: usize) -> u32 {
+    img.pixels[y * img.width + x]
+}
+
+#[test]
+fn raster_fill_circle_oval_roundrect_arc_antialiased() {
+    let canvas = Canvas2D::new();
+    let mut img = GuiImage::new(40, 40, 0xffff_ffff);
+    canvas.draw_circle(&mut img, 20.0, 20.0, 10.0, &paint(0xffff_0000));
+    assert_eq!(px(&img, 20, 20), 0xffff_0000, "centro del circulo");
+    assert_eq!(px(&img, 2, 2), 0xffff_ffff, "esquina intacta");
+    // Edge pixels are blended, not hard aliased.
+    let edge = (0..40).flat_map(|y| (0..40).map(move |x| (x, y)))
+        .map(|(x, y)| px(&img, x, y))
+        .filter(|p| *p != 0xffff_ffff && *p != 0xffff_0000)
+        .count();
+    assert!(edge > 10, "sin antialias en el borde: {edge}");
+
+    // Round rect: corner stays background, centre fills.
+    let mut img = GuiImage::new(40, 40, 0xffff_ffff);
+    canvas.draw_round_rect(&mut img, (5.0, 5.0, 35.0, 35.0), 10.0, 10.0, &paint(0xff00_00ff));
+    assert_eq!(px(&img, 6, 6), 0xffff_ffff);
+    assert_eq!(px(&img, 20, 20), 0xff00_00ff);
+
+    // Arc with centre: pie slice in the first quadrant only
+    // (0..90 degrees clockwise from 3 o'clock, y down).
+    let mut img = GuiImage::new(40, 40, 0xffff_ffff);
+    canvas.draw_arc(&mut img, (5.0, 5.0, 35.0, 35.0), 0.0, 90.0, true, &paint(0xff00_ff00));
+    assert_eq!(px(&img, 28, 28), 0xff00_ff00, "sector con centro");
+    assert_eq!(px(&img, 12, 12), 0xffff_ffff, "fuera del sector");
+    assert_eq!(px(&img, 28, 12), 0xffff_ffff, "fuera del sector");
+
+    // Oval wider than tall.
+    let mut img = GuiImage::new(60, 30, 0xffff_ffff);
+    canvas.draw_oval(&mut img, (5.0, 5.0, 55.0, 25.0), &paint(0xff00_0000));
+    assert_eq!(px(&img, 30, 15), 0xff00_0000);
+    assert_eq!(px(&img, 6, 6), 0xffff_ffff);
+}
+
+#[test]
+fn raster_stroke_width_cap_join_and_line() {
+    let canvas = Canvas2D::new();
+    let mut stroke = paint(0xffff_0000);
+    stroke.style = PaintStyle::Stroke;
+    stroke.stroke_width = 4.0;
+    let mut img = GuiImage::new(40, 40, 0xffff_ffff);
+    canvas.draw_rect(&mut img, 10.0, 10.0, 30.0, 30.0, &stroke);
+    assert_eq!(px(&img, 10, 20), 0xffff_0000, "borde del trazo");
+    assert_eq!(px(&img, 20, 20), 0xffff_ffff, "interior sin relleno");
+    assert_eq!(px(&img, 5, 20), 0xffff_ffff, "fuera del trazo");
+
+    // Round cap extends past the endpoint; butt cap does not.
+    let mut round = stroke.clone();
+    round.stroke_cap = StrokeCap::Round;
+    round.stroke_width = 6.0;
+    let mut img = GuiImage::new(40, 20, 0xffff_ffff);
+    canvas.draw_line(&mut img, 10.0, 10.0, 30.0, 10.0, &round);
+    assert_ne!(px(&img, 7, 10), 0xffff_ffff, "cap redondo no extiende");
+    let mut butt = stroke.clone();
+    butt.stroke_width = 6.0;
+    let mut img = GuiImage::new(40, 20, 0xffff_ffff);
+    canvas.draw_line(&mut img, 10.0, 10.0, 30.0, 10.0, &butt);
+    assert_eq!(px(&img, 7, 10), 0xffff_ffff, "cap butt extiende de mas");
+    assert_eq!(px(&img, 20, 10), 0xffff_0000);
+}
+
+#[test]
+fn raster_path_curves_evenodd_and_winding() {
+    let canvas = Canvas2D::new();
+    // Donut: outer + inner rect. Even-odd leaves a hole; winding
+    // with same-direction subpaths fills it.
+    let mut donut = PathData::new();
+    donut.add_rect(5.0, 5.0, 35.0, 35.0, false);
+    donut.add_rect(15.0, 15.0, 25.0, 25.0, false);
+    donut.fill_type = FillType::EvenOdd;
+    let mut img = GuiImage::new(40, 40, 0xffff_ffff);
+    canvas.draw_path(&mut img, &donut, &paint(0xff00_0000));
+    assert_eq!(px(&img, 10, 10), 0xff00_0000);
+    assert_eq!(px(&img, 20, 20), 0xffff_ffff, "even-odd sin hueco");
+    donut.fill_type = FillType::Winding;
+    let mut img = GuiImage::new(40, 40, 0xffff_ffff);
+    canvas.draw_path(&mut img, &donut, &paint(0xff00_0000));
+    assert_eq!(px(&img, 20, 20), 0xff00_0000, "winding mismo sentido rellena");
+
+    // Quad/cubic blob fills its interior.
+    let mut blob = PathData::new();
+    blob.move_to(5.0, 20.0);
+    blob.quad_to(20.0, 0.0, 35.0, 20.0);
+    blob.cubic_to(30.0, 35.0, 10.0, 35.0, 5.0, 20.0);
+    blob.close();
+    let mut img = GuiImage::new(40, 40, 0xffff_ffff);
+    canvas.draw_path(&mut img, &blob, &paint(0xff12_3456));
+    assert_eq!(px(&img, 20, 20), 0xff12_3456);
+    assert_eq!(px(&img, 2, 2), 0xffff_ffff);
+}
+
+#[test]
+fn raster_clip_and_matrix_save_restore() {
+    let mut canvas = Canvas2D::new();
+    let mut img = GuiImage::new(40, 40, 0xffff_ffff);
+    canvas.save();
+    canvas.translate(10.0, 0.0);
+    canvas.clip_rect(0.0, 0.0, 15.0, 40.0, RegionOp::Intersect);
+    canvas.draw_rect(&mut img, 0.0, 0.0, 40.0, 40.0, &paint(0xffff_0000));
+    assert_eq!(px(&img, 5, 20), 0xffff_ffff, "clip+translate: izquierda libre");
+    assert_eq!(px(&img, 20, 20), 0xffff_0000, "dentro del clip trasladado");
+    assert_eq!(px(&img, 30, 20), 0xffff_ffff, "fuera del clip");
+    canvas.restore();
+    canvas.draw_rect(&mut img, 30.0, 30.0, 38.0, 38.0, &paint(0xff00_00ff));
+    assert_eq!(px(&img, 34, 34), 0xff00_00ff, "restore no quito el clip");
+
+    // Scale + rotate through the matrix.
+    let mut canvas = Canvas2D::new();
+    let mut img = GuiImage::new(40, 40, 0xffff_ffff);
+    canvas.scale(2.0, 1.0);
+    canvas.draw_rect(&mut img, 5.0, 10.0, 10.0, 20.0, &paint(0xff00_0000));
+    assert_eq!(px(&img, 15, 15), 0xff00_0000, "escala x2");
+    assert_eq!(px(&img, 25, 15), 0xffff_ffff);
+    let mut canvas = Canvas2D::new();
+    let mut img = GuiImage::new(40, 40, 0xffff_ffff);
+    canvas.rotate_pivot(90.0, 20.0, 20.0);
+    canvas.draw_rect(&mut img, 20.0, 5.0, 30.0, 15.0, &paint(0xff00_0000));
+    // (25,10) rotated 90deg about (20,20) lands near (30,25).
+    assert_eq!(px(&img, 30, 25), 0xff00_0000, "rotacion 90");
+    assert_eq!(px(&img, 25, 10), 0xffff_ffff);
+
+    // Clip path (circle) restricts a full rect.
+    let mut canvas = Canvas2D::new();
+    let mut circle = PathData::new();
+    circle.add_circle(20.0, 20.0, 8.0, false);
+    canvas.clip_path(&circle, RegionOp::Intersect);
+    let mut img = GuiImage::new(40, 40, 0xffff_ffff);
+    canvas.draw_rect(&mut img, 0.0, 0.0, 40.0, 40.0, &paint(0xffff_0000));
+    assert_eq!(px(&img, 20, 20), 0xffff_0000);
+    assert_eq!(px(&img, 5, 5), 0xffff_ffff, "clipPath no recorta");
+}
+
+#[test]
+fn raster_shaders_linear_radial_sweep_bitmap() {
+    let canvas = Canvas2D::new();
+    let mut gradient = paint(0xffff_ffff);
+    gradient.shader = Some(Shader::new(ShaderKind::Linear {
+        x0: 0.0, y0: 0.0, x1: 40.0, y1: 0.0,
+        colors: vec![0xff00_0000, 0xffff_ffff],
+        positions: Vec::new(), tile: TileMode::Clamp,
+    }));
+    let mut img = GuiImage::new(40, 10, 0);
+    canvas.draw_rect(&mut img, 0.0, 0.0, 40.0, 10.0, &gradient);
+    assert!((px(&img, 1, 5) & 0xff) < 30, "gradiente inicio oscuro");
+    assert!((px(&img, 38, 5) & 0xff) > 225, "gradiente fin claro");
+    let mid = px(&img, 20, 5) & 0xff;
+    assert!(mid > 90 && mid < 165, "gradiente medio gris: {mid}");
+
+    // Radial: centre colour at centre, edge colour at rim.
+    let mut radial = paint(0xffff_ffff);
+    radial.shader = Some(Shader::new(ShaderKind::Radial {
+        cx: 20.0, cy: 20.0, radius: 15.0,
+        colors: vec![0xffff_0000, 0xff00_00ff],
+        positions: Vec::new(), tile: TileMode::Clamp,
+    }));
+    let mut img = GuiImage::new(40, 40, 0);
+    canvas.draw_circle(&mut img, 20.0, 20.0, 15.0, &radial);
+    assert!(((px(&img, 20, 20) >> 16) & 0xff) > 200, "radial centro rojo");
+    assert!((px(&img, 34, 20) & 0xff) > 180, "radial borde azul");
+
+    // Sweep: colour rotates around the centre.
+    let mut sweep = paint(0xffff_ffff);
+    sweep.shader = Some(Shader::new(ShaderKind::Sweep {
+        cx: 20.0, cy: 20.0,
+        colors: vec![0xff00_0000, 0xffff_ffff, 0xff00_0000],
+        positions: Vec::new(),
+    }));
+    let mut img = GuiImage::new(40, 40, 0);
+    canvas.draw_circle(&mut img, 20.0, 20.0, 15.0, &sweep);
+    assert!((px(&img, 33, 20) & 0xff) < 60, "sweep 0 grados oscuro");
+    assert!((px(&img, 7, 20) & 0xff) > 180, "sweep 180 grados claro");
+
+    // Bitmap shader with REPEAT tiles a 2px pattern.
+    let tile = GuiImage {
+        width: 2, height: 1,
+        pixels: vec![0xffff_0000, 0xff00_00ff], nine_patch: false,
+    };
+    let mut bitmap_paint = paint(0xffff_ffff);
+    bitmap_paint.shader = Some(Shader::new(ShaderKind::Bitmap {
+        image: tile, tile_x: TileMode::Repeat, tile_y: TileMode::Clamp,
+    }));
+    let mut img = GuiImage::new(8, 4, 0);
+    canvas.draw_rect(&mut img, 0.0, 0.0, 8.0, 4.0, &bitmap_paint);
+    assert_eq!(px(&img, 0, 1), 0xffff_0000);
+    assert_eq!(px(&img, 1, 1), 0xff00_00ff);
+    assert_eq!(px(&img, 4, 1), 0xffff_0000, "bitmap shader no repite");
+    assert_eq!(px(&img, 5, 1), 0xff00_00ff);
+}
+
+#[test]
+fn raster_xfermode_colorfilter_alpha() {
+    // PorterDuff algebra spot checks.
+    assert_eq!(
+        porter_duff_composite(0xffff_0000, 0xff00_00ff, PorterDuffMode::Src),
+        0xffff_0000
+    );
+    assert_eq!(
+        porter_duff_composite(0xffff_0000, 0xff00_00ff, PorterDuffMode::Clear),
+        0
+    );
+    assert_eq!(
+        porter_duff_composite(0xffff_0000, 0xff00_00ff, PorterDuffMode::Dst),
+        0xff00_00ff
+    );
+    // SRC_IN: source colour kept only where dst alpha is.
+    let canvas = Canvas2D::new();
+    let mut img = GuiImage::new(20, 20, 0);
+    canvas.draw_circle(&mut img, 10.0, 10.0, 8.0, &paint(0xffff_ffff));
+    let mut src_in = paint(0xffff_0000);
+    src_in.xfermode = Some(PorterDuffMode::SrcIn);
+    canvas.draw_rect(&mut img, 0.0, 0.0, 20.0, 20.0, &src_in);
+    assert_eq!(px(&img, 10, 10), 0xffff_0000, "SRC_IN dentro");
+    assert_eq!(px(&img, 1, 1) >> 24, 0, "SRC_IN fuera transparente");
+
+    // DST_OUT erases.
+    let mut img = GuiImage::new(20, 20, 0xff00_00ff);
+    let mut dst_out = paint(0xffff_ffff);
+    dst_out.xfermode = Some(PorterDuffMode::DstOut);
+    canvas.draw_circle(&mut img, 10.0, 10.0, 6.0, &dst_out);
+    assert_eq!(px(&img, 10, 10) >> 24, 0, "DST_OUT no borra");
+    assert_eq!(px(&img, 1, 1), 0xff00_00ff);
+
+    // Lighting colour filter multiplies channels.
+    let mut lit = paint(0xffff_ffff);
+    lit.color_filter = Some(ColorFilterKind::Lighting { mul: 0x00ff_0000, add: 0 });
+    let mut img = GuiImage::new(10, 10, 0);
+    canvas.draw_rect(&mut img, 0.0, 0.0, 10.0, 10.0, &lit);
+    assert_eq!(px(&img, 5, 5), 0xffff_0000, "lighting mul rojo");
+
+    // PorterDuff colour filter tints by SRC_IN.
+    let mut tinted = paint(0x80ff_ffff);
+    tinted.color_filter = Some(ColorFilterKind::PorterDuff {
+        color: 0xff00_ff00, mode: PorterDuffMode::SrcIn,
+    });
+    let mut img = GuiImage::new(10, 10, 0xff00_0000);
+    canvas.draw_rect(&mut img, 0.0, 0.0, 10.0, 10.0, &tinted);
+    let p = px(&img, 5, 5);
+    assert!(((p >> 8) & 0xff) > 100 && (p & 0xff) < 60, "tinte verde: {p:08x}");
+
+    // Paint alpha blends over the destination.
+    let mut img = GuiImage::new(10, 10, 0xffff_ffff);
+    canvas.draw_rect(&mut img, 0.0, 0.0, 10.0, 10.0, &paint(0x8000_0000));
+    let v = px(&img, 5, 5) & 0xff;
+    assert!(v > 100 && v < 155, "alpha 50% sobre blanco: {v}");
+}
+
+#[test]
+fn raster_dash_corner_and_blur_mask() {
+    let canvas = Canvas2D::new();
+    let mut dashed = paint(0xff00_0000);
+    dashed.style = PaintStyle::Stroke;
+    dashed.stroke_width = 3.0;
+    dashed.path_effect = Some(PathEffectKind::Dash {
+        intervals: vec![6.0, 6.0], phase: 0.0,
+    });
+    let mut img = GuiImage::new(48, 10, 0xffff_ffff);
+    canvas.draw_line(&mut img, 0.0, 5.0, 48.0, 5.0, &dashed);
+    assert_eq!(px(&img, 3, 5), 0xff00_0000, "dash tramo on");
+    assert_eq!(px(&img, 9, 5), 0xffff_ffff, "dash hueco");
+    assert_eq!(px(&img, 15, 5), 0xff00_0000, "dash segundo tramo");
+
+    // Corner effect cuts the sharp corner of a stroked path.
+    let mut cornered = paint(0xff00_0000);
+    cornered.style = PaintStyle::Stroke;
+    cornered.stroke_width = 2.0;
+    cornered.path_effect = Some(PathEffectKind::Corner { radius: 12.0 });
+    let mut path = PathData::new();
+    path.move_to(5.0, 35.0);
+    path.line_to(5.0, 5.0);
+    path.line_to(35.0, 5.0);
+    let mut img = GuiImage::new(40, 40, 0xffff_ffff);
+    canvas.draw_path(&mut img, &path, &cornered);
+    assert_eq!(px(&img, 5, 5), 0xffff_ffff, "esquina no redondeada");
+    assert_ne!(px(&img, 8, 8), 0xffff_ffff, "fillet ausente");
+
+    // Blur mask spreads soft alpha outside the shape.
+    let mut blurred = paint(0xff00_0000);
+    blurred.mask_filter = Some(MaskFilterKind {
+        radius: 4.0, style: android2_vm::gui::BlurStyle::Normal,
+    });
+    let mut img = GuiImage::new(40, 40, 0xffff_ffff);
+    canvas.draw_circle(&mut img, 20.0, 20.0, 6.0, &blurred);
+    let outside = px(&img, 29, 20) & 0xff;
+    assert!(outside < 250, "blur no se extiende fuera: {outside}");
+    assert!(outside > 60, "blur demasiado duro fuera: {outside}");
+    assert!((px(&img, 20, 20) & 0xff) < 80, "centro borroso debe ser oscuro");
+}
+
+#[test]
+fn raster_bitmap_mesh_and_matrix_bitmap() {
+    let canvas = Canvas2D::new();
+    let src = GuiImage {
+        width: 2, height: 2,
+        pixels: vec![0xffff_0000, 0xff00_ff00, 0xff00_00ff, 0xffff_ffff],
+        nine_patch: false,
+    };
+    // 1x1 mesh stretched over 20x20.
+    let verts = [0.0, 0.0, 20.0, 0.0, 0.0, 20.0, 20.0, 20.0];
+    let mut img = GuiImage::new(20, 20, 0);
+    canvas.draw_bitmap_mesh(&mut img, &src, 1, 1, &verts, None, &paint(0xffff_ffff));
+    assert_eq!(px(&img, 2, 2), 0xffff_0000);
+    assert_eq!(px(&img, 17, 2), 0xff00_ff00);
+    assert_eq!(px(&img, 2, 17), 0xff00_00ff);
+    assert_eq!(px(&img, 17, 17), 0xffff_ffff);
+
+    // drawBitmap through a scale matrix.
+    let mut img = GuiImage::new(20, 20, 0);
+    canvas.draw_bitmap_matrix(
+        &mut img, &src, Matrix2D::scale(10.0, 10.0), &paint(0xffff_ffff),
+    );
+    assert_eq!(px(&img, 5, 5), 0xffff_0000);
+    assert_eq!(px(&img, 15, 15), 0xffff_ffff);
+}
+
+#[test]
+fn text_measure_and_break_are_real_droid() {
+    let w_i = measure_text_width("iiii", 20.0, false);
+    let w_m = measure_text_width("mmmm", 20.0, false);
+    assert!(w_m > w_i * 1.8, "ancho real por glifo: i={w_i} m={w_m}");
+    let (count, width) = break_text_width("hello world", 20.0, false, 40.0, true);
+    assert!(count >= 3 && count < 11, "breakText cuenta {count}");
+    assert!(width <= 40.0, "breakText ancho {width}");
+    let full = measure_text_width("hello world", 20.0, false);
+    let (count, _) = break_text_width("hello world", 20.0, false, full + 1.0, true);
+    assert_eq!(count, 11);
+}
+
+#[test]
+fn java_paint_canvas_path_shader_draw_real_pixels() {
+    use android2_vm::{Outcome, Vm};
+    let mut vm = Vm::empty();
+    let alloc = |vm: &mut Vm, class: &str| {
+        let h = vm.alloc_object(class).unwrap();
+        vm.call_instance(h, "<init>", "()V", &[h]).unwrap();
+        h
+    };
+    // Bitmap 40x40 white via createBitmap + eraseColor.
+    let config = vm.get_static(
+        "Landroid/graphics/Bitmap$Config;", "ARGB_8888",
+        "Landroid/graphics/Bitmap$Config;",
+    );
+    assert_ne!(config, 0, "enum Bitmap.Config sin constantes");
+    let dummy = alloc(&mut vm, "Landroid/graphics/Bitmap;");
+    let bitmap = match vm.call_instance(
+        dummy, "createBitmap",
+        "(IILandroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;",
+        &[40, 40, config],
+    ).unwrap() {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("createBitmap: {other:?}"),
+    };
+    vm.call_instance(bitmap, "eraseColor", "(I)V", &[bitmap, 0xffff_ffff]).unwrap();
+    let canvas = alloc(&mut vm, "Landroid/graphics/Canvas;");
+    vm.call_instance(
+        canvas, "<init>", "(Landroid/graphics/Bitmap;)V", &[canvas, bitmap],
+    ).unwrap();
+    let paint = alloc(&mut vm, "Landroid/graphics/Paint;");
+    // Default paint: black, FILL, textSize 12.
+    match vm.call_instance(paint, "getColor", "()I", &[paint]).unwrap() {
+        Outcome::ReturnInt(c) => assert_eq!(c as u32, 0xff00_0000),
+        other => panic!("getColor: {other:?}"),
+    }
+    vm.call_instance(paint, "setColor", "(I)V", &[paint, 0xffff_0000]).unwrap();
+    vm.call_instance(paint, "setAntiAlias", "(Z)V", &[paint, 1]).unwrap();
+    // drawCircle(cx, cy, r, paint)
+    vm.call_instance(
+        canvas, "drawCircle", "(FFFLandroid/graphics/Paint;)V",
+        &[canvas, 20.0f32.to_bits(), 20.0f32.to_bits(), 10.0f32.to_bits(), paint],
+    ).unwrap();
+    let img = vm.bitmap_image(bitmap).unwrap();
+    assert_eq!(px(&img, 20, 20), 0xffff_0000, "Canvas.drawCircle Java");
+    assert_eq!(px(&img, 2, 2), 0xffff_ffff);
+
+    // Path triangle + clip + translate.
+    let path = alloc(&mut vm, "Landroid/graphics/Path;");
+    for (name, x, y) in [("moveTo", 5.0f32, 35.0f32), ("lineTo", 35.0, 35.0), ("lineTo", 20.0, 5.0)] {
+        vm.call_instance(path, name, "(FF)V", &[path, x.to_bits(), y.to_bits()]).unwrap();
+    }
+    vm.call_instance(path, "close", "()V", &[path]).unwrap();
+    vm.call_instance(paint, "setColor", "(I)V", &[paint, 0xff00_00ff]).unwrap();
+    vm.call_instance(
+        canvas, "drawPath", "(Landroid/graphics/Path;Landroid/graphics/Paint;)V",
+        &[canvas, path, paint],
+    ).unwrap();
+    let img = vm.bitmap_image(bitmap).unwrap();
+    assert_eq!(px(&img, 20, 30), 0xff00_00ff, "Canvas.drawPath Java");
+
+    // LinearGradient shader through Paint.setShader.
+    let tile = vm.get_static(
+        "Landroid/graphics/Shader$TileMode;", "CLAMP",
+        "Landroid/graphics/Shader$TileMode;",
+    );
+    let shader = vm.alloc_object("Landroid/graphics/LinearGradient;").unwrap();
+    vm.call_instance(
+        shader, "<init>", "(FFFFIILandroid/graphics/Shader$TileMode;)V",
+        &[shader, 0.0f32.to_bits(), 0.0f32.to_bits(), 40.0f32.to_bits(),
+          0.0f32.to_bits(), 0xff00_0000, 0xffff_ffff, tile],
+    ).unwrap();
+    vm.call_instance(
+        paint, "setShader", "(Landroid/graphics/Shader;)Landroid/graphics/Shader;",
+        &[paint, shader],
+    ).unwrap();
+    match vm.call_instance(
+        paint, "getShader", "()Landroid/graphics/Shader;", &[paint],
+    ).unwrap() {
+        Outcome::ReturnObject(h) => assert_eq!(h, shader, "getShader"),
+        other => panic!("getShader: {other:?}"),
+    }
+    vm.call_instance(
+        canvas, "drawRect", "(FFFFLandroid/graphics/Paint;)V",
+        &[canvas, 0.0f32.to_bits(), 0.0f32.to_bits(), 40.0f32.to_bits(),
+          8.0f32.to_bits(), paint],
+    ).unwrap();
+    let img = vm.bitmap_image(bitmap).unwrap();
+    assert!((px(&img, 1, 4) & 0xff) < 40, "shader Java inicio: {:08x}", px(&img, 1, 4));
+    assert!((px(&img, 38, 4) & 0xff) > 215, "shader Java fin");
+
+    // measureText / breakText real.
+    vm.call_instance(
+        paint, "setTextSize", "(F)V", &[paint, 20.0f32.to_bits()],
+    ).unwrap();
+    let text = vm.alloc_string("mmmm");
+    let narrow = vm.alloc_string("iiii");
+    let wide = match vm.call_instance(
+        paint, "measureText", "(Ljava/lang/String;)F", &[paint, text],
+    ).unwrap() {
+        Outcome::ReturnInt(bits) => f32::from_bits(bits as u32),
+        other => panic!("measureText: {other:?}"),
+    };
+    let slim = match vm.call_instance(
+        paint, "measureText", "(Ljava/lang/String;)F", &[paint, narrow],
+    ).unwrap() {
+        Outcome::ReturnInt(bits) => f32::from_bits(bits as u32),
+        other => panic!("measureText: {other:?}"),
+    };
+    assert!(wide > slim * 1.8, "measureText Java: {wide} vs {slim}");
+    let widths = vm.alloc_array("[F", 1).unwrap();
+    let hello = vm.alloc_string("hello world");
+    match vm.call_instance(
+        paint, "breakText", "(Ljava/lang/String;ZF[F)I",
+        &[paint, hello, 1, 40.0f32.to_bits(), widths],
+    ).unwrap() {
+        Outcome::ReturnInt(n) => assert!(n >= 3 && n < 11, "breakText Java {n}"),
+        other => panic!("breakText: {other:?}"),
+    }
+}
+
+#[test]
+fn java_bitmap_factory_options_sample_density_bounds() {
+    use android2_vm::gui::Framebuffer;
+    use android2_vm::{Outcome, Vm};
+    let mut vm = Vm::empty();
+    // 40x40 red PNG bytes.
+    let fb = Framebuffer::new(40, 40, 0xffff_0000);
+    let png = fb.to_png();
+    let arr = vm.alloc_array("[B", png.len()).unwrap();
+    for (i, b) in png.iter().enumerate() {
+        vm.array_set_at(arr, i, *b as u64).unwrap();
+    }
+    let options = vm.alloc_object("Landroid/graphics/BitmapFactory$Options;").unwrap();
+    vm.call_instance(options, "<init>", "()V", &[options]).unwrap();
+    let set_field = |vm: &mut Vm, name: &str, ty: &str, value: u32| {
+        vm.set_field(options, &android2_dex::FieldRef {
+            class_type: "Landroid/graphics/BitmapFactory$Options;".into(),
+            field_type: ty.into(),
+            name: name.into(),
+        }, value).unwrap();
+    };
+    // inSampleSize=2, density 320 -> 160: 40 -> 20 -> 10 px.
+    set_field(&mut vm, "inSampleSize", "I", 2);
+    set_field(&mut vm, "inDensity", "I", 320);
+    set_field(&mut vm, "inTargetDensity", "I", 160);
+    let dummy = vm.alloc_object("Landroid/graphics/BitmapFactory;").unwrap();
+    let bitmap = match vm.call_instance(
+        dummy, "decodeByteArray",
+        "([BIILandroid/graphics/BitmapFactory$Options;)Landroid/graphics/Bitmap;",
+        &[arr, 0, png.len() as u32, options],
+    ).unwrap() {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("decodeByteArray: {other:?}"),
+    };
+    assert_ne!(bitmap, 0);
+    let img = vm.bitmap_image(bitmap).unwrap();
+    assert_eq!((img.width, img.height), (10, 10), "sample+density");
+    match vm.call_instance(bitmap, "getDensity", "()I", &[bitmap]).unwrap() {
+        Outcome::ReturnInt(d) => assert_eq!(d, 160),
+        other => panic!("getDensity: {other:?}"),
+    }
+    // inJustDecodeBounds: null bitmap, out dims = original.
+    set_field(&mut vm, "inJustDecodeBounds", "Z", 1);
+    set_field(&mut vm, "inSampleSize", "I", 1);
+    set_field(&mut vm, "inDensity", "I", 0);
+    set_field(&mut vm, "inTargetDensity", "I", 0);
+    match vm.call_instance(
+        dummy, "decodeByteArray",
+        "([BIILandroid/graphics/BitmapFactory$Options;)Landroid/graphics/Bitmap;",
+        &[arr, 0, png.len() as u32, options],
+    ).unwrap() {
+        Outcome::ReturnObject(h) => assert_eq!(h, 0, "justDecodeBounds debe dar null"),
+        other => panic!("decodeByteArray bounds: {other:?}"),
+    }
+}
+
+#[test]
+fn view_animation_transform_applies_in_render() {
+    use android2_vm::gui::{layout, render, ViewNode, MATCH_PARENT};
+    let mut root = ViewNode::new("Landroid/widget/LinearLayout;");
+    root.layout_width = MATCH_PARENT;
+    root.layout_height = MATCH_PARENT;
+    let mut child = ViewNode::new("Landroid/widget/TextView;");
+    child.text = "Hola".into();
+    child.background = Some(0xffff_0000);
+    child.layout_width = 100;
+    child.layout_height = 40;
+    // Alpha 50% + translate x+50: red box moves and blends.
+    child.anim_alpha = 0.5;
+    child.anim_dx = 50.0;
+    root.children = vec![child];
+    layout(&mut root, 0, 0, 320, 480);
+    let fb = render(&mut root, 320, 480, "", None);
+    let at = |x: usize, y: usize| fb.pixels[y * 320 + x];
+    // Original position (title bar offset aside) no longer solid red.
+    let moved = (0..480).flat_map(|y| (55..145).map(move |x| (x, y)))
+        .map(|(x, y)| at(x, y))
+        .filter(|p| ((p >> 16) & 0xff) > 100 && ((p >> 8) & 0xff) < 80 && (p & 0xff) < 80)
+        .count();
+    assert!(moved > 500, "animacion alpha+translate no aplicada: {moved} bounds={:?} sample={:08x}", root.children[0].bounds, at(100, 60));
+}
+
+#[test]
+fn java_animation_transformation_and_interpolator() {
+    use android2_vm::{Outcome, Vm};
+    let mut vm = Vm::empty();
+    // AlphaAnimation(0, 1), duration 1000, start at t=0:
+    // getTransformation(250) must report alpha ~= 0.25.
+    let anim = vm.alloc_object("Landroid/view/animation/AlphaAnimation;").unwrap();
+    vm.call_instance(
+        anim, "<init>", "(FF)V",
+        &[anim, 0.0f32.to_bits(), 1.0f32.to_bits()],
+    ).unwrap();
+    vm.call_instance(anim, "setDuration", "(J)V", &[anim, 1000]).unwrap();
+    vm.call_instance(anim, "setStartTime", "(J)V", &[anim, 0]).unwrap();
+    let trans = vm.alloc_object("Landroid/view/animation/Transformation;").unwrap();
+    vm.call_instance(trans, "<init>", "()V", &[trans]).unwrap();
+    match vm.call_instance(
+        anim, "getTransformation",
+        "(JLandroid/view/animation/Transformation;)Z",
+        &[anim, 250, trans],
+    ).unwrap() {
+        Outcome::ReturnInt(running) => assert_eq!(running, 1),
+        other => panic!("getTransformation: {other:?}"),
+    }
+    match vm.call_instance(trans, "getAlpha", "()F", &[trans]).unwrap() {
+        Outcome::ReturnInt(bits) => {
+            let alpha = f32::from_bits(bits as u32);
+            assert!((alpha - 0.25).abs() < 0.01, "alpha animada {alpha}");
+        }
+        other => panic!("getAlpha: {other:?}"),
+    }
+    // AccelerateInterpolator: x^2 easing.
+    let interp = vm.alloc_object(
+        "Landroid/view/animation/AccelerateInterpolator;",
+    ).unwrap();
+    vm.call_instance(interp, "<init>", "()V", &[interp]).unwrap();
+    match vm.call_instance(
+        interp, "getInterpolation", "(F)F", &[interp, 0.5f32.to_bits()],
+    ).unwrap() {
+        Outcome::ReturnInt(bits) => {
+            let y = f32::from_bits(bits as u32);
+            assert!((y - 0.25).abs() < 0.01, "accelerate(0.5)={y}");
+        }
+        other => panic!("getInterpolation: {other:?}"),
+    }
+    // TranslateAnimation matrix carries the offset.
+    let translate = vm.alloc_object(
+        "Landroid/view/animation/TranslateAnimation;",
+    ).unwrap();
+    vm.call_instance(
+        translate, "<init>", "(FFFF)V",
+        &[translate, 0.0f32.to_bits(), 100.0f32.to_bits(),
+          0.0f32.to_bits(), 50.0f32.to_bits()],
+    ).unwrap();
+    vm.call_instance(translate, "setDuration", "(J)V", &[translate, 1000]).unwrap();
+    vm.call_instance(translate, "setStartTime", "(J)V", &[translate, 0]).unwrap();
+    vm.call_instance(
+        translate, "getTransformation",
+        "(JLandroid/view/animation/Transformation;)Z",
+        &[translate, 500, trans],
+    ).unwrap();
+    let matrix = match vm.call_instance(
+        trans, "getMatrix", "()Landroid/graphics/Matrix;", &[trans],
+    ).unwrap() {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("getMatrix: {other:?}"),
+    };
+    let values = vm.alloc_array("[F", 9).unwrap();
+    vm.call_instance(matrix, "getValues", "([F)V", &[matrix, values]).unwrap();
+    let tx = f32::from_bits(vm.array_get_at(values, 2).unwrap() as u32);
+    let ty = f32::from_bits(vm.array_get_at(values, 5).unwrap() as u32);
+    assert!((tx - 50.0).abs() < 0.5 && (ty - 25.0).abs() < 0.5,
+            "translate mitad: ({tx},{ty})");
+}
+
+#[test]
+fn java_surface_holder_lock_unlock_and_glsurfaceview() {
+    use android2_vm::{Outcome, Vm};
+    let mut vm = Vm::empty();
+    let view = vm.alloc_object("Landroid/view/SurfaceView;").unwrap();
+    let holder = match vm.call_instance(
+        view, "getHolder", "()Landroid/view/SurfaceHolder;", &[view],
+    ).unwrap() {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("getHolder: {other:?}"),
+    };
+    assert_ne!(holder, 0);
+    vm.call_instance(holder, "setFixedSize", "(II)V", &[holder, 64, 48]).unwrap();
+    let canvas = match vm.call_instance(
+        holder, "lockCanvas", "()Landroid/graphics/Canvas;", &[holder],
+    ).unwrap() {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("lockCanvas: {other:?}"),
+    };
+    match vm.call_instance(canvas, "getWidth", "()I", &[canvas]).unwrap() {
+        Outcome::ReturnInt(w) => assert_eq!(w, 64, "surface fixed size"),
+        other => panic!("getWidth: {other:?}"),
+    }
+    vm.call_instance(canvas, "drawColor", "(I)V", &[canvas, 0xffff_0000]).unwrap();
+    vm.call_instance(
+        holder, "unlockCanvasAndPost", "(Landroid/graphics/Canvas;)V",
+        &[holder, canvas],
+    ).unwrap();
+    let surface = match vm.call_instance(
+        holder, "getSurface", "()Landroid/view/Surface;", &[holder],
+    ).unwrap() {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("getSurface: {other:?}"),
+    };
+    match vm.call_instance(surface, "isValid", "()Z", &[surface]).unwrap() {
+        Outcome::ReturnInt(v) => assert_eq!(v, 1, "surface valida tras lock"),
+        other => panic!("isValid: {other:?}"),
+    }
+    // GLSurfaceView: renderer stored, render mode round-trips,
+    // software renderer declared in the framework log.
+    let gl_view = vm.alloc_object("Landroid/opengl/GLSurfaceView;").unwrap();
+    let renderer = vm.alloc_object(
+        "Landroid/opengl/GLSurfaceView$Renderer;",
+    ).unwrap();
+    vm.call_instance(
+        gl_view, "setRenderer",
+        "(Landroid/opengl/GLSurfaceView$Renderer;)V",
+        &[gl_view, renderer],
+    ).unwrap();
+    vm.call_instance(gl_view, "setRenderMode", "(I)V", &[gl_view, 0]).unwrap();
+    match vm.call_instance(gl_view, "getRenderMode", "()I", &[gl_view]).unwrap() {
+        Outcome::ReturnInt(mode) => assert_eq!(mode, 0),
+        other => panic!("getRenderMode: {other:?}"),
+    }
+    vm.call_instance(gl_view, "requestRender", "()V", &[gl_view]).unwrap();
+    assert!(
+        vm.framework_log().iter().any(|l| l.contains("renderer software")),
+        "GLSurfaceView debe declarar renderer software: {:?}",
+        vm.framework_log()
+    );
+}
+
+#[test]
+fn text_view_paint_carries_view_text_size_and_color() {
+    // Regression: Calculator ColorButton.onDraw draws through
+    // getPaint(); the paint was a bare alloc with Paint defaults
+    // (black, 12px) because setTextSize wrote onto the view object
+    // and getPaint never seeded from the view, so digits rendered
+    // as a dark miniature inside the real glyph.
+    use android2_vm::{Outcome, Vm};
+    let mut vm = Vm::empty();
+    let button = vm.alloc_object("Landroid/widget/Button;").unwrap();
+    // COMPLEX_UNIT_PX = 0, as adjustFontSize-style callers use.
+    vm.call_instance(
+        button, "setTextSize", "(IF)V",
+        &[button, 0, 32.0f32.to_bits()],
+    ).unwrap();
+    vm.call_instance(
+        button, "setTextColor", "(I)V", &[button, 0xffff_0000],
+    ).unwrap();
+    match vm.call_instance(button, "getTextSize", "()F", &[button]).unwrap() {
+        Outcome::ReturnInt(bits) => {
+            assert_eq!(f32::from_bits(bits as u32), 32.0, "getTextSize vista")
+        }
+        other => panic!("getTextSize: {other:?}"),
+    }
+    let paint = match vm.call_instance(
+        button, "getPaint", "()Landroid/text/TextPaint;", &[button],
+    ).unwrap() {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("getPaint: {other:?}"),
+    };
+    assert_ne!(paint, 0);
+    // Same paint every call, like TextView.mTextPaint.
+    match vm.call_instance(
+        button, "getPaint", "()Landroid/text/TextPaint;", &[button],
+    ).unwrap() {
+        Outcome::ReturnObject(h) => assert_eq!(h, paint, "getPaint estable"),
+        other => panic!("getPaint 2: {other:?}"),
+    }
+    match vm.call_instance(paint, "getTextSize", "()F", &[paint]).unwrap() {
+        Outcome::ReturnInt(bits) => {
+            assert_eq!(f32::from_bits(bits as u32), 32.0, "paint textSize")
+        }
+        other => panic!("paint getTextSize: {other:?}"),
+    }
+    match vm.call_instance(paint, "getColor", "()I", &[paint]).unwrap() {
+        Outcome::ReturnInt(c) => assert_eq!(c as u32, 0xffff_0000, "paint color"),
+        other => panic!("paint getColor: {other:?}"),
+    }
+    // measureText through the view paint uses the view size.
+    let text = vm.alloc_string("8888");
+    let wide = match vm.call_instance(
+        paint, "measureText", "(Ljava/lang/String;)F", &[paint, text],
+    ).unwrap() {
+        Outcome::ReturnInt(bits) => f32::from_bits(bits as u32),
+        other => panic!("measureText: {other:?}"),
+    };
+    assert!(wide > 40.0, "measureText a 32px debe ser ancho: {wide}");
+}
+
+#[test]
+fn blend_onto_transparent_keeps_rgb_and_alpha() {
+    // AA text drawn into a transparent Canvas bitmap kept its
+    // coverage alpha; mixing with transparent black and forcing
+    // opaque alpha produced dark fringes when composited.
+    use android2_vm::gui::Framebuffer;
+    let mut layer = Framebuffer::new(4, 4, 0);
+    layer.blend_pixel(1, 1, 0x80ff_ffff);
+    assert_eq!(layer.pixels[5], 0x80ff_ffff);
+    // Over an opaque dst it stays plain SrcOver.
+    let mut fb = Framebuffer::new(4, 4, 0xff00_0000);
+    fb.blend_pixel(1, 1, 0x80ff_ffff);
+    let p = fb.pixels[5];
+    assert_eq!(p >> 24, 0xff);
+    assert!((0x7e..=0x82).contains(&((p >> 16) & 0xff)), "gris SrcOver: {p:08x}");
+}
+
+#[test]
+fn custom_on_draw_view_text_not_drawn_by_tree() {
+    // A TextView/Button subclass overriding onDraw paints its own
+    // text; the tree renderer drawing the node text too doubled
+    // the glyph, offset.
+    use android2_vm::gui::{layout, render, ViewNode, MATCH_PARENT};
+    let bright = |custom: bool| {
+        let mut root = ViewNode::new("Landroid/widget/LinearLayout;");
+        root.layout_width = MATCH_PARENT;
+        root.layout_height = MATCH_PARENT;
+        let mut child = ViewNode::new("Lcom/example/ColorButton;");
+        child.text = "8".into();
+        child.text_size_sp = 32.0;
+        child.text_color = Some(0xffff_ffff);
+        child.background = Some(0xff33_3333);
+        child.layout_width = 80;
+        child.layout_height = 73;
+        child.custom_on_draw = custom;
+        root.children = vec![child];
+        layout(&mut root, 0, 0, 320, 480);
+        let fb = render(&mut root, 320, 480, "", None);
+        fb.pixels.iter().copied()
+            .filter(|p| ((p >> 16) & 0xff) > 200 && ((p >> 8) & 0xff) > 200)
+            .count()
+    };
+    assert!(bright(false) > 50, "sin onDraw propio el arbol dibuja el texto");
+    assert_eq!(bright(true), 0, "con onDraw propio el arbol no duplica el texto");
+}
