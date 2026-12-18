@@ -396,6 +396,16 @@ pub fn shade_hit(x: i32, y: i32, width: i32, count: usize) -> Option<ShadeHit> {
     None
 }
 
+/// Paint/TextView shadow layer: blurred copy of the text alpha
+/// mask offset by (dx, dy), as Android's setShadowLayer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextShadow {
+    pub radius: f32,
+    pub dx: f32,
+    pub dy: f32,
+    pub color: u32,
+}
+
 #[derive(Debug, Clone)]
 pub struct ViewNode {
     /// Java descriptor, e.g. `Landroid/widget/TextView;`.
@@ -498,6 +508,8 @@ pub struct ViewNode {
     /// TabHost/TabWidget indicator labels + current tab.
     pub tabs: Vec<String>,
     pub current_tab: i32,
+    /// TextView shadow layer (android:shadow* attrs), if declared.
+    pub text_shadow: Option<TextShadow>,
 }
 
 impl ViewNode {
@@ -574,6 +586,7 @@ impl ViewNode {
             text_color_states: Vec::new(),
             tabs: Vec::new(),
             current_tab: 0,
+            text_shadow: None,
         }
     }
 
@@ -963,6 +976,40 @@ pub fn wrap_text(text: &str, max_width: i32, text_size_sp: f32, bold: bool) -> V
     lines
 }
 
+/// Glyph coverage mask for a line of text: (x, y, coverage 0..1)
+/// per covered pixel, antialiased by ab_glyph outline rasterising.
+fn text_coverage(x: i32, y: i32, text: &str, text_size_sp: f32, bold: bool) -> Vec<(i32, i32, f32)> {
+    let f = font(bold);
+    let scale = px_scale(text_size_sp);
+    let scaled = f.as_scaled(scale);
+    let baseline = y as f32 + scaled.ascent();
+    let mut caret = x as f32;
+    let mut prev: Option<ab_glyph::GlyphId> = None;
+    let mut out = Vec::new();
+    for ch in text.chars() {
+        let id = scaled.glyph_id(ch);
+        if let Some(p) = prev {
+            caret += scaled.kern(p, id);
+        }
+        let glyph: Glyph = id.with_scale_and_position(scale, point(caret, baseline));
+        caret += scaled.h_advance(id);
+        prev = Some(id);
+        if let Some(outlined) = f.outline_glyph(glyph) {
+            let bounds = outlined.px_bounds();
+            outlined.draw(|gx, gy, coverage| {
+                if coverage > 0.0 {
+                    out.push((bounds.min.x as i32 + gx as i32, bounds.min.y as i32 + gy as i32, coverage));
+                }
+            });
+        }
+    }
+    out
+}
+
+fn in_clip(clip: (i32, i32, i32, i32), px: i32, py: i32) -> bool {
+    px >= clip.0 && py >= clip.1 && px < clip.0 + clip.2 && py < clip.1 + clip.3
+}
+
 /// Draw text with its top at `y` (callers position by line box, as
 /// before); the baseline sits at y + ascent.
 fn draw_text(
@@ -975,45 +1022,121 @@ fn draw_text(
     bold: bool,
     color: u32,
 ) {
-    let f = font(bold);
-    let scale = px_scale(text_size_sp);
-    let scaled = f.as_scaled(scale);
-    let baseline = y as f32 + scaled.ascent();
-    let mut caret = x as f32;
-    let mut prev: Option<ab_glyph::GlyphId> = None;
     let base_alpha = (color >> 24) & 0xff;
-    for ch in text.chars() {
-        let id = scaled.glyph_id(ch);
-        if let Some(p) = prev {
-            caret += scaled.kern(p, id);
-        }
-        let glyph: Glyph = id.with_scale_and_position(scale, point(caret, baseline));
-        caret += scaled.h_advance(id);
-        prev = Some(id);
-        if let Some(outlined) = f.outline_glyph(glyph) {
-            let bounds = outlined.px_bounds();
-            outlined.draw(|gx, gy, coverage| {
-                let px = bounds.min.x as i32 + gx as i32;
-                let py = bounds.min.y as i32 + gy as i32;
-                if px >= clip.0 && py >= clip.1 && px < clip.0 + clip.2 && py < clip.1 + clip.3 {
-                    let a = (coverage * base_alpha as f32) as u32;
-                    if a > 0 {
-                        fb.blend_pixel(px, py, (a << 24) | (color & 0x00ff_ffff));
-                    }
-                }
-            });
+    for (px, py, coverage) in text_coverage(x, y, text, text_size_sp, bold) {
+        if in_clip(clip, px, py) {
+            let a = (coverage * base_alpha as f32).round() as u32;
+            if a > 0 {
+                fb.blend_pixel(px, py, (a.min(255) << 24) | (color & 0x00ff_ffff));
+            }
         }
     }
+}
+
+/// Separable Gaussian blur of an alpha grid (row-major w*h).
+/// Sigma follows Skia's shadow approximation for a blur radius.
+fn gaussian_blur_alpha(grid: &mut Vec<f32>, w: usize, h: usize, radius: f32) {
+    if w == 0 || h == 0 || radius <= 0.05 {
+        return;
+    }
+    let sigma = (radius * 0.577_35 + 0.5).max(0.4);
+    let half = ((sigma * 3.0).ceil() as i32).max(1);
+    let mut kernel = Vec::new();
+    let mut sum = 0.0f32;
+    for i in -half..=half {
+        let v = (-(i as f32 * i as f32) / (2.0 * sigma * sigma)).exp();
+        kernel.push(v);
+        sum += v;
+    }
+    for v in &mut kernel {
+        *v /= sum;
+    }
+    let mut tmp = vec![0f32; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let mut acc = 0.0f32;
+            for (ki, kv) in kernel.iter().enumerate() {
+                let sx = (x as i32 + ki as i32 - half).clamp(0, w as i32 - 1) as usize;
+                acc += grid[y * w + sx] * kv;
+            }
+            tmp[y * w + x] = acc;
+        }
+    }
+    for y in 0..h {
+        for x in 0..w {
+            let mut acc = 0.0f32;
+            for (ki, kv) in kernel.iter().enumerate() {
+                let sy = (y as i32 + ki as i32 - half).clamp(0, h as i32 - 1) as usize;
+                acc += tmp[sy * w + x] * kv;
+            }
+            grid[y * w + x] = acc;
+        }
+    }
+}
+
+/// Text with an Android shadow layer: the glyph alpha mask is
+/// Gaussian-blurred, offset by (dx, dy) and composited in the
+/// shadow colour under the text. No hard offset copy, so no
+/// dented black fringe around labels.
+fn draw_text_shadowed(
+    fb: &mut Framebuffer,
+    clip: (i32, i32, i32, i32),
+    x: i32,
+    y: i32,
+    text: &str,
+    text_size_sp: f32,
+    bold: bool,
+    color: u32,
+    shadow: TextShadow,
+) {
+    let coverage = text_coverage(x, y, text, text_size_sp, bold);
+    if !coverage.is_empty() && shadow.color >> 24 != 0 {
+        let pad = (shadow.radius.ceil() as i32 + 3).max(3);
+        let min_x = coverage.iter().map(|c| c.0).min().unwrap() - pad;
+        let min_y = coverage.iter().map(|c| c.1).min().unwrap() - pad;
+        let max_x = coverage.iter().map(|c| c.0).max().unwrap() + pad;
+        let max_y = coverage.iter().map(|c| c.1).max().unwrap() + pad;
+        let (w, h) = ((max_x - min_x + 1) as usize, (max_y - min_y + 1) as usize);
+        let mut grid = vec![0f32; w * h];
+        for (px, py, cov) in &coverage {
+            let idx = (py - min_y) as usize * w + (px - min_x) as usize;
+            grid[idx] = (grid[idx] + cov).min(1.0);
+        }
+        gaussian_blur_alpha(&mut grid, w, h, shadow.radius);
+        let base_alpha = ((shadow.color >> 24) & 0xff) as f32;
+        let (ox, oy) = (shadow.dx.round() as i32, shadow.dy.round() as i32);
+        for gy in 0..h {
+            for gx in 0..w {
+                let a = (grid[gy * w + gx] * base_alpha).round() as u32;
+                if a == 0 {
+                    continue;
+                }
+                let (px, py) = (min_x + gx as i32 + ox, min_y + gy as i32 + oy);
+                if in_clip(clip, px, py) {
+                    fb.blend_pixel(px, py, (a.min(255) << 24) | (shadow.color & 0x00ff_ffff));
+                }
+            }
+        }
+    }
+    draw_text(fb, clip, x, y, text, text_size_sp, bold, color);
 }
 
 /// Draw text into a GuiImage (Canvas.drawText on a Bitmap).
 /// `y` is the baseline, as in Android Canvas.
 pub fn draw_text_on_image(img: &mut GuiImage, x: i32, baseline_y: i32, text: &str, size: f32, bold: bool, color: u32) {
+    draw_text_on_image_shadowed(img, x, baseline_y, text, size, bold, color, None);
+}
+
+/// Canvas.drawText with a Paint shadow layer, if the paint has one.
+pub fn draw_text_on_image_shadowed(img: &mut GuiImage, x: i32, baseline_y: i32, text: &str, size: f32, bold: bool, color: u32, shadow: Option<TextShadow>) {
     let mut fb = Framebuffer { width: img.width, height: img.height, pixels: std::mem::take(&mut img.pixels) };
     let clip = (0, 0, img.width as i32, img.height as i32);
     // draw_text positions by line-box top; convert baseline -> top.
     let top = baseline_y - (line_height(size) as f32 * 0.8) as i32;
-    draw_text(&mut fb, clip, x, top, text, size, bold, color);
+    match shadow {
+        Some(sh) => draw_text_shadowed(&mut fb, clip, x, top, text, size, bold, color, sh),
+        None => draw_text(&mut fb, clip, x, top, text, size, bold, color),
+    }
     img.pixels = fb.pixels;
 }
 
@@ -1888,12 +2011,18 @@ fn draw_node(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i32)) 
                 } else if node.gravity & 0x07 == 0x05 {
                     tx = x + w - node.padding[2] - compound_right_w - tw;
                 }
-                if name == "BubbleTextView" {
-                    // Launcher labels have a dark shadow over the
-                    // wallpaper in the original.
-                    draw_text(fb, inner_clip, tx + 1, ty + 1, line, node.text_size_sp, node.bold, 0xaa00_0000);
+                // Declared android:shadow* wins; BubbleTextView
+                // falls back to the Froyo workspace label shadow
+                // (radius 2, dy 1, black) from the original style.
+                let shadow = node.text_shadow.or(if name == "BubbleTextView" {
+                    Some(TextShadow { radius: 2.0, dx: 0.0, dy: 1.0, color: 0xff00_0000 })
+                } else {
+                    None
+                });
+                match shadow {
+                    Some(sh) => draw_text_shadowed(fb, inner_clip, tx, ty, line, node.text_size_sp, node.bold, color, sh),
+                    None => draw_text(fb, inner_clip, tx, ty, line, node.text_size_sp, node.bold, color),
                 }
-                draw_text(fb, inner_clip, tx, ty, line, node.text_size_sp, node.bold, color);
                 ty += line_height(node.text_size_sp);
             }
         }

@@ -8,7 +8,7 @@
 use crate::png::decode_png;
 use crate::res::{self, Attribute, Element, StringPool, TypedValue};
 use crate::{zip_extract, Apk, ZipEntry};
-use android2_vm::gui::{framework_string, GuiImage, ResourceProvider, ViewNode, XmlEvent};
+use android2_vm::gui::{framework_string, GuiImage, ResourceProvider, TextShadow, ViewNode, XmlEvent};
 
 /// Host resources handed to the VM (owns a copy of the APK bytes).
 pub struct ApkResources {
@@ -833,6 +833,28 @@ impl ApkResources {
                 "textStyle" => {
                     node.bold = attr.as_int().unwrap_or(0) & 1 != 0;
                 }
+                "shadowColor" => {
+                    let c = attr.as_color().or_else(|| {
+                        attr.as_reference()
+                            .and_then(|r| self.resolve_value(r))
+                            .and_then(|v| typed_color(&v))
+                    });
+                    if let Some(c) = c {
+                        node.text_shadow.get_or_insert(TextShadow { radius: 0.0, dx: 0.0, dy: 0.0, color: 0 }).color = c;
+                    }
+                }
+                "shadowDx" => {
+                    let v = attr.as_float().or_else(|| attr.as_dimension_px()).unwrap_or(0.0);
+                    node.text_shadow.get_or_insert(TextShadow { radius: 0.0, dx: 0.0, dy: 0.0, color: 0xff00_0000 }).dx = v;
+                }
+                "shadowDy" => {
+                    let v = attr.as_float().or_else(|| attr.as_dimension_px()).unwrap_or(0.0);
+                    node.text_shadow.get_or_insert(TextShadow { radius: 0.0, dx: 0.0, dy: 0.0, color: 0xff00_0000 }).dy = v;
+                }
+                "shadowRadius" => {
+                    let v = attr.as_float().or_else(|| attr.as_dimension_px()).unwrap_or(0.0);
+                    node.text_shadow.get_or_insert(TextShadow { radius: 0.0, dx: 0.0, dy: 0.0, color: 0xff00_0000 }).radius = v;
+                }
                 "visibility" => {
                     // Attr enum: 0 visible, 1 invisible, 2 gone.
                     node.visibility = match attr.as_int().unwrap_or(0) {
@@ -1094,6 +1116,10 @@ fn android_attr_name(id: u32) -> Option<&'static str> {
         0x0101_0129 => "divider",
         0x0101_012a => "dividerHeight",
         0x0101_0101 => "cacheColorHint",
+        0x0101_0161 => "shadowColor",
+        0x0101_0162 => "shadowDx",
+        0x0101_0163 => "shadowDy",
+        0x0101_0164 => "shadowRadius",
         0x0101_016f => "drawableLeft",
         0x0101_016d => "drawableTop",
         0x0101_0170 => "drawableRight",

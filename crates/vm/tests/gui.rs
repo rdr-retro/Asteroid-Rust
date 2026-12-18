@@ -390,3 +390,23 @@ fn bitmap_scaling_is_filtered_not_nearest() {
     let same = img.resized(2, 2);
     assert_eq!(same.pixels[0] >> 24, 0x80);
 }
+
+#[test]
+fn text_shadow_is_blurred_not_hard_offset() {
+    use android2_vm::gui::{draw_text_on_image_shadowed, GuiImage, TextShadow};
+    // White text with black shadow radius 2 over mid-blue: the
+    // shadow must spread as soft dark pixels around the glyphs,
+    // with no fully-black hard fringe (the old +1,+1 copy).
+    let bg = 0xff40_80c0u32;
+    let mut img = GuiImage::new(120, 40, bg);
+    draw_text_on_image_shadowed(
+        &mut img, 10, 26, "Music", 16.0, false, 0xffff_ffff,
+        Some(TextShadow { radius: 2.0, dx: 0.0, dy: 1.0, color: 0xff00_0000 }),
+    );
+    let lum = |p: u32| ((p >> 16) & 0xff) + ((p >> 8) & 0xff) + (p & 0xff);
+    let bg_lum = lum(bg);
+    let darkened = img.pixels.iter().filter(|&&p| lum(p) < bg_lum - 30 && lum(p) > 60).count();
+    let hard_black = img.pixels.iter().filter(|&&p| lum(p) < 30).count();
+    assert!(darkened > 20, "sombra suave apenas visible: {darkened} px");
+    assert_eq!(hard_black, 0, "franja negra dura de sombra: {hard_black} px");
+}

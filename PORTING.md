@@ -940,3 +940,29 @@ Hecho:
   (Easy Note, Phone), enteras 1/16 (Calculator). Sin cambios.
 - Tests workspace: 231/232, 144 ignorados AOSP; único fallo
   `executor_restart_service` flaky en paralelo.
+
+## Sesión 2026-12-18 (tarde): sombra de texto suave, fuera la franja negra
+
+- Causa: la sombra de etiquetas del Launcher era una copia del
+  texto en negro 0xaa desplazada (+1,+1) sin desenfoque: franja
+  negra dentada alrededor de cada etiqueta. Paint.setShadowLayer
+  se guardaba pero Canvas.drawText lo ignoraba, y los atributos
+  android:shadow* no se parseaban.
+- Arreglo: máscara alfa de glifos (cobertura antialiased de
+  ab_glyph) desenfocada con gaussiana separable, sigma estilo
+  Skia (radio*0.577+0.5), compuesta en el color de sombra con
+  offset (dx,dy) bajo el texto (gui.rs draw_text_shadowed).
+  BubbleTextView usa el shadow declarado o el de Froyo
+  (radio 2, dy 1, negro); resto de TextView con shadow declarado
+  también. layout.rs parsea shadowColor/Dx/Dy/Radius (ids
+  0x01010161-64) de XML y estilos. Paint.setShadowLayer guardado
+  en el objeto Paint y honrado en Canvas.drawText.
+- Test nuevo text_shadow_is_blurred_not_hard_offset: sombra
+  visible suave y cero píxeles negros duros. Pasa.
+- Capturas verificadas visualmente: escritorio Launcher Froyo,
+  all-apps, Settings y zoom de etiquetas
+  (android2-rust-*-sombra-suave.png, etiquetas-sombra-zoom).
+- Regresión corpus completo: dibujan 14/16, sin LAUNCHER 2/16
+  (Easy Note, Phone), enteras 1/16 (Calculator). Sin cambios.
+- Tests workspace: 232/233, 144 ignorados AOSP; único fallo
+  `executor_restart_service` flaky en paralelo.

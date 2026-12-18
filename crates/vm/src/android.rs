@@ -13857,6 +13857,16 @@ impl Vm {
                 self.set_obj_field(recv, "Landroid/graphics/Paint;", "paintColor", "I", color);
                 Ok(Outcome::ReturnVoid)
             }
+            ("setShadowLayer", _) => {
+                // Paint shadow layer, honoured by Canvas.drawText.
+                for (field, arg) in [("paintShadowRadius", 1usize), ("paintShadowDx", 2), ("paintShadowDy", 3)] {
+                    let v = args.get(arg).copied().unwrap_or(0);
+                    self.set_obj_field(recv, "Landroid/graphics/Paint;", field, "F", v);
+                }
+                let color = args.get(4).copied().unwrap_or(0);
+                self.set_obj_field(recv, "Landroid/graphics/Paint;", "paintShadowColor", "I", color);
+                Ok(Outcome::ReturnVoid)
+            }
             ("setBitmap", _) => {
                 let bitmap = args.get(1).copied().unwrap_or(0);
                 self.canvas_targets.insert(recv, bitmap);
@@ -13966,14 +13976,28 @@ impl Vm {
                 let color = self.obj_field(paint, "Landroid/graphics/Paint;", "paintColor", "I");
                 let size_bits = self.obj_field(paint, "Landroid/graphics/Paint;", "paintTextSize", "F");
                 let size = if size_bits != 0 { f32::from_bits(size_bits) } else { 14.0 };
+                let shadow = {
+                    let radius = f32::from_bits(self.obj_field(paint, "Landroid/graphics/Paint;", "paintShadowRadius", "F"));
+                    let scolor = self.obj_field(paint, "Landroid/graphics/Paint;", "paintShadowColor", "I");
+                    if radius > 0.0 && scolor >> 24 != 0 {
+                        Some(gui::TextShadow {
+                            radius,
+                            dx: f32::from_bits(self.obj_field(paint, "Landroid/graphics/Paint;", "paintShadowDx", "F")),
+                            dy: f32::from_bits(self.obj_field(paint, "Landroid/graphics/Paint;", "paintShadowDy", "F")),
+                            color: scolor,
+                        })
+                    } else {
+                        None
+                    }
+                };
                 if let Some(img) = self.bitmaps.get_mut(&target) {
-                    gui::draw_text_on_image(img, x, y, &text, size, false, if color == 0 { 0xff00_0000 } else { color });
+                    gui::draw_text_on_image_shadowed(img, x, y, &text, size, false, if color == 0 { 0xff00_0000 } else { color }, shadow);
                 }
                 Ok(Outcome::ReturnVoid)
             }
             ("setAntiAlias", _) | ("setStyle", _) | ("setDrawFilter", _)
             | ("setStrokeWidth", _) | ("setStrokeCap", _) | ("setStrokeJoin", _)
-            | ("setStrokeMiter", _) | ("setShadowLayer", _) | ("setTextAlign", _)
+            | ("setStrokeMiter", _) | ("setTextAlign", _)
             | ("setSubpixelText", _) | ("setLinearText", _) | ("setDither", _)
             | ("setFilterBitmap", _) | ("setFlags", _) | ("reset", _) | ("set", "(Landroid/graphics/Paint;)V")
             | ("scale", "(FF)V") | ("translate", "(FF)V")
