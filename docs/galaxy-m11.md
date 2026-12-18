@@ -52,26 +52,50 @@ parcheado no arranca: flashear vbmeta desactivado antes).
 
 ## vbmeta desactivado
 
-Generado como cabecera AVB mínima compatible con
-`avbtool make_vbmeta_image --flags 3 --padding_size 4096`
-(avbtool no estaba instalado; construcción documentada del
-header `AvbVBMetaImageHeader` de 256 bytes y verificada
-parseándola: magic `AVB0`, libavb 1.0, algoritmo NONE,
-bloques auth/aux 0, sin descriptores, rollback 0,
-**flags 3** = hashtree desactivado + verificación desactivada,
-tamaño 4096):
+Primer intento (2026-12-18): cabecera AVB sin firmar,
+algoritmo NONE. El bootloader Samsung lo rechazó en modo
+download: `partition vbmeta / Reason CUSTOM vbmeta /VBMETA :
+No sign info`, con OEM LOCK OFF. En Samsung el vbmeta custom
+tiene que llevar firma, aunque sea de test.
 
-- `vbmeta-disabled-m115f.img` — sha256
-  `e67e844409a71b286f7d05839ce27130111289b279e58e514b6bcfc5aefc3ddc`
-- `vbmeta-disabled-m115f-odin-AP.tar` (ustar con `vbmeta.img`
-  en la raíz, para Odin) — sha256
-  `96aa2a3ad940aec56fb01a8179b2faaab2198518582929c2dfb3c8a5b82650cf`
+Segundo intento, firmado con avbtool oficial AOSP
+(`external/avb`, rama lineage-21.0, avbtool 1.3.0) y la clave
+de test pública de AOSP `testkey_rsa4096.pem`:
 
-Aviso: es un vbmeta vacío sin descriptores. Desactiva la
-verificación de arranque y dm-verity, baja la seguridad del
-arranque, y el Android stock puede no arrancar con él hasta
-restaurar el vbmeta original (backup TWRP si lo incluía, o
-reflashear la ROM oficial por Odin). No probado en hardware.
+```bash
+python3 avbtool.py make_vbmeta_image --flags 3 \
+  --algorithm SHA256_RSA4096 --key testkey_rsa4096.pem \
+  --padding_size 4096 --output vbmeta.img
+python3 avbtool.py verify_image --image vbmeta.img \
+  --key testkey_rsa4096.pem
+# vbmeta: Successfully verified SHA256_RSA4096 vbmeta struct
+```
+
+`info_image`: libavb 1.0, header 256 B, auth 576 B, aux
+1088 B, clave pública sha1
+`2597c218aae470a130f61162feaae70afd97f011`, algoritmo
+SHA256_RSA4096, rollback 0, **flags 3** = hashtree
+desactivado + verificación desactivada, sin descriptores,
+tamaño 4096.
+
+- `vbmeta-disabled-signed-m115f.img` — sha256
+  `98960d1dd261dd41ef6be611dc3afa357fe08b5e475ce58f7f5329a264b25025`
+- `vbmeta-disabled-signed-m115f-odin-AP.tar` (ustar con
+  `vbmeta.img` en la raíz, para Odin) — sha256
+  `f40553a21b48dbe08fb770a501cd59466ec107e0748ff6d6fb668390b5aa635e`
+
+Aviso: sigue siendo un vbmeta sin descriptores, ahora
+firmado con clave de test pública. Desactiva la verificación
+de arranque y dm-verity, baja la seguridad del arranque, y el
+Android stock puede no arrancar con él hasta restaurar el
+vbmeta original (backup TWRP si lo incluía, o reflashear la
+ROM oficial por Odin). Riesgo: que el bootloader Samsung
+siga rechazándolo por no ser firma Samsung; con OEM LOCK OFF
+lo habitual en estos modelos es que acepte vbmeta firmado con
+clave de test. Si lo rechaza otra vez, alternativa: parchear
+los flags del vbmeta stock de su firmware oficial (hace falta
+su vbmeta.img stock) o usar el vbmeta desactivado de la
+comunidad para M115F, verificando hash y origen.
 
 ## Pasos para Raúl
 
@@ -80,11 +104,11 @@ reflashear la ROM oficial por Odin). No probado en hardware.
 2. Vbmeta, una de dos vías:
    - Odin (vía Samsung habitual en el M115F): modo download
      (Vol+ y Vol- con USB), Odin > casilla **AP** >
-     `vbmeta-disabled-m115f-odin-AP.tar` > Start. Al terminar,
+     `vbmeta-disabled-signed-m115f-odin-AP.tar` > Start. Al terminar,
      entrar directo en TWRP (Vol+ + Power), sin arrancar el
      sistema stock entre medias.
    - TWRP: Install > Install Image >
-     `vbmeta-disabled-m115f.img` > partición **vbmeta**, solo
+     `vbmeta-disabled-signed-m115f.img` > partición **vbmeta**, solo
      si TWRP la expone en la lista. Si no aparece, vía Odin.
 3. En TWRP: Install > `galaxy-m11-android2rust-twrp-v2.zip`
    (el v2, no el v1).

@@ -89,9 +89,30 @@ fn early_mounts() {
     let _ = std::fs::create_dir_all(DATA_DIR);
     // Sistema instalado por el zip TWRP en /cache (sin cifrar, a
     // diferencia de /data con FBE): montar cache y enlazar.
-    for dev in ["/dev/block/by-name/cache", "/dev/block/bootdevice/by-name/cache"] {
+    // Ojo: acabamos de montar devtmpfs encima de /dev, y los enlaces
+    // /dev/block/by-name/* los crea el init de Android, no el kernel:
+    // no existen aquí. La partición se busca por PARTNAME en sysfs.
+    let mut cache_devs: Vec<String> = vec![
+        "/dev/block/by-name/cache".into(),
+        "/dev/block/bootdevice/by-name/cache".into(),
+    ];
+    if let Ok(entries) = std::fs::read_dir("/sys/class/block") {
+        for e in entries.flatten() {
+            let uevent = e.path().join("uevent");
+            if let Ok(txt) = std::fs::read_to_string(&uevent) {
+                if txt.lines().any(|l| l.trim() == "PARTNAME=cache") {
+                    cache_devs.push(format!("/dev/{}", e.file_name().to_string_lossy()));
+                }
+            }
+        }
+    }
+    for dev in &cache_devs {
+        if !Path::new(dev).exists() {
+            continue;
+        }
         mount(dev, "/cache", "ext4");
         if Path::new("/cache/android2rust/apps/launcher2.apk").exists() {
+            log(&format!("cache montada desde {dev}"));
             break;
         }
     }
