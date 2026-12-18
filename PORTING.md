@@ -915,3 +915,28 @@ Hecho:
   declarado, interruptor no cambia de imagen.
 - Tests workspace: 230/231, 144 ignorados AOSP; único fallo
   `executor_restart_service` flaky en paralelo.
+
+## Sesión 2026-12-18 (tarde): filtrado de bitmaps, fuera el pixelado
+
+- Causa: todo el escalado era nearest-neighbor (blit del Canvas,
+  reescalado por densidad hdpi→mdpi al decodificar drawables y
+  createScaledBitmap componiendo sobre transparente, que volvía
+  opacos los píxeles semitransparentes). Iconos e imágenes se
+  veían dentados con bordes raros.
+- Arreglo: muestreo bilineal con alpha premultiplicado y promedio
+  de área al reducir (supersampling del footprint, como el
+  filtrado de Android) en gui.rs; densidad en layout.rs y
+  createScaledBitmap en android.rs usan GuiImage::resized
+  filtrado preservando alpha. Tamaño 1:1 copia exacta; nine-patch
+  conserva su mapeo por segmentos.
+- Test nuevo bitmap_scaling_is_filtered_not_nearest: rampa gris
+  bilineal al ampliar, promedio de área al reducir, alpha
+  semitransparente preservado. Pasa.
+- Capturas verificadas visualmente: escritorio Launcher Froyo,
+  all-apps, Settings con iconos y zoom de barra
+  (android2-rust-*-filtrado.png en files/): iconos suaves, sin
+  dentado.
+- Regresión corpus completo: dibujan 14/16, sin LAUNCHER 2/16
+  (Easy Note, Phone), enteras 1/16 (Calculator). Sin cambios.
+- Tests workspace: 231/232, 144 ignorados AOSP; único fallo
+  `executor_restart_service` flaky en paralelo.

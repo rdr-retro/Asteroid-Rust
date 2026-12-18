@@ -56,9 +56,111 @@ impl GuiImage {
         let bottom = v.last().map(|&y| (self.height - 2 - y) as i32).unwrap_or(0);
         Some([left, top, right, bottom])
     }
+    /// Bilinear sample at fractional source coordinates, in
+    /// premultiplied alpha so transparent neighbours do not bleed
+    /// their (meaningless) RGB into edges. Coordinates are pixel
+    /// centres: (0,0) is the centre of the first pixel.
+    pub fn sample_bilinear(&self, sx: f32, sy: f32) -> u32 {
+        if self.width == 0 || self.height == 0 { return 0; }
+        let x0 = sx.floor();
+        let y0 = sy.floor();
+        let fx = sx - x0;
+        let fy = sy - y0;
+        let mut acc = [0f32; 4]; // premultiplied r,g,b,a
+        for (dx, wx) in [(0i32, 1.0 - fx), (1, fx)] {
+            for (dy, wy) in [(0i32, 1.0 - fy), (1, fy)] {
+                let px = (x0 as i32 + dx).clamp(0, self.width as i32 - 1) as usize;
+                let py = (y0 as i32 + dy).clamp(0, self.height as i32 - 1) as usize;
+                let p = self.pixel(px, py);
+                let a = (p >> 24) & 0xff;
+                let weight = wx * wy;
+                acc[0] += ((p >> 16) & 0xff) as f32 * a as f32 / 255.0 * weight;
+                acc[1] += ((p >> 8) & 0xff) as f32 * a as f32 / 255.0 * weight;
+                acc[2] += (p & 0xff) as f32 * a as f32 / 255.0 * weight;
+                acc[3] += a as f32 * weight;
+            }
+        }
+        if acc[3] <= 0.5 { return 0; }
+        let un = |v: f32| ((v * 255.0 / acc[3]).round().clamp(0.0, 255.0)) as u32;
+        ((acc[3].round().clamp(0.0, 255.0) as u32) << 24)
+            | (un(acc[0]) << 16) | (un(acc[1]) << 8) | un(acc[2])
+    }
+    /// Area-averaged sample over a source footprint (for downscaling,
+    /// where a single bilinear tap aliases): supersamples the
+    /// footprint on a grid and averages premultiplied.
+    pub fn sample_area(&self, cx: f32, cy: f32, foot_w: f32, foot_h: f32) -> u32 {
+        let nx = (foot_w.ceil() as i32).clamp(1, 4);
+        let ny = (foot_h.ceil() as i32).clamp(1, 4);
+        if nx == 1 && ny == 1 { return self.sample_bilinear(cx, cy); }
+        let mut acc = [0f32; 4];
+        for j in 0..ny {
+            for i in 0..nx {
+                let sx = cx + ((i as f32 + 0.5) / nx as f32 - 0.5) * foot_w;
+                let sy = cy + ((j as f32 + 0.5) / ny as f32 - 0.5) * foot_h;
+                let p = self.sample_bilinear(sx, sy);
+                let a = (p >> 24) & 0xff;
+                acc[0] += ((p >> 16) & 0xff) as f32 * a as f32 / 255.0;
+                acc[1] += ((p >> 8) & 0xff) as f32 * a as f32 / 255.0;
+                acc[2] += (p & 0xff) as f32 * a as f32 / 255.0;
+                acc[3] += a as f32;
+            }
+        }
+        let n = (nx * ny) as f32;
+        let a = acc[3] / n;
+        if a <= 0.5 { return 0; }
+        let un = |v: f32| (((v / n) * 255.0 / a).round().clamp(0.0, 255.0)) as u32;
+        ((a.round().clamp(0.0, 255.0) as u32) << 24)
+            | (un(acc[0]) << 16) | (un(acc[1]) << 8) | un(acc[2])
+    }
+    /// Resize with bilinear/area filtering (density conversion).
+    pub fn resized(&self, w: usize, h: usize) -> GuiImage {
+        if w == 0 || h == 0 || (w == self.width && h == self.height) {
+            return GuiImage { width: w, height: h, pixels: self.pixels.clone(), nine_patch: self.nine_patch };
+        }
+        let foot_w = self.width as f32 / w as f32;
+        let foot_h = self.height as f32 / h as f32;
+        let mut pixels = vec![0u32; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let cx = (x as f32 + 0.5) * foot_w - 0.5;
+                let cy = (y as f32 + 0.5) * foot_h - 0.5;
+                pixels[y * w + x] = self.sample_area(cx, cy, foot_w, foot_h);
+            }
+        }
+        GuiImage { width: w, height: h, pixels, nine_patch: self.nine_patch }
+    }
     /// Blit scaled into rect (x,y,w,h) of a framebuffer, alpha-blended,
-    /// clipped. Nine-patch borders are honoured segment by segment.
+    /// clipped. Plain images are bilinear/area filtered like Android's
+    /// Paint.FILTER_BITMAP_FLAG; nine-patch borders are honoured
+    /// segment by segment.
     pub fn blit(&self, fb: &mut Framebuffer, clip: (i32,i32,i32,i32), x: i32, y: i32, w: i32, h: i32) {
+        if !self.nine_patch {
+            if self.width == 0 || self.height == 0 || w <= 0 || h <= 0 { return; }
+            if w as usize == self.width && h as usize == self.height {
+                for py in 0..h {
+                    for px in 0..w {
+                        let (fx, fy) = (x + px, y + py);
+                        if fx >= clip.0 && fy >= clip.1 && fx < clip.0 + clip.2 && fy < clip.1 + clip.3 {
+                            fb.blend_pixel(fx, fy, self.pixel(px as usize, py as usize));
+                        }
+                    }
+                }
+                return;
+            }
+            let foot_w = self.width as f32 / w as f32;
+            let foot_h = self.height as f32 / h as f32;
+            for py in 0..h {
+                let cy = (py as f32 + 0.5) * foot_h - 0.5;
+                for px in 0..w {
+                    let (fx, fy) = (x + px, y + py);
+                    if fx >= clip.0 && fy >= clip.1 && fx < clip.0 + clip.2 && fy < clip.1 + clip.3 {
+                        let cx = (px as f32 + 0.5) * foot_w - 0.5;
+                        fb.blend_pixel(fx, fy, self.sample_area(cx, cy, foot_w, foot_h));
+                    }
+                }
+            }
+            return;
+        }
         if self.width == 0 || self.height == 0 || w <= 0 || h <= 0 { return; }
         let axis_map = |dst_len: i32, src_len: usize, marks: &[bool]| -> Vec<usize> {
             let mut out = Vec::with_capacity(dst_len.max(0) as usize);

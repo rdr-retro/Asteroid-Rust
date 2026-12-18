@@ -13626,13 +13626,11 @@ impl Vm {
                     let src = args.first().copied().unwrap_or(0);
                     let w = args.get(1).copied().unwrap_or(0) as i32;
                     let h = args.get(2).copied().unwrap_or(0) as i32;
-                    self.drawable_image_of(src).map(|img| {
-                        let mut out = gui::GuiImage::new(w.max(1) as usize, h.max(1) as usize, 0);
-                        let mut fb = gui::Framebuffer { width: out.width, height: out.height, pixels: std::mem::take(&mut out.pixels) };
-                        img.blit(&mut fb, (0, 0, w, h), 0, 0, w, h);
-                        out.pixels = fb.pixels;
-                        out
-                    })
+                    // Filtered resize preserving alpha (blitting onto
+                    // transparency would force semi-transparent pixels
+                    // opaque and nearest-neighbour looked jagged).
+                    self.drawable_image_of(src)
+                        .map(|img| img.resized(w.max(1) as usize, h.max(1) as usize))
                 } else if name == "createBitmap" {
                     let src = args.first().copied().unwrap_or(0);
                     self.drawable_image_of(src)

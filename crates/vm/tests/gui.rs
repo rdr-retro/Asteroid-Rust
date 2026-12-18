@@ -369,3 +369,24 @@ fn froyo_status_icons_follow_declared_state() {
     }).count();
     assert!(green > 20, "sin verde de bateria Froyo: {green}");
 }
+
+#[test]
+fn bitmap_scaling_is_filtered_not_nearest() {
+    use android2_vm::gui::GuiImage;
+    // 2x1 black|white scaled to 4x1: bilinear gives a grey ramp,
+    // nearest would give black,black,white,white.
+    let img = GuiImage { width: 2, height: 1, pixels: vec![0xff00_0000, 0xffff_ffff], nine_patch: false };
+    let up = img.resized(4, 1);
+    let grey: Vec<u32> = up.pixels.iter().map(|p| p & 0xff).collect();
+    assert!(grey[1] > 20 && grey[1] < 120, "sin rampa bilineal: {grey:?}");
+    assert!(grey[2] > 130 && grey[2] < 235, "sin rampa bilineal: {grey:?}");
+    // Downscale 4x1 alternating to 1x1 area-averages to mid grey.
+    let img = GuiImage { width: 4, height: 1, pixels: vec![0xff00_0000, 0xffff_ffff, 0xff00_0000, 0xffff_ffff], nine_patch: false };
+    let down = img.resized(1, 1);
+    let v = down.pixels[0] & 0xff;
+    assert!(v > 90 && v < 165, "sin promedio de area: {v}");
+    // Semi-transparent white over nothing stays semi-transparent.
+    let img = GuiImage { width: 1, height: 1, pixels: vec![0x80ff_ffff], nine_patch: false };
+    let same = img.resized(2, 2);
+    assert_eq!(same.pixels[0] >> 24, 0x80);
+}

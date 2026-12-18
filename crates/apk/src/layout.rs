@@ -267,13 +267,9 @@ fn scale_image(img: GuiImage, num: usize, den: usize) -> GuiImage {
     if num == den || img.width == 0 { return img; }
     let w = ((img.width * num + den/2) / den).max(1);
     let h = ((img.height * num + den/2) / den).max(1);
-    let mut pixels = vec![0u32; w*h];
-    for y in 0..h { for x in 0..w {
-        let sx = (x * img.width / w).min(img.width-1);
-        let sy = (y * img.height / h).min(img.height-1);
-        pixels[y*w+x] = img.pixels[sy*img.width+sx];
-    }}
-    GuiImage { width: w, height: h, pixels, nine_patch: img.nine_patch }
+    // Bilinear/area filtering like Android's density scaling; the old
+    // nearest-neighbour pick made hdpi artwork look jagged at mdpi.
+    img.resized(w, h)
 }
 fn density_scale(path: &str) -> (usize, usize) {
     if path.contains("-ldpi") { (4,3) } else if path.contains("-hdpi") { (2,3) }
