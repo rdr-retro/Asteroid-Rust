@@ -21686,12 +21686,51 @@ impl Vm {
                     && self.activity_stack.len() > 1
                 {
                     self.finish_top_activity()?;
-                } else if let Some(top) = self.activity_stack.iter_mut().find(|r| r.handle == recv) {
-                    top.finishing = true;
-                    self.log_framework(
-                        "Activity.finish() en la raíz: marcada finishing, sin salir del sistema"
-                            .into(),
-                    );
+                } else if let Some(pos) =
+                    self.activity_stack.iter().position(|r| r.handle == recv)
+                {
+                    if pos == 0 {
+                        // Root (Launcher) finish: home must not exit
+                        // the system; mark finishing only.
+                        self.activity_stack[pos].finishing = true;
+                        self.log_framework(
+                            "Activity.finish() en la raíz: marcada finishing, sin salir del sistema"
+                                .into(),
+                        );
+                    } else {
+                        // Trampoline activity finishing itself while
+                        // another activity is already on top (Music:
+                        // MusicBrowserActivity starts
+                        // ArtistAlbumBrowserActivity and finishes).
+                        // Real Android destroys it and removes it
+                        // from the stack; leaving the record behind
+                        // made back land on a dead activity with no
+                        // content view (M11 v17 error screen).
+                        let record = self.activity_stack.remove(pos);
+                        self.log_framework(format!(
+                            "ActivityManager: {} se cerró a sí misma bajo {}; fuera de la pila",
+                            record.descriptor,
+                            self.activity_stack
+                                .last()
+                                .map(|r| r.descriptor.as_str())
+                                .unwrap_or("(ninguna)")
+                        ));
+                        if let Some(resources) = record.resources {
+                            if let Some(runtime) =
+                                self.package_runtimes.get_mut(&record.package)
+                            {
+                                if runtime.resources.is_none() {
+                                    runtime.resources = Some(resources);
+                                }
+                            }
+                        }
+                        let _ = self.call_instance(
+                            record.handle,
+                            "onDestroy",
+                            "()V",
+                            &[record.handle],
+                        );
+                    }
                 } else {
                     self.log_framework("Activity.finish() llamado (sin pila registrada)".into());
                 }

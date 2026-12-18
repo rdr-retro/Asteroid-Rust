@@ -1790,7 +1790,27 @@ impl Vm {
         self.last_render_width = width as i32;
         self.services.last_render_height = height as i32;
         if self.content_view.is_none() {
-            return FrameState::NoContent;
+            // Dead foreground (trampoline that finished without
+            // setContentView, or a launch that left no view): pop
+            // it and restore the previous activity instead of
+            // leaving the host on a permanent error screen. Only
+            // the root may legitimately report NoContent.
+            while self.content_view.is_none() && self.activity_stack.len() > 1 {
+                let dead = self
+                    .activity_stack
+                    .last()
+                    .map(|r| r.descriptor.clone())
+                    .unwrap_or_default();
+                self.log_framework(format!(
+                    "render sin content view en {dead}: actividad muerta fuera, vuelta a la anterior"
+                ));
+                if self.finish_top_activity().is_err() {
+                    break;
+                }
+            }
+            if self.content_view.is_none() {
+                return FrameState::NoContent;
+            }
         }
         self.sync_view_visibility();
         let fingerprint = self.frame_fingerprint();
