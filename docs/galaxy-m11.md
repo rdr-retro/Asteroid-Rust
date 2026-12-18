@@ -139,21 +139,55 @@ comunidad para M115F, verificando hash y origen.
    - TWRP: Install > Install Image >
      `vbmeta-disabled-signed-m115f.img` > partición **vbmeta**, solo
      si TWRP la expone en la lista. Si no aparece, vía Odin.
-3. En TWRP: Install > `galaxy-m11-android2rust-twrp-v4.zip`
-   (el v4, no el v1, v2 ni v3). **Sin wipe**: el sistema vive en
+3. En TWRP: Install > `galaxy-m11-android2rust-twrp-v5.zip`
+   (el v5, no el v1-v4). **Sin wipe**: el sistema vive en
    /cache o en la SD externa, un wipe se lo cargaría.
-4. Reiniciar. Esperado: log breve y escritorio Froyo con barra
-   blanca, tacto funcionando.
+4. Reiniciar. Esperado: vibración corta, 3 s de patrón de
+   colores (rojo/verde/azul/blanco, borde amarillo) y luego
+   escritorio Froyo con barra blanca, tacto funcionando.
 5. Si se salta el vbmeta: el bootloader rechaza el boot
    parcheado y no arranca el sistema (error de verificación /
    vuelta a download o recovery). No se rompe nada: se flashea
    el vbmeta y se repite.
-6. Si no arranca o pantalla negra: TWRP > Install > Install
-   Image > `/sdcard/android2rust-backup-boot.img` en boot,
-   restaurar también el vbmeta original del backup, reiniciar,
-   y decir a Muse qué se vio. Vuelta completa: ROM oficial
-   por Odin (AP/BL/CP/CSC de su firmware) restaura boot y
-   vbmeta stock.
+6. Si no arranca o pantalla negra: entrar en TWRP (Vol+ +
+   Power) y leer el log: `/cache/android2rust/init.log` y
+   `/external_sd/android2rust-init.log` (File Manager de TWRP o
+   copiarlos a la SD). El log dice si el init corrió, si fb0
+   abrió, si el commit MDSS falló y si hubo panic. Para volver:
+   TWRP > Install > Install Image >
+   `/external_sd/android2rust-backup-boot.img` en boot,
+   restaurar también el vbmeta original del backup y reiniciar.
+   Vuelta completa: ROM oficial por Odin (AP/BL/CP/CSC)
+   restaura boot y vbmeta stock.
+
+## Pantalla negra con v4 (2026-12-18) y v5
+
+Raúl flasheó el v4 (vbmeta firmado ya aceptado, instalador
+completo) y al arrancar: pantalla negra, sin logo ni error.
+Causa probable: el init pintaba en la memoria del framebuffer
+MDSS pero nunca hacía commit de pantalla
+(`MSMFB_DISPLAY_COMMIT`): en panel command-mode eso no presenta
+nada. Agravantes: sin unblank/backlight por sysfs, log solo en
+`/android2rust/init.log` (inexistente si el sistema no se
+encontraba), sin espera a dispositivos, sin alimentar watchdog
+y sin pintar nada si `render_gui` devolvía None.
+
+El v5 (init recompilado, instalador v4 con mejoras) añade:
+commit MDSS + FBIOPAN tras cada frame, unblank y backlight a
+máximo por sysfs, patrón de colores 3 s antes del Launcher,
+log persistente con fsync en cache y SD externa desde el
+primer instante (montadas aunque no haya sistema), espera a
+cache/fb0 hasta 10 s, SELinux a permisivo si viene enforcing,
+vibración de señal de vida, watchdog alimentado, latido y
+página de diagnóstico si no hay content view. El instalador
+aparta el log anterior como `android2rust-init-v4.log`, borra
+`/init` antes de copiar (por si era symlink) y verifica el
+boot leyéndolo de vuelta. Zip v5 sha256
+`a8c6f01082b3b0dcc7f97e33227f8a9e4336273693ac5cd810590b723491a55e`,
+init sha256
+`2cbdc440ce3da9891a63e2001e9f84d203294b8bb2d9f2bb813288c7b66e85dc`.
+Sin probar en hardware: el patrón y el log separan fallo de
+display de fallo de arranque en el siguiente intento.
 
 ## Riesgos y qué falta
 

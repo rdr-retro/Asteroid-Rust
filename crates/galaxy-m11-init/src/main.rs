@@ -30,14 +30,108 @@ const HEIGHT: usize = 480;
 const SYSTEM_DIR: &str = "/android2rust";
 const DATA_DIR: &str = "/android2rust/data";
 
+/// Rutas de log persistente. El v4 solo escribía en
+/// /android2rust/init.log, que solo existe si el sistema se
+/// encontró y se hizo bind: si algo fallaba antes, no quedaba
+/// rastro y la pantalla negra no decía nada. Ahora se escribe en
+/// todos los sitios montados que puedan existir (cache y SD
+/// externa se montan aunque el sistema no esté), con fsync.
+const LOG_PATHS: [&str; 4] = [
+    "/cache/android2rust/init.log",
+    "/external_sd/android2rust-init.log",
+    "/android2rust/init.log",
+    "/sdcard/android2rust-init.log",
+];
+
 fn log(msg: &str) {
     let line = format!("[android2rust-init] {msg}\n");
     let _ = std::io::stdout().write_all(line.as_bytes());
     if let Ok(mut f) = OpenOptions::new().write(true).open("/dev/kmsg") {
         let _ = f.write_all(line.as_bytes());
     }
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open("/android2rust/init.log") {
-        let _ = f.write_all(line.as_bytes());
+    for path in LOG_PATHS {
+        if let Some(parent) = Path::new(path).parent() {
+            if !parent.exists() {
+                continue;
+            }
+        }
+        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
+            let _ = f.write_all(line.as_bytes());
+            let _ = f.sync_all();
+        }
+    }
+}
+
+fn write_sysfs(path: &str, value: &str) -> bool {
+    match std::fs::write(path, value) {
+        Ok(()) => true,
+        Err(e) => {
+            log(&format!("sysfs {path} = {value}: {e}"));
+            false
+        }
+    }
+}
+
+/// Enciende panel y backlight por sysfs. En el M11 el panel puede
+/// venir apagado del bootloader y FBIOBLANK solo no basta:
+/// hay que quitar el blank de fb0 y subir el brillo.
+fn wake_display() {
+    write_sysfs("/sys/class/graphics/fb0/blank", "0");
+    for base in ["/sys/class/backlight", "/sys/class/leds"] {
+        if let Ok(entries) = std::fs::read_dir(base) {
+            for e in entries.flatten() {
+                let dir = e.path();
+                let name = e.file_name().to_string_lossy().to_string();
+                if base.ends_with("leds") && !name.contains("backlight") && !name.contains("lcd") {
+                    continue;
+                }
+                let max = std::fs::read_to_string(dir.join("max_brightness"))
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u32>().ok())
+                    .unwrap_or(255);
+                if dir.join("brightness").exists() {
+                    log(&format!("backlight {name}: brillo -> {max}"));
+                    write_sysfs(&dir.join("brightness").to_string_lossy(), &max.to_string());
+                }
+                if dir.join("bl_power").exists() {
+                    write_sysfs(&dir.join("bl_power").to_string_lossy(), "0");
+                }
+            }
+        }
+    }
+}
+
+/// Vibra un poco como señal de vida del init: si vibra pero la
+/// pantalla sigue negra, el init corre y el problema es display.
+fn vibrate(ms: u32) {
+    for path in [
+        "/sys/class/timed_output/vibrator/enable",
+        "/sys/class/leds/vibrator/activate",
+    ] {
+        if Path::new(path).exists() {
+            write_sysfs(path, &ms.to_string());
+            return;
+        }
+    }
+}
+
+/// Watchdog: si nadie lo alimenta, el SoC reinicia en bucle y
+/// parece pantalla negra eterna. Se abre y se alimenta en los
+/// bucles; escribir cualquier byte (menos 'V') lo reinicia.
+fn open_watchdog() -> Option<File> {
+    for path in ["/dev/watchdog", "/dev/watchdog0"] {
+        if let Ok(f) = OpenOptions::new().write(true).open(path) {
+            log(&format!("watchdog abierto en {path}, se alimenta en el bucle"));
+            return Some(f);
+        }
+    }
+    log("sin /dev/watchdog accesible");
+    None
+}
+
+fn pet_watchdog(wd: &mut Option<File>) {
+    if let Some(f) = wd {
+        let _ = f.write_all(b"\0");
     }
 }
 
@@ -102,6 +196,23 @@ fn mknod(path: &str, mode: u32, major: u64, minor: u64) {
 fn early_mounts() {
     mount("proc", "/proc", "proc");
     mount("sysfs", "/sys", "sysfs");
+    // Diagnóstico temprano: cmdline del kernel y SELinux. Si
+    // SELinux viene enforcing con la política stock, puede negar
+    // abrir fb0/evdev/montar cache a un init sin dominio propio:
+    // se intenta poner permisivo (móvil de trasteo, sin datos).
+    if let Ok(cmdline) = std::fs::read_to_string("/proc/cmdline") {
+        log(&format!("cmdline: {}", cmdline.trim()));
+    }
+    mount("selinuxfs", "/sys/fs/selinux", "selinuxfs");
+    if let Ok(enforce) = std::fs::read_to_string("/sys/fs/selinux/enforce") {
+        log(&format!("selinux enforce={}", enforce.trim()));
+        if enforce.trim() == "1" {
+            write_sysfs("/sys/fs/selinux/enforce", "0");
+            if let Ok(now) = std::fs::read_to_string("/sys/fs/selinux/enforce") {
+                log(&format!("selinux enforce ahora={}", now.trim()));
+            }
+        }
+    }
     mount("devtmpfs", "/dev", "devtmpfs");
     mount("devpts", "/dev/pts", "devpts");
     mount("tmpfs", "/tmp", "tmpfs");
@@ -119,6 +230,30 @@ fn early_mounts() {
     // Ojo: acabamos de montar devtmpfs encima de /dev, y los enlaces
     // /dev/block/by-name/* los crea el init de Android, no el kernel:
     // no existen aquí. Las particiones se buscan en sysfs.
+    // Esperar a que el kernel enumere bloques (eMMC/SD tardan):
+    // sin espera, cache puede no existir aún y el sistema no se
+    // encuentra. Hasta 10 s, mirando PARTNAME=cache en sysfs.
+    for attempt in 0..50 {
+        let mut seen = false;
+        if let Ok(entries) = std::fs::read_dir("/sys/class/block") {
+            for e in entries.flatten() {
+                let uevent = std::fs::read_to_string(e.path().join("uevent")).unwrap_or_default();
+                if uevent.lines().any(|l| l.trim() == "PARTNAME=cache") {
+                    seen = true;
+                }
+            }
+        }
+        if seen {
+            if attempt > 0 {
+                log(&format!("partición cache apareció tras {} ms", attempt * 200));
+            }
+            break;
+        }
+        if attempt == 49 {
+            log("partición cache no apareció en sysfs tras 10 s");
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
     let mut cache_devs: Vec<String> = vec![
         "/dev/block/by-name/cache".into(),
         "/dev/block/bootdevice/by-name/cache".into(),
@@ -168,7 +303,33 @@ fn early_mounts() {
                 log(&format!("bind {src} -> /android2rust falló (errno {})", unsafe { *libc::__errno_location() }));
             }
         }
-        None => log("sistema no encontrado ni en cache ni en SD externa: ¿zip v3 instalado?"),
+        None => {
+            log("sistema no encontrado ni en cache ni en SD externa: ¿zip v5 instalado?");
+            // Aunque no haya sistema, montar cache/SD solo para
+            // que el log persistente quede en algún sitio legible
+            // desde TWRP.
+            for dev in &cache_devs {
+                if Path::new(dev).exists() {
+                    for fstype in ["ext4", "f2fs"] {
+                        if mount(dev, "/cache", fstype) {
+                            break;
+                        }
+                    }
+                    break;
+                }
+            }
+            for dev in &sd_devs {
+                if Path::new(dev).exists() {
+                    for fstype in ["vfat", "exfat", "ext4", "f2fs"] {
+                        if mount(dev, "/external_sd", fstype) {
+                            break;
+                        }
+                    }
+                    break;
+                }
+            }
+            log("log persistente en /cache/android2rust/init.log y /external_sd/android2rust-init.log");
+        }
     }
     let _ = std::fs::create_dir_all(DATA_DIR);
     let _ = std::fs::create_dir_all("/android2rust/storage");
@@ -241,8 +402,23 @@ struct FbFixScreeninfo {
 const FBIOGET_VSCREENINFO: i32 = 0x4600;
 const FBIOPUT_VSCREENINFO: i32 = 0x4601;
 const FBIOGET_FSCREENINFO: i32 = 0x4602;
+const FBIOPAN_DISPLAY: i32 = 0x4606;
 const FBIOBLANK: i32 = 0x4611;
 const FB_ACTIVATE_NOW: u32 = 0;
+const FB_ACTIVATE_FORCE: u32 = 128;
+// MDSS (Qualcomm): escribir en la memoria del fb NO presenta el
+// frame en paneles command-mode; hace falta commit explícito.
+// Sin esto el v4 pintaba en RAM y la pantalla seguía negra.
+// _IOW('m', 0x0e, struct msmfb_display_commit { u32 flags;
+// struct fb_var_screeninfo var; }) — linux/msm_mdp.h.
+const MSMFB_DISPLAY_COMMIT: i32 = 0x40a4_6d0e;
+const MSMFB_COMMIT_PRESENT: u32 = 0x0000_0001;
+
+#[repr(C)]
+struct MsmfbDisplayCommit {
+    flags: u32,
+    var: FbVarScreeninfo,
+}
 
 struct Framebuffer {
     file: File,
@@ -255,21 +431,78 @@ struct Framebuffer {
     red_off: u32,
     green_off: u32,
     blue_off: u32,
+    transp_off: u32,
+    transp_len: u32,
+    var: FbVarScreeninfo,
+    commit_ok: bool,
 }
 
 impl Framebuffer {
     fn open() -> Result<Framebuffer, String> {
+        // Esperar a fb0: el driver MDSS puede tardar en registrarlo.
         let mut last_err = String::new();
-        for path in ["/dev/graphics/fb0", "/dev/fb0"] {
-            match Self::open_path(path) {
-                Ok(fb) => {
-                    log(&format!("framebuffer {path}: {}x{} {}bpp stride {}", fb.width, fb.height, fb.bpp * 8, fb.stride));
-                    return Ok(fb);
+        for attempt in 0..50 {
+            for path in ["/dev/graphics/fb0", "/dev/fb0"] {
+                match Self::open_path(path) {
+                    Ok(fb) => {
+                        log(&format!(
+                            "framebuffer {path}: {}x{} virtual {}x{} {}bpp stride {} smem {} offsets r{} g{} b{} a{}/{}",
+                            fb.width, fb.height, fb.var.xres_virtual, fb.var.yres_virtual,
+                            fb.bpp * 8, fb.stride, fb.len,
+                            fb.red_off, fb.green_off, fb.blue_off, fb.transp_off, fb.transp_len
+                        ));
+                        return Ok(fb);
+                    }
+                    Err(e) => last_err = format!("{path}: {e}"),
                 }
-                Err(e) => last_err = format!("{path}: {e}"),
             }
+            if attempt == 0 {
+                log(&format!("fb0 aún no abre ({last_err}), esperando hasta 10 s"));
+            }
+            std::thread::sleep(Duration::from_millis(200));
         }
         Err(format!("sin framebuffer fbdev ({last_err}). Si el kernel solo expone DRM/KMS (/dev/dri/card0), falta el backend DRM."))
+    }
+
+    /// Presenta el frame: pan + commit MDSS. Sin commit, en
+    /// panel command-mode no se ve nada aunque la RAM esté pintada.
+    fn commit(&mut self) {
+        let fd = self.file.as_raw_fd();
+        unsafe {
+            libc::ioctl(fd, FBIOPAN_DISPLAY as _, &self.var);
+            let commit = MsmfbDisplayCommit {
+                flags: MSMFB_COMMIT_PRESENT,
+                var: self.var,
+            };
+            let rc = libc::ioctl(fd, MSMFB_DISPLAY_COMMIT as _, &commit);
+            if rc != 0 && self.commit_ok {
+                self.commit_ok = false;
+                log(&format!(
+                    "MSMFB_DISPLAY_COMMIT falló (errno {}): puede que este kernel presente solo con pan/deferred-io",
+                    *libc::__errno_location()
+                ));
+            } else if rc == 0 && !self.commit_ok {
+                self.commit_ok = true;
+                log("MSMFB_DISPLAY_COMMIT ok");
+            }
+        }
+    }
+
+    /// Patrón de prueba a pantalla completa ANTES del Launcher:
+    /// si se ven los colores, fb+panel+backlight funcionan y el
+    /// fallo está en el arranque de apps; si no, es display.
+    fn test_pattern(&mut self) {
+        let colors = [0xffff_0000u32, 0xff00_ff00, 0xff00_00ff, 0xffff_ffff];
+        for y in 0..self.height {
+            for x in 0..self.width {
+                let q = (if x >= self.width / 2 { 1 } else { 0 })
+                    + (if y >= self.height / 2 { 2 } else { 0 });
+                let border = x < 8 || y < 8 || x >= self.width - 8 || y >= self.height - 8;
+                self.put_pixel(x, y, if border { 0xffff_ff00 } else { colors[q] });
+            }
+        }
+        self.commit();
+        log("patrón de prueba pintado (rojo/verde/azul/blanco, borde amarillo)");
     }
 
     fn open_path(path: &str) -> Result<Framebuffer, String> {
@@ -284,12 +517,16 @@ impl Framebuffer {
             if libc::ioctl(fd, FBIOGET_FSCREENINFO as _, &mut fix) != 0 {
                 return Err("FBIOGET_FSCREENINFO falló".into());
             }
-            // Despertar pantalla y fijar offset 0.
+            // Despertar pantalla y fijar offset 0. FORCE para que
+            // MDSS reaplique el modo aunque no cambie nada.
             libc::ioctl(fd, FBIOBLANK as _, 0usize);
             var.xoffset = 0;
             var.yoffset = 0;
-            var.activate = FB_ACTIVATE_NOW;
-            libc::ioctl(fd, FBIOPUT_VSCREENINFO as _, &mut var);
+            var.activate = FB_ACTIVATE_NOW | FB_ACTIVATE_FORCE;
+            if libc::ioctl(fd, FBIOPUT_VSCREENINFO as _, &mut var) != 0 {
+                log(&format!("FBIOPUT_VSCREENINFO falló (errno {})", *libc::__errno_location()));
+            }
+            libc::ioctl(fd, FBIOBLANK as _, 0usize);
         }
         let len = fix.smem_len as usize;
         let ptr = unsafe {
@@ -309,6 +546,10 @@ impl Framebuffer {
             red_off: var.red.offset,
             green_off: var.green.offset,
             blue_off: var.blue.offset,
+            transp_off: var.transp.offset,
+            transp_len: var.transp.length,
+            var,
+            commit_ok: true,
         })
     }
 
@@ -333,6 +574,7 @@ impl Framebuffer {
                 self.put_pixel(x, y, argb);
             }
         }
+        self.commit();
         (ox as f32, oy as f32, scale)
     }
 
@@ -347,7 +589,15 @@ impl Framebuffer {
         unsafe {
             let p = self.ptr.add(off);
             if self.bpp == 4 {
-                let v = (r << self.red_off) | (g << self.green_off) | (b << self.blue_off) | 0xff00_0000;
+                // Alpha según el bitfield real (en MDSS suele ser
+                // offset 24 len 8; si len=0, sin alpha). El v4
+                // forzaba 0xff000000 siempre.
+                let alpha = if self.transp_len > 0 {
+                    ((0xffu32 >> (8 - self.transp_len.min(8))) << self.transp_off) as u32
+                } else {
+                    0
+                };
+                let v = (r << self.red_off) | (g << self.green_off) | (b << self.blue_off) | alpha;
                 (p as *mut u32).write_volatile(v);
             } else if self.bpp == 2 {
                 let v = (((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)) as u16;
@@ -673,17 +923,31 @@ fn reap_zombies() {
 
 fn run() {
     early_mounts();
-    log("android2-rust init para Galaxy M11 SM-M115F");
+    log("android2-rust init v5 para Galaxy M11 SM-M115F");
+    vibrate(200);
+    let mut watchdog = open_watchdog();
+    wake_display();
     let mut fb = match Framebuffer::open() {
         Ok(fb) => fb,
         Err(e) => {
             log(&format!("ERROR framebuffer: {e}"));
             loop {
+                pet_watchdog(&mut watchdog);
+                wake_display();
                 reap_zombies();
                 std::thread::sleep(Duration::from_secs(5));
             }
         }
     };
+    wake_display();
+    // Patrón de prueba 3 s antes de cargar apps: separa fallo de
+    // display (ni colores) de fallo de arranque (colores sí).
+    fb.test_pattern();
+    for _ in 0..3 {
+        pet_watchdog(&mut watchdog);
+        std::thread::sleep(Duration::from_secs(1));
+        fb.commit();
+    }
     let mut touch = Touch::open();
     let mut vm = match boot() {
         Ok(vm) => vm,
@@ -692,6 +956,7 @@ fn run() {
             let px = error_framebuffer(&e);
             loop {
                 fb.blit(&px);
+                pet_watchdog(&mut watchdog);
                 reap_zombies();
                 std::thread::sleep(Duration::from_secs(1));
             }
@@ -699,8 +964,11 @@ fn run() {
     };
     let mut press: Option<(f32, f32)> = None;
     let mut view_rect = (0.0f32, 0.0f32, 1.0f32);
+    let mut frames: u64 = 0;
+    let mut none_frames: u64 = 0;
     loop {
         reap_zombies();
+        pet_watchdog(&mut watchdog);
         for (kind, x, y) in touch.poll(fb.width, fb.height) {
             let (ox, oy, scale) = view_rect;
             let sx = (x - ox) / scale;
@@ -728,14 +996,38 @@ fn run() {
                 _ => {}
             }
         }
-        if let Some(frame) = vm.render_gui(WIDTH, HEIGHT) {
-            view_rect = fb.blit(&frame.pixels);
+        match vm.render_gui(WIDTH, HEIGHT) {
+            Some(frame) => {
+                view_rect = fb.blit(&frame.pixels);
+                frames += 1;
+                if frames == 1 {
+                    log("primer frame del Launcher presentado en pantalla");
+                }
+            }
+            None => {
+                // Sin content view el v4 no pintaba nada: negro
+                // eterno sin pista. Ahora página de diagnóstico.
+                none_frames += 1;
+                if none_frames == 1 || none_frames % 300 == 0 {
+                    log(&format!("render_gui sin content view ({none_frames} veces): pintando diagnóstico"));
+                    let px = error_framebuffer(
+                        "Launcher arrancó pero no hay content view (setContentView no llegó). Log en cache/android2rust/init.log",
+                    );
+                    fb.blit(&px);
+                }
+            }
+        }
+        if frames > 0 && frames % 900 == 0 {
+            log(&format!("latido: {frames} frames presentados"));
         }
         std::thread::sleep(Duration::from_millis(33));
     }
 }
 
 fn main() {
+    std::panic::set_hook(Box::new(|info| {
+        log(&format!("PANIC hook: {info}"));
+    }));
     // Pila grande: el intérprete Dalvik recursa por llamada Java.
     let child = std::thread::Builder::new()
         .name("android2-system".into())

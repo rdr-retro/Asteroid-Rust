@@ -19,7 +19,7 @@ ZIP=$3
 ui() { echo "ui_print $1" > /proc/self/fd/$OUTFD; echo "ui_print" > /proc/self/fd/$OUTFD; }
 fail() { ui "ERROR: $1"; exit 1; }
 
-ui "android2-rust para Galaxy M11 SM-M115F (v4, SIN wipe)"
+ui "android2-rust para Galaxy M11 SM-M115F (v5, SIN wipe)"
 BOOT=/dev/block/by-name/boot
 [ -e "$BOOT" ] || BOOT=/dev/block/bootdevice/by-name/boot
 [ -e "$BOOT" ] || fail "no encuentro la partición boot"
@@ -84,6 +84,9 @@ if [ -z "$SYSROOT" ]; then
   SYSROOT=$BACKUP_DIR/android2rust
 fi
 ui "Instalando sistema en $SYSROOT"
+# Apartar el log del intento anterior antes de borrar: es la
+# pista de por qué el v4 dio pantalla negra.
+[ -e "$SYSROOT/init.log" ] && cp "$SYSROOT/init.log" "$BACKUP_DIR/android2rust-init-v4.log" && ui "log anterior guardado en $BACKUP_DIR/android2rust-init-v4.log"
 rm -rf "$SYSROOT"
 mkdir -p "$SYSROOT" || fail "no pude crear $SYSROOT"
 cp -r /tmp/a2r/system/* "$SYSROOT"/ || fail "copia del sistema falló"
@@ -114,8 +117,12 @@ mkdir -p /tmp/a2r/rd && cd /tmp/a2r/rd
 gzip -dc /tmp/a2r/ramdisk.gz | cpio -idm 2>/dev/null || fail "ramdisk no es cpio.gz, aborto sin escribir boot"
 [ -e init ] || fail "ramdisk sin /init, aborto sin escribir boot"
 cp init init.stock 2>/dev/null
+# rm antes de cp: si /init era symlink, cp seguiría el enlace y
+# sobrescribiría el destino dejando el symlink (init no correría).
+rm -f init
 cp "$SYSROOT/android2rust-init" init
 chmod 755 init
+echo v5 > android2rust-version
 find . | cpio -o -H newc 2>/dev/null | gzip -9 > /tmp/a2r/ramdisk-new.gz
 NEW_SIZE=$(stat -c %s /tmp/a2r/ramdisk-new.gz)
 ui "ramdisk nuevo=$NEW_SIZE original=$RAMDISK_SIZE"
@@ -134,6 +141,14 @@ NEW_BOOT_SIZE=$(stat -c %s /tmp/a2r/boot-new.img)
 ui "Escribiendo boot parcheado"
 dd if=/tmp/a2r/boot-new.img of=$BOOT bs=4096 || fail "escritura boot falló: restaura $BACKUP"
 sync
-ui "Hecho. Reinicia: debería pintar el Launcher Froyo."
+# Verificar leyendo de vuelta: lo escrito tiene que ser lo generado.
+dd if=$BOOT of=/tmp/a2r/boot-check.img bs=4096 count=$(( (NEW_BOOT_SIZE + 4095) / 4096 )) 2>/dev/null
+if cmp -n "$NEW_BOOT_SIZE" /tmp/a2r/boot-new.img /tmp/a2r/boot-check.img; then
+  ui "boot verificado tras escribir ($NEW_BOOT_SIZE bytes)"
+else
+  fail "el boot leído no coincide con el generado: restaura $BACKUP"
+fi
+ui "Hecho v5. Reinicia: 3 s de colores de prueba y luego Froyo."
+ui "Log en /cache/android2rust/init.log y $BACKUP_DIR/android2rust-init.log"
 ui "Si no arranca: TWRP > Install Image > $BACKUP en boot."
 exit 0
