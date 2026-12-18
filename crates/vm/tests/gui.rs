@@ -325,3 +325,30 @@ fn view_animator_shows_only_displayed_child() {
     assert_eq!(anim.children[0].bounds.2, 0);
     assert_eq!(anim.children[1].bounds.2, 320);
 }
+
+#[test]
+fn froyo_status_icons_follow_declared_state() {
+    use android2_vm::gui::{render_system_with_state, StatusBarState};
+    let mut root = search_screen();
+    let full = render_system_with_state(
+        &mut root, 320, 480, "", None, true, &[], false,
+        &StatusBarState::default(),
+    );
+    let low = render_system_with_state(
+        &mut root, 320, 480, "", None, true, &[], false,
+        &StatusBarState { battery_percent: 20, charging: false, signal_level: 1, wifi_level: Some(1) },
+    );
+    // Icon strip (wifi+signal+battery, right of centre) changes
+    // with the declared levels: original Froyo PNGs, not drawing.
+    let strip = |fb: &android2_vm::gui::Framebuffer| {
+        (0..25).flat_map(|y| (180..280).map(move |x| fb.pixels[y * 320 + x])).collect::<Vec<_>>()
+    };
+    assert_ne!(strip(&full), strip(&low));
+    // Battery 75% maps to Froyo stat_sys_battery_60: green fill
+    // pixels exist in the bar.
+    let green = strip(&full).iter().filter(|px| {
+        let (r, g, b) = ((**px >> 16) & 0xff, (**px >> 8) & 0xff, **px & 0xff);
+        g > 0x90 && r < 0xa0 && b < 0x60
+    }).count();
+    assert!(green > 20, "sin verde de bateria Froyo: {green}");
+}

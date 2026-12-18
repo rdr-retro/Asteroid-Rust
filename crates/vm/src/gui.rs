@@ -95,6 +95,27 @@ pub struct NotificationItem {
     pub ongoing: bool,
 }
 
+/// Declared radio/battery state the status bar icons reflect. No
+/// radio or battery hardware sits behind the port yet, so these are
+/// declared values (default: battery 75%, full signal, full wifi,
+/// as before); changing them changes the original Froyo icon shown.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StatusBarState {
+    pub battery_percent: u8,
+    pub charging: bool,
+    /// GSM signal level 0..=4 (stat_sys_signal_N).
+    pub signal_level: u8,
+    /// Wifi level 0..=4, None hides the wifi icon like Froyo did
+    /// when wifi was off.
+    pub wifi_level: Option<u8>,
+}
+
+impl Default for StatusBarState {
+    fn default() -> Self {
+        StatusBarState { battery_percent: 75, charging: false, signal_level: 4, wifi_level: Some(4) }
+    }
+}
+
 /// One button/item row of a drawn AlertDialog (own Android 2 style
 /// drawing; labels come from the app's Builder calls).
 #[derive(Debug, Clone, PartialEq)]
@@ -1814,15 +1835,68 @@ fn draw_notification_icon(fb: &mut Framebuffer, x: i32, y: i32, size: i32, label
     );
 }
 
-/// Classic white Android 2 status bar (Froyo/Eclair style, as Raúl
-/// asked: "la blanca clásica"; Gingerbread 2.3 turned it black, so
-/// this is a deliberate Froyo-style choice, own drawing, no copied
-/// artwork). Light grey-white gradient, dark glyphs/text, green
-/// battery. Signal/wifi/battery are fixed values declared by the
-/// port (no radio/battery hardware behind them yet); the clock is
-/// the host clock in UTC. Notification icons sit on the left with
-/// the latest ticker text, like the original ticker.
-fn draw_status_bar(fb: &mut Framebuffer, width: i32, notifications: &[NotificationItem]) {
+/// Original Android 2.2 (Froyo) status icons, unmodified PNGs from
+/// AOSP frameworks/base core/res drawable-mdpi at android-2.2_r1
+/// (see crates/vm/assets/statusbar/NOTICE). 25x25 mdpi, the era
+/// size for the 25px bar. Froyo has no "_fully" variants and its
+/// battery levels are only 0/10/20/40/60/80/100.
+fn status_icon(name: &str) -> Option<GuiImage> {
+    let bytes: &[u8] = match name {
+        "stat_sys_battery_0" => include_bytes!("../assets/statusbar/stat_sys_battery_0.png"),
+        "stat_sys_battery_10" => include_bytes!("../assets/statusbar/stat_sys_battery_10.png"),
+        "stat_sys_battery_20" => include_bytes!("../assets/statusbar/stat_sys_battery_20.png"),
+        "stat_sys_battery_40" => include_bytes!("../assets/statusbar/stat_sys_battery_40.png"),
+        "stat_sys_battery_60" => include_bytes!("../assets/statusbar/stat_sys_battery_60.png"),
+        "stat_sys_battery_80" => include_bytes!("../assets/statusbar/stat_sys_battery_80.png"),
+        "stat_sys_battery_100" => include_bytes!("../assets/statusbar/stat_sys_battery_100.png"),
+        "stat_sys_battery_charge_anim0" => include_bytes!("../assets/statusbar/stat_sys_battery_charge_anim0.png"),
+        "stat_sys_battery_charge_anim1" => include_bytes!("../assets/statusbar/stat_sys_battery_charge_anim1.png"),
+        "stat_sys_battery_charge_anim2" => include_bytes!("../assets/statusbar/stat_sys_battery_charge_anim2.png"),
+        "stat_sys_battery_charge_anim3" => include_bytes!("../assets/statusbar/stat_sys_battery_charge_anim3.png"),
+        "stat_sys_battery_charge_anim4" => include_bytes!("../assets/statusbar/stat_sys_battery_charge_anim4.png"),
+        "stat_sys_battery_charge_anim5" => include_bytes!("../assets/statusbar/stat_sys_battery_charge_anim5.png"),
+        "stat_sys_battery_unknown" => include_bytes!("../assets/statusbar/stat_sys_battery_unknown.png"),
+        "stat_sys_signal_0" => include_bytes!("../assets/statusbar/stat_sys_signal_0.png"),
+        "stat_sys_signal_1" => include_bytes!("../assets/statusbar/stat_sys_signal_1.png"),
+        "stat_sys_signal_2" => include_bytes!("../assets/statusbar/stat_sys_signal_2.png"),
+        "stat_sys_signal_3" => include_bytes!("../assets/statusbar/stat_sys_signal_3.png"),
+        "stat_sys_signal_4" => include_bytes!("../assets/statusbar/stat_sys_signal_4.png"),
+        "stat_sys_wifi_signal_0" => include_bytes!("../assets/statusbar/stat_sys_wifi_signal_0.png"),
+        "stat_sys_wifi_signal_1" => include_bytes!("../assets/statusbar/stat_sys_wifi_signal_1.png"),
+        "stat_sys_wifi_signal_2" => include_bytes!("../assets/statusbar/stat_sys_wifi_signal_2.png"),
+        "stat_sys_wifi_signal_3" => include_bytes!("../assets/statusbar/stat_sys_wifi_signal_3.png"),
+        "stat_sys_wifi_signal_4" => include_bytes!("../assets/statusbar/stat_sys_wifi_signal_4.png"),
+        _ => return None,
+    };
+    crate::png::decode_png(bytes).ok().map(|img| GuiImage {
+        width: img.width,
+        height: img.height,
+        pixels: img.pixels,
+        nine_patch: false,
+    })
+}
+
+/// Froyo battery icon for a percent: the closest bundled level at
+/// or below it (75% -> stat_sys_battery_60), charge animation frame
+/// while charging.
+fn battery_icon_name(state: &StatusBarState, charge_frame: usize) -> String {
+    if state.charging {
+        return format!("stat_sys_battery_charge_anim{}", charge_frame % 6);
+    }
+    let level = [100u8, 80, 60, 40, 20, 10, 0]
+        .into_iter()
+        .find(|l| state.battery_percent >= *l)
+        .unwrap_or(0);
+    format!("stat_sys_battery_{level}")
+}
+
+/// Classic white Android 2.2 (Froyo) status bar: light grey-white
+/// gradient, dark clock text, and the original Froyo battery /
+/// signal / wifi PNGs on the right. Signal/wifi/battery levels are
+/// declared state (no radio/battery hardware behind them yet); the
+/// clock is the host clock in UTC. Notification icons sit on the
+/// left with the latest ticker text, like the original ticker.
+fn draw_status_bar(fb: &mut Framebuffer, width: i32, notifications: &[NotificationItem], state: &StatusBarState) {
     // White/grey vertical gradient.
     for y in 0..STATUS_BAR_H {
         let v = 0xf8 - (y as u32 * 0x38 / STATUS_BAR_H as u32);
@@ -1836,38 +1910,38 @@ fn draw_status_bar(fb: &mut Framebuffer, width: i32, notifications: &[Notificati
         draw_notification_icon(fb, x, 3, 19, &n.app_label);
         x += 23;
     }
-    // Ticker text of the newest notification, after its icons.
-    if let Some(last) = notifications.iter().rev().find(|n| !n.ticker.is_empty()) {
-        if !last.ticker.is_empty() {
-            let max_w = width - x - 142;
-            if max_w > 30 {
-                let ticker = truncate_text(&last.ticker, max_w, 13.0, false);
-                draw_text(fb, (x, 0, max_w, STATUS_BAR_H), x + 2, 4, &ticker, 13.0, false, dark);
-            }
-        }
-    }
-    // Right side: wifi arcs, signal bars, battery, clock.
+    // Right side, original order: wifi, signal, battery, clock.
     let (clock, _) = host_clock();
     let tw = measure_text(&clock, 14.0, true);
     let clock_x = width - tw - 8;
+    let charge_frame = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as usize)
+        .unwrap_or(0);
+    let mut names: Vec<String> = Vec::new();
+    if let Some(w) = state.wifi_level {
+        names.push(format!("stat_sys_wifi_signal_{}", w.min(4)));
+    }
+    names.push(format!("stat_sys_signal_{}", state.signal_level.min(4)));
+    names.push(battery_icon_name(state, charge_frame));
+    let icons_w = names.len() as i32 * 25;
+    let mut ix = clock_x - icons_w - 2;
+    let icons_left = ix;
+    for name in &names {
+        if let Some(icon) = status_icon(name) {
+            icon.blit(fb, (0, 0, width, STATUS_BAR_H), ix, 0, 25, 25);
+        }
+        ix += 25;
+    }
     draw_text(fb, (0, 0, width, STATUS_BAR_H), clock_x, 4, &clock, 14.0, true, dark);
-    // Battery: outline + green fill at the port's fixed 75%.
-    let bx = clock_x - 28;
-    border(fb, bx, 7, 20, 11, dark);
-    fb.fill_rect(bx + 20, 10, 2, 5, dark);
-    fb.fill_rect(bx + 2, 9, 12, 7, 0xff66_9933);
-    // Signal bars (fixed full signal, declared).
-    let sx = bx - 26;
-    for i in 0..4 {
-        let bh = 4 + i * 3;
-        fb.fill_rect(sx + i * 5, 20 - bh, 3, bh, dark);
+    // Ticker text of the newest notification, after its icons.
+    if let Some(last) = notifications.iter().rev().find(|n| !n.ticker.is_empty()) {
+        let max_w = icons_left - x - 4;
+        if max_w > 30 {
+            let ticker = truncate_text(&last.ticker, max_w, 13.0, false);
+            draw_text(fb, (x, 0, max_w, STATUS_BAR_H), x + 2, 4, &ticker, 13.0, false, dark);
+        }
     }
-    // Wifi fan (fixed, declared): three arcs as stacked bars.
-    let wx = sx - 24;
-    for (i, w) in [16, 11, 6].iter().enumerate() {
-        fb.fill_rect(wx + (16 - w) / 2, 6 + i as i32 * 4, *w, 2, dark);
-    }
-    fb.fill_rect(wx + 7, 18, 3, 3, dark);
 }
 
 /// Notification shade (cortina) in classic Android 2 style: date
@@ -1993,6 +2067,21 @@ pub fn render_system(
     notifications: &[NotificationItem],
     shade_open: bool,
 ) -> Framebuffer {
+    render_system_with_state(root, width, height, title, toast, status_bar, notifications, shade_open, &StatusBarState::default())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_system_with_state(
+    root: &mut ViewNode,
+    width: usize,
+    height: usize,
+    title: &str,
+    toast: Option<&str>,
+    status_bar: bool,
+    notifications: &[NotificationItem],
+    shade_open: bool,
+    state: &StatusBarState,
+) -> Framebuffer {
     let mut fb = Framebuffer::new(width, height, COLOR_WINDOW_BG);
     let status_h = if status_bar { STATUS_BAR_H } else { 0 };
     let title_h = if title.is_empty() { 0 } else { 25 };
@@ -2038,7 +2127,7 @@ pub fn render_system(
         }
     }
     if status_bar {
-        draw_status_bar(&mut fb, width as i32, notifications);
+        draw_status_bar(&mut fb, width as i32, notifications, state);
         if shade_open {
             draw_shade(&mut fb, width as i32, height as i32, notifications);
         }

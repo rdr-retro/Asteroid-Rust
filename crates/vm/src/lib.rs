@@ -447,6 +447,9 @@ pub struct Vm {
     /// Window title set by the Activity / host.
     window_title: String,
     status_bar: bool,
+    /// Declared battery/signal/wifi levels for the original Froyo
+    /// status icons (no radio/battery hardware behind them yet).
+    status_state: gui::StatusBarState,
     /// Notifications posted by apps (NotificationManager), in
     /// posting order; drawn in the classic white status bar/shade.
     notifications: Vec<PostedNotification>,
@@ -556,6 +559,7 @@ impl Vm {
             content_view: None,
             window_title: String::new(),
             status_bar: false,
+            status_state: gui::StatusBarState::default(),
             notifications: Vec::new(),
             shade_open: false,
             active_dialog: None,
@@ -1240,6 +1244,16 @@ impl Vm {
         self.status_bar = on;
     }
 
+    /// Declared battery/signal/wifi state shown by the original
+    /// Froyo status icons; changing it changes the icon drawn.
+    pub fn set_status_bar_state(&mut self, state: gui::StatusBarState) {
+        self.status_state = state;
+    }
+
+    pub fn status_bar_state(&self) -> gui::StatusBarState {
+        self.status_state
+    }
+
     pub fn window_title(&self) -> &str {
         &self.window_title
     }
@@ -1262,6 +1276,7 @@ impl Vm {
             self.notifications.iter().map(|n| n.item.clone()).collect();
         let shade = self.shade_open;
         let status_bar = self.status_bar;
+        let status_state = self.status_state;
         self.last_render_width = width as i32;
         self.services.last_render_height = height as i32;
         let dialog_item = self.active_dialog.as_ref().map(|d| d.item.clone());
@@ -1272,7 +1287,7 @@ impl Vm {
         }
         let mut fb = {
             let root = self.content_view.as_mut()?;
-            gui::render_system(
+            gui::render_system_with_state(
                 root,
                 width,
                 height,
@@ -1281,13 +1296,14 @@ impl Vm {
                 status_bar,
                 &items,
                 shade,
-            )
+                &status_state,
+                )
         };
         // Custom parents lay out children in onLayout; that can
         // move/hide views, so render again after dispatching.
         if self.dispatch_custom_layout() {
             let root = self.content_view.as_mut()?;
-            fb = gui::render_system(
+            fb = gui::render_system_with_state(
                 root,
                 width,
                 height,
@@ -1296,14 +1312,15 @@ impl Vm {
                 status_bar,
                 &items,
                 shade,
-            );
+                &status_state,
+                );
         }
         self.dispatch_tree_observers();
         // Custom views draw themselves / advance scroll state in
         // onDraw; if that changed the tree, render it once more.
         if self.dispatch_custom_on_draw(&mut fb) {
             let root = self.content_view.as_mut()?;
-            fb = gui::render_system(
+            fb = gui::render_system_with_state(
                 root,
                 width,
                 height,
@@ -1312,7 +1329,8 @@ impl Vm {
                 status_bar,
                 &items,
                 shade,
-            );
+                &status_state,
+                );
             self.dispatch_custom_on_draw(&mut fb);
         }
         gui::draw_overlays(&mut fb, dialog_item.as_ref(), menu_panel.as_ref(), keyboard);

@@ -715,3 +715,28 @@ Hecho:
 - Tests: `cargo test --workspace --no-fail-fast` 226/227 pasan, 144
   ignorados (AOSP); el único fallo es `executor_restart_service` de
   init, flaky en paralelo (en serie init 26/26).
+
+## 2026-12-18 — Iconos originales Froyo en la barra de notificaciones
+
+- La barra blanca clásica ya no dibuja batería/señal/wifi a mano:
+  usa los PNG originales de Android 2.2 (Froyo) `stat_sys_battery_*`,
+  `stat_sys_signal_0..4` y `stat_sys_wifi_signal_0..4` (mdpi 25x25)
+  de AOSP `platform/frameworks/base` `core/res/res/drawable-mdpi`,
+  tag `android-2.2_r1` (commit 71beeab), Apache 2.0, sin modificar,
+  en `crates/vm/assets/statusbar/` con su NOTICE y sha256.
+- Corrección de Raúl aplicada: nada de iconos 2.3.7. En 2.2 no
+  existen variantes `_fully` (llegaron con Gingerbread) y la batería
+  solo tiene niveles 0/10/20/40/60/80/100 + `charge_anim0..5` +
+  `unknown`; el porcentaje declarado se mapea al nivel Froyo igual
+  o inferior más cercano (75% -> `stat_sys_battery_60`).
+- Estado declarado cambiable (`StatusBarState`, por defecto batería
+  75%, señal 4, wifi 4, sin cargar): cambiar el nivel cambia el
+  icono dibujado, probado en test. Sin hardware de radio/batería
+  detrás, declarado como antes. Reloj Droid Sans Bold igual.
+- Capturas: escritorio Launcher y Music con la barra Froyo y
+  recorte ampliado de la barra (files/android2-rust-*-barra-froyo*.png).
+  El Launcher completó el ciclo en esta corrida (workspace vacío).
+- Tests: workspace 227/228, 144 ignorados AOSP; único fallo el
+  flaky `executor_restart_service` de init en paralelo.
+- Binarios PNG excluidos del push snapshot por límite del conector,
+  como las fuentes; quedan en el clon local.
