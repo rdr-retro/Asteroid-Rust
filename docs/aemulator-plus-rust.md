@@ -76,3 +76,18 @@ licencia; ES File Explorer (propietario) queda fuera del paquete.
   Android2Rust en la app, descargador con verificación hash,
   carga protegida de la .so, build con JDK 21/SDK 36 y prueba en
   emulador antes de entregar APK.
+
+## Actualización 2026-12-18 (confirmación de Raúl)
+
+- Repo privado `rdr-retro/aeplus-android2rust`: creación intentada,
+  GitHub devuelve 403 a la integración al crear repositorios. Raúl
+  debe crearlo privado y dar acceso, o subir el árbol desde su Mac.
+- Modificación local hecha sobre AEmulator-Plus `be052f3`:
+  `Android2RustActivity` descarga el sistema de la release, verifica
+  SHA-256, descomprime y carga `libandroid2_app.so` protegida con
+  pantalla de error. Parche y README del fork en files/aemulator-rust.
+- Build completo no conseguido en esta máquina: Gradle no puede bajar
+  su distribución/dependencias (proxy rompe el túnel HTTPS de Java).
+  La actividad sí compila con javac contra API 36. Sin APK probado.
+- Falta: release creada con el zip+sha256, puente superficie/tacto
+  con la UI de VM, y build en una máquina con red Java normal.
