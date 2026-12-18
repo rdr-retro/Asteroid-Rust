@@ -36,6 +36,8 @@ impl ApkResources {
     /// Decoded drawable image for a resource id, if it is an image.
     pub fn drawable_image(&self, res_id: u32) -> Option<GuiImage> {
         match self.drawable(res_id) {
+            Ok(Drawable::States(states)) => states.iter().find(|(st,_,_)| st.is_empty())
+                .or_else(|| states.first()).and_then(|(_,c,img)| img.clone().or_else(|| c.map(|col| GuiImage::new(48,48,col)))),
             Ok(Drawable::Image(img)) => Some(img),
             Ok(Drawable::Color(color)) => {
                 let mut img = GuiImage::new(48, 48, color);
@@ -46,6 +48,169 @@ impl ApkResources {
         }
     }
 
+    fn shape_image(&self, el: &Element, pool: &StringPool) -> Option<GuiImage> {
+        // <shape>: solid/gradient, corners, stroke, padding, size.
+        let mut w = 48usize; let mut h = 48usize;
+        let mut solid: Option<u32> = None;
+        let mut grad: Option<(u32,u32,u32)> = None;
+        let mut radius = 0i32;
+        let mut stroke: Option<(i32,u32)> = None;
+        for child in &el.children {
+            match child.name.as_str() {
+                "solid" => { if let Some(a)=child.attr("color") { solid = a.as_color().or_else(|| a.as_reference().and_then(|r| self.resolve_value(r)).and_then(|v| typed_color(&v))); } }
+                "gradient" => {
+                    let c = |n:&str| child.attr(n).and_then(|a| a.as_color().or_else(|| a.as_reference().and_then(|r| self.resolve_value(r)).and_then(|v| typed_color(&v))));
+                    grad = Some((c("startColor").unwrap_or(0xff00_0000), c("centerColor").unwrap_or(c("startColor").unwrap_or(0)), c("endColor").unwrap_or(0xff00_0000)));
+                }
+                "corners" => { radius = child.attr("radius").and_then(|a| a.as_dimension_px()).unwrap_or(0.0) as i32; }
+                "stroke" => {
+                    let width = child.attr("width").and_then(|a| a.as_dimension_px()).unwrap_or(1.0) as i32;
+                    let color = child.attr("color").and_then(|a| a.as_color().or_else(|| a.as_reference().and_then(|r| self.resolve_value(r)).and_then(|v| typed_color(&v)))).unwrap_or(0xff00_0000);
+                    stroke = Some((width.max(1), color));
+                }
+                "size" => {
+                    if let Some(v)=child.attr("width").and_then(|a| a.as_dimension_px()) { w=(v as usize).max(1); }
+                    if let Some(v)=child.attr("height").and_then(|a| a.as_dimension_px()) { h=(v as usize).max(1); }
+                }
+                _ => {}
+            }
+        }
+        let _ = pool;
+        if solid.is_none() && grad.is_none() && stroke.is_none() { return None; }
+        let mut pixels = vec![0u32; w*h];
+        for y in 0..h { for x in 0..w {
+            if radius > 0 {
+                let r = radius.min((w/2) as i32).min((h/2) as i32);
+                let cx = if (x as i32) < r { r } else if (x as i32) >= w as i32 - r { w as i32 - r - 1 } else { x as i32 };
+                let cy = if (y as i32) < r { r } else if (y as i32) >= h as i32 - r { h as i32 - r - 1 } else { y as i32 };
+                let dx = x as i32 - cx; let dy = y as i32 - cy;
+                if dx*dx + dy*dy > r*r { continue; }
+            }
+            let mut color = solid.unwrap_or(0);
+            if let Some((start, center, end)) = grad {
+                let t = if h > 1 { y as f32 / (h-1) as f32 } else { 0.0 };
+                let lerp = |a:u32,b:u32,t:f32| -> u32 {
+                    let ch = |v:u32,sh:u32| ((v>>sh)&0xff) as f32;
+                    let m = |sh:u32| ((ch(a,sh)*(1.0-t)+ch(b,sh)*t) as u32) << sh;
+                    m(24)|m(16)|m(8)|m(0)
+                };
+                color = if t < 0.5 { lerp(start, center, t*2.0) } else { lerp(center, end, (t-0.5)*2.0) };
+            }
+            if let Some((sw, sc)) = stroke {
+                if (x as i32) < sw || (y as i32) < sw || (x as i32) >= w as i32 - sw || (y as i32) >= h as i32 - sw { color = sc; }
+            }
+            pixels[y*w+x] = color;
+        }}
+        Some(GuiImage { width: w, height: h, pixels, nine_patch: false })
+    }
+    fn drawable_xml(&self, root: &Element, pool: &StringPool, path: &str) -> Result<Drawable, String> {
+        match root.name.as_str() {
+            "selector" => {
+                let mut states = Vec::new();
+                for item in &root.children {
+                    let st = state_attrs(item);
+                    let mut color = None; let mut image = None;
+                    if let Some(reference) = item.attr("drawable").and_then(|a| a.as_reference()) {
+                        match self.drawable(reference) {
+                            Ok(Drawable::Color(c)) => color = Some(c),
+                            Ok(Drawable::Image(img)) => image = Some(img),
+                            Ok(Drawable::States(inner)) => {
+                                if let Some((_,c,img)) = inner.into_iter().next() { color=c; image=img; }
+                            }
+                            Err(_) => {}
+                        }
+                    }
+                    if color.is_none() && image.is_none() {
+                        for child in &item.children {
+                            if child.name == "shape" { image = self.shape_image(child, pool); }
+                        }
+                        if image.is_none() { color = shape_solid_color(item, pool, self); }
+                    }
+                    states.push((st, color, image));
+                }
+                if states.is_empty() { return Err(format!("selector {path} vacío")); }
+                Ok(Drawable::States(states))
+            }
+            "shape" => self.shape_image(root, pool).map(Drawable::Image)
+                .or_else(|| shape_solid_color(root, pool, self).map(Drawable::Color))
+                .ok_or_else(|| format!("shape {path} sin solid/gradient")),
+            "layer-list" => {
+                let mut layers: Vec<(i32,i32,i32,i32,GuiImage)> = Vec::new();
+                for item in &root.children {
+                    let dim = |n:&str| item.attr(n).and_then(|a| a.as_dimension_px()).unwrap_or(0.0) as i32;
+                    let (l,t,r,b) = (dim("left"), dim("top"), dim("right"), dim("bottom"));
+                    let mut img = None;
+                    if let Some(reference) = item.attr("drawable").and_then(|a| a.as_reference()) {
+                        match self.drawable(reference) {
+                            Ok(Drawable::Image(i)) => img = Some(i),
+                            Ok(Drawable::Color(c)) => img = Some(GuiImage::new(48,48,c)),
+                            Ok(Drawable::States(st)) => {
+                                if let Some((_,c,i)) = st.into_iter().next() {
+                                    img = i.or_else(|| c.map(|col| GuiImage::new(48,48,col)));
+                                }
+                            }
+                            Err(_) => {}
+                        }
+                    }
+                    if img.is_none() {
+                        for child in &item.children {
+                            if child.name == "shape" { img = self.shape_image(child, pool); }
+                            if child.name == "selector" {
+                                if let Ok(Drawable::States(st)) = self.drawable_xml(child, pool, path) {
+                                    if let Some((_,c,i)) = st.into_iter().next() { img = i.or_else(|| c.map(|col| GuiImage::new(48,48,col))); }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(i) = img { layers.push((l,t,r,b,i)); }
+                }
+                if layers.is_empty() { return Err(format!("layer-list {path} sin capas")); }
+                let w = layers.iter().map(|(l,_,r,_,i)| (*l+*r) as usize + i.width).max().unwrap_or(48).max(1);
+                let h = layers.iter().map(|(_,t,_,b,i)| (*t+*b) as usize + i.height).max().unwrap_or(48).max(1);
+                let mut canvas = GuiImage::new(w,h,0);
+                let mut fb = android2_vm::gui::Framebuffer { width: w, height: h, pixels: std::mem::take(&mut canvas.pixels) };
+                for (l,t,r,b,img) in &layers {
+                    let dw = (w as i32 - l - r).max(1); let dh = (h as i32 - t - b).max(1);
+                    img.blit(&mut fb, (0,0,w as i32,h as i32), *l, *t, dw, dh);
+                }
+                canvas.pixels = fb.pixels;
+                Ok(Drawable::Image(canvas))
+            }
+            "inset" | "bitmap" | "level-list" | "transition" | "animation-list" | "clip" | "scale" | "rotate" => {
+                let items: Vec<&Element> = if root.children.is_empty() { vec![root] } else { root.children.iter().collect() };
+                let chosen = items.iter().find(|i| state_attrs(i).is_empty()).or_else(|| items.first())
+                    .ok_or_else(|| format!("{} {path} vacío", root.name))?;
+                if let Some(reference) = chosen.attr("drawable").and_then(|a| a.as_reference())
+                    .or_else(|| chosen.attr("src").and_then(|a| a.as_reference())) {
+                    return self.drawable(reference);
+                }
+                for child in &chosen.children {
+                    if child.name == "shape" {
+                        if let Some(img) = self.shape_image(child, pool) { return Ok(Drawable::Image(img)); }
+                    }
+                }
+                shape_solid_color(chosen, pool, self).map(Drawable::Color)
+                    .ok_or_else(|| format!("{} {path} sin drawable", root.name))
+            }
+            "color" => root.attr("color").and_then(|a| a.as_color()).map(Drawable::Color)
+                .ok_or_else(|| format!("color {path} sin valor")),
+            _ => Err(format!("drawable xml {path} (<{}>) no soportado", root.name)),
+        }
+    }
+    fn color_states(&self, res_id: u32) -> Vec<(Vec<(String,bool)>, u32)> {
+        let Some(value) = self.resolve_value(res_id) else { return Vec::new() };
+        if let Some(c) = typed_color(&value) { return vec![(Vec::new(), c)]; }
+        let Some(path) = value.string else { return Vec::new() };
+        let Some(bytes) = self.entry_bytes(&path) else { return Vec::new() };
+        let Ok((root, _pool)) = res::parse_axml(&bytes) else { return Vec::new() };
+        let mut out = Vec::new();
+        for item in &root.children {
+            let color = item.attr("color").and_then(|a| a.as_color()
+                .or_else(|| a.as_reference().and_then(|r| self.resolve_value(r)).and_then(|v| typed_color(&v))));
+            if let Some(c) = color { out.push((state_attrs(item), c)); }
+        }
+        out
+    }
     fn resolve_value(&self, res_id: u32) -> Option<TypedValue> {
         self.arsc_bytes
             .as_deref()
@@ -79,74 +244,15 @@ impl ApkResources {
             .ok_or_else(|| format!("drawable {path} no está en el APK"))?;
         if path.ends_with(".png") {
             let img = decode_png(&bytes)?;
-            return Ok(Drawable::Image(GuiImage {
-                width: img.width,
-                height: img.height,
-                pixels: img.pixels,
-                nine_patch: path.ends_with(".9.png"),
-            }));
+            let (num, den) = density_scale(&path);
+            let base = GuiImage { width: img.width, height: img.height, pixels: img.pixels, nine_patch: path.ends_with(".9.png") };
+            // Nine-patch borders must not be resampled naively.
+            return Ok(Drawable::Image(if base.nine_patch { base } else { scale_image(base, num, den) }));
         }
         if path.ends_with(".xml") {
-            // Drawable XML: shape/selector/layer-list. We honor a
-            // plain <shape><solid android:color=.../></shape>; the
-            // rest is reported, not faked.
             let (root, pool) = res::parse_axml(&bytes)
                 .map_err(|e| format!("drawable xml {path}: {e}"))?;
-            if let Some(color) = shape_solid_color(&root, &pool, self) {
-                return Ok(Drawable::Color(color));
-            }
-            if root.name == "layer-list" {
-                // Composite every item in order onto one canvas.
-                let mut layers: Vec<GuiImage> = Vec::new();
-                for item in &root.children {
-                    if let Some(reference) = item.attr("drawable").and_then(|a| a.as_reference()) {
-                        if let Ok(Drawable::Image(img)) = self.drawable(reference) {
-                            layers.push(img);
-                        }
-                    }
-                }
-                if !layers.is_empty() {
-                    let w = layers.iter().map(|i| i.width).max().unwrap_or(0);
-                    let h = layers.iter().map(|i| i.height).max().unwrap_or(0);
-                    let mut canvas = GuiImage::new(w, h, 0);
-                    let mut fb = android2_vm::gui::Framebuffer {
-                        width: w, height: h,
-                        pixels: std::mem::take(&mut canvas.pixels),
-                    };
-                    for img in &layers {
-                        img.blit(&mut fb, (0, 0, w as i32, h as i32), 0, 0, w as i32, h as i32);
-                    }
-                    canvas.pixels = fb.pixels;
-                    return Ok(Drawable::Image(canvas));
-                }
-            }
-            // selector/level-list/transition/layer-list/inset: the
-            // default item (no state_* attrs) or the first item,
-            // resolved recursively through its drawable reference.
-            if matches!(root.name.as_str(), "selector" | "level-list" | "transition" | "layer-list" | "inset" | "bitmap") {
-                let items: Vec<&Element> = if root.name == "inset" || root.name == "bitmap" {
-                    vec![&root]
-                } else {
-                    root.children.iter().collect()
-                };
-                let chosen = items.iter()
-                    .find(|item| !item.attributes.iter().any(|a| a.name.starts_with("state_")))
-                    .or_else(|| items.first());
-                if let Some(item) = chosen {
-                    if let Some(reference) = item.attr("drawable").and_then(|a| a.as_reference())
-                        .or_else(|| item.attr("src").and_then(|a| a.as_reference()))
-                    {
-                        return self.drawable(reference);
-                    }
-                    if let Some(color) = shape_solid_color(item, &pool, self) {
-                        return Ok(Drawable::Color(color));
-                    }
-                }
-            }
-            return Err(format!(
-                "drawable xml {path} (<{}>) sin color sólido simple; no dibujado",
-                root.name
-            ));
+            return self.drawable_xml(&root, &pool, &path);
         }
         Err(format!("drawable {path}: formato no soportado"))
     }
@@ -155,6 +261,28 @@ impl ApkResources {
 enum Drawable {
     Color(u32),
     Image(GuiImage),
+    States(Vec<(Vec<(String,bool)>, Option<u32>, Option<GuiImage>)>),
+}
+fn scale_image(img: GuiImage, num: usize, den: usize) -> GuiImage {
+    if num == den || img.width == 0 { return img; }
+    let w = ((img.width * num + den/2) / den).max(1);
+    let h = ((img.height * num + den/2) / den).max(1);
+    let mut pixels = vec![0u32; w*h];
+    for y in 0..h { for x in 0..w {
+        let sx = (x * img.width / w).min(img.width-1);
+        let sy = (y * img.height / h).min(img.height-1);
+        pixels[y*w+x] = img.pixels[sy*img.width+sx];
+    }}
+    GuiImage { width: w, height: h, pixels, nine_patch: img.nine_patch }
+}
+fn density_scale(path: &str) -> (usize, usize) {
+    if path.contains("-ldpi") { (4,3) } else if path.contains("-hdpi") { (2,3) }
+    else if path.contains("-xhdpi") { (1,2) } else if path.contains("-xxhdpi") { (1,3) }
+    else if path.contains("-xxxhdpi") { (1,4) } else { (1,1) }
+}
+fn state_attrs(el: &Element) -> Vec<(String,bool)> {
+    el.attributes.iter().filter(|a| a.name.starts_with("state_"))
+        .map(|a| (a.name.clone(), a.as_bool().unwrap_or(true))).collect()
 }
 
 fn typed_color(value: &TypedValue) -> Option<u32> {
@@ -290,6 +418,14 @@ impl ResourceProvider for ApkResources {
                 depth,
                 attributes,
             });
+            if let Some(text) = &el.text {
+                out.push(XmlEvent {
+                    event_type: 4, // XmlPullParser.TEXT
+                    name: text.clone(),
+                    depth: depth + 1,
+                    attributes: Vec::new(),
+                });
+            }
             for child in &el.children {
                 walk(child, pool, depth + 1, out);
             }
@@ -627,7 +763,11 @@ impl ApkResources {
                     if let Some(c) = attr.as_color() {
                         node.text_color = Some(c);
                     } else if let Some(reference) = attr.as_reference() {
-                        if let Some(value) = self.resolve_value(reference) {
+                        let states = self.color_states(reference);
+                        if !states.is_empty() {
+                            node.text_color = states.iter().find(|(st,_)| st.is_empty()).map(|(_,c)| *c);
+                            node.text_color_states = states;
+                        } else if let Some(value) = self.resolve_value(reference) {
                             node.text_color = typed_color(&value);
                         }
                     }
@@ -662,6 +802,13 @@ impl ApkResources {
                         match self.drawable(reference) {
                             Ok(Drawable::Color(c)) => node.background = Some(c),
                             Ok(Drawable::Image(img)) => node.background_image = Some(img),
+                            Ok(Drawable::States(states)) => {
+                                if let Some((_,c,img)) = states.iter().find(|(st,_,_)| st.is_empty()) {
+                                    node.background = *c;
+                                    node.background_image = img.clone();
+                                }
+                                node.background_states = states;
+                            }
                             Err(e) => node.warnings.push(format!("background: {e}")),
                         }
                     }
@@ -671,6 +818,13 @@ impl ApkResources {
                         match self.drawable(reference) {
                             Ok(Drawable::Image(img)) => node.src_image = Some(img),
                             Ok(Drawable::Color(c)) => node.background = Some(c),
+                            Ok(Drawable::States(states)) => {
+                                if let Some((_,c,img)) = states.iter().find(|(st,_,_)| st.is_empty()).or_else(|| states.first()) {
+                                    node.src_image = img.clone();
+                                    if node.src_image.is_none() { node.background = *c; }
+                                }
+                                node.background_states = states;
+                            }
                             Err(e) => node.warnings.push(format!("src: {e}")),
                         }
                     }
@@ -686,8 +840,38 @@ impl ApkResources {
                 }
                 "minWidth" => node.min_width = self.dimension(attr).unwrap_or(0),
                 "minHeight" => node.min_height = self.dimension(attr).unwrap_or(0),
-                "singleLine" | "maxLines" | "lines" | "ellipsize" | "scrollbars"
-                | "focusable" | "focusableInTouchMode" | "inputType" | "ems"
+                "singleLine" => node.single_line = attr.as_bool().unwrap_or(false),
+                "maxLines" | "lines" => node.max_lines = attr.as_int().unwrap_or(0),
+                "ellipsize" => node.ellipsize = attr.as_int().unwrap_or(0),
+                "checked" => node.checked = attr.as_bool().unwrap_or(false),
+                "selected" => node.selected = attr.as_bool().unwrap_or(false),
+                "scaleType" => node.scale_type = attr.as_int().unwrap_or(3),
+                "dividerHeight" => node.divider_height = self.dimension(attr).unwrap_or(1),
+                "divider" => {
+                    if let Some(c) = attr.as_color() { node.divider_color = Some(c); }
+                    else if let Some(reference) = attr.as_reference() {
+                        match self.drawable(reference) {
+                            Ok(Drawable::Color(c)) => node.divider_color = Some(c),
+                            Ok(Drawable::Image(img)) => {
+                                if let Some(px) = img.pixels.iter().find(|p| **p != 0) { node.divider_color = Some(*px); }
+                            }
+                            Ok(Drawable::States(st)) => {
+                                if let Some((_,Some(c),_)) = st.first() { node.divider_color = Some(*c); }
+                            }
+                            Err(e) => node.warnings.push(format!("divider: {e}")),
+                        }
+                    }
+                }
+                "drawablePadding" => node.compound_padding = self.dimension(attr).unwrap_or(0),
+                "drawableLeft" | "drawableTop" | "drawableRight" | "drawableBottom" => {
+                    let idx = match attr.name.as_str() { "drawableLeft"=>0, "drawableTop"=>1, "drawableRight"=>2, _=>3 };
+                    if let Some(reference) = attr.as_reference() {
+                        if let Ok(Drawable::Image(img)) = self.drawable(reference) {
+                            node.compound_drawables[idx] = Some(img);
+                        }
+                    }
+                }
+                "scrollbars" | "focusable" | "focusableInTouchMode" | "inputType" | "ems"
                 | "maxLength" | "cursorVisible" | "selectAllOnFocus" => {}
                 name if name.starts_with("layout_") && name != "layout_width" => {
                     // RelativeLayout rules: bool parent rules and
@@ -717,7 +901,30 @@ impl ApkResources {
 /// android.R.drawable icons drawn with our own pixels (generic
 /// Android 2 glyphs, not copied assets). Unknown ids stay errors.
 fn framework_drawable(res_id: u32) -> Option<Drawable> {
-    // ic_menu_search (0x0108004f): magnifying glass.
+    // Common Android 2 framework drawables as solid/selector colors
+    // matching Froyo defaults (own values, not copied assets).
+    match res_id {
+        0x0106_000b => return Some(Drawable::Color(0xff00_0000)), // list_selector_background base
+        0x0108_0279 | 0x0108_02a1 | 0x0108_02a2 => {
+            // progress indeterminate spinner ring
+            let size = 32usize;
+            let mut pixels = vec![0u32; size*size];
+            for i in 0..12 {
+                let a = i as f32 * std::f32::consts::TAU / 12.0;
+                let cx = 16 + (a.cos()*11.0) as i32;
+                let cy = 16 + (a.sin()*11.0) as i32;
+                let alpha = 60 + i as u32 * 195 / 11;
+                for dy in -2..=2 { for dx in -2..=2 {
+                    let x = cx+dx; let y = cy+dy;
+                    if x>=0 && y>=0 && (x as usize)<size && (y as usize)<size {
+                        pixels[y as usize*size+x as usize] = (alpha<<24)|0x00ff_ffff;
+                    }
+                }}
+            }
+            return Some(Drawable::Image(GuiImage{width:size,height:size,pixels,nine_patch:false}));
+        }
+        _ => {}
+    }
     if res_id != 0x0108_004f {
         return None;
     }
@@ -808,6 +1015,16 @@ fn android_attr_name(id: u32) -> Option<&'static str> {
         0x0101_018f => "layout_centerInParent",
         0x0101_0190 => "layout_centerHorizontal",
         0x0101_0191 => "layout_centerVertical",
+        // Verified against android.R.attr constant values.
+        0x0101_011d => "scaleType",
+        0x0101_0129 => "divider",
+        0x0101_012a => "dividerHeight",
+        0x0101_0101 => "cacheColorHint",
+        0x0101_016f => "drawableLeft",
+        0x0101_016d => "drawableTop",
+        0x0101_0170 => "drawableRight",
+        0x0101_016e => "drawableBottom",
+        0x0101_0171 => "drawablePadding",
         _ => return None,
     })
 }

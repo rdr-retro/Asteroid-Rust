@@ -298,6 +298,7 @@ pub struct ViewNode {
     pub handle: u32,
     /// VM handle of the OnClickListener, if the app set one.
     pub on_click_listener: u32,
+    pub on_touch_listener: u32,
     /// VM handle of the adapter set on a ListView/GridView (0 = none).
     pub adapter_handle: u32,
     /// VM handle of AdapterView.OnItemClickListener (0 = none).
@@ -355,6 +356,19 @@ pub struct ViewNode {
     pub cell_y: i32,
     pub cell_span_x: i32,
     pub cell_span_y: i32,
+    pub compound_padding: i32,
+    pub compound_drawables: [Option<GuiImage>; 4],
+    pub ellipsize: i32,
+    pub single_line: bool,
+    pub max_lines: i32,
+    pub divider_color: Option<u32>,
+    pub divider_height: i32,
+    pub scale_type: i32,
+    pub background_states: Vec<(Vec<(String,bool)>, Option<u32>, Option<GuiImage>)>,
+    pub text_color_states: Vec<(Vec<(String,bool)>, u32)>,
+    /// TabHost/TabWidget indicator labels + current tab.
+    pub tabs: Vec<String>,
+    pub current_tab: i32,
 }
 
 impl ViewNode {
@@ -385,6 +399,7 @@ impl ViewNode {
             warnings: Vec::new(),
             handle: 0,
             on_click_listener: 0,
+            on_touch_listener: 0,
             adapter_handle: 0,
             on_item_click_listener: 0,
             item_position: -1,
@@ -418,6 +433,18 @@ impl ViewNode {
             cell_y: -1,
             cell_span_x: 1,
             cell_span_y: 1,
+            compound_padding: 0,
+            compound_drawables: [None, None, None, None],
+            ellipsize: 0,
+            single_line: false,
+            max_lines: 0,
+            divider_color: None,
+            divider_height: 1,
+            scale_type: 3,
+            background_states: Vec::new(),
+            text_color_states: Vec::new(),
+            tabs: Vec::new(),
+            current_tab: 0,
         }
     }
 
@@ -426,6 +453,36 @@ impl ViewNode {
         inner.rsplit('/').next().unwrap_or(inner)
     }
 
+    pub fn state_matches(&self, states: &[(String,bool)]) -> bool {
+        states.iter().all(|(name, want)| {
+            let have = match name.as_str() {
+                "state_pressed" => self.pressed,
+                "state_focused" => self.focused,
+                "state_selected" => self.selected,
+                "state_checked" => self.checked,
+                "state_enabled" => self.enabled,
+                "state_window_focused" => true,
+                "state_active" => self.selected,
+                "state_checkable" => true,
+                _ => false,
+            };
+            have == *want
+        })
+    }
+    pub fn resolved_background(&self) -> (Option<u32>, Option<&GuiImage>) {
+        for (states, color, image) in &self.background_states {
+            if self.state_matches(states) {
+                return (*color, image.as_ref());
+            }
+        }
+        (self.background, self.background_image.as_ref())
+    }
+    pub fn resolved_text_color(&self) -> Option<u32> {
+        for (states, color) in &self.text_color_states {
+            if self.state_matches(states) { return Some(*color); }
+        }
+        self.text_color
+    }
     pub fn find_by_id(&mut self, id: i32) -> Option<&mut ViewNode> {
         if self.id == id && id != -1 {
             return Some(self);
@@ -880,6 +937,7 @@ fn measure(node: &ViewNode, avail_w: i32, avail_h: i32) -> (i32, i32) {
             None => (48, 48),
         },
         "ProgressBar" => (48, 48),
+        "TabWidget" if !node.tabs.is_empty() => (avail_w, 48),
         "ListView" | "ExpandableListView" | "GridView" => (avail_w, avail_h),
         _ if is_container(node) => {
             if (name == "LinearLayout" && !node.orientation_vertical) || name == "TabWidget" {
@@ -963,7 +1021,10 @@ fn child_size(node: &ViewNode, avail_w: i32, avail_h: i32) -> (i32, i32) {
 
 /// Lay out `node` into rect (x, y, w, h), recursing into children.
 pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
-    if node.manual_bounds {
+    // Workspace/CellLayout have real grid/pager layout below;
+    // their onLayout manual bounds ignore scroll offset and
+    // measured cell size in this port, so don't honour them.
+    if node.manual_bounds && !matches!(node.simple_name(), "Workspace" | "CellLayout" | "TabHost" | "TabWidget") {
         // Placed by a custom parent's onLayout via View.layout();
         // keep those bounds and lay out only non-manual children
         // inside their own bounds.
@@ -997,13 +1058,26 @@ pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
         raw_name
     };
     let orientation_vertical = node.orientation_vertical && node.simple_name() != "TabWidget";
-    if name == "Workspace" {
+    if name == "TabHost" {
+        // Tab strip on top (48px Froyo), content below it.
+        let tab_h = if node.children.iter().any(|c| c.simple_name() == "TabWidget" && !c.tabs.is_empty()) { 48 } else { 0 };
+        for child in &mut node.children {
+            if child.visibility == 8 { child.bounds = (ix, iy, 0, 0); continue; }
+            child.manual_bounds = false;
+            if child.simple_name() == "TabWidget" {
+                layout(child, ix, iy, iw, tab_h.max(child.bounds.3));
+            } else {
+                layout(child, ix, iy + tab_h, iw, (ih - tab_h).max(0));
+            }
+        }
+    } else if name == "Workspace" {
         // Home screens side by side; the middle screen is current
         // by default (Launcher2 default), others off-screen.
         let count = node.children.len() as i32;
         let current = if count > 0 { count / 2 } else { 0 };
         for (i, child) in node.children.iter_mut().enumerate() {
             if child.visibility == 8 { child.bounds = (ix, iy, 0, 0); continue; }
+            child.manual_bounds = false;
             layout(child, ix + (i as i32 - current) * iw, iy, iw, ih);
         }
     } else if name == "CellLayout" {
@@ -1021,6 +1095,7 @@ pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
             };
             let span_x = child.cell_span_x.max(1);
             let span_y = child.cell_span_y.max(1);
+            child.manual_bounds = false;
             layout(child, ix + cx * cell_w, iy + cy * cell_h, cell_w * span_x, cell_h * span_y);
         }
     } else if name.contains("ListView") {
@@ -1583,16 +1658,19 @@ fn draw_node(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i32)) 
         return;
     }
     let name = node.simple_name();
-    // Pressed/selected state highlight (Android 2 orange), under bg image.
-    if node.pressed || node.selected {
+    let (resolved_bg, resolved_bg_img) = node.resolved_background();
+    let has_state_bg = !node.background_states.is_empty();
+    if (node.pressed || node.selected) && !has_state_bg {
         fb.fill_rect(x, y, w, h, if node.pressed { 0xffff_8800 } else { 0xccff_8800 });
     }
-    // Background.
-    if let Some(bg) = node.background {
+    if let Some(bg) = resolved_bg {
         fb.fill_rect(x, y, w, h, bg);
     }
-    if let Some(img) = &node.background_image {
+    if let Some(img) = resolved_bg_img {
         draw_image(fb, clip, img, x, y, w, h, true);
+    }
+    if (node.pressed || node.selected) && has_state_bg && resolved_bg.is_none() && resolved_bg_img.is_none() {
+        fb.fill_rect(x, y, w, h, 0x66ff_8800);
     }
     if name != "ImageView" && name != "ImageButton" && name != "BubbleTextView" {
         if let Some(img) = &node.src_image {
@@ -1626,27 +1704,49 @@ fn draw_node(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i32)) 
             }
             let showing_hint = node.text.is_empty() && !node.hint.is_empty();
             let text = if showing_hint { &node.hint } else { &node.text };
-            let color = node.text_color.unwrap_or(if showing_hint {
-                COLOR_HINT
+            let color = if showing_hint { COLOR_HINT } else { node.resolved_text_color().unwrap_or(COLOR_TEXT) };
+            let compound_left_w = node.compound_drawables[0].as_ref().map(|i| i.width as i32 + node.compound_padding).unwrap_or(0);
+            let compound_right_w = node.compound_drawables[2].as_ref().map(|i| i.width as i32 + node.compound_padding).unwrap_or(0);
+            let avail_w = (w - node.padding[0] - node.padding[2] - compound_left_w - compound_right_w).max(1);
+            let mut lines = if node.single_line || node.ellipsize != 0 {
+                vec![ellipsize_text(text, avail_w, node.text_size_sp, node.bold, node.ellipsize)]
             } else {
-                COLOR_TEXT
-            });
-            let avail_w = (w - node.padding[0] - node.padding[2]).max(1);
-            let lines = wrap_text(text, avail_w, node.text_size_sp, node.bold);
+                wrap_text(text, avail_w, node.text_size_sp, node.bold)
+            };
+            if node.max_lines > 0 && lines.len() > node.max_lines as usize {
+                lines.truncate(node.max_lines as usize);
+                if let Some(last) = lines.last_mut() {
+                    *last = ellipsize_text(&format!("{last}…"), avail_w, node.text_size_sp, node.bold, 3);
+                }
+            }
+            // Compound drawables left/right/bottom (top handled via src_image legacy).
+            if let Some(img) = &node.compound_drawables[0] {
+                draw_image(fb, inner_clip, img, x + node.padding[0], y, img.width as i32, h, false);
+            }
+            if let Some(img) = &node.compound_drawables[2] {
+                draw_image(fb, inner_clip, img, x + w - node.padding[2] - img.width as i32, y, img.width as i32, h, false);
+            }
+            if let Some(img) = &node.compound_drawables[3] {
+                draw_image(fb, inner_clip, img, x, y + h - img.height as i32, w, img.height as i32, false);
+            }
             let total_h = lines.len() as i32 * line_height(node.text_size_sp);
             let mut ty = y + node.padding[1];
             if node.src_image.is_some() {
                 ty = y + h - total_h - 2;
-            } else if node.gravity & 0x70 == 0x10 || name != "TextView" {
+            } else if node.gravity & 0x70 == 0x50 {
+                ty = y + h - node.padding[3] - total_h;
+            } else if node.gravity & 0x70 == 0x10 || (name != "TextView" && name != "CheckBox" && name != "RadioButton") {
                 ty = y + ((h - total_h) / 2).max(0);
             }
             for line in &lines {
                 let tw = measure_text(line, node.text_size_sp, node.bold);
-                let mut tx = x + node.padding[0];
-                if node.gravity & 0x07 == 0x01 || name != "TextView" {
-                    tx = x + ((w - tw) / 2).max(0);
+                let mut tx = x + node.padding[0] + compound_left_w;
+                if name == "CheckBox" || name == "RadioButton" {
+                    tx = x + 30;
+                } else if node.gravity & 0x07 == 0x01 || (name != "TextView" && node.gravity == 0) {
+                    tx = x + compound_left_w + ((avail_w - tw) / 2).max(0);
                 } else if node.gravity & 0x07 == 0x05 {
-                    tx = x + w - node.padding[2] - tw;
+                    tx = x + w - node.padding[2] - compound_right_w - tw;
                 }
                 draw_text(fb, inner_clip, tx, ty, line, node.text_size_sp, node.bold, color);
                 ty += line_height(node.text_size_sp);
@@ -1742,15 +1842,40 @@ fn draw_node(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i32)) 
         }
         draw_node(fb, child, inner_clip);
     }
-    if name.contains("ListView") || name.contains("GridView") {
-        for child in &node.children {
-            if child.visibility == 0 && child.bounds.3 > 0 {
-                let dy = child.bounds.1 + child.bounds.3;
-                if dy >= clip.1 && dy < clip.1 + clip.3 {
-                    fb.fill_rect(x, dy, w, 1, COLOR_DIVIDER);
+    if name.contains("ListView") && !name.contains("GridView") {
+        let dh = node.divider_height.max(0);
+        if dh > 0 {
+            for child in &node.children {
+                if child.visibility == 0 && child.bounds.3 > 0 {
+                    let dy = child.bounds.1 + child.bounds.3;
+                    if dy >= clip.1 && dy < clip.1 + clip.3 {
+                        fb.fill_rect(x, dy, w, dh, node.divider_color.unwrap_or(COLOR_DIVIDER));
+                    }
                 }
             }
         }
+    }
+    if name == "TabWidget" && !node.tabs.is_empty() && h > 0 {
+        // Froyo tab strip: dark tabs, selected with orange
+        // underline, white centred labels, 1px dividers.
+        let n = node.tabs.len() as i32;
+        let tw = (w / n.max(1)).max(1);
+        for (i, label) in node.tabs.iter().enumerate() {
+            let tx = x + i as i32 * tw;
+            let selected = i as i32 == node.current_tab;
+            fb.fill_rect(tx, y, tw, h, if selected { 0xff33_3333 } else { 0xff22_2222 });
+            if selected {
+                fb.fill_rect(tx, y + h - 3, tw, 3, 0xffff_8800);
+            }
+            if i > 0 {
+                fb.fill_rect(tx, y + 6, 1, h - 12, 0xff55_5555);
+            }
+            let label_w = measure_text(label, 14.0, selected);
+            let lx = tx + ((tw - label_w) / 2).max(2);
+            let ly = y + ((h - line_height(14.0)) / 2).max(0);
+            draw_text(fb, clip, lx, ly, label, 14.0, selected, 0xffff_ffff);
+        }
+        fb.fill_rect(x, y + h - 1, w, 1, 0xff00_0000);
     }
 }
 
@@ -1798,14 +1923,32 @@ fn host_clock() -> (String, String) {
 
 /// Truncate to fit `max_w` px, ending with ".." when cut.
 fn truncate_text(text: &str, max_w: i32, size: f32, bold: bool) -> String {
-    if measure_text(text, size, bold) <= max_w {
-        return text.to_string();
+    ellipsize_text(text, max_w, size, bold, 3)
+}
+pub fn ellipsize_text(text: &str, max_w: i32, size: f32, bold: bool, mode: i32) -> String {
+    if measure_text(text, size, bold) <= max_w { return text.to_string(); }
+    match mode {
+        1 => { // start
+            let mut out = text.to_string();
+            while !out.is_empty() && measure_text(&format!("…{out}"), size, bold) > max_w { out.remove(0); }
+            format!("…{out}")
+        }
+        2 => { // middle
+            let chars: Vec<char> = text.chars().collect();
+            let mut keep = chars.len();
+            loop {
+                let half = keep / 2;
+                let cand: String = chars[..half].iter().collect::<String>() + "…" + &chars[chars.len()-(keep-half)..].iter().collect::<String>();
+                if measure_text(&cand, size, bold) <= max_w || keep == 0 { return cand; }
+                keep -= 1;
+            }
+        }
+        _ => {
+            let mut out = text.to_string();
+            while !out.is_empty() && measure_text(&format!("{out}…"), size, bold) > max_w { out.pop(); }
+            format!("{out}…")
+        }
     }
-    let mut out = text.to_string();
-    while !out.is_empty() && measure_text(&format!("{out}.."), size, bold) > max_w {
-        out.pop();
-    }
-    format!("{out}..")
 }
 
 /// Small square notification icon drawn by the port (own glyph: dark
@@ -2149,19 +2292,22 @@ pub fn render_ex(
 /// Full hit result: the view hit, its OnClickListener, and when the
 /// hit is inside an adapter row, the list handle + item position +
 /// OnItemClickListener for AdapterView dispatch.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Hit {
     pub view: u32,
     pub on_click_listener: u32,
+    pub on_touch_listener: u32,
     pub list: u32,
     pub item_position: i32,
     pub on_item_click_listener: u32,
     pub group_position: i32,
     pub child_position: i32,
+    /// Ancestor handles root..=hit node, for touch dispatch.
+    pub path: Vec<u32>,
 }
 
 pub fn hit_test_full(node: &ViewNode, x: i32, y: i32) -> Option<Hit> {
-    fn walk(node: &ViewNode, x: i32, y: i32, list: u32, item: i32, item_listener: u32, row_view: u32, grp: i32, ch: i32) -> Option<Hit> {
+    fn walk(node: &ViewNode, x: i32, y: i32, list: u32, item: i32, item_listener: u32, row_view: u32, grp: i32, ch: i32, path: &mut Vec<u32>) -> Option<Hit> {
         if node.visibility != 0 {
             return None;
         }
@@ -2176,19 +2322,23 @@ pub fn hit_test_full(node: &ViewNode, x: i32, y: i32) -> Option<Hit> {
         } else {
             (list, item, item_listener, row_view, grp, ch)
         };
+        path.push(node.handle);
         for child in node.children.iter().rev() {
-            if let Some(hit) = walk(child, x, y, list, item, item_listener, row_view, grp, ch) {
+            if let Some(hit) = walk(child, x, y, list, item, item_listener, row_view, grp, ch, path) {
                 return Some(hit);
             }
         }
+        path.pop();
         let clickable_class = matches!(
             node.simple_name(),
             "Button" | "ImageButton" | "CheckBox" | "RadioButton" | "ToggleButton"
                 | "EditText" | "AutoCompleteTextView"
         );
         if node.handle != 0
-            && (node.on_click_listener != 0 || node.clickable || clickable_class || item >= 0)
+            && (node.on_click_listener != 0 || node.on_touch_listener != 0 || node.clickable || clickable_class || item >= 0)
         {
+            let mut full_path = path.clone();
+            full_path.push(node.handle);
             return Some(Hit {
                 // AdapterView dispatch wants the row view, not the
                 // deepest child inside it (unless that child has its
@@ -2199,16 +2349,18 @@ pub fn hit_test_full(node: &ViewNode, x: i32, y: i32) -> Option<Hit> {
                     node.handle
                 },
                 on_click_listener: node.on_click_listener,
+                on_touch_listener: node.on_touch_listener,
                 list,
                 item_position: item,
                 on_item_click_listener: item_listener,
                 group_position: grp,
                 child_position: ch,
+                path: full_path,
             });
         }
         None
     }
-    walk(node, x, y, 0, -1, 0, 0, -1, -1)
+    walk(node, x, y, 0, -1, 0, 0, -1, -1, &mut Vec::new())
 }
 
 /// Deepest visible node at (x, y) that can receive a click (has a

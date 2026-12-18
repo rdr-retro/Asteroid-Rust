@@ -157,6 +157,14 @@ impl Vm {
                 vec![
                     nm("<init>", "()V"),
                     nm("<init>", "(Landroid/content/Context;I)V"),
+                nm("<init>", "(Landroid/content/Context;II)V"),
+                nm("<init>", "(Landroid/content/Context;Landroid/net/Uri;)V"),
+                nm("<init>", "(Landroid/content/Context;Landroid/net/Uri;I)V"),
+                nm("<init>", "(Landroid/graphics/drawable/Drawable;I)V"),
+                nm("<init>", "(Landroid/graphics/Bitmap;I)V"),
+                nm("<init>", "(II)V"),
+                nm("<init>", "(IIII)V"),
+                nm("<init>", "(Landroid/content/Context;I[Ljava/lang/String;)V"),
                 ],
             ),
         );
@@ -230,6 +238,7 @@ impl Vm {
                     nm("onKeyDown", "(ILandroid/view/KeyEvent;)Z"),
                     nm("onTouchEvent", "(Landroid/view/MotionEvent;)Z"),
                     nm("requestWindowFeature", "(I)Z"),
+                    nm("setDefaultKeyMode", "(I)V"),
                     nm("setVolumeControlStream", "(I)V"),
                     nm("getVolumeControlStream", "()I"),
                     nm("setRequestedOrientation", "(I)V"),
@@ -437,6 +446,7 @@ impl Vm {
                     nm("putExtra", "(Ljava/lang/String;I)Landroid/content/Intent;"),
                     nm("putExtra", "(Ljava/lang/String;Z)Landroid/content/Intent;"),
                     nm("getStringExtra", "(Ljava/lang/String;)Ljava/lang/String;"),
+                    nm("getBundleExtra", "(Ljava/lang/String;)Landroid/os/Bundle;"),
                     nm("getIntExtra", "(Ljava/lang/String;I)I"),
                     nm("getBooleanExtra", "(Ljava/lang/String;Z)Z"),
                     nm("hasExtra", "(Ljava/lang/String;)Z"),
@@ -660,6 +670,21 @@ impl Vm {
                 cls(desc, Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V")]),
             );
         }
+        if let Some(me) = self.classes.get_mut("Landroid/view/MotionEvent;") {
+            me.instance_fields.push(field("mAction", "I"));
+            me.instance_fields.push(field("mX", "F"));
+            me.instance_fields.push(field("mY", "F"));
+            me.methods.extend([
+                nm("getAction", "()I"), nm("getActionMasked", "()I"),
+                nm("getX", "()F"), nm("getY", "()F"),
+                nm("getX", "(I)F"), nm("getY", "(I)F"),
+                nm("getRawX", "()F"), nm("getRawY", "()F"),
+                nm("getEventTime", "()J"), nm("getDownTime", "()J"),
+                nm("getPointerCount", "()I"), nm("getPointerId", "(I)I"),
+                nm("getPressure", "()F"), nm("getSize", "()F"),
+                nm("recycle", "()V"),
+            ]);
+        }
         if let Some(cn) = self.classes.get_mut("Landroid/content/ComponentName;") {
             cn.instance_fields.push(field("mPackage", "Ljava/lang/String;"));
             cn.instance_fields.push(field("mClass", "Ljava/lang/String;"));
@@ -715,6 +740,14 @@ impl Vm {
                     vec![
                         nm("<init>", "()V"),
                         nm("<init>", "(Landroid/content/Context;I)V"),
+                nm("<init>", "(Landroid/content/Context;II)V"),
+                nm("<init>", "(Landroid/content/Context;Landroid/net/Uri;)V"),
+                nm("<init>", "(Landroid/content/Context;Landroid/net/Uri;I)V"),
+                nm("<init>", "(Landroid/graphics/drawable/Drawable;I)V"),
+                nm("<init>", "(Landroid/graphics/Bitmap;I)V"),
+                nm("<init>", "(II)V"),
+                nm("<init>", "(IIII)V"),
+                nm("<init>", "(Landroid/content/Context;I[Ljava/lang/String;)V"),
                         nm("<init>", "(Landroid/content/Context;I[Ljava/lang/Object;)V"),
                         nm("<init>", "(Landroid/content/Context;ILjava/util/List;)V"),
                         nm("getCount", "()I"),
@@ -796,6 +829,8 @@ impl Vm {
                     nm("sendEmptyMessageDelayed", "(IJ)Z"),
                     nm("sendMessageDelayed", "(Landroid/os/Message;J)Z"),
                     nm("post", "(Ljava/lang/Runnable;)Z"),
+            nm("postDelayed", "(Ljava/lang/Runnable;J)Z"),
+            nm("removeCallbacks", "(Ljava/lang/Runnable;)Z"),
                     nm("postDelayed", "(Ljava/lang/Runnable;J)Z"),
                     nm("postAtTime", "(Ljava/lang/Runnable;J)Z"),
                     nm("postAtFrontOfQueue", "(Ljava/lang/Runnable;)Z"),
@@ -899,6 +934,14 @@ impl Vm {
                     vec![
                         nm("<init>", "(Landroid/content/Context;)V"),
                         nm("<init>", "(Landroid/content/Context;I)V"),
+                nm("<init>", "(Landroid/content/Context;II)V"),
+                nm("<init>", "(Landroid/content/Context;Landroid/net/Uri;)V"),
+                nm("<init>", "(Landroid/content/Context;Landroid/net/Uri;I)V"),
+                nm("<init>", "(Landroid/graphics/drawable/Drawable;I)V"),
+                nm("<init>", "(Landroid/graphics/Bitmap;I)V"),
+                nm("<init>", "(II)V"),
+                nm("<init>", "(IIII)V"),
+                nm("<init>", "(Landroid/content/Context;I[Ljava/lang/String;)V"),
                         nm("show", "()V"),
                         nm("dismiss", "()V"),
                         nm("cancel", "()V"),
@@ -1311,6 +1354,8 @@ impl Vm {
             nm("getDrawableState", "()[I"),
             nm("refreshDrawableState", "()V"),
             nm("onDraw", "(Landroid/graphics/Canvas;)V"),
+            nm("draw", "(Landroid/graphics/Canvas;)V"),
+            nm("dispatchDraw", "(Landroid/graphics/Canvas;)V"),
             nm("onLayout", "(ZIIII)V"),
             nm("onSizeChanged", "(IIII)V"),
             nm("onMeasure", "(II)V"),
@@ -1320,6 +1365,19 @@ impl Vm {
             nm("getParent", "()Landroid/view/ViewParent;"),
             nm("getViewTreeObserver", "()Landroid/view/ViewTreeObserver;"),
             nm("getRootView", "()Landroid/view/View;"),
+            nm("setScrollbarFadingEnabled", "(Z)V"),
+            nm("isScrollbarFadingEnabled", "()Z"),
+            nm("setScrollBarStyle", "(I)V"),
+            nm("getScrollBarStyle", "()I"),
+            nm("setVerticalScrollBarEnabled", "(Z)V"),
+            nm("setHorizontalScrollBarEnabled", "(Z)V"),
+            nm("isVerticalScrollBarEnabled", "()Z"),
+            nm("isHorizontalScrollBarEnabled", "()Z"),
+            nm("setOverScrollMode", "(I)V"),
+            nm("getOverScrollMode", "()I"),
+            nm("setFadingEdgeLength", "(I)V"),
+            nm("getVerticalFadingEdgeLength", "()I"),
+            nm("getHorizontalFadingEdgeLength", "()I"),
             nm("setContentDescription", "(Ljava/lang/CharSequence;)V"),
             nm("getContentDescription", "()Ljava/lang/CharSequence;"),
             nm("addFocusables", "(Ljava/util/ArrayList;I)V"),
@@ -1354,6 +1412,7 @@ impl Vm {
                     field("mId", "I"),
                     field("mContext", "Landroid/content/Context;"),
                     field("mOnClickListener", "Landroid/view/View$OnClickListener;"),
+                    field("mOnTouchListener", "Landroid/view/View$OnTouchListener;"),
                     field("mTag", "Ljava/lang/Object;"),
                 ],
                 view_methods,
@@ -1476,6 +1535,8 @@ impl Vm {
                     vec![field("width", "I"), field("height", "I"), field("weight", "F"), field("gravity", "I")],
                     vec![
                         nm("<init>", "(II)V"),
+                        nm("<init>", "(III)V"),
+                        nm("<init>", "(IIII)V"),
                         nm("<init>", "(IIF)V"),
                         nm("<init>", "(Landroid/content/Context;Landroid/util/AttributeSet;)V"),
                         nm("<init>", "(Landroid/view/ViewGroup$LayoutParams;)V"),
@@ -1491,10 +1552,26 @@ impl Vm {
             nm("setText", "(Ljava/lang/CharSequence;)V"),
                     nm("setCompoundDrawablesWithIntrinsicBounds", "(Landroid/graphics/drawable/Drawable;Landroid/graphics/drawable/Drawable;Landroid/graphics/drawable/Drawable;Landroid/graphics/drawable/Drawable;)V"),
                     nm("setCompoundDrawables", "(Landroid/graphics/drawable/Drawable;Landroid/graphics/drawable/Drawable;Landroid/graphics/drawable/Drawable;Landroid/graphics/drawable/Drawable;)V"),
+                    nm("setCompoundDrawablePadding", "(I)V"),
+                    nm("getCompoundDrawablePadding", "()I"),
+                    nm("getCompoundDrawables", "()[Landroid/graphics/drawable/Drawable;"),
             nm("setText", "(I)V"),
             nm("setText", "(Ljava/lang/CharSequence;Landroid/widget/TextView$BufferType;)V"),
             nm("getHint", "()Ljava/lang/CharSequence;"),
             nm("getPaint", "()Landroid/text/TextPaint;"),
+            nm("getLayout", "()Landroid/text/Layout;"),
+            nm("getLineCount", "()I"),
+            nm("getLineHeight", "()I"),
+            nm("getExtendedPaddingTop", "()I"),
+            nm("getExtendedPaddingBottom", "()I"),
+            nm("getTotalPaddingTop", "()I"),
+            nm("getTotalPaddingBottom", "()I"),
+            nm("getTotalPaddingLeft", "()I"),
+            nm("getTotalPaddingRight", "()I"),
+            nm("getCompoundPaddingTop", "()I"),
+            nm("getCompoundPaddingBottom", "()I"),
+            nm("getCompoundPaddingLeft", "()I"),
+            nm("getCompoundPaddingRight", "()I"),
             nm("setEditableFactory", "(Landroid/text/Editable$Factory;)V"),
             nm("setSpannableFactory", "(Landroid/text/Spannable$Factory;)V"),
             nm("setKeyListener", "(Landroid/text/method/KeyListener;)V"),
@@ -1688,7 +1765,76 @@ impl Vm {
                         nm("smoothScrollTo", "(II)V"),
                         nm("scrollTo", "(II)V"),
                         nm("loadUrl", "(Ljava/lang/String;)V"),
+                        nm("loadUrl", "(Ljava/lang/String;Ljava/util/Map;)V"),
+                        nm("loadData", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"),
+                        nm("loadDataWithBaseURL", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"),
                         nm("getSettings", "()Landroid/webkit/WebSettings;"),
+                        nm("setMapTrackballToArrowKeys", "(Z)V"),
+                        nm("setWebViewClient", "(Landroid/webkit/WebViewClient;)V"),
+                        nm("getWebViewClient", "()Landroid/webkit/WebViewClient;"),
+                        nm("setWebChromeClient", "(Landroid/webkit/WebChromeClient;)V"),
+                        nm("getWebChromeClient", "()Landroid/webkit/WebChromeClient;"),
+                        nm("setDownloadListener", "(Landroid/webkit/DownloadListener;)V"),
+                        nm("setPictureListener", "(Landroid/webkit/WebView$PictureListener;)V"),
+                        nm("setFindListener", "(Landroid/webkit/WebView$FindListener;)V"),
+                        nm("getUrl", "()Ljava/lang/String;"),
+                        nm("getOriginalUrl", "()Ljava/lang/String;"),
+                        nm("getTitle", "()Ljava/lang/String;"),
+                        nm("getFavicon", "()Landroid/graphics/Bitmap;"),
+                        nm("getProgress", "()I"),
+                        nm("copyBackForwardList", "()Landroid/webkit/WebBackForwardList;"),
+                        nm("canGoBack", "()Z"), nm("canGoForward", "()Z"),
+                        nm("goBack", "()V"), nm("goForward", "()V"),
+                        nm("reload", "()V"), nm("stopLoading", "()V"),
+                        nm("clearHistory", "()V"), nm("clearCache", "(Z)V"),
+                        nm("clearFormData", "()V"), nm("clearMatches", "()V"),
+                        nm("findAll", "(Ljava/lang/String;)I"),
+                        nm("findNext", "(Z)V"),
+                        nm("pageDown", "(Z)Z"), nm("pageUp", "(Z)Z"),
+                        nm("zoomIn", "()Z"), nm("zoomOut", "()Z"),
+                        nm("canZoomIn", "()Z"), nm("canZoomOut", "()Z"),
+                        nm("addJavascriptInterface", "(Ljava/lang/Object;Ljava/lang/String;)V"),
+                        nm("removeJavascriptInterface", "(Ljava/lang/String;)V"),
+                        nm("setInitialScale", "(I)V"),
+                        nm("getHitTestResult", "()Landroid/webkit/WebView$HitTestResult;"),
+                        nm("requestFocusNodeHref", "(Landroid/os/Message;)V"),
+                        nm("requestImageRef", "(Landroid/os/Message;)V"),
+                        nm("savePassword", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"),
+                        nm("setHttpAuthUsernamePassword", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"),
+                        nm("getHttpAuthUsernamePassword", "(Ljava/lang/String;Ljava/lang/String;)[Ljava/lang/String;"),
+                        nm("destroy", "()V"), nm("pauseTimers", "()V"), nm("resumeTimers", "()V"),
+                        nm("goBackOrForward", "(I)V"), nm("freeMemory", "()V"),
+                        nm("setEmbeddedTitleBar", "(Landroid/view/View;)V"),
+                        nm("setDragTracker", "(Landroid/webkit/WebView$DragTracker;)V"),
+                        nm("setFindIsUp", "(Z)V"),
+                        nm("setJsFlags", "(Ljava/lang/String;)V"),
+                        nm("setNetworkAvailable", "(Z)V"),
+                        nm("setNetworkType", "(Ljava/lang/String;Ljava/lang/String;)V"),
+                        nm("setUpSelect", "()V"),
+                        nm("addPackageName", "(Ljava/lang/String;)V"),
+                        nm("addPackageNames", "(Ljava/util/Set;)V"),
+                        nm("removePackageName", "(Ljava/lang/String;)V"),
+                        nm("capturePicture", "()Landroid/graphics/Picture;"),
+                        nm("copySelection", "()V"),
+                        nm("debugDump", "()V"),
+                        nm("disablePlatformNotifications", "()V"),
+                        nm("dumpDisplayTree", "()V"),
+                        nm("dumpDomTree", "(Z)V"),
+                        nm("dumpRenderTree", "(Z)V"),
+                        nm("dumpV8Counters", "()V"),
+                        nm("enablePlatformNotifications", "()V"),
+                        nm("findIndex", "()I"),
+                        nm("getCertificate", "()Landroid/net/http/SslCertificate;"),
+                        nm("getSelection", "()Ljava/lang/String;"),
+                        nm("getTouchIconUrl", "()Ljava/lang/String;"),
+                        nm("notifyFindDialogDismissed", "()V"),
+                        nm("notifySelectDialogDismissed", "()V"),
+                        nm("restoreState", "(Landroid/os/Bundle;)Landroid/webkit/WebBackForwardList;"),
+                        nm("saveState", "(Landroid/os/Bundle;)Landroid/webkit/WebBackForwardList;"),
+
+                        nm("setWebBackForwardListClient", "(Landroid/webkit/WebBackForwardListClient;)V"),
+                        nm("getWebBackForwardListClient", "()Landroid/webkit/WebBackForwardListClient;"),
+                        nm("onPause", "()V"), nm("onResume", "()V"),
                     ],
                 ),
             );
@@ -1719,6 +1865,226 @@ impl Vm {
                 nm("getCookie", "(Ljava/lang/String;)Ljava/lang/String;"),
                 nm("setCookie", "(Ljava/lang/String;Ljava/lang/String;)V"),
                 nm("hasCookies", "()Z"),
+            ]));
+        }
+        // WebSettings enums: real constants (Browser reads
+        // PluginState.ON in BrowserSettings.<init>).
+        for (desc, constants) in [
+            ("Landroid/webkit/WebSettings$PluginState;", vec!["ON", "ON_DEMAND", "OFF"]),
+            ("Landroid/webkit/WebSettings$TextSize;", vec!["SMALLEST", "SMALLER", "NORMAL", "LARGER", "LARGEST"]),
+            ("Landroid/webkit/WebSettings$ZoomDensity;", vec!["FAR", "MEDIUM", "CLOSE"]),
+            ("Landroid/webkit/WebSettings$LayoutAlgorithm;", vec!["NORMAL", "SINGLE_COLUMN", "NARROW_COLUMNS"]),
+            ("Landroid/webkit/WebSettings$RenderPriority;", vec!["NORMAL", "HIGH", "LOW"]),
+        ] {
+            let mut info = cls(desc, Some("Ljava/lang/Enum;"), vec![], vec![
+                nm("<init>", "(Ljava/lang/String;I)V"),
+                sm("valueOf", &format!("(Ljava/lang/String;){desc}")),
+                sm("values", &format!("()[{desc}")),
+            ]);
+            info.static_fields = constants.iter().map(|c| field(c, desc)).collect();
+            self.classes.insert(desc.into(), info);
+            for (i, c) in constants.iter().enumerate() {
+                let h = self.alloc_object(desc).unwrap_or(0);
+                let nh = self.alloc_string(c);
+                self.set_obj_field(h, "Ljava/lang/Enum;", "name", "Ljava/lang/String;", nh);
+                self.set_obj_field(h, "Ljava/lang/Enum;", "ordinal", "I", i as u32);
+                self.statics.insert((desc.into(), c.to_string(), desc.into()), h);
+            }
+        }
+        for desc in ["Landroid/content/ContentProviderClient;", "Landroid/content/ContentProvider;",
+                     "Landroid/content/IContentProvider;"] {
+            self.classes.entry(desc.into()).or_insert_with(|| cls(desc, Some("Ljava/lang/Object;"), vec![], vec![
+                nm("<init>", "()V"),
+                nm("release", "()Z"),
+                nm("query", "(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;"),
+                nm("getType", "(Landroid/net/Uri;)Ljava/lang/String;"),
+                nm("insert", "(Landroid/net/Uri;Landroid/content/ContentValues;)Landroid/net/Uri;"),
+                nm("delete", "(Landroid/net/Uri;Ljava/lang/String;[Ljava/lang/String;)I"),
+                nm("update", "(Landroid/net/Uri;Landroid/content/ContentValues;Ljava/lang/String;[Ljava/lang/String;)I"),
+            ]));
+        }
+        for desc in [
+            "Landroid/webkit/WebIconDatabase;", "Landroid/webkit/WebIconDatabase$IconListener;",
+            "Landroid/webkit/WebStorage;", "Landroid/webkit/WebViewDatabase;",
+            "Landroid/webkit/CookieSyncManager;", "Landroid/webkit/WebHistoryItem;",
+            "Landroid/webkit/WebBackForwardList;", "Landroid/webkit/WebChromeClient;",
+            "Landroid/webkit/WebChromeClient$CustomViewCallback;", "Landroid/webkit/WebViewClient;",
+            "Landroid/webkit/JsResult;", "Landroid/webkit/JsPromptResult;",
+            "Landroid/webkit/HttpAuthHandler;", "Landroid/webkit/SslErrorHandler;",
+            "Landroid/webkit/ConsoleMessage;", "Landroid/webkit/GeolocationPermissions$Callback;",
+            "Landroid/webkit/WebStorage$QuotaUpdater;", "Landroid/webkit/ValueCallback;", "Landroid/webkit/WebBackForwardListClient;", "Landroid/webkit/WebView$WebViewTransport;",
+        ] {
+            self.classes.entry(desc.into()).or_insert_with(|| cls(desc, Some("Ljava/lang/Object;"), vec![], vec![
+                nm("<init>", "()V"),
+                sm("getInstance", "()Landroid/webkit/WebIconDatabase;"),
+                sm("getInstance", "()Landroid/webkit/WebStorage;"),
+                sm("getInstance", "()Landroid/webkit/WebViewDatabase;"),
+                sm("getInstance", "()Landroid/webkit/CookieSyncManager;"),
+                sm("createInstance", "(Landroid/content/Context;)Landroid/webkit/CookieSyncManager;"),
+                nm("open", "(Ljava/lang/String;)V"),
+                nm("retainIconForPageUrl", "(Ljava/lang/String;)V"),
+                nm("releaseIconForPageUrl", "(Ljava/lang/String;)V"),
+                nm("requestIconForPageUrl", "(Ljava/lang/String;Landroid/webkit/WebIconDatabase$IconListener;)V"),
+                nm("removeAllIcons", "()V"),
+                nm("bulkRequestIconForPageUrl", "(Landroid/content/ContentResolver;Ljava/lang/String;Landroid/webkit/WebIconDatabase$IconListener;)V"),
+                nm("onReceivedIcon", "(Ljava/lang/String;Landroid/graphics/Bitmap;)V"),
+                nm("startSync", "()V"), nm("stopSync", "()V"), nm("sync", "()V"),
+                nm("resetSync", "()V"), nm("getCurrentItem", "()Landroid/webkit/WebHistoryItem;"),
+                nm("getItemAtIndex", "(I)Landroid/webkit/WebHistoryItem;"),
+                nm("getCurrentIndex", "()I"), nm("getSize", "()I"),
+                nm("getUrl", "()Ljava/lang/String;"), nm("getTitle", "()Ljava/lang/String;"),
+                nm("getFavicon", "()Landroid/graphics/Bitmap;"),
+                nm("getOriginalUrl", "()Ljava/lang/String;"),
+                nm("onProgressChanged", "(Landroid/webkit/WebView;I)V"),
+                nm("onReceivedTitle", "(Landroid/webkit/WebView;Ljava/lang/String;)V"),
+                nm("onReceivedIcon", "(Landroid/webkit/WebView;Landroid/graphics/Bitmap;)V"),
+                nm("onHideCustomView", "()V"),
+                nm("onShowCustomView", "(Landroid/view/View;Landroid/webkit/WebChromeClient$CustomViewCallback;)V"),
+                nm("onCustomViewHidden", "()V"),
+                nm("shouldOverrideUrlLoading", "(Landroid/webkit/WebView;Ljava/lang/String;)Z"),
+                nm("onPageStarted", "(Landroid/webkit/WebView;Ljava/lang/String;Landroid/graphics/Bitmap;)V"),
+                nm("onPageFinished", "(Landroid/webkit/WebView;Ljava/lang/String;)V"),
+                nm("onReceivedError", "(Landroid/webkit/WebView;ILjava/lang/String;Ljava/lang/String;)V"),
+                nm("confirm", "()V"), nm("cancel", "()V"),
+                nm("proceed", "(Ljava/lang/String;Ljava/lang/String;)V"),
+                nm("getOrigins", "(Landroid/webkit/ValueCallback;)V"),
+                nm("deleteAllData", "()V"),
+                nm("hasFormData", "()Z"), nm("clearFormData", "()V"),
+                nm("hasHttpAuthUsernamePassword", "()Z"), nm("clearHttpAuthUsernamePassword", "()V"),
+                nm("hasUsernamePassword", "()Z"), nm("clearUsernamePassword", "()V"),
+                nm("onReceiveValue", "(Ljava/lang/Object;)V"),
+            ]));
+        }
+        {
+            let desc = "Landroid/provider/Browser;";
+            let mut info = cls(desc, Some("Ljava/lang/Object;"), vec![], vec![
+                nm("<init>", "()V"),
+                sm("saveBookmark", "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)V"),
+                sm("sendString", "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)V"),
+                sm("sendString", "(Landroid/content/Context;Ljava/lang/String;)V"),
+                sm("getVisitedLike", "(Landroid/content/ContentResolver;Ljava/lang/String;)Landroid/database/Cursor;"),
+                sm("requestAllIcons", "(Landroid/content/ContentResolver;Ljava/lang/String;Landroid/webkit/WebIconDatabase$IconListener;)V"),
+                sm("updateVisitedHistory", "(Landroid/content/ContentResolver;Ljava/lang/String;Z)V"),
+                sm("addSearchUrl", "(Landroid/content/ContentResolver;Ljava/lang/String;)V"),
+                sm("clearHistory", "(Landroid/content/ContentResolver;)V"),
+                sm("clearSearches", "(Landroid/content/ContentResolver;)V"),
+                sm("getVisitedHistory", "(Landroid/content/ContentResolver;)[Ljava/lang/String;"),
+                sm("canClearHistory", "(Landroid/content/ContentResolver;)Z"),
+                sm("deleteFromHistory", "(Landroid/content/ContentResolver;Ljava/lang/String;)V"),
+                sm("getAllBookmarks", "(Landroid/content/ContentResolver;)Landroid/database/Cursor;"),
+                sm("getAllVisitedUrls", "(Landroid/content/ContentResolver;)Landroid/database/Cursor;"),
+                sm("truncateHistory", "(Landroid/content/ContentResolver;)V"),
+                sm("deleteHistoryTimeFrame", "(Landroid/content/ContentResolver;JJ)V"),
+            ]);
+            info.static_fields = vec![
+                field("BOOKMARKS_URI", "Landroid/net/Uri;"),
+                field("SEARCHES_URI", "Landroid/net/Uri;"),
+                field("HISTORY_PROJECTION", "[Ljava/lang/String;"),
+                field("HISTORY_PROJECTION_ID_INDEX", "I"),
+                field("HISTORY_PROJECTION_URL_INDEX", "I"),
+                field("HISTORY_PROJECTION_VISITS_INDEX", "I"),
+                field("HISTORY_PROJECTION_DATE_INDEX", "I"),
+                field("HISTORY_PROJECTION_BOOKMARK_INDEX", "I"),
+                field("HISTORY_PROJECTION_TITLE_INDEX", "I"),
+                field("HISTORY_PROJECTION_FAVICON_INDEX", "I"),
+                field("HISTORY_PROJECTION_THUMBNAIL_INDEX", "I"),
+                field("HISTORY_PROJECTION_TOUCH_ICON_INDEX", "I"),
+                field("HISTORY_PROJECTION_USER_ENTERED_INDEX", "I"),
+            ];
+            self.classes.insert(desc.into(), info);
+            for (name, uri) in [("BOOKMARKS_URI","content://browser/bookmarks"),("SEARCHES_URI","content://browser/searches")] {
+                let uri_obj = self.alloc_object("Landroid/net/Uri;").unwrap_or(0);
+                let st = self.alloc_string(uri);
+                self.set_obj_field(uri_obj, "Landroid/net/Uri;", "mUri", "Ljava/lang/String;", st);
+                self.statics.insert((desc.into(), name.into(), "Landroid/net/Uri;".into()), uri_obj);
+            }
+            let proj = ["_id","url","visits","date","bookmark","title","favicon","thumbnail","touch_icon","user_entered"];
+            let arr = self.alloc_array("[Ljava/lang/String;", proj.len()).unwrap_or(0);
+            for (i, col) in proj.iter().enumerate() {
+                let st = self.alloc_string(col);
+                let _ = self.array_set(arr, i as i32, st as u64, 0);
+            }
+            self.statics.insert((desc.into(), "HISTORY_PROJECTION".into(), "[Ljava/lang/String;".into()), arr);
+            for (i, name) in ["HISTORY_PROJECTION_ID_INDEX","HISTORY_PROJECTION_URL_INDEX","HISTORY_PROJECTION_VISITS_INDEX","HISTORY_PROJECTION_DATE_INDEX","HISTORY_PROJECTION_BOOKMARK_INDEX","HISTORY_PROJECTION_TITLE_INDEX","HISTORY_PROJECTION_FAVICON_INDEX","HISTORY_PROJECTION_THUMBNAIL_INDEX","HISTORY_PROJECTION_TOUCH_ICON_INDEX","HISTORY_PROJECTION_USER_ENTERED_INDEX"].iter().enumerate() {
+                self.statics.insert((desc.into(), (*name).into(), "I".into()), i as u32);
+            }
+        }
+        // Orientation/sensor listeners: no sensor hardware, declared.
+        for desc in [
+            "Landroid/view/OrientationEventListener;",
+            "Landroid/hardware/SensorEventListener;",
+            "Landroid/hardware/SensorListener;",
+            "Landroid/view/GestureDetector;",
+            "Landroid/view/GestureDetector$OnGestureListener;",
+            "Landroid/view/GestureDetector$SimpleOnGestureListener;",
+            "Landroid/view/ScaleGestureDetector;",
+            "Landroid/view/ScaleGestureDetector$SimpleOnScaleGestureListener;",
+            "Landroid/view/ScaleGestureDetector$OnScaleGestureListener;",
+        ] {
+            self.classes.entry(desc.into()).or_insert_with(|| cls(desc, Some("Ljava/lang/Object;"), vec![], vec![
+                nm("<init>", "()V"),
+                nm("<init>", "(Landroid/content/Context;)V"),
+                nm("<init>", "(Landroid/content/Context;I)V"),
+                nm("<init>", "(Landroid/content/Context;II)V"),
+                nm("<init>", "(Landroid/content/Context;Landroid/net/Uri;)V"),
+                nm("<init>", "(Landroid/content/Context;Landroid/net/Uri;I)V"),
+                nm("<init>", "(Landroid/graphics/drawable/Drawable;I)V"),
+                nm("<init>", "(Landroid/graphics/Bitmap;I)V"),
+                nm("<init>", "(II)V"),
+                nm("<init>", "(IIII)V"),
+                nm("<init>", "(Landroid/content/Context;I[Ljava/lang/String;)V"),
+                nm("<init>", "(Landroid/content/Context;Landroid/view/GestureDetector$OnGestureListener;)V"),
+                nm("<init>", "(Landroid/content/Context;Landroid/view/ScaleGestureDetector$OnScaleGestureListener;)V"),
+                nm("enable", "()V"),
+                nm("disable", "()V"),
+                nm("canDetectOrientation", "()Z"),
+                nm("onOrientationChanged", "(I)V"),
+                nm("setIsLongpressEnabled", "(Z)V"),
+                nm("isLongpressEnabled", "()Z"),
+                nm("onTouchEvent", "(Landroid/view/MotionEvent;)Z"),
+            ]));
+        }
+        // Text spans (Mms ConversationListItem clinit uses StyleSpan).
+        for desc in [
+            "Landroid/text/style/CharacterStyle;", "Landroid/text/style/MetricAffectingSpan;",
+            "Landroid/text/style/StyleSpan;", "Landroid/text/style/ForegroundColorSpan;",
+            "Landroid/text/style/BackgroundColorSpan;", "Landroid/text/style/UnderlineSpan;",
+            "Landroid/text/style/StrikethroughSpan;", "Landroid/text/style/RelativeSizeSpan;",
+            "Landroid/text/style/AbsoluteSizeSpan;", "Landroid/text/style/TypefaceSpan;",
+            "Landroid/text/style/URLSpan;", "Landroid/text/style/ImageSpan;",
+            "Landroid/text/style/BulletSpan;", "Landroid/text/style/QuoteSpan;",
+            "Landroid/text/style/SuperscriptSpan;", "Landroid/text/style/SubscriptSpan;",
+            "Landroid/text/style/TextAppearanceSpan;", "Landroid/text/style/ClickableSpan;",
+            "Landroid/text/style/AlignmentSpan$Standard;", "Landroid/text/style/ScaleXSpan;",
+            "Landroid/text/style/DrawableMarginSpan;", "Landroid/text/style/IconMarginSpan;",
+            "Landroid/text/style/LeadingMarginSpan$Standard;", "Landroid/text/style/TabStopSpan$Standard;",
+            "Landroid/text/style/UpdateAppearance;", "Landroid/text/style/ParagraphStyle;",
+            "Landroid/text/style/UpdateLayout;", "Landroid/text/style/WrapTogetherSpan;",
+            "Landroid/media/CameraProfile;",
+        ] {
+            self.classes.entry(desc.into()).or_insert_with(|| cls(desc, Some("Ljava/lang/Object;"), vec![], vec![
+                nm("<init>", "()V"),
+                nm("<init>", "(I)V"),
+                nm("<init>", "(F)V"),
+                nm("<init>", "(Ljava/lang/String;)V"),
+                nm("<init>", "(Landroid/content/Context;I)V"),
+                nm("<init>", "(Landroid/content/Context;II)V"),
+                nm("<init>", "(Landroid/content/Context;Landroid/net/Uri;)V"),
+                nm("<init>", "(Landroid/content/Context;Landroid/net/Uri;I)V"),
+                nm("<init>", "(Landroid/graphics/drawable/Drawable;I)V"),
+                nm("<init>", "(Landroid/graphics/Bitmap;I)V"),
+                nm("<init>", "(II)V"),
+                nm("<init>", "(IIII)V"),
+                nm("<init>", "(Landroid/content/Context;I[Ljava/lang/String;)V"),
+                nm("<init>", "(Landroid/graphics/drawable/Drawable;)V"),
+                nm("<init>", "(Landroid/graphics/Bitmap;)V"),
+                nm("getStyle", "()I"),
+                nm("getForegroundColor", "()I"),
+                nm("getBackgroundColor", "()I"),
+                nm("getSizeChange", "()F"),
+                nm("getFamily", "()Ljava/lang/String;"),
+                nm("getURL", "()Ljava/lang/String;"),
+                sm("getJpegEncodingQualityParameter", "(I)I"),
             ]));
         }
         self.classes.insert(
@@ -1804,7 +2170,11 @@ impl Vm {
                     nm("setFastScrollEnabled", "(Z)V"),
                     nm("setScrollingCacheEnabled", "(Z)V"),
                         nm("addHeaderView", "(Landroid/view/View;)V"),
+                        nm("addHeaderView", "(Landroid/view/View;Ljava/lang/Object;Z)V"),
                         nm("addFooterView", "(Landroid/view/View;)V"),
+                        nm("addFooterView", "(Landroid/view/View;Ljava/lang/Object;Z)V"),
+                        nm("getHeaderViewsCount", "()I"),
+                        nm("getFooterViewsCount", "()I"),
                         nm("invalidateViews", "()V"),
                         nm("setCacheColorHint", "(I)V"),
                         nm("getCacheColorHint", "()I"),
@@ -1972,6 +2342,7 @@ impl Vm {
                  sm("open", "()Landroid/hardware/Camera;"),
                  sm("open", "(I)Landroid/hardware/Camera;"),
                  sm("getNumberOfCameras", "()I"),
+                 sm("getCameraInfo", "(ILandroid/hardware/Camera$CameraInfo;)V"),
                  nm("getParameters", "()Landroid/hardware/Camera$Parameters;"),
                  nm("setParameters", "(Landroid/hardware/Camera$Parameters;)V"),
                  nm("setPreviewDisplay", "(Landroid/view/SurfaceHolder;)V"),
@@ -1980,7 +2351,15 @@ impl Vm {
                  nm("release", "()V"), nm("reconnect", "()V"), nm("unlock", "()V"), nm("lock", "()V"),
                  nm("takePicture", "(Landroid/hardware/Camera$ShutterCallback;Landroid/hardware/Camera$PictureCallback;Landroid/hardware/Camera$PictureCallback;)V"),
                  nm("autoFocus", "(Landroid/hardware/Camera$AutoFocusCallback;)V"),
-                 nm("setDisplayOrientation", "(I)V")],
+                 nm("setDisplayOrientation", "(I)V"),
+                 nm("setErrorCallback", "(Landroid/hardware/Camera$ErrorCallback;)V"),
+                 nm("setPreviewCallback", "(Landroid/hardware/Camera$PreviewCallback;)V"),
+                 nm("setPreviewCallbackWithBuffer", "(Landroid/hardware/Camera$PreviewCallback;)V"),
+                 nm("addCallbackBuffer", "([B)V"),
+                 nm("setOneShotPreviewCallback", "(Landroid/hardware/Camera$PreviewCallback;)V"),
+                 nm("setZoomChangeListener", "(Landroid/hardware/Camera$OnZoomChangeListener;)V"),
+                 nm("startSmoothZoom", "(I)V"),
+                 nm("stopSmoothZoom", "()V")],
         ));
         self.classes.entry("Landroid/hardware/Camera$Parameters;".into()).or_insert_with(|| cls(
             "Landroid/hardware/Camera$Parameters;", Some("Ljava/lang/Object;"),
@@ -1989,6 +2368,44 @@ impl Vm {
                  nm("getFlashMode", "()Ljava/lang/String;"),
                  nm("setFlashMode", "(Ljava/lang/String;)V"),
                  nm("getSupportedFlashModes", "()Ljava/util/List;"),
+                 nm("getSupportedPreviewFrameRates", "()Ljava/util/List;"),
+                 nm("getSupportedPreviewSizes", "()Ljava/util/List;"),
+                 nm("getSupportedPictureSizes", "()Ljava/util/List;"),
+                 nm("getSupportedFocusModes", "()Ljava/util/List;"),
+                 nm("getSupportedWhiteBalance", "()Ljava/util/List;"),
+                 nm("getSupportedSceneModes", "()Ljava/util/List;"),
+                 nm("getSupportedColorEffects", "()Ljava/util/List;"),
+                 nm("getSupportedAntibanding", "()Ljava/util/List;"),
+                 nm("getSupportedJpegThumbnailSizes", "()Ljava/util/List;"),
+                 nm("getPreviewFrameRate", "()I"),
+                 nm("setPreviewFrameRate", "(I)V"),
+                 nm("getPictureSize", "()Landroid/hardware/Camera$Size;"),
+                 nm("setPictureSize", "(II)V"),
+                 nm("getJpegQuality", "()I"),
+                 nm("setJpegQuality", "(I)V"),
+                 nm("getFocusMode", "()Ljava/lang/String;"),
+                 nm("getSceneMode", "()Ljava/lang/String;"),
+                 nm("setSceneMode", "(Ljava/lang/String;)V"),
+                 nm("getWhiteBalance", "()Ljava/lang/String;"),
+                 nm("setWhiteBalance", "(Ljava/lang/String;)V"),
+                 nm("getColorEffect", "()Ljava/lang/String;"),
+                 nm("setColorEffect", "(Ljava/lang/String;)V"),
+                 nm("getAntibanding", "()Ljava/lang/String;"),
+                 nm("setAntibanding", "(Ljava/lang/String;)V"),
+                 nm("isZoomSupported", "()Z"),
+                 nm("getMaxZoom", "()I"),
+                 nm("getZoom", "()I"),
+                 nm("setZoom", "(I)V"),
+                 nm("getZoomRatios", "()Ljava/util/List;"),
+                 nm("isSmoothZoomSupported", "()Z"),
+                 nm("getHorizontalViewAngle", "()F"),
+                 nm("getVerticalViewAngle", "()F"),
+                 nm("getExposureCompensation", "()I"),
+                 nm("setExposureCompensation", "(I)V"),
+                 nm("getMaxExposureCompensation", "()I"),
+                 nm("getMinExposureCompensation", "()I"),
+                 nm("getExposureCompensationStep", "()F"),
+                 nm("setFocusMode", "(Ljava/lang/String;)V"),
                  nm("getPreviewSize", "()Landroid/hardware/Camera$Size;"),
                  nm("setPreviewSize", "(II)V"),
                  nm("flatten", "()Ljava/lang/String;"),
@@ -1999,8 +2416,14 @@ impl Vm {
             vec![field("width", "I"), field("height", "I")],
             vec![nm("<init>", "(II)V")],
         ));
+        self.classes.entry("Landroid/hardware/Camera$CameraInfo;".into()).or_insert_with(|| cls(
+            "Landroid/hardware/Camera$CameraInfo;", Some("Ljava/lang/Object;"),
+            vec![field("facing", "I"), field("orientation", "I")],
+            vec![nm("<init>", "()V")],
+        ));
         for desc in ["Landroid/hardware/Camera$ShutterCallback;", "Landroid/hardware/Camera$PictureCallback;",
-                     "Landroid/hardware/Camera$AutoFocusCallback;", "Landroid/hardware/Camera$PreviewCallback;"] {
+                     "Landroid/hardware/Camera$AutoFocusCallback;", "Landroid/hardware/Camera$PreviewCallback;",
+                     "Landroid/hardware/Camera$ErrorCallback;", "Landroid/hardware/Camera$OnZoomChangeListener;"] {
             self.classes.entry(desc.into()).or_insert_with(|| cls(desc, Some("Ljava/lang/Object;"), vec![],
                 vec![nm("onShutter", "()V"), nm("onPictureTaken", "([BLandroid/hardware/Camera;)V"),
                      nm("onAutoFocus", "(ZLandroid/hardware/Camera;)V"),
@@ -2330,6 +2753,7 @@ impl Vm {
                     nm("getDimension", "(I)F"),
                     nm("getDimensionPixelSize", "(I)I"),
                     nm("getDrawable", "(I)Landroid/graphics/drawable/Drawable;"),
+                    sm("getSystem", "()Landroid/content/res/Resources;"),
                     nm("getLayout", "(I)Landroid/content/res/XmlResourceParser;"),
                     nm("getXml", "(I)Landroid/content/res/XmlResourceParser;"),
                     nm("getAnimation", "(I)Landroid/content/res/XmlResourceParser;"),
@@ -2679,6 +3103,15 @@ impl Vm {
         for desc in [
             "Landroid/graphics/drawable/Drawable;",
             "Landroid/graphics/drawable/BitmapDrawable;",
+            "Landroid/graphics/drawable/AnimationDrawable;",
+            "Landroid/graphics/drawable/Animatable;",
+            "Landroid/graphics/drawable/StateListDrawable;",
+            "Landroid/graphics/drawable/LayerDrawable;",
+            "Landroid/graphics/drawable/ColorDrawable;",
+            "Landroid/graphics/drawable/ShapeDrawable;",
+            "Landroid/graphics/drawable/InsetDrawable;",
+            "Landroid/graphics/drawable/LevelListDrawable;",
+            "Landroid/graphics/drawable/TransitionDrawable;",
             "Landroid/graphics/Bitmap;",
             "Landroid/graphics/Typeface;",
             "Landroid/webkit/WebSettings;",
@@ -2691,6 +3124,60 @@ impl Vm {
                     vec![],
                     vec![
                         nm("<init>", "()V"),
+                        nm("setBuiltInZoomControls", "(Z)V"),
+                        nm("getBuiltInZoomControls", "()Z"),
+                        nm("setSupportZoom", "(Z)V"),
+                        nm("supportZoom", "()Z"),
+                        nm("setJavaScriptEnabled", "(Z)V"),
+                        nm("getJavaScriptEnabled", "()Z"),
+                        nm("setJavaScriptCanOpenWindowsAutomatically", "(Z)V"),
+                        nm("setSupportMultipleWindows", "(Z)V"),
+                        nm("supportMultipleWindows", "()Z"),
+                        nm("setLoadsImagesAutomatically", "(Z)V"),
+                        nm("getLoadsImagesAutomatically", "()Z"),
+                        nm("setBlockNetworkImage", "(Z)V"),
+                        nm("setBlockNetworkLoads", "(Z)V"),
+                        nm("setAllowFileAccess", "(Z)V"),
+                        nm("setAllowContentAccess", "(Z)V"),
+                        nm("setDomStorageEnabled", "(Z)V"),
+                        nm("setDatabaseEnabled", "(Z)V"),
+                        nm("setDatabasePath", "(Ljava/lang/String;)V"),
+                        nm("setAppCacheEnabled", "(Z)V"),
+                        nm("setAppCachePath", "(Ljava/lang/String;)V"),
+                        nm("setAppCacheMaxSize", "(J)V"),
+                        nm("setGeolocationEnabled", "(Z)V"),
+                        nm("setGeolocationDatabasePath", "(Ljava/lang/String;)V"),
+                        nm("setPluginState", "(Landroid/webkit/WebSettings$PluginState;)V"),
+                        nm("getPluginState", "()Landroid/webkit/WebSettings$PluginState;"),
+                        nm("setPluginsEnabled", "(Z)V"),
+                        nm("setTextSize", "(Landroid/webkit/WebSettings$TextSize;)V"),
+                        nm("getTextSize", "()Landroid/webkit/WebSettings$TextSize;"),
+                        nm("setDefaultZoom", "(Landroid/webkit/WebSettings$ZoomDensity;)V"),
+                        nm("getDefaultZoom", "()Landroid/webkit/WebSettings$ZoomDensity;"),
+                        nm("setLayoutAlgorithm", "(Landroid/webkit/WebSettings$LayoutAlgorithm;)V"),
+                        nm("getLayoutAlgorithm", "()Landroid/webkit/WebSettings$LayoutAlgorithm;"),
+                        nm("setRenderPriority", "(Landroid/webkit/WebSettings$RenderPriority;)V"),
+                        nm("setUserAgentString", "(Ljava/lang/String;)V"),
+                        nm("getUserAgentString", "()Ljava/lang/String;"),
+                        nm("setDefaultTextEncodingName", "(Ljava/lang/String;)V"),
+                        nm("getDefaultTextEncodingName", "()Ljava/lang/String;"),
+                        nm("setDefaultFontSize", "(I)V"),
+                        nm("getDefaultFontSize", "()I"),
+                        nm("setMinimumFontSize", "(I)V"),
+                        nm("setUseWideViewPort", "(Z)V"),
+                        nm("setLoadWithOverviewMode", "(Z)V"),
+                        nm("setSaveFormData", "(Z)V"),
+                        nm("setSavePassword", "(Z)V"),
+                        nm("setNeedInitialFocus", "(Z)V"),
+                        nm("setLightTouchEnabled", "(Z)V"),
+                        nm("setNavDump", "(Z)V"),
+                        nm("setCacheMode", "(I)V"),
+                        nm("getCacheMode", "()I"),
+                        nm("setMixedContentMode", "(I)V"),
+                        nm("setWorkersEnabled", "(Z)V"),
+                        nm("setPageCacheCapacity", "(I)V"),
+                        nm("setDefaultFixedFontSize", "(I)V"),
+                        nm("setMinimumLogicalFontSize", "(I)V"),
                         nm("<init>", "(Landroid/graphics/Bitmap;)V"),
                         nm("<init>", "(Landroid/content/res/Resources;Landroid/graphics/Bitmap;)V"),
                         nm("setTargetDensity", "(Landroid/util/DisplayMetrics;)V"),
@@ -2724,6 +3211,15 @@ impl Vm {
                         nm("setChangingConfigurations", "(I)V"),
                         nm("getChangingConfigurations", "()I"),
                         nm("getBitmap", "()Landroid/graphics/Bitmap;"),
+                        nm("getNinePatchChunk", "()[B"),
+                        nm("getDensity", "()I"),
+                        nm("setDensity", "(I)V"),
+                        nm("getConfig", "()Landroid/graphics/Bitmap$Config;"),
+                        nm("hasAlpha", "()Z"),
+                        nm("isMutable", "()Z"),
+                        nm("isRecycled", "()Z"),
+                        nm("getRowBytes", "()I"),
+                        nm("getByteCount", "()I"),
                         nm("setTileModeXY", "(Landroid/graphics/Shader$TileMode;Landroid/graphics/Shader$TileMode;)V"),
                         nm("setGravity", "(I)V"),
                         nm("setAntiAlias", "(Z)V"),
@@ -2738,6 +3234,26 @@ impl Vm {
                         nm("setHotspot", "(FF)V"),
                         nm("setHotspotBounds", "(IIII)V"),
                         nm("getConstantState", "()Landroid/graphics/drawable/Drawable$ConstantState;"),
+                        nm("start", "()V"),
+                        nm("stop", "()V"),
+                        nm("isRunning", "()Z"),
+                        nm("addFrame", "(Landroid/graphics/drawable/Drawable;I)V"),
+                        nm("setOneShot", "(Z)V"),
+                        nm("isOneShot", "()Z"),
+                        nm("getNumberOfFrames", "()I"),
+                        nm("getFrame", "(I)Landroid/graphics/drawable/Drawable;"),
+                        nm("getDuration", "(I)I"),
+                        nm("getColor", "()I"),
+                        nm("<init>", "(I)V"),
+                        nm("<init>", "([Landroid/graphics/drawable/Drawable;)V"),
+                        nm("setLayerInset", "(IIIII)V"),
+                        nm("getNumberOfLayers", "()I"),
+                        nm("getDrawable", "(I)Landroid/graphics/drawable/Drawable;"),
+                        nm("setDrawableByLayerId", "(ILandroid/graphics/drawable/Drawable;)Z"),
+                        nm("findDrawableByLayerId", "(I)Landroid/graphics/drawable/Drawable;"),
+                        nm("addState", "([ILandroid/graphics/drawable/Drawable;)V"),
+                        nm("addLevel", "(IILandroid/graphics/drawable/Drawable;)V"),
+                        nm("setColor", "(I)V"),
                     ],
                 ),
             );
@@ -2981,6 +3497,8 @@ impl Vm {
                     nm("scale", "(FF)V"),
                     nm("translate", "(FF)V"),
                     nm("save", "()I"),
+                    nm("save", "(I)I"),
+                    nm("getSaveCount", "()I"),
                     nm("restore", "()V"),
                     nm("restoreToCount", "(I)V"),
                     nm("clipRect", "(Landroid/graphics/Rect;)Z"),
@@ -3233,6 +3751,29 @@ impl Vm {
             ),
         );
         self.classes.insert(
+            "Landroid/content/UriMatcher;".into(),
+            cls(
+                "Landroid/content/UriMatcher;",
+                Some("Ljava/lang/Object;"),
+                vec![],
+                vec![
+                    nm("<init>", "(I)V"),
+                    nm("addURI", "(Ljava/lang/String;Ljava/lang/String;I)V"),
+                    nm("match", "(Landroid/net/Uri;)I"),
+                ],
+            ),
+        );
+        self.classes.insert(
+            "Landroid/database/sqlite/SqliteWrapper;".into(),
+            cls("Landroid/database/sqlite/SqliteWrapper;", Some("Ljava/lang/Object;"), vec![], vec![
+                nm("<init>", "()V"),
+                sm("query", "(Landroid/content/Context;Landroid/content/ContentResolver;Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;"),
+                sm("delete", "(Landroid/content/Context;Landroid/content/ContentResolver;Landroid/net/Uri;Ljava/lang/String;[Ljava/lang/String;)I"),
+                sm("update", "(Landroid/content/Context;Landroid/content/ContentResolver;Landroid/net/Uri;Landroid/content/ContentValues;Ljava/lang/String;[Ljava/lang/String;)I"),
+                sm("insert", "(Landroid/content/Context;Landroid/content/ContentResolver;Landroid/net/Uri;Landroid/content/ContentValues;)Landroid/net/Uri;"),
+            ]),
+        );
+        self.classes.insert(
             "Landroid/content/ContentResolver;".into(),
             cls(
                 "Landroid/content/ContentResolver;",
@@ -3250,6 +3791,9 @@ impl Vm {
                     nm("unregisterContentObserver", "(Landroid/database/ContentObserver;)V"),
                     nm("notifyChange", "(Landroid/net/Uri;Landroid/database/ContentObserver;)V"),
                     nm("acquireContentProviderClient", "(Landroid/net/Uri;)Landroid/content/ContentProviderClient;"),
+                    nm("acquireContentProviderClient", "(Ljava/lang/String;)Landroid/content/ContentProviderClient;"),
+                    nm("acquireUnstableContentProviderClient", "(Landroid/net/Uri;)Landroid/content/ContentProviderClient;"),
+                    nm("acquireUnstableContentProviderClient", "(Ljava/lang/String;)Landroid/content/ContentProviderClient;"),
                 ],
             ),
         );
@@ -3363,6 +3907,12 @@ impl Vm {
                     nm("<init>", "()V"),
                     nm("getMediaScannerUri", "()Landroid/net/Uri;"),
                     nm("getContentUri", "(Ljava/lang/String;J)Landroid/net/Uri;"),
+                    nm("getContentUri", "(Ljava/lang/String;)Landroid/net/Uri;"),
+                    sm("query", "(Landroid/content/ContentResolver;Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;"),
+                    sm("query", "(Landroid/content/ContentResolver;Landroid/net/Uri;[Ljava/lang/String;)Landroid/database/Cursor;"),
+                    sm("getBitmap", "(Landroid/content/ContentResolver;Landroid/net/Uri;)Landroid/graphics/Bitmap;"),
+                    sm("insertImage", "(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"),
+                    sm("insertImage", "(Landroid/content/ContentResolver;Landroid/graphics/Bitmap;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"),
                 ],
             );
             info.static_fields = vec![
@@ -3386,6 +3936,56 @@ impl Vm {
             for (name, value) in [("_ID", "_id"), ("TITLE", "title")] {
                 let s = self.alloc_string(value);
                 self.statics.insert((desc.into(), name.into(), "Ljava/lang/String;".into()), s);
+            }
+        }
+        // ContactsContract constant holders with real content URIs;
+        // provider queries return empty cursors (no contacts stored).
+        for (desc, uri) in [
+            ("Landroid/provider/ContactsContract;", "content://com.android.contacts"),
+            ("Landroid/provider/ContactsContract$Contacts;", "content://com.android.contacts/contacts"),
+            ("Landroid/provider/ContactsContract$Data;", "content://com.android.contacts/data"),
+            ("Landroid/provider/ContactsContract$PhoneLookup;", "content://com.android.contacts/phone_lookup"),
+            ("Landroid/provider/ContactsContract$Presence;", "content://com.android.contacts/presence"),
+            ("Landroid/provider/ContactsContract$CommonDataKinds;", "content://com.android.contacts/data"),
+            ("Landroid/provider/ContactsContract$CommonDataKinds$Phone;", "content://com.android.contacts/data/phones"),
+            ("Landroid/provider/ContactsContract$CommonDataKinds$Email;", "content://com.android.contacts/data/emails"),
+            ("Landroid/provider/ContactsContract$CommonDataKinds$StructuredName;", "content://com.android.contacts/data"),
+            ("Landroid/provider/ContactsContract$RawContacts;", "content://com.android.contacts/raw_contacts"),
+            ("Landroid/provider/ContactsContract$Groups;", "content://com.android.contacts/groups"),
+            ("Landroid/provider/CallLog;", "content://call_log"),
+            ("Landroid/provider/CallLog$Calls;", "content://call_log/calls"),
+            ("Landroid/provider/Telephony;", "content://sms"),
+            ("Landroid/provider/Telephony$Sms;", "content://sms"),
+            ("Landroid/provider/Telephony$Threads;", "content://mms-sms/conversations"),
+            ("Landroid/provider/Telephony$MmsSms;", "content://mms-sms"),
+            ("Landroid/provider/Telephony$Mms;", "content://mms"),
+            ("Landroid/provider/Telephony$Sms$Inbox;", "content://sms/inbox"),
+            ("Landroid/provider/Telephony$Sms$Sent;", "content://sms/sent"),
+            ("Landroid/provider/Telephony$Sms$Draft;", "content://sms/draft"),
+        ] {
+            let mut info = cls(desc, Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V")]);
+            info.static_fields = vec![
+                field("CONTENT_URI", "Landroid/net/Uri;"),
+                field("CONTENT_FILTER_URI", "Landroid/net/Uri;"),
+                field("_ID", "Ljava/lang/String;"),
+                field("DISPLAY_NAME", "Ljava/lang/String;"),
+                field("DATA1", "Ljava/lang/String;"),
+                field("MIMETYPE", "Ljava/lang/String;"),
+                field("CONTACT_ID", "Ljava/lang/String;"),
+                field("NUMBER", "Ljava/lang/String;"),
+                field("TYPE", "Ljava/lang/String;"),
+                field("LABEL", "Ljava/lang/String;"),
+            ];
+            self.classes.insert(desc.into(), info);
+            for name in ["CONTENT_URI", "CONTENT_FILTER_URI"] {
+                let uri_obj = self.alloc_object("Landroid/net/Uri;").unwrap_or(0);
+                let st = self.alloc_string(uri);
+                self.set_obj_field(uri_obj, "Landroid/net/Uri;", "mUri", "Ljava/lang/String;", st);
+                self.statics.insert((desc.into(), name.into(), "Landroid/net/Uri;".into()), uri_obj);
+            }
+            for (name, value) in [("_ID", "_id"), ("DISPLAY_NAME", "display_name"), ("DATA1", "data1"), ("MIMETYPE", "mimetype"), ("CONTACT_ID", "contact_id"), ("NUMBER", "data1"), ("TYPE", "data2"), ("LABEL", "data3")] {
+                let st = self.alloc_string(value);
+                self.statics.insert((desc.into(), name.into(), "Ljava/lang/String;".into()), st);
             }
         }
         // ListActivity / ExpandableListActivity: real ListView node
@@ -3855,6 +4455,7 @@ impl Vm {
             ("Lorg/apache/http/conn/scheme/PlainSocketFactory;", "Ljava/lang/Object;"),
             ("Lorg/apache/http/conn/ssl/SSLSocketFactory;", "Ljava/lang/Object;"),
             ("Lorg/apache/http/impl/conn/tsccm/ThreadSafeClientConnManager;", "Ljava/lang/Object;"),
+            ("Landroid/net/http/AndroidHttpClient;", "Lorg/apache/http/impl/client/DefaultHttpClient;"),
         ] {
             self.classes.insert(
                 desc.into(),
@@ -3894,6 +4495,9 @@ impl Vm {
                         nm("register", "(Lorg/apache/http/conn/scheme/Scheme;)Lorg/apache/http/conn/scheme/Scheme;"),
                         nm("execute", "(Lorg/apache/http/client/methods/HttpUriRequest;)Lorg/apache/http/HttpResponse;"),
                         nm("getParams", "()Lorg/apache/http/params/HttpParams;"),
+                        sm("newInstance", "(Ljava/lang/String;)Landroid/net/http/AndroidHttpClient;"),
+                        sm("newInstance", "(Ljava/lang/String;Landroid/content/Context;)Landroid/net/http/AndroidHttpClient;"),
+                        nm("close", "()V"),
                         nm("setEntity", "(Lorg/apache/http/HttpEntity;)V"),
                         nm("addHeader", "(Ljava/lang/String;Ljava/lang/String;)V"),
                         nm("setHeader", "(Ljava/lang/String;Ljava/lang/String;)V"),
@@ -5019,6 +5623,7 @@ impl Vm {
         ]);
         extend(self, "Landroid/app/SearchManager;", vec![
             nm("getSearchableInfo", "(Landroid/content/ComponentName;)Landroid/app/SearchableInfo;"),
+            nm("getWebSearchActivity", "()Landroid/content/ComponentName;"),
             nm("setOnCancelListener", "(Landroid/app/SearchManager$OnCancelListener;)V"),
             nm("stopSearch", "()V"),
         ]);
@@ -5370,19 +5975,19 @@ impl Vm {
         }
         let mut changed = false;
         for (handle, class, bounds, _vis, _text) in views {
-            let overrides = self
-                .classes
-                .get(&class)
-                .map(|info| {
-                    info.methods.iter().any(|m| {
-                        m.name == "onDraw"
-                            && m.signature == "(Landroid/graphics/Canvas;)V"
-                            && matches!(m.kind, crate::object::MethodKind::Code { .. })
-                    })
-                })
-                .unwrap_or(false);
-            if !overrides {
-                continue;
+            // Custom views may override onDraw or draw itself
+            // (ESRootView.draw triggers its first file window).
+            let draw_method = self.classes.get(&class).and_then(|info| {
+                let has = |name: &str| info.methods.iter().any(|m| {
+                    m.name == name
+                        && m.signature == "(Landroid/graphics/Canvas;)V"
+                        && matches!(m.kind, crate::object::MethodKind::Code { .. })
+                });
+                if has("draw") { Some("draw") } else if has("onDraw") { Some("onDraw") } else { None }
+            });
+            let Some(draw_method) = draw_method else { continue };
+            if std::env::var_os("A2_TRACE").is_some() {
+                eprintln!("[draw] {draw_method} {class} handle={handle} bounds={bounds:?}");
             }
             let w = (bounds.2 - bounds.0).max(1) as usize;
             let h = (bounds.3 - bounds.1).max(1) as usize;
@@ -5408,7 +6013,7 @@ impl Vm {
             };
             if let Err(e) = self.call_instance(
                 handle,
-                "onDraw",
+                draw_method,
                 "(Landroid/graphics/Canvas;)V",
                 &[handle, canvas],
             ) {
@@ -5416,7 +6021,7 @@ impl Vm {
                     crate::VmError::UncaughtException(h) => self.describe_exception(h),
                     other => other.to_string(),
                 };
-                self.log_framework(format!("onDraw de {class} bloqueado: {detail}"));
+                self.log_framework(format!("{draw_method} de {class} bloqueado: {detail}"));
                 continue;
             }
             if let Some(img) = self.bitmaps.get(&bitmap).cloned() {
@@ -5533,9 +6138,10 @@ impl Vm {
     }
 
     fn storage_volume_object(&mut self) -> Result<u32, VmError> {
-        let root = self.storage_root();
+        let _ = self.storage_root();
         let vol = self.alloc_object("Landroid/os/storage/StorageVolume;")?;
-        let ph = self.alloc_string(&root.to_string_lossy());
+        // Android namespace only: host path stays inside host_path_for.
+        let ph = self.alloc_string("/mnt/sdcard");
         self.set_obj_field(vol, "Landroid/os/storage/StorageVolume;", "mPath", "Ljava/lang/String;", ph);
         Ok(vol)
     }
@@ -5630,10 +6236,21 @@ impl Vm {
                 }
             }
         }
+        // Repair rows seeded by older builds outside the 4x4 grid
+        // (cellY>=4 crashed CellLayout.findIntersectingVacantCells).
+        {
+            let _ = self.sql_exec(db, "DELETE FROM favorites WHERE cellX<0 OR cellX>3 OR cellY<0 OR cellY>3 OR screen<0 OR screen>4", &[]);
+        }
         if count == 0 {
             let pkgs = self.installed_packages.clone();
             let mut cell = 0i64;
             for pkg in pkgs.iter().filter(|p| p.launcher_activity.is_some() && p.home_activity.is_none()) {
+                // 4x4 grid, screens 2..=4: never seed a cell the
+                // Workspace cannot hold; extra apps stay in all-apps.
+                if cell >= 48 {
+                    self.log_framework(format!("favoritos: {} no sembrada en escritorio (rejilla llena), sigue en all-apps", pkg.package));
+                    continue;
+                }
                 let activity = pkg.launcher_activity.clone().unwrap();
                 let intent = format!("#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;launchFlags=0x10200000;component={}/{};end", pkg.package, activity);
                 // Icon as real PNG blob (ICON_TYPE_BITMAP=1): the
@@ -5649,8 +6266,8 @@ impl Vm {
                 }).unwrap_or(CursorCell::Null);
                 self.sql_exec(db, "INSERT INTO favorites (title,intent,container,screen,cellX,cellY,spanX,spanY,itemType,appWidgetId,isShortcut,iconType,iconPackage,iconResource,icon) VALUES (?,?,?,?,?,?,?,?,?, -1,0,1,?,?,?)",
                     &[CursorCell::Text(pkg.label.clone()), CursorCell::Text(intent),
-                      CursorCell::Int(-100), CursorCell::Int(2),
-                      CursorCell::Int(cell % 4), CursorCell::Int(cell / 4),
+                      CursorCell::Int(-100), CursorCell::Int(2 + cell / 16),
+                      CursorCell::Int(cell % 4), CursorCell::Int((cell % 16) / 4),
                       CursorCell::Int(1), CursorCell::Int(1), CursorCell::Int(0),
                       CursorCell::Text(pkg.package.clone()),
                       CursorCell::Text(format!("{}:drawable/ic_launcher", pkg.package)),
@@ -6175,6 +6792,10 @@ impl Vm {
                     "clase {} no instanciable en la VM ({e:?}); handle genérico View",
                     node.class
                 ));
+                self.log_framework(format!(
+                    "vista {} no instanciable ({e:?}); handle genérico View",
+                    node.class
+                ));
                 node.handle = self.alloc_object("Landroid/view/View;").unwrap_or(0);
             }
         }
@@ -6630,7 +7251,11 @@ impl Vm {
         let n = rows.len();
         if let Some(root) = self.content_view.as_mut() {
             if let Some(node) = root.find_by_handle(list) {
-                node.children = rows;
+                let headers: Vec<crate::gui::ViewNode> = node.children.iter()
+                    .filter(|c| c.item_position == -2).cloned().collect();
+                let footers: Vec<crate::gui::ViewNode> = node.children.iter()
+                    .filter(|c| c.item_position == -3).cloned().collect();
+                node.children = headers.into_iter().chain(rows).chain(footers).collect();
             }
         }
         self.log_framework(format!(
@@ -6657,6 +7282,14 @@ impl Vm {
         if let Some(s) = self.string_value(text_handle) {
             node.text = s.to_string();
         }
+        // State set programmatically before the node existed.
+        node.id = self.obj_field(handle, "Landroid/view/View;", "mId", "I") as i32;
+        if node.id == 0 { node.id = -1; }
+        node.on_click_listener = self.obj_field(handle, "Landroid/view/View;", "mOnClickListener", "Landroid/view/View$OnClickListener;");
+        if node.on_click_listener != 0 { node.clickable = true; }
+        node.on_touch_listener = self.obj_field(handle, "Landroid/view/View;", "mOnTouchListener", "Landroid/view/View$OnTouchListener;");
+        let vis = self.obj_field(handle, &class, "view:visibility", "I");
+        if vis != 0 { node.visibility = vis as i32 - 1; }
         node
     }
 
@@ -8460,15 +9093,110 @@ impl Vm {
                 return match name {
                     "open" => { self.log_framework("Camera.open: sin hardware de flash/cámara (declarado)".into()); Ok(Outcome::ReturnObject(self.alloc_object("Landroid/hardware/Camera;")?)) }
                     "getNumberOfCameras" => Ok(Outcome::ReturnInt(0)),
+                    "getCameraInfo" => {
+                        let info = args.get(2).copied().unwrap_or(0);
+                        if info != 0 {
+                            self.set_obj_field(info, "Landroid/hardware/Camera$CameraInfo;", "facing", "I", 0);
+                            self.set_obj_field(info, "Landroid/hardware/Camera$CameraInfo;", "orientation", "I", 90);
+                        }
+                        Ok(Outcome::ReturnVoid)
+                    }
                     "getParameters" => Ok(Outcome::ReturnObject(self.alloc_object("Landroid/hardware/Camera$Parameters;")?)),
                     "getFlashMode" => Ok(Outcome::ReturnObject(self.obj_field(recv, &recv_class, "mFlashMode", "Ljava/lang/String;"))),
                     "setFlashMode" => { self.set_obj_field(recv, &recv_class, "mFlashMode", "Ljava/lang/String;", args.get(1).copied().unwrap_or(0)); Ok(Outcome::ReturnVoid) }
-                    "getSupportedFlashModes" => Ok(Outcome::ReturnObject(self.alloc_object("Ljava/util/ArrayList;")?)),
-                    "getPreviewSize" => Ok(Outcome::ReturnObject(self.alloc_object("Landroid/hardware/Camera$Size;")?)),
+                    "getSupportedFlashModes" | "getSupportedPreviewFrameRates"
+                    | "getSupportedPreviewSizes" | "getSupportedPictureSizes"
+                    | "getSupportedFocusModes" | "getSupportedWhiteBalance"
+                    | "getSupportedSceneModes" | "getSupportedColorEffects"
+                    | "getSupportedAntibanding" | "getSupportedJpegThumbnailSizes" => {
+                        // Declared simulated camera (no hardware):
+                        // typical Froyo parameter values so apps that
+                        // assume a camera can lay out their UI.
+                        let list = self.alloc_object("Ljava/util/ArrayList;")?;
+                        let mut items: Vec<u32> = Vec::new();
+                        match name {
+                            "getSupportedPreviewFrameRates" => {
+                                for fps in [15u32, 24, 30] { items.push(self.box_for_type(fps, "I")); }
+                            }
+                            "getSupportedPreviewSizes" | "getSupportedPictureSizes"
+                            | "getSupportedJpegThumbnailSizes" => {
+                                for (w, h) in [(320u32, 240u32), (640, 480), (1280, 720)] {
+                                    let size = self.alloc_object("Landroid/hardware/Camera$Size;")?;
+                                    self.set_obj_field(size, "Landroid/hardware/Camera$Size;", "width", "I", w);
+                                    self.set_obj_field(size, "Landroid/hardware/Camera$Size;", "height", "I", h);
+                                    items.push(size);
+                                }
+                            }
+                            "getSupportedFocusModes" => {
+                                for m in ["auto", "infinity", "macro"] { items.push(self.alloc_string(m)); }
+                            }
+                            "getSupportedFlashModes" => {
+                                for m in ["off", "auto", "on", "torch"] { items.push(self.alloc_string(m)); }
+                            }
+                            "getSupportedWhiteBalance" => {
+                                for m in ["auto", "daylight", "cloudy-daylight"] { items.push(self.alloc_string(m)); }
+                            }
+                            "getSupportedSceneModes" => {
+                                for m in ["auto", "night", "portrait"] { items.push(self.alloc_string(m)); }
+                            }
+                            "getSupportedColorEffects" => {
+                                for m in ["none", "mono", "sepia"] { items.push(self.alloc_string(m)); }
+                            }
+                            _ => {
+                                for m in ["auto", "50hz", "60hz", "off"] { items.push(self.alloc_string(m)); }
+                            }
+                        }
+                        for item in items {
+                            let _ = self.call_instance(list, "add", "(Ljava/lang/Object;)Z", &[list, item]);
+                        }
+                        Ok(Outcome::ReturnObject(list))
+                    }
+                    "getPreviewFrameRate" => Ok(Outcome::ReturnInt(15)),
+                    "getJpegQuality" => Ok(Outcome::ReturnInt(90)),
+                    "getFocusMode" | "getSceneMode" | "getWhiteBalance"
+                    | "getColorEffect" | "getAntibanding" => {
+                        let v = match name {
+                            "getFocusMode" => "auto",
+                            "getSceneMode" => "auto",
+                            "getWhiteBalance" => "auto",
+                            "getColorEffect" => "none",
+                            _ => "auto",
+                        };
+                        Ok(Outcome::ReturnObject(self.alloc_string(v)))
+                    }
+                    "isZoomSupported" | "isSmoothZoomSupported" => Ok(Outcome::ReturnInt(1)),
+                    "getMaxZoom" => Ok(Outcome::ReturnInt(10)),
+                    "getZoom" => Ok(Outcome::ReturnInt(0)),
+                    "getZoomRatios" => {
+                        let list = self.alloc_object("Ljava/util/ArrayList;")?;
+                        for r in [100u32, 120, 150, 200, 300, 400] {
+                            let v = self.box_for_type(r, "I");
+                            let _ = self.call_instance(list, "add", "(Ljava/lang/Object;)Z", &[list, v]);
+                        }
+                        Ok(Outcome::ReturnObject(list))
+                    }
+                    "getHorizontalViewAngle" => Ok(Outcome::ReturnInt(54.0f32.to_bits() as i32)),
+                    "getVerticalViewAngle" => Ok(Outcome::ReturnInt(42.0f32.to_bits() as i32)),
+                    "getExposureCompensation" | "getMaxExposureCompensation"
+                    | "getMinExposureCompensation" => Ok(Outcome::ReturnInt(0)),
+                    "getExposureCompensationStep" => Ok(Outcome::ReturnInt(0.5f32.to_bits() as i32)),
+                    "getPreviewSize" | "getPictureSize" => {
+                        let size = self.alloc_object("Landroid/hardware/Camera$Size;")?;
+                        self.set_obj_field(size, "Landroid/hardware/Camera$Size;", "width", "I", 640);
+                        self.set_obj_field(size, "Landroid/hardware/Camera$Size;", "height", "I", 480);
+                        Ok(Outcome::ReturnObject(size))
+                    }
                     "flatten" => Ok(Outcome::ReturnObject(self.alloc_string(""))),
                     _ => Ok(Outcome::ReturnVoid),
                 };
             }
+        }
+        if name == "getLayout" && sig == "()Landroid/text/Layout;" {
+            let existing = self.obj_field(recv, "Landroid/widget/TextView;", "mLayout", "Landroid/text/Layout;");
+            if existing != 0 { return Ok(Outcome::ReturnObject(existing)); }
+            let layout = self.alloc_object("Landroid/text/Layout;")?;
+            self.set_obj_field(recv, "Landroid/widget/TextView;", "mLayout", "Landroid/text/Layout;", layout);
+            return Ok(Outcome::ReturnObject(layout));
         }
         if name == "getPaint" && sig == "()Landroid/text/TextPaint;" {
             let existing = self.obj_field(recv, "Landroid/widget/TextView;", "mPaint", "Landroid/text/TextPaint;");
@@ -8997,8 +9725,13 @@ impl Vm {
                 self.assign_view_handles(&mut tree, 0);
                 let root_handle = tree.handle;
                 let parent = args.get(2).copied().unwrap_or(0);
-                let attach = sig.ends_with("Z)Landroid/view/View;")
-                    && args.get(3).copied().unwrap_or(0) != 0;
+                // Android: inflate(res, root) attaches to root by
+                // default; only the 3-arg form can opt out.
+                let attach = if sig.ends_with("Z)Landroid/view/View;") {
+                    args.get(3).copied().unwrap_or(0) != 0
+                } else {
+                    parent != 0
+                };
                 if parent != 0 && attach {
                     if let Some(parent_node) = self.find_view_node_mut(parent) {
                         parent_node.children.push(tree);
@@ -9153,6 +9886,14 @@ impl Vm {
                 Ok(Outcome::ReturnObject(self.main_looper))
             }
             ("prepare", _) | ("loop", _) => Ok(Outcome::ReturnVoid),
+            ("start", "()V") if matches!(self.object_class(recv), Some("Landroid/graphics/drawable/AnimationDrawable;") | Some("Landroid/graphics/drawable/Animatable;")) => {
+                self.set_obj_field(recv, "Landroid/graphics/drawable/AnimationDrawable;", "mRunning", "Z", 1);
+                Ok(Outcome::ReturnVoid)
+            }
+            ("stop", "()V") if matches!(self.object_class(recv), Some("Landroid/graphics/drawable/AnimationDrawable;") | Some("Landroid/graphics/drawable/Animatable;")) => {
+                self.set_obj_field(recv, "Landroid/graphics/drawable/AnimationDrawable;", "mRunning", "Z", 0);
+                Ok(Outcome::ReturnVoid)
+            }
             ("start", "()V") if self.object_class(recv) == Some("Landroid/os/HandlerThread;") => {
                 self.log_framework("HandlerThread.start: hilo trabajador en modelo monohilo síncrono (post ejecuta ya)".into());
                 Ok(Outcome::ReturnVoid)
@@ -9663,7 +10404,12 @@ impl Vm {
             {
                 let class = self.object_class(recv).unwrap_or("").to_string();
                 let index = self.obj_field(recv, &class, "xml:index", "I") as i32;
-                if name == "getName" && index >= 0 {
+                if (name == "getName" || name == "getText") && index >= 0 {
+                    // TEXT events carry their content in the name slot.
+                    let ty = self.obj_field(recv, &class, &format!("xml:ev{index}:type"), "I") as i32;
+                    if (name == "getText") != (ty == 4) {
+                        return Ok(Outcome::ReturnObject(0));
+                    }
                     let h = self.obj_field(recv, &class, &format!("xml:ev{index}:name"), "Ljava/lang/String;");
                     Ok(Outcome::ReturnObject(h))
                 } else {
@@ -9776,6 +10522,59 @@ impl Vm {
             {
                 self.log_framework(format!("XmlPullParser.{name} registrado; documento XML no parseado todavía"));
                 Ok(Outcome::ReturnVoid)
+            }
+            ("addURI", _)
+                if self.object_class(recv) == Some("Landroid/content/UriMatcher;") =>
+            {
+                let class = "Landroid/content/UriMatcher;";
+                let authority = args.get(1).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                let path = args.get(2).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                let code = args.get(3).copied().unwrap_or(0);
+                let n = self.obj_field(recv, class, "urimatcher:count", "I");
+                let ah = self.alloc_string(&authority);
+                let ph = self.alloc_string(&path);
+                self.set_obj_field(recv, class, &format!("urimatcher:{n}:authority"), "Ljava/lang/String;", ah);
+                self.set_obj_field(recv, class, &format!("urimatcher:{n}:path"), "Ljava/lang/String;", ph);
+                self.set_obj_field(recv, class, &format!("urimatcher:{n}:code"), "I", code);
+                self.set_obj_field(recv, class, "urimatcher:count", "I", n + 1);
+                Ok(Outcome::ReturnVoid)
+            }
+            ("match", "(Landroid/net/Uri;)I")
+                if self.object_class(recv) == Some("Landroid/content/UriMatcher;") =>
+            {
+                let class = "Landroid/content/UriMatcher;";
+                let uri_h = args.get(1).copied().unwrap_or(0);
+                let mh = self.obj_field(uri_h, "Landroid/net/Uri;", "mUri", "Ljava/lang/String;");
+                let uri = self.string_value(mh).unwrap_or("").to_string();
+                // content://authority/path/segments
+                let rest = uri.split("://").nth(1).unwrap_or("");
+                let (authority, path) = match rest.split_once('/') {
+                    Some((a, p)) => (a.to_string(), p.split(['?', '#']).next().unwrap_or("").to_string()),
+                    None => (rest.to_string(), String::new()),
+                };
+                let n = self.obj_field(recv, class, "urimatcher:count", "I");
+                let mut result = -1i32;
+                for i in 0..n {
+                    let ah = self.obj_field(recv, class, &format!("urimatcher:{i}:authority"), "Ljava/lang/String;");
+                    if self.string_value(ah) != Some(authority.as_str()) {
+                        continue;
+                    }
+                    let ph = self.obj_field(recv, class, &format!("urimatcher:{i}:path"), "Ljava/lang/String;");
+                    let pattern = self.string_value(ph).unwrap_or("").to_string();
+                    let psegs: Vec<&str> = if pattern.is_empty() { vec![] } else { pattern.split('/').collect() };
+                    let usegs: Vec<&str> = if path.is_empty() { vec![] } else { path.split('/').collect() };
+                    if psegs.len() != usegs.len() {
+                        continue;
+                    }
+                    let ok = psegs.iter().zip(usegs.iter()).all(|(p, u)| {
+                        *p == "*" || (*p == "#" && !u.is_empty() && u.chars().all(|c| c.is_ascii_digit())) || p == u
+                    });
+                    if ok {
+                        result = self.obj_field(recv, class, &format!("urimatcher:{i}:code"), "I") as i32;
+                        break;
+                    }
+                }
+                Ok(Outcome::ReturnInt(result))
             }
             ("getAll", "()Ljava/util/Map;") => {
                 let map = self.alloc_object("Ljava/util/HashMap;")?;
@@ -10126,7 +10925,7 @@ impl Vm {
                     let h = self.alloc_string(s);
                     self.array_set(arr, i as i32, h as u64, pc)?;
                 }
-                self.log_framework(format!("Resources.getStringArray(0x{res_id:08x}): {} strings del arsc", strings.len()));
+                self.log_framework(format!("Resources.getStringArray(0x{res_id:08x}): {} strings del arsc {:?}", strings.len(), strings));
                 Ok(Outcome::ReturnObject(arr))
             }
             ("getIntArray", _) => {
@@ -10653,7 +11452,30 @@ impl Vm {
                 }
                 Ok(Outcome::ReturnVoid)
             }
-            ("setOnTouchListener", _) | ("setOnLongClickListener", _)
+            ("setOnTouchListener", _) => {
+                let listener = args.get(1).copied().unwrap_or(0);
+                self.set_obj_field(recv, "Landroid/view/View;", "mOnTouchListener", "Landroid/view/View$OnTouchListener;", listener);
+                if let Some(node) = self.find_view_node_mut(recv) {
+                    node.on_touch_listener = listener;
+                }
+                Ok(Outcome::ReturnVoid)
+            }
+            ("getAction", _) | ("getActionMasked", _) if self.object_class(recv) == Some("Landroid/view/MotionEvent;") => {
+                Ok(Outcome::ReturnInt(self.obj_field(recv, "Landroid/view/MotionEvent;", "mAction", "I") as i32))
+            }
+            ("getX", _) | ("getRawX", _) if self.object_class(recv) == Some("Landroid/view/MotionEvent;") => {
+                Ok(Outcome::ReturnInt(self.obj_field(recv, "Landroid/view/MotionEvent;", "mX", "F") as i32))
+            }
+            ("getY", _) | ("getRawY", _) if self.object_class(recv) == Some("Landroid/view/MotionEvent;") => {
+                Ok(Outcome::ReturnInt(self.obj_field(recv, "Landroid/view/MotionEvent;", "mY", "F") as i32))
+            }
+            ("getEventTime", _) | ("getDownTime", _) if self.object_class(recv) == Some("Landroid/view/MotionEvent;") => {
+                Ok(Outcome::ReturnWide(0))
+            }
+            ("getPointerCount", _) if self.object_class(recv) == Some("Landroid/view/MotionEvent;") => {
+                Ok(Outcome::ReturnInt(1))
+            }
+            ("setOnLongClickListener", _)
             | ("setOnFocusChangeListener", _) | ("setOnKeyListener", _)
             | ("setOnCreateContextMenuListener", _) | ("setNextFocusDownId", _)
             | ("setNextFocusUpId", _) | ("setNextFocusLeftId", _)
@@ -10733,7 +11555,8 @@ impl Vm {
             | ("getTotalPaddingRight", _) | ("getTotalPaddingTop", _)
             | ("getTotalPaddingBottom", _) | ("getCompoundPaddingLeft", _)
             | ("getCompoundPaddingRight", _) | ("getCompoundPaddingTop", _)
-            | ("getCompoundPaddingBottom", _) => {
+            | ("getCompoundPaddingBottom", _)
+            | ("getExtendedPaddingTop", _) | ("getExtendedPaddingBottom", _) => {
                 let idx = if name.ends_with("Left") {
                     0
                 } else if name.ends_with("Top") {
@@ -11061,9 +11884,23 @@ impl Vm {
                 }
                 Ok(Outcome::ReturnVoid)
             }
-            ("post", _) => {
-                self.log_framework("View.post(Runnable) registrado; cola de UI no ejecutada todavía".into());
+            ("post", _) | ("postDelayed", _) => {
+                // View.post: main-looper queue, drained by
+                // poll_system_services on render/wait (ES adds its
+                // file window from a posted runnable).
+                let runnable = args.get(1).copied().unwrap_or(0);
+                let delay = if name == "postDelayed" { args.get(2).copied().unwrap_or(0) as u64 } else { 0 };
+                if runnable != 0 {
+                    let due = std::time::Instant::now() + std::time::Duration::from_millis(delay.min(3_600_000));
+                    self.services.message_queue.push((due, 0, 0, runnable));
+                }
                 Ok(Outcome::ReturnInt(1))
+            }
+            ("removeCallbacks", "(Ljava/lang/Runnable;)Z") => {
+                let runnable = args.get(1).copied().unwrap_or(0);
+                let before = self.services.message_queue.len();
+                self.services.message_queue.retain(|(_, _, _, r)| *r != runnable);
+                Ok(Outcome::ReturnInt((self.services.message_queue.len() != before) as i32))
             }
             ("setLayoutParams", _) => {
                 let params = args.get(1).copied().unwrap_or(0);
@@ -11339,8 +12176,14 @@ impl Vm {
                     self.log_framework(format!("addView({class}) en {pclass}"));
                     return Ok(Outcome::ReturnVoid);
                 }
-                self.detached_views.push(node);
-                self.log_framework(format!("addView({class}) padre no está en el árbol; conservado detached"));
+                // Parent created programmatically and not attached
+                // yet: synthesise its node and keep the child under
+                // it, so when the parent is added later the whole
+                // subtree moves (ES home sections built this way).
+                let mut parent = self.synthesize_view_node(recv);
+                parent.children.push(node);
+                self.detached_views.push(parent);
+                self.log_framework(format!("addView({class}) padre detached; subárbol conservado bajo el padre"));
                 Ok(Outcome::ReturnVoid)
             }
             ("removeView", _) | ("removeViewInLayout", _) | ("detachViewFromParent", _) => {
@@ -11848,7 +12691,23 @@ impl Vm {
             | ("setEllipsize", _) | ("setTypeface", _) | ("setInputType", _)
             | ("setImeOptions", _) | ("setThreshold", _) | ("setScaleType", _)
             | ("setWeightSum", _) | ("setChoiceMode", _) | ("setDividerHeight", _)
-            | ("setIndeterminate", _) | ("setJavaScriptEnabled", _) => {
+            | ("setIndeterminate", _) | ("setJavaScriptEnabled", _)
+            | ("setBuiltInZoomControls", _) | ("setSupportZoom", _)
+            | ("setJavaScriptCanOpenWindowsAutomatically", _) | ("setSupportMultipleWindows", _)
+            | ("setLoadsImagesAutomatically", _) | ("setBlockNetworkImage", _)
+            | ("setBlockNetworkLoads", _) | ("setAllowFileAccess", _)
+            | ("setAllowContentAccess", _) | ("setDomStorageEnabled", _)
+            | ("setDatabaseEnabled", _) | ("setDatabasePath", _)
+            | ("setAppCacheEnabled", _) | ("setAppCachePath", _) | ("setAppCacheMaxSize", _)
+            | ("setGeolocationEnabled", _) | ("setGeolocationDatabasePath", _)
+            | ("setPluginState", _) | ("setPluginsEnabled", _) | ("setTextSize", _)
+            | ("setDefaultZoom", _) | ("setLayoutAlgorithm", _) | ("setRenderPriority", _)
+            | ("setUserAgentString", _) | ("setDefaultTextEncodingName", _)
+            | ("setDefaultFontSize", _) | ("setMinimumFontSize", _)
+            | ("setUseWideViewPort", _) | ("setLoadWithOverviewMode", _)
+            | ("setSaveFormData", _) | ("setSavePassword", _) | ("setNeedInitialFocus", _)
+            | ("setLightTouchEnabled", _) | ("setNavDump", _) | ("setCacheMode", _)
+            | ("setMixedContentMode", _) | ("setMinimumLogicalFontSize", _) | ("setDefaultFixedFontSize", _) | ("setPageCacheCapacity", _) | ("setWorkersEnabled", _) => {
                 self.log_framework(format!("{name} registrado (sin efecto visual todavía)"));
                 Ok(Outcome::ReturnVoid)
             }
@@ -12217,21 +13076,33 @@ impl Vm {
                 Ok(Outcome::ReturnVoid)
             }
             ("setTargetDensity", _) => Ok(Outcome::ReturnVoid),
-            ("setCompoundDrawablesWithIntrinsicBounds", _) | ("setCompoundDrawables", _) => {
-                // (left, top, right, bottom); home icons use top.
-                let top = args.get(2).copied().unwrap_or(0);
-                let left = args.get(1).copied().unwrap_or(0);
-                let img = self.drawable_image_of(top).or_else(|| self.drawable_image_of(left));
-                match img {
-                    Some(img) => {
-                        if let Some(node) = self.find_view_node_mut(recv) {
-                            node.src_image = Some(img);
-                        }
-                        self.log_framework("TextView.setCompoundDrawables: icono compuesto real rasterizado".into());
-                    }
-                    None => self.log_framework(format!("TextView.setCompoundDrawables: drawable sin píxeles (top={} clase={:?})", top, self.object_class(top))),
+            ("setCompoundDrawablePadding", _) => {
+                let v = args.get(1).copied().unwrap_or(0);
+                self.set_obj_field(recv, "Landroid/widget/TextView;", "mCompoundDrawablePadding", "I", v);
+                if let Some(node) = self.find_view_node_mut(recv) {
+                    node.compound_padding = v as i32;
                 }
                 Ok(Outcome::ReturnVoid)
+            }
+            ("getCompoundDrawablePadding", _) => Ok(Outcome::ReturnInt(
+                self.obj_field(recv, "Landroid/widget/TextView;", "mCompoundDrawablePadding", "I") as i32,
+            )),
+            ("setCompoundDrawablesWithIntrinsicBounds", _) | ("setCompoundDrawables", _) => {
+                let mut imgs: [Option<gui::GuiImage>; 4] = [None, None, None, None];
+                for i in 0..4 {
+                    let h = args.get(1 + i).copied().unwrap_or(0);
+                    if h != 0 { imgs[i] = self.drawable_image_of(h); }
+                }
+                let top_img = imgs[1].clone();
+                if let Some(node) = self.find_view_node_mut(recv) {
+                    node.compound_drawables = imgs;
+                    if node.src_image.is_none() { node.src_image = top_img; }
+                }
+                Ok(Outcome::ReturnVoid)
+            }
+            ("getCompoundDrawables", _) => {
+                let h = self.alloc_array("[Landroid/graphics/drawable/Drawable;", 4)?;
+                Ok(Outcome::ReturnObject(h))
             }
             ("setNotifyOnChange", _) | ("setItemsCanFocus", _)
             | ("setTranscriptMode", _) | ("setStackFromBottom", _)
@@ -12282,9 +13153,37 @@ impl Vm {
                 }
                 Ok(Outcome::ReturnVoid)
             }
-            ("setEmptyView", _) | ("addHeaderView", _) | ("addFooterView", _) => {
-                self.log_framework(format!("{name} registrado sin adjuntar todavía"));
+            ("setEmptyView", _) => {
+                self.log_framework("setEmptyView registrado sin adjuntar todavía".into());
                 Ok(Outcome::ReturnVoid)
+            }
+            ("addHeaderView", _) | ("addFooterView", _) => {
+                let view = args.get(1).copied().unwrap_or(0);
+                let mut node = self.take_detached_tree(view)
+                    .unwrap_or_else(|| self.synthesize_view_node(view));
+                node.item_position = if name == "addHeaderView" { -2 } else { -3 };
+                if node.layout_width == crate::gui::WRAP_CONTENT {
+                    node.layout_width = crate::gui::MATCH_PARENT;
+                }
+                if let Some(list) = self.find_view_node_mut(recv) {
+                    if name == "addHeaderView" {
+                        list.children.insert(0, node);
+                    } else {
+                        list.children.push(node);
+                    }
+                    self.log_framework(format!("{name}: vista adjuntada a la lista"));
+                } else {
+                    self.detached_views.push(node);
+                    self.log_framework(format!("{name}: lista no en el árbol, vista conservada"));
+                }
+                Ok(Outcome::ReturnVoid)
+            }
+            ("getHeaderViewsCount", _) | ("getFooterViewsCount", _) => {
+                let want = if name == "getHeaderViewsCount" { -2 } else { -3 };
+                let n = self.find_view_node_mut(recv)
+                    .map(|l| l.children.iter().filter(|c| c.item_position == want).count())
+                    .unwrap_or(0);
+                Ok(Outcome::ReturnInt(n as i32))
             }
             ("setProgress", _) => {
                 let v = args.get(1).copied().unwrap_or(0);
@@ -12302,10 +13201,16 @@ impl Vm {
             ("getMax", _) => Ok(Outcome::ReturnInt(
                 self.obj_field(recv, "Landroid/widget/ProgressBar;", "mMax", "I") as i32,
             )),
-            ("loadUrl", _) => {
+            ("loadUrl", _) | ("loadData", _) | ("loadDataWithBaseURL", _) => {
                 let url = args.get(1).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
-                self.log_framework(format!("WebView.loadUrl(\"{url}\") no implementado (sin motor web)"));
-                Err(VmError::Runtime("WebView no implementado: sin motor web".into()))
+                self.log_framework(format!("WebView.{name}(\"{url}\"): sin motor web, URL guardada y vista en blanco declarada"));
+                let uh = self.alloc_string(&url);
+                self.set_obj_field(recv, "Landroid/webkit/WebView;", "mUrl", "Ljava/lang/String;", uh);
+                if let Some(node) = self.find_view_node_mut(recv) {
+                    node.text = url.clone();
+                    node.warnings.push("WebView sin motor web: contenido no renderizado".into());
+                }
+                Ok(Outcome::ReturnVoid)
             }
             ("getSettings", _) => {
                 let h = self.alloc_object("Landroid/webkit/WebSettings;")?;
@@ -12871,6 +13776,113 @@ impl Vm {
                 #[cfg(not(feature = "sqlite"))]
                 { let c = self.make_cursor(vec![], vec![])?; Ok(Outcome::ReturnObject(c)) }
             }
+            ("query", "(Landroid/content/ContentResolver;Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;")
+            | ("query", "(Landroid/content/ContentResolver;Landroid/net/Uri;[Ljava/lang/String;)Landroid/database/Cursor;") => {
+                let uri = args.get(1).copied().unwrap_or(0);
+                let h = self.obj_field(uri, "Landroid/net/Uri;", "mUri", "Ljava/lang/String;");
+                let uri_s = self.string_value(h).unwrap_or("").to_string();
+                let projection = self.string_array(args.get(2).copied().unwrap_or(0));
+                let cursor = self.provider_query(&uri_s, &projection)?;
+                Ok(Outcome::ReturnObject(cursor))
+            }
+            ("query", "(Landroid/content/Context;Landroid/content/ContentResolver;Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;") => {
+                // SqliteWrapper.query static: args are (context,
+                // resolver, uri, projection, selection, selArgs, sort).
+                let uri = args.get(2).copied().unwrap_or(0);
+                let h = self.obj_field(uri, "Landroid/net/Uri;", "mUri", "Ljava/lang/String;");
+                let uri_s = self.string_value(h).unwrap_or("").to_string();
+                let projection = self.string_array(args.get(3).copied().unwrap_or(0));
+                let cursor = self.provider_query(&uri_s, &projection)?;
+                Ok(Outcome::ReturnObject(cursor))
+            }
+            ("delete", "(Landroid/content/Context;Landroid/content/ContentResolver;Landroid/net/Uri;Ljava/lang/String;[Ljava/lang/String;)I")
+            | ("update", "(Landroid/content/Context;Landroid/content/ContentResolver;Landroid/net/Uri;Landroid/content/ContentValues;Ljava/lang/String;[Ljava/lang/String;)I") => {
+                self.log_framework("SqliteWrapper.delete/update: sin proveedor de contenido escribible (0 filas, declarado)".into());
+                Ok(Outcome::ReturnInt(0))
+            }
+            ("open", "(Ljava/lang/String;)V") => Ok(Outcome::ReturnVoid),
+            ("retainIconForPageUrl", _) | ("releaseIconForPageUrl", _)
+            | ("requestIconForPageUrl", _) | ("removeAllIcons", _)
+            | ("bulkRequestIconForPageUrl", _) | ("startSync", _) | ("stopSync", _)
+            | ("resetSync", _) => Ok(Outcome::ReturnVoid),
+            ("saveBookmark", _) | ("sendString", _) | ("updateVisitedHistory", _)
+            | ("addSearchUrl", _) | ("clearHistory", _) | ("clearSearches", _)
+            | ("deleteFromHistory", _) | ("truncateHistory", _) | ("deleteHistoryTimeFrame", _)
+            | ("requestAllIcons", _) => Ok(Outcome::ReturnVoid),
+            ("canClearHistory", _) => Ok(Outcome::ReturnInt(1)),
+            ("getVisitedLike", _) | ("getAllBookmarks", _) | ("getAllVisitedUrls", _) => {
+                let cursor = self.provider_query("content://browser/bookmarks", &["_id".into(),"url".into(),"title".into()])?;
+                Ok(Outcome::ReturnObject(cursor))
+            }
+            ("getVisitedHistory", _) => {
+                let h = self.alloc_array("[Ljava/lang/String;", 0)?;
+                Ok(Outcome::ReturnObject(h))
+            }
+            ("setMapTrackballToArrowKeys", _) | ("setWebViewClient", _)
+            | ("setWebChromeClient", _) | ("setDownloadListener", _)
+            | ("setPictureListener", _) | ("setFindListener", _)
+            | ("goBack", _) | ("goForward", _) | ("reload", _) | ("stopLoading", _)
+            | ("clearHistory", _) | ("clearCache", _) | ("clearFormData", _)
+            | ("clearMatches", _) | ("findNext", _) | ("addJavascriptInterface", _)
+            | ("removeJavascriptInterface", _) | ("setInitialScale", _)
+            | ("requestFocusNodeHref", _) | ("requestImageRef", _)
+            | ("savePassword", _) | ("setHttpAuthUsernamePassword", _)
+            | ("destroy", _) | ("pauseTimers", _) | ("resumeTimers", _) | ("goBackOrForward", _) | ("freeMemory", _) | ("setWebBackForwardListClient", _)
+            | ("setEmbeddedTitleBar", _) | ("setDragTracker", _) | ("setFindIsUp", _)
+            | ("setJsFlags", _) | ("setNetworkAvailable", _) | ("setNetworkType", _)
+            | ("setUpSelect", _) | ("addPackageName", _) | ("addPackageNames", _)
+            | ("removePackageName", _) | ("copySelection", _) | ("debugDump", _)
+            | ("disablePlatformNotifications", _) | ("dumpDisplayTree", _)
+            | ("dumpDomTree", _) | ("dumpRenderTree", _) | ("dumpV8Counters", _)
+            | ("enablePlatformNotifications", _) | ("notifyFindDialogDismissed", _)
+            | ("notifySelectDialogDismissed", _) => Ok(Outcome::ReturnVoid),
+            ("canGoBack", _) | ("canGoForward", _) | ("zoomIn", _) | ("zoomOut", _)
+            | ("canZoomIn", _) | ("canZoomOut", _) | ("pageDown", _) | ("pageUp", _) => Ok(Outcome::ReturnInt(0)),
+            ("findAll", _) => Ok(Outcome::ReturnInt(0)),
+            ("getWebViewClient", _) => { let h=self.alloc_object("Landroid/webkit/WebViewClient;")?; Ok(Outcome::ReturnObject(h)) }
+            ("getWebChromeClient", _) => { let h=self.alloc_object("Landroid/webkit/WebChromeClient;")?; Ok(Outcome::ReturnObject(h)) }
+            ("copyBackForwardList", _) => { let h=self.alloc_object("Landroid/webkit/WebBackForwardList;")?; Ok(Outcome::ReturnObject(h)) }
+            ("getHitTestResult", _) => { let h=self.alloc_object("Landroid/webkit/WebView$HitTestResult;")?; Ok(Outcome::ReturnObject(h)) }
+            ("getNinePatchChunk", _) => {
+                let img = self.bitmaps.get(&recv).cloned();
+                let (w, h, nine) = img.as_ref().map(|i| (i.width as i32, i.height as i32, i.nine_patch)).unwrap_or((0,0,false));
+                if !nine || w < 3 || h < 3 {
+                    // Still return a valid minimal chunk: Camera's
+                    // NinePatchTexture throws on null deserialize.
+                    // Dividers cover middle, padding 0.
+                }
+                let mut bytes: Vec<u8> = Vec::new();
+                bytes.push(1); // wasSerialized
+                bytes.push(2); // divX count
+                bytes.push(2); // divY count
+                bytes.push(1); // color count
+                let put = |bytes: &mut Vec<u8>, v: i32| bytes.extend_from_slice(&v.to_ne_bytes());
+                put(&mut bytes, 0); put(&mut bytes, 0); // skip
+                put(&mut bytes, 0); put(&mut bytes, 0); put(&mut bytes, 0); put(&mut bytes, 0); // paddings L R T B
+                put(&mut bytes, 0); // skip
+                let mid_x = (w/2).max(1); let mid_y = (h/2).max(1);
+                put(&mut bytes, mid_x.saturating_sub(1)); put(&mut bytes, (mid_x+1).min(w));
+                put(&mut bytes, mid_y.saturating_sub(1)); put(&mut bytes, (mid_y+1).min(h));
+                put(&mut bytes, 1); // NO_COLOR
+                let arr = self.alloc_array("[B", bytes.len())?;
+                for (i, b) in bytes.iter().enumerate() {
+                    self.array_set(arr, i as i32, *b as u64, pc)?;
+                }
+                Ok(Outcome::ReturnObject(arr))
+            }
+            ("getDensity", _) => Ok(Outcome::ReturnInt(160)),
+            ("hasAlpha", _) | ("isMutable", _) => Ok(Outcome::ReturnInt(1)),
+            ("isRecycled", _) => Ok(Outcome::ReturnInt(0)),
+            ("setLayerInset", _) | ("addState", _) | ("addLevel", _) | ("setColor", _) => Ok(Outcome::ReturnVoid),
+            ("getNumberOfLayers", _) => Ok(Outcome::ReturnInt(0)),
+            ("setDrawableByLayerId", _) => Ok(Outcome::ReturnInt(0)),
+            ("findDrawableByLayerId", _) => Ok(Outcome::ReturnObject(0)),
+            ("setDefaultKeyMode", _) => Ok(Outcome::ReturnVoid),
+            ("acceptCookie", _) => Ok(Outcome::ReturnInt(1)),
+            ("setAcceptCookie", _) | ("removeExpiredCookie", _) | ("removeSessionCookie", _)
+            | ("removeAllCookie", _) | ("setCookie", _) => Ok(Outcome::ReturnVoid),
+            ("hasCookies", _) => Ok(Outcome::ReturnInt(0)),
+            ("getCookie", _) => Ok(Outcome::ReturnObject(0)),
             ("query", _) | ("managedQuery", _)
                 if !self.databases_contains(recv) =>
             {
@@ -13753,14 +14765,85 @@ impl Vm {
             ("setup", "()V") => Ok(Outcome::ReturnVoid),
             ("newTabSpec", _) => {
                 let h = self.alloc_object("Landroid/widget/TabHost$TabSpec;")?;
+                let tag = args.get(1).copied().unwrap_or(0);
+                self.set_obj_field(h, "Landroid/widget/TabHost$TabSpec;", "mTag", "Ljava/lang/String;", tag);
                 Ok(Outcome::ReturnObject(h))
             }
-            ("setIndicator", _) | ("setContent", _) => Ok(Outcome::ReturnObject(recv)),
-            ("addTab", _) | ("setCurrentTab", _) => {
-                self.log_framework("TabHost registrado; pestañas no dibujadas todavía".into());
+            ("setIndicator", _) if self.object_class(recv) == Some("Landroid/widget/TabHost$TabSpec;") => {
+                let label = args.get(1).copied().unwrap_or(0);
+                self.set_obj_field(recv, "Landroid/widget/TabHost$TabSpec;", "mIndicator", "Ljava/lang/CharSequence;", label);
+                Ok(Outcome::ReturnObject(recv))
+            }
+            ("setContent", _) if self.object_class(recv) == Some("Landroid/widget/TabHost$TabSpec;") => {
+                Ok(Outcome::ReturnObject(recv))
+            }
+            ("addTab", _) => {
+                let spec = args.get(1).copied().unwrap_or(0);
+                let label_h = self.obj_field(spec, "Landroid/widget/TabHost$TabSpec;", "mIndicator", "Ljava/lang/CharSequence;");
+                let tag_h = self.obj_field(spec, "Landroid/widget/TabHost$TabSpec;", "mTag", "Ljava/lang/String;");
+                let label = self.string_value(label_h).map(|s| s.to_string())
+                    .or_else(|| self.string_value(tag_h).map(|s| s.to_string()))
+                    .unwrap_or_default();
+                // Attach to the TabWidget inside this TabHost.
+                fn find_tab_widget(node: &mut crate::gui::ViewNode) -> Option<&mut crate::gui::ViewNode> {
+                    if node.simple_name() == "TabWidget" { return Some(node); }
+                    for c in &mut node.children {
+                        if let Some(n) = find_tab_widget(c) { return Some(n); }
+                    }
+                    None
+                }
+                let mut added = false;
+                if let Some(host) = self.find_view_node_mut(recv) {
+                    if let Some(tw) = find_tab_widget(host) {
+                        tw.tabs.push(label.clone());
+                        added = true;
+                    }
+                }
+                if !added {
+                    if let Some(root) = self.content_view.as_mut() {
+                        if let Some(tw) = find_tab_widget(root) {
+                            tw.tabs.push(label.clone());
+                            added = true;
+                        }
+                    }
+                }
+                self.log_framework(format!("TabHost.addTab({label:?}) dibujada={added}"));
+                Ok(Outcome::ReturnVoid)
+            }
+            ("setCurrentTab", _) => {
+                let idx = args.get(1).copied().unwrap_or(0) as i32;
+                fn find_tab_widget(node: &mut crate::gui::ViewNode) -> Option<&mut crate::gui::ViewNode> {
+                    if node.simple_name() == "TabWidget" { return Some(node); }
+                    for c in &mut node.children {
+                        if let Some(n) = find_tab_widget(c) { return Some(n); }
+                    }
+                    None
+                }
+                if let Some(host) = self.find_view_node_mut(recv) {
+                    if host.simple_name() == "TabWidget" {
+                        host.current_tab = idx;
+                        for (i, c) in host.children.iter_mut().enumerate() {
+                            c.selected = i as i32 == idx;
+                        }
+                    } else if let Some(tw) = find_tab_widget(host) {
+                        tw.current_tab = idx;
+                        for (i, c) in tw.children.iter_mut().enumerate() {
+                            c.selected = i as i32 == idx;
+                        }
+                    }
+                }
                 Ok(Outcome::ReturnVoid)
             }
             ("getTabHost", _) => {
+                // Real TabHost node from the content tree when present
+                // (TabActivity), so addTab lands on the drawn widget.
+                fn find_tab_host(node: &crate::gui::ViewNode) -> Option<u32> {
+                    if node.simple_name() == "TabHost" && node.handle != 0 { return Some(node.handle); }
+                    node.children.iter().find_map(find_tab_host)
+                }
+                if let Some(h) = self.content_view.as_ref().and_then(find_tab_host) {
+                    return Ok(Outcome::ReturnObject(h));
+                }
                 let h = self.alloc_object("Landroid/widget/TabHost;")?;
                 Ok(Outcome::ReturnObject(h))
             }
@@ -13797,8 +14880,7 @@ impl Vm {
             }
             ("get", "(Ljava/lang/String;)Ljava/lang/String;")
             | ("get", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;")
-                if self.object_class(recv).is_none()
-                    || self.object_class(recv) == Some("Landroid/os/SystemProperties;") =>
+                if matches!(self.object_class(recv), None | Some("Landroid/os/SystemProperties;") | Some("Ljava/lang/Class;") | Some("Ljava/lang/String;")) =>
             {
                 // SystemProperties.get(key[, def]): port props.
                 let key = args.first().and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
@@ -13809,7 +14891,7 @@ impl Vm {
             }
             ("getInt", "(Ljava/lang/String;I)I")
             | ("getBoolean", "(Ljava/lang/String;Z)Z")
-                if matches!(self.object_class(recv), None | Some("Landroid/os/SystemProperties;")) =>
+                if matches!(self.object_class(recv), None | Some("Landroid/os/SystemProperties;") | Some("Ljava/lang/Class;") | Some("Ljava/lang/String;")) =>
             {
                 let key = args.first().and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
                 let def = args.get(1).copied().unwrap_or(0) as i32;
@@ -13827,7 +14909,7 @@ impl Vm {
                 Ok(Outcome::ReturnInt(v))
             }
             ("getLong", "(Ljava/lang/String;J)J")
-                if matches!(self.object_class(recv), None | Some("Landroid/os/SystemProperties;")) =>
+                if matches!(self.object_class(recv), None | Some("Landroid/os/SystemProperties;") | Some("Ljava/lang/Class;") | Some("Ljava/lang/String;")) =>
             {
                 let key = args.first().and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
                 let def = args.get(1).copied().unwrap_or(0) as u64
@@ -13870,9 +14952,9 @@ impl Vm {
             }
             ("getMaxFileSize", _) => Ok(Outcome::ReturnWide(0)),
             ("getVolumePaths", _) => {
-                let root = self.storage_root();
+                let _ = self.storage_root();
                 let arr = self.alloc_array("[Ljava/lang/String;", 1)?;
-                let ph = self.alloc_string(&root.to_string_lossy());
+                let ph = self.alloc_string("/mnt/sdcard");
                 self.array_set_at(arr, 0, ph as u64)?;
                 Ok(Outcome::ReturnObject(arr))
             }
@@ -13891,8 +14973,8 @@ impl Vm {
                 Ok(Outcome::ReturnObject(h))
             }
             ("getPathFile", _) => {
-                let root = self.storage_root();
-                let f = self.file_object(&root)?;
+                let _ = self.storage_root();
+                let f = self.file_object(std::path::Path::new("/mnt/sdcard"))?;
                 Ok(Outcome::ReturnObject(f))
             }
             ("getUserLabel", _) | ("getDescription", _)
@@ -13930,79 +15012,31 @@ impl Vm {
             | ("getDownloadCacheDirectory", _) | ("getFilesDir", _)
             | ("getCacheDir", _) | ("getDir", _) | ("getDatabasePath", _)
             | ("getExternalFilesDir", _) | ("getExternalCacheDir", _) => {
-                // Real host paths: external storage is the
-                // declared SD root, app data under data_root.
+                // Android-namespace paths only (like a real device):
+                // host backing dirs are created, but apps never see
+                // host paths, so volume comparisons work (ES).
+                let _ = self.storage_root();
+                let _ = self.data_root();
+                let ty = args.get(1).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
                 let path = match name {
-                    "getExternalStorageDirectory" => self.storage_root(),
-                    "getExternalStoragePublicDirectory" => {
-                        let ty = args
-                            .get(1)
-                            .and_then(|h| self.string_value(*h))
-                            .unwrap_or("")
-                            .to_string();
-                        let dir = self.storage_root().join(&ty);
-                        let _ = std::fs::create_dir_all(&dir);
-                        dir
-                    }
-                    "getExternalFilesDir" => {
-                        let ty = args
-                            .get(1)
-                            .and_then(|h| self.string_value(*h))
-                            .unwrap_or("")
-                            .to_string();
-                        let dir = self
-                            .storage_root()
-                            .join("Android/data/files")
-                            .join(&ty);
-                        let _ = std::fs::create_dir_all(&dir);
-                        dir
-                    }
-                    "getExternalCacheDir" => {
-                        let dir = self.storage_root().join("Android/data/cache");
-                        let _ = std::fs::create_dir_all(&dir);
-                        dir
-                    }
-                    "getRootDirectory" => {
-                        let dir = self.data_root().join("system");
-                        let _ = std::fs::create_dir_all(&dir);
-                        dir
-                    }
-                    "getDownloadCacheDirectory" => {
-                        let dir = self.data_root().join("cache");
-                        let _ = std::fs::create_dir_all(&dir);
-                        dir
-                    }
-                    "getCacheDir" => {
-                        let dir = self.data_root().join("cache");
-                        let _ = std::fs::create_dir_all(&dir);
-                        dir
-                    }
-                    "getDir" => {
-                        let ty = args
-                            .get(1)
-                            .and_then(|h| self.string_value(*h))
-                            .unwrap_or("dir")
-                            .to_string();
-                        let dir = self.data_root().join(format!("app_{ty}"));
-                        let _ = std::fs::create_dir_all(&dir);
-                        dir
-                    }
-                    "getDatabasePath" => {
-                        let ty = args
-                            .get(1)
-                            .and_then(|h| self.string_value(*h))
-                            .unwrap_or("db")
-                            .to_string();
-                        let dir = self.data_root().join("databases");
-                        let _ = std::fs::create_dir_all(&dir);
-                        dir.join(ty)
-                    }
-                    _ => {
-                        let dir = self.data_root().join("files");
-                        let _ = std::fs::create_dir_all(&dir);
-                        dir
-                    }
+                    "getExternalStorageDirectory" => "/mnt/sdcard".to_string(),
+                    "getExternalStoragePublicDirectory" => format!("/mnt/sdcard/{ty}"),
+                    "getExternalFilesDir" => format!("/mnt/sdcard/Android/data/files/{ty}"),
+                    "getExternalCacheDir" => "/mnt/sdcard/Android/data/cache".to_string(),
+                    "getRootDirectory" => "/system".to_string(),
+                    "getDataDirectory" => "/data".to_string(),
+                    "getDownloadCacheDirectory" | "getCacheDir" => "/data/cache".to_string(),
+                    "getDir" => format!("/data/app_{}", if ty.is_empty() { "dir" } else { &ty }),
+                    "getDatabasePath" => format!("/data/databases/{}", if ty.is_empty() { "db" } else { &ty }),
+                    _ => "/data/files".to_string(),
                 };
+                let host = self.host_path_for(&path);
+                if name != "getDatabasePath" {
+                    let _ = std::fs::create_dir_all(&host);
+                } else if let Some(parent) = host.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let path = std::path::PathBuf::from(path);
                 let f = self.file_object(&path)?;
                 Ok(Outcome::ReturnObject(f))
             }
@@ -14163,15 +15197,32 @@ impl Vm {
                     res_id = self.obj_field(recv, "Landroid/content/res/TypedArray;", &format!("typedarray:value:{index}"), "I");
                 }
                 let image = self.resource_provider.as_ref().and_then(|p| p.drawable_image(res_id));
+                // Framework progress_indeterminate (0x01080279) and
+                // friends are AnimationDrawables in Android 2.
+                let animated = matches!(res_id, 0x0108_0279 | 0x0108_02a1 | 0x0108_02a2);
                 match image {
                     Some(img) => {
                         self.log_framework(format!("Resources.getDrawable(0x{res_id:08x}): drawable real {}x{}", img.width, img.height));
-                        let h = self.make_bitmap_drawable(img)?;
+                        let h = if animated {
+                            let bitmap = self.make_bitmap(img)?;
+                            let h = self.alloc_object("Landroid/graphics/drawable/AnimationDrawable;")?;
+                            for class in ["Landroid/graphics/drawable/AnimationDrawable;", "Landroid/graphics/drawable/Drawable;"] {
+                                self.set_obj_field(h, class, "mBitmap", "Landroid/graphics/Bitmap;", bitmap);
+                            }
+                            h
+                        } else {
+                            self.make_bitmap_drawable(img)?
+                        };
                         Ok(Outcome::ReturnObject(h))
                     }
                     None => {
                         self.log_framework(format!("Resources.getDrawable(0x{res_id:08x}): no resuelto (drawable vacío)"));
-                        let h = self.alloc_object("Landroid/graphics/drawable/BitmapDrawable;")?;
+                        let class = if animated {
+                            "Landroid/graphics/drawable/AnimationDrawable;"
+                        } else {
+                            "Landroid/graphics/drawable/BitmapDrawable;"
+                        };
+                        let h = self.alloc_object(class)?;
                         Ok(Outcome::ReturnObject(h))
                     }
                 }
@@ -14644,7 +15695,7 @@ impl Vm {
                 let mut count = 0usize;
                 // AttributeSet argument (if any) carries raw values.
                 let attr_set = args.iter().skip(1).copied().find(|a| {
-                    self.object_class(*a) == Some("Landroid/util/AttributeSet;")
+                    matches!(self.object_class(*a), Some("Landroid/util/AttributeSet;") | Some("Landroid/content/res/XmlResourceParser;") | Some("Lorg/xmlpull/v1/XmlPullParser;"))
                 }).unwrap_or(0);
                 for arg in args.iter().skip(1).copied() {
                     if let Some(len) = self.array_len(arg) {
@@ -14659,11 +15710,30 @@ impl Vm {
                                 v,
                             );
                             if attr_set != 0 {
-                                let present = self.obj_field(attr_set, "Landroid/util/AttributeSet;", &format!("attrtype:{v}"), "I");
+                                let aclass = self.object_class(attr_set).unwrap_or("Landroid/util/AttributeSet;").to_string();
+                                let present = self.obj_field(attr_set, &aclass, &format!("attrtype:{v}"), "I");
                                 if present != 0 {
-                                    let val = self.obj_field(attr_set, "Landroid/util/AttributeSet;", &format!("attr:{v}"), "I");
+                                    let val = self.obj_field(attr_set, &aclass, &format!("attr:{v}"), "I");
                                     self.set_obj_field(h, "Landroid/content/res/TypedArray;", &format!("typedarray:value:{i}"), "I", val);
                                     self.set_obj_field(h, "Landroid/content/res/TypedArray;", &format!("typedarray:type:{i}"), "I", present);
+                                } else if aclass.contains("Xml") {
+                                    // Parser-backed AttributeSet: current event attrs by resid.
+                                    let index = self.obj_field(attr_set, &aclass, "xml:index", "I") as i32;
+                                    let acount = if index < 0 { 0 } else { self.obj_field(attr_set, &aclass, &format!("xml:ev{index}:attrcount"), "I") as i32 };
+                                    for j in 0..acount {
+                                        let resid = self.obj_field(attr_set, &aclass, &format!("xml:ev{index}:attr{j}:resid"), "I");
+                                        if resid == v {
+                                            let dtype = self.obj_field(attr_set, &aclass, &format!("xml:ev{index}:attr{j}:datatype"), "I");
+                                            let data = self.obj_field(attr_set, &aclass, &format!("xml:ev{index}:attr{j}:data"), "I");
+                                            let vh = self.obj_field(attr_set, &aclass, &format!("xml:ev{index}:attr{j}:value"), "Ljava/lang/String;");
+                                            self.set_obj_field(h, "Landroid/content/res/TypedArray;", &format!("typedarray:value:{i}"), "I", data);
+                                            self.set_obj_field(h, "Landroid/content/res/TypedArray;", &format!("typedarray:type:{i}"), "I", dtype);
+                                            if vh != 0 {
+                                                self.set_obj_field(h, "Landroid/content/res/TypedArray;", &format!("typedarray:string:{i}"), "Ljava/lang/String;", vh);
+                                            }
+                                            break;
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -15133,8 +16203,45 @@ impl Vm {
                 Ok(Outcome::ReturnInt(v as i32))
             }
             ("putAll", _) | ("setClassLoader", _) => Ok(Outcome::ReturnVoid),
-            ("getClassLoader", "()Ljava/lang/ClassLoader;") => Ok(Outcome::ReturnObject(0)),
+            ("getClassLoader", "()Ljava/lang/ClassLoader;") => {
+                let h = self.alloc_object("Ljava/lang/ClassLoader;")?;
+                Ok(Outcome::ReturnObject(h))
+            }
+            ("setScrollbarFadingEnabled", _) | ("setScrollBarStyle", _)
+            | ("setVerticalScrollBarEnabled", _) | ("setHorizontalScrollBarEnabled", _)
+            | ("setFadingEdgeLength", _) => Ok(Outcome::ReturnVoid),
+            ("isScrollbarFadingEnabled", _) | ("isVerticalScrollBarEnabled", _)
+            | ("isHorizontalScrollBarEnabled", _) => Ok(Outcome::ReturnInt(1)),
+            ("getScrollBarStyle", _) | ("getOverScrollMode", _)
+            | ("getVerticalFadingEdgeLength", _) | ("getHorizontalFadingEdgeLength", _) => Ok(Outcome::ReturnInt(0)),
             ("hasFileDescriptors", _) => Ok(Outcome::ReturnInt(0)),
+            ("getString", "(I)Ljava/lang/String;") | ("getText", "(I)Ljava/lang/CharSequence;")
+                if self.object_class(recv) == Some("Landroid/content/res/TypedArray;") => {
+                let index = args.get(1).copied().unwrap_or(0) as i32;
+                let sh = self.obj_field(recv, "Landroid/content/res/TypedArray;", &format!("typedarray:string:{index}"), "Ljava/lang/String;");
+                if sh != 0 {
+                    // Stored value may be "@7f.." reference text; resolve it.
+                    let raw = self.string_value(sh).unwrap_or("").to_string();
+                    if let Some(hex) = raw.strip_prefix('@') {
+                        if let Ok(id) = u32::from_str_radix(hex, 16) {
+                            if let Some(resolved) = self.resolve_string_id(id) {
+                                let h = self.alloc_string(&resolved);
+                                return Ok(Outcome::ReturnObject(h));
+                            }
+                        }
+                    }
+                    return Ok(Outcome::ReturnObject(sh));
+                }
+                let ty = self.obj_field(recv, "Landroid/content/res/TypedArray;", &format!("typedarray:type:{index}"), "I");
+                let val = self.obj_field(recv, "Landroid/content/res/TypedArray;", &format!("typedarray:value:{index}"), "I");
+                if ty == 0x01 || ty == 0x03 {
+                    if let Some(resolved) = self.resolve_string_id(val) {
+                        let h = self.alloc_string(&resolved);
+                        return Ok(Outcome::ReturnObject(h));
+                    }
+                }
+                Ok(Outcome::ReturnObject(0))
+            }
             ("getString", "(I)Ljava/lang/String;") => {
                 let id = args.get(1).copied().unwrap_or(0);
                 match self.resolve_string_id(id) {
@@ -15829,7 +16936,7 @@ impl Vm {
                 self.log_framework(format!("ContentObserver.{name} registrado (sin proveedor que notifique todavía)"));
                 Ok(Outcome::ReturnVoid)
             }
-            ("acquireContentProviderClient", _) => {
+            ("acquireContentProviderClient", _) | ("acquireUnstableContentProviderClient", _) => {
                 let h = self.alloc_object("Landroid/content/ContentProviderClient;")?;
                 self.log_framework("ContentResolver.acquireContentProviderClient: cliente sin proveedor detrás todavía".into());
                 Ok(Outcome::ReturnObject(h))
@@ -15878,6 +16985,16 @@ impl Vm {
             ("getString", "(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;") => {
                 Ok(Outcome::ReturnObject(0))
             }
+            ("getUriFor", "(Ljava/lang/String;)Landroid/net/Uri;") => {
+                let name = args.first().and_then(|h| self.string_value(*h))
+                    .or_else(|| args.get(1).and_then(|h| self.string_value(*h)))
+                    .unwrap_or("").to_string();
+                let uri = self.alloc_object("Landroid/net/Uri;")?;
+                let text = format!("content://settings/secure/{name}");
+                let h = self.alloc_string(&text);
+                self.set_obj_field(uri, "Landroid/net/Uri;", "mUri", "Ljava/lang/String;", h);
+                Ok(Outcome::ReturnObject(uri))
+            }
             ("putInt", "(Landroid/content/ContentResolver;Ljava/lang/String;I)Z")
             | ("putString", "(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;)Z")
             | ("putFloat", "(Landroid/content/ContentResolver;Ljava/lang/String;F)Z")
@@ -15886,6 +17003,27 @@ impl Vm {
                 Ok(Outcome::ReturnInt(0))
             }
             ("getNumberOfCameras", _) => Ok(Outcome::ReturnInt(0)),
+            ("getCameraInfo", _) => {
+                let info = args.first().copied().unwrap_or(0);
+                // Static call: args are (cameraId, info) with no receiver
+                // slot in this dispatch; tolerate both shapes.
+                let info = if self.object_class(info) == Some("Landroid/hardware/Camera$CameraInfo;") {
+                    info
+                } else {
+                    args.get(1).copied().unwrap_or(0)
+                };
+                if info != 0 {
+                    self.set_obj_field(info, "Landroid/hardware/Camera$CameraInfo;", "facing", "I", 0);
+                    self.set_obj_field(info, "Landroid/hardware/Camera$CameraInfo;", "orientation", "I", 90);
+                }
+                Ok(Outcome::ReturnVoid)
+            }
+            ("newInstance", "(Ljava/lang/String;)Landroid/net/http/AndroidHttpClient;")
+            | ("newInstance", "(Ljava/lang/String;Landroid/content/Context;)Landroid/net/http/AndroidHttpClient;") => {
+                self.log_framework("AndroidHttpClient.newInstance: cliente creado; execute sin red HTTP todavía (error claro al ejecutar)".into());
+                let h = self.alloc_object("Landroid/net/http/AndroidHttpClient;")?;
+                Ok(Outcome::ReturnObject(h))
+            }
             ("beginDocument", _) => Ok(Outcome::ReturnVoid),
             ("addIdleHandler", _) => {
                 // Synchronous single-thread model: the queue is idle
@@ -15904,6 +17042,22 @@ impl Vm {
                 Ok(Outcome::ReturnObject(h))
             }
             ("getInstance", "()Landroid/webkit/CookieSyncManager;") => {
+                let h = self.alloc_object("Landroid/webkit/CookieSyncManager;")?;
+                Ok(Outcome::ReturnObject(h))
+            }
+            ("getInstance", "()Landroid/webkit/WebIconDatabase;") => {
+                let h = self.alloc_object("Landroid/webkit/WebIconDatabase;")?;
+                Ok(Outcome::ReturnObject(h))
+            }
+            ("getInstance", "()Landroid/webkit/WebStorage;") => {
+                let h = self.alloc_object("Landroid/webkit/WebStorage;")?;
+                Ok(Outcome::ReturnObject(h))
+            }
+            ("getInstance", "()Landroid/webkit/WebViewDatabase;") => {
+                let h = self.alloc_object("Landroid/webkit/WebViewDatabase;")?;
+                Ok(Outcome::ReturnObject(h))
+            }
+            ("createInstance", "(Landroid/content/Context;)Landroid/webkit/CookieSyncManager;") => {
                 let h = self.alloc_object("Landroid/webkit/CookieSyncManager;")?;
                 Ok(Outcome::ReturnObject(h))
             }
@@ -16066,6 +17220,70 @@ impl Vm {
             | ("get", "(II)Landroid/media/CamcorderProfile;") => {
                 self.log_framework("CamcorderProfile.get: sin cámara en el port (declarado)".into());
                 let h = self.alloc_object("Landroid/media/CamcorderProfile;")?;
+                Ok(Outcome::ReturnObject(h))
+            }
+            ("valueOf", "(Ljava/lang/String;)Landroid/webkit/WebSettings$PluginState;")
+            | ("valueOf", "(Ljava/lang/String;)Landroid/webkit/WebSettings$TextSize;")
+            | ("valueOf", "(Ljava/lang/String;)Landroid/webkit/WebSettings$ZoomDensity;")
+            | ("valueOf", "(Ljava/lang/String;)Landroid/webkit/WebSettings$LayoutAlgorithm;")
+            | ("valueOf", "(Ljava/lang/String;)Landroid/webkit/WebSettings$RenderPriority;") => {
+                let desc = &sig[sig.find(')').unwrap() + 1..];
+                let want = args.first().and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                let h = self.statics.get(&(desc.to_string(), want.clone(), desc.to_string())).copied().unwrap_or(0);
+                if h == 0 {
+                    return Err(VmError::IllegalArgument(format!("No enum constant {desc}.{want}")));
+                }
+                Ok(Outcome::ReturnObject(h))
+            }
+            ("getSystem", "()Landroid/content/res/Resources;") => {
+                let h = self.alloc_object("Landroid/content/res/Resources;")?;
+                Ok(Outcome::ReturnObject(h))
+            }
+            ("acquireContentProviderClient", _) | ("acquireUnstableContentProviderClient", _) => {
+                let h = self.alloc_object("Landroid/content/ContentProviderClient;")?;
+                Ok(Outcome::ReturnObject(h))
+            }
+            ("getBundleExtra", _) => {
+                let key = args.get(1).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                let class = self.object_class(recv).unwrap_or("Landroid/content/Intent;").to_string();
+                let h = self.obj_field(recv, &class, &format!("extra:{key}"), "Landroid/os/Bundle;");
+                Ok(Outcome::ReturnObject(h))
+            }
+            ("makeMeasureSpec", "(II)I") => {
+                let size = args.first().copied().unwrap_or(0) as i32;
+                let mode = args.get(1).copied().unwrap_or(0) as i32;
+                Ok(Outcome::ReturnInt((size & 0x3fff_ffff) | (mode & !0x3fff_ffffu32 as i32)))
+            }
+            ("getMode", "(I)I") => {
+                let spec = args.first().copied().unwrap_or(0) as i32;
+                Ok(Outcome::ReturnInt(spec & !0x3fff_ffffu32 as i32))
+            }
+            ("getSize", "(I)I") => {
+                let spec = args.first().copied().unwrap_or(0) as i32;
+                Ok(Outcome::ReturnInt(spec & 0x3fff_ffff))
+            }
+            ("getSaveCount", _) => Ok(Outcome::ReturnInt(1)),
+            ("canDetectOrientation", _) => Ok(Outcome::ReturnInt(0)),
+            ("isRunning", _) => Ok(Outcome::ReturnInt(
+                self.obj_field(recv, "Landroid/graphics/drawable/AnimationDrawable;", "mRunning", "Z") as i32)),
+            ("enable", _) | ("disable", _) => Ok(Outcome::ReturnVoid),
+            ("isLongpressEnabled", _) => Ok(Outcome::ReturnInt(1)),
+            ("getJpegEncodingQualityParameter", _) => Ok(Outcome::ReturnInt(90)),
+            ("getParams", "()Lorg/apache/http/params/HttpParams;") => {
+                let existing = self.obj_field(recv, "Landroid/net/http/AndroidHttpClient;", "mParams", "Lorg/apache/http/params/HttpParams;");
+                if existing != 0 { return Ok(Outcome::ReturnObject(existing)); }
+                let h = self.alloc_object("Lorg/apache/http/params/BasicHttpParams;")?;
+                self.set_obj_field(recv, "Landroid/net/http/AndroidHttpClient;", "mParams", "Lorg/apache/http/params/HttpParams;", h);
+                Ok(Outcome::ReturnObject(h))
+            }
+            ("getSupportedPreviewFrameRates", _) | ("getSupportedPreviewSizes", _)
+            | ("getSupportedPictureSizes", _) | ("getSupportedFocusModes", _)
+            | ("getSupportedWhiteBalance", _) | ("getSupportedSceneModes", _)
+            | ("getSupportedColorEffects", _) | ("getSupportedAntibanding", _)
+            | ("getSupportedJpegThumbnailSizes", _) => {
+                // Declared no camera hardware: empty supported lists,
+                // like a device reporting none, not invented modes.
+                let h = self.alloc_object("Ljava/util/ArrayList;")?;
                 Ok(Outcome::ReturnObject(h))
             }
             _ => {

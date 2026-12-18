@@ -799,3 +799,48 @@ Hecho:
   flaky `executor_restart_service` de init en paralelo.
 - Siguiente hito: NPE de Browser/Contacts/Camera/Mms, ES lista de
   archivos, WirelessSettings onCreate, Calendar desde otra imagen.
+
+## 2026-12-18 — GUI: Browser/Contacts/Camera/Mms desbloqueadas, 14/16
+
+- Desbloqueadas con superficie genérica hasta primera pantalla con
+  ciclo completo: Browser (UriMatcher, AndroidHttpClient, WebView/
+  WebSettings/WebIconDatabase/Browser provider, AnimationDrawable,
+  TextUtils; WebView sin motor web declarado, loadUrl guarda URL y
+  avisa), Contacts (intent raíz MAIN/LAUNCHER con componente;
+  TabHost.addTab/setCurrentTab dibujan tira Froyo Phone/Call log/
+  Contacts/Favorites), Camera (inflate adjunta padre, CameraInfo/
+  Parameters simulados declarados sin hardware, spans de texto,
+  ClassLoader.loadClass real, TypedArray.getString, nine-patch
+  chunk, Canvas.getSaveCount registrado), Mms (parser AXML con
+  nodos texto/CDATA, ContactsContract/Telephony holders,
+  ThreadParked para hilos monitor inline, SqliteWrapper,
+  Pattern.quote, spans, ListView header/footer).
+- Launcher datos limpios: favoritos sembrados paginados
+  (screen=2+cell/16, tope 48) y reparación de filas fuera de
+  rango; Workspace/CellLayout/TabHost ignoran manual_bounds y
+  posicionan rejilla 4x4/pager: escritorio con 13 iconos reales.
+- ES: namespace Android en rutas (/mnt/sdcard, /data, /system),
+  View.post/postDelayed reales, draw() custom despachado,
+  Thread.sleep largo en hilo inline aparcado, monitores
+  cooperativos, addView padre detached conserva subárbol,
+  OnTouchListener/MotionEvent y onTouchEvent de vistas custom
+  despachados en click. Dibuja inicio real (categorías,
+  almacenamiento, secciones, estado pressed naranja), pero la
+  lista de archivos navegable sigue sin aparecer: adaptadores
+  count=0 y el toque en la fila de almacenamiento no abre la
+  ventana de archivos. Declarado, no fingido.
+- GUI fidelidad: drawables XML selector/shape (gradient/corners/
+  stroke)/layer-list/inset/level-list con estados
+  pressed/selected/checked, ColorStateList, recursos por
+  configuración (idioma/orientación/densidad mdpi/SDK) en
+  resources.arsc, escala de densidad en PNG, elipsis
+  start/middle/end, singleLine/maxLines, compound drawables con
+  padding, divisores de lista propios, pestañas Froyo.
+- Medido regresión corpus completo: dibujan 14/16, enteras 0/16,
+  sin LAUNCHER Easy Note y Phone. Tests workspace 227/228,
+  144 ignorados, flaky init `executor_restart_service`.
+- Capturas reales files/: android2-rust-browser-primera-pantalla,
+  contacts, camera, mms, es-inicio, launcher-escritorio.
+- Falta para perfecto: tema framework/fondos ventana claros,
+  ES lista archivos, motor WebView, preview cámara, preferencias
+  iconos/divisores, nine-patch padding, widgets Froyo finos.

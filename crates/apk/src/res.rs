@@ -46,6 +46,7 @@ pub const RES_TABLE_TYPE: u16 = 0x0002;
 pub const RES_XML_TYPE: u16 = 0x0003;
 const RES_XML_START_ELEMENT_TYPE: u16 = 0x0102;
 const RES_XML_END_ELEMENT_TYPE: u16 = 0x0103;
+const RES_XML_CDATA_TYPE: u16 = 0x0104;
 const RES_XML_RESOURCE_MAP_TYPE: u16 = 0x0180;
 const RES_TABLE_PACKAGE_TYPE: u16 = 0x0200;
 const RES_TABLE_TYPE_TYPE: u16 = 0x0201;
@@ -236,6 +237,8 @@ pub struct Element {
     pub name: String,
     pub attributes: Vec<Attribute>,
     pub children: Vec<Element>,
+    /// Text content (CDATA chunk) directly inside this element.
+    pub text: Option<String>,
 }
 
 impl Element {
@@ -327,6 +330,7 @@ pub fn parse_axml(data: &[u8]) -> Result<(Element, StringPool), ResError> {
                     name,
                     attributes,
                     children: Vec::new(),
+                    text: None,
                 });
             }
             RES_XML_END_ELEMENT_TYPE => {
@@ -338,7 +342,19 @@ pub fn parse_axml(data: &[u8]) -> Result<(Element, StringPool), ResError> {
                     }
                 }
             }
-            _ => {} // namespaces, text, cdata: not needed to open an APK
+            RES_XML_CDATA_TYPE => {
+                // ResXMLTree_node (16) + ResXMLTree_cdataExt: data string
+                // index at +16, then a Res_value. This is the element's
+                // text content (e.g. <int name="x">123</int> in
+                // mms_config.xml); XmlPullParser reports it as TEXT.
+                let idx = u32le(data, pos + 16, "cdata")?;
+                if let Some(text) = pool.get(idx)? {
+                    if let Some(top) = stack.last_mut() {
+                        top.text = Some(text.to_string());
+                    }
+                }
+            }
+            _ => {} // namespaces: not needed to open an APK
         }
         pos += csize;
     }
@@ -490,6 +506,30 @@ pub fn resolve_value_in(data: &[u8], res_id: u32) -> Option<TypedValue> {
     None
 }
 
+/// Score a ResTable_type config for our device: mdpi (160),
+/// portrait, 320x480, SDK 8 (Froyo), default locale. Higher wins.
+/// Config layout after ResTable_type header fields: config starts
+/// at +20, size u32, then mcc/mnc, language, country, orientation,
+/// touchscreen, density u16 at config+14, keyboard etc., sdkVersion
+/// u16 at config+24 (when config size allows).
+fn config_score(data: &[u8], pos: usize) -> i32 {
+    let cfg = pos + 20;
+    let size = u32le(data, cfg, "config size").unwrap_or(0) as usize;
+    if size < 28 { return 0; }
+    let mut score = 0i32;
+    let lang = data.get(cfg+8..cfg+10).unwrap_or(&[]);
+    if lang == [0,0] { score += 40; } else if lang == b"es" { score += 30; } else if lang == b"en" { score += 20; } else { score -= 50; }
+    let orientation = *data.get(cfg+12).unwrap_or(&0);
+    if orientation == 0 { score += 10; } else if orientation == 1 { score += 30; } else { score -= 60; }
+    let density = u16le(data, cfg+14, "density").unwrap_or(0);
+    score += match density { 0 => 20, 160 => 50, 120 => 35, 240 => 30, 320 => 10, 480 => 0, _ => 5 };
+    if size >= 32 {
+        let sdk = u16le(data, cfg+24, "sdk").unwrap_or(0);
+        if sdk == 0 { score += 10; } else if sdk <= 8 { score += 20; } else if sdk <= 10 { score += 5; } else { score -= 40; }
+    }
+    score
+}
+
 fn resolve_in_package(
     data: &[u8],
     off: usize,
@@ -501,11 +541,12 @@ fn resolve_in_package(
     let header_size = u16le(data, off + 2, "package").ok()? as usize;
     let mut pos = off + header_size;
     let end = off + size;
+    let mut best: Option<(i32, TypedValue)> = None;
     while pos + 8 <= end {
         let ctype = u16le(data, pos, "package chunk").ok()?;
         let csize = u32le(data, pos + 4, "package chunk").ok()? as usize;
         if csize < 8 || pos + csize > data.len() {
-            return None;
+            return best.map(|(_, v)| v);
         }
         if ctype == RES_TABLE_TYPE_TYPE {
             let id = *data.get(pos + 8)?;
@@ -514,23 +555,23 @@ fn resolve_in_package(
                 let entry_count = u32le(data, pos + 12, "type").ok()? as usize;
                 let entries_start = u32le(data, pos + 16, "type").ok()? as usize;
                 if entry_idx < entry_count {
-                    let rel = u32le(data, pos + theader + entry_idx * 4, "entry offset").ok()?;
-                    if rel != NO_INDEX {
-                        let eoff = pos + entries_start + rel as usize;
-                        let eflags = u16le(data, eoff + 2, "entry").ok()?;
-                        if eflags & 0x0001 == 0 {
-                            // Res_value right after ResTable_entry (8 bytes)
-                            let dtype = *data.get(eoff + 8 + 3)?;
-                            let ddata = u32le(data, eoff + 8 + 4, "entry value").ok()?;
-                            return Some(TypedValue {
-                                data_type: dtype,
-                                data: ddata,
-                                string: if dtype == 0x03 {
-                                    global.get(ddata as usize).cloned()
-                                } else {
-                                    None
-                                },
-                            });
+                    if let Ok(rel) = u32le(data, pos + theader + entry_idx * 4, "entry offset") {
+                        if rel != NO_INDEX {
+                            let eoff = pos + entries_start + rel as usize;
+                            if let Ok(eflags) = u16le(data, eoff + 2, "entry") {
+                                if eflags & 0x0001 == 0 {
+                                    if let (Some(dtype), Ok(ddata)) = (data.get(eoff + 8 + 3).copied(), u32le(data, eoff + 8 + 4, "entry value")) {
+                                        let score = config_score(data, pos);
+                                        if best.as_ref().map(|(bs, _)| score > *bs).unwrap_or(true) {
+                                            best = Some((score, TypedValue {
+                                                data_type: dtype,
+                                                data: ddata,
+                                                string: if dtype == 0x03 { global.get(ddata as usize).cloned() } else { None },
+                                            }));
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -538,7 +579,7 @@ fn resolve_in_package(
         }
         pos += csize;
     }
-    None
+    best.map(|(_, v)| v)
 }
 
 /// Resolve a bag (array/style) resource: complex entry with
@@ -584,6 +625,7 @@ fn bag_in_package(data: &[u8], off: usize, size: usize, type_id: u8, entry_idx: 
     let header_size = u16le(data, off + 2, "package").ok()? as usize;
     let mut pos = off + header_size;
     let end = off + size;
+    let mut best: Option<(i32, (u32, Vec<(u32, TypedValue)>))> = None;
     while pos + 8 <= end {
         let ctype = u16le(data, pos, "package chunk").ok()?;
         let csize = u32le(data, pos + 4, "package chunk").ok()? as usize;
@@ -615,14 +657,17 @@ fn bag_in_package(data: &[u8], off: usize, size: usize, type_id: u8, entry_idx: 
                             }));
                         }
                         items.sort_by_key(|(k, _)| *k);
-                        return Some((parent, items));
+                        let score = config_score(data, pos);
+                        if best.as_ref().map(|(bs, _)| score > *bs).unwrap_or(true) {
+                            best = Some((score, (parent, items)));
+                        }
                     }
                 }
             }
         }
         pos += csize;
     }
-    None
+    best.map(|(_, v)| v)
 }
 
 /// Resources.getIdentifier(name, defType, defPackage) against the

@@ -329,6 +329,23 @@ fn main() {
             }
             let _ = vm.call_instance(act, "setIntent", "(Landroid/content/Intent;)V", &[act, intent]);
             println!("intent de lanzamiento: {:?} {:?}", intent_action, intent_data);
+        } else {
+            // Root launch like the Launcher delivers it: MAIN/LAUNCHER
+            // with the component set, so getIntent().getAction() and
+            // getComponent() are real (Contacts dereferences both).
+            let intent = vm.alloc_object("Landroid/content/Intent;")
+                .map_err(|e| describe(vm, &e))?;
+            let action = vm.alloc_string("android.intent.action.MAIN");
+            let _ = vm.call_instance(intent, "<init>", "(Ljava/lang/String;)V", &[intent, action]);
+            let cat = vm.alloc_string("android.intent.category.LAUNCHER");
+            let _ = vm.call_instance(intent, "addCategory", "(Ljava/lang/String;)Landroid/content/Intent;", &[intent, cat]);
+            let pkg_h = vm.alloc_string(&package);
+            let cls_h = vm.alloc_string(&descriptor[1..descriptor.len() - 1].replace('/', "."));
+            let comp = vm.alloc_object("Landroid/content/ComponentName;")
+                .map_err(|e| describe(vm, &e))?;
+            let _ = vm.call_instance(comp, "<init>", "(Ljava/lang/String;Ljava/lang/String;)V", &[comp, pkg_h, cls_h]);
+            let _ = vm.call_instance(intent, "setComponent", "(Landroid/content/ComponentName;)Landroid/content/Intent;", &[intent, comp]);
+            let _ = vm.call_instance(act, "setIntent", "(Landroid/content/Intent;)V", &[act, intent]);
         }
         let bundle = vm
             .alloc_object("Landroid/os/Bundle;")
@@ -425,6 +442,17 @@ fn main() {
             vm.foreground_activity().unwrap_or("(ninguna)"),
             vm.activity_stack_depth()
         );
+    }
+    // Settle main-looper work posted during lifecycle/actions
+    // (View.post runnables may add windows/adapters), refreshing
+    // adapter rows after each drain like a real frame loop.
+    for _ in 0..5 {
+        vm.poll_system_services();
+        if let Err(e) = vm.refresh_adapters() {
+            println!("refresh_adapters al asentar bloqueado: {}", describe(&vm, &e));
+            break;
+        }
+        let _ = vm.render_gui(WIDTH, HEIGHT);
     }
     if shade {
         vm.set_shade_open(true);

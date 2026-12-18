@@ -434,6 +434,8 @@ pub struct Vm {
     /// host handled or refused (setContentView, Log, missing GUI...).
     /// Evidence, not decoration: milestone reports quote this verbatim.
     framework_log: Vec<String>,
+    /// Depth of inline Thread.start execution (cooperative model).
+    inline_thread_depth: u32,
     /// Package of the app being run (set by the host from the manifest).
     package_name: Option<String>,
     /// Packages installed on this system (host-registered from real
@@ -553,6 +555,7 @@ impl Vm {
             trace_frames: Vec::new(),
             pending_trace: None,
             framework_log: Vec::new(),
+            inline_thread_depth: 0,
             package_name: None,
             installed_packages: Vec::new(),
             resource_provider: None,
@@ -1651,6 +1654,58 @@ impl Vm {
                 }
             }
         }
+        if hit.on_touch_listener != 0 {
+            // Android order: OnTouchListener DOWN/UP first; a
+            // consumed touch suppresses the click.
+            let mut consumed = false;
+            for action in [0u32, 1u32] {
+                let ev = self.alloc_object("Landroid/view/MotionEvent;")?;
+                self.set_obj_field(ev, "Landroid/view/MotionEvent;", "mAction", "I", action);
+                self.set_obj_field(ev, "Landroid/view/MotionEvent;", "mX", "F", (x as f32).to_bits());
+                self.set_obj_field(ev, "Landroid/view/MotionEvent;", "mY", "F", (y as f32).to_bits());
+                let out = self.call_instance(
+                    hit.on_touch_listener,
+                    "onTouch",
+                    "(Landroid/view/View;Landroid/view/MotionEvent;)Z",
+                    &[hit.on_touch_listener, hit.view, ev],
+                )?;
+                if matches!(out, Outcome::ReturnInt(v) if v != 0) {
+                    consumed = true;
+                }
+            }
+            self.log_framework(format!("click en {class} -> OnTouchListener.onTouch consumido={consumed}"));
+            if consumed {
+                return Ok(Some(format!("{class} onTouch")));
+            }
+        }
+        if hit.on_click_listener == 0 && hit.on_touch_listener == 0 {
+            // Custom views that handle taps in onTouchEvent
+            // (ES home sections, gesture panels): dispatch
+            // DOWN/UP deepest-first to overrides, stop on consume.
+            for &target in hit.path.iter().rev() {
+                if target == 0 { continue; }
+                let tclass = self.object_class(target).unwrap_or("").to_string();
+                let overrides = self.classes.get(&tclass).map(|info| {
+                    info.methods.iter().any(|m| m.name == "onTouchEvent"
+                        && matches!(m.kind, MethodKind::Code { .. }))
+                }).unwrap_or(false);
+                if !overrides { continue; }
+                let mut consumed = false;
+                for action in [0u32, 1u32] {
+                    let ev = self.alloc_object("Landroid/view/MotionEvent;")?;
+                    self.set_obj_field(ev, "Landroid/view/MotionEvent;", "mAction", "I", action);
+                    self.set_obj_field(ev, "Landroid/view/MotionEvent;", "mX", "F", (x as f32).to_bits());
+                    self.set_obj_field(ev, "Landroid/view/MotionEvent;", "mY", "F", (y as f32).to_bits());
+                    let out = self.call_instance(target, "onTouchEvent",
+                        "(Landroid/view/MotionEvent;)Z", &[target, ev])?;
+                    if matches!(out, Outcome::ReturnInt(v) if v != 0) { consumed = true; }
+                }
+                self.log_framework(format!("click -> {tclass}.onTouchEvent consumido={consumed}"));
+                if consumed {
+                    return Ok(Some(format!("{tclass} onTouchEvent")));
+                }
+            }
+        }
         if hit.on_click_listener != 0 {
             self.call_instance(
                 hit.on_click_listener,
@@ -2030,6 +2085,8 @@ impl Vm {
                 "Landroid/util/AttributeSet;",
                 "Ljava/io/Closeable;",
             ],
+            "Landroid/graphics/drawable/AnimationDrawable;" => &["Landroid/graphics/drawable/Animatable;"],
+            "Landroid/graphics/drawable/BitmapDrawable;" => &["Landroid/graphics/drawable/Drawable;"],
             "Landroid/content/res/Resources;" => &[],
             _ => &[],
         }
@@ -3266,7 +3323,7 @@ impl Vm {
                 self.native_security_manager_fn(args, pc)
             }
             MethodKind::Native(NativeFn::ClassLoaderFn) => {
-                self.native_class_loader_fn(args, pc)
+                self.native_class_loader_fn(args, &method.name, pc)
             }
             MethodKind::Native(NativeFn::ProcessBuilderFn) => {
                 self.native_process_builder_fn(args, pc)
@@ -5953,7 +6010,12 @@ impl Vm {
                         continue 'exec;
                     }
                 } else {
-                    let thread_id = self.current_thread;
+                    // Cooperative single execution: monitor owner is
+                    // constant, else currentThread() materialising the
+                    // main Thread object changes identity mid-run and
+                    // a later monitor-enter waits forever on itself
+                    // (ES Baidu StatService declared-synchronized).
+                    let thread_id = 1;
                     let monitor = self.monitors.get_or_create(h);
                     if dec.opcode == 0x1d {
                         // monitor-enter

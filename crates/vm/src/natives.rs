@@ -4484,16 +4484,16 @@ impl Vm {
             first
         } else if first != 0 && self.object(first).map(|o| o.class == "Ljava/lang/String;").unwrap_or(false) {
             // FileReader: open file input stream
-            let fis = self.alloc_object("Ljava/io/FileInputStream;").unwrap();
-            self.call_instance(fis, "<init>", "(Ljava/lang/String;)V", &[fis, first]).unwrap();
+            let fis = self.alloc_object("Ljava/io/FileInputStream;")?;
+            self.call_instance(fis, "<init>", "(Ljava/lang/String;)V", &[fis, first])?;
             fis
         } else if let Some(ObjectKind::RustFilePath(path)) =
             self.object(first).map(|o| o.kind.clone())
         {
             // FileReader(File)
-            let fis = self.alloc_object("Ljava/io/FileInputStream;").unwrap();
+            let fis = self.alloc_object("Ljava/io/FileInputStream;")?;
             let ph = self.alloc_string(&path);
-            self.call_instance(fis, "<init>", "(Ljava/lang/String;)V", &[fis, ph]).unwrap();
+            self.call_instance(fis, "<init>", "(Ljava/lang/String;)V", &[fis, ph])?;
             fis
         } else {
             first
@@ -5539,11 +5539,12 @@ impl Vm {
         let receiver = args.first().copied().unwrap_or(0);
         if receiver == 0 { return Err(VmError::NullPointer { pc }); }
         let mut elems: Vec<u32> = Vec::new();
-        if args.len() >= 2 {
+        if args.len() == 2 {
             let c = args.get(1).copied().unwrap_or(0);
-            if c != 0 && self.object(c).is_some() {
-                let snap = self.collection_elems_snapshot(c).unwrap_or_default();
-                elems = snap;
+            if c != 0 {
+                if let Some(snap) = self.collection_elems_snapshot(c) {
+                    elems = snap;
+                }
             }
         }
         let obj = self.heap.get_mut(receiver.wrapping_sub(1) as usize).ok_or(VmError::BadHandle { handle: receiver, pc })?;
@@ -5626,6 +5627,15 @@ impl Vm {
             "iterator" => {
                 let items = self.pq_elems(receiver);
                 Ok(Outcome::ReturnObject(self.new_iterator(items)))
+            }
+            "comparator" => Ok(Outcome::ReturnObject(0)),
+            "toArray" => {
+                let items = self.pq_elems(receiver);
+                let h = self.alloc_array("[Ljava/lang/Object;", items.len())?;
+                for (i, item) in items.iter().enumerate() {
+                    self.array_set(h, i as i32, *item as u64, pc)?;
+                }
+                Ok(Outcome::ReturnObject(h))
             }
             _ => Err(VmError::NoSuchMethod(format!("PriorityQueue.{}", name))),
         }
@@ -9375,6 +9385,14 @@ impl Vm {
                 Ok(Outcome::ReturnObject(h))
             }
             "flags" => Ok(Outcome::ReturnInt(0)),
+            "quote" => {
+                // Pattern.quote: literal pattern, \Q...\E with
+                // embedded \E escaped as in the JDK.
+                let text = self.receiver_string(args.first().copied().unwrap_or(0), pc)?;
+                let quoted = format!("\\Q{}\\E", text.replace("\\E", "\\E\\\\E\\Q"));
+                let h = self.alloc_string(&quoted);
+                Ok(Outcome::ReturnObject(h))
+            }
             _ => Err(VmError::NoSuchMethod(format!("Pattern.{name}"))),
         }
     }
@@ -9714,12 +9732,18 @@ impl Vm {
                 self.log_framework(
                     "Thread.start: modelo cooperativo, run() inline hasta Looper.loop()/retorno".into(),
                 );
+                self.inline_thread_depth += 1;
                 let result = self.call_instance(receiver, "run", "()V", &[receiver]);
+                self.inline_thread_depth -= 1;
                 if let Some(thread) = self.thread_registry.get_mut(receiver) {
                     thread.alive = false;
                 }
                 match result {
                     Ok(_) => Ok(Outcome::ReturnVoid),
+                    Err(VmError::ThreadParked) => {
+                        self.log_framework("Thread.run aparcado en wait()/sleep largo (modelo cooperativo, hilo monitor)".into());
+                        Ok(Outcome::ReturnVoid)
+                    }
                     Err(e) => {
                         let detail = match &e {
                             VmError::UncaughtException(h) => self.describe_exception(*h),
@@ -9825,6 +9849,8 @@ impl Vm {
                 obj.kind = ObjectKind::RustWeakRef(0);
                 Ok(Outcome::ReturnVoid)
             }
+            "poll" | "remove" => Ok(Outcome::ReturnObject(0)),
+            "isEnqueued" | "enqueue" => Ok(Outcome::ReturnInt(0)),
             _ => Err(VmError::NoSuchMethod(format!("WeakReference.{name}"))),
         }
     }
@@ -10956,7 +10982,7 @@ impl Vm {
         out
     }
 
-    fn box_for_type(&mut self, word: u32, ty: &str) -> u32 {
+    pub(crate) fn box_for_type(&mut self, word: u32, ty: &str) -> u32 {
         let (class, kind): (&str, ObjectKind) = match ty {
             "B" => ("Ljava/lang/Byte;", ObjectKind::BoxedByte(word as i8)),
             "S" => ("Ljava/lang/Short;", ObjectKind::BoxedShort(word as i16)),
@@ -11100,6 +11126,23 @@ impl Vm {
                 Ok(Outcome::ReturnObject(h))
             }
             "getClassLoader" => Ok(Outcome::ReturnObject(0)),
+            "getPackage" => {
+                let dotted = dotted_class_name(&desc);
+                let pkg = dotted.rsplit_once('.').map(|(p, _)| p.to_string()).unwrap_or_default();
+                if pkg.is_empty() { return Ok(Outcome::ReturnObject(0)); }
+                let h = self.alloc_object("Ljava/lang/Package;")?;
+                let name_h = self.alloc_string(&pkg);
+                self.set_obj_field(h, "Ljava/lang/Package;", "name", "Ljava/lang/String;", name_h);
+                Ok(Outcome::ReturnObject(h))
+            }
+            "getCanonicalName" => {
+                let h = self.alloc_string(&dotted_class_name(&desc));
+                Ok(Outcome::ReturnObject(h))
+            }
+            "isArray" => Ok(Outcome::ReturnInt(desc.starts_with('[') as i32)),
+            "isInterface" => Ok(Outcome::ReturnInt(0)),
+            "getModifiers" => Ok(Outcome::ReturnInt(1)),
+            "getDeclaringClass" | "getEnclosingClass" => Ok(Outcome::ReturnObject(0)),
             "getComponentType" => {
                 if let Some(component) = desc.strip_prefix('[') {
                     let h = self.class_object_for(component)?;
@@ -11173,7 +11216,11 @@ impl Vm {
                         let h = self.alloc_reflect_method(&desc, "<init>", &sig, true);
                         Ok(Outcome::ReturnObject(h))
                     }
-                    None => Err(VmError::NoSuchMethod(format!("{desc}.<init>"))),
+                    None => {
+                        self.log_framework(format!("reflexión: {desc}.<init>({params:?}) no encontrado; ctors={:?}",
+                            self.classes.get(&desc).map(|i| i.methods.iter().filter(|m| m.name=="<init>").map(|m| m.signature.clone()).collect::<Vec<_>>())));
+                        Err(VmError::NoSuchMethod(format!("{desc}.<init>")))
+                    }
                 }
             }
             "getConstructors" | "getDeclaredConstructors" => {
@@ -13992,7 +14039,13 @@ impl Vm {
         pc: usize,
     ) -> Result<Outcome, VmError> {
         let receiver = args.first().copied().unwrap_or(0);
-        let text = self.receiver_string(args.get(1).copied().unwrap_or(0), pc)?;
+        // Java: append((String) null) appends the text "null".
+        let arg = args.get(1).copied().unwrap_or(0);
+        let text = if arg == 0 {
+            "null".to_string()
+        } else {
+            self.receiver_string(arg, pc)?
+        };
         self.sb_push(receiver, &text, pc)?;
         Ok(Outcome::ReturnObject(receiver))
     }
@@ -14126,11 +14179,8 @@ impl Vm {
         let data = if path == "/proc/mounts" {
             // The port's mount table: real roots behind Android
             // mount points, like vold would report them.
-            let sd = self.storage_root();
-            format!(
-                "rootfs / rootfs ro,relatime 0 0\n                 /dev/block/mtdblock3 /system yaffs2 ro,relatime 0 0\n                 /dev/block/mtdblock5 /data yaffs2 rw,nosuid,nodev,relatime 0 0\n                 /dev/block/mtdblock4 /cache yaffs2 rw,nosuid,nodev,relatime 0 0\n                 /dev/block/vold/179:1 /mnt/sdcard vfat rw,dirsync,nosuid,nodev,noexec,relatime 0 0\n                 # sdcard host root: {}\n",
-                sd.display()
-            )
+            let _ = self.storage_root();
+            "rootfs / rootfs ro,relatime 0 0\n/dev/block/mtdblock3 /system yaffs2 ro,relatime 0 0\n/dev/block/mtdblock5 /data yaffs2 rw,nosuid,nodev,relatime 0 0\n/dev/block/mtdblock4 /cache yaffs2 rw,nosuid,nodev,relatime 0 0\n/dev/block/vold/179:1 /mnt/sdcard vfat rw,dirsync,nosuid,nodev,noexec,relatime 0 0\n".to_string()
             .into_bytes()
         } else {
             let host = self.host_path_for(&path);
@@ -15657,9 +15707,24 @@ impl Vm {
                 bool_out(ok)
             }
             "getCanonicalPath" => {
-                let canon = std::fs::canonicalize(p)
-                    .map(|c| c.to_string_lossy().into_owned())
-                    .unwrap_or(path.clone());
+                // Canonicalize in the Android namespace, never leak
+                // the host backing path (ES compares against volumes).
+                let mut canon = path.clone();
+                let sd = self.storage_root().to_string_lossy().into_owned();
+                if canon == sd { canon = "/mnt/sdcard".into(); }
+                else if let Some(rest) = canon.strip_prefix(&format!("{sd}/")) { canon = format!("/mnt/sdcard/{rest}"); }
+                let data = self.data_root().to_string_lossy().into_owned();
+                if canon == data { canon = "/data".into(); }
+                else if let Some(rest) = canon.strip_prefix(&format!("{data}/")) { canon = format!("/data/{rest}"); }
+                let mut parts: Vec<&str> = Vec::new();
+                for part in canon.split('/') {
+                    match part {
+                        "" | "." => {}
+                        ".." => { parts.pop(); }
+                        other => parts.push(other),
+                    }
+                }
+                let canon = format!("/{}", parts.join("/"));
                 let h = self.alloc_string(&canon);
                 Ok(Outcome::ReturnObject(h))
             }
@@ -19341,7 +19406,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         let timeout_ns = if args.len() >= 3 { Some(args[2] as u64) } else { None };
 
         let monitor = self.monitors.get_or_create(receiver);
-        let thread_id = self.current_thread;
+        let thread_id = 1; // cooperative monitor owner, see lib.rs
 
         // Check if current thread owns the monitor, or if monitor is unlocked (for backward compat)
         let monitor_guard = &monitor;
@@ -19349,6 +19414,13 @@ fn format_unsigned(u: u64, radix: i32) -> String {
             return Err(VmError::IllegalMonitorState);
         }
 
+        // Cooperative model: an inline worker waiting with no
+        // timeout and nobody to notify it (single heap, main thread
+        // is blocked inside Thread.start) would spin forever on
+        // spurious wakeups. Park it: unwind to Thread.start.
+        if self.inline_thread_depth > 0 && timeout_ms.unwrap_or(0) == 0 {
+            return Err(VmError::ThreadParked);
+        }
         // Wait with timeout
         monitor_guard.wait(thread_id, timeout_ms, timeout_ns)?;
 
@@ -19362,7 +19434,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         }
 
         let monitor = self.monitors.get_or_create(receiver);
-        let thread_id = self.current_thread;
+        let thread_id = 1; // cooperative monitor owner, see lib.rs
 
         let monitor_guard = &monitor;
         if !monitor_guard.is_owned_by(thread_id) && monitor_guard.lock_count() > 0 {
@@ -19380,7 +19452,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         }
 
         let monitor = self.monitors.get_or_create(receiver);
-        let thread_id = self.current_thread;
+        let thread_id = 1; // cooperative monitor owner, see lib.rs
 
         let monitor_guard = &monitor;
         if !monitor_guard.is_owned_by(thread_id) && monitor_guard.lock_count() > 0 {
@@ -19413,6 +19485,16 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         // Thread.sleep(millis) or Thread.sleep(millis, nanos)
         let millis = args.first().copied().unwrap_or(0) as u64;
         let nanos = args.get(1).copied().unwrap_or(0);
+        // Cooperative model: a spawned thread that sleeps long is
+        // a monitor/daemon loop (ES CacheMonitor sleeps 10s forever);
+        // park it like wait() instead of blocking the UI thread
+        // forever. Short sleeps really sleep.
+        if std::env::var_os("A2_TRACE").is_some() {
+            eprintln!("[sleep] {millis}ms inline_depth={}", self.inline_thread_depth);
+        }
+        if self.inline_thread_depth > 0 && millis >= 500 {
+            return Err(VmError::ThreadParked);
+        }
         let duration = std::time::Duration::from_millis(millis) + std::time::Duration::from_nanos(nanos as u64);
         std::thread::sleep(duration);
         Ok(Outcome::ReturnVoid)
@@ -36043,12 +36125,9 @@ impl Vm {
         args: &[u32],
         _pc: usize,
     ) -> Result<Outcome, VmError> {
-        // args: [receiver]
-        let _receiver = args.first().copied().unwrap_or(0);
-        // Return a fixed string handle for package metadata.
-        // Phase-1: return null string handle (empty). Real implementation
-        // would allocate a String object with the package name/version.
-        Ok(Outcome::ReturnObject(0))
+        let receiver = args.first().copied().unwrap_or(0);
+        let name_h = self.obj_field(receiver, "Ljava/lang/Package;", "name", "Ljava/lang/String;");
+        Ok(Outcome::ReturnObject(name_h))
     }
 
     /// `java.lang.SecurityManager` native implementations.
@@ -36070,10 +36149,33 @@ impl Vm {
     /// Real class loading is handled by the VM's bootstrap/class registration.
     pub(super) fn native_class_loader_fn(
         &mut self,
-        _args: &[u32],
-        _pc: usize,
+        args: &[u32],
+        name: &str,
+        pc: usize,
     ) -> Result<Outcome, VmError> {
-        Ok(Outcome::ReturnObject(0))
+        match name {
+            "loadClass" | "findClass" | "findLoadedClass" => {
+                let dotted = self.receiver_string(args.get(1).copied().unwrap_or(0), pc)?;
+                let desc = if dotted.starts_with('L') && dotted.ends_with(';') {
+                    dotted.clone()
+                } else if dotted.starts_with('[') {
+                    dotted.clone()
+                } else {
+                    format!("L{};", dotted.replace('.', "/"))
+                };
+                self.log_framework(format!("ClassLoader.loadClass({dotted}) -> {desc}"));
+                match self.class_object_for(&desc) {
+                    Ok(h) => Ok(Outcome::ReturnObject(h)),
+                    Err(e) => {
+                        self.log_framework(format!("ClassLoader.loadClass({dotted}) falló: {e:?}"));
+                        Err(VmError::Runtime(format!("ClassNotFoundException: {dotted}")))
+                    }
+                }
+            }
+            "getParent" => Ok(Outcome::ReturnObject(0)),
+            "getResource" | "getResourceAsStream" => Ok(Outcome::ReturnObject(0)),
+            _ => Ok(Outcome::ReturnObject(0)),
+        }
     }
 
     /// `java.lang.ProcessBuilder` native implementations.
@@ -36929,6 +37031,45 @@ pub(super) fn native_text_utils_fn(
             let h = self.alloc_string(&result);
             Ok(Outcome::ReturnObject(h))
         }
+        "equals" => {
+            let a = args.first().copied().unwrap_or(0);
+            let b = args.get(1).copied().unwrap_or(0);
+            let eq = if a == b { true } else {
+                match (self.string_value(a), self.string_value(b)) {
+                    (Some(x), Some(y)) => x == y,
+                    _ => false,
+                }
+            };
+            Ok(Outcome::ReturnInt(eq as i32))
+        }
+        "isDigitsOnly" => {
+            let h = args.first().copied().unwrap_or(0);
+            let v = self.string_value(h).map(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())).unwrap_or(false);
+            Ok(Outcome::ReturnInt(v as i32))
+        }
+        "split" => {
+            let text_h = args.first().copied().unwrap_or(0);
+            let pat_h = args.get(1).copied().unwrap_or(0);
+            let text = self.string_value(text_h).unwrap_or("").to_string();
+            let pat = self.string_value(pat_h).unwrap_or("").to_string();
+            let parts: Vec<String> = if pat.is_empty() { vec![text] } else { text.split(&pat).map(|s| s.to_string()).collect() };
+            let arr = self.alloc_array("[Ljava/lang/String;", parts.len())?;
+            for (i, part) in parts.iter().enumerate() {
+                let h = self.alloc_string(part);
+                self.array_set(arr, i as i32, h as u64, 0)?;
+            }
+            Ok(Outcome::ReturnObject(arr))
+        }
+        "ellipsize" | "concat" | "htmlEncode" => {
+            let h = args.first().copied().unwrap_or(0);
+            Ok(Outcome::ReturnObject(h))
+        }
+        "getTrimmedLength" => {
+            let h = args.first().copied().unwrap_or(0);
+            let n = self.string_value(h).map(|s| s.trim().chars().count()).unwrap_or(0);
+            Ok(Outcome::ReturnInt(n as i32))
+        }
+        "indexOf" | "lastIndexOf" => Ok(Outcome::ReturnInt(-1)),
         _ => Err(VmError::NoSuchMethod(name.into())),
     }
 }

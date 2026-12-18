@@ -1324,6 +1324,10 @@ pub enum VmError {
     UnsupportedOperation,
     Security(String),
     FormatterClosed,
+    /// Cooperative thread model: an inline worker thread called
+    /// Object.wait() with no timeout and no work; it parks here and
+    /// Thread.start unwinds it instead of spinning forever.
+    ThreadParked,
 }
 
 impl From<DexError> for VmError {
@@ -1425,6 +1429,9 @@ impl fmt::Display for VmError {
             }
             VmError::Security(s) => {
                 write!(f, "java.lang.SecurityException: {s}")
+            }
+            VmError::ThreadParked => {
+                write!(f, "inline worker thread parked in Object.wait() (cooperative model)")
             }
             VmError::FormatterClosed => {
                 write!(f, "java.util.FormatterClosedException")

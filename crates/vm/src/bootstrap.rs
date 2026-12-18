@@ -1269,6 +1269,13 @@ impl Vm {
             native_method("getDeclaredFields", "()[Ljava/lang/reflect/Field;", NativeFn::ClassReflectFn),
             native_method("isInstance", "(Ljava/lang/Object;)Z", NativeFn::ClassIsInstance),
             native_method("desiredAssertionStatus", "()Z", NativeFn::ClassReflectFn),
+            native_method("getPackage", "()Ljava/lang/Package;", NativeFn::ClassReflectFn),
+            native_method("getCanonicalName", "()Ljava/lang/String;", NativeFn::ClassReflectFn),
+            native_method("isArray", "()Z", NativeFn::ClassReflectFn),
+            native_method("isInterface", "()Z", NativeFn::ClassReflectFn),
+            native_method("getModifiers", "()I", NativeFn::ClassReflectFn),
+            native_method("getDeclaringClass", "()Ljava/lang/Class;", NativeFn::ClassReflectFn),
+            native_method("getEnclosingClass", "()Ljava/lang/Class;", NativeFn::ClassReflectFn),
             ],
         });
         self.classes.insert("Ljava/io/Reader;".into(), ClassInfo {
@@ -2141,6 +2148,23 @@ impl Vm {
                 native_method("getUsableSpace", "()J", NativeFn::FileFn),
             ],
         });
+        // File.separator & friends: real POSIX values, as on Android.
+        for (fname, ftype, text) in [
+            ("separator", "Ljava/lang/String;", "/"),
+            ("pathSeparator", "Ljava/lang/String;", ":"),
+        ] {
+            let h = self.alloc_string(text);
+            self.statics.insert(
+                ("Ljava/io/File;".to_string(), fname.to_string(), ftype.to_string()),
+                h,
+            );
+        }
+        for (fname, value) in [("separatorChar", '/' as u32), ("pathSeparatorChar", ':' as u32)] {
+            self.statics.insert(
+                ("Ljava/io/File;".to_string(), fname.to_string(), "C".to_string()),
+                value,
+            );
+        }
         self.classes.insert("Ljava/io/FileInputStream;".into(), ClassInfo {
             descriptor: "Ljava/io/FileInputStream;".into(),
             superclass: Some("Ljava/io/InputStream;".into()),
@@ -2527,6 +2551,7 @@ impl Vm {
                 native_method("split", "(Ljava/lang/CharSequence;I)[Ljava/lang/String;", NativeFn::PatternFn),
                 native_method("pattern", "()Ljava/lang/String;", NativeFn::PatternFn),
                 native_method("flags", "()I", NativeFn::PatternFn),
+                native_method("quote", "(Ljava/lang/String;)Ljava/lang/String;", NativeFn::PatternFn),
             ],
         });
         self.classes.insert("Ljava/util/regex/Matcher;".into(), ClassInfo {
@@ -2559,8 +2584,11 @@ impl Vm {
             methods: vec![
                 native_method("<init>", "()V", NativeFn::WeakRefInit),
                 native_method("<init>", "(Ljava/lang/Object;)V", NativeFn::WeakRefInit),
+                native_method("<init>", "(Ljava/lang/Object;Ljava/lang/ref/ReferenceQueue;)V", NativeFn::WeakRefInit),
                 native_method("get", "()Ljava/lang/Object;", NativeFn::WeakRefFn),
                 native_method("clear", "()V", NativeFn::WeakRefFn),
+                native_method("isEnqueued", "()Z", NativeFn::WeakRefFn),
+                native_method("enqueue", "()Z", NativeFn::WeakRefFn),
             ],
         });
         self.classes.insert("Ljava/lang/ThreadLocal;".into(), ClassInfo {
@@ -3506,6 +3534,11 @@ impl Vm {
                 native_method("<init>", "()V", NativeFn::PriorityQueueInit),
                 native_method("<init>", "(I)V", NativeFn::PriorityQueueInit),
                 native_method("<init>", "(Ljava/util/Collection;)V", NativeFn::PriorityQueueInit),
+                native_method("<init>", "(ILjava/util/Comparator;)V", NativeFn::PriorityQueueInit),
+                native_method("<init>", "(Ljava/util/PriorityQueue;)V", NativeFn::PriorityQueueInit),
+                native_method("<init>", "(Ljava/util/SortedSet;)V", NativeFn::PriorityQueueInit),
+                native_method("comparator", "()Ljava/util/Comparator;", NativeFn::PriorityQueueFn),
+                native_method("toArray", "()[Ljava/lang/Object;", NativeFn::PriorityQueueFn),
                 native_method("add", "(Ljava/lang/Object;)Z", NativeFn::PriorityQueueFn),
                 native_method("offer", "(Ljava/lang/Object;)Z", NativeFn::PriorityQueueFn),
                 native_method("peek", "()Ljava/lang/Object;", NativeFn::PriorityQueueFn),
@@ -3768,12 +3801,17 @@ impl Vm {
             descriptor: "Ljava/lang/Package;".into(),
             superclass: Some("Ljava/lang/Object;".into()),
             static_fields: Vec::new(),
-            instance_fields: Vec::new(),
+            instance_fields: vec![FieldInfo { name: "name".into(), type_desc: "Ljava/lang/String;".into(), access_flags: 0x0002 }],
             methods: vec![
                 native_method("getName", "()Ljava/lang/String;", NativeFn::PackageFn),
                 native_method("getSpecificationVersion", "()Ljava/lang/String;", NativeFn::PackageFn),
                 native_method("getImplementationVersion", "()Ljava/lang/String;", NativeFn::PackageFn),
                 native_method("getImplementationTitle", "()Ljava/lang/String;", NativeFn::PackageFn),
+                native_method("getSpecificationTitle", "()Ljava/lang/String;", NativeFn::PackageFn),
+                native_method("getSpecificationVendor", "()Ljava/lang/String;", NativeFn::PackageFn),
+                native_method("getImplementationVendor", "()Ljava/lang/String;", NativeFn::PackageFn),
+                native_method("isSealed", "()Z", NativeFn::PackageFn),
+                native_method("toString", "()Ljava/lang/String;", NativeFn::PackageFn),
             ],
         });
         self.classes.insert("Ljava/lang/Process;".into(), ClassInfo {
@@ -4344,6 +4382,17 @@ impl Vm {
             methods: vec![
                 native_method("isEmpty", "(Ljava/lang/CharSequence;)Z", NativeFn::TextUtilsFn),
                 native_method("join", "(Ljava/lang/CharSequence;[Ljava/lang/CharSequence;)Ljava/lang/String;", NativeFn::TextUtilsFn),
+                native_method("join", "(Ljava/lang/CharSequence;Ljava/lang/Iterable;)Ljava/lang/String;", NativeFn::TextUtilsFn),
+                native_method("equals", "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Z", NativeFn::TextUtilsFn),
+                native_method("isDigitsOnly", "(Ljava/lang/CharSequence;)Z", NativeFn::TextUtilsFn),
+                native_method("split", "(Ljava/lang/String;Ljava/lang/String;)[Ljava/lang/String;", NativeFn::TextUtilsFn),
+                native_method("ellipsize", "(Ljava/lang/CharSequence;Landroid/text/TextPaint;FLandroid/text/TextUtils$TruncateAt;)Ljava/lang/CharSequence;", NativeFn::TextUtilsFn),
+                native_method("concat", "([Ljava/lang/CharSequence;)Ljava/lang/CharSequence;", NativeFn::TextUtilsFn),
+                native_method("htmlEncode", "(Ljava/lang/String;)Ljava/lang/String;", NativeFn::TextUtilsFn),
+                native_method("getTrimmedLength", "(Ljava/lang/CharSequence;)I", NativeFn::TextUtilsFn),
+                native_method("indexOf", "(Ljava/lang/CharSequence;C)I", NativeFn::TextUtilsFn),
+                native_method("indexOf", "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)I", NativeFn::TextUtilsFn),
+                native_method("lastIndexOf", "(Ljava/lang/CharSequence;C)I", NativeFn::TextUtilsFn),
             ],
         });
 
@@ -4573,33 +4622,52 @@ impl Vm {
         );
         self.classes.insert("Ljava/lang/ref/ReferenceQueue;".into(), ClassInfo {
             descriptor: "Ljava/lang/ref/ReferenceQueue;".into(),
-            superclass: None,
+            superclass: Some("Ljava/lang/Object;".into()),
             static_fields: Vec::new(),
             instance_fields: Vec::new(),
             methods: vec![
-                MethodInfo { name: "poll".into(), access_flags: 0x0001, signature: "()Ljava/lang/ref/Reference;".into(), kind: MethodKind::Abstract },
-                MethodInfo { name: "remove".into(), access_flags: 0x0001, signature: "()Ljava/lang/ref/Reference;".into(), kind: MethodKind::Abstract },
-                MethodInfo { name: "remove".into(), access_flags: 0x0001, signature: "(J)Ljava/lang/ref/Reference;".into(), kind: MethodKind::Abstract },
+                native_method("<init>", "()V", NativeFn::ObjectFinalize),
+                native_method("poll", "()Ljava/lang/ref/Reference;", NativeFn::WeakRefFn),
+                native_method("remove", "()Ljava/lang/ref/Reference;", NativeFn::WeakRefFn),
+                native_method("remove", "(J)Ljava/lang/ref/Reference;", NativeFn::WeakRefFn),
+            ],
+        });
+        self.classes.insert("Ljava/lang/ref/Reference;".into(), ClassInfo {
+            descriptor: "Ljava/lang/ref/Reference;".into(),
+            superclass: Some("Ljava/lang/Object;".into()),
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            methods: vec![
+                native_method("<init>", "()V", NativeFn::WeakRefInit),
+                native_method("<init>", "(Ljava/lang/Object;)V", NativeFn::WeakRefInit),
+                native_method("<init>", "(Ljava/lang/Object;Ljava/lang/ref/ReferenceQueue;)V", NativeFn::WeakRefInit),
+                native_method("get", "()Ljava/lang/Object;", NativeFn::WeakRefFn),
+                native_method("clear", "()V", NativeFn::WeakRefFn),
+                native_method("isEnqueued", "()Z", NativeFn::WeakRefFn),
+                native_method("enqueue", "()Z", NativeFn::WeakRefFn),
             ],
         });
         self.classes.insert("Ljava/lang/ref/SoftReference;".into(), ClassInfo {
             descriptor: "Ljava/lang/ref/SoftReference;".into(),
-            superclass: None,
+            superclass: Some("Ljava/lang/ref/Reference;".into()),
             static_fields: Vec::new(),
             instance_fields: Vec::new(),
             methods: vec![
-                MethodInfo { name: "<init>".into(), access_flags: 0x0001, signature: "(Ljava/lang/Object;)V".into(), kind: MethodKind::Abstract },
-                MethodInfo { name: "get".into(), access_flags: 0x0001, signature: "()Ljava/lang/Object;".into(), kind: MethodKind::Abstract },
+                native_method("<init>", "(Ljava/lang/Object;)V", NativeFn::WeakRefInit),
+                native_method("<init>", "(Ljava/lang/Object;Ljava/lang/ref/ReferenceQueue;)V", NativeFn::WeakRefInit),
+                native_method("get", "()Ljava/lang/Object;", NativeFn::WeakRefFn),
+                native_method("clear", "()V", NativeFn::WeakRefFn),
             ],
         });
         self.classes.insert("Ljava/lang/ref/PhantomReference;".into(), ClassInfo {
             descriptor: "Ljava/lang/ref/PhantomReference;".into(),
-            superclass: None,
+            superclass: Some("Ljava/lang/ref/Reference;".into()),
             static_fields: Vec::new(),
             instance_fields: Vec::new(),
             methods: vec![
-                MethodInfo { name: "<init>".into(), access_flags: 0x0001, signature: "(Ljava/lang/Object;Ljava/lang/ref/ReferenceQueue;)V".into(), kind: MethodKind::Abstract },
-                MethodInfo { name: "get".into(), access_flags: 0x0001, signature: "()Ljava/lang/Object;".into(), kind: MethodKind::Abstract },
+                native_method("<init>", "(Ljava/lang/Object;Ljava/lang/ref/ReferenceQueue;)V", NativeFn::WeakRefInit),
+                native_method("get", "()Ljava/lang/Object;", NativeFn::WeakRefFn),
+                native_method("clear", "()V", NativeFn::WeakRefFn),
             ],
         });
         self.classes.insert("Ljava/lang/Thread$State;".into(), ClassInfo {
