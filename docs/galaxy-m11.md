@@ -465,3 +465,38 @@ paralelo. Init aarch64 musl estático compilado (sha256
 zip v11 integridad OK (17956936 bytes, sha256
 `d16f1c87310ca7236ca9fd18e7467bd6b022ccf355907f597554f50d76508aa7`).
 Sin probar en hardware todavía.
+
+## v12 aceleración (2026-12-18)
+
+El v11 arrancó en hardware (escritorio Froyo real) pero a ~2 fps.
+Causa medida en código: `blit` hacía bilineal en float con
+`put_pixel()` sobre los 720×1560 píxeles (1,12 M, bandas negras
+incluidas) en cada frame, escribiendo uno a uno en memoria
+write-combining del MDSS, y el bucle repintaba aunque el frame
+fuera idéntico. Bench en host x86 del mismo algoritmo:
+38,8 ms/frame viejo frente a 7,7 ms/frame nuevo (5×); en el
+Cortex-A53 con WC la ganancia esperada es mayor, pero el fps
+real en el M11 queda por medir con el contador del log.
+
+v12: blit solo viewport 720×1080, bilineal en punto fijo con
+mapa X precalculado, escritura u32 directa por filas, bandas
+negras una vez, dirty-rect entre frames (reloj/icono = blit
+pequeño), frames idénticos no se presentan, bucle a 16 ms y
+log `fps v12:` cada 5 s con presentados/s, saltados, render
+medio y blit medio.
+
+Aceleración GPU real (Adreno 506): investigada y no viable
+desde este init. Los blobs EGL/GLES de vendor son bionic y
+exigen linker Android + gralloc/HIDL; un binario musl estático
+no puede cargarlos. Mesa freedreno exige DRM/msm
+(`/dev/dri`), y el kernel Samsung expone MDSS fbdev + KGSL
+(`/dev/kgsl-3d0`), no DRM. El init v12 incluye sonda que deja
+en el log si abren kgsl/ion/dri y qué hay en vendor/egl, para
+confirmarlo en el teléfono. Vía futura si se quiere GPU: motor
+KGSL directo (ioctls + shaders Adreno) o arrancar el HAL de
+Android, ambos proyectos grandes; el blit software optimizado
+es la aceleración honesta de esta versión.
+
+Zip v12 sha256
+`387ea37a0aafb107387c6eff63a5581061e139233991f47dbad233d3fa40a8fe`.
+Pasos: TWRP > Install > v12 > reiniciar > Power. Sin wipe cache.

@@ -766,6 +766,7 @@ struct Framebuffer {
     var: FbVarScreeninfo,
     commit_ok: bool,
     commit_logged: bool,
+    bars_done: bool,
 }
 
 impl Framebuffer {
@@ -970,28 +971,71 @@ impl Framebuffer {
             var,
             commit_ok: true,
             commit_logged: false,
+            bars_done: false,
         })
     }
 
-    /// Pinta el framebuffer 320x480 ARGB escalado (bilineal, aspecto
-    /// conservado, centrado, fondo negro) a la pantalla del M11.
-    /// Devuelve (offset_x, offset_y, escala) para mapear el tacto.
+    /// v12: blit rápido. El v11 hacía bilineal en float con
+    /// put_pixel() sobre los 720x1560 píxeles (1,12 M) en cada
+    /// frame, incluidas las bandas negras, escribiendo uno a uno
+    /// en memoria write-combining del MDSS: ~2 fps en el M11.
+    /// Ahora: solo viewport (720x1080), bilineal en punto fijo
+    /// con mapa X precalculado, escritura u32 directa por filas,
+    /// bandas negras una sola vez y dirty-rect del frame 320x480.
     fn blit(&mut self, pixels: &[u32]) -> (f32, f32, f32) {
+        self.blit_rect(pixels, (0, 0, WIDTH, HEIGHT))
+    }
+
+    fn blit_rect(&mut self, pixels: &[u32], dirty: (usize, usize, usize, usize)) -> (f32, f32, f32) {
         let scale = (self.width as f32 / WIDTH as f32).min(self.height as f32 / HEIGHT as f32);
         let dw = (WIDTH as f32 * scale) as usize;
         let dh = (HEIGHT as f32 * scale) as usize;
         let ox = (self.width - dw) / 2;
         let oy = (self.height - dh) / 2;
-        for y in 0..self.height {
-            for x in 0..self.width {
-                let argb = if x >= ox && x < ox + dw && y >= oy && y < oy + dh {
-                    let sx = (x - ox) as f32 / scale;
-                    let sy = (y - oy) as f32 / scale;
-                    sample_bilinear(pixels, sx, sy)
-                } else {
-                    0xff00_0000
+        if !self.bars_done {
+            self.fill_rect(0, 0, self.width, oy, 0xff00_0000);
+            self.fill_rect(0, oy + dh, self.width, self.height - oy - dh, 0xff00_0000);
+            self.fill_rect(0, oy, ox, dh, 0xff00_0000);
+            self.fill_rect(ox + dw, oy, self.width - ox - dw, dh, 0xff00_0000);
+            self.bars_done = true;
+        }
+        // Rect destino desde el dirty-rect fuente (con 1px de margen
+        // por el bilineal).
+        let (dx0, dy0, dx1, dy1) = dirty;
+        let tx0 = ox + ((dx0 as f32 * scale) as usize).saturating_sub(1);
+        let ty0 = oy + ((dy0 as f32 * scale) as usize).saturating_sub(1);
+        let tx1 = (ox + (dx1 as f32 * scale).ceil() as usize + 1).min(ox + dw);
+        let ty1 = (oy + (dy1 as f32 * scale).ceil() as usize + 1).min(oy + dh);
+        let standard = self.bpp == 4 && self.red_off == 16 && self.green_off == 8 && self.blue_off == 0;
+        // Mapa X en punto fijo 8.8: x0, x1, fracción.
+        let inv = 256.0 / scale;
+        let xmap: Vec<(usize, usize, u32)> = (tx0..tx1).map(|x| {
+            let sx = ((x - ox) as f32 * inv) as i32 - 128;
+            let x0 = (sx >> 8).clamp(0, WIDTH as i32 - 1) as usize;
+            let x1 = (x0 + 1).min(WIDTH - 1);
+            (x0, x1, (sx & 0xff) as u32)
+        }).collect();
+        let stride_px = self.stride / 4;
+        for y in ty0..ty1 {
+            let sy = ((y - oy) as f32 * inv) as i32 - 128;
+            let y0 = (sy >> 8).clamp(0, HEIGHT as i32 - 1) as usize;
+            let y1 = (y0 + 1).min(HEIGHT - 1);
+            let fy = (sy & 0xff) as u32;
+            let row0 = &pixels[y0 * WIDTH..y0 * WIDTH + WIDTH];
+            let row1 = &pixels[y1 * WIDTH..y1 * WIDTH + WIDTH];
+            if standard {
+                let start = y * stride_px + tx0;
+                let out = unsafe {
+                    std::slice::from_raw_parts_mut((self.ptr as *mut u32).add(start), tx1 - tx0)
                 };
-                self.put_pixel(x, y, argb);
+                for (i, &(x0, x1, fx)) in xmap.iter().enumerate() {
+                    out[i] = bilinear_fixed(row0[x0], row0[x1], row1[x0], row1[x1], fx, fy);
+                }
+            } else {
+                for (i, &(x0, x1, fx)) in xmap.iter().enumerate() {
+                    let argb = bilinear_fixed(row0[x0], row0[x1], row1[x0], row1[x1], fx, fy);
+                    self.put_pixel(tx0 + i, y, argb);
+                }
             }
         }
         self.commit();
@@ -1027,25 +1071,53 @@ impl Framebuffer {
     }
 }
 
-fn sample_bilinear(pixels: &[u32], sx: f32, sy: f32) -> u32 {
-    let x0 = sx.floor().clamp(0.0, (WIDTH - 1) as f32) as usize;
-    let y0 = sy.floor().clamp(0.0, (HEIGHT - 1) as f32) as usize;
-    let x1 = (x0 + 1).min(WIDTH - 1);
-    let y1 = (y0 + 1).min(HEIGHT - 1);
-    let fx = (sx - x0 as f32).clamp(0.0, 1.0);
-    let fy = (sy - y0 as f32).clamp(0.0, 1.0);
-    let mut out = 0xff00_0000u32;
-    for shift in [16, 8, 0] {
-        let c = |x: usize, y: usize| ((pixels[y * WIDTH + x] >> shift) & 0xff) as f32;
-        let v = c(x0, y0) * (1.0 - fx) * (1.0 - fy)
-            + c(x1, y0) * fx * (1.0 - fy)
-            + c(x0, y1) * (1.0 - fx) * fy
-            + c(x1, y1) * fx * fy;
-        out |= (v.round() as u32) << shift;
+/// Bilineal ARGB en punto fijo (fx, fy en 0..=255), sin float
+/// por píxel: dos interpolaciones horizontales y una vertical.
+#[inline]
+fn bilinear_fixed(c00: u32, c10: u32, c01: u32, c11: u32, fx: u32, fy: u32) -> u32 {
+    #[inline]
+    fn lerp(a: u32, b: u32, f: u32) -> u32 {
+        // RB y G en paralelo (truco clásico, sin desbordar con f<=255).
+        let rb = ((a & 0x00ff_00ff) * (256 - f) + (b & 0x00ff_00ff) * f) >> 8;
+        let g = ((a & 0x0000_ff00) * (256 - f) + (b & 0x0000_ff00) * f) >> 8;
+        (rb & 0x00ff_00ff) | (g & 0x0000_ff00)
     }
-    out
+    0xff00_0000 | lerp(lerp(c00, c10, fx), lerp(c01, c11, fx), fy)
 }
 
+/// Dirty-rect entre dos frames 320x480; None si idénticos.
+fn dirty_rect(prev: &[u32], cur: &[u32]) -> Option<(usize, usize, usize, usize)> {
+    if prev.len() != cur.len() { return Some((0, 0, WIDTH, HEIGHT)); }
+    let (mut x0, mut y0, mut x1, mut y1) = (WIDTH, HEIGHT, 0usize, 0usize);
+    for y in 0..HEIGHT {
+        let r = y * WIDTH;
+        if prev[r..r + WIDTH] == cur[r..r + WIDTH] { continue; }
+        y0 = y0.min(y); y1 = y1.max(y + 1);
+        for x in 0..WIDTH {
+            if prev[r + x] != cur[r + x] { x0 = x0.min(x); x1 = x1.max(x + 1); }
+        }
+    }
+    if y1 == 0 { None } else { Some((x0, y0, x1, y1)) }
+}
+
+/// Sonda GPU v12 (Adreno 506): qué expone el kernel/vendor a un
+/// init sin Android HAL. Los blobs EGL/GLES de vendor son bionic
+/// (linker Android + gralloc/HIDL): un binario musl estático no
+/// puede dlopen-arlos. Mesa freedreno exige DRM/msm, y este
+/// kernel Samsung expone MDSS fbdev + KGSL, no /dev/dri. Se deja
+/// constancia en el log de qué hay de verdad en el teléfono.
+fn gpu_probe() {
+    for path in ["/dev/kgsl-3d0", "/dev/ion", "/dev/dri/card0", "/dev/dri/renderD128"] {
+        match OpenOptions::new().read(true).write(true).custom_flags(libc::O_NONBLOCK).open(path) {
+            Ok(_) => log(&format!("GPU sonda: {path} abre")),
+            Err(e) => log(&format!("GPU sonda: {path} no abre: errno={:?}", e.raw_os_error())),
+        }
+    }
+    for dir in ["/vendor/lib64/egl", "/vendor/lib/egl", "/system/lib64", "/dev/block/by-name"] {
+        log_dir(dir);
+    }
+    log("GPU sonda: aceleración EGL vendor no cargable desde init musl (blobs bionic + gralloc/HAL); freedreno exige DRM/msm ausente. v12 acelera por software: blit punto fijo + dirty-rect + salto de frames idénticos.");
+}
 
 /// Ejecuta `f` en un hijo fork con timeout: si open/ioctl/mmap/
 /// commit del fb se atasca (panel DSI que no responde), se mata
@@ -1510,14 +1582,14 @@ fn reap_zombies() {
 fn console_banner() {
     for path in ["/dev/tty0", "/dev/console"] {
         if let Ok(mut f) = OpenOptions::new().write(true).open(path) {
-            let _ = f.write_all(b"\nandroid2-rust init v10 Galaxy M11\n");
+            let _ = f.write_all(b"\nandroid2-rust init v12 Galaxy M11\n");
             log(&format!("banner escrito en {path}"));
         }
     }
 }
 
 fn run() {
-    log("android2-rust init v10 para Galaxy M11 SM-M115F (PID 1 vivo)");
+    log("android2-rust init v12 para Galaxy M11 SM-M115F (PID 1 vivo)");
     basic_mounts();
     set_led(true);
     marker("00-montajes-basicos");
@@ -1669,12 +1741,19 @@ fn run_launcher(fb: &mut Framebuffer, watchdog: &mut Option<File>) {
             }
         }
     };
+    gpu_probe();
     marker("06-launcher-arrancado");
     vibrate_pattern(3);
     let mut press: Option<(f32, f32)> = None;
     let mut view_rect = (0.0f32, 0.0f32, 1.0f32);
     let mut frames: u64 = 0;
     let mut none_frames: u64 = 0;
+    let mut prev_pixels: Vec<u32> = Vec::new();
+    let mut skipped: u64 = 0;
+    let mut stat_start = std::time::Instant::now();
+    let mut stat_frames: u64 = 0;
+    let mut stat_render_ms: f64 = 0.0;
+    let mut stat_blit_ms: f64 = 0.0;
     loop {
         reap_zombies();
         pet_watchdog(watchdog);
@@ -1705,10 +1784,25 @@ fn run_launcher(fb: &mut Framebuffer, watchdog: &mut Option<File>) {
                 _ => {}
             }
         }
-        match vm.render_gui(WIDTH, HEIGHT) {
+        let t_render = std::time::Instant::now();
+        let rendered = vm.render_gui(WIDTH, HEIGHT);
+        stat_render_ms += t_render.elapsed().as_secs_f64() * 1000.0;
+        match rendered {
             Some(frame) => {
-                view_rect = fb.blit(&frame.pixels);
-                frames += 1;
+                // v12: frame idéntico no se presenta (el escritorio
+                // quieto costaba un blit completo a 2 fps); si solo
+                // cambió un rect (reloj, icono), blit solo de ahí.
+                match dirty_rect(&prev_pixels, &frame.pixels) {
+                    None => { skipped += 1; }
+                    Some(rect) => {
+                        let t_blit = std::time::Instant::now();
+                        view_rect = fb.blit_rect(&frame.pixels, rect);
+                        stat_blit_ms += t_blit.elapsed().as_secs_f64() * 1000.0;
+                        prev_pixels = frame.pixels;
+                        frames += 1;
+                        stat_frames += 1;
+                    }
+                }
                 if frames == 1 {
                     marker("07-primer-frame-launcher");
                     log("primer frame del Launcher presentado en pantalla");
@@ -1727,10 +1821,18 @@ fn run_launcher(fb: &mut Framebuffer, watchdog: &mut Option<File>) {
                 }
             }
         }
-        if frames > 0 && frames % 900 == 0 {
-            log(&format!("latido: {frames} frames presentados"));
+        if stat_start.elapsed() >= Duration::from_secs(5) {
+            let secs = stat_start.elapsed().as_secs_f64();
+            log(&format!(
+                "fps v12: {:.1} presentados/s, {} idénticos saltados, render medio {:.1} ms, blit medio {:.1} ms",
+                stat_frames as f64 / secs, skipped,
+                stat_render_ms / (stat_frames + skipped).max(1) as f64,
+                if stat_frames > 0 { stat_blit_ms / stat_frames as f64 } else { 0.0 }
+            ));
+            stat_start = std::time::Instant::now();
+            stat_frames = 0; skipped = 0; stat_render_ms = 0.0; stat_blit_ms = 0.0;
         }
-        std::thread::sleep(Duration::from_millis(33));
+        std::thread::sleep(Duration::from_millis(16));
     }
 }
 
@@ -1747,7 +1849,7 @@ fn first_signal() {
     mount("proc", "/proc", "proc");
     mount("sysfs", "/sys", "sysfs");
     mount("devtmpfs", "/dev", "devtmpfs");
-    log("android2-rust init v10: PRIMERA SEÑAL, PID 1 vivo, vibrando 3 veces");
+    log("android2-rust init v12: PRIMERA SEÑAL, PID 1 vivo, vibrando 3 veces");
     set_led(true);
     vibrate_pattern(3);
 }
