@@ -1274,7 +1274,11 @@ impl Vm {
                         nm("persistBoolean", "(Z)Z"),
                         nm("persistString", "(Ljava/lang/String;)Z"),
                         nm("persistInt", "(I)Z"),
+                        nm("persistFloat", "(F)Z"),
+                        nm("persistLong", "(J)Z"),
                         nm("getPersistedBoolean", "(Z)Z"),
+                        nm("getPersistedFloat", "(F)F"),
+                        nm("getPersistedLong", "(J)J"),
                         nm("getPersistedString", "(Ljava/lang/String;)Ljava/lang/String;"),
                         nm("getPersistedInt", "(I)I"),
                     ],
@@ -1750,6 +1754,7 @@ impl Vm {
                         nm("setChecked", "(Z)V"),
                         nm("isChecked", "()Z"),
                         nm("toggle", "()V"),
+                        nm("setOnCheckedChangeListener", "(Landroid/widget/CompoundButton$OnCheckedChangeListener;)V"),
                         nm("setAdapter", "(Landroid/widget/ListAdapter;)V"),
                         nm("setThreshold", "(I)V"),
                         nm("setSelection", "(I)V"),
@@ -3667,6 +3672,9 @@ impl Vm {
                     nm("<init>", "()V"),
                     sm("create", "(Ljava/lang/String;I)Landroid/graphics/Typeface;"),
                     sm("create", "(Landroid/graphics/Typeface;I)Landroid/graphics/Typeface;"),
+                    sm("createFromAsset", "(Landroid/content/res/AssetManager;Ljava/lang/String;)Landroid/graphics/Typeface;"),
+                    sm("createFromFile", "(Ljava/lang/String;)Landroid/graphics/Typeface;"),
+                    sm("createFromFile", "(Ljava/io/File;)Landroid/graphics/Typeface;"),
                     sm("defaultFromStyle", "(I)Landroid/graphics/Typeface;"),
                     nm("getStyle", "()I"),
                     nm("isBold", "()Z"),
@@ -4311,6 +4319,8 @@ impl Vm {
                     nm("delete", "(Landroid/net/Uri;Ljava/lang/String;[Ljava/lang/String;)I"),
                     nm("update", "(Landroid/net/Uri;Landroid/content/ContentValues;Ljava/lang/String;[Ljava/lang/String;)I"),
                     nm("openInputStream", "(Landroid/net/Uri;)Ljava/io/InputStream;"),
+                    nm("openOutputStream", "(Landroid/net/Uri;)Ljava/io/OutputStream;"),
+                    nm("openOutputStream", "(Landroid/net/Uri;Ljava/lang/String;)Ljava/io/OutputStream;"),
                     nm("registerContentObserver", "(Landroid/net/Uri;ZLandroid/database/ContentObserver;)V"),
                     nm("unregisterContentObserver", "(Landroid/database/ContentObserver;)V"),
                     nm("notifyChange", "(Landroid/net/Uri;Landroid/database/ContentObserver;)V"),
@@ -4933,6 +4943,10 @@ impl Vm {
                         sm("getNumberInstance", "()Ljava/text/NumberFormat;"),
                         nm("parse", "(Ljava/lang/String;)Ljava/util/Date;"),
                         nm("applyPattern", "(Ljava/lang/String;)V"),
+                        nm("getDateFormatSymbols", "()Ljava/text/DateFormatSymbols;"),
+                        nm("setDateFormatSymbols", "(Ljava/text/DateFormatSymbols;)V"),
+                        nm("getDecimalFormatSymbols", "()Ljava/text/DecimalFormatSymbols;"),
+                        nm("setDecimalFormatSymbols", "(Ljava/text/DecimalFormatSymbols;)V"),
                         nm("toPattern", "()Ljava/lang/String;"),
                         nm("setTimeZone", "(Ljava/util/TimeZone;)V"),
                         nm("getTimeZone", "()Ljava/util/TimeZone;"),
@@ -4950,6 +4964,91 @@ impl Vm {
                 ),
             );
         }
+        // java.text symbols: real English arrays (default locale of
+        // the port); DeskClock's DigitalClock needs getAmPmStrings.
+        for desc in ["Ljava/text/DateFormatSymbols;", "Ljava/text/DecimalFormatSymbols;"] {
+            self.classes.insert(desc.into(), cls(desc, Some("Ljava/lang/Object;"), vec![], vec![
+                nm("<init>", "()V"), nm("<init>", "(Ljava/util/Locale;)V"),
+                sm("getInstance", "()Ljava/text/DateFormatSymbols;"),
+                sm("getInstance", "(Ljava/util/Locale;)Ljava/text/DateFormatSymbols;"),
+                nm("getAmPmStrings", "()[Ljava/lang/String;"),
+                nm("setAmPmStrings", "([Ljava/lang/String;)V"),
+                nm("getMonths", "()[Ljava/lang/String;"),
+                nm("setMonths", "([Ljava/lang/String;)V"),
+                nm("getShortMonths", "()[Ljava/lang/String;"),
+                nm("setShortMonths", "([Ljava/lang/String;)V"),
+                nm("getWeekdays", "()[Ljava/lang/String;"),
+                nm("setWeekdays", "([Ljava/lang/String;)V"),
+                nm("getShortWeekdays", "()[Ljava/lang/String;"),
+                nm("setShortWeekdays", "([Ljava/lang/String;)V"),
+                nm("getEras", "()[Ljava/lang/String;"),
+                nm("setEras", "([Ljava/lang/String;)V"),
+                nm("getZoneStrings", "()[[Ljava/lang/String;"),
+                nm("getDecimalSeparator", "()C"),
+                nm("getGroupingSeparator", "()C"),
+                nm("getPercent", "()C"),
+                nm("getZeroDigit", "()C"),
+                nm("getMinusSign", "()C"),
+                nm("getCurrencySymbol", "()Ljava/lang/String;"),
+                nm("getInternationalCurrencySymbol", "()Ljava/lang/String;"),
+            ]));
+        }
+        // java.security.MessageDigest / javax.crypto.Mac /
+        // android.util.Base64 (API 8): real digests (MD5/SHA-1/
+        // SHA-256 in lib.rs), HMAC over them, Base64 codec.
+        self.classes.insert("Ljava/security/MessageDigest;".into(), cls(
+            "Ljava/security/MessageDigest;", Some("Ljava/lang/Object;"), vec![], vec![
+                nm("<init>", "(Ljava/lang/String;)V"),
+                nm("getInstance", "(Ljava/lang/String;)Ljava/security/MessageDigest;"),
+                nm("getInstance", "(Ljava/lang/String;Ljava/lang/String;)Ljava/security/MessageDigest;"),
+                nm("update", "([B)V"), nm("update", "([BII)V"), nm("update", "(B)V"),
+                nm("digest", "()[B"), nm("digest", "([B)[B"), nm("digest", "([BII)I"),
+                nm("reset", "()V"), nm("getAlgorithm", "()Ljava/lang/String;"),
+                nm("getDigestLength", "()I"), nm("isEqual", "([B[B)Z"),
+            ]));
+        // getInstance/isEqual are static in Java; re-mark them.
+        if let Some(c) = self.classes.get_mut("Ljava/security/MessageDigest;") {
+            for m in c.methods.iter_mut() {
+                if m.name == "getInstance" || m.name == "isEqual" { m.access_flags |= 0x0008; }
+            }
+        }
+        self.classes.insert("Ljavax/crypto/Mac;".into(), cls(
+            "Ljavax/crypto/Mac;", Some("Ljava/lang/Object;"), vec![], vec![
+                nm("getInstance", "(Ljava/lang/String;)Ljavax/crypto/Mac;"),
+                nm("init", "(Ljava/security/Key;)V"),
+                nm("update", "([B)V"), nm("update", "([BII)V"),
+                nm("doFinal", "()[B"), nm("doFinal", "([B)[B"),
+                nm("reset", "()V"), nm("getAlgorithm", "()Ljava/lang/String;"),
+                nm("getMacLength", "()I"),
+            ]));
+        if let Some(c) = self.classes.get_mut("Ljavax/crypto/Mac;") {
+            for m in c.methods.iter_mut() {
+                if m.name == "getInstance" { m.access_flags |= 0x0008; }
+            }
+        }
+        self.classes.insert("Landroid/util/Base64;".into(), cls(
+            "Landroid/util/Base64;", Some("Ljava/lang/Object;"), vec![], vec![
+                nm("encode", "([BI)[B"), nm("encode", "([BII)[B"),
+                nm("encodeToString", "([BI)Ljava/lang/String;"),
+                nm("encodeToString", "([BII)Ljava/lang/String;"),
+                nm("decode", "([BI)[B"), nm("decode", "([BII)[B"),
+                nm("decode", "(Ljava/lang/String;I)[B"),
+            ]));
+        if let Some(c) = self.classes.get_mut("Landroid/util/Base64;") {
+            for m in c.methods.iter_mut() { m.access_flags |= 0x0008; }
+        }
+        for desc in ["Ljava/security/Key;", "Ljavax/crypto/SecretKey;"] {
+            self.classes.entry(desc.into()).or_insert_with(|| cls(desc, None, vec![], vec![
+                nm("getAlgorithm", "()Ljava/lang/String;"),
+                nm("getEncoded", "()[B"), nm("getFormat", "()Ljava/lang/String;"),
+            ]));
+        }
+        self.classes.insert("Ljavax/crypto/spec/SecretKeySpec;".into(), cls(
+            "Ljavax/crypto/spec/SecretKeySpec;", Some("Ljava/lang/Object;"), vec![], vec![
+                nm("<init>", "([BLjava/lang/String;)V"),
+                nm("getAlgorithm", "()Ljava/lang/String;"),
+                nm("getEncoded", "()[B"), nm("getFormat", "()Ljava/lang/String;"),
+            ]));
         // org.apache.http (Android 2 bundled HttpClient): params
         // storage is real; executing requests is not implemented and
         // errors clearly instead of faking responses.
@@ -6101,6 +6200,154 @@ impl Vm {
                 log_methods,
             ),
         );
+        // ---- Corpus-referenced API surface (2026-12-18 audit) ----
+        // Methods real Android 2 apps reference most that were not
+        // registered at all (NoSuchMethod before any semantics).
+        // Semantics live in the dispatch arms of the same names.
+        {
+            let mut extend = |vm: &mut Vm, desc: &str, super_desc: &str, methods: Vec<MethodInfo>| {
+                let info = vm.classes.entry(desc.to_string()).or_insert_with(|| {
+                    cls(desc, Some(super_desc), vec![], vec![])
+                });
+                for m in methods {
+                    if !info.methods.iter().any(|x| x.name == m.name && x.signature == m.signature) {
+                        info.methods.push(m);
+                    }
+                }
+            };
+            extend(self, "Landroid/view/KeyEvent;", "Ljava/lang/Object;", vec![
+                nm("<init>", "(II)V"), nm("<init>", "(JIJI)V"),
+                nm("getAction", "()I"), nm("getKeyCode", "()I"),
+                nm("getRepeatCount", "()I"), nm("getMetaState", "()I"),
+                nm("getDownTime", "()J"), nm("getEventTime", "()J"),
+                nm("isTracking", "()Z"), nm("startTracking", "()V"),
+                nm("isCanceled", "()Z"), nm("isLongPress", "()Z"),
+                nm("getNumber", "()C"), nm("getUnicodeChar", "()I"),
+                nm("getUnicodeChar", "(I)I"), nm("getDisplayLabel", "()C"),
+                nm("isShiftPressed", "()Z"), nm("isAltPressed", "()Z"),
+                nm("isSymPressed", "()Z"), nm("hasNoModifiers", "()Z"),
+            ]);
+            extend(self, "Landroid/app/Activity;", "Landroid/view/ContextThemeWrapper;", vec![
+                nm("onSaveInstanceState", "(Landroid/os/Bundle;)V"),
+                nm("onRestoreInstanceState", "(Landroid/os/Bundle;)V"),
+                nm("onConfigurationChanged", "(Landroid/content/res/Configuration;)V"),
+                nm("onContextItemSelected", "(Landroid/view/MenuItem;)Z"),
+                nm("onKeyUp", "(ILandroid/view/KeyEvent;)Z"),
+                nm("onKeyLongPress", "(ILandroid/view/KeyEvent;)Z"),
+                nm("onKeyMultiple", "(IILandroid/view/KeyEvent;)Z"),
+                nm("onNewIntent", "(Landroid/content/Intent;)V"),
+                nm("onActivityResult", "(IILandroid/content/Intent;)V"),
+                nm("onCreateContextMenu", "(Landroid/view/ContextMenu;Landroid/view/View;Landroid/view/ContextMenu$ContextMenuInfo;)V"),
+                nm("onUserInteraction", "()V"), nm("onUserLeaveHint", "()V"),
+                nm("onWindowFocusChanged", "(Z)V"),
+            ]);
+            extend(self, "Landroid/view/ContextMenu;", "Ljava/lang/Object;", vec![
+                nm("setHeaderTitle", "(Ljava/lang/CharSequence;)Landroid/view/ContextMenu;"),
+                nm("setHeaderTitle", "(I)Landroid/view/ContextMenu;"),
+                nm("setHeaderIcon", "(I)Landroid/view/ContextMenu;"),
+                nm("setHeaderView", "(Landroid/view/View;)Landroid/view/ContextMenu;"),
+                nm("clearHeader", "()V"),
+                nm("add", "(IIII)Landroid/view/MenuItem;"),
+                nm("add", "(IIILjava/lang/CharSequence;)Landroid/view/MenuItem;"),
+                nm("add", "(Ljava/lang/CharSequence;)Landroid/view/MenuItem;"),
+            ]);
+            extend(self, "Landroid/view/MenuItem;", "Ljava/lang/Object;", vec![
+                nm("setIntent", "(Landroid/content/Intent;)Landroid/view/MenuItem;"),
+                nm("getIntent", "()Landroid/content/Intent;"),
+                nm("setAlphabeticShortcut", "(C)Landroid/view/MenuItem;"),
+                nm("setNumericShortcut", "(C)Landroid/view/MenuItem;"),
+                nm("setShortcut", "(CC)Landroid/view/MenuItem;"),
+                nm("setCheckable", "(Z)Landroid/view/MenuItem;"),
+                nm("isCheckable", "()Z"),
+                nm("setOnMenuItemClickListener", "(Landroid/view/MenuItem$OnMenuItemClickListener;)Landroid/view/MenuItem;"),
+                nm("setTitleCondensed", "(Ljava/lang/CharSequence;)Landroid/view/MenuItem;"),
+                nm("getTitleCondensed", "()Ljava/lang/CharSequence;"),
+                nm("setIcon", "(Landroid/graphics/drawable/Drawable;)Landroid/view/MenuItem;"),
+                nm("getIcon", "()Landroid/graphics/drawable/Drawable;"),
+                nm("setVisible", "(Z)Landroid/view/MenuItem;"),
+                nm("setEnabled", "(Z)Landroid/view/MenuItem;"),
+            ]);
+            extend(self, "Landroid/net/Uri;", "Ljava/lang/Object;", vec![
+                nm("getSchemeSpecificPart", "()Ljava/lang/String;"),
+                nm("getEncodedSchemeSpecificPart", "()Ljava/lang/String;"),
+                nm("getFragment", "()Ljava/lang/String;"),
+                nm("getEncodedFragment", "()Ljava/lang/String;"),
+                nm("getQuery", "()Ljava/lang/String;"),
+                nm("getEncodedQuery", "()Ljava/lang/String;"),
+                nm("getUserInfo", "()Ljava/lang/String;"),
+                nm("getPort", "()I"),
+                nm("fromParts", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Landroid/net/Uri;"),
+                nm("withAppendedPath", "(Landroid/net/Uri;Ljava/lang/String;)Landroid/net/Uri;"),
+            ]);
+            extend(self, "Landroid/content/Intent;", "Ljava/lang/Object;", vec![
+                nm("getParcelableArrayListExtra", "(Ljava/lang/String;)Ljava/util/ArrayList;"),
+                nm("getStringArrayListExtra", "(Ljava/lang/String;)Ljava/util/ArrayList;"),
+                nm("getIntegerArrayListExtra", "(Ljava/lang/String;)Ljava/util/ArrayList;"),
+                nm("putExtra", "(Ljava/lang/String;Ljava/lang/CharSequence;)Landroid/content/Intent;"),
+                nm("putParcelableArrayListExtra", "(Ljava/lang/String;Ljava/util/ArrayList;)Landroid/content/Intent;"),
+                nm("putStringArrayListExtra", "(Ljava/lang/String;Ljava/util/ArrayList;)Landroid/content/Intent;"),
+                nm("createChooser", "(Landroid/content/Intent;Ljava/lang/CharSequence;)Landroid/content/Intent;"),
+            ]);
+            extend(self, "Landroid/os/Handler;", "Ljava/lang/Object;", vec![
+                nm("obtainMessage", "(II)Landroid/os/Message;"),
+                nm("obtainMessage", "(III)Landroid/os/Message;"),
+                nm("obtainMessage", "(IIILjava/lang/Object;)Landroid/os/Message;"),
+                nm("sendMessageDelayed", "(Landroid/os/Message;J)Z"),
+                nm("sendMessageAtTime", "(Landroid/os/Message;J)Z"),
+                nm("hasMessages", "(I)Z"),
+                nm("removeMessages", "(I)V"),
+                nm("removeCallbacksAndMessages", "(Ljava/lang/Object;)V"),
+            ]);
+            extend(self, "Landroid/preference/ListPreference;", "Landroid/preference/DialogPreference;", vec![
+                nm("<init>", "(Landroid/content/Context;)V"),
+                nm("<init>", "(Landroid/content/Context;Landroid/util/AttributeSet;)V"),
+                nm("findIndexOfValue", "(Ljava/lang/String;)I"),
+                nm("setValueIndex", "(I)V"),
+                nm("getEntry", "()Ljava/lang/CharSequence;"),
+                nm("getEntries", "()[Ljava/lang/CharSequence;"),
+                nm("getEntryValues", "()[Ljava/lang/CharSequence;"),
+            ]);
+            extend(self, "Landroid/preference/EditTextPreference;", "Landroid/preference/DialogPreference;", vec![
+                nm("<init>", "(Landroid/content/Context;)V"),
+                nm("<init>", "(Landroid/content/Context;Landroid/util/AttributeSet;)V"),
+                nm("<init>", "(Landroid/content/Context;Landroid/util/AttributeSet;I)V"),
+                nm("getEditText", "()Landroid/widget/EditText;"),
+            ]);
+            extend(self, "Landroid/database/Cursor;", "Ljava/lang/Object;", vec![
+                nm("setNotificationUri", "(Landroid/content/ContentResolver;Landroid/net/Uri;)V"),
+                nm("registerDataSetObserver", "(Landroid/database/DataSetObserver;)V"),
+                nm("unregisterDataSetObserver", "(Landroid/database/DataSetObserver;)V"),
+                nm("registerContentObserver", "(Landroid/database/ContentObserver;)V"),
+                nm("unregisterContentObserver", "(Landroid/database/ContentObserver;)V"),
+                nm("getNotificationUri", "()Landroid/net/Uri;"),
+                nm("getWantsAllOnMoveCalls", "()Z"),
+                nm("setExtras", "(Landroid/os/Bundle;)V"),
+                nm("getExtras", "()Landroid/os/Bundle;"),
+                nm("respond", "(Landroid/os/Bundle;)Landroid/os/Bundle;"),
+            ]);
+            extend(self, "Landroid/content/DialogInterface;", "Ljava/lang/Object;", vec![
+                nm("cancel", "()V"), nm("dismiss", "()V"),
+            ]);
+            extend(self, "Landroid/text/Editable;", "Ljava/lang/Object;", vec![
+                nm("length", "()I"), nm("charAt", "(I)C"),
+                nm("subSequence", "(II)Ljava/lang/CharSequence;"),
+                nm("toString", "()Ljava/lang/String;"),
+            ]);
+            extend(self, "Landroid/widget/ListAdapter;", "Ljava/lang/Object;", vec![
+                nm("getItem", "(I)Ljava/lang/Object;"),
+                nm("getCount", "()I"), nm("getItemId", "(I)J"),
+                nm("getView", "(ILandroid/view/View;Landroid/view/ViewGroup;)Landroid/view/View;"),
+                nm("areAllItemsEnabled", "()Z"), nm("isEnabled", "(I)Z"),
+            ]);
+            extend(self, "Landroid/view/ViewGroup;", "Landroid/view/View;", vec![
+                nm("addView", "(Landroid/view/View;II)V"),
+                nm("addView", "(Landroid/view/View;ILandroid/view/ViewGroup$LayoutParams;)V"),
+            ]);
+            extend(self, "Landroid/appwidget/AppWidgetManager;", "Ljava/lang/Object;", vec![
+                nm("updateAppWidget", "(Landroid/content/ComponentName;Landroid/widget/RemoteViews;)V"),
+                nm("getAppWidgetIds", "(Landroid/content/ComponentName;)[I"),
+            ]);
+        }
         self.register_system_services();
     }
 
@@ -6486,6 +6733,7 @@ impl Vm {
                   nm("setOnCompletionListener", "(Landroid/media/MediaPlayer$OnCompletionListener;)V"),
                   nm("setOnPreparedListener", "(Landroid/media/MediaPlayer$OnPreparedListener;)V"),
                   nm("setOnErrorListener", "(Landroid/media/MediaPlayer$OnErrorListener;)V"),
+                  nm("setOnInfoListener", "(Landroid/media/MediaPlayer$OnInfoListener;)V"),
                   nm("setWakeMode", "(Landroid/content/Context;I)V"),
                   nm("getVideoWidth", "()I"), nm("getVideoHeight", "()I"),
                   nm("getAudioSessionId", "()I"),
@@ -7127,6 +7375,90 @@ impl Vm {
         }
     }
 
+    /// Settings provider store: one file per table
+    /// (system/secure/global) under <data>/settings/, same
+    /// type<TAB>key<TAB>value format as SharedPreferences.
+    /// Settings.System/Secure/Global get*/put* and
+    /// content://settings/... queries share this store.
+    fn settings_table(declaring: &str) -> &'static str {
+        if declaring.contains("$Secure") {
+            "secure"
+        } else if declaring.contains("$Global") {
+            "global"
+        } else {
+            "system"
+        }
+    }
+
+    fn settings_path(&self, table: &str) -> std::path::PathBuf {
+        self.data_root().join("settings").join(format!("{table}.txt"))
+    }
+
+    pub(crate) fn settings_get(&self, table: &str, key: &str) -> Option<String> {
+        let text = std::fs::read_to_string(self.settings_path(table)).ok()?;
+        let unesc = |s: &str| s.replace("%09", "\t").replace("%0A", "\n").replace("%25", "%");
+        for line in text.lines() {
+            let mut parts = line.splitn(3, '\t');
+            let (Some(_ty), Some(k), Some(v)) = (parts.next(), parts.next(), parts.next()) else {
+                continue;
+            };
+            if unesc(k) == key {
+                return Some(unesc(v));
+            }
+        }
+        None
+    }
+
+    pub(crate) fn settings_put(&mut self, table: &str, key: &str, value: &str) -> bool {
+        if key.is_empty() {
+            return false;
+        }
+        let esc = |s: &str| s.replace('%', "%25").replace('\t', "%09").replace('\n', "%0A");
+        let path = self.settings_path(table);
+        let mut lines: Vec<String> = std::fs::read_to_string(&path)
+            .map(|text| {
+                text.lines()
+                    .filter(|line| {
+                        let mut parts = line.splitn(3, '\t');
+                        let _ = parts.next();
+                        parts.next().map(|k| k != esc(key)).unwrap_or(true)
+                    })
+                    .map(|l| l.to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        lines.push(format!("s\t{}\t{}", esc(key), esc(value)));
+        lines.sort();
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        match std::fs::write(&path, lines.join("\n")) {
+            Ok(()) => {
+                self.log_framework(format!("Settings.{table} {key}={value} (persistido)"));
+                true
+            }
+            Err(e) => {
+                self.log_framework(format!("Settings.{table} no se pudo guardar {key}: {e}"));
+                false
+            }
+        }
+    }
+
+    pub(crate) fn settings_all(&self, table: &str) -> Vec<(String, String)> {
+        let Ok(text) = std::fs::read_to_string(self.settings_path(table)) else {
+            return Vec::new();
+        };
+        let unesc = |s: &str| s.replace("%09", "\t").replace("%0A", "\n").replace("%25", "%");
+        let mut out = Vec::new();
+        for line in text.lines() {
+            let mut parts = line.splitn(3, '\t');
+            if let (Some(_), Some(k), Some(v)) = (parts.next(), parts.next(), parts.next()) {
+                out.push((unesc(k), unesc(v)));
+            }
+        }
+        out
+    }
+
     /// External storage root: declared --storage-dir, else
     /// <data>/sdcard. Real host directory; standard Android 2
     /// public dirs are created empty, no user files invented.
@@ -7445,6 +7777,8 @@ impl Vm {
         files.sort();
         let audio = ["mp3", "ogg", "wav", "m4a", "flac", "aac", "amr", "mid", "midi"];
         let mut rows = Vec::new();
+        let mut album_ids: Vec<String> = Vec::new();
+        let mut artist_ids: Vec<String> = Vec::new();
         for (i, path) in files.iter().enumerate() {
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
             if !audio.contains(&ext.as_str()) { continue; }
@@ -7454,6 +7788,17 @@ impl Vm {
             let title = if tag_title.is_empty() { file_title } else { tag_title };
             let artist = if artist.is_empty() { "<unknown>".to_string() } else { artist };
             let album = if album.is_empty() { "<unknown>".to_string() } else { album };
+            // album_id/artist_id derived from the scan (stable
+            // within a scan), not constant 1: entering an album
+            // must filter to that album's songs.
+            let album_id = match album_ids.iter().position(|a| a == &album) {
+                Some(i) => i as i64 + 1,
+                None => { album_ids.push(album.clone()); album_ids.len() as i64 }
+            };
+            let artist_id = match artist_ids.iter().position(|a| a == &artist) {
+                Some(i) => i as i64 + 1,
+                None => { artist_ids.push(artist.clone()); artist_ids.len() as i64 }
+            };
             rows.push(vec![
                 CursorCell::Int(i as i64 + 1),
                 CursorCell::Text(title),
@@ -7461,8 +7806,8 @@ impl Vm {
                 CursorCell::Text(album),
                 CursorCell::Int(duration),
                 CursorCell::Text(path.to_string_lossy().into_owned()),
-                CursorCell::Int(1),
-                CursorCell::Int(1),
+                CursorCell::Int(album_id),
+                CursorCell::Int(artist_id),
                 CursorCell::Int(track),
                 CursorCell::Int(year),
                 CursorCell::Text(format!("audio/{ext}")),
@@ -7503,7 +7848,28 @@ impl Vm {
     /// launcher favourites (real SQLite) and MediaStore (real scan
     /// of the declared media dir). Unknown authorities get a real
     /// empty cursor, logged.
-    fn provider_query(&mut self, uri: &str, projection: &[String]) -> Result<u32, VmError> {
+    fn provider_query(&mut self, uri: &str, projection: &[String], selection: &str, sel_args: &[String], sort: &str) -> Result<u32, VmError> {
+        if uri.starts_with("content://settings") {
+            let table = if uri.contains("/secure") {
+                "secure"
+            } else if uri.contains("/global") {
+                "global"
+            } else {
+                "system"
+            };
+            let cols: Vec<String> = ["_id", "name", "value"].iter().map(|s| s.to_string()).collect();
+            // content://settings/system/<key> = single row.
+            let key_filter = uri.rsplit('/').next()
+                .filter(|last| !matches!(*last, "settings" | "system" | "secure" | "global") && !last.is_empty())
+                .map(|s| s.to_string());
+            let rows: Vec<Vec<CursorCell>> = self.settings_all(table).into_iter().enumerate()
+                .filter(|(_, (k, _))| key_filter.as_ref().map(|f| f == k).unwrap_or(true))
+                .map(|(i, (k, v))| vec![CursorCell::Int(i as i64 + 1), CursorCell::Text(k), CursorCell::Text(v)])
+                .collect();
+            let rows = Self::filter_sort_rows(&cols, rows, selection, sel_args, sort);
+            self.log_framework(format!("ContentResolver.query({uri}): Settings.{table}, {} filas", rows.len()));
+            return self.project_cursor(cols, rows, projection);
+        }
         if uri.contains("com.android.launcher") && uri.contains("favorites") {
             #[cfg(feature = "sqlite")]
             {
@@ -7541,10 +7907,12 @@ impl Vm {
                     let n = rows.iter().filter(|r| matches!(r.get(3), Some(CursorCell::Text(x)) if x == a)).count();
                     let artist = rows.iter().find(|r| matches!(r.get(3), Some(CursorCell::Text(x)) if x == a))
                         .and_then(|r| r.get(2)).cloned().unwrap_or(CursorCell::Text("<unknown>".into()));
-                    vec![CursorCell::Int(i as i64 + 1), CursorCell::Text(a.clone()), artist, CursorCell::Int(1), CursorCell::Int(1), CursorCell::Int(n as i64)]
+                    let artist_id = rows.iter().find(|r| matches!(r.get(3), Some(CursorCell::Text(x)) if x == a))
+                        .and_then(|r| r.get(7)).cloned().unwrap_or(CursorCell::Int(1));
+                    vec![CursorCell::Int(i as i64 + 1), CursorCell::Text(a.clone()), artist, CursorCell::Int(i as i64 + 1), artist_id, CursorCell::Int(n as i64)]
                 }).collect();
                 self.log_framework(format!("ContentResolver.query({uri}): MediaStore álbumes, {} filas del escaneo real", out.len()));
-                return self.project_cursor(cols, out, projection);
+                return self.project_cursor(cols.clone(), Self::filter_sort_rows(&cols, out, selection, sel_args, sort), projection);
             }
             if uri.contains("artists") {
                 let cols: Vec<String> = ["_id","artist","number_of_albums","number_of_tracks"].iter().map(|s| s.to_string()).collect();
@@ -7559,7 +7927,7 @@ impl Vm {
                     vec![CursorCell::Int(i as i64 + 1), CursorCell::Text(a.clone()), CursorCell::Int(1), CursorCell::Int(n as i64)]
                 }).collect();
                 self.log_framework(format!("ContentResolver.query({uri}): MediaStore artistas, {} filas del escaneo real", out.len()));
-                return self.project_cursor(cols, out, projection);
+                return self.project_cursor(cols.clone(), Self::filter_sort_rows(&cols, out, selection, sel_args, sort), projection);
             }
             if uri.contains("albums") {
                 let cols: Vec<String> = ["_id","album","artist","number_of_songs"].iter().map(|s| s.to_string()).collect();
@@ -7574,18 +7942,117 @@ impl Vm {
                     vec![CursorCell::Int(i as i64 + 1), CursorCell::Text(a.clone()), CursorCell::Text("<unknown>".into()), CursorCell::Int(n as i64)]
                 }).collect();
                 self.log_framework(format!("ContentResolver.query({uri}): MediaStore álbumes, {} filas del escaneo real", out.len()));
-                return self.project_cursor(cols, out, projection);
+                return self.project_cursor(cols.clone(), Self::filter_sort_rows(&cols, out, selection, sel_args, sort), projection);
             }
             if uri.contains("playlists") || uri.contains("genres") {
                 let cols: Vec<String> = ["_id","name"].iter().map(|s| s.to_string()).collect();
                 self.log_framework(format!("ContentResolver.query({uri}): MediaStore sin playlists/géneros en el escaneo, cursor vacío real"));
                 return self.project_cursor(cols, vec![], projection);
             }
+            let rows = Self::filter_sort_rows(&all_cols, rows, selection, sel_args, sort);
             self.log_framework(format!("ContentResolver.query({uri}): MediaStore audio, {} archivos reales escaneados", rows.len()));
             return self.project_cursor(all_cols, rows, projection);
         }
-        self.log_framework(format!("ContentResolver.query({uri}) sin proveedor: cursor vacío real"));
-        self.make_cursor(vec![], vec![])
+        self.log_framework(format!("ContentResolver.query({uri}) sin proveedor: cursor vacío con columnas de la proyección"));
+        self.make_cursor(projection.to_vec(), vec![])
+    }
+
+    /// Apply a simple SQL selection (`col op ?` joined by AND,
+    /// ops = != <> > < >= <= LIKE, literal numbers/strings too)
+    /// and sortOrder (`col [ASC|DESC], ...`) to provider rows.
+    /// Unknown columns/clauses are ignored with the row kept only
+    /// when the clause cannot be evaluated (declared in log by
+    /// callers through row counts).
+    fn filter_sort_rows(columns: &[String], rows: Vec<Vec<CursorCell>>, selection: &str, sel_args: &[String], sort: &str) -> Vec<Vec<CursorCell>> {
+        let cell_text = |c: &CursorCell| -> String {
+            match c {
+                CursorCell::Text(s) => s.clone(),
+                CursorCell::Int(i) => i.to_string(),
+                CursorCell::Real(r) => r.to_string(),
+                _ => String::new(),
+            }
+        };
+        let mut out = rows;
+        if !selection.trim().is_empty() {
+            let mut arg_idx = 0usize;
+            let mut clauses: Vec<(usize, String, String)> = Vec::new();
+            for raw in selection.split_whitespace().collect::<Vec<_>>().join(" ").split(" AND ") {
+                let clause = raw.trim().trim_matches(|c| c == '(' || c == ')');
+                // Find operator.
+                let mut found: Option<(usize, &str)> = None;
+                for op in [">=", "<=", "!=", "<>", " LIKE ", "=", ">", "<"] {
+                    if let Some(pos) = clause.to_uppercase().find(op) {
+                        found = Some((pos, op));
+                        break;
+                    }
+                }
+                let Some((pos, op)) = found else { continue };
+                let col = clause[..pos].trim().rsplit('.').next().unwrap_or("").trim().to_string();
+                let mut value = clause[pos + op.len()..].trim().trim_matches(|c| c == '(' || c == ')').trim().to_string();
+                if value == "?" {
+                    value = sel_args.get(arg_idx).cloned().unwrap_or_default();
+                    arg_idx += 1;
+                }
+                value = value.trim_matches('\'').to_string();
+                if let Some(ci) = columns.iter().position(|c| c.eq_ignore_ascii_case(&col)) {
+                    clauses.push((ci, op.trim().to_uppercase(), value));
+                }
+            }
+            if !clauses.is_empty() {
+                out.retain(|row| {
+                    clauses.iter().all(|(ci, op, value)| {
+                        let cell = row.get(*ci).cloned().unwrap_or(CursorCell::Null);
+                        let text = cell_text(&cell);
+                        let num = text.parse::<f64>().ok();
+                        let vnum = value.parse::<f64>().ok();
+                        match op.as_str() {
+                            "=" => match (num, vnum) {
+                                (Some(a), Some(b)) => a == b,
+                                _ => text == *value,
+                            },
+                            "!=" | "<>" => match (num, vnum) {
+                                (Some(a), Some(b)) => a != b,
+                                _ => text != *value,
+                            },
+                            ">" => matches!((num, vnum), (Some(a), Some(b)) if a > b),
+                            "<" => matches!((num, vnum), (Some(a), Some(b)) if a < b),
+                            ">=" => matches!((num, vnum), (Some(a), Some(b)) if a >= b),
+                            "<=" => matches!((num, vnum), (Some(a), Some(b)) if a <= b),
+                            "LIKE" => {
+                                let pat = value.trim_matches('%').to_lowercase();
+                                text.to_lowercase().contains(&pat)
+                            }
+                            _ => true,
+                        }
+                    })
+                });
+            }
+        }
+        if !sort.trim().is_empty() {
+            let keys: Vec<(usize, bool)> = sort.split(',').filter_map(|part| {
+                let mut it = part.trim().split_whitespace();
+                let col = it.next()?.rsplit('.').next()?.to_string();
+                let desc = it.next().map(|d| d.eq_ignore_ascii_case("DESC")).unwrap_or(false);
+                columns.iter().position(|c| c.eq_ignore_ascii_case(&col)).map(|ci| (ci, desc))
+            }).collect();
+            if !keys.is_empty() {
+                out.sort_by(|a, b| {
+                    for (ci, desc) in &keys {
+                        let ta = a.get(*ci).map(|c| cell_text(c)).unwrap_or_default();
+                        let tb = b.get(*ci).map(|c| cell_text(c)).unwrap_or_default();
+                        let ord = match (ta.parse::<f64>(), tb.parse::<f64>()) {
+                            (Ok(x), Ok(y)) => x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal),
+                            _ => ta.to_lowercase().cmp(&tb.to_lowercase()),
+                        };
+                        if ord != std::cmp::Ordering::Equal {
+                            return if *desc { ord.reverse() } else { ord };
+                        }
+                    }
+                    std::cmp::Ordering::Equal
+                });
+            }
+        }
+        out
     }
 
     fn project_cursor(&mut self, columns: Vec<String>, rows: Vec<Vec<CursorCell>>, projection: &[String]) -> Result<u32, VmError> {
@@ -8217,6 +8684,9 @@ impl Vm {
         if let Some(root) = self.content_view.as_ref() {
             collect(root, &mut lists);
         }
+        for tree in &self.detached_views {
+            collect(tree, &mut lists);
+        }
         for list in lists {
             self.refresh_adapter_rows(list)?;
         }
@@ -8233,9 +8703,7 @@ impl Vm {
             return Ok(());
         }
         let adapter = self
-            .content_view
-            .as_mut()
-            .and_then(|root| root.find_by_handle(list))
+            .find_view_node_mut(list)
             .map(|n| n.adapter_handle)
             .unwrap_or(0);
         if adapter == 0 {
@@ -8249,9 +8717,7 @@ impl Vm {
 
     fn refresh_adapter_rows_inner(&mut self, list: u32, adapter: u32) -> Result<(), VmError> {
         let is_expandable = self
-            .content_view
-            .as_mut()
-            .and_then(|root| root.find_by_handle(list))
+            .find_view_node_mut(list)
             .map(|n| n.simple_name() == "ExpandableListView")
             .unwrap_or(false);
         let count = if is_expandable {
@@ -8274,9 +8740,7 @@ impl Vm {
         }
         // Previous rows, for convertView recycling by position.
         let previous: Vec<(i32, u32)> = self
-            .content_view
-            .as_mut()
-            .and_then(|root| root.find_by_handle(list))
+            .find_view_node_mut(list)
             .map(|n| {
                 n.children
                     .iter()
@@ -8329,8 +8793,7 @@ impl Vm {
                 tree
             } else if convert == view {
                 // Recycled: pull the existing child out of the list.
-                let taken = self.content_view.as_mut().and_then(|root| {
-                    let node = root.find_by_handle(list)?;
+                let taken = self.find_view_node_mut(list).and_then(|node| {
                     let idx = node.children.iter().position(|c| c.handle == view)?;
                     Some(node.children.remove(idx))
                 });
@@ -8338,18 +8801,11 @@ impl Vm {
                     Some(tree) => tree,
                     None => self.synthesize_view_node(view),
                 }
-            } else if self
-                .content_view
-                .as_mut()
-                .and_then(|root| root.find_by_handle(view))
-                .is_some()
-            {
-                // Already attached somewhere in the content tree
-                // (e.g. app returned a view from its layout): clone
-                // the node snapshot for the row.
-                self.content_view
-                    .as_mut()
-                    .and_then(|root| root.find_by_handle(view))
+            } else if self.find_view_node_mut(view).is_some() {
+                // Already attached somewhere (content or detached
+                // tree, e.g. app returned a view from its layout):
+                // clone the node snapshot for the row.
+                self.find_view_node_mut(view)
                     .cloned()
                     .unwrap_or_else(|| self.synthesize_view_node(view))
             } else {
@@ -8429,14 +8885,12 @@ impl Vm {
             }
         }
         let n = rows.len();
-        if let Some(root) = self.content_view.as_mut() {
-            if let Some(node) = root.find_by_handle(list) {
-                let headers: Vec<crate::gui::ViewNode> = node.children.iter()
-                    .filter(|c| c.item_position == -2).cloned().collect();
-                let footers: Vec<crate::gui::ViewNode> = node.children.iter()
-                    .filter(|c| c.item_position == -3).cloned().collect();
-                node.children = headers.into_iter().chain(rows).chain(footers).collect();
-            }
+        if let Some(node) = self.find_view_node_mut(list) {
+            let headers: Vec<crate::gui::ViewNode> = node.children.iter()
+                .filter(|c| c.item_position == -2).cloned().collect();
+            let footers: Vec<crate::gui::ViewNode> = node.children.iter()
+                .filter(|c| c.item_position == -3).cloned().collect();
+            node.children = headers.into_iter().chain(rows).chain(footers).collect();
         }
         self.log_framework(format!(
             "adaptador: {n} filas infladas con getView real (count={count})"
@@ -9336,6 +9790,23 @@ impl Vm {
         executed
     }
 
+    /// Deliver a broadcast Intent to registered receivers whose
+    /// filter matches its action. Shared by Context.sendBroadcast
+    /// and PendingIntent.getBroadcast(...).send() (AlarmManager).
+    pub(crate) fn deliver_broadcast(&mut self, intent: u32, context: u32) -> usize {
+        let action_h = self.obj_field(intent, "Landroid/content/Intent;", "mAction", "Ljava/lang/String;");
+        let action = self.string_value(action_h).unwrap_or("").to_string();
+        let targets: Vec<u32> = self.services.receivers.iter()
+            .filter(|(_, actions)| actions.iter().any(|a| a == &action))
+            .map(|(r, _)| *r).collect();
+        self.log_framework(format!("sendBroadcast({action}): {} receptores", targets.len()));
+        let n = targets.len();
+        for receiver in targets {
+            let _ = self.call_instance(receiver, "onReceive", "(Landroid/content/Context;Landroid/content/Intent;)V", &[receiver, context, intent]);
+        }
+        n
+    }
+
     pub(crate) fn send_pending_intent(&mut self, handle: u32) -> Result<String, VmError> {
         if handle == 0 {
             return Err(VmError::Runtime("PendingIntent nulo".into()));
@@ -9356,21 +9827,19 @@ impl Vm {
                 Ok(format!("activity {desc}"))
             }
             1 => {
-                self.log_framework(
-                    "PendingIntent broadcast: sin runtime de receptores todavía, no entregado"
-                        .into(),
-                );
-                Err(VmError::Runtime(
-                    "PendingIntent broadcast no implementado todavía".into(),
-                ))
+                let context = self.activity_stack.last().map(|r| r.handle).unwrap_or(handle);
+                let n = self.deliver_broadcast(intent, context);
+                Ok(format!("broadcast a {n} receptores"))
             }
             _ => {
-                self.log_framework(
-                    "PendingIntent service: sin runtime de servicios todavía, no entregado".into(),
-                );
-                Err(VmError::Runtime(
-                    "PendingIntent service no implementado todavía".into(),
-                ))
+                let component = self.start_service(intent)?;
+                if component == 0 {
+                    Err(VmError::Runtime(
+                        "PendingIntent service: sin servicio registrado para el intent".into(),
+                    ))
+                } else {
+                    Ok("service arrancado".into())
+                }
             }
         }
     }
@@ -10397,6 +10866,8 @@ impl Vm {
                 base_position_ms: 0,
                 prepared: false,
                 completion_listener: 0,
+                prepared_listener: 0,
+                error_listener: 0,
                 looping: false,
             });
         let position = |s: &MediaPlayerState| -> i32 {
@@ -10458,17 +10929,41 @@ impl Vm {
                 let duration = media_duration_ms(&path);
                 match duration {
                     Some(ms) => {
-                        let state = self.services.media_players.get_mut(&recv).unwrap();
-                        state.duration_ms = ms;
-                        state.prepared = true;
+                        let listener = {
+                            let state = self.services.media_players.get_mut(&recv).unwrap();
+                            state.duration_ms = ms;
+                            state.prepared = true;
+                            state.prepared_listener
+                        };
                         self.log_framework(format!(
                             "MediaPlayer.prepare({path}): duración real {ms} ms"
                         ));
+                        if name == "prepareAsync" && listener != 0 {
+                            let _ = self.call_instance(
+                                listener,
+                                "onPrepared",
+                                "(Landroid/media/MediaPlayer;)V",
+                                &[listener, recv],
+                            );
+                        }
                         Ok(Outcome::ReturnVoid)
                     }
-                    None => Err(VmError::Io(format!(
-                        "MediaPlayer.prepare: no se pudo leer {path}"
-                    ))),
+                    None => {
+                        let listener = self.services.media_players.get(&recv)
+                            .map(|s| s.error_listener).unwrap_or(0);
+                        if name == "prepareAsync" && listener != 0 {
+                            let _ = self.call_instance(
+                                listener,
+                                "onError",
+                                "(Landroid/media/MediaPlayer;II)Z",
+                                &[listener, recv, 1, 0],
+                            );
+                            return Ok(Outcome::ReturnVoid);
+                        }
+                        Err(VmError::Io(format!(
+                            "MediaPlayer.prepare: no se pudo leer {path}"
+                        )))
+                    }
                 }
             }
             "start" => {
@@ -10542,6 +11037,17 @@ impl Vm {
                     .completion_listener = listener;
                 Ok(Outcome::ReturnVoid)
             }
+            "setOnPreparedListener" => {
+                let listener = args.get(1).copied().unwrap_or(0);
+                self.services.media_players.get_mut(&recv).unwrap().prepared_listener = listener;
+                Ok(Outcome::ReturnVoid)
+            }
+            "setOnErrorListener" => {
+                let listener = args.get(1).copied().unwrap_or(0);
+                self.services.media_players.get_mut(&recv).unwrap().error_listener = listener;
+                Ok(Outcome::ReturnVoid)
+            }
+            "setOnInfoListener" => Ok(Outcome::ReturnVoid),
             "release" | "reset" => {
                 self.services.media_players.remove(&recv);
                 Ok(Outcome::ReturnVoid)
@@ -15070,7 +15576,8 @@ impl Vm {
                 return Some(result);
             }
         }
-        if class == "Landroid/graphics/Typeface;" || name == "defaultFromStyle" {
+        if class == "Landroid/graphics/Typeface;" || name == "defaultFromStyle"
+            || name == "createFromAsset" || name == "createFromFile" {
             return self.typeface_dispatch(recv, args, sig, name);
         }
         if let Some(result) = self.surface_dispatch(recv, args, sig, name) {
@@ -15091,6 +15598,46 @@ impl Vm {
     ) -> Option<Result<Outcome, VmError>> {
         let ok = |o: Outcome| Some(Ok(o));
         match name {
+            "createFromAsset" | "createFromFile" => {
+                // Static: createFromAsset(manager, path),
+                // createFromFile(path|File). The font bytes are
+                // verified to exist; rasterising a custom face is
+                // not in the port yet, so text keeps Droid Sans
+                // (declared in the log, never faked as the face).
+                let path = if name == "createFromAsset" {
+                    args.get(1).and_then(|h| self.string_value(*h)).unwrap_or("").to_string()
+                } else if sig.contains("Ljava/io/File;") {
+                    let f = args.first().copied().unwrap_or(0);
+                    let h = self.obj_field(f, "Ljava/io/File;", "path", "Ljava/lang/String;");
+                    self.string_value(h).unwrap_or("").to_string()
+                } else {
+                    args.first().and_then(|h| self.string_value(*h)).unwrap_or("").to_string()
+                };
+                let bytes = if name == "createFromAsset" {
+                    self.resource_provider.as_ref().and_then(|p| p.asset(&path))
+                } else {
+                    std::fs::read(self.host_path_for(&path)).ok()
+                };
+                match bytes {
+                    Some(bytes) => {
+                        self.log_framework(format!(
+                            "Typeface.{name}(\"{path}\"): {} bytes reales; rasterizado con Droid Sans (cara custom no rasterizada todavía)",
+                            bytes.len()
+                        ));
+                        match self.alloc_object("Landroid/graphics/Typeface;") {
+                            Ok(h) => {
+                                let ph = self.alloc_string(&path);
+                                self.set_obj_field(h, "Landroid/graphics/Typeface;", "tfPath", "Ljava/lang/String;", ph);
+                                ok(Outcome::ReturnObject(h))
+                            }
+                            Err(e) => Some(Err(e)),
+                        }
+                    }
+                    None => Some(Err(VmError::Runtime(format!(
+                        "Typeface.{name}: fuente no encontrada {path}"
+                    )))),
+                }
+            }
             "create" | "defaultFromStyle" => {
                 // Static: style is the last int argument. Only
                 // bold is honoured by the bundled Droid Sans;
@@ -15133,6 +15680,7 @@ impl Vm {
 
     pub(crate) fn native_android_framework_fn(
         &mut self,
+        declaring: &str,
         args: &[u32],
         sig: &str,
         name: &str,
@@ -15630,6 +16178,16 @@ impl Vm {
                         _ => {}
                     }
                 }
+                if sig == "([BLjava/lang/String;)V"
+                    && self.object_class(recv) == Some("Ljavax/crypto/spec/SecretKeySpec;")
+                {
+                    self.set_obj_field(recv, "Ljavax/crypto/spec/SecretKeySpec;", "key", "[B", args.get(1).copied().unwrap_or(0));
+                    self.set_obj_field(recv, "Ljavax/crypto/spec/SecretKeySpec;", "algorithm", "Ljava/lang/String;", args.get(2).copied().unwrap_or(0));
+                }
+                if sig == "(II)V" && self.object_class(recv) == Some("Landroid/view/KeyEvent;") {
+                    self.set_obj_field(recv, "Landroid/view/KeyEvent;", "mAction", "I", args.get(1).copied().unwrap_or(0));
+                    self.set_obj_field(recv, "Landroid/view/KeyEvent;", "mKeyCode", "I", args.get(2).copied().unwrap_or(0));
+                }
                 if sig == "(Landroid/os/Looper;)V" {
                     self.set_obj_field(recv, "Landroid/os/Handler;", "mLooper", "Landroid/os/Looper;", args.get(1).copied().unwrap_or(0));
                 }
@@ -16109,11 +16667,27 @@ impl Vm {
             ("handleMessage", _) => Ok(Outcome::ReturnVoid),
             ("obtainMessage", _) | ("obtain", _) => {
                 let msg = self.alloc_object("Landroid/os/Message;")?;
-                // obtainMessage(what[, obj]) / obtain(handler[, what[, obj]])
-                let what_idx = if name == "obtain" { 2 } else { 1 };
-                if let Some(what) = args.get(what_idx).copied() {
-                    if sig.contains("I") {
+                // obtainMessage(what[, arg1[, arg2[, obj]]]) /
+                // obtain(handler[, what[, arg1[, arg2[, obj]]]])
+                let base = if name == "obtain" { 2 } else { 1 };
+                if sig.contains("I") {
+                    if let Some(what) = args.get(base).copied() {
                         self.set_obj_field(msg, "Landroid/os/Message;", "what", "I", what);
+                    }
+                    if let Some(arg1) = args.get(base + 1).copied() {
+                        if sig.matches('I').count() >= 2 {
+                            self.set_obj_field(msg, "Landroid/os/Message;", "arg1", "I", arg1);
+                        }
+                    }
+                    if let Some(arg2) = args.get(base + 2).copied() {
+                        if sig.matches('I').count() >= 3 {
+                            self.set_obj_field(msg, "Landroid/os/Message;", "arg2", "I", arg2);
+                        }
+                    }
+                }
+                if sig.contains("Ljava/lang/Object;") {
+                    if let Some(obj) = args.last().copied() {
+                        self.set_obj_field(msg, "Landroid/os/Message;", "obj", "Ljava/lang/Object;", obj);
                     }
                 }
                 Ok(Outcome::ReturnObject(msg))
@@ -16344,7 +16918,7 @@ impl Vm {
                 let url = self.string_value(url_handle).unwrap_or("");
                 Ok(Outcome::ReturnInt(if url.starts_with("https://") { 443 } else { 80 }))
             }
-            ("encode", _) | ("decode", _) => {
+            ("encode", _) | ("decode", _) if declaring != "Landroid/util/Base64;" => {
                 // Static: args = text, charset.
                 let text = args.first().and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
                 let out = if name == "encode" {
@@ -17017,24 +17591,165 @@ impl Vm {
                 let h = self.obj_field(recv, &class, "mSummary", "Ljava/lang/CharSequence;");
                 Ok(Outcome::ReturnObject(h))
             }
+            // Preference + CompoundButton state. This arm used to be
+            // a no-op block that also shadowed View.setChecked /
+            // isChecked / isEnabled below (dispatch is by name):
+            // checkboxes never checked and preferences never stored.
             ("setPersistent", _) | ("setDefaultValue", _) | ("setOrder", _)
             | ("setLayoutResource", _) | ("setWidgetLayoutResource", _)
             | ("setSelectable", _) | ("setDependency", _) | ("setFragment", _)
-            | ("setEntries", _) | ("setEntryValues", _) | ("setValue", _)
-            | ("setChecked", _) | ("setIcon", _) => Ok(Outcome::ReturnVoid),
-            ("getOrder", _) | ("getPreferenceCount", _) => Ok(Outcome::ReturnInt(0)),
-            ("isEnabled", _) => Ok(Outcome::ReturnInt(1)),
-            ("isChecked", _) => Ok(Outcome::ReturnInt(0)),
+            | ("setEntries", _) | ("setEntryValues", _) | ("setIcon", _) => {
+                let class = self.object_class(recv).unwrap_or("Landroid/preference/Preference;").to_string();
+                self.set_obj_field(recv, &class, &format!("pref:{name}"), "Ljava/lang/Object;", args.get(1).copied().unwrap_or(0));
+                Ok(Outcome::ReturnVoid)
+            }
+            ("setValue", _) | ("setText", "(Ljava/lang/String;)V")
+                if self.object_class(recv).map(|c| c.contains("preference")).unwrap_or(false) => {
+                let class = self.object_class(recv).unwrap().to_string();
+                let value = args.get(1).copied().unwrap_or(0);
+                self.set_obj_field(recv, &class, "mValue", "Ljava/lang/String;", value);
+                // ListPreference/EditTextPreference persist by key.
+                let key_h = self.obj_field(recv, &class, "mKey", "Ljava/lang/String;");
+                if let Some(key) = self.string_value(key_h).map(|s| s.to_string()) {
+                    if !key.is_empty() {
+                        let prefs = self.prefs_default()?;
+                        self.set_obj_field(prefs, "Landroid/content/SharedPreferences;", &format!("extra:{key}"), "Ljava/lang/Object;", value);
+                        let ty = self.alloc_string("s");
+                        self.set_obj_field(prefs, "Landroid/content/SharedPreferences;", &format!("extra-type:{key}"), "Ljava/lang/String;", ty);
+                        self.prefs_save(prefs);
+                    }
+                }
+                Ok(Outcome::ReturnVoid)
+            }
+            ("getValue", _) | ("getText", "()Ljava/lang/String;")
+                if self.object_class(recv).map(|c| c.contains("preference")).unwrap_or(false) => {
+                let class = self.object_class(recv).unwrap().to_string();
+                let mut v = self.obj_field(recv, &class, "mValue", "Ljava/lang/String;");
+                if v == 0 {
+                    let key_h = self.obj_field(recv, &class, "mKey", "Ljava/lang/String;");
+                    if let Some(key) = self.string_value(key_h).map(|s| s.to_string()) {
+                        let prefs = self.prefs_default()?;
+                        v = self.obj_field(prefs, "Landroid/content/SharedPreferences;", &format!("extra:{key}"), "Ljava/lang/Object;");
+                    }
+                }
+                Ok(Outcome::ReturnObject(v))
+            }
+            ("setChecked", _) | ("toggle", _) => {
+                let class = self.object_class(recv).unwrap_or("Landroid/widget/CompoundButton;").to_string();
+                let current = self.find_view_node_mut(recv).map(|n| n.checked)
+                    .unwrap_or_else(|| self.obj_field(recv, &class, "mChecked", "I") != 0);
+                let next = if name == "toggle" { !current } else { args.get(1).copied().unwrap_or(0) != 0 };
+                self.set_obj_field(recv, &class, "mChecked", "I", u32::from(next));
+                if let Some(node) = self.find_view_node_mut(recv) {
+                    node.checked = next;
+                }
+                // CheckBoxPreference persists by key like Froyo.
+                if class.contains("preference") {
+                    let key_h = self.obj_field(recv, &class, "mKey", "Ljava/lang/String;");
+                    if let Some(key) = self.string_value(key_h).map(|s| s.to_string()) {
+                        if !key.is_empty() {
+                            let prefs = self.prefs_default()?;
+                            self.set_obj_field(prefs, "Landroid/content/SharedPreferences;", &format!("extra:{key}"), "Ljava/lang/Object;", u32::from(next));
+                            let ty = self.alloc_string("b");
+                            self.set_obj_field(prefs, "Landroid/content/SharedPreferences;", &format!("extra-type:{key}"), "Ljava/lang/String;", ty);
+                            self.prefs_save(prefs);
+                        }
+                    }
+                }
+                let listener = self.obj_field(recv, &class, "mOnCheckedChangeListener", "Landroid/widget/CompoundButton$OnCheckedChangeListener;");
+                if listener != 0 && next != current {
+                    let _ = self.call_instance(listener, "onCheckedChanged", "(Landroid/widget/CompoundButton;Z)V", &[listener, recv, u32::from(next)]);
+                }
+                Ok(Outcome::ReturnVoid)
+            }
+            ("isChecked", _) => {
+                let class = self.object_class(recv).unwrap_or("Landroid/widget/CompoundButton;").to_string();
+                let v = self.find_view_node_mut(recv).map(|n| n.checked)
+                    .unwrap_or_else(|| self.obj_field(recv, &class, "mChecked", "I") != 0);
+                Ok(Outcome::ReturnInt(i32::from(v)))
+            }
+            ("setOnCheckedChangeListener", _) => {
+                let class = self.object_class(recv).unwrap_or("Landroid/widget/CompoundButton;").to_string();
+                self.set_obj_field(recv, &class, "mOnCheckedChangeListener", "Landroid/widget/CompoundButton$OnCheckedChangeListener;", args.get(1).copied().unwrap_or(0));
+                Ok(Outcome::ReturnVoid)
+            }
+            ("getOrder", _) => {
+                let class = self.object_class(recv).unwrap_or("Landroid/preference/Preference;").to_string();
+                Ok(Outcome::ReturnInt(self.obj_field(recv, &class, "pref:setOrder", "Ljava/lang/Object;") as i32))
+            }
+            ("getPreferenceCount", _) => Ok(Outcome::ReturnInt(0)),
+            ("isEnabled", _) => {
+                let class = self.object_class(recv).unwrap_or("Landroid/view/View;").to_string();
+                let stored = self.obj_field(recv, &class, "view:enabled", "I");
+                let e = self.find_view_node_mut(recv).map(|n| n.enabled)
+                    .unwrap_or(stored != 1);
+                Ok(Outcome::ReturnInt(i32::from(e)))
+            }
             ("addPreference", _) | ("removePreference", _) => Ok(Outcome::ReturnInt(1)),
             ("getPreference", _) => Ok(Outcome::ReturnObject(0)),
-            ("persistBoolean", _) | ("persistString", _) | ("persistInt", _) => Ok(Outcome::ReturnInt(1)),
-            ("getPersistedBoolean", _) => Ok(Outcome::ReturnInt(args.get(1).copied().unwrap_or(0) as i32)),
-            ("getPersistedInt", _) => Ok(Outcome::ReturnInt(args.get(1).copied().unwrap_or(0) as i32)),
-            ("getPersistedString", _) => Ok(Outcome::ReturnObject(args.get(1).copied().unwrap_or(0))),
+            ("persistBoolean", _) | ("persistString", _) | ("persistInt", _)
+            | ("persistFloat", _) | ("persistLong", _) => {
+                let class = self.object_class(recv).unwrap_or("Landroid/preference/Preference;").to_string();
+                let key_h = self.obj_field(recv, &class, "mKey", "Ljava/lang/String;");
+                let Some(key) = self.string_value(key_h).map(|s| s.to_string()).filter(|k| !k.is_empty()) else {
+                    return Ok(Outcome::ReturnInt(0));
+                };
+                let (ty, value) = match name {
+                    "persistBoolean" => ("b", u32::from(args.get(1).copied().unwrap_or(0) != 0)),
+                    "persistString" => ("s", args.get(1).copied().unwrap_or(0)),
+                    "persistFloat" => ("f", args.get(1).copied().unwrap_or(0)),
+                    _ => ("i", args.get(1).copied().unwrap_or(0)),
+                };
+                let prefs = self.prefs_default()?;
+                self.set_obj_field(prefs, "Landroid/content/SharedPreferences;", &format!("extra:{key}"), "Ljava/lang/Object;", value);
+                let ty_h = self.alloc_string(ty);
+                self.set_obj_field(prefs, "Landroid/content/SharedPreferences;", &format!("extra-type:{key}"), "Ljava/lang/String;", ty_h);
+                self.prefs_save(prefs);
+                Ok(Outcome::ReturnInt(1))
+            }
+            ("getPersistedBoolean", _) | ("getPersistedInt", _) | ("getPersistedFloat", _) => {
+                let class = self.object_class(recv).unwrap_or("Landroid/preference/Preference;").to_string();
+                let key_h = self.obj_field(recv, &class, "mKey", "Ljava/lang/String;");
+                let def = args.get(1).copied().unwrap_or(0);
+                let Some(key) = self.string_value(key_h).map(|s| s.to_string()).filter(|k| !k.is_empty()) else {
+                    return Ok(Outcome::ReturnInt(def as i32));
+                };
+                let prefs = self.prefs_default()?;
+                let has = self.object(prefs).map(|o| o.fields.contains_key(&("Landroid/content/SharedPreferences;".to_string(), format!("extra:{key}"), "Ljava/lang/Object;".to_string()))).unwrap_or(false);
+                if !has {
+                    return Ok(Outcome::ReturnInt(def as i32));
+                }
+                let v = self.obj_field(prefs, "Landroid/content/SharedPreferences;", &format!("extra:{key}"), "Ljava/lang/Object;");
+                Ok(Outcome::ReturnInt(v as i32))
+            }
+            ("getPersistedString", _) => {
+                let class = self.object_class(recv).unwrap_or("Landroid/preference/Preference;").to_string();
+                let key_h = self.obj_field(recv, &class, "mKey", "Ljava/lang/String;");
+                let def = args.get(1).copied().unwrap_or(0);
+                let Some(key) = self.string_value(key_h).map(|s| s.to_string()).filter(|k| !k.is_empty()) else {
+                    return Ok(Outcome::ReturnObject(def));
+                };
+                let prefs = self.prefs_default()?;
+                let has = self.object(prefs).map(|o| o.fields.contains_key(&("Landroid/content/SharedPreferences;".to_string(), format!("extra:{key}"), "Ljava/lang/Object;".to_string()))).unwrap_or(false);
+                if !has {
+                    return Ok(Outcome::ReturnObject(def));
+                }
+                Ok(Outcome::ReturnObject(self.obj_field(prefs, "Landroid/content/SharedPreferences;", &format!("extra:{key}"), "Ljava/lang/Object;")))
+            }
             ("registerOnSharedPreferenceChangeListener", _) | ("unregisterOnSharedPreferenceChangeListener", _) => Ok(Outcome::ReturnVoid),
-            ("setKey", _) | ("setSummary", _) | ("setOnPreferenceChangeListener", _)
-            | ("setOnPreferenceClickListener", _) | ("setSharedPreferencesName", _)
-            | ("setSharedPreferencesMode", _) => Ok(Outcome::ReturnVoid),
+            ("setSummary", _) => {
+                let class = self.object_class(recv).unwrap_or("Landroid/preference/Preference;").to_string();
+                let text = self.resolve_text_arg(sig, args.get(1).copied().unwrap_or(0));
+                let h = self.alloc_string(&text);
+                self.set_obj_field(recv, &class, "mSummary", "Ljava/lang/CharSequence;", h);
+                Ok(Outcome::ReturnVoid)
+            }
+            ("setOnPreferenceChangeListener", _) | ("setOnPreferenceClickListener", _) => {
+                let class = self.object_class(recv).unwrap_or("Landroid/preference/Preference;").to_string();
+                self.set_obj_field(recv, &class, &format!("pref:{name}"), "Ljava/lang/Object;", args.get(1).copied().unwrap_or(0));
+                Ok(Outcome::ReturnVoid)
+            }
+            ("setSharedPreferencesName", _) | ("setSharedPreferencesMode", _) => Ok(Outcome::ReturnVoid),
             // ---- SparseArray ----
             ("put", "(ILjava/lang/Object;)V") | ("append", "(ILjava/lang/Object;)V") => {
                 let key = args.get(1).copied().unwrap_or(0) as i32;
@@ -17190,9 +17905,24 @@ impl Vm {
                 let arr = self.alloc_array("[I", 0)?;
                 Ok(Outcome::ReturnObject(arr))
             }
-            ("openRawResource", _) => Err(VmError::Io(
-                "openRawResource no implementado todavía".into(),
-            )),
+            ("openRawResource", _) => {
+                let res_id = args.get(1).copied().unwrap_or(0);
+                match self.resource_provider.as_ref().and_then(|p| p.raw_resource(res_id)) {
+                    Some(bytes) => {
+                        self.log_framework(format!("Resources.openRawResource(0x{res_id:08x}): {} bytes del APK", bytes.len()));
+                        let stream = self.push_object(Object {
+                            class: "Ljava/io/ByteArrayInputStream;".into(),
+                            fields: std::collections::HashMap::new(),
+                            kind: ObjectKind::InputStream { data: bytes, pos: 0 },
+                            marked: false,
+                        });
+                        Ok(Outcome::ReturnObject(stream))
+                    }
+                    None => Err(VmError::Io(format!(
+                        "openRawResource(0x{res_id:08x}): recurso no encontrado en el APK"
+                    ))),
+                }
+            }
             ("getResourceName", _) | ("getResourceEntryName", _)
             | ("getResourceTypeName", _) | ("getResourcePackageName", _) => {
                 let h = self.alloc_string("");
@@ -17668,15 +18398,6 @@ impl Vm {
                 }
                 Ok(Outcome::ReturnVoid)
             }
-            ("isEnabled", _) => {
-                let e = self
-                    .content_view
-                    .as_mut()
-                    .and_then(|root| root.find_by_handle(recv))
-                    .map(|n| n.enabled)
-                    .unwrap_or(true);
-                Ok(Outcome::ReturnInt(if e { 1 } else { 0 }))
-            }
             ("setClickable", _) => {
                 let c = args.get(1).copied().unwrap_or(0) != 0;
                 if let Some(node) = self.find_view_node_mut(recv) {
@@ -17715,6 +18436,160 @@ impl Vm {
             ("getAction", _) | ("getActionMasked", _) if self.object_class(recv) == Some("Landroid/view/MotionEvent;") => {
                 Ok(Outcome::ReturnInt(self.obj_field(recv, "Landroid/view/MotionEvent;", "mAction", "I") as i32))
             }
+            // ---- KeyEvent / Activity callbacks / menu / Uri ----
+            ("<init>", "(II)V") if self.object_class(recv) == Some("Landroid/view/KeyEvent;") => {
+                self.set_obj_field(recv, "Landroid/view/KeyEvent;", "mAction", "I", args.get(1).copied().unwrap_or(0));
+                self.set_obj_field(recv, "Landroid/view/KeyEvent;", "mKeyCode", "I", args.get(2).copied().unwrap_or(0));
+                Ok(Outcome::ReturnVoid)
+            }
+            ("getAction", _) if self.object_class(recv) == Some("Landroid/view/KeyEvent;") => {
+                Ok(Outcome::ReturnInt(self.obj_field(recv, "Landroid/view/KeyEvent;", "mAction", "I") as i32))
+            }
+            ("getKeyCode", _) => {
+                Ok(Outcome::ReturnInt(self.obj_field(recv, "Landroid/view/KeyEvent;", "mKeyCode", "I") as i32))
+            }
+            ("getRepeatCount", _) | ("getMetaState", _) | ("getUnicodeChar", _)
+            | ("getNumber", _) | ("getDisplayLabel", _) => Ok(Outcome::ReturnInt(0)),
+            ("isTracking", _) | ("isCanceled", _) | ("isLongPress", _)
+            | ("isShiftPressed", _) | ("isAltPressed", _) | ("isSymPressed", _) => Ok(Outcome::ReturnInt(0)),
+            ("hasNoModifiers", _) => Ok(Outcome::ReturnInt(1)),
+            ("startTracking", _) => Ok(Outcome::ReturnVoid),
+            ("onSaveInstanceState", _) | ("onRestoreInstanceState", _)
+            | ("onConfigurationChanged", _) | ("onNewIntent", _)
+            | ("onActivityResult", _) | ("onCreateContextMenu", _)
+            | ("onUserInteraction", _) | ("onUserLeaveHint", _) => Ok(Outcome::ReturnVoid),
+            ("onContextItemSelected", _) | ("onKeyUp", _) | ("onKeyLongPress", _)
+            | ("onKeyMultiple", _) => Ok(Outcome::ReturnInt(0)),
+            ("setHeaderTitle", _) | ("setHeaderIcon", _) | ("setHeaderView", _) => {
+                Ok(Outcome::ReturnObject(recv))
+            }
+            ("clearHeader", _) => Ok(Outcome::ReturnVoid),
+            ("getSchemeSpecificPart", _) | ("getEncodedSchemeSpecificPart", _) => {
+                let h = self.obj_field(recv, "Landroid/net/Uri;", "mUri", "Ljava/lang/String;");
+                let uri = self.string_value(h).unwrap_or("").to_string();
+                let part = uri.split_once(':').map(|(_, rest)| rest.to_string()).unwrap_or(uri);
+                Ok(Outcome::ReturnObject(self.alloc_string(&part)))
+            }
+            ("getFragment", _) | ("getEncodedFragment", _) => {
+                let h = self.obj_field(recv, "Landroid/net/Uri;", "mUri", "Ljava/lang/String;");
+                let uri = self.string_value(h).unwrap_or("").to_string();
+                match uri.split_once('#') {
+                    Some((_, frag)) => Ok(Outcome::ReturnObject(self.alloc_string(frag))),
+                    None => Ok(Outcome::ReturnObject(0)),
+                }
+            }
+            ("getQuery", _) | ("getEncodedQuery", _) => {
+                let h = self.obj_field(recv, "Landroid/net/Uri;", "mUri", "Ljava/lang/String;");
+                let uri = self.string_value(h).unwrap_or("").to_string();
+                match uri.split_once('?') {
+                    Some((_, q)) => {
+                        let q = q.split('#').next().unwrap_or("");
+                        Ok(Outcome::ReturnObject(self.alloc_string(q)))
+                    }
+                    None => Ok(Outcome::ReturnObject(0)),
+                }
+            }
+            ("getUserInfo", _) => Ok(Outcome::ReturnObject(0)),
+            ("getPort", _) => Ok(Outcome::ReturnInt(-1)),
+            ("fromParts", _) => {
+                // Static: fromParts(scheme, ssp, fragment)
+                let scheme = args.first().and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                let ssp = args.get(1).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                let frag = args.get(2).and_then(|h| self.string_value(*h)).map(|s| s.to_string());
+                let mut text = format!("{scheme}:{ssp}");
+                if let Some(f) = frag {
+                    text.push('#');
+                    text.push_str(&f);
+                }
+                let uri = self.alloc_object("Landroid/net/Uri;")?;
+                let h = self.alloc_string(&text);
+                self.set_obj_field(uri, "Landroid/net/Uri;", "mUri", "Ljava/lang/String;", h);
+                Ok(Outcome::ReturnObject(uri))
+            }
+            ("withAppendedPath", _) => {
+                let base = args.first().copied().unwrap_or(0);
+                let h = self.obj_field(base, "Landroid/net/Uri;", "mUri", "Ljava/lang/String;");
+                let base_s = self.string_value(h).unwrap_or("").trim_end_matches('/').to_string();
+                let seg = args.get(1).and_then(|x| self.string_value(*x)).unwrap_or("").trim_start_matches('/').to_string();
+                let uri = self.alloc_object("Landroid/net/Uri;")?;
+                let text = format!("{base_s}/{seg}");
+                let th = self.alloc_string(&text);
+                self.set_obj_field(uri, "Landroid/net/Uri;", "mUri", "Ljava/lang/String;", th);
+                Ok(Outcome::ReturnObject(uri))
+            }
+            ("getParcelableArrayListExtra", _) | ("getStringArrayListExtra", _)
+            | ("getIntegerArrayListExtra", _) => {
+                let key = args.get(1).and_then(|h| self.bundle_key(*h)).unwrap_or_default();
+                let class = self.object_class(recv).unwrap_or("Landroid/content/Intent;").to_string();
+                let v = self.obj_field(recv, &class, &format!("extra:{key}"), "Ljava/lang/Object;");
+                Ok(Outcome::ReturnObject(v))
+            }
+            ("createChooser", _) => {
+                // Static: createChooser(target, title) returns an
+                // intent wrapping the target (no chooser UI in port).
+                let target = args.first().copied().unwrap_or(0);
+                Ok(Outcome::ReturnObject(target))
+            }
+            ("findIndexOfValue", _) => {
+                let value = args.get(1).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                let class = self.object_class(recv).unwrap_or("Landroid/preference/ListPreference;").to_string();
+                let arr = self.obj_field(recv, &class, "pref:setEntryValues", "Ljava/lang/Object;");
+                let len = self.array_len(arr).unwrap_or(0);
+                let mut idx = -1i32;
+                for i in 0..len {
+                    let item = self.array_get_at(arr, i).unwrap_or(0) as u32;
+                    if self.string_value(item) == Some(value.as_str()) {
+                        idx = i as i32;
+                        break;
+                    }
+                }
+                Ok(Outcome::ReturnInt(idx))
+            }
+            ("setValueIndex", _) => {
+                let i = args.get(1).copied().unwrap_or(0) as usize;
+                let class = self.object_class(recv).unwrap_or("Landroid/preference/ListPreference;").to_string();
+                let arr = self.obj_field(recv, &class, "pref:setEntryValues", "Ljava/lang/Object;");
+                let item = self.array_get_at(arr, i).unwrap_or(0) as u32;
+                if item != 0 {
+                    self.set_obj_field(recv, &class, "mValue", "Ljava/lang/String;", item);
+                }
+                Ok(Outcome::ReturnVoid)
+            }
+            ("getEntry", _) => {
+                let class = self.object_class(recv).unwrap_or("Landroid/preference/ListPreference;").to_string();
+                let value_h = self.obj_field(recv, &class, "mValue", "Ljava/lang/String;");
+                let value = self.string_value(value_h).unwrap_or("").to_string();
+                let values = self.obj_field(recv, &class, "pref:setEntryValues", "Ljava/lang/Object;");
+                let entries = self.obj_field(recv, &class, "pref:setEntries", "Ljava/lang/Object;");
+                let len = self.array_len(values).unwrap_or(0);
+                for i in 0..len {
+                    let item = self.array_get_at(values, i).unwrap_or(0) as u32;
+                    if self.string_value(item) == Some(value.as_str()) {
+                        let entry = self.array_get_at(entries, i).unwrap_or(0) as u32;
+                        return Ok(Outcome::ReturnObject(entry));
+                    }
+                }
+                Ok(Outcome::ReturnObject(0))
+            }
+            ("getEntries", _) | ("getEntryValues", _) => {
+                let class = self.object_class(recv).unwrap_or("Landroid/preference/ListPreference;").to_string();
+                let field = if name == "getEntries" { "pref:setEntries" } else { "pref:setEntryValues" };
+                Ok(Outcome::ReturnObject(self.obj_field(recv, &class, field, "Ljava/lang/Object;")))
+            }
+            ("setNotificationUri", _) => {
+                let uri = args.get(2).copied().unwrap_or(0);
+                self.set_obj_field(recv, "Landroid/database/Cursor;", "mNotificationUri", "Landroid/net/Uri;", uri);
+                Ok(Outcome::ReturnVoid)
+            }
+            ("getNotificationUri", _) => {
+                Ok(Outcome::ReturnObject(self.obj_field(recv, "Landroid/database/Cursor;", "mNotificationUri", "Landroid/net/Uri;")))
+            }
+            ("registerDataSetObserver", _) | ("unregisterDataSetObserver", _)
+            | ("registerContentObserver", _) | ("unregisterContentObserver", _)
+            | ("setExtras", _) => Ok(Outcome::ReturnVoid),
+            ("getWantsAllOnMoveCalls", _) => Ok(Outcome::ReturnInt(0)),
+            ("getExtras", _) => Ok(Outcome::ReturnObject(0)),
+            ("respond", _) => Ok(Outcome::ReturnObject(args.get(1).copied().unwrap_or(0))),
             ("getX", _) | ("getRawX", _) if self.object_class(recv) == Some("Landroid/view/MotionEvent;") => {
                 Ok(Outcome::ReturnInt(self.obj_field(recv, "Landroid/view/MotionEvent;", "mX", "F") as i32))
             }
@@ -19048,11 +19923,6 @@ impl Vm {
             }
             ("getInputType", _) => Ok(Outcome::ReturnInt(0)),
             ("isIndeterminate", _) => Ok(Outcome::ReturnInt(1)),
-            ("setChecked", _) | ("toggle", _) => {
-                self.log_framework(format!("{name} registrado (estado no dibujado todavía)"));
-                Ok(Outcome::ReturnVoid)
-            }
-            ("isChecked", _) => Ok(Outcome::ReturnInt(0)),
             ("dismissDropDown", _) | ("showDropDown", _) | ("performCompletion", _)
             | ("setValidator", _) | ("setDropDownHeight", _) | ("setDropDownWidth", _)
             | ("setDropDownAnchor", _) | ("setDropDownBackgroundResource", _) => {
@@ -19360,6 +20230,9 @@ impl Vm {
                 let mut lists = Vec::new();
                 if let Some(root) = self.content_view.as_ref() {
                     collect(root, recv, &mut lists);
+                }
+                for tree in &self.detached_views {
+                    collect(tree, recv, &mut lists);
                 }
                 if lists.is_empty() {
                     self.log_framework("notifyDataSetChanged sin lista adjunta todavía".into());
@@ -20139,7 +21012,10 @@ impl Vm {
                 let h = self.obj_field(uri, "Landroid/net/Uri;", "mUri", "Ljava/lang/String;");
                 let uri_s = self.string_value(h).unwrap_or("").to_string();
                 let projection = self.string_array(args.get(2).copied().unwrap_or(0));
-                let cursor = self.provider_query(&uri_s, &projection)?;
+                let selection = args.get(3).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                let sel_args = self.string_array(args.get(4).copied().unwrap_or(0));
+                let sort = args.get(5).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                let cursor = self.provider_query(&uri_s, &projection, &selection, &sel_args, &sort)?;
                 Ok(Outcome::ReturnObject(cursor))
             }
             ("query", "(Landroid/content/Context;Landroid/content/ContentResolver;Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;") => {
@@ -20149,7 +21025,10 @@ impl Vm {
                 let h = self.obj_field(uri, "Landroid/net/Uri;", "mUri", "Ljava/lang/String;");
                 let uri_s = self.string_value(h).unwrap_or("").to_string();
                 let projection = self.string_array(args.get(3).copied().unwrap_or(0));
-                let cursor = self.provider_query(&uri_s, &projection)?;
+                let selection = args.get(4).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                let sel_args = self.string_array(args.get(5).copied().unwrap_or(0));
+                let sort = args.get(6).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                let cursor = self.provider_query(&uri_s, &projection, &selection, &sel_args, &sort)?;
                 Ok(Outcome::ReturnObject(cursor))
             }
             ("delete", "(Landroid/content/Context;Landroid/content/ContentResolver;Landroid/net/Uri;Ljava/lang/String;[Ljava/lang/String;)I")
@@ -20168,7 +21047,7 @@ impl Vm {
             | ("requestAllIcons", _) => Ok(Outcome::ReturnVoid),
             ("canClearHistory", _) => Ok(Outcome::ReturnInt(1)),
             ("getVisitedLike", _) | ("getAllBookmarks", _) | ("getAllVisitedUrls", _) => {
-                let cursor = self.provider_query("content://browser/bookmarks", &["_id".into(),"url".into(),"title".into()])?;
+                let cursor = self.provider_query("content://browser/bookmarks", &["_id".into(),"url".into(),"title".into()], "", &[], "")?;
                 Ok(Outcome::ReturnObject(cursor))
             }
             ("getVisitedHistory", _) => {
@@ -20247,8 +21126,81 @@ impl Vm {
                 let h = self.obj_field(uri, "Landroid/net/Uri;", "mUri", "Ljava/lang/String;");
                 let uri_s = self.string_value(h).unwrap_or("").to_string();
                 let projection = self.string_array(args.get(2).copied().unwrap_or(0));
-                let cursor = self.provider_query(&uri_s, &projection)?;
+                let selection = args.get(3).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                let sel_args = self.string_array(args.get(4).copied().unwrap_or(0));
+                let sort = args.get(5).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                let cursor = self.provider_query(&uri_s, &projection, &selection, &sel_args, &sort)?;
                 Ok(Outcome::ReturnObject(cursor))
+            }
+            ("openInputStream", _) | ("openOutputStream", _) => {
+                let uri = args.get(1).copied().unwrap_or(0);
+                let h = self.obj_field(uri, "Landroid/net/Uri;", "mUri", "Ljava/lang/String;");
+                let uri_s = self.string_value(h).unwrap_or("").to_string();
+                // Resolve to a real host file: file:// paths and
+                // content://media/.../<id> via the MediaStore scan.
+                let mut path: Option<String> = None;
+                if let Some(rest) = uri_s.strip_prefix("file://") {
+                    path = Some(rest.to_string());
+                } else if uri_s.starts_with("content://media") {
+                    if let Some(id) = uri_s.rsplit('/').next().and_then(|v| v.parse::<i64>().ok()) {
+                        for row in self.media_rows() {
+                            if matches!(row.first(), Some(CursorCell::Int(i)) if *i == id) {
+                                if let Some(CursorCell::Text(file)) = row.get(5) {
+                                    path = Some(file.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+                let Some(path) = path else {
+                    return Err(VmError::FileNotFound(format!(
+                        "ContentResolver.{name}: sin proveedor para {uri_s}"
+                    )));
+                };
+                let host = self.host_path_for(&path);
+                if name == "openInputStream" {
+                    match std::fs::read(&host) {
+                        Ok(bytes) => {
+                            self.log_framework(format!("ContentResolver.openInputStream({uri_s}): {} bytes", bytes.len()));
+                            let stream = self.push_object(Object {
+                                class: "Ljava/io/ByteArrayInputStream;".into(),
+                                fields: std::collections::HashMap::new(),
+                                kind: ObjectKind::InputStream { data: bytes, pos: 0 },
+                                marked: false,
+                            });
+                            Ok(Outcome::ReturnObject(stream))
+                        }
+                        Err(e) => Err(VmError::FileNotFound(format!("{uri_s}: {e}"))),
+                    }
+                } else {
+                    if let Some(parent) = host.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    let stream = self.alloc_object("Ljava/io/FileOutputStream;")?;
+                    let ph = self.alloc_string(&host.to_string_lossy());
+                    self.call_instance(stream, "<init>", "(Ljava/lang/String;)V", &[stream, ph])?;
+                    self.log_framework(format!("ContentResolver.openOutputStream({uri_s}) -> {}", host.display()));
+                    Ok(Outcome::ReturnObject(stream))
+                }
+            }
+            ("getType", "(Landroid/net/Uri;)Ljava/lang/String;") => {
+                let uri = args.get(1).copied().unwrap_or(0);
+                let h = self.obj_field(uri, "Landroid/net/Uri;", "mUri", "Ljava/lang/String;");
+                let uri_s = self.string_value(h).unwrap_or("").to_string();
+                let mime = if uri_s.contains("/audio") {
+                    "vnd.android.cursor.dir/audio"
+                } else if uri_s.contains("/images") {
+                    "vnd.android.cursor.dir/image"
+                } else if uri_s.contains("/video") {
+                    "vnd.android.cursor.dir/video"
+                } else if uri_s.starts_with("content://settings") {
+                    "vnd.android.cursor.dir/setting"
+                } else if uri_s.contains("contacts") {
+                    "vnd.android.cursor.dir/contact"
+                } else {
+                    return Ok(Outcome::ReturnObject(0));
+                };
+                Ok(Outcome::ReturnObject(self.alloc_string(mime)))
             }
             ("addAction", _) | ("addCategory", _) => {
                 let value = args.get(1).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
@@ -20341,6 +21293,12 @@ impl Vm {
                 let idx = self.cursors.get(&recv)
                     .and_then(|c| c.columns.iter().position(|n| n.eq_ignore_ascii_case(&col)))
                     .map(|i| i as i32).unwrap_or(-1);
+                if idx < 0 && name == "getColumnIndexOrThrow" {
+                    // Android contract: IllegalArgumentException.
+                    return Err(VmError::IllegalArgument(format!(
+                        "column '{col}' does not exist"
+                    )));
+                }
                 Ok(Outcome::ReturnInt(idx))
             }
             ("getColumnCount", _) => Ok(Outcome::ReturnInt(
@@ -20714,15 +21672,7 @@ impl Vm {
             }
             ("sendBroadcast", _) | ("sendStickyBroadcast", _) | ("sendOrderedBroadcast", _) => {
                 let intent = args.get(1).copied().unwrap_or(0);
-                let action_h = self.obj_field(intent, "Landroid/content/Intent;", "mAction", "Ljava/lang/String;");
-                let action = self.string_value(action_h).unwrap_or("").to_string();
-                let targets: Vec<u32> = self.services.receivers.iter()
-                    .filter(|(_, actions)| actions.iter().any(|a| a == &action))
-                    .map(|(r, _)| *r).collect();
-                self.log_framework(format!("sendBroadcast({action}): {} receptores", targets.len()));
-                for receiver in targets {
-                    let _ = self.call_instance(receiver, "onReceive", "(Landroid/content/Context;Landroid/content/Intent;)V", &[receiver, recv, intent]);
-                }
+                self.deliver_broadcast(intent, recv);
                 Ok(Outcome::ReturnVoid)
             }
             ("deleteFile", _) => Ok(Outcome::ReturnInt(0)),
@@ -21416,7 +22366,10 @@ impl Vm {
                 let h = self.obj_field(uri, "Landroid/net/Uri;", "mUri", "Ljava/lang/String;");
                 let uri_s = self.string_value(h).unwrap_or("").to_string();
                 let projection = self.string_array(args.get(4).copied().unwrap_or(0));
-                let cursor = self.provider_query(&uri_s, &projection)?;
+                let selection = args.get(5).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                let sel_args = self.string_array(args.get(6).copied().unwrap_or(0));
+                let sort = args.get(7).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                let cursor = self.provider_query(&uri_s, &projection, &selection, &sel_args, &sort)?;
                 self.log_framework(format!("AsyncQueryHandler.startQuery síncrono: {uri_s} -> onQueryComplete"));
                 self.call_instance(
                     recv,
@@ -21641,6 +22594,205 @@ impl Vm {
                 let info = args.get(1).copied().unwrap_or(0);
                 self.set_obj_field(recv, "Landroid/content/res/Resources;", "mCompatibilityInfo", "Landroid/content/res/CompatibilityInfo;", info);
                 Ok(Outcome::ReturnVoid)
+            }
+            ("getAmPmStrings", _) | ("getMonths", _) | ("getShortMonths", _)
+            | ("getWeekdays", _) | ("getShortWeekdays", _) | ("getEras", _) => {
+                let class = self.object_class(recv).unwrap_or("Ljava/text/DateFormatSymbols;").to_string();
+                let stored = self.obj_field(recv, &class, name, "[Ljava/lang/String;");
+                if stored != 0 {
+                    return Ok(Outcome::ReturnObject(stored));
+                }
+                let items: &[&str] = match name {
+                    "getAmPmStrings" => &["AM", "PM"],
+                    "getMonths" => &["January","February","March","April","May","June","July","August","September","October","November","December",""],
+                    "getShortMonths" => &["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec",""],
+                    "getWeekdays" => &["","Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"],
+                    "getShortWeekdays" => &["","Sun","Mon","Tue","Wed","Thu","Fri","Sat"],
+                    _ => &["BC", "AD"],
+                };
+                let arr = self.alloc_array("[Ljava/lang/String;", items.len())?;
+                for (i, s) in items.iter().enumerate() {
+                    let h = self.alloc_string(s);
+                    let _ = self.array_set_at(arr, i, h as u64);
+                }
+                Ok(Outcome::ReturnObject(arr))
+            }
+            ("setAmPmStrings", _) | ("setMonths", _) | ("setShortMonths", _)
+            | ("setWeekdays", _) | ("setShortWeekdays", _) | ("setEras", _) => {
+                let class = self.object_class(recv).unwrap_or("Ljava/text/DateFormatSymbols;").to_string();
+                let key = format!("get{}", &name[3..]);
+                self.set_obj_field(recv, &class, &key, "[Ljava/lang/String;", args.get(1).copied().unwrap_or(0));
+                Ok(Outcome::ReturnVoid)
+            }
+            ("getZoneStrings", _) => {
+                let arr = self.alloc_array("[[Ljava/lang/String;", 0)?;
+                Ok(Outcome::ReturnObject(arr))
+            }
+            ("getDecimalSeparator", _) => Ok(Outcome::ReturnInt('.' as i32)),
+            ("getGroupingSeparator", _) => Ok(Outcome::ReturnInt(',' as i32)),
+            ("getPercent", _) => Ok(Outcome::ReturnInt('%' as i32)),
+            ("getZeroDigit", _) => Ok(Outcome::ReturnInt('0' as i32)),
+            ("getMinusSign", _) => Ok(Outcome::ReturnInt('-' as i32)),
+            ("getCurrencySymbol", _) | ("getInternationalCurrencySymbol", _) => {
+                let h = self.alloc_string(if name == "getCurrencySymbol" { "$" } else { "USD" });
+                Ok(Outcome::ReturnObject(h))
+            }
+            ("getDateFormatSymbols", _) | ("getDecimalFormatSymbols", _) => {
+                let class = self.object_class(recv).unwrap_or("Ljava/text/SimpleDateFormat;").to_string();
+                let stored = self.obj_field(recv, &class, name, "Ljava/lang/Object;");
+                if stored != 0 {
+                    return Ok(Outcome::ReturnObject(stored));
+                }
+                let h = self.alloc_object(if name.contains("Decimal") {
+                    "Ljava/text/DecimalFormatSymbols;"
+                } else {
+                    "Ljava/text/DateFormatSymbols;"
+                })?;
+                Ok(Outcome::ReturnObject(h))
+            }
+            ("setDateFormatSymbols", _) | ("setDecimalFormatSymbols", _) => {
+                let class = self.object_class(recv).unwrap_or("Ljava/text/SimpleDateFormat;").to_string();
+                let key = format!("get{}", &name[3..]);
+                self.set_obj_field(recv, &class, &key, "Ljava/lang/Object;", args.get(1).copied().unwrap_or(0));
+                Ok(Outcome::ReturnVoid)
+            }
+            ("getInstance", "(Ljava/lang/String;)Ljava/security/MessageDigest;")
+            | ("getInstance", "(Ljava/lang/String;Ljava/lang/String;)Ljava/security/MessageDigest;")
+            | ("getInstance", "(Ljava/lang/String;)Ljavax/crypto/Mac;") => {
+                let algo = args.first().and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                let norm = algo.to_ascii_uppercase().replace('-', "");
+                let ok = matches!(norm.as_str(), "MD5" | "SHA1" | "SHA256" | "HMACMD5" | "HMACSHA1" | "HMACSHA256");
+                if !ok {
+                    return Err(VmError::Runtime(format!(
+                        "NoSuchAlgorithmException: {algo} no soportado (MD5/SHA-1/SHA-256/Hmac*)"
+                    )));
+                }
+                let class = if sig.contains("Mac;") { "Ljavax/crypto/Mac;" } else { "Ljava/security/MessageDigest;" };
+                let h = self.alloc_object(class)?;
+                let a = self.alloc_string(&algo);
+                self.set_obj_field(h, class, "algorithm", "Ljava/lang/String;", a);
+                Ok(Outcome::ReturnObject(h))
+            }
+            ("update", "([B)V") | ("update", "([BII)V") | ("update", "(B)V")
+                if matches!(self.object_class(recv), Some("Ljava/security/MessageDigest;") | Some("Ljavax/crypto/Mac;")) =>
+            {
+                let class = self.object_class(recv).unwrap().to_string();
+                let buf_h = self.obj_field(recv, &class, "buffer", "[B");
+                let mut data = self.read_byte_array(buf_h);
+                if sig == "(B)V" {
+                    data.push(args.get(1).copied().unwrap_or(0) as u8);
+                } else {
+                    let src = self.read_byte_array(args.get(1).copied().unwrap_or(0));
+                    if sig == "([BII)V" {
+                        let off = args.get(2).copied().unwrap_or(0) as usize;
+                        let len = args.get(3).copied().unwrap_or(0) as usize;
+                        data.extend_from_slice(&src[off.min(src.len())..(off + len).min(src.len())]);
+                    } else {
+                        data.extend_from_slice(&src);
+                    }
+                }
+                let arr = self.alloc_byte_array(&data);
+                self.set_obj_field(recv, &class, "buffer", "[B", arr);
+                Ok(Outcome::ReturnVoid)
+            }
+            ("digest", "()[B") | ("digest", "([B)[B") | ("doFinal", "()[B") | ("doFinal", "([B)[B") => {
+                let class = self.object_class(recv).unwrap_or("").to_string();
+                if class != "Ljava/security/MessageDigest;" && class != "Ljavax/crypto/Mac;" {
+                    return Err(VmError::Runtime(format!("digest/doFinal no implementado en {class}")));
+                }
+                let algo_h = self.obj_field(recv, &class, "algorithm", "Ljava/lang/String;");
+                let algo = self.string_value(algo_h).unwrap_or("MD5").to_string();
+                let buf_h = self.obj_field(recv, &class, "buffer", "[B");
+                let mut data = self.read_byte_array(buf_h);
+                if sig == "([B)[B" {
+                    data.extend_from_slice(&self.read_byte_array(args.get(1).copied().unwrap_or(0)));
+                }
+                let out = if class.contains("Mac") {
+                    let key_h = self.obj_field(recv, &class, "key", "[B");
+                    let key = self.read_byte_array(key_h);
+                    hmac_digest(&algo, &key, &data)
+                } else {
+                    digest_for(&algo, &data)
+                };
+                let empty = self.alloc_byte_array(&[]);
+                self.set_obj_field(recv, &class, "buffer", "[B", empty);
+                Ok(Outcome::ReturnObject(self.alloc_byte_array(&out)))
+            }
+            ("reset", "()V")
+                if matches!(self.object_class(recv), Some("Ljava/security/MessageDigest;") | Some("Ljavax/crypto/Mac;")) =>
+            {
+                let class = self.object_class(recv).unwrap().to_string();
+                let empty = self.alloc_byte_array(&[]);
+                self.set_obj_field(recv, &class, "buffer", "[B", empty);
+                Ok(Outcome::ReturnVoid)
+            }
+            ("getAlgorithm", "()Ljava/lang/String;")
+                if matches!(self.object_class(recv), Some("Ljava/security/MessageDigest;") | Some("Ljavax/crypto/Mac;") | Some("Ljavax/crypto/spec/SecretKeySpec;")) =>
+            {
+                let class = self.object_class(recv).unwrap().to_string();
+                let h = self.obj_field(recv, &class, "algorithm", "Ljava/lang/String;");
+                Ok(Outcome::ReturnObject(h))
+            }
+            ("getDigestLength", _) | ("getMacLength", _) => {
+                let class = self.object_class(recv).unwrap_or("").to_string();
+                let algo_h = self.obj_field(recv, &class, "algorithm", "Ljava/lang/String;");
+                let algo = self.string_value(algo_h).unwrap_or("").to_ascii_uppercase().replace('-', "");
+                let len = if algo.contains("SHA256") { 32 } else if algo.contains("SHA1") { 20 } else { 16 };
+                Ok(Outcome::ReturnInt(len))
+            }
+            ("isEqual", "([B[B)Z") => {
+                let a = self.read_byte_array(args.first().copied().unwrap_or(0));
+                let b = self.read_byte_array(args.get(1).copied().unwrap_or(0));
+                Ok(Outcome::ReturnInt(if a == b { 1 } else { 0 }))
+            }
+            ("init", "(Ljava/security/Key;)V") => {
+                let key_obj = args.get(1).copied().unwrap_or(0);
+                let encoded = match self.call_instance(key_obj, "getEncoded", "()[B", &[key_obj]) {
+                    Ok(Outcome::ReturnObject(h)) => self.read_byte_array(h),
+                    _ => Vec::new(),
+                };
+                let arr = self.alloc_byte_array(&encoded);
+                self.set_obj_field(recv, "Ljavax/crypto/Mac;", "key", "[B", arr);
+                Ok(Outcome::ReturnVoid)
+            }
+            ("getEncoded", "()[B") => {
+                let h = self.obj_field(recv, "Ljavax/crypto/spec/SecretKeySpec;", "key", "[B");
+                Ok(Outcome::ReturnObject(h))
+            }
+            ("getFormat", "()Ljava/lang/String;") => {
+                let h = self.alloc_string("RAW");
+                Ok(Outcome::ReturnObject(h))
+            }
+            ("encode", _) | ("encodeToString", _) | ("decode", _)
+                if declaring == "Landroid/util/Base64;" =>
+            {
+                let flags = args.last().copied().unwrap_or(0);
+                let input: Vec<u8> = if sig.starts_with("(Ljava/lang/String;") {
+                    args.first().and_then(|h| self.string_value(*h)).unwrap_or("").as_bytes().to_vec()
+                } else {
+                    let all = self.read_byte_array(args.first().copied().unwrap_or(0));
+                    if sig.starts_with("([BII") {
+                        let off = args.get(1).copied().unwrap_or(0) as usize;
+                        let len = args.get(2).copied().unwrap_or(0) as usize;
+                        all[off.min(all.len())..(off + len).min(all.len())].to_vec()
+                    } else {
+                        all
+                    }
+                };
+                if name == "decode" {
+                    let out = base64_decode(&input).ok_or_else(|| {
+                        VmError::Runtime("IllegalArgumentException: Base64 inválido".into())
+                    })?;
+                    Ok(Outcome::ReturnObject(self.alloc_byte_array(&out)))
+                } else {
+                    let text = base64_encode(&input, flags);
+                    if name == "encodeToString" {
+                        let h = self.alloc_string(&text);
+                        Ok(Outcome::ReturnObject(h))
+                    } else {
+                        Ok(Outcome::ReturnObject(self.alloc_byte_array(text.as_bytes())))
+                    }
+                }
             }
             ("applyPattern", _) => {
                 let pattern = args.get(1).copied().unwrap_or(0);
@@ -22550,7 +23702,8 @@ impl Vm {
             | ("putByte", _) | ("putChar", _) | ("putShort", _)
             | ("putCharSequence", _) | ("putParcelableArray", _)
             | ("putParcelableArrayList", _) | ("putIntegerArrayList", _)
-            | ("putCharSequenceArrayList", _) | ("putSparseParcelableArray", _) => {
+            | ("putCharSequenceArrayList", _) | ("putSparseParcelableArray", _)
+                if !sig.contains("Landroid/content/ContentResolver;") => {
                 let Some(key) = args.get(1).and_then(|h| self.bundle_key(*h)) else {
                     return Err(VmError::NullPointer { pc });
                 };
@@ -22681,7 +23834,7 @@ impl Vm {
                 let h = self.alloc_string(&out);
                 Ok(Outcome::ReturnObject(h))
             }
-            ("getString", _) | ("getStringExtra", _) => {
+            ("getString", _) | ("getStringExtra", _) if !sig.contains("Landroid/content/ContentResolver;") => {
                 let Some(key) = args.get(1).and_then(|h| self.bundle_key(*h)) else {
                     return Err(VmError::NullPointer { pc });
                 };
@@ -22702,7 +23855,7 @@ impl Vm {
                 let v = self.obj_field(recv, &class, &format!("extra:{key}"), "Ljava/lang/Object;");
                 Ok(Outcome::ReturnInt(v as i32))
             }
-            ("getInt", _) | ("getIntExtra", _) => {
+            ("getInt", _) | ("getIntExtra", _) if !sig.contains("Landroid/content/ContentResolver;") => {
                 let Some(key) = args.get(1).and_then(|h| self.bundle_key(*h)) else {
                     return Err(VmError::NullPointer { pc });
                 };
@@ -22732,7 +23885,7 @@ impl Vm {
                 let v = self.obj_field(recv, &class, &format!("extra:{key}"), "Ljava/lang/Object;");
                 Ok(Outcome::ReturnInt(if v != 0 { 1 } else { 0 }))
             }
-            ("getFloat", _) | ("getFloatExtra", _) => {
+            ("getFloat", _) | ("getFloatExtra", _) if !sig.contains("Landroid/content/ContentResolver;") => {
                 let Some(key) = args.get(1).and_then(|h| self.bundle_key(*h)) else {
                     return Err(VmError::NullPointer { pc });
                 };
@@ -22741,7 +23894,7 @@ impl Vm {
                 let v = self.obj_field(recv, &class, &format!("extra:{key}"), "Ljava/lang/Object;");
                 Ok(Outcome::ReturnInt(if has { v as i32 } else { args.get(2).copied().unwrap_or(0) as i32 }))
             }
-            ("getLong", _) | ("getLongExtra", _) => {
+            ("getLong", _) | ("getLongExtra", _) if !sig.contains("Landroid/content/ContentResolver;") => {
                 let Some(key) = args.get(1).and_then(|h| self.bundle_key(*h)) else {
                     return Err(VmError::NullPointer { pc });
                 };
@@ -23164,10 +24317,9 @@ impl Vm {
                         Ok(Outcome::ReturnObject(h))
                     }
                     None => {
-                        self.log_framework(format!("getSystemService(\"{svc}\") no implementado"));
-                        Err(VmError::Runtime(format!(
-                            "servicio del sistema no implementado: {svc}"
-                        )))
+                        // Android contract: unknown service -> null.
+                        self.log_framework(format!("getSystemService(\"{svc}\") desconocido -> null"));
+                        Ok(Outcome::ReturnObject(0))
                     }
                 }
             }
@@ -23561,18 +24713,49 @@ impl Vm {
             ("startTone", "(I)Z") | ("startTone", "(II)Z") => Ok(Outcome::ReturnInt(1)),
             ("getInt", "(Landroid/content/ContentResolver;Ljava/lang/String;)I")
             | ("getInt", "(Landroid/content/ContentResolver;Ljava/lang/String;I)I") => {
-                // No settings provider yet: declared default (3rd arg or 0).
-                Ok(Outcome::ReturnInt(args.get(2).copied().unwrap_or(0) as i32))
+                let table = Self::settings_table(declaring);
+                let key = args.get(1).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                let def = args.get(2).copied().unwrap_or(0) as i32;
+                let v = self.settings_get(table, &key)
+                    .and_then(|s| s.parse::<i32>().ok())
+                    .unwrap_or(def);
+                Ok(Outcome::ReturnInt(v))
+            }
+            ("getFloat", "(Landroid/content/ContentResolver;Ljava/lang/String;)F")
+            | ("getFloat", "(Landroid/content/ContentResolver;Ljava/lang/String;F)F") => {
+                let table = Self::settings_table(declaring);
+                let key = args.get(1).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                let def = f32::from_bits(args.get(2).copied().unwrap_or(0));
+                let v = self.settings_get(table, &key)
+                    .and_then(|s| s.parse::<f32>().ok())
+                    .unwrap_or(def);
+                Ok(Outcome::ReturnInt(v.to_bits() as i32))
+            }
+            ("getLong", "(Landroid/content/ContentResolver;Ljava/lang/String;)J")
+            | ("getLong", "(Landroid/content/ContentResolver;Ljava/lang/String;J)J") => {
+                let table = Self::settings_table(declaring);
+                let key = args.get(1).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                let def = args.get(2).copied().unwrap_or(0) as u64
+                    | ((args.get(3).copied().unwrap_or(0) as u64) << 32);
+                let v = self.settings_get(table, &key)
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .unwrap_or(def as i64);
+                Ok(Outcome::ReturnWide(v))
             }
             ("getString", "(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;") => {
-                Ok(Outcome::ReturnObject(0))
+                let table = Self::settings_table(declaring);
+                let key = args.get(1).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                match self.settings_get(table, &key) {
+                    Some(v) => Ok(Outcome::ReturnObject(self.alloc_string(&v))),
+                    None => Ok(Outcome::ReturnObject(0)),
+                }
             }
             ("getUriFor", "(Ljava/lang/String;)Landroid/net/Uri;") => {
+                let table = Self::settings_table(declaring);
                 let name = args.first().and_then(|h| self.string_value(*h))
-                    .or_else(|| args.get(1).and_then(|h| self.string_value(*h)))
                     .unwrap_or("").to_string();
                 let uri = self.alloc_object("Landroid/net/Uri;")?;
-                let text = format!("content://settings/secure/{name}");
+                let text = format!("content://settings/{table}/{name}");
                 let h = self.alloc_string(&text);
                 self.set_obj_field(uri, "Landroid/net/Uri;", "mUri", "Ljava/lang/String;", h);
                 Ok(Outcome::ReturnObject(uri))
@@ -23581,8 +24764,19 @@ impl Vm {
             | ("putString", "(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;)Z")
             | ("putFloat", "(Landroid/content/ContentResolver;Ljava/lang/String;F)Z")
             | ("putLong", "(Landroid/content/ContentResolver;Ljava/lang/String;J)Z") => {
-                self.log_framework("Settings.put*: sin proveedor de ajustes todavía (declarado)".into());
-                Ok(Outcome::ReturnInt(0))
+                let table = Self::settings_table(declaring);
+                let key = args.get(1).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                let value = match name {
+                    "putString" => self.string_value(args.get(2).copied().unwrap_or(0)).unwrap_or("").to_string(),
+                    "putFloat" => f32::from_bits(args.get(2).copied().unwrap_or(0)).to_string(),
+                    "putLong" => {
+                        let v = args.get(2).copied().unwrap_or(0) as u64
+                            | ((args.get(3).copied().unwrap_or(0) as u64) << 32);
+                        (v as i64).to_string()
+                    }
+                    _ => (args.get(2).copied().unwrap_or(0) as i32).to_string(),
+                };
+                Ok(Outcome::ReturnInt(i32::from(self.settings_put(table, &key, &value))))
             }
             ("getNumberOfCameras", _) => Ok(Outcome::ReturnInt(0)),
             ("getCameraInfo", _) => {
@@ -24583,6 +25777,81 @@ pub(crate) fn aes_cipher(key: &[u8], iv: Option<&[u8]>, data: &[u8], encrypt: bo
         let pad = *out.last()? as usize;
         if pad == 0 || pad > 16 || pad > out.len() { return None; }
         out.truncate(out.len() - pad);
+    }
+    Some(out)
+}
+
+
+fn digest_for(algo: &str, data: &[u8]) -> Vec<u8> {
+    match algo.to_ascii_uppercase().replace('-', "").as_str() {
+        "SHA1" | "HMACSHA1" => sha1_digest(data).to_vec(),
+        "SHA256" | "HMACSHA256" => sha256_digest(data).to_vec(),
+        _ => md5_digest(data).to_vec(),
+    }
+}
+
+fn hmac_digest(algo: &str, key: &[u8], data: &[u8]) -> Vec<u8> {
+    let block = 64usize;
+    let mut k = if key.len() > block { digest_for(algo, key) } else { key.to_vec() };
+    k.resize(block, 0);
+    let ipad: Vec<u8> = k.iter().map(|b| b ^ 0x36).collect();
+    let opad: Vec<u8> = k.iter().map(|b| b ^ 0x5c).collect();
+    let inner = digest_for(algo, &[ipad.as_slice(), data].concat());
+    digest_for(algo, &[opad.as_slice(), inner.as_slice()].concat())
+}
+
+fn base64_encode(data: &[u8], flags: u32) -> String {
+    // Android flags: URL_SAFE=8, NO_WRAP=2, NO_PADDING=1, NO_CLOSE=16.
+    let table: &[u8] = if flags & 8 != 0 {
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    } else {
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    };
+    let mut out = String::new();
+    for chunk in data.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        out.push(table[(n >> 18) as usize & 63] as char);
+        out.push(table[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 { table[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 2 { table[n as usize & 63] as char } else { '=' });
+        if flags & 2 == 0 && out.len() % 77 == 76 {
+            out.push('\n');
+        }
+    }
+    if flags & 1 != 0 {
+        while out.ends_with('=') { out.pop(); }
+    }
+    if flags & 2 == 0 && !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
+fn base64_decode(data: &[u8]) -> Option<Vec<u8>> {
+    let mut vals: Vec<u8> = Vec::new();
+    for &c in data {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' | b'\n' | b'\r' | b' ' | b'\t' => continue,
+            _ => return None,
+        };
+        vals.push(v);
+    }
+    let mut out = Vec::new();
+    for chunk in vals.chunks(4) {
+        if chunk.len() < 2 { return None; }
+        let n = ((chunk[0] as u32) << 18)
+            | ((chunk[1] as u32) << 12)
+            | ((*chunk.get(2).unwrap_or(&0) as u32) << 6)
+            | (*chunk.get(3).unwrap_or(&0) as u32);
+        out.push((n >> 16) as u8);
+        if chunk.len() > 2 { out.push((n >> 8) as u8); }
+        if chunk.len() > 3 { out.push(n as u8); }
     }
     Some(out)
 }

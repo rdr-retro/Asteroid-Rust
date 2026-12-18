@@ -796,3 +796,192 @@ fn system_services_accessibility_backup_policy_dropbox_download_nfc() {
         assert!(log.contains(needle), "falta «{needle}» en el log:\n{log}");
     }
 }
+
+#[test]
+fn api_checked_preference_settings_parcel_keyevent() {
+    let mut vm = Vm::empty();
+    let dir = std::env::temp_dir().join(format!("a2-api-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    vm.set_data_dir(dir.clone());
+
+    // CompoundButton checked state is real (was shadowed no-op).
+    let cb = new_instance(&mut vm, "Landroid/widget/CheckBox;");
+    vm.call_instance(cb, "setChecked", "(Z)V", &[cb, 1]).unwrap();
+    match vm.call_instance(cb, "isChecked", "()Z", &[cb]).unwrap() {
+        Outcome::ReturnInt(1) => {}
+        other => panic!("isChecked: {other:?}"),
+    }
+    vm.call_instance(cb, "toggle", "()V", &[cb]).unwrap();
+    match vm.call_instance(cb, "isChecked", "()Z", &[cb]).unwrap() {
+        Outcome::ReturnInt(0) => {}
+        other => panic!("toggle isChecked: {other:?}"),
+    }
+    vm.call_instance(cb, "setEnabled", "(Z)V", &[cb, 0]).unwrap();
+    match vm.call_instance(cb, "isEnabled", "()Z", &[cb]).unwrap() {
+        Outcome::ReturnInt(0) => {}
+        other => panic!("isEnabled: {other:?}"),
+    }
+
+    // Preference persist/getPersisted + summary round-trip.
+    let pref = new_instance(&mut vm, "Landroid/preference/CheckBoxPreference;");
+    let key = vm.alloc_string("wifi_on");
+    vm.call_instance(pref, "setKey", "(Ljava/lang/String;)V", &[pref, key]).unwrap();
+    match vm.call_instance(pref, "persistBoolean", "(Z)Z", &[pref, 1]).unwrap() {
+        Outcome::ReturnInt(1) => {}
+        other => panic!("persistBoolean: {other:?}"),
+    }
+    match vm.call_instance(pref, "getPersistedBoolean", "(Z)Z", &[pref, 0]).unwrap() {
+        Outcome::ReturnInt(1) => {}
+        other => panic!("getPersistedBoolean: {other:?}"),
+    }
+    let summary = vm.alloc_string("resumen");
+    vm.call_instance(pref, "setSummary", "(Ljava/lang/CharSequence;)V", &[pref, summary]).unwrap();
+    match vm.call_instance(pref, "getSummary", "()Ljava/lang/CharSequence;", &[pref]).unwrap() {
+        Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some("resumen")),
+        other => panic!("getSummary: {other:?}"),
+    }
+
+    // Settings.System put/get round-trip + provider query.
+    let resolver = new_instance(&mut vm, "Landroid/content/ContentResolver;");
+    let skey = vm.alloc_string("screen_brightness");
+    match vm.call_static_sig(
+        "Landroid/provider/Settings$System;",
+        "putInt",
+        "(Landroid/content/ContentResolver;Ljava/lang/String;I)Z",
+        &[resolver, skey, 200],
+    ).unwrap() {
+        Outcome::ReturnInt(1) => {}
+        other => panic!("Settings.putInt: {other:?}"),
+    }
+    match vm.call_static_sig(
+        "Landroid/provider/Settings$System;",
+        "getInt",
+        "(Landroid/content/ContentResolver;Ljava/lang/String;I)I",
+        &[resolver, skey, 0],
+    ).unwrap() {
+        Outcome::ReturnInt(200) => {}
+        other => panic!("Settings.getInt: {other:?}"),
+    }
+    // Secure table is separate: same key absent there.
+    match vm.call_static_sig(
+        "Landroid/provider/Settings$Secure;",
+        "getInt",
+        "(Landroid/content/ContentResolver;Ljava/lang/String;I)I",
+        &[resolver, skey, 7],
+    ).unwrap() {
+        Outcome::ReturnInt(7) => {}
+        other => panic!("Settings.Secure.getInt default: {other:?}"),
+    }
+    match vm.call_static_sig(
+        "Landroid/provider/Settings$System;",
+        "getUriFor",
+        "(Ljava/lang/String;)Landroid/net/Uri;",
+        &[skey],
+    ).unwrap() {
+        Outcome::ReturnObject(h) => {
+            match vm.call_instance(h, "toString", "()Ljava/lang/String;", &[h]).unwrap() {
+                Outcome::ReturnObject(s) => assert_eq!(
+                    vm.string_value(s),
+                    Some("content://settings/system/screen_brightness")
+                ),
+                other => panic!("Uri.toString: {other:?}"),
+            }
+        }
+        other => panic!("getUriFor: {other:?}"),
+    }
+
+    // Parcel obtain/write/read round-trip.
+    let parcel = match vm.call_static_sig(
+        "Landroid/os/Parcel;", "obtain", "()Landroid/os/Parcel;", &[],
+    ).unwrap() {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("Parcel.obtain: {other:?}"),
+    };
+    vm.call_instance(parcel, "writeInt", "(I)V", &[parcel, 12345]).unwrap();
+    vm.call_instance(parcel, "setDataPosition", "(I)V", &[parcel, 0]).unwrap();
+    match vm.call_instance(parcel, "readInt", "()I", &[parcel]).unwrap() {
+        Outcome::ReturnInt(12345) => {}
+        other => panic!("Parcel.readInt: {other:?}"),
+    }
+
+    // KeyEvent action/keycode.
+    let ev = vm.alloc_object("Landroid/view/KeyEvent;").unwrap();
+    vm.call_instance(ev, "<init>", "(II)V", &[ev, 0, 66]).unwrap();
+    match vm.call_instance(ev, "getKeyCode", "()I", &[ev]).unwrap() {
+        Outcome::ReturnInt(66) => {}
+        other => panic!("getKeyCode: {other:?}"),
+    }
+
+    // Unknown system service -> null (Android contract).
+    let act = new_instance(&mut vm, "Landroid/app/Activity;");
+    let svc = vm.alloc_string("servicio-inventado");
+    match vm.call_instance(act, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", &[act, svc]).unwrap() {
+        Outcome::ReturnObject(0) => {}
+        other => panic!("getSystemService unknown: {other:?}"),
+    }
+
+    // Typeface.createFromFile with real bytes; missing asset errors.
+    let font = dir.join("fuente.ttf");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(&font, b"fake-font-bytes").unwrap();
+    let path = vm.alloc_string(&font.to_string_lossy());
+    match vm.call_static_sig(
+        "Landroid/graphics/Typeface;", "createFromFile",
+        "(Ljava/lang/String;)Landroid/graphics/Typeface;", &[path],
+    ).unwrap() {
+        Outcome::ReturnObject(h) => assert_ne!(h, 0),
+        other => panic!("createFromFile: {other:?}"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn api_message_digest_and_base64() {
+    let mut vm = Vm::empty();
+    // MessageDigest.getInstance("SHA-256").digest("abc") known vector.
+    let algo = vm.alloc_string("SHA-256");
+    let md = match vm.call_static_sig(
+        "Ljava/security/MessageDigest;", "getInstance",
+        "(Ljava/lang/String;)Ljava/security/MessageDigest;", &[algo],
+    ).unwrap() {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("getInstance: {other:?}"),
+    };
+    let abc = vm.alloc_array("[B", 3).unwrap();
+    for (i, b) in b"abc".iter().enumerate() {
+        vm.array_set_at(abc, i, *b as u64).unwrap();
+    }
+    let out = match vm.call_instance(md, "digest", "([B)[B", &[md, abc]).unwrap() {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("digest: {other:?}"),
+    };
+    let hex: String = (0..vm.array_len(out).unwrap())
+        .map(|i| format!("{:02x}", vm.array_get_at(out, i).unwrap() as u8))
+        .collect();
+    assert_eq!(hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+
+    // Base64 NO_WRAP encode/decode round-trip.
+    let data = vm.alloc_array("[B", 5).unwrap();
+    for (i, b) in b"hola!".iter().enumerate() {
+        vm.array_set_at(data, i, *b as u64).unwrap();
+    }
+    let enc = match vm.call_static_sig(
+        "Landroid/util/Base64;", "encodeToString",
+        "([BI)Ljava/lang/String;", &[data, 2],
+    ).unwrap() {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("encodeToString: {other:?}"),
+    };
+    assert_eq!(vm.string_value(enc), Some("aG9sYSE="));
+    let dec = match vm.call_static_sig(
+        "Landroid/util/Base64;", "decode",
+        "(Ljava/lang/String;I)[B", &[enc, 2],
+    ).unwrap() {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("decode: {other:?}"),
+    };
+    let bytes: Vec<u8> = (0..vm.array_len(dec).unwrap())
+        .map(|i| vm.array_get_at(dec, i).unwrap() as u8)
+        .collect();
+    assert_eq!(bytes, b"hola!");
+}

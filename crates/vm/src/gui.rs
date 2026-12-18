@@ -906,6 +906,10 @@ pub trait ResourceProvider: Send {
     fn asset(&self, _name: &str) -> Option<Vec<u8>> {
         None
     }
+    /// Raw bytes of a res/raw (or any file) resource by id.
+    fn raw_resource(&self, _res_id: u32) -> Option<Vec<u8>> {
+        None
+    }
     /// Names directly under `assets/<dir>` (empty for root).
     fn asset_list(&self, _dir: &str) -> Vec<String> {
         Vec::new()

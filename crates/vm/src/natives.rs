@@ -270,6 +270,10 @@ impl Vm {
                 "(Ljava/lang/String;Ljava/lang/String;)V",
                 NativeFn::SystemPropertiesFn,
             ),
+            ("Landroid/os/Parcel;", "obtain", "()Landroid/os/Parcel;", NativeFn::ParcelFn),
+            ("Landroid/os/Parcel;", "recycle", "()V", NativeFn::ParcelFn),
+            ("Landroid/os/Parcel;", "writeByte", "(B)V", NativeFn::ParcelFn),
+            ("Landroid/os/Parcel;", "readByte", "()B", NativeFn::ParcelFn),
             ("Landroid/os/Parcel;", "dataSize", "()I", NativeFn::ParcelFn),
             ("Landroid/os/Parcel;", "dataAvail", "()I", NativeFn::ParcelFn),
             ("Landroid/os/Parcel;", "dataPosition", "()I", NativeFn::ParcelFn),
@@ -2844,16 +2848,35 @@ impl Vm {
             ),
         ];
         for (class, name, sig, kind) in overlays {
-            if let Some(info) = self.classes.get_mut(*class) {
-                for m in info
-                    .methods
-                    .iter_mut()
-                    .filter(|m| &m.name == name && &m.signature == sig)
-                {
-                    if matches!(m.kind, MethodKind::Abstract) {
-                        m.kind = MethodKind::Native(*kind);
-                    }
+            // Create the class/method when absent: Parcel, EventLog
+            // and friends are framework classes no app DEX defines,
+            // so overlay-only-if-present left them unregistered and
+            // every reference died with UnknownClass/NoSuchMethod.
+            let info = self.classes.entry(class.to_string()).or_insert_with(|| ClassInfo {
+                descriptor: class.to_string(),
+                superclass: Some("Ljava/lang/Object;".to_string()),
+                static_fields: Vec::new(),
+                instance_fields: Vec::new(),
+                methods: Vec::new(),
+            });
+            let mut found = false;
+            for m in info
+                .methods
+                .iter_mut()
+                .filter(|m| &m.name == name && &m.signature == sig)
+            {
+                found = true;
+                if matches!(m.kind, MethodKind::Abstract) {
+                    m.kind = MethodKind::Native(*kind);
                 }
+            }
+            if !found {
+                info.methods.push(MethodInfo {
+                    name: name.to_string(),
+                    access_flags: 0x0001,
+                    signature: sig.to_string(),
+                    kind: MethodKind::Native(*kind),
+                });
             }
         }
     }
@@ -3828,7 +3851,7 @@ impl Vm {
                 let write = self
                     .find_method(&out_class, "write", "([CII)V")
                     .ok_or_else(|| VmError::NoSuchMethod("target has no write".into()))?;
-                self.exec_method(&write, "([CII)V", &[out, arr, 0, buf.len() as u32], pc)?;
+                self.exec_method("", &write, "([CII)V", &[out, arr, 0, buf.len() as u32], pc)?;
                 Ok(Outcome::ReturnVoid)
             }
             _ => Err(VmError::NoSuchMethod(format!("CharArrayWriter.{name}"))),
@@ -4146,7 +4169,7 @@ impl Vm {
                 if inner != 0 {
                     if let Some(cls) = self.object_class(inner).map(|s| s.to_string()) {
                         if let Some(close) = self.find_method(&cls, "close", "()V") {
-                            let _ = self.exec_method(&close, "()V", &[inner], pc);
+                            let _ = self.exec_method("", &close, "()V", &[inner], pc);
                         }
                     }
                 }
@@ -4460,7 +4483,7 @@ impl Vm {
                 if inner != 0 {
                     if let Some(cls) = self.object_class(inner).map(|s| s.to_string()) {
                         if let Some(close) = self.find_method(&cls, "close", "()V") {
-                            let _ = self.exec_method(&close, "()V", &[inner], pc);
+                            let _ = self.exec_method("", &close, "()V", &[inner], pc);
                         }
                     }
                 }
@@ -7994,7 +8017,7 @@ impl Vm {
         Ok(Some(text))
     }
 
-    fn alloc_byte_array(&mut self, bytes: &[u8]) -> u32 {
+    pub(crate) fn alloc_byte_array(&mut self, bytes: &[u8]) -> u32 {
         let h = self.alloc_array("[B", bytes.len()).unwrap_or(0);
         if h != 0 {
             for (i, b) in bytes.iter().enumerate() {
@@ -8026,6 +8049,11 @@ impl Vm {
     ) -> Result<Outcome, VmError> {
         // Statics first: their first argument is not the parcel.
         match name {
+            "obtain" => {
+                let h = self.alloc_object("Landroid/os/Parcel;")?;
+                self.parcel_store(h, Vec::new(), 0, 0, 0, false, false, pc)?;
+                return Ok(Outcome::ReturnObject(h));
+            }
             "openFileDescriptor" => {
                 let h = self.alloc_object("Ljava/io/FileDescriptor;")?;
                 self.field_write_word("Ljava/io/FileDescriptor;", "descriptor", "I", h, 0xFFFF_FFFF, pc)?;
@@ -8192,6 +8220,15 @@ impl Vm {
                 self.parcel_put_u32(h, args.get(1).copied().unwrap_or(0), pc)?;
                 Ok(Outcome::ReturnVoid)
             }
+            "recycle" => {
+                self.parcel_store(h, Vec::new(), 0, 0, 0, false, false, pc)?;
+                Ok(Outcome::ReturnVoid)
+            }
+            "writeByte" => {
+                self.parcel_put_u32(h, args.get(1).copied().unwrap_or(0) & 0xff, pc)?;
+                Ok(Outcome::ReturnVoid)
+            }
+            "readByte" => Ok(Outcome::ReturnInt((self.parcel_get_u32(h, pc)? & 0xff) as i32)),
             "writeLong" => {
                 self.parcel_put(h, &wide_arg(args, 1).to_le_bytes(), pc)?;
                 Ok(Outcome::ReturnVoid)
@@ -9743,6 +9780,23 @@ impl Vm {
                 Ok(Outcome::ReturnVoid)
             }
             "getId" => Ok(Outcome::ReturnWide(receiver as i64)),
+            "getStackTrace" => {
+                // Real frames of the cooperative interpreter.
+                let arr = self.capture_stack_trace_array();
+                Ok(Outcome::ReturnObject(arr))
+            }
+            "getState" => {
+                let alive = self.thread_registry.get(receiver).map(|t| t.alive).unwrap_or(false);
+                let h = self.alloc_object("Ljava/lang/Thread$State;").unwrap_or(0);
+                let n = self.alloc_string(if alive { "RUNNABLE" } else { "NEW" });
+                if let Some(obj) = self.heap.get_mut(h.wrapping_sub(1) as usize) {
+                    obj.fields.insert(("Ljava/lang/Enum;".into(), "name".into(), "Ljava/lang/String;".into()), n);
+                }
+                Ok(Outcome::ReturnObject(h))
+            }
+            "getThreadGroup" => Ok(Outcome::ReturnObject(self.alloc_object("Ljava/lang/ThreadGroup;").unwrap_or(0))),
+            "getContextClassLoader" | "getUncaughtExceptionHandler" => Ok(Outcome::ReturnObject(0)),
+            "setContextClassLoader" | "setUncaughtExceptionHandler" | "checkAccess" => Ok(Outcome::ReturnVoid),
             "setPriority" | "setDaemon" => Ok(Outcome::ReturnVoid),
             "getPriority" => Ok(Outcome::ReturnInt(5)),
             "isDaemon" => Ok(Outcome::ReturnInt(0)),
@@ -11143,7 +11197,7 @@ impl Vm {
                             .cloned()
                     })
                     .ok_or_else(|| VmError::Instantiation(desc.clone()))?;
-                self.exec_method(&method, "()V", &[obj], pc)?;
+                self.exec_method("", &method, "()V", &[obj], pc)?;
                 Ok(Outcome::ReturnObject(obj))
             }
             "desiredAssertionStatus" => Ok(Outcome::ReturnInt(0)),
@@ -14876,7 +14930,7 @@ impl Vm {
             None => return handle as i32,
         };
         match self.find_method(&cls, "hashCode", "()I") {
-            Some(m) => match self.exec_method(&m, "()I", &[handle], pc) {
+            Some(m) => match self.exec_method("", &m, "()I", &[handle], pc) {
                 Ok(Outcome::ReturnInt(v)) => v,
                 _ => handle as i32,
             },
@@ -14894,7 +14948,7 @@ impl Vm {
         };
         match self.find_method(&cls, "equals", "(Ljava/lang/Object;)Z") {
             Some(m) => matches!(
-                self.exec_method(&m, "(Ljava/lang/Object;)Z", &[a, b], pc),
+                self.exec_method("", &m, "(Ljava/lang/Object;)Z", &[a, b], pc),
                 Ok(Outcome::ReturnInt(1))
             ),
             None => a == b,
@@ -18516,7 +18570,7 @@ impl Vm {
             .find_method(&inner_class, "write", "([BII)V")
             .ok_or_else(|| VmError::NoSuchMethod("inner stream has no write".into()))?;
         let len = bytes.len() as u32;
-        self.exec_method(&write, "([BII)V", &[inner, arr, 0, len], pc)?;
+        self.exec_method("", &write, "([BII)V", &[inner, arr, 0, len], pc)?;
         Ok(())
     }
 
@@ -18547,7 +18601,7 @@ impl Vm {
         if inner != 0 {
             if let Some(cls) = self.object_class(inner).map(|s| s.to_string()) {
                 if let Some(close) = self.find_method(&cls, "close", "()V") {
-                    let _ = self.exec_method(&close, "()V", &[inner], pc);
+                    let _ = self.exec_method("", &close, "()V", &[inner], pc);
                 }
             }
         }
@@ -19678,7 +19732,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
                     "null".to_string()
                 } else if let Some(cls) = self.object_class(h).map(|s| s.to_string()) {
                     if let Some(m) = self.find_method(&cls, "toString", "()Ljava/lang/String;") {
-                        return self.exec_method(&m, "()Ljava/lang/String;", &[h], pc);
+                        return self.exec_method("", &m, "()Ljava/lang/String;", &[h], pc);
                     }
                     self.object_repr(h)
                 } else {
@@ -22719,7 +22773,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
             .find_method(&inner_class, "write", "([BII)V")
             .ok_or_else(|| VmError::NoSuchMethod("inner stream has no write".into()))?;
         let len = bytes.len() as u32;
-        self.exec_method(&write, "([BII)V", &[inner, arr, 0, len], pc)?;
+        self.exec_method("", &write, "([BII)V", &[inner, arr, 0, len], pc)?;
         Ok(())
     }
 
@@ -22752,7 +22806,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         if inner != 0 {
             if let Some(cls) = self.object_class(inner).map(|s| s.to_string()) {
                 if let Some(close) = self.find_method(&cls, "close", "()V") {
-                    let _ = self.exec_method(&close, "()V", &[inner], pc);
+                    let _ = self.exec_method("", &close, "()V", &[inner], pc);
                 }
             }
         }
@@ -23100,7 +23154,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
             .find_method(&inner_class, "write", "([BII)V")
             .ok_or_else(|| VmError::NoSuchMethod("inner stream has no write".into()))?;
         let len = bytes.len() as u32;
-        self.exec_method(&write, "([BII)V", &[inner, arr, 0, len], pc)?;
+        self.exec_method("", &write, "([BII)V", &[inner, arr, 0, len], pc)?;
         Ok(())
     }
 
@@ -23127,7 +23181,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         if inner != 0 {
             if let Some(cls) = self.object_class(inner).map(|s| s.to_string()) {
                 if let Some(close) = self.find_method(&cls, "close", "()V") {
-                    let _ = self.exec_method(&close, "()V", &[inner], pc);
+                    let _ = self.exec_method("", &close, "()V", &[inner], pc);
                 }
             }
         }

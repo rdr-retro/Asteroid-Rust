@@ -372,6 +372,12 @@ impl ResourceProvider for ApkResources {
         self.entry_bytes(&format!("assets/{name}"))
     }
 
+    fn raw_resource(&self, res_id: u32) -> Option<Vec<u8>> {
+        let value = self.resolve_value(res_id)?;
+        let path = value.string?;
+        self.entry_bytes(&path)
+    }
+
     fn resolve_activity(&self, action: &str, mime_type: &str) -> Option<String> {
         self.manifest
             .activities

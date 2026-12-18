@@ -268,7 +268,7 @@ pub fn spawn_thread(
         // Execute the method
         let method = vm.find_method(&class_type, &name, &sig);
         if let Some(method) = method {
-            return vm.exec_method(&method, &sig, &args, 0);
+            return vm.exec_method("", &method, &sig, &args, 0);
         }
         Err(VmError::NoSuchMethod("thread target method not found".into()))
     })
