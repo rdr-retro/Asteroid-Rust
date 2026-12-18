@@ -17,6 +17,7 @@ use std::ffi::CString;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -96,6 +97,9 @@ fn write_persistent(line: &str) -> bool {
 }
 
 fn flush_early_log() {
+    if !LOG_PATHS.iter().any(|p| persistent_log_ready(p)) {
+        return;
+    }
     let lines = {
         let mut guard = EARLY_LOG.lock().unwrap();
         guard.take()
@@ -117,7 +121,7 @@ fn flush_early_log() {
 fn log(msg: &str) {
     let line = format!("[android2rust-init] {msg}\n");
     let _ = std::io::stdout().write_all(line.as_bytes());
-    if let Ok(mut f) = OpenOptions::new().write(true).open("/dev/kmsg") {
+    if let Ok(mut f) = OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open("/dev/kmsg") {
         let _ = f.write_all(line.as_bytes());
     }
     if !write_persistent(&line) {
@@ -135,6 +139,7 @@ fn log(msg: &str) {
 /// pantalla sigue negra, en TWRP se ve hasta qué etapa llegó el
 /// init aunque el log completo no se pueda abrir bien.
 fn marker(stage: &str) {
+    flush_early_log();
     log(&format!("ETAPA {stage}"));
     for (mount, path) in [
         ("/cache", "/cache/android2rust/stage.txt"),
@@ -392,28 +397,96 @@ fn mount(source: &str, target: &str, fstype: &str) -> bool {
     }
 }
 
+
+/// mount con timeout real: se hace en un hijo fork y si el
+/// syscall se atasca (cache/SD que no responde) se mata al hijo
+/// y el init sigue vivo pintando y vibrando. En v8 un mount
+/// colgado en early_mounts dejaba el logo Samsung para siempre,
+/// sin stage.txt ni log, porque el marcador iba al final.
+fn mount_bounded(source: &str, target: &str, fstype: &str, secs: u64) -> bool {
+    if is_mounted(target) {
+        return true;
+    }
+    let _ = std::fs::create_dir_all(target);
+    let pid = unsafe { libc::fork() };
+    if pid == 0 {
+        let rc = unsafe {
+            libc::mount(cstr(source).as_ptr(), cstr(target).as_ptr(), cstr(fstype).as_ptr(), 0, std::ptr::null())
+        };
+        unsafe { libc::_exit(if rc == 0 { 0 } else { 1 }) };
+    }
+    if pid < 0 {
+        log(&format!("fork para mount {source} en {target} falló; intento directo"));
+        return mount(source, target, fstype);
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(secs);
+    loop {
+        let mut status = 0;
+        let r = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+        if r == pid {
+            let ok = libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0;
+            if !ok {
+                log(&format!("mount {source} ({fstype}) en {target} falló"));
+            }
+            return ok;
+        }
+        if std::time::Instant::now() >= deadline {
+            log(&format!("mount {source} ({fstype}) en {target}: TIMEOUT {secs}s, sigo sin colgarme"));
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+                let mut st = 0;
+                libc::waitpid(pid, &mut st, 0);
+            }
+            return is_mounted(target);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Nodo de bloque desde sysfs: devtmpfs puede no poblar /dev
+/// (o tapar los nodos del ramdisk stock al montarse encima), así
+/// que el nodo se crea con major:minor de /sys/class/block/*/dev.
+fn ensure_block_node(name: &str) -> String {
+    let path = format!("/dev/{name}");
+    if !Path::new(&path).exists() {
+        if let Ok(dev) = std::fs::read_to_string(format!("/sys/class/block/{name}/dev")) {
+            if let Some((maj, min)) = dev.trim().split_once(':') {
+                if let (Ok(maj), Ok(min)) = (maj.parse::<u64>(), min.parse::<u64>()) {
+                    mknod(&path, libc::S_IFBLK | 0o660, maj, min);
+                    log(&format!("nodo de bloque creado {path} ({maj}:{min}) desde sysfs"));
+                }
+            }
+        }
+    }
+    path
+}
+
 /// ¿Está el sistema instalado bajo este directorio?
 fn system_at(dir: &str) -> bool {
     Path::new(dir).join("android2rust/apps/launcher2.apk").exists()
 }
 
-/// Monta `dev` en `target` probando los fstype posibles y devuelve
-/// true si ahí dentro está el sistema. Cache Samsung puede ser
-/// ext4 o f2fs según firmware; la SD externa, vfat o exfat.
-fn try_system_mount(dev: &str, target: &str) -> bool {
-    if system_at(target) {
-        return true;
+/// Monta `dev` en `target` probando fstypes con timeout y DEJA
+/// el montaje puesto aunque ahí no esté el sistema: en v8 se
+/// desmontaba si no había launcher, perdiendo el único sitio
+/// donde escribir stage.txt/log. Devuelve el fstype que montó.
+fn try_mount_keep(dev: &str, target: &str, fstypes: &[&str]) -> Option<String> {
+    if is_mounted(target) {
+        return Some("ya-montado".into());
     }
-    for fstype in ["ext4", "f2fs", "vfat", "exfat"] {
-        if mount(dev, target, fstype) {
-            if system_at(target) {
-                log(&format!("sistema encontrado en {dev} ({fstype}) montado en {target}"));
-                return true;
-            }
-            unsafe { libc::umount(cstr(target).as_ptr()) };
+    for fstype in fstypes {
+        log(&format!("intentando mount {dev} ({fstype}) en {target} (timeout 4s)"));
+        if mount_bounded(dev, target, fstype, 4) {
+            log(&format!("montado {dev} ({fstype}) en {target}"));
+            // En cuanto hay un destino real, volcar log temprano
+            // y marcador: que quede rastro aunque lo siguiente
+            // se atasque.
+            flush_early_log();
+            marker(&format!("almacenamiento-montado-{target}"));
+            return Some(fstype.to_string());
         }
     }
-    false
+    None
 }
 
 fn mknod(path: &str, mode: u32, major: u64, minor: u64) {
@@ -427,13 +500,12 @@ fn mknod(path: &str, mode: u32, major: u64, minor: u64) {
     unsafe { libc::mknod(cstr(path).as_ptr(), mode, dev) };
 }
 
-fn early_mounts() {
+/// Montajes básicos sin almacenamiento: proc/sys/dev y nodos.
+/// Nada aquí puede esperar a cache/SD (eso va después de pintar
+/// colores, en un hilo con timeout global).
+fn basic_mounts() {
     mount("proc", "/proc", "proc");
     mount("sysfs", "/sys", "sysfs");
-    // Diagnóstico temprano: cmdline del kernel y SELinux. Si
-    // SELinux viene enforcing con la política stock, puede negar
-    // abrir fb0/evdev/montar cache a un init sin dominio propio:
-    // se intenta poner permisivo (móvil de trasteo, sin datos).
     if let Ok(cmdline) = std::fs::read_to_string("/proc/cmdline") {
         log(&format!("cmdline: {}", cmdline.trim()));
     }
@@ -442,15 +514,11 @@ fn early_mounts() {
         log(&format!("selinux enforce={}", enforce.trim()));
         if enforce.trim() == "1" {
             write_sysfs("/sys/fs/selinux/enforce", "0");
-            if let Ok(now) = std::fs::read_to_string("/sys/fs/selinux/enforce") {
-                log(&format!("selinux enforce ahora={}", now.trim()));
-            }
         }
     }
     mount("devtmpfs", "/dev", "devtmpfs");
     mount("devpts", "/dev/pts", "devpts");
     mount("tmpfs", "/tmp", "tmpfs");
-    // Nodos por si devtmpfs no los creó (fb major 29, input major 13).
     mknod("/dev/graphics/fb0", libc::S_IFCHR | 0o660, 29, 0);
     mknod("/dev/fb0", libc::S_IFCHR | 0o660, 29, 0);
     for i in 0..16 {
@@ -458,16 +526,17 @@ fn early_mounts() {
     }
     mknod("/dev/console", libc::S_IFCHR | 0o620, 5, 1);
     mknod("/dev/kmsg", libc::S_IFCHR | 0o620, 1, 11);
-    // Sistema instalado por el zip TWRP v3: primero en /cache
-    // (sin cifrar, a diferencia de /data con FBE) y, si cache no
-    // montó en TWRP, en la SD externa (/external_sd/android2rust).
-    // Ojo: acabamos de montar devtmpfs encima de /dev, y los enlaces
-    // /dev/block/by-name/* los crea el init de Android, no el kernel:
-    // no existen aquí. Las particiones se buscan en sysfs.
-    // Esperar a que el kernel enumere bloques (eMMC/SD tardan):
-    // sin espera, cache puede no existir aún y el sistema no se
-    // encuentra. Hasta 10 s, mirando PARTNAME=cache en sysfs.
-    for attempt in 0..50 {
+    mknod("/dev/watchdog", libc::S_IFCHR | 0o620, 10, 130);
+    log("montajes básicos hechos (proc/sys/dev), sin esperar almacenamiento");
+}
+
+/// Busca y monta cache y SD por PARTNAME en sysfs (los enlaces
+/// /dev/block/by-name los crea el init de Android, no existen
+/// aquí), cada mount con timeout, dejando log en cuanto algo
+/// monte. Devuelve la raíz con el sistema, si está.
+fn discover_storage() -> Option<String> {
+    // Espera acotada a que el kernel enumere bloques: 5 s máximo.
+    for attempt in 0..25 {
         let mut seen = false;
         if let Ok(entries) = std::fs::read_dir("/sys/class/block") {
             for e in entries.flatten() {
@@ -483,100 +552,101 @@ fn early_mounts() {
             }
             break;
         }
-        if attempt == 49 {
-            log("partición cache no apareció en sysfs tras 10 s");
+        if attempt == 24 {
+            log("partición cache no apareció en sysfs tras 5 s; sigo con lo que haya");
         }
         std::thread::sleep(Duration::from_millis(200));
     }
-    let mut cache_devs: Vec<String> = vec![
-        "/dev/block/by-name/cache".into(),
-        "/dev/block/bootdevice/by-name/cache".into(),
-    ];
+    let mut cache_devs: Vec<String> = Vec::new();
     let mut sd_devs: Vec<String> = Vec::new();
     if let Ok(entries) = std::fs::read_dir("/sys/class/block") {
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
             let uevent = std::fs::read_to_string(e.path().join("uevent")).unwrap_or_default();
             if uevent.lines().any(|l| l.trim() == "PARTNAME=cache") {
-                cache_devs.push(format!("/dev/{name}"));
+                cache_devs.push(ensure_block_node(&name));
             }
-            // SD externa: particiones mmcblk1p* (la interna es
-            // mmcblk0) o sd* si el lector va por USB/SCSI.
-            if (name.starts_with("mmcblk1p") || (name.starts_with("sd") && name.len() > 3 && name[3..].chars().all(|c| c.is_ascii_digit())))
-                && uevent.contains("DEVTYPE=partition")
+            if (name.starts_with("mmcblk1p")
+                || name == "mmcblk1"
+                || (name.starts_with("sd") && name.len() > 3 && name[3..].chars().all(|c| c.is_ascii_digit())))
+                && (uevent.contains("DEVTYPE=partition") || name == "mmcblk1")
             {
-                sd_devs.push(format!("/dev/{name}"));
+                sd_devs.push(ensure_block_node(&name));
             }
+        }
+    }
+    for cand in ["/dev/block/by-name/cache", "/dev/block/bootdevice/by-name/cache"] {
+        if Path::new(cand).exists() {
+            cache_devs.push(cand.into());
         }
     }
     sd_devs.sort();
+    sd_devs.dedup();
     log(&format!("particiones cache candidatas: {}", cache_devs.join(" ")));
     log(&format!("particiones SD candidatas: {}", sd_devs.join(" ")));
-    let mut found: Option<String> = None; // directorio raíz con android2rust/
-    for dev in &cache_devs {
-        if Path::new(dev).exists() && try_system_mount(dev, "/cache") {
-            found = Some("/cache".into());
-            break;
-        }
-    }
-    if found.is_none() {
-        for dev in &sd_devs {
-            if Path::new(dev).exists() && try_system_mount(dev, "/external_sd") {
-                found = Some("/external_sd".into());
+
+    // Cache primero: es donde el instalador deja el sistema y
+    // el primer sitio donde puede quedar log persistente.
+    let mut cache_mounted = is_mounted("/cache");
+    if !cache_mounted {
+        for dev in &cache_devs {
+            if try_mount_keep(dev, "/cache", &["ext4", "f2fs"]).is_some() {
+                cache_mounted = true;
                 break;
             }
         }
     }
+    if cache_mounted {
+        flush_early_log();
+        marker("cache-montada");
+        if system_at("/cache") {
+            log("sistema encontrado en /cache");
+        }
+    }
+    // SD después, también para log aunque el sistema esté en cache.
+    let mut sd_mounted = is_mounted("/external_sd");
+    if !sd_mounted {
+        for dev in &sd_devs {
+            if try_mount_keep(dev, "/external_sd", &["vfat", "exfat", "ext4", "f2fs"]).is_some() {
+                sd_mounted = true;
+                break;
+            }
+        }
+    }
+    if sd_mounted {
+        flush_early_log();
+        marker("sd-montada");
+    }
+    let found = if system_at("/cache") {
+        Some("/cache".to_string())
+    } else if system_at("/external_sd") {
+        Some("/external_sd".to_string())
+    } else {
+        None
+    };
     match &found {
         Some(root) => {
             let src = format!("{root}/android2rust");
             let _ = std::fs::create_dir_all("/android2rust");
-            let rc = unsafe {
-                libc::mount(cstr(&src).as_ptr(), cstr("/android2rust").as_ptr(),
-                    std::ptr::null(), libc::MS_BIND, std::ptr::null())
-            };
-            if rc != 0 {
-                log(&format!("bind {src} -> /android2rust falló (errno {})", unsafe { *libc::__errno_location() }));
+            if !is_mounted("/android2rust") {
+                let rc = unsafe {
+                    libc::mount(cstr(&src).as_ptr(), cstr("/android2rust").as_ptr(),
+                        std::ptr::null(), libc::MS_BIND, std::ptr::null())
+                };
+                if rc != 0 {
+                    log(&format!("bind {src} -> /android2rust falló (errno {})", unsafe { *libc::__errno_location() }));
+                }
             }
+            marker(&format!("02-sistema-encontrado-en-{root}"));
         }
         None => {
-            log("sistema no encontrado ni en cache ni en SD externa: ¿zip v8 instalado?");
-            // Aunque no haya sistema, montar cache/SD solo para
-            // que el log persistente quede en algún sitio legible
-            // desde TWRP.
-            for dev in &cache_devs {
-                if Path::new(dev).exists() {
-                    for fstype in ["ext4", "f2fs"] {
-                        if mount(dev, "/cache", fstype) {
-                            break;
-                        }
-                    }
-                    break;
-                }
-            }
-            for dev in &sd_devs {
-                if Path::new(dev).exists() {
-                    for fstype in ["vfat", "exfat", "ext4", "f2fs"] {
-                        if mount(dev, "/external_sd", fstype) {
-                            break;
-                        }
-                    }
-                    break;
-                }
-            }
-            log("log persistente en /cache/android2rust/init.log y /external_sd/android2rust-init.log");
+            log("sistema no encontrado ni en cache ni en SD externa");
+            marker("02-sin-sistema");
         }
-    }
-    // Ya hay (o debería haber) cache/SD montados: volcar el log
-    // temprano y dejar marcador. Si ni esto aparece en TWRP, el
-    // init no llegó a montar almacenamiento o ni siquiera corrió.
-    flush_early_log();
-    match &found {
-        Some(root) => marker(&format!("02-sistema-encontrado-en-{root}")),
-        None => marker("02-sin-sistema-cache-sd-solo-para-log"),
     }
     let _ = std::fs::create_dir_all(DATA_DIR);
     let _ = std::fs::create_dir_all("/android2rust/storage");
+    found
 }
 
 // ---- Framebuffer fbdev ----
@@ -686,7 +756,7 @@ impl Framebuffer {
     fn open() -> Result<Framebuffer, String> {
         // Esperar a fb0: el driver MDSS puede tardar en registrarlo.
         let mut last_err = String::new();
-        for attempt in 0..50 {
+        for attempt in 0..25 {
             for path in ["/dev/graphics/fb0", "/dev/fb0"] {
                 match Self::open_path(path) {
                     Ok(fb) => {
@@ -703,7 +773,7 @@ impl Framebuffer {
                 }
             }
             if attempt == 0 {
-                log(&format!("fb0 aún no abre ({last_err}), esperando hasta 10 s"));
+                log(&format!("fb0 aún no abre ({last_err}), esperando hasta 5 s"));
             }
             std::thread::sleep(Duration::from_millis(200));
         }
@@ -969,7 +1039,7 @@ impl Touch {
         let (mut max_x, mut max_y) = (719, 1559);
         for i in 0..16 {
             let path = format!("/dev/input/event{i}");
-            if let Ok(f) = OpenOptions::new().read(true).open(&path) {
+            if let Ok(f) = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(&path) {
                 let fd = f.as_raw_fd();
                 let mut info = InputAbsinfo::default();
                 let has_mt = unsafe { libc::ioctl(fd, eviocgabs(ABS_MT_POSITION_X) as _, &mut info) } == 0 && info.maximum > 0;
@@ -1212,31 +1282,44 @@ fn reap_zombies() {
 fn console_banner() {
     for path in ["/dev/tty0", "/dev/console"] {
         if let Ok(mut f) = OpenOptions::new().write(true).open(path) {
-            let _ = f.write_all(b"\nandroid2-rust init v8 Galaxy M11\n");
+            let _ = f.write_all(b"\nandroid2-rust init v9 Galaxy M11\n");
             log(&format!("banner escrito en {path}"));
         }
     }
 }
 
 fn run() {
-    log("android2-rust init v8 para Galaxy M11 SM-M115F (PID 1 vivo)");
-    early_mounts();
-    marker("01-init-vivo-almacenamiento-montado");
+    log("android2-rust init v9 para Galaxy M11 SM-M115F (PID 1 vivo)");
+    basic_mounts();
     set_led(true);
-    vibrate_pattern(1);
     console_banner();
-    diagnostics();
+    // Watchdog alimentado por hilo independiente: aunque una
+    // etapa se atasque, el SoC no reinicia en bucle.
     let mut watchdog = open_watchdog();
+    if let Some(mut wd) = watchdog.take() {
+        std::thread::spawn(move || loop {
+            let _ = wd.write_all(b"\0");
+            std::thread::sleep(Duration::from_secs(2));
+        });
+    }
+    // Pantalla ANTES que almacenamiento: en v8 el init vibró 3
+    // veces y se quedó en el logo sin stage.txt ni log, atascado
+    // en early_mounts (mount sin timeout) antes de abrir fb0.
+    // Ahora: fb0 temprano, vibración 1 y colores; el
+    // almacenamiento se busca en un hilo con timeout global
+    // mientras se repinta el patrón y se alimenta el watchdog.
     wake_display();
     let mut fb = match Framebuffer::open() {
         Ok(fb) => fb,
         Err(e) => {
-            marker("ERROR-sin-framebuffer");
             log(&format!("ERROR framebuffer: {e}"));
-            diagnostics();
             vibrate(900);
+            // Sin pantalla, al menos buscar almacenamiento para
+            // dejar log persistente, reintentando sin colgarse.
             loop {
-                pet_watchdog(&mut watchdog);
+                let _ = discover_storage();
+                marker("ERROR-sin-framebuffer");
+                diagnostics();
                 wake_display();
                 set_led(true);
                 reap_zombies();
@@ -1246,37 +1329,88 @@ fn run() {
             }
         }
     };
-    marker("03-framebuffer-abierto");
+    marker("01-framebuffer-abierto");
     wake_display();
-    vibrate_pattern(2);
-    // Patrón de prueba antes de cargar apps: separa fallo de
-    // display (ni colores) de fallo de arranque (colores sí).
-    // v7: 6 s, cuadrantes y luego colores sólidos por segundo,
-    // commit repetido y backlight reencendido cada segundo, por
-    // si el panel command-mode necesita refresco continuo.
-    marker("04-patron-colores");
+    vibrate_pattern(1);
+    marker("02-patron-colores");
     fb.test_pattern();
-    for (i, color) in [
-        0xffff_0000u32, 0xff00_ff00, 0xff00_00ff,
-        0xffff_ffff, 0xffff_ff00, 0xff00_ffff,
-    ]
-    .iter()
-    .enumerate()
-    {
-        pet_watchdog(&mut watchdog);
+
+    // Almacenamiento en hilo: timeout global de 30 s por
+    // intento; si vence, se pinta error y se reintenta. Nunca
+    // logo Samsung eterno sin pista.
+    let mut attempt = 0u32;
+    let found_root = loop {
+        attempt += 1;
+        let (tx, rx) = std::sync::mpsc::channel::<Option<String>>();
+        std::thread::spawn(move || {
+            let _ = tx.send(discover_storage());
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let mut tick = 0u32;
+        let result = loop {
+            match rx.recv_timeout(Duration::from_millis(500)) {
+                Ok(found) => break Some(found),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    tick += 1;
+                    wake_display();
+                    if tick % 2 == 0 {
+                        fb.test_pattern();
+                    } else {
+                        fb.solid(0xff00_ffff);
+                    }
+                    reap_zombies();
+                    if std::time::Instant::now() >= deadline {
+                        break None;
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break Some(None),
+            }
+        };
+        match result {
+            Some(Some(root)) => break root,
+            Some(None) => {
+                log(&format!("intento {attempt}: sistema no encontrado; pinto error y reintento en 10 s"));
+                marker("ERROR-sin-sistema-reintentando");
+                vibrate(900);
+                let px = error_framebuffer(
+                    "Sistema no encontrado en cache ni SD. Log en external_sd/android2rust-init.log. Reintentando...",
+                );
+                for _ in 0..10 {
+                    fb.blit(&px);
+                    wake_display();
+                    reap_zombies();
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+            }
+            None => {
+                log(&format!("intento {attempt}: almacenamiento no respondió en 30 s; pinto error y reintento"));
+                marker("ERROR-almacenamiento-timeout-reintentando");
+                vibrate(900);
+                let px = error_framebuffer(
+                    "Cache/SD no responden (timeout). Log en external_sd/android2rust-init.log. Reintentando...",
+                );
+                for _ in 0..10 {
+                    fb.blit(&px);
+                    wake_display();
+                    reap_zombies();
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+            }
+        }
+    };
+    log(&format!("sistema listo desde {found_root}"));
+    marker("03-sistema-encontrado");
+    vibrate_pattern(2);
+    diagnostics();
+    // Colores sólidos breves tras encontrar sistema, antes de
+    // cargar apps: separa fallo de display de fallo de apps.
+    for color in [0xffff_0000u32, 0xff00_ff00, 0xff00_00ff] {
         wake_display();
-        if i == 0 {
-            fb.test_pattern();
-        } else {
-            fb.solid(*color);
-        }
-        for _ in 0..5 {
-            std::thread::sleep(Duration::from_millis(200));
-            fb.commit();
-        }
-        log(&format!("patrón segundo {} presentado", i + 1));
+        fb.solid(color);
+        std::thread::sleep(Duration::from_millis(700));
+        fb.commit();
     }
-    marker("05-patron-hecho-cargando-launcher");
+    marker("04-cargando-launcher");
     let mut touch = Touch::open();
     let mut vm = match boot() {
         Ok(vm) => vm,
@@ -1288,7 +1422,6 @@ fn run() {
             let px = error_framebuffer(&e);
             loop {
                 fb.blit(&px);
-                pet_watchdog(&mut watchdog);
                 wake_display();
                 reap_zombies();
                 std::thread::sleep(Duration::from_secs(1));
@@ -1369,10 +1502,11 @@ fn run() {
 /// lo primero es montar proc/sys/dev y vibrar 3 veces: si vibra,
 /// el init corre y el fallo está después.
 fn first_signal() {
+    unsafe { libc::fcntl(1, libc::F_SETFL, libc::O_NONBLOCK) };
     mount("proc", "/proc", "proc");
     mount("sysfs", "/sys", "sysfs");
     mount("devtmpfs", "/dev", "devtmpfs");
-    log("android2-rust init v8: PRIMERA SEÑAL, PID 1 vivo, vibrando 3 veces");
+    log("android2-rust init v9: PRIMERA SEÑAL, PID 1 vivo, vibrando 3 veces");
     set_led(true);
     vibrate_pattern(3);
 }

@@ -139,13 +139,13 @@ comunidad para M115F, verificando hash y origen.
    - TWRP: Install > Install Image >
      `vbmeta-disabled-signed-m115f.img` > partición **vbmeta**, solo
      si TWRP la expone en la lista. Si no aparece, vía Odin.
-3. En TWRP: Install > `galaxy-m11-android2rust-twrp-v8.zip`
-   (el v8, no el v1-v7). **Sin wipe cache**: el sistema vive en
+3. En TWRP: Install > `galaxy-m11-android2rust-twrp-v9.zip`
+   (el v9, no el v1-v8). **Sin wipe cache**: el sistema vive en
    /cache o en la SD externa, un wipe cache se lo cargaría.
 4. Reiniciar y pulsar Power en el aviso de bootloader.
    Esperado: vibra 3 veces nada más arrancar (primera señal del
-   init v8), luego 1, 2 (framebuffer abierto), 6 s de colores,
-   3 (Launcher) y escritorio
+   init), luego 1 (pantalla abierta y colores), 2 (sistema
+   encontrado), 3 (Launcher) y escritorio
    Froyo con barra blanca, tacto funcionando.
 5. Si se salta el vbmeta: el bootloader rechaza el boot
    parcheado y no arranca el sistema (error de verificación /
@@ -348,3 +348,50 @@ init sha256
 `da80d4babeae22ce69e13ede0b628dfd13d29b61bf277e4cc5263391d7cd4b4a`,
 bootpatch sha256
 `982cf306f0ffb2f241d1f4faaacb9002e43b8a0d324656a43e0933efcce33deb`.
+
+## El v8 vibró pero se quedó en el logo, y v9 (2026-12-18)
+
+Raúl flasheó el v8: al arrancar vibró 3 veces seguidas en el
+logo Samsung y ahí se quedó, sin stage.txt ni init.log (solo
+diag e install log del instalador). Es decir: el parche
+`skip_initramfs` funcionó y el init corre por primera vez en
+el M11, pero se atasca después de la primera señal y antes de
+escribir nada persistente. Causa probable: en v8 todo el
+almacenamiento se montaba en `early_mounts()` antes de abrir
+pantalla, y el marcador/log solo se escribían al final; un
+`mount` colgado (cache/SD sin responder), la espera a bloques
+o el desmontaje de cache si no había sistema dejaban el logo
+eterno sin pista. Agravantes: log temprano que se perdía si
+aún no había destino montado, nodos de bloque fiados a
+devtmpfs (que al montarse tapa los del ramdisk stock) y
+watchdog sin alimentar si el hilo principal se atascaba.
+
+El v9 reordena el arranque para que ninguna etapa pueda
+colgarse sin dejar rastro:
+
+- Pantalla antes que almacenamiento: montajes básicos
+  proc/sys/dev, fb0 temprano (espera máxima 5 s), vibración 1
+  y patrón de colores. Si ni colores se ven, es display.
+- Almacenamiento en hilo con timeout global de 30 s por
+  intento mientras se repinta el patrón; si vence o no hay
+  sistema, página de error en pantalla, vibración larga y
+  reintento cada 10 s. Nunca logo eterno.
+- Cada `mount` de cache/SD va en un hijo fork con timeout de
+  4 s: si el syscall se atasca se mata al hijo y el init
+  sigue vivo.
+- Cache y SD quedan montadas para log aunque ahí no esté el
+  sistema (v8 desmontaba), y stage.txt/log temprano se
+  vuelcan en cuanto algo monta, no al final.
+- Nodos de bloque creados desde sysfs (major:minor de
+  `/sys/class/block/*/dev`) si devtmpfs no los pobló;
+  particiones por PARTNAME, SD mmcblk1p*/mmcblk1/sd*.
+- Watchdog alimentado por hilo independiente, stdout y kmsg
+  no bloqueantes, evdev abierto con O_NONBLOCK.
+- Vibraciones: 3 init vivo, 1 pantalla+colores, 2 sistema
+  encontrado, 3 Launcher, larga error/reintento.
+
+Probado en seco: init aarch64 musl estático compilado
+(sha256 `62f41ddf797cd7874d414868d27f2a61e87b0ecb3008ecb59abfb24f3c4c9706`),
+instalador con sintaxis verificada, zip v9 integridad OK
+(sha256 `e35b40a491f35b3d92b74440ebb018433456a4b5aa1f6927af38c4a27dec680d`).
+Sin probar en hardware.
