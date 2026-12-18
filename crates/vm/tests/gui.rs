@@ -184,6 +184,23 @@ fn framework_strings_resolve() {
 }
 
 #[test]
+fn home_shows_froyo_default_wallpaper() {
+    use android2_vm::gui::render_system;
+    let mut root = node("Landroid/widget/FrameLayout;");
+    root.layout_width = MATCH_PARENT;
+    root.layout_height = MATCH_PARENT;
+    // HOME: no title, status bar on -> original Froyo wallpaper
+    // (blue lake) behind the workspace, not black.
+    let fb = render_system(&mut root, 320, 480, "", None, true, &[], false);
+    let px = fb.pixels[400 * 320 + 160];
+    let (r, _g, b) = ((px >> 16) & 0xff, (px >> 8) & 0xff, px & 0xff);
+    assert!(b > 0x60 && b > r + 0x30, "fondo no es el wallpaper Froyo: {px:08x}");
+    // A titled app keeps the dark window background.
+    let fb = render_system(&mut root, 320, 480, "Music", None, true, &[], false);
+    assert_eq!(fb.pixels[400 * 320 + 160], 0xff00_0000);
+}
+
+#[test]
 fn classic_white_status_bar_and_shade() {
     use android2_vm::gui::{render_system, shade_hit, NotificationItem, ShadeHit};
     let mut root = search_screen();

@@ -471,6 +471,12 @@ impl ViewNode {
     }
     pub fn resolved_background(&self) -> (Option<u32>, Option<&GuiImage>) {
         for (states, color, image) in &self.background_states {
+            // Without pressed/focused/selected, only the plain
+            // default item applies; state_window_focused alone
+            // must not paint the focused background on every cell.
+            if !self.pressed && !self.focused && !self.selected && !states.is_empty() {
+                continue;
+            }
             if self.state_matches(states) {
                 return (*color, image.as_ref());
             }
@@ -1672,7 +1678,7 @@ fn draw_node(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i32)) 
     if (node.pressed || node.selected) && has_state_bg && resolved_bg.is_none() && resolved_bg_img.is_none() {
         fb.fill_rect(x, y, w, h, 0x66ff_8800);
     }
-    if name != "ImageView" && name != "ImageButton" && name != "BubbleTextView" {
+    if name != "ImageView" && name != "ImageButton" && name != "BubbleTextView" && name != "TextView" {
         if let Some(img) = &node.src_image {
             draw_image(fb, clip, img, x, y, w, h, false);
         }
@@ -1691,8 +1697,10 @@ fn draw_node(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i32)) 
             }
             if let Some(img) = &node.src_image {
                 // Compound drawable on top (home-screen icon + label).
-                let icon_h = (h - 22).max(24).min(64);
-                draw_image(fb, inner_clip, img, x, y + 2, w, icon_h, false);
+                // Android 2 mdpi launcher icon is 48x48dp; hdpi
+                // artwork must not fill the whole cell.
+                let icon = 48.min(w).min((h - 26).max(24));
+                draw_image(fb, inner_clip, img, x + (w - icon) / 2, y + 4, icon, icon, false);
             }
             if name == "CheckBox" || name == "RadioButton" || name == "ToggleButton" {
                 let bx = x + 6; let by = y + (h - 18) / 2;
@@ -1732,7 +1740,9 @@ fn draw_node(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i32)) 
             let total_h = lines.len() as i32 * line_height(node.text_size_sp);
             let mut ty = y + node.padding[1];
             if node.src_image.is_some() {
-                ty = y + h - total_h - 2;
+                // Label sits right under the icon, like the
+                // original BubbleTextView, not at the cell bottom.
+                ty = y + 4 + 48.min(w).min((h - 26).max(24)) + 2;
             } else if node.gravity & 0x70 == 0x50 {
                 ty = y + h - node.padding[3] - total_h;
             } else if node.gravity & 0x70 == 0x10 || (name != "TextView" && name != "CheckBox" && name != "RadioButton") {
@@ -1747,6 +1757,11 @@ fn draw_node(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i32)) 
                     tx = x + compound_left_w + ((avail_w - tw) / 2).max(0);
                 } else if node.gravity & 0x07 == 0x05 {
                     tx = x + w - node.padding[2] - compound_right_w - tw;
+                }
+                if name == "BubbleTextView" {
+                    // Launcher labels have a dark shadow over the
+                    // wallpaper in the original.
+                    draw_text(fb, inner_clip, tx + 1, ty + 1, line, node.text_size_sp, node.bold, 0xaa00_0000);
                 }
                 draw_text(fb, inner_clip, tx, ty, line, node.text_size_sp, node.bold, color);
                 ty += line_height(node.text_size_sp);
@@ -2242,6 +2257,19 @@ pub fn render_system_with_state(
             true,
             COLOR_TEXT,
         );
+    }
+    // HOME apps (no title) show the system wallpaper behind the
+    // workspace (windowShowWallpaper), like Froyo: original
+    // default_wallpaper from framework-res Android 2.2, centre
+    // crop of the 640x480 image. See assets/wallpaper/NOTICE.
+    if title.is_empty() && status_bar {
+        if let Ok(img) = crate::png::decode_png(include_bytes!("../assets/wallpaper/default_wallpaper.png")) {
+            let wp = GuiImage { width: img.width, height: img.height, pixels: img.pixels, nine_patch: false };
+            let scale = (width as f32 / wp.width as f32).max(height as f32 / wp.height as f32);
+            let dw = (wp.width as f32 * scale) as i32;
+            let dh = (wp.height as f32 * scale) as i32;
+            wp.blit(&mut fb, (0, 0, width as i32, height as i32), (width as i32 - dw) / 2, (height as i32 - dh) / 2, dw, dh);
+        }
     }
     layout(root, 0, top, width as i32, height as i32 - top);
     draw_node(&mut fb, root, (0, top, width as i32, height as i32 - top));

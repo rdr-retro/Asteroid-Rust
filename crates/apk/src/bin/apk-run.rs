@@ -473,7 +473,7 @@ fn main() {
         if let Some(root) = vm.content_view() {
             fn dump(node: &android2_vm::gui::ViewNode, depth: usize) {
                 println!(
-                    "{}- {} id=0x{:08x} bounds={:?} vis={} lw={} lh={} w={} margin={:?} vert={} grav=0x{:x} lgrav=0x{:x} text={:?}",
+                    "{}- {} id=0x{:08x} bounds={:?} vis={} lw={} lh={} w={} margin={:?} vert={} grav=0x{:x} lgrav=0x{:x} bg={:?} bgimg={} text={:?}",
                     "  ".repeat(depth),
                     node.simple_name(),
                     node.id,
@@ -486,6 +486,8 @@ fn main() {
                     node.orientation_vertical,
                     node.gravity,
                     node.layout_gravity,
+                    node.background.map(|c| format!("{c:08x}")),
+                    node.background_image.is_some(),
                     node.text
                 );
                 for child in &node.children {

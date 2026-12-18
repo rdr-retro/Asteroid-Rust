@@ -844,3 +844,44 @@ Hecho:
 - Falta para perfecto: tema framework/fondos ventana claros,
   ES lista archivos, motor WebView, preview cámara, preferencias
   iconos/divisores, nine-patch padding, widgets Froyo finos.
+
+## 2026-12-18 — Launcher original Android 2.2 Froyo
+
+- Raúl: el Launcher se veía raro, que sea el original de
+  Android 2.2. Sustituido Launcher2 2.3.7 (API 10) por el
+  Launcher2 2.2 (API 8) original: paquete oficial Google
+  `android-2.2_r03-linux.zip` (sha256
+  7c9ea1bd7cb225504bd085d7c93ae27d52bd88d29b621d28108f82fef68177c0),
+  build FRF91 sdk-eng 2.2, `images/system.img` YAFFS2 (sha256
+  d1a1c1b6be31b2980c75c6e748c10074613ce68b8f7efa411f92c8a02e05f443)
+  extraída con lector YAFFS2 propio; `app/Launcher2.apk`
+  5.604.964 bytes, sha256
+  8d1ae3ac3f80195495138fe1bd7fe55d2d79fb59bce44f211cdf5939d4322339,
+  paquete com.android.launcher versión 2.2 (8), con classes.dex
+  dentro (build eng, sin odex: no hizo falta desodexar).
+  Apache 2.0 (AOSP). Instalado como Launcher del sistema
+  (assets/launcher2.apk y corpus local); favoritos SQLite y
+  apertura entre paquetes conservados (clic en Music abre
+  MusicBrowserActivity, verificado).
+- Se ve como Froyo: fondo por defecto original
+  (default_wallpaper.jpg de framework-res 2.2, convertido a PNG
+  en crates/vm/assets/wallpaper con NOTICE) detrás del HOME
+  (windowShowWallpaper), hotseat blanco teléfono/handle/
+  navegador de 2.2, puntos de página, iconos 48px mdpi con
+  etiqueta y sombra, all-apps 2D de la época (AllApps2D, rejilla
+  negra; el 3D pide OpenGL y no se finge).
+- Arreglos genéricos: visibilidad sincronizada desde el objeto
+  Java antes de renderizar (AllApps quedaba visible tapando el
+  escritorio con su fondo negro), icono compound 48px centrado
+  con etiqueta debajo, TextView no dibuja el compound dos
+  veces, selector sin estado no pinta fondo focused en cada
+  celda.
+- Capturas: files/android2-rust-launcher-froyo-escritorio.png y
+  android2-rust-launcher-froyo-allapps.png, verificadas
+  visualmente. Regresión Music/Settings/Calculator ciclo
+  completo. Tests workspace 228/229, 144 ignorados AOSP; único
+  fallo el flaky init en paralelo. Binarios (APK, wallpaper PNG)
+  excluidos del push snapshot por límite del conector.
+- Límites: hotseat sin su fondo nine-patch translúcido, puntos
+  de página solo a la derecha, all-apps 3D no (2D fiel),
+  widgets sin dibujar.

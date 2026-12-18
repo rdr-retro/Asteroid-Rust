@@ -5945,6 +5945,33 @@ impl Vm {
         self.services.dispatching_tree_observers = false;
     }
 
+    /// Sync node visibility from the Java object field: apps call
+    /// setVisibility on view objects whose node may not have been
+    /// reachable when the call happened (Launcher hides AllApps
+    /// during setup), so the object field is the source of truth.
+    pub(crate) fn sync_view_visibility(&mut self) {
+        fn collect(node: &gui::ViewNode, out: &mut Vec<(u32, String)>) {
+            if node.handle != 0 {
+                out.push((node.handle, node.class.clone()));
+            }
+            for c in &node.children {
+                collect(c, out);
+            }
+        }
+        let mut views = Vec::new();
+        if let Some(root) = self.content_view.as_ref() {
+            collect(root, &mut views);
+        }
+        for (handle, class) in views {
+            let vis = self.obj_field(handle, &class, "view:visibility", "I");
+            if vis != 0 {
+                if let Some(node) = self.find_view_node_mut(handle) {
+                    node.visibility = vis as i32 - 1;
+                }
+            }
+        }
+    }
+
     /// Dispatch onDraw(Canvas) to custom views that override it
     /// in their DEX (CalculatorDisplay advances its scroll there,
     /// ES root view paints, ...). Canvas is backed by a real

@@ -1288,6 +1288,7 @@ impl Vm {
         if self.content_view.is_none() {
             return None;
         }
+        self.sync_view_visibility();
         let mut fb = {
             let root = self.content_view.as_mut()?;
             gui::render_system_with_state(
