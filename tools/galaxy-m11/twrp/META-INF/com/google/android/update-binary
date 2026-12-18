@@ -6,8 +6,15 @@
 #    solo probaba una ruta y mount -t ext4), cae a la SD externa
 #    ($BACKUP_DIR/android2rust), que el init también busca.
 # 3) Parchea SOLO el ramdisk del boot: /init pasa a ser
-#    android2rust-init (el original queda como /init.stock en el
-#    ramdisk). Kernel intacto. El ramdisk nuevo es mayor que el
+#    android2rust-init. Kernel intacto. Idempotente (v6): vale
+#    sobre boot stock y sobre boot ya parcheado por v3/v4/v5.
+#    El v5 abortó en el M11 de Raúl con «ramdisk no es cpio.gz»
+#    porque el boot ya era el parcheado v4 y el instalador
+#    exigía extraer el ramdisk existente como si fuera el stock.
+#    Ahora la extracción es opcional (solo para conservar
+#    /init.stock si sale) y el ramdisk se construye desde cero:
+#    nuestro init no usa ningún archivo del ramdisk stock.
+#    El ramdisk nuevo es mayor que el
 #    original (v3 abortó en el M11 de Raúl: 3665217 > 1436454),
 #    así que repack-boot.sh reconstruye la imagen boot v0/v1/v2
 #    completa desplazando second/recovery_dtbo/dtb y verificando
@@ -19,7 +26,7 @@ ZIP=$3
 ui() { echo "ui_print $1" > /proc/self/fd/$OUTFD; echo "ui_print" > /proc/self/fd/$OUTFD; }
 fail() { ui "ERROR: $1"; exit 1; }
 
-ui "android2-rust para Galaxy M11 SM-M115F (v5, SIN wipe)"
+ui "android2-rust para Galaxy M11 SM-M115F (v6, SIN wipe)"
 BOOT=/dev/block/by-name/boot
 [ -e "$BOOT" ] || BOOT=/dev/block/bootdevice/by-name/boot
 [ -e "$BOOT" ] || fail "no encuentro la partición boot"
@@ -86,7 +93,7 @@ fi
 ui "Instalando sistema en $SYSROOT"
 # Apartar el log del intento anterior antes de borrar: es la
 # pista de por qué el v4 dio pantalla negra.
-[ -e "$SYSROOT/init.log" ] && cp "$SYSROOT/init.log" "$BACKUP_DIR/android2rust-init-v4.log" && ui "log anterior guardado en $BACKUP_DIR/android2rust-init-v4.log"
+[ -e "$SYSROOT/init.log" ] && cp "$SYSROOT/init.log" "$BACKUP_DIR/android2rust-init-anterior.log" && ui "log anterior guardado en $BACKUP_DIR/android2rust-init-anterior.log"
 rm -rf "$SYSROOT"
 mkdir -p "$SYSROOT" || fail "no pude crear $SYSROOT"
 cp -r /tmp/a2r/system/* "$SYSROOT"/ || fail "copia del sistema falló"
@@ -112,18 +119,49 @@ RAMDISK_OFF=$(( PAGE + $(align $KERNEL_SIZE) ))
 ui "kernel=$KERNEL_SIZE ramdisk=$RAMDISK_SIZE page=$PAGE off=$RAMDISK_OFF"
 dd if=/tmp/a2r/boot.img of=/tmp/a2r/ramdisk.gz bs=1 skip=$RAMDISK_OFF count=$RAMDISK_SIZE 2>/dev/null
 RD_MAGIC=$(od -An -tx1 -N2 /tmp/a2r/ramdisk.gz | tr -d ' ')
-[ "$RD_MAGIC" = "1f8b" ] || fail "ramdisk no es gzip (magic $RD_MAGIC, puede ser lz4), aborto sin escribir boot. Pásame este dato"
+# Extracción OPCIONAL del ramdisk actual, solo para detectar si
+# ya es nuestro (marcador android2rust-version de v3/v4/v5) y
+# conservar el /init stock si sale. Que falle NO aborta: el v5
+# abortó así sobre el boot ya parcheado v4 («ramdisk no es
+# cpio.gz») y el ramdisk nuevo se construye desde cero, porque
+# android2rust-init no usa ningún archivo del ramdisk stock
+# (ni fstab, ni prop.default, ni init.stock: monta y busca el
+# sistema en cache/SD por su cuenta). Así v6 es idempotente:
+# vale sobre stock, sobre v4/v5 y sobre sí mismo.
+mkdir -p /tmp/a2r/rd-old
+YA_PARCHEADO=""
+INIT_STOCK=""
+if [ "$RD_MAGIC" = "1f8b" ] && \
+   (cd /tmp/a2r/rd-old && gzip -dc /tmp/a2r/ramdisk.gz 2>/dev/null | cpio -idm 2>/dev/null); then
+  if [ -e /tmp/a2r/rd-old/android2rust-version ]; then
+    YA_PARCHEADO=$(cat /tmp/a2r/rd-old/android2rust-version 2>/dev/null)
+    ui "boot ya parcheado por android2-rust ($YA_PARCHEADO): ramdisk desde cero"
+    # Si aquel ramdisk conservó el init stock, se arrastra.
+    [ -e /tmp/a2r/rd-old/init.stock ] && INIT_STOCK=/tmp/a2r/rd-old/init.stock
+  elif [ -e /tmp/a2r/rd-old/init ]; then
+    ui "boot stock: conservo su /init como /init.stock"
+    INIT_STOCK=/tmp/a2r/rd-old/init
+  fi
+else
+  ui "ramdisk actual no extraíble (magic $RD_MAGIC): no importa, ramdisk desde cero"
+fi
 mkdir -p /tmp/a2r/rd && cd /tmp/a2r/rd
-gzip -dc /tmp/a2r/ramdisk.gz | cpio -idm 2>/dev/null || fail "ramdisk no es cpio.gz, aborto sin escribir boot"
-[ -e init ] || fail "ramdisk sin /init, aborto sin escribir boot"
-cp init init.stock 2>/dev/null
-# rm antes de cp: si /init era symlink, cp seguiría el enlace y
-# sobrescribiría el destino dejando el symlink (init no correría).
-rm -f init
-cp "$SYSROOT/android2rust-init" init
+cp "$SYSROOT/android2rust-init" init || fail "no pude copiar el init al ramdisk, boot NO tocado"
 chmod 755 init
-echo v5 > android2rust-version
-find . | cpio -o -H newc 2>/dev/null | gzip -9 > /tmp/a2r/ramdisk-new.gz
+echo v6 > android2rust-version
+if [ -n "$INIT_STOCK" ]; then
+  cp "$INIT_STOCK" init.stock 2>/dev/null && chmod 755 init.stock 2>/dev/null
+fi
+# Lista explícita de archivos, sin find: nada de nodos de
+# dispositivo ni symlinks del ramdisk viejo que hagan fallar
+# cpio al crear o al extraer en el siguiente flasheo.
+{ echo ./init; echo ./android2rust-version; [ -e init.stock ] && echo ./init.stock; } \
+  | cpio -o -H newc 2>/dev/null | gzip -9 > /tmp/a2r/ramdisk-new.gz
+# Verificar el ramdisk generado antes de tocar el boot: tiene
+# que descomprimir y listar ./init.
+if ! gzip -dc /tmp/a2r/ramdisk-new.gz 2>/dev/null | cpio -t 2>/dev/null | grep -q 'init$'; then
+  fail "ramdisk nuevo no verifica (gzip/cpio), boot NO tocado"
+fi
 NEW_SIZE=$(stat -c %s /tmp/a2r/ramdisk-new.gz)
 ui "ramdisk nuevo=$NEW_SIZE original=$RAMDISK_SIZE"
 # Reconstruir la imagen completa con el ramdisk mayor (v4):
@@ -148,7 +186,7 @@ if cmp -n "$NEW_BOOT_SIZE" /tmp/a2r/boot-new.img /tmp/a2r/boot-check.img; then
 else
   fail "el boot leído no coincide con el generado: restaura $BACKUP"
 fi
-ui "Hecho v5. Reinicia: 3 s de colores de prueba y luego Froyo."
+ui "Hecho v6. Reinicia: 3 s de colores de prueba y luego Froyo."
 ui "Log en /cache/android2rust/init.log y $BACKUP_DIR/android2rust-init.log"
 ui "Si no arranca: TWRP > Install Image > $BACKUP en boot."
 exit 0

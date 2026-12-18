@@ -139,8 +139,8 @@ comunidad para M115F, verificando hash y origen.
    - TWRP: Install > Install Image >
      `vbmeta-disabled-signed-m115f.img` > partición **vbmeta**, solo
      si TWRP la expone en la lista. Si no aparece, vía Odin.
-3. En TWRP: Install > `galaxy-m11-android2rust-twrp-v5.zip`
-   (el v5, no el v1-v4). **Sin wipe**: el sistema vive en
+3. En TWRP: Install > `galaxy-m11-android2rust-twrp-v6.zip`
+   (el v6, no el v1-v5). **Sin wipe**: el sistema vive en
    /cache o en la SD externa, un wipe se lo cargaría.
 4. Reiniciar. Esperado: vibración corta, 3 s de patrón de
    colores (rojo/verde/azul/blanco, borde amarillo) y luego
@@ -188,6 +188,32 @@ init sha256
 `2cbdc440ce3da9891a63e2001e9f84d203294b8bb2d9f2bb813288c7b66e85dc`.
 Sin probar en hardware: el patrón y el log separan fallo de
 display de fallo de arranque en el siguiente intento.
+
+## El v5 no se pudo instalar sobre el v4 y v6 (2026-12-18)
+
+Raúl flasheó el v5 y el instalador abortó sin escribir el boot:
+«ramdisk no es cpio.gz» (ramdisk=3665230, el tamaño del ramdisk
+ya parcheado por v4, no el stock de 1436454). Causa: el
+instalador exigía extraer el ramdisk existente como si fuera el
+stock gzip para conservar sus archivos, y esa extracción falló
+sobre el boot ya parcheado. El teléfono quedó intacto, con el
+boot v4 y el sistema v5 ya copiado en `/cache/android2rust`.
+
+El v6 hace el instalador idempotente: la extracción del ramdisk
+actual es opcional y solo sirve para detectar el marcador
+`android2rust-version` de v3/v4/v5 y conservar `/init.stock` si
+sale; si falla, no aborta. El ramdisk nuevo se construye desde
+cero con lista explícita (`./init`, `./android2rust-version` y
+`./init.stock` si se rescató), porque `android2rust-init` no usa
+ningún archivo del ramdisk stock. Se verifica que el ramdisk
+generado descomprime y lista `init` antes de tocar el boot, y se
+mantienen copia previa verificada, repack completo y verificación
+leyendo de vuelta. Vale sobre boot stock, sobre v4/v5 y sobre sí
+mismo. Probado en seco con imágenes boot v2 sintéticas de ramdisk
+stock, ya parcheado y corrupto: en los tres casos ramdisk v6 +
+repack verificados, kernel/dtbo/dtb/trailer intactos. Mismo init
+que v5. Zip v6 sha256
+`6e6bf0c7ab9afb0ba6a19ac205e23e374785280776baffdddf024028e4966d8f`.
 
 ## Riesgos y qué falta
 
