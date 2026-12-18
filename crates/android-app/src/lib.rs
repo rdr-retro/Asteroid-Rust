@@ -143,6 +143,11 @@ struct Shared {
     started: bool,
     data_path: Option<String>,
     error: Option<String>,
+    // JNI bridge (AEmulator Plus mode): touches/keys from the Java
+    // SurfaceView, and the unpacked system package directory.
+    touches: Vec<(i32, f32, f32)>,
+    keys: Vec<i32>,
+    system_dir: Option<String>,
 }
 
 static SHARED: Mutex<Shared> = Mutex::new(Shared {
@@ -152,6 +157,9 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
     started: false,
     data_path: None,
     error: None,
+    touches: Vec::new(),
+    keys: Vec::new(),
+    system_dir: None,
 });
 
 /// Record a fatal boot/runtime error: logcat, a log file in the app's
@@ -263,7 +271,15 @@ fn register(vm: &mut Vm, apk: &Apk) {
 }
 
 fn boot() -> Result<Vm, String> {
-    let apk = Apk::open(LAUNCHER_APK).map_err(|e| format!("abriendo Launcher2: {e}"))?;
+    // AEmulator mode: system package unpacked by the Java activity
+    // (embedded in the APK assets, hash-verified). Fall back to the
+    // APKs embedded in this library.
+    let system_dir = SHARED.lock().unwrap().system_dir.clone();
+    let launcher_bytes: Vec<u8> = system_dir
+        .as_ref()
+        .and_then(|d| std::fs::read(format!("{d}/apps/launcher2.apk")).ok())
+        .unwrap_or_else(|| LAUNCHER_APK.to_vec());
+    let apk = Apk::open(&launcher_bytes).map_err(|e| format!("abriendo Launcher2: {e}"))?;
     let activity = apk
         .manifest
         .entry_activity()
@@ -289,7 +305,27 @@ fn boot() -> Result<Vm, String> {
         launcher_activity,
         home_activity,
     });
-    for (name, bytes) in [("Music", MUSIC_APK), ("notPipe", NOTPIPE_APK)] {
+    let mut corpus: Vec<(String, Vec<u8>)> = Vec::new();
+    if let Some(dir) = &system_dir {
+        if let Ok(entries) = std::fs::read_dir(format!("{dir}/apps")) {
+            let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+            paths.sort();
+            for path in paths {
+                if path.extension().map(|e| e == "apk").unwrap_or(false)
+                    && path.file_name().map(|n| n != "launcher2.apk").unwrap_or(false)
+                {
+                    if let Ok(bytes) = std::fs::read(&path) {
+                        corpus.push((path.file_name().unwrap().to_string_lossy().into_owned(), bytes));
+                    }
+                }
+            }
+        }
+    }
+    if corpus.is_empty() {
+        corpus.push(("Music".into(), MUSIC_APK.to_vec()));
+        corpus.push(("notPipe".into(), NOTPIPE_APK.to_vec()));
+    }
+    for (name, bytes) in &corpus {
         match Apk::open(bytes) {
             Ok(other) => {
                 log(&format!("instalado en el sistema: {} ({name})", other.manifest.package));
@@ -479,6 +515,42 @@ fn run_system() {
                 unsafe { AInputQueue_finishEvent(q as *mut AInputQueue, event, handled) };
             }
         }
+        // JNI touches/keys (AEmulator SurfaceView).
+        let (touches, keys) = {
+            let mut s = SHARED.lock().unwrap();
+            (std::mem::take(&mut s.touches), std::mem::take(&mut s.keys))
+        };
+        for key in keys {
+            let r = if key == 0 { vm.press_back() } else { vm.press_home() };
+            match r {
+                Ok(what) => log(&what),
+                Err(e) => log(&format!("tecla bloqueada: {e:?}")),
+            }
+            let _ = vm.refresh_adapters();
+        }
+        for (action, x, y) in touches {
+            let (ox, oy, scale) = view_rect;
+            let sx = ((x - ox) / scale) as i32;
+            let sy = ((y - oy) / scale) as i32;
+            match action {
+                0 => press = Some((sx as f32, sy as f32)),
+                1 => {
+                    if let Some((px, py)) = press.take() {
+                        if vm.swipe_vertical(py as i32, sy) {
+                            log("cortina de notificaciones conmutada");
+                        } else {
+                            match vm.click_at(px as i32, py as i32) {
+                                Ok(Some(what)) => log(&format!("click: {what}")),
+                                Ok(None) => {}
+                                Err(e) => log(&format!("click bloqueado: {e:?}")),
+                            }
+                        }
+                        let _ = vm.refresh_adapters();
+                    }
+                }
+                _ => {}
+            }
+        }
         if let Some(w) = window {
             if let Some(fb) = vm.render_gui(WIDTH, HEIGHT) {
                 view_rect = blit(w as *mut ANativeWindow, &fb.pixels);
@@ -538,4 +610,103 @@ fn blit(window: *mut ANativeWindow, pixels: &[u32]) -> (f32, f32, f32) {
     }
     unsafe { ANativeWindow_unlockAndPost(window) };
     (ox as f32, oy as f32, scale)
+}
+
+
+// ---- JNI bridge for the AEmulator Plus Android2RustActivity ----
+// The Java side unpacks the embedded system package (assets, hash
+// verified, download only as an update path), then hands us its
+// SurfaceView surface + touches. Loading is protected in Java with
+// try/catch Throwable, and boot errors render as an error page.
+
+#[cfg_attr(target_os = "android", link(name = "android"))]
+extern "C" {
+    fn ANativeWindow_fromSurface(env: *mut c_void, surface: *mut c_void) -> *mut ANativeWindow;
+}
+
+/// Minimal JNI string access via the JNIEnv vtable
+/// (GetStringUTFChars = 169, ReleaseStringUTFChars = 170).
+unsafe fn jni_string(env: *mut c_void, jstr: *mut c_void) -> Option<String> {
+    if env.is_null() || jstr.is_null() {
+        return None;
+    }
+    let vtable = *(env as *const *const usize);
+    let get: extern "C" fn(*mut c_void, *mut c_void, *mut u8) -> *const c_char =
+        std::mem::transmute(*vtable.add(169));
+    let release: extern "C" fn(*mut c_void, *mut c_void, *const c_char) =
+        std::mem::transmute(*vtable.add(170));
+    let chars = get(env, jstr, std::ptr::null_mut());
+    if chars.is_null() {
+        return None;
+    }
+    let out = std::ffi::CStr::from_ptr(chars).to_str().ok().map(str::to_string);
+    release(env, jstr, chars);
+    out
+}
+
+#[no_mangle]
+pub extern "C" fn Java_app_aemu_ui_Android2RustActivity_nativeStart(
+    env: *mut c_void,
+    _this: *mut c_void,
+    surface: *mut c_void,
+    system_dir: *mut c_void,
+) {
+    let dir = unsafe { jni_string(env, system_dir) };
+    let window = unsafe { ANativeWindow_fromSurface(env, surface) };
+    if window.is_null() {
+        report_error("ANativeWindow_fromSurface devolvió null".into());
+        return;
+    }
+    unsafe { ANativeWindow_setBuffersGeometry(window, 0, 0, 1) };
+    let mut s = SHARED.lock().unwrap();
+    if let Some(old) = s.window.replace(window as usize) {
+        if old != window as usize {
+            unsafe { ANativeWindow_release(old as *mut ANativeWindow) };
+        }
+    }
+    s.destroyed = false;
+    if dir.is_some() {
+        s.system_dir = dir.clone();
+        s.data_path = dir;
+    }
+    if !s.started {
+        s.started = true;
+        drop(s);
+        log("Android2Rust: puente JNI conectado, arrancando sistema");
+        let _ = std::thread::Builder::new()
+            .name("android2-system".into())
+            .stack_size(64 * 1024 * 1024)
+            .spawn(run_system_guarded);
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn Java_app_aemu_ui_Android2RustActivity_nativeTouch(
+    _env: *mut c_void,
+    _this: *mut c_void,
+    action: i32,
+    x: f32,
+    y: f32,
+) {
+    SHARED.lock().unwrap().touches.push((action, x, y));
+}
+
+#[no_mangle]
+pub extern "C" fn Java_app_aemu_ui_Android2RustActivity_nativeKey(
+    _env: *mut c_void,
+    _this: *mut c_void,
+    key: i32,
+) {
+    SHARED.lock().unwrap().keys.push(key);
+}
+
+#[no_mangle]
+pub extern "C" fn Java_app_aemu_ui_Android2RustActivity_nativeStop(
+    _env: *mut c_void,
+    _this: *mut c_void,
+) {
+    let mut s = SHARED.lock().unwrap();
+    if let Some(w) = s.window.take() {
+        unsafe { ANativeWindow_release(w as *mut ANativeWindow) };
+    }
 }

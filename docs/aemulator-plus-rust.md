@@ -91,3 +91,15 @@ licencia; ES File Explorer (propietario) queda fuera del paquete.
   La actividad sí compila con javac contra API 36. Sin APK probado.
 - Falta: release creada con el zip+sha256, puente superficie/tacto
   con la UI de VM, y build en una máquina con red Java normal.
+
+## Sistema embebido y puente superficie/tacto (2026-12-18)
+
+El APK AEPlus modificado ya no depende de la release de GitHub:
+el paquete del sistema va embebido en assets, se verifica su
+SHA-256 al abrir, se descomprime y `Android2RustActivity`
+(SurfaceView) pasa superficie y tacto al motor Rust por JNI
+(`nativeStart/nativeTouch/nativeKey/nativeStop` en
+`crates/android-app`), que arranca el Launcher 2.2 del paquete
+con todas sus apps registradas y pinta 320x480 escalado con
+barra Froyo. APK 139 MB sha256 64e9577b…, firma v2+v3 y
+zipalign verificados, sin prueba en hardware/emulador arm64.
