@@ -8357,6 +8357,9 @@ impl Vm {
         let action = get("mAction");
         let mime = get("mType");
         let categories = get("mCategories");
+        if std::env::var_os("A2_LOG").is_some() {
+            eprintln!("resolve_intent: component={component:?} package={want_package:?} action={action:?} cats={categories:?}");
+        }
         if !component.is_empty() {
             // Package: explicit mPackage, else the installed package
             // whose manifest declares this activity, else current.
@@ -14818,6 +14821,28 @@ impl Vm {
                 Ok(Outcome::ReturnVoid)
             }
             ("<init>", _) => {
+                // This catch-all shadows the specific constructor arms
+                // further down the match, so (String,String) constructors
+                // whose fields matter must be handled here by class.
+                // ComponentName is the critical one: without mPackage/
+                // mClass every Launcher intent lost its component and
+                // resolved implicitly to the first MAIN/LAUNCHER package
+                // alphabetically (Browser) no matter which app was tapped.
+                if sig == "(Ljava/lang/String;Ljava/lang/String;)V" {
+                    let a = args.get(1).copied().unwrap_or(0);
+                    let b = args.get(2).copied().unwrap_or(0);
+                    match self.object_class(recv) {
+                        Some("Landroid/content/ComponentName;") => {
+                            self.set_obj_field(recv, "Landroid/content/ComponentName;", "mPackage", "Ljava/lang/String;", a);
+                            self.set_obj_field(recv, "Landroid/content/ComponentName;", "mClass", "Ljava/lang/String;", b);
+                        }
+                        Some("Landroid/accounts/Account;") => {
+                            self.set_obj_field(recv, "Landroid/accounts/Account;", "name", "Ljava/lang/String;", a);
+                            self.set_obj_field(recv, "Landroid/accounts/Account;", "type", "Ljava/lang/String;", b);
+                        }
+                        _ => {}
+                    }
+                }
                 if sig == "(Landroid/os/Looper;)V" {
                     self.set_obj_field(recv, "Landroid/os/Handler;", "mLooper", "Landroid/os/Looper;", args.get(1).copied().unwrap_or(0));
                 }
