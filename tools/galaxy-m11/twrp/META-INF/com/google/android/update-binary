@@ -7,8 +7,11 @@
 #    ($BACKUP_DIR/android2rust), que el init también busca.
 # 3) Parchea SOLO el ramdisk del boot: /init pasa a ser
 #    android2rust-init (el original queda como /init.stock en el
-#    ramdisk). Kernel intacto. Si el ramdisk nuevo no cabe en el
-#    hueco original, aborta sin escribir el boot.
+#    ramdisk). Kernel intacto. El ramdisk nuevo es mayor que el
+#    original (v3 abortó en el M11 de Raúl: 3665217 > 1436454),
+#    así que repack-boot.sh reconstruye la imagen boot v0/v1/v2
+#    completa desplazando second/recovery_dtbo/dtb y verificando
+#    que cabe en la partición. Si no cabe, aborta sin escribir.
 # Restaurar: flashear la copia con restore-boot.sh o desde TWRP
 # Install > Install Image > boot.
 OUTFD=$2
@@ -16,7 +19,7 @@ ZIP=$3
 ui() { echo "ui_print $1" > /proc/self/fd/$OUTFD; echo "ui_print" > /proc/self/fd/$OUTFD; }
 fail() { ui "ERROR: $1"; exit 1; }
 
-ui "android2-rust para Galaxy M11 SM-M115F (v3, SIN wipe)"
+ui "android2-rust para Galaxy M11 SM-M115F (v4, SIN wipe)"
 BOOT=/dev/block/by-name/boot
 [ -e "$BOOT" ] || BOOT=/dev/block/bootdevice/by-name/boot
 [ -e "$BOOT" ] || fail "no encuentro la partición boot"
@@ -116,18 +119,18 @@ chmod 755 init
 find . | cpio -o -H newc 2>/dev/null | gzip -9 > /tmp/a2r/ramdisk-new.gz
 NEW_SIZE=$(stat -c %s /tmp/a2r/ramdisk-new.gz)
 ui "ramdisk nuevo=$NEW_SIZE original=$RAMDISK_SIZE"
-if [ "$NEW_SIZE" -gt "$RAMDISK_SIZE" ]; then
-  fail "ramdisk nuevo no cabe en el hueco original; boot NO tocado. Sistema quedó en $SYSROOT."
+# Reconstruir la imagen completa con el ramdisk mayor (v4):
+# desplaza second/recovery_dtbo/dtb, actualiza ramdisk_size y
+# recovery_dtbo_offset, verifica que cabe en la partición
+# (BACKUP_SIZE = tamaño de la partición boot leída entera).
+cd /tmp/a2r && unzip -o "$ZIP" 'repack-boot.sh' >/dev/null || fail "zip sin repack-boot.sh, boot NO tocado"
+if ! sh /tmp/a2r/repack-boot.sh /tmp/a2r/boot.img /tmp/a2r/ramdisk-new.gz /tmp/a2r/boot-new.img "$BACKUP_SIZE" > /tmp/a2r/repack.log 2>&1; then
+  while IFS= read -r line; do ui "$line"; done < /tmp/a2r/repack.log
+  fail "repack del boot falló; boot NO tocado. Sistema quedó en $SYSROOT."
 fi
-# Reconstruir: cabecera+kernel originales, ramdisk nuevo rellenado
-# al tamaño original, resto de secciones tal cual.
-dd if=/tmp/a2r/boot.img of=/tmp/a2r/boot-new.img bs=1 count=$RAMDISK_OFF 2>/dev/null
-dd if=/tmp/a2r/ramdisk-new.gz of=/tmp/a2r/boot-new.img bs=1 seek=$RAMDISK_OFF conv=notrunc 2>/dev/null
-dd if=/dev/zero of=/tmp/a2r/boot-new.img bs=1 seek=$((RAMDISK_OFF+NEW_SIZE)) count=$((RAMDISK_SIZE-NEW_SIZE)) conv=notrunc 2>/dev/null
-REST_OFF=$((RAMDISK_OFF + RAMDISK_SIZE))
-dd if=/tmp/a2r/boot.img of=/tmp/a2r/boot-new.img bs=1 skip=$REST_OFF seek=$REST_OFF conv=notrunc 2>/dev/null
-# Actualizar tamaño de ramdisk en cabecera (offset 16) al nuevo.
-printf "$(printf '\\x%02x\\x%02x\\x%02x\\x%02x' $((NEW_SIZE&255)) $(((NEW_SIZE>>8)&255)) $(((NEW_SIZE>>16)&255)) $(((NEW_SIZE>>24)&255)))" | dd of=/tmp/a2r/boot-new.img bs=1 seek=16 conv=notrunc 2>/dev/null
+while IFS= read -r line; do ui "$line"; done < /tmp/a2r/repack.log
+NEW_BOOT_SIZE=$(stat -c %s /tmp/a2r/boot-new.img)
+[ "$NEW_BOOT_SIZE" -le "$BACKUP_SIZE" ] || fail "boot nuevo ($NEW_BOOT_SIZE) mayor que la partición ($BACKUP_SIZE); boot NO tocado"
 ui "Escribiendo boot parcheado"
 dd if=/tmp/a2r/boot-new.img of=$BOOT bs=4096 || fail "escritura boot falló: restaura $BACKUP"
 sync

@@ -55,8 +55,25 @@ Compilar:
    externa mmcblk1p*/sd* (vfat/exfat/ext4/f2fs). Si el sistema
    quedó en la SD, no sacarla: vive en ella.
 3. Parchea solo el ramdisk: `/init` pasa a ser android2rust-init
-   (original como `/init.stock`). Kernel intacto. Si el ramdisk
-   nuevo no cabe en el hueco original, aborta sin escribir el boot.
+   (original como `/init.stock`). Kernel intacto. El v3 falló en
+   el M11 de Raúl (2026-12-18) porque el ramdisk nuevo
+   (3665217 B) no cabía en el hueco original (1436454 B; boot v2,
+   kernel 12662011 B, page 2048) y abortó sin tocar el boot, con
+   el sistema ya instalado en `/cache/android2rust`. El v4
+   reconstruye la imagen boot completa con
+   `tools/galaxy-m11/repack-boot.sh`: desplaza second,
+   recovery_dtbo y dtb (byte a byte), actualiza `ramdisk_size`
+   y `recovery_dtbo_offset`, conserva el trailer
+   SEANDROIDENFORCE, alinea a page y verifica que la imagen
+   cabe en la partición boot (67108864 B en su M11; la imagen
+   pasa de ~14 MB a ~16,4 MB). Si no cabe o la cabecera no
+   encaja, aborta sin escribir. Repack probado en seco con
+   imagen v2 sintética de los tamaños exactos de su M11
+   (second/dtbo/dtb/trailer incluidos): secciones idénticas,
+   offsets y cabecera verificados parseando la salida; también
+   v0 y aborto por exceso de tamaño. Ojo: el parche de cabecera
+   usa printf octal, el `\x` de v3 no lo interpreta dash/busybox
+   de forma fiable.
 
 Requisitos: bootloader desbloqueado (Raúl lo tiene), TWRP
 instalado, vbmeta con verificación desactivada (si no, el boot
@@ -122,8 +139,8 @@ comunidad para M115F, verificando hash y origen.
    - TWRP: Install > Install Image >
      `vbmeta-disabled-signed-m115f.img` > partición **vbmeta**, solo
      si TWRP la expone en la lista. Si no aparece, vía Odin.
-3. En TWRP: Install > `galaxy-m11-android2rust-twrp-v3.zip`
-   (el v3, no el v1 ni el v2). **Sin wipe**: el sistema vive en
+3. En TWRP: Install > `galaxy-m11-android2rust-twrp-v4.zip`
+   (el v4, no el v1, v2 ni v3). **Sin wipe**: el sistema vive en
    /cache o en la SD externa, un wipe se lo cargaría.
 4. Reiniciar. Esperado: log breve y escritorio Froyo con barra
    blanca, tacto funcionando.
