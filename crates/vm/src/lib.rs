@@ -646,6 +646,12 @@ pub struct Vm {
     /// Open SQLite databases behind SQLiteDatabase handles.
     #[cfg(feature = "sqlite")]
     databases: HashMap<u32, DbHandle>,
+    /// Launcher favourites rows when built without the SQLite
+    /// engine (Galaxy M11 init: no C cross toolchain for the
+    /// bundled amalgamation). Same schema/seed as launcher.db,
+    /// persisted as text under the data dir; None = not loaded.
+    #[cfg(not(feature = "sqlite"))]
+    favorites_store: Option<Vec<Vec<CursorCell>>>,
     /// Directory scanned as external media storage (MediaStore).
     media_dir: Option<std::path::PathBuf>,
     /// Data directory for databases/preferences (persistent).
@@ -779,6 +785,8 @@ impl Vm {
             cursors: HashMap::new(),
             #[cfg(feature = "sqlite")]
             databases: HashMap::new(),
+            #[cfg(not(feature = "sqlite"))]
+            favorites_store: None,
             media_dir: None,
             data_dir: None,
             storage_dir: None,

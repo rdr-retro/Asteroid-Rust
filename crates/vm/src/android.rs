@@ -7991,6 +7991,223 @@ impl Vm {
         Ok(db)
     }
 
+    /// Launcher favourites without the SQLite engine (Galaxy M11
+    /// init build): same schema, same default-workspace seed and
+    /// same widget binding as favourites_db(), rows persisted as
+    /// %-escaped text under the data dir. Icon blobs are not
+    /// stored: they are regenerated from the installed package's
+    /// real APK icon on load, exactly like the SQLite repair pass.
+    /// Without this the provider returned an empty cursor with no
+    /// columns, LauncherModel's loader died on
+    /// getColumnIndexOrThrow and neither desktop icons, widgets
+    /// nor the all-apps drawer ever bound on the M11 (v20).
+    #[cfg(not(feature = "sqlite"))]
+    fn favorites_columns() -> Vec<String> {
+        ["_id", "title", "intent", "container", "screen", "cellX", "cellY",
+         "spanX", "spanY", "itemType", "appWidgetId", "isShortcut",
+         "iconType", "iconPackage", "iconResource", "icon", "uri",
+         "displayMode"]
+            .iter().map(|s| s.to_string()).collect()
+    }
+
+    #[cfg(not(feature = "sqlite"))]
+    fn favorites_path(&self) -> std::path::PathBuf {
+        self.data_root().join("launcher-favorites.txt")
+    }
+
+    #[cfg(not(feature = "sqlite"))]
+    fn favorites_save(&mut self) {
+        let Some(rows) = &self.favorites_store else { return };
+        let esc = |s: &str| s.replace('%', "%25").replace('\t', "%09")
+            .replace('\n', "%0A").replace('\r', "%0D");
+        let mut out = String::new();
+        for row in rows {
+            let cells: Vec<String> = row.iter().map(|c| match c {
+                CursorCell::Null => "n".to_string(),
+                CursorCell::Int(v) => format!("i{v}"),
+                CursorCell::Real(v) => format!("r{v}"),
+                CursorCell::Text(s) => format!("t{}", esc(s)),
+                // Regenerated from iconPackage on load.
+                CursorCell::Blob(_) => "n".to_string(),
+            }).collect();
+            out.push_str(&cells.join("\t"));
+            out.push('\n');
+        }
+        let path = self.favorites_path();
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Err(e) = std::fs::write(&path, out) {
+            self.log_framework(format!("favoritos: no se pudo persistir {}: {e}", path.display()));
+        }
+    }
+
+    #[cfg(not(feature = "sqlite"))]
+    fn favorites_load(&mut self) {
+        if self.favorites_store.is_some() {
+            return;
+        }
+        let unesc = |s: &str| s.replace("%09", "\t").replace("%0A", "\n")
+            .replace("%0D", "\r").replace("%25", "%");
+        let ncol = Self::favorites_columns().len();
+        let mut rows: Vec<Vec<CursorCell>> = Vec::new();
+        if let Ok(text) = std::fs::read_to_string(self.favorites_path()) {
+            for line in text.lines() {
+                if line.is_empty() { continue; }
+                let mut row: Vec<CursorCell> = line.split('\t').map(|c| {
+                    if c == "n" { CursorCell::Null }
+                    else if let Some(v) = c.strip_prefix('i') {
+                        v.parse::<i64>().map(CursorCell::Int).unwrap_or(CursorCell::Null)
+                    } else if let Some(v) = c.strip_prefix('r') {
+                        v.parse::<f64>().map(CursorCell::Real).unwrap_or(CursorCell::Null)
+                    } else if let Some(v) = c.strip_prefix('t') {
+                        CursorCell::Text(unesc(v))
+                    } else { CursorCell::Null }
+                }).collect();
+                row.resize(ncol, CursorCell::Null);
+                rows.push(row);
+            }
+        }
+        // Drop rows outside the 4x4 grid (same repair as SQLite).
+        let cell = |row: &[CursorCell], i: usize| match row.get(i) {
+            Some(CursorCell::Int(v)) => *v,
+            _ => 0,
+        };
+        rows.retain(|r| (0..=3).contains(&cell(r, 5)) && (0..=3).contains(&cell(r, 6))
+            && (0..=4).contains(&cell(r, 4)));
+        let pkgs = self.installed_packages.clone();
+        if rows.is_empty() {
+            // Default workspace seed, identical to favourites_db().
+            let mut next_id = 1i64;
+            let mut mk = |vals: Vec<CursorCell>| {
+                let mut row = vec![CursorCell::Null; ncol];
+                row[0] = CursorCell::Int(next_id);
+                next_id += 1;
+                for (i, v) in vals.into_iter().enumerate() {
+                    row[i + 1] = v;
+                }
+                row
+            };
+            let mut cell_idx = 0i64;
+            if let Some((pkg, provider)) = pkgs.iter().find_map(|p| {
+                p.widget_providers.first().map(|w| (p.package.clone(), w.clone()))
+            }) {
+                let span_x = ((provider.min_width + 2 + 73) / 74).clamp(1, 4) as i64;
+                let span_y = ((provider.min_height + 2 + 73) / 74).clamp(1, 4) as i64;
+                rows.push(mk(vec![
+                    CursorCell::Text(provider.label.clone()),
+                    CursorCell::Text(format!("#Intent;component={}/{};end", pkg, provider.class_name)),
+                    CursorCell::Int(-100), CursorCell::Int(2),
+                    CursorCell::Int(0), CursorCell::Int(0),
+                    CursorCell::Int(span_x), CursorCell::Int(span_y),
+                    CursorCell::Int(4), CursorCell::Int(1),
+                    CursorCell::Int(0), CursorCell::Int(0),
+                    CursorCell::Text(pkg.clone()),
+                    CursorCell::Text(format!("{pkg}:drawable/ic_launcher")),
+                ]));
+                cell_idx = span_y * 4;
+                self.log_framework(format!(
+                    "favoritos (sin SQLite): widget {} ({}) sembrado {span_x}x{span_y} en pantalla 2",
+                    provider.label, provider.class_name));
+            }
+            for pkg in pkgs.iter().filter(|p| p.launcher_activity.is_some() && p.home_activity.is_none()) {
+                if cell_idx >= 48 {
+                    continue;
+                }
+                let activity = pkg.launcher_activity.clone().unwrap();
+                rows.push(mk(vec![
+                    CursorCell::Text(pkg.label.clone()),
+                    CursorCell::Text(format!(
+                        "#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;launchFlags=0x10200000;component={}/{};end",
+                        pkg.package, activity)),
+                    CursorCell::Int(-100), CursorCell::Int(2 + cell_idx / 16),
+                    CursorCell::Int(cell_idx % 4), CursorCell::Int((cell_idx % 16) / 4),
+                    CursorCell::Int(1), CursorCell::Int(1),
+                    CursorCell::Int(0), CursorCell::Int(-1),
+                    CursorCell::Int(0), CursorCell::Int(1),
+                    CursorCell::Text(pkg.package.clone()),
+                    CursorCell::Text(format!("{}:drawable/ic_launcher", pkg.package)),
+                ]));
+                cell_idx += 1;
+            }
+            self.log_framework(format!(
+                "favoritos (sin SQLite): workspace por defecto sembrado, {} filas", rows.len()));
+        }
+        // Regenerate icon blobs + re-register widget bindings on
+        // every boot (same reasons as the SQLite path).
+        for row in rows.iter_mut() {
+            let pkg_name = match row.get(13) {
+                Some(CursorCell::Text(s)) => s.clone(),
+                _ => String::new(),
+            };
+            if let Some(img) = pkgs.iter().find(|p| p.package == pkg_name)
+                .and_then(|p| p.icon.clone())
+            {
+                let mut fb = gui::Framebuffer { width: 50, height: 50, pixels: vec![0; 2500] };
+                img.blit(&mut fb, (0, 0, 50, 50), 1, 1, 48, 48);
+                row[15] = CursorCell::Blob(fb.to_png());
+                if cell(row, 9) == 0 {
+                    row[12] = CursorCell::Int(1);
+                }
+            }
+            if cell(row, 9) == 4 && cell(row, 10) >= 0 {
+                if let Some(CursorCell::Text(intent)) = row.get(2).cloned() {
+                    if let Some(comp) = intent.split("component=").nth(1)
+                        .and_then(|s| s.split(';').next())
+                    {
+                        if let Some((pkg, class)) = comp.split_once('/') {
+                            self.app_widgets.insert(
+                                cell(row, 10) as i32,
+                                (pkg.to_string(), class.to_string()));
+                        }
+                    }
+                }
+            }
+        }
+        self.favorites_store = Some(rows);
+        self.favorites_save();
+    }
+
+    /// Selection matcher for favourites update/delete without
+    /// SQLite: `col=?` clauses joined by AND, plus the row id
+    /// appended to the URI. Anything else matches nothing and is
+    /// logged, never silently applied to every row.
+    #[cfg(not(feature = "sqlite"))]
+    fn favorites_matches(row: &[CursorCell], uri: &str, selection: &str, args: &[String]) -> bool {
+        let cols = Self::favorites_columns();
+        if selection.trim().is_empty() {
+            let row_id = uri.split('?').next().unwrap_or("")
+                .rsplit('/').next()
+                .and_then(|t| t.parse::<i64>().ok())
+                .filter(|id| *id >= 0);
+            return match (row_id, row.first()) {
+                (Some(id), Some(CursorCell::Int(v))) => *v == id,
+                _ => false,
+            };
+        }
+        let mut arg = 0usize;
+        for clause in selection.split("AND").flat_map(|s| s.split("and")) {
+            let clause = clause.trim().trim_matches(|c| c == '(' || c == ')');
+            let Some((col, _)) = clause.split_once('=') else { return false };
+            let col = col.trim();
+            let Some(idx) = cols.iter().position(|c| c.eq_ignore_ascii_case(col)) else {
+                return false;
+            };
+            let want = args.get(arg).cloned().unwrap_or_default();
+            arg += 1;
+            let have = match row.get(idx) {
+                Some(CursorCell::Int(v)) => v.to_string(),
+                Some(CursorCell::Text(s)) => s.clone(),
+                Some(CursorCell::Real(v)) => v.to_string(),
+                _ => String::new(),
+            };
+            if have != want {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Real audio metadata: ID3v2 (TIT2/TPE1/TALB/TRCK/TYER) and
     /// ID3v1 for MP3, WAV duration from fmt/data chunks, MP3
     /// duration estimated from the first frame bitrate. Missing
@@ -8228,8 +8445,17 @@ impl Vm {
             }
             #[cfg(not(feature = "sqlite"))]
             {
-                self.log_framework(format!("ContentResolver.query({uri}): sin motor SQLite en esta build, cursor vacío"));
-                return self.make_cursor(vec![], vec![]);
+                self.favorites_load();
+                let mut rows = self.favorites_store.clone().unwrap_or_default();
+                let key = |r: &Vec<CursorCell>, i: usize| match r.get(i) {
+                    Some(CursorCell::Int(v)) => *v,
+                    _ => 0,
+                };
+                rows.sort_by_key(|r| (key(r, 4), key(r, 6), key(r, 5)));
+                self.log_framework(format!(
+                    "ContentResolver.query({uri}): proveedor favoritos Rust (sin SQLite), {} filas",
+                    rows.len()));
+                return self.project_cursor(Self::favorites_columns(), rows, projection);
             }
         }
         if uri.contains("media") && (uri.contains("audio") || uri.contains("external")) {
@@ -24446,6 +24672,43 @@ impl Vm {
                         return Ok(Outcome::ReturnObject(out));
                     }
                 }
+                #[cfg(not(feature = "sqlite"))]
+                if uri_s.contains("favorites") {
+                    self.favorites_load();
+                    let values = args.get(2).copied().unwrap_or(0);
+                    let entries = self.content_values.get(&values).cloned().unwrap_or_default();
+                    let cols = Self::favorites_columns();
+                    if !entries.is_empty()
+                        && entries.iter().all(|(k, _)| cols.iter().any(|c| c == k))
+                    {
+                        let mut row = vec![CursorCell::Null; cols.len()];
+                        row[10] = CursorCell::Int(-1);
+                        for (k, v) in &entries {
+                            let idx = cols.iter().position(|c| c == k).unwrap();
+                            row[idx] = v.clone();
+                        }
+                        let rows = self.favorites_store.as_mut().unwrap();
+                        let rowid = match row[0] {
+                            CursorCell::Int(v) if v > 0 => v,
+                            _ => {
+                                let id = rows.iter().filter_map(|r| match r.first() {
+                                    Some(CursorCell::Int(v)) => Some(*v),
+                                    _ => None,
+                                }).max().unwrap_or(0) + 1;
+                                row[0] = CursorCell::Int(id);
+                                id
+                            }
+                        };
+                        rows.push(row);
+                        self.favorites_save();
+                        self.log_framework(format!(
+                            "ContentResolver.insert({uri_s}): favorito persistido id={rowid} (sin SQLite)"));
+                        let out = self.alloc_object("Landroid/net/Uri;")?;
+                        let us = self.alloc_string(&format!("{uri_s}/{rowid}"));
+                        self.set_obj_field(out, "Landroid/net/Uri;", "mUri", "Ljava/lang/String;", us);
+                        return Ok(Outcome::ReturnObject(out));
+                    }
+                }
                 self.log_framework(format!("ContentResolver.insert({uri_s}): sin proveedor escribible, null"));
                 Ok(Outcome::ReturnObject(0))
             }
@@ -24510,6 +24773,35 @@ impl Vm {
                         return Ok(Outcome::ReturnInt(n as i32));
                     }
                 }
+                #[cfg(not(feature = "sqlite"))]
+                if uri_s.contains("favorites") {
+                    self.favorites_load();
+                    let values = args.get(2).copied().unwrap_or(0);
+                    let entries = self.content_values.get(&values).cloned().unwrap_or_default();
+                    let selection = args.get(3).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                    let sel = self.string_array(args.get(4).copied().unwrap_or(0));
+                    let cols = Self::favorites_columns();
+                    let mut n = 0i32;
+                    if !entries.is_empty()
+                        && entries.iter().all(|(k, _)| cols.iter().any(|c| c == k))
+                    {
+                        for row in self.favorites_store.as_mut().unwrap().iter_mut() {
+                            if Self::favorites_matches(row, &uri_s, &selection, &sel) {
+                                for (k, v) in &entries {
+                                    let idx = cols.iter().position(|c| c == k).unwrap();
+                                    row[idx] = v.clone();
+                                }
+                                n += 1;
+                            }
+                        }
+                        if n > 0 {
+                            self.favorites_save();
+                        }
+                    }
+                    self.log_framework(format!(
+                        "ContentResolver.update({uri_s}): {n} favoritos actualizados (sin SQLite)"));
+                    return Ok(Outcome::ReturnInt(n));
+                }
                 Ok(Outcome::ReturnInt(0))
             }
             ("delete", "(Landroid/net/Uri;Ljava/lang/String;[Ljava/lang/String;)I") => {
@@ -24535,6 +24827,22 @@ impl Vm {
                     let n = self.sql_exec(db, &sql, &binds).unwrap_or(0);
                     self.log_framework(format!("ContentResolver.delete({uri_s}): {n} favoritos borrados"));
                     return Ok(Outcome::ReturnInt(n as i32));
+                }
+                #[cfg(not(feature = "sqlite"))]
+                if uri_s.contains("favorites") {
+                    self.favorites_load();
+                    let selection = args.get(2).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                    let sel = self.string_array(args.get(3).copied().unwrap_or(0));
+                    let rows = self.favorites_store.as_mut().unwrap();
+                    let before = rows.len();
+                    rows.retain(|r| !Self::favorites_matches(r, &uri_s, &selection, &sel));
+                    let n = (before - rows.len()) as i32;
+                    if n > 0 {
+                        self.favorites_save();
+                    }
+                    self.log_framework(format!(
+                        "ContentResolver.delete({uri_s}): {n} favoritos borrados (sin SQLite)"));
+                    return Ok(Outcome::ReturnInt(n));
                 }
                 Ok(Outcome::ReturnInt(0))
             }
