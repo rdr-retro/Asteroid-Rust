@@ -1233,3 +1233,10 @@ para seleccionar la más cercana y llama a setSelection. La opción
 `--swipe x,y,end_x,end_y` reproduce ese gesto de Gallery. En AlarmClock
 se verificaron ambos sentidos con entrada automatizada a 720×1560.
 Sin seguimiento continuo, inercia ni prueba táctil en M11.
+
+## ASTEROID · Tirador del Launcher de Éclair
+
+En la ventana de Ubuntu, SlidingDrawer sigue el arrastre vertical desde
+el punto de agarre. Al soltar se ajusta al extremo más cercano sin
+inercia. Verificado con entrada automatizada y el APK a 720×1560 y
+720×1280. Sin prueba con ratón físico ni en el M11.

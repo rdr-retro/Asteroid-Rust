@@ -617,6 +617,7 @@ pub struct ViewNode {
     pub checked: bool,
     /// GridView columns (0 = auto, we use 2).
     pub num_columns: i32,
+    pub drawer_y: Option<i32>,
     pub gallery_position: i32,
     pub gallery_spacing: i32,
     /// TableLayout stretchColumns (column indexes; -1 = all).
@@ -717,6 +718,14 @@ pub struct ViewNode {
 }
 
 impl ViewNode {
+    pub(crate) fn drawer_limits(&self, handle_height: i32) -> (i32, i32) {
+        let offset = |key| self.raw_attrs.iter().find(|a| a.0 == key)
+            .map_or(0, |a| crate::android::complex_to_dimension(a.1 as u32, density()) as i32);
+        let top = self.bounds.1 + self.padding[1] + offset(0x01010258);
+        let bottom = self.bounds.1 + self.bounds.3 - self.padding[3] - handle_height + offset(0x01010257);
+        (top, bottom.max(top))
+    }
+
     /// Select the child nearest the center after a horizontal drag.
     pub fn gallery_target(&self, x: i32, y: i32, dx: i32) -> Option<(u32, i32)> {
         if self.visibility != 0 || !in_clip(self.bounds, x, y) {
@@ -771,6 +780,7 @@ impl ViewNode {
             selected: false,
             checked: false,
             num_columns: 0,
+            drawer_y: None,
             gallery_position: -1,
             gallery_spacing: 0,
             stretch_columns: Vec::new(),
@@ -3586,18 +3596,17 @@ pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
         let attr = |key| node.raw_attrs.iter().find(|a| a.0 == key).map(|a| a.1).unwrap_or(0);
         let handle_id = attr(0x0101025a);
         let content_id = attr(0x0101025b);
-        let top = crate::android::complex_to_dimension(attr(0x01010258) as u32, density()) as i32;
-        let bottom = crate::android::complex_to_dimension(attr(0x01010257) as u32, density()) as i32;
         let expanded = node.children.iter().any(|c| c.id == content_id && c.visibility == 0);
-        let mut height = 0;
-        if let Some(handle) = node.children.iter_mut().find(|c| c.id == handle_id) {
-            let (cw, ch) = child_size(handle, iw, ih);
-            height = ch;
-            let y = if expanded { top } else { ih - ch + bottom };
-            layout(handle, ix + (iw - cw) / 2, iy + y, cw, ch);
-        }
-        if let Some(content) = node.children.iter_mut().find(|c| c.id == content_id) {
-            layout(content, ix, iy + top + height, iw, (ih - top - height).max(0));
+        if let Some(index) = node.children.iter().position(|c| c.id == handle_id) {
+            let (cw, ch) = child_size(&node.children[index], iw, ih);
+            let (top, bottom) = node.drawer_limits(ch);
+            let y = node.drawer_y.unwrap_or(if expanded { top } else { bottom }).clamp(top, bottom);
+            layout(&mut node.children[index], ix + (iw - cw) / 2, y, cw, ch);
+            if let Some(content) = node.children.iter_mut().find(|c| c.id == content_id) {
+                // Translate the entire grid without resizing rows during the gesture.
+                let origin = if node.drawer_y.is_some() { y } else { top };
+                layout(content, ix, origin + ch, iw, (iy + ih - top - ch).max(0));
+            }
         }
     } else if name == "TabHost" {
         // Tab strip on top (48px Froyo), content below it.

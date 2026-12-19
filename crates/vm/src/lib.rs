@@ -478,7 +478,16 @@ pub(crate) struct MediaPlayerState {
 
 thread_local! { static TRACE_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
+#[derive(Clone, Copy)]
+struct DrawerDrag {
+    owner: u32,
+    grab: i32,
+    top: i32,
+    bottom: i32,
+}
+
 pub struct Vm {
+    drawer_drag: Option<DrawerDrag>,
     dex: Arc<DexFile>,
     /// Every DEX loaded into this VM (index 0 = first app). Classes
     /// from later packages resolve references against their own DEX.
@@ -793,6 +802,7 @@ impl Vm {
             density: 1.0,
             last_frame_fingerprint: None,
             last_frame_size: (0, 0, 0),
+            drawer_drag: None,
             force_render: true,
             last_frame: None,
             last_foreground: String::new(),

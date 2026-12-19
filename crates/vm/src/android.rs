@@ -10069,13 +10069,52 @@ impl Vm {
         node
     }
 
+    /// Capture the original handle and keep the pointer offset until release.
+    pub fn drag_drawer(&mut self, x: i32, y: i32, current_y: i32, release: bool) -> Result<bool, VmError> {
+        let drawer = "Landroid/widget/SlidingDrawer;";
+        if self.drawer_drag.is_none() {
+            if self.shade_open || self.recents_open || self.active_menu.is_some()
+                || self.active_dialog.is_some() || self.search_dialog.is_some() || y.abs_diff(current_y) < 8
+            { return Ok(false); }
+            let Some(hit) = self.content_view.as_ref().and_then(|v| crate::gui::hit_test_full(v, x, y))
+                else { return Ok(false); };
+            let owner = self.obj_field(hit.view, drawer, "owner", drawer);
+            if owner == 0 || self.obj_field(owner, drawer, "locked", "Z") != 0 { return Ok(false); }
+            crate::gui::set_density(self.density);
+            let Some(bounds) = self.find_view_node_mut(hit.view).map(|v| v.bounds) else { return Ok(false); };
+            let Some(node) = self.find_view_node_mut(owner) else { return Ok(false); };
+            let (top, bottom) = node.drawer_limits(bounds.3);
+            let scroll = self.obj_field(owner, drawer, "setOnDrawerScrollListener", "Ljava/lang/Object;");
+            if scroll != 0 { self.call_instance(scroll, "onScrollStarted", "()V", &[scroll])?; }
+            self.drawer_drag = Some(crate::DrawerDrag { owner, grab: y - bounds.1, top, bottom });
+            let content = self.obj_field(owner, drawer, "mContent", "Landroid/view/View;");
+            if let Some(view) = self.find_view_node_mut(content) { view.visibility = 0; }
+        }
+        let Some(drag) = self.drawer_drag else { return Ok(false); };
+        let pos = current_y.saturating_sub(drag.grab).clamp(drag.top, drag.bottom);
+        if release {
+            self.set_drawer_open(drag.owner, pos - drag.top < drag.bottom - pos)?;
+        } else if let Some(node) = self.find_view_node_mut(drag.owner) {
+            if node.drawer_y != Some(pos) {
+                node.drawer_y = Some(pos);
+                self.force_render = true;
+            }
+        }
+        Ok(true)
+    }
+
     pub(crate) fn set_drawer_open(&mut self, recv: u32, open: bool) -> Result<(), VmError> {
         let drawer = "Landroid/widget/SlidingDrawer;";
-        if self.obj_field(recv, drawer, "opened", "Z") == open as u32 { return Ok(()); }
+        let changed = self.obj_field(recv, drawer, "opened", "Z") != open as u32;
+        let tracking = self.drawer_drag.is_some_and(|d| d.owner == recv);
+        if !tracking && !changed { return Ok(()); }
+        if tracking {
+            self.drawer_drag = None;
+            if let Some(node) = self.find_view_node_mut(recv) { node.drawer_y = None; }
+        }
         let content = self.obj_field(recv, drawer, "mContent", "Landroid/view/View;");
-        // The host currently snaps to the final position, without kinetic scrolling.
         let scroll = self.obj_field(recv, drawer, "setOnDrawerScrollListener", "Ljava/lang/Object;");
-        if scroll != 0 { self.call_instance(scroll, "onScrollStarted", "()V", &[scroll])?; }
+        if !tracking && scroll != 0 { self.call_instance(scroll, "onScrollStarted", "()V", &[scroll])?; }
         let view = self.find_view_node_mut(content)
             .ok_or_else(|| VmError::Runtime("SlidingDrawer sin content".into()))?;
         view.visibility = if open { 0 } else { 8 };
@@ -10084,7 +10123,7 @@ impl Vm {
         let (key, method) = if open { ("setOnDrawerOpenListener", "onDrawerOpened") }
             else { ("setOnDrawerCloseListener", "onDrawerClosed") };
         let listener = self.obj_field(recv, drawer, key, "Ljava/lang/Object;");
-        if listener != 0 { self.call_instance(listener, method, "()V", &[listener])?; }
+        if changed && listener != 0 { self.call_instance(listener, method, "()V", &[listener])?; }
         if scroll != 0 { self.call_instance(scroll, "onScrollEnded", "()V", &[scroll])?; }
         Ok(())
     }
@@ -18219,7 +18258,7 @@ impl Vm {
                 match name {
                     "lock" | "unlock" => self.set_obj_field(recv, drawer, "locked", "Z", (name == "lock") as u32),
                     "isOpened" => return Ok(Outcome::ReturnInt(self.obj_field(recv, drawer, "opened", "Z") as i32)),
-                    "isMoving" => return Ok(Outcome::ReturnInt(0)),
+                    "isMoving" => return Ok(Outcome::ReturnInt(self.drawer_drag.is_some_and(|d| d.owner == recv) as i32)),
                     "open" | "close" | "animateClose" | "animateOpen" =>
                         self.set_drawer_open(recv, matches!(name, "open" | "animateOpen"))?,
                     _ => self.set_obj_field(recv, drawer, name, "Ljava/lang/Object;", args[1]),

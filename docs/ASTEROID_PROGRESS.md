@@ -89,6 +89,12 @@ La suite registró 190 aprobadas, 0 fallidas y 144 omitidas. Se usó entrada aut
 
 La tanda optimizada pasó AlarmClock. Browser sigue sin Maps. Calculator restauró un 4 y mostró 45 para 42+3. openFileInput usa /tmp/android2-rust-data/calculator.data aunque se indique --data-dir. En una prueba adicional el botón de borrado falló con NoSuchMethodException en CalculatorDisplay.dispatchKeyEvent. Pendiente aislar los datos y corregir el borrado.
 
+## Iteración 6 · Tirador del Launcher de Éclair
+
+En Ubuntu con nueve aplicaciones a 720×1560, el gesto vertical antes dejaba el tirador cerrado en y=1328. Con `--drag-hold 360,1380,360,800` queda en y=748 y la cuadrícula empieza en y=860. Al añadir `--swipe 360,1380,360,310` abre hasta y=80. Al arrastrar hacia abajo y soltar en y=1150 vuelve a y=1328. A 720×1280 se comprobó la posición intermedia en y=528 con el cursor en y=580.
+
+Se conserva el punto de agarre. Al soltar se elige el extremo más cercano sin inercia. Compilación optimizada y suite con 190 aprobadas, 0 fallidas, 144 omitidas. Entrada automatizada, sin prueba física del ratón ni del M11.
+
 ## Prioridades abiertas
 
 1. Reproducir el coste de Market 2 por método y revisar la semántica de interrupción, espera y reanudación. El intérprete aún puede bloquear la interfaz.
