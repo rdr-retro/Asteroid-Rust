@@ -181,6 +181,8 @@ use std::sync::Arc;
 
 pub const DEFAULT_STEP_LIMIT: u64 = 1_000_000;
 
+mod bigint;
+mod x509;
 mod object;
 pub use object::*;
 
@@ -566,6 +568,9 @@ pub struct Vm {
     pub(crate) active_dialog: Option<ActiveDialog>,
     pub(crate) active_menu: Option<ActiveMenu>,
     pub(crate) keyboard_open: bool,
+    /// System search dialog (Activity.onSearchRequested):
+    /// (searchable activity handle, query being typed).
+    pub(crate) search_dialog: Option<(u32, String)>,
     /// Menu items collected while onCreateOptionsMenu runs: (item handle, id, title).
     pub(crate) building_menu: Option<Vec<(u32, i32, String)>>,
     pub(crate) main_looper: u32,
@@ -756,6 +761,7 @@ impl Vm {
             active_dialog: None,
             active_menu: None,
             keyboard_open: false,
+            search_dialog: None,
             building_menu: None,
             main_looper: 0,
             last_render_width: 320,
@@ -2151,7 +2157,8 @@ impl Vm {
         let status_state = self.status_state;
         let dialog_item = self.active_dialog.as_ref().map(|d| d.item.clone());
         let menu_panel = self.active_menu.as_ref().map(|m| m.panel.clone());
-        let keyboard = self.keyboard_open && self.focused_view != 0;
+        let keyboard = self.keyboard_open && (self.focused_view != 0 || self.search_dialog.is_some());
+        let search_query = self.search_dialog.as_ref().map(|(_, q)| q.clone());
         // View animations advance on the animation clock and
         // GLSurfaceView renderers draw their software frame
         // before the tree renders.
@@ -2198,6 +2205,9 @@ impl Vm {
             keyboard,
             if nav_bar { gui::nav_bar_h() } else { 0 },
         );
+        if let Some(q) = &search_query {
+            gui::draw_search_bar(&mut fb, q);
+        }
         // Recents + navigation bar always on top: custom onDraw
         // views paint over the whole frame, panel included.
         if let Some(items) = &recents_items {
@@ -2472,6 +2482,15 @@ impl Vm {
         } else {
             full_height
         };
+        if self.search_dialog.is_some() {
+            if gui::search_go_hit(x, y, width) {
+                return self.submit_search();
+            }
+            let (_, top, _, h) = gui::search_bar_rect(width);
+            if y >= top && y < top + h {
+                return Ok(Some("búsqueda: barra".into()));
+            }
+        }
         if let Some(dialog) = self.active_dialog.clone() {
             match gui::dialog_hit(x, y, width, height, &dialog.item) {
                 gui::DialogHit::Button(i) => {
@@ -2528,13 +2547,19 @@ impl Vm {
                 }
             }
         }
-        if self.keyboard_open && self.focused_view != 0 {
+        if self.keyboard_open && (self.focused_view != 0 || self.search_dialog.is_some()) {
             if let Some(key) = gui::keyboard_hit(x, y, width, height) {
                 return match key {
                     gui::KeyHit::Char(c) => Ok(self.type_text(&c.to_string())?.map(|t| format!("teclado: {c:?} -> {t:?}"))),
                     gui::KeyHit::Space => Ok(self.type_text(" ")?.map(|t| format!("teclado: espacio -> {t:?}"))),
                     gui::KeyHit::Backspace => Ok(self.backspace_text()?.map(|t| format!("teclado: borrar -> {t:?}"))),
-                    gui::KeyHit::Enter => Ok(Some("teclado: Enter".into())),
+                    gui::KeyHit::Enter => {
+                        if self.search_dialog.is_some() {
+                            self.submit_search()
+                        } else {
+                            Ok(Some("teclado: Enter".into()))
+                        }
+                    }
                     gui::KeyHit::Hide => { self.keyboard_open = false; Ok(Some("teclado oculto".into())) }
                 };
             }
@@ -2544,7 +2569,37 @@ impl Vm {
 
     pub fn dialog_open(&self) -> bool { self.active_dialog.is_some() }
     pub fn menu_open(&self) -> bool { self.active_menu.is_some() }
-    pub fn keyboard_open(&self) -> bool { self.keyboard_open && self.focused_view != 0 }
+    pub fn keyboard_open(&self) -> bool {
+        self.keyboard_open && (self.focused_view != 0 || self.search_dialog.is_some())
+    }
+
+    /// Open the Android 2 system search dialog for an activity.
+    pub(crate) fn open_search_dialog(&mut self, activity: u32, initial: &str) {
+        self.search_dialog = Some((activity, initial.to_string()));
+        self.keyboard_open = true;
+        self.force_render = true;
+        self.log_framework(format!("búsqueda del sistema abierta (inicial {initial:?})"));
+    }
+
+    /// Submit the search dialog: ACTION_SEARCH intent with the
+    /// query extra delivered to the searchable activity, like
+    /// Android (setIntent + onNewIntent for singleTop).
+    pub(crate) fn submit_search(&mut self) -> Result<Option<String>, VmError> {
+        let Some((activity, query)) = self.search_dialog.take() else {
+            return Ok(None);
+        };
+        self.keyboard_open = false;
+        self.force_render = true;
+        let intent = self.alloc_object("Landroid/content/Intent;")?;
+        let action = self.alloc_string("android.intent.action.SEARCH");
+        self.set_obj_field(intent, "Landroid/content/Intent;", "mAction", "Ljava/lang/String;", action);
+        let q = self.alloc_string(&query);
+        self.set_obj_field(intent, "Landroid/content/Intent;", "extra:query", "Ljava/lang/Object;", q);
+        self.set_obj_field(activity, "Landroid/app/Activity;", "mIntent", "Landroid/content/Intent;", intent);
+        self.log_framework(format!("búsqueda enviada: {query:?}"));
+        self.call_instance(activity, "onNewIntent", "(Landroid/content/Intent;)V", &[activity, intent])?;
+        Ok(Some(format!("búsqueda {query:?}")))
+    }
 
     /// Dispatch a host mouse click at framebuffer coordinates to the
     /// deepest clickable view: calls its OnClickListener.onClick(view)
@@ -2911,6 +2966,14 @@ impl Vm {
     /// callbacks the app registered. Returns the new text.
     pub fn type_text(&mut self, text: &str) -> Result<Option<String>, VmError> {
         self.force_render = true;
+        if let Some((_, query)) = &mut self.search_dialog {
+            if text == "\u{8}" {
+                query.pop();
+            } else {
+                query.push_str(text);
+            }
+            return Ok(Some(query.clone()));
+        }
         if self.focused_view == 0 {
             // Focus the first EditText in the tree, like tapping it.
             fn first_edit(node: &gui::ViewNode) -> Option<u32> {
@@ -3691,7 +3754,7 @@ impl Vm {
                 self.native_baos_init(args, pc)
             }
             MethodKind::Native(NativeFn::ByteArrayOutputStreamWrite) => {
-                self.native_baos_write(args, pc)
+                self.native_baos_write(args, sig, pc)
             }
             MethodKind::Native(NativeFn::ByteArrayOutputStreamToString) => {
                 self.native_baos_to_string(args, pc)
@@ -4326,6 +4389,15 @@ impl Vm {
             MethodKind::Native(NativeFn::UuidFn) => self.native_uuid_fn(args, &method.name, pc),
             MethodKind::Native(NativeFn::SecureRandomFn) => {
                 self.native_secure_random_fn(args, &method.name, pc)
+            }
+            MethodKind::Native(NativeFn::AccessControllerFn) => {
+                self.native_access_controller_fn(args, &method.name, pc)
+            }
+            MethodKind::Native(NativeFn::BigIntegerFn) => {
+                self.native_big_integer_fn(args, &method.name, sig, pc)
+            }
+            MethodKind::Native(NativeFn::CertificateFn) => {
+                self.native_certificate_fn(args, &method.name, sig, pc)
             }
             MethodKind::Native(NativeFn::LinkedListFn) => {
                 self.native_linkedlist_fn(args, &method.name, pc)
@@ -5262,6 +5334,90 @@ pub(crate) fn sha256_digest(data: &[u8]) -> [u8; 32] {
     }
     let mut out = [0u8; 32];
     for i in 0..8 { out[i*4..i*4+4].copy_from_slice(&h[i].to_be_bytes()); }
+    out
+}
+
+pub(crate) fn now_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+pub(crate) fn sha512_digest(data: &[u8]) -> [u8; 64] {
+    sha512_family(data, false)
+}
+
+pub(crate) fn sha384_digest(data: &[u8]) -> [u8; 48] {
+    let full = sha512_family(data, true);
+    let mut out = [0u8; 48];
+    out.copy_from_slice(&full[..48]);
+    out
+}
+
+fn sha512_family(data: &[u8], is384: bool) -> [u8; 64] {
+    const K: [u64; 80] = [
+        0x428a2f98d728ae22,0x7137449123ef65cd,0xb5c0fbcfec4d3b2f,0xe9b5dba58189dbbc,
+        0x3956c25bf348b538,0x59f111f1b605d019,0x923f82a4af194f9b,0xab1c5ed5da6d8118,
+        0xd807aa98a3030242,0x12835b0145706fbe,0x243185be4ee4b28c,0x550c7dc3d5ffb4e2,
+        0x72be5d74f27b896f,0x80deb1fe3b1696b1,0x9bdc06a725c71235,0xc19bf174cf692694,
+        0xe49b69c19ef14ad2,0xefbe4786384f25e3,0x0fc19dc68b8cd5b5,0x240ca1cc77ac9c65,
+        0x2de92c6f592b0275,0x4a7484aa6ea6e483,0x5cb0a9dcbd41fbd4,0x76f988da831153b5,
+        0x983e5152ee66dfab,0xa831c66d2db43210,0xb00327c898fb213f,0xbf597fc7beef0ee4,
+        0xc6e00bf33da88fc2,0xd5a79147930aa725,0x06ca6351e003826f,0x142929670a0e6e70,
+        0x27b70a8546d22ffc,0x2e1b21385c26c926,0x4d2c6dfc5ac42aed,0x53380d139d95b3df,
+        0x650a73548baf63de,0x766a0abb3c77b2a8,0x81c2c92e47edaee6,0x92722c851482353b,
+        0xa2bfe8a14cf10364,0xa81a664bbc423001,0xc24b8b70d0f89791,0xc76c51a30654be30,
+        0xd192e819d6ef5218,0xd69906245565a910,0xf40e35855771202a,0x106aa07032bbd1b8,
+        0x19a4c116b8d2d0c8,0x1e376c085141ab53,0x2748774cdf8eeb99,0x34b0bcb5e19b48a8,
+        0x391c0cb3c5c95a63,0x4ed8aa4ae3418acb,0x5b9cca4f7763e373,0x682e6ff3d6b2b8a3,
+        0x748f82ee5defb2fc,0x78a5636f43172f60,0x84c87814a1f0ab72,0x8cc702081a6439ec,
+        0x90befffa23631e28,0xa4506cebde82bde9,0xbef9a3f7b2c67915,0xc67178f2e372532b,
+        0xca273eceea26619c,0xd186b8c721c0c207,0xeada7dd6cde0eb1e,0xf57d4f7fee6ed178,
+        0x06f067aa72176fba,0x0a637dc5a2c898a6,0x113f9804bef90dae,0x1b710b35131c471b,
+        0x28db77f523047d84,0x32caab7b40c72493,0x3c9ebe0a15c9bebc,0x431d67c49c100d4c,
+        0x4cc5d4becb3e42b6,0x597f299cfc657e2a,0x5fcb6fab3ad6faec,0x6c44198c4a475817,
+    ];
+    let mut h: [u64; 8] = if is384 {
+        [0xcbbb9d5dc1059ed8,0x629a292a367cd507,0x9159015a3070dd17,0x152fecd8f70e5939,
+         0x67332667ffc00b31,0x8eb44a8768581511,0xdb0c2e0d64f98fa7,0x47b5481dbefa4fa4]
+    } else {
+        [0x6a09e667f3bcc908,0xbb67ae8584caa73b,0x3c6ef372fe94f82b,0xa54ff53a5f1d36f1,
+         0x510e527fade682d1,0x9b05688c2b3e6c1f,0x1f83d9abfb41bd6b,0x5be0cd19137e2179]
+    };
+    let mut msg = data.to_vec();
+    let bitlen = (data.len() as u128) * 8;
+    msg.push(0x80);
+    while msg.len() % 128 != 112 { msg.push(0); }
+    msg.extend_from_slice(&bitlen.to_be_bytes());
+    for chunk in msg.chunks_exact(128) {
+        let mut w = [0u64; 80];
+        for i in 0..16 {
+            w[i] = u64::from_be_bytes(chunk[i*8..i*8+8].try_into().unwrap());
+        }
+        for i in 16..80 {
+            let s0 = w[i-15].rotate_right(1) ^ w[i-15].rotate_right(8) ^ (w[i-15] >> 7);
+            let s1 = w[i-2].rotate_right(19) ^ w[i-2].rotate_right(61) ^ (w[i-2] >> 6);
+            w[i] = w[i-16].wrapping_add(s0).wrapping_add(w[i-7]).wrapping_add(s1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) =
+            (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+        for i in 0..80 {
+            let s1 = e.rotate_right(14) ^ e.rotate_right(18) ^ e.rotate_right(41);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(28) ^ a.rotate_right(34) ^ a.rotate_right(39);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g; g = f; f = e; e = d.wrapping_add(t1);
+            d = c; c = b; b = a; a = t1.wrapping_add(t2);
+        }
+        for (i, v) in [a,b,c,d,e,f,g,hh].iter().enumerate() {
+            h[i] = h[i].wrapping_add(*v);
+        }
+    }
+    let mut out = [0u8; 64];
+    for i in 0..8 { out[i*8..i*8+8].copy_from_slice(&h[i].to_be_bytes()); }
     out
 }
 

@@ -4790,6 +4790,15 @@ impl Vm {
         match name {
             "write" => {
                 match sig {
+                    "([B)V" => {
+                        let arr = args.get(1).copied().unwrap_or(0);
+                        if arr == 0 { return Err(VmError::NullPointer { pc }); }
+                        let len = self.array_len(arr).unwrap_or(0);
+                        if inner != 0 {
+                            let _ = self.call_instance(inner, "write", "([BII)V", &[inner, arr, 0, len as u32]);
+                        }
+                        Ok(Outcome::ReturnVoid)
+                    }
                     "([BII)V" => {
                         let arr = args.get(1).copied().unwrap_or(0);
                         let off = args.get(2).copied().unwrap_or(0) as usize;
@@ -7579,125 +7588,207 @@ impl Vm {
         Ok(Outcome::ReturnInt(chunk.len() as i32))
     }
 
+    // ByteArrayOutputStream's protected `buf`/`count` fields are part
+    // of its contract: subclasses (BouncyCastle's HandshakeMessage)
+    // read/write them directly — reserving header bytes by bumping
+    // `count`, patching length into `buf`, passing `buf`/`count` on.
+    // Keep the fields and the Rust-side data in sync both ways.
+    fn baos_field(&self, receiver: u32, name: &str, ty: &str) -> u32 {
+        let field = android2_dex::FieldRef {
+            class_type: "Ljava/io/ByteArrayOutputStream;".into(),
+            name: name.into(),
+            field_type: ty.into(),
+        };
+        self.get_instance_field(receiver, &field, 0).unwrap_or(0)
+    }
+
+    fn baos_set_field(&mut self, receiver: u32, name: &str, ty: &str, value: u32) {
+        let field = android2_dex::FieldRef {
+            class_type: "Ljava/io/ByteArrayOutputStream;".into(),
+            name: name.into(),
+            field_type: ty.into(),
+        };
+        let _ = self.set_instance_field(receiver, &field, value, 0);
+    }
+
+    /// Current contents, honouring direct `buf`/`count` manipulation
+    /// by subclasses (count bumped to reserve bytes, bytes patched
+    /// into buf) and framework code that extends the Rust data
+    /// directly (data longer than count).
+    pub(super) fn baos_sync_in(&mut self, receiver: u32) -> Vec<u8> {
+        let data: Vec<u8> = match self.object(receiver).map(|o| &o.kind) {
+            Some(ObjectKind::ByteArrayOutputStream(data)) => data.clone(),
+            _ => Vec::new(),
+        };
+        let count = self.baos_field(receiver, "count", "I") as i32;
+        let buf = self.baos_field(receiver, "buf", "[B");
+        if count < 0 || buf == 0 {
+            return data;
+        }
+        let count = count as usize;
+        if count < data.len() {
+            // Framework extended the Rust data behind the fields.
+            return data;
+        }
+        let buf_len = self.array_len(buf).unwrap_or(0);
+        let mut out = Vec::with_capacity(count);
+        for i in 0..count {
+            if i < buf_len {
+                out.push(self.array_get_at(buf, i).unwrap_or(0) as u8);
+            } else if i < data.len() {
+                out.push(data[i]);
+            } else {
+                out.push(0);
+            }
+        }
+        out
+    }
+
+    /// Store contents back into the Rust data and the `buf`/`count`
+    /// fields (reusing the buf array while it has capacity).
+    pub(super) fn baos_sync_out(&mut self, receiver: u32, data: &[u8]) {
+        if let Some(obj) = self.heap.get_mut(receiver.wrapping_sub(1) as usize) {
+            obj.kind = ObjectKind::ByteArrayOutputStream(data.to_vec());
+        }
+        let mut buf = self.baos_field(receiver, "buf", "[B");
+        let capacity = if buf != 0 { self.array_len(buf).unwrap_or(0) } else { 0 };
+        if capacity < data.len() {
+            let new_cap = (data.len().max(64)).next_power_of_two();
+            match self.alloc_array("[B", new_cap) {
+                Ok(h) => buf = h,
+                Err(_) => return,
+            }
+        }
+        for (i, b) in data.iter().enumerate() {
+            let _ = self.array_set_at(buf, i, *b as u64);
+        }
+        self.baos_set_field(receiver, "buf", "[B", buf);
+        self.baos_set_field(receiver, "count", "I", data.len() as u32);
+    }
+
+    fn baos_is_socket(&self, receiver: u32) -> bool {
+        matches!(
+            self.object(receiver).map(|o| &o.kind),
+            Some(ObjectKind::TcpSocket(_))
+        )
+    }
+
+    fn baos_socket_write(&mut self, receiver: u32, bytes: &[u8]) -> Result<(), VmError> {
+        use std::io::Write;
+        let sock = match self.object(receiver).map(|o| &o.kind) {
+            Some(ObjectKind::TcpSocket(sock)) => sock.clone(),
+            _ => return Err(VmError::Io("socket cerrado".into())),
+        };
+        let mut guard = sock.0.lock().unwrap();
+        match guard.as_mut() {
+            Some(stream) => stream
+                .write_all(bytes)
+                .map_err(|e| VmError::Io(format!("socket write: {e}"))),
+            None => Err(VmError::Io("socket cerrado".into())),
+        }
+    }
+
     pub(super) fn native_baos_init(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
         let receiver = args.first().copied().unwrap_or(0);
-        let obj = self
-            .heap
-            .get_mut(receiver.wrapping_sub(1) as usize)
-            .ok_or(VmError::BadHandle { handle: receiver, pc })?;
-        obj.kind = ObjectKind::ByteArrayOutputStream(Vec::new());
+        if self.object(receiver).is_none() {
+            return Err(VmError::BadHandle { handle: receiver, pc });
+        }
+        let capacity = args.get(1).copied().unwrap_or(32) as usize;
+        let buf = self.alloc_array("[B", capacity.max(1))?;
+        if let Some(obj) = self.heap.get_mut(receiver.wrapping_sub(1) as usize) {
+            obj.kind = ObjectKind::ByteArrayOutputStream(Vec::new());
+        }
+        self.baos_set_field(receiver, "buf", "[B", buf);
+        self.baos_set_field(receiver, "count", "I", 0);
         Ok(Outcome::ReturnVoid)
     }
 
-    pub(super) fn native_baos_write(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
+    pub(super) fn native_baos_write(&mut self, args: &[u32], sig: &str, pc: usize) -> Result<Outcome, VmError> {
         let receiver = args.first().copied().unwrap_or(0);
         if receiver == 0 {
             return Err(VmError::NullPointer { pc });
         }
-        if args.len() == 2 {
-            // write(int): one byte (request bodies, PNG chunks).
-            let obj = self
-                .heap
-                .get_mut((receiver - 1) as usize)
-                .ok_or(VmError::BadHandle { handle: receiver, pc })?;
-            match &mut obj.kind {
-                ObjectKind::ByteArrayOutputStream(data) => data.push(args[1] as u8),
-                ObjectKind::TcpSocket(sock) => {
-                    use std::io::Write;
-                    let mut guard = sock.0.lock().unwrap();
-                    match guard.as_mut() {
-                        Some(stream) => stream
-                            .write_all(&[args[1] as u8])
-                            .map_err(|e| VmError::Io(format!("socket write: {e}")))?,
-                        None => return Err(VmError::Io("socket cerrado".into())),
-                    }
-                }
-                other => *other = ObjectKind::ByteArrayOutputStream(vec![args[1] as u8]),
+        // Dispatch by signature, not arg count: write(byte[]) also has
+        // two args (receiver + array) and must not be treated as
+        // write(int) — that truncated array writes to a single byte.
+        let bytes: Vec<u8> = if sig == "(I)V" {
+            vec![args.get(1).copied().unwrap_or(0) as u8]
+        } else {
+            let buf = args.get(1).copied().unwrap_or(0);
+            let offset = if sig == "([BII)V" { args.get(2).copied().unwrap_or(0) as i32 } else { 0 };
+            let buf_len = self.array_len_checked(buf, pc)?;
+            let len = if sig == "([BII)V" {
+                args.get(3).copied().unwrap_or(0) as i32
+            } else {
+                buf_len as i32
+            };
+            if offset < 0 || len < 0 || offset as usize + len as usize > buf_len {
+                return Err(VmError::ArrayIndexOutOfBounds { index: offset, len: buf_len, pc });
             }
-            return Ok(Outcome::ReturnVoid);
-        }
-        let buf = args.get(1).copied().unwrap_or(0);
-        let offset = args.get(2).copied().unwrap_or(0) as i32;
-        let buf_len = self.array_len_checked(buf, pc)?;
-        let len = if args.len() >= 4 { args[3] as i32 } else { buf_len as i32 };
-        if offset < 0 || len < 0 || offset as usize + len as usize > buf_len {
-            return Err(VmError::ArrayIndexOutOfBounds { index: offset, len: buf_len, pc });
-        }
-        let mut bytes = Vec::with_capacity(len as usize);
-        for i in 0..len {
-            bytes.push(self.array_get(buf, offset + i, pc)? as u8);
-        }
-        let obj = self
-            .heap
-            .get_mut((receiver - 1) as usize)
-            .ok_or(VmError::BadHandle { handle: receiver, pc })?;
-        match &mut obj.kind {
-            ObjectKind::ByteArrayOutputStream(data) => data.extend_from_slice(&bytes),
-            ObjectKind::TcpSocket(sock) => {
-                use std::io::Write;
-                let mut guard = sock.0.lock().unwrap();
-                match guard.as_mut() {
-                    Some(stream) => stream
-                        .write_all(&bytes)
-                        .map_err(|e| VmError::Io(format!("socket write: {e}")))?,
-                    None => return Err(VmError::Io("socket cerrado".into())),
-                }
-            }
-            other => *other = ObjectKind::ByteArrayOutputStream(bytes),
+            (0..len)
+                .map(|i| self.array_get(buf, offset + i, pc).map(|v| v as u8))
+                .collect::<Result<Vec<u8>, VmError>>()?
+        };
+        if self.baos_is_socket(receiver) {
+            self.baos_socket_write(receiver, &bytes)?;
+        } else {
+            let mut data = self.baos_sync_in(receiver);
+            data.extend_from_slice(&bytes);
+            self.baos_sync_out(receiver, &data);
         }
         Ok(Outcome::ReturnVoid)
     }
 
     pub(super) fn native_baos_size(&mut self, args: &[u32], _pc: usize) -> Result<Outcome, VmError> {
         let receiver = args.first().copied().unwrap_or(0);
-        let n = match self.object(receiver).map(|o| &o.kind) {
-            Some(ObjectKind::ByteArrayOutputStream(data)) => data.len(),
-            _ => 0,
-        };
+        let n = self.baos_sync_in(receiver).len();
         Ok(Outcome::ReturnInt(n as i32))
     }
 
     pub(super) fn native_baos_reset(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
         let receiver = args.first().copied().unwrap_or(0);
-        let obj = self.heap.get_mut(receiver.wrapping_sub(1) as usize)
-            .ok_or(VmError::BadHandle { handle: receiver, pc })?;
-        if let ObjectKind::ByteArrayOutputStream(data) = &mut obj.kind {
-            data.clear();
+        if self.object(receiver).is_none() {
+            return Err(VmError::BadHandle { handle: receiver, pc });
         }
+        self.baos_sync_out(receiver, &[]);
         Ok(Outcome::ReturnVoid)
     }
 
     pub(super) fn native_baos_write_to(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
         let receiver = args.first().copied().unwrap_or(0);
         let target = args.get(1).copied().unwrap_or(0);
-        let bytes: Vec<u8> = match self.object(receiver).map(|o| &o.kind) {
-            Some(ObjectKind::ByteArrayOutputStream(data)) => data.clone(),
-            _ => Vec::new(),
-        };
-        let obj = self.heap.get_mut(target.wrapping_sub(1) as usize)
-            .ok_or(VmError::BadHandle { handle: target, pc })?;
-        match &mut obj.kind {
-            ObjectKind::ByteArrayOutputStream(data) => data.extend_from_slice(&bytes),
-            ObjectKind::TcpSocket(sock) => {
-                use std::io::Write;
-                let mut guard = sock.0.lock().unwrap();
-                match guard.as_mut() {
-                    Some(stream) => stream.write_all(&bytes)
-                        .map_err(|e| VmError::Io(format!("socket write: {e}")))?,
-                    None => return Err(VmError::Io("socket cerrado".into())),
-                }
+        if target == 0 {
+            return Err(VmError::NullPointer { pc });
+        }
+        let bytes = self.baos_sync_in(receiver);
+        if self.baos_is_socket(target) {
+            self.baos_socket_write(target, &bytes)?;
+        } else if self
+            .object_class(target)
+            .map(|c| c == "Ljava/io/ByteArrayOutputStream;")
+            .unwrap_or(false)
+            || matches!(
+                self.object(target).map(|o| &o.kind),
+                Some(ObjectKind::ByteArrayOutputStream(_))
+            )
+        {
+            let mut data = self.baos_sync_in(target);
+            data.extend_from_slice(&bytes);
+            self.baos_sync_out(target, &data);
+        } else {
+            // Generic OutputStream subclass: go through its write().
+            let arr = self.alloc_array("[B", bytes.len())?;
+            for (i, b) in bytes.iter().enumerate() {
+                self.array_set_at(arr, i, *b as u64)?;
             }
-            other => *other = ObjectKind::ByteArrayOutputStream(bytes),
+            self.call_instance(target, "write", "([BII)V", &[target, arr, 0, bytes.len() as u32])?;
         }
         Ok(Outcome::ReturnVoid)
     }
 
     pub(super) fn native_baos_to_string(&mut self, args: &[u32], _pc: usize) -> Result<Outcome, VmError> {
         let receiver = args.first().copied().unwrap_or(0);
-        let bytes = match self.object(receiver).map(|o| &o.kind) {
-            Some(ObjectKind::ByteArrayOutputStream(data)) => data.clone(),
-            _ => Vec::new(),
-        };
+        let bytes = self.baos_sync_in(receiver);
         let s = String::from_utf8_lossy(&bytes).into_owned();
         let h = self.alloc_string(&s);
         Ok(Outcome::ReturnObject(h))
@@ -7705,10 +7796,7 @@ impl Vm {
 
     pub(super) fn native_baos_to_byte_array(&mut self, args: &[u32], _pc: usize) -> Result<Outcome, VmError> {
         let receiver = args.first().copied().unwrap_or(0);
-        let bytes = match self.object(receiver).map(|o| &o.kind) {
-            Some(ObjectKind::ByteArrayOutputStream(data)) => data.clone(),
-            _ => Vec::new(),
-        };
+        let bytes = self.baos_sync_in(receiver);
         let arr = self.alloc_array("[B", bytes.len())?;
         for (i, b) in bytes.iter().enumerate() {
             self.array_set_at(arr, i, *b as u64)?;
@@ -20549,6 +20637,693 @@ fn format_unsigned(u: u64, radix: i32) -> String {
                 Ok(Outcome::ReturnObject(h))
             }
             _ => Err(VmError::NoSuchMethod(format!("SecureRandom.{name}"))),
+        }
+    }
+
+    pub(super) fn native_access_controller_fn(
+        &mut self,
+        args: &[u32],
+        name: &str,
+        _pc: usize,
+    ) -> Result<Outcome, VmError> {
+        // No security manager in the port: privileged actions simply
+        // run, as they do on Android (AccessController is a no-op
+        // there too, but BouncyCastle calls it during TLS setup).
+        match name {
+            "doPrivileged" => {
+                let action = args.first().copied().unwrap_or(0);
+                if action == 0 {
+                    return Ok(Outcome::ReturnObject(0));
+                }
+                self.call_instance(action, "run", "()Ljava/lang/Object;", &[action])
+            }
+            "getContext" => {
+                let h = self.alloc_object("Ljava/security/AccessControlContext;")?;
+                Ok(Outcome::ReturnObject(h))
+            }
+            "checkPermission" => Ok(Outcome::ReturnVoid),
+            _ => Err(VmError::NoSuchMethod(format!("AccessController.{name}"))),
+        }
+    }
+
+    fn alloc_bigint(&mut self, value: crate::bigint::BigInt) -> Result<u32, VmError> {
+        let h = self.alloc_object("Ljava/math/BigInteger;")?;
+        if let Some(obj) = self.heap.get_mut(h.wrapping_sub(1) as usize) {
+            obj.kind = ObjectKind::RustBigInteger(value);
+        }
+        Ok(h)
+    }
+
+    fn bigint_of(&self, handle: u32) -> crate::bigint::BigInt {
+        match self.object(handle).map(|o| &o.kind) {
+            Some(ObjectKind::RustBigInteger(v)) => v.clone(),
+            _ => crate::bigint::BigInt::zero(),
+        }
+    }
+
+    fn bigint_random(&mut self, num_bits: usize) -> crate::bigint::BigInt {
+        if num_bits == 0 {
+            return crate::bigint::BigInt::zero();
+        }
+        let words = num_bits.div_ceil(32);
+        let mut mag = Vec::with_capacity(words);
+        for _ in 0..words {
+            mag.push(self.next_rng_u64() as u32);
+        }
+        let excess = words * 32 - num_bits;
+        if excess > 0 {
+            mag[words - 1] &= u32::MAX >> excess;
+        }
+        crate::bigint::BigInt { sign: 1, mag }
+            .add(&crate::bigint::BigInt::zero())
+    }
+
+    fn bigint_probable_prime(&mut self, bit_length: usize) -> crate::bigint::BigInt {
+        loop {
+            let mut cand = self.bigint_random(bit_length);
+            // Exactly bit_length bits and odd.
+            cand = cand.set_bit(bit_length - 1).set_bit(0);
+            loop {
+                if cand.bit_length() > bit_length {
+                    break;
+                }
+                if cand.is_probable_prime(50) {
+                    return cand;
+                }
+                cand = cand.add(&crate::bigint::BigInt::from_i64(2));
+            }
+        }
+    }
+
+    pub(super) fn native_big_integer_fn(
+        &mut self,
+        args: &[u32],
+        name: &str,
+        sig: &str,
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        use crate::bigint::BigInt;
+        let receiver = args.first().copied().unwrap_or(0);
+        let ret_big = |vm: &mut Self, v: BigInt| -> Result<Outcome, VmError> {
+            Ok(Outcome::ReturnObject(vm.alloc_bigint(v)?))
+        };
+        match name {
+            "<init>" => {
+                let value = match sig {
+                    "([B)V" => {
+                        let arr = args.get(1).copied().unwrap_or(0);
+                        BigInt::from_bytes_be(&self.read_byte_array(arr))
+                    }
+                    "(I[B)V" => {
+                        let sign = args.get(1).copied().unwrap_or(0) as i32;
+                        let arr = args.get(2).copied().unwrap_or(0);
+                        BigInt::from_sign_mag_bytes(sign, &self.read_byte_array(arr))
+                    }
+                    "(Ljava/lang/String;)V" => {
+                        let s = self.receiver_string(args.get(1).copied().unwrap_or(0), pc)?;
+                        BigInt::parse(&s, 10)
+                            .ok_or_else(|| VmError::NumberFormat(s.clone()))?
+                    }
+                    "(Ljava/lang/String;I)V" => {
+                        let s = self.receiver_string(args.get(1).copied().unwrap_or(0), pc)?;
+                        let radix = args.get(2).copied().unwrap_or(10);
+                        BigInt::parse(&s, radix)
+                            .ok_or_else(|| VmError::NumberFormat(s.clone()))?
+                    }
+                    "(ILjava/util/Random;)V" => {
+                        let bits = args.get(1).copied().unwrap_or(0) as i32;
+                        if bits < 0 {
+                            return Err(VmError::IllegalArgument("numBits must be non-negative".into()));
+                        }
+                        self.bigint_random(bits as usize)
+                    }
+                    "(IILjava/util/Random;)V" => {
+                        let bits = args.get(1).copied().unwrap_or(0) as i32;
+                        if bits < 2 {
+                            return Err(VmError::IllegalArgument("bitLength < 2".into()));
+                        }
+                        self.bigint_probable_prime(bits as usize)
+                    }
+                    _ => return Err(VmError::NoSuchMethod(format!("BigInteger.<init>{sig}"))),
+                };
+                if let Some(obj) = self.heap.get_mut(receiver.wrapping_sub(1) as usize) {
+                    obj.kind = ObjectKind::RustBigInteger(value);
+                }
+                Ok(Outcome::ReturnVoid)
+            }
+            "valueOf" => {
+                let v = ((args.get(1).copied().unwrap_or(0) as u64) << 32)
+                    | args.first().copied().unwrap_or(0) as u64;
+                ret_big(self, BigInt::from_i64(v as i64))
+            }
+            "probablePrime" => {
+                let bits = args.first().copied().unwrap_or(0) as i32;
+                if bits < 2 {
+                    return Err(VmError::IllegalArgument("bitLength < 2".into()));
+                }
+                let p = self.bigint_probable_prime(bits as usize);
+                ret_big(self, p)
+            }
+            _ => {
+                let this = self.bigint_of(receiver);
+                let other = self.bigint_of(args.get(1).copied().unwrap_or(0));
+                match name {
+                    "add" => ret_big(self, this.add(&other)),
+                    "subtract" => ret_big(self, this.sub(&other)),
+                    "multiply" => ret_big(self, this.mul(&other)),
+                    "divide" => match this.divmod(&other) {
+                        Some((q, _)) => ret_big(self, q),
+                        None => Err(VmError::Arithmetic("BigInteger divide by zero")),
+                    },
+                    "remainder" => match this.divmod(&other) {
+                        Some((_, r)) => ret_big(self, r),
+                        None => Err(VmError::Arithmetic("BigInteger divide by zero")),
+                    },
+                    "divideAndRemainder" => match this.divmod(&other) {
+                        Some((q, r)) => {
+                            let qh = self.alloc_bigint(q)?;
+                            let rh = self.alloc_bigint(r)?;
+                            let arr = self.alloc_array("[Ljava/math/BigInteger;", 2)?;
+                            self.array_set_at(arr, 0, qh as u64)?;
+                            self.array_set_at(arr, 1, rh as u64)?;
+                            Ok(Outcome::ReturnObject(arr))
+                        }
+                        None => Err(VmError::Arithmetic("BigInteger divide by zero")),
+                    },
+                    "mod" => match this.modulo(&other) {
+                        Some(v) => ret_big(self, v),
+                        None => Err(VmError::Arithmetic("BigInteger: modulus not positive")),
+                    },
+                    "modPow" => {
+                        let m = self.bigint_of(args.get(2).copied().unwrap_or(0));
+                        match this.mod_pow(&other, &m) {
+                            Some(v) => ret_big(self, v),
+                            None => Err(VmError::Arithmetic("BigInteger: modulus not positive")),
+                        }
+                    }
+                    "modInverse" => match this.mod_inverse(&other) {
+                        Some(v) => ret_big(self, v),
+                        None => Err(VmError::Arithmetic("BigInteger not invertible")),
+                    },
+                    "gcd" => ret_big(self, this.gcd(&other)),
+                    "pow" => {
+                        let e = args.get(1).copied().unwrap_or(0) as i32;
+                        if e < 0 {
+                            return Err(VmError::Arithmetic("Negative exponent"));
+                        }
+                        ret_big(self, this.pow(e as u32))
+                    }
+                    "abs" => ret_big(self, this.abs()),
+                    "negate" => ret_big(self, this.neg()),
+                    "signum" => Ok(Outcome::ReturnInt(this.sign as i32)),
+                    "compareTo" => Ok(Outcome::ReturnInt(match this.cmp(&other) {
+                        std::cmp::Ordering::Less => -1,
+                        std::cmp::Ordering::Equal => 0,
+                        std::cmp::Ordering::Greater => 1,
+                    })),
+                    "equals" => Ok(Outcome::ReturnInt(
+                        if this == other && receiver != 0 { 1 } else { 0 },
+                    )),
+                    "hashCode" => Ok(Outcome::ReturnInt(this.java_hash_code())),
+                    "min" => ret_big(self, if this.cmp(&other) == std::cmp::Ordering::Greater { other } else { this }),
+                    "max" => ret_big(self, if this.cmp(&other) == std::cmp::Ordering::Less { other } else { this }),
+                    "and" => ret_big(self, this.and(&other)),
+                    "or" => ret_big(self, this.or(&other)),
+                    "xor" => ret_big(self, this.xor(&other)),
+                    "not" => ret_big(self, this.not()),
+                    "shiftLeft" => ret_big(self, this.shift_left(args.get(1).copied().unwrap_or(0) as i32)),
+                    "shiftRight" => ret_big(self, this.shift_right(args.get(1).copied().unwrap_or(0) as i32)),
+                    "testBit" => {
+                        let n = args.get(1).copied().unwrap_or(0) as i32;
+                        if n < 0 {
+                            return Err(VmError::Arithmetic("Negative bit address"));
+                        }
+                        Ok(Outcome::ReturnInt(if this.test_bit(n as usize) { 1 } else { 0 }))
+                    }
+                    "setBit" => {
+                        let n = args.get(1).copied().unwrap_or(0) as i32;
+                        if n < 0 {
+                            return Err(VmError::Arithmetic("Negative bit address"));
+                        }
+                        ret_big(self, this.set_bit(n as usize))
+                    }
+                    "clearBit" => {
+                        let n = args.get(1).copied().unwrap_or(0) as i32;
+                        if n < 0 {
+                            return Err(VmError::Arithmetic("Negative bit address"));
+                        }
+                        ret_big(self, this.clear_bit(n as usize))
+                    }
+                    "flipBit" => {
+                        let n = args.get(1).copied().unwrap_or(0) as i32;
+                        if n < 0 {
+                            return Err(VmError::Arithmetic("Negative bit address"));
+                        }
+                        ret_big(self, this.flip_bit(n as usize))
+                    }
+                    "bitLength" => Ok(Outcome::ReturnInt(this.bit_length() as i32)),
+                    "bitCount" => Ok(Outcome::ReturnInt(this.bit_count() as i32)),
+                    "getLowestSetBit" => Ok(Outcome::ReturnInt(this.lowest_set_bit())),
+                    "isProbablePrime" => {
+                        let c = args.get(1).copied().unwrap_or(0) as i32;
+                        Ok(Outcome::ReturnInt(if this.is_probable_prime(c) { 1 } else { 0 }))
+                    }
+                    "intValue" => Ok(Outcome::ReturnInt(this.int_value())),
+                    "longValue" => Ok(Outcome::ReturnWide(this.low_bits(64) as i64)),
+                    "byteValue" => Ok(Outcome::ReturnInt(this.low_bits(8) as u8 as i8 as i32)),
+                    "shortValue" => Ok(Outcome::ReturnInt(this.low_bits(16) as u16 as i16 as i32)),
+                    "floatValue" => Ok(Outcome::ReturnInt((this.double_value() as f32).to_bits() as i32)),
+                    "doubleValue" => Ok(Outcome::ReturnWide(this.double_value().to_bits() as i64)),
+                    "toByteArray" => {
+                        let bytes = this.to_bytes_be();
+                        let arr = self.alloc_array("[B", bytes.len())?;
+                        for (i, b) in bytes.iter().enumerate() {
+                            self.array_set_at(arr, i, *b as u64)?;
+                        }
+                        Ok(Outcome::ReturnObject(arr))
+                    }
+                    "toString" => {
+                        let radix = if sig == "(I)Ljava/lang/String;" {
+                            args.get(1).copied().unwrap_or(10)
+                        } else {
+                            10
+                        };
+                        let h = self.alloc_string(&this.to_string_radix(radix));
+                        Ok(Outcome::ReturnObject(h))
+                    }
+                    _ => Err(VmError::NoSuchMethod(format!("BigInteger.{name}{sig}"))),
+                }
+            }
+        }
+    }
+
+    fn alloc_certificate(&mut self, cert: crate::x509::X509Cert) -> Result<u32, VmError> {
+        let h = self.alloc_object("Ljava/security/cert/X509Certificate;")?;
+        if let Some(obj) = self.heap.get_mut(h.wrapping_sub(1) as usize) {
+            obj.kind = ObjectKind::RustCertificate(Box::new(cert));
+        }
+        Ok(h)
+    }
+
+    fn certificate_of(&self, handle: u32) -> Option<crate::x509::X509Cert> {
+        match self.object(handle).map(|o| &o.kind) {
+            Some(ObjectKind::RustCertificate(c)) => Some((**c).clone()),
+            _ => None,
+        }
+    }
+
+    fn alloc_public_key(&mut self, key: crate::x509::PublicKeyData) -> Result<u32, VmError> {
+        let h = self.alloc_object("Ljava/security/PublicKey;")?;
+        if let Some(obj) = self.heap.get_mut(h.wrapping_sub(1) as usize) {
+            obj.kind = ObjectKind::RustPublicKey(key);
+        }
+        Ok(h)
+    }
+
+    fn public_key_of(&self, handle: u32) -> Option<crate::x509::PublicKeyData> {
+        match self.object(handle).map(|o| &o.kind) {
+            Some(ObjectKind::RustPublicKey(k)) => Some(k.clone()),
+            _ => None,
+        }
+    }
+
+    fn alloc_x500(&mut self, der: Vec<u8>, name: String) -> Result<u32, VmError> {
+        let h = self.alloc_object("Ljavax/security/auth/x500/X500Principal;")?;
+        if let Some(obj) = self.heap.get_mut(h.wrapping_sub(1) as usize) {
+            obj.kind = ObjectKind::RustX500Principal { der, name };
+        }
+        Ok(h)
+    }
+
+    fn read_stream_bytes(&mut self, stream: u32, pc: usize) -> Result<Vec<u8>, VmError> {
+        let mut out = Vec::new();
+        loop {
+            match self.call_instance(stream, "read", "()I", &[stream])? {
+                Outcome::ReturnInt(-1) => break,
+                Outcome::ReturnInt(v) => out.push(v as u8),
+                _ => break,
+            }
+            if out.len() > 16 * 1024 * 1024 {
+                return Err(VmError::Io("stream demasiado grande".into()));
+            }
+            let _ = pc;
+        }
+        Ok(out)
+    }
+
+    fn byte_array_outcome(&mut self, bytes: &[u8]) -> Result<Outcome, VmError> {
+        let arr = self.alloc_array("[B", bytes.len())?;
+        for (i, b) in bytes.iter().enumerate() {
+            self.array_set_at(arr, i, *b as u64)?;
+        }
+        Ok(Outcome::ReturnObject(arr))
+    }
+
+    fn string_list_outcome(&mut self, items: &[u32]) -> Result<Outcome, VmError> {
+        let list = self.alloc_object("Ljava/util/ArrayList;")?;
+        self.call_instance(list, "<init>", "()V", &[list])?;
+        for &item in items {
+            self.call_instance(list, "add", "(Ljava/lang/Object;)Z", &[list, item])?;
+        }
+        Ok(Outcome::ReturnObject(list))
+    }
+
+    pub(super) fn native_certificate_fn(
+        &mut self,
+        args: &[u32],
+        name: &str,
+        sig: &str,
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        match name {
+            // CertificateFactory.getInstance(type[, provider])
+            "getInstance" => {
+                let h = self.alloc_object("Ljava/security/cert/CertificateFactory;")?;
+                Ok(Outcome::ReturnObject(h))
+            }
+            "generateCertificate" => {
+                let stream = args.get(1).copied().unwrap_or(0);
+                let raw = self.read_stream_bytes(stream, pc)?;
+                let der = crate::x509::decode_pem_or_der(&raw);
+                match crate::x509::parse_certificate(&der) {
+                    Some(cert) => {
+                        Ok(Outcome::ReturnObject(self.alloc_certificate(cert)?))
+                    }
+                    None => Err(VmError::Runtime(
+                        "CertificateException: no se pudo parsear el certificado".into(),
+                    )),
+                }
+            }
+            "generateCertificates" => {
+                let stream = args.get(1).copied().unwrap_or(0);
+                let raw = self.read_stream_bytes(stream, pc)?;
+                let mut certs = Vec::new();
+                let mut rest = crate::x509::decode_pem_or_der(&raw);
+                while let Some(cert) = crate::x509::parse_certificate(&rest) {
+                    let used = cert.der.len();
+                    certs.push(self.alloc_certificate(cert)?);
+                    if used >= rest.len() {
+                        break;
+                    }
+                    rest = rest[used..].to_vec();
+                }
+                self.string_list_outcome(&certs)
+            }
+            "generateCertPath" => {
+                // CertPath wrapping the given list; store it in a field.
+                let h = self.alloc_object("Ljava/security/cert/CertPath;")?;
+                self.set_obj_field(
+                    h,
+                    "Ljava/security/cert/CertPath;",
+                    "certificates",
+                    "Ljava/util/List;",
+                    args.get(1).copied().unwrap_or(0),
+                );
+                Ok(Outcome::ReturnObject(h))
+            }
+            "getCertificates" => {
+                let list = self.obj_field(
+                    receiver,
+                    "Ljava/security/cert/CertPath;",
+                    "certificates",
+                    "Ljava/util/List;",
+                );
+                Ok(Outcome::ReturnObject(list))
+            }
+            "getType" => {
+                let h = self.alloc_string("X.509");
+                Ok(Outcome::ReturnObject(h))
+            }
+            _ => {
+                if let Some(key) = self.public_key_of(receiver) {
+                    return self.native_public_key_fn(&key, name, sig);
+                }
+                if let Some((der, pname)) = match self.object(receiver).map(|o| &o.kind) {
+                    Some(ObjectKind::RustX500Principal { der, name }) => {
+                        Some((der.clone(), name.clone()))
+                    }
+                    _ => None,
+                } {
+                    return match name {
+                        "getName" | "toString" => {
+                            let h = self.alloc_string(&pname);
+                            Ok(Outcome::ReturnObject(h))
+                        }
+                        "getEncoded" => self.byte_array_outcome(&der),
+                        "equals" => {
+                            let other = args.get(1).copied().unwrap_or(0);
+                            let eq = match self.object(other).map(|o| &o.kind) {
+                                Some(ObjectKind::RustX500Principal { der: d2, .. }) => *d2 == der,
+                                _ => false,
+                            };
+                            Ok(Outcome::ReturnInt(if eq { 1 } else { 0 }))
+                        }
+                        "hashCode" => {
+                            let mut h = 0i32;
+                            for b in &der {
+                                h = h.wrapping_mul(31).wrapping_add(*b as i32);
+                            }
+                            Ok(Outcome::ReturnInt(h))
+                        }
+                        _ => Err(VmError::NoSuchMethod(format!("X500Principal.{name}{sig}"))),
+                    };
+                }
+                let Some(cert) = self.certificate_of(receiver) else {
+                    // Constructors of factory/cert/principal classes.
+                    if name == "<init>" {
+                        return Ok(Outcome::ReturnVoid);
+                    }
+                    return Err(VmError::NoSuchMethod(format!("Certificate.{name}{sig}")));
+                };
+                match name {
+                    "<init>" => Ok(Outcome::ReturnVoid),
+                    "getEncoded" => self.byte_array_outcome(&cert.der),
+                    "getTBSCertificate" => self.byte_array_outcome(&cert.tbs_der),
+                    "getSignature" => self.byte_array_outcome(&cert.signature),
+                    "getVersion" => Ok(Outcome::ReturnInt(cert.version)),
+                    "getSerialNumber" => {
+                        Ok(Outcome::ReturnObject(self.alloc_bigint(cert.serial.clone())?))
+                    }
+                    "getSigAlgName" => {
+                        let h = self.alloc_string(crate::x509::sig_alg_name(&cert.sig_alg_oid));
+                        Ok(Outcome::ReturnObject(h))
+                    }
+                    "getSigAlgOID" => {
+                        let h = self.alloc_string(&cert.sig_alg_oid);
+                        Ok(Outcome::ReturnObject(h))
+                    }
+                    "getIssuerDN" | "getIssuerX500Principal" => Ok(Outcome::ReturnObject(
+                        self.alloc_x500(cert.issuer_der.clone(), cert.issuer_name.clone())?,
+                    )),
+                    "getSubjectDN" | "getSubjectX500Principal" => Ok(Outcome::ReturnObject(
+                        self.alloc_x500(cert.subject_der.clone(), cert.subject_name.clone())?,
+                    )),
+                    "getNotBefore" | "getNotAfter" => {
+                        let ms = if name == "getNotBefore" {
+                            cert.not_before_ms
+                        } else {
+                            cert.not_after_ms
+                        };
+                        let h = self.alloc_object("Ljava/util/Date;")?;
+                        if let Some(obj) = self.heap.get_mut(h.wrapping_sub(1) as usize) {
+                            obj.kind = ObjectKind::RustDate(ms);
+                        }
+                        Ok(Outcome::ReturnObject(h))
+                    }
+                    "checkValidity" => {
+                        let now = if sig == "(Ljava/util/Date;)V" {
+                            match self.object(args.get(1).copied().unwrap_or(0)).map(|o| &o.kind) {
+                                Some(ObjectKind::RustDate(ms)) => *ms,
+                                _ => crate::now_millis(),
+                            }
+                        } else {
+                            crate::now_millis()
+                        };
+                        if now < cert.not_before_ms {
+                            Err(VmError::Runtime(
+                                "CertificateNotYetValidException: certificado aun no valido".into(),
+                            ))
+                        } else if now > cert.not_after_ms {
+                            Err(VmError::Runtime(
+                                "CertificateExpiredException: certificado caducado".into(),
+                            ))
+                        } else {
+                            Ok(Outcome::ReturnVoid)
+                        }
+                    }
+                    "getPublicKey" => {
+                        Ok(Outcome::ReturnObject(self.alloc_public_key(cert.public_key.clone())?))
+                    }
+                    "verify" => {
+                        let key_handle = args.get(1).copied().unwrap_or(0);
+                        let Some(key) = self.public_key_of(key_handle) else {
+                            return Err(VmError::Runtime(
+                                "InvalidKeyException: clave no reconocida".into(),
+                            ));
+                        };
+                        if crate::x509::verify_signature(&cert, &key) {
+                            Ok(Outcome::ReturnVoid)
+                        } else {
+                            Err(VmError::Runtime(
+                                "SignatureException: firma del certificado no valida".into(),
+                            ))
+                        }
+                    }
+                    "getBasicConstraints" => {
+                        Ok(Outcome::ReturnInt(cert.basic_constraints_ca.unwrap_or(-1)))
+                    }
+                    "getKeyUsage" => match &cert.key_usage {
+                        Some(usage) => {
+                            let arr = self.alloc_array("[Z", usage.len())?;
+                            for (i, &u) in usage.iter().enumerate() {
+                                self.array_set_at(arr, i, if u { 1 } else { 0 })?;
+                            }
+                            Ok(Outcome::ReturnObject(arr))
+                        }
+                        None => Ok(Outcome::ReturnObject(0)),
+                    },
+                    "getSubjectAlternativeNames" | "getIssuerAlternativeNames" => {
+                        if cert.san_dns.is_empty() && cert.san_other.is_empty() {
+                            return Ok(Outcome::ReturnObject(0));
+                        }
+                        let mut entries = Vec::new();
+                        for dns in &cert.san_dns {
+                            let type_h = self.box_int(2)?;
+                            let value_h = self.alloc_string(dns);
+                            let entry = self.string_list_outcome(&[type_h, value_h])?;
+                            if let Outcome::ReturnObject(h) = entry {
+                                entries.push(h);
+                            }
+                        }
+                        for (ty, value) in &cert.san_other {
+                            let type_h = self.box_int(*ty)?;
+                            let value_h = self.alloc_string(value);
+                            let entry = self.string_list_outcome(&[type_h, value_h])?;
+                            if let Outcome::ReturnObject(h) = entry {
+                                entries.push(h);
+                            }
+                        }
+                        self.string_list_outcome(&entries)
+                    }
+                    "getExtensionValue" => {
+                        let oid = self.receiver_string(args.get(1).copied().unwrap_or(0), pc)?;
+                        match cert.extensions.iter().find(|(o, _, _)| *o == oid) {
+                            Some((_, _, value)) => {
+                                // Java returns the OCTET STRING encoding
+                                // wrapping the extension value.
+                                let mut wrapped = vec![0x04u8];
+                                if value.len() < 128 {
+                                    wrapped.push(value.len() as u8);
+                                } else if value.len() < 256 {
+                                    wrapped.push(0x81);
+                                    wrapped.push(value.len() as u8);
+                                } else {
+                                    wrapped.push(0x82);
+                                    wrapped.push((value.len() >> 8) as u8);
+                                    wrapped.push(value.len() as u8);
+                                }
+                                wrapped.extend_from_slice(value);
+                                self.byte_array_outcome(&wrapped)
+                            }
+                            None => Ok(Outcome::ReturnObject(0)),
+                        }
+                    }
+                    "getCriticalExtensionOIDs" | "getNonCriticalExtensionOIDs" => {
+                        let want_critical = name == "getCriticalExtensionOIDs";
+                        let oids: Vec<u32> = cert
+                            .extensions
+                            .iter()
+                            .filter(|(_, c, _)| *c == want_critical)
+                            .map(|(o, _, _)| self.alloc_string(o))
+                            .collect();
+                        if oids.is_empty() {
+                            return Ok(Outcome::ReturnObject(0));
+                        }
+                        // HashSet with the OID strings.
+                        let set = self.alloc_object("Ljava/util/HashSet;")?;
+                        self.call_instance(set, "<init>", "()V", &[set])?;
+                        for oid in oids {
+                            self.call_instance(set, "add", "(Ljava/lang/Object;)Z", &[set, oid])?;
+                        }
+                        Ok(Outcome::ReturnObject(set))
+                    }
+                    "hasUnsupportedCriticalExtension" => Ok(Outcome::ReturnInt(0)),
+                    "getIssuerUniqueID" | "getSubjectUniqueID" => Ok(Outcome::ReturnObject(0)),
+                    "equals" => {
+                        let other = args.get(1).copied().unwrap_or(0);
+                        let eq = self
+                            .certificate_of(other)
+                            .map(|c| c.der == cert.der)
+                            .unwrap_or(false);
+                        Ok(Outcome::ReturnInt(if eq { 1 } else { 0 }))
+                    }
+                    "hashCode" => {
+                        let mut h = 0i32;
+                        for b in &cert.der {
+                            h = h.wrapping_mul(31).wrapping_add(*b as i32);
+                        }
+                        Ok(Outcome::ReturnInt(h))
+                    }
+                    "toString" => {
+                        let text = format!(
+                            "X509Certificate: subject={} issuer={} serial={}",
+                            cert.subject_name,
+                            cert.issuer_name,
+                            cert.serial.to_string_radix(16)
+                        );
+                        let h = self.alloc_string(&text);
+                        Ok(Outcome::ReturnObject(h))
+                    }
+                    _ => Err(VmError::NoSuchMethod(format!("X509Certificate.{name}{sig}"))),
+                }
+            }
+        }
+    }
+
+    fn box_int(&mut self, v: i32) -> Result<u32, VmError> {
+        let h = self.alloc_object("Ljava/lang/Integer;")?;
+        self.call_instance(h, "<init>", "(I)V", &[h, v as u32])?;
+        Ok(h)
+    }
+
+    fn native_public_key_fn(
+        &mut self,
+        key: &crate::x509::PublicKeyData,
+        name: &str,
+        sig: &str,
+    ) -> Result<Outcome, VmError> {
+        match name {
+            "getAlgorithm" => {
+                let h = self.alloc_string(&key.algorithm);
+                Ok(Outcome::ReturnObject(h))
+            }
+            "getFormat" => {
+                let h = self.alloc_string("X.509");
+                Ok(Outcome::ReturnObject(h))
+            }
+            "getEncoded" => self.byte_array_outcome(&key.spki_der),
+            "getModulus" => match &key.rsa {
+                Some((n, _)) => Ok(Outcome::ReturnObject(self.alloc_bigint(n.clone())?)),
+                None => Err(VmError::NoSuchMethod("PublicKey.getModulus".into())),
+            },
+            "getPublicExponent" => match &key.rsa {
+                Some((_, e)) => Ok(Outcome::ReturnObject(self.alloc_bigint(e.clone())?)),
+                None => Err(VmError::NoSuchMethod("PublicKey.getPublicExponent".into())),
+            },
+            "equals" => Ok(Outcome::ReturnInt(0)),
+            "hashCode" => {
+                let mut h = 0i32;
+                for b in &key.spki_der {
+                    h = h.wrapping_mul(31).wrapping_add(*b as i32);
+                }
+                Ok(Outcome::ReturnInt(h))
+            }
+            "toString" => {
+                let h = self.alloc_string(&format!("{} public key", key.algorithm));
+                Ok(Outcome::ReturnObject(h))
+            }
+            _ => Err(VmError::NoSuchMethod(format!("PublicKey.{name}{sig}"))),
         }
     }
 

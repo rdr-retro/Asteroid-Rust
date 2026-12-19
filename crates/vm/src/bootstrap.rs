@@ -1222,6 +1222,15 @@ impl Vm {
             ("Ljavax/crypto/NoSuchPaddingException;", "Ljava/security/GeneralSecurityException;"),
             ("Ljavax/crypto/BadPaddingException;", "Ljava/security/GeneralSecurityException;"),
             ("Ljavax/crypto/IllegalBlockSizeException;", "Ljava/security/GeneralSecurityException;"),
+            ("Ljava/security/cert/CertificateException;", "Ljava/security/GeneralSecurityException;"),
+            ("Ljava/security/cert/CertificateExpiredException;", "Ljava/security/cert/CertificateException;"),
+            ("Ljava/security/cert/CertificateNotYetValidException;", "Ljava/security/cert/CertificateException;"),
+            ("Ljava/security/cert/CertificateEncodingException;", "Ljava/security/cert/CertificateException;"),
+            ("Ljava/security/cert/CertificateParsingException;", "Ljava/security/cert/CertificateException;"),
+            ("Ljava/security/SignatureException;", "Ljava/security/GeneralSecurityException;"),
+            ("Ljava/security/NoSuchProviderException;", "Ljava/security/GeneralSecurityException;"),
+            ("Ljava/security/InvalidAlgorithmParameterException;", "Ljava/security/GeneralSecurityException;"),
+            ("Ljava/security/KeyStoreException;", "Ljava/security/GeneralSecurityException;"),
         ] {
             self.classes.insert(desc.into(), plain(desc, sup));
         }
@@ -1517,6 +1526,7 @@ impl Vm {
             methods: vec![
                 native_method("<init>", "(Ljava/io/OutputStream;)V", NativeFn::FilterOutputInit),
                 native_method("write", "([BII)V", NativeFn::FilterOutputFn),
+                native_method("write", "([B)V", NativeFn::FilterOutputFn),
                 native_method("write", "(I)V", NativeFn::FilterOutputFn),
                 native_method("flush", "()V", NativeFn::FilterOutputFn),
                 native_method("close", "()V", NativeFn::FilterOutputFn),
@@ -1597,6 +1607,7 @@ impl Vm {
                     kind: MethodKind::Native(NativeFn::InputStreamRead),
                 },
                 native_method("available", "()I", NativeFn::StreamAvailable),
+                native_method("close", "()V", NativeFn::StreamClose),
                 native_method("reset", "()V", NativeFn::StreamReset),
                 native_method("mark", "(I)V", NativeFn::StreamMark),
                 native_method("markSupported", "()Z", NativeFn::StreamMark),
@@ -1845,13 +1856,22 @@ impl Vm {
             methods: vec![
                 native_method("close", "()V", NativeFn::StreamClose),
                 native_method("flush", "()V", NativeFn::StreamClose),
+                // Abstract in Java; the native handles BAOS/TcpSocket
+                // receivers (socket output streams are BAOS-classed).
+                native_method("write", "(I)V", NativeFn::ByteArrayOutputStreamWrite),
+                native_method("write", "([B)V", NativeFn::ByteArrayOutputStreamWrite),
+                native_method("write", "([BII)V", NativeFn::ByteArrayOutputStreamWrite),
             ],
         });
         self.classes.insert("Ljava/io/ByteArrayOutputStream;".into(), ClassInfo {
             descriptor: "Ljava/io/ByteArrayOutputStream;".into(),
             superclass: Some("Ljava/io/OutputStream;".into()),
             static_fields: Vec::new(),
-            instance_fields: Vec::new(),
+            // Protected in Java; subclasses access them directly.
+            instance_fields: vec![
+                FieldInfo { name: "buf".into(), type_desc: "[B".into(), access_flags: 0x0004 },
+                FieldInfo { name: "count".into(), type_desc: "I".into(), access_flags: 0x0004 },
+            ],
             methods: vec![
                 MethodInfo {
                     name: "<init>".into(),
@@ -3104,6 +3124,209 @@ impl Vm {
                 native_method("getInstance", "(Ljava/lang/String;)Ljava/security/SecureRandom;", NativeFn::SecureRandomFn),
             ],
         });
+        // AccessController: no security manager (as on Android), but
+        // BouncyCastle calls doPrivileged during TLS setup.
+        for (desc, methods) in [
+            ("Ljava/security/PrivilegedAction;", vec![
+                native_method("run", "()Ljava/lang/Object;", NativeFn::AccessControllerFn),
+            ]),
+            ("Ljava/security/PrivilegedExceptionAction;", vec![
+                native_method("run", "()Ljava/lang/Object;", NativeFn::AccessControllerFn),
+            ]),
+            ("Ljava/security/AccessControlContext;", vec![
+                native_method("<init>", "()V", NativeFn::AccessControllerFn),
+                native_method("checkPermission", "(Ljava/security/Permission;)V", NativeFn::AccessControllerFn),
+            ]),
+            ("Ljava/security/AccessController;", vec![
+                native_method("doPrivileged", "(Ljava/security/PrivilegedAction;)Ljava/lang/Object;", NativeFn::AccessControllerFn),
+                native_method("doPrivileged", "(Ljava/security/PrivilegedAction;Ljava/security/AccessControlContext;)Ljava/lang/Object;", NativeFn::AccessControllerFn),
+                native_method("doPrivileged", "(Ljava/security/PrivilegedExceptionAction;)Ljava/lang/Object;", NativeFn::AccessControllerFn),
+                native_method("doPrivileged", "(Ljava/security/PrivilegedExceptionAction;Ljava/security/AccessControlContext;)Ljava/lang/Object;", NativeFn::AccessControllerFn),
+                native_method("getContext", "()Ljava/security/AccessControlContext;", NativeFn::AccessControllerFn),
+                native_method("checkPermission", "(Ljava/security/Permission;)V", NativeFn::AccessControllerFn),
+            ]),
+        ] {
+            self.classes.insert(desc.into(), ClassInfo {
+                descriptor: desc.into(),
+                superclass: Some("Ljava/lang/Object;".into()),
+                static_fields: Vec::new(),
+                instance_fields: Vec::new(),
+                methods,
+            });
+        }
+        // java.math.BigInteger (BouncyCastle TLS DH/RSA needs it).
+        self.classes.insert("Ljava/math/BigInteger;".into(), ClassInfo {
+            descriptor: "Ljava/math/BigInteger;".into(),
+            superclass: Some("Ljava/lang/Number;".into()),
+            static_fields: vec![
+                FieldInfo { name: "ZERO".into(), type_desc: "Ljava/math/BigInteger;".into(), access_flags: 0x19 },
+                FieldInfo { name: "ONE".into(), type_desc: "Ljava/math/BigInteger;".into(), access_flags: 0x19 },
+                FieldInfo { name: "TEN".into(), type_desc: "Ljava/math/BigInteger;".into(), access_flags: 0x19 },
+            ],
+            instance_fields: Vec::new(),
+            methods: [
+                "<init>([B)V", "<init>(I[B)V", "<init>(Ljava/lang/String;)V",
+                "<init>(Ljava/lang/String;I)V", "<init>(ILjava/util/Random;)V",
+                "<init>(IILjava/util/Random;)V",
+                "valueOf(J)Ljava/math/BigInteger;",
+                "probablePrime(ILjava/util/Random;)Ljava/math/BigInteger;",
+                "abs()Ljava/math/BigInteger;", "negate()Ljava/math/BigInteger;",
+                "signum()I", "add(Ljava/math/BigInteger;)Ljava/math/BigInteger;",
+                "subtract(Ljava/math/BigInteger;)Ljava/math/BigInteger;",
+                "multiply(Ljava/math/BigInteger;)Ljava/math/BigInteger;",
+                "divide(Ljava/math/BigInteger;)Ljava/math/BigInteger;",
+                "remainder(Ljava/math/BigInteger;)Ljava/math/BigInteger;",
+                "divideAndRemainder(Ljava/math/BigInteger;)[Ljava/math/BigInteger;",
+                "mod(Ljava/math/BigInteger;)Ljava/math/BigInteger;",
+                "modPow(Ljava/math/BigInteger;Ljava/math/BigInteger;)Ljava/math/BigInteger;",
+                "modInverse(Ljava/math/BigInteger;)Ljava/math/BigInteger;",
+                "gcd(Ljava/math/BigInteger;)Ljava/math/BigInteger;",
+                "pow(I)Ljava/math/BigInteger;",
+                "compareTo(Ljava/math/BigInteger;)I",
+                "equals(Ljava/lang/Object;)Z", "hashCode()I",
+                "min(Ljava/math/BigInteger;)Ljava/math/BigInteger;",
+                "max(Ljava/math/BigInteger;)Ljava/math/BigInteger;",
+                "and(Ljava/math/BigInteger;)Ljava/math/BigInteger;",
+                "or(Ljava/math/BigInteger;)Ljava/math/BigInteger;",
+                "xor(Ljava/math/BigInteger;)Ljava/math/BigInteger;",
+                "not()Ljava/math/BigInteger;",
+                "shiftLeft(I)Ljava/math/BigInteger;",
+                "shiftRight(I)Ljava/math/BigInteger;",
+                "testBit(I)Z", "setBit(I)Ljava/math/BigInteger;",
+                "clearBit(I)Ljava/math/BigInteger;",
+                "flipBit(I)Ljava/math/BigInteger;",
+                "bitLength()I", "bitCount()I", "getLowestSetBit()I",
+                "isProbablePrime(I)Z",
+                "intValue()I", "longValue()J", "byteValue()B", "shortValue()S",
+                "floatValue()F", "doubleValue()D",
+                "toByteArray()[B", "toString()Ljava/lang/String;",
+                "toString(I)Ljava/lang/String;",
+            ]
+            .iter()
+            .map(|spec| {
+                let split = spec.find('(').unwrap();
+                native_method(&spec[..split], &spec[split..], NativeFn::BigIntegerFn)
+            })
+            .collect(),
+        });
+        for (name, value) in [
+            ("ZERO", crate::bigint::BigInt::zero()),
+            ("ONE", crate::bigint::BigInt::one()),
+            ("TEN", crate::bigint::BigInt::from_i64(10)),
+        ] {
+            let h = self.push_object(Object {
+                class: "Ljava/math/BigInteger;".into(),
+                fields: HashMap::new(),
+                kind: ObjectKind::RustBigInteger(value),
+                marked: false,
+            });
+            self.statics.insert(
+                ("Ljava/math/BigInteger;".to_string(), name.to_string(), "Ljava/math/BigInteger;".to_string()),
+                h,
+            );
+        }
+        // java.security.cert + PublicKey/X500Principal (TLS validation).
+        for (desc, superclass, specs) in [
+            ("Ljava/security/Key;", "Ljava/lang/Object;", vec![
+                "getAlgorithm()Ljava/lang/String;", "getFormat()Ljava/lang/String;",
+                "getEncoded()[B",
+            ]),
+            ("Ljava/security/PublicKey;", "Ljava/lang/Object;", vec![
+                "getAlgorithm()Ljava/lang/String;", "getFormat()Ljava/lang/String;",
+                "getEncoded()[B", "getModulus()Ljava/math/BigInteger;",
+                "getPublicExponent()Ljava/math/BigInteger;",
+                "equals(Ljava/lang/Object;)Z", "hashCode()I", "toString()Ljava/lang/String;",
+            ]),
+            ("Ljava/security/PrivateKey;", "Ljava/lang/Object;", vec![
+                "getAlgorithm()Ljava/lang/String;", "getFormat()Ljava/lang/String;",
+                "getEncoded()[B",
+            ]),
+            ("Ljava/security/Principal;", "Ljava/lang/Object;", vec![
+                "getName()Ljava/lang/String;", "equals(Ljava/lang/Object;)Z",
+                "hashCode()I", "toString()Ljava/lang/String;",
+            ]),
+            ("Ljavax/security/auth/x500/X500Principal;", "Ljava/lang/Object;", vec![
+                "<init>(Ljava/lang/String;)V", "<init>([B)V",
+                "getName()Ljava/lang/String;", "getName(Ljava/lang/String;)Ljava/lang/String;",
+                "getEncoded()[B", "equals(Ljava/lang/Object;)Z", "hashCode()I",
+                "toString()Ljava/lang/String;",
+            ]),
+            ("Ljava/security/cert/Certificate;", "Ljava/lang/Object;", vec![
+                "<init>(Ljava/lang/String;)V",
+                "getEncoded()[B", "getPublicKey()Ljava/security/PublicKey;",
+                "getType()Ljava/lang/String;",
+                "verify(Ljava/security/PublicKey;)V",
+                "verify(Ljava/security/PublicKey;Ljava/lang/String;)V",
+                "equals(Ljava/lang/Object;)Z", "hashCode()I", "toString()Ljava/lang/String;",
+            ]),
+            ("Ljava/security/cert/X509Certificate;", "Ljava/security/cert/Certificate;", vec![
+                "<init>()V",
+                "getEncoded()[B", "getPublicKey()Ljava/security/PublicKey;",
+                "getType()Ljava/lang/String;",
+                "verify(Ljava/security/PublicKey;)V",
+                "verify(Ljava/security/PublicKey;Ljava/lang/String;)V",
+                "equals(Ljava/lang/Object;)Z", "hashCode()I", "toString()Ljava/lang/String;",
+                "checkValidity()V", "checkValidity(Ljava/util/Date;)V",
+                "getVersion()I", "getSerialNumber()Ljava/math/BigInteger;",
+                "getIssuerDN()Ljava/security/Principal;",
+                "getSubjectDN()Ljava/security/Principal;",
+                "getIssuerX500Principal()Ljavax/security/auth/x500/X500Principal;",
+                "getSubjectX500Principal()Ljavax/security/auth/x500/X500Principal;",
+                "getNotBefore()Ljava/util/Date;", "getNotAfter()Ljava/util/Date;",
+                "getTBSCertificate()[B", "getSignature()[B",
+                "getSigAlgName()Ljava/lang/String;", "getSigAlgOID()Ljava/lang/String;",
+                "getIssuerUniqueID()[Z", "getSubjectUniqueID()[Z",
+                "getKeyUsage()[Z", "getBasicConstraints()I",
+                "getSubjectAlternativeNames()Ljava/util/Collection;",
+                "getIssuerAlternativeNames()Ljava/util/Collection;",
+                "getExtensionValue(Ljava/lang/String;)[B",
+                "getCriticalExtensionOIDs()Ljava/util/Set;",
+                "getNonCriticalExtensionOIDs()Ljava/util/Set;",
+                "hasUnsupportedCriticalExtension()Z",
+            ]),
+            ("Ljava/security/cert/CertificateFactory;", "Ljava/lang/Object;", vec![
+                "getInstance(Ljava/lang/String;)Ljava/security/cert/CertificateFactory;",
+                "getInstance(Ljava/lang/String;Ljava/lang/String;)Ljava/security/cert/CertificateFactory;",
+                "getInstance(Ljava/lang/String;Ljava/security/Provider;)Ljava/security/cert/CertificateFactory;",
+                "generateCertificate(Ljava/io/InputStream;)Ljava/security/cert/Certificate;",
+                "generateCertificates(Ljava/io/InputStream;)Ljava/util/Collection;",
+                "generateCertPath(Ljava/util/List;)Ljava/security/cert/CertPath;",
+                "generateCertPath(Ljava/io/InputStream;)Ljava/security/cert/CertPath;",
+                "getType()Ljava/lang/String;",
+            ]),
+            ("Ljava/security/cert/CertPath;", "Ljava/lang/Object;", vec![
+                "<init>(Ljava/lang/String;)V",
+                "getCertificates()Ljava/util/List;",
+                "getType()Ljava/lang/String;",
+                "getEncoded()[B", "getEncoded(Ljava/lang/String;)[B",
+                "getEncodings()Ljava/util/Iterator;",
+                "equals(Ljava/lang/Object;)Z", "hashCode()I", "toString()Ljava/lang/String;",
+            ]),
+            ("Ljava/security/interfaces/RSAPublicKey;", "Ljava/lang/Object;", vec![
+                "getModulus()Ljava/math/BigInteger;",
+                "getPublicExponent()Ljava/math/BigInteger;",
+                "getAlgorithm()Ljava/lang/String;", "getFormat()Ljava/lang/String;",
+                "getEncoded()[B",
+            ]),
+            ("Ljava/security/interfaces/ECPublicKey;", "Ljava/lang/Object;", vec![
+                "getAlgorithm()Ljava/lang/String;", "getFormat()Ljava/lang/String;",
+                "getEncoded()[B",
+            ]),
+        ] {
+            self.classes.insert(desc.into(), ClassInfo {
+                descriptor: desc.into(),
+                superclass: Some(superclass.into()),
+                static_fields: Vec::new(),
+                instance_fields: Vec::new(),
+                methods: specs
+                    .iter()
+                    .map(|spec| {
+                        let split = spec.find('(').unwrap();
+                        native_method(&spec[..split], &spec[split..], NativeFn::CertificateFn)
+                    })
+                    .collect(),
+            });
+        }
         self.classes.insert("Ljava/util/UUID;".into(), ClassInfo {
             descriptor: "Ljava/util/UUID;".into(),
             superclass: Some("Ljava/lang/Object;".into()),

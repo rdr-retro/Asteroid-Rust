@@ -5419,6 +5419,40 @@ pub const FRAMEWORK_LAYOUT_SIMPLE_SPINNER_ITEM: u32 = 0x0109_0008;
 pub const FRAMEWORK_ID_TEXT1: i32 = 0x0102_0014;
 pub const FRAMEWORK_ID_TEXT2: i32 = 0x0102_0015;
 
+/// Android 2 system search dialog bar: dark strip under the
+/// status bar with a white query field and a Buscar button.
+pub fn search_bar_rect(width: i32) -> (i32, i32, i32, i32) {
+    (0, status_bar_h(), width, dp(56.0))
+}
+
+pub fn search_go_hit(x: i32, y: i32, width: i32) -> bool {
+    let (_, top, _, h) = search_bar_rect(width);
+    x >= width - dp(76.0) && y >= top && y < top + h
+}
+
+pub fn draw_search_bar(fb: &mut Framebuffer, query: &str) {
+    let width = fb.width as i32;
+    let (_, top, _, h) = search_bar_rect(width);
+    fb.fill_rect(0, top, width, h, 0xff2b_2b2b);
+    fb.fill_rect(0, top + h - dp(2.0).max(1), width, dp(2.0).max(1), 0xffff_8800);
+    let fx = dp(10.0);
+    let fw = width - dp(96.0);
+    let fy = top + dp(10.0);
+    let fh = h - dp(20.0);
+    fb.fill_rect(fx, fy, fw, fh, 0xffff_ffff);
+    border(fb, fx, fy, fw, fh, 0xff77_7777);
+    let shown = if query.is_empty() { "Buscar" } else { query };
+    let color = if query.is_empty() { 0xff88_8888 } else { 0xff00_0000 };
+    let t = truncate_text(shown, fw - dp(16.0), sp(16.0), false);
+    draw_text(fb, (fx, fy, fw, fh), fx + dp(8.0), fy + dp(7.0), &t, sp(16.0), false, color);
+    let bx = width - dp(76.0);
+    fb.fill_rect(bx, fy, dp(66.0), fh, 0xff44_4444);
+    border(fb, bx, fy, dp(66.0), fh, 0xff66_6666);
+    let label = "Buscar";
+    let tw = measure_text(label, sp(14.0), true);
+    draw_text(fb, (bx, fy, dp(66.0), fh), bx + (dp(66.0) - tw) / 2, fy + dp(8.0), label, sp(14.0), true, 0xffff_ffff);
+}
+
 /// Draw dialog / menu / keyboard overlays over a rendered frame.
 /// Classic Android 2 look, own drawing: dark dialog with orange
 /// title rule, bottom menu panel, dark QWERTY keyboard.

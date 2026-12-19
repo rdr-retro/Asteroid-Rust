@@ -6446,6 +6446,9 @@ impl Vm {
                 nm("onCreateContextMenu", "(Landroid/view/ContextMenu;Landroid/view/View;Landroid/view/ContextMenu$ContextMenuInfo;)V"),
                 nm("onUserInteraction", "()V"), nm("onUserLeaveHint", "()V"),
                 nm("onWindowFocusChanged", "(Z)V"),
+                nm("onSearchRequested", "()Z"),
+                nm("startSearch", "(Ljava/lang/String;ZLandroid/os/Bundle;Z)V"),
+                nm("setDefaultKeyMode", "(I)V"),
             ]);
             extend(self, "Landroid/view/ContextMenu;", "Ljava/lang/Object;", vec![
                 nm("setHeaderTitle", "(Ljava/lang/CharSequence;)Landroid/view/ContextMenu;"),
@@ -10774,6 +10777,11 @@ impl Vm {
         if self.active_menu.is_some() {
             self.active_menu = None;
             return Ok("atrás: menú cerrado".into());
+        }
+        if self.search_dialog.is_some() {
+            self.search_dialog = None;
+            self.keyboard_open = false;
+            return Ok("atrás: búsqueda cerrada".into());
         }
         if self.keyboard_open {
             self.keyboard_open = false;
@@ -20304,6 +20312,16 @@ impl Vm {
                 self.set_obj_field(recv, "Landroid/view/KeyEvent;", "mTracking", "I", 1);
                 Ok(Outcome::ReturnVoid)
             }
+            ("onSearchRequested", _) => {
+                self.open_search_dialog(recv, "");
+                Ok(Outcome::ReturnInt(1))
+            }
+            ("startSearch", _) if self.class_is(self.object_class(recv).unwrap_or(""), "Landroid/app/Activity;") => {
+                let initial = args.get(1).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                self.open_search_dialog(recv, &initial);
+                Ok(Outcome::ReturnVoid)
+            }
+            ("setDefaultKeyMode", _) => Ok(Outcome::ReturnVoid),
             ("onSaveInstanceState", _) | ("onRestoreInstanceState", _)
             | ("onConfigurationChanged", _) | ("onNewIntent", _)
             | ("onActivityResult", _) | ("onCreateContextMenu", _)
@@ -25032,7 +25050,7 @@ impl Vm {
             | ("getInstance", "(Ljava/lang/String;)Ljavax/crypto/Mac;") => {
                 let algo = args.first().and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
                 let norm = algo.to_ascii_uppercase().replace('-', "");
-                let ok = matches!(norm.as_str(), "MD5" | "SHA1" | "SHA256" | "HMACMD5" | "HMACSHA1" | "HMACSHA256");
+                let ok = matches!(norm.as_str(), "MD5" | "SHA1" | "SHA256" | "SHA384" | "SHA512" | "HMACMD5" | "HMACSHA1" | "HMACSHA256" | "HMACSHA384" | "HMACSHA512");
                 if !ok {
                     return Err(VmError::Runtime(format!(
                         "NoSuchAlgorithmException: {algo} no soportado (MD5/SHA-1/SHA-256/Hmac*)"
@@ -28432,12 +28450,15 @@ fn digest_for(algo: &str, data: &[u8]) -> Vec<u8> {
     match algo.to_ascii_uppercase().replace('-', "").as_str() {
         "SHA1" | "HMACSHA1" => sha1_digest(data).to_vec(),
         "SHA256" | "HMACSHA256" => sha256_digest(data).to_vec(),
+        "SHA384" | "HMACSHA384" => sha384_digest(data).to_vec(),
+        "SHA512" | "HMACSHA512" => sha512_digest(data).to_vec(),
         _ => md5_digest(data).to_vec(),
     }
 }
 
 fn hmac_digest(algo: &str, key: &[u8], data: &[u8]) -> Vec<u8> {
-    let block = 64usize;
+    let norm = algo.to_ascii_uppercase().replace('-', "");
+    let block = if norm.contains("512") || norm.contains("384") { 128usize } else { 64usize };
     let mut k = if key.len() > block { digest_for(algo, key) } else { key.to_vec() };
     k.resize(block, 0);
     let ipad: Vec<u8> = k.iter().map(|b| b ^ 0x36).collect();

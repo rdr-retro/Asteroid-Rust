@@ -1040,3 +1040,40 @@ fn file_bootstrap_additional_methods() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn baos_write_byte_array_and_protected_buf_count() {
+    // BouncyCastle's HandshakeMessage extends ByteArrayOutputStream and
+    // manipulates the protected buf/count fields directly: it writes
+    // the message type, bumps count by 3 to reserve the length, then
+    // writes the body and reads count-4. write(byte[]) must append the
+    // whole array (not one byte), and count must stay in sync.
+    let (_dex, mut vm) = load();
+    let baos = vm.alloc_object("Ljava/io/ByteArrayOutputStream;").unwrap();
+    vm.call_instance(baos, "<init>", "(I)V", &[baos, 64]).unwrap();
+    vm.call_instance(baos, "write", "(I)V", &[baos, 1]).unwrap();
+    // Reserve 3 length bytes like HandshakeMessage: count += 3.
+    let count_field = android2_dex::FieldRef {
+        class_type: "Ljava/io/ByteArrayOutputStream;".into(),
+        name: "count".into(),
+        field_type: "I".into(),
+    };
+    vm.set_field(baos, &count_field, 4).unwrap();
+    let body = vm.alloc_array("[B", 3).unwrap();
+    for (i, b) in [9u64, 8, 7].iter().enumerate() {
+        vm.array_set_at(body, i, *b).unwrap();
+    }
+    vm.call_instance(baos, "write", "([B)V", &[baos, body]).unwrap();
+    assert_eq!(
+        vm.call_instance(baos, "size", "()I", &[baos]).unwrap(),
+        Outcome::ReturnInt(7)
+    );
+    let out = match vm.call_instance(baos, "toByteArray", "()[B", &[baos]).unwrap() {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("toByteArray: {other:?}"),
+    };
+    let bytes: Vec<u8> = (0..7)
+        .map(|i| vm.array_get_at(out, i).unwrap() as u8)
+        .collect();
+    assert_eq!(bytes, vec![1, 0, 0, 0, 9, 8, 7]);
+}

@@ -33,9 +33,8 @@ fn real_main() -> i32 {
     let mut screenshot: Option<String> = None;
     let mut window = false;
     #[derive(Clone)]
-    enum Action { Click(i32, i32), Back, Home, Recents, Menu, Scroll(i32, i32, i32), Wait(u64) }
+    enum Action { Click(i32, i32), Back, Home, Recents, Menu, Scroll(i32, i32, i32), Wait(u64), Type(String) }
     let mut actions: Vec<Action> = Vec::new();
-    let mut type_text: Option<String> = None;
     let mut shade = false;
     let mut nav = false;
     let mut install_paths: Vec<String> = Vec::new();
@@ -92,7 +91,9 @@ fn real_main() -> i32 {
                 i += 2;
             }
             "--type" => {
-                type_text = args.get(i + 1).cloned();
+                if let Some(t) = args.get(i + 1) {
+                    actions.push(Action::Type(t.clone()));
+                }
                 i += 2;
             }
             "--back" => { actions.push(Action::Back); i += 1; }
@@ -414,17 +415,6 @@ fn real_main() -> i32 {
     if let Err(e) = vm.refresh_adapters() {
         println!("refresh_adapters bloqueado: {}", describe(&vm, &e));
     }
-    // Simulated typing into the focused/first EditText.
-    if let Some(text) = &type_text {
-        match vm.type_text(text) {
-            Ok(Some(new)) => println!("type {text:?}: EditText ahora {new:?}"),
-            Ok(None) => println!("type {text:?}: sin EditText donde teclear"),
-            Err(e) => println!("type bloqueado: {}", describe(&vm, &e)),
-        }
-        if let Err(e) = vm.refresh_adapters() {
-            println!("refresh_adapters tras teclear bloqueado: {}", describe(&vm, &e));
-        }
-    }
     // Settle before simulated input too: a real user taps
     // after the first frames/looper work, not during onResume
     // (ES home window is created from a posted runnable).
@@ -446,6 +436,16 @@ fn real_main() -> i32 {
                     Ok(Some(what)) => println!("click ({cx},{cy}): {what}"),
                     Ok(None) => println!("click ({cx},{cy}): nada clicable ahí"),
                     Err(e) => println!("click ({cx},{cy}) bloqueado: {}", describe(&vm, &e)),
+                }
+            }
+            Action::Type(text) => {
+                match vm.type_text(text) {
+                    Ok(Some(new)) => println!("type {text:?}: ahora {new:?}"),
+                    Ok(None) => println!("type {text:?}: sin EditText donde teclear"),
+                    Err(e) => println!("type bloqueado: {}", describe(&vm, &e)),
+                }
+                if let Err(e) = vm.refresh_adapters() {
+                    println!("refresh_adapters tras teclear bloqueado: {}", describe(&vm, &e));
                 }
             }
             Action::Back => match vm.press_back() {

@@ -1072,3 +1072,34 @@ Hecho:
   contador correcto, clic en fila sin excepción (descarga falla
   por TLS propio, declarado en pantalla). Tests vm+apk 0 fallos.
   Sin zip M11 esta pasada.
+
+## Market 2: TLS propio completo + búsqueda (2026-12-19)
+- ByteArrayOutputStream real con contrato protegido buf/count:
+  subclases (BouncyCastle HandshakeMessage) reservan y parchean
+  bytes directamente; write despacha por firma (antes write([B)
+  se truncaba a un byte). Esto mató checkUint24(-1).
+- AccessController.doPrivileged ejecuta la acción (sin security
+  manager, como Android). java.math.BigInteger completo propio
+  (modPow/modInverse/gcd/primalidad Miller-Rabin, tests contra
+  i128 y ejemplo RSA). SHA-384/512 y HMAC equivalentes.
+- java.security.cert real: parser X.509 DER/PEM propio,
+  CertificateFactory/X509Certificate/PublicKey/X500Principal,
+  verificación de firma RSA PKCS#1 v1.5 y ECDSA P-256/P-384
+  (test con certificados EC y RSA autofirmados reales).
+- Con eso el TLS BouncyCastle de Market 2 completa el handshake
+  y valida la cadena contra sus anclas (ISRG/Sectigo/USERTrust).
+  En el sandbox de Muse el proxy presenta su propia CA
+  (Hatch Sandbox Egress CA), que la app correctamente rechaza
+  como no confiable: los iconos no cargan aquí, declarado. En
+  red directa/M11 la cadena real debe validar; pendiente de
+  probar en hardware. No se finge confianza.
+- Búsqueda del sistema Android 2: Activity.onSearchRequested/
+  startSearch abren la barra de búsqueda con teclado; al enviar
+  se entrega ACTION_SEARCH con extra "query" (setIntent +
+  onNewIntent). Verificado: buscar "notpipe" devuelve 1
+  resultado y la lista muestra "Mostrando 1 aplicaciones".
+- Market 2 no tiene pantalla de detalle (solo MainActivity):
+  tocar una fila descarga directamente, por diseño de la app.
+- Lista a 720x1560 perfecta salvo iconos en blanco por lo
+  anterior. Tests vm+apk: 168 pasan, 0 fallos, 144 ignorados.
+  Sin zip M11 esta pasada.
