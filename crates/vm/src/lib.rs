@@ -2438,28 +2438,53 @@ impl Vm {
     pub fn scroll_at(&mut self, x: i32, y: i32, dy: i32) -> Option<String> {
         gui::set_density(self.density);
         self.force_render = true;
-        fn find(node: &mut gui::ViewNode, x: i32, y: i32) -> Option<&mut gui::ViewNode> {
+        fn max_scroll(node: &gui::ViewNode) -> i32 {
+            if node.simple_name() == "HorizontalScrollView" {
+                (node.content_width - node.bounds.2).max(0)
+            } else {
+                (node.content_height - node.bounds.3).max(0)
+            }
+        }
+        fn find(node: &mut gui::ViewNode, x: i32, y: i32, dy: i32, movable_only: bool) -> Option<&mut gui::ViewNode> {
             if node.visibility != 0 { return None; }
             let (bx, by, bw, bh) = node.bounds;
             if x < bx || y < by || x >= bx + bw || y >= by + bh { return None; }
             let scrollable = node.adapter_view || matches!(node.simple_name(), "ListView" | "GridView" | "ExpandableListView" | "ScrollView" | "HorizontalScrollView");
+            // Deepest movable scrollable wins: an inner container
+            // already at its end (or with no overflow) must not
+            // swallow the drag — the outer list still moves,
+            // like Android nested scrolling.
             let mut found_child = false;
             for child in node.children.iter_mut().rev() {
-                if find(child, x, y).is_some() { found_child = true; break; }
+                if find(child, x, y, dy, movable_only).is_some() { found_child = true; break; }
             }
             if found_child {
                 // Re-find to return the reference (borrow checker).
                 for child in node.children.iter_mut().rev() {
-                    if let Some(n) = find(child, x, y) { return Some(n); }
+                    if let Some(n) = find(child, x, y, dy, movable_only) { return Some(n); }
                 }
                 return None;
             }
-            if scrollable { return Some(node); }
+            if scrollable {
+                if !movable_only {
+                    return Some(node);
+                }
+                let max = max_scroll(node);
+                if (dy > 0 && node.scroll_offset < max) || (dy < 0 && node.scroll_offset > 0) {
+                    return Some(node);
+                }
+            }
             None
         }
         let root = self.content_view.as_mut()?;
-        let node = find(root, x, y)?;
-        let max = (node.content_height - node.bounds.3).max(0);
+        let node = match find(root, x, y, dy, true) {
+            Some(n) => n,
+            None => {
+                let root = self.content_view.as_mut()?;
+                find(root, x, y, dy, false)?
+            }
+        };
+        let max = max_scroll(node);
         let old = node.scroll_offset;
         node.scroll_offset = (node.scroll_offset + dy).clamp(0, max);
         let what = format!("{} scroll {} -> {} (max {})", node.simple_name(), old, node.scroll_offset, max);

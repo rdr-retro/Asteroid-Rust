@@ -663,6 +663,8 @@ pub struct ViewNode {
     pub scroll_y: i32,
     /// Total content height px after layout (for scroll clamping).
     pub content_height: i32,
+    /// Total content width px after layout (HorizontalScrollView).
+    pub content_width: i32,
     /// CellLayout cell coordinates (-1 = unset).
     pub cell_x: i32,
     pub cell_y: i32,
@@ -767,6 +769,7 @@ impl ViewNode {
             scroll_x: 0,
             scroll_y: 0,
             content_height: 0,
+            content_width: 0,
             cell_x: -1,
             cell_y: -1,
             cell_span_x: 1,
@@ -4099,6 +4102,7 @@ pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
         // Frame/Scroll/List: stack at top-left with gravity.
         let scroll_off = node.scroll_offset;
         let mut content_h = 0;
+        let mut content_w = 0;
         // A custom pager subclassing ViewAnimator (ES
         // RealViewSwitcher) places pages itself via
         // View.layout() and keeps them VISIBLE side by side;
@@ -4114,29 +4118,53 @@ pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
                 child.bounds = (ix, iy, 0, 0);
                 continue;
             }
-            let (cw, ch) = child_size(child, iw, ih);
+            let (mut cw, mut ch) = child_size(child, iw, ih);
             let mut cx = ix + child.margin[0];
             let mut cy = iy + child.margin[1];
-            if name == "ScrollView" || name == "HorizontalScrollView" {
+            if name == "ScrollView" {
+                // Android measures the single child with an
+                // UNSPECIFIED height: its full content height,
+                // taller than the viewport. Clamping it to ih
+                // (child_size WRAP_CONTENT) made content_height
+                // == viewport height, so max scroll was 0 and
+                // Settings could not be scrolled at all on the
+                // M11 (v23 fix). Same for width below.
+                let (_, mh) = measure(child, iw, 1_000_000);
+                if child.layout_height < 0 {
+                    ch = ch.max(mh);
+                }
                 cy -= scroll_off;
                 content_h = ch + child.margin[1] + child.margin[3];
+            } else if name == "HorizontalScrollView" {
+                let (mw, _) = measure(child, 1_000_000, ih);
+                if child.layout_width < 0 {
+                    cw = cw.max(mw);
+                }
+                cx -= scroll_off;
+                content_w = cw + child.margin[0] + child.margin[2];
             }
             // FrameLayout semantics: child layout_gravity only,
             // default top-left (container gravity does not center).
-            let grav = child.layout_gravity;
-            if grav & 0x07 == 0x01 {
-                cx = ix + (iw - cw) / 2;
-            } else if grav & 0x07 == 0x05 {
-                cx = ix + iw - cw - child.margin[2];
-            }
-            if grav & 0x70 == 0x10 {
-                cy = iy + (ih - ch) / 2;
-            } else if grav & 0x70 == 0x50 {
-                cy = iy + ih - ch - child.margin[3];
+            // Scroll containers already placed the child at the
+            // content origin minus scroll offset; gravity must
+            // not overwrite that (it would undo the scroll).
+            if name != "ScrollView" && name != "HorizontalScrollView" {
+                let grav = child.layout_gravity;
+                if grav & 0x07 == 0x01 {
+                    cx = ix + (iw - cw) / 2;
+                } else if grav & 0x07 == 0x05 {
+                    cx = ix + iw - cw - child.margin[2];
+                }
+                if grav & 0x70 == 0x10 {
+                    cy = iy + (ih - ch) / 2;
+                } else if grav & 0x70 == 0x50 {
+                    cy = iy + ih - ch - child.margin[3];
+                }
             }
             layout(child, cx, cy, cw, ch);
         }
         if content_h > 0 { node.content_height = content_h; }
+        if content_w > 0 { node.content_width = content_w; }
     }
 }
 

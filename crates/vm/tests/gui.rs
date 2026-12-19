@@ -1447,3 +1447,36 @@ fn workspace_scroll_shows_current_screen_widget_and_icons() {
     let white = fb.pixels.iter().filter(|p| **p == 0xffff_ffff).count();
     assert!(white > 1000, "clock face white pixels {white}");
 }
+
+#[test]
+fn scrollview_content_taller_than_viewport_can_scroll() {
+    // Settings (PreferenceActivity) is a ScrollView wrapping a
+    // vertical list taller than the screen. The child must be
+    // measured at full content height (Android UNSPECIFIED), or
+    // content_height == viewport and max scroll is 0: on the
+    // M11 Settings could not be scrolled at all (v23).
+    let mut root = node("Landroid/widget/ScrollView;");
+    root.layout_width = MATCH_PARENT;
+    root.layout_height = MATCH_PARENT;
+    let mut list = node("Landroid/widget/LinearLayout;");
+    list.orientation_vertical = true;
+    list.layout_width = MATCH_PARENT;
+    list.layout_height = WRAP_CONTENT;
+    for i in 0..15 {
+        let mut row = node("Landroid/widget/TextView;");
+        row.text = format!("Preference {i}");
+        row.layout_width = MATCH_PARENT;
+        row.layout_height = 128;
+        list.children.push(row);
+    }
+    root.children = vec![list];
+    layout(&mut root, 0, 100, 720, 1364);
+    assert_eq!(root.content_height, 15 * 128);
+    assert!(root.content_height > root.bounds.3, "overflow must exist");
+    // Scrolled to the end, the last row sits inside the viewport.
+    root.scroll_offset = root.content_height - root.bounds.3;
+    layout(&mut root, 0, 100, 720, 1364);
+    let last = root.children[0].children.last().unwrap();
+    assert!(last.bounds.1 + last.bounds.3 <= 100 + 1364);
+    assert!(last.bounds.1 >= 100);
+}
