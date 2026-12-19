@@ -2442,6 +2442,22 @@ impl Vm {
         }
     }
 
+    /// Finish a Gallery gesture without dispatching an item click.
+    pub fn swipe_gallery(&mut self, x: i32, y: i32, end_x: i32, end_y: i32) -> Result<Option<i32>, VmError> {
+        if self.shade_open || self.recents_open || self.active_menu.is_some()
+            || self.active_dialog.is_some() || self.search_dialog.is_some()
+            || x.abs_diff(end_x) < 8 || x.abs_diff(end_x) <= y.abs_diff(end_y)
+        {
+            return Ok(None);
+        }
+        let Some((gallery, position)) = self.content_view.as_ref()
+            .and_then(|root| root.gallery_target(x, y, end_x.saturating_sub(x)))
+        else { return Ok(None); };
+        self.call_instance(gallery, "setSelection", "(IZ)V", &[gallery, position as u32, 0])?;
+        self.force_render = true;
+        Ok(Some(position))
+    }
+
     /// Vertical swipe on the status bar / shade (host drag):
     /// pulling down from the bar opens the shade, pushing up
     /// closes it, like the original.

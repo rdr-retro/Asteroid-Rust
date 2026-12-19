@@ -81,9 +81,17 @@ En Ubuntu a 720×1560, el toque (360,310) pasó de NoSuchMethodException a abrir
 
 Se aisló la prueba de preferencias que fallaba al repetir la suite. Compilación optimizada y 189 pruebas aprobadas, 0 fallidas, 144 omitidas. El script comprueba el toque y la preferencia guardada. Sigue fallando Browser por la ausencia de com.google.android.collect.Maps.
 
+## Iteración 5 · Arrastre horizontal de Gallery
+
+Antes, la ventana descartaba el toque al arrastrar, pero solo desplazaba en vertical. En Ubuntu, apk-run ahora selecciona al soltar sobre el eje horizontal. La prueba con AlarmClock de Éclair usa `--click 360,310 --swipe 536,1350,184,1350`. La tercera esfera queda centrada y aparece en la vista previa sin escribir preferencias. Tras `--swipe 184,1350,360,1350 --click 360,1350`, el APK recibe onItemClick y guarda face=1.
+
+La suite registró 190 aprobadas, 0 fallidas y 144 omitidas. Se usó entrada automatizada a 720×1560. No se probó el ratón físico ni el M11. No hay animación continua ni inercia. El proveedor de alarmas sigue pendiente.
+
+La tanda optimizada pasó AlarmClock. Browser sigue sin Maps. Calculator restauró un 4 y mostró 45 para 42+3. openFileInput usa /tmp/android2-rust-data/calculator.data aunque se indique --data-dir. En una prueba adicional el botón de borrado falló con NoSuchMethodException en CalculatorDisplay.dispatchKeyEvent. Pendiente aislar los datos y corregir el borrado.
+
 ## Prioridades abiertas
 
 1. Reproducir el coste de Market 2 por método y revisar la semántica de interrupción, espera y reanudación. El intérprete aún puede bloquear la interfaz.
-2. Implementar el arrastre de Gallery y el proveedor de AlarmClock, resolver el arranque de Browser y comprobar guardado, restauración y finalización de actividades con dos aplicaciones.
+2. Implementar el proveedor de AlarmClock, resolver el arranque de Browser y comprobar guardado, restauración y finalización de actividades con dos aplicaciones.
 3. Diseñar registro persistente y atómico de paquetes, providers, permisos efectivos y separación de datos antes de certificar instalación o desinstalación.
 4. Validar recursos por configuración, salida PCM, JNI por ABI y pruebas físicas. No hay medición de mejora de FPS ni de consumo sostenido de memoria.

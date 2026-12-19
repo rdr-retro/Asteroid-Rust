@@ -56,8 +56,11 @@ for name in Calculator AlarmClock Camera Browser; do
         # El APK de Éclair guarda el segundo diseño en sus preferencias.
         if timeout -k 5s 40s "$bin" "$apk" --size 720x1560 --density 2 --nav \
             --data-dir "$dir/data" --storage-dir "$dir/sdcard" \
-            --click 360,310 --click 536,1350 --screenshot "$dir/choice.png" \
+            --click 360,310 --swipe 536,1350,184,1350 --swipe 184,1350,360,1350 \
+            --click 360,1350 --screenshot "$dir/choice.png" \
             >"$dir/choice.log" 2>&1 &&
+            grep -Fxq 'Gallery: selección 2' "$dir/choice.log" &&
+            grep -Fxq 'Gallery: selección 1' "$dir/choice.log" &&
             grep -Fq 'fila 1 onItemClick' "$dir/choice.log" &&
             grep -Fxq $'i\tface\t1' "$dir/data/shared_prefs/AlarmClock.txt"; then
             result="$result · segundo diseño guardado"

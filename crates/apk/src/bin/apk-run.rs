@@ -28,13 +28,13 @@ fn real_main() -> i32 {
     eprintln!("ASTEROID · Android 2.x Compatibility Layer");
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(path) = args.first().cloned() else {
-        eprintln!("uso: apk-run <archivo.apk> [--screenshot out.png] [--window] [--click x,y] [--back] [--home] [--type texto] [--shade] [--install apk] [--media-dir dir] [--data-dir dir]  [--scroll x,y,dy] [--menu] [--nav] [--recents]");
+        eprintln!("uso: apk-run <archivo.apk> [--screenshot out.png] [--window] [--click x,y] [--back] [--home] [--type texto] [--shade] [--install apk] [--media-dir dir] [--data-dir dir]  [--scroll x,y,dy] [--swipe x,y,end_x,end_y] [--menu] [--nav] [--recents]");
         std::process::exit(2);
     };
     let mut screenshot: Option<String> = None;
     let mut window = false;
     #[derive(Clone)]
-    enum Action { Click(i32, i32), Back, Home, Recents, Menu, Scroll(i32, i32, i32), Wait(u64), Type(String), SwitchProfile(ApiProfile) }
+    enum Action { Swipe(i32, i32, i32, i32), Click(i32, i32), Back, Home, Recents, Menu, Scroll(i32, i32, i32), Wait(u64), Type(String), SwitchProfile(ApiProfile) }
     let mut actions: Vec<Action> = Vec::new();
     let mut shade = false;
     let mut nav = false;
@@ -95,6 +95,17 @@ fn real_main() -> i32 {
             "--storage-dir" => { storage_dir = args.get(i + 1).cloned(); i += 2; }
             "--intent-action" => { intent_action = args.get(i + 1).cloned(); i += 2; }
             "--intent-data" => { intent_data = args.get(i + 1).cloned(); i += 2; }
+            "--swipe" => {
+                let coords = args.get(i + 1).and_then(|spec| {
+                    spec.split(',').map(|v| v.trim().parse::<i32>().ok()).collect::<Option<Vec<_>>>()
+                });
+                let Some(&[x, y, end_x, end_y]) = coords.as_deref() else {
+                    eprintln!("--swipe requiere x,y,end_x,end_y");
+                    std::process::exit(2);
+                };
+                actions.push(Action::Swipe(x, y, end_x, end_y));
+                i += 2;
+            }
             "--scroll" => {
                 if let Some(spec) = args.get(i + 1) {
                     let v: Vec<i32> = spec.split(',').filter_map(|t| t.trim().parse().ok()).collect();
@@ -450,6 +461,9 @@ fn real_main() -> i32 {
     for action in &actions {
         let _ = vm.render_gui(width, height);
         match action {
+            Action::Swipe(x, y, end_x, end_y) => {
+                swipe_gallery(&mut vm, *x, *y, *end_x, *end_y);
+            }
             Action::Click(cx, cy) => {
                 match vm.click_at(*cx, *cy) {
                     Ok(Some(what)) => println!("click ({cx},{cy}): {what}"),
@@ -656,6 +670,14 @@ impl Press {
     }
 }
 
+fn swipe_gallery(vm: &mut Vm, x: i32, y: i32, end_x: i32, end_y: i32) {
+    match vm.swipe_gallery(x, y, end_x, end_y) {
+        Ok(Some(position)) => println!("Gallery: selección {position}"),
+        Ok(None) => {}
+        Err(e) => println!("arrastre bloqueado: {e:?}"),
+    }
+}
+
 fn scroll_window(vm: &mut Vm, x: i32, y: i32, dy: i32) {
     if dy != 0 && y >= android2_vm::gui::status_bar_h()
         && !vm.shade_open() && !vm.recents_open() && !vm.menu_open() && !vm.dialog_open()
@@ -725,7 +747,9 @@ fn run_window(vm: &mut Vm, width: usize, height: usize) -> Result<(), String> {
             if !down {
                 if vm.swipe_vertical(p.y, y) {
                     println!("arrastre ventana: cortina {}", if vm.shade_open() { "desplegada" } else { "cerrada" });
-                } else if !p.dragged {
+                } else if p.dragged {
+                    swipe_gallery(vm, p.x, p.y, x, y);
+                } else {
                     match vm.click_at(p.x, p.y) {
                         Ok(Some(what)) => println!("click ventana: {what}"),
                         Ok(None) => {}

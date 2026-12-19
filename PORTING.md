@@ -1225,3 +1225,11 @@ Gallery infla las vistas del adaptador, centra la selección y llama a
 onItemSelected. En Ubuntu el toque sobre la segunda esfera ejecuta
 onItemClick y guarda face=1. Sin arrastre ni animación de Gallery.
 El proveedor de alarmas y la prueba en M11 siguen pendientes.
+
+## ASTEROID · Arrastre horizontal de Gallery en Ubuntu
+
+Al soltar el botón, la ventana de apk-run usa el centro de las miniaturas
+para seleccionar la más cercana y llama a setSelection. La opción
+`--swipe x,y,end_x,end_y` reproduce ese gesto de Gallery. En AlarmClock
+se verificaron ambos sentidos con entrada automatizada a 720×1560.
+Sin seguimiento continuo, inercia ni prueba táctil en M11.

@@ -717,6 +717,21 @@ pub struct ViewNode {
 }
 
 impl ViewNode {
+    /// Select the child nearest the center after a horizontal drag.
+    pub fn gallery_target(&self, x: i32, y: i32, dx: i32) -> Option<(u32, i32)> {
+        if self.visibility != 0 || !in_clip(self.bounds, x, y) {
+            return None;
+        }
+        if self.simple_name() != "Gallery" {
+            return self.children.iter().rev().find_map(|c| c.gallery_target(x, y, dx));
+        }
+        let center = i64::from(self.bounds.0) + i64::from(self.bounds.2) / 2 - i64::from(dx);
+        self.children.iter()
+            .filter(|c| c.visibility == 0 && c.bounds.2 > 0 && c.item_position >= 0)
+            .min_by_key(|c| (i64::from(c.bounds.0) + i64::from(c.bounds.2) / 2 - center).abs())
+            .map(|c| (self.handle, c.item_position))
+    }
+
     pub fn new(class: &str) -> ViewNode {
         ViewNode {
             class: class.to_string(),

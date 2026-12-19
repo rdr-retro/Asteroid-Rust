@@ -1499,3 +1499,24 @@ fn gallery_centers_selection_and_preserves_item_spacing() {
     assert_eq!(gallery.children[1].bounds, (130, 40, 60, 40));
     assert_eq!(gallery.children[2].bounds, (202, 40, 80, 40));
 }
+
+#[test]
+fn gallery_drag_uses_child_centers_and_stays_within_bounds() {
+    let mut gallery = node("Landroid/widget/Gallery;");
+    gallery.handle = 42;
+    gallery.gallery_position = 1;
+    gallery.gallery_spacing = 12;
+    for position in 0..3 {
+        let mut item = node("Landroid/widget/ImageView;");
+        item.item_position = position;
+        item.layout_width = 60;
+        item.layout_height = 40;
+        gallery.children.push(item);
+    }
+    layout(&mut gallery, 10, 20, 300, 80);
+    assert_eq!(gallery.gallery_target(160, 60, -72), Some((42, 2)));
+    assert_eq!(gallery.gallery_target(160, 60, 72), Some((42, 0)));
+    assert_eq!(gallery.gallery_target(160, 60, 20), Some((42, 1)));
+    assert_eq!(gallery.gallery_target(160, 60, -500), Some((42, 2)));
+    assert_eq!(gallery.gallery_target(160, 10, -72), None);
+}
