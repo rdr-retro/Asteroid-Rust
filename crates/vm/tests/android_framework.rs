@@ -1510,3 +1510,83 @@ fn array_adapter_sorts_and_updates_its_backing_list() {
     vm.call_instance(adapter, "clear", "()V", &[adapter]).unwrap();
     assert_eq!(vm.call_instance(list, "size", "()I", &[list]).unwrap(), Outcome::ReturnInt(0));
 }
+
+#[test]
+fn view_switcher_returns_active_child_and_alternates_next_view() {
+    use android2_vm::gui::{ResourceProvider, ViewNode};
+    struct Layout;
+    impl ResourceProvider for Layout {
+        fn inflate_layout(&self, _: u32) -> Result<ViewNode, String> {
+            let mut root = ViewNode::new("Landroid/widget/ViewSwitcher;");
+            for _ in 0..2 {
+                let mut child = ViewNode::new("Landroid/widget/EditText;");
+                child.layout_width = android2_vm::gui::MATCH_PARENT;
+                root.children.push(child);
+            }
+            Ok(root)
+        }
+        fn string(&self, _: u32) -> Option<String> {
+            None
+        }
+    }
+    let mut vm = Vm::empty();
+    vm.set_resource_provider(Box::new(Layout));
+    let activity = new_instance(&mut vm, "Landroid/app/Activity;");
+    vm.call_instance(activity, "setContentView", "(I)V", &[activity, 1])
+        .unwrap();
+    let root = vm.content_view().unwrap();
+    let switcher = root.handle;
+    let first = root.children[0].handle;
+    let second = root.children[1].handle;
+    assert_ne!(first, second);
+    for (current, next) in [(first, second), (second, first), (first, second)] {
+        vm.render_gui(320, 480).unwrap();
+        assert_eq!(
+            vm.call_instance(current, "getWidth", "()I", &[current]).unwrap(),
+            Outcome::ReturnInt(320)
+        );
+        for (method, expected) in [("getCurrentView", current), ("getNextView", next)] {
+            assert_eq!(
+                vm.call_instance(switcher, method, "()Landroid/view/View;", &[switcher])
+                    .unwrap(),
+                Outcome::ReturnObject(expected)
+            );
+        }
+        vm.call_instance(switcher, "showNext", "()V", &[switcher])
+            .unwrap();
+    }
+}
+
+#[test]
+fn edit_text_null_background_exposes_parent_color() {
+    let mut vm = Vm::empty();
+    let activity = new_instance(&mut vm, "Landroid/app/Activity;");
+    let edit = vm.alloc_object("Landroid/widget/EditText;").unwrap();
+    vm.call_instance(
+        edit,
+        "<init>",
+        "(Landroid/content/Context;)V",
+        &[edit, activity],
+    )
+    .unwrap();
+    vm.call_instance(
+        activity,
+        "setContentView",
+        "(Landroid/view/View;)V",
+        &[activity, edit],
+    )
+    .unwrap();
+    let pixel = |vm: &mut Vm| vm.render_gui(320, 480).unwrap().pixels[240 * 320 + 160];
+    let default = pixel(&mut vm);
+    vm.call_instance(
+        edit,
+        "setBackgroundDrawable",
+        "(Landroid/graphics/drawable/Drawable;)V",
+        &[edit, 0],
+    )
+    .unwrap();
+    assert_ne!(pixel(&mut vm), default);
+    let node = vm.content_view().unwrap();
+    assert_eq!(node.background, Some(0));
+    assert!(node.background_image.is_none());
+}

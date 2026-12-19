@@ -1202,3 +1202,12 @@ los fallos reproducidos y los pendientes. En el host se corrigieron la
 carga parcial de arrays Dalvik, el error de carga JNI, la identidad de
 hilos cooperativos y el contador de CPU que necesitaba Camera. La salida
 de vídeo del sensor sigue sin implementar. Sin prueba en M11.
+
+## ASTEROID · Iteración 2, Calculator en Éclair y Froyo
+
+ViewSwitcher devuelve el campo activo y setBackgroundDrawable(null)
+retira el fondo predeterminado. En Ubuntu a 720×1560 los dos APK
+muestran 5 tras 2 + 3 =. En Éclair se verificó también × 4 = 20.
+Suite vm+apk con 188 aprobadas, 0 fallos y 144 omitidas. Browser sigue
+bloqueado en onCreate por com.google.android.collect.Maps. Sin prueba
+en el M11 ni validación completa de Calculator.

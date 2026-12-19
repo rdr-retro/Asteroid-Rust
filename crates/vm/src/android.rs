@@ -20910,6 +20910,16 @@ impl Vm {
                         recv_class.clone()
                     };
                     self.set_obj_field(recv, &vclass, "mBackground", "Landroid/graphics/drawable/Drawable;", drawable);
+                    if drawable == 0 {
+                        if let Some(node) = self.ensure_view_node(recv) {
+                            // None requests the widget's default skin. An explicit
+                            // transparent background lets the parent show through.
+                            node.background = Some(0);
+                            node.background_image = None;
+                            node.background_states.clear();
+                            return Ok(Outcome::ReturnVoid);
+                        }
+                    }
                 }
                 match self.drawable_image_of(drawable) {
                     Some(img) => {
@@ -27117,10 +27127,16 @@ impl Vm {
                 Ok(Outcome::ReturnObject(arr))
             }
             ("getCurrentView", _) | ("getNextView", _) => {
-                let idx = if name == "getCurrentView" { 0 } else { 1 };
-                let h = self.find_view_node_mut(recv)
-                    .and_then(|n| n.children.get(idx).or_else(|| n.children.first()).map(|c| c.handle))
-                    .unwrap_or(0);
+                // ViewSwitcher alternates between two children. The inactive
+                // child is GONE and has no width during the parent's onLayout.
+                let h = self.find_view_node_mut(recv).and_then(|node| {
+                    let idx = if name == "getNextView" {
+                        usize::from(node.displayed_child == 0)
+                    } else {
+                        node.displayed_child as usize
+                    };
+                    node.children.get(idx).map(|child| child.handle)
+                }).unwrap_or(0);
                 Ok(Outcome::ReturnObject(h))
             }
             ("getDesiredWidth", _) => {

@@ -27,7 +27,7 @@ La última fila ejecuta por separado 13 casos omitidos en la primera. No se ejec
 - La prueba opcional thread_start_and_join asumía que un hilo vacío seguía vivo tras volver start. En este modelo ya había terminado. Ahora una clase DEX de prueba propia comprueba isAlive dentro de run, además de antes del arranque y después de join. Descubrió que currentThread devolvía el padre, con identificador 3156 frente al 3157 esperado. El caso pasa tras corregirlo. El DEX de AOSP en disco se conserva intacto.
 - Market 2 llegó a recargar el catálogo por TLS en una prueba anterior. Otra ejecución terminó con `StepLimitExceeded { limit: 1000000 }` en AsyncTask. Falta localizar el método y medir la latencia. Se mantiene el límite.
 
-## Aplicaciones reales
+## Aplicaciones reales de la primera iteración
 
 Prueba de apertura directa con APK locales del SDK Android 2.0 y datos nuevos. Se conservan fuera de Git. Los códigos de salida se refieren al proceso en el host. Terminar apk-run no demuestra onDestroy, liberación de recursos o persistencia.
 
@@ -59,9 +59,17 @@ En la compilación optimizada de `bcf892e`, 100 vueltas de reposo de Calculator 
 
 La ventana X11 del Launcher de Éclair se identificó como ASTEROID y salió con Esc. Se inspeccionaron capturas a 720×1560. Para repetir la comprobación de Calculator se añadieron `--click 267,1090 --click 630,1308 --click 452,1090 --click 448,1300 --wait 1200 --dump-tree` a su invocación. El EditText visible conserva la expresión en blanco sobre fondo blanco.
 
+## Iteración 2 · Visor de Calculator
+
+En el host Ubuntu, los APK originales de Éclair y Froyo dejaron el visor blanco al pulsar `2 + 3 =`. El código de AOSP 2.0 en `CalculatorDisplay.java` usa dos EditText y retira sus fondos. En Éclair, getCurrentView devolvía el campo oculto con ancho cero y el formateador recibía longitud cero. En Froyo el 5 quedaba en el campo oculto.
+
+El framework ahora consulta el hijo que muestra el contenedor. Al recibir setBackgroundDrawable(null) retira la imagen y los estados de fondo y deja ver el color del padre. En Éclair se midieron 720 píxeles de ancho y ocho dígitos disponibles tras el cambio. Las capturas de ambos APK muestran 5 blanco sobre negro a 720×1560 y densidad 2. En Éclair se encadenó `× 4 =` y el visor mostró 20.
+
+Las dos pruebas de regresión fallaron en la base y pasan ahora. La suite vm+apk completa registró 188 aprobadas, 0 fallidas y 144 omitidas. Se compilaron las versiones de desarrollo y optimizada. El script `scripts/asteroid-check.sh` ahora pulsa los botones y exige 5 en el EditText visible. La tanda del SDK 2.0 sigue devolviendo 1 por Browser. El tiempo de reposo de Calculator se mide tras el cálculo y no es comparable con el arranque en vacío de la primera iteración. Sin prueba en M11.
+
 ## Prioridades abiertas
 
 1. Reproducir el coste de Market 2 por método y revisar la semántica de interrupción, espera y reanudación. El intérprete aún puede bloquear la interfaz.
-2. Corregir el visor y la evaluación de Calculator, investigar AlarmClock, resolver el arranque de Browser y comprobar guardado, restauración y finalización de actividades con dos aplicaciones.
+2. Investigar AlarmClock, resolver el arranque de Browser y comprobar guardado, restauración y finalización de actividades con dos aplicaciones.
 3. Diseñar registro persistente y atómico de paquetes, providers, permisos efectivos y separación de datos antes de certificar instalación o desinstalación.
 4. Validar recursos por configuración, salida PCM, JNI por ABI y pruebas físicas. No hay medición de mejora de FPS ni de consumo sostenido de memoria.
