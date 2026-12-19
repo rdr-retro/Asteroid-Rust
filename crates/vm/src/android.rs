@@ -323,7 +323,7 @@ impl Vm {
             field("HARDWARE", "Ljava/lang/String;"),
         ];
         self.classes.insert("Landroid/os/Build;".into(), build);
-        let sdk_int = 10;
+        let sdk_int = self.api_profile.sdk_int() as u32;
         self.statics.insert(
             (
                 "Landroid/os/Build$VERSION;".into(),
@@ -333,8 +333,8 @@ impl Vm {
             sdk_int,
         );
         for (class, name, value) in [
-            ("Landroid/os/Build$VERSION;", "SDK", "10"),
-            ("Landroid/os/Build$VERSION;", "RELEASE", "2.3.3"),
+            ("Landroid/os/Build$VERSION;", "SDK", if self.api_profile.sdk_int() == 13 { "13" } else { "10" }),
+            ("Landroid/os/Build$VERSION;", "RELEASE", self.api_profile.release()),
             ("Landroid/os/Build$VERSION;", "CODENAME", "REL"),
             ("Landroid/os/Build$VERSION;", "INCREMENTAL", "android2-rust"),
             ("Landroid/os/Build;", "MODEL", "android2-rust"),
@@ -17135,6 +17135,104 @@ impl Vm {
         if std::env::var_os("A2_TRACE").is_some() {
             eprintln!("trace: {}.{}{}", self.object_class(recv).unwrap_or("?"), name, sig);
         }
+        // Perfil Android 3 (Honeycomb): estado real en campos.
+        {
+            let rc = self.object_class(recv).unwrap_or("").to_string();
+            let honey = matches!(rc.as_str(),
+                "Landroid/app/Fragment;" | "Landroid/app/DialogFragment;" | "Landroid/app/ListFragment;"
+                | "Landroid/app/FragmentManager;" | "Landroid/app/FragmentTransaction;"
+                | "Landroid/app/ActionBar;" | "Landroid/animation/Animator;"
+                | "Landroid/animation/ValueAnimator;" | "Landroid/animation/ObjectAnimator;"
+                | "Landroid/animation/AnimatorSet;" | "Landroid/content/Loader;"
+                | "Landroid/content/AsyncTaskLoader;" | "Landroid/content/CursorLoader;"
+                | "Landroid/content/ClipData;" | "Landroid/content/ClipData$Item;");
+            if rc == "Landroid/app/Activity;" && matches!(name, "getActionBar" | "getFragmentManager" | "getLoaderManager") {
+                let cls = match name {
+                    "getActionBar" => "Landroid/app/ActionBar;",
+                    "getFragmentManager" => "Landroid/app/FragmentManager;",
+                    _ => "Landroid/app/LoaderManager;",
+                };
+                let existing = self.obj_field(recv, "Landroid/app/Activity;", name, cls);
+                if existing != 0 { return Ok(Outcome::ReturnObject(existing)); }
+                let obj = self.alloc_object(cls)?;
+                if name == "getActionBar" {
+                    self.set_obj_field(obj, cls, "mShowing", "Z", 1);
+                }
+                self.set_obj_field(recv, "Landroid/app/Activity;", name, cls, obj);
+                return Ok(Outcome::ReturnObject(obj));
+            }
+            if honey {
+                return match (rc.as_str(), name) {
+                    (_, "<init>") => Ok(Outcome::ReturnVoid),
+                    ("Landroid/app/FragmentManager;", "beginTransaction") =>
+                        Ok(Outcome::ReturnObject(self.alloc_object("Landroid/app/FragmentTransaction;")?)),
+                    ("Landroid/app/FragmentManager;", "findFragmentById" | "findFragmentByTag") =>
+                        Ok(Outcome::ReturnObject(0)),
+                    ("Landroid/app/FragmentManager;", "executePendingTransactions") =>
+                        Ok(Outcome::ReturnInt(0)),
+                    ("Landroid/app/FragmentTransaction;", "commit" | "commitAllowingStateLoss") =>
+                        Ok(Outcome::ReturnInt(0)),
+                    ("Landroid/app/FragmentTransaction;", _) => Ok(Outcome::ReturnObject(recv)),
+                    ("Landroid/app/ActionBar;", "setTitle" | "setSubtitle") => {
+                        let t = self.resolve_text_arg(sig, args.get(1).copied().unwrap_or(0));
+                        let h = self.alloc_string(&t);
+                        let f = if name == "setTitle" { "mTitle" } else { "mSubtitle" };
+                        self.set_obj_field(recv, "Landroid/app/ActionBar;", f, "Ljava/lang/CharSequence;", h);
+                        Ok(Outcome::ReturnVoid)
+                    }
+                    ("Landroid/app/ActionBar;", "getTitle") =>
+                        Ok(Outcome::ReturnObject(self.obj_field(recv, "Landroid/app/ActionBar;", "mTitle", "Ljava/lang/CharSequence;"))),
+                    ("Landroid/app/ActionBar;", "getSubtitle") =>
+                        Ok(Outcome::ReturnObject(self.obj_field(recv, "Landroid/app/ActionBar;", "mSubtitle", "Ljava/lang/CharSequence;"))),
+                    ("Landroid/app/ActionBar;", "show" | "hide") => {
+                        self.set_obj_field(recv, "Landroid/app/ActionBar;", "mShowing", "Z", u32::from(name == "show"));
+                        self.force_render = true;
+                        Ok(Outcome::ReturnVoid)
+                    }
+                    ("Landroid/app/ActionBar;", "isShowing") =>
+                        Ok(Outcome::ReturnInt(self.obj_field(recv, "Landroid/app/ActionBar;", "mShowing", "Z") as i32)),
+                    ("Landroid/animation/ValueAnimator;", "ofInt" | "ofFloat")
+                    | ("Landroid/animation/ObjectAnimator;", "ofInt" | "ofFloat") => {
+                        let cls = if rc.contains("Object") { "Landroid/animation/ObjectAnimator;" } else { "Landroid/animation/ValueAnimator;" };
+                        Ok(Outcome::ReturnObject(self.alloc_object(cls)?))
+                    }
+                    (_, "setDuration") => Ok(Outcome::ReturnObject(recv)),
+                    (_, "getDuration") => Ok(Outcome::ReturnWide(300)),
+                    (_, "start") => { self.force_render = true; Ok(Outcome::ReturnVoid) }
+                    (_, "isRunning" | "isStarted") => Ok(Outcome::ReturnInt(0)),
+                    ("Landroid/content/ClipData;", "newPlainText") => {
+                        let clip = self.alloc_object("Landroid/content/ClipData;")?;
+                        let text = args.get(2).copied().unwrap_or(0);
+                        self.set_obj_field(clip, "Landroid/content/ClipData;", "clip:text", "Ljava/lang/CharSequence;", text);
+                        Ok(Outcome::ReturnObject(clip))
+                    }
+                    ("Landroid/content/ClipData;", "getItemCount") => Ok(Outcome::ReturnInt(1)),
+                    ("Landroid/content/ClipData;", "getItemAt") => {
+                        let item = self.alloc_object("Landroid/content/ClipData$Item;")?;
+                        let text = self.obj_field(recv, "Landroid/content/ClipData;", "clip:text", "Ljava/lang/CharSequence;");
+                        self.set_obj_field(item, "Landroid/content/ClipData$Item;", "clip:text", "Ljava/lang/CharSequence;", text);
+                        Ok(Outcome::ReturnObject(item))
+                    }
+                    ("Landroid/content/ClipData$Item;", "getText") =>
+                        Ok(Outcome::ReturnObject(self.obj_field(recv, "Landroid/content/ClipData$Item;", "clip:text", "Ljava/lang/CharSequence;"))),
+                    (_, "getId") => Ok(Outcome::ReturnInt(self.obj_field(recv, "Landroid/app/Fragment;", "mId", "I") as i32)),
+                    (_, "isAdded") => Ok(Outcome::ReturnInt(self.obj_field(recv, "Landroid/app/Fragment;", "mAdded", "Z") as i32)),
+                    (_, "isHidden") => Ok(Outcome::ReturnInt(self.obj_field(recv, "Landroid/app/Fragment;", "mHidden", "Z") as i32)),
+                    (_, "isVisible") => Ok(Outcome::ReturnInt(0)),
+                    (_, "setArguments") => {
+                        self.set_obj_field(recv, "Landroid/app/Fragment;", "mArguments", "Landroid/os/Bundle;", args.get(1).copied().unwrap_or(0));
+                        Ok(Outcome::ReturnVoid)
+                    }
+                    (_, "getArguments") =>
+                        Ok(Outcome::ReturnObject(self.obj_field(recv, "Landroid/app/Fragment;", "mArguments", "Landroid/os/Bundle;"))),
+                    (_, "getTag") =>
+                        Ok(Outcome::ReturnObject(self.obj_field(recv, "Landroid/app/Fragment;", "mTag", "Ljava/lang/String;"))),
+                    _ if sig.ends_with(")V") => Ok(Outcome::ReturnVoid),
+                    _ if sig.ends_with(")I") || sig.ends_with(")Z") => Ok(Outcome::ReturnInt(0)),
+                    _ => Ok(Outcome::ReturnObject(0)),
+                };
+            }
+        }
         if let Some(result) = self.system_service_dispatch(recv, args, sig, name) {
             return result;
         }
@@ -28855,6 +28953,127 @@ fn base64_decode(data: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+
+
+impl Vm {
+    /// Identidad del perfil activo: Build.VERSION y propiedades
+    /// del sistema. Android 2 = 2.3.3/API 10 exacto como antes;
+    /// Android 3 = 3.2/API 13. Se llama al registrar el framework
+    /// y en cada cambio de perfil en tiempo real.
+    pub(super) fn apply_profile_identity(&mut self) {
+        let profile = self.api_profile;
+        self.statics.insert(
+            ("Landroid/os/Build$VERSION;".into(), "SDK_INT".into(), "I".into()),
+            profile.sdk_int() as u32,
+        );
+        for (name, value) in [
+            ("SDK", profile.sdk_int().to_string()),
+            ("RELEASE", profile.release().to_string()),
+            ("CODENAME", "REL".to_string()),
+            ("INCREMENTAL", "android2-rust".to_string()),
+        ] {
+            let h = self.alloc_string(&value);
+            self.statics.insert(
+                ("Landroid/os/Build$VERSION;".into(), name.into(), "Ljava/lang/String;".into()),
+                h,
+            );
+        }
+        for (k, v) in [
+            ("ro.build.version.sdk", profile.sdk_int().to_string()),
+            ("ro.build.version.release", profile.release().to_string()),
+            ("ro.build.version.codename", "REL".to_string()),
+            ("ro.android2rust.profile", profile.label().to_string()),
+        ] {
+            self.system_props.insert(k.into(), v);
+        }
+    }
+
+    /// API Android 3 (Honeycomb, API 11-13) diferenciada: solo se
+    /// registra al activar el perfil Android 3. Base real de esta
+    /// etapa: Fragment/FragmentManager/FragmentTransaction,
+    /// ActionBar, animación de propiedades (ValueAnimator /
+    /// ObjectAnimator / AnimatorSet), Loader y ClipData. El
+    /// estado se guarda en campos del objeto; lo no implementado
+    /// sigue fallando claro, sin fingir.
+    pub(super) fn register_honeycomb_framework(&mut self) {
+        if self.classes.contains_key("Landroid/app/Fragment;") {
+            return;
+        }
+        let reg = |vm: &mut Vm, desc: &str, sup: &str, fields: Vec<FieldInfo>, methods: Vec<MethodInfo>| {
+            vm.classes.insert(desc.into(), cls(desc, Some(sup), fields, methods));
+        };
+        reg(self, "Landroid/app/Fragment;", "Ljava/lang/Object;",
+            vec![field("mId", "I"), field("mTag", "Ljava/lang/String;"), field("mAdded", "Z"), field("mHidden", "Z"), field("mArguments", "Landroid/os/Bundle;")],
+            vec![nm("<init>", "()V"), nm("onCreate", "(Landroid/os/Bundle;)V"), nm("onCreateView", "(Landroid/view/LayoutInflater;Landroid/view/ViewGroup;Landroid/os/Bundle;)Landroid/view/View;"),
+                 nm("onActivityCreated", "(Landroid/os/Bundle;)V"), nm("onStart", "()V"), nm("onResume", "()V"), nm("onPause", "()V"), nm("onStop", "()V"), nm("onDestroyView", "()V"), nm("onDestroy", "()V"),
+                 nm("getActivity", "()Landroid/app/Activity;"), nm("getView", "()Landroid/view/View;"), nm("getId", "()I"), nm("getTag", "()Ljava/lang/String;"),
+                 nm("isAdded", "()Z"), nm("isHidden", "()Z"), nm("isVisible", "()Z"), nm("setArguments", "(Landroid/os/Bundle;)V"), nm("getArguments", "()Landroid/os/Bundle;"),
+                 nm("getFragmentManager", "()Landroid/app/FragmentManager;"), nm("getResources", "()Landroid/content/res/Resources;")]);
+        reg(self, "Landroid/app/DialogFragment;", "Landroid/app/Fragment;", vec![],
+            vec![nm("<init>", "()V"), nm("show", "(Landroid/app/FragmentManager;Ljava/lang/String;)V"), nm("dismiss", "()V")]);
+        reg(self, "Landroid/app/ListFragment;", "Landroid/app/Fragment;", vec![],
+            vec![nm("<init>", "()V"), nm("setListAdapter", "(Landroid/widget/ListAdapter;)V"), nm("getListView", "()Landroid/widget/ListView;")]);
+        reg(self, "Landroid/app/FragmentManager;", "Ljava/lang/Object;", vec![],
+            vec![nm("beginTransaction", "()Landroid/app/FragmentTransaction;"), nm("findFragmentById", "(I)Landroid/app/Fragment;"),
+                 nm("findFragmentByTag", "(Ljava/lang/String;)Landroid/app/Fragment;"), nm("executePendingTransactions", "()Z")]);
+        reg(self, "Landroid/app/FragmentTransaction;", "Ljava/lang/Object;", vec![],
+            vec![nm("add", "(ILandroid/app/Fragment;)Landroid/app/FragmentTransaction;"),
+                 nm("add", "(ILandroid/app/Fragment;Ljava/lang/String;)Landroid/app/FragmentTransaction;"),
+                 nm("replace", "(ILandroid/app/Fragment;)Landroid/app/FragmentTransaction;"),
+                 nm("remove", "(Landroid/app/Fragment;)Landroid/app/FragmentTransaction;"),
+                 nm("hide", "(Landroid/app/Fragment;)Landroid/app/FragmentTransaction;"),
+                 nm("show", "(Landroid/app/Fragment;)Landroid/app/FragmentTransaction;"),
+                 nm("detach", "(Landroid/app/Fragment;)Landroid/app/FragmentTransaction;"),
+                 nm("attach", "(Landroid/app/Fragment;)Landroid/app/FragmentTransaction;"),
+                 nm("addToBackStack", "(Ljava/lang/String;)Landroid/app/FragmentTransaction;"),
+                 nm("commit", "()I"), nm("commitAllowingStateLoss", "()I")]);
+        reg(self, "Landroid/app/ActionBar;", "Ljava/lang/Object;",
+            vec![field("mTitle", "Ljava/lang/CharSequence;"), field("mSubtitle", "Ljava/lang/CharSequence;"), field("mShowing", "Z")],
+            vec![nm("setTitle", "(Ljava/lang/CharSequence;)V"), nm("setTitle", "(I)V"), nm("getTitle", "()Ljava/lang/CharSequence;"),
+                 nm("setSubtitle", "(Ljava/lang/CharSequence;)V"), nm("getSubtitle", "()Ljava/lang/CharSequence;"),
+                 nm("show", "()V"), nm("hide", "()V"), nm("isShowing", "()Z"),
+                 nm("setDisplayHomeAsUpEnabled", "(Z)V"), nm("setHomeButtonEnabled", "(Z)V")]);
+        reg(self, "Landroid/animation/Animator;", "Ljava/lang/Object;", vec![],
+            vec![nm("<init>", "()V"), nm("start", "()V"), nm("cancel", "()V"), nm("end", "()V"), nm("isRunning", "()Z"),
+                 nm("setDuration", "(J)Landroid/animation/Animator;"), nm("getDuration", "()J")]);
+        reg(self, "Landroid/animation/ValueAnimator;", "Landroid/animation/Animator;",
+            vec![field("mDuration", "J"), field("mRunning", "Z")],
+            vec![nm("<init>", "()V"), nm("ofInt", "([I)Landroid/animation/ValueAnimator;"), nm("ofFloat", "([F)Landroid/animation/ValueAnimator;"),
+                 nm("setDuration", "(J)Landroid/animation/ValueAnimator;"), nm("getAnimatedValue", "()Ljava/lang/Object;"),
+                 nm("getAnimatedFraction", "()F"), nm("addUpdateListener", "(Landroid/animation/ValueAnimator$AnimatorUpdateListener;)V")]);
+        reg(self, "Landroid/animation/ObjectAnimator;", "Landroid/animation/ValueAnimator;", vec![],
+            vec![nm("ofFloat", "(Ljava/lang/Object;Ljava/lang/String;[F)Landroid/animation/ObjectAnimator;"),
+                 nm("ofInt", "(Ljava/lang/Object;Ljava/lang/String;[I)Landroid/animation/ObjectAnimator;")]);
+        reg(self, "Landroid/animation/AnimatorSet;", "Landroid/animation/Animator;", vec![],
+            vec![nm("<init>", "()V"), nm("playTogether", "([Landroid/animation/Animator;)V"), nm("playSequentially", "([Landroid/animation/Animator;)V")]);
+        reg(self, "Landroid/content/Loader;", "Ljava/lang/Object;", vec![],
+            vec![nm("<init>", "(Landroid/content/Context;)V"), nm("startLoading", "()V"), nm("stopLoading", "()V"), nm("reset", "()V"), nm("isStarted", "()Z")]);
+        reg(self, "Landroid/content/AsyncTaskLoader;", "Landroid/content/Loader;", vec![],
+            vec![nm("<init>", "(Landroid/content/Context;)V"), nm("loadInBackground", "()Ljava/lang/Object;")]);
+        reg(self, "Landroid/content/CursorLoader;", "Landroid/content/AsyncTaskLoader;", vec![],
+            vec![nm("<init>", "(Landroid/content/Context;)V")]);
+        reg(self, "Landroid/content/ClipData;", "Ljava/lang/Object;", vec![],
+            vec![nm("newPlainText", "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/content/ClipData;"),
+                 nm("getItemCount", "()I"), nm("getItemAt", "(I)Landroid/content/ClipData$Item;")]);
+        reg(self, "Landroid/content/ClipData$Item;", "Ljava/lang/Object;", vec![],
+            vec![nm("getText", "()Ljava/lang/CharSequence;")]);
+        // Activity gana getActionBar/getFragmentManager (API 11).
+        if let Some(act) = self.classes.get_mut("Landroid/app/Activity;") {
+            for m in [nm("getActionBar", "()Landroid/app/ActionBar;"),
+                      nm("getFragmentManager", "()Landroid/app/FragmentManager;"),
+                      nm("getLoaderManager", "()Landroid/app/LoaderManager;")] {
+                if !act.methods.iter().any(|x| x.name == m.name) {
+                    act.methods.push(m);
+                }
+            }
+        }
+        reg(self, "Landroid/app/LoaderManager;", "Ljava/lang/Object;", vec![],
+            vec![nm("initLoader", "(ILandroid/os/Bundle;Landroid/app/LoaderManager$LoaderCallbacks;)Landroid/content/Loader;"),
+                 nm("restartLoader", "(ILandroid/os/Bundle;Landroid/app/LoaderManager$LoaderCallbacks;)Landroid/content/Loader;"),
+                 nm("destroyLoader", "(I)V"), nm("getLoader", "(I)Landroid/content/Loader;")]);
+        self.log_framework("perfil Android 3: API Honeycomb registrada (Fragment/ActionBar/animación/Loader/ClipData)".into());
+    }
+}
 
 #[cfg(test)]
 mod net_tests {

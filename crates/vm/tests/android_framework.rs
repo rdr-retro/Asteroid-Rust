@@ -407,7 +407,8 @@ fn notification_manager_posts_shade_and_pending_intent_fires() {
     let _ = vm.render_gui(320, 480);
     assert!(vm.click_at(160, 12).unwrap().unwrap().contains("cortina desplegada"));
     assert!(vm.shade_open());
-    let what = vm.click_at(160, 84).unwrap().unwrap();
+    // Fila bajo la cabecera + interruptor de perfil (52dp).
+    let what = vm.click_at(160, 136).unwrap().unwrap();
     assert!(what.contains("PendingIntent"), "{what}");
     assert!(!vm.shade_open());
     assert!(

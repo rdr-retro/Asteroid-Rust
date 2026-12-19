@@ -187,6 +187,8 @@ mod object;
 pub use object::*;
 
 mod android;
+pub mod profile;
+pub use profile::ApiProfile;
 pub mod gui;
 pub mod inflate;
 pub mod png;
@@ -551,6 +553,10 @@ pub struct Vm {
     /// Window title set by the Activity / host.
     window_title: String,
     status_bar: bool,
+    /// Perfil de API activo (Android 2 / Android 3): la VM que
+    /// gestiona las apps; el sistema lo cambia en tiempo real
+    /// desde la cortina (interruptor) o el host (--profile).
+    api_profile: ApiProfile,
     /// Declared battery/signal/wifi levels for the original Froyo
     /// status icons (no radio/battery hardware behind them yet).
     status_state: gui::StatusBarState,
@@ -753,6 +759,7 @@ impl Vm {
             content_view: None,
             window_title: String::new(),
             status_bar: false,
+            api_profile: ApiProfile::Android2,
             status_state: gui::StatusBarState::default(),
             notifications: Vec::new(),
             shade_open: false,
@@ -1780,6 +1787,38 @@ impl Vm {
         self.force_render = true;
     }
 
+    pub fn api_profile(&self) -> ApiProfile {
+        self.api_profile
+    }
+
+    /// Interruptor de perfil en tiempo real: cambia la identidad
+    /// del sistema (Build.VERSION, propiedades) y ofrece la API
+    /// del perfil nuevo sin reiniciar ni perder las apps vivas.
+    /// Volver a Android 2 restaura la identidad Froyo exacta.
+    pub fn switch_api_profile(&mut self, profile: ApiProfile) -> String {
+        if self.api_profile == profile {
+            return format!("perfil {} ya activo", profile.label());
+        }
+        self.api_profile = profile;
+        if profile == ApiProfile::Android3 {
+            self.register_honeycomb_framework();
+        }
+        self.apply_profile_identity();
+        self.method_cache.borrow_mut().clear();
+        self.force_render = true;
+        let msg = format!(
+            "perfil cambiado a {} (API {}) en tiempo real",
+            profile.label(),
+            profile.sdk_int()
+        );
+        self.log_framework(msg.clone());
+        msg
+    }
+
+    pub fn toggle_api_profile(&mut self) -> String {
+        self.switch_api_profile(self.api_profile.other())
+    }
+
     /// Enable the white navigation bar (back/home/recents) at the
     /// bottom. SystemUI component of the port, enabled by the
     /// host (galaxy-m11-init on the M11); app content is laid out
@@ -2113,6 +2152,7 @@ impl Vm {
 
     fn render_gui_inner_timed(&mut self, width: usize, height: usize, force: bool) -> FrameState {
         gui::set_density(self.density);
+        gui::set_profile3(self.api_profile == ApiProfile::Android3);
         let t=std::time::Instant::now(); let executed = self.poll_system_services(); self.profile("render poll_services",t);
         self.last_render_width = width as i32;
         self.services.last_render_height = height as i32;
@@ -2378,6 +2418,10 @@ impl Vm {
             return Ok(None);
         }
         match gui::shade_hit(x, y, self.last_render_width, self.notifications.len()) {
+            Some(gui::ShadeHit::Profile(android3)) => {
+                let target = if android3 { ApiProfile::Android3 } else { ApiProfile::Android2 };
+                Ok(Some(self.switch_api_profile(target)))
+            }
             Some(gui::ShadeHit::Close) => {
                 self.set_shade_open(false);
                 Ok(Some("cortina cerrada".into()))
@@ -8150,6 +8194,26 @@ mod recents_tests {
         assert!(vm.services.async_tasks.is_empty());
         let parked: Vec<_> = vm.parked_tasks.iter().map(|r| r.package.as_str()).collect();
         assert_eq!(parked, ["b", "c", "d"]);
+    }
+
+
+    #[test]
+    fn profile_switch_realtime_keeps_android2_identity_on_return() {
+        let mut vm = Vm::empty();
+        let sdk = |vm: &Vm| vm.statics.get(&(
+            "Landroid/os/Build$VERSION;".into(), "SDK_INT".into(), "I".into(),
+        )).copied();
+        assert_eq!(vm.api_profile(), ApiProfile::Android2);
+        assert_eq!(sdk(&vm), Some(10));
+        assert!(!vm.classes.contains_key("Landroid/app/Fragment;"));
+        vm.switch_api_profile(ApiProfile::Android3);
+        assert_eq!(sdk(&vm), Some(13));
+        assert!(vm.classes.contains_key("Landroid/app/Fragment;"));
+        assert!(vm.classes.contains_key("Landroid/app/ActionBar;"));
+        assert_eq!(vm.system_props.get("ro.build.version.release").map(|s| s.as_str()), Some("3.2"));
+        vm.switch_api_profile(ApiProfile::Android2);
+        assert_eq!(sdk(&vm), Some(10));
+        assert_eq!(vm.system_props.get("ro.build.version.release").map(|s| s.as_str()), Some("2.3.3"));
     }
 
     #[test]

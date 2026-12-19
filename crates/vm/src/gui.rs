@@ -27,6 +27,14 @@ pub const WRAP_CONTENT: i32 = -2;
 thread_local! {
     static DENSITY: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
 }
+thread_local! {
+    /// Perfil de API activo para el interruptor de la cortina
+    /// (0 = Android 2, 1 = Android 3). Lo pone la VM al renderizar.
+    static PROFILE3: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+pub fn set_profile3(on: bool) { PROFILE3.with(|c| c.set(on)); }
+pub fn profile3() -> bool { PROFILE3.with(|c| c.get()) }
+
 pub fn set_density(d: f32) {
     if d > 0.0 && d.is_finite() {
         DENSITY.with(|c| c.set(d));
@@ -406,6 +414,8 @@ pub const STATUS_BAR_H: i32 = 35;
 pub const SHADE_HEADER_H: i32 = 30;
 pub const SHADE_ROW_H: i32 = 58;
 pub const SHADE_CLEAR_H: i32 = 38;
+pub const SHADE_PROFILE_H: i32 = 52;
+pub fn shade_profile_h() -> i32 { dp(SHADE_PROFILE_H as f32) }
 pub fn shade_header_h() -> i32 { dp(SHADE_HEADER_H as f32) }
 pub fn shade_row_h() -> i32 { dp(SHADE_ROW_H as f32) }
 pub fn shade_clear_h() -> i32 { dp(SHADE_CLEAR_H as f32) }
@@ -414,11 +424,14 @@ pub fn shade_clear_h() -> i32 { dp(SHADE_CLEAR_H as f32) }
 pub fn shade_height(count: usize) -> i32 {
     let rows = (count.max(1)) as i32 * shade_row_h();
     let clear = if count > 0 { shade_clear_h() } else { 0 };
-    shade_header_h() + rows + clear
+    shade_header_h() + shade_profile_h() + rows + clear
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ShadeHit {
+    /// Interruptor de perfil: mitad izquierda Android 2,
+    /// mitad derecha Android 3 (cambio en tiempo real).
+    Profile(bool),
     Row(usize),
     Clear,
     /// Tap on the dimmed area below the panel: close the shade.
@@ -434,10 +447,14 @@ pub fn shade_hit(x: i32, y: i32, width: i32, count: usize) -> Option<ShadeHit> {
     if y >= status_bar_h() + panel_h {
         return Some(ShadeHit::Close);
     }
-    let rows_y = status_bar_h() + shade_header_h();
-    if y < rows_y {
+    let profile_y = status_bar_h() + shade_header_h();
+    if y < profile_y {
         return None; // header: date/carrier area, not clickable
     }
+    if y < profile_y + shade_profile_h() {
+        return Some(ShadeHit::Profile(x >= width / 2));
+    }
+    let rows_y = profile_y + shade_profile_h();
     let rel = y - rows_y;
     let row = (rel / shade_row_h()) as usize;
     if row < count {
@@ -465,7 +482,7 @@ pub fn shade_hit(x: i32, y: i32, width: i32, count: usize) -> Option<ShadeHit> {
 /// status bar/shade and the host (galaxy-m11-init) enables it.
 /// The bar reserves its height: app content is laid out above it,
 /// never underneath.
-pub const NAV_BAR_H: i32 = 48; // 48dp: barra de navegación más compacta (antes 64dp), iconos escalan con ella
+pub const NAV_BAR_H: i32 = 64; // v26: wider bar (was 48dp), glyphs scale with it
 pub fn nav_bar_h() -> i32 {
     dp(NAV_BAR_H as f32)
 }
@@ -5112,7 +5129,21 @@ fn draw_shade(fb: &mut Framebuffer, width: i32, height: i32, notifications: &[No
         false,
         0xffcc_cccc,
     );
-    let rows_y = status_bar_h() + shade_header_h();
+    let profile_y = status_bar_h() + shade_header_h();
+    // Interruptor de perfil en tiempo real: Android 2 | Android 3.
+    fb.fill_rect(0, profile_y, width, shade_profile_h(), 0xff1c_1c1c);
+    for (i, label) in ["Android 2", "Android 3"].iter().enumerate() {
+        let bx = i as i32 * width / 2 + dp(8.0);
+        let bw = width / 2 - dp(16.0);
+        let active = profile3() == (i == 1);
+        let bg = if active { 0xff99_cc00 } else { 0xff44_4444 };
+        fb.fill_rect(bx, profile_y + dp(7.0), bw, shade_profile_h() - dp(14.0), bg);
+        border(fb, bx, profile_y + dp(7.0), bw, shade_profile_h() - dp(14.0), 0xff22_2222);
+        let lw = measure_text(label, sp(15.0), true);
+        draw_text(fb, (bx, profile_y, bw, shade_profile_h()), bx + (bw - lw) / 2,
+                  profile_y + dp(16.0), label, sp(15.0), true, 0xffff_ffff);
+    }
+    let rows_y = profile_y + shade_profile_h();
     if notifications.is_empty() {
         fb.fill_rect(0, rows_y, width, shade_row_h(), 0xfff2_f2f2);
         let msg = "No notifications";

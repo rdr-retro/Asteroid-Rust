@@ -9,7 +9,7 @@
 
 use android2_apk::layout::ApkResources;
 use android2_apk::Apk;
-use android2_vm::{InstalledPackage, PackageActivity, Vm, VmError};
+use android2_vm::{ApiProfile, InstalledPackage, PackageActivity, Vm, VmError};
 
 const WIDTH: usize = 320;
 const HEIGHT: usize = 480;
@@ -33,7 +33,7 @@ fn real_main() -> i32 {
     let mut screenshot: Option<String> = None;
     let mut window = false;
     #[derive(Clone)]
-    enum Action { Click(i32, i32), Back, Home, Recents, Menu, Scroll(i32, i32, i32), Wait(u64), Type(String) }
+    enum Action { Click(i32, i32), Back, Home, Recents, Menu, Scroll(i32, i32, i32), Wait(u64), Type(String), SwitchProfile(ApiProfile) }
     let mut actions: Vec<Action> = Vec::new();
     let mut shade = false;
     let mut nav = false;
@@ -46,6 +46,7 @@ fn real_main() -> i32 {
     let mut bench_render: usize = 0;
     let mut bench_idle: usize = 0;
     let mut density: f32 = 1.0;
+    let mut profile = ApiProfile::Android2;
     let mut intent_action: Option<String> = None;
     let mut intent_data: Option<String> = None;
     let mut i = 1;
@@ -79,6 +80,16 @@ fn real_main() -> i32 {
             "--bench-render" => { bench_render = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(0); i += 2; }
             "--bench-idle" => { bench_idle = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(0); i += 2; }
             "--density" => { density = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(1.0); i += 2; }
+            "--profile" => {
+                profile = args.get(i + 1).and_then(|v| ApiProfile::parse(v)).unwrap_or(ApiProfile::Android2);
+                i += 2;
+            }
+            "--switch-profile" => {
+                if let Some(pr) = args.get(i + 1).and_then(|v| ApiProfile::parse(v)) {
+                    actions.push(Action::SwitchProfile(pr));
+                }
+                i += 2;
+            }
             "--data-dir" => { data_dir = args.get(i + 1).cloned(); i += 2; }
             "--storage-dir" => { storage_dir = args.get(i + 1).cloned(); i += 2; }
             "--intent-action" => { intent_action = args.get(i + 1).cloned(); i += 2; }
@@ -185,6 +196,9 @@ fn real_main() -> i32 {
     // Display before install/boot so DisplayMetrics, dimens and
     // layout inflation agree (M11: --size 720x1560 --density 2).
     vm.set_display(width as i32, height as i32, density);
+    if profile != ApiProfile::Android2 {
+        println!("{}", vm.switch_api_profile(profile));
+    }
     vm.set_package_name(&package);
     // Installed-package registry for PackageManager: the running app
     // plus every --install APK (real manifests, real labels).
@@ -463,6 +477,9 @@ fn real_main() -> i32 {
             Action::Recents => {
                 println!("recents: {}", vm.press_recents());
             }
+            Action::SwitchProfile(pr) => {
+                println!("switch-profile: {}", vm.switch_api_profile(*pr));
+            }
             Action::Wait(ms) => {
                 // Let delayed Handler work (animations, scrolls)
                 // actually elapse, pumping the queue like a looper.
@@ -603,7 +620,7 @@ fn real_main() -> i32 {
         }
     }
     if window {
-        if let Err(e) = run_window(&mut vm, width, height) {
+        if let Err(e) = run_window(&mut vm) {
             eprintln!("ventana: {e}");
             exit_code = 1;
         }
@@ -653,14 +670,14 @@ fn drag_cancels_row_click_even_when_returning_to_origin() {
     assert!(press.dragged);
 }
 
-fn run_window(vm: &mut Vm, width: usize, height: usize) -> Result<(), String> {
-    use minifb::{Key, MouseButton, MouseMode, Scale, Window, WindowOptions};
+fn run_window(vm: &mut Vm) -> Result<(), String> {
+    use minifb::{Key, MouseButton, MouseMode, Window, WindowOptions};
     let mut win = Window::new(
         "android2-rust",
-        width,
-        height,
+        WIDTH,
+        HEIGHT,
         WindowOptions {
-            scale: Scale::X1,
+            scale: minifb::Scale::X2,
             ..WindowOptions::default()
         },
     )
@@ -668,9 +685,9 @@ fn run_window(vm: &mut Vm, width: usize, height: usize) -> Result<(), String> {
     win.set_target_fps(30);
     let mut was_down = false;
     let mut press = None;
-    let mut fb = vm.render_gui(width, height).ok_or("sin content view que mostrar")?;
+    let mut fb = vm.render_gui(WIDTH, HEIGHT).ok_or("sin content view que mostrar")?;
     while win.is_open() && !win.is_key_down(Key::Escape) {
-        win.update_with_buffer(&fb.pixels, width, height)
+        win.update_with_buffer(&fb.pixels, WIDTH, HEIGHT)
             .map_err(|e| format!("update_with_buffer: {e}"))?;
         let down = win.get_mouse_down(MouseButton::Left);
         let pos = win.get_mouse_pos(MouseMode::Discard).map(|(x, y)| (x as i32, y as i32));
