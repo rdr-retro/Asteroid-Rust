@@ -18740,31 +18740,111 @@ impl Vm {
         if inner == 0 {
             return Err(VmError::NullPointer { pc });
         }
-        // Live socket: pass through (reads hit the socket; the
-        // buffering is only a performance detail). Eagerly reading
-        // it here would block/deadlock TLS handshakes.
-        if let Some(ObjectKind::TcpSocket(sock)) = self.object(inner).map(|o| &o.kind).cloned() {
-            let obj = self
-                .heap
-                .get_mut(receiver.wrapping_sub(1) as usize)
+        let size = args.get(2).copied().unwrap_or(8192) as i32;
+        if size <= 0 {
+            return Err(VmError::IllegalArgument("BufferedInputStream size <= 0".into()));
+        }
+        // Keep the native representation used by decodeStream and ZipInputStream.
+        // For a DEX-defined stream the source must be read through virtual read()
+        // on demand. Reading to EOF here would block a persistent connection.
+        if let Some(ObjectKind::InputStream { data, pos }) = self.object(inner).map(|o| &o.kind) {
+            let data = data[*pos..].to_vec();
+            let obj = self.heap.get_mut(receiver.wrapping_sub(1) as usize)
                 .ok_or(VmError::BadHandle { handle: receiver, pc })?;
-            obj.kind = ObjectKind::TcpSocket(sock);
+            obj.kind = ObjectKind::InputStream { data, pos: 0 };
+        } else {
+            self.native_filter_input_init(args, pc)?;
+            // Bound the allocation even for an oversized Java buffer request.
+            let buf = self.alloc_array("[B", (size as usize).min(65536))?;
+            self.set_obj_field(receiver, "Ljava/io/BufferedInputStream;", "buf", "[B", buf);
+        }
+        Ok(Outcome::ReturnVoid)
+    }
+
+    pub(super) fn native_buffered_input_fn(
+        &mut self, args: &[u32], name: &str, pc: usize,
+    ) -> Result<Outcome, VmError> {
+        const BIS: &str = "Ljava/io/BufferedInputStream;";
+        const FILTER: &str = "Ljava/io/FilterInputStream;";
+        const INPUT: &str = "Ljava/io/InputStream;";
+        let receiver = args[0];
+        if matches!(self.object(receiver).map(|o| &o.kind), Some(ObjectKind::InputStream { .. })) {
+            return match name {
+                "read" => self.native_input_read(args, pc),
+                "available" => self.native_stream_available(args, pc),
+                "mark" | "markSupported" => self.native_stream_mark(args, name),
+                "reset" => self.native_stream_reset(args, pc),
+                _ => Ok(Outcome::ReturnVoid),
+            };
+        }
+        // A live stream cannot be rewound by the memory-stream reset.
+        match name {
+            "markSupported" => return Ok(Outcome::ReturnInt(0)),
+            "mark" => return Ok(Outcome::ReturnVoid),
+            "reset" => return Err(VmError::Io("mark not supported on wrapped stream".into())),
+            _ => {}
+        }
+        let inner = self.obj_field(receiver, FILTER, "in", INPUT);
+        if name == "close" {
+            if inner != 0 {
+                self.set_obj_field(receiver, FILTER, "in", INPUT, 0);
+                self.set_obj_field(receiver, BIS, "buf", "[B", 0);
+                self.call_instance(inner, "close", "()V", &[inner])?;
+            }
             return Ok(Outcome::ReturnVoid);
         }
-        let data: Vec<u8> = match self.object(inner).map(|o| &o.kind) {
-            Some(ObjectKind::InputStream { data, pos }) => data[*pos..].to_vec(),
-            _ => {
-                return Err(VmError::NoSuchMethod(
-                    "BufferedInputStream requires an InputStream".into(),
-                ))
+        if inner == 0 { return Err(VmError::Io("BufferedInputStream closed".into())); }
+        let buf = self.obj_field(receiver, BIS, "buf", "[B");
+        let capacity = self.array_len_checked(buf, pc)? as u32;
+        let mut pos = self.obj_field(receiver, BIS, "pos", "I");
+        let mut count = self.obj_field(receiver, BIS, "count", "I");
+        if name == "available" {
+            let Outcome::ReturnInt(n) = self.call_instance(inner, "available", "()I", &[inner])?
+                else { return Err(VmError::Io("invalid available()".into())); };
+            return Ok(Outcome::ReturnInt(n.saturating_add((count - pos) as i32)));
+        }
+        let single = args.len() == 1;
+        let (dst, offset, want) = if single {
+            (0, 0, 1)
+        } else {
+            let len = self.array_len_checked(args[1], pc)?;
+            let off = args.get(2).copied().unwrap_or(0);
+            let want = args.get(3).copied().unwrap_or(len as u32);
+            if off as usize > len || want as usize > len - off as usize {
+                return Err(VmError::ArrayIndexOutOfBounds { index: off as i32, len, pc });
             }
+            (args[1], off, want)
         };
-        let obj = self
-            .heap
-            .get_mut(receiver.wrapping_sub(1) as usize)
-            .ok_or(VmError::BadHandle { handle: receiver, pc })?;
-        obj.kind = ObjectKind::InputStream { data, pos: 0 };
-        Ok(Outcome::ReturnVoid)
+        let mut copied = 0;
+        while copied < want {
+            if pos == count {
+                // A short read is legal. Never wait for another network packet
+                // just to fill the caller's entire destination array.
+                if copied != 0 && !matches!(
+                    self.call_instance(inner, "available", "()I", &[inner])?,
+                    Outcome::ReturnInt(n) if n > 0
+                ) { break; }
+                let n = self.call_instance(inner, "read", "([BII)I", &[inner, buf, 0, capacity])?;
+                count = match n {
+                    Outcome::ReturnInt(-1) => break,
+                    Outcome::ReturnInt(n) if n > 0 && n as u32 <= capacity => n as u32,
+                    _ => return Err(VmError::Io("invalid InputStream.read count".into())),
+                };
+                pos = 0;
+                self.set_obj_field(receiver, BIS, "count", "I", count);
+            }
+            if single {
+                let b = self.array_get(buf, pos as i32, pc)? as u8;
+                self.set_obj_field(receiver, BIS, "pos", "I", pos + 1);
+                return Ok(Outcome::ReturnInt(b as i32));
+            }
+            let n = (want - copied).min(count - pos);
+            self.native_system_arraycopy(&[buf, pos, dst, offset + copied, n], pc)?;
+            pos += n;
+            copied += n;
+            self.set_obj_field(receiver, BIS, "pos", "I", pos);
+        }
+        Ok(Outcome::ReturnInt(if copied == 0 && want != 0 { -1 } else { copied as i32 }))
     }
 
     pub(super) fn native_buffered_output_init(
@@ -18802,10 +18882,6 @@ impl Vm {
             }
             (0..len)
                 .map(|i| self.array_get(buf, offset + i, pc).map(|v| v as u8))
-                .collect::<Result<Vec<u8>, VmError>>()?
-        } else if let Some(len) = self.array_len(second) {
-            (0..len)
-                .map(|i| self.array_get(second, i as i32, pc).map(|v| v as u8))
                 .collect::<Result<Vec<u8>, VmError>>()?
         } else {
             vec![(second & 0xff) as u8]
@@ -18846,22 +18922,19 @@ impl Vm {
                 }
             }
         };
-        if bytes.is_empty() || inner == 0 {
-            return Ok(());
+        if inner == 0 {
+            return Err(VmError::NullPointer { pc });
         }
-        let arr = self.alloc_array("[B", bytes.len())?;
-        for (i, b) in bytes.iter().enumerate() {
-            self.array_set(arr, i as i32, *b as u64, pc)?;
+        if !bytes.is_empty() {
+            let arr = self.alloc_array("[B", bytes.len())?;
+            for (i, b) in bytes.iter().enumerate() {
+                self.array_set(arr, i as i32, *b as u64, pc)?;
+            }
+            self.call_instance(inner, "write", "([BII)V", &[inner, arr, 0, bytes.len() as u32])?;
         }
-        let inner_class = self
-            .object_class(inner)
-            .ok_or(VmError::BadHandle { handle: inner, pc })?
-            .to_string();
-        let write = self
-            .find_method(&inner_class, "write", "([BII)V")
-            .ok_or_else(|| VmError::NoSuchMethod("inner stream has no write".into()))?;
-        let len = bytes.len() as u32;
-        self.exec_method("", &write, "([BII)V", &[inner, arr, 0, len], pc)?;
+        // FilterOutputStream.flush must reach the wrapped stream even
+        // when there was nothing left in this layer's buffer.
+        self.call_instance(inner, "flush", "()V", &[inner])?;
         Ok(())
     }
 

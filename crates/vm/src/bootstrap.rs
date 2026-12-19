@@ -1859,7 +1859,7 @@ impl Vm {
                 // Abstract in Java; the native handles BAOS/TcpSocket
                 // receivers (socket output streams are BAOS-classed).
                 native_method("write", "(I)V", NativeFn::ByteArrayOutputStreamWrite),
-                native_method("write", "([B)V", NativeFn::ByteArrayOutputStreamWrite),
+                native_method("write", "([B)V", NativeFn::OutputStreamWriteArray),
                 native_method("write", "([BII)V", NativeFn::ByteArrayOutputStreamWrite),
             ],
         });
@@ -4365,13 +4365,20 @@ impl Vm {
         });
         self.classes.insert("Ljava/io/BufferedInputStream;".into(), ClassInfo {
             descriptor: "Ljava/io/BufferedInputStream;".into(),
-            superclass: Some("Ljava/io/InputStream;".into()),
+            superclass: Some("Ljava/io/FilterInputStream;".into()),
             static_fields: Vec::new(),
             instance_fields: Vec::new(),
             methods: vec![
                 native_method("<init>", "(Ljava/io/InputStream;)V", NativeFn::BufferedInputInit),
                 native_method("<init>", "(Ljava/io/InputStream;I)V", NativeFn::BufferedInputInit),
-                native_method("close", "()V", NativeFn::StreamClose),
+                native_method("read", "()I", NativeFn::BufferedInputFn),
+                native_method("read", "([B)I", NativeFn::BufferedInputFn),
+                native_method("read", "([BII)I", NativeFn::BufferedInputFn),
+                native_method("available", "()I", NativeFn::BufferedInputFn),
+                native_method("close", "()V", NativeFn::BufferedInputFn),
+                native_method("markSupported", "()Z", NativeFn::BufferedInputFn),
+                native_method("mark", "(I)V", NativeFn::BufferedInputFn),
+                native_method("reset", "()V", NativeFn::BufferedInputFn),
             ],
         });
         self.classes.insert("Ljava/io/BufferedOutputStream;".into(), ClassInfo {
@@ -4383,7 +4390,6 @@ impl Vm {
                 native_method("<init>", "(Ljava/io/OutputStream;)V", NativeFn::BufferedOutputInit),
                 native_method("<init>", "(Ljava/io/OutputStream;I)V", NativeFn::BufferedOutputInit),
                 native_method("write", "(I)V", NativeFn::BufferedOutputWrite),
-                native_method("write", "([B)V", NativeFn::BufferedOutputWrite),
                 native_method("write", "([BII)V", NativeFn::BufferedOutputWrite),
                 native_method("flush", "()V", NativeFn::BufferedOutputFlush),
                 native_method("close", "()V", NativeFn::BufferedOutputClose),

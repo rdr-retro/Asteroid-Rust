@@ -7199,9 +7199,13 @@ impl Vm {
         .map_err(VmError::Io)?;
         // Stability bound: a raw Socket with no SO_TIMEOUT blocked
         // the whole UI forever on a stalled TLS peer (Market 2
-        // BouncyCastle icons froze the M11). Default 5 s read/write;
-        // setSoTimeout can still override afterwards.
-        tcp.set_read_timeout(Some(std::time::Duration::from_secs(5))).ok();
+        // BouncyCastle icons froze the M11). Honor shorter timeouts
+        // set before connect, but never let an app remove the cap.
+        let ms = self.obj_field(recv, "Ljava/net/Socket;", "mSoTimeout", "I");
+        let ms = if ms == 0 { 5000 } else { ms.min(5000) };
+        tcp.set_read_timeout(Some(std::time::Duration::from_millis(ms as u64)))
+            .map_err(|e| VmError::Io(e.to_string()))?;
+        self.set_obj_field(recv, "Ljava/net/Socket;", "mSoTimeout", "I", ms);
         tcp.set_write_timeout(Some(std::time::Duration::from_secs(5))).ok();
         tcp.set_nodelay(true).ok();
         if proxy.is_some() {
@@ -11093,7 +11097,6 @@ impl Vm {
             .map(|t| t.elapsed() >= std::time::Duration::from_millis(100))
             .unwrap_or(true);
         if async_due && !self.services.async_tasks.is_empty() {
-            self.services.async_last_run = Some(std::time::Instant::now());
             let (task, params) = self.services.async_tasks.remove(0);
             executed = true;
             match self.call_instance(
@@ -11131,6 +11134,9 @@ impl Vm {
                     self.log_framework(format!("AsyncTask doInBackground falló: {detail}"));
                 }
             }
+            // A slow read may already have taken longer than 100 ms.
+            // Leave time for input and frames after the task finishes.
+            self.services.async_last_run = Some(std::time::Instant::now());
         }
         let surface_cbs = std::mem::take(&mut self.services.surface_callbacks);
         if !surface_cbs.is_empty() { executed = true; }
@@ -17612,19 +17618,18 @@ impl Vm {
                         if matches!(self.object(recv).map(|o| &o.kind), Some(ObjectKind::TcpSocket(_))) { 0 } else { 1 },
                     )),
                     "setSoTimeout" => {
-                        let ms = args.get(1).copied().unwrap_or(0);
-                        self.set_obj_field(recv, &recv_class, "mSoTimeout", "I", ms);
-                        if let Some(ObjectKind::TcpSocket(sock)) =
-                            self.object(recv).map(|o| &o.kind).cloned()
-                        {
+                        let requested = args[1] as i32;
+                        if requested < 0 {
+                            return Err(VmError::IllegalArgument("negative socket timeout".into()));
+                        }
+                        let ms = if requested == 0 { 5000 } else { requested.min(5000) };
+                        if let Some(ObjectKind::TcpSocket(sock)) = self.object(recv).map(|o| &o.kind) {
                             if let Some(stream) = sock.0.lock().unwrap().as_ref() {
-                                stream.set_read_timeout(if ms == 0 {
-                                    None
-                                } else {
-                                    Some(std::time::Duration::from_millis(ms as u64))
-                                }).ok();
+                                stream.set_read_timeout(Some(std::time::Duration::from_millis(ms as u64)))
+                                    .map_err(|e| VmError::Io(e.to_string()))?;
                             }
                         }
+                        self.set_obj_field(recv, &recv_class, "mSoTimeout", "I", ms as u32);
                         Ok(Outcome::ReturnVoid)
                     }
                     "getSoTimeout" => Ok(Outcome::ReturnInt(

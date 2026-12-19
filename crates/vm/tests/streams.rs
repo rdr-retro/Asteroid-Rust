@@ -1077,3 +1077,122 @@ fn baos_write_byte_array_and_protected_buf_count() {
         .collect();
     assert_eq!(bytes, vec![1, 0, 0, 0, 9, 8, 7]);
 }
+
+#[test]
+fn buffered_input_reads_wrapped_stream_lazily_and_keeps_unread_bytes() {
+    // A FilterInputStream, like a DEX-defined stream, has a virtual
+    // read implementation rather than an in-memory InputStream payload.
+    let mut vm = Vm::empty();
+    let bytes = vm.alloc_array("[B", 5).unwrap();
+    for (i, b) in [255u64, 1, 2, 3, 4].into_iter().enumerate() {
+        vm.array_set_at(bytes, i, b).unwrap();
+    }
+    let source = vm.alloc_object("Ljava/io/ByteArrayInputStream;").unwrap();
+    vm.call_instance(source, "<init>", "([B)V", &[source, bytes])
+        .unwrap();
+    let filter = vm.alloc_object("Ljava/io/FilterInputStream;").unwrap();
+    vm.call_instance(
+        filter,
+        "<init>",
+        "(Ljava/io/InputStream;)V",
+        &[filter, source],
+    )
+    .unwrap();
+    let bis = vm.alloc_object("Ljava/io/BufferedInputStream;").unwrap();
+    vm.call_instance(
+        bis,
+        "<init>",
+        "(Ljava/io/InputStream;I)V",
+        &[bis, filter, 3],
+    )
+    .unwrap();
+    assert_eq!(
+        vm.call_instance(source, "available", "()I", &[source])
+            .unwrap(),
+        Outcome::ReturnInt(5)
+    );
+    assert_eq!(
+        vm.call_instance(bis, "read", "()I", &[bis]).unwrap(),
+        Outcome::ReturnInt(255)
+    );
+    assert_eq!(
+        vm.call_instance(source, "available", "()I", &[source])
+            .unwrap(),
+        Outcome::ReturnInt(2)
+    );
+    assert_eq!(
+        vm.call_instance(bis, "available", "()I", &[bis]).unwrap(),
+        Outcome::ReturnInt(4)
+    );
+    assert_eq!(
+        vm.call_instance(bis, "markSupported", "()Z", &[bis])
+            .unwrap(),
+        Outcome::ReturnInt(0)
+    );
+    assert!(vm.call_instance(bis, "reset", "()V", &[bis]).is_err());
+    let out = vm.alloc_array("[B", 6).unwrap();
+    assert_eq!(
+        vm.call_instance(bis, "read", "([BII)I", &[bis, out, 1, 4])
+            .unwrap(),
+        Outcome::ReturnInt(4)
+    );
+    let got: Vec<_> = (0..6).map(|i| vm.array_get_at(out, i).unwrap()).collect();
+    assert_eq!(got, [0, 1, 2, 3, 4, 0]);
+    assert_eq!(
+        vm.call_instance(bis, "read", "([BII)I", &[bis, out, 0, 0])
+            .unwrap(),
+        Outcome::ReturnInt(0)
+    );
+    assert_eq!(
+        vm.call_instance(bis, "read", "([B)I", &[bis, out]).unwrap(),
+        Outcome::ReturnInt(-1)
+    );
+    vm.call_instance(bis, "close", "()V", &[bis]).unwrap();
+    assert!(vm.call_instance(bis, "read", "()I", &[bis]).is_err());
+}
+
+#[test]
+fn buffered_output_flush_propagates_through_nested_streams() {
+    let mut vm = Vm::empty();
+    let sink = vm.alloc_object("Ljava/io/ByteArrayOutputStream;").unwrap();
+    vm.call_instance(sink, "<init>", "()V", &[sink]).unwrap();
+    let mut outer = sink;
+    for _ in 0..2 {
+        let stream = vm.alloc_object("Ljava/io/BufferedOutputStream;").unwrap();
+        vm.call_instance(
+            stream,
+            "<init>",
+            "(Ljava/io/OutputStream;)V",
+            &[stream, outer],
+        )
+        .unwrap();
+        outer = stream;
+    }
+    // Inherit OutputStream.write(byte[]) and dispatch to the actual
+    // stream's write(byte[], offset, count), also used by DEX streams.
+    let bytes = vm.alloc_array("[B", 2).unwrap();
+    vm.call_instance(outer, "write", "([B)V", &[outer, bytes])
+        .unwrap();
+    vm.call_instance(outer, "flush", "()V", &[outer]).unwrap();
+    assert_eq!(
+        vm.call_instance(sink, "size", "()I", &[sink]).unwrap(),
+        Outcome::ReturnInt(2)
+    );
+}
+
+#[test]
+fn socket_timeout_stays_within_ui_budget() {
+    let mut vm = Vm::empty();
+    let socket = vm.alloc_object("Ljava/net/Socket;").unwrap();
+    vm.call_instance(socket, "<init>", "()V", &[socket])
+        .unwrap();
+    for (requested, actual) in [(12_000, 5000), (0, 5000), (750, 750)] {
+        vm.call_instance(socket, "setSoTimeout", "(I)V", &[socket, requested])
+            .unwrap();
+        assert_eq!(
+            vm.call_instance(socket, "getSoTimeout", "()I", &[socket])
+                .unwrap(),
+            Outcome::ReturnInt(actual)
+        );
+    }
+}

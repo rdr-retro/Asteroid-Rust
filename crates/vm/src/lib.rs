@@ -3798,6 +3798,12 @@ impl Vm {
             MethodKind::Native(NativeFn::ByteArrayOutputStreamInit) => {
                 self.native_baos_init(args, pc)
             }
+            MethodKind::Native(NativeFn::OutputStreamWriteArray) => {
+                // OutputStream.write(byte[]) calls the virtual three-argument
+                // overload. A DEX subclass need not override both methods.
+                let len = self.array_len_checked(args[1], pc)? as u32;
+                self.call_instance(args[0], "write", "([BII)V", &[args[0], args[1], 0, len])
+            }
             MethodKind::Native(NativeFn::ByteArrayOutputStreamWrite) => {
                 self.native_baos_write(args, sig, pc)
             }
@@ -3985,6 +3991,9 @@ impl Vm {
             }
             MethodKind::Native(NativeFn::BufferedInputInit) => {
                 self.native_buffered_input_init(args, pc)
+            }
+            MethodKind::Native(NativeFn::BufferedInputFn) => {
+                self.native_buffered_input_fn(args, &method.name, pc)
             }
             MethodKind::Native(NativeFn::BufferedOutputInit) => {
                 self.native_buffered_output_init(args, pc)

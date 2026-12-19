@@ -611,6 +611,48 @@ fn real_main() -> i32 {
     exit_code
 }
 
+struct Press {
+    x: i32,
+    y: i32,
+    last_y: i32,
+    dragged: bool,
+}
+
+impl Press {
+    fn new((x, y): (i32, i32)) -> Self {
+        Self { x, y, last_y: y, dragged: false }
+    }
+
+    fn motion(&mut self, x: i32, y: i32) -> i32 {
+        // Once the gesture leaves tap slop, even returning to the
+        // original row must not launch it on button release.
+        self.dragged |= (x - self.x).abs().max((y - self.y).abs()) >= 8;
+        if !self.dragged { return 0; }
+        let dy = self.last_y - y;
+        self.last_y = y;
+        dy
+    }
+}
+
+fn scroll_window(vm: &mut Vm, x: i32, y: i32, dy: i32) {
+    if dy != 0 && y >= android2_vm::gui::status_bar_h()
+        && !vm.shade_open() && !vm.recents_open() && !vm.menu_open() && !vm.dialog_open()
+    {
+        vm.scroll_at(x, y, dy);
+    }
+}
+
+#[test]
+fn drag_cancels_row_click_even_when_returning_to_origin() {
+    let mut press = Press::new((120, 250));
+    assert_eq!(press.motion(122, 247), 0);
+    assert!(!press.dragged);
+    assert_eq!(press.motion(120, 200), 50);
+    assert_eq!(press.motion(120, 185), 15);
+    assert_eq!(press.motion(120, 250), -65);
+    assert!(press.dragged);
+}
+
 fn run_window(vm: &mut Vm) -> Result<(), String> {
     use minifb::{Key, MouseButton, MouseMode, Window, WindowOptions};
     let mut win = Window::new(
@@ -625,38 +667,39 @@ fn run_window(vm: &mut Vm) -> Result<(), String> {
     .map_err(|e| format!("no se pudo abrir ventana: {e}"))?;
     win.set_target_fps(30);
     let mut was_down = false;
-    let mut press_pos: Option<(i32, i32)> = None;
-    while win.is_open() && !win.is_key_down(minifb::Key::Escape) {
-        let fb = vm
-            .render_gui(WIDTH, HEIGHT)
-            .ok_or("sin content view que mostrar")?;
+    let mut press = None;
+    let mut fb = vm.render_gui(WIDTH, HEIGHT).ok_or("sin content view que mostrar")?;
+    while win.is_open() && !win.is_key_down(Key::Escape) {
         win.update_with_buffer(&fb.pixels, WIDTH, HEIGHT)
             .map_err(|e| format!("update_with_buffer: {e}"))?;
         let down = win.get_mouse_down(MouseButton::Left);
+        let pos = win.get_mouse_pos(MouseMode::Discard).map(|(x, y)| (x as i32, y as i32));
         if down && !was_down {
-            press_pos = win
-                .get_mouse_pos(MouseMode::Discard)
-                .map(|(mx, my)| (mx as i32, my as i32));
+            press = pos.map(Press::new);
         }
-        if !down && was_down {
-            if let (Some((px, py)), Some((mx, my))) =
-                (press_pos, win.get_mouse_pos(MouseMode::Discard))
-            {
-                let (mx, my) = (mx as i32, my as i32);
-                // Drag from the status bar pulls the shade down (or
-                // pushes it up); a plain tap is a click.
-                if vm.swipe_vertical(py, my) {
+        if let (Some(p), Some((x, y))) = (press.as_mut(), pos) {
+            let dy = p.motion(x, y);
+            scroll_window(vm, p.x, p.y, dy);
+            if !down {
+                if vm.swipe_vertical(p.y, y) {
                     println!("arrastre ventana: cortina {}", if vm.shade_open() { "desplegada" } else { "cerrada" });
-                } else {
-                    match vm.click_at(px, py) {
+                } else if !p.dragged {
+                    match vm.click_at(p.x, p.y) {
                         Ok(Some(what)) => println!("click ventana: {what}"),
                         Ok(None) => {}
                         Err(e) => println!("click ventana bloqueado: {e:?}"),
                     }
+                    let _ = vm.refresh_adapters();
                 }
-                let _ = vm.refresh_adapters();
             }
-            press_pos = None;
+        }
+        if !down && !was_down {
+            if let (Some((x, y)), Some((_, delta))) = (pos, win.get_scroll_wheel()) {
+                scroll_window(vm, x, y, (-48.0 * delta).round() as i32);
+            }
+        }
+        if !down || pos.is_none() {
+            press = None;
         }
         was_down = down;
         // Host keyboard -> focused EditText.
@@ -670,6 +713,12 @@ fn run_window(vm: &mut Vm) -> Result<(), String> {
                     Err(e) => println!("teclear bloqueado: {e:?}"),
                 }
             }
+        }
+        // Continue pumping events even when the previous pixels are reusable.
+        match vm.render_gui_if_needed(WIDTH, HEIGHT) {
+            android2_vm::FrameState::Drawn(next) => fb = next,
+            android2_vm::FrameState::Unchanged => {}
+            android2_vm::FrameState::NoContent => return Err("sin content view que mostrar".into()),
         }
     }
     Ok(())
