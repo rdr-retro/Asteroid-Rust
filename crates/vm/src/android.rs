@@ -9458,7 +9458,7 @@ impl Vm {
         // Framework dimensions (android.R.dimen), dp values.
         match res_id {
             0x0105_0000 => return Some(48.0 * self.density), // app_icon_size
-            0x0105_0001 => return Some(25.0 * self.density), // status_bar_height
+            0x0105_0001 => return Some(35.0 * self.density), // status_bar_height (v26 wider bar)
             _ => {}
         }
         let (t, data) = self.resource_provider.as_ref()?.typed_value(res_id)?;

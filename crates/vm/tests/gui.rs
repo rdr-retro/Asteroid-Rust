@@ -1227,12 +1227,12 @@ fn density_two_scales_status_bar_dialog_and_text() {
         status_bar_h, DialogItem, ShadeHit, ViewNode, MATCH_PARENT,
     };
     set_density(1.0);
-    assert_eq!(status_bar_h(), 25);
+    assert_eq!(status_bar_h(), 35);
     assert_eq!(dp(48.0), 48);
     let w1 = measure_text("Music", sp(14.0), false);
 
     set_density(2.0);
-    assert_eq!(status_bar_h(), 50, "barra blanca 25dp = 50px en M11");
+    assert_eq!(status_bar_h(), 70, "barra blanca 35dp = 70px en M11 (v26 mas ancha)");
     assert_eq!(dp(48.0), 96, "icono 48dp = 96px");
     assert_eq!(sp(14.0), 28.0);
     let w2 = measure_text("Music", sp(14.0), false);
@@ -1240,36 +1240,36 @@ fn density_two_scales_status_bar_dialog_and_text() {
     let dialog = DialogItem { title: "Hola".into(), ..Default::default() };
     let (_, _, dw, _) = dialog_rect(720, 1560, &dialog);
     assert_eq!(dw, 560, "diálogo 280dp = 560px");
-    // Shade hit-testing in native px: header 50+60, first row after.
+    // Shade hit-testing in native px: header 70+60, first row after.
     assert_eq!(shade_hit(360, 25, 720, 1), None, "dentro de la barra");
-    assert_eq!(shade_hit(360, 50 + 60 + 10, 720, 1), Some(ShadeHit::Row(0)));
+    assert_eq!(shade_hit(360, 70 + 60 + 10, 720, 1), Some(ShadeHit::Row(0)));
 
-    // Full native frame: status bar occupies top 50px, content below.
+    // Full native frame: status bar occupies top 70px, content below.
     let mut root = ViewNode::new("Landroid/widget/LinearLayout;");
     root.layout_width = MATCH_PARENT;
     root.layout_height = MATCH_PARENT;
     root.background = Some(0xff10_2030);
     let fb = render_system(&mut root, 720, 1560, "", None, true, &[], false);
     assert_eq!((fb.width, fb.height), (720, 1560));
-    assert_eq!(root.bounds.1, 50, "contenido bajo la barra de 50px");
-    assert_eq!(root.bounds.3, 1560 - 50);
+    assert_eq!(root.bounds.1, 70, "contenido bajo la barra de 70px");
+    assert_eq!(root.bounds.3, 1560 - 70);
     set_density(1.0);
 }
 
 #[test]
 fn nav_bar_white_black_buttons_content_above_and_clicks() {
-    // v15 M11: white navigation bar 48dp = 96px at density 2,
+    // v15/v26 M11: white navigation bar 64dp = 128px at density 2,
     // black back/home/recents, app content laid out above it.
     use android2_vm::gui::{
         nav_bar_h, nav_hit, recents_hit, render_system_full, set_density, NavButton,
         RecentItem, RecentsHit, StatusBarState, ViewNode, MATCH_PARENT,
     };
     set_density(2.0);
-    assert_eq!(nav_bar_h(), 96);
+    assert_eq!(nav_bar_h(), 128);
     assert_eq!(nav_hit(120, 1512, 720, 1560), Some(NavButton::Back));
     assert_eq!(nav_hit(360, 1512, 720, 1560), Some(NavButton::Home));
     assert_eq!(nav_hit(600, 1512, 720, 1560), Some(NavButton::Recents));
-    assert_eq!(nav_hit(360, 1463, 720, 1560), None, "encima de la barra no es barra");
+    assert_eq!(nav_hit(360, 1431, 720, 1560), None, "encima de la barra no es barra");
 
     let mut root = ViewNode::new("Landroid/widget/LinearLayout;");
     root.layout_width = MATCH_PARENT;
@@ -1279,15 +1279,15 @@ fn nav_bar_white_black_buttons_content_above_and_clicks() {
         &mut root, 720, 1560, "", None, true, &[], false,
         &StatusBarState::default(), true, None,
     );
-    // Content: below status bar (50), above nav bar (1560-96).
-    assert_eq!(root.bounds.1, 50);
-    assert_eq!(root.bounds.1 + root.bounds.3, 1560 - 96, "la barra no tapa la app");
+    // Content: below status bar (70), above nav bar (1560-128).
+    assert_eq!(root.bounds.1, 70);
+    assert_eq!(root.bounds.1 + root.bounds.3, 1560 - 128, "la barra no tapa la app");
     // Bar is white with black icon pixels in each third.
     let px = |x: usize, y: usize| fb.pixels[y * fb.width + x];
     assert_eq!(px(10, 1550), 0xffff_ffff, "barra blanca");
     assert_eq!(px(710, 1550), 0xffff_ffff, "barra blanca");
     for (name, x0, x1) in [("atrás", 0usize, 240usize), ("inicio", 240, 480), ("recientes", 480, 720)] {
-        let dark = (1464..1560)
+        let dark = (1432..1560)
             .flat_map(|y| (x0..x1).map(move |x| (x, y)))
             .filter(|(x, y)| {
                 let p = px(*x, *y);
@@ -1302,7 +1302,7 @@ fn nav_bar_white_black_buttons_content_above_and_clicks() {
         RecentItem { label: "Calculator".into(), detail: "com.android.calculator2".into(), icon: None, foreground: true },
         RecentItem { label: "Music".into(), detail: "com.android.music".into(), icon: None, foreground: false },
     ];
-    let panel_top = 1560 - 96 - android2_vm::gui::recents_panel_h(2, 1560);
+    let panel_top = 1560 - 128 - android2_vm::gui::recents_panel_h(2, 1560);
     assert_eq!(recents_hit(360, panel_top + 88 + 10, 720, 1560, 2), Some(RecentsHit::Row(0)));
     assert_eq!(recents_hit(360, panel_top + 88 + 128 + 10, 720, 1560, 2), Some(RecentsHit::Row(1)));
     assert_eq!(recents_hit(360, 200, 720, 1560, 2), Some(RecentsHit::Close));

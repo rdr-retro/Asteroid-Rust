@@ -2019,7 +2019,7 @@ fn reap_zombies() {
 }
 
 fn run() {
-    log("android2-rust init v25 para Galaxy M11 SM-M115F (PID 1 vivo)");
+    log("android2-rust init v26 para Galaxy M11 SM-M115F (PID 1 vivo)");
     basic_mounts();
     refresh_mount_cache();
     // Directo: almacenamiento, pantalla, escritorio. Sin colores
@@ -2226,7 +2226,7 @@ fn boot_animation_loop(
 }
 
 fn run_launcher(fb: &mut Framebuffer) {
-    // Watchdog con latido real (v25): el hilo solo alimenta el
+    // Watchdog con latido real (v26): el hilo solo alimenta el
     // watchdog si el bucle principal ha iterado hace <15 s. Antes
     // se alimentaba siempre, así que un UI colgado (Market 2 en
     // red) nunca disparaba recuperación. Si el bucle muere o se
@@ -2297,16 +2297,16 @@ fn run_launcher(fb: &mut Framebuffer) {
     let mut lock_minute: u64 = u64::MAX;
     // Umbral de arrastre: 12dp a la densidad del panel.
     let slop = 12.0 * density_for_width(fb.width);
-    let status_h = 25.0 * density_for_width(fb.width);
-    // Barra de navegación: 48dp reservados abajo; un arrastre que
-    // empieza en ella no hace scroll de la app.
-    let nav_top = fb.height as f32 - 48.0 * density_for_width(fb.width);
+    let status_h = 35.0 * density_for_width(fb.width); // v26 wider UI bar
+    // Barra de navegación: 64dp reservados abajo (v26, más
+    // ancha); un arrastre que empieza en ella no hace scroll.
+    let nav_top = fb.height as f32 - 64.0 * density_for_width(fb.width);
     // Batería real (v24): primer estado antes del primer frame
     // y refresco cada 2 s en el bucle.
     let mut battery_state: Option<Option<(u8, bool)>> = None;
     let mut battery_next = std::time::Instant::now();
     log(&format!(
-        "loop v25: estabilidad (sin precarga, multitarea acotada), render nativo {}x{} densidad {}, poll táctil sin sleep fijo, scroll con inercia, barra navegación blanca, batería real",
+        "loop v26: estabilidad (sin precarga, multitarea acotada), render nativo {}x{} densidad {}, poll táctil sin sleep fijo, scroll con inercia, barra navegación blanca, batería real",
         fb.width,
         fb.height,
         density_for_width(fb.width)
@@ -2594,7 +2594,7 @@ fn run_launcher(fb: &mut Framebuffer) {
         if stat_start.elapsed() >= Duration::from_secs(5) {
             let secs = stat_start.elapsed().as_secs_f64();
             log(&format!(
-                "fps v25: {:.1} presentados/s, {} vueltas sin cambio, {} idénticos, {} eventos táctiles, render medio {:.1} ms, blit medio {:.1} ms, commit medio {:.1} ms",
+                "fps v26: {:.1} presentados/s, {} vueltas sin cambio, {} idénticos, {} eventos táctiles, render medio {:.1} ms, blit medio {:.1} ms, commit medio {:.1} ms",
                 stat_frames as f64 / secs, stat_idle, stat_identical, stat_touches,
                 if stat_frames + stat_identical > 0 {
                     stat_render_ms / (stat_frames + stat_identical) as f64
@@ -2625,7 +2625,7 @@ fn run_launcher(fb: &mut Framebuffer) {
         } else {
             8
         };
-        // Sin precarga en reposo (v25, estabilidad manda): crear
+        // Sin precarga en reposo (v26, estabilidad manda): crear
         // la Application de cada app en segundo plano ejecutaba
         // onCreate/servicios/red de apps no abiertas y desesta-
         // bilizaba el M11 (sospecha de Raúl, confirmada como
@@ -2634,7 +2634,7 @@ fn run_launcher(fb: &mut Framebuffer) {
         let loop_ms = loop_start.elapsed().as_millis();
         if loop_ms > 2_000 {
             log(&format!(
-                "vuelta lenta: {loop_ms} ms (posible app/red bloqueando; timeouts acotados en v25)"
+                "vuelta lenta: {loop_ms} ms (posible app/red bloqueando; timeouts acotados en v26)"
             ));
         }
         touch.wait(timeout_ms);
@@ -2647,7 +2647,7 @@ fn first_signal() {
     mount("proc", "/proc", "proc");
     mount("sysfs", "/sys", "sysfs");
     mount("devtmpfs", "/dev", "devtmpfs");
-    log("android2-rust init v25: PID 1 vivo, arranque directo al escritorio con barra de navegación");
+    log("android2-rust init v26: PID 1 vivo, arranque directo al escritorio con barra de navegación");
 }
 
 fn main() {

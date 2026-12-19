@@ -399,9 +399,10 @@ pub fn keyboard_hit(x: i32, y: i32, width: i32, height: i32) -> Option<KeyHit> {
     keys.chars().nth(idx as usize).map(KeyHit::Char)
 }
 
-/// Classic Android 2 status bar height in dp (25dp; px via
-/// status_bar_h() at the current density).
-pub const STATUS_BAR_H: i32 = 25;
+/// Status bar height in dp. Classic Android 2 is 25dp; Raúl
+/// asked for a wider UI bar (v26) with elements in proportion,
+/// so 35dp (x1.4) and draw_status_bar scales icons/text to fit.
+pub const STATUS_BAR_H: i32 = 35;
 pub const SHADE_HEADER_H: i32 = 30;
 pub const SHADE_ROW_H: i32 = 58;
 pub const SHADE_CLEAR_H: i32 = 38;
@@ -464,7 +465,7 @@ pub fn shade_hit(x: i32, y: i32, width: i32, count: usize) -> Option<ShadeHit> {
 /// status bar/shade and the host (galaxy-m11-init) enables it.
 /// The bar reserves its height: app content is laid out above it,
 /// never underneath.
-pub const NAV_BAR_H: i32 = 48;
+pub const NAV_BAR_H: i32 = 64; // v26: wider bar (was 48dp), glyphs scale with it
 pub fn nav_bar_h() -> i32 {
     dp(NAV_BAR_H as f32)
 }
@@ -4871,12 +4872,12 @@ pub fn draw_nav_bar(fb: &mut Framebuffer, pressed: Option<NavButton>) {
     }
     let black = 0xff00_0000;
     let cy = top as f32 + bar_h as f32 / 2.0;
-    let stroke = (1.9 * density()).max(1.5);
+    let stroke = (1.9 * density() * (NAV_BAR_H as f32 / 48.0)).max(1.5);
     // Back: straight arrow pointing left, no circle/arc
     // (Raúl, v16: «quita el círculo»).
     {
         let cx = width as f32 / 6.0;
-        let u = density();
+        let u = density() * (NAV_BAR_H as f32 / 48.0);
         let tip_x = cx - 12.0 * u;
         let tail_x = cx + 12.0 * u;
         let barb = 9.0 * u;
@@ -4889,7 +4890,7 @@ pub fn draw_nav_bar(fb: &mut Framebuffer, pressed: Option<NavButton>) {
     // Home: house outline with door.
     {
         let cx = width as f32 / 2.0;
-        let u = density();
+        let u = density() * (NAV_BAR_H as f32 / 48.0);
         let pts = [
             (cx - 11.0 * u, cy - 1.0 * u),
             (cx, cy - 11.5 * u),
@@ -4912,7 +4913,7 @@ pub fn draw_nav_bar(fb: &mut Framebuffer, pressed: Option<NavButton>) {
     // Recents: two overlapping rectangles.
     {
         let cx = width as f32 * 5.0 / 6.0;
-        let u = density();
+        let u = density() * (NAV_BAR_H as f32 / 48.0);
         let rect = |fb: &mut Framebuffer, x0: f32, y0: f32, x1: f32, y1: f32| {
             let pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)];
             stroke_polyline(fb, &pts, stroke, black);
@@ -5017,12 +5018,12 @@ fn draw_status_bar(fb: &mut Framebuffer, width: i32, notifications: &[Notificati
     // Notification icons, left side.
     let mut x = dp(4.0);
     for n in notifications.iter().take(6) {
-        draw_notification_icon(fb, x, dp(3.0), dp(19.0), &n.app_label);
-        x += dp(23.0);
+        draw_notification_icon(fb, x, dp(4.0), dp(27.0), &n.app_label);
+        x += dp(32.0);
     }
     // Right side, original order: wifi, signal, battery, clock.
     let (clock, _) = host_clock();
-    let tw = measure_text(&clock, sp(14.0), true);
+    let tw = measure_text(&clock, sp(19.5), true);
     let clock_x = width - tw - dp(8.0);
     let charge_frame = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -5034,8 +5035,9 @@ fn draw_status_bar(fb: &mut Framebuffer, width: i32, notifications: &[Notificati
     }
     names.push(format!("stat_sys_signal_{}", state.signal_level.min(4)));
     names.push(battery_icon_name(state, charge_frame));
-    // Original mdpi 25x25 artwork drawn at 25dp (50px on M11).
-    let icon_px = dp(25.0);
+    // Original mdpi 25x25 artwork scaled to the wider bar
+    // (35dp, 70px on M11) keeping proportion with the bar.
+    let icon_px = bar_h;
     let icons_w = names.len() as i32 * icon_px;
     let mut ix = clock_x - icons_w - dp(2.0);
     let icons_left = ix;
@@ -5045,13 +5047,13 @@ fn draw_status_bar(fb: &mut Framebuffer, width: i32, notifications: &[Notificati
         }
         ix += icon_px;
     }
-    draw_text(fb, (0, 0, width, bar_h), clock_x, dp(4.0), &clock, sp(14.0), true, dark);
+    draw_text(fb, (0, 0, width, bar_h), clock_x, dp(6.0), &clock, sp(19.5), true, dark);
     // Ticker text of the newest notification, after its icons.
     if let Some(last) = notifications.iter().rev().find(|n| !n.ticker.is_empty()) {
         let max_w = icons_left - x - dp(4.0);
         if max_w > dp(30.0) {
-            let ticker = truncate_text(&last.ticker, max_w, sp(13.0), false);
-            draw_text(fb, (x, 0, max_w, bar_h), x + dp(2.0), dp(4.0), &ticker, sp(13.0), false, dark);
+            let ticker = truncate_text(&last.ticker, max_w, sp(18.0), false);
+            draw_text(fb, (x, 0, max_w, bar_h), x + dp(2.0), dp(7.0), &ticker, sp(18.0), false, dark);
         }
     }
 }

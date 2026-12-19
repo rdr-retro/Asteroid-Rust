@@ -1011,3 +1011,13 @@ Continuar -> scroll 500 -> Home -> cajón -> Market 2
 (restaurada aparcada, scroll 500->1000) -> Home, sin
 excepciones. Tests vm+apk sin SQLite con TLS: 169 pasan,
 0 fallos. Sin probar en hardware: falta el toque de Raúl.
+
+## v26 barras UI más anchas (2026-12-19)
+
+Raúl pidió la UI bar más ancha y sus elementos en proporción,
+sin romper nada. Barra de estado 25dp -> 35dp (70px en M11)
+con iconos Froyo, reloj y ticker escalados x1.4; barra de
+navegación 48dp -> 64dp (128px) con botones atrás/inicio/
+recientes escalados en proporción. El contenido se ajusta
+entre ambas barras, sin tapar. Capturas
+galaxy-m11-v26-barras-antes/despues-720x1560.png.
