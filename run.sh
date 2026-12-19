@@ -91,9 +91,7 @@ if [[ ! -x $bin ]]; then
 fi
 log="$state/ventana.log"
 echo "Abriendo $(basename "$apk") · Esc para salir · Registro en $log"
-# 720x1280 @ density 1.0: nítido (1:1) y cabe en pantallas 1080p.
-# 4K (3840x2160) falla en este host con minifb (update_with_buffer Failed to Update).
-if "$bin" "$apk" "${args[@]}" --nav --size 720x1280 --density 1.0 --data-dir "$state/data" --storage-dir "$storage" --window >"$log" 2>&1; then
+if "$bin" "$apk" "${args[@]}" --nav --size 1080x1920 --density 0.5 --data-dir "$state/data" --storage-dir "$storage" --window >"$log" 2>&1; then
     exit 0
 else
     code=$?
