@@ -54,8 +54,25 @@ pub struct RustStringPoolData {
     pub styles_start: u32,
 }
 
+/// Live TCP socket shared by a `java.net.Socket` and its
+/// input/output stream objects.
+#[derive(Clone)]
+pub struct TcpSocketHandle(pub std::sync::Arc<std::sync::Mutex<Option<std::net::TcpStream>>>);
+impl std::fmt::Debug for TcpSocketHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "TcpSocketHandle")
+    }
+}
+impl PartialEq for TcpSocketHandle {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ObjectKind {
+    /// Live TCP connection (Socket + its streams share the handle).
+    TcpSocket(TcpSocketHandle),
     Ordinary,
     RustString(String),
     PrintStream,
@@ -842,6 +859,9 @@ pub enum NativeFn {
     ByteArrayOutputStreamWrite,
     ByteArrayOutputStreamToString,
     ByteArrayOutputStreamToByteArray,
+    ByteArrayOutputStreamSize,
+    ByteArrayOutputStreamReset,
+    ByteArrayOutputStreamWriteTo,
     StringLength,
     StringCharAt,
     StringEquals,

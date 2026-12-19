@@ -565,8 +565,9 @@ impl Vm {
         );
         // javax.net.ssl minimal surface: apps configure a trust manager
         // in Application.onCreate long before any connection. The
-        // factory is stored; real TLS is NOT implemented and any
-        // connection attempt must fail loudly later, not silently.
+        // factory is stored; the actual TLS handshake is rustls with
+        // Mozilla roots (feature `tls`), so a custom trust-all factory
+        // does not weaken verification.
         for iface in [
             "Ljavax/net/ssl/TrustManager;",
             "Ljavax/net/ssl/KeyManager;",
@@ -1064,8 +1065,8 @@ impl Vm {
                 .insert(iface.into(), cls(iface, Some("Ljava/lang/Object;"), vec![], vec![]));
         }
         // java.net.URL / URLConnection / HttpURLConnection: real URL
-        // parsing and real plain-HTTP fetch; HTTPS fails loudly
-        // (no TLS implementation yet), never faked.
+        // parsing and real HTTP/HTTPS fetch (rustls TLS when the
+        // `tls` feature is on; without it HTTPS fails loudly).
         self.classes.insert(
             "Ljava/net/URL;".into(),
             cls(
@@ -1100,8 +1101,17 @@ impl Vm {
             let entry = self.classes.entry(desc.into()).or_insert_with(|| {
                 cls(desc, Some(super_desc), vec![], vec![])
             });
+            entry.superclass = Some(super_desc.to_string());
             entry.instance_fields.push(field("mUrl", "Ljava/lang/String;"));
             entry.instance_fields.push(field("mResponseCode", "I"));
+            // Connection state (method, headers, body/response
+            // streams, timeouts) kept on the object itself.
+            for f in ["mMethod", "mReqHeaders", "mRespHeaders", "mRespMessage", "mContentType"] {
+                entry.instance_fields.push(field(f, "Ljava/lang/String;"));
+            }
+            for f in ["mBodyStream", "mRespStream", "mContentLength", "mConnectTimeout", "mReadTimeout", "mFollowRedirects"] {
+                entry.instance_fields.push(field(f, "I"));
+            }
             entry.methods.extend([
                 nm("<init>", "()V"),
                 nm("<init>", "(Ljava/net/URL;)V"),
@@ -1129,6 +1139,12 @@ impl Vm {
                 nm("setInstanceFollowRedirects", "(Z)V"),
                 nm("getURL", "()Ljava/net/URL;"),
                 nm("getErrorStream", "()Ljava/io/InputStream;"),
+                nm("getHeaderField", "(I)Ljava/lang/String;"),
+                nm("getHeaderFieldKey", "(I)Ljava/lang/String;"),
+                nm("setFixedLengthStreamingMode", "(I)V"),
+                nm("setFixedLengthStreamingMode", "(J)V"),
+                nm("setChunkedStreamingMode", "(I)V"),
+                nm("usingProxy", "()Z"),
             ]);
         }
         for desc in ["Ljava/net/URLEncoder;", "Ljava/net/URLDecoder;"] {
@@ -1146,10 +1162,27 @@ impl Vm {
                 ),
             );
         }
-        // java.net.Proxy / ServerSocket / SocketAddress: declared
-        // surface; no listening server or proxy routing yet, so
-        // accept()/connect() fail through the generic handler
-        // instead of UnknownClass killing worker threads (ES/Baidu).
+        // java.net.Socket: real TCP (system proxy CONNECT tunnel
+        // when the host provides one, direct otherwise), so apps
+        // with their own TLS stack (Market 2's BouncyCastle) run
+        // end-to-end. ServerSocket still declared only.
+        self.classes.insert(
+            "Ljava/net/InetAddress;".into(),
+            cls(
+                "Ljava/net/InetAddress;",
+                Some("Ljava/lang/Object;"),
+                vec![field("mHost", "Ljava/lang/String;")],
+                vec![
+                    nm("<init>", "()V"),
+                    sm("getByName", "(Ljava/lang/String;)Ljava/net/InetAddress;"),
+                    sm("getAllByName", "(Ljava/lang/String;)[Ljava/net/InetAddress;"),
+                    sm("getLocalHost", "()Ljava/net/InetAddress;"),
+                    nm("getHostName", "()Ljava/lang/String;"),
+                    nm("getHostAddress", "()Ljava/lang/String;"),
+                    nm("getAddress", "()[B"),
+                ],
+            ),
+        );
         for (desc, methods) in [
             ("Ljava/net/SocketAddress;", vec![nm("<init>", "()V")]),
             ("Ljava/net/InetSocketAddress;", vec![
@@ -1199,13 +1232,27 @@ impl Vm {
                 nm("isConnected", "()Z"),
                 nm("isClosed", "()Z"),
                 nm("setSoTimeout", "(I)V"),
+                nm("getSoTimeout", "()I"),
+                nm("setTcpNoDelay", "(Z)V"),
+                nm("setKeepAlive", "(Z)V"),
+                nm("setReuseAddress", "(Z)V"),
+                nm("shutdownInput", "()V"),
+                nm("shutdownOutput", "()V"),
+                nm("getInetAddress", "()Ljava/net/InetAddress;"),
                 nm("getPort", "()I"),
                 nm("getLocalPort", "()I"),
             ]),
         ] {
-            self.classes.entry(desc.into()).or_insert_with(|| {
-                cls(desc, Some("Ljava/lang/Object;"), vec![], methods)
+            let entry = self.classes.entry(desc.into()).or_insert_with(|| {
+                cls(desc, Some("Ljava/lang/Object;"), vec![], vec![])
             });
+            entry.methods.extend(methods);
+            for f in ["mHost", "mInStream", "mOutStream"] {
+                entry.instance_fields.push(field(f, "I"));
+            }
+            entry.instance_fields.push(field("mHostName", "Ljava/lang/String;"));
+            entry.instance_fields.push(field("mPort", "I"));
+            entry.instance_fields.push(field("mSoTimeout", "I"));
         }
         // javax.crypto surface: key specs hold their bytes; Cipher
         // itself is not implemented (declared), so analytics code
@@ -7033,6 +7080,122 @@ impl Vm {
         }
     }
 
+
+    fn conn_str_field(&self, recv: u32, class: &str, name: &str) -> String {
+        let h = self.obj_field(recv, class, name, "Ljava/lang/String;");
+        self.string_value(h).unwrap_or("").to_string()
+    }
+
+    fn conn_set_str(&mut self, recv: u32, class: &str, name: &str, value: &str) {
+        let h = self.alloc_string(value);
+        self.set_obj_field(recv, class, name, "Ljava/lang/String;", h);
+    }
+
+    /// Execute the HTTP/HTTPS request described by a URLConnection
+    /// object exactly once, caching status/headers/body stream on
+    /// it. Returns the response body stream handle.
+    fn conn_execute(&mut self, recv: u32) -> Result<u32, VmError> {
+        let class = self.object_class(recv).unwrap_or("").to_string();
+        let cached = self.obj_field(recv, &class, "mRespStream", "I");
+        if cached != 0 {
+            return Ok(cached);
+        }
+        let url = self.conn_str_field(recv, &class, "mUrl");
+        let body_stream = self.obj_field(recv, &class, "mBodyStream", "I");
+        let body: Vec<u8> = match self.object(body_stream).map(|o| &o.kind) {
+            Some(ObjectKind::ByteArrayOutputStream(data)) => data.clone(),
+            _ => Vec::new(),
+        };
+        let mut method = self.conn_str_field(recv, &class, "mMethod");
+        if method.is_empty() {
+            method = if body_stream != 0 { "POST".into() } else { "GET".into() };
+        }
+        let headers = decode_headers(&self.conn_str_field(recv, &class, "mReqHeaders"));
+        let follow = self.obj_field(recv, &class, "mFollowRedirects", "I") != 2;
+        let connect_ms = self.obj_field(recv, &class, "mConnectTimeout", "I") as i32;
+        let read_ms = self.obj_field(recv, &class, "mReadTimeout", "I") as i32;
+        match http_request(&method, &url, &headers, &body, follow, connect_ms, read_ms) {
+            Ok(resp) => {
+                self.log_framework(format!(
+                    "HTTP {method} {url} -> {}, {} bytes",
+                    resp.status,
+                    resp.body.len()
+                ));
+                self.set_obj_field(recv, &class, "mResponseCode", "I", resp.status as u32);
+                self.conn_set_str(recv, &class, "mRespMessage", &resp.message);
+                self.conn_set_str(recv, &class, "mRespHeaders", &encode_headers(&resp.headers));
+                let ctype = resp.headers.iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+                    .map(|(_, v)| v.clone()).unwrap_or_default();
+                self.conn_set_str(recv, &class, "mContentType", &ctype);
+                self.set_obj_field(recv, &class, "mContentLength", "I", resp.body.len() as u32);
+                let stream = self.push_object(Object {
+                    class: "Ljava/io/ByteArrayInputStream;".into(),
+                    fields: std::collections::HashMap::new(),
+                    kind: ObjectKind::InputStream { data: resp.body, pos: 0 },
+                    marked: false,
+                });
+                self.set_obj_field(recv, &class, "mRespStream", "I", stream);
+                Ok(stream)
+            }
+            Err(e) => {
+                self.log_framework(format!("HTTP {method} {url} falló: {e}"));
+                Err(VmError::Io(format!("{url}: {e}")))
+            }
+        }
+    }
+
+    /// Real TCP connect for java.net.Socket. Through the system
+    /// proxy CONNECT tunnel when the host provides one (the app's
+    /// own TLS then runs end-to-end inside), direct otherwise.
+    fn socket_connect(&mut self, recv: u32, host: &str, port: i32, timeout_ms: i32) -> Result<(), VmError> {
+        use std::io::{Read, Write};
+        let port = port.clamp(0, 65535) as u16;
+        let proxy = proxy_for_host_port(host, port);
+        let mut tcp = match &proxy {
+            Some((ph, pp)) => tcp_connect(ph, *pp, timeout_ms),
+            None => tcp_connect(host, port, timeout_ms),
+        }
+        .map_err(VmError::Io)?;
+        tcp.set_nodelay(true).ok();
+        if proxy.is_some() {
+            let req = format!("CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\nProxy-Connection: close\r\n\r\n");
+            tcp.write_all(req.as_bytes())
+                .map_err(|e| VmError::Io(format!("proxy write: {e}")))?;
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                let n = tcp.read(&mut byte)
+                    .map_err(|e| VmError::Io(format!("proxy read: {e}")))?;
+                if n == 0 {
+                    return Err(VmError::Io("proxy cerró el túnel CONNECT".into()));
+                }
+                head.push(byte[0]);
+                if head.len() > 16384 {
+                    return Err(VmError::Io("respuesta CONNECT demasiado larga".into()));
+                }
+            }
+            let code: i32 = String::from_utf8_lossy(&head)
+                .split_whitespace().nth(1)
+                .and_then(|v| v.parse().ok()).unwrap_or(0);
+            if code != 200 {
+                return Err(VmError::Io(format!("proxy CONNECT {host}:{port} -> {code}")));
+            }
+        }
+        self.log_framework(format!(
+            "Socket.connect {host}:{port}{}",
+            if proxy.is_some() { " (túnel proxy)" } else { "" }
+        ));
+        let class = "Ljava/net/Socket;";
+        self.conn_set_str(recv, class, "mHostName", host);
+        self.set_obj_field(recv, class, "mPort", "I", port as u32);
+        if let Some(obj) = self.heap.get_mut((recv - 1) as usize) {
+            obj.kind = ObjectKind::TcpSocket(TcpSocketHandle(
+                std::sync::Arc::new(std::sync::Mutex::new(Some(tcp))),
+            ));
+        }
+        Ok(())
+    }
 
     fn resources_handle(&mut self) -> Result<u32, VmError> {
         if self.resources_object == 0 {
@@ -16974,6 +17137,187 @@ impl Vm {
                 return Ok(Outcome::ReturnVoid);
             }
         }
+        // java.net.Socket / InetSocketAddress / InetAddress: real
+        // TCP. Intercepted before the name-based match so Socket
+        // getInputStream/connect/close never hit URLConnection arms.
+        {
+            let recv_class = self.object_class(recv).unwrap_or("").to_string();
+            if recv_class == "Ljava/net/InetAddress;" {
+                return match name {
+                    "getByName" | "getLocalHost" => {
+                        let host = if name == "getLocalHost" {
+                            "localhost".to_string()
+                        } else {
+                            args.first().and_then(|h| self.string_value(*h)).unwrap_or("").to_string()
+                        };
+                        let h = self.alloc_object("Ljava/net/InetAddress;")?;
+                        self.conn_set_str(h, "Ljava/net/InetAddress;", "mHost", &host);
+                        Ok(Outcome::ReturnObject(h))
+                    }
+                    "getAllByName" => {
+                        let host = args.first().and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                        let one = self.alloc_object("Ljava/net/InetAddress;")?;
+                        self.conn_set_str(one, "Ljava/net/InetAddress;", "mHost", &host);
+                        let arr = self.alloc_array("[Ljava/net/InetAddress;", 1)?;
+                        self.array_set_at(arr, 0, one as u64)?;
+                        Ok(Outcome::ReturnObject(arr))
+                    }
+                    "getHostName" | "getHostAddress" => {
+                        let host = self.conn_str_field(recv, &recv_class, "mHost");
+                        let h = self.alloc_string(&host);
+                        Ok(Outcome::ReturnObject(h))
+                    }
+                    _ => Ok(Outcome::ReturnObject(0)),
+                };
+            }
+            if recv_class == "Ljava/net/InetSocketAddress;" {
+                return match name {
+                    "<init>" => {
+                        if sig == "(Ljava/lang/String;I)V" {
+                            let host = args.get(1).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                            self.conn_set_str(recv, &recv_class, "mHostName", &host);
+                            self.set_obj_field(recv, &recv_class, "mPort", "I", args.get(2).copied().unwrap_or(0));
+                        } else if sig == "(Ljava/net/InetAddress;I)V" {
+                            let addr = args.get(1).copied().unwrap_or(0);
+                            let host = self.conn_str_field(addr, "Ljava/net/InetAddress;", "mHost");
+                            self.conn_set_str(recv, &recv_class, "mHostName", &host);
+                            self.set_obj_field(recv, &recv_class, "mPort", "I", args.get(2).copied().unwrap_or(0));
+                        } else if sig == "(I)V" {
+                            self.set_obj_field(recv, &recv_class, "mPort", "I", args.get(1).copied().unwrap_or(0));
+                        }
+                        Ok(Outcome::ReturnVoid)
+                    }
+                    "createUnresolved" => {
+                        let h = self.alloc_object("Ljava/net/InetSocketAddress;")?;
+                        let host = args.first().and_then(|x| self.string_value(*x)).unwrap_or("").to_string();
+                        self.conn_set_str(h, "Ljava/net/InetSocketAddress;", "mHostName", &host);
+                        self.set_obj_field(h, "Ljava/net/InetSocketAddress;", "mPort", "I", args.get(1).copied().unwrap_or(0));
+                        Ok(Outcome::ReturnObject(h))
+                    }
+                    "getHostName" | "getHostString" => {
+                        let host = self.conn_str_field(recv, &recv_class, "mHostName");
+                        let h = self.alloc_string(&host);
+                        Ok(Outcome::ReturnObject(h))
+                    }
+                    "getPort" => Ok(Outcome::ReturnInt(
+                        self.obj_field(recv, &recv_class, "mPort", "I") as i32,
+                    )),
+                    "getAddress" => {
+                        let host = self.conn_str_field(recv, &recv_class, "mHostName");
+                        let h = self.alloc_object("Ljava/net/InetAddress;")?;
+                        self.conn_set_str(h, "Ljava/net/InetAddress;", "mHost", &host);
+                        Ok(Outcome::ReturnObject(h))
+                    }
+                    "isUnresolved" => Ok(Outcome::ReturnInt(0)),
+                    _ => Ok(Outcome::ReturnVoid),
+                };
+            }
+            if recv_class == "Ljava/net/Socket;" {
+                return match name {
+                    "<init>" => {
+                        if sig == "(Ljava/lang/String;I)V" {
+                            let host = args.get(1).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                            let port = args.get(2).copied().unwrap_or(0) as i32;
+                            self.socket_connect(recv, &host, port, 0)?;
+                        } else if sig == "(Ljava/net/InetAddress;I)V" {
+                            let addr = args.get(1).copied().unwrap_or(0);
+                            let host = self.conn_str_field(addr, "Ljava/net/InetAddress;", "mHost");
+                            let port = args.get(2).copied().unwrap_or(0) as i32;
+                            self.socket_connect(recv, &host, port, 0)?;
+                        }
+                        Ok(Outcome::ReturnVoid)
+                    }
+                    "connect" => {
+                        let addr = args.get(1).copied().unwrap_or(0);
+                        let host = self.conn_str_field(addr, "Ljava/net/InetSocketAddress;", "mHostName");
+                        let port = self.obj_field(addr, "Ljava/net/InetSocketAddress;", "mPort", "I") as i32;
+                        let timeout = args.get(2).copied().unwrap_or(0) as i32;
+                        self.socket_connect(recv, &host, port, timeout)?;
+                        Ok(Outcome::ReturnVoid)
+                    }
+                    "getInputStream" | "getOutputStream" => {
+                        let field_name = if name == "getInputStream" { "mInStream" } else { "mOutStream" };
+                        let existing = self.obj_field(recv, &recv_class, field_name, "I");
+                        if existing != 0 {
+                            return Ok(Outcome::ReturnObject(existing));
+                        }
+                        let kind = match self.object(recv).map(|o| &o.kind) {
+                            Some(ObjectKind::TcpSocket(sock)) => {
+                                ObjectKind::TcpSocket(sock.clone())
+                            }
+                            _ => return Err(VmError::Io("socket no conectado".into())),
+                        };
+                        let class = if name == "getInputStream" {
+                            "Ljava/io/InputStream;"
+                        } else {
+                            "Ljava/io/ByteArrayOutputStream;"
+                        };
+                        let stream = self.push_object(Object {
+                            class: class.into(),
+                            fields: std::collections::HashMap::new(),
+                            kind,
+                            marked: false,
+                        });
+                        self.set_obj_field(recv, &recv_class, field_name, "I", stream);
+                        Ok(Outcome::ReturnObject(stream))
+                    }
+                    "close" | "shutdownInput" | "shutdownOutput" => {
+                        if let Some(ObjectKind::TcpSocket(sock)) =
+                            self.object(recv).map(|o| &o.kind).cloned()
+                        {
+                            if let Some(stream) = sock.0.lock().unwrap().as_ref() {
+                                let how = match name {
+                                    "shutdownInput" => std::net::Shutdown::Read,
+                                    "shutdownOutput" => std::net::Shutdown::Write,
+                                    _ => std::net::Shutdown::Both,
+                                };
+                                stream.shutdown(how).ok();
+                            }
+                            if name == "close" {
+                                *sock.0.lock().unwrap() = None;
+                            }
+                        }
+                        Ok(Outcome::ReturnVoid)
+                    }
+                    "isConnected" => Ok(Outcome::ReturnInt(
+                        if matches!(self.object(recv).map(|o| &o.kind), Some(ObjectKind::TcpSocket(_))) { 1 } else { 0 },
+                    )),
+                    "isClosed" => Ok(Outcome::ReturnInt(
+                        if matches!(self.object(recv).map(|o| &o.kind), Some(ObjectKind::TcpSocket(_))) { 0 } else { 1 },
+                    )),
+                    "setSoTimeout" => {
+                        let ms = args.get(1).copied().unwrap_or(0);
+                        self.set_obj_field(recv, &recv_class, "mSoTimeout", "I", ms);
+                        if let Some(ObjectKind::TcpSocket(sock)) =
+                            self.object(recv).map(|o| &o.kind).cloned()
+                        {
+                            if let Some(stream) = sock.0.lock().unwrap().as_ref() {
+                                stream.set_read_timeout(if ms == 0 {
+                                    None
+                                } else {
+                                    Some(std::time::Duration::from_millis(ms as u64))
+                                }).ok();
+                            }
+                        }
+                        Ok(Outcome::ReturnVoid)
+                    }
+                    "getSoTimeout" => Ok(Outcome::ReturnInt(
+                        self.obj_field(recv, &recv_class, "mSoTimeout", "I") as i32,
+                    )),
+                    "getPort" => Ok(Outcome::ReturnInt(
+                        self.obj_field(recv, &recv_class, "mPort", "I") as i32,
+                    )),
+                    "getLocalPort" => Ok(Outcome::ReturnInt(0)),
+                    "getInetAddress" => {
+                        let host = self.conn_str_field(recv, &recv_class, "mHostName");
+                        let h = self.alloc_object("Ljava/net/InetAddress;")?;
+                        self.conn_set_str(h, "Ljava/net/InetAddress;", "mHost", &host);
+                        Ok(Outcome::ReturnObject(h))
+                    }
+                    _ => Ok(Outcome::ReturnVoid),
+                };
+            }
+        }
         match (name, sig) {
             ("<init>", "(Ljava/lang/String;)V")
                 if self.object_class(recv) == Some("Ljava/net/URL;") =>
@@ -17862,68 +18206,194 @@ impl Vm {
             }
             ("openStream", _) | ("getInputStream", _) => {
                 let class = self.object_class(recv).unwrap_or("").to_string();
-                let url_handle = self.obj_field(recv, &class, "mUrl", "Ljava/lang/String;");
-                let url = self.string_value(url_handle).unwrap_or("").to_string();
-                match http_get(&url) {
-                    Ok((code, body)) => {
-                        self.log_framework(format!(
-                            "HTTP GET {url} -> {code}, {} bytes",
-                            body.len()
-                        ));
-                        if class != "Ljava/net/URL;" {
-                            self.set_obj_field(recv, &class, "mResponseCode", "I", code as u32);
-                        }
-                        let stream = self.push_object(Object {
-                            class: "Ljava/io/ByteArrayInputStream;".into(),
-                            fields: std::collections::HashMap::new(),
-                            kind: ObjectKind::InputStream { data: body, pos: 0 },
-                            marked: false,
-                        });
-                        Ok(Outcome::ReturnObject(stream))
-                    }
-                    Err(e) => {
-                        self.log_framework(format!("HTTP GET {url} falló: {e}"));
-                        Err(VmError::Io(format!("{url}: {e}")))
-                    }
+                if class == "Ljava/net/URL;" {
+                    let url = self.conn_str_field(recv, &class, "mUrl");
+                    let conn = self.alloc_object("Ljava/net/HttpURLConnection;")?;
+                    self.conn_set_str(conn, "Ljava/net/HttpURLConnection;", "mUrl", &url);
+                    let stream = self.conn_execute(conn)?;
+                    return Ok(Outcome::ReturnObject(stream));
                 }
+                let stream = self.conn_execute(recv)?;
+                Ok(Outcome::ReturnObject(stream))
+            }
+            ("getOutputStream", _) => {
+                // Real buffered request body: writes land in a
+                // ByteArrayOutputStream and are sent (with
+                // Content-Length) when the response is requested,
+                // like HttpURLConnection's buffered mode.
+                let class = self.object_class(recv).unwrap_or("").to_string();
+                let existing = self.obj_field(recv, &class, "mBodyStream", "I");
+                if existing != 0 {
+                    return Ok(Outcome::ReturnObject(existing));
+                }
+                let stream = self.push_object(Object {
+                    class: "Ljava/io/ByteArrayOutputStream;".into(),
+                    fields: std::collections::HashMap::new(),
+                    kind: ObjectKind::ByteArrayOutputStream(Vec::new()),
+                    marked: false,
+                });
+                self.set_obj_field(recv, &class, "mBodyStream", "I", stream);
+                if self.conn_str_field(recv, &class, "mMethod").is_empty() {
+                    self.conn_set_str(recv, &class, "mMethod", "POST");
+                }
+                Ok(Outcome::ReturnObject(stream))
             }
             ("connect", "()V") => {
+                // Android connect() only opens the socket; ours
+                // executes lazily on first response access, but a
+                // bad URL/scheme must fail here like Android.
                 let class = self.object_class(recv).unwrap_or("").to_string();
-                let url_handle = self.obj_field(recv, &class, "mUrl", "Ljava/lang/String;");
-                let url = self.string_value(url_handle).unwrap_or("").to_string();
-                if url.starts_with("https://") {
-                    self.log_framework(format!("connect() https sin TLS: {url}"));
-                    return Err(VmError::Io(format!(
-                        "{url}: HTTPS no implementado (sin TLS)"
-                    )));
+                let url = self.conn_str_field(recv, &class, "mUrl");
+                if !(url.starts_with("http://") || url.starts_with("https://")) {
+                    return Err(VmError::Io(format!("esquema no soportado: {url}")));
                 }
                 Ok(Outcome::ReturnVoid)
             }
             ("disconnect", _) => Ok(Outcome::ReturnVoid),
             ("getResponseCode", _) => {
                 let class = self.object_class(recv).unwrap_or("").to_string();
+                if self.obj_field(recv, &class, "mRespStream", "I") == 0 {
+                    self.conn_execute(recv)?;
+                }
                 let code = self.obj_field(recv, &class, "mResponseCode", "I") as i32;
-                Ok(Outcome::ReturnInt(if code == 0 { 200 } else { code }))
+                Ok(Outcome::ReturnInt(code))
             }
             ("getResponseMessage", _) => {
-                let h = self.alloc_string("OK");
+                let class = self.object_class(recv).unwrap_or("").to_string();
+                if self.obj_field(recv, &class, "mRespStream", "I") == 0 {
+                    self.conn_execute(recv)?;
+                }
+                let msg = self.conn_str_field(recv, &class, "mRespMessage");
+                let h = self.alloc_string(&msg);
                 Ok(Outcome::ReturnObject(h))
             }
-            ("getContentLength", _) => Ok(Outcome::ReturnInt(-1)),
-            ("getContentType", _) => Ok(Outcome::ReturnObject(0)),
-            ("getHeaderField", _) => Ok(Outcome::ReturnObject(0)),
-            ("setRequestMethod", _) | ("setRequestProperty", _)
-            | ("addRequestProperty", _) | ("setConnectTimeout", _)
-            | ("setReadTimeout", _) | ("setDoInput", _) | ("setDoOutput", _)
-            | ("setUseCaches", _) | ("setInstanceFollowRedirects", _) => {
+            ("getContentLength", _) => {
+                let class = self.object_class(recv).unwrap_or("").to_string();
+                if self.obj_field(recv, &class, "mRespStream", "I") == 0 {
+                    self.conn_execute(recv)?;
+                }
+                Ok(Outcome::ReturnInt(
+                    self.obj_field(recv, &class, "mContentLength", "I") as i32,
+                ))
+            }
+            ("getContentType", _) => {
+                let class = self.object_class(recv).unwrap_or("").to_string();
+                if self.obj_field(recv, &class, "mRespStream", "I") == 0 {
+                    self.conn_execute(recv)?;
+                }
+                let v = self.conn_str_field(recv, &class, "mContentType");
+                if v.is_empty() {
+                    Ok(Outcome::ReturnObject(0))
+                } else {
+                    let h = self.alloc_string(&v);
+                    Ok(Outcome::ReturnObject(h))
+                }
+            }
+            ("getHeaderField", _) => {
+                let class = self.object_class(recv).unwrap_or("").to_string();
+                if self.obj_field(recv, &class, "mRespStream", "I") == 0 {
+                    self.conn_execute(recv)?;
+                }
+                let headers = decode_headers(&self.conn_str_field(recv, &class, "mRespHeaders"));
+                let value = if sig == "(I)Ljava/lang/String;" {
+                    let i = args.get(1).copied().unwrap_or(0) as usize;
+                    headers.get(i).map(|(_, v)| v.clone())
+                } else {
+                    let key = args.get(1).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                    headers.iter()
+                        .find(|(k, _)| k.eq_ignore_ascii_case(&key))
+                        .map(|(_, v)| v.clone())
+                };
+                match value {
+                    Some(v) => {
+                        let h = self.alloc_string(&v);
+                        Ok(Outcome::ReturnObject(h))
+                    }
+                    None => Ok(Outcome::ReturnObject(0)),
+                }
+            }
+            ("getHeaderFieldKey", _) => {
+                let class = self.object_class(recv).unwrap_or("").to_string();
+                if self.obj_field(recv, &class, "mRespStream", "I") == 0 {
+                    self.conn_execute(recv)?;
+                }
+                let headers = decode_headers(&self.conn_str_field(recv, &class, "mRespHeaders"));
+                let i = args.get(1).copied().unwrap_or(0) as usize;
+                match headers.get(i) {
+                    Some((k, _)) => {
+                        let h = self.alloc_string(k);
+                        Ok(Outcome::ReturnObject(h))
+                    }
+                    None => Ok(Outcome::ReturnObject(0)),
+                }
+            }
+            ("setRequestMethod", _) => {
+                let class = self.object_class(recv).unwrap_or("").to_string();
+                let m = args.get(1).and_then(|h| self.string_value(*h)).unwrap_or("GET").to_string();
+                self.conn_set_str(recv, &class, "mMethod", &m);
                 Ok(Outcome::ReturnVoid)
             }
             ("getRequestMethod", _) => {
-                let h = self.alloc_string("GET");
+                let class = self.object_class(recv).unwrap_or("").to_string();
+                let m = self.conn_str_field(recv, &class, "mMethod");
+                let h = self.alloc_string(if m.is_empty() { "GET" } else { &m });
                 Ok(Outcome::ReturnObject(h))
             }
-            ("getRequestProperty", _) => Ok(Outcome::ReturnObject(0)),
-            ("getConnectTimeout", _) | ("getReadTimeout", _) => Ok(Outcome::ReturnInt(0)),
+            ("setRequestProperty", _) | ("addRequestProperty", _) => {
+                let class = self.object_class(recv).unwrap_or("").to_string();
+                let key = args.get(1).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                let val = args.get(2).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                let mut headers = decode_headers(&self.conn_str_field(recv, &class, "mReqHeaders"));
+                if name == "setRequestProperty" {
+                    headers.retain(|(k, _)| !k.eq_ignore_ascii_case(&key));
+                }
+                headers.push((key, val));
+                self.conn_set_str(recv, &class, "mReqHeaders", &encode_headers(&headers));
+                Ok(Outcome::ReturnVoid)
+            }
+            ("getRequestProperty", _) => {
+                let class = self.object_class(recv).unwrap_or("").to_string();
+                let key = args.get(1).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                let headers = decode_headers(&self.conn_str_field(recv, &class, "mReqHeaders"));
+                match headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(&key)) {
+                    Some((_, v)) => {
+                        let h = self.alloc_string(v);
+                        Ok(Outcome::ReturnObject(h))
+                    }
+                    None => Ok(Outcome::ReturnObject(0)),
+                }
+            }
+            ("setConnectTimeout", _) => {
+                let class = self.object_class(recv).unwrap_or("").to_string();
+                self.set_obj_field(recv, &class, "mConnectTimeout", "I", args.get(1).copied().unwrap_or(0));
+                Ok(Outcome::ReturnVoid)
+            }
+            ("setReadTimeout", _) => {
+                let class = self.object_class(recv).unwrap_or("").to_string();
+                self.set_obj_field(recv, &class, "mReadTimeout", "I", args.get(1).copied().unwrap_or(0));
+                Ok(Outcome::ReturnVoid)
+            }
+            ("getConnectTimeout", _) => {
+                let class = self.object_class(recv).unwrap_or("").to_string();
+                Ok(Outcome::ReturnInt(self.obj_field(recv, &class, "mConnectTimeout", "I") as i32))
+            }
+            ("getReadTimeout", _) => {
+                let class = self.object_class(recv).unwrap_or("").to_string();
+                Ok(Outcome::ReturnInt(self.obj_field(recv, &class, "mReadTimeout", "I") as i32))
+            }
+            ("setInstanceFollowRedirects", _) => {
+                let class = self.object_class(recv).unwrap_or("").to_string();
+                let on = args.get(1).copied().unwrap_or(0) != 0;
+                self.set_obj_field(recv, &class, "mFollowRedirects", "I", if on { 1 } else { 2 });
+                Ok(Outcome::ReturnVoid)
+            }
+            ("setDoInput", _) | ("setDoOutput", _) | ("setUseCaches", _)
+            | ("setFixedLengthStreamingMode", _) | ("setChunkedStreamingMode", _) => {
+                Ok(Outcome::ReturnVoid)
+            }
+            ("usingProxy", _) => Ok(Outcome::ReturnInt(if proxy_for_url(
+                &self.conn_str_field(recv, self.object_class(recv).unwrap_or(""), "mUrl"),
+            ).is_some() { 1 } else { 0 })),
             ("getURL", _) => {
                 let class = self.object_class(recv).unwrap_or("").to_string();
                 let url_handle = self.obj_field(recv, &class, "mUrl", "Ljava/lang/String;");
@@ -17931,10 +18401,18 @@ impl Vm {
                 self.set_obj_field(url_obj, "Ljava/net/URL;", "mUrl", "Ljava/lang/String;", url_handle);
                 Ok(Outcome::ReturnObject(url_obj))
             }
-            ("getErrorStream", _) => Ok(Outcome::ReturnObject(0)),
-            ("getOutputStream", _) => Err(VmError::Io(
-                "getOutputStream no implementado (solo GET)".into(),
-            )),
+            ("getErrorStream", _) => {
+                let class = self.object_class(recv).unwrap_or("").to_string();
+                if self.obj_field(recv, &class, "mRespStream", "I") == 0 {
+                    self.conn_execute(recv)?;
+                }
+                let code = self.obj_field(recv, &class, "mResponseCode", "I") as i32;
+                if code >= 400 {
+                    Ok(Outcome::ReturnObject(self.obj_field(recv, &class, "mRespStream", "I")))
+                } else {
+                    Ok(Outcome::ReturnObject(0))
+                }
+            }
             ("getProtocol", _) | ("getHost", _) | ("getPath", _) | ("getQuery", _)
             | ("getFile", _) | ("toExternalForm", _) => {
                 if self.object_class(recv) == Some("Landroid/net/Uri;") {
@@ -26178,11 +26656,11 @@ impl Vm {
                 let ctx = self.alloc_object("Ljavax/net/ssl/SSLContext;")?;
                 let ph = self.alloc_string(&proto);
                 self.set_obj_field(ctx, "Ljavax/net/ssl/SSLContext;", "mProtocol", "Ljava/lang/String;", ph);
-                self.log_framework(format!("SSLContext.getInstance(\"{proto}\") registrado; TLS real no implementado"));
+                self.log_framework(format!("SSLContext.getInstance(\"{proto}\") registrado; TLS real rustls con raíces Mozilla"));
                 Ok(Outcome::ReturnObject(ctx))
             }
             ("init", "([Ljavax/net/ssl/KeyManager;[Ljavax/net/ssl/TrustManager;Ljava/security/SecureRandom;)V") => {
-                self.log_framework("SSLContext.init(...) registrado; TLS real no implementado".into());
+                self.log_framework("SSLContext.init(...) registrado; verificación rustls con raíces Mozilla".into());
                 Ok(Outcome::ReturnVoid)
             }
             ("getSocketFactory", _) => {
@@ -26195,7 +26673,7 @@ impl Vm {
                     ("Ljavax/net/ssl/HttpsURLConnection;".into(), name.to_string(), "Ljava/lang/Object;".into()),
                     v,
                 );
-                self.log_framework(format!("HttpsURLConnection.{name} registrado; TLS real no implementado"));
+                self.log_framework(format!("HttpsURLConnection.{name} registrado; TLS real rustls"));
                 Ok(Outcome::ReturnVoid)
             }
             ("getDefaultSSLSocketFactory", _) => {
@@ -27118,80 +27596,246 @@ fn url_decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Real plain-HTTP GET (no TLS). Returns (status, body). Redirects
-/// are followed up to 5 times for http targets.
-fn http_get(url: &str) -> Result<(i32, Vec<u8>), String> {
-    use std::io::{Read, Write};
-    let mut current = url.to_string();
-    for _ in 0..5 {
-        if current.starts_with("https://") {
-            return Err("HTTPS no implementado (sin TLS)".into());
+pub(crate) struct HttpResponse {
+    pub status: i32,
+    pub message: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+fn encode_headers(headers: &[(String, String)]) -> String {
+    headers.iter().map(|(k, v)| format!("{k}\t{v}")).collect::<Vec<_>>().join("\n")
+}
+
+fn decode_headers(raw: &str) -> Vec<(String, String)> {
+    raw.lines()
+        .filter_map(|l| l.split_once('\t').map(|(k, v)| (k.to_string(), v.to_string())))
+        .collect()
+}
+
+/// System proxy for a URL from the environment (the host egress
+/// proxy; on the M11 there is none and connections go direct).
+/// Honours no_proxy host suffixes.
+fn proxy_for_url(url: &str) -> Option<(String, u16)> {
+    let https = url.starts_with("https://");
+    let host = url.split("://").nth(1)?.split(['/', ':', '?', '#']).next()?.to_ascii_lowercase();
+    if host == "localhost" || host.starts_with("127.") || host == "[::1]" {
+        return None;
+    }
+    if let Ok(no) = std::env::var("no_proxy").or_else(|_| std::env::var("NO_PROXY")) {
+        for pat in no.split(',') {
+            let pat = pat.trim().trim_start_matches('.').to_ascii_lowercase();
+            if !pat.is_empty() && (host == pat || host.ends_with(&format!(".{pat}"))) {
+                return None;
+            }
         }
-        let rest = current
-            .strip_prefix("http://")
-            .ok_or_else(|| format!("esquema no soportado: {current}"))?;
+    }
+    let raw = if https {
+        std::env::var("https_proxy").or_else(|_| std::env::var("HTTPS_PROXY")).ok()?
+    } else {
+        std::env::var("http_proxy").or_else(|_| std::env::var("HTTP_PROXY")).ok()?
+    };
+    let rest = raw.split("://").nth(1).unwrap_or(&raw);
+    let rest = rest.rsplit('@').next().unwrap_or(rest);
+    let (h, p) = match rest.rsplit_once(':') {
+        Some((h, p)) => (h.trim_matches(['[', ']']).to_string(), p.trim_end_matches('/').parse().unwrap_or(8080)),
+        None => (rest.trim_end_matches('/').to_string(), 8080),
+    };
+    if h.is_empty() { None } else { Some((h, p)) }
+}
+
+fn proxy_for_host_port(host: &str, port: u16) -> Option<(String, u16)> {
+    let scheme = if port == 443 { "https" } else { "http" };
+    proxy_for_url(&format!("{scheme}://{host}:{port}/"))
+}
+
+fn tcp_connect(host: &str, port: u16, timeout_ms: i32) -> Result<std::net::TcpStream, String> {
+    let addr = std::net::ToSocketAddrs::to_socket_addrs(&(host, port))
+        .map_err(|e| format!("resolve {host}:{port}: {e}"))?
+        .next()
+        .ok_or_else(|| format!("resolve {host}:{port}: sin direcciones"))?;
+    let timeout = if timeout_ms > 0 {
+        std::time::Duration::from_millis(timeout_ms as u64)
+    } else {
+        std::time::Duration::from_secs(10)
+    };
+    std::net::TcpStream::connect_timeout(&addr, timeout)
+        .map_err(|e| format!("connect {host}:{port}: {e}"))
+}
+
+/// Real HTTP/HTTPS request: any method, request headers and body,
+/// redirects (301/302/303 drop to GET without body, 307/308 keep
+/// both), chunked responses, system proxy (CONNECT tunnel for
+/// HTTPS) and rustls TLS with Mozilla roots when feature `tls`
+/// is enabled. Without `tls`, HTTPS fails loudly, never faked.
+fn http_request(
+    method: &str,
+    url: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+    follow_redirects: bool,
+    connect_ms: i32,
+    read_ms: i32,
+) -> Result<HttpResponse, String> {
+    use std::io::{Read, Write};
+    let mut method = method.to_ascii_uppercase();
+    let mut body = body.to_vec();
+    let mut current = url.to_string();
+    for hop in 0..=5 {
+        let (https, rest) = if let Some(r) = current.strip_prefix("https://") {
+            (true, r)
+        } else if let Some(r) = current.strip_prefix("http://") {
+            (false, r)
+        } else {
+            return Err(format!("esquema no soportado: {current}"));
+        };
         let (host_port, path) = match rest.find('/') {
             Some(i) => (&rest[..i], &rest[i..]),
             None => (rest, "/"),
         };
         let (host, port) = match host_port.rsplit_once(':') {
-            Some((h, p)) => (h, p.parse::<u16>().unwrap_or(80)),
-            None => (host_port, 80),
+            Some((h, p)) if p.chars().all(|c| c.is_ascii_digit()) => {
+                (h.to_string(), p.parse::<u16>().unwrap_or(if https { 443 } else { 80 }))
+            }
+            _ => (host_port.to_string(), if https { 443 } else { 80 }),
         };
-        let addr = std::net::ToSocketAddrs::to_socket_addrs(&(host, port))
-            .map_err(|e| format!("resolve {host}:{port}: {e}"))?
-            .next()
-            .ok_or_else(|| format!("resolve {host}:{port}: sin direcciones"))?;
-        let mut stream = std::net::TcpStream::connect_timeout(
-            &addr,
-            std::time::Duration::from_secs(5),
-        )
-        .map_err(|e| format!("connect {host}:{port}: {e}"))?;
-        stream
-            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
-            .ok();
-        let request = format!(
-            "GET {path} HTTP/1.1\r\nHost: {host_port}\r\nUser-Agent: android2-rust\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
-        );
-        stream
-            .write_all(request.as_bytes())
-            .map_err(|e| format!("write: {e}"))?;
-        let mut raw = Vec::new();
-        stream
-            .read_to_end(&mut raw)
-            .map_err(|e| format!("read: {e}"))?;
-        let split = raw
-            .windows(4)
-            .position(|w| w == b"\r\n\r\n")
-            .ok_or("respuesta HTTP sin cabeceras")?;
-        let headers = String::from_utf8_lossy(&raw[..split]).into_owned();
-        let status: i32 = headers
-            .split_whitespace()
-            .nth(1)
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(0);
-        let mut body = raw[split + 4..].to_vec();
-        if headers.to_ascii_lowercase().contains("transfer-encoding: chunked") {
-            body = decode_chunked(&body);
+        let proxy = proxy_for_url(&current);
+        let mut tcp = match &proxy {
+            Some((ph, pp)) => tcp_connect(ph, *pp, connect_ms)?,
+            None => tcp_connect(&host, port, connect_ms)?,
+        };
+        tcp.set_read_timeout(Some(if read_ms > 0 {
+            std::time::Duration::from_millis(read_ms as u64)
+        } else {
+            std::time::Duration::from_secs(30)
+        })).ok();
+        tcp.set_nodelay(true).ok();
+        if https && proxy.is_some() {
+            // CONNECT tunnel, then TLS end-to-end inside it.
+            let req = format!("CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\nProxy-Connection: close\r\n\r\n");
+            tcp.write_all(req.as_bytes()).map_err(|e| format!("proxy write: {e}"))?;
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                let n = tcp.read(&mut byte).map_err(|e| format!("proxy read: {e}"))?;
+                if n == 0 { return Err("proxy cerró el túnel CONNECT".into()); }
+                head.push(byte[0]);
+                if head.len() > 16384 { return Err("respuesta CONNECT demasiado larga".into()); }
+            }
+            let head = String::from_utf8_lossy(&head).into_owned();
+            let code: i32 = head.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+            if code != 200 {
+                return Err(format!("proxy CONNECT {host}:{port} -> {code}"));
+            }
         }
-        if (300..400).contains(&status) {
-            if let Some(location) = headers.lines().find_map(|l| {
-                l.to_ascii_lowercase()
-                    .starts_with("location:")
-                    .then(|| l[9..].trim().to_string())
-            }) {
-                current = if location.starts_with("http") {
+        let mut stream: Box<dyn ReadWrite> = if https {
+            #[cfg(feature = "tls")]
+            {
+                let mut roots = rustls::RootCertStore::empty();
+                roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+                // System CA bundle too (SSL_CERT_FILE): hosts behind
+                // a TLS-intercepting egress proxy present certs
+                // signed by a local CA installed there, exactly
+                // like curl/openssl on the same machine.
+                if let Ok(path) = std::env::var("SSL_CERT_FILE") {
+                    if let Ok(pem) = std::fs::read_to_string(&path) {
+                        for block in pem.split("-----BEGIN CERTIFICATE-----").skip(1) {
+                            let b64: String = block
+                                .split("-----END CERTIFICATE-----").next().unwrap_or("")
+                                .chars().filter(|c| !c.is_whitespace()).collect();
+                            if let Some(der) = base64_decode(b64.as_bytes()) {
+                                let _ = roots.add(rustls::pki_types::CertificateDer::from(der));
+                            }
+                        }
+                    }
+                }
+                let config = rustls::ClientConfig::builder()
+                    .with_root_certificates(roots)
+                    .with_no_client_auth();
+                let server_name = rustls::pki_types::ServerName::try_from(host.clone())
+                    .map_err(|_| format!("nombre TLS inválido: {host}"))?;
+                let conn = rustls::ClientConnection::new(std::sync::Arc::new(config), server_name)
+                    .map_err(|e| format!("TLS {host}: {e}"))?;
+                Box::new(rustls::StreamOwned::new(conn, tcp))
+            }
+            #[cfg(not(feature = "tls"))]
+            {
+                let _ = tcp;
+                return Err("HTTPS no implementado en esta build (sin feature tls)".into());
+            }
+        } else {
+            Box::new(tcp)
+        };
+        let target = if !https && proxy.is_some() { current.as_str() } else { path };
+        let mut req = format!("{method} {target} HTTP/1.1\r\nHost: {host_port}\r\n");
+        let has = |name: &str| headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(name));
+        if !has("user-agent") {
+            req.push_str("User-Agent: android2-rust\r\n");
+        }
+        if !has("accept-encoding") {
+            req.push_str("Accept-Encoding: identity\r\n");
+        }
+        for (k, v) in headers {
+            if k.eq_ignore_ascii_case("host") || k.eq_ignore_ascii_case("content-length")
+                || k.eq_ignore_ascii_case("connection") {
+                continue;
+            }
+            req.push_str(&format!("{k}: {v}\r\n"));
+        }
+        if !body.is_empty() || matches!(method.as_str(), "POST" | "PUT") {
+            req.push_str(&format!("Content-Length: {}\r\n", body.len()));
+        }
+        req.push_str("Connection: close\r\n\r\n");
+        stream.write_all(req.as_bytes()).map_err(|e| format!("write: {e}"))?;
+        if !body.is_empty() {
+            stream.write_all(&body).map_err(|e| format!("write body: {e}"))?;
+        }
+        stream.flush().ok();
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).map_err(|e| format!("read: {e}"))?;
+        let split = raw.windows(4).position(|w| w == b"\r\n\r\n")
+            .ok_or("respuesta HTTP sin cabeceras")?;
+        let head = String::from_utf8_lossy(&raw[..split]).into_owned();
+        let mut lines = head.lines();
+        let status_line = lines.next().unwrap_or("");
+        let status: i32 = status_line.split_whitespace().nth(1)
+            .and_then(|s| s.parse().ok()).unwrap_or(0);
+        let message = status_line.splitn(3, ' ').nth(2).unwrap_or("").to_string();
+        let resp_headers: Vec<(String, String)> = lines
+            .filter_map(|l| l.split_once(':').map(|(k, v)| (k.trim().to_string(), v.trim().to_string())))
+            .collect();
+        let mut resp_body = raw[split + 4..].to_vec();
+        if resp_headers.iter().any(|(k, v)| {
+            k.eq_ignore_ascii_case("transfer-encoding") && v.to_ascii_lowercase().contains("chunked")
+        }) {
+            resp_body = decode_chunked(&resp_body);
+        }
+        if follow_redirects && hop < 5 && matches!(status, 301 | 302 | 303 | 307 | 308) {
+            if let Some(location) = resp_headers.iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("location"))
+                .map(|(_, v)| v.clone())
+            {
+                current = if location.starts_with("http://") || location.starts_with("https://") {
                     location
+                } else if let Some(stripped) = location.strip_prefix("//") {
+                    format!("{}://{stripped}", if https { "https" } else { "http" })
                 } else {
-                    format!("http://{host_port}{location}")
+                    format!("{}://{host_port}{location}", if https { "https" } else { "http" })
                 };
+                if matches!(status, 301 | 302 | 303) && method != "GET" && method != "HEAD" {
+                    method = "GET".into();
+                    body = Vec::new();
+                }
                 continue;
             }
         }
-        return Ok((status, body));
+        return Ok(HttpResponse { status, message, headers: resp_headers, body: resp_body });
     }
     Err("demasiadas redirecciones".into())
 }
+
+trait ReadWrite: std::io::Read + std::io::Write {}
+impl<T: std::io::Read + std::io::Write> ReadWrite for T {}
 
 fn decode_chunked(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
@@ -27678,4 +28322,112 @@ fn base64_decode(data: &[u8]) -> Option<Vec<u8>> {
         if chunk.len() > 3 { out.push(n as u8); }
     }
     Some(out)
+}
+
+
+#[cfg(test)]
+mod net_tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    /// One-shot local HTTP server: captures the request, replies
+    /// with the given raw response.
+    fn serve_once(response: &'static str) -> (u16, std::sync::mpsc::Receiver<String>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            sock.set_read_timeout(Some(std::time::Duration::from_secs(5))).ok();
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                match sock.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        raw.extend_from_slice(&buf[..n]);
+                        let text = String::from_utf8_lossy(&raw).into_owned();
+                        if let Some(split) = text.find("\r\n\r\n") {
+                            let len: usize = text[..split].lines()
+                                .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:")
+                                    .and_then(|v| v.trim().parse().ok()))
+                                .unwrap_or(0);
+                            if text.len() >= split + 4 + len { break; }
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            tx.send(String::from_utf8_lossy(&raw).into_owned()).ok();
+            sock.write_all(response.as_bytes()).ok();
+        });
+        (port, rx)
+    }
+
+    #[test]
+    fn http_post_sends_body_and_headers() {
+        let (port, rx) = serve_once(
+            "HTTP/1.1 201 Created\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+        );
+        let resp = http_request(
+            "POST",
+            &format!("http://127.0.0.1:{port}/submit?x=1"),
+            &[("Content-Type".into(), "application/x-www-form-urlencoded".into()),
+              ("X-Test".into(), "hola".into())],
+            b"nombre=raul&app=market2",
+            true, 0, 0,
+        ).unwrap();
+        assert_eq!(resp.status, 201);
+        assert_eq!(resp.message, "Created");
+        assert_eq!(resp.body, b"ok");
+        let req = rx.recv().unwrap();
+        assert!(req.starts_with("POST /submit?x=1 HTTP/1.1"), "{req}");
+        assert!(req.contains("Content-Length: 23"), "{req}");
+        assert!(req.contains("X-Test: hola"), "{req}");
+        assert!(req.ends_with("nombre=raul&app=market2"), "{req}");
+    }
+
+    #[test]
+    fn http_redirect_and_chunked() {
+        // First hop redirects to /final on the same server: use a
+        // two-connection server.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for i in 0..2 {
+                let (mut sock, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf);
+                if i == 0 {
+                    sock.write_all(b"HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").ok();
+                } else {
+                    sock.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n").ok();
+                }
+            }
+        });
+        let resp = http_request("GET", &format!("http://127.0.0.1:{port}/"), &[], &[], true, 0, 0).unwrap();
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.body, b"hello world");
+    }
+
+    /// Real HTTPS through rustls (+ system proxy when present).
+    /// Ignored by default: needs network.
+    #[test]
+    #[ignore]
+    fn https_get_real() {
+        let resp = http_request(
+            "GET",
+            "https://raw.githubusercontent.com/rdr-retro/Android-Market-2-Engine/main/apps.txt",
+            &[], &[], true, 0, 0,
+        ).unwrap();
+        assert_eq!(resp.status, 200);
+        assert!(resp.body.len() > 100_000, "apps.txt {} bytes", resp.body.len());
+        assert!(String::from_utf8_lossy(&resp.body).contains("marketversion="));
+    }
+
+    #[test]
+    fn header_codec_roundtrip() {
+        let h = vec![("Content-Type".to_string(), "text/plain".to_string())];
+        assert_eq!(decode_headers(&encode_headers(&h)), h);
+    }
 }

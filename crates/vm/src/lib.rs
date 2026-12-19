@@ -984,10 +984,18 @@ impl Vm {
     }
 
     fn maybe_gc(&mut self) {
+        // Diagnostic escape hatch: ANDROID2_NO_GC=1 disables
+        // collection (heap grows; correctness over memory).
+        if std::env::var_os("ANDROID2_NO_GC").is_some() {
+            return;
+        }
         const GC_THRESHOLD: usize = 10_000;
-        const GC_GROWTH: usize = 2_000;
+        // Collect on doubling, not every 2k allocations: a full
+        // mark is O(heap), so fixed small growth made large
+        // parses (Market 2 catalogue, ~1M objects) quadratic.
+        let growth = (self.last_gc_heap_len / 2).max(2_000);
         if self.heap.len() > GC_THRESHOLD
-            && self.heap.len() >= self.last_gc_heap_len + GC_GROWTH
+            && self.heap.len() >= self.last_gc_heap_len + growth
         {
             self.last_gc_heap_len = self.heap.len();
             self.gc();
@@ -1047,6 +1055,11 @@ impl Vm {
             roots.push(record.result_data);
             if let Some(root) = &record.content_view { view_roots(root, &mut roots); }
         }
+        for record in &self.parked_tasks {
+            roots.push(record.handle);
+            roots.push(record.result_data);
+            if let Some(root) = &record.content_view { view_roots(root, &mut roots); }
+        }
         for runtime in self.package_runtimes.values() { roots.push(runtime.app_handle); }
         for n in &self.notifications {
             roots.push(n.content_intent);
@@ -1088,6 +1101,30 @@ impl Vm {
         for h in [self.resources_object, self.focused_view, self.main_looper,
                   self.window_object, self.layout_inflater_object] {
             if h != 0 { roots.push(h); }
+        }
+        // Conservative container roots: arrays/collections/iterators
+        // held only by Rust-side natives across allocations (sort,
+        // toArray, entry iteration in large parses like the Market 2
+        // catalogue) were swept while live. Containers are never
+        // collected; their contents stay reachable through them.
+        // Trade-off declared: discarded containers leak their kind
+        // data (the heap vec already never shrinks).
+        for (i, obj) in self.heap.iter().enumerate() {
+            if matches!(obj.kind,
+                ObjectKind::Array { .. }
+                | ObjectKind::RustArrayList(_)
+                | ObjectKind::RustHashMap(_)
+                | ObjectKind::RustEntrySet(_)
+                | ObjectKind::RustIdentityHashMap(_)
+                | ObjectKind::RustHashSet(_)
+                | ObjectKind::RustIterator { .. }
+                | ObjectKind::RustMapEntry { .. }
+                | ObjectKind::RustTreeMap { .. }
+                | ObjectKind::RustTreeSet { .. }
+                | ObjectKind::RustVector { .. })
+            {
+                roots.push(i as u32 + 1);
+            }
         }
         let mut stack = roots;
         while let Some(h) = stack.pop() {
@@ -3627,6 +3664,15 @@ impl Vm {
             MethodKind::Native(NativeFn::ByteArrayOutputStreamToByteArray) => {
                 self.native_baos_to_byte_array(args, pc)
             }
+            MethodKind::Native(NativeFn::ByteArrayOutputStreamSize) => {
+                self.native_baos_size(args, pc)
+            }
+            MethodKind::Native(NativeFn::ByteArrayOutputStreamReset) => {
+                self.native_baos_reset(args, pc)
+            }
+            MethodKind::Native(NativeFn::ByteArrayOutputStreamWriteTo) => {
+                self.native_baos_write_to(args, pc)
+            }
             MethodKind::Native(NativeFn::StringLength) => self.native_string_length(args, pc),
             MethodKind::Native(NativeFn::StringCharAt) => self.native_string_char_at(args, pc),
             MethodKind::Native(NativeFn::StringEquals) => self.native_string_equals(args, pc),
@@ -4707,6 +4753,9 @@ impl Vm {
             let _ = self.set_instance_field(h, &field, mh, pc);
         }
         self.capture_stack_trace(h);
+        if std::env::var_os("A2_TRACE_EXC").is_some() {
+            eprintln!("[exc] {}", self.describe_exception(h));
+        }
         frame.exception = h;
         match self.find_handler(dex, code, pc, h) {
             Some(addr) => {
@@ -7084,9 +7133,13 @@ impl Vm {
     frame.code_len = code.insns.len();
     let len = code.insns.len();
     let mut steps: u64 = 0;
+    // Capture the context key at entry: Thread.currentThread()
+    // may re-key current_thread mid-frame, and updating roots
+    // under the new key orphaned every caller frame (GC then
+    // swept live objects in large parses, e.g. Market 2).
+    let frame_ctx = self.current_thread;
     let frame_slot = {
-        let current = self.current_thread;
-        let ctx = self.thread_contexts.entry(current).or_insert_with(|| ThreadContext::new(current));
+        let ctx = self.thread_contexts.entry(frame_ctx).or_insert_with(|| ThreadContext::new(frame_ctx));
         ctx.frame_roots.push(frame.regs.clone());
         ctx.frame_roots.len() - 1
     };
@@ -7687,6 +7740,9 @@ impl Vm {
                 }
                 frame.exception = h;
                 self.pending_exception = h;
+                if std::env::var_os("A2_TRACE_EXC").is_some() {
+                    eprintln!("[throw] {}", self.describe_exception(h));
+                }
                 match self.find_handler(&dex, code, pc, h) {
                     Some(addr) => frame.pc = addr,
                     None => return Err(VmError::UncaughtException(h)),
@@ -7781,7 +7837,7 @@ impl Vm {
             }
             _ => return Err(VmError::UnsupportedOpcode { opcode: dec.opcode, pc }),
         }
-        if let Some(ctx) = self.thread_contexts.get_mut(&self.current_thread) {
+        if let Some(ctx) = self.thread_contexts.get_mut(&frame_ctx) {
             if frame_slot < ctx.frame_roots.len() {
                 // Pending exception is a root too: it lives outside
                 // regs until move-exception, and GC during unwind
@@ -7794,7 +7850,7 @@ impl Vm {
     }
     })();
     {
-        if let Some(ctx) = self.thread_contexts.get_mut(&self.current_thread) {
+        if let Some(ctx) = self.thread_contexts.get_mut(&frame_ctx) {
             if frame_slot < ctx.frame_roots.len() {
                 ctx.frame_roots.swap_remove(frame_slot);
             }

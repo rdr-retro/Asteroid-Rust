@@ -11,8 +11,9 @@ android2-vm = { path = "../vm", default-features = false }
 minifb = { version = "0.26", optional = true }
 
 [features]
-default = ["window", "sqlite"]
+default = ["window", "sqlite", "tls"]
 sqlite = ["android2-vm/sqlite"]
+tls = ["android2-vm/tls"]
 window = ["dep:minifb"]
 
 [[bin]]

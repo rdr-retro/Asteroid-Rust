@@ -1868,6 +1868,12 @@ impl Vm {
                 MethodInfo {
                     name: "write".into(),
                     access_flags: 0x0001,
+                    signature: "(I)V".into(),
+                    kind: MethodKind::Native(NativeFn::ByteArrayOutputStreamWrite),
+                },
+                MethodInfo {
+                    name: "write".into(),
+                    access_flags: 0x0001,
                     signature: "([BII)V".into(),
                     kind: MethodKind::Native(NativeFn::ByteArrayOutputStreamWrite),
                 },
@@ -1883,6 +1889,10 @@ impl Vm {
                     signature: "()Ljava/lang/String;".into(),
                     kind: MethodKind::Native(NativeFn::ByteArrayOutputStreamToString),
                 },
+                native_method("size", "()I", NativeFn::ByteArrayOutputStreamSize),
+                native_method("reset", "()V", NativeFn::ByteArrayOutputStreamReset),
+                native_method("writeTo", "(Ljava/io/OutputStream;)V", NativeFn::ByteArrayOutputStreamWriteTo),
+                native_method("toString", "(Ljava/lang/String;)Ljava/lang/String;", NativeFn::ByteArrayOutputStreamToString),
                 MethodInfo {
                     name: "toByteArray".into(),
                     access_flags: 0x0001,

@@ -7498,6 +7498,21 @@ impl Vm {
                         Ok(Outcome::ReturnInt(b as i32))
                     }
                 }
+                ObjectKind::TcpSocket(sock) => {
+                    use std::io::Read;
+                    let mut guard = sock.0.lock().unwrap();
+                    match guard.as_mut() {
+                        Some(stream) => {
+                            let mut b = [0u8; 1];
+                            match stream.read(&mut b) {
+                                Ok(0) => Ok(Outcome::ReturnInt(-1)),
+                                Ok(_) => Ok(Outcome::ReturnInt(b[0] as i32)),
+                                Err(e) => Err(VmError::Io(format!("socket read: {e}"))),
+                            }
+                        }
+                        None => Ok(Outcome::ReturnInt(-1)),
+                    }
+                }
                 _ => Err(VmError::NoSuchMethod(
                     "read called on non-InputStream receiver".into(),
                 )),
@@ -7536,6 +7551,21 @@ impl Vm {
                     *pos += n;
                     c
                 }
+                ObjectKind::TcpSocket(sock) => {
+                    use std::io::Read;
+                    let mut guard = sock.0.lock().unwrap();
+                    match guard.as_mut() {
+                        Some(stream) => {
+                            let mut tmp = vec![0u8; want as usize];
+                            match stream.read(&mut tmp) {
+                                Ok(0) => return Ok(Outcome::ReturnInt(-1)),
+                                Ok(n) => tmp[..n].to_vec(),
+                                Err(e) => return Err(VmError::Io(format!("socket read: {e}"))),
+                            }
+                        }
+                        None => return Ok(Outcome::ReturnInt(-1)),
+                    }
+                }
                 _ => {
                     return Err(VmError::NoSuchMethod(
                         "read called on non-InputStream receiver".into(),
@@ -7564,6 +7594,28 @@ impl Vm {
         if receiver == 0 {
             return Err(VmError::NullPointer { pc });
         }
+        if args.len() == 2 {
+            // write(int): one byte (request bodies, PNG chunks).
+            let obj = self
+                .heap
+                .get_mut((receiver - 1) as usize)
+                .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+            match &mut obj.kind {
+                ObjectKind::ByteArrayOutputStream(data) => data.push(args[1] as u8),
+                ObjectKind::TcpSocket(sock) => {
+                    use std::io::Write;
+                    let mut guard = sock.0.lock().unwrap();
+                    match guard.as_mut() {
+                        Some(stream) => stream
+                            .write_all(&[args[1] as u8])
+                            .map_err(|e| VmError::Io(format!("socket write: {e}")))?,
+                        None => return Err(VmError::Io("socket cerrado".into())),
+                    }
+                }
+                other => *other = ObjectKind::ByteArrayOutputStream(vec![args[1] as u8]),
+            }
+            return Ok(Outcome::ReturnVoid);
+        }
         let buf = args.get(1).copied().unwrap_or(0);
         let offset = args.get(2).copied().unwrap_or(0) as i32;
         let buf_len = self.array_len_checked(buf, pc)?;
@@ -7581,6 +7633,60 @@ impl Vm {
             .ok_or(VmError::BadHandle { handle: receiver, pc })?;
         match &mut obj.kind {
             ObjectKind::ByteArrayOutputStream(data) => data.extend_from_slice(&bytes),
+            ObjectKind::TcpSocket(sock) => {
+                use std::io::Write;
+                let mut guard = sock.0.lock().unwrap();
+                match guard.as_mut() {
+                    Some(stream) => stream
+                        .write_all(&bytes)
+                        .map_err(|e| VmError::Io(format!("socket write: {e}")))?,
+                    None => return Err(VmError::Io("socket cerrado".into())),
+                }
+            }
+            other => *other = ObjectKind::ByteArrayOutputStream(bytes),
+        }
+        Ok(Outcome::ReturnVoid)
+    }
+
+    pub(super) fn native_baos_size(&mut self, args: &[u32], _pc: usize) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        let n = match self.object(receiver).map(|o| &o.kind) {
+            Some(ObjectKind::ByteArrayOutputStream(data)) => data.len(),
+            _ => 0,
+        };
+        Ok(Outcome::ReturnInt(n as i32))
+    }
+
+    pub(super) fn native_baos_reset(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        let obj = self.heap.get_mut(receiver.wrapping_sub(1) as usize)
+            .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+        if let ObjectKind::ByteArrayOutputStream(data) = &mut obj.kind {
+            data.clear();
+        }
+        Ok(Outcome::ReturnVoid)
+    }
+
+    pub(super) fn native_baos_write_to(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        let target = args.get(1).copied().unwrap_or(0);
+        let bytes: Vec<u8> = match self.object(receiver).map(|o| &o.kind) {
+            Some(ObjectKind::ByteArrayOutputStream(data)) => data.clone(),
+            _ => Vec::new(),
+        };
+        let obj = self.heap.get_mut(target.wrapping_sub(1) as usize)
+            .ok_or(VmError::BadHandle { handle: target, pc })?;
+        match &mut obj.kind {
+            ObjectKind::ByteArrayOutputStream(data) => data.extend_from_slice(&bytes),
+            ObjectKind::TcpSocket(sock) => {
+                use std::io::Write;
+                let mut guard = sock.0.lock().unwrap();
+                match guard.as_mut() {
+                    Some(stream) => stream.write_all(&bytes)
+                        .map_err(|e| VmError::Io(format!("socket write: {e}")))?,
+                    None => return Err(VmError::Io("socket cerrado".into())),
+                }
+            }
             other => *other = ObjectKind::ByteArrayOutputStream(bytes),
         }
         Ok(Outcome::ReturnVoid)
@@ -18463,13 +18569,16 @@ impl Vm {
             }
         };
         let mut items = Vec::with_capacity(entries.len());
+        let saved_roots = self.extra_gc_roots.len();
         for (k, v) in entries {
-            items.push(self.push_object(Object {
+            let h = self.push_object(Object {
                 class: "Ljava/util/HashMap$Entry;".into(),
                 fields: HashMap::new(),
                 kind: ObjectKind::RustMapEntry { key: k, value: v },
                             marked: false,
-            }));
+            });
+            self.extra_gc_roots.push(h);
+            items.push(h);
         }
         let parent = self.object(receiver).and_then(|o| {
             o.fields
@@ -18484,6 +18593,7 @@ impl Vm {
                 })
         });
         let h = self.new_iterator_for(parent, items);
+        self.extra_gc_roots.truncate(saved_roots);
         Ok(Outcome::ReturnObject(h))
     }
 
@@ -18541,6 +18651,17 @@ impl Vm {
         let inner = args.get(1).copied().unwrap_or(0);
         if inner == 0 {
             return Err(VmError::NullPointer { pc });
+        }
+        // Live socket: pass through (reads hit the socket; the
+        // buffering is only a performance detail). Eagerly reading
+        // it here would block/deadlock TLS handshakes.
+        if let Some(ObjectKind::TcpSocket(sock)) = self.object(inner).map(|o| &o.kind).cloned() {
+            let obj = self
+                .heap
+                .get_mut(receiver.wrapping_sub(1) as usize)
+                .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+            obj.kind = ObjectKind::TcpSocket(sock);
+            return Ok(Outcome::ReturnVoid);
         }
         let data: Vec<u8> = match self.object(inner).map(|o| &o.kind) {
             Some(ObjectKind::InputStream { data, pos }) => data[*pos..].to_vec(),

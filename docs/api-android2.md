@@ -99,7 +99,9 @@ Libcore:
   flujos (Settings, Music, DeskClock, ES).
 - ContentProviders declarados en el manifest de cada app siguen sin
   instanciarse ni enrutarse (alarmas de DeskClock, Email, MMS).
-- Red sin TLS ni POST; Apache HttpClient sin execute; WebView sin
+- Red: HTTP/HTTPS reales (rustls, feature `tls`), POST con cuerpo,
+  cabeceras, redirecciones, chunked, proxy CONNECT y Socket TCP
+  vivo (2026-12-19). Apache HttpClient sin execute; WebView sin
   motor; OpenGL no fingido; telefonía/SMS sin radio; código nativo
   `.so` sin ejecutar.
 - Clases ausentes conocidas: SmsManager, AudioRecord, Geocoder,
