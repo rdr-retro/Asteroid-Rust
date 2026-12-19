@@ -397,6 +397,11 @@ pub(crate) struct SystemServices {
     /// Delayed Handler messages: (due, handler, message, runnable).
     /// Exactly one of message/runnable is non-zero.
     pub message_queue: Vec<(std::time::Instant, u32, u32, u32)>,
+    /// AsyncTasks queued by execute(): (task, params). One runs
+    /// per poll_system_services call so the UI paints and touch
+    /// is processed between tasks instead of freezing for the
+    /// whole batch (Market 2 icon/catalogue downloads on M11).
+    pub async_tasks: Vec<(u32, u32)>,
     /// A view called requestLayout(): next render runs a layout
     /// pass (onLayout) even if bounds did not change.
     pub layout_requested: bool,
@@ -1088,6 +1093,9 @@ impl Vm {
         roots.extend(self.cursors.keys().copied());
         for (_, handler, msg, runnable) in &self.services.message_queue {
             roots.push(*handler); roots.push(*msg); roots.push(*runnable);
+        }
+        for (task, params) in &self.services.async_tasks {
+            roots.push(*task); roots.push(*params);
         }
         roots.extend(self.content_values.keys().copied());
         roots.extend(self.bitmaps.keys().copied());
@@ -2022,6 +2030,7 @@ impl Vm {
         mix(&mut h, self.focused_view as u64);
         mix(&mut h, self.status_state.battery_percent as u64);
         mix(&mut h, self.status_state.charging as u64);
+        mix(&mut h, self.status_state.battery_unknown as u64);
         mix(&mut h, self.status_state.signal_level as u64);
         mix(&mut h, self.status_state.wifi_level.map(|v| v as u64 + 1).unwrap_or(0));
         // Status clock: one render per minute idle (per second

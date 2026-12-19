@@ -269,14 +269,17 @@ pub struct NotificationItem {
     pub ongoing: bool,
 }
 
-/// Declared radio/battery state the status bar icons reflect. No
-/// radio or battery hardware sits behind the port yet, so these are
-/// declared values (default: battery 75%, full signal, full wifi,
-/// as before); changing them changes the original Froyo icon shown.
+/// Radio/battery state the status bar icons reflect. On the M11
+/// the init feeds battery_percent/charging from the real
+/// /sys/class/power_supply (v24); host defaults stay declared
+/// (75%, full signal/wifi). Graphics never change: only which
+/// original Froyo icon is shown.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StatusBarState {
     pub battery_percent: u8,
     pub charging: bool,
+    /// No battery readable: original stat_sys_battery_unknown.
+    pub battery_unknown: bool,
     /// GSM signal level 0..=4 (stat_sys_signal_N).
     pub signal_level: u8,
     /// Wifi level 0..=4, None hides the wifi icon like Froyo did
@@ -286,7 +289,7 @@ pub struct StatusBarState {
 
 impl Default for StatusBarState {
     fn default() -> Self {
-        StatusBarState { battery_percent: 75, charging: false, signal_level: 4, wifi_level: Some(4) }
+        StatusBarState { battery_percent: 75, charging: false, battery_unknown: false, signal_level: 4, wifi_level: Some(4) }
     }
 }
 
@@ -4201,6 +4204,26 @@ fn border(fb: &mut Framebuffer, x: i32, y: i32, w: i32, h: i32, color: u32) {
     fb.fill_rect(x + w - 1, y, 1, h, color);
 }
 
+/// Fill clipped to the parent viewport. Scrolled rows (Market 2
+/// catalogue) had clipped text but unclipped backgrounds, so row
+/// backgrounds painted over the fixed header and status bar.
+fn fill_clipped(fb: &mut Framebuffer, clip: (i32, i32, i32, i32), x: i32, y: i32, w: i32, h: i32, color: u32) {
+    let x0 = x.max(clip.0);
+    let y0 = y.max(clip.1);
+    let x1 = (x + w).min(clip.0 + clip.2);
+    let y1 = (y + h).min(clip.1 + clip.3);
+    if x1 > x0 && y1 > y0 {
+        fb.fill_rect(x0, y0, x1 - x0, y1 - y0, color);
+    }
+}
+
+fn border_clipped(fb: &mut Framebuffer, clip: (i32, i32, i32, i32), x: i32, y: i32, w: i32, h: i32, color: u32) {
+    fill_clipped(fb, clip, x, y, w, 1, color);
+    fill_clipped(fb, clip, x, y + h - 1, w, 1, color);
+    fill_clipped(fb, clip, x, y, 1, h, color);
+    fill_clipped(fb, clip, x + w - 1, y, 1, h, color);
+}
+
 /// Draw a node honouring its running animation transform
 /// (alpha/translate/scale/rotate): the subtree renders into a
 /// transparent layer and is composited through the transform,
@@ -4218,6 +4241,52 @@ fn draw_node(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i32)) 
 pub fn draw_subtree(fb: &mut Framebuffer, node: &ViewNode) {
     let clip = (0, 0, fb.width as i32, fb.height as i32);
     draw_node(fb, node, clip);
+}
+
+/// Redraw the node at `path` (child indices from root) with the
+/// clip and scroll offset its ancestors impose. The plain
+/// draw_subtree used full-screen clip and zero offset, so after a
+/// custom onDraw, following siblings repainted over the status/
+/// title bars and at unscrolled positions (Market 2 catalogue
+/// rows over the bar when scrolled on the M11).
+pub fn draw_subtree_at_path(fb: &mut Framebuffer, root: &ViewNode, path: &[usize]) {
+    fn walk(
+        fb: &mut Framebuffer,
+        node: &ViewNode,
+        path: &[usize],
+        clip: (i32, i32, i32, i32),
+        off: (i32, i32),
+    ) {
+        if path.is_empty() {
+            draw_node_off(fb, node, clip, off);
+            return;
+        }
+        let (x, y, w, h) = (node.bounds.0 + off.0, node.bounds.1 + off.1, node.bounds.2, node.bounds.3);
+        let inner = if w > 0 && h > 0 {
+            (
+                clip.0.max(x),
+                clip.1.max(y),
+                (clip.0 + clip.2).min(x + w) - clip.0.max(x),
+                (clip.1 + clip.3).min(y + h) - clip.1.max(y),
+            )
+        } else {
+            clip
+        };
+        if let Some(child) = node.children.get(path[0]) {
+            walk(
+                fb,
+                child,
+                &path[1..],
+                inner,
+                (off.0 - node.scroll_x, off.1 - node.scroll_y),
+            );
+        }
+    }
+    // App content starts below status+title bars; root bounds
+    // already carry that top inset, and ancestor clipping above
+    // keeps redraws inside it.
+    let clip = (0, 0, fb.width as i32, fb.height as i32);
+    walk(fb, root, path, clip, (0, 0));
 }
 
 fn draw_node_off(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i32), off: (i32, i32)) {
@@ -4287,16 +4356,16 @@ fn draw_node_inner(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, 
     let (resolved_bg, resolved_bg_img) = node.resolved_background();
     let has_state_bg = !node.background_states.is_empty();
     if (node.pressed || node.selected) && !has_state_bg {
-        fb.fill_rect(x, y, w, h, if node.pressed { 0xffff_8800 } else { 0xccff_8800 });
+        fill_clipped(fb, clip, x, y, w, h, if node.pressed { 0xffff_8800 } else { 0xccff_8800 });
     }
     if let Some(bg) = resolved_bg {
-        fb.fill_rect(x, y, w, h, bg);
+        fill_clipped(fb, clip, x, y, w, h, bg);
     }
     if let Some(img) = resolved_bg_img {
         draw_image(fb, clip, img, x, y, w, h, true);
     }
     if (node.pressed || node.selected) && has_state_bg && resolved_bg.is_none() && resolved_bg_img.is_none() {
-        fb.fill_rect(x, y, w, h, 0x66ff_8800);
+        fill_clipped(fb, clip, x, y, w, h, 0x66ff_8800);
     }
     if name != "ImageView" && name != "ImageButton" && name != "BubbleTextView" && name != "TextView" {
         if let Some(img) = &node.src_image {
@@ -4316,8 +4385,8 @@ fn draw_node_inner(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, 
     match name {
         "TextView" | "Button" | "CheckBox" | "RadioButton" | "ToggleButton" | "BubbleTextView" => {
             if name != "TextView" && name != "BubbleTextView" && node.background.is_none() && node.background_image.is_none() {
-                fb.fill_rect(x, y, w, h, COLOR_BUTTON_BG);
-                border(fb, x, y, w, h, COLOR_BUTTON_BORDER);
+                fill_clipped(fb, clip, x, y, w, h, COLOR_BUTTON_BG);
+                border_clipped(fb, clip, x, y, w, h, COLOR_BUTTON_BORDER);
             }
             if let Some(img) = &node.src_image {
                 // Compound drawable on top (home-screen icon + label).
@@ -4328,10 +4397,10 @@ fn draw_node_inner(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, 
             }
             if name == "CheckBox" || name == "RadioButton" || name == "ToggleButton" {
                 let bx = x + dp(6.0); let by = y + (h - dp(18.0)) / 2;
-                fb.fill_rect(bx, by, dp(18.0), dp(18.0), 0xffff_ffff);
-                border(fb, bx, by, dp(18.0), dp(18.0), 0xff33_3333);
+                fill_clipped(fb, clip, bx, by, dp(18.0), dp(18.0), 0xffff_ffff);
+                border_clipped(fb, clip, bx, by, dp(18.0), dp(18.0), 0xff33_3333);
                 if node.checked {
-                    fb.fill_rect(bx + dp(4.0), by + dp(4.0), dp(10.0), dp(10.0), 0xffff_8800);
+                    fill_clipped(fb, clip, bx + dp(4.0), by + dp(4.0), dp(10.0), dp(10.0), 0xffff_8800);
                 }
             }
             let showing_hint = node.text.is_empty() && !node.hint.is_empty();
@@ -4423,7 +4492,7 @@ fn draw_node_inner(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, 
                 for i in 0..=len {
                     let px = cx + (angle.sin() * i as f32) as i32;
                     let py = cy - (angle.cos() * i as f32) as i32;
-                    fb.fill_rect(px, py, 2, 2, color);
+                    fill_clipped(fb, clip, px, py, 2, 2, color);
                 }
             };
             let minute = (secs / 60) % 60;
@@ -4437,8 +4506,8 @@ fn draw_node_inner(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, 
         }
         "EditText" | "AutoCompleteTextView" => {
             if node.background.is_none() {
-                fb.fill_rect(x, y, w, h, COLOR_EDIT_BG);
-                border(fb, x, y, w, h, COLOR_BUTTON_BORDER);
+                fill_clipped(fb, clip, x, y, w, h, COLOR_EDIT_BG);
+                border_clipped(fb, clip, x, y, w, h, COLOR_BUTTON_BORDER);
             }
             let showing_hint = node.text.is_empty();
             let text = if showing_hint { &node.hint } else { &node.text };
@@ -4465,16 +4534,16 @@ fn draw_node_inner(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, 
             };
             draw_text(fb, inner_clip, tx, ty, text, sp(node.text_size_sp), node.bold, color);
             if node.focused {
-                border(fb, x, y, w, h, 0xffff_8800);
+                border_clipped(fb, clip, x, y, w, h, 0xffff_8800);
                 let cx = x + node.padding[0] + dp(6.0)
                     + measure_text(&node.text, sp(node.text_size_sp), node.bold);
-                fb.fill_rect(cx.min(x + w - dp(3.0)), ty, dp(2.0).max(1), line_height(sp(node.text_size_sp)), COLOR_EDIT_TEXT);
+                fill_clipped(fb, clip, cx.min(x + w - dp(3.0)), ty, dp(2.0).max(1), line_height(sp(node.text_size_sp)), COLOR_EDIT_TEXT);
             }
         }
         "ImageView" | "ImageButton" => {
             if name == "ImageButton" && node.background.is_none() {
-                fb.fill_rect(x, y, w, h, COLOR_BUTTON_BG);
-                border(fb, x, y, w, h, COLOR_BUTTON_BORDER);
+                fill_clipped(fb, clip, x, y, w, h, COLOR_BUTTON_BG);
+                border_clipped(fb, clip, x, y, w, h, COLOR_BUTTON_BORDER);
             }
             if let Some(img) = &node.src_image {
                 draw_image(fb, inner_clip, img, x, y, w, h, false);
@@ -4490,18 +4559,18 @@ fn draw_node_inner(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, 
                 let dx = (angle.cos() * r as f32) as i32;
                 let dy = (angle.sin() * r as f32) as i32;
                 let alpha = 60 + (i as u32 * 195 / 11);
-                fb.fill_rect(cx + dx - 2, cy + dy - 2, 4, 4, (alpha << 24) | 0x00ff_ffff);
+                fill_clipped(fb, clip, cx + dx - 2, cy + dy - 2, 4, 4, (alpha << 24) | 0x00ff_ffff);
             }
         }
         _ if name.contains("ListView") || name.contains("GridView") => {
             // Empty adapter: background only, plus top divider.
-            fb.fill_rect(x, y, w, 1, COLOR_DIVIDER);
+            fill_clipped(fb, clip, x, y, w, 1, COLOR_DIVIDER);
         }
         _ if node.children.is_empty() && !node.text.is_empty() => {
             // Custom TextView/Button subclass (ColorButton etc.).
             if node.background.is_none() && node.background_image.is_none() {
-                fb.fill_rect(x, y, w, h, COLOR_BUTTON_BG);
-                border(fb, x, y, w, h, COLOR_BUTTON_BORDER);
+                fill_clipped(fb, clip, x, y, w, h, COLOR_BUTTON_BG);
+                border_clipped(fb, clip, x, y, w, h, COLOR_BUTTON_BORDER);
             }
             // A subclass overriding onDraw paints its own text
             // (Calculator ColorButton via Canvas.drawText); drawing
@@ -4541,7 +4610,7 @@ fn draw_node_inner(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, 
                 if child.visibility == 0 && child.bounds.3 > 0 {
                     let dy = child.bounds.1 + child.bounds.3;
                     if dy >= clip.1 && dy < clip.1 + clip.3 {
-                        fb.fill_rect(x, dy, w, dh, node.divider_color.unwrap_or(COLOR_DIVIDER));
+                        fill_clipped(fb, clip, x, dy, w, dh, node.divider_color.unwrap_or(COLOR_DIVIDER));
                     }
                 }
             }
@@ -4555,19 +4624,19 @@ fn draw_node_inner(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, 
         for (i, label) in node.tabs.iter().enumerate() {
             let tx = x + i as i32 * tw;
             let selected = i as i32 == node.current_tab;
-            fb.fill_rect(tx, y, tw, h, if selected { 0xff33_3333 } else { 0xff22_2222 });
+            fill_clipped(fb, clip, tx, y, tw, h, if selected { 0xff33_3333 } else { 0xff22_2222 });
             if selected {
-                fb.fill_rect(tx, y + h - dp(3.0), tw, dp(3.0), 0xffff_8800);
+                fill_clipped(fb, clip, tx, y + h - dp(3.0), tw, dp(3.0), 0xffff_8800);
             }
             if i > 0 {
-                fb.fill_rect(tx, y + dp(6.0), 1, h - dp(12.0), 0xff55_5555);
+                fill_clipped(fb, clip, tx, y + dp(6.0), 1, h - dp(12.0), 0xff55_5555);
             }
             let label_w = measure_text(label, sp(14.0), selected);
             let lx = tx + ((tw - label_w) / 2).max(2);
             let ly = y + ((h - line_height(sp(14.0))) / 2).max(0);
             draw_text(fb, clip, lx, ly, label, sp(14.0), selected, 0xffff_ffff);
         }
-        fb.fill_rect(x, y + h - 1, w, 1, 0xff00_0000);
+        fill_clipped(fb, clip, x, y + h - 1, w, 1, 0xff00_0000);
     }
 }
 
@@ -4729,6 +4798,9 @@ fn status_icon(name: &str) -> Option<GuiImage> {
 /// or below it (75% -> stat_sys_battery_60), charge animation frame
 /// while charging.
 fn battery_icon_name(state: &StatusBarState, charge_frame: usize) -> String {
+    if state.battery_unknown {
+        return "stat_sys_battery_unknown".to_string();
+    }
     if state.charging {
         return format!("stat_sys_battery_charge_anim{}", charge_frame % 6);
     }

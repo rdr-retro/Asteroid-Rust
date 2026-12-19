@@ -373,7 +373,7 @@ fn froyo_status_icons_follow_declared_state() {
     );
     let low = render_system_with_state(
         &mut root, 320, 480, "", None, true, &[], false,
-        &StatusBarState { battery_percent: 20, charging: false, signal_level: 1, wifi_level: Some(1) },
+        &StatusBarState { battery_percent: 20, charging: false, battery_unknown: false, signal_level: 1, wifi_level: Some(1) },
     );
     // Icon strip (wifi+signal+battery, right of centre) changes
     // with the declared levels: original Froyo PNGs, not drawing.

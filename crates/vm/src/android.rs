@@ -7550,25 +7550,29 @@ impl Vm {
         fn collect(
             node: &gui::ViewNode,
             path: &mut Vec<usize>,
+            off: (i32, i32),
             out: &mut Vec<(u32, String, (i32, i32, i32, i32), Vec<usize>)>,
         ) {
             if node.handle != 0 && node.visibility == 0 {
+                // Effective bounds: layout bounds plus ancestor
+                // scroll offset, so a custom view inside a
+                // ScrollView paints where it is on screen.
                 out.push((
                     node.handle,
                     node.class.clone(),
-                    node.bounds,
+                    (node.bounds.0 + off.0, node.bounds.1 + off.1, node.bounds.2, node.bounds.3),
                     path.clone(),
                 ));
             }
             for (i, c) in node.children.iter().enumerate() {
                 path.push(i);
-                collect(c, path, out);
+                collect(c, path, (off.0 - node.scroll_x, off.1 - node.scroll_y), out);
                 path.pop();
             }
         }
         let mut views = Vec::new();
         if let Some(root) = self.content_view.as_ref() {
-            collect(root, &mut Vec::new(), &mut views);
+            collect(root, &mut Vec::new(), (0, 0), &mut views);
         }
         let mut changed = false;
         for (handle, class, bounds, path) in views {
@@ -7643,14 +7647,18 @@ impl Vm {
                         Some(node)
                     }
                     if let Some(node) = at_path(root, &path) {
-                        for child in &node.children {
-                            gui::draw_subtree(fb, child);
+                        for i in 0..node.children.len() {
+                            let mut child_path = path.clone();
+                            child_path.push(i);
+                            gui::draw_subtree_at_path(fb, root, &child_path);
                         }
                     }
                     for depth in (0..path.len()).rev() {
                         if let Some(parent) = at_path(root, &path[..depth]) {
-                            for sibling in parent.children.iter().skip(path[depth] + 1) {
-                                gui::draw_subtree(fb, sibling);
+                            for i in (path[depth] + 1)..parent.children.len() {
+                                let mut sibling_path = path[..depth].to_vec();
+                                sibling_path.push(i);
+                                gui::draw_subtree_at_path(fb, root, &sibling_path);
                             }
                         }
                     }
@@ -10909,6 +10917,49 @@ impl Vm {
     /// e.g. a custom view field read by onDraw).
     pub fn poll_system_services(&mut self) -> bool {
         let mut executed = false;
+        // One queued AsyncTask per pump (see execute): background
+        // work interleaves with frames/touch instead of freezing
+        // the UI for the whole batch. Errors are logged, never
+        // propagated into the render loop (app stays alive).
+        if !self.services.async_tasks.is_empty() {
+            let (task, params) = self.services.async_tasks.remove(0);
+            executed = true;
+            match self.call_instance(
+                task,
+                "doInBackground",
+                "([Ljava/lang/Object;)Ljava/lang/Object;",
+                &[task, params],
+            ) {
+                Ok(result) => {
+                    let result_handle = match result {
+                        Outcome::ReturnObject(h) => h,
+                        _ => 0,
+                    };
+                    let cancelled =
+                        self.obj_field(task, "Landroid/os/AsyncTask;", "mCancelled", "Z") != 0;
+                    let callback = if cancelled { "onCancelled" } else { "onPostExecute" };
+                    if let Err(e) = self.call_instance(
+                        task,
+                        callback,
+                        "(Ljava/lang/Object;)V",
+                        &[task, result_handle],
+                    ) {
+                        let detail = match &e {
+                            VmError::UncaughtException(h) => self.describe_exception(*h),
+                            other => format!("{other:?}"),
+                        };
+                        self.log_framework(format!("AsyncTask {callback} falló: {detail}"));
+                    }
+                }
+                Err(e) => {
+                    let detail = match &e {
+                        VmError::UncaughtException(h) => self.describe_exception(*h),
+                        other => format!("{other:?}"),
+                    };
+                    self.log_framework(format!("AsyncTask doInBackground falló: {detail}"));
+                }
+            }
+        }
         let surface_cbs = std::mem::take(&mut self.services.surface_callbacks);
         if !surface_cbs.is_empty() { executed = true; }
         for (cb, holder) in surface_cbs {
@@ -18272,27 +18323,17 @@ impl Vm {
                 Ok(Outcome::ReturnObject(recv))
             }
             ("setData", _) => Ok(Outcome::ReturnVoid),
-            // ---- AsyncTask (synchronous) ----
+            // ---- AsyncTask (queued, one per frame pump) ----
+            // Synchronous execution froze the M11 UI for the whole
+            // batch (Market 2 catalogue + 30 icon downloads inside
+            // the Continuar click: looked closed/hung). Queue it:
+            // onPreExecute now, doInBackground+onPostExecute from
+            // poll_system_services, one task per call, so frames
+            // paint and touch lands between tasks.
             ("execute", "([Ljava/lang/Object;)Landroid/os/AsyncTask;") => {
                 let params = args.get(1).copied().unwrap_or(0);
-                self.log_framework("AsyncTask.execute síncrono (monohilo): doInBackground -> onPostExecute".into());
                 self.call_instance(recv, "onPreExecute", "()V", &[recv])?;
-                let result = self.call_instance(
-                    recv,
-                    "doInBackground",
-                    "([Ljava/lang/Object;)Ljava/lang/Object;",
-                    &[recv, params],
-                )?;
-                let result_handle = match result {
-                    Outcome::ReturnObject(h) => h,
-                    _ => 0,
-                };
-                let cancelled = self.obj_field(recv, "Landroid/os/AsyncTask;", "mCancelled", "Z") != 0;
-                if cancelled {
-                    self.call_instance(recv, "onCancelled", "(Ljava/lang/Object;)V", &[recv, result_handle])?;
-                } else {
-                    self.call_instance(recv, "onPostExecute", "(Ljava/lang/Object;)V", &[recv, result_handle])?;
-                }
+                self.services.async_tasks.push((recv, params));
                 Ok(Outcome::ReturnObject(recv))
             }
             ("doInBackground", _) => Ok(Outcome::ReturnObject(0)),
