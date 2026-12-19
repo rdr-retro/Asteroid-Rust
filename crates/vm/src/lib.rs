@@ -288,13 +288,7 @@ pub(crate) struct ActiveDialog {
     pub cancel_listener: u32,
 }
 
-/// One recent task for the SystemUI recents panel (v15): an
-/// activity the user really opened, most recent first. The port
-/// keeps a single activity stack (home/back destroy what they
-/// pop), so switching to a recent that is no longer in the stack
-/// relaunches its activity fresh; one still in the stack is
-/// brought to the front by popping what is above it. Declared
-/// honestly in docs/galaxy-m11.md, not faked as retained tasks.
+/// Activity history, most recent first. Entries can outlive parked instances.
 #[derive(Debug, Clone)]
 pub(crate) struct RecentTask {
     pub package: String,
@@ -1865,9 +1859,7 @@ impl Vm {
         }
     }
 
-    /// Bring a recent activity to the front: pop back to it if it
-    /// is still in the stack, relaunch it if home/back already
-    /// destroyed it (single-stack model, see RecentTask).
+    /// Return to a live activity or launch it again after eviction.
     pub fn switch_to_recent(&mut self, idx: usize) -> Result<String, VmError> {
         self.force_render = true;
         self.recents_open = false;
@@ -1887,16 +1879,25 @@ impl Vm {
             .iter()
             .rposition(|r| r.package == task.package && r.descriptor == task.descriptor)
         {
-            while self.activity_stack.len() > pos + 1 {
-                self.finish_top_activity()?;
+            // Keep independent apps alive. Preserve the existing back
+            // path for internal navigation and startActivityForResult.
+            if self.activity_stack[pos + 1..].iter().all(|r| {
+                r.package != task.package && r.request_code < 0
+            }) {
+                self.park_above(pos + 1);
+            } else {
+                while self.activity_stack.len() > pos + 1 {
+                    self.finish_top_activity()?;
+                }
             }
+            self.record_recent(&task.package, &task.descriptor, &task.label);
             self.log_framework(format!(
                 "recientes: vuelta a {} (seguía en la pila)",
                 task.descriptor
             ));
             return Ok(format!("recientes: vuelta a {}", task.label));
         }
-        // Relaunch fresh through the normal startActivity path.
+        // Normal startActivity restores parked instances before trying a cold launch.
         let intent = self.alloc_object("Landroid/content/Intent;")?;
         let comp = self.alloc_string(&task.descriptor);
         self.set_obj_field(intent, "Landroid/content/Intent;", "mComponent", "Ljava/lang/String;", comp);
@@ -8113,4 +8114,54 @@ pub fn execute_with_limit(
 /// Execute with the default step limit (headless; see `execute_with_limit`).
 pub fn execute(code: &CodeItem, incoming: &[u32]) -> Result<Outcome, VmError> {
     execute_with_limit(code, incoming, DEFAULT_STEP_LIMIT)
+}
+
+#[cfg(test)]
+mod recents_tests {
+    use super::*;
+
+    #[test]
+    fn home_keeps_three_newest_and_discards_pending_work() {
+        let mut vm = Vm::empty();
+        for pkg in ["home", "a", "b", "c", "d"] {
+            let handle = vm.alloc_object("Landroid/app/Activity;").unwrap();
+            vm.push_root_activity(handle, pkg, &format!("L{pkg};"));
+        }
+        vm.services.async_tasks.push((0, 0));
+        vm.press_home().unwrap();
+        assert_eq!(vm.foreground_activity(), Some("Lhome;"));
+        assert!(vm.services.async_tasks.is_empty());
+        let parked: Vec<_> = vm.parked_tasks.iter().map(|r| r.package.as_str()).collect();
+        assert_eq!(parked, ["b", "c", "d"]);
+    }
+
+    #[test]
+    fn recents_preserves_both_activities_across_switches() {
+        let mut vm = Vm::empty();
+        let home = vm.alloc_object("Landroid/app/Activity;").unwrap();
+        vm.push_root_activity(home, "home", "LHome;");
+        // Synthetic stack records, without loading APKs.
+        for (pkg, desc) in [("a", "LA;"), ("b", "LB;")] {
+            let handle = vm.alloc_object("Landroid/app/Activity;").unwrap();
+            let top = vm.activity_stack.last_mut().unwrap();
+            top.content_view = vm.content_view.take();
+            top.window_title = std::mem::take(&mut vm.window_title);
+            vm.push_root_activity(handle, pkg, desc);
+            vm.record_recent(pkg, desc, pkg);
+            vm.window_title = format!("state {pkg}");
+            vm.content_view = Some(gui::ViewNode::new("android.widget.TextView"));
+        }
+        let a = vm.activity_stack[1].handle;
+        let b = vm.activity_stack[2].handle;
+        for (pkg, handle) in [("a", a), ("b", b), ("a", a), ("b", b)] {
+            let idx = vm.recent_tasks.iter().position(|t| t.package == pkg).unwrap();
+            vm.switch_to_recent(idx).unwrap();
+            vm.gc();
+            assert_eq!(vm.activity_stack.last().unwrap().handle, handle);
+            assert_eq!(vm.window_title, format!("state {pkg}"));
+            assert!(vm.content_view.is_some());
+            assert_eq!(vm.activity_stack.len() + vm.parked_tasks.len(), 3);
+            assert_eq!(vm.recent_tasks[0].package, pkg);
+        }
+    }
 }

@@ -10889,40 +10889,36 @@ impl Vm {
         Ok(format!("atrás: {descriptor} cerrada, vuelta al anterior"))
     }
 
-    /// Host home button: multitasking — park every activity above
-    /// the root alive (onPause/onStop, no onDestroy) so reopening
-    /// the app restores it instantly without onCreate, like
-    /// Android keeping the task in memory. Back still finishes.
-    pub fn press_home(&mut self) -> Result<String, VmError> {
-        self.force_render = true;
-        self.recents_open = false;
-        self.shade_open = false;
-        let mut parked = 0;
-        while self.activity_stack.len() > 1 {
-            if let Some(top) = self.activity_stack.last() {
-                let handle = top.handle;
-                let _ = self.call_instance(handle, "onPause", "()V", &[handle]);
-                let _ = self.call_instance(handle, "onStop", "()V", &[handle]);
+    /// Suspend the foreground once. Lower records already received
+    /// onPause/onStop when the activity above them launched.
+    pub(crate) fn park_above(&mut self, keep: usize) -> usize {
+        if self.activity_stack.len() > keep {
+            let handle = self.activity_stack.last().unwrap().handle;
+            let _ = self.call_instance(handle, "onPause", "()V", &[handle]);
+            let _ = self.call_instance(handle, "onStop", "()V", &[handle]);
+            if let Some(top) = self.activity_stack.last_mut().filter(|r| r.handle == handle) {
+                top.content_view = self.content_view.take();
+                top.window_title = std::mem::take(&mut self.window_title);
+                top.resources = self.resource_provider.take();
             }
-            let mut record = self.activity_stack.pop().unwrap();
-            if record.content_view.is_none() {
-                record.content_view = self.content_view.take();
-                record.window_title = std::mem::take(&mut self.window_title);
-                record.resources = self.resource_provider.take();
+        }
+        let parked = self.activity_stack.len().saturating_sub(keep);
+        // Oldest first, so the cap never evicts the app just left.
+        if parked > 0 {
+            for record in self.activity_stack.drain(keep..) {
+                self.parked_tasks
+                    .retain(|r| !(r.package == record.package && r.descriptor == record.descriptor));
+                self.parked_tasks.push(record);
             }
-            self.parked_tasks
-                .retain(|r| !(r.package == record.package && r.descriptor == record.descriptor));
-            self.parked_tasks.push(record);
-            parked += 1;
         }
         // Stability over instant reopen (Raúl, v24): queued
         // AsyncTasks of the parked app must not keep running
-        // (network + view mutation) behind the Launcher.
+        // (network + view mutation) behind the foreground app.
         let dropped = self.services.async_tasks.len();
         self.services.async_tasks.clear();
         if dropped > 0 {
             self.log_framework(format!(
-                "home: {dropped} AsyncTasks en cola descartadas (estabilidad)"
+                "ActivityManager: {dropped} AsyncTasks en cola descartadas (estabilidad)"
             ));
         }
         // Cap parked tasks: each holds a full view tree; on the
@@ -10932,13 +10928,28 @@ impl Vm {
             let old = self.parked_tasks.remove(0);
             let _ = self.call_instance(old.handle, "onDestroy", "()V", &[old.handle]);
             self.log_framework(format!(
-                "home: tarea aparcada {} destruida (límite 3, estabilidad)",
+                "ActivityManager: tarea aparcada {} destruida (límite 3, estabilidad)",
                 old.descriptor
             ));
         }
         if parked > 0 {
             self.content_view = None;
+            self.focused_view = 0;
             self.restore_foreground();
+        }
+        parked
+    }
+
+    /// Host home button: multitasking — park every activity above
+    /// the root alive (onPause/onStop, no onDestroy) so reopening
+    /// the app restores it instantly without onCreate, like
+    /// Android keeping the task in memory. Back still finishes.
+    pub fn press_home(&mut self) -> Result<String, VmError> {
+        self.force_render = true;
+        self.recents_open = false;
+        self.shade_open = false;
+        let parked = self.park_above(1);
+        if parked > 0 {
             // Android delivers HOME as onNewIntent to the root;
             // Launcher closes the all-apps drawer there. Without
             // it the drawer stayed open over the desktop.

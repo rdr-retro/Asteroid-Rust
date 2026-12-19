@@ -1103,3 +1103,39 @@ Hecho:
 - Lista a 720x1560 perfecta salvo iconos en blanco por lo
   anterior. Tests vm+apk: 168 pasan, 0 fallos, 144 ignorados.
   Sin zip M11 esta pasada.
+
+## 2026-12-19 — Recientes y plan de estabilidad del M11 sobre v26
+
+1. **Conservar el estado al alternar apps independientes.** Reproducido
+   en la VM con actividades sintéticas. Con Launcher, A y B, volver a A
+   desde Recientes destruía B y quedaban dos instancias. Ahora Recientes
+   comparte el aparcado de Inicio. Se pausa la actividad visible y se
+   conservan hasta tres aparcadas, con prioridad para las más recientes.
+   La navegación interna y las actividades que esperan resultado mantienen
+   el camino anterior. Sin precarga. Las pruebas en `recents_tests`
+   verifican B → A → B → A → B con GC, identidad, vista y título,
+   y el límite de tres al pulsar Inicio con cuatro actividades encima.
+2. **Medir bloqueos en el M11.** Repetir con ES y Market 2, alternando
+   desde Recientes e Inicio, con red y sin red. Registrar tiempos del toque
+   al primer frame, pausas de GC, memoria y vueltas lentas del init.
+   Comprobar que se conserva la carpeta o el desplazamiento y que Atrás
+   cierra la actividad correcta. Aún sin mediciones en el M11.
+3. **Separar la espera de red del render.** En la ruta de render,
+   `poll_system_services` ejecuta `doInBackground` de forma síncrona.
+   Espaciar el inicio de las tareas 100 ms no limita lo que tarda cada
+   una. Probar primero con una respuesta local demorada. Mover la E/S
+   bloqueante a un trabajador acotado, manteniendo el acceso a la VM y
+   las vistas en su hilo, timeout de 5 s y descarte de respuestas de
+   apps aparcadas. Verificar que Inicio responde antes de recibir la red.
+
+Host con recursos del SDK Froyo fuera de Git. Suite vm+apk con
+`--no-fail-fast` con 170 pruebas correctas, 144 ignoradas y un fallo en
+`baos_write_byte_array_and_protected_buf_count` por faltar
+`android-2.0-aosp/cts/tools/dex-tools/dex/classes.dex`.
+Las dos pruebas nuevas también pasan en host con TLS y sin SQLite.
+El init ARM64 no compila en el clon por faltar los 60 PNG originales
+de `assets/bootanimation` (0001.png a 0060.png).
+
+Verificación posterior con el DEX original de CTS de android-2.0_r1
+en la ruta esperada. `cargo test -p android2-vm -p android2-apk`
+completó 171 pruebas correctas, 0 fallos y 144 ignoradas.
