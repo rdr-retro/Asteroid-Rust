@@ -1164,3 +1164,31 @@ El de Froyo sigue siendo el predeterminado en Ubuntu.
 cargo test -p android2-vm -p android2-apk en host con el DEX CTS
 original de Android 2.0 dio 172 correctas, 0 fallos y 144 ignoradas.
 Sin probar en el M11.
+
+## 2026-12-19 — Launcher oficial de Android 2.0 en Ubuntu
+
+`./run.sh` usa por defecto `../android-2.0-local/apps/Launcher.apk`,
+extraído de system.img del SDK android-2.0_r01-linux (API 5, Éclair).
+SHA-256 del APK `265efe6c7f43c0ccdeee0945d58704165137a62a7d23b5c31850252be64e819e`.
+La actividad es com.android.launcher.Launcher. La opción `--froyo`
+conserva Launcher2 del SDK 2.2. Comparten la sdcard y ocho APK
+de `../froyo-local/apps/` pero mantienen bases de escritorio separadas.
+Los recursos y APK se quedan fuera del repositorio. El init del M11
+sigue usando su paquete de Froyo.
+
+- SlidingDrawer vertical coloca el tirador según los offsets del XML,
+  respeta el bloqueo y abre y cierra por clic. TransitionDrawable
+  cambia entre las dos imágenes originales del tirador de forma
+  inmediata. Faltan el arrastre y la interpolación del fundido.
+- Message.sendToTarget encola el mensaje para su Handler. DesktopBinder
+  puede enlazar las vistas del Launcher. ArrayAdapter conserva la lista
+  de la app al añadir, ordenar con su Comparator y vaciar. Los favoritos
+  se crean en la página central del Workspace de tres o cinco páginas.
+- Host 720×1560, densidad 2 con navegación. Antes se detenía en
+  setCrossFadeEnabled. Después dibuja el escritorio, lista ocho apps en
+  el cajón y permite abrir Calculadora y volver al escritorio con Inicio.
+  El widget de Ajustes se ve incompleto. Sin validar el Launcher entero
+  ni en hardware.
+- Suite vm+apk con DEX CTS local. 174 correctas, 0 fallos, 144 ignoradas
+  en la repetición. En una ejecución previa falló la aserción de reposo
+  de render_if_needed_skips_idle_and_redraws_on_change.

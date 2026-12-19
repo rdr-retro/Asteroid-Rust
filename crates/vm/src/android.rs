@@ -855,9 +855,13 @@ impl Vm {
                 ),
             );
         }
-        // Handler/Message/Looper: single-threaded model, posted
-        // runnables/messages dispatch immediately (delays recorded,
-        // not honored as timing).
+        if let Some(adapter) = self.classes.get_mut("Landroid/widget/ArrayAdapter;") {
+            adapter.methods.extend([
+                nm("sort", "(Ljava/util/Comparator;)V"),
+                nm("getContext", "()Landroid/content/Context;"),
+            ]);
+        }
+        // Handler/Message/Looper dispatch on the VM's cooperative queue.
         self.classes.insert(
             "Landroid/os/Message;".into(),
             cls(
@@ -2441,6 +2445,7 @@ impl Vm {
                         nm("setEmptyView", "(Landroid/view/View;)V"),
                     nm("setOnScrollListener", "(Landroid/widget/AbsListView$OnScrollListener;)V"),
                     nm("setRecyclerListener", "(Landroid/widget/AbsListView$RecyclerListener;)V"),
+                    nm("clearTextFilter", "()V"),
                     nm("setTextFilterEnabled", "(Z)V"),
                     nm("setFastScrollEnabled", "(Z)V"),
                     nm("setScrollingCacheEnabled", "(Z)V"),
@@ -3413,7 +3418,6 @@ impl Vm {
             "Landroid/graphics/drawable/ShapeDrawable;",
             "Landroid/graphics/drawable/InsetDrawable;",
             "Landroid/graphics/drawable/LevelListDrawable;",
-            "Landroid/graphics/drawable/TransitionDrawable;",
             "Landroid/graphics/Bitmap;",
             "Landroid/graphics/Typeface;",
             "Landroid/webkit/WebSettings;",
@@ -5891,6 +5895,12 @@ impl Vm {
         if let Some(drawer) = self.classes.get_mut("Landroid/widget/SlidingDrawer;") {
             drawer.methods.extend([
                 nm("getContent", "()Landroid/view/View;"),
+                nm("lock", "()V"), nm("unlock", "()V"), nm("isOpened", "()Z"),
+                nm("open", "()V"), nm("close", "()V"), nm("isMoving", "()Z"),
+                nm("animateClose", "()V"), nm("animateOpen", "()V"),
+                nm("setOnDrawerOpenListener", "(Landroid/widget/SlidingDrawer$OnDrawerOpenListener;)V"),
+                nm("setOnDrawerCloseListener", "(Landroid/widget/SlidingDrawer$OnDrawerCloseListener;)V"),
+                nm("setOnDrawerScrollListener", "(Landroid/widget/SlidingDrawer$OnDrawerScrollListener;)V"),
                 nm("getHandle", "()Landroid/view/View;"),
             ]);
         }
@@ -6116,7 +6126,11 @@ impl Vm {
         self.classes.entry("Landroid/graphics/ColorMatrix;".into()).or_insert_with(|| cls("Landroid/graphics/ColorMatrix;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("setSaturation", "(F)V")]));
         self.classes.entry("Landroid/graphics/TableMaskFilter;".into()).or_insert_with(|| cls("Landroid/graphics/TableMaskFilter;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("CreateClipTable", "(II)Landroid/graphics/TableMaskFilter;")]));
         self.classes.entry("Landroid/graphics/drawable/PaintDrawable;".into()).or_insert_with(|| cls("Landroid/graphics/drawable/PaintDrawable;", Some("Landroid/graphics/drawable/Drawable;"), vec![], vec![nm("<init>", "()V"), nm("setIntrinsicHeight", "(I)V"), nm("setIntrinsicWidth", "(I)V")]));
-        self.classes.entry("Landroid/graphics/drawable/TransitionDrawable;".into()).or_insert_with(|| cls("Landroid/graphics/drawable/TransitionDrawable;", Some("Landroid/graphics/drawable/Drawable;"), vec![], vec![nm("<init>", "()V"), nm("resetTransition", "()V"), nm("reverseTransition", "(I)V")]));
+        self.classes.insert("Landroid/graphics/drawable/TransitionDrawable;".into(),
+            cls("Landroid/graphics/drawable/TransitionDrawable;", Some("Landroid/graphics/drawable/Drawable;"), vec![],
+                vec![nm("<init>", "()V"), nm("resetTransition", "()V"), nm("reverseTransition", "(I)V"),
+                     nm("setCrossFadeEnabled", "(Z)V"), nm("isCrossFadeEnabled", "()Z")]));
+
         self.classes.entry("Landroid/net/NetworkInfo;".into()).or_insert_with(|| cls("Landroid/net/NetworkInfo;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V")]));
         self.classes.entry("Landroid/net/http/AndroidHttpClient;".into()).or_insert_with(|| cls("Landroid/net/http/AndroidHttpClient;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("parseDate", "(Ljava/lang/String;)J")]));
         self.classes.entry("Landroid/os/HandlerThread;".into()).or_insert_with(|| cls("Landroid/os/HandlerThread;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("<init>", "(Ljava/lang/String;)V"), nm("<init>", "(Ljava/lang/String;I)V"), nm("getLooper", "()Landroid/os/Looper;"), nm("start", "()V"), nm("setPriority", "(I)V"), nm("getPriority", "()I"), nm("quit", "()Z"), nm("isAlive", "()Z"), nm("getThreadId", "()I")]));
@@ -8106,12 +8120,26 @@ impl Vm {
             .map_err(|e| VmError::Runtime(format!("SQLite exec {sql:?}: {e}")))
     }
 
+    // Éclair has three home pages, Froyo has five. Seed the centre
+    // of the inflated Workspace without moving existing shortcuts.
+    fn workspace_pages(&self) -> i64 {
+        fn pages(node: &gui::ViewNode) -> Option<i64> {
+            if node.simple_name() == "Workspace" && !node.children.is_empty() {
+                return Some(node.children.len() as i64);
+            }
+            node.children.iter().find_map(pages)
+        }
+        self.content_view.as_ref().and_then(pages).unwrap_or(5)
+    }
+
     /// Favourites provider DB (launcher.db): created with the real
     /// Android 2 favourites schema; seeded once with the installed
     /// launcher apps as desktop shortcuts (the default workspace),
     /// then persistent across runs.
     #[cfg(feature = "sqlite")]
     fn favourites_db(&mut self) -> Result<u32, VmError> {
+        let pages = self.workspace_pages();
+        let center = pages / 2;
         let db = self.open_database("launcher.db")?;
         self.sql_exec(db, "CREATE TABLE IF NOT EXISTS favorites (_id INTEGER PRIMARY KEY, title TEXT, intent TEXT, container INTEGER, screen INTEGER, cellX INTEGER, cellY INTEGER, spanX INTEGER, spanY INTEGER, itemType INTEGER, appWidgetId INTEGER NOT NULL DEFAULT -1, isShortcut INTEGER, iconType INTEGER, iconPackage TEXT, iconResource TEXT, icon BLOB, uri TEXT, displayMode INTEGER)", &[])?;
         let count = {
@@ -8163,7 +8191,7 @@ impl Vm {
             // default widget: re-seed it if its cells are free.
             if rows.is_empty() {
                 let occupied = {
-                    let cursor = self.sql_query(db, "SELECT COUNT(*) FROM favorites WHERE screen=2 AND cellX<2 AND cellY<2", &[])?;
+                    let cursor = self.sql_query(db, "SELECT COUNT(*) FROM favorites WHERE screen=? AND cellX<2 AND cellY<2", &[CursorCell::Int(center)])?;
                     self.cursors.get(&cursor).and_then(|c| c.rows.first()).and_then(|r| r.first())
                         .map(|c| match c { CursorCell::Int(n) => *n, _ => 0 }).unwrap_or(0)
                 };
@@ -8177,12 +8205,12 @@ impl Vm {
                         let span_y = ((provider.min_height + 2 + 73) / 74).clamp(1, 4) as i64;
                         let _ = self.sql_exec(db, "INSERT INTO favorites (title,intent,container,screen,cellX,cellY,spanX,spanY,itemType,appWidgetId,isShortcut,iconType,iconPackage,iconResource,icon) VALUES (?,?,?,?,?,?,?,?,?,1,0,0,?,?,NULL)",
                             &[CursorCell::Text(provider.label.clone()), CursorCell::Text(intent),
-                              CursorCell::Int(-100), CursorCell::Int(2),
+                              CursorCell::Int(-100), CursorCell::Int(center),
                               CursorCell::Int(0), CursorCell::Int(0),
                               CursorCell::Int(span_x), CursorCell::Int(span_y), CursorCell::Int(4),
                               CursorCell::Text(pkg.clone()),
                               CursorCell::Text(format!("{pkg}:drawable/ic_launcher"))]);
-                        self.log_framework(format!("favoritos: widget {} restaurado en pantalla 2", provider.label));
+                        self.log_framework(format!("favoritos: widget {} restaurado en pantalla {center}", provider.label));
                     }
                 }
             }
@@ -8190,7 +8218,7 @@ impl Vm {
         if count == 0 {
             let pkgs = self.installed_packages.clone();
             // Default workspace widget: first real provider from an
-            // installed package (e.g. DeskClock), 4x1 on screen 2;
+            // installed package (e.g. DeskClock), on the centre page;
             // app shortcuts start on the next row. No provider, no
             // widget invented.
             let mut cell = 0i64;
@@ -8203,18 +8231,18 @@ impl Vm {
                 let span_y = ((provider.min_height + 2 + 73) / 74).clamp(1, 4) as i64;
                 self.sql_exec(db, "INSERT INTO favorites (title,intent,container,screen,cellX,cellY,spanX,spanY,itemType,appWidgetId,isShortcut,iconType,iconPackage,iconResource,icon) VALUES (?,?,?,?,?,?,?,?,?,1,0,0,?,?,NULL)",
                     &[CursorCell::Text(provider.label.clone()), CursorCell::Text(intent),
-                      CursorCell::Int(-100), CursorCell::Int(2),
+                      CursorCell::Int(-100), CursorCell::Int(center),
                       CursorCell::Int(0), CursorCell::Int(0),
                       CursorCell::Int(span_x), CursorCell::Int(span_y), CursorCell::Int(4),
                       CursorCell::Text(pkg.clone()),
                       CursorCell::Text(format!("{pkg}:drawable/ic_launcher"))])?;
                 cell = span_y * 4;
-                self.log_framework(format!("favoritos: widget {} ({}) sembrado {span_x}x{span_y} en pantalla 2", provider.label, provider.class_name));
+                self.log_framework(format!("favoritos: widget {} ({}) sembrado {span_x}x{span_y} en pantalla {center}", provider.label, provider.class_name));
             }
             for pkg in pkgs.iter().filter(|p| p.launcher_activity.is_some() && p.home_activity.is_none()) {
-                // 4x4 grid, screens 2..=4: never seed a cell the
+                // 4x4 grid, centre page onwards: never seed a cell the
                 // Workspace cannot hold; extra apps stay in all-apps.
-                if cell >= 48 {
+                if cell >= (pages - center) * 16 {
                     self.log_framework(format!("favoritos: {} no sembrada en escritorio (rejilla llena), sigue en all-apps", pkg.package));
                     continue;
                 }
@@ -8233,7 +8261,7 @@ impl Vm {
                 }).unwrap_or(CursorCell::Null);
                 self.sql_exec(db, "INSERT INTO favorites (title,intent,container,screen,cellX,cellY,spanX,spanY,itemType,appWidgetId,isShortcut,iconType,iconPackage,iconResource,icon) VALUES (?,?,?,?,?,?,?,?,?, -1,0,1,?,?,?)",
                     &[CursorCell::Text(pkg.label.clone()), CursorCell::Text(intent),
-                      CursorCell::Int(-100), CursorCell::Int(2 + cell / 16),
+                      CursorCell::Int(-100), CursorCell::Int(center + cell / 16),
                       CursorCell::Int(cell % 4), CursorCell::Int((cell % 16) / 4),
                       CursorCell::Int(1), CursorCell::Int(1), CursorCell::Int(0),
                       CursorCell::Text(pkg.package.clone()),
@@ -8299,6 +8327,8 @@ impl Vm {
 
     #[cfg(not(feature = "sqlite"))]
     fn favorites_load(&mut self) {
+        let pages = self.workspace_pages();
+        let center = pages / 2;
         if self.favorites_store.is_some() {
             return;
         }
@@ -8352,7 +8382,7 @@ impl Vm {
                 rows.push(mk(vec![
                     CursorCell::Text(provider.label.clone()),
                     CursorCell::Text(format!("#Intent;component={}/{};end", pkg, provider.class_name)),
-                    CursorCell::Int(-100), CursorCell::Int(2),
+                    CursorCell::Int(-100), CursorCell::Int(center),
                     CursorCell::Int(0), CursorCell::Int(0),
                     CursorCell::Int(span_x), CursorCell::Int(span_y),
                     CursorCell::Int(4), CursorCell::Int(1),
@@ -8362,11 +8392,11 @@ impl Vm {
                 ]));
                 cell_idx = span_y * 4;
                 self.log_framework(format!(
-                    "favoritos (sin SQLite): widget {} ({}) sembrado {span_x}x{span_y} en pantalla 2",
+                    "favoritos (sin SQLite): widget {} ({}) sembrado {span_x}x{span_y} en pantalla {center}",
                     provider.label, provider.class_name));
             }
             for pkg in pkgs.iter().filter(|p| p.launcher_activity.is_some() && p.home_activity.is_none()) {
-                if cell_idx >= 48 {
+                if cell_idx >= (pages - center) * 16 {
                     continue;
                 }
                 let activity = pkg.launcher_activity.clone().unwrap();
@@ -8375,7 +8405,7 @@ impl Vm {
                     CursorCell::Text(format!(
                         "#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;launchFlags=0x10200000;component={}/{};end",
                         pkg.package, activity)),
-                    CursorCell::Int(-100), CursorCell::Int(2 + cell_idx / 16),
+                    CursorCell::Int(-100), CursorCell::Int(center + cell_idx / 16),
                     CursorCell::Int(cell_idx % 4), CursorCell::Int((cell_idx % 16) / 4),
                     CursorCell::Int(1), CursorCell::Int(1),
                     CursorCell::Int(0), CursorCell::Int(-1),
@@ -9404,6 +9434,7 @@ impl Vm {
             };
             match (child(0x0101_025a), child(0x0101_025b)) {
                 (Some(handle), Some(content)) if handle != content => {
+                    self.set_obj_field(handle, drawer, "owner", drawer, node.handle);
                     self.set_obj_field(node.handle, drawer, "mHandle", "Landroid/view/View;", handle);
                     self.set_obj_field(node.handle, drawer, "mContent", "Landroid/view/View;", content);
                     if let Some(view) = node.find_by_handle(content) {
@@ -10017,6 +10048,26 @@ impl Vm {
             cur = self.classes.get(&c).and_then(|i| i.superclass.clone());
         }
         node
+    }
+
+    pub(crate) fn set_drawer_open(&mut self, recv: u32, open: bool) -> Result<(), VmError> {
+        let drawer = "Landroid/widget/SlidingDrawer;";
+        if self.obj_field(recv, drawer, "opened", "Z") == open as u32 { return Ok(()); }
+        let content = self.obj_field(recv, drawer, "mContent", "Landroid/view/View;");
+        // The host currently snaps to the final position, without kinetic scrolling.
+        let scroll = self.obj_field(recv, drawer, "setOnDrawerScrollListener", "Ljava/lang/Object;");
+        if scroll != 0 { self.call_instance(scroll, "onScrollStarted", "()V", &[scroll])?; }
+        let view = self.find_view_node_mut(content)
+            .ok_or_else(|| VmError::Runtime("SlidingDrawer sin content".into()))?;
+        view.visibility = if open { 0 } else { 8 };
+        self.set_obj_field(recv, drawer, "opened", "Z", open as u32);
+        self.force_render = true;
+        let (key, method) = if open { ("setOnDrawerOpenListener", "onDrawerOpened") }
+            else { ("setOnDrawerCloseListener", "onDrawerClosed") };
+        let listener = self.obj_field(recv, drawer, key, "Ljava/lang/Object;");
+        if listener != 0 { self.call_instance(listener, method, "()V", &[listener])?; }
+        if scroll != 0 { self.call_instance(scroll, "onScrollEnded", "()V", &[scroll])?; }
+        Ok(())
     }
 
     /// ExpandableListView row click: child -> OnChildClickListener
@@ -17629,8 +17680,9 @@ impl Vm {
                 // native getCount/getItem/getView below. App
                 // subclasses overriding those in dex never reach here.
                 let class = self.object_class(recv).unwrap_or("").to_string();
-                if class.contains("Adapter") {
+                if class.contains("Adapter") || self.class_is(&class, "Landroid/widget/ArrayAdapter;") {
                     let resource = args.get(2).copied().unwrap_or(0);
+                    self.set_obj_field(recv, &class, "adapter:context", "Landroid/content/Context;", args.get(1).copied().unwrap_or(0));
                     self.set_obj_field(recv, &class, "adapter:resource", "I", resource);
                     let items_arg = args.get(3).copied().unwrap_or(0);
                     if items_arg != 0 && sig.contains("Ljava/util/List;") {
@@ -18033,6 +18085,25 @@ impl Vm {
                 }
                 Ok(Outcome::ReturnVoid)
             }
+            ("clearTextFilter", "()V") => {
+                self.set_obj_field(recv, "Landroid/widget/AbsListView;", "mFilterText", "Ljava/lang/String;", 0);
+                Ok(Outcome::ReturnVoid)
+            }
+            ("lock" | "unlock" | "isOpened" | "isMoving" | "open" | "close" | "animateClose" | "animateOpen"
+             | "setOnDrawerOpenListener" | "setOnDrawerCloseListener" | "setOnDrawerScrollListener", _)
+                if self.class_is(self.object_class(recv).unwrap_or(""), "Landroid/widget/SlidingDrawer;") =>
+            {
+                let drawer = "Landroid/widget/SlidingDrawer;";
+                match name {
+                    "lock" | "unlock" => self.set_obj_field(recv, drawer, "locked", "Z", (name == "lock") as u32),
+                    "isOpened" => return Ok(Outcome::ReturnInt(self.obj_field(recv, drawer, "opened", "Z") as i32)),
+                    "isMoving" => return Ok(Outcome::ReturnInt(0)),
+                    "open" | "close" | "animateClose" | "animateOpen" =>
+                        self.set_drawer_open(recv, matches!(name, "open" | "animateOpen"))?,
+                    _ => self.set_obj_field(recv, drawer, name, "Ljava/lang/Object;", args[1]),
+                }
+                Ok(Outcome::ReturnVoid)
+            }
             ("getContent" | "getHandle", "()Landroid/view/View;")
                 if self.class_is(self.object_class(recv).unwrap_or(""), "Landroid/widget/SlidingDrawer;") =>
             {
@@ -18371,7 +18442,11 @@ impl Vm {
                 let msg = self.alloc_object("Landroid/os/Message;")?;
                 // obtainMessage(what[, arg1[, arg2[, obj]]]) /
                 // obtain(handler[, what[, arg1[, arg2[, obj]]]])
-                let base = if name == "obtain" { 2 } else { 1 };
+                let base = 1; // Handler receiver or first static Handler argument
+                if name == "obtainMessage" || sig.starts_with("(Landroid/os/Handler;") {
+                    let target = args.first().copied().unwrap_or(0);
+                    self.set_obj_field(msg, "Landroid/os/Message;", "target", "Landroid/os/Handler;", target);
+                }
                 if sig.contains("I") {
                     if let Some(what) = args.get(base).copied() {
                         self.set_obj_field(msg, "Landroid/os/Message;", "what", "I", what);
@@ -18438,7 +18513,9 @@ impl Vm {
             ("quit", _) => Ok(Outcome::ReturnInt(1)),
             ("getThread", _) => Ok(Outcome::ReturnObject(0)),
             ("sendToTarget", _) => {
-                self.log_framework("Message.sendToTarget sin handler asociado registrado".into());
+                let handler = self.obj_field(recv, "Landroid/os/Message;", "target", "Landroid/os/Handler;");
+                if handler == 0 { return Err(VmError::NullPointer { pc: 0 }); }
+                self.services.message_queue.push((std::time::Instant::now(), handler, recv, 0));
                 Ok(Outcome::ReturnVoid)
             }
             ("getData", "()Landroid/os/Bundle;") => {
@@ -21092,6 +21169,9 @@ impl Vm {
                 Ok(Outcome::ReturnVoid)
             }
             ("getContext", _) => {
+                let class = self.object_class(recv).unwrap_or("");
+                let context = self.obj_field(recv, class, "adapter:context", "Landroid/content/Context;");
+                if context != 0 { return Ok(Outcome::ReturnObject(context)); }
                 let ctx = self.obj_field(recv, "Landroid/view/View;", "mContext", "Landroid/content/Context;");
                 Ok(Outcome::ReturnObject(ctx))
             }
@@ -21900,14 +21980,13 @@ impl Vm {
             | ("replace", "(IILjava/lang/CharSequence;)Landroid/text/Editable;")
             | ("append", "(Ljava/lang/CharSequence;)Landroid/text/SpannableStringBuilder;")
             | ("append", "(C)Landroid/text/SpannableStringBuilder;")
-            | ("clear", "()V") | ("clearSpans", "()V") => {
+            | ("clear", "()V") | ("clearSpans", "()V")
+                if name != "clear" || self.object_class(recv) == Some("Landroid/text/SpannableStringBuilder;") =>
+            {
                 // Editable mutation on the real text, synced back
                 // to the owning EditText node (Calculator inserts
                 // digits into display.getText()).
                 let class = "Landroid/text/SpannableStringBuilder;";
-                if self.object_class(recv) != Some(class) && name == "clear" {
-                    return Ok(Outcome::ReturnVoid);
-                }
                 let th = self.obj_field(recv, class, "mText", "Ljava/lang/String;");
                 let cur = self.string_value(th).unwrap_or("").to_string();
                 let mut chars: Vec<char> = cur.chars().collect();
@@ -22576,7 +22655,7 @@ impl Vm {
                     return Ok(Outcome::ReturnInt(c.rows.len() as i32));
                 }
                 let class = self.object_class(recv).unwrap_or("").to_string();
-                if class.contains("Adapter") {
+                if class.contains("Adapter") || self.class_is(&class, "Landroid/widget/ArrayAdapter;") {
                     let mut cursor = self.obj_field(recv, &class, "mCursor", "Landroid/database/Cursor;");
                     if cursor == 0 {
                         cursor = self.obj_field(recv, "Landroid/widget/CursorAdapter;", "mCursor", "Landroid/database/Cursor;");
@@ -22632,11 +22711,46 @@ impl Vm {
                     Ok(Outcome::ReturnObject(0))
                 }
             }
+            ("sort", "(Ljava/util/Comparator;)V") => {
+                let class = self.object_class(recv).unwrap_or("").to_string();
+                let list = self.obj_field(recv, &class, "adapter:list", "Ljava/util/List;");
+                let live = matches!(self.object(list).map(|o| &o.kind), Some(ObjectKind::RustArrayList(_)));
+                let items = match self.object(list).map(|o| &o.kind) {
+                    Some(ObjectKind::RustArrayList(v)) => v.clone(),
+                    _ => (0..self.obj_field(recv, &class, "adapter:count", "I"))
+                        .map(|i| self.obj_field(recv, &class, &format!("adapter:item:{i}"), "Ljava/lang/Object;"))
+                        .collect(),
+                };
+                let array = self.alloc_array("[Ljava/lang/Object;", items.len())?;
+                for (i, &item) in items.iter().enumerate() { self.array_set_at(array, i, item as u64)?; }
+                self.extra_gc_roots.push(array);
+                let result = if args[1] == 0 {
+                    self.native_arrays_sort(&[array], "([Ljava/lang/Object;)V", 0)
+                } else {
+                    self.native_arrays_sort(&[array, args[1]], "([Ljava/lang/Object;Ljava/util/Comparator;)V", 0)
+                };
+                self.extra_gc_roots.pop();
+                result?;
+                for i in 0..items.len() {
+                    let item = self.array_get_at(array, i)? as u32;
+                    if live {
+                        self.native_arraylist_set(&[list, i as u32, item], 0)?;
+                    } else {
+                        self.set_obj_field(recv, &class, &format!("adapter:item:{i}"), "Ljava/lang/Object;", item);
+                    }
+                }
+                Ok(Outcome::ReturnVoid)
+            }
             ("add", "(Ljava/lang/Object;)V") => {
                 let class = self.object_class(recv).unwrap_or("").to_string();
-                if class.contains("Adapter") {
+                if class.contains("Adapter") || self.class_is(&class, "Landroid/widget/ArrayAdapter;") {
                     let n = self.obj_field(recv, &class, "adapter:count", "I");
                     let item = args.get(1).copied().unwrap_or(0);
+                    let list = self.obj_field(recv, &class, "adapter:list", "Ljava/util/List;");
+                    if matches!(self.object(list).map(|o| &o.kind), Some(ObjectKind::RustArrayList(_))) {
+                        self.native_arraylist_add(&[list, item], 0)?;
+                        return Ok(Outcome::ReturnVoid);
+                    }
                     self.set_obj_field(recv, &class, &format!("adapter:item:{n}"), "Ljava/lang/Object;", item);
                     self.set_obj_field(recv, &class, "adapter:count", "I", n + 1);
                 }
@@ -22644,7 +22758,11 @@ impl Vm {
             }
             ("remove", "(Ljava/lang/Object;)V") | ("clear", "()V") => {
                 let class = self.object_class(recv).unwrap_or("").to_string();
-                if class.contains("Adapter") && name == "clear" {
+                if name == "clear" && (class.contains("Adapter") || self.class_is(&class, "Landroid/widget/ArrayAdapter;")) {
+                    let list = self.obj_field(recv, &class, "adapter:list", "Ljava/util/List;");
+                    if matches!(self.object(list).map(|o| &o.kind), Some(ObjectKind::RustArrayList(_))) {
+                        self.native_collection_clear(&[list], 0)?;
+                    }
                     self.set_obj_field(recv, &class, "adapter:count", "I", 0);
                 } else if class.contains("Adapter") {
                     self.log_framework("ArrayAdapter.remove registrado sin aplicar todavía".into());
@@ -22951,7 +23069,45 @@ impl Vm {
                 let h = self.alloc_object("Landroid/webkit/WebSettings;")?;
                 Ok(Outcome::ReturnObject(h))
             }
-            ("getDrawable", "()Landroid/graphics/drawable/Drawable;") => Ok(Outcome::ReturnObject(0)),
+            ("getDrawable", "()Landroid/graphics/drawable/Drawable;") => {
+                let class = "Landroid/graphics/drawable/TransitionDrawable;";
+                let cached = self.obj_field(recv, "Landroid/widget/ImageView;", "transition", class);
+                if cached != 0 { return Ok(Outcome::ReturnObject(cached)); }
+                let src = self.find_view_node_mut(recv).and_then(|v| v.raw_attrs.iter()
+                    .find(|a| a.0 == 0x01010119 && a.2 == 1).map(|a| a.1 as u32));
+                let events = src.and_then(|id| self.resource_provider.as_ref().map(|r| r.xml_events(id))).unwrap_or_default();
+                if events.first().is_none_or(|e| e.name != "transition") { return Ok(Outcome::ReturnObject(0)); }
+                let h = self.alloc_object(class)?;
+                self.set_obj_field(recv, "Landroid/widget/ImageView;", "transition", class, h);
+                self.set_obj_field(h, class, "owner", "Landroid/view/View;", recv);
+                for (field, id) in ["first", "second"].iter().zip(events.iter().filter(|e| e.name == "item")
+                    .filter_map(|e| e.attributes.iter().find(|a| a.1 == "drawable").map(|a| a.4))) {
+                    self.set_obj_field(h, class, field, "I", id);
+                }
+                Ok(Outcome::ReturnObject(h))
+            }
+            ("setCrossFadeEnabled" | "isCrossFadeEnabled" | "reverseTransition" | "resetTransition", _)
+                if self.object_class(recv) == Some("Landroid/graphics/drawable/TransitionDrawable;") =>
+            {
+                let class = "Landroid/graphics/drawable/TransitionDrawable;";
+                if name == "setCrossFadeEnabled" {
+                    self.set_obj_field(recv, class, "fade", "Z", args[1]);
+                } else if name == "isCrossFadeEnabled" {
+                    return Ok(Outcome::ReturnInt(self.obj_field(recv, class, "fade", "Z") as i32));
+                } else {
+                    let reverse = name == "reverseTransition" && self.obj_field(recv, class, "reversed", "Z") == 0;
+                    let id = self.obj_field(recv, class, if reverse { "second" } else { "first" }, "I");
+                    let owner = self.obj_field(recv, class, "owner", "Landroid/view/View;");
+                    let img = self.resource_provider.as_ref().and_then(|r| r.drawable_image(id))
+                        .ok_or_else(|| VmError::Runtime(format!("TransitionDrawable: capa 0x{id:08x} sin imagen")))?;
+                    let view = self.find_view_node_mut(owner)
+                        .ok_or_else(|| VmError::Runtime("TransitionDrawable sin ImageView".into()))?;
+                    view.src_image = Some(img);
+                    self.force_render = true;
+                    self.set_obj_field(recv, class, "reversed", "Z", reverse as u32);
+                }
+                Ok(Outcome::ReturnVoid)
+            }
             // ---- Graphics basics ----
             ("decodeResource", _) | ("decodeFile", _) | ("decodeByteArray", _)
             | ("decodeStream", _) | ("createBitmap", _) | ("createScaledBitmap", _) => {
@@ -23179,9 +23335,9 @@ impl Vm {
             }
             ("isEmpty", "()Z") => {
                 let class = self.object_class(recv).unwrap_or("").to_string();
-                if class.contains("Adapter") {
-                    let n = self.obj_field(recv, &class, "adapter:count", "I");
-                    return Ok(Outcome::ReturnInt(if n == 0 { 1 } else { 0 }));
+                if class.contains("Adapter") || self.class_is(&class, "Landroid/widget/ArrayAdapter;") {
+                    let count = self.call_instance(recv, "getCount", "()I", &[recv])?;
+                    return Ok(Outcome::ReturnInt(matches!(count, Outcome::ReturnInt(0)) as i32));
                 }
                 Ok(Outcome::ReturnInt(1))
             }

@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Lanzador local para Ubuntu. Los APK y datos viven fuera del repositorio.
+set -euo pipefail
+if (( EUID == 0 )); then
+    if [[ -z ${SUDO_USER:-} || ${SUDO_UID:-0} == 0 ]]; then
+        echo 'Ejecuta ./run.sh desde tu cuenta de Ubuntu, sin sudo.' >&2
+        exit 1
+    fi
+    # Cargo, X11 y los datos de las apps pertenecen al usuario del escritorio.
+    exec /usr/sbin/runuser -u "$SUDO_USER" -- /bin/bash "$0" "$@"
+fi
+repo=$(dirname "$(readlink -f -- "$0")")
+base=$(dirname "$repo")
+cd "$base"
+usage() {
+    echo 'Uso: ./run.sh                Launcher oficial Android 2.0 Éclair'
+    echo '     ./run.sh --froyo        Volver a Launcher2 de Android 2.2'
+    echo '     ./run.sh Calculator     APK individual de Android 2.0'
+    echo '     ./run.sh --lista        APK disponibles de Android 2.0'
+    echo 'Esc cierra la ventana. Registro en la carpeta de datos de cada sesión.'
+}
+if (( $# > 1 )); then usage >&2; exit 2; fi
+case "${1:-}" in
+    --help|-h) usage; exit 0 ;;
+    --lista) for f in android-2.0-local/apps/*.apk; do basename "$f" .apk; done; exit 0 ;;
+    ''|--froyo) ;;
+    *) if [[ ! $1 =~ ^[A-Za-z0-9_]+$ || ! -r android-2.0-local/apps/$1.apk ]]; then
+           echo "APK desconocido. Consulta ./run.sh --lista" >&2; exit 2
+       fi ;;
+esac
+if [[ -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} ]]; then
+    echo 'Ejecuta este script desde la sesión gráfica de Ubuntu.' >&2; exit 1
+fi
+# En Ubuntu con XWayland usar el backend X11 de minifb.
+if [[ -n ${DISPLAY:-} ]]; then unset WAYLAND_DISPLAY; fi
+args=()
+if (( $# == 0 )) || [[ $1 == --froyo ]]; then
+    # Keep both launchers' databases separate (three vs. five pages).
+    state="$base/android-2.0-local/escritorio"
+    apk="$base/android-2.0-local/apps/Launcher.apk"
+    if [[ ${1:-} == --froyo ]]; then
+        state="$base/froyo-local"
+        apk="$state/apps/Launcher2.apk"
+    fi
+    storage="$base/froyo-local/sdcard"
+    for name in Calculator Settings Music AlarmClock Browser Contacts Camera Mms; do
+        file="$base/froyo-local/apps/$name.apk"
+        if [[ -r $file ]]; then args+=(--install "$file"); else echo "Falta $file" >&2; fi
+    done
+else
+    state="$base/android-2.0-local/ventana/$1"
+    apk="$base/android-2.0-local/apps/$1.apk"
+    storage="$state/sdcard"
+fi
+[[ -r $apk ]] || { echo "Falta $apk" >&2; exit 1; }
+mkdir -p "$state/data" "$storage"
+cd "$repo"
+bin=target/release/apk-run
+if [[ ! -x $bin ]]; then
+    export PATH="$HOME/.cargo/bin:$PATH"
+    if ! command -v cargo >/dev/null; then
+        echo "Falta apk-run y no encuentro Cargo en $HOME/.cargo/bin ni en PATH." >&2
+        exit 1
+    fi
+    CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
+    CARGO_PROFILE_RELEASE_PANIC=unwind cargo build --release -p android2-apk --bin apk-run
+fi
+log="$state/ventana.log"
+echo "Abriendo $(basename "$apk") · Esc para salir · Registro en $log"
+if "$bin" "$apk" "${args[@]}" --nav --data-dir "$state/data" --storage-dir "$storage" --window >"$log" 2>&1; then
+    exit 0
+else
+    code=$?
+    tail -n 8 "$log" >&2
+    exit "$code"
+fi

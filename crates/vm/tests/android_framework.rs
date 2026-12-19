@@ -1430,6 +1430,11 @@ fn sliding_drawer_binds_xml_children_by_id() {
             for id in [17, 42] {
                 let mut child = ViewNode::new("Landroid/widget/TextView;");
                 child.id = id;
+                if id == 42 {
+                    child.layout_height = 56;
+                    child.layout_width = android2_vm::gui::MATCH_PARENT;
+                    child.clickable = true;
+                }
                 drawer.children.push(child);
             }
             Ok(drawer)
@@ -1457,4 +1462,50 @@ fn sliding_drawer_binds_xml_children_by_id() {
             Outcome::ReturnObject(expected)
         );
     }
+    vm.render_gui(320, 480).unwrap();
+    let bounds = vm.content_view().unwrap().children[1].bounds;
+    assert_eq!(bounds.1 + bounds.3, 480);
+    vm.call_instance(drawer, "lock", "()V", &[drawer]).unwrap();
+    vm.click_at(160, 460).unwrap();
+    assert_eq!(vm.content_view().unwrap().children[0].visibility, 8);
+    vm.call_instance(drawer, "unlock", "()V", &[drawer]).unwrap();
+    vm.click_at(160, 460).unwrap();
+    assert_eq!(vm.content_view().unwrap().children[0].visibility, 0);
+    vm.render_gui(320, 480).unwrap();
+    assert_eq!(vm.content_view().unwrap().children[1].bounds.1, 0);
+    vm.click_at(160, 20).unwrap();
+    assert_eq!(vm.content_view().unwrap().children[0].visibility, 8);
+}
+
+#[test]
+fn handler_obtain_message_queues_for_its_target() {
+    let mut vm = Vm::empty();
+    let handler = new_instance(&mut vm, "Landroid/os/Handler;");
+    let Outcome::ReturnObject(msg) = vm.call_instance(
+        handler, "obtainMessage", "(III)Landroid/os/Message;", &[handler, 1, 2, 3],
+    ).unwrap() else { panic!("missing message") };
+    assert!(!vm.poll_system_services());
+    vm.call_instance(msg, "sendToTarget", "()V", &[msg]).unwrap();
+    assert!(vm.poll_system_services());
+    assert!(!vm.poll_system_services());
+}
+
+#[test]
+fn array_adapter_sorts_and_updates_its_backing_list() {
+    let mut vm = Vm::empty();
+    let list = new_instance(&mut vm, "Ljava/util/ArrayList;");
+    let adapter = vm.alloc_object("Landroid/widget/ArrayAdapter;").unwrap();
+    vm.call_instance(adapter, "<init>", "(Landroid/content/Context;ILjava/util/List;)V",
+        &[adapter, 0, 0, list]).unwrap();
+    let b = vm.alloc_string("Beta");
+    let a = vm.alloc_string("Alfa");
+    for item in [b, a] {
+        vm.call_instance(adapter, "add", "(Ljava/lang/Object;)V", &[adapter, item]).unwrap();
+    }
+    vm.call_instance(adapter, "sort", "(Ljava/util/Comparator;)V", &[adapter, 0]).unwrap();
+    assert_eq!(vm.call_instance(adapter, "isEmpty", "()Z", &[adapter]).unwrap(), Outcome::ReturnInt(0));
+    assert_eq!(vm.call_instance(list, "get", "(I)Ljava/lang/Object;", &[list, 0]).unwrap(),
+        Outcome::ReturnObject(a));
+    vm.call_instance(adapter, "clear", "()V", &[adapter]).unwrap();
+    assert_eq!(vm.call_instance(list, "size", "()I", &[list]).unwrap(), Outcome::ReturnInt(0));
 }

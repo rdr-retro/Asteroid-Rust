@@ -830,10 +830,11 @@ impl ViewNode {
     }
     pub fn resolved_background(&self) -> (Option<u32>, Option<&GuiImage>) {
         for (states, color, image) in &self.background_states {
-            // Without pressed/focused/selected, only the plain
-            // default item applies; state_window_focused alone
+            // An enabled-only selector can be the resting image of a
+            // drawer handle. A state_window_focused item alone
             // must not paint the focused background on every cell.
-            if !self.pressed && !self.focused && !self.selected && !states.is_empty() {
+            if !self.pressed && !self.focused && !self.selected
+                && states.iter().any(|(name, _)| name != "state_enabled") {
                 continue;
             }
             if self.state_matches(states) {
@@ -3559,7 +3560,24 @@ pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
         raw_name
     };
     let orientation_vertical = node.orientation_vertical && node.simple_name() != "TabWidget";
-    if name == "TabHost" {
+    if name == "SlidingDrawer" {
+        let attr = |key| node.raw_attrs.iter().find(|a| a.0 == key).map(|a| a.1).unwrap_or(0);
+        let handle_id = attr(0x0101025a);
+        let content_id = attr(0x0101025b);
+        let top = crate::android::complex_to_dimension(attr(0x01010258) as u32, density()) as i32;
+        let bottom = crate::android::complex_to_dimension(attr(0x01010257) as u32, density()) as i32;
+        let expanded = node.children.iter().any(|c| c.id == content_id && c.visibility == 0);
+        let mut height = 0;
+        if let Some(handle) = node.children.iter_mut().find(|c| c.id == handle_id) {
+            let (cw, ch) = child_size(handle, iw, ih);
+            height = ch;
+            let y = if expanded { top } else { ih - ch + bottom };
+            layout(handle, ix + (iw - cw) / 2, iy + y, cw, ch);
+        }
+        if let Some(content) = node.children.iter_mut().find(|c| c.id == content_id) {
+            layout(content, ix, iy + top + height, iw, (ih - top - height).max(0));
+        }
+    } else if name == "TabHost" {
         // Tab strip on top (48px Froyo), content below it.
         let tab_h = if node.children.iter().any(|c| c.simple_name() == "TabWidget" && !c.tabs.is_empty()) { dp(48.0) } else { 0 };
         for child in &mut node.children {

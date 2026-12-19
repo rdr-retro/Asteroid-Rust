@@ -2738,6 +2738,14 @@ impl Vm {
             .object_class(hit.view)
             .unwrap_or("Landroid/view/View;")
             .to_string();
+        let drawer = "Landroid/widget/SlidingDrawer;";
+        let owner = self.obj_field(hit.view, drawer, "owner", drawer);
+        if owner != 0 {
+            if self.obj_field(owner, drawer, "locked", "Z") != 0 { return Ok(None); }
+            let open = self.obj_field(owner, drawer, "opened", "Z") == 0;
+            self.set_drawer_open(owner, open)?;
+            return Ok(Some(format!("SlidingDrawer open={open}")));
+        }
         // Focus: clicking an EditText focuses it (typing target);
         // clicking elsewhere clears focus, like Android touch mode.
         let is_edit = class.contains("EditText") || class.contains("AutoComplete");
