@@ -25,6 +25,7 @@ fn main() {
 }
 
 fn real_main() -> i32 {
+    eprintln!("ASTEROID · Android 2.x Compatibility Layer");
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(path) = args.first().cloned() else {
         eprintln!("uso: apk-run <archivo.apk> [--screenshot out.png] [--window] [--click x,y] [--back] [--home] [--type texto] [--shade] [--install apk] [--media-dir dir] [--data-dir dir]  [--scroll x,y,dy] [--menu] [--nav] [--recents]");
@@ -684,7 +685,7 @@ fn run_window(vm: &mut Vm, width: usize, height: usize) -> Result<(), String> {
     let win_w = (width / scale_div).max(1);
     let win_h = (height / scale_div).max(1);
     let mut win = Window::new(
-        "android2-rust",
+        "ASTEROID",
         win_w,
         win_h,
         WindowOptions {

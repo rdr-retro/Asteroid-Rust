@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Android 2.0 → Rust: port progress (honest status)</title>
+<title>ASTEROID · Android 2.x compatibility (honest status)</title>
 <style>
 body{font-family:system-ui,sans-serif;color:#222;margin:0;padding:24px;background:#f7f7f7}
 h1{font-size:1.4rem;margin:0 0 16px}
@@ -22,7 +22,7 @@ a{color:#2563eb}
 </style>
 </head>
 <body>
-<h1>Android 2.0 → Rust: port progress</h1>
+<h1>ASTEROID · Android 2.x compatibility</h1>
 <p><a href="https://github.com/rdr-retro/android2-rust">Repository</a> · <a href="PORTING.md">PORTING.md (inventario y estado real)</a></p>
 <p class="bad"><b>Estado real (verificado 2026-12-17):</b> no hay entorno gráfico, no hay SurfaceFlinger, ni launcher, ni un solo APK en el rootfs. Los servicios de <code>system/bin</code> (servicemanager, vold, netd, debuggerd, adbd, system_server, app_process, toybox, sh) son placeholders que imprimen "Placeholder service started" y hacen <code>sleep infinity</code>. El init.rc original falla en <code>mount /proc</code>. Un clon limpio <b>no pasa los tests</b>: 27 archivos leen <code>../../../android-2.0-aosp/…</code> fuera del repo. No hay LICENSE ni CI.</p>
 

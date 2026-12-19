@@ -13,6 +13,7 @@ repo=$(dirname "$(readlink -f -- "$0")")
 base=$(dirname "$repo")
 cd "$base"
 usage() {
+    echo "ASTEROID · Android 2.x Compatibility Layer"
     echo 'Uso: ./run.sh                Launcher oficial Android 2.0 Éclair'
     echo '     ./run.sh --froyo        Volver a Launcher2 de Android 2.2'
     echo '     ./run.sh Calculator     APK individual de Android 2.0'
@@ -90,7 +91,7 @@ if [[ ! -x $bin ]]; then
     CARGO_PROFILE_RELEASE_PANIC=unwind cargo build --release -p android2-apk --bin apk-run
 fi
 log="$state/ventana.log"
-echo "Abriendo $(basename "$apk") · Esc para salir · Registro en $log"
+echo "ASTEROID · Abriendo $(basename "$apk") · Esc para salir · Registro en $log"
 # 720x1280 (se muestra 1:1 o reducido por el host): estable en minifb/XWayland.
 if "$bin" "$apk" "${args[@]}" --nav --size 720x1280 --density 2.0 --data-dir "$state/data" --storage-dir "$storage" --window >"$log" 2>&1; then
     exit 0
