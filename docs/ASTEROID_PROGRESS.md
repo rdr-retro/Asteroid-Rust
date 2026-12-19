@@ -1,0 +1,67 @@
+# ASTEROID · Fase 1
+
+**En curso.** La referencia es Android 2.3.3, API 10. Esta iteración cubre la auditoría inicial y correcciones de Dalvik y del runtime. Consulta la [matriz](ANDROID2_COMPATIBILITY.md) para el alcance de cada prueba.
+
+## Iteración 1 · Ubuntu x86_64
+
+- El host muestra ASTEROID en la ventana, el arranque, la ayuda y la documentación principal. Se conservan apk-run, los nombres de crates, los paquetes Android y las rutas de datos. No se alteró el arranque del teléfono.
+- Dalvik admite prefijos en fill-array-data y conserva el resto del array. Si el destino es pequeño lanza ArrayIndexOutOfBoundsException capturable. Valida el ancho respecto al descriptor y la longitud antes de copiar. Lee las palabras DEX sin construir el vector temporal de bytes.
+- System.loadLibrary registra la falta de JNI y entrega UnsatisfiedLinkError a Java. No se cargan bibliotecas de APK.
+- Debug.threadCpuTimeNanos usa tiempo de ejecución del hilo en Linux. Camera supera onResume. Persisten errores en el constructor de IconIndicator, measureChild y Camera$Parameters.get(String).
+- Thread.start usa la identidad del trabajador mientras ejecuta run y recupera la del padre al volver. Se mantienen los padres como raíces de GC. Sigue siendo ejecución cooperativa.
+
+## Resultados
+
+| Batería | Aprobadas | Fallidas | Omitidas |
+|---|---:|---:|---:|
+| VM y APK | 186 | 0 | 144 |
+| DEX y Binder | 45 | 0 | 0 |
+| Selección opcional de exceptions, streams y thread_start | 13 | 0 | 0 |
+
+La última fila ejecuta por separado 13 casos omitidos en la primera. No se ejecutó el resto de los omitidos. Son pruebas del proyecto, algunas con datos del CTS, sin certificación CTS.
+
+## Fallos reproducidos
+
+- En la base, la primera suite vm+apk se detuvo en `render_if_needed_skips_idle_and_redraws_on_change` con `quieto: sin render`. Repetición completa con 182 aprobadas, 0 fallos, 144 omitidas. La huella visual incluye el minuto del reloj. Falta aislar la causa del fallo intermitente.
+- Las cuatro pruebas nuevas de exceptions.rs fallaban antes de los cambios. Cubren prefijo y exceso, datos de 64 bits y ancho incorrecto, carga JNI y contador de CPU.
+- La prueba opcional thread_start_and_join asumía que un hilo vacío seguía vivo tras volver start. En este modelo ya había terminado. Ahora una clase DEX de prueba propia comprueba isAlive dentro de run, además de antes del arranque y después de join. Descubrió que currentThread devolvía el padre, con identificador 3156 frente al 3157 esperado. El caso pasa tras corregirlo. El DEX de AOSP en disco se conserva intacto.
+- Market 2 llegó a recargar el catálogo por TLS en una prueba anterior. Otra ejecución terminó con `StepLimitExceeded { limit: 1000000 }` en AsyncTask. Falta localizar el método y medir la latencia. Se mantiene el límite.
+
+## Aplicaciones reales
+
+Prueba de apertura directa con APK locales del SDK Android 2.0 y datos nuevos. Se conservan fuera de Git. Los códigos de salida se refieren al proceso en el host. Terminar apk-run no demuestra onDestroy, liberación de recursos o persistencia.
+
+| APK | Instalación persistente | Arranque y pantalla | Eventos | Datos | Audio | Cierre Android |
+|---|---|---|---|---|---|---|
+| Calculator | Sin probar | Ciclo inicial completado y teclado visible | Cuatro clics en 2 + 3 =. El campo visible del árbol sigue en 2+3 y el visor queda blanco | Sin probar | Sin probar | Sin probar |
+| AlarmClock | Sin probar | Ciclo inicial completado, pero solo se ven el título y las barras. Área de contenido negra, adaptador con cero filas | Sin probar | Sin probar | Sin probar | Sin probar |
+| Camera | Sin probar | Antes fallaba en onResume. Ahora dibuja controles con visor negro y cámara declarada sin hardware | Sin validar captura | Sin probar | Sin probar | Sin probar |
+| Browser | Sin probar | Falla en onCreate por UnknownClass de com.google.android.collect.Maps. Un PNG de error no acredita la app | Bloqueado | Sin probar | Sin probar | Sin probar |
+
+Ninguna aplicación nueva certificada de extremo a extremo. La prueba de Calculator de Éclair no reproduce el éxito histórico de otro corpus. Sin comparación en un dispositivo API 10, sin flasheo y sin pruebas físicas en el Galaxy M11.
+
+## Reproducción
+
+```sh
+cargo test -p android2-dex -p android2-binder
+cargo test -p android2-vm -p android2-apk
+cargo test -p android2-vm --test exceptions --test streams --test thread_start -- --ignored
+CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
+CARGO_PROFILE_RELEASE_PANIC=unwind cargo build --release -p android2-apk --bin apk-run
+./scripts/asteroid-check.sh ../android-2.0-local/apps
+```
+
+La tercera orden requiere el DEX local en `../android-2.0-aosp/cts/tools/dex-tools/dex/classes.dex`. El script registra revisión, hashes, salida, logs, PNG y 100 vueltas de reposo a 720×1560 con densidad 2. Un APK bloqueado o ausente produce salida 1 al terminar la tanda. Los directorios separados de la prueba no proporcionan un sandbox.
+
+## Mediciones y comprobaciones manuales
+
+En la compilación optimizada de `bcf892e`, 100 vueltas de reposo de Calculator tardaron 28,8 ms, AlarmClock 1,0 ms y Camera 9,2 ms. Las tres devolvieron 100 veces sin cambios. No se comparan como mejoras entre apps. La ejecución inicial de Calculator registró 25,2 ms. Es una muestra por versión en el host, sin controlar la carga del equipo. El script salió con 1 por Browser.
+
+La ventana X11 del Launcher de Éclair se identificó como ASTEROID y salió con Esc. Se inspeccionaron capturas a 720×1560. Para repetir la comprobación de Calculator se añadieron `--click 267,1090 --click 630,1308 --click 452,1090 --click 448,1300 --wait 1200 --dump-tree` a su invocación. El EditText visible conserva la expresión en blanco sobre fondo blanco.
+
+## Prioridades abiertas
+
+1. Reproducir el coste de Market 2 por método y revisar la semántica de interrupción, espera y reanudación. El intérprete aún puede bloquear la interfaz.
+2. Corregir el visor y la evaluación de Calculator, investigar AlarmClock, resolver el arranque de Browser y comprobar guardado, restauración y finalización de actividades con dos aplicaciones.
+3. Diseñar registro persistente y atómico de paquetes, providers, permisos efectivos y separación de datos antes de certificar instalación o desinstalación.
+4. Validar recursos por configuración, salida PCM, JNI por ABI y pruebas físicas. No hay medición de mejora de FPS ni de consumo sostenido de memoria.

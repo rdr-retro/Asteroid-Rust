@@ -1192,3 +1192,13 @@ sigue usando su paquete de Froyo.
 - Suite vm+apk con DEX CTS local. 174 correctas, 0 fallos, 144 ignoradas
   en la repetición. En una ejecución previa falló la aserción de reposo
   de render_if_needed_skips_idle_and_redraws_on_change.
+
+## ASTEROID · Fase 1, primera iteración
+
+La referencia de compatibilidad es Android 2.3.3, API 10. Se mantiene la
+identidad Android del invitado. La [auditoría](docs/ANDROID2_COMPATIBILITY.md)
+y el [registro de pruebas](docs/ASTEROID_PROGRESS.md) detallan la cobertura,
+los fallos reproducidos y los pendientes. En el host se corrigieron la
+carga parcial de arrays Dalvik, el error de carga JNI, la identidad de
+hilos cooperativos y el contador de CPU que necesitaba Camera. La salida
+de vídeo del sensor sigue sin implementar. Sin prueba en M11.

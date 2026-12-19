@@ -1,15 +1,16 @@
-# Android 2.0 (AOSP android-2.0_r1) ported to Rust
+# ASTEROID
 
-Goal (chosen scope): **literal full port** — rewriting the Android 2.0
-userspace in Rust so the original APKs run on it, booted under QEMU.
-The Linux kernel is kept (it was never part of the 8.43M-line count);
-the AOSP tree at `~/android-2.0-aosp` is the reference and is not modified.
+Android 2.x Compatibility Layer · Rust
 
-This is a multi-year effort (estimated 60–245 person-years for the
-first-party code). This workspace is the starting point, built
-component by component in dependency order.
+ASTEROID ejecuta APK originales en un entorno gráfico propio. La primera fase cubre Android 2.x y toma Android 2.3.3 (API 10) como referencia. El soporte es parcial.
 
-## AOSP -> Rust map
+- [Matriz de compatibilidad](docs/ANDROID2_COMPATIBILITY.md)
+- [Pruebas, aplicaciones y pendientes](docs/ASTEROID_PROGRESS.md)
+- [Historial técnico](PORTING.md)
+
+En Ubuntu con los recursos locales preparados, usa `./run.sh` desde tu cuenta de escritorio. La opción `--help` muestra los modos de arranque. Los APK del sistema, fuentes y recursos originales quedan fuera del repositorio. El primer arranque del escritorio intenta descargar Market 2 y verifica su SHA-256. Ejecuta solo APK de confianza. El aislamiento de datos está pendiente.
+
+## Mapa histórico del port
 
 | AOSP (2.0_r1) | Rust crate (planned) | Notes |
 |---|---|---|
