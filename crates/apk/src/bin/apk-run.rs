@@ -624,7 +624,7 @@ fn real_main() -> i32 {
         }
     }
     if window {
-        if let Err(e) = run_window(&mut vm) {
+        if let Err(e) = run_window(&mut vm, width, height) {
             eprintln!("ventana: {e}");
             exit_code = 1;
         }
@@ -674,14 +674,21 @@ fn drag_cancels_row_click_even_when_returning_to_origin() {
     assert!(press.dragged);
 }
 
-fn run_window(vm: &mut Vm) -> Result<(), String> {
-    use minifb::{Key, MouseButton, MouseMode, Window, WindowOptions};
+fn run_window(vm: &mut Vm, width: usize, height: usize) -> Result<(), String> {
+    use minifb::{Key, MouseButton, MouseMode, Scale, Window, WindowOptions};
+    // Some backends (XWayland/minifb) fail with very large buffers.
+    // Render at requested size for layout/density, but display a
+    // downscaled buffer when needed.
+    let max_dim = 960usize;
+    let scale_div = ((width.max(height) + max_dim - 1) / max_dim).max(1);
+    let win_w = (width / scale_div).max(1);
+    let win_h = (height / scale_div).max(1);
     let mut win = Window::new(
         "android2-rust",
-        WIDTH,
-        HEIGHT,
+        win_w,
+        win_h,
         WindowOptions {
-            scale: minifb::Scale::X2,
+            scale: Scale::X1,
             ..WindowOptions::default()
         },
     )
@@ -689,12 +696,25 @@ fn run_window(vm: &mut Vm) -> Result<(), String> {
     win.set_target_fps(30);
     let mut was_down = false;
     let mut press = None;
-    let mut fb = vm.render_gui(WIDTH, HEIGHT).ok_or("sin content view que mostrar")?;
+    let mut fb = vm.render_gui(width, height).ok_or("sin content view que mostrar")?;
+    let mut display = vec![0u32; win_w * win_h];
     while win.is_open() && !win.is_key_down(Key::Escape) {
-        win.update_with_buffer(&fb.pixels, WIDTH, HEIGHT)
-            .map_err(|e| format!("update_with_buffer: {e}"))?;
+        if scale_div == 1 {
+            win.update_with_buffer(&fb.pixels, width, height)
+                .map_err(|e| format!("update_with_buffer: {e}"))?;
+        } else {
+            for y in 0..win_h {
+                let sy = (y * height / win_h).min(height - 1);
+                for x in 0..win_w {
+                    let sx = (x * width / win_w).min(width - 1);
+                    display[y * win_w + x] = fb.pixels[sy * width + sx];
+                }
+            }
+            win.update_with_buffer(&display, win_w, win_h)
+                .map_err(|e| format!("update_with_buffer: {e}"))?;
+        }
         let down = win.get_mouse_down(MouseButton::Left);
-        let pos = win.get_mouse_pos(MouseMode::Discard).map(|(x, y)| (x as i32, y as i32));
+        let pos = win.get_mouse_pos(MouseMode::Discard).map(|(x, y)| ((x as i32) * scale_div as i32, (y as i32) * scale_div as i32));
         if down && !was_down {
             press = pos.map(Press::new);
         }
@@ -736,7 +756,7 @@ fn run_window(vm: &mut Vm) -> Result<(), String> {
             }
         }
         // Continue pumping events even when the previous pixels are reusable.
-        match vm.render_gui_if_needed(WIDTH, HEIGHT) {
+        match vm.render_gui_if_needed(width, height) {
             android2_vm::FrameState::Drawn(next) => fb = next,
             android2_vm::FrameState::Unchanged => {}
             android2_vm::FrameState::NoContent => return Err("sin content view que mostrar".into()),
