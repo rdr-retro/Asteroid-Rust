@@ -465,7 +465,7 @@ pub fn shade_hit(x: i32, y: i32, width: i32, count: usize) -> Option<ShadeHit> {
 /// status bar/shade and the host (galaxy-m11-init) enables it.
 /// The bar reserves its height: app content is laid out above it,
 /// never underneath.
-pub const NAV_BAR_H: i32 = 64; // v26: wider bar (was 48dp), glyphs scale with it
+pub const NAV_BAR_H: i32 = 48; // 48dp: barra de navegación más compacta (antes 64dp), iconos escalan con ella
 pub fn nav_bar_h() -> i32 {
     dp(NAV_BAR_H as f32)
 }
