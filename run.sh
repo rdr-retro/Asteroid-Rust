@@ -33,6 +33,25 @@ if [[ -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} ]]; then
 fi
 # En Ubuntu con XWayland usar el backend X11 de minifb.
 if [[ -n ${DISPLAY:-} ]]; then unset WAYLAND_DISPLAY; fi
+# SDK APKs and the user's Market stay outside the source tree. Only fetch
+# Market on first use, and never replace the local copy during launch.
+market="$base/android-2.0-local/market/market.apk"
+market_url='https://github.com/rdr-retro/Android-Market-2-Engine/raw/refs/heads/main/market.apk'
+market_sha='ac55fc799151862eca981023e06dece67f96ea15225b9f3f4ac698f43030e8d9'
+prepare_market() {
+    if [[ ! -f $market ]]; then
+        mkdir -p "$(dirname "$market")" || return 1
+        local tmp
+        tmp=$(mktemp "$market.XXXXXX") || return 1
+        if ! curl -fsSL --proto '=https' --proto-redir '=https' --max-time 5 "$market_url" -o "$tmp" ||
+           ! printf '%s  %s\n' "$market_sha" "$tmp" | sha256sum --check --status; then
+            rm -f -- "$tmp"
+            return 1
+        fi
+        mv -n -- "$tmp" "$market" || return 1
+    fi
+    printf '%s  %s\n' "$market_sha" "$market" | sha256sum --check --status
+}
 args=()
 if (( $# == 0 )) || [[ $1 == --froyo ]]; then
     # Keep both launchers' databases separate (three vs. five pages).
@@ -47,6 +66,11 @@ if (( $# == 0 )) || [[ $1 == --froyo ]]; then
         file="$base/froyo-local/apps/$name.apk"
         if [[ -r $file ]]; then args+=(--install "$file"); else echo "Falta $file" >&2; fi
     done
+    if prepare_market; then
+        args+=(--install "$market")
+    else
+        echo 'Market 2 no se pudo descargar o verificar. Se abrirá el escritorio sin la tienda.' >&2
+    fi
 else
     state="$base/android-2.0-local/ventana/$1"
     apk="$base/android-2.0-local/apps/$1.apk"
