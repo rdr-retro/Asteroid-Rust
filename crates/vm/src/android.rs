@@ -7266,7 +7266,11 @@ impl Vm {
             let label = self.alloc_string(&label_text);
             self.set_obj_field(h, "Landroid/content/pm/PackageItemInfo;", "nonLocalizedLabel", "Ljava/lang/CharSequence;", label);
         }
-        self.set_obj_field(h, "Landroid/content/pm/ApplicationInfo;", "targetSdkVersion", "I", 10);
+        let target_sdk = self.installed_packages.iter()
+            .find(|p| p.package == package)
+            .and_then(|p| p.target_sdk)
+            .unwrap_or(10);
+        self.set_obj_field(h, "Landroid/content/pm/ApplicationInfo;", "targetSdkVersion", "I", target_sdk as u32);
         self.set_obj_field(h, "Landroid/content/pm/ApplicationInfo;", "enabled", "Z", 1);
         self.set_obj_field(h, "Landroid/content/pm/ApplicationInfo;", "uid", "I", 10000);
         let data_dir = self.alloc_string("/tmp/android2-rust-data");
@@ -10604,6 +10608,9 @@ impl Vm {
         context: u32,
         request_code: i32,
     ) -> Result<(), VmError> {
+        // Que no se note: la app se abre con el perfil de su
+        // manifiesto, aplicado antes de cualquier callback.
+        self.apply_profile_for_package(package);
         // Multitasking restore: a parked task comes back instantly
         // (onRestart/onStart/onResume, no onCreate/inflation).
         if let Some(pos) = self
@@ -10811,6 +10818,7 @@ impl Vm {
             }
         }
         let handle = top.handle;
+        self.apply_profile_for_package(&package);
         self.package_name = Some(package);
         self.resources_object = 0;
         self.detached_views.clear();

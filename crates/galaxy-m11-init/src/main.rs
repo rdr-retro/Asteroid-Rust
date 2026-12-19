@@ -1593,6 +1593,8 @@ fn register(vm: &mut Vm, apk: &Apk) {
             .home_activity()
             .map(|a| apk.manifest.qualified(a)),
         widget_providers: apk.widget_providers(),
+        min_sdk: apk.manifest.min_sdk,
+        target_sdk: apk.manifest.target_sdk,
     });
     // Runtime completo, igual que apk-run en host: sin esto,
     // ensure_application no conoce la clase Application del
@@ -1672,6 +1674,7 @@ fn boot(display_w: usize, display_h: usize) -> Result<Vm, String> {
         .home_activity()
         .map(|a| apk.manifest.qualified(a));
     let widget_providers = apk.widget_providers();
+    let (min_sdk, target_sdk) = (apk.manifest.min_sdk, apk.manifest.target_sdk);
     let mut vm = Vm::new(apk.dex);
     // Pantalla completa nativa ANTES de instalar/arrancar apps:
     // DisplayMetrics/dimens/inflación con la densidad real
@@ -1694,6 +1697,8 @@ fn boot(display_w: usize, display_h: usize) -> Result<Vm, String> {
         launcher_activity,
         home_activity,
         widget_providers,
+        min_sdk,
+        target_sdk,
     });
     // Runtime del Launcher con su Application del manifiesto
     // (com.android.launcher2.LauncherApplication), igual que

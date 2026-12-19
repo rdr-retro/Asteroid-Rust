@@ -190,6 +190,8 @@ fn real_main() -> i32 {
         launcher_activity: apk.manifest.launcher_activity().map(|a| apk.manifest.qualified(a)),
         home_activity: apk.manifest.home_activity().map(|a| apk.manifest.qualified(a)),
         widget_providers: apk.widget_providers(),
+        min_sdk: apk.manifest.min_sdk,
+        target_sdk: apk.manifest.target_sdk,
     };
     let resources = ApkResources::from_apk(&apk);
     let mut vm = Vm::new(apk.dex);
@@ -229,6 +231,8 @@ fn real_main() -> i32 {
                 .home_activity()
                 .map(|a| apk.manifest.qualified(a)),
             widget_providers: apk.widget_providers(),
+            min_sdk: apk.manifest.min_sdk,
+            target_sdk: apk.manifest.target_sdk,
         });
         // Runtime so the Launcher can actually open this package:
         // its DEX, Application, manifest activities and resources.
@@ -620,7 +624,7 @@ fn real_main() -> i32 {
         }
     }
     if window {
-        if let Err(e) = run_window(&mut vm, width, height) {
+        if let Err(e) = run_window(&mut vm) {
             eprintln!("ventana: {e}");
             exit_code = 1;
         }
@@ -670,21 +674,14 @@ fn drag_cancels_row_click_even_when_returning_to_origin() {
     assert!(press.dragged);
 }
 
-fn run_window(vm: &mut Vm, width: usize, height: usize) -> Result<(), String> {
-    use minifb::{Key, MouseButton, MouseMode, Scale, Window, WindowOptions};
-    // Some backends (XWayland/minifb) fail with very large buffers.
-    // Render at requested size for layout/density, but display a
-    // downscaled buffer when needed.
-    let max_dim = 960usize;
-    let scale_div = ((width.max(height) + max_dim - 1) / max_dim).max(1);
-    let win_w = (width / scale_div).max(1);
-    let win_h = (height / scale_div).max(1);
+fn run_window(vm: &mut Vm) -> Result<(), String> {
+    use minifb::{Key, MouseButton, MouseMode, Window, WindowOptions};
     let mut win = Window::new(
         "android2-rust",
-        win_w,
-        win_h,
+        WIDTH,
+        HEIGHT,
         WindowOptions {
-            scale: Scale::X1,
+            scale: minifb::Scale::X2,
             ..WindowOptions::default()
         },
     )
@@ -692,25 +689,12 @@ fn run_window(vm: &mut Vm, width: usize, height: usize) -> Result<(), String> {
     win.set_target_fps(30);
     let mut was_down = false;
     let mut press = None;
-    let mut fb = vm.render_gui(width, height).ok_or("sin content view que mostrar")?;
-    let mut display = vec![0u32; win_w * win_h];
+    let mut fb = vm.render_gui(WIDTH, HEIGHT).ok_or("sin content view que mostrar")?;
     while win.is_open() && !win.is_key_down(Key::Escape) {
-        if scale_div == 1 {
-            win.update_with_buffer(&fb.pixels, width, height)
-                .map_err(|e| format!("update_with_buffer: {e}"))?;
-        } else {
-            for y in 0..win_h {
-                let sy = (y * height / win_h).min(height - 1);
-                for x in 0..win_w {
-                    let sx = (x * width / win_w).min(width - 1);
-                    display[y * win_w + x] = fb.pixels[sy * width + sx];
-                }
-            }
-            win.update_with_buffer(&display, win_w, win_h)
-                .map_err(|e| format!("update_with_buffer: {e}"))?;
-        }
+        win.update_with_buffer(&fb.pixels, WIDTH, HEIGHT)
+            .map_err(|e| format!("update_with_buffer: {e}"))?;
         let down = win.get_mouse_down(MouseButton::Left);
-        let pos = win.get_mouse_pos(MouseMode::Discard).map(|(x, y)| ((x as i32) * scale_div as i32, (y as i32) * scale_div as i32));
+        let pos = win.get_mouse_pos(MouseMode::Discard).map(|(x, y)| (x as i32, y as i32));
         if down && !was_down {
             press = pos.map(Press::new);
         }

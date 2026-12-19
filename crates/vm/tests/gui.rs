@@ -220,15 +220,14 @@ fn classic_white_status_bar_and_shade() {
     // Shade open: header dark, first row light.
     let fb = render_system(&mut root, 320, 480, "", None, true, &notifs, true);
     assert_eq!(fb.pixels[52 * 320 + 160], 0xff2b_2b2b);
-    let row_px = fb.pixels[152 * 320 + 200];
+    let row_px = fb.pixels[100 * 320 + 200];
     assert!((row_px >> 16) & 0xff > 0xe0, "fila no clara: {row_px:08x}");
     // Hit geometry: bar is not shade, row 0, Clear, below = close.
     assert_eq!(shade_hit(160, 12, 320, 1), None);
-    // Interruptor de perfil bajo la cabecera: izquierda 2, derecha 3.
-    assert_eq!(shade_hit(80, 90, 320, 1), Some(ShadeHit::Profile(false)));
-    assert_eq!(shade_hit(240, 90, 320, 1), Some(ShadeHit::Profile(true)));
-    assert_eq!(shade_hit(160, 136, 320, 1), Some(ShadeHit::Row(0)));
-    assert_eq!(shade_hit(160, 184, 320, 1), Some(ShadeHit::Clear));
+    // Sin interruptor de perfil: el perfil es automático por
+    // app y no se nota; bajo la cabecera va la primera fila.
+    assert_eq!(shade_hit(160, 90, 320, 1), Some(ShadeHit::Row(0)));
+    assert_eq!(shade_hit(160, 140, 320, 1), Some(ShadeHit::Clear));
     assert_eq!(shade_hit(160, 300, 320, 1), Some(ShadeHit::Close));
 }
 
@@ -1244,8 +1243,7 @@ fn density_two_scales_status_bar_dialog_and_text() {
     assert_eq!(dw, 560, "diálogo 280dp = 560px");
     // Shade hit-testing in native px: header 70+60, first row after.
     assert_eq!(shade_hit(360, 25, 720, 1), None, "dentro de la barra");
-    assert_eq!(shade_hit(540, 70 + 60 + 10, 720, 1), Some(ShadeHit::Profile(true)), "interruptor Android 3");
-    assert_eq!(shade_hit(360, 70 + 60 + 104 + 10, 720, 1), Some(ShadeHit::Row(0)));
+    assert_eq!(shade_hit(360, 70 + 60 + 10, 720, 1), Some(ShadeHit::Row(0)), "primera fila bajo la cabecera, sin interruptor");
 
     // Full native frame: status bar occupies top 70px, content below.
     let mut root = ViewNode::new("Landroid/widget/LinearLayout;");

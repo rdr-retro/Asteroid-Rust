@@ -1,53 +1,54 @@
-# Perfiles de API: Android 2 y Android 3
+# Perfiles de API por app: automático, que no se note
 
 Objetivo de Raúl: que el sistema soporte apps de todos los
-Android, por etapas. De momento Android 3 (Honeycomb) sin
-romper la compatibilidad Android 2.
+Android, por etapas, sin que el usuario cambie nada. Instalas
+la app y el sistema se encarga de abrirla con su perfil.
 
-## Arquitectura
+## Cómo se elige (sin interruptor)
 
-- `crates/vm/src/profile.rs` — `ApiProfile::{Android2, Android3}`,
-  bien diferenciado: SDK (10 / 13), release (2.3.3 / 3.2),
-  etiqueta y `supports_min_sdk`.
-- La VM que gestiona las apps (`Vm`) guarda el perfil activo y
-  lo cambia en tiempo real con `switch_api_profile` /
-  `toggle_api_profile`, sin reiniciar ni perder apps vivas.
-- Interruptor del sistema: en la cortina de notificaciones,
-  fila «Android 2 | Android 3» bajo la cabecera. Tocar cambia
-  el perfil al instante; el activo va en verde.
-- Host: `apk-run --profile android3` arranca en ese perfil y
-  `--switch-profile android2|android3` lo cambia entre acciones.
+- Al instalar, `install_package` lee `minSdkVersion` y
+  `targetSdkVersion` del manifiesto y fija el perfil de la
+  app en su runtime (`PackageRuntime.profile`):
+  - minSdk o targetSdk >= 11 → **Android 3** (3.2, API 13).
+  - Época 2.x o sin declarar → **Android 2** (2.3.3, API 10),
+    identidad Froyo intacta.
+- Al abrir una app (también al restaurarla de multitarea o
+  volver a ella con atrás/home), la VM aplica su perfil antes
+  de cualquier callback: `Build.VERSION`, propiedades y API
+  Honeycomb solo para quien la necesita. Volver al Launcher
+  restaura Android 2 exacto.
+- La cortina ya no tiene fila «Android 2 | Android 3»: el
+  perfil no se nota. `apk-run --profile/--switch-profile`
+  queda solo como diagnóstico de host.
 
-## Qué cambia al pasar a Android 3
+Ejemplos reales del corpus: Launcher (min 8, target 8) y
+Market 2 (min 3, target 3) abren con Android 2; ES File
+Explorer (min 8, target 19) se abre solo con Android 3.
 
-- Identidad: `Build.VERSION.SDK_INT` 10 → 13, `RELEASE`
-  2.3.3 → 3.2 y propiedades `ro.build.version.*`.
-- API Honeycomb registrada solo en ese perfil
-  (`register_honeycomb_framework` en `crates/vm/src/android.rs`):
-  `Fragment`/`DialogFragment`/`ListFragment`,
-  `FragmentManager`/`FragmentTransaction`, `ActionBar`
-  (+ `Activity.getActionBar/getFragmentManager/getLoaderManager`),
-  animación de propiedades (`Animator`, `ValueAnimator`,
-  `ObjectAnimator`, `AnimatorSet`), `Loader`/`AsyncTaskLoader`/
-  `CursorLoader`/`LoaderManager` y `ClipData`.
-  Estado real en campos; lo no implementado falla claro.
+## Base Android 3
+
+- API Honeycomb registrada al entrar una app Android 3
+  (`register_honeycomb_framework`): Fragment, ActionBar,
+  animación de propiedades, Loader y ClipData, con estado
+  real en campos. Las clases no se borran al volver a una
+  app Android 2 (rompería objetos vivos); lo que cambia es
+  la identidad que ve cada app.
+- `ApplicationInfo.targetSdkVersion` devuelve el target real
+  del manifiesto de cada app.
 
 ## Compatibilidad Android 2
 
-- Por defecto el sistema arranca en Android 2, identidad
-  Froyo/Gingerbread exacta como antes.
-- Volver de Android 3 a Android 2 restaura SDK 10 / 2.3.3.
-  Las clases Honeycomb ya registradas no se borran (una app
-  Android 2 no las usa; borrarlas rompería objetos vivos).
-- Verificado: tests vm+apk 180 pasan, 0 fallos, con tests
-  nuevos de perfil e interruptor; Launcher Froyo abre y la
-  cortina cambia de perfil con clic real a 720×1560.
+- Apps 2.x nunca ven SDK 13 ni pierden su identidad.
+- Verificado: tests vm+apk en verde con tests nuevos de
+  selección automática por manifiesto y aplicación por app;
+  ES abre con Android 3 sin excepciones a 720x1560 y la
+  cortina ya no muestra interruptor.
 
 ## Pendiente declarado
 
-- Tema Holo y ActionBar dibujada en ventana (hoy estado real,
-  sin chrome visual Honeycomb).
-- Fragment adjunto a vistas de verdad (transacciones con
-  layout), Loader con callbacks y animación de propiedades
-  interpolada por frame.
-- Siguiente etapa tras Honeycomb: Android 4 (API 14-15).
+- Tema Holo y ActionBar dibujada en ventana.
+- Fragment adjunto a vistas de verdad, Loader con callbacks
+  y animación de propiedades interpolada por frame.
+- Siguiente etapa tras Honeycomb: Android 4 (API 14-15);
+  una app con minSdk > 13 hoy recibe Android 3 como mejor
+  esfuerzo de esta etapa.

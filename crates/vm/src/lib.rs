@@ -261,6 +261,18 @@ pub struct InstalledPackage {
     /// Fully qualified HOME activity class, if any.
     pub home_activity: Option<String>,
     pub widget_providers: Vec<WidgetProvider>,
+    /// minSdkVersion del manifiesto (None = no declarado).
+    pub min_sdk: Option<i32>,
+    /// targetSdkVersion del manifiesto (None = no declarado).
+    pub target_sdk: Option<i32>,
+}
+
+impl InstalledPackage {
+    /// Perfil con el que el sistema abre esta app, automático
+    /// desde su manifiesto. El usuario no elige nada.
+    pub fn api_profile(&self) -> ApiProfile {
+        ApiProfile::for_app(self.min_sdk, self.target_sdk)
+    }
 }
 
 /// A notification posted by an app through NotificationManager,
@@ -346,6 +358,9 @@ pub struct PackageActivity {
 /// the VM), Application class, activities and resources. Resources
 /// move in/out as its activities become foreground/background.
 pub(crate) struct PackageRuntime {
+    /// Perfil de la VM para esta app, fijado al instalarla
+    /// desde minSdk/targetSdk; se aplica al abrirla/volver a ella.
+    pub profile: ApiProfile,
     pub dex_id: usize,
     pub application: String,
     pub activities: Vec<PackageActivity>,
@@ -553,9 +568,9 @@ pub struct Vm {
     /// Window title set by the Activity / host.
     window_title: String,
     status_bar: bool,
-    /// Perfil de API activo (Android 2 / Android 3): la VM que
-    /// gestiona las apps; el sistema lo cambia en tiempo real
-    /// desde la cortina (interruptor) o el host (--profile).
+    /// Perfil de API efectivo de la app en primer plano. No
+    /// hay interruptor visible: el sistema lo aplica solo al
+    /// abrir/volver a cada app según su manifiesto.
     api_profile: ApiProfile,
     /// Declared battery/signal/wifi levels for the original Froyo
     /// status icons (no radio/battery hardware behind them yet).
@@ -1559,8 +1574,52 @@ impl Vm {
                 }
             }
         }
+        let profile = pkg.api_profile();
+        let (package, min_sdk, target_sdk) = (pkg.package.clone(), pkg.min_sdk, pkg.target_sdk);
         self.installed_packages.retain(|p| p.package != pkg.package);
         self.installed_packages.push(pkg);
+        if let Some(runtime) = self.package_runtimes.get_mut(&package) {
+            runtime.profile = profile;
+        }
+        self.log_framework(format!(
+            "ActivityManager: {package} instalada con perfil automático {} (minSdk {min_sdk:?}, targetSdk {target_sdk:?})",
+            profile.label()
+        ));
+        // App raíz que el host está arrancando: su perfil entra
+        // antes de Application.onCreate, sin que se note.
+        if self.activity_stack.is_empty()
+            && self.package_name.as_deref() == Some(package.as_str())
+        {
+            self.apply_profile_for_package(&package);
+        }
+    }
+
+    /// Perfil que toca a un paquete: el fijado en su runtime al
+    /// instalarlo, o el de su manifiesto si aún no hay runtime.
+    pub fn package_profile(&self, package: &str) -> ApiProfile {
+        if let Some(runtime) = self.package_runtimes.get(package) {
+            return runtime.profile;
+        }
+        self.installed_packages
+            .iter()
+            .find(|p| p.package == package)
+            .map(|p| p.api_profile())
+            .unwrap_or(ApiProfile::Android2)
+    }
+
+    /// Aplica solo, sin interruptor, el perfil de la app que
+    /// pasa a primer plano. Cada app vive en su generación y
+    /// volver a ella restaura la suya.
+    pub(crate) fn apply_profile_for_package(&mut self, package: &str) {
+        let profile = self.package_profile(package);
+        if profile != self.api_profile {
+            self.switch_api_profile(profile);
+            self.log_framework(format!(
+                "perfil automático: {package} se abre con {} (API {})",
+                profile.label(),
+                profile.sdk_int()
+            ));
+        }
     }
 
     /// Register the runtime of an installed package so the system
@@ -1597,9 +1656,11 @@ impl Vm {
         if let Some(provider) = resources.as_mut() {
             provider.set_density(self.density);
         }
+        let profile = self.package_profile(package);
         self.package_runtimes.insert(
             package.to_string(),
             PackageRuntime {
+                profile,
                 dex_id,
                 application: application_descriptor.to_string(),
                 activities,
@@ -1641,6 +1702,7 @@ impl Vm {
             result_data: 0,
             finishing: false,
         });
+        self.apply_profile_for_package(package);
         self.log_framework(format!(
             "ActivityManager: actividad raíz {descriptor} ({package}) en la pila"
         ));
@@ -1791,10 +1853,11 @@ impl Vm {
         self.api_profile
     }
 
-    /// Interruptor de perfil en tiempo real: cambia la identidad
-    /// del sistema (Build.VERSION, propiedades) y ofrece la API
-    /// del perfil nuevo sin reiniciar ni perder las apps vivas.
-    /// Volver a Android 2 restaura la identidad Froyo exacta.
+    /// Cambio interno de perfil (lo usa la selección
+    /// automática por app; el host lo conserva solo como
+    /// diagnóstico). Cambia la identidad que ve la app en
+    /// primer plano (Build.VERSION, propiedades) y ofrece la
+    /// API del perfil sin reiniciar ni perder apps vivas.
     pub fn switch_api_profile(&mut self, profile: ApiProfile) -> String {
         if self.api_profile == profile {
             return format!("perfil {} ya activo", profile.label());
@@ -2152,7 +2215,6 @@ impl Vm {
 
     fn render_gui_inner_timed(&mut self, width: usize, height: usize, force: bool) -> FrameState {
         gui::set_density(self.density);
-        gui::set_profile3(self.api_profile == ApiProfile::Android3);
         let t=std::time::Instant::now(); let executed = self.poll_system_services(); self.profile("render poll_services",t);
         self.last_render_width = width as i32;
         self.services.last_render_height = height as i32;
@@ -2418,10 +2480,6 @@ impl Vm {
             return Ok(None);
         }
         match gui::shade_hit(x, y, self.last_render_width, self.notifications.len()) {
-            Some(gui::ShadeHit::Profile(android3)) => {
-                let target = if android3 { ApiProfile::Android3 } else { ApiProfile::Android2 };
-                Ok(Some(self.switch_api_profile(target)))
-            }
             Some(gui::ShadeHit::Close) => {
                 self.set_shade_open(false);
                 Ok(Some("cortina cerrada".into()))
@@ -8214,6 +8272,35 @@ mod recents_tests {
         vm.switch_api_profile(ApiProfile::Android2);
         assert_eq!(sdk(&vm), Some(10));
         assert_eq!(vm.system_props.get("ro.build.version.release").map(|s| s.as_str()), Some("2.3.3"));
+    }
+
+    #[test]
+    fn profile_applies_automatically_per_app_without_switch() {
+        let mut vm = Vm::empty();
+        let sdk = |vm: &Vm| vm.statics.get(&(
+            "Landroid/os/Build$VERSION;".into(), "SDK_INT".into(), "I".into(),
+        )).copied();
+        let pkg = |name: &str, min: i32, target: i32| InstalledPackage {
+            package: name.into(), label: name.into(), icon: None,
+            launcher_activity: None, home_activity: None,
+            widget_providers: Vec::new(),
+            min_sdk: Some(min), target_sdk: Some(target),
+        };
+        vm.install_package(pkg("home", 8, 10));
+        vm.install_package(pkg("honey", 11, 13));
+        assert_eq!(vm.package_profile("home"), ApiProfile::Android2);
+        assert_eq!(vm.package_profile("honey"), ApiProfile::Android3);
+        let home = vm.alloc_object("Landroid/app/Activity;").unwrap();
+        vm.push_root_activity(home, "home", "LHome;");
+        assert_eq!(sdk(&vm), Some(10));
+        // Abrir la app Honeycomb: su perfil entra solo.
+        vm.apply_profile_for_package("honey");
+        assert_eq!(vm.api_profile(), ApiProfile::Android3);
+        assert_eq!(sdk(&vm), Some(13));
+        assert!(vm.classes.contains_key("Landroid/app/Fragment;"));
+        // Volver a la app Android 2: identidad Froyo exacta.
+        vm.apply_profile_for_package("home");
+        assert_eq!(sdk(&vm), Some(10));
     }
 
     #[test]

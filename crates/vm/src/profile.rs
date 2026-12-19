@@ -1,6 +1,8 @@
-//! Perfiles de API: la VM que gestiona las apps sabe en qué
-//! generación de Android está, y el sistema puede cambiar de
-//! perfil en tiempo real sin reiniciar.
+//! Perfiles de API por app: el usuario no cambia nada. Al
+//! instalar/abrir una app, el sistema lee minSdk/targetSdk de
+//! su manifiesto y la VM la gestiona con el perfil de su
+//! generación; al volver a otra app, aplica el suyo. Que no
+//! se note: sin interruptor visible.
 //!
 //! Objetivo de Raúl: soportar apps de todos los Android por
 //! etapas. Hoy: Android 2 (Froyo/Gingerbread, API 10) completo
@@ -59,6 +61,22 @@ impl ApiProfile {
     pub fn supports_min_sdk(self, min_sdk: i32) -> bool {
         min_sdk <= self.sdk_int()
     }
+    /// Perfil automático de una app según su manifiesto, sin
+    /// que el usuario toque nada: si necesita o apunta a
+    /// Honeycomb (minSdk o targetSdk >= 11) va con Android 3;
+    /// si es de la época 2.x (o no declara nada) va con
+    /// Android 2, identidad Froyo intacta. Una app con minSdk
+    /// mayor que 13 recibe Android 3 como mejor esfuerzo de
+    /// esta etapa (la siguiente generación la cubrirá).
+    pub fn for_app(min_sdk: Option<i32>, target_sdk: Option<i32>) -> ApiProfile {
+        let needs_honeycomb = min_sdk.map(|m| m >= 11).unwrap_or(false)
+            || target_sdk.map(|t| t >= 11).unwrap_or(false);
+        if needs_honeycomb {
+            ApiProfile::Android3
+        } else {
+            ApiProfile::Android2
+        }
+    }
 }
 
 #[cfg(test)]
@@ -75,5 +93,17 @@ mod tests {
         assert!(ApiProfile::Android3.supports_min_sdk(11));
         assert!(!ApiProfile::Android2.supports_min_sdk(11));
         assert!(ApiProfile::Android2.supports_min_sdk(8));
+    }
+
+    #[test]
+    fn profile_is_automatic_from_manifest_sdk() {
+        // Época Froyo/Gingerbread: Android 2, como siempre.
+        assert_eq!(ApiProfile::for_app(Some(8), Some(10)), ApiProfile::Android2);
+        assert_eq!(ApiProfile::for_app(Some(7), None), ApiProfile::Android2);
+        assert_eq!(ApiProfile::for_app(None, None), ApiProfile::Android2);
+        // Necesita Honeycomb o apunta a él: Android 3 solo.
+        assert_eq!(ApiProfile::for_app(Some(11), Some(13)), ApiProfile::Android3);
+        assert_eq!(ApiProfile::for_app(Some(8), Some(13)), ApiProfile::Android3);
+        assert_eq!(ApiProfile::for_app(Some(12), None), ApiProfile::Android3);
     }
 }
