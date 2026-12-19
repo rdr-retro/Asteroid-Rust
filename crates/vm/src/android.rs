@@ -10143,6 +10143,27 @@ impl Vm {
         Ok(app)
     }
 
+    /// Idle warm-up (multitasking/precarga): create one installed
+    /// package's Application ahead of the tap, so opening it later
+    /// skips Application.onCreate. Called by the host only when
+    /// idle; returns the warmed package. One per call, bounded.
+    pub fn warm_next_application(&mut self) -> Option<String> {
+        let package = self
+            .package_runtimes
+            .iter()
+            .find(|(_, r)| r.app_handle == 0)
+            .map(|(p, _)| p.clone())?;
+        let t = std::time::Instant::now();
+        match self.ensure_application(&package) {
+            Ok(_) => {
+                self.profile("warm application", t);
+                self.log_framework(format!("precarga: Application de {package} lista"));
+                Some(package)
+            }
+            Err(_) => None,
+        }
+    }
+
     /// Start an Activity from an Intent (explicit component or
     /// implicit, resolved across installed packages). Pushes the
     /// activity stack: previous activity onPause/onStop, its view
@@ -10214,6 +10235,48 @@ impl Vm {
         context: u32,
         request_code: i32,
     ) -> Result<(), VmError> {
+        // Multitasking restore: a parked task comes back instantly
+        // (onRestart/onStart/onResume, no onCreate/inflation).
+        if let Some(pos) = self
+            .parked_tasks
+            .iter()
+            .rposition(|r| r.package == package && r.descriptor == descriptor)
+        {
+            if let Some(top) = self.activity_stack.last() {
+                let prev = top.handle;
+                let _ = self.call_instance(prev, "onPause", "()V", &[prev]);
+                let _ = self.call_instance(prev, "onStop", "()V", &[prev]);
+            }
+            if let Some(top) = self.activity_stack.last_mut() {
+                top.content_view = self.content_view.take();
+                top.window_title = std::mem::take(&mut self.window_title);
+                top.resources = self.resource_provider.take();
+            }
+            let mut record = self.parked_tasks.remove(pos);
+            self.content_view = record.content_view.take();
+            self.window_title = std::mem::take(&mut record.window_title);
+            self.resource_provider = record.resources.take();
+            self.package_name = Some(package.to_string());
+            self.resources_object = 0;
+            self.focused_view = 0;
+            self.detached_views.clear();
+            let handle = record.handle;
+            self.activity_stack.push(record);
+            let _ = self.call_instance(handle, "onRestart", "()V", &[handle]);
+            let _ = self.call_instance(handle, "onStart", "()V", &[handle]);
+            let _ = self.call_instance(handle, "onResume", "()V", &[handle]);
+            let label = self
+                .installed_packages
+                .iter()
+                .find(|p| p.package == package)
+                .map(|p| p.label.clone())
+                .unwrap_or_else(|| package.to_string());
+            self.record_recent(package, descriptor, &label);
+            self.log_framework(format!(
+                "ActivityManager: {descriptor} restaurada de multitarea (sin onCreate)"
+            ));
+            return Ok(());
+        }
         // Pause/stop and save the current foreground.
         if let Some(top) = self.activity_stack.last() {
             let prev = top.handle;
@@ -10262,8 +10325,11 @@ impl Vm {
             .unwrap_or(false);
         self.window_title = if is_home { String::new() } else { title };
 
+        let launch_started = std::time::Instant::now();
         let launch = (|| -> Result<u32, VmError> {
+            let t = std::time::Instant::now();
             let app = self.ensure_application(package)?;
+            self.profile("launch ensure_application", t);
             let act = self.alloc_object(descriptor)?;
             self.call_instance(act, "<init>", "()V", &[act])?;
             let base = if app != 0 { app } else { context };
@@ -10296,11 +10362,16 @@ impl Vm {
             });
             let bundle = self.alloc_object("Landroid/os/Bundle;")?;
             self.call_instance(bundle, "<init>", "()V", &[bundle])?;
+            let t = std::time::Instant::now();
             self.call_instance(act, "onCreate", "(Landroid/os/Bundle;)V", &[act, bundle])?;
+            self.profile("launch onCreate", t);
+            let t = std::time::Instant::now();
             self.call_instance(act, "onStart", "()V", &[act])?;
             self.call_instance(act, "onResume", "()V", &[act])?;
+            self.profile("launch onStart+onResume", t);
             Ok(act)
         })();
+        self.profile("launch total", launch_started);
         match launch {
             Ok(act) => {
                 if !is_home {
@@ -10526,20 +10597,40 @@ impl Vm {
         Ok(format!("atrás: {descriptor} cerrada, vuelta al anterior"))
     }
 
-    /// Host home button: pop everything above the root activity.
+    /// Host home button: multitasking — park every activity above
+    /// the root alive (onPause/onStop, no onDestroy) so reopening
+    /// the app restores it instantly without onCreate, like
+    /// Android keeping the task in memory. Back still finishes.
     pub fn press_home(&mut self) -> Result<String, VmError> {
         self.force_render = true;
         self.recents_open = false;
         self.shade_open = false;
-        let mut closed = 0;
+        let mut parked = 0;
         while self.activity_stack.len() > 1 {
-            self.finish_top_activity()?;
-            closed += 1;
+            if let Some(top) = self.activity_stack.last() {
+                let handle = top.handle;
+                let _ = self.call_instance(handle, "onPause", "()V", &[handle]);
+                let _ = self.call_instance(handle, "onStop", "()V", &[handle]);
+            }
+            let mut record = self.activity_stack.pop().unwrap();
+            if record.content_view.is_none() {
+                record.content_view = self.content_view.take();
+                record.window_title = std::mem::take(&mut self.window_title);
+                record.resources = self.resource_provider.take();
+            }
+            self.parked_tasks
+                .retain(|r| !(r.package == record.package && r.descriptor == record.descriptor));
+            self.parked_tasks.push(record);
+            parked += 1;
+        }
+        if parked > 0 {
+            self.content_view = None;
+            self.restore_foreground();
         }
         self.log_framework(format!(
-            "home: {closed} actividades cerradas, raíz en primer plano"
+            "home: {parked} actividades aparcadas vivas (multitarea), raíz en primer plano"
         ));
-        Ok(format!("home: vuelta al Launcher ({closed} cerradas)"))
+        Ok(format!("home: vuelta al Launcher ({parked} en segundo plano)"))
     }
 
 

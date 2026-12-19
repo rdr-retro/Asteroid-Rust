@@ -507,6 +507,14 @@ pub struct Vm {
     /// host handled or refused (setContentView, Log, missing GUI...).
     /// Evidence, not decoration: milestone reports quote this verbatim.
     framework_log: Vec<String>,
+    /// Resolved-method cache: (class,name,sig) -> (declaring, method).
+    /// Invoke is the interpreter hot path; walking the superclass
+    /// chain with linear method scans per call made app opens take
+    /// seconds on the M11.
+    method_cache: std::cell::RefCell<std::collections::HashMap<(String, String, String), Option<(String, MethodInfo)>>>,
+    /// Parked tasks (multitasking): activities kept alive after
+    /// Home, keyed by package, restored without onCreate.
+    parked_tasks: Vec<ActivityStackRecord>,
     /// Depth of inline Thread.start execution (cooperative model).
     inline_thread_depth: u32,
     /// Exception currently being raised/unwound (GC root).
@@ -725,6 +733,8 @@ impl Vm {
             call_depth: 0,
             pending_trace: None,
             framework_log: Vec::new(),
+            method_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
+            parked_tasks: Vec::new(),
             inline_thread_depth: 0,
             pending_exception: 0,
             last_alloc: 0,
@@ -1602,10 +1612,24 @@ impl Vm {
     }
 
     pub(crate) fn log_framework(&mut self, line: String) {
-        if std::env::var_os("A2_LOG").is_some() {
+        static LOG_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *LOG_ON.get_or_init(|| std::env::var_os("A2_LOG").is_some()) {
             eprintln!("framework: {line}");
         }
+        // Bounded evidence ring: unbounded growth slowed long runs.
+        if self.framework_log.len() >= 8192 {
+            self.framework_log.drain(..4096);
+        }
         self.framework_log.push(line);
+    }
+
+    /// Phase timing for app-open profiling (A2_PROFILE=1): stderr
+    /// only, zero cost when off beyond one env check per phase.
+    pub(crate) fn profile(&self, phase: &str, started: std::time::Instant) {
+        static PROFILE_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *PROFILE_ON.get_or_init(|| std::env::var_os("A2_PROFILE").is_some()) {
+            eprintln!("profile: {phase} {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
+        }
     }
 
     /// Give the VM the host's APK resources so setContentView can
@@ -1991,8 +2015,15 @@ impl Vm {
     }
 
     fn render_gui_inner(&mut self, width: usize, height: usize, force: bool) -> FrameState {
+        let render_started = std::time::Instant::now();
+        let out = self.render_gui_inner_timed(width, height, force);
+        self.profile("render_gui", render_started);
+        out
+    }
+
+    fn render_gui_inner_timed(&mut self, width: usize, height: usize, force: bool) -> FrameState {
         gui::set_density(self.density);
-        let executed = self.poll_system_services();
+        let t=std::time::Instant::now(); let executed = self.poll_system_services(); self.profile("render poll_services",t);
         self.last_render_width = width as i32;
         self.services.last_render_height = height as i32;
         if self.content_view.is_none() {
@@ -2019,7 +2050,7 @@ impl Vm {
             }
         }
         self.sync_view_visibility();
-        let fingerprint = self.frame_fingerprint();
+        let t=std::time::Instant::now(); let fingerprint = self.frame_fingerprint(); self.profile("render fingerprint",t);
         let size_key = (width, height, self.density.to_bits());
         if !force
             && !self.force_render
@@ -2064,11 +2095,14 @@ impl Vm {
         let Some(root) = self.content_view.as_mut() else {
             return FrameState::NoContent;
         };
-        let mut fb = render_tree(root);
+        let t=std::time::Instant::now(); let mut fb = render_tree(root); self.profile("render tree1",t);
         // Custom parents lay out children in onLayout; that can
         // move/hide views, so render again after dispatching.
+        let t=std::time::Instant::now();
         self.dispatch_compute_scroll();
-        if self.dispatch_custom_layout() {
+        let custom_layout = self.dispatch_custom_layout();
+        self.profile("render custom_layout",t);
+        if custom_layout && self.frame_fingerprint() != fingerprint {
             if let Some(root) = self.content_view.as_mut() {
                 fb = render_tree(root);
             }
@@ -2076,7 +2110,10 @@ impl Vm {
         self.dispatch_tree_observers();
         // Custom views draw themselves / advance scroll state in
         // onDraw; if that changed the tree, render it once more.
-        if self.dispatch_custom_on_draw(&mut fb) {
+        let t=std::time::Instant::now();
+        let custom_draw = self.dispatch_custom_on_draw(&mut fb);
+        self.profile("render custom_on_draw",t);
+        if custom_draw && self.frame_fingerprint() != fingerprint {
             if let Some(root) = self.content_view.as_mut() {
                 fb = render_tree(root);
             }
@@ -2939,6 +2976,23 @@ impl Vm {
         name: &str,
         sig: &str,
     ) -> Option<(String, MethodInfo)> {
+        let cache_key = (class.to_string(), name.to_string(), sig.to_string());
+        if let Some(hit) = self.method_cache.borrow().get(&cache_key) {
+            return hit.clone();
+        }
+        let found = self.find_method_declaring_uncached(class, name, sig);
+        let mut cache = self.method_cache.borrow_mut();
+        if cache.len() > 65536 { cache.clear(); }
+        cache.insert(cache_key, found.clone());
+        found
+    }
+
+    fn find_method_declaring_uncached(
+        &self,
+        class: &str,
+        name: &str,
+        sig: &str,
+    ) -> Option<(String, MethodInfo)> {
         fn params_of(s: &str) -> &str {
             match s.find(')') {
                 Some(end) => &s[..=end],
@@ -3392,7 +3446,8 @@ impl Vm {
         args: &[u32],
         pc: usize,
     ) -> Result<Outcome, VmError> {
-        let trace = std::env::var_os("A2_TRACE").is_some();
+        static TRACE_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let trace = *TRACE_ON.get_or_init(|| std::env::var_os("A2_TRACE").is_some());
         if trace {
             let shown: Vec<String> = args.iter().map(|a| match self.string_value(*a) {
                 Some(v) => format!("{a}:{v:?}"),
@@ -4732,6 +4787,7 @@ impl Vm {
     /// Launcher + the apps it opens share one VM, each with its own
     /// DEX). Returns the DEX index. Classes already registered win.
     pub fn load_dex(&mut self, dex: DexFile) -> usize {
+        self.method_cache.borrow_mut().clear();
         let arc = Arc::new(dex);
         let id = self.dexes.len();
         self.dexes.push(arc.clone());
@@ -4750,6 +4806,7 @@ impl Vm {
         if let Some(info) = self.classes.get_mut(class) {
             if let Some(m) = info.methods.iter_mut().find(|m| m.name == name && m.signature == sig) {
                 m.kind = MethodKind::Code { code, dex: 0 };
+                self.method_cache.borrow_mut().clear();
                 return true;
             }
         }

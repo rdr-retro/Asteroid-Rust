@@ -1225,6 +1225,27 @@ pub fn wrap_text(text: &str, max_width: i32, text_size_sp: f32, bold: bool) -> V
 /// Glyph coverage mask for a line of text: (x, y, coverage 0..1)
 /// per covered pixel, antialiased by ab_glyph outline rasterising.
 fn text_coverage(x: i32, y: i32, text: &str, text_size_sp: f32, bold: bool) -> Vec<(i32, i32, f32)> {
+    // Glyph rasterising is the render hot path (every label, every
+    // frame): cache the coverage mask relative to (0,0) per
+    // text/size/weight and just offset it on reuse.
+    thread_local! {
+        static COVERAGE_CACHE: std::cell::RefCell<std::collections::HashMap<(String, u32, bool), std::rc::Rc<Vec<(i32, i32, f32)>>>> =
+            std::cell::RefCell::new(std::collections::HashMap::new());
+    }
+    let key = (text.to_string(), text_size_sp.to_bits(), bold);
+    if let Some(hit) = COVERAGE_CACHE.with(|c| c.borrow().get(&key).cloned()) {
+        return hit.iter().map(|(px, py, cov)| (px + x, py + y, *cov)).collect();
+    }
+    let rel = text_coverage_uncached(0, 0, text, text_size_sp, bold);
+    COVERAGE_CACHE.with(|c| {
+        let mut cache = c.borrow_mut();
+        if cache.len() > 4096 { cache.clear(); }
+        cache.insert(key, std::rc::Rc::new(rel.clone()));
+    });
+    rel.iter().map(|(px, py, cov)| (px + x, py + y, *cov)).collect()
+}
+
+fn text_coverage_uncached(x: i32, y: i32, text: &str, text_size_sp: f32, bold: bool) -> Vec<(i32, i32, f32)> {
     let f = font(bold);
     let scale = px_scale(text_size_sp);
     let scaled = f.as_scaled(scale);
@@ -3161,6 +3182,24 @@ fn crop_image(src: &GuiImage, l: f32, t: f32, r: f32, b: f32) -> GuiImage {
 
 /// Exact Droid Sans advance width (float), for Paint.measureText.
 pub fn measure_text_width(text: &str, text_size_sp: f32, bold: bool) -> f32 {
+    thread_local! {
+        static MEASURE_CACHE: std::cell::RefCell<std::collections::HashMap<(String, u32, bool), f32>> =
+            std::cell::RefCell::new(std::collections::HashMap::new());
+    }
+    let key = (text.to_string(), text_size_sp.to_bits(), bold);
+    if let Some(hit) = MEASURE_CACHE.with(|c| c.borrow().get(&key).copied()) {
+        return hit;
+    }
+    let width = measure_text_width_uncached(text, text_size_sp, bold);
+    MEASURE_CACHE.with(|c| {
+        let mut cache = c.borrow_mut();
+        if cache.len() > 8192 { cache.clear(); }
+        cache.insert(key, width);
+    });
+    width
+}
+
+fn measure_text_width_uncached(text: &str, text_size_sp: f32, bold: bool) -> f32 {
     let scaled = font(bold).as_scaled(px_scale(text_size_sp));
     let mut width = 0.0f32;
     let mut prev: Option<ab_glyph::GlyphId> = None;
