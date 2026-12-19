@@ -1831,6 +1831,8 @@ impl Vm {
             nm("setHint", "(Ljava/lang/CharSequence;)V"),
             nm("setHint", "(I)V"),
             nm("setTextColor", "(I)V"),
+            nm("setTextColor", "(Landroid/content/res/ColorStateList;)V"),
+            nm("getTextColors", "()Landroid/content/res/ColorStateList;"),
             nm("getCurrentTextColor", "()I"),
             nm("setTextSize", "(F)V"),
             nm("setTextSize", "(IF)V"),
@@ -3003,7 +3005,22 @@ impl Vm {
                     nm("<init>", "(Ljava/lang/String;I)V"),
                     nm("setTextViewText", "(ILjava/lang/CharSequence;)V"),
                     nm("setImageViewResource", "(II)V"),
+                    nm("setImageViewBitmap", "(ILandroid/graphics/Bitmap;)V"),
+                    nm("setImageViewUri", "(ILandroid/net/Uri;)V"),
                     nm("setOnClickPendingIntent", "(ILandroid/app/PendingIntent;)V"),
+                    nm("setProgressBar", "(IIIZ)V"),
+                    nm("setViewVisibility", "(II)V"),
+                    nm("setTextViewTextSize", "(IIF)V"),
+                    nm("setTextColor", "(II)V"),
+                    nm("setInt", "(ILjava/lang/String;I)V"),
+                    nm("setBoolean", "(ILjava/lang/String;Z)V"),
+                    nm("setString", "(ILjava/lang/String;Ljava/lang/String;)V"),
+                    nm("setUri", "(ILjava/lang/String;Landroid/net/Uri;)V"),
+                    nm("setBitmap", "(ILjava/lang/String;Landroid/graphics/Bitmap;)V"),
+                    nm("setChronometer", "(IJLjava/lang/String;Z)V"),
+                    nm("setEmptyView", "(II)V"),
+                    nm("removeAllViews", "(I)V"),
+                    nm("addView", "(ILandroid/widget/RemoteViews;)V"),
                 ],
             )
         });
@@ -7529,27 +7546,29 @@ impl Vm {
     pub(crate) fn dispatch_custom_on_draw(&mut self, fb: &mut gui::Framebuffer) -> bool {
         fn collect(
             node: &gui::ViewNode,
-            out: &mut Vec<(u32, String, (i32, i32, i32, i32), i32, String)>,
+            path: &mut Vec<usize>,
+            out: &mut Vec<(u32, String, (i32, i32, i32, i32), Vec<usize>)>,
         ) {
             if node.handle != 0 && node.visibility == 0 {
                 out.push((
                     node.handle,
                     node.class.clone(),
                     node.bounds,
-                    node.visibility,
-                    node.text.clone(),
+                    path.clone(),
                 ));
             }
-            for c in &node.children {
-                collect(c, out);
+            for (i, c) in node.children.iter().enumerate() {
+                path.push(i);
+                collect(c, path, out);
+                path.pop();
             }
         }
         let mut views = Vec::new();
         if let Some(root) = self.content_view.as_ref() {
-            collect(root, &mut views);
+            collect(root, &mut Vec::new(), &mut views);
         }
         let mut changed = false;
-        for (handle, class, bounds, _vis, _text) in views {
+        for (handle, class, bounds, path) in views {
             // Custom views may override onDraw or draw itself
             // (ESRootView.draw triggers its first file window).
             let draw_method = self.classes.get(&class).and_then(|info| {
@@ -7608,6 +7627,31 @@ impl Vm {
                     w as i32,
                     h as i32,
                 );
+                // Android draw order: a view's onDraw, then its
+                // children, then following siblings. The tree was
+                // rendered before this composite, so redraw what
+                // must paint over the custom view.
+                if let Some(root) = self.content_view.as_ref() {
+                    fn at_path<'a>(root: &'a gui::ViewNode, path: &[usize]) -> Option<&'a gui::ViewNode> {
+                        let mut node = root;
+                        for i in path {
+                            node = node.children.get(*i)?;
+                        }
+                        Some(node)
+                    }
+                    if let Some(node) = at_path(root, &path) {
+                        for child in &node.children {
+                            gui::draw_subtree(fb, child);
+                        }
+                    }
+                    for depth in (0..path.len()).rev() {
+                        if let Some(parent) = at_path(root, &path[..depth]) {
+                            for sibling in parent.children.iter().skip(path[depth] + 1) {
+                                gui::draw_subtree(fb, sibling);
+                            }
+                        }
+                    }
+                }
             }
             let after: Vec<(u32, i32, String)> = {
                 fn snap(node: &gui::ViewNode, out: &mut Vec<(u32, i32, String)>) {
@@ -7662,6 +7706,19 @@ impl Vm {
         }
         if own.contains("GradientDrawable") || own.contains("ColorDrawable") {
             let color = self.obj_field(handle, &own, "mColor", "I");
+            let end = self.obj_field(handle, &own, "mColorEnd", "I");
+            if color != 0 && end != 0 && end != color {
+                // Vertical gradient strip; blit stretches it.
+                let pixels = (0..64u32).map(|i| {
+                    let lerp = |shift: u32| {
+                        let a = ((color >> shift) & 0xff) as i32;
+                        let b = ((end >> shift) & 0xff) as i32;
+                        (a + (b - a) * i as i32 / 63) as u32
+                    };
+                    (lerp(24) << 24) | (lerp(16) << 16) | (lerp(8) << 8) | lerp(0)
+                }).collect();
+                return Some(gui::GuiImage { width: 1, height: 64, pixels, nine_patch: false });
+            }
             if color != 0 {
                 return Some(gui::GuiImage { width: 1, height: 1, pixels: vec![color], nine_patch: false });
             }
@@ -9391,6 +9448,34 @@ impl Vm {
             .or_else(|| crate::gui::framework_string(res_id).map(|s| s.to_string()))
     }
 
+    /// Materialise a ColorStateList object from provider entries,
+    /// keeping every state spec for setTextColor/getColorForState.
+    pub(crate) fn make_color_state_list(
+        &mut self,
+        entries: &[(Vec<(String, bool)>, u32)],
+    ) -> Result<u32, VmError> {
+        let h = self.alloc_object("Landroid/content/res/ColorStateList;")?;
+        let default = entries
+            .iter()
+            .find(|(states, _)| states.is_empty())
+            .map(|(_, c)| *c)
+            .or_else(|| entries.first().map(|(_, c)| *c))
+            .unwrap_or(0xff00_0000);
+        self.set_obj_field(h, "Landroid/content/res/ColorStateList;", "mDefaultColor", "I", default);
+        self.set_obj_field(h, "Landroid/content/res/ColorStateList;", "csl:count", "I", entries.len() as u32);
+        for (i, (states, color)) in entries.iter().enumerate() {
+            self.set_obj_field(h, "Landroid/content/res/ColorStateList;", &format!("csl:{i}:color"), "I", *color);
+            let spec = states
+                .iter()
+                .map(|(k, v)| format!("{k}={}", if *v { 1 } else { 0 }))
+                .collect::<Vec<_>>()
+                .join(",");
+            let sh = self.alloc_string(&spec);
+            self.set_obj_field(h, "Landroid/content/res/ColorStateList;", &format!("csl:{i}:states"), "Ljava/lang/String;", sh);
+        }
+        Ok(h)
+    }
+
     /// Find a view node by handle in the content tree or in a
     /// detached inflated tree (adapter row before attachment).
     pub(crate) fn find_view_node_mut(
@@ -9421,8 +9506,9 @@ impl Vm {
         if self.find_view_node_mut(handle).is_none() {
             let class = self.object_class(handle).unwrap_or("Landroid/view/View;").to_string();
             if !self.class_is(&class, "Landroid/view/View;") { return None; }
-            let mut node = crate::gui::ViewNode::new(&class);
-            node.handle = handle;
+            // Seed from object fields (text, colour, size set
+            // before any node existed), not bare defaults.
+            let node = self.synthesize_view_node(handle);
             self.detached_views.push(node);
         }
         self.find_view_node_mut(handle)
@@ -9840,6 +9926,15 @@ impl Vm {
         node.on_touch_listener = self.obj_field(handle, "Landroid/view/View;", "mOnTouchListener", "Landroid/view/View$OnTouchListener;");
         let vis = self.obj_field(handle, &class, "view:visibility", "I");
         if vis != 0 { node.visibility = vis as i32 - 1; }
+        if self.obj_field(handle, "Landroid/widget/TextView;", "view:textColorSet", "I") != 0 {
+            node.text_color = Some(self.obj_field(
+                handle, "Landroid/widget/TextView;", "view:textColor", "I",
+            ));
+        }
+        let text_size = f32::from_bits(self.obj_field(
+            handle, "Landroid/widget/TextView;", "view:textSize", "F",
+        ));
+        if text_size > 0.0 { node.text_size_sp = text_size; }
         // Subclass flags, same walk as assign_view_handles_inner:
         // programmatic views (ES ThumbContentViewSwitcher pager)
         // are synthesised here and must keep ViewAnimator /
@@ -17481,6 +17576,26 @@ impl Vm {
                         _ => {}
                     }
                 }
+                if sig == "(I)V"
+                    && self.object_class(recv) == Some("Landroid/graphics/drawable/ColorDrawable;")
+                {
+                    // ColorDrawable(color): without mColor the
+                    // drawable rasterised to nothing and light
+                    // programmatic backgrounds stayed black.
+                    self.set_obj_field(recv, "Landroid/graphics/drawable/ColorDrawable;", "mColor", "I", args.get(1).copied().unwrap_or(0));
+                }
+                if sig == "(Landroid/graphics/drawable/GradientDrawable$Orientation;[I)V"
+                    && self.object_class(recv) == Some("Landroid/graphics/drawable/GradientDrawable;")
+                {
+                    let colors = args.get(2).copied().unwrap_or(0);
+                    self.set_obj_field(recv, "Landroid/graphics/drawable/GradientDrawable;", "mColors", "[I", colors);
+                    if let Ok(first) = self.array_get_at(colors, 0) {
+                        self.set_obj_field(recv, "Landroid/graphics/drawable/GradientDrawable;", "mColor", "I", first as u32);
+                    }
+                    if let Ok(last) = self.array_get_at(colors, self.array_len(colors).unwrap_or(1).saturating_sub(1)) {
+                        self.set_obj_field(recv, "Landroid/graphics/drawable/GradientDrawable;", "mColorEnd", "I", last as u32);
+                    }
+                }
                 if sig == "([BLjava/lang/String;)V"
                     && self.object_class(recv) == Some("Ljavax/crypto/spec/SecretKeySpec;")
                 {
@@ -19773,9 +19888,25 @@ impl Vm {
                 Ok(Outcome::ReturnVoid)
             }
             ("setTextViewText", _) | ("setImageViewResource", _)
-            | ("setOnClickPendingIntent", _)
+            | ("setImageViewBitmap", _) | ("setImageViewUri", _)
+            | ("setOnClickPendingIntent", _) | ("setProgressBar", _)
+            | ("setViewVisibility", _) | ("setTextViewTextSize", _)
+            | ("setTextColor", "(II)V") | ("setInt", _) | ("setBoolean", _)
+            | ("setString", _) | ("setUri", _) | ("setBitmap", _)
+            | ("setChronometer", _) | ("setEmptyView", _)
+            | ("removeAllViews", _) | ("addView", "(ILandroid/widget/RemoteViews;)V")
                 if self.object_class(recv) == Some("Landroid/widget/RemoteViews;") =>
             {
+                // Record the action values on the object; the
+                // shade still renders title/text, RemoteViews
+                // layout inflation is declared pending.
+                let view_id = args.get(1).copied().unwrap_or(0);
+                for (i, arg) in args.iter().enumerate().skip(2) {
+                    self.set_obj_field(
+                        recv, "Landroid/widget/RemoteViews;",
+                        &format!("rv:{view_id}:{name}:{i}"), "I", *arg,
+                    );
+                }
                 self.log_framework(format!(
                     "RemoteViews.{name} registrado; RemoteViews no se infla en la cortina todavía"
                 ));
@@ -20339,11 +20470,10 @@ impl Vm {
             }
             ("setBackgroundColor", _) => {
                 let color = args.get(1).copied().unwrap_or(0);
-                if let Some(root) = self.content_view.as_mut() {
-                    if let Some(node) = root.find_by_handle(recv) {
-                        node.background = Some(color);
-                        node.background_image = None;
-                    }
+                // Detached adapter rows included (see setTextColor).
+                if let Some(node) = self.ensure_view_node(recv) {
+                    node.background = Some(color);
+                    node.background_image = None;
                 }
                 Ok(Outcome::ReturnVoid)
             }
@@ -20361,10 +20491,14 @@ impl Vm {
                 let class = self.object_class(recv).unwrap_or("Landroid/graphics/drawable/GradientDrawable;").to_string();
                 self.set_obj_field(recv, &class, name, "I", args.get(1).copied().unwrap_or(0));
                 if name == "setColors" {
-                    // First gradient color as solid fill.
                     let arr = args.get(1).copied().unwrap_or(0);
+                    self.set_obj_field(recv, &class, "mColors", "[I", arr);
                     if let Ok(first) = self.array_get_at(arr, 0) {
                         self.set_obj_field(recv, &class, "mColor", "I", first as u32);
+                    }
+                    let last_idx = self.array_len(arr).unwrap_or(1).saturating_sub(1);
+                    if let Ok(last) = self.array_get_at(arr, last_idx) {
+                        self.set_obj_field(recv, &class, "mColorEnd", "I", last as u32);
                     }
                 }
                 Ok(Outcome::ReturnVoid)
@@ -20374,7 +20508,7 @@ impl Vm {
                 let image = self.resource_provider.as_ref().and_then(|p| p.drawable_image(res_id));
                 match image {
                     Some(img) => {
-                        if let Some(node) = self.find_view_node_mut(recv) {
+                        if let Some(node) = self.ensure_view_node(recv) {
                             if name == "setBackgroundResource" { node.background_image = Some(img); }
                             else { node.src_image = Some(img); }
                         }
@@ -20412,7 +20546,7 @@ impl Vm {
                             self.log_framework(
                                 "Window.setBackgroundDrawable: fondo de ventana real".into(),
                             );
-                        } else if let Some(node) = self.find_view_node_mut(recv) {
+                        } else if let Some(node) = self.ensure_view_node(recv) {
                             if name == "setBackgroundDrawable" { node.background_image = Some(img); }
                             else { node.src_image = Some(img); }
                             self.log_framework(format!("View.{name}: bitmap real rasterizado"));
@@ -20433,10 +20567,8 @@ impl Vm {
                     args.get(3).copied().unwrap_or(0) as i32,
                     args.get(4).copied().unwrap_or(0) as i32,
                 ];
-                if let Some(root) = self.content_view.as_mut() {
-                    if let Some(node) = root.find_by_handle(recv) {
-                        node.padding = p;
-                    }
+                if let Some(node) = self.ensure_view_node(recv) {
+                    node.padding = p;
                 }
                 Ok(Outcome::ReturnVoid)
             }
@@ -21779,27 +21911,64 @@ impl Vm {
                 Ok(Outcome::ReturnObject(h))
             }
             ("setTextColor", _) => {
-                let color = args.get(1).copied().unwrap_or(0);
-                if sig == "(I)V" {
-                    self.set_obj_field(recv, "Landroid/widget/TextView;", "view:textColor", "I", color);
-                    self.set_obj_field(recv, "Landroid/widget/TextView;", "view:textColorSet", "I", 1);
-                    if let Some(root) = self.content_view.as_mut() {
-                        if let Some(node) = root.find_by_handle(recv) {
-                            node.text_color = Some(color);
-                        }
+                // Both overloads: setTextColor(int) and
+                // setTextColor(ColorStateList). Adapter rows are
+                // detached when the app colours them, so the node
+                // lookup must cover detached trees too — searching
+                // only content_view dropped the colour and rows
+                // rendered with the white dark-theme default on
+                // light backgrounds (Market 2 catalogue).
+                let (color, states) = if sig == "(I)V" {
+                    (args.get(1).copied().unwrap_or(0), Vec::new())
+                } else {
+                    let csl = args.get(1).copied().unwrap_or(0);
+                    self.set_obj_field(recv, "Landroid/widget/TextView;", "view:textColors", "Landroid/content/res/ColorStateList;", csl);
+                    let color = self.obj_field(csl, "Landroid/content/res/ColorStateList;", "mDefaultColor", "I");
+                    let count = self.obj_field(csl, "Landroid/content/res/ColorStateList;", "csl:count", "I");
+                    let mut states = Vec::new();
+                    for i in 0..count {
+                        let c = self.obj_field(csl, "Landroid/content/res/ColorStateList;", &format!("csl:{i}:color"), "I");
+                        let sh = self.obj_field(csl, "Landroid/content/res/ColorStateList;", &format!("csl:{i}:states"), "Ljava/lang/String;");
+                        let spec = self.string_value(sh).unwrap_or("").to_string();
+                        let parsed = spec.split(',').filter(|s| !s.is_empty()).filter_map(|kv| {
+                            let (k, v) = kv.split_once('=')?;
+                            Some((k.to_string(), v == "1"))
+                        }).collect();
+                        states.push((parsed, c));
                     }
-                    let paint = self.text_view_paint(recv)?;
-                    self.set_paint_field(paint, "paintColor", "I", color);
-                    self.set_paint_field(paint, "paintColorSet", "I", 1);
+                    (color, states)
+                };
+                self.set_obj_field(recv, "Landroid/widget/TextView;", "view:textColor", "I", color);
+                self.set_obj_field(recv, "Landroid/widget/TextView;", "view:textColorSet", "I", 1);
+                if let Some(node) = self.ensure_view_node(recv) {
+                    node.text_color = Some(color);
+                    node.text_color_states = states;
                 }
+                let paint = self.text_view_paint(recv)?;
+                self.set_paint_field(paint, "paintColor", "I", color);
+                self.set_paint_field(paint, "paintColorSet", "I", 1);
                 Ok(Outcome::ReturnVoid)
+            }
+            ("getTextColors", _) => {
+                let csl = self.obj_field(recv, "Landroid/widget/TextView;", "view:textColors", "Landroid/content/res/ColorStateList;");
+                if csl != 0 {
+                    return Ok(Outcome::ReturnObject(csl));
+                }
+                let color = if self.obj_field(recv, "Landroid/widget/TextView;", "view:textColorSet", "I") != 0 {
+                    self.obj_field(recv, "Landroid/widget/TextView;", "view:textColor", "I")
+                } else { 0xffff_ffff };
+                let h = self.alloc_object("Landroid/content/res/ColorStateList;")?;
+                self.set_obj_field(h, "Landroid/content/res/ColorStateList;", "mDefaultColor", "I", color);
+                Ok(Outcome::ReturnObject(h))
             }
             ("getCurrentTextColor", _) => {
                 let c = self
-                    .content_view
-                    .as_mut()
-                    .and_then(|root| root.find_by_handle(recv))
-                    .and_then(|n| n.text_color)
+                    .find_view_node_mut(recv)
+                    .and_then(|n| n.resolved_text_color())
+                    .or_else(|| {
+                        (self.obj_field(recv, "Landroid/widget/TextView;", "view:textColorSet", "I") != 0)
+                            .then(|| self.obj_field(recv, "Landroid/widget/TextView;", "view:textColor", "I"))
+                    })
                     .unwrap_or(0xffff_ffff);
                 Ok(Outcome::ReturnInt(c as i32))
             }
@@ -26121,21 +26290,20 @@ impl Vm {
                 }
             }
             ("getString", "(I[Ljava/lang/Object;)Ljava/lang/String;") => {
+                // Resources.getString(id, args...) is String.format
+                // over the template: arguments are boxed objects, so
+                // rendering a non-String argument must unwrap it
+                // (Integer 3590), never print its VM handle (Market 2
+                // showed "Mostrando 1468556 aplicaciones").
                 let id = args.get(1).copied().unwrap_or(0);
                 let template = self.resolve_string_id(id).unwrap_or_default();
+                let fmt = self.alloc_string(&template);
                 let arr = args.get(2).copied().unwrap_or(0);
-                let len = self.array_len(arr).unwrap_or(0);
-                let mut out = template;
-                for i in 0..len {
-                    let v = self.array_get_at(arr, i).unwrap_or(0) as u32;
-                    let text = self.string_value(v).map(|t| t.to_string())
-                        .unwrap_or_else(|| format!("{v}"));
-                    out = out.replace(&format!("%{}$s", i + 1), &text)
-                        .replace(&format!("%{}$d", i + 1), &text)
-                        .replacen("%s", &text, 1).replacen("%d", &text, 1);
-                }
-                let h = self.alloc_string(&out);
-                Ok(Outcome::ReturnObject(h))
+                self.native_string_format(
+                    &[fmt, arr],
+                    "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;",
+                    pc,
+                )
             }
             ("getString", _) | ("getStringExtra", _) if !sig.contains("Landroid/content/ContentResolver;") => {
                 let Some(key) = args.get(1).and_then(|h| self.bundle_key(*h)) else {
@@ -27235,8 +27403,18 @@ impl Vm {
                 Ok(Outcome::ReturnObject(h))
             }
             ("getColorStateList", _) => {
-                let h = self.alloc_object("Landroid/content/res/ColorStateList;")?;
-                self.set_obj_field(h, "Landroid/content/res/ColorStateList;", "mDefaultColor", "I", 0xff000000u32);
+                let res_id = args.get(1).copied().unwrap_or(0);
+                let entries = self
+                    .resource_provider
+                    .as_ref()
+                    .map(|p| p.color_state_list(res_id))
+                    .unwrap_or_default();
+                if entries.is_empty() {
+                    self.log_framework(format!(
+                        "getColorStateList(0x{res_id:08x}) sin resolver; negro opaco declarado"
+                    ));
+                }
+                let h = self.make_color_state_list(&entries)?;
                 Ok(Outcome::ReturnObject(h))
             }
             ("format", "(Ljava/lang/CharSequence;Ljava/util/Date;)Ljava/lang/CharSequence;")

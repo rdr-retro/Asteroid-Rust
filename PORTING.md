@@ -1048,3 +1048,27 @@ Hecho:
   vacío (sin datos/dialpad). Declarado, no fingido.
 - Tests android2-vm + android2-apk en verde (0 fallos).
   Sin zip M11 esta pasada.
+
+## Market 2 legible (2026-12-19)
+- Contador: Resources.getString(id,args) imprimía el handle VM de
+  Integer ("1468556"); ahora formatea como Java (30 de 3590).
+- Texto blanco sobre claro: setTextColor/setBackgroundColor/
+  setPadding/setImage* en vistas detached (filas del adaptador)
+  se perdían; ahora aseguran nodo. ColorStateList real desde
+  resources.arsc. ColorDrawable/GradientDrawable programáticos
+  guardan su color/degradado (antes fondo negro).
+- Orden de dibujo: onDraw personalizado tapaba hermanos
+  posteriores (cabecera Market sin título/Buscar/logo); ahora se
+  redibujan hijos y hermanos siguientes tras componer.
+- RemoteViews.setProgressBar y familia registrados con valores;
+  la cortina sigue sin inflar el layout RemoteViews (declarado).
+- Dalvik: sget/sput resuelven a la clase declarante caminando
+  superclases y la superclase inicializa su <clinit> antes que
+  la hija. Esto mató el NPE de BouncyCastle
+  (EXT_RenegotiationInfo heredado de TlsProtocol); iconos de
+  Market avanzan hasta checkUint24 internal_error en
+  writeToRecordStream, aún sin cargar (declarado).
+- Verificado 720x1560: catálogo legible, cabecera completa,
+  contador correcto, clic en fila sin excepción (descarga falla
+  por TLS propio, declarado en pantalla). Tests vm+apk 0 fallos.
+  Sin zip M11 esta pasada.

@@ -425,6 +425,10 @@ impl ResourceProvider for ApkResources {
         self.resolve_value(res_id).map(|v| (v.data_type, v.data))
     }
 
+    fn color_state_list(&self, res_id: u32) -> Vec<(Vec<(String, bool)>, u32)> {
+        self.color_states(res_id)
+    }
+
     fn set_density(&mut self, density: f32) {
         if density > 0.0 && density.is_finite() {
             self.density = density;

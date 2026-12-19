@@ -1278,6 +1278,20 @@ impl Vm {
         if self.initialized.contains(class) || self.initializing.contains(class) {
             return Ok(());
         }
+        // JVM linking: the superclass initializes first. Without
+        // this, inherited static fields set by a superclass
+        // <clinit> (e.g. BouncyCastle TlsProtocol's
+        // EXT_RenegotiationInfo, read through TlsClientProtocol)
+        // stay null.
+        if let Some(superclass) = self
+            .classes
+            .get(class)
+            .and_then(|info| info.superclass.clone())
+        {
+            if superclass != "Ljava/lang/Object;" {
+                self.ensure_initialized(&superclass)?;
+            }
+        }
         let code = match self.classes.get(class) {
             Some(info) => info
                 .methods
@@ -1305,6 +1319,27 @@ impl Vm {
         result?;
         self.initialized.insert(class.to_string());
         Ok(())
+    }
+
+    /// The class that actually declares a static field, walking
+    /// superclasses: DEX references may name a subclass
+    /// (TlsClientProtocol.EXT_RenegotiationInfo is declared in
+    /// TlsProtocol), and the storage key must be the declaring
+    /// class or sget reads null while sput wrote elsewhere.
+    fn resolve_static_field_class(&self, class: &str, name: &str, field_type: &str) -> String {
+        let mut cur = Some(class.to_string());
+        while let Some(cname) = cur {
+            let Some(info) = self.classes.get(&cname) else { break };
+            if info
+                .static_fields
+                .iter()
+                .any(|f| f.name == name && f.type_desc == field_type)
+            {
+                return cname;
+            }
+            cur = info.superclass.clone();
+        }
+        class.to_string()
     }
 
     /// Host-side static field read (0 when unset).
@@ -7538,8 +7573,13 @@ impl Vm {
                     .cloned()
                     .ok_or(DexError::IndexOutOfBounds { what: "field", index: dec.v_b })?;
                 self.check_class_registered(&field.class_type)?;
-                self.ensure_initialized(&field.class_type)?;
-                let key: FieldKey = (field.class_type.clone(), field.name.clone(), field.field_type.clone());
+                let declaring = self.resolve_static_field_class(
+                    &field.class_type,
+                    &field.name,
+                    &field.field_type,
+                );
+                self.ensure_initialized(&declaring)?;
+                let key: FieldKey = (declaring, field.name.clone(), field.field_type.clone());
                 if dec.opcode == 0x61 {
                     let v = self.statics_wide.get(&key).copied().unwrap_or_else(|| {
                         self.statics.get(&key).copied().unwrap_or(0) as u64
@@ -7558,8 +7598,13 @@ impl Vm {
                     .cloned()
                     .ok_or(DexError::IndexOutOfBounds { what: "field", index: dec.v_b })?;
                 self.check_class_registered(&field.class_type)?;
-                self.ensure_initialized(&field.class_type)?;
-                let key: FieldKey = (field.class_type.clone(), field.name.clone(), field.field_type.clone());
+                let declaring = self.resolve_static_field_class(
+                    &field.class_type,
+                    &field.name,
+                    &field.field_type,
+                );
+                self.ensure_initialized(&declaring)?;
+                let key: FieldKey = (declaring, field.name.clone(), field.field_type.clone());
                 if dec.opcode == 0x68 {
                     let v = frame.get_wide(a, pc)? as u64;
                     self.statics_wide.insert(key.clone(), v);

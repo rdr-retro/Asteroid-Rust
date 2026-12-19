@@ -1346,3 +1346,74 @@ fn key_event_tracking_is_real_state() {
         other => panic!("getAction: {other:?}"),
     }
 }
+
+#[test]
+fn resources_get_string_format_unwraps_boxed_numbers() {
+    // Regression: Market 2 showed "Mostrando 1468556 aplicaciones"
+    // because getString(id, args) printed the VM handle of the
+    // boxed Integer instead of its value.
+    struct Templates;
+    impl android2_vm::gui::ResourceProvider for Templates {
+        fn inflate_layout(
+            &self,
+            _res_id: u32,
+        ) -> Result<android2_vm::gui::ViewNode, String> {
+            Err("sin layout".into())
+        }
+        fn string(&self, res_id: u32) -> Option<String> {
+            (res_id == 0x7f06_0001)
+                .then(|| "Mostrando %1$d aplicaciones.".to_string())
+        }
+    }
+    let mut vm = Vm::empty();
+    vm.set_resource_provider(Box::new(Templates));
+    let app = new_instance(&mut vm, "Landroid/app/Application;");
+    let res = match vm
+        .call_instance(app, "getResources", "()Landroid/content/res/Resources;", &[app])
+        .unwrap()
+    {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("getResources: {other:?}"),
+    };
+    let count = match vm
+        .call_static_sig("Ljava/lang/Integer;", "valueOf", "(I)Ljava/lang/Integer;", &[3590])
+        .unwrap()
+    {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("Integer.valueOf: {other:?}"),
+    };
+    let args = vm.alloc_array("[Ljava/lang/Object;", 1).unwrap();
+    vm.array_set_at(args, 0, count as u64).unwrap();
+    match vm
+        .call_instance(
+            res,
+            "getString",
+            "(I[Ljava/lang/Object;)Ljava/lang/String;",
+            &[res, 0x7f06_0001, args],
+        )
+        .unwrap()
+    {
+        Outcome::ReturnObject(h) => {
+            assert_eq!(vm.string_value(h), Some("Mostrando 3590 aplicaciones."))
+        }
+        other => panic!("getString: {other:?}"),
+    }
+}
+
+#[test]
+fn set_text_color_on_detached_row_reaches_the_node() {
+    // Regression: adapter rows are detached when coloured;
+    // setTextColor searched only the content tree, so Market 2
+    // rows kept the white dark-theme default on light rows.
+    let mut vm = Vm::empty();
+    let label = vm.alloc_object("Landroid/widget/TextView;").unwrap();
+    vm.call_instance(label, "setTextColor", "(I)V", &[label, 0xff11_2233])
+        .unwrap();
+    match vm
+        .call_instance(label, "getCurrentTextColor", "()I", &[label])
+        .unwrap()
+    {
+        Outcome::ReturnInt(c) => assert_eq!(c as u32, 0xff11_2233),
+        other => panic!("getCurrentTextColor: {other:?}"),
+    }
+}

@@ -977,6 +977,12 @@ pub trait ResourceProvider: Send {
     fn typed_value(&self, _res_id: u32) -> Option<(u8, u32)> {
         None
     }
+    /// ColorStateList resource: (state spec, ARGB) entries in
+    /// declaration order; empty spec = default. For
+    /// Resources.getColorStateList.
+    fn color_state_list(&self, _res_id: u32) -> Vec<(Vec<(String, bool)>, u32)> {
+        Vec::new()
+    }
     /// Display density for dp/sp conversion during inflation and
     /// drawable scaling. Set by the VM before apps boot; layout
     /// sizes already inflated are px and do not rescale.
@@ -4174,6 +4180,16 @@ fn border(fb: &mut Framebuffer, x: i32, y: i32, w: i32, h: i32, color: u32) {
 /// directly, so unanimated trees are unchanged.
 fn draw_node(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i32)) {
     draw_node_off(fb, node, clip, (0, 0));
+}
+
+/// Redraw one subtree over an existing frame. The VM uses this
+/// after compositing a custom view's onDraw: Android draws
+/// siblings in order, so following siblings must paint over an
+/// earlier custom view (Market 2's CurvedTopBar covered the
+/// title/search drawn by its following siblings).
+pub fn draw_subtree(fb: &mut Framebuffer, node: &ViewNode) {
+    let clip = (0, 0, fb.width as i32, fb.height as i32);
+    draw_node(fb, node, clip);
 }
 
 fn draw_node_off(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i32), off: (i32, i32)) {
