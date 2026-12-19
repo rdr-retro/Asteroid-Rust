@@ -91,7 +91,8 @@ if [[ ! -x $bin ]]; then
 fi
 log="$state/ventana.log"
 echo "Abriendo $(basename "$apk") · Esc para salir · Registro en $log"
-if "$bin" "$apk" "${args[@]}" --nav --size 720x1280 --density 2.0 --data-dir "$state/data" --storage-dir "$storage" --window >"$log" 2>&1; then
+# 480x800dp lógicos (720/1.5): tamaño cómodo en escritorio sin apretar los elementos.
+if "$bin" "$apk" "${args[@]}" --nav --size 720x1280 --density 1.5 --data-dir "$state/data" --storage-dir "$storage" --window >"$log" 2>&1; then
     exit 0
 else
     code=$?
