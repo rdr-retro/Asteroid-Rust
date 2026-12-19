@@ -52,6 +52,20 @@ for name in Calculator AlarmClock Camera Browser; do
             failed=1
         fi
     fi
+    if [[ $name == AlarmClock && $code == 0 ]]; then
+        # El APK de Éclair guarda el segundo diseño en sus preferencias.
+        if timeout -k 5s 40s "$bin" "$apk" --size 720x1560 --density 2 --nav \
+            --data-dir "$dir/data" --storage-dir "$dir/sdcard" \
+            --click 360,310 --click 536,1350 --screenshot "$dir/choice.png" \
+            >"$dir/choice.log" 2>&1 &&
+            grep -Fq 'fila 1 onItemClick' "$dir/choice.log" &&
+            grep -Fxq $'i\tface\t1' "$dir/data/shared_prefs/AlarmClock.txt"; then
+            result="$result · segundo diseño guardado"
+        else
+            result="$result · fallo de selección de reloj"
+            failed=1
+        fi
+    fi
     idle=$(sed -n 's/^bench-idle: //p' "$dir/run.log" | tail -1)
     printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$code" "$shot" "${result:-sin resultado}" "${idle:--}" >>"$out/resultados.tsv"
     if [[ $code != 0 || $shot != sí || -z $idle || -z $result ]]; then failed=1; fi

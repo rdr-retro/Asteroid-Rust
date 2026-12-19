@@ -1218,3 +1218,10 @@ En Ubuntu a 720×1560, getBoolean respeta el valor por defecto cuando
 falta la clave. AnalogClock muestra la esfera y las agujas del APK.
 El selector falla en Gallery.setSelection(IZ)V y la consulta de alarmas
 sigue sin proveedor. Sin prueba en M11.
+
+## ASTEROID · Selector de AlarmClock
+
+Gallery infla las vistas del adaptador, centra la selección y llama a
+onItemSelected. En Ubuntu el toque sobre la segunda esfera ejecuta
+onItemClick y guarda face=1. Sin arrastre ni animación de Gallery.
+El proveedor de alarmas y la prueba en M11 siguen pendientes.

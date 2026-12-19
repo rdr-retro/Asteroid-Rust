@@ -62,6 +62,9 @@ fn activity_lifecycle_reaches_set_content_view_and_stops_honestly() {
 #[test]
 fn bundle_and_shared_preferences_store_real_values() {
     let mut vm = Vm::empty();
+    let dir = std::env::temp_dir().join(format!("asteroid-prefs-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    vm.set_data_dir(dir.clone());
     let bundle = new_instance(&mut vm, "Landroid/os/Bundle;");
     let key = vm.alloc_string("nombre");
     let value = vm.alloc_string("Raúl");
@@ -163,6 +166,7 @@ fn bundle_and_shared_preferences_store_real_values() {
         Outcome::ReturnInt(42) => {}
         other => panic!("SharedPreferences.getInt: {other:?}"),
     }
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

@@ -889,6 +889,7 @@ impl ApkResources {
                 "layout_marginBottom" => node.margin[3] = self.dimension(attr).unwrap_or(0),
                 "text" => node.text = self.text_value(attr, pool, &mut node),
                 "tag" => node.tag = self.text_value(attr, pool, &mut node),
+                "spacing" => node.gallery_spacing = self.dimension(attr).unwrap_or(0),
                 "numColumns" => node.num_columns = attr.as_int().unwrap_or(0),
                 "hint" => node.hint = self.text_value(attr, pool, &mut node),
                 "textSize" => {

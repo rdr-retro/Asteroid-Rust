@@ -34,7 +34,7 @@ IMPLEMENTADO indica un caso acotado ejercitado. PARCIAL indica cobertura incompl
 | Debug.threadCpuTimeNanos | PARCIAL | `android.rs` consulta /proc/thread-self/schedstat en Linux. Devuelve -1 y registra la carencia sin contador utilizable. Mide el hilo anfitrión compartido, sin contabilidad por hilo Java. |
 | ViewSwitcher y EditText | PARCIAL | Pruebas `view_switcher_returns_active_child_and_alternates_next_view` y `edit_text_null_background_exposes_parent_color`. Se verifica la selección del hijo activo, su ancho y el fondo transparente al retirar el drawable. Animaciones sin validar. |
 | Calculator de Éclair y Froyo | PARCIAL | En Ubuntu a 720×1560, el APK de cada versión muestra 5 tras pulsar 2 + 3 =. Verificación del campo visible y de la captura. Sin certificar la aplicación entera. |
-| AlarmClock de Éclair | PARCIAL | Dibuja el reloj con recursos del APK. Sin proveedor de alarmas. ClockPicker falla en Gallery.setSelection(IZ)V. |
+| AlarmClock de Éclair | PARCIAL | Dibuja el reloj con recursos del APK. Sin proveedor de alarmas. ClockPicker permite elegir la segunda esfera y la conserva al reiniciar. Sin arrastre. |
 | Browser de Éclair | DEFECTUOSO | Bloqueo reproducible en onCreate por Lcom/google/android/collect/Maps;. |
 | Resolución de símbolos, JNIEnv, referencias globales y ejecución ARM en x86_64 | NO IMPLEMENTADO | El despacho NativeFn enlaza rutinas propias. No hay cargador JNI de APK ni traductor ARM en esta ruta. |
 | ZIP, manifiesto, DEX y recursos | PARCIAL | `crates/apk/src/lib.rs`, `Apk::open`, `parse_manifest`, `res.rs`. Lee classes.dex, SDK, permisos, actividades, servicios y receptores. Manifest no contiene providers. No se garantiza multidex ni validación de firma. |

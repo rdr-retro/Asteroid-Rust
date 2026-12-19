@@ -2478,7 +2478,8 @@ impl Vm {
                         nm("setOverScrollMode", "(I)V"),
                         nm("setOverscrollFooter", "(Landroid/graphics/drawable/Drawable;)V"),
                         nm("setOverscrollHeader", "(Landroid/graphics/drawable/Drawable;)V"),
-                    ],
+                    ].into_iter().chain((desc == "Landroid/widget/Gallery;")
+                        .then(|| nm("setSelection", "(IZ)V"))).collect(),
                 ),
             );
         }
@@ -9766,6 +9767,7 @@ impl Vm {
     }
 
     fn refresh_adapter_rows_inner(&mut self, list: u32, adapter: u32) -> Result<(), VmError> {
+        let gallery = self.object_class(list) == Some("Landroid/widget/Gallery;");
         let is_expandable = self
             .find_view_node_mut(list)
             .map(|n| n.expandable_list || n.simple_name() == "ExpandableListView")
@@ -9892,10 +9894,14 @@ impl Vm {
                 row.group_position = position;
                 row.child_position = -1;
             }
-            if row.layout_width == crate::gui::WRAP_CONTENT {
+            // Gallery defaults to wrap_content for adapter views inflated without a parent.
+            if gallery && row.layout_width == crate::gui::MATCH_PARENT {
+                row.layout_width = crate::gui::WRAP_CONTENT;
+            }
+            if !gallery && row.layout_width == crate::gui::WRAP_CONTENT {
                 row.layout_width = crate::gui::MATCH_PARENT;
             }
-            if row.padding == [0; 4] {
+            if !gallery && row.padding == [0; 4] {
                 row.padding = [self.dp(8.0), self.dp(8.0), self.dp(8.0), self.dp(8.0)];
             }
             {
@@ -22564,6 +22570,32 @@ impl Vm {
             ("setListSelection", _) | ("performFiltering", _) => Ok(Outcome::ReturnVoid),
             ("getValidator", _) => Ok(Outcome::ReturnObject(0)),
             ("enoughToFilter", _) => Ok(Outcome::ReturnInt(0)),
+            ("setOnItemSelectedListener", _) if self.object_class(recv) == Some("Landroid/widget/Gallery;") => {
+                self.set_obj_field(recv, "Landroid/widget/AdapterView;", "mOnItemSelectedListener",
+                    "Landroid/widget/AdapterView$OnItemSelectedListener;", args[1]);
+                Ok(Outcome::ReturnVoid)
+            }
+            ("getSelectedItemPosition", _) if self.object_class(recv) == Some("Landroid/widget/Gallery;") => {
+                Ok(Outcome::ReturnInt(self.find_view_node_mut(recv).map_or(-1, |n| n.gallery_position)))
+            }
+            ("setSelection", _) if self.object_class(recv) == Some("Landroid/widget/Gallery;") => {
+                let position = args[1] as i32;
+                let view = self.find_view_node_mut(recv).and_then(|node| {
+                    let child = node.children.iter().find(|c| c.item_position == position)?;
+                    if node.gallery_position == position { return None; }
+                    node.gallery_position = position;
+                    Some(child.handle)
+                });
+                let listener = self.obj_field(recv, "Landroid/widget/AdapterView;", "mOnItemSelectedListener",
+                    "Landroid/widget/AdapterView$OnItemSelectedListener;");
+                if let Some(view) = view.filter(|_| listener != 0) {
+                    let id = self.adapter_item_id(recv, position).unwrap_or(position as i64);
+                    self.call_instance(listener, "onItemSelected",
+                        "(Landroid/widget/AdapterView;Landroid/view/View;IJ)V",
+                        &[listener, recv, view, position as u32, id as u32, (id >> 32) as u32])?;
+                }
+                Ok(Outcome::ReturnVoid)
+            }
             ("setSelection", _) | ("selectAll", _) | ("setTempSelectAllValue", _)
             | ("extendSelection", _) => {
                 // android.text.Selection statics take the Spannable
@@ -22661,8 +22693,14 @@ impl Vm {
             ("setAdapter", _) => {
                 let adapter = args.get(1).copied().unwrap_or(0);
                 let class = self.object_class(recv).unwrap_or("").to_string();
-                let is_list = class.contains("ListView") || class.contains("GridView");
+                let gallery = class == "Landroid/widget/Gallery;";
+                let is_list = gallery || class.contains("ListView") || class.contains("GridView");
                 if let Some(node) = self.find_view_node_mut(recv) {
+                    if gallery {
+                        node.adapter_view = true;
+                        node.gallery_position = -1;
+                        node.children.clear();
+                    }
                     node.adapter_handle = adapter;
                 }
                 self.set_obj_field(recv, &class, "mAdapter", "Landroid/widget/ListAdapter;", adapter);

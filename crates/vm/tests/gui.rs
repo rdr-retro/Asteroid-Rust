@@ -1481,3 +1481,21 @@ fn scrollview_content_taller_than_viewport_can_scroll() {
     assert!(last.bounds.1 + last.bounds.3 <= 100 + 1364);
     assert!(last.bounds.1 >= 100);
 }
+
+#[test]
+fn gallery_centers_selection_and_preserves_item_spacing() {
+    let mut gallery = node("Landroid/widget/Gallery;");
+    gallery.gallery_position = 1;
+    gallery.gallery_spacing = 12;
+    for (position, width) in [40, 60, 80].into_iter().enumerate() {
+        let mut item = node("Landroid/widget/ImageView;");
+        item.item_position = position as i32;
+        item.layout_width = width;
+        item.layout_height = 40;
+        gallery.children.push(item);
+    }
+    layout(&mut gallery, 10, 20, 300, 80);
+    assert_eq!(gallery.children[0].bounds, (78, 40, 40, 40));
+    assert_eq!(gallery.children[1].bounds, (130, 40, 60, 40));
+    assert_eq!(gallery.children[2].bounds, (202, 40, 80, 40));
+}

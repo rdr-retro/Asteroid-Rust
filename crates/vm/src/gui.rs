@@ -617,6 +617,8 @@ pub struct ViewNode {
     pub checked: bool,
     /// GridView columns (0 = auto, we use 2).
     pub num_columns: i32,
+    pub gallery_position: i32,
+    pub gallery_spacing: i32,
     /// TableLayout stretchColumns (column indexes; -1 = all).
     pub stretch_columns: Vec<i32>,
     /// TableLayout shrinkColumns (column indexes; -1 = all).
@@ -754,6 +756,8 @@ impl ViewNode {
             selected: false,
             checked: false,
             num_columns: 0,
+            gallery_position: -1,
+            gallery_spacing: 0,
             stretch_columns: Vec::new(),
             shrink_columns: Vec::new(),
             layout_span: 1,
@@ -3656,6 +3660,22 @@ pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
                 let (cw, ch) = child_size(child, iw, ih);
                 layout(child, ix + child.margin[0], iy + child.margin[1], cw, ch.max(1));
             }
+        }
+    } else if name == "Gallery" {
+        let selected = node.gallery_position.max(0);
+        let mut left = ix + iw / 2;
+        for child in &node.children {
+            let (cw, _) = child_size(child, iw, ih);
+            if child.item_position == selected {
+                left -= cw / 2;
+                break;
+            }
+            left -= cw + node.gallery_spacing;
+        }
+        for child in &mut node.children {
+            let (cw, ch) = child_size(child, iw, ih);
+            layout(child, left, iy + (ih - ch) / 2, cw, ch);
+            left += cw + node.gallery_spacing;
         }
     } else if name.contains("GridView") {
         let cols = if node.num_columns > 0 { node.num_columns } else { 2 };

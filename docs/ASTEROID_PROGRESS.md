@@ -75,9 +75,15 @@ En las capturas a 720×1560 el reloj pasó de tamaño cero a 720×384 en (0, 120
 
 La suite vm+apk registró 188 aprobadas, 0 fallidas y 144 omitidas. Compilación optimizada verificada. El script salió con 1 por Browser (falta com.google.android.collect.Maps).
 
+## Iteración 4 · Selector de AlarmClock
+
+En Ubuntu a 720×1560, el toque (360,310) pasó de NoSuchMethodException a abrir ClockPicker con vista previa y cinco vistas del adaptador. El toque (536,1350) seleccionó la segunda esfera. Otro proceso con el mismo directorio de datos mostró el diseño elegido. Gallery centra la selección sin animación y aún no admite arrastre. No se verificaron las demás esferas ni el M11.
+
+Se aisló la prueba de preferencias que fallaba al repetir la suite. Compilación optimizada y 189 pruebas aprobadas, 0 fallidas, 144 omitidas. El script comprueba el toque y la preferencia guardada. Sigue fallando Browser por la ausencia de com.google.android.collect.Maps.
+
 ## Prioridades abiertas
 
 1. Reproducir el coste de Market 2 por método y revisar la semántica de interrupción, espera y reanudación. El intérprete aún puede bloquear la interfaz.
-2. Implementar la selección de Gallery y el proveedor de AlarmClock, resolver el arranque de Browser y comprobar guardado, restauración y finalización de actividades con dos aplicaciones.
+2. Implementar el arrastre de Gallery y el proveedor de AlarmClock, resolver el arranque de Browser y comprobar guardado, restauración y finalización de actividades con dos aplicaciones.
 3. Diseñar registro persistente y atómico de paquetes, providers, permisos efectivos y separación de datos antes de certificar instalación o desinstalación.
 4. Validar recursos por configuración, salida PCM, JNI por ABI y pruebas físicas. No hay medición de mejora de FPS ni de consumo sostenido de memoria.
