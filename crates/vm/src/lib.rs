@@ -3754,6 +3754,11 @@ impl Vm {
             MethodKind::Native(NativeFn::ClassGetResourceAsStream) => {
                 self.native_get_resource_as_stream(args, pc)
             }
+            // InputStream.read(byte[]) delegates to the virtual bulk read.
+            MethodKind::Native(NativeFn::InputStreamRead) if sig == "([B)I" => {
+                let len = self.array_len_checked(args[1], pc)? as u32;
+                self.call_instance(args[0], "read", "([BII)I", &[args[0], args[1], 0, len])
+            }
             MethodKind::Native(NativeFn::InputStreamRead) => self.native_input_read(args, pc),
             MethodKind::Native(NativeFn::AtomicIntegerFn) => self.native_atomic_int_fn(args, sig, &method.name, pc),
             MethodKind::Native(NativeFn::AtomicLongFn) => self.native_atomic_long_fn(args, sig, &method.name, pc),
