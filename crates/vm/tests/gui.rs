@@ -344,6 +344,26 @@ fn view_animator_shows_only_displayed_child() {
 }
 
 #[test]
+fn custom_pager_view_animator_keeps_manually_placed_pages() {
+    // ES RealViewSwitcher: ViewAnimator subclass whose
+    // onLayout places pages side by side with View.layout()
+    // and leaves them VISIBLE; displayed_child stays 0 while
+    // the home page is child 1 on screen.
+    let mut anim = node("Lcom/estrongs/android/pop/view/ar;");
+    anim.view_animator = true;
+    anim.displayed_child = 0;
+    for (text, x) in [("vacia", 320), ("home", 0)] {
+        let mut t = node("Landroid/widget/TextView;");
+        t.text = text.into();
+        t.manual_bounds = true;
+        t.bounds = (x, 0, 320, 200);
+        anim.children.push(t);
+    }
+    layout(&mut anim, 0, 0, 320, 200);
+    assert_eq!(anim.children[1].bounds.2, 320, "la pagina manual no se colapsa");
+}
+
+#[test]
 fn froyo_status_icons_follow_declared_state() {
     use android2_vm::gui::{render_system_with_state, StatusBarState};
     let mut root = search_screen();
@@ -1312,4 +1332,118 @@ fn nav_bar_white_black_buttons_content_above_and_clicks() {
     let what = vm.click_at(360, 1512).unwrap().unwrap();
     assert!(what.contains("home"), "{what}");
     set_density(1.0);
+}
+
+#[test]
+fn expandable_subclass_rows_keep_item_click() {
+    // ES NaviListView extends ExpandableListView: the VM marks it
+    // adapter_view from the superclass chain, so its rows must
+    // route onItemClick like a plain ListView row.
+    use android2_vm::gui::hit_test_full;
+    let mut list = node("Lcom/estrongs/android/ui/view/NaviListView;");
+    list.handle = 40;
+    list.adapter_view = true;
+    list.expandable_list = true;
+    list.layout_width = MATCH_PARENT;
+    list.layout_height = MATCH_PARENT;
+    list.on_item_click_listener = 88;
+    let mut row = node("Landroid/widget/TextView;");
+    row.handle = 41;
+    row.item_position = 0;
+    row.group_position = 0;
+    row.text = "Local".into();
+    row.layout_width = MATCH_PARENT;
+    row.layout_height = WRAP_CONTENT;
+    row.padding = [8, 12, 8, 12];
+    list.children.push(row);
+    layout(&mut list, 0, 25, 320, 455);
+    let (x, y, w, h) = list.children[0].bounds;
+    let hit = hit_test_full(&list, x + w / 2, y + h / 2).expect("fila");
+    assert_eq!(hit.list, 40);
+    assert_eq!(hit.item_position, 0);
+    assert_eq!(hit.group_position, 0);
+    assert_eq!(hit.on_item_click_listener, 88);
+}
+
+#[test]
+fn closed_drawer_rows_do_not_intercept_clicks() {
+    use android2_vm::gui::hit_test_full;
+    let mut root = node("Lcom/estrongs/android/pop/esclasses/ESDrawerLayout;");
+    root.handle = 50;
+    root.layout_width = MATCH_PARENT;
+    root.layout_height = MATCH_PARENT;
+    // Content first, drawer second (drawn on top when open).
+    let mut content = node("Landroid/widget/LinearLayout;");
+    content.handle = 51;
+    content.layout_width = MATCH_PARENT;
+    content.layout_height = MATCH_PARENT;
+    let mut category = node("Landroid/widget/LinearLayout;");
+    category.handle = 52;
+    category.clickable = true;
+    category.on_click_listener = 60;
+    category.layout_width = 160;
+    category.layout_height = 160;
+    content.children.push(category);
+    let mut drawer = node("Lcom/estrongs/android/pop/esclasses/ESDrawerFrameLayout;");
+    drawer.handle = 53;
+    drawer.layout_gravity = 0x800003u32 as i32; // start
+    drawer.layout_width = MATCH_PARENT;
+    drawer.layout_height = MATCH_PARENT;
+    let mut list = node("Lcom/estrongs/android/ui/view/NaviListView;");
+    list.handle = 54;
+    list.adapter_view = true;
+    list.expandable_list = true;
+    list.layout_width = MATCH_PARENT;
+    list.layout_height = MATCH_PARENT;
+    let mut row = node("Landroid/widget/TextView;");
+    row.handle = 55;
+    row.item_position = 0;
+    row.group_position = 0;
+    row.text = "Local".into();
+    row.layout_width = MATCH_PARENT;
+    row.layout_height = WRAP_CONTENT;
+    row.padding = [8, 12, 8, 12];
+    list.children.push(row);
+    drawer.children.push(list);
+    root.children = vec![content, drawer];
+    layout(&mut root, 0, 0, 720, 1200);
+    let hit = hit_test_full(&root, 80, 80).expect("categoria");
+    assert_eq!(hit.view, 52);
+    assert_eq!(hit.on_click_listener, 60);
+}
+
+#[test]
+fn workspace_scroll_shows_current_screen_widget_and_icons() {
+    // Launcher2 pager coordinates: screen i at x=i*width and
+    // scrollTo(current*width) brings it on canvas. Applying a
+    // centring offset in layout as well pushed the whole current
+    // screen (favourites + clock widget) off-canvas.
+    let mut workspace = node("Lcom/android/launcher2/Workspace;");
+    workspace.layout_width = MATCH_PARENT;
+    workspace.layout_height = MATCH_PARENT;
+    workspace.scroll_x = 2 * 720;
+    for screen in 0..5 {
+        let mut cell = node("Lcom/android/launcher2/CellLayout;");
+        cell.layout_width = MATCH_PARENT;
+        cell.layout_height = MATCH_PARENT;
+        if screen == 2 {
+            let mut clock = node("Landroid/widget/AnalogClock;");
+            clock.cell_x = 0;
+            clock.cell_y = 0;
+            clock.cell_span_x = 2;
+            clock.cell_span_y = 2;
+            cell.children.push(clock);
+            let mut icon = node("Lcom/android/launcher2/BubbleTextView;");
+            icon.text = "Music".into();
+            icon.text_color = Some(0xffff_ffff);
+            icon.cell_x = 0;
+            icon.cell_y = 2;
+            cell.children.push(icon);
+        }
+        workspace.children.push(cell);
+    }
+    let fb = render(&mut workspace, 720, 1560, "", None);
+    // AnalogClock face (white) visible in the top-left cells.
+    let white = fb.pixels.iter().filter(|p| **p == 0xffff_ffff).count();
+    assert!(white > 1000, "clock face white pixels {white}");
 }

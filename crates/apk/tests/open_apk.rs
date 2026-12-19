@@ -2,6 +2,7 @@
 //! binary AXML manifest, resources.arsc, minimal DEX v035) and opens it.
 //! No binary fixtures in the repo (PORTING.md rule).
 
+use android2_apk::res::{identifier_in, resource_name_in};
 use android2_apk::{zip_entries, zip_extract, Apk};
 
 fn u16b(v: &mut Vec<u8>, x: u16) {
@@ -212,7 +213,16 @@ fn resources_arsc() -> Vec<u8> {
     u32b(&mut ty, 0); // global string 0 = "Hola"
     pkg_body.extend(ty);
 
+    // Type/key string pools after the type chunks, as aapt writes
+    // them: type id 4 = "string", entry 0 key = "app_name".
     let pkg_header = 284usize;
+    let type_strings = string_pool(&["attr", "drawable", "layout", "string"]);
+    let key_strings = string_pool(&["app_name"]);
+    let type_strings_off = pkg_header + pkg_body.len();
+    let key_strings_off = type_strings_off + type_strings.len();
+    pkg_body.extend(type_strings);
+    pkg_body.extend(key_strings);
+
     let mut pkg = Vec::new();
     u16b(&mut pkg, 0x0200);
     u16b(&mut pkg, pkg_header as u16);
@@ -222,9 +232,9 @@ fn resources_arsc() -> Vec<u8> {
     for i in 0..128 {
         u16b(&mut pkg, *name.get(i).unwrap_or(&0));
     }
-    u32b(&mut pkg, 0); // typeStrings offset (unused by our parser)
+    u32b(&mut pkg, type_strings_off as u32);
     u32b(&mut pkg, 0);
-    u32b(&mut pkg, 0); // keyStrings offset
+    u32b(&mut pkg, key_strings_off as u32);
     u32b(&mut pkg, 0);
     pkg.extend(pkg_body);
 
@@ -372,6 +382,28 @@ fn opens_synthetic_android2_apk() {
     assert_eq!(res.packages[0].name, "es.raul.hola");
     assert_eq!(res.packages[0].id, 0x7f);
     assert_eq!(apk.resolve_string(0x7f04_0000).as_deref(), Some("Hola"));
+}
+
+#[test]
+fn resource_name_round_trips_through_identifier() {
+    // Theme/skin resolvers (ES File Explorer) do
+    // id -> getResourceEntryName -> getIdentifier(name, type, pkg).
+    // An empty entry name resolves to id 0 there.
+    let arsc = resources_arsc();
+    assert_eq!(
+        resource_name_in(&arsc, 0x7f04_0000),
+        Some((
+            "es.raul.hola".to_string(),
+            "string".to_string(),
+            "app_name".to_string()
+        ))
+    );
+    assert_eq!(
+        identifier_in(&arsc, "app_name", "string", "es.raul.hola"),
+        Some(0x7f04_0000)
+    );
+    assert_eq!(resource_name_in(&arsc, 0x7f04_0001), None);
+    assert_eq!(resource_name_in(&arsc, 0), None);
 }
 
 #[test]

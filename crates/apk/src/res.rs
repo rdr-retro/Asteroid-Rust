@@ -763,6 +763,101 @@ fn identifier_in_package(
     None
 }
 
+/// Inverse of `identifier_in`: Resources.getResourceName /
+/// getResourceEntryName / getResourceTypeName /
+/// getResourcePackageName for an id 0xPPTTEEEE. Returns
+/// (package, type, entry) from the arsc type/key string pools,
+/// or None when the id is not in the table. Skin/theme code in
+/// real apps (ES File Explorer's theme resolver) round-trips
+/// id -> entry name -> getIdentifier(name, type, themePackage);
+/// an empty entry name there resolves to id 0 (empty drawable /
+/// black color), so this must return the real key string.
+pub fn resource_name_in(data: &[u8], res_id: u32) -> Option<(String, String, String)> {
+    let pkg_id = res_id >> 24;
+    let type_id = (res_id >> 16) & 0xff;
+    let entry_idx = (res_id & 0xffff) as usize;
+    if pkg_id == 0 || type_id == 0 {
+        return None;
+    }
+    let header_size = u16le(data, 2, "arsc").ok()? as usize;
+    let total = (u32le(data, 4, "arsc").ok()? as usize).min(data.len());
+    let mut pos = header_size;
+    while pos + 8 <= total {
+        let ctype = u16le(data, pos, "arsc chunk").ok()?;
+        let csize = u32le(data, pos + 4, "arsc chunk").ok()? as usize;
+        if csize < 8 || pos + csize > data.len() {
+            return None;
+        }
+        if ctype == RES_TABLE_PACKAGE_TYPE
+            && u32le(data, pos + 8, "package id").ok()? == pkg_id
+        {
+            if let Some(name) =
+                resource_name_in_package(data, pos, csize, type_id, entry_idx)
+            {
+                return Some(name);
+            }
+        }
+        pos += csize;
+    }
+    None
+}
+
+fn resource_name_in_package(
+    data: &[u8],
+    off: usize,
+    size: usize,
+    type_id: u32,
+    entry_idx: usize,
+) -> Option<(String, String, String)> {
+    let mut name_units = Vec::new();
+    for i in 0..128 {
+        let u = u16le(data, off + 12 + i * 2, "package name").ok()?;
+        if u == 0 {
+            break;
+        }
+        name_units.push(u);
+    }
+    let pkg_name = String::from_utf16_lossy(&name_units);
+    let type_strings_off = u32le(data, off + 268, "typeStrings").ok()? as usize;
+    let key_strings_off = u32le(data, off + 276, "keyStrings").ok()? as usize;
+    if type_strings_off == 0 || key_strings_off == 0 {
+        return None;
+    }
+    let type_strings = StringPool::parse(data, off + type_strings_off).ok()?.0.strings;
+    let key_strings = StringPool::parse(data, off + key_strings_off).ok()?.0.strings;
+    let type_name = type_strings.get((type_id - 1) as usize)?.clone();
+    let header_size = u16le(data, off + 2, "package").ok()? as usize;
+    let mut pos = off + header_size;
+    let end = off + size;
+    while pos + 8 <= end {
+        let ctype = u16le(data, pos, "package chunk").ok()?;
+        let csize = u32le(data, pos + 4, "package chunk").ok()? as usize;
+        if csize < 8 || pos + csize > data.len() {
+            return None;
+        }
+        if ctype == RES_TABLE_TYPE_TYPE && *data.get(pos + 8)? as u32 == type_id {
+            let theader = u16le(data, pos + 2, "type").ok()? as usize;
+            let entry_count = u32le(data, pos + 12, "type").ok()? as usize;
+            let entries_start = u32le(data, pos + 16, "type").ok()? as usize;
+            if entry_idx < entry_count {
+                // An entry may be absent in this configuration
+                // (NO_INDEX); a later config chunk can carry it.
+                if let Ok(rel) = u32le(data, pos + theader + entry_idx * 4, "entry offset") {
+                    if rel != NO_INDEX {
+                        let eoff = pos + entries_start + rel as usize;
+                        let key_idx = u32le(data, eoff + 4, "entry key").ok()? as usize;
+                        if let Some(entry) = key_strings.get(key_idx) {
+                            return Some((pkg_name, type_name, entry.clone()));
+                        }
+                    }
+                }
+            }
+        }
+        pos += csize;
+    }
+    None
+}
+
 /// Res_value complex dimension: mantissa with radix bits 4-5.
 pub fn complex_to_float(data: u32) -> f32 {
     let mantissa = (data & 0xffff_ff00) as i32;

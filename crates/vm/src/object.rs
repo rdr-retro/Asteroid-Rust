@@ -717,6 +717,7 @@ pub enum NativeFn {
     CountDownLatchFn,
     BlockingQueueInit,
     BlockingQueueFn,
+    ExecutorFn,
     TimeUnitFn,
     LocalDateFn,
     LocalTimeFn,

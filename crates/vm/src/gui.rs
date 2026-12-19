@@ -622,6 +622,13 @@ pub struct ViewNode {
     /// True when the class extends ViewAnimator (set by the VM):
     /// only the displayed child is laid out/drawn/hit.
     pub view_animator: bool,
+    /// True when the class extends ListView/GridView/
+    /// ExpandableListView (set by the VM from the superclass
+    /// chain): subclasses such as ES NaviListView keep adapter
+    /// rows and onItemClick routing.
+    pub adapter_view: bool,
+    /// True when the class extends ExpandableListView.
+    pub expandable_list: bool,
     pub displayed_child: i32,
     /// EditText selection (char indexes, -1 = none yet).
     pub selection_start: i32,
@@ -640,10 +647,20 @@ pub struct ViewNode {
     /// True when the view class extends RelativeLayout (custom
     /// subclasses included, set by the VM at handle assignment).
     pub relative_layout: bool,
+    /// True when the view class extends LinearLayout (ES bottom
+    /// toolbar is a custom subclass; without this its weighted
+    /// children stacked full-width on top of each other).
+    pub linear_layout: bool,
     /// Computed bounds (x, y, w, h) after layout.
     pub bounds: (i32, i32, i32, i32),
     /// Vertical scroll offset px (ListView/GridView/ScrollView).
     pub scroll_offset: i32,
+    /// View.scrollTo offset: children are drawn/hit shifted
+    /// by (-scroll_x, -scroll_y), as in Android (ES pager
+    /// pages sit at x=width,2*width and scroll brings the
+    /// current one on screen).
+    pub scroll_x: i32,
+    pub scroll_y: i32,
     /// Total content height px after layout (for scroll clamping).
     pub content_height: i32,
     /// CellLayout cell coordinates (-1 = unset).
@@ -744,8 +761,11 @@ impl ViewNode {
             relative_rules: Vec::new(),
             tag: String::new(),
             relative_layout: false,
+            linear_layout: false,
             bounds: (0, 0, 0, 0),
             scroll_offset: 0,
+            scroll_x: 0,
+            scroll_y: 0,
             content_height: 0,
             cell_x: -1,
             cell_y: -1,
@@ -775,6 +795,8 @@ impl ViewNode {
             dirty_rect: None,
             surface_image: None,
             custom_on_draw: false,
+            adapter_view: false,
+            expandable_list: false,
         }
     }
 
@@ -921,6 +943,20 @@ pub trait ResourceProvider: Send {
     }
     /// Resources.getIdentifier against the APK resource table.
     fn identifier(&self, _name: &str, _def_type: &str, _def_package: &str) -> Option<u32> {
+        None
+    }
+    /// Inverse lookup: (package, type, entry) for a resource id,
+    /// for Resources.getResourceName and friends. Theme/skin code
+    /// round-trips id -> entry name -> getIdentifier in another
+    /// package, so an empty name breaks it (id 0, empty drawable).
+    fn resource_name(&self, _res_id: u32) -> Option<(String, String, String)> {
+        None
+    }
+    /// Theme window background color (android:windowBackground),
+    /// applied by the VM only to the activity content root.
+    /// Painting it on every inflated layout root covers the app's
+    /// own background (ES light skin under AppCompat dark grey).
+    fn window_background_color(&self) -> Option<u32> {
         None
     }
     /// XmlPullParser events for a binary XML resource (layout/xml/anim).
@@ -3248,11 +3284,15 @@ fn is_container(node: &ViewNode) -> bool {
 }
 
 /// Intrinsic (wrap-content) size of a node given available space.
-fn measure(node: &ViewNode, avail_w: i32, avail_h: i32) -> (i32, i32) {
+pub(crate) fn measure(node: &ViewNode, avail_w: i32, avail_h: i32) -> (i32, i32) {
     let pad_w = node.padding[0] + node.padding[2];
     let pad_h = node.padding[1] + node.padding[3];
     let inner_w = (avail_w - pad_w).max(0);
-    let name = node.simple_name();
+    let name = if node.linear_layout && node.simple_name() != "TableRow" {
+        "LinearLayout"
+    } else {
+        node.simple_name()
+    };
     let (mut w, mut h) = match name {
         "TextView" | "Button" | "CheckBox" | "RadioButton" | "ToggleButton" | "BubbleTextView" => {
             let text = if node.text.is_empty() { &node.hint } else { &node.text };
@@ -3264,7 +3304,22 @@ fn measure(node: &ViewNode, avail_w: i32, avail_h: i32) -> (i32, i32) {
                 .unwrap_or(0);
             let th = lines.len() as i32 * line_height(sp(node.text_size_sp));
             let min_h = if name == "TextView" { 0 } else { dp(40.0) };
-            (tw + pad_w, (th + pad_h).max(min_h))
+            // Compound drawables are part of the intrinsic size
+            // (ES bottom toolbar: icon-only buttons, empty text,
+            // measured 0 wide and invisible without this).
+            let cd = &node.compound_drawables;
+            let side_w = [0usize, 2].iter()
+                .filter_map(|&i| cd[i].as_ref().map(|img| img.width as i32 + node.compound_padding))
+                .sum::<i32>();
+            let top_bottom_h = [1usize, 3].iter()
+                .filter_map(|&i| cd[i].as_ref().map(|img| img.height as i32 + node.compound_padding))
+                .sum::<i32>();
+            let top_bottom_w = [1usize, 3].iter()
+                .filter_map(|&i| cd[i].as_ref().map(|img| img.width as i32))
+                .max().unwrap_or(0);
+            let text_h = if node.text.is_empty() && node.hint.is_empty() { 0 } else { th };
+            ((tw + side_w).max(top_bottom_w) + pad_w,
+             (text_h + top_bottom_h + pad_h).max(min_h))
         }
         "AnalogClock" => (dp(72.0), dp(72.0)),
         "EditText" | "AutoCompleteTextView" => {
@@ -3287,10 +3342,9 @@ fn measure(node: &ViewNode, avail_w: i32, avail_h: i32) -> (i32, i32) {
                 let mut tw = pad_w;
                 let mut th = 0;
                 for child in node.children.iter().filter(|c| c.visibility != 8) {
-                    let (cw, mut ch) = child_size(child, inner_w, avail_h - pad_h);
-                    if child.layout_height == MATCH_PARENT {
-                        ch = measure(child, inner_w, avail_h - pad_h).1;
-                    }
+                    let (mw, mh) = measure(child, inner_w, avail_h - pad_h);
+                    let cw = if child.layout_width >= 0 { child.layout_width } else { mw };
+                    let ch = if child.layout_height >= 0 { child.layout_height } else { mh };
                     tw += cw + child.margin[0] + child.margin[2];
                     th = th.max(ch + child.margin[1] + child.margin[3]);
                 }
@@ -3299,19 +3353,43 @@ fn measure(node: &ViewNode, avail_w: i32, avail_h: i32) -> (i32, i32) {
                 let mut tw = 0;
                 let mut th = pad_h;
                 for child in node.children.iter().filter(|c| c.visibility != 8) {
-                    let (cw, ch) = child_size(child, inner_w, avail_h - pad_h);
+                    let (mw, mh) = measure(child, inner_w, avail_h - pad_h);
+                    let cw = if child.layout_width >= 0 { child.layout_width } else { mw };
+                    let ch = if child.layout_height >= 0 { child.layout_height } else { mh };
                     tw = tw.max(cw + child.margin[0] + child.margin[2]);
                     th += ch + child.margin[1] + child.margin[3];
                 }
                 (tw + pad_w, th)
             } else {
-                // Frame/Relative/Scroll: stack, size = largest child.
+                // Frame/Relative/Scroll: stack, size = largest
+                // child, plus layout_below/above anchor offsets
+                // (ES grid row: label below the folder icon).
+                let sizes: Vec<(i32, i32)> = node.children.iter().map(|child| {
+                    if child.visibility == 8 {
+                        (0, 0)
+                    } else {
+                        let (mw, mh) = measure(child, inner_w, avail_h - pad_h);
+                        (
+                            if child.layout_width >= 0 { child.layout_width } else { mw },
+                            if child.layout_height >= 0 { child.layout_height } else { mh },
+                        )
+                    }
+                }).collect();
                 let mut tw = 0;
                 let mut th = 0;
-                for child in node.children.iter().filter(|c| c.visibility != 8) {
-                    let (cw, ch) = child_size(child, inner_w, avail_h - pad_h);
+                for (i, child) in node.children.iter().enumerate() {
+                    if child.visibility == 8 { continue; }
+                    let (cw, ch) = sizes[i];
+                    let mut top = child.margin[1];
+                    for (rule, anchor) in &child.relative_rules {
+                        if rule == "layout_below" {
+                            if let Some(j) = node.children.iter().position(|c| c.id == *anchor && c.id != -1) {
+                                top = top.max(sizes[j].1 + node.children[j].margin[1] + node.children[j].margin[3] + child.margin[1]);
+                            }
+                        }
+                    }
                     tw = tw.max(cw + child.margin[0] + child.margin[2]);
-                    th = th.max(ch + child.margin[1] + child.margin[3]);
+                    th = th.max(top + ch + child.margin[3]);
                 }
                 (tw + pad_w, th + pad_h)
             }
@@ -3375,8 +3453,34 @@ pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
         for child in &mut node.children {
             if !child.manual_bounds {
                 let cb = child.bounds;
-                if cb.2 > 0 && cb.3 > 0 {
-                    layout(child, cb.0, cb.1, cb.2, cb.3);
+                if cb.2 <= 0 || cb.3 <= 0 {
+                    // Never laid out (e.g. ES file-list page added
+                    // to the pager after its parent was placed):
+                    // size it inside the manual parent like a
+                    // normal container would.
+                    if child.visibility == 8 {
+                        child.bounds = (bounds.0, bounds.1, 0, 0);
+                    } else {
+                        let (cw, ch) = child_size(child, bounds.2, bounds.3);
+                        layout(child, bounds.0 + child.margin[0], bounds.1 + child.margin[1], cw, ch);
+                    }
+                } else if cb.2 > 0 && cb.3 > 0 {
+                    // A non-manual child whose bounds were laid
+                    // out in a previous position of this manual
+                    // parent (ES pager page moved to x=2*width)
+                    // must follow the parent, or its content
+                    // stays at the old absolute spot and is
+                    // clipped by the page.
+                    let inside = cb.0 >= bounds.0 && cb.1 >= bounds.1
+                        && cb.0 < bounds.0 + bounds.2.max(1)
+                        && cb.1 < bounds.1 + bounds.3.max(1);
+                    if inside {
+                        layout(child, cb.0, cb.1, cb.2, cb.3);
+                    } else {
+                        let cw = if child.layout_width == MATCH_PARENT { bounds.2 } else { cb.2 };
+                        let ch = if child.layout_height == MATCH_PARENT { bounds.3 } else { cb.3 };
+                        layout(child, bounds.0, bounds.1, cw, ch);
+                    }
                 }
             } else {
                 let cb = child.bounds;
@@ -3395,7 +3499,9 @@ pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
     let iw = (w - node.padding[0] - node.padding[2]).max(0);
     let ih = (h - node.padding[1] - node.padding[3]).max(0);
     let raw_name = node.simple_name().to_string();
-    let name = if raw_name == "TabWidget" {
+    let name = if node.linear_layout && raw_name != "TableRow" && raw_name != "TabWidget" {
+        "LinearLayout".to_string()
+    } else if raw_name == "TabWidget" {
         "LinearLayout".to_string()
     } else {
         raw_name
@@ -3414,14 +3520,15 @@ pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
             }
         }
     } else if name == "Workspace" {
-        // Home screens side by side; the middle screen is current
-        // by default (Launcher2 default), others off-screen.
-        let count = node.children.len() as i32;
-        let current = if count > 0 { count / 2 } else { 0 };
+        // Home screens side by side in pager coordinates
+        // (screen i at x=i*width); Launcher2 scrollTo()s to the
+        // current screen and draw/hit-test shift by -scroll_x,
+        // like Android. Centring here as well would apply the
+        // offset twice and push the current screen off-canvas.
         for (i, child) in node.children.iter_mut().enumerate() {
             if child.visibility == 8 { child.bounds = (ix, iy, 0, 0); continue; }
             child.manual_bounds = false;
-            layout(child, ix + (i as i32 - current) * iw, iy, iw, ih);
+            layout(child, ix + i as i32 * iw, iy, iw, ih);
         }
     } else if name == "CellLayout" {
         // 4x4 home-screen grid (Android 2 phone default).
@@ -3460,6 +3567,23 @@ pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
             cy += ch + child.margin[1] + child.margin[3] + dp(1.0).max(1); // divider
         }
         node.content_height = cy - (iy - node.scroll_offset);
+    } else if name == "RecyclerView" {
+        // LayoutManager placed rows via View.layout() in
+        // onLayout (ES file grid): honour those manual bounds
+        // instead of stacking every row full-size.
+        for child in &mut node.children {
+            if child.visibility == 8 {
+                child.bounds = (ix, iy, 0, 0);
+                continue;
+            }
+            let cb = child.bounds;
+            if child.manual_bounds && cb.2 > 0 && cb.3 > 0 {
+                layout(child, cb.0, cb.1, cb.2, cb.3);
+            } else {
+                let (cw, ch) = child_size(child, iw, ih);
+                layout(child, ix + child.margin[0], iy + child.margin[1], cw, ch.max(1));
+            }
+        }
     } else if name.contains("GridView") {
         let cols = if node.num_columns > 0 { node.num_columns } else { 2 };
         let cell_w = (iw / cols).max(1);
@@ -3930,7 +4054,15 @@ pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
         // Frame/Scroll/List: stack at top-left with gravity.
         let scroll_off = node.scroll_offset;
         let mut content_h = 0;
-        let animator = node.view_animator;
+        // A custom pager subclassing ViewAnimator (ES
+        // RealViewSwitcher) places pages itself via
+        // View.layout() and keeps them VISIBLE side by side;
+        // restricting to displayed_child would hide the page
+        // its onLayout put on screen. Only apply the stock
+        // ViewAnimator rule when no visible child carries
+        // manual bounds.
+        let animator = node.view_animator
+            && !node.children.iter().any(|c| c.manual_bounds && c.visibility == 0);
         let displayed = node.displayed_child;
         for (idx, child) in node.children.iter_mut().enumerate() {
             if child.visibility == 8 || (animator && idx as i32 != displayed) {
@@ -4002,20 +4134,24 @@ fn border(fb: &mut Framebuffer, x: i32, y: i32, w: i32, h: i32, color: u32) {
 /// like Android's view animation. Identity transform draws
 /// directly, so unanimated trees are unchanged.
 fn draw_node(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i32)) {
+    draw_node_off(fb, node, clip, (0, 0));
+}
+
+fn draw_node_off(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i32), off: (i32, i32)) {
     let animated = node.anim_alpha < 0.999
         || node.anim_dx.abs() > 0.01 || node.anim_dy.abs() > 0.01
         || (node.anim_sx - 1.0).abs() > 0.001 || (node.anim_sy - 1.0).abs() > 0.001
         || node.anim_rotate_deg.abs() > 0.01;
     if !animated || node.visibility != 0 {
-        draw_node_inner(fb, node, clip);
+        draw_node_inner(fb, node, clip, off);
         return;
     }
     if node.anim_alpha <= 0.001 {
         return;
     }
     let mut layer = Framebuffer::new(fb.width, fb.height, 0);
-    draw_node_inner(&mut layer, node, clip);
-    let (x, y, w, h) = node.bounds;
+    draw_node_inner(&mut layer, node, clip, off);
+    let (x, y, w, h) = (node.bounds.0 + off.0, node.bounds.1 + off.1, node.bounds.2, node.bounds.3);
     let pivot = (x as f32 + node.anim_pivot_x, y as f32 + node.anim_pivot_y);
     // Forward: p' = pivot + T + R * S * (p - pivot). Invert per
     // destination pixel in the transformed bounds.
@@ -4047,12 +4183,21 @@ fn draw_node(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i32)) 
     }
 }
 
-fn draw_node_inner(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i32)) {
+fn draw_node_inner(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i32), off: (i32, i32)) {
     if node.visibility != 0 {
         return;
     }
-    let (x, y, w, h) = node.bounds;
+    let (x, y, w, h) = (node.bounds.0 + off.0, node.bounds.1 + off.1, node.bounds.2, node.bounds.3);
     if w <= 0 || h <= 0 {
+        // A container whose own bounds collapsed (custom pager
+        // page laid out 0x0) can still hold laid-out children;
+        // Android would clip them, but here the bounds are the
+        // port's layout gap, not the app's intent: draw the
+        // children with the parent clip instead of hiding a
+        // whole screen (ES home).
+        for child in &node.children {
+            draw_node_off(fb, child, clip, (off.0 - node.scroll_x, off.1 - node.scroll_y));
+        }
         return;
     }
     let name = node.simple_name();
@@ -4200,8 +4345,12 @@ fn draw_node_inner(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, 
             };
             let minute = (secs / 60) % 60;
             let hour = (secs / 3600) % 12;
-            hand(fb, minute as f32 * std::f32::consts::TAU / 60.0, r - 4, 0xff22_2222);
-            hand(fb, (hour as f32 + minute as f32 / 60.0) * std::f32::consts::TAU / 12.0, r * 2 / 3, 0xff22_2222);
+            // Real dial drawable is the dark Froyo face: light
+            // hands, like the original hand drawables. Our own
+            // painted face is white: dark hands.
+            let hand_color = if node.src_image.is_some() { 0xffff_ffff } else { 0xff22_2222 };
+            hand(fb, minute as f32 * std::f32::consts::TAU / 60.0, r - 4, hand_color);
+            hand(fb, (hour as f32 + minute as f32 / 60.0) * std::f32::consts::TAU / 12.0, r * 2 / 3, hand_color);
         }
         "EditText" | "AutoCompleteTextView" => {
             if node.background.is_none() {
@@ -4285,8 +4434,10 @@ fn draw_node_inner(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, 
         }
         _ => {}
     }
+    let animator_restricts = node.view_animator
+        && !node.children.iter().any(|c| c.manual_bounds && c.visibility == 0);
     for (idx, child) in node.children.iter().enumerate() {
-        if node.view_animator && idx as i32 != node.displayed_child {
+        if animator_restricts && idx as i32 != node.displayed_child {
             continue;
         }
         // DrawerLayout closed drawers are off-canvas: children with
@@ -4298,7 +4449,7 @@ fn draw_node_inner(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, 
                 continue;
             }
         }
-        draw_node(fb, child, inner_clip);
+        draw_node_off(fb, child, inner_clip, (off.0 - node.scroll_x, off.1 - node.scroll_y));
     }
     if name.contains("ListView") && !name.contains("GridView") {
         let dh = node.divider_height.max(0);
@@ -5045,24 +5196,47 @@ pub struct Hit {
 }
 
 pub fn hit_test_full(node: &ViewNode, x: i32, y: i32) -> Option<Hit> {
-    fn walk(node: &ViewNode, x: i32, y: i32, list: u32, item: i32, item_listener: u32, row_view: u32, grp: i32, ch: i32, path: &mut Vec<u32>) -> Option<Hit> {
+    fn walk(node: &ViewNode, x: i32, y: i32, list: u32, item: i32, item_listener: u32, row_view: u32, row_listener: u32, grp: i32, ch: i32, path: &mut Vec<u32>, off: (i32, i32)) -> Option<Hit> {
         if node.visibility != 0 {
             return None;
         }
-        let (bx, by, bw, bh) = node.bounds;
+        let (bx, by, bw, bh) = (node.bounds.0 + off.0, node.bounds.1 + off.1, node.bounds.2, node.bounds.3);
         if x < bx || y < by || x >= bx + bw || y >= by + bh {
             return None;
         }
-        let (list, item, item_listener, row_view, grp, ch) = if node.item_position >= 0 {
-            (list, node.item_position, item_listener, node.handle, node.group_position, node.child_position)
-        } else if matches!(node.simple_name(), "ListView" | "GridView" | "ExpandableListView") {
-            (node.handle, item, node.on_item_click_listener, row_view, grp, ch)
+        // Row root's own OnClickListener (ES drawer child rows
+        // set it in getChildView) must survive hitting a child
+        // TextView inside the row.
+        let (list, item, item_listener, row_view, row_listener, grp, ch) = if node.item_position >= 0 {
+            // Child rows only: group rows go through
+            // ExpandableListView group-click expand/collapse,
+            // not the row root listener.
+            (list, node.item_position, item_listener, node.handle, if node.child_position >= 0 { node.on_click_listener } else { 0 }, node.group_position, node.child_position)
+        } else if node.adapter_view || matches!(node.simple_name(), "ListView" | "GridView" | "ExpandableListView") {
+            (node.handle, item, node.on_item_click_listener, row_view, row_listener, grp, ch)
         } else {
-            (list, item, item_listener, row_view, grp, ch)
+            (list, item, item_listener, row_view, row_listener, grp, ch)
         };
         path.push(node.handle);
         for child in node.children.iter().rev() {
-            if let Some(hit) = walk(child, x, y, list, item, item_listener, row_view, grp, ch, path) {
+            // Closed DrawerLayout drawers are off-canvas (draw
+            // skips them the same way): their rows must not
+            // intercept clicks meant for the content (ES
+            // NaviListView rows covered the home screen).
+            if node.simple_name().contains("DrawerLayout") {
+                let g = child.layout_gravity;
+                // Only closed (off-canvas) drawers are skipped;
+                // an open drawer is on top and must receive
+                // clicks (ES Local row).
+                let child_bx = child.bounds.0 + off.0 - node.scroll_x;
+                let on_canvas = child_bx + child.bounds.2 > bx && child_bx < bx + bw;
+                if !on_canvas
+                    && (g == 3 || g == 5 || g == 0x800003u32 as i32 || g == 0x800005u32 as i32)
+                {
+                    continue;
+                }
+            }
+            if let Some(hit) = walk(child, x, y, list, item, item_listener, row_view, row_listener, grp, ch, path, (off.0 - node.scroll_x, off.1 - node.scroll_y)) {
                 return Some(hit);
             }
         }
@@ -5086,7 +5260,11 @@ pub fn hit_test_full(node: &ViewNode, x: i32, y: i32) -> Option<Hit> {
                 } else {
                     node.handle
                 },
-                on_click_listener: node.on_click_listener,
+                on_click_listener: if node.on_click_listener != 0 {
+                    node.on_click_listener
+                } else {
+                    row_listener
+                },
                 on_touch_listener: node.on_touch_listener,
                 list,
                 item_position: item,
@@ -5098,22 +5276,26 @@ pub fn hit_test_full(node: &ViewNode, x: i32, y: i32) -> Option<Hit> {
         }
         None
     }
-    walk(node, x, y, 0, -1, 0, 0, -1, -1, &mut Vec::new())
+    walk(node, x, y, 0, -1, 0, 0, 0, -1, -1, &mut Vec::new(), (0, 0))
 }
 
 /// Deepest visible node at (x, y) that can receive a click (has a
 /// listener, is clickable, or is a button/edit/list row class).
 /// Returns (node handle, listener handle).
 pub fn hit_test(node: &ViewNode, x: i32, y: i32) -> Option<(u32, u32)> {
+    hit_test_off(node, x, y, (0, 0))
+}
+
+fn hit_test_off(node: &ViewNode, x: i32, y: i32, off: (i32, i32)) -> Option<(u32, u32)> {
     if node.visibility != 0 {
         return None;
     }
-    let (bx, by, bw, bh) = node.bounds;
+    let (bx, by, bw, bh) = (node.bounds.0 + off.0, node.bounds.1 + off.1, node.bounds.2, node.bounds.3);
     if x < bx || y < by || x >= bx + bw || y >= by + bh {
         return None;
     }
     for child in node.children.iter().rev() {
-        if let Some(hit) = hit_test(child, x, y) {
+        if let Some(hit) = hit_test_off(child, x, y, (off.0 - node.scroll_x, off.1 - node.scroll_y)) {
             return Some(hit);
         }
     }

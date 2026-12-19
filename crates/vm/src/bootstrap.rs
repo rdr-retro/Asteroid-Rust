@@ -3725,6 +3725,83 @@ impl Vm {
                 native_method("remainingCapacity", "()I", NativeFn::BlockingQueueFn),
             ],
         });
+        // SynchronousQueue/ArrayBlockingQueue share the
+        // single-threaded blocking-queue model; ES thumbnail
+        // loader creates a SynchronousQueue while binding
+        // RecyclerView rows and onLayout died without it.
+        for desc in ["Ljava/util/concurrent/SynchronousQueue;", "Ljava/util/concurrent/ArrayBlockingQueue;"] {
+            self.classes.insert(desc.into(), ClassInfo {
+                descriptor: desc.into(),
+                superclass: Some("Ljava/lang/Object;".into()),
+                static_fields: Vec::new(), instance_fields: Vec::new(),
+                methods: vec![
+                    native_method("<init>", "()V", NativeFn::BlockingQueueInit),
+                    native_method("<init>", "(Z)V", NativeFn::BlockingQueueInit),
+                    native_method("<init>", "(I)V", NativeFn::BlockingQueueInit),
+                    native_method("<init>", "(IZ)V", NativeFn::BlockingQueueInit),
+                    native_method("put", "(Ljava/lang/Object;)V", NativeFn::BlockingQueueFn),
+                    native_method("offer", "(Ljava/lang/Object;)Z", NativeFn::BlockingQueueFn),
+                    native_method("offer", "(Ljava/lang/Object;JLjava/util/concurrent/TimeUnit;)Z", NativeFn::BlockingQueueFn),
+                    native_method("take", "()Ljava/lang/Object;", NativeFn::BlockingQueueFn),
+                    native_method("poll", "()Ljava/lang/Object;", NativeFn::BlockingQueueFn),
+                    native_method("poll", "(JLjava/util/concurrent/TimeUnit;)Ljava/lang/Object;", NativeFn::BlockingQueueFn),
+                    native_method("peek", "()Ljava/lang/Object;", NativeFn::BlockingQueueFn),
+                    native_method("size", "()I", NativeFn::BlockingQueueFn),
+                    native_method("isEmpty", "()Z", NativeFn::BlockingQueueFn),
+                    native_method("clear", "()V", NativeFn::BlockingQueueFn),
+                    native_method("iterator", "()Ljava/util/Iterator;", NativeFn::BlockingQueueFn),
+                    native_method("remainingCapacity", "()I", NativeFn::BlockingQueueFn),
+                ],
+            });
+        }
+        for desc in [
+            "Ljava/util/concurrent/ThreadPoolExecutor;",
+            "Ljava/util/concurrent/FutureTask;",
+            "Ljava/util/concurrent/Executors;",
+            "Ljava/util/concurrent/Executors$DefaultThreadFactory;",
+            "Ljava/util/concurrent/ScheduledThreadPoolExecutor;",
+        ] {
+            self.classes.insert(desc.into(), ClassInfo {
+                descriptor: desc.into(),
+                superclass: Some("Ljava/lang/Object;".into()),
+                static_fields: Vec::new(), instance_fields: Vec::new(),
+                methods: vec![
+                    native_method("<init>", "()V", NativeFn::ExecutorFn),
+                    native_method("<init>", "(Ljava/lang/Runnable;)V", NativeFn::ExecutorFn),
+                    native_method("<init>", "(Ljava/util/concurrent/Callable;)V", NativeFn::ExecutorFn),
+                    native_method("<init>", "(IIJLjava/util/concurrent/TimeUnit;Ljava/util/concurrent/BlockingQueue;)V", NativeFn::ExecutorFn),
+                    native_method("<init>", "(IIJLjava/util/concurrent/TimeUnit;Ljava/util/concurrent/BlockingQueue;Ljava/util/concurrent/ThreadFactory;)V", NativeFn::ExecutorFn),
+                    native_method("<init>", "(IIJLjava/util/concurrent/TimeUnit;Ljava/util/concurrent/BlockingQueue;Ljava/util/concurrent/RejectedExecutionHandler;)V", NativeFn::ExecutorFn),
+                    native_method("<init>", "(IIJLjava/util/concurrent/TimeUnit;Ljava/util/concurrent/BlockingQueue;Ljava/util/concurrent/ThreadFactory;Ljava/util/concurrent/RejectedExecutionHandler;)V", NativeFn::ExecutorFn),
+                    native_method("<init>", "(I)V", NativeFn::ExecutorFn),
+                    native_method("<init>", "(ILjava/util/concurrent/ThreadFactory;)V", NativeFn::ExecutorFn),
+                    native_method("execute", "(Ljava/lang/Runnable;)V", NativeFn::ExecutorFn),
+                    native_method("submit", "(Ljava/lang/Runnable;)Ljava/util/concurrent/Future;", NativeFn::ExecutorFn),
+                    native_method("submit", "(Ljava/lang/Runnable;Ljava/lang/Object;)Ljava/util/concurrent/Future;", NativeFn::ExecutorFn),
+                    native_method("submit", "(Ljava/util/concurrent/Callable;)Ljava/util/concurrent/Future;", NativeFn::ExecutorFn),
+                    native_method("get", "()Ljava/lang/Object;", NativeFn::ExecutorFn),
+                    native_method("get", "(JLjava/util/concurrent/TimeUnit;)Ljava/lang/Object;", NativeFn::ExecutorFn),
+                    native_method("isDone", "()Z", NativeFn::ExecutorFn),
+                    native_method("isCancelled", "()Z", NativeFn::ExecutorFn),
+                    native_method("cancel", "(Z)Z", NativeFn::ExecutorFn),
+                    native_method("run", "()V", NativeFn::ExecutorFn),
+                    native_method("shutdown", "()V", NativeFn::ExecutorFn),
+                    native_method("shutdownNow", "()Ljava/util/List;", NativeFn::ExecutorFn),
+                    native_method("isShutdown", "()Z", NativeFn::ExecutorFn),
+                    native_method("isTerminated", "()Z", NativeFn::ExecutorFn),
+                    native_method("awaitTermination", "(JLjava/util/concurrent/TimeUnit;)Z", NativeFn::ExecutorFn),
+                    native_method("newFixedThreadPool", "(I)Ljava/util/concurrent/ExecutorService;", NativeFn::ExecutorFn),
+                    native_method("newFixedThreadPool", "(ILjava/util/concurrent/ThreadFactory;)Ljava/util/concurrent/ExecutorService;", NativeFn::ExecutorFn),
+                    native_method("newCachedThreadPool", "()Ljava/util/concurrent/ExecutorService;", NativeFn::ExecutorFn),
+                    native_method("newCachedThreadPool", "(Ljava/util/concurrent/ThreadFactory;)Ljava/util/concurrent/ExecutorService;", NativeFn::ExecutorFn),
+                    native_method("newSingleThreadExecutor", "()Ljava/util/concurrent/ExecutorService;", NativeFn::ExecutorFn),
+                    native_method("newScheduledThreadPool", "(I)Ljava/util/concurrent/ScheduledExecutorService;", NativeFn::ExecutorFn),
+                    native_method("newSingleThreadScheduledExecutor", "()Ljava/util/concurrent/ScheduledExecutorService;", NativeFn::ExecutorFn),
+                    native_method("defaultThreadFactory", "()Ljava/util/concurrent/ThreadFactory;", NativeFn::ExecutorFn),
+                    native_method("newThread", "(Ljava/lang/Runnable;)Ljava/lang/Thread;", NativeFn::ExecutorFn),
+                ],
+            });
+        }
         self.classes.insert("Ljava/util/concurrent/TimeUnit;".into(), ClassInfo {
             descriptor: "Ljava/util/concurrent/TimeUnit;".into(),
             superclass: Some("Ljava/lang/Enum;".into()),

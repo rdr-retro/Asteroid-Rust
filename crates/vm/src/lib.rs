@@ -456,6 +456,8 @@ pub(crate) struct MediaPlayerState {
     pub looping: bool,
 }
 
+thread_local! { static TRACE_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 pub struct Vm {
     dex: Arc<DexFile>,
     /// Every DEX loaded into this VM (index 0 = first app). Classes
@@ -509,6 +511,19 @@ pub struct Vm {
     inline_thread_depth: u32,
     /// Exception currently being raised/unwound (GC root).
     pending_exception: u32,
+    /// Most recently allocated object (GC root until the caller
+    /// stores it somewhere reachable). Separate from
+    /// pending_exception: overwriting that on every allocation
+    /// swept the real exception being unwound, so errors
+    /// described themselves as <freed> (ES SwitchCompat).
+    last_alloc: u32,
+    /// Ring of recently allocated handles, GC roots: host code
+    /// holds fresh objects in Rust locals while filling them
+    /// (File.listFiles array, String.split array, HashMap in
+    /// SharedPreferences.getAll) and the next allocation's GC
+    /// swept them before they reached a Java register/field.
+    /// Bounded: older entries roll off once stored reachable.
+    recent_allocs: Vec<u32>,
     spurious_waits: u32,
     /// Bound appWidgetId -> (package, provider class).
     app_widgets: std::collections::HashMap<i32, (String, String)>,
@@ -583,6 +598,24 @@ pub struct Vm {
     focused_view: u32,
     /// Reentrancy guard while adapter getView calls run app code.
     refreshing_adapters: bool,
+    /// Handles held only by Rust locals during a host operation
+    /// (adapter rows pulled out of the list while getView runs):
+    /// GC roots for the duration, else a collection triggered by
+    /// app code inside getView sweeps live convertView rows (ES
+    /// drawer rows became <freed>).
+    extra_gc_roots: Vec<u32>,
+    /// Every handle ever assigned to a ViewNode. Inflated trees
+    /// spend time only in Rust locals (finish_inflate, adapter
+    /// rows, windows not yet added to the switcher) where the
+    /// content/detached tree roots cannot see them; a GC there
+    /// swept live views (<freed> ESViewStub) and the ES file
+    /// window died mid-load. Detached trees are already kept
+    /// for the session, so rooting view handles matches the
+    /// existing lifetime model.
+    view_handle_roots: Vec<u32>,
+    /// Heap length at the last collection: GC runs on growth,
+    /// not on every allocation past the threshold.
+    last_gc_heap_len: usize,
     /// Nested startActivity depth guard.
     activity_depth: i32,
     /// Singleton android.view.Window for the running Activity.
@@ -688,6 +721,8 @@ impl Vm {
             framework_log: Vec::new(),
             inline_thread_depth: 0,
             pending_exception: 0,
+            last_alloc: 0,
+            recent_allocs: Vec::new(),
             spurious_waits: 0,
             app_widgets: std::collections::HashMap::new(),
             package_name: None,
@@ -724,6 +759,9 @@ impl Vm {
             detached_views: Vec::new(),
             focused_view: 0,
             refreshing_adapters: false,
+            extra_gc_roots: Vec::new(),
+            view_handle_roots: Vec::new(),
+            last_gc_heap_len: 0,
             activity_depth: 0,
             window_object: 0,
             layout_inflater_object: 0,
@@ -876,14 +914,22 @@ impl Vm {
         // The just-allocated object is only in a Rust local until
         // the caller stores it; root it across the GC this very
         // allocation may trigger, or it is swept instantly.
-        self.pending_exception = h;
+        self.last_alloc = h;
+        self.recent_allocs.push(h);
+        if self.recent_allocs.len() > 256 {
+            self.recent_allocs.drain(..128);
+        }
         self.maybe_gc();
         h
     }
 
     fn maybe_gc(&mut self) {
         const GC_THRESHOLD: usize = 10_000;
-        if self.heap.len() > GC_THRESHOLD {
+        const GC_GROWTH: usize = 2_000;
+        if self.heap.len() > GC_THRESHOLD
+            && self.heap.len() >= self.last_gc_heap_len + GC_GROWTH
+        {
+            self.last_gc_heap_len = self.heap.len();
             self.gc();
         }
     }
@@ -905,7 +951,23 @@ impl Vm {
             }
         }
         roots.push(self.runtime);
+        roots.extend(self.extra_gc_roots.iter().copied());
+        roots.extend(self.view_handle_roots.iter().copied());
+        // Handles held only by Rust-side service registries.
+        for (_, _, pi) in &self.services.alarms { roots.push(*pi); }
+        roots.extend(self.services.media_players.keys().copied());
+        for (svc, binder) in self.services.running_services.values() {
+            roots.push(*svc); roots.push(*binder);
+        }
+        for (receiver, _) in &self.services.receivers { roots.push(*receiver); }
+        for (_, listener) in &self.services.tree_observers { roots.push(*listener); }
+        for (cb, holder) in &self.services.surface_callbacks {
+            roots.push(*cb); roots.push(*holder);
+        }
+        roots.extend(self.services.expandable_expanded.keys().copied());
         if self.pending_exception != 0 { roots.push(self.pending_exception); }
+        if self.last_alloc != 0 { roots.push(self.last_alloc); }
+        roots.extend(self.recent_allocs.iter().copied());
         // GUI tree handles are live roots (children may only be
         // reachable through the host view tree, not Java fields).
         fn view_roots(node: &gui::ViewNode, roots: &mut Vec<u32>) {
@@ -1754,7 +1816,7 @@ impl Vm {
             for v in [
                 node.id, node.visibility, node.layout_width, node.layout_height,
                 node.gravity, node.layout_gravity, node.min_width, node.min_height,
-                node.scroll_offset, node.displayed_child, node.current_tab,
+                node.scroll_offset, node.scroll_x, node.scroll_y, node.displayed_child, node.current_tab,
                 node.item_position, node.adapter_handle as i32, node.handle as i32,
                 node.on_click_listener as i32, node.ellipsize, node.max_lines,
                 node.divider_height, node.scale_type, node.compound_padding,
@@ -1955,6 +2017,7 @@ impl Vm {
         let mut fb = render_tree(root);
         // Custom parents lay out children in onLayout; that can
         // move/hide views, so render again after dispatching.
+        self.dispatch_compute_scroll();
         if self.dispatch_custom_layout() {
             if let Some(root) = self.content_view.as_mut() {
                 fb = render_tree(root);
@@ -2210,7 +2273,7 @@ impl Vm {
             if node.visibility != 0 { return None; }
             let (bx, by, bw, bh) = node.bounds;
             if x < bx || y < by || x >= bx + bw || y >= by + bh { return None; }
-            let scrollable = matches!(node.simple_name(), "ListView" | "GridView" | "ExpandableListView" | "ScrollView" | "HorizontalScrollView");
+            let scrollable = node.adapter_view || matches!(node.simple_name(), "ListView" | "GridView" | "ExpandableListView" | "ScrollView" | "HorizontalScrollView");
             let mut found_child = false;
             for child in node.children.iter_mut().rev() {
                 if find(child, x, y).is_some() { found_child = true; break; }
@@ -2363,6 +2426,55 @@ impl Vm {
         }
         if let Some(what) = self.system_ui_click(x, y)? {
             return Ok(Some(what));
+        }
+        // Listeners live on the View objects; nodes synthesised,
+        // cloned or moved between trees can miss the mirror.
+        // Re-sync from the object fields before hit-testing, or
+        // ES home categories (listener set while detached, then
+        // rebuilt) look non-clickable and the scroll parent's
+        // OnTouchListener swallows the tap.
+        {
+            fn collect(node: &gui::ViewNode, out: &mut Vec<u32>) {
+                if node.handle != 0 {
+                    out.push(node.handle);
+                }
+                for c in &node.children {
+                    collect(c, out);
+                }
+            }
+            let mut handles = Vec::new();
+            if let Some(root) = self.content_view.as_ref() {
+                collect(root, &mut handles);
+            }
+            let mut sync: Vec<(u32, u32, u32)> = Vec::new();
+            for h in handles {
+                let click = self.obj_field(
+                    h,
+                    "Landroid/view/View;",
+                    "mOnClickListener",
+                    "Landroid/view/View$OnClickListener;",
+                );
+                let touch = self.obj_field(
+                    h,
+                    "Landroid/view/View;",
+                    "mOnTouchListener",
+                    "Landroid/view/View$OnTouchListener;",
+                );
+                if click != 0 || touch != 0 {
+                    sync.push((h, click, touch));
+                }
+            }
+            for (h, click, touch) in sync {
+                if let Some(node) = self.find_view_node_mut(h) {
+                    if click != 0 {
+                        node.on_click_listener = click;
+                        node.clickable = true;
+                    }
+                    if touch != 0 {
+                        node.on_touch_listener = touch;
+                    }
+                }
+            }
         }
         let hit = match self.content_view.as_ref() {
             Some(root) => gui::hit_test_full(root, x, y),
@@ -2567,12 +2679,12 @@ impl Vm {
                 "(Landroid/view/View;)V",
                 &[hit.on_click_listener, hit.view],
             )?;
-            self.log_framework(format!("click en {class} -> OnClickListener.onClick"));
+            self.log_framework(format!("click en {class} -> OnClickListener.onClick ({})", self.object_class(hit.on_click_listener).unwrap_or("?")));
             return Ok(Some(format!("{class} onClick")));
         }
         if hit.group_position >= 0 && hit.list != 0 {
             let list_class = self.object_class(hit.list).unwrap_or("").to_string();
-            if list_class.contains("ExpandableListView") {
+            if self.class_is(&list_class, "Landroid/widget/ExpandableListView;") {
                 return self.expandable_click(&hit);
             }
         }
@@ -3230,10 +3342,16 @@ impl Vm {
         args: &[u32],
         pc: usize,
     ) -> Result<Outcome, VmError> {
-        if std::env::var_os("A2_TRACE").is_some() {
-            eprintln!("exec: {}{}", method.name, sig);
+        let trace = std::env::var_os("A2_TRACE").is_some();
+        if trace {
+            let shown: Vec<String> = args.iter().map(|a| match self.string_value(*a) {
+                Some(v) => format!("{a}:{v:?}"),
+                None => a.to_string(),
+            }).collect();
+            let depth = TRACE_DEPTH.with(|d| { let v = d.get(); d.set(v + 1); v });
+            eprintln!("exec:{}{declaring}->{}{} args=[{}]", "  ".repeat(depth.min(40)), method.name, sig, shown.join(", "));
         }
-        match method.kind.clone() {
+        let result = match method.kind.clone() {
             MethodKind::Native(NativeFn::AndroidFrameworkFn) => {
                 self.native_android_framework_fn(declaring, args, sig, &method.name, pc)
             }
@@ -3257,6 +3375,7 @@ impl Vm {
             MethodKind::Native(NativeFn::CountDownLatchFn) => self.native_cdl_fn(args, &method.name, pc),
             MethodKind::Native(NativeFn::BlockingQueueInit) => self.native_bq_init(args, pc),
             MethodKind::Native(NativeFn::BlockingQueueFn) => self.native_bq_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::ExecutorFn) => self.native_executor_fn(args, &method.name, sig, pc),
             MethodKind::Native(NativeFn::TimeUnitFn) => self.native_timeunit_fn(args, &method.name, pc),
             MethodKind::Native(NativeFn::LocalDateFn) => self.native_time_fn("Ljava/time/LocalDate;", args, sig, &method.name, pc),
             MethodKind::Native(NativeFn::LocalTimeFn) => self.native_time_fn("Ljava/time/LocalTime;", args, sig, &method.name, pc),
@@ -4332,7 +4451,14 @@ impl Vm {
                 "abstract/no-code method ->{}{}",
                 method.name, sig
             ))),
+        };
+        if trace {
+            TRACE_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+            if let Ok(Outcome::ReturnInt(v)) = result {
+                eprintln!("ret: {declaring}->{}{} = {v}", method.name, sig);
+            }
         }
+        result
     }
 
     /// Host-side method call by name+signature, searching from the
@@ -7218,7 +7344,7 @@ impl Vm {
                         .ok_or(DexError::IndexOutOfBounds { what: "type", index: dec.v_b })?;
                     if !self.is_instance(h, &target) {
                         let actual = self.object_class(h).unwrap_or("?").to_string();
-                        let e = VmError::ClassCast(format!("{actual} no es {target}"));
+                        let e = VmError::ClassCast(format!("{actual}#{h} no es {target}"));
                         if self.raise_at(&dex, code, &mut frame, pc, &e)? {
                             continue 'exec;
                         }

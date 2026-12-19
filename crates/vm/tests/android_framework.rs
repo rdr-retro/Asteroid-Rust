@@ -985,3 +985,288 @@ fn api_message_digest_and_base64() {
         .collect();
     assert_eq!(bytes, b"hola!");
 }
+
+#[test]
+fn resources_resource_names_come_from_provider() {
+    // Regression: getResourceEntryName returned "" for every id,
+    // so theme/skin resolvers that round-trip id -> entry name ->
+    // getIdentifier(name, type, themePackage) got id 0 (empty
+    // drawable, getColor(0) black) on the ES File Explorer home.
+    struct Names;
+    impl android2_vm::gui::ResourceProvider for Names {
+        fn inflate_layout(
+            &self,
+            _res_id: u32,
+        ) -> Result<android2_vm::gui::ViewNode, String> {
+            Err("sin layout".into())
+        }
+        fn string(&self, _res_id: u32) -> Option<String> {
+            None
+        }
+        fn resource_name(&self, res_id: u32) -> Option<(String, String, String)> {
+            (res_id == 0x7f02_0074).then(|| {
+                (
+                    "com.example.app".to_string(),
+                    "drawable".to_string(),
+                    "background".to_string(),
+                )
+            })
+        }
+    }
+    let mut vm = Vm::empty();
+    vm.set_package_name("com.example.app");
+    vm.set_resource_provider(Box::new(Names));
+    let app = new_instance(&mut vm, "Landroid/app/Application;");
+    let res = match vm
+        .call_instance(app, "getResources", "()Landroid/content/res/Resources;", &[app])
+        .unwrap()
+    {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("getResources: {other:?}"),
+    };
+    for (method, expected) in [
+        ("getResourceEntryName", "background"),
+        ("getResourceTypeName", "drawable"),
+        ("getResourcePackageName", "com.example.app"),
+        ("getResourceName", "com.example.app:drawable/background"),
+    ] {
+        match vm
+            .call_instance(res, method, "(I)Ljava/lang/String;", &[res, 0x7f02_0074])
+            .unwrap()
+        {
+            Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some(expected), "{method}"),
+            other => panic!("{method}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn find_view_by_id_on_detached_row_stays_in_that_row() {
+    // Regression: findViewById on a detached inflated row searched
+    // the whole content tree and returned its first matching id,
+    // so every ES home cell customized the same icon/name node and
+    // the rest kept layout defaults ("Images" + generic icon).
+    struct Rows;
+    impl android2_vm::gui::ResourceProvider for Rows {
+        fn inflate_layout(
+            &self,
+            res_id: u32,
+        ) -> Result<android2_vm::gui::ViewNode, String> {
+            let mut root =
+                android2_vm::gui::ViewNode::new("Landroid/widget/LinearLayout;");
+            let mut name =
+                android2_vm::gui::ViewNode::new("Landroid/widget/TextView;");
+            name.id = 0x7f0b_007a;
+            name.text = if res_id == 1 { "content" } else { "Images" }.into();
+            root.children.push(name);
+            Ok(root)
+        }
+        fn string(&self, _res_id: u32) -> Option<String> {
+            None
+        }
+    }
+    let mut vm = Vm::empty();
+    vm.set_resource_provider(Box::new(Rows));
+    let act = new_instance(&mut vm, "Landroid/app/Activity;");
+    vm.call_instance(act, "setContentView", "(I)V", &[act, 1])
+        .unwrap();
+    let inflater = match vm
+        .call_instance(
+            act,
+            "getLayoutInflater",
+            "()Landroid/view/LayoutInflater;",
+            &[act],
+        )
+        .unwrap()
+    {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("getLayoutInflater: {other:?}"),
+    };
+    let mut names = Vec::new();
+    for label in ["Music", "Movies"] {
+        let row = match vm
+            .call_instance(
+                inflater,
+                "inflate",
+                "(ILandroid/view/ViewGroup;)Landroid/view/View;",
+                &[inflater, 2, 0],
+            )
+            .unwrap()
+        {
+            Outcome::ReturnObject(h) => h,
+            other => panic!("inflate: {other:?}"),
+        };
+        let name = match vm
+            .call_instance(row, "findViewById", "(I)Landroid/view/View;", &[row, 0x7f0b_007a])
+            .unwrap()
+        {
+            Outcome::ReturnObject(h) => h,
+            other => panic!("findViewById: {other:?}"),
+        };
+        assert_ne!(name, 0);
+        let text = vm.alloc_string(label);
+        vm.call_instance(name, "setText", "(Ljava/lang/CharSequence;)V", &[name, text])
+            .unwrap();
+        names.push(name);
+    }
+    assert_ne!(names[0], names[1], "cada fila debe tener su propio nodo name");
+    for (name, expected) in names.iter().zip(["Music", "Movies"]) {
+        match vm
+            .call_instance(*name, "getText", "()Ljava/lang/CharSequence;", &[*name])
+            .unwrap()
+        {
+            Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some(expected)),
+            other => panic!("getText: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn remove_and_readd_view_keeps_its_subtree() {
+    // Regression: removeView dropped the subtree and re-adding
+    // the same view synthesised an empty shell, so ES rebuilt its
+    // home page blank. Android views keep their children.
+    struct Rows;
+    impl android2_vm::gui::ResourceProvider for Rows {
+        fn inflate_layout(
+            &self,
+            _res_id: u32,
+        ) -> Result<android2_vm::gui::ViewNode, String> {
+            let mut root =
+                android2_vm::gui::ViewNode::new("Landroid/widget/LinearLayout;");
+            let mut name =
+                android2_vm::gui::ViewNode::new("Landroid/widget/TextView;");
+            name.id = 0x7f0b_007a;
+            name.text = "Music".into();
+            root.children.push(name);
+            Ok(root)
+        }
+        fn string(&self, _res_id: u32) -> Option<String> {
+            None
+        }
+    }
+    let mut vm = Vm::empty();
+    vm.set_resource_provider(Box::new(Rows));
+    let act = new_instance(&mut vm, "Landroid/app/Activity;");
+    vm.call_instance(act, "setContentView", "(I)V", &[act, 1])
+        .unwrap();
+    let inflater = match vm
+        .call_instance(
+            act,
+            "getLayoutInflater",
+            "()Landroid/view/LayoutInflater;",
+            &[act],
+        )
+        .unwrap()
+    {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("getLayoutInflater: {other:?}"),
+    };
+    let row = match vm
+        .call_instance(
+            inflater,
+            "inflate",
+            "(ILandroid/view/ViewGroup;)Landroid/view/View;",
+            &[inflater, 2, 0],
+        )
+        .unwrap()
+    {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("inflate: {other:?}"),
+    };
+    // Parent is a fresh programmatic LinearLayout.
+    let parent = new_instance(&mut vm, "Landroid/widget/LinearLayout;");
+    vm.call_instance(parent, "addView", "(Landroid/view/View;)V", &[parent, row])
+        .unwrap();
+    vm.call_instance(parent, "removeView", "(Landroid/view/View;)V", &[parent, row])
+        .unwrap();
+    vm.call_instance(parent, "addView", "(Landroid/view/View;)V", &[parent, row])
+        .unwrap();
+    let name = match vm
+        .call_instance(row, "findViewById", "(I)Landroid/view/View;", &[row, 0x7f0b_007a])
+        .unwrap()
+    {
+        Outcome::ReturnObject(h) => h,
+        other => panic!("findViewById: {other:?}"),
+    };
+    assert_ne!(name, 0, "la fila re-añadida debe conservar sus hijos");
+    match vm
+        .call_instance(name, "getText", "()Ljava/lang/CharSequence;", &[name])
+        .unwrap()
+    {
+        Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some("Music")),
+        other => panic!("getText: {other:?}"),
+    }
+}
+
+#[test]
+fn statfs_constructor_reads_real_filesystem() {
+    // ES sdcard row showed 0 B / 0 B: the framework StatFs
+    // constructor never ran native_setup and the getters were
+    // shadowed by a constant stub.
+    let mut vm = Vm::empty();
+    let statfs = vm.alloc_object("Landroid/os/StatFs;").unwrap();
+    let path = vm.alloc_string("/tmp");
+    vm.call_instance(statfs, "<init>", "(Ljava/lang/String;)V", &[statfs, path])
+        .unwrap();
+    let block_size = match vm
+        .call_instance(statfs, "getBlockSize", "()I", &[statfs])
+        .unwrap()
+    {
+        Outcome::ReturnInt(v) => v,
+        other => panic!("getBlockSize: {other:?}"),
+    };
+    let block_count = match vm
+        .call_instance(statfs, "getBlockCount", "()I", &[statfs])
+        .unwrap()
+    {
+        Outcome::ReturnInt(v) => v,
+        other => panic!("getBlockCount: {other:?}"),
+    };
+    assert!(block_size > 0, "block size real, no stub: {block_size}");
+    assert!(block_count > 0, "block count real, no stub: {block_count}");
+}
+
+#[test]
+fn paint_font_metrics_int_accepts_null() {
+    // ES AdvancedAddressBar.onDraw passes null and only wants
+    // the height, exactly as AOSP allows.
+    let mut vm = Vm::empty();
+    let paint = new_instance(&mut vm, "Landroid/graphics/Paint;");
+    match vm
+        .call_instance(
+            paint,
+            "getFontMetricsInt",
+            "(Landroid/graphics/Paint$FontMetricsInt;)I",
+            &[paint, 0],
+        )
+        .unwrap()
+    {
+        Outcome::ReturnInt(v) => assert!(v > 0, "alto de fuente: {v}"),
+        other => panic!("getFontMetricsInt(null): {other:?}"),
+    }
+}
+
+#[test]
+fn viewgroup_get_child_measure_spec_follows_aosp() {
+    // DrawerLayout.onMeasure (ES) calls the static helper.
+    let mut vm = Vm::empty();
+    // EXACTLY 720 parent, padding 0, child MATCH_PARENT -> EXACTLY 720.
+    let spec = (0x4000_0000u32 | 720) as i32;
+    match vm
+        .call_static_sig("Landroid/view/ViewGroup;", "getChildMeasureSpec", "(III)I", &[spec as u32, 0, (-1i32) as u32])
+        .unwrap()
+    {
+        Outcome::ReturnInt(v) => assert_eq!(v as u32, 0x4000_0000 | 720),
+        other => panic!("getChildMeasureSpec: {other:?}"),
+    }
+    // AT_MOST parent, child WRAP_CONTENT -> AT_MOST remaining.
+    let spec = (0x8000_0000u32 | 720) as i32;
+    match vm
+        .call_static_sig("Landroid/view/ViewGroup;", "getChildMeasureSpec", "(III)I", &[spec as u32, 20, (-2i32) as u32])
+        .unwrap()
+    {
+        Outcome::ReturnInt(v) => assert_eq!(v as u32, 0x8000_0000 | 700),
+        other => panic!("getChildMeasureSpec: {other:?}"),
+    }
+}

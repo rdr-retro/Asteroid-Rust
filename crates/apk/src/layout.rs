@@ -342,12 +342,14 @@ impl ResourceProvider for ApkResources {
         let (root, pool) =
             res::parse_axml(&bytes).map_err(|e| format!("layout {path}: {e}"))?;
         let mut node = self.convert(&root, &pool);
-        // Framework theme window background + default text color
-        // (Theme.Light = white window, dark text, like Froyo).
-        if let Some((bg, text)) = self.window_theme_colors() {
-            if node.background.is_none() && node.background_image.is_none() {
-                node.background = Some(bg);
-            }
+        // Default text color from the theme (Theme.Light = dark
+        // text, like Froyo). The window background itself is NOT
+        // painted here: inflate_layout also builds rows/dialogs/
+        // sections, and stamping windowBackground on each root
+        // covered the app's own background (ES light skin hidden
+        // under AppCompat ff303030). The VM applies it once, to
+        // the activity content root, via window_background_color.
+        if let Some((_bg, text)) = self.window_theme_colors() {
             fn apply_text(node: &mut ViewNode, text: u32) {
                 if node.text_color.is_none()
                     && node.text_color_states.is_empty()
@@ -395,6 +397,16 @@ impl ResourceProvider for ApkResources {
         self.arsc_bytes
             .as_ref()
             .and_then(|data| res::identifier_in(data, name, def_type, def_package))
+    }
+
+    fn resource_name(&self, res_id: u32) -> Option<(String, String, String)> {
+        self.arsc_bytes
+            .as_deref()
+            .and_then(|data| res::resource_name_in(data, res_id))
+    }
+
+    fn window_background_color(&self) -> Option<u32> {
+        self.window_theme_colors().map(|(bg, _text)| bg)
     }
 
     fn array_values(&self, res_id: u32) -> Vec<(u8, u32, Option<String>)> {
@@ -598,20 +610,64 @@ impl ApkResources {
     /// else the Froyo framework parent (Theme.Light and variants
     /// are white with dark text; Theme/Black/Wallpaper stay dark).
     /// Returns (background, default text color).
+    /// Theme attribute as a color, following references: AppCompat
+    /// themes assign e.g. windowBackground=@color/background_material_dark
+    /// (a TYPE_REFERENCE, not a color literal) and
+    /// textColorPrimary=@color/abc_primary_text_material_dark (a
+    /// color-state-list XML). Checking only typed_color() on the
+    /// bag value missed both, leaving the black window default.
+    fn theme_color(&self, attr_id: u32) -> Option<u32> {
+        let value = self.theme_attribute(attr_id)?;
+        if let Some(color) = typed_color(&value) {
+            return Some(color);
+        }
+        if value.data_type == 0x01 {
+            // Reference to a color, color state list, or drawable.
+            let states = self.color_states(value.data);
+            if let Some((_, color)) = states.iter().find(|(st, _)| st.is_empty()) {
+                return Some(*color);
+            }
+            if let Some(referenced) = self.resolve_value(value.data) {
+                if let Some(color) = typed_color(&referenced) {
+                    return Some(color);
+                }
+            }
+            if let Ok(Drawable::Color(color)) = self.drawable(value.data) {
+                return Some(color);
+            }
+            if let Ok(Drawable::States(states)) = self.drawable(value.data) {
+                if let Some((_, Some(color), _)) =
+                    states.iter().find(|(st, _, _)| st.is_empty())
+                {
+                    return Some(*color);
+                }
+            }
+        }
+        None
+    }
+
     fn window_theme_colors(&self) -> Option<(u32, u32)> {
         // Explicit theme attributes win.
         for attr_id in [0x0101_0054u32, 0x0101_0031] {
-            if let Some(value) = self.theme_attribute(attr_id) {
-                if let Some(color) = typed_color(&value) {
-                    // Transparent windowBackground (Wallpaper themes)
-                    // means wallpaper shows through, not white.
-                    if color >> 24 == 0 {
-                        continue;
-                    }
-                    let lum = ((color >> 16) & 0xff) * 3 + ((color >> 8) & 0xff) * 6 + (color & 0xff);
-                    let text = if lum > 1270 { 0xff00_0000 } else { 0xffff_ffff };
-                    return Some((color | 0xff00_0000, text));
+            if let Some(color) = self.theme_color(attr_id) {
+                // Transparent windowBackground (Wallpaper themes)
+                // means wallpaper shows through, not white.
+                if color >> 24 == 0 {
+                    continue;
                 }
+                // android:textColorPrimary, else colorForeground,
+                // else a luminance guess from the background.
+                let text = self
+                    .theme_color(0x0101_0036)
+                    .or_else(|| self.theme_color(0x0101_0030))
+                    .filter(|c| c >> 24 != 0)
+                    .unwrap_or_else(|| {
+                        let lum = ((color >> 16) & 0xff) * 3
+                            + ((color >> 8) & 0xff) * 6
+                            + (color & 0xff);
+                        if lum > 1270 { 0xff00_0000 } else { 0xffff_ffff }
+                    });
+                return Some((color | 0xff00_0000, text));
             }
         }
         // Walk the theme parent chain to a framework theme.

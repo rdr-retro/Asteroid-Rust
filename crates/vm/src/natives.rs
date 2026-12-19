@@ -5926,6 +5926,76 @@ impl Vm {
         }
     }
 
+    /// Executor/ExecutorService/ThreadPoolExecutor/FutureTask in
+    /// the cooperative single-thread model: execute/submit run
+    /// the task inline (declared, like Thread.start), Future.get
+    /// returns the real result. ES thumbnail loader creates a
+    /// ThreadPoolExecutor while binding RecyclerView rows.
+    pub(super) fn native_executor_fn(
+        &mut self,
+        args: &[u32],
+        name: &str,
+        sig: &str,
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        match name {
+            "<init>" => Ok(Outcome::ReturnVoid),
+            "execute" => {
+                let task = args.get(1).copied().unwrap_or(0);
+                if task != 0 {
+                    self.call_instance(task, "run", "()V", &[task])?;
+                }
+                Ok(Outcome::ReturnVoid)
+            }
+            "submit" => {
+                let task = args.get(1).copied().unwrap_or(0);
+                let mut result = 0u32;
+                if task != 0 {
+                    if sig.contains("Callable") {
+                        result = match self.call_instance(task, "call", "()Ljava/lang/Object;", &[task])? {
+                            Outcome::ReturnObject(h) => h,
+                            Outcome::ReturnInt(v) => v as u32,
+                            _ => 0,
+                        };
+                    } else {
+                        self.call_instance(task, "run", "()V", &[task])?;
+                        result = args.get(2).copied().unwrap_or(0);
+                    }
+                }
+                let future = self.alloc_object("Ljava/util/concurrent/FutureTask;")?;
+                self.set_obj_field(future, "Ljava/util/concurrent/FutureTask;", "result", "Ljava/lang/Object;", result);
+                self.set_obj_field(future, "Ljava/util/concurrent/FutureTask;", "done", "Z", 1);
+                Ok(Outcome::ReturnObject(future))
+            }
+            "get" => {
+                let result = self.obj_field(receiver, "Ljava/util/concurrent/FutureTask;", "result", "Ljava/lang/Object;");
+                Ok(Outcome::ReturnObject(result))
+            }
+            "isDone" => Ok(Outcome::ReturnInt(1)),
+            "isCancelled" | "isShutdown" | "isTerminated" => Ok(Outcome::ReturnInt(0)),
+            "cancel" => Ok(Outcome::ReturnInt(0)),
+            "shutdown" | "shutdownNow" | "run" => Ok(Outcome::ReturnVoid),
+            "awaitTermination" => Ok(Outcome::ReturnInt(1)),
+            "newFixedThreadPool" | "newCachedThreadPool" | "newSingleThreadExecutor"
+            | "newScheduledThreadPool" | "newSingleThreadScheduledExecutor" => {
+                let pool = self.alloc_object("Ljava/util/concurrent/ThreadPoolExecutor;")?;
+                Ok(Outcome::ReturnObject(pool))
+            }
+            "defaultThreadFactory" => {
+                let factory = self.alloc_object("Ljava/util/concurrent/Executors$DefaultThreadFactory;")?;
+                Ok(Outcome::ReturnObject(factory))
+            }
+            "newThread" => {
+                let task = args.get(1).copied().unwrap_or(0);
+                let thread = self.alloc_object("Ljava/lang/Thread;")?;
+                self.call_instance(thread, "<init>", "(Ljava/lang/Runnable;)V", &[thread, task])?;
+                Ok(Outcome::ReturnObject(thread))
+            }
+            _ => Err(VmError::NoSuchMethod(format!("Executor.{name}{sig}"))),
+        }
+    }
+
     pub(super) fn native_timeunit_fn(&mut self, args: &[u32], name: &str, pc: usize) -> Result<Outcome, VmError> {
         let receiver = args.first().copied().unwrap_or(0);
         if receiver == 0 { return Err(VmError::NullPointer { pc }); }
@@ -8910,11 +8980,23 @@ impl Vm {
 
     fn alloc_string_array(&mut self, pieces: &[String], pc: usize) -> Result<u32, VmError> {
         let arr = self.alloc_array("[Ljava/lang/String;", pieces.len())?;
+        // Root while filling: piece allocations trigger GC and
+        // the array is only in a Rust local (ES String.split
+        // died here and the folder load aborted).
+        let saved_roots = self.extra_gc_roots.len();
+        self.extra_gc_roots.push(arr);
+        let mut result = Ok(arr);
         for (i, piece) in pieces.iter().enumerate() {
             let h = self.alloc_string(piece);
-            self.array_set(arr, i as i32, h as u64, pc)?;
+            if let Err(e) = self.array_set(arr, i as i32, h as u64, pc) {
+                result = Err(e);
+                break;
+            }
         }
-        Ok(arr)
+        if self.extra_gc_roots.len() > saved_roots {
+            self.extra_gc_roots.truncate(saved_roots);
+        }
+        result
     }
 
     fn rx_replace_err(&self, e: RxReplaceErr) -> VmError {
@@ -27166,23 +27248,29 @@ fn format_unsigned(u: u64, radix: i32) -> String {
             "getFontMetrics" => {
                 let state = self.paint_read(handle, pc)?;
                 let m = Self::paint_metrics(&state);
-                self.paint_write_metrics_float(
-                    arg(1),
-                    "Landroid/graphics/Paint$FontMetrics;",
-                    m,
-                    pc,
-                )?;
+                // AOSP accepts a null metrics object (ES address
+                // bar passes null and only wants the height).
+                if arg(1) != 0 {
+                    self.paint_write_metrics_float(
+                        arg(1),
+                        "Landroid/graphics/Paint$FontMetrics;",
+                        m,
+                        pc,
+                    )?;
+                }
                 Ok(Outcome::ReturnInt((m[2] - m[1] + m[4]).to_bits() as i32))
             }
             "getFontMetricsInt" => {
                 let state = self.paint_read(handle, pc)?;
                 let m = Self::paint_metrics(&state);
-                self.paint_write_metrics_int(
-                    arg(1),
-                    "Landroid/graphics/Paint$FontMetricsInt;",
-                    m,
-                    pc,
-                )?;
+                if arg(1) != 0 {
+                    self.paint_write_metrics_int(
+                        arg(1),
+                        "Landroid/graphics/Paint$FontMetricsInt;",
+                        m,
+                        pc,
+                    )?;
+                }
                 let round = |x: f32| (x + 0.5).floor() as i32;
                 Ok(Outcome::ReturnInt(
                     round(m[2]) - round(m[1]) + round(m[4]),
@@ -30228,7 +30316,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         Some((BitmapBits { width: w, height: h, config: 6, opaque, pixels }, ninepatch))
     }
 
-    fn field_value_by_name(&self, handle: u32, name: &str) -> u32 {
+    pub(crate) fn field_value_by_name(&self, handle: u32, name: &str) -> u32 {
         self.object(handle)
             .and_then(|o| {
                 o.fields
@@ -30514,7 +30602,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         }
     }
 
-    pub(super) fn native_statfs_fn(
+    pub(crate) fn native_statfs_fn(
         &mut self,
         args: &[u32],
         name: &str,

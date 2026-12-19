@@ -425,6 +425,15 @@ fn real_main() -> i32 {
             println!("refresh_adapters tras teclear bloqueado: {}", describe(&vm, &e));
         }
     }
+    // Settle before simulated input too: a real user taps
+    // after the first frames/looper work, not during onResume
+    // (ES home window is created from a posted runnable).
+    for _ in 0..5 {
+        let _ = vm.render_gui(width, height);
+        vm.poll_system_services();
+        if vm.refresh_adapters().is_err() { break; }
+        let _ = vm.render_gui(width, height);
+    }
     // Simulated input after lifecycle, in command-line order:
     // clicks, back/home buttons and scrolls, so a script can open
     // an app from the Launcher, go back, and screenshot each state
@@ -488,6 +497,12 @@ fn real_main() -> i32 {
     // (View.post runnables may add windows/adapters), refreshing
     // adapter rows after each drain like a real frame loop.
     for _ in 0..5 {
+        // Frame first, then looper work: View.post runnables
+        // posted during lifecycle run after the first layout
+        // pass on Android, so a pager selecting its page in a
+        // posted runnable already knows its width (ES home
+        // scrolled to 0 when the queue drained pre-layout).
+        let _ = vm.render_gui(width, height);
         vm.poll_system_services();
         if let Err(e) = vm.refresh_adapters() {
             println!("refresh_adapters al asentar bloqueado: {}", describe(&vm, &e));
@@ -514,7 +529,7 @@ fn real_main() -> i32 {
         if let Some(root) = vm.content_view() {
             fn dump(node: &android2_vm::gui::ViewNode, depth: usize) {
                 println!(
-                    "{}- {} id=0x{:08x} bounds={:?} vis={} lw={} lh={} w={} margin={:?} vert={} grav=0x{:x} lgrav=0x{:x} bg={:?} bgimg={} text={:?}",
+                    "{}- {} id=0x{:08x} bounds={:?} vis={} lw={} lh={} w={} margin={:?} vert={} grav=0x{:x} lgrav=0x{:x} bg={:?} bgimg={} text={:?} tc={:?} alpha={} anim={} disp={} handle={} click={} touch={} clickable={}",
                     "  ".repeat(depth),
                     node.simple_name(),
                     node.id,
@@ -529,7 +544,15 @@ fn real_main() -> i32 {
                     node.layout_gravity,
                     node.background.map(|c| format!("{c:08x}")),
                     node.background_image.is_some(),
-                    node.text
+                    node.text,
+                    node.text_color.map(|c| format!("{c:08x}")),
+                    node.anim_alpha,
+                    node.view_animator,
+                    node.displayed_child,
+                    node.handle,
+                    node.on_click_listener,
+                    node.on_touch_listener,
+                    node.clickable
                 );
                 for child in &node.children {
                     dump(child, depth + 1);
