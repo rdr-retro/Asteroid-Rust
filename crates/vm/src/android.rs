@@ -10167,30 +10167,49 @@ impl Vm {
         // We call it and check whether the stack already changed
         // (finish()) or the root was marked finishing.
         let depth_before = self.activity_stack.len();
-        // Real Android delivers KEYCODE_BACK to onKeyDown first;
-        // apps like ES File Explorer intercept it there to
-        // navigate their own windows and never override
-        // onBackPressed. Only if not consumed does the default
-        // onBackPressed/finish path run.
+        // Real Android delivers KEYCODE_BACK as a down+up pair
+        // through dispatchKeyEvent, falling back to
+        // onKeyDown/onKeyUp. Apps like ES File Explorer
+        // intercept it there to navigate their own windows and
+        // never override onBackPressed; HomeAsBack-style
+        // activities track the down event and act on up. Only
+        // if neither consumes it does onBackPressed/finish run.
         let key_event = self.alloc_object("Landroid/view/KeyEvent;")?;
-        let _ = self.call_instance(
-            key_event,
-            "<init>",
-            "(II)V",
-            &[key_event, 0, 4],
-        );
-        if let Ok(crate::object::Outcome::ReturnInt(consumed)) = self.call_instance(
-            handle,
-            "onKeyDown",
-            "(ILandroid/view/KeyEvent;)Z",
-            &[handle, 4, key_event],
-        ) {
-            if consumed != 0 {
-                self.log_framework(
-                    "atrás: KEYCODE_BACK consumido en onKeyDown".into(),
-                );
-                return Ok("atrás: consumido en onKeyDown".into());
+        let mut consumed_any = false;
+        for action in [0u32, 1] {
+            let _ = self.call_instance(
+                key_event,
+                "<init>",
+                "(II)V",
+                &[key_event, action, 4],
+            );
+            let mut consumed = false;
+            if let Ok(crate::object::Outcome::ReturnInt(v)) = self.call_instance(
+                handle,
+                "dispatchKeyEvent",
+                "(Landroid/view/KeyEvent;)Z",
+                &[handle, key_event],
+            ) {
+                consumed = v != 0;
             }
+            if !consumed {
+                let callback = if action == 0 { "onKeyDown" } else { "onKeyUp" };
+                if let Ok(crate::object::Outcome::ReturnInt(v)) = self.call_instance(
+                    handle,
+                    callback,
+                    "(ILandroid/view/KeyEvent;)Z",
+                    &[handle, 4, key_event],
+                ) {
+                    consumed = v != 0;
+                }
+            }
+            consumed_any |= consumed;
+        }
+        if consumed_any {
+            self.log_framework(
+                "atrás: KEYCODE_BACK consumido en dispatch/onKey".into(),
+            );
+            return Ok("atrás: consumido en onKeyDown/onKeyUp".into());
         }
         let _ = self.call_instance(handle, "onBackPressed", "()V", &[handle]);
         if self.activity_stack.len() < depth_before
@@ -19237,10 +19256,23 @@ impl Vm {
             }
             ("getRepeatCount", _) | ("getMetaState", _) | ("getUnicodeChar", _)
             | ("getNumber", _) | ("getDisplayLabel", _) => Ok(Outcome::ReturnInt(0)),
-            ("isTracking", _) | ("isCanceled", _) | ("isLongPress", _)
+            ("isTracking", _) => Ok(Outcome::ReturnInt(
+                if self.obj_field(recv, "Landroid/view/KeyEvent;", "mTracking", "I") != 0 {
+                    1
+                } else {
+                    0
+                },
+            )),
+            ("isCanceled", _) | ("isLongPress", _)
             | ("isShiftPressed", _) | ("isAltPressed", _) | ("isSymPressed", _) => Ok(Outcome::ReturnInt(0)),
             ("hasNoModifiers", _) => Ok(Outcome::ReturnInt(1)),
-            ("startTracking", _) => Ok(Outcome::ReturnVoid),
+            ("startTracking", _) => {
+                // Real state: HomeAsBack-style activities track
+                // KEYCODE_BACK on down and act on up only when
+                // isTracking() is true.
+                self.set_obj_field(recv, "Landroid/view/KeyEvent;", "mTracking", "I", 1);
+                Ok(Outcome::ReturnVoid)
+            }
             ("onSaveInstanceState", _) | ("onRestoreInstanceState", _)
             | ("onConfigurationChanged", _) | ("onNewIntent", _)
             | ("onActivityResult", _) | ("onCreateContextMenu", _)
@@ -20006,13 +20038,30 @@ impl Vm {
                 self.set_obj_field(recv, "Landroid/view/View;", "mTag", "Ljava/lang/Object;", v);
                 Ok(Outcome::ReturnVoid)
             }
-            ("setTag", _) | ("getTag", _) => {
-                self.log_framework("View tag con clave registrado sin almacenar".into());
-                if name == "getTag" {
-                    Ok(Outcome::ReturnObject(0))
-                } else {
-                    Ok(Outcome::ReturnVoid)
-                }
+            ("setTag", "(ILjava/lang/Object;)V") => {
+                // Keyed tags are real per-view storage (ES rows
+                // keep their holder/file state there); dropping
+                // them made getTag(key) return null mid-flow.
+                let key = args.get(1).copied().unwrap_or(0) as i32;
+                let v = args.get(2).copied().unwrap_or(0);
+                self.set_obj_field(
+                    recv,
+                    "Landroid/view/View;",
+                    &format!("mTag:{key}"),
+                    "Ljava/lang/Object;",
+                    v,
+                );
+                Ok(Outcome::ReturnVoid)
+            }
+            ("getTag", "(I)Ljava/lang/Object;") => {
+                let key = args.get(1).copied().unwrap_or(0) as i32;
+                let v = self.obj_field(
+                    recv,
+                    "Landroid/view/View;",
+                    &format!("mTag:{key}"),
+                    "Ljava/lang/Object;",
+                );
+                Ok(Outcome::ReturnObject(v))
             }
             ("setFocusable", _) | ("setFocusableInTouchMode", _) => Ok(Outcome::ReturnVoid),
             ("setSelected", _) | ("setPressed", _) => {

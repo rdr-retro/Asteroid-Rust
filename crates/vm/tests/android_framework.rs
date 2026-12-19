@@ -1270,3 +1270,79 @@ fn viewgroup_get_child_measure_spec_follows_aosp() {
         other => panic!("getChildMeasureSpec: {other:?}"),
     }
 }
+
+#[test]
+fn view_keyed_tags_store_per_key() {
+    // ES File Explorer keeps row/window state in keyed tags;
+    // getTag(key) must return what setTag(key, value) stored,
+    // independently per key and from the plain tag.
+    let mut vm = Vm::empty();
+    let view = new_instance(&mut vm, "Landroid/view/View;");
+    let plain = vm.alloc_string("plain");
+    let first = vm.alloc_string("first");
+    let second = vm.alloc_string("second");
+    vm.call_instance(view, "setTag", "(Ljava/lang/Object;)V", &[view, plain])
+        .unwrap();
+    vm.call_instance(
+        view,
+        "setTag",
+        "(ILjava/lang/Object;)V",
+        &[view, 0x7f0b_0001, first],
+    )
+    .unwrap();
+    vm.call_instance(
+        view,
+        "setTag",
+        "(ILjava/lang/Object;)V",
+        &[view, 0x7f0b_0002, second],
+    )
+    .unwrap();
+    for (key, want) in [(0x7f0b_0001u32, "first"), (0x7f0b_0002, "second")] {
+        match vm
+            .call_instance(view, "getTag", "(I)Ljava/lang/Object;", &[view, key])
+            .unwrap()
+        {
+            Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some(want)),
+            other => panic!("getTag({key:#x}): {other:?}"),
+        }
+    }
+    match vm
+        .call_instance(view, "getTag", "(I)Ljava/lang/Object;", &[view, 0x7f0b_0003])
+        .unwrap()
+    {
+        Outcome::ReturnObject(h) => assert_eq!(h, 0),
+        other => panic!("getTag ausente: {other:?}"),
+    }
+    match vm
+        .call_instance(view, "getTag", "()Ljava/lang/Object;", &[view])
+        .unwrap()
+    {
+        Outcome::ReturnObject(h) => assert_eq!(vm.string_value(h), Some("plain")),
+        other => panic!("getTag(): {other:?}"),
+    }
+}
+
+#[test]
+fn key_event_tracking_is_real_state() {
+    // ES arms "press again to exit" with startTracking() on the
+    // KEYCODE_BACK down event and checks isTracking() on up.
+    let mut vm = Vm::empty();
+    let ev = vm.alloc_object("Landroid/view/KeyEvent;").unwrap();
+    vm.call_instance(ev, "<init>", "(II)V", &[ev, 0, 4]).unwrap();
+    match vm.call_instance(ev, "isTracking", "()Z", &[ev]).unwrap() {
+        Outcome::ReturnInt(0) => {}
+        other => panic!("isTracking antes: {other:?}"),
+    }
+    vm.call_instance(ev, "startTracking", "()V", &[ev]).unwrap();
+    // Reinitialising the same event for ACTION_UP must keep the
+    // tracking flag, as the framework reuses the event object.
+    vm.call_instance(ev, "<init>", "(II)V", &[ev, 1, 4]).unwrap();
+    match vm.call_instance(ev, "isTracking", "()Z", &[ev]).unwrap() {
+        Outcome::ReturnInt(1) => {}
+        other => panic!("isTracking después: {other:?}"),
+    }
+    match vm.call_instance(ev, "getAction", "()I", &[ev]).unwrap() {
+        Outcome::ReturnInt(1) => {}
+        other => panic!("getAction: {other:?}"),
+    }
+}
