@@ -10099,9 +10099,12 @@ impl Vm {
                 self.log_framework(
                     "Thread.start: modelo cooperativo, run() inline hasta Looper.loop()/retorno".into(),
                 );
-                self.inline_thread_depth += 1;
+                // Keep the caller rooted until run returns, including when
+                // the worker parks or throws. All threads share one heap.
+                self.inline_thread_parents.push(self.current_thread);
+                self.current_thread = receiver;
                 let result = self.call_instance(receiver, "run", "()V", &[receiver]);
-                self.inline_thread_depth -= 1;
+                self.current_thread = self.inline_thread_parents.pop().expect("Thread.start caller");
                 if let Some(thread) = self.thread_registry.get_mut(receiver) {
                     thread.alive = false;
                 }
@@ -19873,7 +19876,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         // timeout and nobody to notify it (single heap, main thread
         // is blocked inside Thread.start) would spin forever on
         // spurious wakeups. Park it: unwind to Thread.start.
-        if self.inline_thread_depth > 0 && timeout_ms.unwrap_or(0) == 0 {
+        if !self.inline_thread_parents.is_empty() && timeout_ms.unwrap_or(0) == 0 {
             return Err(VmError::ThreadParked);
         }
         // Cooperative single-heap model: nobody else can notify
@@ -19951,7 +19954,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
     pub(super) fn native_thread_current(&mut self, _args: &[u32], pc: usize) -> Result<Outcome, VmError> {
         // Get current thread ID from thread registry
         let thread_handle = self.current_thread;
-        if thread_handle == 1 || self.thread_registry.get(thread_handle).is_none() {
+        if self.thread_registry.get(thread_handle).is_none() {
             // First call - create main thread entry
             let thread_obj = self
                 .alloc_object("Ljava/lang/Thread;")
@@ -19975,9 +19978,9 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         // park it like wait() instead of blocking the UI thread
         // forever. Short sleeps really sleep.
         if std::env::var_os("A2_TRACE").is_some() {
-            eprintln!("[sleep] {millis}ms inline_depth={}", self.inline_thread_depth);
+            eprintln!("[sleep] {millis}ms inline_depth={}", self.inline_thread_parents.len());
         }
-        if self.inline_thread_depth > 0 && millis >= 500 {
+        if !self.inline_thread_parents.is_empty() && millis >= 500 {
             return Err(VmError::ThreadParked);
         }
         // Main-thread long sleep would freeze the whole cooperative

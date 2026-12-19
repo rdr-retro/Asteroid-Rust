@@ -535,8 +535,8 @@ pub struct Vm {
     /// Parked tasks (multitasking): activities kept alive after
     /// Home, keyed by package, restored without onCreate.
     parked_tasks: Vec<ActivityStackRecord>,
-    /// Depth of inline Thread.start execution (cooperative model).
-    inline_thread_depth: u32,
+    /// Calling Java threads suspended by nested cooperative Thread.start.
+    inline_thread_parents: Vec<u32>,
     /// Exception currently being raised/unwound (GC root).
     pending_exception: u32,
     /// Most recently allocated object (GC root until the caller
@@ -762,7 +762,7 @@ impl Vm {
             framework_log: Vec::new(),
             method_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
             parked_tasks: Vec::new(),
-            inline_thread_depth: 0,
+            inline_thread_parents: Vec::new(),
             pending_exception: 0,
             last_alloc: 0,
             recent_allocs: Vec::new(),
@@ -1040,6 +1040,7 @@ impl Vm {
         // statics_wide not object refs
         roots.extend(self.class_objects.values().copied());
         if self.current_thread != 0 { roots.push(self.current_thread); }
+        roots.extend(self.inline_thread_parents.iter().copied());
         if self.default_locale != 0 { roots.push(self.default_locale); }
         roots.extend(self.monitors.keys());
         for ctx in self.thread_contexts.values() {
@@ -4641,7 +4642,16 @@ impl Vm {
             MethodKind::Native(NativeFn::SystemExit) => {
                 Err(VmError::Exit(args.first().copied().unwrap_or(0) as i32))
             }
-            MethodKind::Native(NativeFn::SystemLoadLibrary) => Ok(Outcome::ReturnVoid),
+            MethodKind::Native(NativeFn::SystemLoadLibrary) => {
+                let handle = args.first().copied().unwrap_or(0);
+                if handle == 0 {
+                    return Err(VmError::NullPointer { pc });
+                }
+                let name = self.string_value(handle).ok_or(VmError::BadHandle { handle, pc })?;
+                let message = format!("JNI no disponible para la biblioteca {name}");
+                self.log_framework(message.clone());
+                Err(VmError::UnsatisfiedLink(message))
+            }
             MethodKind::Native(NativeFn::SystemSetOut) => {
                 let v = args.get(1).copied().unwrap_or(0);
                 self.statics.insert(("Ljava/lang/System;".into(), "out".into(), "Ljava/io/PrintStream;".into()), v);
@@ -4933,6 +4943,7 @@ impl Vm {
         err: &VmError,
     ) -> Result<bool, VmError> {
         let (class, msg): (&str, String) = match err {
+            VmError::UnsatisfiedLink(m) => ("Ljava/lang/UnsatisfiedLinkError;", m.clone()),
             VmError::Arithmetic(m) => ("Ljava/lang/ArithmeticException;", m.to_string()),
             VmError::NullPointer { .. } => {
                 ("Ljava/lang/NullPointerException;", String::new())
@@ -8057,29 +8068,37 @@ impl Vm {
                 }
                 let elem_width = code.insns[p + 1] as usize;
                 let size = (code.insns[p + 2] as u32) | ((code.insns[p + 3] as u32) << 16);
-                if size as usize != len {
-                    return Err(VmError::ClassCast(format!(
-                        "fill-array-data size {size} != array length {len}"
-                    )));
+                let desc = self.object_class(h).ok_or(VmError::BadHandle { handle: h, pc })?;
+                let expected = match desc {
+                    "[B" | "[Z" => 1,
+                    "[C" | "[S" => 2,
+                    "[I" | "[F" => 4,
+                    "[J" | "[D" => 8,
+                    _ => return Err(VmError::BadArrayDescriptor(desc.into())),
+                };
+                if elem_width != expected {
+                    return Err(VmError::BadArrayDescriptor(format!("{desc} width {elem_width}")));
                 }
-                // Payload bytes follow the 4-unit header, little-endian per unit.
-                let mut bytes: Vec<u8> = Vec::with_capacity(size as usize * elem_width);
-                let mut u = p + 4;
-                while bytes.len() < size as usize * elem_width {
-                    let unit = *code
-                        .insns
-                        .get(u)
-                        .ok_or(VmError::PcOutOfBounds { pc: u, len: code.insns.len() })?;
-                    bytes.push((unit & 0xff) as u8);
-                    bytes.push((unit >> 8) as u8);
-                    u += 1;
+                // Dalvik fills only the prefix. Check both bounds before the
+                // first write, including the optional last padding byte.
+                if size as usize > len {
+                    let err = VmError::ArrayIndexOutOfBounds { index: len as i32, len, pc };
+                    self.raise_at(&dex, code, &mut frame, pc, &err)?;
+                    continue 'exec;
+                }
+                let payload = &code.insns[p + 4..];
+                let needed = (size as u64 * elem_width as u64 + 1) / 2;
+                if needed > payload.len() as u64 {
+                    return Err(VmError::PcOutOfBounds { pc: code.insns.len(), len: code.insns.len() });
                 }
                 for i in 0..size as usize {
-                    let chunk = &bytes[i * elem_width..(i + 1) * elem_width];
-                    let mut raw: u64 = 0;
-                    for (k, byte) in chunk.iter().enumerate() {
-                        raw |= (*byte as u64) << (8 * k);
-                    }
+                    let raw = if elem_width == 1 {
+                        ((payload[i / 2] >> ((i % 2) * 8)) & 0xff) as u64
+                    } else {
+                        let words = elem_width / 2;
+                        payload[i * words..(i + 1) * words].iter().rev()
+                            .fold(0u64, |v, &word| (v << 16) | word as u64)
+                    };
                     let value = match elem_width {
                         1 => raw as u8 as i8 as i64 as u64,
                         2 => raw as u16 as i16 as i64 as u64,

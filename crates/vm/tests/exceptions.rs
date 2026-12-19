@@ -322,3 +322,123 @@ fn uncaught_vm_exception_escapes_to_host_as_object() {
         other => panic!("expected UncaughtException, got {other:?}"),
     }
 }
+
+fn caught_instruction(insns: Vec<u16>, ty: u32) -> CodeItem {
+    let mut code = div_zero_code(Some(ty), false);
+    code.registers_size = 1;
+    code.ins_size = 1;
+    code.outs_size = 1;
+    code.tries[0].start_addr = 0;
+    code.handlers[0].entries[0].address = 4;
+    code.insns = insns;
+    code
+}
+
+#[test]
+fn asteroid_fill_prefix_preserves_tail_and_checks_bounds_before_writing() {
+    let mut dex = synthetic_dex();
+    dex.types
+        .push("Ljava/lang/ArrayIndexOutOfBoundsException;".into());
+    let mut vm = Vm::new(dex);
+    // fill-array-data v0, +6; return-void; move-exception v0; return-object v0
+    let mut code = caught_instruction(
+        vec![0x26, 6, 0, 0x0e, 0x0d, 0x11, 0x300, 1, 3, 0, 0x0201, 0x0003],
+        4,
+    );
+    let array = vm.alloc_array("[B", 4).unwrap();
+    vm.array_set_at(array, 3, 42).unwrap();
+    assert_eq!(vm.execute_code(&code, &[array]), Ok(Outcome::ReturnVoid));
+    assert_eq!(
+        (0..4)
+            .map(|i| vm.array_get_at(array, i).unwrap())
+            .collect::<Vec<_>>(),
+        [1, 2, 3, 42]
+    );
+    let small = vm.alloc_array("[B", 2).unwrap();
+    let Outcome::ReturnObject(error) = vm.execute_code(&code, &[small]).unwrap() else {
+        panic!("missing exception")
+    };
+    assert_eq!(
+        vm.object_class(error),
+        Some("Ljava/lang/ArrayIndexOutOfBoundsException;")
+    );
+    assert_eq!(vm.array_get_at(small, 0).unwrap(), 0);
+    code.insns[8] = 0;
+    assert_eq!(vm.execute_code(&code, &[array]), Ok(Outcome::ReturnVoid));
+    assert_eq!(vm.array_get_at(array, 0).unwrap(), 1);
+}
+
+#[test]
+fn asteroid_fill_wide_and_truncated_payload() {
+    let mut vm = Vm::new(synthetic_dex());
+    let array = vm.alloc_array("[J", 1).unwrap();
+    let mut code = caught_instruction(
+        vec![
+            0x26, 6, 0, 0x0e, 0x0d, 0x11, 0x300, 8, 1, 0, 0x1234, 0xabcd, 0, 0x8000,
+        ],
+        0,
+    );
+    assert_eq!(vm.execute_code(&code, &[array]), Ok(Outcome::ReturnVoid));
+    assert_eq!(vm.array_get_at(array, 0).unwrap(), 0x8000_0000_abcd_1234);
+    code.insns.pop();
+    assert!(vm.execute_code(&code, &[array]).is_err());
+    code.insns[7] = 2;
+    assert!(vm.execute_code(&code, &[array]).is_err());
+    assert_eq!(vm.array_get_at(array, 0).unwrap(), 0x8000_0000_abcd_1234);
+}
+
+#[test]
+fn asteroid_missing_library_is_catchable_as_link_error() {
+    let mut dex = synthetic_dex();
+    dex.types.push("Ljava/lang/UnsatisfiedLinkError;".into());
+    dex.protos.push(Proto {
+        shorty: "VL".into(),
+        return_type: "V".into(),
+        parameters: vec!["Ljava/lang/String;".into()],
+    });
+    dex.methods.push(MethodRef {
+        class_type: "Ljava/lang/System;".into(),
+        name: "loadLibrary".into(),
+        proto_index: 1,
+    });
+    let mut vm = Vm::new(dex);
+    let name = vm.alloc_string("asteroid_missing");
+    let mut insns = invoke35(0x71, 2, &[0]);
+    insns.extend([0x0e, 0x0d, 0x11]);
+    let code = caught_instruction(insns, 4);
+    let Outcome::ReturnObject(error) = vm.execute_code(&code, &[name]).unwrap() else {
+        panic!("missing library reported success")
+    };
+    assert_eq!(
+        vm.object_class(error),
+        Some("Ljava/lang/UnsatisfiedLinkError;")
+    );
+    assert!(detail_message(&vm, error)
+        .unwrap()
+        .contains("asteroid_missing"));
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn asteroid_debug_reports_thread_cpu_nanos() {
+    let mut vm = Vm::empty();
+    let mut read = || match vm
+        .call_static_sig("Landroid/os/Debug;", "threadCpuTimeNanos", "()J", &[])
+        .unwrap()
+    {
+        Outcome::ReturnWide(n) => n,
+        other => panic!("{other:?}"),
+    };
+    let before = read();
+    // schedstat updates on scheduler ticks. A short arithmetic loop
+    // can finish within a single tick on a fast release build.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    assert!(before >= 0);
+    while read() == before {
+        assert!(std::time::Instant::now() < deadline, "CPU counter stalled");
+        for i in 0..10_000 {
+            std::hint::black_box(i);
+        }
+    }
+    assert!(read() > before);
+}

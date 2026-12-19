@@ -6416,6 +6416,11 @@ impl Vm {
                 nm("isSupported", "(Ljava/lang/String;)Z"),
             ]));
         }
+        if let Some(debug) = self.classes.get_mut("Landroid/os/Debug;") {
+            if !debug.methods.iter().any(|m| m.name == "threadCpuTimeNanos" && m.signature == "()J") {
+                debug.methods.push(sm("threadCpuTimeNanos", "()J"));
+            }
+        }
         self.classes.entry("Ldalvik/system/VMRuntime;".into()).or_insert_with(|| cls("Ldalvik/system/VMRuntime;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("getRuntime", "()Ldalvik/system/VMRuntime;"), nm("setMinimumHeapSize", "(J)J"), nm("setTargetHeapUtilization", "(F)F"), nm("getTargetHeapUtilization", "()F"), nm("setTargetHeapMinFree", "(J)J"), nm("setTargetHeapIdealFree", "(J)J"), nm("getTargetHeapMinFree", "()J"), nm("getTargetHeapIdealFree", "()J")]));
         self.classes.insert(
             "Landroid/util/Log;".into(),
@@ -25166,6 +25171,18 @@ impl Vm {
                 let path = std::path::PathBuf::from(path);
                 let f = self.file_object(&path)?;
                 Ok(Outcome::ReturnObject(f))
+            }
+            ("threadCpuTimeNanos", "()J") => {
+                // Linux schedstat reports time on CPU in nanoseconds in
+                // its first column. Use the calling thread, never uptime.
+                let runtime = std::fs::read_to_string("/proc/thread-self/schedstat")
+                    .ok()
+                    .and_then(|line| line.split_whitespace().next()?.parse::<i64>().ok())
+                    .filter(|&ns| ns > 0);
+                if runtime.is_none() {
+                    self.log_framework("Debug.threadCpuTimeNanos: contador de CPU no disponible".into());
+                }
+                Ok(Outcome::ReturnWide(runtime.unwrap_or(-1)))
             }
             ("uptimeMillis", _) | ("elapsedRealtime", _)
             | ("currentAnimationTimeMillis", _)
