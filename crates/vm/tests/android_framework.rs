@@ -1417,3 +1417,44 @@ fn set_text_color_on_detached_row_reaches_the_node() {
         other => panic!("getCurrentTextColor: {other:?}"),
     }
 }
+
+#[test]
+fn sliding_drawer_binds_xml_children_by_id() {
+    use android2_vm::gui::{ResourceProvider, ViewNode};
+    struct Layout;
+    impl ResourceProvider for Layout {
+        fn inflate_layout(&self, _: u32) -> Result<ViewNode, String> {
+            let mut drawer = ViewNode::new("Landroid/widget/SlidingDrawer;");
+            drawer.raw_attrs = vec![(0x0101_025a, 42, 1), (0x0101_025b, 17, 1)];
+            // Content first, opposite to the Launcher XML.
+            for id in [17, 42] {
+                let mut child = ViewNode::new("Landroid/widget/TextView;");
+                child.id = id;
+                drawer.children.push(child);
+            }
+            Ok(drawer)
+        }
+        fn string(&self, _: u32) -> Option<String> {
+            None
+        }
+    }
+    let mut vm = Vm::empty();
+    vm.set_resource_provider(Box::new(Layout));
+    let activity = new_instance(&mut vm, "Landroid/app/Activity;");
+    vm.call_instance(activity, "setContentView", "(I)V", &[activity, 1]).unwrap();
+    let root = vm.content_view().unwrap();
+    let drawer = root.handle;
+    let content = root.children[0].handle;
+    let handle = root.children[1].handle;
+    assert_ne!(content, 0);
+    assert_ne!(handle, 0);
+    assert_ne!(content, handle);
+    assert_eq!(root.children[0].visibility, 8);
+    assert_eq!(root.children[1].visibility, 0);
+    for (name, expected) in [("getContent", content), ("getHandle", handle)] {
+        assert_eq!(
+            vm.call_instance(drawer, name, "()Landroid/view/View;", &[drawer]).unwrap(),
+            Outcome::ReturnObject(expected)
+        );
+    }
+}

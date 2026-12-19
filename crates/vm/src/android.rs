@@ -5888,6 +5888,12 @@ impl Vm {
                 )
             });
         }
+        if let Some(drawer) = self.classes.get_mut("Landroid/widget/SlidingDrawer;") {
+            drawer.methods.extend([
+                nm("getContent", "()Landroid/view/View;"),
+                nm("getHandle", "()Landroid/view/View;"),
+            ]);
+        }
         self.classes.insert(
             "Landroid/content/AsyncQueryHandler;".into(),
             cls(
@@ -9385,6 +9391,27 @@ impl Vm {
             self.assign_view_handles_inner(child, context, false);
             let child_snapshot = child.clone();
             self.materialize_layout_params(&parent_class, &child_snapshot);
+        }
+        // SlidingDrawer.onFinishInflate binds named children once, after
+        // their Java handles exist. XML child order is not significant.
+        let drawer = "Landroid/widget/SlidingDrawer;";
+        if node.handle != 0 && self.class_is(&node.class, drawer) {
+            let child = |attr| {
+                let &(_, id, _) = node.raw_attrs.iter().find(|&&(key, id, ty)| {
+                    key == attr && ty == 1 && id != 0
+                })?;
+                gui::find_id_below(node, node.handle, id).filter(|&h| h != 0 && h != node.handle)
+            };
+            match (child(0x0101_025a), child(0x0101_025b)) {
+                (Some(handle), Some(content)) if handle != content => {
+                    self.set_obj_field(node.handle, drawer, "mHandle", "Landroid/view/View;", handle);
+                    self.set_obj_field(node.handle, drawer, "mContent", "Landroid/view/View;", content);
+                    if let Some(view) = node.find_by_handle(content) {
+                        view.visibility = 8; // GONE until opened.
+                    }
+                }
+                _ => self.log_framework("SlidingDrawer: handle y content deben apuntar a hijos distintos".into()),
+            }
         }
         // Only the inflate root pops: child handles must stay
         // rooted while the parent materializes layout params
@@ -18005,6 +18032,13 @@ impl Vm {
                     self.log_framework(format!("setContentView(View {class}) programática"));
                 }
                 Ok(Outcome::ReturnVoid)
+            }
+            ("getContent" | "getHandle", "()Landroid/view/View;")
+                if self.class_is(self.object_class(recv).unwrap_or(""), "Landroid/widget/SlidingDrawer;") =>
+            {
+                let field = if name == "getContent" { "mContent" } else { "mHandle" };
+                let child = self.obj_field(recv, "Landroid/widget/SlidingDrawer;", field, "Landroid/view/View;");
+                Ok(Outcome::ReturnObject(child))
             }
             ("findViewWithTag", _) => {
                 let tag_h = args.get(1).copied().unwrap_or(0);

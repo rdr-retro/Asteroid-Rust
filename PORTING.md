@@ -1139,3 +1139,28 @@ de `assets/bootanimation` (0001.png a 0060.png).
 Verificación posterior con el DEX original de CTS de android-2.0_r1
 en la ruta esperada. `cargo test -p android2-vm -p android2-apk`
 completó 171 pruebas correctas, 0 fallos y 144 ignoradas.
+
+## 2026-12-19 — SlidingDrawer de Éclair, soporte parcial
+
+Con Launcher.apk original de Android SDK Platform 2.0_r1 (API 5),
+en host a 720×1560, densidad 2 y navegación activa, Launcher.setupViews
+fallaba en SlidingDrawer.getContent(). Referencia consultada en AOSP
+android-2.0_r1, core/java/android/widget/SlidingDrawer.java.
+
+Al inflar se enlazan los hijos identificados por android:handle y
+android:content en el subárbol del cajón. getHandle y getContent
+devuelven esas mismas instancias y el contenido empieza oculto (GONE).
+La prueba sliding_drawer_binds_xml_children_by_id invierte el orden
+de los hijos y comprueba identidad y visibilidad. Los atributos
+inválidos se registran sin lanzar aún la excepción de AOSP.
+
+El APK supera getContent y ahora se detiene en onCreate con
+NoSuchMethodException en TransitionDrawable.setCrossFadeEnabled(Z)V.
+Revisadas las capturas locales antes y después. Se ve el fondo y el
+tirador queda arriba. Pendientes la posición, apertura, cierre y
+gestos del cajón. El Launcher de Éclair no completó la primera pantalla.
+El de Froyo sigue siendo el predeterminado en Ubuntu.
+
+cargo test -p android2-vm -p android2-apk en host con el DEX CTS
+original de Android 2.0 dio 172 correctas, 0 fallos y 144 ignoradas.
+Sin probar en el M11.
