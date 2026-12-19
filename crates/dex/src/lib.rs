@@ -139,7 +139,7 @@ pub struct CodeItem {
 }
 
 /// `class_def_item` resolved against strings/types.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ClassDef {
     pub class_descriptor: String,
     pub access_flags: u32,
@@ -149,6 +149,22 @@ pub struct ClassDef {
     pub annotations_off: u32,
     pub class_data: Option<ClassData>,
     pub static_values_off: u32,
+    /// Decoded `static_values` encoded array, in static-field order.
+    pub static_values: Vec<EncodedValue>,
+}
+
+/// One `encoded_value` from a DEX encoded array (static_values).
+#[derive(Debug, Clone, PartialEq)]
+pub enum EncodedValue {
+    Int(i64),
+    Float(f32),
+    Double(f64),
+    String(String),
+    Type(String),
+    Null,
+    Bool(bool),
+    Array(Vec<EncodedValue>),
+    Other,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -187,7 +203,7 @@ impl fmt::Display for DexError {
 }
 impl std::error::Error for DexError {}
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DexFile {
     pub header: Header,
     /// All `string_ids`, decoded from modified UTF-8.
@@ -308,6 +324,108 @@ fn get_type(types: &[String], idx: u32) -> Result<String, DexError> {
         what: "type",
         index: idx,
     })
+}
+
+fn parse_encoded_value(
+    data: &[u8],
+    mut pos: usize,
+    strings: &[String],
+    types: &[String],
+) -> Result<(EncodedValue, usize), DexError> {
+    let header = *data.get(pos).ok_or(DexError::Truncated { what: "encoded_value", offset: pos, needed: 1 })?;
+    pos += 1;
+    let ty = header & 0x1f;
+    let arg = (header >> 5) as usize;
+    let size = arg + 1;
+    let bytes = |pos: usize, n: usize| -> Result<&[u8], DexError> {
+        data.get(pos..pos + n).ok_or(DexError::Truncated { what: "encoded_value", offset: pos, needed: n })
+    };
+    let value = match ty {
+        0x00 | 0x02 | 0x03 | 0x04 | 0x06 => {
+            let b = bytes(pos, size)?;
+            let mut v: i64 = 0;
+            for (i, byte) in b.iter().enumerate() { v |= (*byte as i64) << (8 * i); }
+            // Sign-extend except char (0x03).
+            if ty != 0x03 && size < 8 && b[size - 1] & 0x80 != 0 {
+                v |= -1i64 << (8 * size);
+            }
+            pos += size;
+            EncodedValue::Int(v)
+        }
+        0x10 => {
+            let b = bytes(pos, size)?;
+            let mut bits: u32 = 0;
+            for (i, byte) in b.iter().enumerate() { bits |= (*byte as u32) << (8 * (4 - size + i)); }
+            pos += size;
+            EncodedValue::Float(f32::from_bits(bits))
+        }
+        0x11 => {
+            let b = bytes(pos, size)?;
+            let mut bits: u64 = 0;
+            for (i, byte) in b.iter().enumerate() { bits |= (*byte as u64) << (8 * (8 - size + i)); }
+            pos += size;
+            EncodedValue::Double(f64::from_bits(bits))
+        }
+        0x17 => {
+            let b = bytes(pos, size)?;
+            let mut idx: u32 = 0;
+            for (i, byte) in b.iter().enumerate() { idx |= (*byte as u32) << (8 * i); }
+            pos += size;
+            EncodedValue::String(get_string(strings, idx)?)
+        }
+        0x18 => {
+            let b = bytes(pos, size)?;
+            let mut idx: u32 = 0;
+            for (i, byte) in b.iter().enumerate() { idx |= (*byte as u32) << (8 * i); }
+            pos += size;
+            EncodedValue::Type(get_type(types, idx)?)
+        }
+        0x1c => {
+            let (count, p) = uleb128(data, pos)?;
+            pos = p;
+            let mut items = Vec::with_capacity(count as usize);
+            for _ in 0..count {
+                let (v, p) = parse_encoded_value(data, pos, strings, types)?;
+                pos = p;
+                items.push(v);
+            }
+            EncodedValue::Array(items)
+        }
+        0x1d => {
+            // encoded_annotation: type_idx, size, name/value pairs.
+            let (_, p) = uleb128(data, pos)?; pos = p;
+            let (count, p) = uleb128(data, pos)?; pos = p;
+            for _ in 0..count {
+                let (_, p) = uleb128(data, pos)?; pos = p;
+                let (_, p) = parse_encoded_value(data, pos, strings, types)?; pos = p;
+            }
+            EncodedValue::Other
+        }
+        0x1e => EncodedValue::Null,
+        0x1f => EncodedValue::Bool(arg != 0),
+        _ => {
+            // field/method/enum indexes and anything else: skip payload.
+            pos += size;
+            EncodedValue::Other
+        }
+    };
+    Ok((value, pos))
+}
+
+fn parse_encoded_array(
+    data: &[u8],
+    off: usize,
+    strings: &[String],
+    types: &[String],
+) -> Result<Vec<EncodedValue>, DexError> {
+    let (count, mut pos) = uleb128(data, off)?;
+    let mut out = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let (v, p) = parse_encoded_value(data, pos, strings, types)?;
+        pos = p;
+        out.push(v);
+    }
+    Ok(out)
 }
 
 /// `type_list`: u4 size followed by u2 type indexes.
@@ -704,6 +822,11 @@ impl DexFile {
                 annotations_off: class_px(5)?,
                 class_data,
                 static_values_off: class_px(7)?,
+                static_values: if class_px(7)? == 0 {
+                    Vec::new()
+                } else {
+                    parse_encoded_array(data, class_px(7)? as usize, &strings, &types)?
+                },
             });
         }
 

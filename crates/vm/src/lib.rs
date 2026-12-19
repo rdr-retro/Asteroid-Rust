@@ -173,7 +173,7 @@
 //! GC and full libcore are still ahead.
 
 use android2_dex::opcode::{decode, mnemonic, DecodeError};
-use android2_dex::{CodeItem, DexError, DexFile, ACC_STATIC};
+use android2_dex::{CodeItem, DexError, DexFile, EncodedValue, ACC_STATIC};
 pub use android2_binder::{Binder, BinderDriver, FlatBinderObject, Parcel, ServiceManager};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -898,6 +898,48 @@ impl Vm {
                             None => MethodKind::Abstract,
                         },
                     });
+                }
+            }
+            // Encoded static_values (R.string/R.id constants in
+            // modern APKs have no <clinit>; without this every
+            // resource id read as 0).
+            if let Some(cd) = &cdef.class_data {
+                for (ef, value) in cd.static_fields.iter().zip(cdef.static_values.iter()) {
+                    let f = &dex.fields[ef.field_index];
+                    let key = (cdef.class_descriptor.clone(), f.name.clone(), f.field_type.clone());
+                    match value {
+                        EncodedValue::Int(v) => {
+                            self.statics.insert(key.clone(), *v as u32);
+                            self.statics_wide.insert(key, *v as u64);
+                        }
+                        EncodedValue::Bool(b) => { self.statics.insert(key, *b as u32); }
+                        EncodedValue::Float(v) => { self.statics.insert(key, v.to_bits()); }
+                        EncodedValue::Double(v) => {
+                            self.statics.insert(key.clone(), v.to_bits() as u32);
+                            self.statics_wide.insert(key, v.to_bits());
+                        }
+                        EncodedValue::String(text) => {
+                            let h = self.alloc_string(text);
+                            self.statics.insert(key, h);
+                        }
+                        EncodedValue::Array(items) => {
+                            if let Ok(arr) = self.alloc_array(&f.field_type, items.len()) {
+                                for (i, item) in items.iter().enumerate() {
+                                    let v: u64 = match item {
+                                        EncodedValue::Int(v) => *v as u64,
+                                        EncodedValue::Bool(b) => *b as u64,
+                                        EncodedValue::Float(v) => v.to_bits() as u64,
+                                        EncodedValue::String(text) => self.alloc_string(text) as u64,
+                                        _ => 0,
+                                    };
+                                    let _ = self.array_set(arr, i as i32, v, 0);
+                                }
+                                self.statics.insert(key, arr);
+                            }
+                        }
+                        EncodedValue::Null => { self.statics.insert(key, 0); }
+                        EncodedValue::Type(_) | EncodedValue::Other => {}
+                    }
                 }
             }
             // Bootstrap stubs must win for PrintStream even if a DEX also

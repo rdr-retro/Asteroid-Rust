@@ -4537,6 +4537,7 @@ fn lru_map_dex() -> DexFile {
                 }],
             }),
             static_values_off: 0,
+                static_values: Vec::new(),
         }],
     }
 }

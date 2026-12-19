@@ -48,6 +48,7 @@ fn holder_dex() -> DexFile {
                 virtual_methods: Vec::new(),
             }),
             static_values_off: 0,
+                static_values: Vec::new(),
         }],
     }
 }

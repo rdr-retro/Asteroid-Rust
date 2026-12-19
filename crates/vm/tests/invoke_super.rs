@@ -55,6 +55,7 @@ fn synthetic_super_dex() -> DexFile {
             virtual_methods,
         }),
         static_values_off: 0,
+                static_values: Vec::new(),
     };
     DexFile {
         header: Header {

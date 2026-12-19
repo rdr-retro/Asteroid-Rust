@@ -1593,6 +1593,10 @@ impl Vm {
             nm("setMeasuredDimension", "(II)V"),
             nm("resolveSize", "(II)I"),
             nm("getDefaultSize", "(II)I"),
+            nm("setMinimumWidth", "(I)V"), nm("setMinimumHeight", "(I)V"),
+            nm("getMinimumWidth", "()I"), nm("getMinimumHeight", "()I"),
+            nm("setAlpha", "(F)V"), nm("getAlpha", "()F"),
+            nm("setElevation", "(F)V"), nm("getElevation", "()F"),
         ];
         self.classes.insert(
             "Landroid/view/View;".into(),
@@ -1807,6 +1811,14 @@ impl Vm {
             nm("setCursorVisible", "(Z)V"),
             nm("setSelectAllOnFocus", "(Z)V"),
             nm("setTextKeepState", "(Ljava/lang/CharSequence;)V"),
+            nm("setMinWidth", "(I)V"), nm("setMaxWidth", "(I)V"),
+            nm("setMinHeight", "(I)V"), nm("setMaxHeight", "(I)V"),
+            nm("getMinWidth", "()I"), nm("getMaxWidth", "()I"),
+            nm("setEms", "(I)V"), nm("setMinEms", "(I)V"), nm("setMaxEms", "(I)V"),
+            nm("setLines", "(I)V"), nm("setMinLines", "(I)V"),
+            nm("setHorizontallyScrolling", "(Z)V"),
+            nm("setCompoundDrawablePadding", "(I)V"),
+            nm("setLineSpacing", "(FF)V"),
         ];
         self.classes.insert(
             "Landroid/widget/TextView;".into(),
@@ -1965,6 +1977,14 @@ impl Vm {
                         nm("setGravity", "(I)V"),
                         nm("setWeightSum", "(F)V"),
                         nm("fullScroll", "(I)Z"),
+                        nm("setFillViewport", "(Z)V"),
+                        nm("isFillViewport", "()Z"),
+                        nm("setSmoothScrollingEnabled", "(Z)V"),
+                        nm("isSmoothScrollingEnabled", "()Z"),
+                        nm("pageScroll", "(I)Z"),
+                        nm("arrowScroll", "(I)Z"),
+                        nm("smoothScrollBy", "(II)V"),
+                        nm("fling", "(I)V"),
                         nm("smoothScrollTo", "(II)V"),
                         nm("scrollTo", "(II)V"),
                         nm("loadUrl", "(Ljava/lang/String;)V"),
@@ -2078,6 +2098,9 @@ impl Vm {
             ("Landroid/webkit/WebSettings$ZoomDensity;", vec!["FAR", "MEDIUM", "CLOSE"]),
             ("Landroid/webkit/WebSettings$LayoutAlgorithm;", vec!["NORMAL", "SINGLE_COLUMN", "NARROW_COLUMNS"]),
             ("Landroid/webkit/WebSettings$RenderPriority;", vec!["NORMAL", "HIGH", "LOW"]),
+            ("Landroid/widget/ImageView$ScaleType;", vec!["MATRIX", "FIT_XY", "FIT_START", "FIT_CENTER", "FIT_END", "CENTER", "CENTER_CROP", "CENTER_INSIDE"]),
+            ("Landroid/widget/TextView$BufferType;", vec!["NORMAL", "SPANNABLE", "EDITABLE"]),
+            ("Landroid/graphics/drawable/GradientDrawable$Orientation;", vec!["TOP_BOTTOM", "TR_BL", "RIGHT_LEFT", "BR_TL", "BOTTOM_TOP", "BL_TR", "LEFT_RIGHT", "TL_BR"]),
         ] {
             let mut info = cls(desc, Some("Ljava/lang/Enum;"), vec![], vec![
                 nm("<init>", "(Ljava/lang/String;I)V"),
@@ -3037,8 +3060,20 @@ impl Vm {
                     field("uiMode", "I"),
                     field("mcc", "I"),
                     field("mnc", "I"),
+                    field("densityDpi", "I"),
+                    field("screenWidthDp", "I"),
+                    field("screenHeightDp", "I"),
+                    field("smallestScreenWidthDp", "I"),
                 ],
-                vec![nm("<init>", "()V")],
+                vec![
+                    nm("<init>", "()V"),
+                    nm("<init>", "(Landroid/content/res/Configuration;)V"),
+                    nm("setTo", "(Landroid/content/res/Configuration;)V"),
+                    nm("updateFrom", "(Landroid/content/res/Configuration;)I"),
+                    nm("setToDefaults", "()V"),
+                    nm("setLocale", "(Ljava/util/Locale;)V"),
+                    nm("getLocales", "()Landroid/os/LocaleList;"),
+                ],
             ),
         );
         self.classes.insert(
@@ -5815,6 +5850,18 @@ impl Vm {
         self.classes.entry("Landroid/graphics/drawable/StateListDrawable;".into()).or_insert_with(|| cls("Landroid/graphics/drawable/StateListDrawable;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("<init>", "(I)V")]));
         self.classes.entry("Landroid/graphics/drawable/LayerDrawable;".into()).or_insert_with(|| cls("Landroid/graphics/drawable/LayerDrawable;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("<init>", "(I)V")]));
         self.classes.entry("Landroid/graphics/drawable/NinePatchDrawable;".into()).or_insert_with(|| cls("Landroid/graphics/drawable/NinePatchDrawable;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("<init>", "(I)V")]));
+        self.classes.entry("Landroid/graphics/drawable/GradientDrawable;".into()).or_insert_with(|| cls("Landroid/graphics/drawable/GradientDrawable;", Some("Landroid/graphics/drawable/Drawable;"), vec![field("mColor", "I")], vec![
+            nm("<init>", "()V"),
+            nm("<init>", "(Landroid/graphics/drawable/GradientDrawable$Orientation;[I)V"),
+            nm("setColor", "(I)V"), nm("setColors", "([I)V"),
+            nm("setCornerRadius", "(F)V"), nm("setCornerRadii", "([F)V"),
+            nm("setStroke", "(II)V"), nm("setStroke", "(IIFF)V"),
+            nm("setGradientType", "(I)V"), nm("setOrientation", "(Landroid/graphics/drawable/GradientDrawable$Orientation;)V"),
+            nm("setShape", "(I)V"), nm("setSize", "(II)V"),
+            nm("setGradientCenter", "(FF)V"), nm("setGradientRadius", "(F)V"),
+            nm("setUseLevel", "(Z)V"), nm("setDither", "(Z)V"),
+        ]));
+        self.classes.entry("Landroid/graphics/drawable/ShapeDrawable;".into()).or_insert_with(|| cls("Landroid/graphics/drawable/ShapeDrawable;", Some("Landroid/graphics/drawable/Drawable;"), vec![], vec![nm("<init>", "()V"), nm("<init>", "(Landroid/graphics/drawable/shapes/Shape;)V"), nm("getPaint", "()Landroid/graphics/Paint;"), nm("setIntrinsicWidth", "(I)V"), nm("setIntrinsicHeight", "(I)V")]));
         for (desc, sup, methods) in [
             ("Landroid/graphics/DrawFilter;", "Ljava/lang/Object;", vec![nm("<init>", "()V")]),
             ("Landroid/graphics/PaintFlagsDrawFilter;", "Landroid/graphics/DrawFilter;", vec![nm("<init>", "(II)V")]),
@@ -7450,6 +7497,12 @@ impl Vm {
                 return Some(img.clone());
             }
         }
+        if own.contains("GradientDrawable") || own.contains("ColorDrawable") {
+            let color = self.obj_field(handle, &own, "mColor", "I");
+            if color != 0 {
+                return Some(gui::GuiImage { width: 1, height: 1, pixels: vec![color], nine_patch: false });
+            }
+        }
         // Wrapped drawables (support-v4 DrawableWrapperDonut
         // around a BitmapDrawable, ES bottom toolbar tint):
         // follow the wrapped-drawable field to its pixels.
@@ -8969,6 +9022,21 @@ impl Vm {
             }
         }
         None
+    }
+
+    /// Programmatic views exist before addView/setContentView:
+    /// setters called in between (setOrientation, setText...)
+    /// must land on a real node, kept detached until attached.
+    pub(crate) fn ensure_view_node(&mut self, handle: u32) -> Option<&mut crate::gui::ViewNode> {
+        if handle == 0 { return None; }
+        if self.find_view_node_mut(handle).is_none() {
+            let class = self.object_class(handle).unwrap_or("Landroid/view/View;").to_string();
+            if !self.class_is(&class, "Landroid/view/View;") { return None; }
+            let mut node = crate::gui::ViewNode::new(&class);
+            node.handle = handle;
+            self.detached_views.push(node);
+        }
+        self.find_view_node_mut(handle)
     }
 
     fn take_detached_tree(&mut self, handle: u32) -> Option<crate::gui::ViewNode> {
@@ -16779,6 +16847,17 @@ impl Vm {
                     self.set_obj_field(recv, "Landroid/view/KeyEvent;", "mAction", "I", args.get(1).copied().unwrap_or(0));
                     self.set_obj_field(recv, "Landroid/view/KeyEvent;", "mKeyCode", "I", args.get(2).copied().unwrap_or(0));
                 }
+                if sig == "(Landroid/content/res/Configuration;)V"
+                    && self.object_class(recv) == Some("Landroid/content/res/Configuration;")
+                {
+                    let other = args.get(1).copied().unwrap_or(0);
+                    if other != 0 {
+                        let fields = self.object(other).map(|o| o.fields.clone()).unwrap_or_default();
+                        if let Some(o) = self.heap.get_mut((recv - 1) as usize) {
+                            for (k, v) in fields { o.fields.insert(k, v); }
+                        }
+                    }
+                }
                 if sig == "(Landroid/view/LayoutInflater;Landroid/content/Context;)V" {
                     // LayoutInflater(original, newContext): the clone
                     // inflates in newContext. ES wraps the inflater in
@@ -18649,6 +18728,32 @@ impl Vm {
             }
             ("close", "()V") => Ok(Outcome::ReturnVoid),
             ("updateConfiguration", _) => Ok(Outcome::ReturnVoid),
+            ("setTo", "(Landroid/content/res/Configuration;)V")
+            | ("updateFrom", "(Landroid/content/res/Configuration;)I")
+                if self.object_class(recv) == Some("Landroid/content/res/Configuration;") =>
+            {
+                let other = args.get(1).copied().unwrap_or(0);
+                if other != 0 {
+                    let fields = self.object(other).map(|o| o.fields.clone()).unwrap_or_default();
+                    if let Some(o) = self.heap.get_mut((recv - 1) as usize) {
+                        for (k, v) in fields { o.fields.insert(k, v); }
+                    }
+                }
+                if name == "updateFrom" { Ok(Outcome::ReturnInt(0)) } else { Ok(Outcome::ReturnVoid) }
+            }
+            ("setLocale", "(Ljava/util/Locale;)V")
+                if self.object_class(recv) == Some("Landroid/content/res/Configuration;") =>
+            {
+                self.set_obj_field(recv, "Landroid/content/res/Configuration;", "locale", "Ljava/util/Locale;", args.get(1).copied().unwrap_or(0));
+                Ok(Outcome::ReturnVoid)
+            }
+            ("setToDefaults", "()V")
+                if self.object_class(recv) == Some("Landroid/content/res/Configuration;") =>
+            {
+                self.set_obj_field(recv, "Landroid/content/res/Configuration;", "fontScale", "F", 1.0f32.to_bits());
+                self.set_obj_field(recv, "Landroid/content/res/Configuration;", "orientation", "I", 1);
+                Ok(Outcome::ReturnVoid)
+            }
             ("getStringArray", _) | ("getTextArray", _) => {
                 if matches!(self.object_class(recv), Some("Landroid/os/Bundle;") | Some("Landroid/content/Intent;")) {
                     let key = args.get(1).and_then(|h| self.bundle_key(*h)).unwrap_or_default();
@@ -19443,6 +19548,28 @@ impl Vm {
                     if let Some(node) = root.find_by_handle(recv) {
                         node.background = Some(color);
                         node.background_image = None;
+                    }
+                }
+                Ok(Outcome::ReturnVoid)
+            }
+            ("setMinWidth", _) | ("setMaxWidth", _) | ("setMinHeight", _)
+            | ("setMaxHeight", _) | ("setMinimumWidth", _) | ("setMinimumHeight", _)
+            | ("setEms", _) | ("setMinEms", _) | ("setMaxEms", _)
+            | ("setMinLines", _) | ("setHorizontallyScrolling", _)
+            | ("setCompoundDrawablePadding", _) | ("setLineSpacing", _)
+            | ("setAlpha", _) | ("setElevation", _)
+            | ("setCornerRadius", _) | ("setCornerRadii", _) | ("setStroke", _)
+            | ("setGradientType", _) | ("setShape", _) | ("setSize", _)
+            | ("setGradientCenter", _) | ("setGradientRadius", _)
+            | ("setUseLevel", _) | ("setDither", _) | ("setColors", _)
+            | ("setOrientation", "(Landroid/graphics/drawable/GradientDrawable$Orientation;)V") => {
+                let class = self.object_class(recv).unwrap_or("Landroid/graphics/drawable/GradientDrawable;").to_string();
+                self.set_obj_field(recv, &class, name, "I", args.get(1).copied().unwrap_or(0));
+                if name == "setColors" {
+                    // First gradient color as solid fill.
+                    let arr = args.get(1).copied().unwrap_or(0);
+                    if let Ok(first) = self.array_get_at(arr, 0) {
+                        self.set_obj_field(recv, &class, "mColor", "I", first as u32);
                     }
                 }
                 Ok(Outcome::ReturnVoid)
@@ -20793,12 +20920,19 @@ impl Vm {
                     self.set_obj_field(recv, "Landroid/widget/Toast;", "mText", "Ljava/lang/CharSequence;", th);
                     return Ok(Outcome::ReturnVoid);
                 }
-                let Some(text) = self.resolve_string_id(res_id) else {
-                    return Err(VmError::Runtime(format!(
-                        "{name}(0x{res_id:08x}): string no resuelto en resources.arsc"
-                    )));
+                // resId 0 = sin texto (Market 2 lo pasa en su
+                // pantalla de bienvenida); limpiar en vez de tumbar.
+                let text = if res_id == 0 {
+                    String::new()
+                } else {
+                    let Some(text) = self.resolve_string_id(res_id) else {
+                        return Err(VmError::Runtime(format!(
+                            "{name}(0x{res_id:08x}): string no resuelto en resources.arsc"
+                        )));
+                    };
+                    text
                 };
-                if let Some(node) = self.find_view_node_mut(recv) {
+                if let Some(node) = self.ensure_view_node(recv) {
                     if name == "setText" {
                         node.text = text;
                     } else {
@@ -20815,7 +20949,7 @@ impl Vm {
                     self.set_obj_field(recv, "Landroid/widget/Toast;", "mText", "Ljava/lang/CharSequence;", value);
                     return Ok(Outcome::ReturnVoid);
                 }
-                if let Some(node) = self.find_view_node_mut(recv) {
+                if let Some(node) = self.ensure_view_node(recv) {
                     if name == "setText" {
                         node.text = text.clone();
                         let end = text.chars().count() as i32;
@@ -20928,7 +21062,7 @@ impl Vm {
                 let g = args.get(1).copied().unwrap_or(0) as i32;
                 let class = self.object_class(recv).unwrap_or("Landroid/view/View;").to_string();
                 self.set_obj_field(recv, &class, "view:gravity", "I", (g + 1000) as u32);
-                if let Some(node) = self.find_view_node_mut(recv) {
+                if let Some(node) = self.ensure_view_node(recv) {
                     node.gravity = g;
                 }
                 Ok(Outcome::ReturnVoid)
@@ -20946,7 +21080,7 @@ impl Vm {
                 let o = args.get(1).copied().unwrap_or(0);
                 let class = self.object_class(recv).unwrap_or("Landroid/widget/LinearLayout;").to_string();
                 self.set_obj_field(recv, &class, "view:orientation", "I", o + 1);
-                if let Some(node) = self.find_view_node_mut(recv) {
+                if let Some(node) = self.ensure_view_node(recv) {
                     node.orientation_vertical = o == 1;
                 }
                 Ok(Outcome::ReturnVoid)
@@ -21157,7 +21291,17 @@ impl Vm {
                     .unwrap_or(0);
                 Ok(Outcome::ReturnInt(v))
             }
-            ("fullScroll", _) => Ok(Outcome::ReturnInt(0)),
+            ("fullScroll", _) | ("pageScroll", _) | ("arrowScroll", _) => Ok(Outcome::ReturnInt(0)),
+            ("setFillViewport", _) | ("setSmoothScrollingEnabled", _) | ("fling", _) => {
+                let class = self.object_class(recv).unwrap_or("Landroid/widget/ScrollView;").to_string();
+                self.set_obj_field(recv, &class, name, "Z", args.get(1).copied().unwrap_or(0));
+                Ok(Outcome::ReturnVoid)
+            }
+            ("isFillViewport", _) | ("isSmoothScrollingEnabled", _) => {
+                let class = self.object_class(recv).unwrap_or("Landroid/widget/ScrollView;").to_string();
+                let key = if name == "isFillViewport" { "setFillViewport" } else { "setSmoothScrollingEnabled" };
+                Ok(Outcome::ReturnInt(self.obj_field(recv, &class, key, "Z") as i32))
+            }
             ("setAdapter", _) => {
                 let adapter = args.get(1).copied().unwrap_or(0);
                 let class = self.object_class(recv).unwrap_or("").to_string();
@@ -21900,6 +22044,8 @@ impl Vm {
             ("setColor", _) => {
                 let color = args.get(1).copied().unwrap_or(0);
                 self.set_obj_field(recv, "Landroid/graphics/Paint;", "paintColor", "I", color);
+                let class = self.object_class(recv).unwrap_or("").to_string();
+                self.set_obj_field(recv, &class, "mColor", "I", color);
                 Ok(Outcome::ReturnVoid)
             }
             ("setShadowLayer", _) => {
@@ -25107,7 +25253,9 @@ impl Vm {
                     let v = self.array_get_at(arr, i).unwrap_or(0) as u32;
                     let text = self.string_value(v).map(|t| t.to_string())
                         .unwrap_or_else(|| format!("{v}"));
-                    out = out.replacen("%s", &text, 1).replacen("%d", &text, 1);
+                    out = out.replace(&format!("%{}$s", i + 1), &text)
+                        .replace(&format!("%{}$d", i + 1), &text)
+                        .replacen("%s", &text, 1).replacen("%d", &text, 1);
                 }
                 let h = self.alloc_string(&out);
                 Ok(Outcome::ReturnObject(h))
