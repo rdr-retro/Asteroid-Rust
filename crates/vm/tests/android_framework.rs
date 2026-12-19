@@ -126,6 +126,22 @@ fn bundle_and_shared_preferences_store_real_values() {
         Outcome::ReturnObject(h) => h,
         other => panic!("edit: {other:?}"),
     };
+    let flag = vm.alloc_string("flag");
+    for (stored, default, expected) in [(None, 1, 1), (None, 0, 0), (Some(0), 1, 0), (Some(1), 0, 1)] {
+        if let Some(value) = stored {
+            vm.call_instance(
+                editor,
+                "putBoolean",
+                "(Ljava/lang/String;Z)Landroid/content/SharedPreferences$Editor;",
+                &[editor, flag, value],
+            ).unwrap();
+            vm.call_instance(editor, "commit", "()Z", &[editor]).unwrap();
+        }
+        let result = vm.call_instance(
+            prefs, "getBoolean", "(Ljava/lang/String;Z)Z", &[prefs, flag, default],
+        ).unwrap();
+        assert_eq!(result, Outcome::ReturnInt(expected));
+    }
     vm.call_instance(
         editor,
         "putInt",

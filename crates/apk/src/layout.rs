@@ -987,6 +987,14 @@ impl ApkResources {
                         }
                     }
                 }
+                hand @ ("hand_hour" | "hand_minute") => {
+                    if let Some(reference) = attr.as_reference() {
+                        match self.drawable(reference) {
+                            Ok(Drawable::Image(img)) => node.clock_hands[usize::from(hand == "hand_minute")] = Some(img),
+                            _ => node.warnings.push(format!("{hand}: expected bitmap")),
+                        }
+                    }
+                }
                 "src" | "dial" => {
                     if let Some(reference) = attr.as_reference() {
                         match self.drawable(reference) {
@@ -1179,6 +1187,8 @@ fn android_attr_name(id: u32) -> Option<&'static str> {
         0x0101_0118 => "numColumns",
         0x0101_0119 => "src",
         0x0101_0102 => "dial",
+        0x0101_0103 => "hand_hour",
+        0x0101_0104 => "hand_minute",
         0x0101_013f => "minWidth",
         0x0101_0140 => "minHeight",
         0x0101_0149 => "stretchColumns",

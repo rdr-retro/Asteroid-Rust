@@ -26807,7 +26807,8 @@ impl Vm {
                 let v = self.obj_field(recv, &class, &format!("extra:{key}"), "Ljava/lang/Object;");
                 Ok(Outcome::ReturnInt(v as i32))
             }
-            ("getInt", _) | ("getIntExtra", _) if !sig.contains("Landroid/content/ContentResolver;") => {
+            ("getBoolean", _) | ("getBooleanExtra", _)
+            | ("getInt", _) | ("getIntExtra", _) if !sig.contains("Landroid/content/ContentResolver;") => {
                 let Some(key) = args.get(1).and_then(|h| self.bundle_key(*h)) else {
                     return Err(VmError::NullPointer { pc });
                 };
@@ -26828,14 +26829,6 @@ impl Vm {
                 } else {
                     args.get(2).copied().unwrap_or(0) as i32
                 }))
-            }
-            ("getBoolean", _) | ("getBooleanExtra", _) => {
-                let Some(key) = args.get(1).and_then(|h| self.bundle_key(*h)) else {
-                    return Err(VmError::NullPointer { pc });
-                };
-                let class = self.object_class(recv).unwrap_or("Landroid/os/Bundle;").to_string();
-                let v = self.obj_field(recv, &class, &format!("extra:{key}"), "Ljava/lang/Object;");
-                Ok(Outcome::ReturnInt(if v != 0 { 1 } else { 0 }))
             }
             ("getFloat", _) | ("getFloatExtra", _) if !sig.contains("Landroid/content/ContentResolver;") => {
                 let Some(key) = args.get(1).and_then(|h| self.bundle_key(*h)) else {

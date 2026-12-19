@@ -28,6 +28,8 @@ for name in Calculator AlarmClock Camera Browser; do
         # llegar al campo visible, incluso si hay otro EditText oculto.
         actions=(--click 267,1090 --click 630,1308 --click 452,1090 --click 448,1300
                  --wait 1200 --dump-tree)
+    elif [[ $name == AlarmClock ]]; then
+        actions=(--dump-tree)
     fi
     timeout -k 5s 40s "$bin" "$apk" --size 720x1560 --density 2 --nav \
         --data-dir "$dir/data" --storage-dir "$dir/sdcard" "${actions[@]}" --bench-idle 100 \
@@ -40,6 +42,13 @@ for name in Calculator AlarmClock Camera Browser; do
             result="$result · 2+3=5 en el campo activo"
         else
             result="$result · fallo de 2+3 en el campo activo"
+            failed=1
+        fi
+    elif [[ $name == AlarmClock && $code == 0 ]]; then
+        if grep -Eq ' - AnalogClock .* bounds=\([0-9]+, [0-9]+, [1-9][0-9]*, [1-9][0-9]*\) vis=0 ' "$dir/run.log"; then
+            result="$result · reloj visible con tamaño positivo"
+        else
+            result="$result · falta el reloj en el diseño inicial"
             failed=1
         fi
     fi

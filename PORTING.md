@@ -1211,3 +1211,10 @@ muestran 5 tras 2 + 3 =. En Éclair se verificó también × 4 = 20.
 Suite vm+apk con 188 aprobadas, 0 fallos y 144 omitidas. Browser sigue
 bloqueado en onCreate por com.google.android.collect.Maps. Sin prueba
 en el M11 ni validación completa de Calculator.
+
+## ASTEROID · AlarmClock de Éclair
+
+En Ubuntu a 720×1560, getBoolean respeta el valor por defecto cuando
+falta la clave. AnalogClock muestra la esfera y las agujas del APK.
+El selector falla en Gallery.setSelection(IZ)V y la consulta de alarmas
+sigue sin proveedor. Sin prueba en M11.

@@ -67,9 +67,17 @@ El framework ahora consulta el hijo que muestra el contenedor. Al recibir setBac
 
 Las dos pruebas de regresión fallaron en la base y pasan ahora. La suite vm+apk completa registró 188 aprobadas, 0 fallidas y 144 omitidas. Se compilaron las versiones de desarrollo y optimizada. El script `scripts/asteroid-check.sh` ahora pulsa los botones y exige 5 en el EditText visible. La tanda del SDK 2.0 sigue devolviendo 1 por Browser. El tiempo de reposo de Calculator se mide tras el cálculo y no es comparable con el arranque en vacío de la primera iteración. Sin prueba en M11.
 
+## Iteración 3 · Pantalla inicial de AlarmClock
+
+En Ubuntu con datos nuevos, el APK de Éclair leía false para show_clock aunque pedía true por defecto. Se reprodujo el fallo en la prueba de SharedPreferences. Ahora se comprueban ambos valores por defecto y ambos valores guardados. AnalogClock carga hand_hour y hand_minute y gira los mapas de bits con la escala de la esfera y la hora UTC del host.
+
+En las capturas a 720×1560 el reloj pasó de tamaño cero a 720×384 en (0, 120). El script comprueba la visibilidad y las dimensiones en el árbol. La revisión de la esfera y las agujas fue visual. Al pulsar (360, 310), ClockPicker.onCreate lanza NoSuchMethodException en Gallery.setSelection(IZ)V. ContentResolver.query devuelve un cursor vacío por falta de proveedor para content://com.android.alarmclock/alarm. Quedan sin verificar la programación y el disparo de alarmas, así como el M11.
+
+La suite vm+apk registró 188 aprobadas, 0 fallidas y 144 omitidas. Compilación optimizada verificada. El script salió con 1 por Browser (falta com.google.android.collect.Maps).
+
 ## Prioridades abiertas
 
 1. Reproducir el coste de Market 2 por método y revisar la semántica de interrupción, espera y reanudación. El intérprete aún puede bloquear la interfaz.
-2. Investigar AlarmClock, resolver el arranque de Browser y comprobar guardado, restauración y finalización de actividades con dos aplicaciones.
+2. Implementar la selección de Gallery y el proveedor de AlarmClock, resolver el arranque de Browser y comprobar guardado, restauración y finalización de actividades con dos aplicaciones.
 3. Diseñar registro persistente y atómico de paquetes, providers, permisos efectivos y separación de datos antes de certificar instalación o desinstalación.
 4. Validar recursos por configuración, salida PCM, JNI por ABI y pruebas físicas. No hay medición de mejora de FPS ni de consumo sostenido de memoria.

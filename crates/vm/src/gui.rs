@@ -587,6 +587,8 @@ pub struct ViewNode {
     pub background: Option<u32>,
     pub background_image: Option<GuiImage>,
     pub src_image: Option<GuiImage>,
+    /// AnalogClock drawables in paint order (hour, minute).
+    pub clock_hands: [Option<GuiImage>; 2],
     /// View visibility constants: 0 visible, 4 invisible, 8 gone.
     pub visibility: i32,
     pub enabled: bool,
@@ -733,6 +735,7 @@ impl ViewNode {
             background: None,
             background_image: None,
             src_image: None,
+            clock_hands: [None, None],
             visibility: 0,
             enabled: true,
             clickable: false,
@@ -4201,6 +4204,10 @@ const COLOR_EDIT_BG: u32 = 0xffff_ffff;
 const COLOR_EDIT_TEXT: u32 = 0xff00_0000;
 const COLOR_DIVIDER: u32 = 0xff33_3333;
 
+fn image_fit_scale(img: &GuiImage, w: i32, h: i32) -> f32 {
+    (w as f32 / img.width as f32).min(h as f32 / img.height as f32).min(2.0 * density().max(1.0))
+}
+
 fn draw_image(fb: &mut Framebuffer, clip: (i32, i32, i32, i32), img: &GuiImage, x: i32, y: i32, w: i32, h: i32, stretch: bool) {
     if img.width == 0 || img.height == 0 || w <= 0 || h <= 0 {
         return;
@@ -4208,7 +4215,7 @@ fn draw_image(fb: &mut Framebuffer, clip: (i32, i32, i32, i32), img: &GuiImage, 
     let (dw, dh, dx, dy) = if stretch {
         (w, h, x, y)
     } else {
-        let scale = (w as f32 / img.width as f32).min(h as f32 / img.height as f32).min(2.0 * density().max(1.0));
+        let scale = image_fit_scale(img, w, h);
         let dw = ((img.width as f32 * scale) as i32).max(1);
         let dh = ((img.height as f32 * scale) as i32).max(1);
         (dw, dh, x + (w - dw) / 2, y + (h - dh) / 2)
@@ -4507,7 +4514,24 @@ fn draw_node_inner(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, 
                 }
             }
             }
-            let hand = |fb: &mut Framebuffer, angle: f32, len: i32, color: u32| {
+            let hand = |fb: &mut Framebuffer, index: usize, angle: f32, len: i32, color: u32| {
+                if let (Some(dial), Some(img)) = (&node.src_image, &node.clock_hands[index]) {
+                    let scale = image_fit_scale(dial, w, h);
+                    let (sin, cos) = angle.sin_cos();
+                    // Inverse rotation around the dial center, in source pixels.
+                    for py in inner_clip.1..inner_clip.1 + inner_clip.3 {
+                        for px in inner_clip.0..inner_clip.0 + inner_clip.2 {
+                            let dx = ((px - cx) as f32 + 0.5) / scale;
+                            let dy = ((py - cy) as f32 + 0.5) / scale;
+                            let u = cos * dx + sin * dy + img.width as f32 * 0.5;
+                            let v = cos * dy - sin * dx + img.height as f32 * 0.5;
+                            if u >= 0.0 && u < img.width as f32 && v >= 0.0 && v < img.height as f32 {
+                                fb.blend_pixel(px, py, img.sample_bilinear(u - 0.5, v - 0.5));
+                            }
+                        }
+                    }
+                    return;
+                }
                 for i in 0..=len {
                     let px = cx + (angle.sin() * i as f32) as i32;
                     let py = cy - (angle.cos() * i as f32) as i32;
@@ -4520,8 +4544,8 @@ fn draw_node_inner(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, 
             // hands, like the original hand drawables. Our own
             // painted face is white: dark hands.
             let hand_color = if node.src_image.is_some() { 0xffff_ffff } else { 0xff22_2222 };
-            hand(fb, minute as f32 * std::f32::consts::TAU / 60.0, r - 4, hand_color);
-            hand(fb, (hour as f32 + minute as f32 / 60.0) * std::f32::consts::TAU / 12.0, r * 2 / 3, hand_color);
+            hand(fb, 0, (hour as f32 + minute as f32 / 60.0) * std::f32::consts::TAU / 12.0, r * 2 / 3, hand_color);
+            hand(fb, 1, minute as f32 * std::f32::consts::TAU / 60.0, r - 4, hand_color);
         }
         "EditText" | "AutoCompleteTextView" => {
             if node.background.is_none() {
