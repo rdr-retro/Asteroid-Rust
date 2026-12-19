@@ -603,7 +603,7 @@ fn real_main() -> i32 {
         }
     }
     if window {
-        if let Err(e) = run_window(&mut vm) {
+        if let Err(e) = run_window(&mut vm, width, height) {
             eprintln!("ventana: {e}");
             exit_code = 1;
         }
@@ -653,14 +653,14 @@ fn drag_cancels_row_click_even_when_returning_to_origin() {
     assert!(press.dragged);
 }
 
-fn run_window(vm: &mut Vm) -> Result<(), String> {
-    use minifb::{Key, MouseButton, MouseMode, Window, WindowOptions};
+fn run_window(vm: &mut Vm, width: usize, height: usize) -> Result<(), String> {
+    use minifb::{Key, MouseButton, MouseMode, Scale, Window, WindowOptions};
     let mut win = Window::new(
         "android2-rust",
-        WIDTH,
-        HEIGHT,
+        width,
+        height,
         WindowOptions {
-            scale: minifb::Scale::X2,
+            scale: Scale::X1,
             ..WindowOptions::default()
         },
     )
@@ -668,9 +668,9 @@ fn run_window(vm: &mut Vm) -> Result<(), String> {
     win.set_target_fps(30);
     let mut was_down = false;
     let mut press = None;
-    let mut fb = vm.render_gui(WIDTH, HEIGHT).ok_or("sin content view que mostrar")?;
+    let mut fb = vm.render_gui(width, height).ok_or("sin content view que mostrar")?;
     while win.is_open() && !win.is_key_down(Key::Escape) {
-        win.update_with_buffer(&fb.pixels, WIDTH, HEIGHT)
+        win.update_with_buffer(&fb.pixels, width, height)
             .map_err(|e| format!("update_with_buffer: {e}"))?;
         let down = win.get_mouse_down(MouseButton::Left);
         let pos = win.get_mouse_pos(MouseMode::Discard).map(|(x, y)| (x as i32, y as i32));
