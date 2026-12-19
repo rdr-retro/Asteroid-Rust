@@ -402,6 +402,8 @@ pub(crate) struct SystemServices {
     /// is processed between tasks instead of freezing for the
     /// whole batch (Market 2 icon/catalogue downloads on M11).
     pub async_tasks: Vec<(u32, u32)>,
+    /// Last AsyncTask run, for 100 ms pacing between tasks.
+    pub async_last_run: Option<std::time::Instant>,
     /// A view called requestLayout(): next render runs a layout
     /// pass (onLayout) even if bounds did not change.
     pub layout_requested: bool,

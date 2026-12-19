@@ -7177,6 +7177,12 @@ impl Vm {
             None => tcp_connect(host, port, timeout_ms),
         }
         .map_err(VmError::Io)?;
+        // Stability bound: a raw Socket with no SO_TIMEOUT blocked
+        // the whole UI forever on a stalled TLS peer (Market 2
+        // BouncyCastle icons froze the M11). Default 5 s read/write;
+        // setSoTimeout can still override afterwards.
+        tcp.set_read_timeout(Some(std::time::Duration::from_secs(5))).ok();
+        tcp.set_write_timeout(Some(std::time::Duration::from_secs(5))).ok();
         tcp.set_nodelay(true).ok();
         if proxy.is_some() {
             let req = format!("CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\nProxy-Connection: close\r\n\r\n");
@@ -7271,6 +7277,13 @@ impl Vm {
             parent: (i32, i32),
             out: &mut Vec<(u32, String, (i32, i32, i32, i32), (i32, i32))>,
         ) {
+            // GONE/INVISIBLE subtrees get no layout/draw dispatch:
+            // Launcher Workspace is GONE with the drawer open, and
+            // walking into it repainted the clock/desktop icons
+            // over the drawer on the M11 (v24 instability).
+            if node.visibility != 0 {
+                return;
+            }
             if node.handle != 0 {
                 out.push((node.handle, node.class.clone(), node.bounds, parent));
             }
@@ -7551,28 +7564,33 @@ impl Vm {
             node: &gui::ViewNode,
             path: &mut Vec<usize>,
             off: (i32, i32),
+            screen: (i32, i32),
             out: &mut Vec<(u32, String, (i32, i32, i32, i32), Vec<usize>)>,
         ) {
-            if node.handle != 0 && node.visibility == 0 {
+            if node.visibility != 0 {
+                return;
+            }
+            if node.handle != 0 {
                 // Effective bounds: layout bounds plus ancestor
                 // scroll offset, so a custom view inside a
                 // ScrollView paints where it is on screen.
-                out.push((
-                    node.handle,
-                    node.class.clone(),
-                    (node.bounds.0 + off.0, node.bounds.1 + off.1, node.bounds.2, node.bounds.3),
-                    path.clone(),
-                ));
+                let b = (node.bounds.0 + off.0, node.bounds.1 + off.1, node.bounds.2, node.bounds.3);
+                // Offscreen pages (Workspace pager neighbours)
+                // must not paint or burn CPU on the M11.
+                if b.2 > 0 && b.3 > 0 && b.0 + b.2 > 0 && b.1 + b.3 > 0
+                    && b.0 < screen.0 && b.1 < screen.1 {
+                    out.push((node.handle, node.class.clone(), b, path.clone()));
+                }
             }
             for (i, c) in node.children.iter().enumerate() {
                 path.push(i);
-                collect(c, path, (off.0 - node.scroll_x, off.1 - node.scroll_y), out);
+                collect(c, path, (off.0 - node.scroll_x, off.1 - node.scroll_y), screen, out);
                 path.pop();
             }
         }
         let mut views = Vec::new();
         if let Some(root) = self.content_view.as_ref() {
-            collect(root, &mut Vec::new(), (0, 0), &mut views);
+            collect(root, &mut Vec::new(), (0, 0), (fb.width as i32, fb.height as i32), &mut views);
         }
         let mut changed = false;
         for (handle, class, bounds, path) in views {
@@ -10897,9 +10915,67 @@ impl Vm {
             self.parked_tasks.push(record);
             parked += 1;
         }
+        // Stability over instant reopen (Raúl, v24): queued
+        // AsyncTasks of the parked app must not keep running
+        // (network + view mutation) behind the Launcher.
+        let dropped = self.services.async_tasks.len();
+        self.services.async_tasks.clear();
+        if dropped > 0 {
+            self.log_framework(format!(
+                "home: {dropped} AsyncTasks en cola descartadas (estabilidad)"
+            ));
+        }
+        // Cap parked tasks: each holds a full view tree; on the
+        // M11 unbounded parking is memory pressure and stale
+        // state. Destroy the oldest beyond 3.
+        while self.parked_tasks.len() > 3 {
+            let old = self.parked_tasks.remove(0);
+            let _ = self.call_instance(old.handle, "onDestroy", "()V", &[old.handle]);
+            self.log_framework(format!(
+                "home: tarea aparcada {} destruida (límite 3, estabilidad)",
+                old.descriptor
+            ));
+        }
         if parked > 0 {
             self.content_view = None;
             self.restore_foreground();
+            // Android delivers HOME as onNewIntent to the root;
+            // Launcher closes the all-apps drawer there. Without
+            // it the drawer stayed open over the desktop.
+            if let Some(root) = self.activity_stack.first() {
+                let (handle, package, descriptor) =
+                    (root.handle, root.package.clone(), root.descriptor.clone());
+                if let Ok(intent) = self.alloc_object("Landroid/content/Intent;") {
+                    let action = self.alloc_string("android.intent.action.MAIN");
+                    let _ = self.call_instance(intent, "<init>", "(Ljava/lang/String;)V", &[intent, action]);
+                    let cat = self.alloc_string("android.intent.category.HOME");
+                    let _ = self.call_instance(intent, "addCategory", "(Ljava/lang/String;)Landroid/content/Intent;", &[intent, cat]);
+                    let pkg_h = self.alloc_string(&package);
+                    let cls_h = self.alloc_string(&descriptor[1..descriptor.len().saturating_sub(1)].replace('/', "."));
+                    if let Ok(comp) = self.alloc_object("Landroid/content/ComponentName;") {
+                        let _ = self.call_instance(comp, "<init>", "(Ljava/lang/String;Ljava/lang/String;)V", &[comp, pkg_h, cls_h]);
+                        let _ = self.call_instance(intent, "setComponent", "(Landroid/content/ComponentName;)Landroid/content/Intent;", &[intent, comp]);
+                    }
+                    let _ = self.call_instance(handle, "setIntent", "(Landroid/content/Intent;)V", &[handle, intent]);
+                    let _ = self.call_instance(handle, "onNewIntent", "(Landroid/content/Intent;)V", &[handle, intent]);
+                    // Froyo Launcher: closeAllApps/showWorkspace
+                    // are its real drawer-close entry points;
+                    // onNewIntent alone left the drawer open.
+                    let _ = self.call_instance(handle, "closeAllApps", "(Z)V", &[handle, 0]);
+                    let _ = self.call_instance(handle, "showWorkspace", "(Z)V", &[handle, 0]);
+                }
+            }
+            // No stuck pressed/selected highlight after Home
+            // (orange Browser tile stayed painted on the M11).
+            fn clear_state(node: &mut gui::ViewNode) {
+                node.pressed = false;
+                node.selected = false;
+                for c in &mut node.children { clear_state(c); }
+            }
+            if let Some(root) = self.content_view.as_mut() {
+                clear_state(root);
+            }
+            self.force_render = true;
         }
         self.log_framework(format!(
             "home: {parked} actividades aparcadas vivas (multitarea), raíz en primer plano"
@@ -10921,7 +10997,14 @@ impl Vm {
         // work interleaves with frames/touch instead of freezing
         // the UI for the whole batch. Errors are logged, never
         // propagated into the render loop (app stays alive).
-        if !self.services.async_tasks.is_empty() {
+        // Pace AsyncTasks: at most one per 100 ms, so touch and
+        // frames interleave with a burst of icon downloads
+        // instead of back-to-back blocking network calls.
+        let async_due = self.services.async_last_run
+            .map(|t| t.elapsed() >= std::time::Duration::from_millis(100))
+            .unwrap_or(true);
+        if async_due && !self.services.async_tasks.is_empty() {
+            self.services.async_last_run = Some(std::time::Instant::now());
             let (task, params) = self.services.async_tasks.remove(0);
             executed = true;
             match self.call_instance(
@@ -27891,10 +27974,12 @@ fn tcp_connect(host: &str, port: u16, timeout_ms: i32) -> Result<std::net::TcpSt
         .map_err(|e| format!("resolve {host}:{port}: {e}"))?
         .next()
         .ok_or_else(|| format!("resolve {host}:{port}: sin direcciones"))?;
+    // Cap connect at 5 s: one stalled peer must not freeze the
+    // single UI thread (and with it touch) for tens of seconds.
     let timeout = if timeout_ms > 0 {
-        std::time::Duration::from_millis(timeout_ms as u64)
+        std::time::Duration::from_millis((timeout_ms as u64).min(5_000))
     } else {
-        std::time::Duration::from_secs(10)
+        std::time::Duration::from_secs(5)
     };
     std::net::TcpStream::connect_timeout(&addr, timeout)
         .map_err(|e| format!("connect {host}:{port}: {e}"))
@@ -27944,7 +28029,7 @@ fn http_request(
         tcp.set_read_timeout(Some(if read_ms > 0 {
             std::time::Duration::from_millis(read_ms as u64)
         } else {
-            std::time::Duration::from_secs(30)
+            std::time::Duration::from_secs(10)
         })).ok();
         tcp.set_nodelay(true).ok();
         if https && proxy.is_some() {
