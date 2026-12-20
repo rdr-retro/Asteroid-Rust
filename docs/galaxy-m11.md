@@ -1021,3 +1021,20 @@ navegación 48dp -> 64dp (128px) con botones atrás/inicio/
 recientes escalados en proporción. El contenido se ajusta
 entre ambas barras, sin tapar. Capturas
 galaxy-m11-v26-barras-antes/despues-720x1560.png.
+
+## v27 rendimiento Launcher (2026-12-20)
+
+Raúl autorizó descargar/compilar la nueva versión de GitHub
+para crear la ROM M11 y testearla. Commits Codex 713f0cb
+(GL10 EGL/OpenGL solo Ubuntu x86_64 gnu, cfg fuera del M11)
+y bdb8751 (menos coste de dibujo/memoria Launcher, ventana
+60 Hz), aplicados conservando binarios locales.
+
+Medido host ruta M11 (sin SQLite, TLS, 720x1560 densidad 2,
+16 apps): frame Launcher 47,21 ms (antes 470 ms), RAM
+236 MB (antes 276 MB), reposo 0,181 ms/vuelta sin dibujar.
+Capturas galaxy-m11-v27-inicio/cajon-720x1560.png, cajón
+limpio sin reloj. Init aarch64 musl estático 8295584 bytes
+sha256 b126f429... Zip v27 26 MB sha256 584d3e81...,
+unzip -t OK, bootpatch/Market 2/init verificados dentro.
+Sin probar en hardware: falta el toque de Raúl. Sin wipe cache.
