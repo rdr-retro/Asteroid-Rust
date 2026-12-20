@@ -614,7 +614,8 @@ fn class_descriptor(element_name: &str) -> (String, Option<String>) {
         return (format!("L{};", element_name.replace('.', "/")), None);
     }
     let desc = match element_name {
-        "View" | "ViewGroup" | "SurfaceView" | "TextureView" => {
+        // PhoneLayoutInflater: android.view.* first for these tags.
+        "View" | "ViewGroup" | "SurfaceView" | "TextureView" | "ViewStub" => {
             format!("Landroid/view/{element_name};")
         }
         "WebView" => "Landroid/webkit/WebView;".to_string(),

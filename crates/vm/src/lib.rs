@@ -6436,6 +6436,8 @@ enum RxNode {
     Assert(RxAssert),
     Concat(Vec<RxNode>),
     Alt(Vec<RxNode>),
+    /// Capturing group n (1-based).
+    Group(usize, Box<RxNode>),
     Repeat {
         node: Box<RxNode>,
         min: u32,
@@ -6452,6 +6454,9 @@ pub enum RxInst {
     Split(usize, usize),
     Jmp(usize),
     Assert(RxAssert),
+    /// Record the current position in capture slot n (2g = start,
+    /// 2g+1 = end of group g).
+    Save(usize),
     Match,
 }
 
@@ -6465,6 +6470,7 @@ struct RxParser {
     chars: Vec<char>,
     pos: usize,
     flags: RxFlags,
+    groups: usize,
 }
 
 fn rx_digit_ranges() -> Vec<(char, char)> {
@@ -6706,9 +6712,11 @@ impl RxParser {
                                     break;
                                 }
                             }
+                            self.groups += 1;
+                            let idx = self.groups;
                             let node = self.parse_alt()?;
                             self.expect_group_close()?;
-                            return Ok(node);
+                            return Ok(RxNode::Group(idx, Box::new(node)));
                         }
                         _ => {
                             let mut spec = Vec::new();
@@ -6738,9 +6746,11 @@ impl RxParser {
                         }
                     }
                 }
+                self.groups += 1;
+                let idx = self.groups;
                 let node = self.parse_alt()?;
                 self.expect_group_close()?;
-                Ok(node)
+                Ok(RxNode::Group(idx, Box::new(node)))
             }
             '[' => self.parse_class(),
             '.' => Ok(RxNode::Any(self.flags.s)),
@@ -6965,6 +6975,12 @@ fn rx_emit(node: &RxNode, prog: &mut Vec<RxInst>) -> Result<(), String> {
             }
             Ok(())
         }
+        RxNode::Group(idx, inner) => {
+            prog.push(RxInst::Save(2 * idx));
+            rx_emit(inner, prog)?;
+            prog.push(RxInst::Save(2 * idx + 1));
+            Ok(())
+        }
         RxNode::Alt(branches) => {
             let mut jumps = Vec::new();
             for (i, branch) in branches.iter().enumerate() {
@@ -7033,6 +7049,8 @@ fn rx_emit(node: &RxNode, prog: &mut Vec<RxInst>) -> Result<(), String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RxProg {
     pub prog: Vec<RxInst>,
+    /// Number of capturing groups.
+    pub groups: usize,
 }
 
 impl RxProg {
@@ -7041,6 +7059,7 @@ impl RxProg {
             chars: pattern.chars().collect(),
             pos: 0,
             flags: RxFlags { i: false, s: false },
+            groups: 0,
         };
         let node = parser.parse_alt()?;
         if parser.pos != parser.chars.len() {
@@ -7049,7 +7068,7 @@ impl RxProg {
         let mut prog = Vec::new();
         rx_emit(&node, &mut prog)?;
         prog.push(RxInst::Match);
-        Ok(RxProg { prog })
+        Ok(RxProg { prog, groups: parser.groups })
     }
 }
 
@@ -7090,6 +7109,7 @@ fn rx_add(
     visited[pc] = gen;
     match prog[pc] {
         RxInst::Jmp(x) => rx_add(list, visited, gen, prog, x, text, pos),
+        RxInst::Save(_) => rx_add(list, visited, gen, prog, pc + 1, text, pos),
         RxInst::Split(a, b) => {
             rx_add(list, visited, gen, prog, a, text, pos);
             rx_add(list, visited, gen, prog, b, text, pos);
@@ -7143,6 +7163,80 @@ fn rx_anchored(prog: &[RxInst], text: &[char], start: usize) -> Option<usize> {
                     rx_add(&mut nlist, &mut visited, gen, prog, pc + 1, text, pos + 1);
                 }
                 _ => {}
+            }
+        }
+        if pos >= text.len() {
+            break;
+        }
+        clist = nlist;
+        pos += 1;
+    }
+    matched
+}
+
+/// Pike VM like `rx_anchored` (same thread priority and match cut, so
+/// it picks the same match) but each thread carries its capture slots.
+/// Returns the slots of the match starting at `start`: slot 2g/2g+1 are
+/// the start/end of group g (group 0 = whole match).
+fn rx_captures(prog: &[RxInst], groups: usize, text: &[char], start: usize) -> Option<Vec<Option<usize>>> {
+    type Caps = Vec<Option<usize>>;
+    #[allow(clippy::too_many_arguments)]
+    fn add(list: &mut Vec<(usize, Caps)>, visited: &mut [u32], gen: u32, prog: &[RxInst], pc: usize, text: &[char], pos: usize, caps: Caps) {
+        if pc >= prog.len() || visited[pc] == gen {
+            return;
+        }
+        visited[pc] = gen;
+        match prog[pc] {
+            RxInst::Jmp(x) => add(list, visited, gen, prog, x, text, pos, caps),
+            RxInst::Split(a, b) => {
+                add(list, visited, gen, prog, a, text, pos, caps.clone());
+                add(list, visited, gen, prog, b, text, pos, caps);
+            }
+            RxInst::Assert(kind) => {
+                if rx_assert_holds(kind, pos, text) {
+                    add(list, visited, gen, prog, pc + 1, text, pos, caps);
+                }
+            }
+            RxInst::Save(n) => {
+                let mut caps = caps;
+                if n < caps.len() {
+                    caps[n] = Some(pos);
+                }
+                add(list, visited, gen, prog, pc + 1, text, pos, caps);
+            }
+            _ => list.push((pc, caps)),
+        }
+    }
+    let nslots = 2 * (groups + 1);
+    let mut visited = vec![0u32; prog.len()];
+    let mut gen = 1u32;
+    let mut clist = Vec::new();
+    let mut init: Caps = vec![None; nslots];
+    init[0] = Some(start);
+    add(&mut clist, &mut visited, gen, prog, 0, text, start, init);
+    let mut matched: Option<Caps> = None;
+    let mut pos = start;
+    while !clist.is_empty() {
+        gen += 1;
+        let mut nlist = Vec::new();
+        for (pc, caps) in clist {
+            let step = match &prog[pc] {
+                RxInst::Match => {
+                    let mut c = caps;
+                    c[1] = Some(pos);
+                    matched = Some(c);
+                    break;
+                }
+                RxInst::Char(c, ci) => pos < text.len() && rx_char_eq(text[pos], *c, *ci),
+                RxInst::Any(dotall) => {
+                    pos < text.len()
+                        && (*dotall || !matches!(text[pos], '\n' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}'))
+                }
+                RxInst::Class(cls) => pos < text.len() && cls.contains(text[pos]),
+                _ => false,
+            };
+            if step {
+                add(&mut nlist, &mut visited, gen, prog, pc + 1, text, pos + 1, caps);
             }
         }
         if pos >= text.len() {
@@ -9163,4 +9257,36 @@ pub fn method_profile_report(top: usize) -> String {
         }
         out
     })
+}
+
+#[cfg(test)]
+mod rx_capture_tests {
+    use super::*;
+
+    fn caps(pat: &str, text: &str) -> Vec<Option<String>> {
+        let p = RxProg::compile(pat).unwrap();
+        let t: Vec<char> = text.chars().collect();
+        let (s, _) = rx_find_from(&t, &p.prog, 0).unwrap();
+        let c = rx_captures(&p.prog, p.groups, &t, s).unwrap();
+        (0..=p.groups)
+            .map(|g| match (c[2 * g], c[2 * g + 1]) {
+                (Some(a), Some(b)) => Some(t[a..b].iter().collect()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn groups_follow_java_semantics() {
+        // ICS Browser UrlUtils.STRIP_URL_PATTERN (lazy group).
+        assert_eq!(caps("^http://(.*?)/?$", "http://example.com/")[1].as_deref(), Some("example.com"));
+        let c = caps("(?i)((?:http|https|file):\\/\\/|(?:inline|data|about|javascript):)(.*)", "HTTP://a.b/c");
+        assert_eq!(c[1].as_deref(), Some("HTTP://"));
+        assert_eq!(c[2].as_deref(), Some("a.b/c"));
+        // Unmatched optional group is null; non-capturing groups not counted.
+        let c = caps("a(x)?(?:b)(c)", "abc");
+        assert_eq!(RxProg::compile("a(x)?(?:b)(c)").unwrap().groups, 2);
+        assert_eq!(c[1], None);
+        assert_eq!(c[2].as_deref(), Some("c"));
+    }
 }

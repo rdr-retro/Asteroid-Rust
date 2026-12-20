@@ -333,6 +333,11 @@ impl Vm {
                 native_method("getChars", "(II[CI)V", NativeFn::StringBuilderGetChars),
                 native_method("indexOf", "(Ljava/lang/String;)I", NativeFn::StringBuilderIndexOf),
                 native_method("indexOf", "(Ljava/lang/String;I)I", NativeFn::StringBuilderIndexOf),
+                native_method("lastIndexOf", "(Ljava/lang/String;)I", NativeFn::StringBuilderLastIndexOf),
+                native_method("lastIndexOf", "(Ljava/lang/String;I)I", NativeFn::StringBuilderLastIndexOf),
+                native_method("replace", "(IILjava/lang/String;)Ljava/lang/StringBuffer;", NativeFn::StringBuilderReplace),
+                native_method("capacity", "()I", NativeFn::StringBuilderCapacity),
+                native_method("trimToSize", "()V", NativeFn::StringBuilderEnsureCapacity),
             ],
         });
         self.classes.insert("Ljava/lang/Character;".into(), ClassInfo {

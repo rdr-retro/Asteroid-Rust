@@ -9869,8 +9869,24 @@ impl Vm {
                 if idx < 0 {
                     return Err(VmError::IndexOutOfBounds(format!("group index {idx}")));
                 }
-                if idx > 0 {
+                if idx as usize > prog.groups {
                     return Err(VmError::IndexOutOfBounds(format!("No group {idx}")));
+                }
+                if idx > 0 {
+                    // Group n: rerun the match with capture slots.
+                    let caps = rx_captures(&prog.prog, prog.groups, &text, s).unwrap_or_default();
+                    let gs = caps.get(2 * idx as usize).copied().flatten();
+                    let ge = caps.get(2 * idx as usize + 1).copied().flatten();
+                    return match (name, gs, ge) {
+                        ("group", Some(a), Some(b)) if a <= b => {
+                            let slice: String = text[a..b].iter().collect();
+                            Ok(Outcome::ReturnObject(self.alloc_string(&slice)))
+                        }
+                        ("group", _, _) => Ok(Outcome::ReturnObject(0)),
+                        ("start", Some(a), Some(_)) => Ok(Outcome::ReturnInt(a as i32)),
+                        ("end", Some(_), Some(b)) => Ok(Outcome::ReturnInt(b as i32)),
+                        _ => Ok(Outcome::ReturnInt(-1)),
+                    };
                 }
                 match name {
                     "group" => {
@@ -9882,7 +9898,7 @@ impl Vm {
                     _ => Ok(Outcome::ReturnInt(e as i32)),
                 }
             }
-            "groupCount" => Ok(Outcome::ReturnInt(0)),
+            "groupCount" => Ok(Outcome::ReturnInt(prog.groups as i32)),
             "reset" => {
                 let new_text: Option<Vec<char>> = if sig.starts_with("(Ljava") {
                     Some(
