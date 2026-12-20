@@ -971,6 +971,28 @@ impl BridgeHost {
                 Some(fb) => Response::png(fb.width, fb.height, fb.pixels),
                 None => Response::Err("sin content view que capturar".into()),
             },
+            Request::Tap(x, y) if vm.is_locked() => {
+                vm.keyguard_touch(0, *x, *y);
+                let r = vm.keyguard_touch(2, *x, *y);
+                settle(vm);
+                Response::text(r.unwrap_or_else(|| "pantalla bloqueada: desliza la pestaña".into()))
+            }
+            Request::Swipe(x1, y1, x2, y2, ms) if vm.is_locked() => {
+                let steps = (*ms / 16).max(1) as i32;
+                vm.keyguard_touch(0, *x1, *y1);
+                let mut what = None;
+                for i in 1..=steps {
+                    let (x, y) = (x1 + (x2 - x1) * i / steps, y1 + (y2 - y1) * i / steps);
+                    if let Some(w) = vm.keyguard_touch(if i == steps { 2 } else { 1 }, x, y) {
+                        what = Some(w);
+                        break;
+                    }
+                    let _ = vm.render_gui_if_needed(width, height);
+                    std::thread::sleep(std::time::Duration::from_millis(16));
+                }
+                settle(vm);
+                Response::text(what.unwrap_or_else(|| "pestaña soltada antes del objetivo".into()))
+            }
             Request::Tap(x, y) => {
                 let r = if vm.nav_touch_down(*x, *y) { vm.nav_touch_up() } else { vm.click_at(*x, *y) };
                 settle(vm);
@@ -1025,11 +1047,16 @@ impl BridgeHost {
                     Key::Back => vm.press_back(),
                     Key::Home => vm.press_home(),
                     Key::Menu => vm.press_menu(),
-                    // No power button on the desktop: open its menu
-                    // as a long press would on the phone.
-                    Key::Power => {
+                    // Desktop Power: short press locks (Android 2.2 lock
+                    // screen); pressed again while locked, the power
+                    // menu, as a long press would on the phone.
+                    Key::Power if vm.is_locked() => {
                         vm.open_power_menu();
                         Ok("menú de apagado abierto".to_string())
+                    }
+                    Key::Power => {
+                        vm.lock_screen();
+                        Ok("pantalla bloqueada".to_string())
                     }
                 };
                 settle(vm);
@@ -1090,6 +1117,23 @@ fn run_window(vm: &mut Vm, width: usize, height: usize, mut bridge: Option<&mut 
         let down = win.get_mouse_down(MouseButton::Left);
         if down || was_down { last_activity = Instant::now(); }
         let pos = win.get_mouse_pos(if press.is_some() { MouseMode::Clamp } else { MouseMode::Discard }).map(|(x, y)| ((x as i32) * scale_div as i32, (y as i32) * scale_div as i32));
+        if vm.is_locked() {
+            if let Some((x, y)) = pos {
+                let phase = if down && !was_down { Some(0) } else if down { Some(1) } else if was_down { Some(2) } else { None };
+                if let Some(phase) = phase {
+                    if let Some(what) = vm.keyguard_touch(phase, x, y) {
+                        println!("ventana: {what}");
+                    }
+                }
+            }
+            press = None;
+            was_down = down;
+            if let android2_vm::FrameState::Drawn(next) = vm.render_gui_if_needed(width, height) {
+                set_window_frame(&mut display, next, win_w, win_h);
+            }
+            pace_frame_vm(vm, &mut deadline, 60);
+            continue;
+        }
         if down && !was_down {
             press = pos.map(Press::new);
             // Navigation bar: tap on release, long press on Home

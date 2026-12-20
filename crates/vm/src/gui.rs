@@ -662,6 +662,9 @@ pub fn power_menu_hit(x: i32, y: i32, width: i32, height: i32) -> Option<PowerMe
 
 /// Froyo global-actions dialog: dim, dark rounded box, white title
 /// with divider, one row per action with the power glyph.
+mod keyguard;
+pub use keyguard::{render_keyguard, Keyguard, KeyguardEvent, KeyguardSide};
+
 pub fn draw_power_menu(fb: &mut Framebuffer) {
     let (width, height) = (fb.width as i32, fb.height as i32);
     fb.fill_rect(0, 0, width, height, 0x9900_0000);

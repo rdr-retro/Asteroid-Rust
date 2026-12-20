@@ -657,6 +657,11 @@ pub struct Vm {
     /// Android 2 power menu (long press on Power) and its choice.
     power_menu: bool,
     power_action: Option<gui::PowerAction>,
+    /// Android 2.2 lock screen while shown, and its last frame key.
+    keyguard: Option<gui::Keyguard>,
+    keyguard_key: u64,
+    /// Ringer silent (lock screen sound tab / AudioManager).
+    silent_mode: bool,
     /// Recent activities, most recent first (recents panel).
     recent_tasks: Vec<RecentTask>,
     pub(crate) active_dialog: Option<ActiveDialog>,
@@ -908,6 +913,9 @@ impl Vm {
             recents_open: false,
             power_menu: false,
             power_action: None,
+            keyguard: None,
+            keyguard_key: 0,
+            silent_mode: false,
             recent_tasks: Vec::new(),
             active_dialog: None,
             active_menu: None,
@@ -988,7 +996,9 @@ impl Vm {
             content_values: HashMap::new(),
             package_runtimes: HashMap::new(),
             activity_stack: Vec::new(),
-            services: SystemServices::default(),
+            // AudioManager.RINGER_MODE_NORMAL (2) like a fresh phone; 0
+            // (SILENT) made every app and the lock screen see it muted.
+            services: SystemServices { ringer_mode: 2, ..SystemServices::default() },
         };
         for (k, v) in [
             ("line.separator", "\n"),
@@ -2296,6 +2306,12 @@ impl Vm {
         };
         self.force_render = true;
         self.recents_open = false;
+        // Like a person: Home first (parks the current app), then the
+        // icon. Reopening an app that is still alive restores it
+        // instead of stacking a second instance on top of the other app.
+        if self.activity_stack.len() > 1 {
+            self.press_home()?;
+        }
         let class = if activity.starts_with('.') { format!("{package}{activity}") } else { activity };
         let descriptor = format!("L{};", class.replace('.', "/"));
         let intent = self.alloc_object("Landroid/content/Intent;")?;
@@ -2330,6 +2346,54 @@ impl Vm {
     pub fn framework_log_tail(&self, n: usize) -> Vec<String> {
         let len = self.framework_log.len();
         self.framework_log[len.saturating_sub(n)..].to_vec()
+    }
+
+    /// Show the Android 2.2 lock screen (Power on a sleeping phone).
+    pub fn lock_screen(&mut self) {
+        if self.keyguard.is_none() {
+            self.silent_mode = self.services.ringer_mode != 2;
+            self.keyguard = Some(gui::Keyguard::new(self.silent_mode));
+            self.keyguard_key = 0;
+            self.power_menu = false;
+            self.recents_open = false;
+            self.shade_open = false;
+            self.log_framework("pantalla de bloqueo de Android 2.2".into());
+        }
+    }
+
+    pub fn is_locked(&self) -> bool {
+        self.keyguard.is_some()
+    }
+
+    pub fn silent_mode(&self) -> bool {
+        self.silent_mode
+    }
+
+    /// Touch on the lock screen (phase 0 down, 1 move, 2 up). Returns
+    /// what happened ("desbloqueado", sound) or None; unlocking
+    /// brings back the app that was in front.
+    pub fn keyguard_touch(&mut self, phase: u8, x: i32, y: i32) -> Option<String> {
+        let (w, h) = (self.last_render_width.max(1), self.services.last_render_height.max(1));
+        gui::set_density(self.density);
+        let kg = self.keyguard.as_mut()?;
+        match kg.touch(phase, x, y, w, h) {
+            gui::KeyguardEvent::Unlock => {
+                self.keyguard = None;
+                self.force_render = true;
+                self.last_frame_fingerprint = None;
+                self.log_framework("pantalla de bloqueo: desbloqueado".into());
+                Some("desbloqueado".into())
+            }
+            gui::KeyguardEvent::Silent(on) => {
+                self.silent_mode = on;
+                // AudioManager: RINGER_MODE_VIBRATE (1) o NORMAL (2), como
+                // LockScreen.onTrigger con VIBRATE_IN_SILENT por defecto.
+                self.services.ringer_mode = if on { 1 } else { 2 };
+                self.log_framework(format!("pantalla de bloqueo: sonido {}", if on { "desactivado" } else { "activado" }));
+                Some(format!("sonido {}", if on { "desactivado" } else { "activado" }))
+            }
+            gui::KeyguardEvent::None => None,
+        }
     }
 
     /// Android 2 global actions ("Opciones del teléfono"): the
@@ -2645,6 +2709,24 @@ impl Vm {
             self.local_roots.clear();
         }
         gui::set_density(self.density);
+        if self.keyguard.is_some() {
+            // Lock screen over everything; background work keeps going.
+            let _ = self.poll_system_services();
+            self.last_render_width = width as i32;
+            self.services.last_render_height = height as i32;
+            let kg = self.keyguard.as_ref().unwrap();
+            let key = kg.frame_key(&self.status_state, width, height) ^ (self.power_menu as u64);
+            if !force && !self.force_render && key == self.keyguard_key {
+                return FrameState::Unchanged;
+            }
+            let mut fb = gui::render_keyguard(width, height, kg, &self.status_state);
+            if self.power_menu {
+                gui::draw_power_menu(&mut fb);
+            }
+            self.keyguard_key = key;
+            self.force_render = false;
+            return FrameState::Drawn(fb);
+        }
         let t=std::time::Instant::now(); let executed = self.poll_system_services(); self.profile("render poll_services",t);
         self.last_render_width = width as i32;
         self.services.last_render_height = height as i32;

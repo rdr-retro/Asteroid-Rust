@@ -11652,8 +11652,18 @@ impl Vm {
         // M11 unbounded parking is memory pressure and stale
         // state. Destroy the oldest beyond 3.
         while self.parked_tasks.len() > 3 {
-            let old = self.parked_tasks.remove(0);
+            let mut old = self.parked_tasks.remove(0);
             let _ = self.call_instance(old.handle, "onDestroy", "()V", &[old.handle]);
+            // Its APK resources go back to the package runtime (as in
+            // finish_top_activity); dropping them left the next cold
+            // launch with no layouts ("sin proveedor de recursos").
+            if let Some(res) = old.resources.take() {
+                if let Some(runtime) = self.package_runtimes.get_mut(&old.package) {
+                    if runtime.resources.is_none() {
+                        runtime.resources = Some(res);
+                    }
+                }
+            }
             self.log_framework(format!(
                 "ActivityManager: tarea aparcada {} destruida (límite 3, estabilidad)",
                 old.descriptor
