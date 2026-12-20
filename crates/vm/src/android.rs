@@ -303,6 +303,11 @@ impl Vm {
             field("RELEASE", "Ljava/lang/String;"),
             field("CODENAME", "Ljava/lang/String;"),
             field("INCREMENTAL", "Ljava/lang/String;"),
+            field("SDK_INT_FULL", "I"),
+            field("RELEASE_OR_CODENAME", "Ljava/lang/String;"),
+            field("DEVICE_INITIAL_SDK_INT", "I"),
+            field("PREVIEW_SDK_INT", "I"),
+            field("SECURITY_PATCH", "Ljava/lang/String;"),
         ];
         self.classes
             .insert("Landroid/os/Build$VERSION;".into(), version);
@@ -31358,6 +31363,14 @@ impl Vm {
                 h,
             );
         }
+        self.statics.insert(("Landroid/os/Build$VERSION;".into(), "SDK_INT_FULL".into(), "I".into()),
+            if profile == crate::profile::ApiProfile::Android17 { 37 * 100000 } else { profile.sdk_int() as u32 * 100000 });
+        self.statics.insert(("Landroid/os/Build$VERSION;".into(), "DEVICE_INITIAL_SDK_INT".into(), "I".into()), profile.sdk_int() as u32);
+        self.statics.insert(("Landroid/os/Build$VERSION;".into(), "PREVIEW_SDK_INT".into(), "I".into()), 0);
+        for (name, value) in [("RELEASE_OR_CODENAME", profile.release().to_string()), ("SECURITY_PATCH", "2026-06-05".to_string())] {
+            let h = self.alloc_string(&value);
+            self.statics.insert(("Landroid/os/Build$VERSION;".into(), name.into(), "Ljava/lang/String;".into()), h);
+        }
         for (k, v) in [
             ("ro.build.version.sdk", profile.sdk_int().to_string()),
             ("ro.build.version.release", profile.release().to_string()),
@@ -31365,6 +31378,25 @@ impl Vm {
             ("ro.android2rust.profile", profile.label().to_string()),
         ] {
             self.system_props.insert(k.into(), v);
+        }
+    }
+
+    /// Android 17/API 37 inicial (AOSP android17-qpr2-release,
+    /// frameworks/base Build.java): VERSION_CODES.CINNAMON_BUN=37
+    /// y VERSION_CODES_FULL. No finge API 20-36 entera.
+    pub(super) fn register_android17_framework(&mut self) {
+        if self.classes.contains_key("Landroid/os/Build$VERSION_CODES;") { return; }
+        let mut codes = cls("Landroid/os/Build$VERSION_CODES;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V")]);
+        codes.static_fields = vec![field("BASE", "I"), field("CUPCAKE", "I"), field("DONUT", "I"), field("ECLAIR", "I"), field("FROYO", "I"), field("GINGERBREAD", "I"), field("HONEYCOMB", "I"), field("ICE_CREAM_SANDWICH", "I"), field("JELLY_BEAN", "I"), field("KITKAT", "I"), field("LOLLIPOP", "I"), field("M", "I"), field("N", "I"), field("O", "I"), field("P", "I"), field("Q", "I"), field("R", "I"), field("S", "I"), field("TIRAMISU", "I"), field("UPSIDE_DOWN_CAKE", "I"), field("VANILLA_ICE_CREAM", "I"), field("BAKLAVA", "I"), field("CINNAMON_BUN", "I"), field("CUR_DEVELOPMENT", "I")];
+        self.classes.insert("Landroid/os/Build$VERSION_CODES;".into(), codes);
+        for (n, v) in [("BASE",1),("CUPCAKE",3),("DONUT",4),("ECLAIR",5),("FROYO",8),("GINGERBREAD",9),("HONEYCOMB",11),("ICE_CREAM_SANDWICH",14),("JELLY_BEAN",16),("KITKAT",19),("LOLLIPOP",21),("M",23),("N",24),("O",26),("P",28),("Q",29),("R",30),("S",31),("TIRAMISU",33),("UPSIDE_DOWN_CAKE",34),("VANILLA_ICE_CREAM",35),("BAKLAVA",36),("CINNAMON_BUN",37),("CUR_DEVELOPMENT",10000)] {
+            self.statics.insert(("Landroid/os/Build$VERSION_CODES;".into(), n.into(), "I".into()), v as u32);
+        }
+        let mut full = cls("Landroid/os/Build$VERSION_CODES_FULL;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V")]);
+        full.static_fields = vec![field("CINNAMON_BUN", "I"), field("CINNAMON_BUN_1", "I"), field("CINNAMON_BUN_2", "I")];
+        self.classes.insert("Landroid/os/Build$VERSION_CODES_FULL;".into(), full);
+        for (n, v) in [("CINNAMON_BUN",3700000),("CINNAMON_BUN_1",3700001),("CINNAMON_BUN_2",3700002)] {
+            self.statics.insert(("Landroid/os/Build$VERSION_CODES_FULL;".into(), n.into(), "I".into()), v as u32);
         }
     }
 

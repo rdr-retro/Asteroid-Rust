@@ -1,4 +1,4 @@
-//! Minimal parser for the Dalvik DEX file format (version 035, Android 2.0),
+//! Minimal parser for Dalvik DEX (035 Android 2 y 037-041 moderno),
 //! following `dalvik/libdex/DexFile.h` from AOSP `android-2.0_r1`.
 //!
 //! This is the first component of the Rust port: every APK ships a
@@ -699,7 +699,11 @@ impl DexFile {
             (Some(a), Some(b), Some(c)) => a * 100 + b * 10 + c,
             _ => return Err(DexError::BadMagic),
         };
-        if version != 35 {
+        // 035 = Android 2; 037-041 = DEX moderno (Android 7-17).
+        // La cabecera y tablas base no cambian; call_site/method_handle
+        // se ignoran al parsear y sus opcodes fallan claro al ejecutar
+        // hasta portar invoke-custom/invoke-polymorphic.
+        if !matches!(version, 35 | 37 | 38 | 39 | 40 | 41) {
             return Err(DexError::UnsupportedVersion(version));
         }
         let header = Header {

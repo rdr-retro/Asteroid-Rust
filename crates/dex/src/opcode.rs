@@ -44,6 +44,8 @@ pub enum Format {
     Fmt3rfs,
     Fmt3inline,
     Fmt51l,
+    Fmt45cc,
+    Fmt4rcc,
 }
 
 impl Format {
@@ -57,6 +59,7 @@ impl Format {
             Fmt32x | Fmt30t | Fmt31t | Fmt31i | Fmt31c | Fmt35c | Fmt35ms | Fmt35fs | Fmt3rc
             | Fmt3rms | Fmt3rfs | Fmt3inline => 3,
             Fmt51l => 5,
+            Fmt45cc | Fmt4rcc => 4,
         }
     }
 }
@@ -74,7 +77,7 @@ pub fn format_of(opcode: u8) -> Option<Format> {
         0x01 | 0x04 | 0x07 | 0x21 | 0x7b..=0x8f | 0xb0..=0xcf => Fmt12x,
         0x29 => Fmt20t, // goto/16
         0x2a => Fmt30t, // goto/32
-        0x1a | 0x1c | 0x1f | 0x22 | 0x60..=0x6d => Fmt21c,
+        0x1a | 0x1c | 0x1f | 0x22 | 0x60..=0x6d | 0xfe | 0xff => Fmt21c,
         0x13 | 0x16 => Fmt21s,
         0x38..=0x3d => Fmt21t,
         0x26 | 0x2b | 0x2c => Fmt31t,
@@ -87,14 +90,16 @@ pub fn format_of(opcode: u8) -> Option<Format> {
         0x14 | 0x17 => Fmt31i,
         0x1b => Fmt31c,
         0x03 | 0x06 | 0x09 => Fmt32x,
-        0x24 | 0x6e..=0x72 | 0xf0 => Fmt35c,
-        0x25 | 0x74..=0x78 => Fmt3rc,
+        0x24 | 0x6e..=0x72 | 0xf0 | 0xfc => Fmt35c,
+        0x25 | 0x74..=0x78 | 0xfd => Fmt3rc,
+        0xfa => Fmt45cc, // invoke-polymorphic
+        0xfb => Fmt4rcc, // invoke-polymorphic/range
         0x18 => Fmt51l,
         // Optimizer-only opcodes.
         0xed => Fmt20bc,
         0xf2..=0xf7 => Fmt22cs,
-        0xf8 | 0xfa => Fmt35ms,
-        0xf9 | 0xfb => Fmt3rms,
+        0xf8 => Fmt35ms,
+        0xf9 => Fmt3rms,
         0xee => Fmt3inline,
         _ => return None,
     })
@@ -291,6 +296,17 @@ pub fn decode(insns: &[u16]) -> Result<DecodedInstruction, DecodeError> {
                 | ((fetch(3) as u64) << 32)
                 | ((fetch(4) as u64) << 48);
         }
+        Fmt45cc => {
+            // invoke-polymorphic: como 35c + proto_idx en 4ª unidad (v_c=proto)
+            dec.v_a = inst_b(inst); dec.v_b = fetch(1);
+            let mut reg_list = fetch(2);
+            if dec.v_a > 5 { return Err(DecodeError::InvalidArgCount { opcode, count: dec.v_a }); }
+            let mut count = dec.v_a as usize;
+            if count == 5 { dec.arg[4] = inst_a(inst); count -= 1; }
+            for arg in dec.arg.iter_mut().take(count) { *arg = reg_list & 0x0f; reg_list >>= 4; }
+            dec.v_c = fetch(3);
+        }
+        Fmt4rcc => { dec.v_a = inst_aa(inst); dec.v_b = fetch(1); dec.v_c = fetch(3); }
         Fmt35fs | Fmt3rfs => return Err(DecodeError::UnknownOpcode(opcode)),
     }
     Ok(dec)
@@ -417,5 +433,5 @@ static NAMES: [&str; 256] = [
     "shl-int/lit8","shr-int/lit8","ushr-int/lit8","UNUSED","UNUSED","UNUSED","UNUSED","UNUSED",
     "UNUSED","UNUSED","UNUSED","UNUSED","UNUSED","+execute-inline","UNUSED","+invoke-direct-empty",
     "UNUSED","+iget-quick","+iget-wide-quick","+iget-object-quick","+iput-quick","+iput-wide-quick","+iput-object-quick","+invoke-virtual-quick",
-    "+invoke-virtual-quick/range","+invoke-super-quick","+invoke-super-quick/range","UNUSED","UNUSED","UNUSED","UNUSED","UNUSED",
+    "+invoke-virtual-quick/range","+invoke-super-quick","invoke-polymorphic","invoke-polymorphic/range","invoke-custom","invoke-custom/range","const-method-handle","const-method-type",
 ];

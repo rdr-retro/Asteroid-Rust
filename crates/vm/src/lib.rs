@@ -2131,8 +2131,11 @@ impl Vm {
         if profile != ApiProfile::Android2 {
             self.register_honeycomb_framework();
         }
-        if profile == ApiProfile::Android4 {
+        if matches!(profile, ApiProfile::Android4 | ApiProfile::Android17) {
             self.register_ics_framework();
+        }
+        if profile == ApiProfile::Android17 {
+            self.register_android17_framework();
         }
         self.apply_profile_identity();
         self.method_cache.borrow_mut().clear();
