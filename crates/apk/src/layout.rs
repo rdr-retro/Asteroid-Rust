@@ -58,61 +58,147 @@ impl ApkResources {
         }
     }
 
-    fn shape_image(&self, el: &Element, pool: &StringPool) -> Option<GuiImage> {
-        // <shape>: solid/gradient, corners, stroke, padding, size.
-        let mut w = self.dp(48.0) as usize; let mut h = self.dp(48.0) as usize;
-        let mut solid: Option<u32> = None;
-        let mut grad: Option<(u32,u32,u32)> = None;
-        let mut radius = 0i32;
-        let mut stroke: Option<(i32,u32)> = None;
+    fn attr_color(&self, el: &Element, name: &str) -> Option<u32> {
+        el.attr(name).and_then(|a| {
+            a.as_color()
+                .or_else(|| a.as_reference().and_then(|r| self.resolve_value(r)).and_then(|v| typed_color(&v)))
+        })
+    }
+
+    /// Dimension in px (inline or @dimen reference).
+    fn attr_dim(&self, el: &Element, name: &str) -> Option<f32> {
+        let a = el.attr(name)?;
+        if let Some(v) = a.as_dimension_px_density(self.density) {
+            return Some(v);
+        }
+        if let Some(r) = a.as_reference() {
+            let v = self.resolve_value(r)?;
+            if v.data_type == 0x05 {
+                return Some(res::complex_dimension_px(v.data, self.density));
+            }
+        }
+        match a.data_type {
+            0x10 | 0x11 => Some(a.data as i32 as f32),
+            0x04 => Some(f32::from_bits(a.data)),
+            _ => None,
+        }
+    }
+
+    /// Float or fraction attribute: (value, is_fraction).
+    fn attr_float(&self, el: &Element, name: &str) -> Option<(f32, bool)> {
+        let a = el.attr(name)?;
+        match a.data_type {
+            0x04 => Some((f32::from_bits(a.data), false)),
+            0x06 => Some((res::complex_to_float(a.data & !0xf), true)),
+            0x05 => a.as_dimension_px_density(self.density).map(|v| (v, false)),
+            0x10 | 0x11 => Some((a.data as i32 as f32, false)),
+            _ => None,
+        }
+    }
+
+    /// `<shape>` -> vector ShapeSpec (drawn at the view's size).
+    fn shape_spec(&self, el: &Element) -> android2_vm::shape::ShapeSpec {
+        use android2_vm::shape::*;
+        let int_attr = |e: &Element, n: &str| e.attr(n).and_then(|a| a.as_int());
+        let kind = match int_attr(el, "shape").unwrap_or(0) {
+            1 => ShapeKind::Oval,
+            2 => ShapeKind::Line,
+            3 => ShapeKind::Ring {
+                inner_radius: self.attr_dim(el, "innerRadius"),
+                inner_radius_ratio: self.attr_float(el, "innerRadiusRatio").map(|v| v.0).unwrap_or(3.0),
+                thickness: self.attr_dim(el, "thickness"),
+                thickness_ratio: self.attr_float(el, "thicknessRatio").map(|v| v.0).unwrap_or(9.0),
+            },
+            _ => ShapeKind::Rect,
+        };
+        let mut spec = ShapeSpec { kind, ..ShapeSpec::default() };
         for child in &el.children {
             match child.name.as_str() {
-                "solid" => { if let Some(a)=child.attr("color") { solid = a.as_color().or_else(|| a.as_reference().and_then(|r| self.resolve_value(r)).and_then(|v| typed_color(&v))); } }
+                "solid" => spec.solid = self.attr_color(child, "color"),
                 "gradient" => {
-                    let c = |n:&str| child.attr(n).and_then(|a| a.as_color().or_else(|| a.as_reference().and_then(|r| self.resolve_value(r)).and_then(|v| typed_color(&v))));
-                    grad = Some((c("startColor").unwrap_or(0xff00_0000), c("centerColor").unwrap_or(c("startColor").unwrap_or(0)), c("endColor").unwrap_or(0xff00_0000)));
+                    let mut colors = Vec::new();
+                    let start = self.attr_color(child, "startColor");
+                    let center = self.attr_color(child, "centerColor");
+                    let end = self.attr_color(child, "endColor");
+                    colors.push(start.unwrap_or(0));
+                    if let Some(c) = center {
+                        colors.push(c);
+                    }
+                    colors.push(end.unwrap_or(0));
+                    let kind = match int_attr(child, "type").unwrap_or(0) {
+                        1 => GradientKind::Radial,
+                        2 => GradientKind::Sweep,
+                        _ => GradientKind::Linear,
+                    };
+                    let (radius, radius_fraction) = self.attr_float(child, "gradientRadius").unwrap_or((0.0, false));
+                    let frac = |n: &str| self.attr_float(child, n).map(|v| v.0).unwrap_or(0.5);
+                    spec.gradient = Some(GradientSpec {
+                        kind,
+                        colors,
+                        angle: self.attr_float(child, "angle").map(|v| v.0 as i32).unwrap_or(0),
+                        center_x: frac("centerX"),
+                        center_y: frac("centerY"),
+                        radius,
+                        radius_fraction,
+                    });
                 }
-                "corners" => { radius = child.attr("radius").and_then(|a| a.as_dimension_px_density(self.density)).unwrap_or(0.0) as i32; }
+                "corners" => {
+                    let r = self.attr_dim(child, "radius").unwrap_or(0.0);
+                    let c = |n: &str| self.attr_dim(child, n).unwrap_or(r);
+                    spec.radii = [c("topLeftRadius"), c("topRightRadius"), c("bottomRightRadius"), c("bottomLeftRadius")];
+                }
                 "stroke" => {
-                    let width = child.attr("width").and_then(|a| a.as_dimension_px_density(self.density)).unwrap_or(1.0) as i32;
-                    let color = child.attr("color").and_then(|a| a.as_color().or_else(|| a.as_reference().and_then(|r| self.resolve_value(r)).and_then(|v| typed_color(&v)))).unwrap_or(0xff00_0000);
-                    stroke = Some((width.max(1), color));
+                    spec.stroke = Some(StrokeSpec {
+                        width: self.attr_dim(child, "width").unwrap_or(0.0),
+                        color: self.attr_color(child, "color").unwrap_or(0),
+                        dash_width: self.attr_dim(child, "dashWidth").unwrap_or(0.0),
+                        dash_gap: self.attr_dim(child, "dashGap").unwrap_or(0.0),
+                    });
+                }
+                "padding" => {
+                    let p = |n: &str| self.attr_dim(child, n).unwrap_or(0.0).round() as i32;
+                    spec.padding = Some([p("left"), p("top"), p("right"), p("bottom")]);
                 }
                 "size" => {
-                    if let Some(v)=child.attr("width").and_then(|a| a.as_dimension_px_density(self.density)) { w=(v as usize).max(1); }
-                    if let Some(v)=child.attr("height").and_then(|a| a.as_dimension_px_density(self.density)) { h=(v as usize).max(1); }
+                    let w = self.attr_dim(child, "width").map(|v| v.round() as i32).unwrap_or(0);
+                    let h = self.attr_dim(child, "height").map(|v| v.round() as i32).unwrap_or(0);
+                    spec.size = Some((w, h));
                 }
                 _ => {}
             }
         }
-        let _ = pool;
-        if solid.is_none() && grad.is_none() && stroke.is_none() { return None; }
-        let mut pixels = vec![0u32; w*h];
-        for y in 0..h { for x in 0..w {
-            if radius > 0 {
-                let r = radius.min((w/2) as i32).min((h/2) as i32);
-                let cx = if (x as i32) < r { r } else if (x as i32) >= w as i32 - r { w as i32 - r - 1 } else { x as i32 };
-                let cy = if (y as i32) < r { r } else if (y as i32) >= h as i32 - r { h as i32 - r - 1 } else { y as i32 };
-                let dx = x as i32 - cx; let dy = y as i32 - cy;
-                if dx*dx + dy*dy > r*r { continue; }
-            }
-            let mut color = solid.unwrap_or(0);
-            if let Some((start, center, end)) = grad {
-                let t = if h > 1 { y as f32 / (h-1) as f32 } else { 0.0 };
-                let lerp = |a:u32,b:u32,t:f32| -> u32 {
-                    let ch = |v:u32,sh:u32| ((v>>sh)&0xff) as f32;
-                    let m = |sh:u32| ((ch(a,sh)*(1.0-t)+ch(b,sh)*t) as u32) << sh;
-                    m(24)|m(16)|m(8)|m(0)
-                };
-                color = if t < 0.5 { lerp(start, center, t*2.0) } else { lerp(center, end, (t-0.5)*2.0) };
-            }
-            if let Some((sw, sc)) = stroke {
-                if (x as i32) < sw || (y as i32) < sw || (x as i32) >= w as i32 - sw || (y as i32) >= h as i32 - sw { color = sc; }
-            }
-            pixels[y*w+x] = color;
-        }}
-        Some(GuiImage { width: w, height: h, pixels, nine_patch: false })
+        spec
     }
+
+    fn shape_image(&self, el: &Element, _pool: &StringPool) -> Option<GuiImage> {
+        Some(self.shape_spec(el).into_image())
+    }
+
+    /// Any drawable as one image (selectors: their resting state).
+    fn drawable_as_image(&self, d: Drawable) -> Option<GuiImage> {
+        match d {
+            Drawable::Image(i) => Some(i),
+            Drawable::Color(c) => Some(android2_vm::shape::ShapeSpec { solid: Some(c), ..Default::default() }.into_image()),
+            Drawable::States(st) => {
+                let pick = st.iter().position(|(s, _, _)| s.is_empty()).unwrap_or(0);
+                st.into_iter().nth(pick).and_then(|(_, c, i)| {
+                    i.or_else(|| c.map(|c| android2_vm::shape::ShapeSpec { solid: Some(c), ..Default::default() }.into_image()))
+                })
+            }
+        }
+    }
+
+    /// Drawable of an `<item>`/wrapper element: `drawable=` reference
+    /// or an inline child drawable.
+    fn item_drawable(&self, item: &Element, pool: &StringPool, path: &str) -> Option<GuiImage> {
+        if let Some(reference) = item.attr("drawable").and_then(|a| a.as_reference()) {
+            return self.drawable(reference).ok().and_then(|d| self.drawable_as_image(d));
+        }
+        item.children
+            .iter()
+            .find_map(|child| self.drawable_xml(child, pool, path).ok().and_then(|d| self.drawable_as_image(d)))
+    }
+
     fn drawable_xml(&self, root: &Element, pool: &StringPool, path: &str) -> Result<Drawable, String> {
         match root.name.as_str() {
             "selector" => {
@@ -131,9 +217,11 @@ impl ApkResources {
                         }
                     }
                     if color.is_none() && image.is_none() {
-                        for child in &item.children {
-                            if child.name == "shape" { image = self.shape_image(child, pool); }
-                        }
+                        // Inline child drawable of any kind (shape,
+                        // layer-list, inset, bitmap, nested selector).
+                        image = item.children.iter().find_map(|child| {
+                            self.drawable_xml(child, pool, path).ok().and_then(|d| self.drawable_as_image(d))
+                        });
                         if image.is_none() { color = shape_solid_color(item, pool, self); }
                     }
                     states.push((st, color, image));
@@ -145,48 +233,35 @@ impl ApkResources {
                 .or_else(|| shape_solid_color(root, pool, self).map(Drawable::Color))
                 .ok_or_else(|| format!("shape {path} sin solid/gradient")),
             "layer-list" => {
-                let mut layers: Vec<(i32,i32,i32,i32,GuiImage)> = Vec::new();
-                for item in &root.children {
-                    let dim = |n:&str| item.attr(n).and_then(|a| a.as_dimension_px_density(self.density)).unwrap_or(0.0) as i32;
-                    let (l,t,r,b) = (dim("left"), dim("top"), dim("right"), dim("bottom"));
-                    let mut img = None;
-                    if let Some(reference) = item.attr("drawable").and_then(|a| a.as_reference()) {
-                        match self.drawable(reference) {
-                            Ok(Drawable::Image(i)) => img = Some(i),
-                            Ok(Drawable::Color(c)) => img = Some(GuiImage::new(self.dp(48.0) as usize, self.dp(48.0) as usize, c)),
-                            Ok(Drawable::States(st)) => {
-                                if let Some((_,c,i)) = st.into_iter().next() {
-                                    img = i.or_else(|| c.map(|col| GuiImage::new(self.dp(48.0) as usize, self.dp(48.0) as usize, col)));
-                                }
-                            }
-                            Err(_) => {}
-                        }
+                // Layers keep their own kind (bitmap, nine-patch,
+                // shape) and are drawn at the view size, inset by
+                // their left/top/right/bottom.
+                let mut spec = android2_vm::shape::ShapeSpec::default();
+                for item in root.children.iter().filter(|i| i.name == "item") {
+                    let d = |n: &str| self.attr_dim(item, n).unwrap_or(0.0);
+                    if let Some(img) = self.item_drawable(item, pool, path) {
+                        spec.layers.push(([d("left"), d("top"), d("right"), d("bottom")], img));
                     }
-                    if img.is_none() {
-                        for child in &item.children {
-                            if child.name == "shape" { img = self.shape_image(child, pool); }
-                            if child.name == "selector" {
-                                if let Ok(Drawable::States(st)) = self.drawable_xml(child, pool, path) {
-                                    if let Some((_,c,i)) = st.into_iter().next() { img = i.or_else(|| c.map(|col| GuiImage::new(self.dp(48.0) as usize, self.dp(48.0) as usize, col))); }
-                                }
-                            }
-                        }
-                    }
-                    if let Some(i) = img { layers.push((l,t,r,b,i)); }
                 }
-                if layers.is_empty() { return Err(format!("layer-list {path} sin capas")); }
-                let w = layers.iter().map(|(l,_,r,_,i)| (*l+*r) as usize + i.width).max().unwrap_or(self.dp(48.0) as usize).max(1);
-                let h = layers.iter().map(|(_,t,_,b,i)| (*t+*b) as usize + i.height).max().unwrap_or(self.dp(48.0) as usize).max(1);
-                let mut canvas = GuiImage::new(w,h,0);
-                let mut fb = android2_vm::gui::Framebuffer { width: w, height: h, pixels: std::mem::take(&mut canvas.pixels) };
-                for (l,t,r,b,img) in &layers {
-                    let dw = (w as i32 - l - r).max(1); let dh = (h as i32 - t - b).max(1);
-                    img.blit(&mut fb, (0,0,w as i32,h as i32), *l, *t, dw, dh);
-                }
-                canvas.pixels = fb.pixels;
-                Ok(Drawable::Image(canvas))
+                if spec.layers.is_empty() { return Err(format!("layer-list {path} sin capas")); }
+                let (w, h) = spec.layers.iter().fold((0usize, 0usize), |(w, h), (ins, img)| {
+                    (w.max(img.width + (ins[0] + ins[2]) as usize), h.max(img.height + (ins[1] + ins[3]) as usize))
+                });
+                spec.size = Some((w as i32, h as i32));
+                Ok(Drawable::Image(spec.into_image()))
             }
-            "inset" | "bitmap" | "level-list" | "transition" | "animation-list" | "clip" | "scale" | "rotate" => {
+            "inset" => {
+                let d = |n: &str| self.attr_dim(root, n).unwrap_or(0.0);
+                let Some(img) = self.item_drawable(root, pool, path) else {
+                    return Err(format!("inset {path} sin drawable"));
+                };
+                let ins = [d("insetLeft"), d("insetTop"), d("insetRight"), d("insetBottom")];
+                let size = ((img.width as f32 + ins[0] + ins[2]) as i32, (img.height as f32 + ins[1] + ins[3]) as i32);
+                let mut spec = android2_vm::shape::ShapeSpec { size: Some(size), ..Default::default() };
+                spec.layers.push((ins, img));
+                Ok(Drawable::Image(spec.into_image()))
+            }
+            "bitmap" | "level-list" | "transition" | "animation-list" | "clip" | "scale" | "rotate" => {
                 let items: Vec<&Element> = if root.children.is_empty() { vec![root] } else { root.children.iter().collect() };
                 let chosen = items.iter().find(|i| state_attrs(i).is_empty()).or_else(|| items.first())
                     .ok_or_else(|| format!("{} {path} vacío", root.name))?;
@@ -254,7 +329,15 @@ impl ApkResources {
             .ok_or_else(|| format!("drawable {path} no está en el APK"))?;
         if path.ends_with(".png") {
             let img = decode_png(&bytes)?;
-            let base = GuiImage { width: img.width, height: img.height, pixels: img.pixels, nine_patch: path.ends_with(".9.png") };
+            // Compiled nine-patches (aapt) carry their stretch/padding
+            // data in npTc instead of the 1px marker border.
+            let base = match &img.nine_patch {
+                Some(np) => {
+                    let (width, height, pixels) = android2_vm::png::with_nine_patch_border(&img, np);
+                    GuiImage { width, height, pixels, nine_patch: true, shape: None }
+                }
+                None => GuiImage { width: img.width, height: img.height, pixels: img.pixels, nine_patch: path.ends_with(".9.png"), shape: None },
+            };
             // Scale from the artwork's density bucket to the
             // display density (mdpi icon on M11 x2 = 96px), like
             // Android. Nine-patch borders must not be resampled
@@ -419,6 +502,13 @@ impl ResourceProvider for ApkResources {
 
     fn drawable_image(&self, res_id: u32) -> Option<GuiImage> {
         ApkResources::drawable_image(self, res_id)
+    }
+
+    fn drawable_states(&self, res_id: u32) -> Vec<(Vec<(String, bool)>, Option<u32>, Option<GuiImage>)> {
+        match self.drawable(res_id) {
+            Ok(Drawable::States(states)) => states,
+            _ => Vec::new(),
+        }
     }
 
     fn typed_value(&self, res_id: u32) -> Option<(u8, u32)> {
@@ -1079,13 +1169,15 @@ impl ApkResources {
             matches!(a.name.as_str(), "padding" | "paddingLeft" | "paddingTop" | "paddingRight" | "paddingBottom")
         });
         if !explicit_padding {
-            if let Some(pad) = node
-                .background_image
-                .as_ref()
-                .and_then(|img| img.nine_patch_padding())
-            {
-                // Padding marks are in source-density px.
-                node.padding = pad.map(|v| (v as f32 * self.density).round() as i32);
+            let density = self.density;
+            if let Some(pad) = node.background_image.as_ref().and_then(|img| {
+                // Nine-patch marks are in source px; <shape> padding
+                // is already resolved to px.
+                img.nine_patch_padding()
+                    .map(|p| p.map(|v| (v as f32 * density).round() as i32))
+                    .or_else(|| img.shape_padding())
+            }) {
+                node.padding = pad;
             }
         }
         if el.name == "WebView" {
@@ -1120,7 +1212,7 @@ fn framework_drawable(res_id: u32) -> Option<Drawable> {
                     }
                 }}
             }
-            return Some(Drawable::Image(GuiImage{width:size,height:size,pixels,nine_patch:false}));
+            return Some(Drawable::Image(GuiImage{width:size,height:size,pixels,nine_patch:false, shape: None}));
         }
         _ => {}
     }
@@ -1146,7 +1238,7 @@ fn framework_drawable(res_id: u32) -> Option<Drawable> {
     Some(Drawable::Image(GuiImage { nine_patch: false,
         width: size,
         height: size,
-        pixels,
+        pixels, shape: None
     }))
 }
 

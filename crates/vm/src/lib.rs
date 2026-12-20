@@ -205,6 +205,7 @@ mod android;
 mod eclair;
 mod installer;
 mod sched;
+pub mod shape;
 pub use installer::{ApkSummary, PackageHost};
 pub mod profile;
 pub use profile::ApiProfile;
@@ -254,6 +255,11 @@ pub(crate) struct TraceFrame {
     name: String,
     signature: String,
     pc: u32,
+}
+
+impl TraceFrame {
+    pub(crate) fn class_name(&self) -> &str { &self.class }
+    pub(crate) fn method_name(&self) -> &str { &self.name }
 }
 
 /// Shared VM state (heap, classes, monitors, thread registry).

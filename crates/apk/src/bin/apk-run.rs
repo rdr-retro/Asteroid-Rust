@@ -538,8 +538,10 @@ fn real_main() -> i32 {
                 while std::time::Instant::now() < deadline {
                     let t = std::time::Instant::now();
                     vm.poll_system_services();
-                    // Frames: onDraw-driven animations advance here.
-                    let _ = vm.render_gui(width, height);
+                    // Frames: onDraw-driven animations advance here;
+                    // an unchanged screen is not redrawn (its CPU goes
+                    // to the app's background threads).
+                    let _ = vm.render_gui_if_needed(width, height);
                     worst = worst.max(t.elapsed());
                     frames += 1;
                     // Between frames: background Java threads run.
@@ -600,7 +602,7 @@ fn real_main() -> i32 {
         if let Some(root) = vm.content_view() {
             fn dump(node: &android2_vm::gui::ViewNode, depth: usize) {
                 println!(
-                    "{}- {} id=0x{:08x} bounds={:?} vis={} lw={} lh={} w={} margin={:?} vert={} grav=0x{:x} lgrav=0x{:x} bg={:?} bgimg={} text={:?} tc={:?} alpha={} anim={} disp={} handle={} click={} touch={} clickable={}",
+                    "{}- {} id=0x{:08x} bounds={:?} vis={} lw={} lh={} w={} margin={:?} vert={} grav=0x{:x} lgrav=0x{:x} bg={:?} bgimg={} src={} text={:?} tc={:?} alpha={} anim={} disp={} handle={} click={} touch={} clickable={}",
                     "  ".repeat(depth),
                     node.simple_name(),
                     node.id,
@@ -615,6 +617,7 @@ fn real_main() -> i32 {
                     node.layout_gravity,
                     node.background.map(|c| format!("{c:08x}")),
                     node.background_image.is_some(),
+                    node.src_image.as_ref().map(|i| format!("{}x{}", i.width, i.height)).unwrap_or_else(|| "-".into()),
                     node.text,
                     node.text_color.map(|c| format!("{c:08x}")),
                     node.anim_alpha,
@@ -678,6 +681,9 @@ fn real_main() -> i32 {
             },
             None => println!("captura: sin content view, nada que dibujar"),
         }
+    }
+    if std::env::var_os("A2_THREADS_REPORT").is_some() {
+        eprint!("{}", vm.threads_report());
     }
     if std::env::var_os("A2_METHOD_PROFILE").is_some() {
         eprint!("{}", android2_vm::method_profile_report(40));

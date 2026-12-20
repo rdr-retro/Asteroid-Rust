@@ -396,18 +396,18 @@ fn bitmap_scaling_is_filtered_not_nearest() {
     use android2_vm::gui::GuiImage;
     // 2x1 black|white scaled to 4x1: bilinear gives a grey ramp,
     // nearest would give black,black,white,white.
-    let img = GuiImage { width: 2, height: 1, pixels: vec![0xff00_0000, 0xffff_ffff], nine_patch: false };
+    let img = GuiImage { width: 2, height: 1, pixels: vec![0xff00_0000, 0xffff_ffff], nine_patch: false, shape: None };
     let up = img.resized(4, 1);
     let grey: Vec<u32> = up.pixels.iter().map(|p| p & 0xff).collect();
     assert!(grey[1] > 20 && grey[1] < 120, "sin rampa bilineal: {grey:?}");
     assert!(grey[2] > 130 && grey[2] < 235, "sin rampa bilineal: {grey:?}");
     // Downscale 4x1 alternating to 1x1 area-averages to mid grey.
-    let img = GuiImage { width: 4, height: 1, pixels: vec![0xff00_0000, 0xffff_ffff, 0xff00_0000, 0xffff_ffff], nine_patch: false };
+    let img = GuiImage { width: 4, height: 1, pixels: vec![0xff00_0000, 0xffff_ffff, 0xff00_0000, 0xffff_ffff], nine_patch: false, shape: None };
     let down = img.resized(1, 1);
     let v = down.pixels[0] & 0xff;
     assert!(v > 90 && v < 165, "sin promedio de area: {v}");
     // Semi-transparent white over nothing stays semi-transparent.
-    let img = GuiImage { width: 1, height: 1, pixels: vec![0x80ff_ffff], nine_patch: false };
+    let img = GuiImage { width: 1, height: 1, pixels: vec![0x80ff_ffff], nine_patch: false, shape: None };
     let same = img.resized(2, 2);
     assert_eq!(same.pixels[0] >> 24, 0x80);
 }
@@ -624,7 +624,7 @@ fn raster_shaders_linear_radial_sweep_bitmap() {
     // Bitmap shader with REPEAT tiles a 2px pattern.
     let tile = GuiImage {
         width: 2, height: 1,
-        pixels: vec![0xffff_0000, 0xff00_00ff], nine_patch: false,
+        pixels: vec![0xffff_0000, 0xff00_00ff], nine_patch: false, shape: None
     };
     let mut bitmap_paint = paint(0xffff_ffff);
     bitmap_paint.shader = Some(Shader::new(ShaderKind::Bitmap {
@@ -743,7 +743,7 @@ fn raster_bitmap_mesh_and_matrix_bitmap() {
     let src = GuiImage {
         width: 2, height: 2,
         pixels: vec![0xffff_0000, 0xff00_ff00, 0xff00_00ff, 0xffff_ffff],
-        nine_patch: false,
+        nine_patch: false, shape: None
     };
     // 1x1 mesh stretched over 20x20.
     let verts = [0.0, 0.0, 20.0, 0.0, 0.0, 20.0, 20.0, 20.0];

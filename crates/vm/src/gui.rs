@@ -57,11 +57,14 @@ pub struct GuiImage {
     /// True for `.9.png`: the 1px border holds stretch marks and is
     /// not drawn; content stretches in the marked segments.
     pub nine_patch: bool,
+    /// Vector shape (`<shape>`/GradientDrawable): drawn at the
+    /// destination size by `blit` instead of stretching `pixels`.
+    pub shape: Option<std::sync::Arc<crate::shape::ShapeSpec>>,
 }
 
 impl GuiImage {
     pub fn new(width: usize, height: usize, fill: u32) -> GuiImage {
-        GuiImage { width, height, pixels: vec![fill; width * height], nine_patch: false }
+        GuiImage { width, height, pixels: vec![fill; width * height], nine_patch: false, shape: None }
     }
     pub fn pixel(&self, x: usize, y: usize) -> u32 {
         if x >= self.width || y >= self.height { 0 } else { self.pixels[y * self.width + x] }
@@ -152,7 +155,7 @@ impl GuiImage {
     /// Resize with bilinear/area filtering (density conversion).
     pub fn resized(&self, w: usize, h: usize) -> GuiImage {
         if w == 0 || h == 0 || (w == self.width && h == self.height) {
-            return GuiImage { width: w, height: h, pixels: self.pixels.clone(), nine_patch: self.nine_patch };
+            return GuiImage { width: w, height: h, pixels: self.pixels.clone(), nine_patch: self.nine_patch, shape: None };
         }
         let foot_w = self.width as f32 / w as f32;
         let foot_h = self.height as f32 / h as f32;
@@ -164,13 +167,28 @@ impl GuiImage {
                 pixels[y * w + x] = self.sample_area(cx, cy, foot_w, foot_h);
             }
         }
-        GuiImage { width: w, height: h, pixels, nine_patch: self.nine_patch }
+        GuiImage { width: w, height: h, pixels, nine_patch: self.nine_patch, shape: None }
     }
     /// Blit scaled into rect (x,y,w,h) of a framebuffer, alpha-blended,
     /// clipped. Plain images are bilinear/area filtered like Android's
     /// Paint.FILTER_BITMAP_FLAG; nine-patch borders are honoured
     /// segment by segment.
     pub fn blit(&self, fb: &mut Framebuffer, clip: (i32,i32,i32,i32), x: i32, y: i32, w: i32, h: i32) {
+        if let Some(shape) = &self.shape {
+            // Vector shape: draw at the destination size (corners,
+            // strokes and gradients keep their real dimensions).
+            if w <= 0 || h <= 0 || fb.width == 0 || fb.height == 0 { return; }
+            let mut target = GuiImage {
+                width: fb.width,
+                height: fb.height,
+                pixels: std::mem::take(&mut fb.pixels),
+                nine_patch: false,
+                shape: None,
+            };
+            shape.draw(&mut target, clip, (x as f32, y as f32, (x + w) as f32, (y + h) as f32));
+            fb.pixels = target.pixels;
+            return;
+        }
         if self.width == 0 || self.height == 0 || w <= 0 || h <= 0 { return; }
         // Skip invisible nine-patches before building either stretch map.
         let vx0 = x.max(clip.0).max(0);
@@ -214,6 +232,7 @@ impl GuiImage {
                     height: self.height,
                     pixels: (0..self.height).map(|yy| self.pixels[yy * self.width]).collect(),
                     nine_patch: false,
+                    shape: None,
                 };
                 strip.blit(fb, clip, x, y, w, h);
                 return;
@@ -226,6 +245,7 @@ impl GuiImage {
                     height: 1,
                     pixels: self.pixels[..self.width].to_vec(),
                     nine_patch: false,
+                    shape: None,
                 };
                 strip.blit(fb, clip, x, y, w, h);
                 return;
@@ -1083,6 +1103,11 @@ pub trait ResourceProvider: Send {
     /// selector resolved), for Resources.getDrawable / BitmapFactory.
     fn drawable_image(&self, _res_id: u32) -> Option<GuiImage> {
         None
+    }
+    /// State list of a drawable resource (selector items as
+    /// (states, colour, image)); empty for stateless drawables.
+    fn drawable_states(&self, _res_id: u32) -> Vec<(Vec<(String, bool)>, Option<u32>, Option<GuiImage>)> {
+        Vec::new()
     }
     /// Raw typed value (data_type, data) from resources.arsc for
     /// dimension/color/integer/bool/float resources.
@@ -3480,7 +3505,7 @@ fn crop_image(src: &GuiImage, l: f32, t: f32, r: f32, b: f32) -> GuiImage {
             }
         }
     }
-    GuiImage { width: w, height: h, pixels, nine_patch: false }
+    GuiImage { width: w, height: h, pixels, nine_patch: false, shape: None }
 }
 
 /// Exact Droid Sans advance width (float), for Paint.measureText.
@@ -3606,7 +3631,7 @@ pub fn quantize_config(img: &GuiImage, config_ordinal: i32) -> GuiImage {
             _ => *p,
         }
     }).collect();
-    GuiImage { width: img.width, height: img.height, pixels, nine_patch: false }
+    GuiImage { width: img.width, height: img.height, pixels, nine_patch: false, shape: None }
 }
 
 // ---- Measure / layout ----
@@ -4510,6 +4535,20 @@ fn image_fit_scale(img: &GuiImage, w: i32, h: i32) -> f32 {
 }
 
 fn draw_image(fb: &mut Framebuffer, clip: (i32, i32, i32, i32), img: &GuiImage, x: i32, y: i32, w: i32, h: i32, stretch: bool) {
+    if img.shape.is_some() && w > 0 && h > 0 {
+        // Vector drawable: bounds are the whole box when stretched or
+        // when it has no intrinsic size (GradientDrawable -1), else
+        // its intrinsic size centred (like ImageView FIT_CENTER).
+        if stretch || img.width == 0 || img.height == 0 {
+            img.blit(fb, clip, x, y, w, h);
+        } else {
+            let scale = image_fit_scale(img, w, h);
+            let dw = ((img.width as f32 * scale) as i32).max(1);
+            let dh = ((img.height as f32 * scale) as i32).max(1);
+            img.blit(fb, clip, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
+        }
+        return;
+    }
     if img.width == 0 || img.height == 0 || w <= 0 || h <= 0 {
         return;
     }
@@ -5169,7 +5208,7 @@ fn status_icon(name: &str) -> Option<GuiImage> {
             width: img.width,
             height: img.height,
             pixels: img.pixels,
-            nine_patch: false,
+            nine_patch: false, shape: None
         })?;
         cache.borrow_mut().insert(name.to_string(), img.clone());
         Some(img)
@@ -5563,7 +5602,7 @@ fn wallpaper_frame(width: usize, height: usize) -> Option<GuiImage> {
             }
         }
         let img = crate::png::decode_png(include_bytes!("../assets/wallpaper/default_wallpaper.png")).ok()?;
-        let wp = GuiImage { width: img.width, height: img.height, pixels: img.pixels, nine_patch: false };
+        let wp = GuiImage { width: img.width, height: img.height, pixels: img.pixels, nine_patch: false, shape: None };
         let scale = (width as f32 / wp.width as f32).max(height as f32 / wp.height as f32);
         let dw = ((wp.width as f32 * scale).ceil() as usize).max(width);
         let dh = ((wp.height as f32 * scale).ceil() as usize).max(height);
@@ -5575,7 +5614,7 @@ fn wallpaper_frame(width: usize, height: usize) -> Option<GuiImage> {
             let src = (oy + y) * dw + ox;
             pixels[y * width..(y + 1) * width].copy_from_slice(&scaled.pixels[src..src + width]);
         }
-        let frame = GuiImage { width, height, pixels, nine_patch: false };
+        let frame = GuiImage { width, height, pixels, nine_patch: false, shape: None };
         *cache.borrow_mut() = Some((width, height, frame.clone()));
         Some(frame)
     })

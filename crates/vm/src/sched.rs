@@ -271,7 +271,11 @@ impl Vm {
                 }
             }
             self.unpark(0);
-            self.finish_async_results();
+            // Results (onPostExecute) are delivered only from the
+            // main loop (poll_system_services), like Android's
+            // Handler: run_workers may be called from inside a
+            // UI-thread wait (onDraw blocked on a monitor/sleep)
+            // while the view tree is detached for drawing.
             if start.elapsed() >= budget {
                 break;
             }
@@ -534,6 +538,8 @@ impl Vm {
                     }
                 }
                 self.async_running = self.async_running.saturating_sub(1);
+                let cls = self.object_class(task).unwrap_or("?").to_string();
+                self.log_framework(format!("AsyncTask {cls}: doInBackground terminado"));
             }
         }
     }
@@ -587,3 +593,21 @@ pub(crate) fn sched_roots(vm: &Vm, out: &mut Vec<u32>) {
 }
 
 pub(crate) type ParkedMap = HashMap<u32, ThreadState>;
+
+impl Vm {
+    /// Diagnostics: state and Java stack of every live worker.
+    pub fn threads_report(&self) -> String {
+        let Some(sched) = &self.sched else { return String::new() };
+        let g = sched.m.lock().unwrap();
+        let mut out = String::new();
+        for w in &g.workers {
+            out.push_str(&format!("hilo {} {:?}\n", w.id, w.state));
+            if let Some(st) = self.parked.get(&w.id) {
+                for f in st.trace_frames.iter().rev().take(12) {
+                    out.push_str(&format!("    en {}.{}\n", f.class_name(), f.method_name()));
+                }
+            }
+        }
+        out
+    }
+}

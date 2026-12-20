@@ -7766,9 +7766,185 @@ impl Vm {
     }
 
     /// Pixels behind a Drawable/Bitmap handle, if rasterised.
+    /// Framework drawable class an object is (walking app
+    /// subclasses up to android.graphics.drawable.*).
+    fn framework_drawable_class(&self, handle: u32) -> String {
+        let mut class = self.object_class(handle).unwrap_or("").to_string();
+        for _ in 0..16 {
+            if class.starts_with("Landroid/graphics/drawable/") || class.is_empty() {
+                return class;
+            }
+            match self.classes.get(&class).and_then(|c| c.superclass.clone()) {
+                Some(sup) => class = sup,
+                None => break,
+            }
+        }
+        class
+    }
+
+    /// GradientDrawable built in code -> vector ShapeSpec (state set
+    /// by its setters below), drawn at the view's real size.
+    fn gradient_drawable_spec(&self, handle: u32) -> crate::shape::ShapeSpec {
+        use crate::shape::*;
+        const C: &str = "Landroid/graphics/drawable/GradientDrawable;";
+        let i = |n: &str| self.obj_field(handle, C, n, "I");
+        let f = |n: &str| f32::from_bits(self.obj_field(handle, C, n, "F"));
+        let kind = match i("a2:shape") {
+            1 => ShapeKind::Oval,
+            2 => ShapeKind::Line,
+            3 => ShapeKind::Ring { inner_radius: None, inner_radius_ratio: 3.0, thickness: None, thickness_ratio: 9.0 },
+            _ => ShapeKind::Rect,
+        };
+        let mut spec = ShapeSpec { kind, ..ShapeSpec::default() };
+        let colors_arr = self.obj_field(handle, C, "mColors", "[I");
+        let colors: Vec<u32> = if colors_arr != 0 {
+            self.int_array(colors_arr).into_iter().map(|c| c as u32).collect()
+        } else {
+            Vec::new()
+        };
+        if colors.len() >= 2 && i("a2:hasSolid") == 0 {
+            // Orientation ordinal -> <gradient android:angle>.
+            let angle = [270, 225, 180, 135, 90, 45, 0, 315][(i("a2:orient") as usize).min(7)];
+            let has_center = i("a2:hasCenter") != 0;
+            spec.gradient = Some(GradientSpec {
+                kind: match i("a2:gradType") { 1 => GradientKind::Radial, 2 => GradientKind::Sweep, _ => GradientKind::Linear },
+                colors,
+                angle,
+                center_x: if has_center { f("a2:cx") } else { 0.5 },
+                center_y: if has_center { f("a2:cy") } else { 0.5 },
+                radius: f("a2:gradRadius"),
+                radius_fraction: false,
+            });
+        } else {
+            let own = self.object_class(handle).unwrap_or(C).to_string();
+            let color = self.obj_field(handle, &own, "mColor", "I");
+            if i("a2:hasSolid") != 0 || color != 0 {
+                spec.solid = Some(color);
+            }
+        }
+        let radii_arr = self.obj_field(handle, C, "a2:radii", "[F");
+        let radii = if radii_arr != 0 { self.float_array(radii_arr) } else { Vec::new() };
+        if radii.len() >= 8 {
+            // setCornerRadii: (x,y) pairs TL, TR, BR, BL.
+            spec.radii = [radii[0], radii[2], radii[4], radii[6]];
+        } else {
+            let r = f("a2:radius");
+            spec.radii = [r; 4];
+        }
+        let stroke_w = i("a2:strokeWidth") as i32;
+        if stroke_w > 0 {
+            spec.stroke = Some(StrokeSpec {
+                width: stroke_w as f32,
+                color: i("a2:strokeColor"),
+                dash_width: f("a2:dashWidth"),
+                dash_gap: f("a2:dashGap"),
+            });
+        }
+        let (sw, sh) = (i("a2:sizeW") as i32, i("a2:sizeH") as i32);
+        if sw > 0 || sh > 0 {
+            spec.size = Some((sw.max(0), sh.max(0)));
+        }
+        spec
+    }
+
+    /// StateListDrawable.addState items: (state ids, drawable).
+    fn state_list_items(&self, handle: u32) -> Vec<(Vec<i32>, u32)> {
+        const C: &str = "Landroid/graphics/drawable/StateListDrawable;";
+        let n = self.obj_field(handle, C, "a2:stn", "I") as usize;
+        (0..n.min(64))
+            .map(|k| {
+                let set = self.obj_field(handle, C, &format!("a2:st{k}"), "[I");
+                let d = self.obj_field(handle, C, &format!("a2:sd{k}"), "Landroid/graphics/drawable/Drawable;");
+                (if set != 0 { self.int_array(set) } else { Vec::new() }, d)
+            })
+            .collect()
+    }
+
+    /// android.R.attr state id -> selector state name.
+    fn state_attr_name(id: i32) -> Option<&'static str> {
+        Some(match id.unsigned_abs() {
+            0x0101_00a7 => "state_pressed",
+            0x0101_009c => "state_focused",
+            0x0101_00a1 => "state_selected",
+            0x0101_009e => "state_enabled",
+            0x0101_00a0 => "state_checked",
+            0x0101_009f => "state_checkable",
+            0x0101_009d => "state_window_focused",
+            0x0101_00a2 => "state_active",
+            0x0101_00a4 => "state_first",
+            0x0101_00a5 => "state_middle",
+            0x0101_00a6 => "state_last",
+            0x0101_00a3 => "state_single",
+            0x0101_00a8 => "state_expanded",
+            _ => return None,
+        })
+    }
+
+    /// Selector items as ViewNode background states (pressed,
+    /// focused... switch the drawable like Android).
+    fn state_list_background_states(&self, handle: u32) -> Vec<(Vec<(String, bool)>, Option<u32>, Option<gui::GuiImage>)> {
+        self.state_list_items(handle)
+            .into_iter()
+            .map(|(set, d)| {
+                let states = set
+                    .iter()
+                    .filter_map(|&id| Self::state_attr_name(id).map(|n| (n.to_string(), id > 0)))
+                    .collect();
+                (states, None, self.drawable_image_of(d))
+            })
+            .collect()
+    }
+
     fn drawable_image_of(&self, handle: u32) -> Option<gui::GuiImage> {
         if let Some(img) = self.bitmaps.get(&handle) {
             return Some(img.clone());
+        }
+        if handle == 0 {
+            return None;
+        }
+        match self.framework_drawable_class(handle).as_str() {
+            "Landroid/graphics/drawable/GradientDrawable;" => {
+                let spec = self.gradient_drawable_spec(handle);
+                return Some(spec.into_image());
+            }
+            "Landroid/graphics/drawable/StateListDrawable;" => {
+                // Resting image: first item matching the idle state
+                // set {enabled, window_focused}.
+                let rest = ["state_enabled", "state_window_focused"];
+                let items = self.state_list_items(handle);
+                let pick = items.iter().find(|(set, _)| {
+                    set.iter().all(|&id| match Self::state_attr_name(id) {
+                        Some(n) => (id > 0) == rest.contains(&n),
+                        None => id < 0,
+                    })
+                });
+                return pick.and_then(|(_, d)| self.drawable_image_of(*d));
+            }
+            "Landroid/graphics/drawable/LayerDrawable;" | "Landroid/graphics/drawable/InsetDrawable;"
+            | "Landroid/graphics/drawable/TransitionDrawable;" => {
+                const C: &str = "Landroid/graphics/drawable/LayerDrawable;";
+                let arr = self.obj_field(handle, C, "a2:layers", "[Landroid/graphics/drawable/Drawable;");
+                if arr != 0 {
+                    let mut spec = crate::shape::ShapeSpec::default();
+                    let (mut w, mut h) = (0i32, 0i32);
+                    for k in 0..self.array_len(arr).unwrap_or(0) {
+                        let d = self.array_get_at(arr, k).unwrap_or(0) as u32;
+                        let ins: [f32; 4] = std::array::from_fn(|e| {
+                            self.obj_field(handle, C, &format!("a2:inset{k}_{e}"), "I") as i32 as f32
+                        });
+                        if let Some(img) = self.drawable_image_of(d) {
+                            w = w.max(img.width as i32 + (ins[0] + ins[2]) as i32);
+                            h = h.max(img.height as i32 + (ins[1] + ins[3]) as i32);
+                            spec.layers.push((ins, img));
+                        }
+                    }
+                    if !spec.layers.is_empty() {
+                        spec.size = Some((w, h));
+                        return Some(spec.into_image());
+                    }
+                }
+            }
+            _ => {}
         }
         let own = self.object_class(handle).unwrap_or("").to_string();
         for class in [own.as_str(), "Landroid/graphics/drawable/BitmapDrawable;", "Landroid/graphics/drawable/Drawable;"] {
@@ -7790,10 +7966,10 @@ impl Vm {
                     };
                     (lerp(24) << 24) | (lerp(16) << 16) | (lerp(8) << 8) | lerp(0)
                 }).collect();
-                return Some(gui::GuiImage { width: 1, height: 64, pixels, nine_patch: false });
+                return Some(gui::GuiImage { width: 1, height: 64, pixels, nine_patch: false, shape: None });
             }
             if color != 0 {
-                return Some(gui::GuiImage { width: 1, height: 1, pixels: vec![color], nine_patch: false });
+                return Some(gui::GuiImage { width: 1, height: 1, pixels: vec![color], nine_patch: false, shape: None });
             }
         }
         // Wrapped drawables (support-v4 DrawableWrapperDonut
@@ -11189,6 +11365,8 @@ impl Vm {
             };
             self.thread_registry.register(format!("AsyncTask #{}", self.async_running + 1), thread);
             self.async_running += 1;
+            let cls = self.object_class(task).unwrap_or("?").to_string();
+            self.log_framework(format!("AsyncTask {cls} en hilo propio ({} activos)", self.async_running));
             if !self.spawn_worker(crate::sched::Job::Async { task, params, thread }, "async") {
                 self.async_running -= 1;
                 self.services.async_tasks.push((task, params));
@@ -11203,9 +11381,10 @@ impl Vm {
             self.start_async_tasks();
             // Background threads get a slice of every frame; the rest
             // of the time they get in `idle` between frames.
-            if self.run_workers(std::time::Duration::from_millis(8)) {
-                executed = true;
-            }
+            // Background work does not by itself change the screen:
+            // its UI effects arrive via post/onPostExecute/
+            // postInvalidate, which mark the frame dirty themselves.
+            self.run_workers(std::time::Duration::from_millis(8));
             for (task, values) in std::mem::take(&mut self.async_progress) {
                 executed = true;
                 let _ = self.call_instance(task, "onProgressUpdate", "([Ljava/lang/Object;)V", &[task, values]);
@@ -13784,7 +13963,7 @@ impl Vm {
                         }
                         let src = gui::GuiImage {
                             width: w as usize, height: h as usize,
-                            pixels, nine_patch: false,
+                            pixels, nine_patch: false, shape: None
                         };
                         if let Some(img) = self.bitmaps.get_mut(&target) {
                             state.draw_bitmap(img, &src, x, y, &paint);
@@ -14912,7 +15091,7 @@ impl Vm {
                         crate::png::decode_png(&bytes).ok().map(|img| {
                             (gui::GuiImage {
                                 width: img.width, height: img.height,
-                                pixels: img.pixels, nine_patch: false,
+                                pixels: img.pixels, nine_patch: false, shape: None
                             }, "image/png")
                         })
                     }
@@ -14927,7 +15106,7 @@ impl Vm {
                         crate::png::decode_png(&bytes).ok().map(|img| {
                             (gui::GuiImage {
                                 width: img.width, height: img.height,
-                                pixels: img.pixels, nine_patch: false,
+                                pixels: img.pixels, nine_patch: false, shape: None
                             }, "image/png")
                         })
                     }
@@ -14942,7 +15121,7 @@ impl Vm {
                         crate::png::decode_png(&bytes).ok().map(|img| {
                             (gui::GuiImage {
                                 width: img.width, height: img.height,
-                                pixels: img.pixels, nine_patch: false,
+                                pixels: img.pixels, nine_patch: false, shape: None
                             }, "image/png")
                         })
                     }
@@ -15004,7 +15183,7 @@ impl Vm {
                             }
                             gui::GuiImage {
                                 width: w.max(1) as usize, height: h.max(1) as usize,
-                                pixels, nine_patch: false,
+                                pixels, nine_patch: false, shape: None
                             }
                         };
                         let density = self.obj_field(
@@ -15042,7 +15221,7 @@ impl Vm {
                         }
                         let img = gui::GuiImage {
                             width: w.max(1) as usize, height: h.max(1) as usize,
-                            pixels, nine_patch: false,
+                            pixels, nine_patch: false, shape: None
                         };
                         return self.make_bitmap_full(img, config, true, 160);
                     }
@@ -15334,7 +15513,7 @@ impl Vm {
                         let mut alpha = gui::GuiImage {
                             width: img.width, height: img.height, nine_patch: false,
                             pixels: img.pixels.iter()
-                                .map(|p| p & 0xff00_0000).collect(),
+                                .map(|p| p & 0xff00_0000).collect(), shape: None
                         };
                         // Paint mask blur blurs the extracted alpha.
                         let paint = self.paint_data(paint_handle);
@@ -17202,6 +17381,7 @@ impl Vm {
             }
         }
         if class.starts_with("Landroid/graphics/")
+            && !class.starts_with("Landroid/graphics/drawable/")
             && (class.contains("Shader")
                 || class.contains("Gradient")
                 || class.contains("ColorFilter")
@@ -18129,9 +18309,32 @@ impl Vm {
                     // programmatic backgrounds stayed black.
                     self.set_obj_field(recv, "Landroid/graphics/drawable/ColorDrawable;", "mColor", "I", args.get(1).copied().unwrap_or(0));
                 }
-                if sig == "(Landroid/graphics/drawable/GradientDrawable$Orientation;[I)V"
-                    && self.object_class(recv) == Some("Landroid/graphics/drawable/GradientDrawable;")
+                if self.framework_drawable_class(recv) == "Landroid/graphics/drawable/LayerDrawable;"
+                    && sig == "([Landroid/graphics/drawable/Drawable;)V"
                 {
+                    let arr = args.get(1).copied().unwrap_or(0);
+                    self.set_obj_field(recv, "Landroid/graphics/drawable/LayerDrawable;", "a2:layers", "[Landroid/graphics/drawable/Drawable;", arr);
+                }
+                if self.framework_drawable_class(recv) == "Landroid/graphics/drawable/InsetDrawable;"
+                    && sig.starts_with("(Landroid/graphics/drawable/Drawable;")
+                {
+                    // InsetDrawable(d, inset) / (d, l, t, r, b): one layer.
+                    let d = args.get(1).copied().unwrap_or(0);
+                    let arr = self.alloc_array("[Landroid/graphics/drawable/Drawable;", 1)?;
+                    self.array_set(arr, 0, d as u64, pc)?;
+                    const C: &str = "Landroid/graphics/drawable/LayerDrawable;";
+                    self.set_obj_field(recv, C, "a2:layers", "[Landroid/graphics/drawable/Drawable;", arr);
+                    for e in 0..4usize {
+                        let v = if sig == "(Landroid/graphics/drawable/Drawable;I)V" { args.get(2) } else { args.get(2 + e) };
+                        self.set_obj_field(recv, C, &format!("a2:inset0_{e}"), "I", v.copied().unwrap_or(0));
+                    }
+                }
+                if sig == "(Landroid/graphics/drawable/GradientDrawable$Orientation;[I)V"
+                    && self.framework_drawable_class(recv) == "Landroid/graphics/drawable/GradientDrawable;"
+                {
+                    let orient = args.get(1).copied().unwrap_or(0);
+                    let ord = if orient != 0 { self.obj_field(orient, "Ljava/lang/Enum;", "ordinal", "I") } else { 0 };
+                    self.set_obj_field(recv, "Landroid/graphics/drawable/GradientDrawable;", "a2:orient", "I", ord);
                     let colors = args.get(2).copied().unwrap_or(0);
                     self.set_obj_field(recv, "Landroid/graphics/drawable/GradientDrawable;", "mColors", "[I", colors);
                     if let Ok(first) = self.array_get_at(colors, 0) {
@@ -21095,6 +21298,42 @@ impl Vm {
             | ("setOrientation", "(Landroid/graphics/drawable/GradientDrawable$Orientation;)V") => {
                 let class = self.object_class(recv).unwrap_or("Landroid/graphics/drawable/GradientDrawable;").to_string();
                 self.set_obj_field(recv, &class, name, "I", args.get(1).copied().unwrap_or(0));
+                if self.framework_drawable_class(recv) == "Landroid/graphics/drawable/GradientDrawable;" {
+                    const C: &str = "Landroid/graphics/drawable/GradientDrawable;";
+                    let a = |k: usize| args.get(k).copied().unwrap_or(0);
+                    match name {
+                        "setCornerRadius" => {
+                            self.set_obj_field(recv, C, "a2:radius", "F", a(1));
+                            self.set_obj_field(recv, C, "a2:radii", "[F", 0);
+                        }
+                        "setCornerRadii" => self.set_obj_field(recv, C, "a2:radii", "[F", a(1)),
+                        "setStroke" => {
+                            self.set_obj_field(recv, C, "a2:strokeWidth", "I", a(1));
+                            self.set_obj_field(recv, C, "a2:strokeColor", "I", a(2));
+                            let dashed = sig == "(IIFF)V";
+                            self.set_obj_field(recv, C, "a2:dashWidth", "F", if dashed { a(3) } else { 0 });
+                            self.set_obj_field(recv, C, "a2:dashGap", "F", if dashed { a(4) } else { 0 });
+                        }
+                        "setGradientType" => self.set_obj_field(recv, C, "a2:gradType", "I", a(1)),
+                        "setShape" => self.set_obj_field(recv, C, "a2:shape", "I", a(1)),
+                        "setSize" => {
+                            self.set_obj_field(recv, C, "a2:sizeW", "I", a(1));
+                            self.set_obj_field(recv, C, "a2:sizeH", "I", a(2));
+                        }
+                        "setGradientCenter" => {
+                            self.set_obj_field(recv, C, "a2:hasCenter", "I", 1);
+                            self.set_obj_field(recv, C, "a2:cx", "F", a(1));
+                            self.set_obj_field(recv, C, "a2:cy", "F", a(2));
+                        }
+                        "setGradientRadius" => self.set_obj_field(recv, C, "a2:gradRadius", "F", a(1)),
+                        "setOrientation" => {
+                            let ord = if a(1) != 0 { self.obj_field(a(1), "Ljava/lang/Enum;", "ordinal", "I") } else { 0 };
+                            self.set_obj_field(recv, C, "a2:orient", "I", ord);
+                        }
+                        "setColors" => self.set_obj_field(recv, C, "a2:hasSolid", "I", 0),
+                        _ => {}
+                    }
+                }
                 if name == "setColors" {
                     let arr = args.get(1).copied().unwrap_or(0);
                     self.set_obj_field(recv, &class, "mColors", "[I", arr);
@@ -21111,10 +21350,23 @@ impl Vm {
             ("setBackgroundResource", _) | ("setImageResource", _) => {
                 let res_id = args.get(1).copied().unwrap_or(0);
                 let image = self.resource_provider.as_ref().and_then(|p| p.drawable_image(res_id));
+                // Selectors keep their pressed/focused/disabled states.
+                let states = if name == "setBackgroundResource" {
+                    self.resource_provider.as_ref().map(|p| p.drawable_states(res_id)).unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
                 match image {
                     Some(img) => {
                         if let Some(node) = self.ensure_view_node(recv) {
-                            if name == "setBackgroundResource" { node.background_image = Some(img); }
+                            if name == "setBackgroundResource" {
+                                // Content padding of a shape/nine-patch background.
+                                if let Some(pad) = img.nine_patch_padding().map(|p| p.map(|v| (v as f32 * crate::gui::density()).round() as i32)).or_else(|| img.shape_padding()) {
+                                    if node.padding == [0; 4] { node.padding = pad; }
+                                }
+                                node.background_image = Some(img);
+                                node.background_states = states;
+                            }
                             else { node.src_image = Some(img); }
                         }
                         self.log_framework(format!("View.{name}(0x{res_id:08x}): drawable real rasterizado"));
@@ -21146,6 +21398,23 @@ impl Vm {
                         }
                     }
                 }
+                let bg_states = if name == "setBackgroundDrawable"
+                    && self.framework_drawable_class(drawable) == "Landroid/graphics/drawable/StateListDrawable;"
+                {
+                    self.state_list_background_states(drawable)
+                } else {
+                    Vec::new()
+                };
+                let pad = if name == "setBackgroundDrawable" {
+                    self.drawable_image_of(drawable).and_then(|img| img.shape_padding())
+                } else {
+                    None
+                };
+                if pad.is_some() {
+                    if let Some(node) = self.ensure_view_node(recv) {
+                        if let Some(p) = pad { if node.padding == [0; 4] { node.padding = p; } }
+                    }
+                }
                 match self.drawable_image_of(drawable) {
                     Some(img) => {
                         if name == "setBackgroundDrawable"
@@ -21162,8 +21431,13 @@ impl Vm {
                                 "Window.setBackgroundDrawable: fondo de ventana real".into(),
                             );
                         } else if let Some(node) = self.ensure_view_node(recv) {
-                            if name == "setBackgroundDrawable" { node.background_image = Some(img); }
-                            else { node.src_image = Some(img); }
+                            if name == "setBackgroundDrawable" {
+                                node.background = None;
+                                node.background_image = Some(img);
+                                node.background_states = bg_states.clone();
+                            } else {
+                                node.src_image = Some(img);
+                            }
                             self.log_framework(format!("View.{name}: bitmap real rasterizado"));
                         } else {
                             self.log_framework(format!(
@@ -23525,7 +23799,7 @@ impl Vm {
                         .map(|i| self.array_get_at(arr, offset + i).unwrap_or(0) as u8)
                         .collect();
                     crate::png::decode_png(&bytes).ok().map(|img| gui::GuiImage {
-                        width: img.width, height: img.height, pixels: img.pixels, nine_patch: false,
+                        width: img.width, height: img.height, pixels: img.pixels, nine_patch: false, shape: None
                     })
                 } else if name == "decodeResource" {
                     let res_id = args.get(1).copied().unwrap_or(0);
@@ -23586,7 +23860,7 @@ impl Vm {
                 let img = self.bitmaps.get(&recv).cloned().unwrap_or_else(|| gui::GuiImage::new(1, 1, 0));
                 let alpha = gui::GuiImage {
                     width: img.width, height: img.height, nine_patch: false,
-                    pixels: img.pixels.iter().map(|p| (p & 0xff00_0000)).collect(),
+                    pixels: img.pixels.iter().map(|p| (p & 0xff00_0000)).collect(), shape: None
                 };
                 let bitmap = self.make_bitmap(alpha)?;
                 Ok(Outcome::ReturnObject(bitmap))
@@ -23740,6 +24014,9 @@ impl Vm {
                 self.set_obj_field(recv, "Landroid/graphics/Paint;", "paintColor", "I", color);
                 let class = self.object_class(recv).unwrap_or("").to_string();
                 self.set_obj_field(recv, &class, "mColor", "I", color);
+                if self.framework_drawable_class(recv) == "Landroid/graphics/drawable/GradientDrawable;" {
+                    self.set_obj_field(recv, "Landroid/graphics/drawable/GradientDrawable;", "a2:hasSolid", "I", 1);
+                }
                 Ok(Outcome::ReturnVoid)
             }
             ("setShadowLayer", _) => {
@@ -24202,6 +24479,33 @@ impl Vm {
             ("getDensity", _) => Ok(Outcome::ReturnInt(160)),
             ("hasAlpha", _) | ("isMutable", _) => Ok(Outcome::ReturnInt(1)),
             ("isRecycled", _) => Ok(Outcome::ReturnInt(0)),
+            ("addState", "([ILandroid/graphics/drawable/Drawable;)V") => {
+                const C: &str = "Landroid/graphics/drawable/StateListDrawable;";
+                let n = self.obj_field(recv, C, "a2:stn", "I");
+                if n < 64 {
+                    self.set_obj_field(recv, C, &format!("a2:st{n}"), "[I", args.get(1).copied().unwrap_or(0));
+                    self.set_obj_field(recv, C, &format!("a2:sd{n}"), "Landroid/graphics/drawable/Drawable;", args.get(2).copied().unwrap_or(0));
+                    self.set_obj_field(recv, C, "a2:stn", "I", n + 1);
+                }
+                Ok(Outcome::ReturnVoid)
+            }
+            ("setLayerInset", "(IIIII)V") => {
+                let k = args.get(1).copied().unwrap_or(0);
+                for e in 0..4usize {
+                    let v = args.get(2 + e).copied().unwrap_or(0);
+                    self.set_obj_field(recv, "Landroid/graphics/drawable/LayerDrawable;", &format!("a2:inset{k}_{e}"), "I", v);
+                }
+                Ok(Outcome::ReturnVoid)
+            }
+            ("getNumberOfLayers", _) if self.obj_field(recv, "Landroid/graphics/drawable/LayerDrawable;", "a2:layers", "[Landroid/graphics/drawable/Drawable;") != 0 => {
+                let arr = self.obj_field(recv, "Landroid/graphics/drawable/LayerDrawable;", "a2:layers", "[Landroid/graphics/drawable/Drawable;");
+                Ok(Outcome::ReturnInt(self.array_len(arr).unwrap_or(0) as i32))
+            }
+            ("getDrawable", "(I)Landroid/graphics/drawable/Drawable;") if self.obj_field(recv, "Landroid/graphics/drawable/LayerDrawable;", "a2:layers", "[Landroid/graphics/drawable/Drawable;") != 0 => {
+                let arr = self.obj_field(recv, "Landroid/graphics/drawable/LayerDrawable;", "a2:layers", "[Landroid/graphics/drawable/Drawable;");
+                let k = args.get(1).copied().unwrap_or(0) as usize;
+                Ok(Outcome::ReturnObject(self.array_get_at(arr, k).unwrap_or(0) as u32))
+            }
             ("setLayerInset", _) | ("addState", _) | ("addLevel", _) | ("setColor", _) => Ok(Outcome::ReturnVoid),
             ("getNumberOfLayers", _) => Ok(Outcome::ReturnInt(0)),
             ("setDrawableByLayerId", _) => Ok(Outcome::ReturnInt(0)),
