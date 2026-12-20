@@ -7279,7 +7279,7 @@ impl Vm {
         self.set_obj_field(h, "Landroid/content/pm/ApplicationInfo;", "targetSdkVersion", "I", target_sdk as u32);
         self.set_obj_field(h, "Landroid/content/pm/ApplicationInfo;", "enabled", "Z", 1);
         self.set_obj_field(h, "Landroid/content/pm/ApplicationInfo;", "uid", "I", 10000);
-        let data_dir = self.alloc_string("/tmp/android2-rust-data");
+        let data_dir = self.alloc_string("/data");
         self.set_obj_field(h, "Landroid/content/pm/ApplicationInfo;", "dataDir", "Ljava/lang/String;", data_dir);
         Ok(h)
     }
@@ -8086,7 +8086,13 @@ impl Vm {
         let path = if name == ":memory:" || name.is_empty() {
             ":memory:".to_string()
         } else if name.starts_with('/') {
-            name.to_string()
+            // getDatabasePath() hands apps Android paths (/data/...);
+            // they must land in the session data dir, not the host /.
+            let host = self.host_path_for(name);
+            if let Some(parent) = host.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            host.to_string_lossy().into_owned()
         } else {
             let dir = self.data_root().join("databases");
             let _ = std::fs::create_dir_all(&dir);
@@ -8685,7 +8691,7 @@ impl Vm {
         rows
     }
 
-    fn cell_of(&self, handle: u32) -> CursorCell {
+    pub(crate) fn cell_of(&self, handle: u32) -> CursorCell {
         if handle == 0 { return CursorCell::Null; }
         if let Some(t) = self.string_value(handle) { return CursorCell::Text(t.to_string()); }
         match self.object(handle).map(|o| &o.kind) {
@@ -10949,6 +10955,12 @@ impl Vm {
             if d.cancel_listener != 0 {
                 let _ = self.call_instance(d.cancel_listener, "onCancel", "(Landroid/content/DialogInterface;)V", &[d.cancel_listener, d.handle]);
             }
+            // Dialog.cancel() also dismisses (Éclair Dialog.java).
+            self.eclair_dialog_message(d.handle, "cancel");
+            if d.dismiss_listener != 0 {
+                let _ = self.call_instance(d.dismiss_listener, "onDismiss", "(Landroid/content/DialogInterface;)V", &[d.dismiss_listener, d.handle]);
+            }
+            self.eclair_dialog_message(d.handle, "dismiss");
             return Ok("atrás: diálogo cerrado".into());
         }
         if self.active_menu.is_some() {
@@ -20467,6 +20479,11 @@ impl Vm {
                     if d.cancel_listener != 0 {
                         let _ = self.call_instance(d.cancel_listener, "onCancel", "(Landroid/content/DialogInterface;)V", &[d.cancel_listener, recv]);
                     }
+                    self.eclair_dialog_message(recv, "cancel");
+                    if d.dismiss_listener != 0 {
+                        let _ = self.call_instance(d.dismiss_listener, "onDismiss", "(Landroid/content/DialogInterface;)V", &[d.dismiss_listener, recv]);
+                    }
+                    self.eclair_dialog_message(recv, "dismiss");
                 }
                 self.toast_text = None;
                 Ok(Outcome::ReturnVoid)
@@ -20477,6 +20494,7 @@ impl Vm {
                     if d.dismiss_listener != 0 {
                         let _ = self.call_instance(d.dismiss_listener, "onDismiss", "(Landroid/content/DialogInterface;)V", &[d.dismiss_listener, recv]);
                     }
+                    self.eclair_dialog_message(recv, "dismiss");
                     self.log_framework("Dialog.dismiss: diálogo cerrado".into());
                 }
                 self.toast_text = None;
@@ -24344,7 +24362,8 @@ impl Vm {
                 Ok(Outcome::ReturnObject(recv))
             }
             ("getPackageCodePath", _) | ("getPackageResourcePath", _) => {
-                let h = self.alloc_string("/tmp/android2-rust-data/base.apk");
+                let pkg = self.package_name.clone().unwrap_or_else(|| "app".into());
+                let h = self.alloc_string(&format!("/data/app/{pkg}.apk"));
                 Ok(Outcome::ReturnObject(h))
             }
             ("getApplicationInfo", "()Landroid/content/pm/ApplicationInfo;") => {
@@ -24354,10 +24373,28 @@ impl Vm {
             }
             ("getWallpaper", _) => Ok(Outcome::ReturnObject(0)),
             ("fileList", _) | ("databaseList", _) => {
-                let arr = self.alloc_array("[Ljava/lang/String;", 0)?;
+                let dir = self.host_path_for(if name == "fileList" { "/data/files" } else { "/data/databases" });
+                let mut names: Vec<String> = std::fs::read_dir(&dir)
+                    .map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+                    .unwrap_or_default();
+                names.sort();
+                let arr = self.alloc_array("[Ljava/lang/String;", names.len())?;
+                for (i, n) in names.iter().enumerate() {
+                    let h = self.alloc_string(n);
+                    self.array_set(arr, i as i32, h as u64, pc)?;
+                }
                 Ok(Outcome::ReturnObject(arr))
             }
-            ("deleteDatabase", _) => Ok(Outcome::ReturnInt(0)),
+            ("deleteDatabase", _) => {
+                let db = args.get(1).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                if db.is_empty() || db.contains('/') {
+                    return Ok(Outcome::ReturnInt(0));
+                }
+                let path = self.host_path_for(&format!("/data/databases/{db}"));
+                let ok = std::fs::remove_file(&path).is_ok();
+                let _ = std::fs::remove_file(path.with_extension("db-journal"));
+                Ok(Outcome::ReturnInt(ok as i32))
+            }
             ("enforceCallingPermission", _) => Ok(Outcome::ReturnVoid),
             ("checkCallingPermission", _) | ("checkCallingOrSelfPermission", _) => {
                 Ok(Outcome::ReturnInt(0))
@@ -24670,7 +24707,14 @@ impl Vm {
                 self.deliver_broadcast(intent, recv);
                 Ok(Outcome::ReturnVoid)
             }
-            ("deleteFile", _) => Ok(Outcome::ReturnInt(0)),
+            ("deleteFile", _) => {
+                let file = args.get(1).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                if file.is_empty() || file.contains('/') {
+                    return Ok(Outcome::ReturnInt(0));
+                }
+                let ok = std::fs::remove_file(self.host_path_for(&format!("/data/files/{file}"))).is_ok();
+                Ok(Outcome::ReturnInt(ok as i32))
+            }
             ("bindService", _) => {
                 let intent = args.get(1).copied().unwrap_or(0);
                 let connection = args.get(2).copied().unwrap_or(0);
@@ -25289,27 +25333,35 @@ impl Vm {
                 Ok(Outcome::ReturnObject(h))
             }
             ("openFileInput", _) | ("openFileOutput", _) => {
+                // Context files live in getFilesDir() (/data/files),
+                // backed by the session's --data-dir like every other
+                // /data path. A fixed /tmp directory leaked state
+                // between apps and runs (Calculator restored 4).
                 let name = args.get(1).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
-                let dir = "/tmp/android2-rust-data";
-                let _ = std::fs::create_dir_all(dir);
-                let path = format!("{dir}/{name}");
-                let stream_class = if sig.contains("FileInputStream") {
-                    "Ljava/io/FileInputStream;"
-                } else {
-                    "Ljava/io/FileOutputStream;"
-                };
-                let stream = self.alloc_object(stream_class)?;
+                if name.is_empty() || name.contains('/') {
+                    return Err(VmError::IllegalArgument(format!(
+                        "File {name} contains a path separator"
+                    )));
+                }
+                let path = format!("/data/files/{name}");
+                let _ = std::fs::create_dir_all(self.host_path_for("/data/files"));
+                let output = sig.contains("FileOutputStream");
+                let stream = self.alloc_object(if output { "Ljava/io/FileOutputStream;" } else { "Ljava/io/FileInputStream;" })?;
                 let ph = self.alloc_string(&path);
-                self.call_instance(stream, "<init>", "(Ljava/lang/String;)V", &[stream, ph])?;
-                self.log_framework(format!("Context.{name}({path}) fichero real del host"));
+                // MODE_APPEND = 0x8000 (Context.java, API 1).
+                let append = output && args.get(2).copied().unwrap_or(0) & 0x8000 != 0;
+                if append {
+                    self.call_instance(stream, "<init>", "(Ljava/lang/String;Z)V", &[stream, ph, 1])?;
+                } else {
+                    self.call_instance(stream, "<init>", "(Ljava/lang/String;)V", &[stream, ph])?;
+                }
+                self.log_framework(format!("Context.{name}({path}{}) en el directorio de datos", if append { ", append" } else { "" }));
                 Ok(Outcome::ReturnObject(stream))
             }
             ("getFileStreamPath", _) => {
                 let name = args.get(1).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
-                let file = self.alloc_object("Ljava/io/File;")?;
-                let ph = self.alloc_string(&format!("/tmp/android2-rust-data/{name}"));
-                self.set_obj_field(file, "Ljava/io/File;", "path", "Ljava/lang/String;", ph);
-                Ok(Outcome::ReturnObject(file))
+                let f = self.file_object(std::path::Path::new(&format!("/data/files/{name}")))?;
+                Ok(Outcome::ReturnObject(f))
             }
             ("getExternalStorageDirectory", _)
             | ("getExternalStoragePublicDirectory", _)

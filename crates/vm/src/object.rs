@@ -726,6 +726,8 @@ pub struct Object {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NativeFn {
     AndroidFrameworkFn,
+    /// ASTEROID Éclair compatibility classes (eclair.rs).
+    EclairFn,
     PrintStreamPrint,
     PrintStreamPrintln,
     PrintStreamFormat,
@@ -1359,6 +1361,10 @@ pub enum VmError {
     /// Object.wait() with no timeout and no work; it parks here and
     /// Thread.start unwinds it instead of spinning forever.
     ThreadParked,
+    /// A framework native throws a checked/specific Java exception
+    /// (descriptor, message), e.g. URISyntaxException or
+    /// SQLiteDoneException, catchable by the app like on Dalvik.
+    Throw(String, String),
 }
 
 impl From<DexError> for VmError {
@@ -1467,6 +1473,10 @@ impl fmt::Display for VmError {
             }
             VmError::FormatterClosed => {
                 write!(f, "java.util.FormatterClosedException")
+            }
+            VmError::Throw(class, msg) => {
+                let name = class.trim_start_matches('L').trim_end_matches(';').replace('/', ".");
+                write!(f, "{name}: {msg}")
             }
         }
     }

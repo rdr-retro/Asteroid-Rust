@@ -14577,7 +14577,16 @@ impl Vm {
         if let Some(parent) = host.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        std::fs::File::create(&host).map_err(|_| VmError::FileNotFound(path.clone()))?;
+        // (String|File, boolean append): only the two-argument form
+        // carries the flag. Truncating on append lost Context data
+        // written with MODE_APPEND.
+        let append = args.len() >= 3 && args[2] != 0;
+        let opened = if append {
+            std::fs::OpenOptions::new().create(true).append(true).open(&host)
+        } else {
+            std::fs::File::create(&host)
+        };
+        opened.map_err(|_| VmError::FileNotFound(path.clone()))?;
         let obj = self
             .heap
             .get_mut(receiver.wrapping_sub(1) as usize)

@@ -187,6 +187,7 @@ mod object;
 pub use object::*;
 
 mod android;
+mod eclair;
 pub mod profile;
 pub use profile::ApiProfile;
 #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
@@ -700,6 +701,8 @@ pub struct Vm {
     regions: HashMap<u32, gui::ClipRegion>,
     /// Cursor rows behind Cursor handles.
     cursors: HashMap<u32, CursorData>,
+    /// Parsed java.net.URI components by object handle.
+    uri_parts: HashMap<u32, eclair::UriParts>,
     /// Open SQLite databases behind SQLiteDatabase handles.
     #[cfg(feature = "sqlite")]
     databases: HashMap<u32, DbHandle>,
@@ -849,6 +852,7 @@ impl Vm {
             matrices: HashMap::new(),
             regions: HashMap::new(),
             cursors: HashMap::new(),
+            uri_parts: HashMap::new(),
             #[cfg(feature = "sqlite")]
             databases: HashMap::new(),
             #[cfg(not(feature = "sqlite"))]
@@ -879,6 +883,7 @@ impl Vm {
         }
         vm.register_bootstraps();
         vm.register_android_framework();
+        vm.register_eclair_compat();
         vm.load_classes();
         vm.overlay_dex_natives();
         vm.thread_contexts.insert(0, ThreadContext::new(0));
@@ -1289,6 +1294,7 @@ impl Vm {
                 *inner = 0;
             }
         }
+        self.uri_parts.retain(|h, _| self.heap.get((*h - 1) as usize).is_some_and(|o| o.marked));
         #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
         self.gl_surfaces.retain(|gl, _| self.heap.get((*gl - 1) as usize).is_some_and(|o| o.marked));
         // Sweep: we cannot compact because handles are indices. Null out unmarked slots.
@@ -3815,6 +3821,9 @@ impl Vm {
             MethodKind::Native(NativeFn::AndroidFrameworkFn) => {
                 self.native_android_framework_fn(declaring, args, sig, &method.name, pc)
             }
+            MethodKind::Native(NativeFn::EclairFn) => {
+                self.native_eclair_fn(declaring, args, sig, &method.name, pc)
+            }
             MethodKind::Native(NativeFn::PrintStreamPrintln) => {
                 self.native_print(args, true, pc)?;
                 Ok(Outcome::ReturnVoid)
@@ -5090,8 +5099,11 @@ impl Vm {
             VmError::FormatterClosed => {
                 ("Ljava/util/FormatterClosedException;", String::new())
             }
+            VmError::Throw(c, m) => (c.as_str(), m.clone()),
             other => return Err(other.clone()),
         };
+        let class = class.to_string();
+        let class = if self.classes.contains_key(&class) { class.as_str() } else { "Ljava/lang/RuntimeException;" };
         let h = self.alloc_object(class)?;
         self.pending_exception = h;
         if !msg.is_empty() {
