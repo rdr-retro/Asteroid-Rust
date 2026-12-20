@@ -201,8 +201,78 @@ impl GuiImage {
                 }
                 return;
             }
+            // Uniform rows/columns (shape gradients rasterise to
+            // 96x96 with one colour per row): collapse to a strip
+            // and take the fast path below instead of sampling
+            // every destination pixel. Checking the source is
+            // O(src), sampling was O(dst) with float area taps.
+            if self.width > 1
+                && self.pixels.chunks_exact(self.width).all(|row| row.iter().all(|&p| p == row[0]))
+            {
+                let strip = GuiImage {
+                    width: 1,
+                    height: self.height,
+                    pixels: (0..self.height).map(|yy| self.pixels[yy * self.width]).collect(),
+                    nine_patch: false,
+                };
+                strip.blit(fb, clip, x, y, w, h);
+                return;
+            }
+            if self.height > 1
+                && (0..self.width).all(|xx| (0..self.height).all(|yy| self.pixels[yy * self.width + xx] == self.pixels[xx]))
+            {
+                let strip = GuiImage {
+                    width: self.width,
+                    height: 1,
+                    pixels: self.pixels[..self.width].to_vec(),
+                    nine_patch: false,
+                };
+                strip.blit(fb, clip, x, y, w, h);
+                return;
+            }
             let foot_w = self.width as f32 / w as f32;
             let foot_h = self.height as f32 / h as f32;
+            // Gradient strips (GradientDrawable rasterises to
+            // 1x64) and solid 1x1 colours stretched over the whole
+            // screen were sampled per pixel: Market 2's welcome
+            // tree cost 180 ms/frame on host for 7 nodes, seconds
+            // on the M11, freezing touch and the battery charge
+            // animation. A 1-wide source has one colour per row:
+            // sample once, fill the row slice.
+            if self.width == 1 {
+                for fy in vy0..vy1 {
+                    let cy = ((fy - y) as f32 + 0.5) * foot_h - 0.5;
+                    let p = self.sample_area(0.0, cy, foot_w, foot_h);
+                    if p >> 24 == 0xff {
+                        let dst = fy as usize * fb.width + vx0 as usize;
+                        fb.pixels[dst..dst + (vx1 - vx0) as usize].fill(p);
+                    } else if p >> 24 != 0 {
+                        for fx in vx0..vx1 {
+                            fb.blend_pixel(fx, fy, p);
+                        }
+                    }
+                }
+                return;
+            }
+            if self.height == 1 {
+                // One colour per column: sample the row once.
+                let cols: Vec<u32> = (vx0..vx1)
+                    .map(|fx| {
+                        let cx = ((fx - x) as f32 + 0.5) * foot_w - 0.5;
+                        self.sample_area(cx, 0.0, foot_w, foot_h)
+                    })
+                    .collect();
+                for fy in vy0..vy1 {
+                    for (i, &p) in cols.iter().enumerate() {
+                        if p >> 24 == 0xff {
+                            fb.pixels[fy as usize * fb.width + vx0 as usize + i] = p;
+                        } else if p >> 24 != 0 {
+                            fb.blend_pixel(vx0 + i as i32, fy, p);
+                        }
+                    }
+                }
+                return;
+            }
             for fy in vy0..vy1 {
                 let cy = ((fy - y) as f32 + 0.5) * foot_h - 0.5;
                 for fx in vx0..vx1 {

@@ -395,6 +395,20 @@ pub struct Apk {
 
 impl Apk {
     pub fn open(data: &[u8]) -> Result<Apk, ApkError> {
+        Self::open_inner(data, true)
+    }
+
+    /// Manifest + resources only, without parsing classes.dex.
+    /// Boot installs package metadata (label, icon, activities)
+    /// from this so the Launcher is interactive immediately; the
+    /// full DEX is parsed later, off the main thread, before the
+    /// package runtime is registered. `dex` is an empty
+    /// placeholder and must not be loaded into a VM.
+    pub fn open_metadata(data: &[u8]) -> Result<Apk, ApkError> {
+        Self::open_inner(data, false)
+    }
+
+    fn open_inner(data: &[u8], parse_dex: bool) -> Result<Apk, ApkError> {
         let entries = zip_entries(data)?;
         let find = |name: &str| entries.iter().find(|e| e.name == name);
 
@@ -414,8 +428,13 @@ impl Apk {
         };
 
         let dex_entry = find("classes.dex").ok_or(ApkError::MissingEntry("classes.dex"))?;
-        let dex_bytes = zip_extract(data, dex_entry)?;
-        let dex = DexFile::parse(&dex_bytes)?;
+        let (dex, dex_bytes_len) = if parse_dex {
+            let dex_bytes = zip_extract(data, dex_entry)?;
+            let len = dex_bytes.len();
+            (DexFile::parse(&dex_bytes)?, len)
+        } else {
+            (DexFile::empty(), dex_entry.size)
+        };
 
         Ok(Apk {
             data: data.to_vec(),
@@ -423,7 +442,7 @@ impl Apk {
             manifest,
             resources,
             arsc_bytes,
-            dex_bytes_len: dex_bytes.len(),
+            dex_bytes_len,
             dex,
         })
     }

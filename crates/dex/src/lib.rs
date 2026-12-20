@@ -666,6 +666,26 @@ fn parse_class_data(
 }
 
 impl DexFile {
+    /// Empty placeholder for metadata-only APK opens (manifest +
+    /// resources without parsing classes.dex yet). Never loaded
+    /// into a VM: the real DEX is parsed before registration.
+    pub fn empty() -> DexFile {
+        DexFile {
+            header: Header {
+                file_size: 0, header_size: 0, endian_tag: 0,
+                string_ids_size: 0, string_ids_off: 0,
+                type_ids_size: 0, type_ids_off: 0,
+                proto_ids_size: 0, proto_ids_off: 0,
+                field_ids_size: 0, field_ids_off: 0,
+                method_ids_size: 0, method_ids_off: 0,
+                class_defs_size: 0, class_defs_off: 0,
+                data_size: 0, data_off: 0,
+            },
+            strings: Vec::new(), types: Vec::new(), protos: Vec::new(),
+            fields: Vec::new(), methods: Vec::new(), classes: Vec::new(),
+        }
+    }
+
     pub fn parse(data: &[u8]) -> Result<DexFile, DexError> {
         if data.len() < HEADER_SIZE {
             return Err(DexError::TooShort);

@@ -7330,7 +7330,13 @@ impl Vm {
             collect(root, (0, 0), &mut views);
         }
         let mut changed_any = false;
-        let forced = self.services.layout_requested;
+        // Per-view forcing: only views that requested layout (or
+        // had children added/removed) get onLayout with unchanged
+        // bounds. Global forcing re-ran every custom view each
+        // pass; ES RecyclerView re-added its rows, re-requested
+        // layout, and never idled.
+        let dirty = std::mem::take(&mut self.services.layout_dirty);
+        let dispatched: Vec<u32> = views.iter().map(|(h, _, _, _)| *h).collect();
         self.services.layout_requested = false;
         for (handle, class, bounds, parent) in views {
             // Overrides may live in a superclass (ES ar extends
@@ -7367,6 +7373,7 @@ impl Vm {
             );
             // Relative coords, as Android passes them.
             let rel = (bounds.0 - parent.0, bounds.1 - parent.1, bounds.2, bounds.3);
+            let forced = dirty.contains(&handle);
             if last == rel && !forced {
                 continue;
             }
@@ -7374,7 +7381,11 @@ impl Vm {
             self.set_obj_field(handle, &class, "view:lastT", "I", (rel.1 + 1) as u32);
             self.set_obj_field(handle, &class, "view:lastW", "I", rel.2 as u32);
             self.set_obj_field(handle, &class, "view:lastH", "I", rel.3 as u32);
-            if has_measure && (last.2 != rel.2 || last.3 != rel.3 || forced) {
+            // onMeasure only on size change: forcing it on every
+            // requestLayout made ES RecyclerView rebind/re-add its
+            // rows each pass, re-requesting layout forever (never
+            // idle, main thread saturated).
+            if has_measure && (last.2 != rel.2 || last.3 != rel.3) {
                 // Real layout pass order: measure before layout.
                 // Pager views (ES RealViewSwitcher) learn their
                 // page width in onMeasure and scrollTo the
@@ -7451,7 +7462,10 @@ impl Vm {
                     "(ZIIII)V",
                     &[
                         handle,
-                        1,
+                        // Real changed flag: always-true made ES
+                        // re-request layout every frame, so it
+                        // never idled and saturated the main thread.
+                        (last != rel) as u32,
                         rel.0 as u32,
                         rel.1 as u32,
                         (rel.0 + rel.2) as u32,
@@ -7489,6 +7503,17 @@ impl Vm {
                 }
             }
             changed_any = true;
+        }
+        // Convergence guard: addView/requestLayout issued by a
+        // view during its own onLayout does not schedule another
+        // forced pass for that same view. ES RecyclerView
+        // re-added its rows every pass and re-requested layout,
+        // so it never idled. Children added in the pass are
+        // placed by the tree layout of the re-render that
+        // follows when the fingerprint changed.
+        self.services.layout_dirty.retain(|h| !dispatched.contains(h));
+        if self.services.layout_dirty.is_empty() {
+            self.services.layout_requested = false;
         }
         changed_any
     }
@@ -11202,7 +11227,20 @@ impl Vm {
             }
         });
         if !due_msgs.is_empty() { executed = true; }
+        // Frame budget (v31): a burst of due Handler messages
+        // (ES/Market posting dozens) used to run to completion
+        // inside one render, saturating the main thread and
+        // freezing touch and the status bar. Run at most ~6 ms
+        // of messages per poll (always at least one, so progress
+        // is guaranteed) and requeue the rest for the next frame.
+        let msg_deadline = std::time::Instant::now() + std::time::Duration::from_millis(6);
+        let mut msg_index = 0usize;
         for (handler, msg, runnable) in due_msgs {
+            if msg_index > 0 && std::time::Instant::now() >= msg_deadline {
+                self.services.message_queue.push((now, handler, msg, runnable));
+                continue;
+            }
+            msg_index += 1;
             if runnable != 0 {
                 let _ = self.call_instance(runnable, "run", "()V", &[runnable]);
             } else if msg != 0 {
@@ -21392,6 +21430,7 @@ impl Vm {
             }
             ("requestLayout", _) => {
                 self.services.layout_requested = true;
+                if !self.services.layout_dirty.contains(&recv) { self.services.layout_dirty.push(recv); }
                 Ok(Outcome::ReturnVoid)
             }
             ("invalidate", _) | ("postInvalidate", _) => Ok(Outcome::ReturnVoid),
@@ -21927,6 +21966,7 @@ impl Vm {
                     // custom parents (ES pager) lay out new pages
                     // even when their own bounds did not change.
                     self.services.layout_requested = true;
+                    if !self.services.layout_dirty.contains(&recv) { self.services.layout_dirty.push(recv); }
                     return Ok(Outcome::ReturnVoid);
                 }
                 // Parent created programmatically and not attached
@@ -21952,6 +21992,7 @@ impl Vm {
                     }
                 }
                 self.services.layout_requested = true;
+                if !self.services.layout_dirty.contains(&recv) { self.services.layout_dirty.push(recv); }
                 Ok(Outcome::ReturnVoid)
             }
             ("onScrollChanged", _) => Ok(Outcome::ReturnVoid),
@@ -21969,6 +22010,7 @@ impl Vm {
                     self.detached_views.push(node);
                 }
                 self.services.layout_requested = true;
+                if !self.services.layout_dirty.contains(&recv) { self.services.layout_dirty.push(recv); }
                 Ok(Outcome::ReturnVoid)
             }
             ("removeAllViews", _) | ("removeAllViewsInLayout", _) | ("detachAllViewsFromParent", _) => {

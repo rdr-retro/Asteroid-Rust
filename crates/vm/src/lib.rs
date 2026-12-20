@@ -420,6 +420,10 @@ pub(crate) struct SystemServices {
     /// A view called requestLayout(): next render runs a layout
     /// pass (onLayout) even if bounds did not change.
     pub layout_requested: bool,
+    /// Handles that called requestLayout()/addView/removeView:
+    /// only these get a forced onLayout pass, not every custom
+    /// view in the tree (global forcing made ES rebind forever).
+    pub layout_dirty: Vec<u32>,
     /// ViewTreeObserver listeners: (kind, listener handle).
     pub tree_observers: Vec<(String, u32)>,
     pub dispatching_tree_observers: bool,

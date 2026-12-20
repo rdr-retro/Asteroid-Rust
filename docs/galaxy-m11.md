@@ -1122,3 +1122,38 @@ sha256 f8881f89..., unzip -t OK, init dentro con el mismo
 sha256, launcher.apk/Market 2/bootpatch verificados en el
 listado, manifest 0.1.0-v30. Sin probar en hardware:
 falta el dedo de Raúl. Sin wipe cache.
+
+## v31: hilo principal no saturado (2026-12-20)
+
+Raúl: al iniciar se ve todo pero no puede interactuar hasta
+pasados 40 s; Market 2 / ES paralizan todo, hasta la
+animación de carga de la batería. Causas medidas en host ruta
+M11 (sin SQLite, TLS, 720x1560 densidad 2):
+
+- Arranque: se parseaban las 15 apps (DEX + recursos + iconos)
+  y se cargaban sus clases en el hilo principal antes del
+  primer frame interactivo. Host: Launcher solo 0,94 s,
+  con las 15 instaladas 7,5 s.
+- Market 2: su fondo es un shape degradado 96x96 (una fila de
+  color por fila) estirado a pantalla completa dos veces por
+  frame, muestreado por píxel: árbol 180 ms/frame en host.
+- ES: nunca reposaba (50/50 vueltas dibujando, 47 ms/vuelta
+  en host). Su RecyclerView re-añadía filas en cada onLayout
+  forzado global y re-pedía layout: bucle infinito.
+- Handler: todos los mensajes vencidos corrían dentro de un
+  render, sin presupuesto.
+
+Arreglos: arranque interactivo (Launcher primero, metadatos
+sin DEX para escritorio/cajón/favoritos, parseo completo en
+hilo de fondo y registro de un runtime por vuelta sin dedo
+encima); blit rápido para tiras/degradados de filas o
+columnas uniformes; onLayout forzado solo por vista que lo
+pidió, onMeasure solo si cambia el tamaño, y guard de
+convergencia para addView durante el propio onLayout;
+presupuesto de mensajes Handler de 6 ms por frame (mínimo
+uno, el resto a la siguiente vuelta).
+
+Medido después (host, misma ruta): Market árbol
+180 -> 1,8 ms/frame, arranque de la app 5,4 -> 1,3 s; ES
+reposo 47 -> 1,9 ms/vuelta (49/50 sin cambio). Secuencia
+cajón -> ES -> Home limpia. Sin probar en hardware todavía.
