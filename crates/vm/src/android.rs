@@ -29554,11 +29554,11 @@ fn draw_callback_releases_temporaries_even_on_exception() {
             access_flags: 1,
             kind: MethodKind::Code {
                 dex: 0,
-                code: CodeItem {
+                code: std::sync::Arc::new(CodeItem {
                     registers_size: 3, ins_size: 2, outs_size: 0, tries_size: 0,
                     debug_info_off: 0, insns: insns.clone(), tries: vec![], handlers: vec![],
                     line_table: vec![], debug_file: None,
-                },
+                }),
             },
         };
         vm.classes.insert(desc.into(), cls(desc, Some("Landroid/view/View;"), vec![], vec![method]));

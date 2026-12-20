@@ -179,7 +179,22 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
-pub const DEFAULT_STEP_LIMIT: u64 = 1_000_000;
+/// Instructions one method activation may run before the VM reports
+/// StepLimitExceeded (runaway-loop guard; Dalvik has none). 1M broke
+/// real work such as Market 2's Java TLS handshake and catalogue
+/// parse in AsyncTask. ANDROID2_STEP_LIMIT overrides it.
+pub const DEFAULT_STEP_LIMIT: u64 = 100_000_000;
+
+fn step_limit() -> u64 {
+    static LIMIT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *LIMIT.get_or_init(|| {
+        std::env::var("ANDROID2_STEP_LIMIT")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|v| *v > 0)
+            .unwrap_or(DEFAULT_STEP_LIMIT)
+    })
+}
 
 mod bigint;
 mod x509;
@@ -669,6 +684,17 @@ pub struct Vm {
     /// Heap length at the last collection: GC runs on growth,
     /// not on every allocation past the threshold.
     last_gc_heap_len: usize,
+    /// JNI-style local references: handles that Rust code (natives
+    /// and host entry points) holds in locals. Each native call
+    /// truncates back to its mark on return, so the collector can
+    /// free unreachable arrays and collections safely.
+    local_roots: Vec<u32>,
+    /// True while the innermost activation is Rust (a native or the
+    /// host), false while bytecode runs (its registers are rooted).
+    rust_context: bool,
+    /// Freed heap slots ready for reuse (handles are indices).
+    free_slots: Vec<u32>,
+    native_depth: u32,
     /// Nested startActivity depth guard.
     activity_depth: i32,
     /// Singleton android.view.Window for the running Activity.
@@ -834,6 +860,10 @@ impl Vm {
             extra_gc_roots: Vec::new(),
             view_handle_roots: Vec::new(),
             last_gc_heap_len: 0,
+            local_roots: Vec::new(),
+            rust_context: true,
+            free_slots: Vec::new(),
+            native_depth: 0,
             activity_depth: 0,
             window_object: 0,
             layout_inflater_object: 0,
@@ -973,7 +1003,7 @@ impl Vm {
                         signature: sig,
                         access_flags: em.access_flags,
                         kind: match &em.code {
-                            Some(code) => MethodKind::Code { code: code.clone(), dex: dex_id },
+                            Some(code) => MethodKind::Code { code: std::sync::Arc::new(code.clone()), dex: dex_id },
                             None => MethodKind::Abstract,
                         },
                     });
@@ -1030,8 +1060,19 @@ impl Vm {
 
     fn push_object(&mut self, mut obj: Object) -> u32 {
         obj.marked = false;
-        self.heap.push(obj);
-        let h = self.heap.len() as u32;
+        let h = match self.free_slots.pop() {
+            Some(h) => {
+                self.heap[(h - 1) as usize] = obj;
+                h
+            }
+            None => {
+                self.heap.push(obj);
+                self.heap.len() as u32
+            }
+        };
+        if self.rust_context {
+            self.local_roots.push(h);
+        }
         // The just-allocated object is only in a Rust local until
         // the caller stores it; root it across the GC this very
         // allocation may trigger, or it is swept instantly.
@@ -1047,23 +1088,30 @@ impl Vm {
     fn maybe_gc(&mut self) {
         // Diagnostic escape hatch: ANDROID2_NO_GC=1 disables
         // collection (heap grows; correctness over memory).
-        if std::env::var_os("ANDROID2_NO_GC").is_some() {
+        if gc_flags().no_gc {
             return;
         }
         const GC_THRESHOLD: usize = 10_000;
         // Collect on doubling, not every 2k allocations: a full
         // mark is O(heap), so fixed small growth made large
         // parses (Market 2 catalogue, ~1M objects) quadratic.
+        // last_gc_heap_len holds the live count after the previous
+        // collection; reused slots count as growth too.
+        let live = self.heap.len() - self.free_slots.len();
         let growth = (self.last_gc_heap_len / 2).max(2_000);
-        if self.heap.len() > GC_THRESHOLD
-            && self.heap.len() >= self.last_gc_heap_len + growth
-        {
-            self.last_gc_heap_len = self.heap.len();
+        if live > GC_THRESHOLD && live >= self.last_gc_heap_len + growth {
             self.gc();
+            self.last_gc_heap_len = self.heap.len() - self.free_slots.len();
         }
     }
 
     pub fn gc(&mut self) {
+        let gc_started = std::time::Instant::now();
+        self.gc_inner();
+        self.profile("gc", gc_started);
+    }
+
+    fn gc_inner(&mut self) {
         // Mark roots: statics, class objects, current_thread, default_locale,
         // monitor keys, and all object fields/array elements/kinds.
         for o in &mut self.heap { o.marked = false; }
@@ -1098,6 +1146,7 @@ impl Vm {
         if self.pending_exception != 0 { roots.push(self.pending_exception); }
         if self.last_alloc != 0 { roots.push(self.last_alloc); }
         roots.extend(self.recent_allocs.iter().copied());
+        roots.extend(self.local_roots.iter().copied());
         // GUI tree handles are live roots (children may only be
         // reachable through the host view tree, not Java fields).
         fn view_roots(node: &gui::ViewNode, roots: &mut Vec<u32>) {
@@ -1141,29 +1190,37 @@ impl Vm {
         if let Some(items) = &self.building_menu {
             roots.extend(items.iter().map(|(h, _, _)| *h));
         }
-        roots.extend(self.cursors.keys().copied());
+        let conservative = gc_flags().conservative;
+        if conservative { roots.extend(self.cursors.keys().copied()); }
         for (_, handler, msg, runnable) in &self.services.message_queue {
             roots.push(*handler); roots.push(*msg); roots.push(*runnable);
         }
         for (task, params) in &self.services.async_tasks {
             roots.push(*task); roots.push(*params);
         }
-        roots.extend(self.content_values.keys().copied());
-        roots.extend(self.bitmaps.keys().copied());
+        if conservative {
+            roots.extend(self.content_values.keys().copied());
+            roots.extend(self.bitmaps.keys().copied());
+        }
         if let Some((canvas, bitmap)) = self.draw_handles {
             roots.extend([canvas, bitmap]);
         }
-        roots.extend(self.canvas_targets.keys().copied());
+        // A canvas keeps its target bitmap alive (edge, not a root
+        // of the canvas itself). Side tables of graphics objects are
+        // purged with their owners after marking.
         roots.extend(self.canvas_targets.values().copied());
-        roots.extend(self.canvas_states.keys().copied());
-        roots.extend(self.paths.keys().copied());
-        roots.extend(self.shaders.keys().copied());
-        roots.extend(self.color_filters.keys().copied());
-        roots.extend(self.path_effects.keys().copied());
-        roots.extend(self.mask_filters.keys().copied());
-        roots.extend(self.xfermodes.keys().copied());
-        roots.extend(self.matrices.keys().copied());
-        roots.extend(self.regions.keys().copied());
+        if conservative {
+            roots.extend(self.canvas_targets.keys().copied());
+            roots.extend(self.canvas_states.keys().copied());
+            roots.extend(self.paths.keys().copied());
+            roots.extend(self.shaders.keys().copied());
+            roots.extend(self.color_filters.keys().copied());
+            roots.extend(self.path_effects.keys().copied());
+            roots.extend(self.mask_filters.keys().copied());
+            roots.extend(self.xfermodes.keys().copied());
+            roots.extend(self.matrices.keys().copied());
+            roots.extend(self.regions.keys().copied());
+        }
         #[cfg(feature = "sqlite")]
         roots.extend(self.databases.keys().copied());
         for h in [self.resources_object, self.focused_view, self.main_looper,
@@ -1177,7 +1234,7 @@ impl Vm {
         // collected; their contents stay reachable through them.
         // Trade-off declared: discarded containers leak their kind
         // data (the heap vec already never shrinks).
-        for (i, obj) in self.heap.iter().enumerate() {
+        for (i, obj) in self.heap.iter().enumerate().filter(|_| conservative) {
             if matches!(obj.kind,
                 ObjectKind::Array { .. }
                 | ObjectKind::RustArrayList(_)
@@ -1294,23 +1351,77 @@ impl Vm {
                 *inner = 0;
             }
         }
-        self.uri_parts.retain(|h, _| self.heap.get((*h - 1) as usize).is_some_and(|o| o.marked));
+        {
+            let heap = &self.heap;
+            let live = |h: &u32| *h != 0 && heap.get((*h - 1) as usize).is_some_and(|o| o.marked);
+            self.uri_parts.retain(|h, _| live(h));
+            if !conservative {
+                self.cursors.retain(|h, _| live(h));
+                self.content_values.retain(|h, _| live(h));
+                self.bitmaps.retain(|h, _| live(h));
+                self.canvas_targets.retain(|h, _| live(h));
+                self.canvas_states.retain(|h, _| live(h));
+                self.paths.retain(|h, _| live(h));
+                self.shaders.retain(|h, _| live(h));
+                self.color_filters.retain(|h, _| live(h));
+                self.path_effects.retain(|h, _| live(h));
+                self.mask_filters.retain(|h, _| live(h));
+                self.xfermodes.retain(|h, _| live(h));
+                self.matrices.retain(|h, _| live(h));
+                self.regions.retain(|h, _| live(h));
+            }
+        }
         #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
         self.gl_surfaces.retain(|gl, _| self.heap.get((*gl - 1) as usize).is_some_and(|o| o.marked));
         // Sweep: we cannot compact because handles are indices. Null out unmarked slots.
+        let reuse = !conservative;
+        if reuse { self.free_slots.clear(); }
+        let log = gc_flags().log;
         for (i, obj) in self.heap.iter_mut().enumerate() {
-            if !obj.marked && obj.class != "<freed>" {
-                if std::env::var_os("A2_GC_LOG").is_some()
+            if !obj.marked && obj.class == "<freed>" {
+                if reuse { self.free_slots.push(i as u32 + 1); }
+                continue;
+            }
+            if !obj.marked {
+                if log
                     && !matches!(obj.class.as_str(), "Ljava/lang/String;" | "Ljava/lang/Integer;" | "Ljava/lang/Long;")
                 {
                     eprintln!("[gc] sweep #{} {}", i + 1, obj.class);
                 }
                 obj.class = "<freed>".into();
-                obj.fields.clear();
+                // Release the memory, not only the contents.
+                obj.fields = HashMap::new();
                 obj.kind = ObjectKind::Ordinary;
                 obj.marked = false;
+                if reuse { self.free_slots.push(i as u32 + 1); }
             }
         }
+        // Lowest handles first: keeps the live heap dense at the front.
+        self.free_slots.sort_unstable_by(|a, b| b.cmp(a));
+        // Trailing free slots are returned to the allocator.
+        if reuse {
+            while self.heap.last().is_some_and(|o| o.class == "<freed>") {
+                self.heap.pop();
+            }
+            let len = self.heap.len() as u32;
+            self.free_slots.retain(|h| *h <= len);
+            if self.heap.capacity() > self.heap.len() * 2 + 1024 {
+                self.heap.shrink_to(self.heap.len() + self.heap.len() / 4);
+            }
+        }
+        // Host-level locals (no Rust frame below) are bounded: keep
+        // the newest so a long host session does not pin everything.
+        if self.local_roots.len() > 1 << 20 {
+            let cut = self.local_roots.len() / 2;
+            self.local_roots.drain(..cut);
+        }
+    }
+
+    /// Heap accounting for benches and leak checks: (slots in the
+    /// handle table, live objects, free slots awaiting reuse).
+    pub fn heap_stats(&self) -> (usize, usize, usize) {
+        let free = self.heap.iter().filter(|o| o.class == "<freed>").count();
+        (self.heap.len(), self.heap.len() - free, free)
     }
 
     pub fn alloc_string(&mut self, s: &str) -> u32 {
@@ -2259,6 +2370,11 @@ impl Vm {
     }
 
     fn render_gui_inner_timed(&mut self, width: usize, height: usize, force: bool) -> FrameState {
+        // Frame boundary with nothing below on the Rust stack: the
+        // host-level local references of the previous frame are dead.
+        if self.call_depth == 0 && self.native_depth == 0 {
+            self.local_roots.clear();
+        }
         gui::set_density(self.density);
         let t=std::time::Instant::now(); let executed = self.poll_system_services(); self.profile("render poll_services",t);
         self.last_render_width = width as i32;
@@ -3817,6 +3933,38 @@ impl Vm {
             let depth = TRACE_DEPTH.with(|d| { let v = d.get(); d.set(v + 1); v });
             eprintln!("exec:{}{declaring}->{}{} args=[{}]", "  ".repeat(depth.min(40)), method.name, sig, shown.join(", "));
         }
+        let is_native = matches!(method.kind, MethodKind::Native(_));
+        let local_mark = self.local_roots.len();
+        let caller_rust = if is_native { std::mem::replace(&mut self.rust_context, true) } else { self.rust_context };
+        if is_native { self.native_depth += 1; }
+        let result = self.exec_method_kind(declaring, method, sig, args, pc);
+        if is_native {
+            self.native_depth -= 1;
+            self.local_roots.truncate(local_mark.min(self.local_roots.len()));
+            self.rust_context = caller_rust;
+            if caller_rust {
+                if let Ok(Outcome::ReturnObject(h)) = &result {
+                    if *h != 0 { self.local_roots.push(*h); }
+                }
+            }
+        }
+        if trace {
+            TRACE_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+            if let Ok(Outcome::ReturnInt(v)) = result {
+                eprintln!("ret: {declaring}->{}{} = {v}", method.name, sig);
+            }
+        }
+        result
+    }
+
+    fn exec_method_kind(
+        &mut self,
+        declaring: &str,
+        method: &MethodInfo,
+        sig: &str,
+        args: &[u32],
+        pc: usize,
+    ) -> Result<Outcome, VmError> {
         let result = match method.kind.clone() {
             MethodKind::Native(NativeFn::AndroidFrameworkFn) => {
                 self.native_android_framework_fn(declaring, args, sig, &method.name, pc)
@@ -4962,12 +5110,6 @@ impl Vm {
                 method.name, sig
             ))),
         };
-        if trace {
-            TRACE_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
-            if let Ok(Outcome::ReturnInt(v)) = result {
-                eprintln!("ret: {declaring}->{}{} = {v}", method.name, sig);
-            }
-        }
         result
     }
 
@@ -5182,7 +5324,7 @@ impl Vm {
 
     /// Execute code from this VM's DEX (default step limit).
     pub fn execute_code(&mut self, code: &CodeItem, incoming: &[u32]) -> Result<Outcome, VmError> {
-        self.execute_code_with_limit(code, incoming, DEFAULT_STEP_LIMIT)
+        self.execute_code_with_limit(code, incoming, step_limit())
     }
 
     /// Execute bytecode resolving references against DEX `dex_id`.
@@ -5192,7 +5334,7 @@ impl Vm {
         incoming: &[u32],
         dex_id: usize,
     ) -> Result<Outcome, VmError> {
-        self.execute_code_with_limit_in_dex(code, incoming, DEFAULT_STEP_LIMIT, dex_id)
+        self.execute_code_with_limit_in_dex(code, incoming, step_limit(), dex_id)
     }
 
     /// Load another package's DEX into this VM (multi-app system:
@@ -5217,7 +5359,7 @@ impl Vm {
     pub fn register_code(&mut self, class: &str, name: &str, sig: &str, code: CodeItem) -> bool {
         if let Some(info) = self.classes.get_mut(class) {
             if let Some(m) = info.methods.iter_mut().find(|m| m.name == name && m.signature == sig) {
-                m.kind = MethodKind::Code { code, dex: 0 };
+                m.kind = MethodKind::Code { code: std::sync::Arc::new(code), dex: 0 };
                 self.method_cache.borrow_mut().clear();
                 return true;
             }
@@ -7563,8 +7705,16 @@ impl Vm {
             )));
         }
         self.call_depth += 1;
+        let caller_rust = std::mem::replace(&mut self.rust_context, false);
         let result = self.execute_code_inner(code, incoming, step_limit, dex_id);
+        self.rust_context = caller_rust;
         self.call_depth -= 1;
+        if caller_rust {
+            // Rust caller receives the object in a local: root it.
+            if let Ok(Outcome::ReturnObject(h)) = &result {
+                if *h != 0 { self.local_roots.push(*h); }
+            }
+        }
         result
     }
 
@@ -7602,15 +7752,6 @@ impl Vm {
         if steps >= step_limit {
             return Err(VmError::StepLimitExceeded { limit: step_limit });
         }
-        // Check for thread interruption
-        if self.current_thread != 0 {
-            if let Some(thread) = self.thread_registry.get_mut(self.current_thread) {
-                if thread.interrupted {
-                    thread.interrupted = false; // Clear interrupt status per Java spec
-                    return Err(VmError::Interrupted);
-                }
-            }
-        }
         if frame.pc >= len {
             return Err(VmError::PcOutOfBounds { pc: frame.pc, len });
         }
@@ -7640,6 +7781,31 @@ impl Vm {
         }
         frame.pc += dec.width();
         steps += 1;
+        // Register-only opcodes cannot allocate, throw or block, so
+        // GC roots and the interrupt flag are refreshed only before
+        // the others. Copying every register set into a fresh Vec
+        // after each instruction cost an allocation per bytecode.
+        if !register_only_opcode(dec.opcode) {
+            // Check for thread interruption
+            if self.current_thread != 0 {
+                if let Some(thread) = self.thread_registry.get_mut(self.current_thread) {
+                    if thread.interrupted {
+                        thread.interrupted = false; // Clear interrupt status per Java spec
+                        return Err(VmError::Interrupted);
+                    }
+                }
+            }
+            if let Some(ctx) = self.thread_contexts.get_mut(&frame_ctx) {
+                if let Some(roots) = ctx.frame_roots.get_mut(frame_slot) {
+                    // Pending exception is a root too: it lives outside
+                    // regs until move-exception, and GC during unwind
+                    // freed it, hiding the real error as "<freed>".
+                    roots.clear();
+                    roots.extend_from_slice(&frame.regs);
+                    if frame.exception != 0 { roots.push(frame.exception); }
+                }
+            }
+        }
         if self.headless
             && matches!(
                 dec.opcode,
@@ -8302,16 +8468,6 @@ impl Vm {
             }
             _ => return Err(VmError::UnsupportedOpcode { opcode: dec.opcode, pc }),
         }
-        if let Some(ctx) = self.thread_contexts.get_mut(&frame_ctx) {
-            if frame_slot < ctx.frame_roots.len() {
-                // Pending exception is a root too: it lives outside
-                // regs until move-exception, and GC during unwind
-                // freed it, hiding the real error as "<freed>".
-                let mut roots = frame.regs.clone();
-                if frame.exception != 0 { roots.push(frame.exception); }
-                ctx.frame_roots[frame_slot] = roots;
-            }
-        }
     }
     })();
     {
@@ -8440,4 +8596,41 @@ mod recents_tests {
             assert_eq!(vm.recent_tasks[0].package, pkg);
         }
     }
+}
+
+/// Opcodes that only read and write registers: they never allocate,
+/// throw, call out or block, so the interpreter skips GC-root and
+/// interrupt bookkeeping for them. Division and remainder are left
+/// out (ArithmeticException allocates).
+#[inline]
+fn register_only_opcode(op: u8) -> bool {
+    matches!(op,
+        0x00..=0x0d            // nop, move*, move-result*, move-exception
+        | 0x12..=0x19          // const literals (not const-string/class)
+        | 0x2d..=0x31          // cmp*
+        | 0x7b..=0x92          // neg/not, conversions, add/sub/mul-int
+        | 0x95..=0x9d          // and/or/xor/shl/shr/ushr-int, add/sub/mul-long
+        | 0xa0..=0xb2          // long bitwise, float/double ops, *-int/2addr
+        | 0xb5..=0xbd          // int/2addr bitwise, long/2addr add/sub/mul
+        | 0xc0..=0xd2          // long/2addr bitwise, float/double/2addr, lit16
+        | 0xd5..=0xda          // lit16 bitwise, lit8 add/rsub/mul
+        | 0xdd..=0xe2          // lit8 bitwise and shifts
+    )
+}
+
+/// Diagnostic switches read once (env lookups per allocation were
+/// measurable): ANDROID2_NO_GC, ANDROID2_GC_CONSERVATIVE, A2_GC_LOG.
+pub(crate) struct GcFlags {
+    pub no_gc: bool,
+    pub conservative: bool,
+    pub log: bool,
+}
+
+pub(crate) fn gc_flags() -> &'static GcFlags {
+    static FLAGS: std::sync::OnceLock<GcFlags> = std::sync::OnceLock::new();
+    FLAGS.get_or_init(|| GcFlags {
+        no_gc: std::env::var_os("ANDROID2_NO_GC").is_some(),
+        conservative: std::env::var_os("ANDROID2_GC_CONSERVATIVE").is_some(),
+        log: std::env::var_os("A2_GC_LOG").is_some(),
+    })
 }

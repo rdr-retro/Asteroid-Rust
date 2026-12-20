@@ -716,6 +716,11 @@ fn real_main() -> i32 {
             None => println!("captura: sin content view, nada que dibujar"),
         }
     }
+    if bench_drawer_cycles > 0 || bench_render > 0 || bench_idle > 0 {
+        vm.gc();
+        let (slots, live, free) = vm.heap_stats();
+        println!("bench-heap: ranuras={slots} vivos={live} libres={free}");
+    }
     if window && bench_drawer_cycles == 0 {
         if let Err(e) = run_window(&mut vm, width, height) {
             eprintln!("ventana: {e}");

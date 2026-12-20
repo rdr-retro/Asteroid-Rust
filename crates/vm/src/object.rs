@@ -1276,7 +1276,7 @@ pub enum MethodKind {
     /// DEX bytecode plus index of the DEX it came from (multi-app:
     /// each installed package brings its own DEX; references in the
     /// bytecode resolve against that DEX, not the first app's).
-    Code { code: CodeItem, dex: usize },
+    Code { code: std::sync::Arc<CodeItem>, dex: usize },
     Native(NativeFn),
     /// Declared in DEX without code (abstract or native); not yet backed.
     Abstract,
