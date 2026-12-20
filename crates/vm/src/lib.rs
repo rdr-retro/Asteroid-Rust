@@ -210,6 +210,23 @@ mod sched;
 pub mod shape;
 pub use installer::{ApkSummary, PackageHost};
 pub mod profile;
+
+/// One app opening with its load times, for the ASTEROID bridge
+/// (load-time testing on the Galaxy M11 and on the desktop).
+#[derive(Debug, Clone)]
+pub struct LaunchRecord {
+    pub package: String,
+    pub activity: String,
+    /// Restored from a parked task (no onCreate).
+    pub warm: bool,
+    /// onCreate..onResume (or the restore path), ms.
+    pub lifecycle_ms: f64,
+    /// From the launch request to its first frame drawn, ms.
+    pub first_frame_ms: Option<f64>,
+    pub error: Option<String>,
+    pub at_unix_ms: u64,
+    pub started: std::time::Instant,
+}
 pub use profile::ApiProfile;
 #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
 mod gpu;
@@ -669,6 +686,12 @@ pub struct Vm {
     /// Foreground descriptor at last frame; a change starts the
     /// Android 2 activity transition (slide/fade, 220ms).
     last_foreground: String,
+    /// Activity launch being timed until its first frame.
+    pending_launch: Option<LaunchRecord>,
+    /// Last app launches with their load times (newest last).
+    launch_records: std::collections::VecDeque<LaunchRecord>,
+    /// Last frame render times (ms), for the bridge's perf report.
+    frame_times: std::collections::VecDeque<f32>,
     transition: Option<(gui::Framebuffer, std::time::Instant, bool)>,
     /// Overlay (dialog/menu/shade/recents/keyboard) entry anim.
     overlay_key: String,
@@ -898,6 +921,9 @@ impl Vm {
             force_render: true,
             last_frame: None,
             last_foreground: String::new(),
+            pending_launch: None,
+            launch_records: std::collections::VecDeque::new(),
+            frame_times: std::collections::VecDeque::new(),
             transition: None,
             overlay_key: String::new(),
             overlay_since: None,
@@ -2222,6 +2248,85 @@ impl Vm {
         self.press_nav_button(btn).map(Some)
     }
 
+    /// Close the pending launch timing once a frame was drawn.
+    pub(crate) fn finish_launch_timing(&mut self) {
+        if let Some(mut rec) = self.pending_launch.take() {
+            if rec.error.is_none() {
+                rec.first_frame_ms = Some(rec.started.elapsed().as_secs_f64() * 1000.0);
+            }
+            self.log_framework(format!(
+                "tiempo de carga {}/{}: ciclo {:.1} ms, primer fotograma {} ({})",
+                rec.package,
+                rec.activity,
+                rec.lifecycle_ms,
+                rec.first_frame_ms.map(|v| format!("{v:.1} ms")).unwrap_or_else(|| "-".into()),
+                if rec.warm { "en caliente" } else { "en frío" }
+            ));
+            if self.launch_records.len() >= 64 {
+                self.launch_records.pop_front();
+            }
+            self.launch_records.push_back(rec);
+        }
+    }
+
+    /// Installed apps as (package, label, launcher activity).
+    pub fn installed_apps(&self) -> Vec<(String, String, Option<String>)> {
+        self.installed_packages
+            .iter()
+            .map(|p| (p.package.clone(), p.label.clone(), p.launcher_activity.clone()))
+            .collect()
+    }
+
+    /// Open an installed app by package, like a Launcher tap:
+    /// startActivity(MAIN/LAUNCHER) to its launcher activity. A
+    /// parked task comes back warm, as from the Launcher.
+    pub fn launch_package(&mut self, package: &str) -> Result<String, VmError> {
+        let Some(activity) = self
+            .installed_packages
+            .iter()
+            .find(|p| p.package == package)
+            .and_then(|p| p.launcher_activity.clone())
+        else {
+            return Err(VmError::Runtime(format!("{package}: no instalado o sin actividad LAUNCHER")));
+        };
+        self.force_render = true;
+        self.recents_open = false;
+        let class = if activity.starts_with('.') { format!("{package}{activity}") } else { activity };
+        let descriptor = format!("L{};", class.replace('.', "/"));
+        let intent = self.alloc_object("Landroid/content/Intent;")?;
+        let action = self.alloc_string("android.intent.action.MAIN");
+        self.set_obj_field(intent, "Landroid/content/Intent;", "mAction", "Ljava/lang/String;", action);
+        let comp = self.alloc_string(&descriptor);
+        self.set_obj_field(intent, "Landroid/content/Intent;", "mComponent", "Ljava/lang/String;", comp);
+        let pkg = self.alloc_string(package);
+        self.set_obj_field(intent, "Landroid/content/Intent;", "mPackage", "Ljava/lang/String;", pkg);
+        let context = self.activity_stack.last().map(|r| r.handle).unwrap_or(0);
+        self.start_activity_intent(intent, context)
+    }
+
+    /// App launches with load times, oldest first.
+    pub fn launch_records(&self) -> Vec<LaunchRecord> {
+        self.launch_records.iter().cloned().collect()
+    }
+
+    /// Record one frame's render time (hosts call it per frame).
+    pub fn note_frame_time(&mut self, ms: f32) {
+        if self.frame_times.len() >= 240 {
+            self.frame_times.pop_front();
+        }
+        self.frame_times.push_back(ms);
+    }
+
+    pub fn frame_times(&self) -> Vec<f32> {
+        self.frame_times.iter().copied().collect()
+    }
+
+    /// Last framework log lines (newest last).
+    pub fn framework_log_tail(&self, n: usize) -> Vec<String> {
+        let len = self.framework_log.len();
+        self.framework_log[len.saturating_sub(n)..].to_vec()
+    }
+
     pub fn press_recents(&mut self) -> String {
         self.force_render = true;
         self.recents_open = !self.recents_open;
@@ -2494,6 +2599,11 @@ impl Vm {
         let render_started = std::time::Instant::now();
         let out = self.render_gui_inner_timed(width, height, force);
         self.profile("render_gui", render_started);
+        // Frame times for the bridge's perf report (drawn frames
+        // only: an unchanged screen costs almost nothing).
+        if matches!(out, FrameState::Drawn(_)) {
+            self.note_frame_time((render_started.elapsed().as_secs_f64() * 1000.0) as f32);
+        }
         out
     }
 
@@ -2641,6 +2751,7 @@ impl Vm {
             }
         }
         self.last_foreground = fg;
+        self.finish_launch_timing();
         let overlay_now = format!("d{}m{}s{}r{}k{}",
             dialog_item.is_some() as u8, menu_panel.is_some() as u8,
             shade as u8, recents_items.is_some() as u8, keyboard as u8);

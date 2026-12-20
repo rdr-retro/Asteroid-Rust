@@ -1189,3 +1189,23 @@ dentro con el mismo sha256, launcher.apk/Market 2/bootpatch
 verificados, manifest 0.1.0-v33. Suite de tests en release sin
 terminar de compilar, no dada por verde. Sin probar en
 hardware: falta el dedo de Raúl. Sin wipe cache.
+
+## v34: puente USB ASTEROID (2026-12-20)
+
+El init monta un gadget USB CDC-ACM (puerto serie «ASTEROID») al
+arrancar. Con el cable conectado a Ubuntu, `asteroid-ctl` detecta el
+móvil y lo maneja: capturas, toques por la misma cola que el dedo,
+teclas, texto, abrir apps midiendo sus tiempos de carga, tiempos de
+fotograma, memoria, CPU, log y errores. También contesta si el
+bucle principal se cuelga o el arranque falla. Detalle y órdenes
+en `docs/asteroid-bridge.md`; regla udev en
+`tools/galaxy-m11/99-asteroid-bridge.rules`. Se apaga creando
+`/cache/android2rust/puente-off`.
+
+Además van en v34 el botón Menú clásico (KEYCODE_MENU) y los
+recientes con Inicio mantenido.
+
+Sin probar en hardware: si el kernel no ofrece la función ACM,
+`init.log` dice «puente usb no disponible» con la lista de UDC y el
+sistema sigue sin puente. Compilar el init como en v33
+(`RUSTFLAGS="-C linker=rust-lld" cargo build --release -p galaxy-m11-init --target aarch64-unknown-linux-musl`).

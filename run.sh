@@ -99,7 +99,7 @@ fi
 log="$state/ventana.log"
 echo "ASTEROID · Abriendo $(basename "$apk") · Esc para salir · Registro en $log"
 # 720x1280 (se muestra 1:1 o reducido por el host): estable en minifb/XWayland.
-if "$bin" "$apk" "${args[@]}" --nav --size 720x1280 --density 2.0 --data-dir "$state/data" --storage-dir "$storage" --window >"$log" 2>&1; then
+if "$bin" "$apk" "${args[@]}" --nav --size 720x1280 --density 2.0 --data-dir "$state/data" --storage-dir "$storage" --window --bridge >"$log" 2>&1; then
     exit 0
 else
     code=$?

@@ -9,12 +9,13 @@ license = "Apache-2.0"
 android2-dex = { path = "../dex" }
 android2-vm = { path = "../vm", default-features = false }
 minifb = { version = "0.26", optional = true }
+asteroid-bridge = { path = "../bridge", features = ["vm"], optional = true }
 
 [features]
 default = ["window", "sqlite", "tls"]
 sqlite = ["android2-vm/sqlite"]
 tls = ["android2-vm/tls"]
-window = ["dep:minifb"]
+window = ["dep:minifb", "dep:asteroid-bridge"]
 
 [[bin]]
 name = "apk-run"

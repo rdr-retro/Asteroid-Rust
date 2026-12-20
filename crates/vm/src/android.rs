@@ -11194,7 +11194,40 @@ impl Vm {
         Ok(descriptor)
     }
 
+    /// Launch with load-time measurement: onCreate..onResume here,
+    /// first frame in render (see `finish_launch_timing`).
     fn launch_activity(
+        &mut self,
+        package: &str,
+        descriptor: &str,
+        intent: u32,
+        context: u32,
+        request_code: i32,
+    ) -> Result<(), VmError> {
+        let started = std::time::Instant::now();
+        let warm = self.parked_tasks.iter().any(|r| r.package == package && r.descriptor == descriptor);
+        let result = self.launch_activity_inner(package, descriptor, intent, context, request_code);
+        let lifecycle_ms = started.elapsed().as_secs_f64() * 1000.0;
+        self.pending_launch = Some(crate::LaunchRecord {
+            package: package.to_string(),
+            activity: descriptor.to_string(),
+            warm,
+            lifecycle_ms,
+            first_frame_ms: None,
+            error: result.as_ref().err().map(|e| format!("{e:?}")),
+            at_unix_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0),
+            started,
+        });
+        if result.is_err() {
+            self.finish_launch_timing();
+        }
+        result
+    }
+
+    fn launch_activity_inner(
         &mut self,
         package: &str,
         descriptor: &str,

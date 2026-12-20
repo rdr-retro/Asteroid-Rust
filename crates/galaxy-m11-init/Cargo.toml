@@ -14,5 +14,9 @@ android2-apk = { path = "../apk", default-features = false }
 # tls (v23): HTTPS real en el móvil (rustls + raíces Mozilla),
 # para que Market 2 cargue catálogo e iconos en red directa.
 android2-vm = { path = "../vm", default-features = false, features = ["tls"] }
+# Puente ASTEROID: el móvil se ve por USB como puerto serie y
+# asteroid-ctl (Ubuntu) lo maneja: capturas, toques, tiempos de
+# carga, logs, memoria.
+asteroid-bridge = { path = "../bridge", features = ["vm"] }
 ab_glyph = "0.2"
 libc = "0.2"

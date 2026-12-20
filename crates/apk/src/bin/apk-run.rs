@@ -87,7 +87,7 @@ fn real_main() -> i32 {
     eprintln!("ASTEROID · Android 2.x Compatibility Layer");
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(path) = args.first().cloned() else {
-        eprintln!("uso: apk-run <archivo.apk> [--screenshot out.png] [--window] [--click x,y] [--back] [--home] [--type texto] [--shade] [--install apk] [--media-dir dir] [--data-dir dir]  [--scroll x,y,dy] [--swipe x,y,end_x,end_y] [--drag-hold x,y,end_x,end_y] [--menu] [--long-press x,y] [--nav] [--recents] [--bench-drawer ciclos]");
+        eprintln!("uso: apk-run <archivo.apk> [--screenshot out.png] [--window] [--click x,y] [--back] [--home] [--type texto] [--shade] [--install apk] [--media-dir dir] [--data-dir dir]  [--scroll x,y,dy] [--swipe x,y,end_x,end_y] [--drag-hold x,y,end_x,end_y] [--menu] [--long-press x,y] [--nav] [--recents] [--bench-drawer ciclos] [--bridge [socket]]");
         std::process::exit(2);
     };
     let mut screenshot: Option<String> = None;
@@ -95,6 +95,7 @@ fn real_main() -> i32 {
     #[derive(Clone)]
     enum Action { LongPress(i32, i32), Swipe(i32, i32, i32, i32, bool), Click(i32, i32), Back, Home, Recents, Menu, Scroll(i32, i32, i32), Wait(u64), Type(String), SwitchProfile(ApiProfile) }
     let mut actions: Vec<Action> = Vec::new();
+    let mut bridge_socket: Option<std::path::PathBuf> = None;
     let mut shade = false;
     let mut nav = false;
     let mut install_paths: Vec<String> = Vec::new();
@@ -212,6 +213,20 @@ fn real_main() -> i32 {
             }
             "--window" => {
                 window = true;
+                i += 1;
+            }
+            // ASTEROID bridge: asteroid-ctl drives this session
+            // (screenshots, taps, launches with load times, logs).
+            // With --window it serves the window; alone, a headless
+            // session that keeps running until killed.
+            "--bridge" => {
+                bridge_socket = Some(match args.get(i + 1) {
+                    Some(p) if !p.starts_with("--") => {
+                        i += 1;
+                        std::path::PathBuf::from(p)
+                    }
+                    _ => asteroid_bridge::sys::default_socket(),
+                });
                 i += 1;
             }
             "--click" => {
@@ -721,11 +736,30 @@ fn real_main() -> i32 {
         let (slots, live, free) = vm.heap_stats();
         println!("bench-heap: ranuras={slots} vivos={live} libres={free}");
     }
+    let bridge = match &bridge_socket {
+        Some(path) => match asteroid_bridge::Bridge::listen_unix(path) {
+            Ok(b) => {
+                println!("puente ASTEROID escuchando en {} (asteroid-ctl --target local ...)", path.display());
+                Some(BridgeHost { bridge: b, started: std::time::Instant::now() })
+            }
+            Err(e) => {
+                eprintln!("puente ASTEROID: {}: {e}", path.display());
+                return 1;
+            }
+        },
+        None => None,
+    };
+    let mut bridge = bridge;
     if window && bench_drawer_cycles == 0 {
-        if let Err(e) = run_window(&mut vm, width, height) {
+        if let Err(e) = run_window(&mut vm, width, height, bridge.as_mut()) {
             eprintln!("ventana: {e}");
             exit_code = 1;
         }
+    } else if let Some(host) = bridge.as_mut() {
+        run_headless(&mut vm, width, height, host);
+    }
+    if let Some(path) = &bridge_socket {
+        let _ = std::fs::remove_file(path);
     }
     exit_code
 }
@@ -878,7 +912,151 @@ fn pace_frame(deadline: &mut std::time::Instant, hz: u64) {
     }
 }
 
-fn run_window(vm: &mut Vm, width: usize, height: usize) -> Result<(), String> {
+/// Desktop side of the ASTEROID bridge: requests run on the UI
+/// thread between frames, exactly like a mouse event would.
+struct BridgeHost {
+    bridge: asteroid_bridge::Bridge,
+    started: std::time::Instant,
+}
+
+impl BridgeHost {
+    /// Serve pending requests; true if any changed the screen.
+    fn pump(&mut self, vm: &mut Vm, width: usize, height: usize) -> bool {
+        let mut any = false;
+        while let Some(incoming) = self.bridge.try_recv() {
+            any = true;
+            let response = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.answer(vm, width, height, &incoming.request)
+            }))
+            .unwrap_or_else(|_| asteroid_bridge::Response::Err("pánico atendiendo la petición".into()));
+            incoming.reply(response);
+        }
+        any
+    }
+
+    fn answer(&self, vm: &mut Vm, width: usize, height: usize, request: &asteroid_bridge::Request) -> asteroid_bridge::Response {
+        use asteroid_bridge::{Key, Request, Response};
+        let info = asteroid_bridge::vmq::HostInfo {
+            device: "escritorio (apk-run)",
+            width,
+            height,
+            density: android2_vm::gui::density(),
+            uptime_s: self.started.elapsed().as_secs(),
+            extra: String::new(),
+        };
+        if let Some(r) = asteroid_bridge::vmq::answer(vm, &info, request) {
+            return r;
+        }
+        let settle = |vm: &mut Vm| {
+            let _ = vm.refresh_adapters();
+            vm.poll_system_services();
+            let _ = vm.render_gui(width, height);
+        };
+        let outcome = |r: Result<Option<String>, android2_vm::VmError>| match r {
+            Ok(Some(what)) => Response::text(what),
+            Ok(None) => Response::text("nada clicable ahí"),
+            Err(e) => Response::Err(format!("{e:?}")),
+        };
+        match request {
+            Request::Screenshot => match vm.render_gui(width, height) {
+                Some(fb) => Response::png(fb.width, fb.height, fb.pixels),
+                None => Response::Err("sin content view que capturar".into()),
+            },
+            Request::Tap(x, y) => {
+                let r = if vm.nav_touch_down(*x, *y) { vm.nav_touch_up() } else { vm.click_at(*x, *y) };
+                settle(vm);
+                outcome(r)
+            }
+            Request::LongPress(x, y, ms) => {
+                if !vm.nav_touch_down(*x, *y) {
+                    return Response::Err("pulsación larga: de momento solo en la barra de navegación".into());
+                }
+                let t0 = std::time::Instant::now();
+                let mut held = None;
+                while t0.elapsed() < std::time::Duration::from_millis(*ms as u64) {
+                    if let Some(what) = vm.nav_touch_poll() {
+                        held = Some(what);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(16));
+                }
+                let up = vm.nav_touch_up();
+                settle(vm);
+                match (held, up) {
+                    (Some(what), _) => Response::text(what),
+                    (None, r) => outcome(r),
+                }
+            }
+            Request::Swipe(x1, y1, x2, y2, ms) => {
+                let steps = (*ms / 16).max(1) as i32;
+                let mut press = Press::new((*x1, *y1));
+                let mut captured = false;
+                for i in 1..=steps {
+                    let (x, y) = (x1 + (x2 - x1) * i / steps, y1 + (y2 - y1) * i / steps);
+                    let dy = press.motion(x, y);
+                    captured = press.dragged && vm.drag_drawer(*x1, *y1, y, i == steps).unwrap_or(false);
+                    if !captured {
+                        scroll_window(vm, *x1, *y1, dy);
+                    }
+                    let _ = vm.render_gui(width, height);
+                    std::thread::sleep(std::time::Duration::from_millis(16));
+                }
+                let what = if captured {
+                    "cajón arrastrado".to_string()
+                } else if vm.swipe_vertical(*y1, *y2) {
+                    format!("cortina {}", if vm.shade_open() { "desplegada" } else { "cerrada" })
+                } else {
+                    swipe_gallery(vm, *x1, *y1, *x2, *y2);
+                    "deslizado".to_string()
+                };
+                settle(vm);
+                Response::text(what)
+            }
+            Request::Key(key) => {
+                let r = match key {
+                    Key::Back => vm.press_back(),
+                    Key::Home => vm.press_home(),
+                    Key::Menu => vm.press_menu(),
+                    Key::Power => return Response::Err("el escritorio no tiene botón de encendido".into()),
+                };
+                settle(vm);
+                outcome(r.map(Some))
+            }
+            Request::Text(text) => {
+                let r = vm.type_text(text);
+                settle(vm);
+                match r {
+                    Ok(Some(now)) => Response::text(format!("campo: {now:?}")),
+                    Ok(None) => Response::Err("sin campo de texto con foco".into()),
+                    Err(e) => Response::Err(format!("{e:?}")),
+                }
+            }
+            Request::Launch(package) => {
+                let r = vm.launch_package(package);
+                settle(vm);
+                match r {
+                    Ok(desc) => asteroid_bridge::vmq::launch_result(vm, package, &desc),
+                    Err(e) => Response::Err(format!("{package}: {e:?}")),
+                }
+            }
+            other => Response::Err(format!("no soportado aquí: {}", other.to_line())),
+        }
+    }
+}
+
+/// Headless bridge session: no window, the UI loop keeps running
+/// (frames, Handler queue, background threads) and serves
+/// asteroid-ctl until the process is killed.
+fn run_headless(vm: &mut Vm, width: usize, height: usize, host: &mut BridgeHost) {
+    let mut deadline = std::time::Instant::now();
+    loop {
+        host.pump(vm, width, height);
+        vm.poll_system_services();
+        let _ = vm.render_gui_if_needed(width, height);
+        pace_frame_vm(vm, &mut deadline, 30);
+    }
+}
+
+fn run_window(vm: &mut Vm, width: usize, height: usize, mut bridge: Option<&mut BridgeHost>) -> Result<(), String> {
     use minifb::{Key, MouseButton, MouseMode};
     use std::time::{Duration, Instant};
     let (mut win, win_w, win_h, scale_div) = open_window(width, height)?;
@@ -959,6 +1137,11 @@ fn run_window(vm: &mut Vm, width: usize, height: usize) -> Result<(), String> {
             press = None;
         }
         was_down = down;
+        if let Some(host) = bridge.as_deref_mut() {
+            if host.pump(vm, width, height) {
+                last_activity = Instant::now();
+            }
+        }
         // Host keyboard -> focused EditText.
         for key in win.get_keys_pressed(minifb::KeyRepeat::Yes) {
             last_activity = Instant::now();
