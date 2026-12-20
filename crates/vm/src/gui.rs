@@ -4534,6 +4534,40 @@ fn image_fit_scale(img: &GuiImage, w: i32, h: i32) -> f32 {
     (w as f32 / img.width as f32).min(h as f32 / img.height as f32).min(2.0 * density().max(1.0))
 }
 
+/// ImageView drawing by ScaleType (ordinals of
+/// ImageView.ScaleType = android:scaleType values): MATRIX 0,
+/// FIT_XY 1, FIT_START 2, FIT_CENTER 3, FIT_END 4, CENTER 5,
+/// CENTER_CROP 6, CENTER_INSIDE 7.
+fn draw_image_scale_type(fb: &mut Framebuffer, clip: (i32, i32, i32, i32), img: &GuiImage, x: i32, y: i32, w: i32, h: i32, scale_type: i32) {
+    if w <= 0 || h <= 0 || clip.2 <= 0 || clip.3 <= 0 {
+        return;
+    }
+    // Nine-patches and sizeless shapes always fill the box (their
+    // drawable bounds are the view's).
+    let sizeless = img.width == 0 || img.height == 0;
+    if scale_type == 1 || sizeless || (img.nine_patch && scale_type != 5) {
+        draw_image(fb, clip, img, x, y, w, h, true);
+        return;
+    }
+    let (iw, ih) = (img.width as f32, img.height as f32);
+    let fit = (w as f32 / iw).min(h as f32 / ih);
+    let scale = match scale_type {
+        0 | 5 => 1.0,
+        6 => (w as f32 / iw).max(h as f32 / ih),
+        7 => fit.min(1.0),
+        3 => return draw_image(fb, clip, img, x, y, w, h, false),
+        _ => fit,
+    };
+    let dw = ((iw * scale).round() as i32).max(1);
+    let dh = ((ih * scale).round() as i32).max(1);
+    let (dx, dy) = match scale_type {
+        0 | 2 => (x, y),
+        4 => (x + w - dw, y + h - dh),
+        _ => (x + (w - dw) / 2, y + (h - dh) / 2),
+    };
+    draw_image(fb, clip, img, dx, dy, dw, dh, true);
+}
+
 fn draw_image(fb: &mut Framebuffer, clip: (i32, i32, i32, i32), img: &GuiImage, x: i32, y: i32, w: i32, h: i32, stretch: bool) {
     if img.shape.is_some() && w > 0 && h > 0 {
         // Vector drawable: bounds are the whole box when stretched or
@@ -4967,7 +5001,17 @@ fn draw_node_inner(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, 
                 border_clipped(fb, clip, x, y, w, h, COLOR_BUTTON_BORDER);
             }
             if let Some(img) = &node.src_image {
-                draw_image(fb, inner_clip, img, x, y, w, h, false);
+                // Content box (padding) and ImageView.ScaleType.
+                let (cx, cy) = (x + node.padding[0], y + node.padding[1]);
+                let cw = w - node.padding[0] - node.padding[2];
+                let ch = h - node.padding[1] - node.padding[3];
+                let content_clip = (
+                    inner_clip.0.max(cx),
+                    inner_clip.1.max(cy),
+                    (inner_clip.0 + inner_clip.2).min(cx + cw) - inner_clip.0.max(cx),
+                    (inner_clip.1 + inner_clip.3).min(cy + ch) - inner_clip.1.max(cy),
+                );
+                draw_image_scale_type(fb, content_clip, img, cx, cy, cw, ch, node.scale_type);
             }
         }
         "ProgressBar" => {

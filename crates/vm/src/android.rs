@@ -6313,7 +6313,9 @@ impl Vm {
                      nm("putInt", "(Landroid/content/ContentResolver;Ljava/lang/String;I)Z"),
                      nm("putFloat", "(Landroid/content/ContentResolver;Ljava/lang/String;F)Z"),
                      nm("putLong", "(Landroid/content/ContentResolver;Ljava/lang/String;J)Z"),
-                     nm("getUriFor", "(Ljava/lang/String;)Landroid/net/Uri;")]));
+                     nm("getUriFor", "(Ljava/lang/String;)Landroid/net/Uri;"),
+                     nm("isLocationProviderEnabled", "(Landroid/content/ContentResolver;Ljava/lang/String;)Z"),
+                     nm("setLocationProviderEnabled", "(Landroid/content/ContentResolver;Ljava/lang/String;Z)V")]));
         }
         self.classes.entry("Landroid/text/util/Rfc822Token;".into()).or_insert_with(|| cls("Landroid/text/util/Rfc822Token;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("getAddress", "()Ljava/lang/String;"), nm("setAddress", "(Ljava/lang/String;)V"), nm("toString", "()Ljava/lang/String;")]));
         self.classes.entry("Landroid/text/util/Rfc822Tokenizer;".into()).or_insert_with(|| cls("Landroid/text/util/Rfc822Tokenizer;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("tokenize", "(Ljava/lang/CharSequence;)[Landroid/text/util/Rfc822Token;")]));
@@ -6331,6 +6333,46 @@ impl Vm {
         self.classes.entry("Landroid/widget/PopupWindow$OnDismissListener;".into()).or_insert_with(|| cls("Landroid/widget/PopupWindow$OnDismissListener;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V")]));
         self.classes.entry("Landroid/widget/PopupWindow;".into()).or_insert_with(|| cls("Landroid/widget/PopupWindow;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("<init>", "(Landroid/content/Context;)V"), nm("dismiss", "()V"), nm("setAnimationStyle", "(I)V"), nm("setBackgroundDrawable", "(Landroid/graphics/drawable/Drawable;)V"), nm("setContentView", "(Landroid/view/View;)V"), nm("setFocusable", "(Z)V"), nm("setHeight", "(I)V"), nm("setOnDismissListener", "(Landroid/widget/PopupWindow$OnDismissListener;)V"), nm("setOutsideTouchable", "(Z)V"), nm("setWidth", "(I)V"), nm("showAsDropDown", "(Landroid/view/View;II)V")]));
         self.classes.entry("Lcom/android/internal/util/XmlUtils;".into()).or_insert_with(|| cls("Lcom/android/internal/util/XmlUtils;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("beginDocument", "(Lorg/xmlpull/v1/XmlPullParser;Ljava/lang/String;)V")]));
+        // Sync master switch and component enable state (Settings
+        // power widget, account/sync apps).
+        if let Some(cr) = self.classes.get_mut("Landroid/content/ContentResolver;") {
+            cr.methods.extend([
+                sm("getMasterSyncAutomatically", "()Z"),
+                sm("setMasterSyncAutomatically", "(Z)V"),
+                sm("getSyncAutomatically", "(Landroid/accounts/Account;Ljava/lang/String;)Z"),
+                sm("setSyncAutomatically", "(Landroid/accounts/Account;Ljava/lang/String;Z)V"),
+                sm("getIsSyncable", "(Landroid/accounts/Account;Ljava/lang/String;)I"),
+                sm("isSyncActive", "(Landroid/accounts/Account;Ljava/lang/String;)Z"),
+                sm("isSyncPending", "(Landroid/accounts/Account;Ljava/lang/String;)Z"),
+            ]);
+        }
+        if let Some(pm) = self.classes.get_mut("Landroid/content/pm/PackageManager;") {
+            pm.methods.extend([
+                nm("setComponentEnabledSetting", "(Landroid/content/ComponentName;II)V"),
+                nm("getComponentEnabledSetting", "(Landroid/content/ComponentName;)I"),
+                nm("setApplicationEnabledSetting", "(Ljava/lang/String;II)V"),
+                nm("getApplicationEnabledSetting", "(Ljava/lang/String;)I"),
+            ]);
+        }
+        // RemoteViews.setOnClickPendingIntent: the host view's
+        // click listener sends the PendingIntent.
+        self.classes.entry("Landroid/widget/RemoteViews$PendingClick;".into()).or_insert_with(|| cls(
+            "Landroid/widget/RemoteViews$PendingClick;", Some("Ljava/lang/Object;"),
+            vec![field("mPendingIntent", "Landroid/app/PendingIntent;")],
+            vec![nm("<init>", "()V"), nm("onClick", "(Landroid/view/View;)V")],
+        ));
+        // Hidden power service (Settings power widget brightness).
+        for desc in ["Landroid/os/IPowerManager;", "Landroid/os/IPowerManager$Stub;"] {
+            self.classes.entry(desc.into()).or_insert_with(|| cls(desc, Some("Ljava/lang/Object;"), vec![], vec![
+                nm("<init>", "()V"),
+                nm("asInterface", "(Landroid/os/IBinder;)Landroid/os/IPowerManager;"),
+                nm("setBacklightBrightness", "(I)V"),
+                nm("isScreenOn", "()Z"),
+                nm("userActivity", "(JZ)V"),
+                nm("goToSleep", "(J)V"),
+                nm("setStayOnSetting", "(I)V"),
+            ]));
+        }
         for desc in [
             "Lcom/android/internal/telephony/PhoneStateIntentReceiver;",
             "Lcom/android/internal/telephony/ITelephony;",
@@ -6346,12 +6388,30 @@ impl Vm {
             "Landroid/net/wifi/WifiConfiguration;",
             "Landroid/bluetooth/BluetoothAdapter;",
             "Landroid/bluetooth/BluetoothDevice;",
+            "Landroid/bluetooth/BluetoothA2dp;",
+            "Landroid/bluetooth/BluetoothHeadset;",
+            "Landroid/bluetooth/BluetoothClass;",
+            "Landroid/bluetooth/BluetoothClass$Device;",
+            "Landroid/bluetooth/BluetoothClass$Device$Major;",
+            "Landroid/bluetooth/BluetoothClass$Service;",
+            "Landroid/bluetooth/BluetoothUuid;",
         ] {
             self.classes.entry(desc.into()).or_insert_with(|| cls(desc, Some("Ljava/lang/Object;"), vec![], vec![
                 nm("<init>", "()V"),
                 nm("<init>", "(Landroid/content/Context;)V"),
                 nm("<init>", "(Landroid/content/Context;Landroid/os/Handler;)V"),
                 nm("asInterface", "(Landroid/os/IBinder;)Lcom/android/internal/telephony/ITelephony;"),
+                // Bluetooth profiles (no radio in the port: proxies
+                // exist, report nothing connected).
+                nm("<init>", "(Landroid/content/Context;Landroid/bluetooth/BluetoothHeadset$ServiceListener;)V"),
+                nm("getConnectedSinks", "()Ljava/util/Set;"),
+                nm("getNonDisconnectedSinks", "()Ljava/util/Set;"),
+                nm("getSinkState", "(Landroid/bluetooth/BluetoothDevice;)I"),
+                nm("getCurrentHeadset", "()Landroid/bluetooth/BluetoothDevice;"),
+                nm("close", "()V"),
+                nm("getBondedDevices", "()Ljava/util/Set;"),
+                nm("isDiscovering", "()Z"),
+                nm("getScanMode", "()I"),
                 nm("isIdle", "()Z"), nm("endCall", "()Z"), nm("answerRingingCall", "()V"),
                 nm("registerIntent", "(Ljava/lang/String;)V"),
                 nm("unregisterIntent", "(Ljava/lang/String;)V"),
@@ -7766,6 +7826,140 @@ impl Vm {
     }
 
     /// Pixels behind a Drawable/Bitmap handle, if rasterised.
+    /// Which parameters of a method signature are references.
+    fn rv_param_kinds(sig: &str) -> Vec<bool> {
+        let inner = sig.trim_start_matches('(').split(')').next().unwrap_or("");
+        let b = inner.as_bytes();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < b.len() {
+            let mut is_ref = false;
+            while i < b.len() && b[i] == b'[' { is_ref = true; i += 1; }
+            if i < b.len() && b[i] == b'L' {
+                is_ref = true;
+                while i < b.len() && b[i] != b';' { i += 1; }
+            }
+            // J/D take two registers.
+            let wide = i < b.len() && (b[i] == b'J' || b[i] == b'D') && !is_ref;
+            out.push(is_ref);
+            if wide { out.push(false); }
+            i += 1;
+        }
+        out
+    }
+
+    /// AppWidgetService's APPWIDGET_UPDATE: create the provider
+    /// receiver in its own package and run onUpdate(context,
+    /// manager, [id]) (plus onEnabled on first use).
+    fn update_widget_provider(&mut self, package: &str, class_name: &str, id: i32) -> Result<(), VmError> {
+        if !self.package_runtimes.contains_key(package) && self.package_name.as_deref() != Some(package) {
+            return Ok(());
+        }
+        let descriptor = format!("L{};", class_name.replace('.', "/"));
+        let app = self.ensure_application(package)?;
+        let saved_package = self.package_name.clone();
+        self.package_name = Some(package.to_string());
+        let result = (|| -> Result<(), VmError> {
+            let provider = self.alloc_object(&descriptor)?;
+            self.call_instance(provider, "<init>", "()V", &[provider])?;
+            let manager = self.alloc_object("Landroid/appwidget/AppWidgetManager;")?;
+            let ids = self.alloc_array("[I", 1)?;
+            self.array_set_at(ids, 0, id as u32 as u64)?;
+            let _ = self.call_instance(provider, "onEnabled", "(Landroid/content/Context;)V", &[provider, app]);
+            self.call_instance(
+                provider,
+                "onUpdate",
+                "(Landroid/content/Context;Landroid/appwidget/AppWidgetManager;[I)V",
+                &[provider, app, manager, ids],
+            )?;
+            Ok(())
+        })();
+        self.package_name = saved_package;
+        result?;
+        self.log_framework(format!("AppWidget {package}/{class_name}: onUpdate real (id {id})"));
+        Ok(())
+    }
+
+    /// Replay a RemoteViews' recorded actions on widget `id`'s view
+    /// tree, resolving resources in the provider's package.
+    fn apply_remote_views(&mut self, id: i32, rv: u32) -> Result<(), VmError> {
+        const RV: &str = "Landroid/widget/RemoteViews;";
+        let Some((host, package)) = self.widget_hosts.get(&id).cloned() else {
+            return Ok(());
+        };
+        let n = self.obj_field(rv, RV, "rva:n", "I");
+        let mut applied = 0;
+        for k in 0..n {
+            let mh = self.obj_field(rv, RV, &format!("rva:{k}:m"), "Ljava/lang/String;");
+            let method = self.string_value(mh).unwrap_or("").to_string();
+            let a = |vm: &Self, i: usize| {
+                let v = vm.obj_field(rv, RV, &format!("rva:{k}:{i}"), "I");
+                if v != 0 { v } else { vm.obj_field(rv, RV, &format!("rva:{k}:{i}"), "Ljava/lang/Object;") }
+            };
+            let view_id = a(self, 1) as i32;
+            let (name, sig) = method.split_at(method.find('(').unwrap_or(method.len()));
+            // Values resolved before borrowing the view tree.
+            enum Act { Image(Option<gui::GuiImage>), Bg(Option<gui::GuiImage>), Text(String), Visibility(i32), TextColor(u32), Click(u32), Skip }
+            let res_image = |vm: &Self, res: u32| {
+                vm.package_runtimes.get(&package)
+                    .and_then(|r| r.resources.as_ref())
+                    .and_then(|p| p.drawable_image(res))
+                    .or_else(|| vm.resource_provider.as_ref().and_then(|p| p.drawable_image(res)))
+            };
+            let act = match name {
+                "setImageViewResource" => Act::Image(res_image(self, a(self, 2))),
+                "setImageViewBitmap" => Act::Image(self.bitmaps.get(&a(self, 2)).cloned()),
+                "setTextViewText" => Act::Text(self.resolve_text_arg("(ILjava/lang/CharSequence;)V", a(self, 2))),
+                "setViewVisibility" => Act::Visibility(a(self, 2) as i32),
+                "setOnClickPendingIntent" => {
+                    let pi = a(self, 2);
+                    let listener = self.alloc_object("Landroid/widget/RemoteViews$PendingClick;")?;
+                    self.set_obj_field(listener, "Landroid/widget/RemoteViews$PendingClick;", "mPendingIntent", "Landroid/app/PendingIntent;", pi);
+                    Act::Click(listener)
+                }
+                "setTextColor" => Act::TextColor(a(self, 2)),
+                "setInt" => {
+                    let mh2 = a(self, 2);
+                    let m = self.string_value(mh2).unwrap_or("").to_string();
+                    let v = a(self, 3);
+                    match m.as_str() {
+                        "setBackgroundResource" => Act::Bg(res_image(self, v)),
+                        "setImageResource" => Act::Image(res_image(self, v)),
+                        "setVisibility" => Act::Visibility(v as i32),
+                        "setTextColor" => Act::TextColor(v),
+                        "setBackgroundColor" => Act::Bg(Some(crate::shape::ShapeSpec { solid: Some(v), ..Default::default() }.into_image())),
+                        _ => Act::Skip,
+                    }
+                }
+                _ => Act::Skip,
+            };
+            let _ = sig;
+            if matches!(act, Act::Skip) { continue; }
+            let Some(root) = self.ensure_view_node(host) else { break };
+            let Some(node) = root.find_by_id(view_id) else { continue };
+            match act {
+                Act::Image(img) => node.src_image = img,
+                Act::Bg(img) => { node.background_image = img; node.background_states.clear(); }
+                Act::Text(t) => node.text = t,
+                Act::Visibility(v) => node.visibility = v,
+                Act::TextColor(c) => node.text_color = Some(c),
+                Act::Click(l) => {
+                    node.on_click_listener = l;
+                    node.clickable = true;
+                    let vh = node.handle;
+                    if vh != 0 {
+                        self.set_obj_field(vh, "Landroid/view/View;", "mOnClickListener", "Landroid/view/View$OnClickListener;", l);
+                    }
+                }
+                Act::Skip => {}
+            }
+            applied += 1;
+        }
+        self.force_render = true;
+        self.log_framework(format!("AppWidget {id}: RemoteViews aplicadas ({applied} acciones)"));
+        Ok(())
+    }
+
     /// Framework drawable class an object is (walking app
     /// subclasses up to android.graphics.drawable.*).
     fn framework_drawable_class(&self, handle: u32) -> String {
@@ -11561,6 +11755,25 @@ impl Vm {
     pub(crate) fn deliver_broadcast(&mut self, intent: u32, context: u32) -> usize {
         let action_h = self.obj_field(intent, "Landroid/content/Intent;", "mAction", "Ljava/lang/String;");
         let action = self.string_value(action_h).unwrap_or("").to_string();
+        // Explicit component: the manifest receiver of its package
+        // (AppWidget providers: widget button clicks).
+        let comp_h = self.obj_field(intent, "Landroid/content/Intent;", "mComponent", "Ljava/lang/String;");
+        let component = self.string_value(comp_h).unwrap_or("").to_string();
+        if !component.is_empty() {
+            let class_name = component.trim_start_matches('L').trim_end_matches(';').replace('/', ".");
+            let package = self.installed_packages.iter()
+                .find(|p| p.widget_providers.iter().any(|w| w.class_name == class_name))
+                .map(|p| p.package.clone());
+            if let Some(package) = package {
+                match self.deliver_manifest_receiver(&package, &component, intent) {
+                    Ok(()) => {
+                        self.log_framework(format!("sendBroadcast({action}) -> {class_name} de {package} (receptor del manifiesto)"));
+                        return 1;
+                    }
+                    Err(e) => self.log_framework(format!("sendBroadcast({action}) -> {class_name}: onReceive falló: {e:?}")),
+                }
+            }
+        }
         let targets: Vec<u32> = self.services.receivers.iter()
             .filter(|(_, actions)| actions.iter().any(|a| a == &action))
             .map(|(r, _)| *r).collect();
@@ -11570,6 +11783,27 @@ impl Vm {
             let _ = self.call_instance(receiver, "onReceive", "(Landroid/content/Context;Landroid/content/Intent;)V", &[receiver, context, intent]);
         }
         n
+    }
+
+    /// New receiver instance of a manifest <receiver>, onReceive
+    /// in its own package (Context = its Application).
+    fn deliver_manifest_receiver(&mut self, package: &str, descriptor: &str, intent: u32) -> Result<(), VmError> {
+        let app = self.ensure_application(package)?;
+        let saved_package = self.package_name.clone();
+        self.package_name = Some(package.to_string());
+        let result = (|| -> Result<(), VmError> {
+            let receiver = self.alloc_object(descriptor)?;
+            self.call_instance(receiver, "<init>", "()V", &[receiver])?;
+            self.call_instance(
+                receiver,
+                "onReceive",
+                "(Landroid/content/Context;Landroid/content/Intent;)V",
+                &[receiver, app, intent],
+            )?;
+            Ok(())
+        })();
+        self.package_name = saved_package;
+        result
     }
 
     pub(crate) fn send_pending_intent(&mut self, handle: u32) -> Result<String, VmError> {
@@ -20216,6 +20450,24 @@ impl Vm {
                 Ok(Outcome::ReturnInt(self.obj_field(recv, &class, "pref:setOrder", "Ljava/lang/Object;") as i32))
             }
             ("getPreferenceCount", _) => Ok(Outcome::ReturnInt(0)),
+            ("getState", "()I") | ("isEnabled", "()Z") | ("isDiscovering", "()Z") | ("getScanMode", "()I")
+            | ("getSinkState", _) | ("getConnectedSinks", _) | ("getNonDisconnectedSinks", _)
+            | ("getBondedDevices", _) | ("getCurrentHeadset", _)
+                if self.object_class(recv).is_some_and(|c| c.starts_with("Landroid/bluetooth/")) =>
+            {
+                // No Bluetooth radio in the port: adapter off
+                // (STATE_OFF = 10, SCAN_MODE_NONE = 20), nothing
+                // bonded or connected.
+                match name {
+                    "getState" => Ok(Outcome::ReturnInt(10)),
+                    "getScanMode" => Ok(Outcome::ReturnInt(20)),
+                    "getConnectedSinks" | "getNonDisconnectedSinks" | "getBondedDevices" => {
+                        Ok(Outcome::ReturnObject(self.alloc_object("Ljava/util/HashSet;")?))
+                    }
+                    "getCurrentHeadset" => Ok(Outcome::ReturnObject(0)),
+                    _ => Ok(Outcome::ReturnInt(0)),
+                }
+            }
             ("isEnabled", _) => {
                 let class = self.object_class(recv).unwrap_or("Landroid/view/View;").to_string();
                 let stored = self.obj_field(recv, &class, "view:enabled", "I");
@@ -20693,6 +20945,21 @@ impl Vm {
                 // shade still renders title/text, RemoteViews
                 // layout inflation is declared pending.
                 let view_id = args.get(1).copied().unwrap_or(0);
+                {
+                    // Ordered action list, replayed by updateAppWidget.
+                    const RV: &str = "Landroid/widget/RemoteViews;";
+                    let n = self.obj_field(recv, RV, "rva:n", "I");
+                    if n < 256 {
+                        let params = Self::rv_param_kinds(sig);
+                        let nh = self.alloc_string(&format!("{name}{sig}"));
+                        self.set_obj_field(recv, RV, &format!("rva:{n}:m"), "Ljava/lang/String;", nh);
+                        for (i, arg) in args.iter().enumerate().skip(1) {
+                            let desc = if params.get(i - 1).copied().unwrap_or(false) { "Ljava/lang/Object;" } else { "I" };
+                            self.set_obj_field(recv, RV, &format!("rva:{n}:{i}"), desc, *arg);
+                        }
+                        self.set_obj_field(recv, RV, "rva:n", "I", n + 1);
+                    }
+                }
                 for (i, arg) in args.iter().enumerate().skip(2) {
                     self.set_obj_field(
                         recv, "Landroid/widget/RemoteViews;",
@@ -23030,6 +23297,14 @@ impl Vm {
                 }
                 Ok(Outcome::ReturnVoid)
             }
+            ("setScaleType", "(Landroid/widget/ImageView$ScaleType;)V") => {
+                let st = args.get(1).copied().unwrap_or(0);
+                let ord = if st != 0 { self.obj_field(st, "Ljava/lang/Enum;", "ordinal", "I") as i32 } else { 3 };
+                if let Some(node) = self.ensure_view_node(recv) {
+                    node.scale_type = ord;
+                }
+                Ok(Outcome::ReturnVoid)
+            }
             ("setSingleLine", _) | ("setLines", _) | ("setMaxLines", _)
             | ("setEllipsize", _) | ("setTypeface", _) | ("setInputType", _)
             | ("setImeOptions", _) | ("setThreshold", _) | ("setScaleType", _)
@@ -25060,10 +25335,42 @@ impl Vm {
             ("addAction", _) | ("addDataType", _) | ("addDataScheme", _)
             | ("onReceive", _) => Ok(Outcome::ReturnVoid),
             ("getAppWidgetIds", _) => {
-                let arr = self.alloc_array("[I", 0)?;
+                // Bound ids of this provider (ComponentName arg).
+                let cn = args.get(1).copied().unwrap_or(0);
+                let cls = self.obj_field(cn, "Landroid/content/ComponentName;", "mClass", "Ljava/lang/String;");
+                let cls = self.string_value(cls).unwrap_or("").to_string();
+                let mut ids: Vec<i32> = self.app_widgets.iter()
+                    .filter(|(_, (_, c))| !cls.is_empty() && (c == &cls || cls.ends_with(c.as_str()) || c.ends_with(cls.as_str())))
+                    .map(|(id, _)| *id)
+                    .collect();
+                ids.sort();
+                let arr = self.alloc_array("[I", ids.len())?;
+                for (i, id) in ids.iter().enumerate() {
+                    self.array_set_at(arr, i, *id as u32 as u64)?;
+                }
                 Ok(Outcome::ReturnObject(arr))
             }
-            ("updateAppWidget", _) => Ok(Outcome::ReturnVoid),
+            ("updateAppWidget", _) | ("partiallyUpdateAppWidget", _) => {
+                let target = args.get(1).copied().unwrap_or(0);
+                let rv = args.get(2).copied().unwrap_or(0);
+                let ids: Vec<i32> = if sig.starts_with("(I") {
+                    vec![target as i32]
+                } else if sig.starts_with("([I") {
+                    self.int_array(target)
+                } else {
+                    // ComponentName: every widget of that provider.
+                    let cls = self.obj_field(target, "Landroid/content/ComponentName;", "mClass", "Ljava/lang/String;");
+                    let cls = self.string_value(cls).unwrap_or("").to_string();
+                    self.app_widgets.iter()
+                        .filter(|(_, (_, c))| c == &cls || cls.ends_with(c.as_str()) || c.ends_with(cls.as_str()))
+                        .map(|(id, _)| *id)
+                        .collect()
+                };
+                for id in ids {
+                    self.apply_remote_views(id, rv)?;
+                }
+                Ok(Outcome::ReturnVoid)
+            }
             ("unbindService", _) => {
                 self.log_framework("unbindService registrado; servicio sigue vivo".into());
                 Ok(Outcome::ReturnVoid)
@@ -28080,6 +28387,39 @@ impl Vm {
                 Ok(Outcome::ReturnInt(args.get(1).copied().unwrap_or(0) as i32))
             }
             ("getTargetHeapUtilization", _) => Ok(Outcome::ReturnInt(0.75f32.to_bits() as i32)),
+            ("onClick", "(Landroid/view/View;)V")
+                if self.object_class(recv) == Some("Landroid/widget/RemoteViews$PendingClick;") =>
+            {
+                let pi = self.obj_field(recv, "Landroid/widget/RemoteViews$PendingClick;", "mPendingIntent", "Landroid/app/PendingIntent;");
+                match self.send_pending_intent(pi) {
+                    Ok(what) => self.log_framework(format!("widget: clic -> PendingIntent ({what})")),
+                    Err(e) => self.log_framework(format!("widget: clic sin efecto: {e:?}")),
+                }
+                Ok(Outcome::ReturnVoid)
+            }
+            ("getMasterSyncAutomatically", "()Z") => {
+                let key = ("Landroid/content/ContentResolver;".to_string(), "a2:masterSync".to_string(), "I".to_string());
+                Ok(Outcome::ReturnInt(self.statics.get(&key).map(|v| *v as i32 ^ 1).unwrap_or(1)))
+            }
+            ("setMasterSyncAutomatically", "(Z)V") => {
+                // Stored inverted so the default (absent) is on.
+                let key = ("Landroid/content/ContentResolver;".to_string(), "a2:masterSync".to_string(), "I".to_string());
+                let on = args.first().copied().unwrap_or(1) & 1;
+                self.statics.insert(key, on ^ 1);
+                Ok(Outcome::ReturnVoid)
+            }
+            ("getSyncAutomatically", _) => Ok(Outcome::ReturnInt(1)),
+            ("getIsSyncable", _) => Ok(Outcome::ReturnInt(1)),
+            ("isSyncActive", _) | ("isSyncPending", _) => Ok(Outcome::ReturnInt(0)),
+            ("setSyncAutomatically", _) | ("setComponentEnabledSetting", _)
+            | ("setApplicationEnabledSetting", _) => Ok(Outcome::ReturnVoid),
+            ("getComponentEnabledSetting", _) | ("getApplicationEnabledSetting", _) => Ok(Outcome::ReturnInt(0)),
+            ("asInterface", "(Landroid/os/IBinder;)Landroid/os/IPowerManager;") => {
+                Ok(Outcome::ReturnObject(self.alloc_object("Landroid/os/IPowerManager;")?))
+            }
+            ("setBacklightBrightness", "(I)V") | ("userActivity", "(JZ)V") | ("goToSleep", "(J)V")
+            | ("setStayOnSetting", "(I)V") => Ok(Outcome::ReturnVoid),
+            ("isScreenOn", "()Z") => Ok(Outcome::ReturnInt(1)),
             ("asInterface", "(Landroid/os/IBinder;)Lcom/android/internal/telephony/ITelephony;") => {
                 self.log_framework("ITelephony.Stub.asInterface: sin telefonía en el port (null declarado)".into());
                 Ok(Outcome::ReturnObject(0))
@@ -28207,6 +28547,16 @@ impl Vm {
                 self.assign_view_handles(&mut host, context);
                 let h = host.handle;
                 self.detached_views.push(host);
+                self.widget_hosts.insert(id, (h, package.clone()));
+                // Like AppWidgetService: the provider receives
+                // APPWIDGET_UPDATE and fills the view (images,
+                // texts, clicks) with RemoteViews.
+                if !self.app_widgets.contains_key(&id) {
+                    self.app_widgets.insert(id, (package.clone(), class_name.clone()));
+                }
+                if let Err(e) = self.update_widget_provider(&package, &class_name, id) {
+                    self.log_framework(format!("AppWidget {package}/{class_name}: onUpdate falló: {e:?}"));
+                }
                 Ok(Outcome::ReturnObject(h))
             }
             ("getGlobalSearchActivity", _) => Ok(Outcome::ReturnObject(0)),
@@ -28274,6 +28624,21 @@ impl Vm {
             ("play", "(IFFIIF)I") => Ok(Outcome::ReturnInt(1)),
             ("unload", "(I)Z") => Ok(Outcome::ReturnInt(1)),
             ("startTone", "(I)Z") | ("startTone", "(II)Z") => Ok(Outcome::ReturnInt(1)),
+            ("isLocationProviderEnabled", _) | ("setLocationProviderEnabled", _) => {
+                // Settings.Secure LOCATION_PROVIDERS_ALLOWED, a comma
+                // list like Android's SettingsProvider keeps.
+                let provider = args.get(1).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                let allowed = self.settings_get("secure", "location_providers_allowed").unwrap_or_else(|| "network".into());
+                let mut list: Vec<String> = allowed.split(',').filter(|p| !p.is_empty()).map(str::to_string).collect();
+                if name == "isLocationProviderEnabled" {
+                    return Ok(Outcome::ReturnInt(i32::from(list.iter().any(|p| p == &provider))));
+                }
+                let on = args.get(2).copied().unwrap_or(0) & 1 != 0;
+                list.retain(|p| p != &provider);
+                if on { list.push(provider); }
+                self.settings_put("secure", "location_providers_allowed", &list.join(","));
+                Ok(Outcome::ReturnVoid)
+            }
             ("getInt", "(Landroid/content/ContentResolver;Ljava/lang/String;)I")
             | ("getInt", "(Landroid/content/ContentResolver;Ljava/lang/String;I)I") => {
                 let table = Self::settings_table(declaring);

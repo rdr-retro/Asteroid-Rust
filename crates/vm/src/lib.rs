@@ -597,6 +597,9 @@ pub struct Vm {
     spurious_waits: u32,
     /// Bound appWidgetId -> (package, provider class).
     app_widgets: std::collections::HashMap<i32, (String, String)>,
+    /// appWidgetId -> (host view handle, provider package): where
+    /// AppWidgetManager.updateAppWidget applies RemoteViews.
+    widget_hosts: std::collections::HashMap<i32, (u32, String)>,
     /// Package of the app being run (set by the host from the manifest).
     package_name: Option<String>,
     /// Packages installed on this system (host-registered from real
@@ -855,6 +858,7 @@ impl Vm {
             recent_allocs: Vec::new(),
             spurious_waits: 0,
             app_widgets: std::collections::HashMap::new(),
+            widget_hosts: std::collections::HashMap::new(),
             package_name: None,
             installed_packages: Vec::new(),
             resource_provider: None,
