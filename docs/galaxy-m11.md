@@ -1352,3 +1352,14 @@ apunta a ARM con Binder de 64 bits. Una [variante comunitaria de vendor](https:/
 mezcla firmware del M115F y del A207F. No se incluyeron sus binarios.
 La referencia para conectar la app al controlador es la
 [arquitectura de cámara de AOSP](https://source.android.com/docs/core/camera).
+
+## v41 · Sonda de cámara automática (2026-12-20)
+
+- Al arrancar, un hilo de fondo (5 s, sin competir con el escritorio)
+  ejecuta el inventario de solo lectura de `super` y guarda el
+  informe en `/cache/android2rust/camera-probe.txt`: nodos
+  binder/hwbinder/vndbinder/ion/video/media, HAL de cámara y versión
+  VINTF, proveedor y ABI. No se ejecutan binarios del fabricante.
+- `Camera.open()` aún falla: no hay frame real todavía. La v41 deja
+  el inventario en hardware para decidir la mini-capa vendor.
+- Pasos completos en `docs/galaxy-m11-v41-pasos.md`.

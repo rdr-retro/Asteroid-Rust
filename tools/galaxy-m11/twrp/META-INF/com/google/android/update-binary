@@ -112,7 +112,7 @@ fail() { ui "ERROR: $1"; exit 1; }
 # la interfaz): Market 2 ya no congela el sistema al pulsar Continuar.
 # v38: pantalla de bloqueo real de Android 2.2 (pestañas desbloquear
 # y sonido), multitarea al reabrir apps, modo de timbre normal.
-BUILD=v40
+BUILD=v41
 ui "ASTEROID para Galaxy M11 SM-M115F ($BUILD, SIN wipe cache)"
 BOOT=/dev/block/by-name/boot
 [ -e "$BOOT" ] || BOOT=/dev/block/bootdevice/by-name/boot
