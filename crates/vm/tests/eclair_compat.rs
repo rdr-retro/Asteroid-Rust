@@ -214,3 +214,14 @@ fn remote_callback_list_broadcasts_a_snapshot() {
     vm.call_instance(list, "kill", "()V", &[list]).unwrap();
     assert_eq!(int(vm.call_instance(list, "register", "(Landroid/os/IInterface;)Z", &[list, a]).unwrap()), 0);
 }
+
+#[test]
+fn file_uri_path_keeps_the_whole_path() {
+    let mut vm = Vm::empty();
+    let u = s(&mut vm, "file:///mnt/sdcard/Sound%20Recorder.apk");
+    let uri = obj(vm.call_static_sig("Landroid/net/Uri;", "parse", "(Ljava/lang/String;)Landroid/net/Uri;", &[u]).unwrap());
+    let p = obj(vm.call_instance(uri, "getPath", "()Ljava/lang/String;", &[uri]).unwrap());
+    assert_eq!(text(&vm, p).as_deref(), Some("/mnt/sdcard/Sound Recorder.apk"));
+    let sc = obj(vm.call_instance(uri, "getScheme", "()Ljava/lang/String;", &[uri]).unwrap());
+    assert_eq!(text(&vm, sc).as_deref(), Some("file"));
+}

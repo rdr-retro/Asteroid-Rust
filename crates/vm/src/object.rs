@@ -728,6 +728,8 @@ pub enum NativeFn {
     AndroidFrameworkFn,
     /// ASTEROID Éclair compatibility classes (eclair.rs).
     EclairFn,
+    /// Package installation (installer.rs).
+    InstallerFn,
     PrintStreamPrint,
     PrintStreamPrintln,
     PrintStreamFormat,

@@ -2064,6 +2064,57 @@ impl PaintData {
     pub fn mode(&self) -> PorterDuffMode {
         self.xfermode.unwrap_or(PorterDuffMode::SrcOver)
     }
+    /// `shade` for many pixels of one fill: the shader's inverse
+    /// local matrix is computed once and a gradient colour is reused
+    /// while its parameter does not change (whole rows of a vertical
+    /// gradient). Same results as `shade`.
+    pub fn shade_cached(&self, cache: &mut ShadeCache, x: f32, y: f32) -> u32 {
+        let Some(shader) = &self.shader else { return self.shade(x, y) };
+        let inv = *cache.inv.get_or_insert_with(|| shader.local.invert());
+        let (lx, ly) = match inv { Some(m) => m.map(x, y), None => (x, y) };
+        let t = match &shader.kind {
+            ShaderKind::Linear { x0, y0, x1, y1, tile, .. } => {
+                let (dx, dy) = (x1 - x0, y1 - y0);
+                let len2 = dx * dx + dy * dy;
+                tile.apply(if len2 <= 0.0 { 0.0 } else { ((lx - x0) * dx + (ly - y0) * dy) / len2 })
+            }
+            ShaderKind::Radial { cx, cy, radius, tile, .. } => {
+                let d = ((lx - cx).powi(2) + (ly - cy).powi(2)).sqrt();
+                tile.apply(if *radius <= 0.0 { 1.0 } else { d / radius })
+            }
+            _ => return self.shade(x, y),
+        };
+        if cache.last.is_some_and(|(lt, _)| lt.to_bits() == t.to_bits()) {
+            return cache.last.unwrap().1;
+        }
+        let c = match &shader.kind {
+            ShaderKind::Linear { colors, positions, .. } | ShaderKind::Radial { colors, positions, .. } => {
+                gradient_color(colors, positions, t)
+            }
+            _ => unreachable!(),
+        };
+        let mut color = {
+            let paint_alpha = (self.color >> 24) & 0xff;
+            if paint_alpha == 0xff {
+                c
+            } else {
+                let a = ((c >> 24) & 0xff) * paint_alpha / 255;
+                (a << 24) | (c & 0x00ff_ffff)
+            }
+        };
+        if let Some(filter) = &self.color_filter {
+            color = filter.apply(color);
+        }
+        cache.last = Some((t, color));
+        color
+    }
+}
+
+/// Per-fill memo for `PaintData::shade_cached`.
+#[derive(Default)]
+pub struct ShadeCache {
+    inv: Option<Option<Matrix2D>>,
+    last: Option<(f32, u32)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2377,7 +2428,65 @@ fn winding_contains(subs: &[SubPath], x: f32, y: f32, even_odd: bool) -> bool {
     if even_odd { crossings % 2 != 0 } else { winding != 0 }
 }
 
+/// Point-in-path for a row of ascending sample x positions at `y`
+/// (same rules as `winding_contains`, without the inverse flag).
+fn scan_inside(subs: &[SubPath], y: f32, xs: &[f32], even_odd: bool, out: &mut Vec<bool>, cross: &mut Vec<(f32, i32)>) {
+    cross.clear();
+    for (pts, _) in subs {
+        if pts.len() < 2 { continue; }
+        for i in 0..pts.len() {
+            let (ax, ay) = pts[i];
+            let (bx, by) = pts[(i + 1) % pts.len()];
+            let dir = if ay <= y && by > y {
+                1
+            } else if ay > y && by <= y {
+                -1
+            } else {
+                continue;
+            };
+            cross.push((ax + (y - ay) / (by - ay) * (bx - ax), dir));
+        }
+    }
+    out.clear();
+    if cross.is_empty() {
+        out.resize(xs.len(), false);
+        return;
+    }
+    cross.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let total: i32 = cross.iter().map(|e| e.1).sum();
+    let (n, mut k, mut below) = (cross.len(), 0usize, 0i32);
+    for &x in xs {
+        // Only crossings strictly right of x count (x < xi).
+        while k < n && cross[k].0 <= x {
+            below += cross[k].1;
+            k += 1;
+        }
+        out.push(if even_odd { (n - k) % 2 == 1 } else { total - below != 0 });
+    }
+}
+
 impl ClipRegion {
+    /// `contains` for a row of ascending x positions at `y`.
+    pub fn row_contains(&self, y: f32, xs: &[f32], out: &mut Vec<bool>, scratch: &mut Vec<(f32, i32)>) {
+        out.clear();
+        out.resize(xs.len(), true);
+        let mut part = Vec::with_capacity(xs.len());
+        for (subs, fill, op) in &self.parts {
+            scan_inside(subs, y, xs, matches!(fill, FillType::EvenOdd | FillType::InverseEvenOdd), &mut part, scratch);
+            let inv = fill.is_inverse();
+            for (acc, &p) in out.iter_mut().zip(&part) {
+                let inside = p != inv;
+                *acc = match op {
+                    RegionOp::Intersect => *acc && inside,
+                    RegionOp::Difference => *acc && !inside,
+                    RegionOp::Union => *acc || inside,
+                    RegionOp::Xor => *acc ^ inside,
+                    RegionOp::ReverseDifference => !*acc && inside,
+                    RegionOp::Replace => inside,
+                };
+            }
+        }
+    }
     pub fn contains(&self, x: f32, y: f32) -> bool {
         let mut acc = true;
         for (subs, fill, op) in &self.parts {
@@ -2800,44 +2909,60 @@ fn raster_fill(
         None
     };
     let clip_empty = clip.parts.is_empty();
-    // Coverage grid first (the blur mask filter needs it whole).
+    // Scanline coverage: per sample row the edge crossings of the
+    // path (and of each clip part) are computed and sorted once,
+    // then the samples are walked left to right — O(edges·log +
+    // width) per row instead of a point-in-polygon test of every
+    // edge for every sample. Same inclusion rules as
+    // `winding_contains`. The blur mask filter needs the grid whole.
     let mut coverage = vec![0f32; w * h];
-    for py in y0..y1 {
-        for px in x0..x1 {
-            let cov = if let Some((l, t, r, b)) = rect_fast {
-                if !paint.anti_alias {
-                    let inside = (px as f32 + 0.5) >= l && (px as f32 + 0.5) < r
-                        && (py as f32 + 0.5) >= t && (py as f32 + 0.5) < b;
-                    let inside = if inverse { !inside } else { inside };
-                    if inside && (clip_empty || clip.contains(px as f32 + 0.5, py as f32 + 0.5)) {
-                        1.0
-                    } else {
-                        0.0
-                    }
+    let mut scratch: Vec<(f32, i32)> = Vec::new();
+    let mut clip_row: Vec<bool> = Vec::new();
+    if let Some((l, t, r, b)) = rect_fast {
+        let centers: Vec<f32> = (x0..x1).map(|px| px as f32 + 0.5).collect();
+        for py in y0..y1 {
+            let fy = py as f32 + 0.5;
+            if !clip_empty {
+                clip.row_contains(fy, &centers, &mut clip_row, &mut scratch);
+            }
+            let row = (py - y0) as usize * w;
+            for (i, px) in (x0..x1).enumerate() {
+                let clip_ok = clip_empty || clip_row[i];
+                coverage[row + i] = if !paint.anti_alias {
+                    let inside = (px as f32 + 0.5) >= l && (px as f32 + 0.5) < r && fy >= t && fy < b;
+                    if (inside != inverse) && clip_ok { 1.0 } else { 0.0 }
                 } else {
                     let ox = ((px as f32 + 1.0).min(r) - (px as f32).max(l)).clamp(0.0, 1.0);
                     let oy = ((py as f32 + 1.0).min(b) - (py as f32).max(t)).clamp(0.0, 1.0);
-                    let mut cov = ox * oy;
-                    if inverse { cov = 1.0 - cov; }
-                    if !clip_empty && !clip.contains(px as f32 + 0.5, py as f32 + 0.5) {
-                        cov = 0.0;
-                    }
-                    cov
+                    let cov = if inverse { 1.0 - ox * oy } else { ox * oy };
+                    if clip_ok { cov } else { 0.0 }
+                };
+            }
+        }
+    } else {
+        let samples: Vec<f32> = (x0..x1)
+            .flat_map(|px| (0..ss).map(move |sx| px as f32 + (sx as f32 + 0.5) / ss as f32))
+            .collect();
+        let mut inside_row: Vec<bool> = Vec::new();
+        let mut hits = vec![0u8; w];
+        for py in y0..y1 {
+            hits.iter_mut().for_each(|h| *h = 0);
+            for sy in 0..ss {
+                let fy = py as f32 + (sy as f32 + 0.5) / ss as f32;
+                scan_inside(&subs, fy, &samples, even_odd, &mut inside_row, &mut scratch);
+                if !clip_empty {
+                    clip.row_contains(fy, &samples, &mut clip_row, &mut scratch);
                 }
-            } else {
-                let mut hit = 0i32;
-                for sy in 0..ss {
-                    for sx in 0..ss {
-                        let fx = px as f32 + (sx as f32 + 0.5) / ss as f32;
-                        let fy = py as f32 + (sy as f32 + 0.5) / ss as f32;
-                        let mut inside = winding_contains(&subs, fx, fy, even_odd);
-                        if inverse { inside = !inside; }
-                        if inside && (clip_empty || clip.contains(fx, fy)) { hit += 1; }
+                for (i, &inside) in inside_row.iter().enumerate() {
+                    if (inside != inverse) && (clip_empty || clip_row[i]) {
+                        hits[i / ss as usize] += 1;
                     }
                 }
-                hit as f32 / (ss * ss) as f32
-            };
-            coverage[(py - y0) as usize * w + (px - x0) as usize] = cov;
+            }
+            let row = (py - y0) as usize * w;
+            for (i, &n) in hits.iter().enumerate() {
+                coverage[row + i] = n as f32 / (ss * ss) as f32;
+            }
         }
     }
     if let Some(mask) = paint.mask_filter {
@@ -2854,16 +2979,20 @@ fn raster_fill(
             }
             // Re-apply the clip after blurring (blur must not
             // bleed outside the clip).
-            for py in y0..y1 {
-                for px in x0..x1 {
-                    if !clip.contains(px as f32 + 0.5, py as f32 + 0.5) {
-                        coverage[(py - y0) as usize * w + (px - x0) as usize] = 0.0;
+            if !clip_empty {
+                let centers: Vec<f32> = (x0..x1).map(|px| px as f32 + 0.5).collect();
+                for py in y0..y1 {
+                    clip.row_contains(py as f32 + 0.5, &centers, &mut clip_row, &mut scratch);
+                    let row = (py - y0) as usize * w;
+                    for (i, ok) in clip_row.iter().enumerate() {
+                        if !ok { coverage[row + i] = 0.0; }
                     }
                 }
             }
         }
     }
     let mode = paint.mode();
+    let mut shade_cache = ShadeCache::default();
     for py in y0..y1 {
         for px in x0..x1 {
             let cov = coverage[(py - y0) as usize * w + (px - x0) as usize];
@@ -2872,7 +3001,7 @@ fn raster_fill(
                 Some(inv) => inv.map(px as f32 + 0.5, py as f32 + 0.5),
                 None => (px as f32 + 0.5, py as f32 + 0.5),
             };
-            let src = paint.shade(ux, uy);
+            let src = paint.shade_cached(&mut shade_cache, ux, uy);
             let idx = py as usize * img.width + px as usize;
             img.pixels[idx] = composite_coverage(img.pixels[idx], src, cov, mode);
         }

@@ -203,6 +203,8 @@ pub use object::*;
 
 mod android;
 mod eclair;
+mod installer;
+pub use installer::{ApkSummary, PackageHost};
 pub mod profile;
 pub use profile::ApiProfile;
 #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
@@ -729,6 +731,12 @@ pub struct Vm {
     cursors: HashMap<u32, CursorData>,
     /// Parsed java.net.URI components by object handle.
     uri_parts: HashMap<u32, eclair::UriParts>,
+    /// Host installer behind PackageManager.installPackage.
+    package_host: Option<Box<dyn installer::PackageHost + Send>>,
+    /// PackageParser results by Android path of the archive.
+    archive_summaries: HashMap<String, installer::ApkSummary>,
+    /// BroadcastReceiver.getResultCode of the broadcast being delivered.
+    broadcast_result_code: i32,
     /// Open SQLite databases behind SQLiteDatabase handles.
     #[cfg(feature = "sqlite")]
     databases: HashMap<u32, DbHandle>,
@@ -883,6 +891,9 @@ impl Vm {
             regions: HashMap::new(),
             cursors: HashMap::new(),
             uri_parts: HashMap::new(),
+            package_host: None,
+            archive_summaries: HashMap::new(),
+            broadcast_result_code: 0,
             #[cfg(feature = "sqlite")]
             databases: HashMap::new(),
             #[cfg(not(feature = "sqlite"))]
@@ -914,6 +925,7 @@ impl Vm {
         vm.register_bootstraps();
         vm.register_android_framework();
         vm.register_eclair_compat();
+        vm.register_installer();
         vm.load_classes();
         vm.overlay_dex_natives();
         vm.thread_contexts.insert(0, ThreadContext::new(0));
@@ -3933,6 +3945,8 @@ impl Vm {
             let depth = TRACE_DEPTH.with(|d| { let v = d.get(); d.set(v + 1); v });
             eprintln!("exec:{}{declaring}->{}{} args=[{}]", "  ".repeat(depth.min(40)), method.name, sig, shown.join(", "));
         }
+        let prof = method_profile_enabled();
+        if prof { method_profile_enter(); }
         let is_native = matches!(method.kind, MethodKind::Native(_));
         let local_mark = self.local_roots.len();
         let caller_rust = if is_native { std::mem::replace(&mut self.rust_context, true) } else { self.rust_context };
@@ -3948,6 +3962,7 @@ impl Vm {
                 }
             }
         }
+        if prof { method_profile_exit(declaring, &method.name, is_native); }
         if trace {
             TRACE_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
             if let Ok(Outcome::ReturnInt(v)) = result {
@@ -3971,6 +3986,9 @@ impl Vm {
             }
             MethodKind::Native(NativeFn::EclairFn) => {
                 self.native_eclair_fn(declaring, args, sig, &method.name, pc)
+            }
+            MethodKind::Native(NativeFn::InstallerFn) => {
+                self.native_installer_fn(declaring, args, sig, &method.name, pc)
             }
             MethodKind::Native(NativeFn::PrintStreamPrintln) => {
                 self.native_print(args, true, pc)?;
@@ -8632,5 +8650,57 @@ pub(crate) fn gc_flags() -> &'static GcFlags {
         no_gc: std::env::var_os("ANDROID2_NO_GC").is_some(),
         conservative: std::env::var_os("ANDROID2_GC_CONSERVATIVE").is_some(),
         log: std::env::var_os("A2_GC_LOG").is_some(),
+    })
+}
+
+// ---- A2_METHOD_PROFILE: per-method self time (diagnostics) ----
+
+fn method_profile_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("A2_METHOD_PROFILE").is_some())
+}
+
+#[derive(Default)]
+struct MethodProfile {
+    /// (start, child time) per active call.
+    stack: Vec<(std::time::Instant, std::time::Duration)>,
+    /// key -> (calls, self time, native)
+    totals: HashMap<String, (u64, std::time::Duration, bool)>,
+}
+
+thread_local! {
+    static METHOD_PROFILE: std::cell::RefCell<MethodProfile> = std::cell::RefCell::new(MethodProfile::default());
+}
+
+fn method_profile_enter() {
+    METHOD_PROFILE.with(|p| p.borrow_mut().stack.push((std::time::Instant::now(), std::time::Duration::ZERO)));
+}
+
+fn method_profile_exit(declaring: &str, name: &str, native: bool) {
+    METHOD_PROFILE.with(|p| {
+        let mut p = p.borrow_mut();
+        let Some((start, child)) = p.stack.pop() else { return };
+        let total = start.elapsed();
+        if let Some(parent) = p.stack.last_mut() {
+            parent.1 += total;
+        }
+        let e = p.totals.entry(format!("{declaring}->{name}")).or_insert((0, std::time::Duration::ZERO, native));
+        e.0 += 1;
+        e.1 += total.saturating_sub(child);
+    });
+}
+
+/// Top methods by self time since start (A2_METHOD_PROFILE=1).
+pub fn method_profile_report(top: usize) -> String {
+    METHOD_PROFILE.with(|p| {
+        let p = p.borrow();
+        let mut v: Vec<_> = p.totals.iter().collect();
+        v.sort_by(|a, b| b.1 .1.cmp(&a.1 .1));
+        let all: std::time::Duration = p.totals.values().map(|x| x.1).sum();
+        let mut out = format!("perfil de métodos: {:.1} ms en total\n", all.as_secs_f64() * 1000.0);
+        for (k, (calls, t, native)) in v.into_iter().take(top) {
+            out.push_str(&format!("{:>9.1} ms {:>9} llamadas {} {k}\n", t.as_secs_f64() * 1000.0, calls, if *native { "N" } else { " " }));
+        }
+        out
     })
 }

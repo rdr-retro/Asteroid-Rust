@@ -6,6 +6,7 @@
 //! result: malformed packages are errors with the exact cause.
 
 mod inflate;
+pub mod install;
 pub mod layout;
 pub mod png;
 pub mod res;

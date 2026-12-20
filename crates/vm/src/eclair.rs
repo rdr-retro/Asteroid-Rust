@@ -395,6 +395,33 @@ impl Vm {
             m("onCallbackDied", "(Landroid/os/IInterface;)V"),
             m("onCallbackDied", "(Landroid/os/IInterface;Ljava/lang/Object;)V"),
         ]));
+        // Intent extras of API 1 that apps of 2.0 read (audit):
+        // dispatched by the generic Bundle/Intent extras code.
+        if let Some(c) = self.classes.get_mut("Landroid/content/Intent;") {
+            for (n, sig) in [
+                ("getByteArrayExtra", "(Ljava/lang/String;)[B"),
+                ("getIntArrayExtra", "(Ljava/lang/String;)[I"),
+                ("getLongArrayExtra", "(Ljava/lang/String;)[J"),
+                ("getExtra", "(Ljava/lang/String;)Ljava/lang/Object;"),
+                ("getBundleExtra", "(Ljava/lang/String;)Landroid/os/Bundle;"),
+                ("getCharSequenceExtra", "(Ljava/lang/String;)Ljava/lang/CharSequence;"),
+                ("getParcelableArrayListExtra", "(Ljava/lang/String;)Ljava/util/ArrayList;"),
+                ("getStringArrayListExtra", "(Ljava/lang/String;)Ljava/util/ArrayList;"),
+                ("putExtra", "(Ljava/lang/String;[B)Landroid/content/Intent;"),
+                ("putExtra", "(Ljava/lang/String;[I)Landroid/content/Intent;"),
+                ("putExtra", "(Ljava/lang/String;[J)Landroid/content/Intent;"),
+                ("putExtra", "(Ljava/lang/String;Landroid/os/Bundle;)Landroid/content/Intent;"),
+            ] {
+                if !c.methods.iter().any(|x| x.name == n && x.signature == sig) {
+                    c.methods.push(MethodInfo {
+                        name: n.into(),
+                        access_flags: 0x0001,
+                        signature: sig.into(),
+                        kind: MethodKind::Native(NativeFn::AndroidFrameworkFn),
+                    });
+                }
+            }
+        }
         // Dialog.setCancelMessage/setDismissMessage (API 1).
         if let Some(c) = self.classes.get_mut("Landroid/app/Dialog;") {
             for n in ["setCancelMessage", "setDismissMessage"] {
@@ -1075,13 +1102,13 @@ impl Vm {
     }
 }
 
-fn percent_decode(s: &str) -> String {
+pub(crate) fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+            if let Some(v) = std::str::from_utf8(&bytes[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()) {
                 out.push(v);
                 i += 3;
                 continue;

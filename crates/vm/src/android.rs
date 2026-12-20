@@ -7260,7 +7260,7 @@ impl Vm {
         Ok(self.resources_object)
     }
 
-    fn make_application_info(&mut self, package: &str) -> Result<u32, VmError> {
+    pub(crate) fn make_application_info(&mut self, package: &str) -> Result<u32, VmError> {
         let h = self.alloc_object("Landroid/content/pm/ApplicationInfo;")?;
         let pkg = self.alloc_string(package);
         for class in ["Landroid/content/pm/PackageItemInfo;", "Landroid/content/pm/ApplicationInfo;"] {
@@ -7756,7 +7756,7 @@ impl Vm {
         Ok(h)
     }
 
-    fn make_bitmap_drawable(&mut self, image: gui::GuiImage) -> Result<u32, VmError> {
+    pub(crate) fn make_bitmap_drawable(&mut self, image: gui::GuiImage) -> Result<u32, VmError> {
         let bitmap = self.make_bitmap(image)?;
         let h = self.alloc_object("Landroid/graphics/drawable/BitmapDrawable;")?;
         for class in ["Landroid/graphics/drawable/BitmapDrawable;", "Landroid/graphics/drawable/Drawable;"] {
@@ -7980,6 +7980,17 @@ impl Vm {
     }
 
     pub(crate) fn settings_get(&self, table: &str, key: &str) -> Option<String> {
+        let stored = self.settings_get_stored(table, key);
+        // ASTEROID defaults (SettingsProvider database defaults): apps
+        // from Market 2 are not "Android Market", so unknown sources
+        // start enabled like the SDK emulator; Settings can turn it off.
+        stored.or_else(|| match key {
+            "install_non_market_apps" => Some("1".into()),
+            _ => None,
+        })
+    }
+
+    fn settings_get_stored(&self, table: &str, key: &str) -> Option<String> {
         let text = std::fs::read_to_string(self.settings_path(table)).ok()?;
         let unesc = |s: &str| s.replace("%09", "\t").replace("%0A", "\n").replace("%25", "%");
         for line in text.lines() {
@@ -17928,6 +17939,16 @@ impl Vm {
                 self.set_obj_field(recv, "Landroid/content/Intent;", "mAction", "Ljava/lang/String;", action);
                 Ok(Outcome::ReturnVoid)
             }
+            ("<init>", "(Ljava/lang/String;Landroid/net/Uri;)V")
+                if self.object_class(recv) == Some("Landroid/content/Intent;") =>
+            {
+                // Intent(action, data): ACTION_VIEW of a file, e.g. an
+                // APK handed to PackageInstaller. The data was dropped.
+                let action = args.get(1).copied().unwrap_or(0);
+                self.set_obj_field(recv, "Landroid/content/Intent;", "mAction", "Ljava/lang/String;", action);
+                self.set_obj_field(recv, "Landroid/content/Intent;", "mData", "Landroid/net/Uri;", args.get(2).copied().unwrap_or(0));
+                Ok(Outcome::ReturnVoid)
+            }
             ("<init>", "(Landroid/content/Context;I[Ljava/lang/Object;)V")
             | ("<init>", "(Landroid/content/Context;ILjava/util/List;)V")
             | ("<init>", "(Landroid/content/Context;I)V") => {
@@ -19046,6 +19067,17 @@ impl Vm {
                         "getQuery" => uri.split('?').nth(1).map(|s| s.split('#').next().unwrap_or("").to_string()),
                         "getHost" => uri.split("://").nth(1).and_then(|r| r.split(['/', ':', '?', '#']).next()).map(|s| s.to_string()),
                         "getProtocol" => uri.split(':').next().map(|s| s.to_string()),
+                        // Uri.getPath: decoded, without query/fragment
+                        // (file:///sdcard/My%20App.apk -> "/sdcard/My App.apk").
+                        "getPath" => Some(crate::eclair::percent_decode(
+                            uri.split("://")
+                                .nth(1)
+                                .and_then(|r| r.find('/').map(|i| &r[i..]))
+                                .unwrap_or("")
+                                .split(['?', '#'])
+                                .next()
+                                .unwrap_or(""),
+                        )),
                         _ => Some(uri
                             .split("://")
                             .nth(1)
@@ -26912,6 +26944,12 @@ impl Vm {
             | ("getParcelableArrayList", _) | ("getIntegerArrayList", _)
             | ("getCharSequenceArrayList", _) | ("getSparseParcelableArray", _)
             | ("get", "(Ljava/lang/String;)Ljava/lang/Object;")
+            | ("getParcelableExtra", _) | ("getSerializableExtra", _)
+            | ("getBundleExtra", _) | ("getCharSequenceExtra", _)
+            | ("getParcelableArrayExtra", _) | ("getParcelableArrayListExtra", _)
+            | ("getStringArrayListExtra", _) | ("getIntegerArrayListExtra", _)
+            | ("getByteArrayExtra", _) | ("getIntArrayExtra", _) | ("getLongArrayExtra", _)
+            | ("getExtra", "(Ljava/lang/String;)Ljava/lang/Object;")
                 if matches!(
                     self.object_class(recv),
                     Some("Landroid/os/Bundle;") | Some("Landroid/content/Intent;")

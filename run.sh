@@ -67,6 +67,10 @@ if (( $# == 0 )) || [[ $1 == --froyo ]]; then
         file="$base/froyo-local/apps/$name.apk"
         if [[ -r $file ]]; then args+=(--install "$file"); else echo "Falta $file" >&2; fi
     done
+    # Instalador de paquetes original de Android 2.0: recibe el APK
+    # que descarga Market 2 (ACTION_VIEW application/vnd.android.package-archive).
+    installer="$base/android-2.0-local/apps/PackageInstaller.apk"
+    if [[ -r $installer ]]; then args+=(--install "$installer"); else echo "Falta $installer" >&2; fi
     if prepare_market; then
         args+=(--install "$market")
     else

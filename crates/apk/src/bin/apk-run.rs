@@ -9,6 +9,7 @@
 
 use android2_apk::layout::ApkResources;
 use android2_apk::Apk;
+use android2_apk::install::{register_apk, HostPackageInstaller};
 use android2_vm::{ApiProfile, InstalledPackage, PackageActivity, Vm, VmError};
 
 const WIDTH: usize = 320;
@@ -231,7 +232,12 @@ fn real_main() -> i32 {
             std::process::exit(1);
         }
     };
-    let Some(activity) = apk.manifest.entry_activity() else {
+    // Apps opened only by intent (PackageInstaller: VIEW of an APK)
+    // start at the activity that declares the requested action.
+    let by_intent = intent_action.as_ref().and_then(|action| {
+        apk.manifest.activities.iter().find(|a| a.intent_actions.iter().any(|x| x == action))
+    });
+    let Some(activity) = apk.manifest.entry_activity().or(by_intent) else {
         eprintln!("sin activity LAUNCHER ni HOME en el manifest");
         std::process::exit(1);
     };
@@ -283,77 +289,6 @@ fn real_main() -> i32 {
     vm.set_package_name(&package);
     // Installed-package registry for PackageManager: the running app
     // plus every --install APK (real manifests, real labels).
-    let register = |vm: &mut Vm, apk: Apk| {
-        let apk = &apk;
-        let label = apk
-            .manifest
-            .application_label
-            .clone()
-            .and_then(|label| {
-                label
-                    .strip_prefix("@0x")
-                    .and_then(|hex| u32::from_str_radix(hex, 16).ok())
-                    .and_then(|id| apk.resolve_string(id))
-                    .or(Some(label))
-            })
-            .unwrap_or_else(|| apk.manifest.package.clone());
-        vm.install_package(InstalledPackage {
-            package: apk.manifest.package.clone(),
-            label,
-            icon: apk.icon_image(),
-            launcher_activity: apk
-                .manifest
-                .launcher_activity()
-                .map(|a| apk.manifest.qualified(a)),
-            home_activity: apk
-                .manifest
-                .home_activity()
-                .map(|a| apk.manifest.qualified(a)),
-            widget_providers: apk.widget_providers(),
-            min_sdk: apk.manifest.min_sdk,
-            target_sdk: apk.manifest.target_sdk,
-        });
-        // Runtime so the Launcher can actually open this package:
-        // its DEX, Application, manifest activities and resources.
-        let activities: Vec<PackageActivity> = apk
-            .manifest
-            .activities
-            .iter()
-            .map(|a| PackageActivity {
-                descriptor: format!("L{};", apk.manifest.qualified(a).replace('.', "/")),
-                actions: a.intent_actions.clone(),
-                categories: a.intent_categories.clone(),
-                mime_types: a.intent_mime_types.clone(),
-            })
-            .collect();
-        let app_descriptor = apk
-            .manifest
-            .qualified_application()
-            .map(|q| format!("L{};", q.replace('.', "/")))
-            .unwrap_or_else(|| "Landroid/app/Application;".to_string());
-        let package = apk.manifest.package.clone();
-        let resources = ApkResources::from_apk(apk);
-        let dex = apk.dex.clone();
-        let services: Vec<PackageActivity> = apk
-            .manifest
-            .services
-            .iter()
-            .map(|a| PackageActivity {
-                descriptor: format!("L{};", apk.manifest.qualified(a).replace('.', "/")),
-                actions: a.intent_actions.clone(),
-                categories: a.intent_categories.clone(),
-                mime_types: a.intent_mime_types.clone(),
-            })
-            .collect();
-        vm.register_package_runtime_services(
-            &package,
-            Some(dex),
-            &app_descriptor,
-            activities,
-            services,
-            Some(Box::new(resources)),
-        );
-    };
     vm.install_package(self_installed);
     {
         let activities: Vec<PackageActivity> = apk
@@ -384,11 +319,26 @@ fn real_main() -> i32 {
         match Apk::open_path(std::path::Path::new(path)) {
             Ok(other) => {
                 println!("instalado: {} ({path})", other.manifest.package);
-                register(&mut vm, other);
+                register_apk(&mut vm, &other);
             }
             Err(e) => eprintln!("--install {path}: {e}"),
         }
     }
+    // Apps the user installed in earlier sessions (PackageInstaller
+    // from Market 2 or a file manager) live in <data-dir>/app.
+    let app_dir = std::path::PathBuf::from(data_dir.clone().unwrap_or_else(|| "/tmp/android2-rust-data".into())).join("app");
+    let installer = HostPackageInstaller::new(app_dir);
+    for path in installer.installed_apks() {
+        match Apk::open_path(&path) {
+            Ok(other) if other.manifest.package != package => {
+                println!("instalado por el usuario: {} ({})", other.manifest.package, path.display());
+                register_apk(&mut vm, &other);
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("app instalada {}: {e}", path.display()),
+        }
+    }
+    vm.set_package_host(Box::new(installer));
     if let Some(dir) = &media_dir { vm.set_media_dir(std::path::PathBuf::from(dir)); }
     if let Some(dir) = &data_dir { vm.set_data_dir(std::path::PathBuf::from(dir)); }
     if let Some(dir) = &storage_dir { vm.set_storage_dir(std::path::PathBuf::from(dir)); }
@@ -715,6 +665,9 @@ fn real_main() -> i32 {
             },
             None => println!("captura: sin content view, nada que dibujar"),
         }
+    }
+    if std::env::var_os("A2_METHOD_PROFILE").is_some() {
+        eprint!("{}", android2_vm::method_profile_report(40));
     }
     if bench_drawer_cycles > 0 || bench_render > 0 || bench_idle > 0 {
         vm.gc();
