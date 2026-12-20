@@ -1038,3 +1038,25 @@ limpio sin reloj. Init aarch64 musl estático 8295584 bytes
 sha256 b126f429... Zip v27 26 MB sha256 584d3e81...,
 unzip -t OK, bootpatch/Market 2/init verificados dentro.
 Sin probar en hardware: falta el toque de Raúl. Sin wipe cache.
+
+## v28 Launcher Android 2.0 Éclair (2026-12-20)
+
+Raúl: la v27 llevaba launcher de Android 2.3 y usábamos el
+de 2.0. Revisado: el APK de la v27 era Launcher2 versión
+2.2 (API 8, sha256 8d1ae3ac...), no 2.3, pero no era el
+Éclair 2.0 que usa Ubuntu por defecto. Corregido: v28 lleva
+Launcher.apk original de Android 2.0 Éclair del SDK oficial
+android-2.0_r01-linux (system.img YAFFS2, app/Launcher.apk,
+versión 2.0 API 5, sha256 265efe6c...819e, el mismo que
+documenta PORTING.md para Ubuntu). El init busca ahora
+apps/launcher.apk y lo registra como antes; favoritos sin
+SQLite siembran la página central de las 3 de Éclair.
+Verificado host ruta M11 (sin SQLite, TLS, 720x1560
+densidad 2, barra nav, 15 apps): escritorio con tirador
+Éclair y cajón abren sin excepciones. Capturas
+galaxy-m11-v28-inicio/cajon-720x1560.png. Init aarch64 musl
+estático sha256 b076eea6... Zip v28 27 MB sha256
+0081a64d..., unzip -t OK, launcher.apk/Market 2/bootpatch/
+init verificados dentro; el APK es binario y no sube por
+el conector, vive en el zip y en el corpus local. Sin
+probar en hardware: falta el toque de Raúl. Sin wipe cache.

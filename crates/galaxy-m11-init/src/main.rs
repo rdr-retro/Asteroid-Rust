@@ -4,7 +4,7 @@
 //! /proc /sys /dev, abre el framebuffer (/dev/graphics/fb0 o
 //! /dev/fb0, driver MDSS fbdev de Qualcomm) y el táctil evdev
 //! (/dev/input/event* con ABS_MT_POSITION_X/Y), arranca el
-//! Launcher Froyo 2.2 del paquete del sistema
+//! Launcher Éclair 2.0 del paquete del sistema
 //! (/android2rust/apps/*.apk) con la VM/framework/GUI Rust del
 //! port y pinta a resolución nativa del panel (720x1560 en el
 //! M11, densidad 2.0/320dpi = 360x780dp lógicos, sin bandas ni
@@ -594,7 +594,7 @@ fn ensure_block_node(name: &str) -> String {
 /// ¿Está el sistema instalado bajo este directorio?
 fn system_at(dir: &str) -> bool {
     Path::new(dir)
-        .join("android2rust/apps/launcher2.apk")
+        .join("android2rust/apps/launcher.apk")
         .exists()
 }
 
@@ -1565,7 +1565,7 @@ impl Touch {
     }
 }
 
-// ---- Arranque del sistema (Launcher Froyo + corpus) ----
+// ---- Arranque del sistema (Launcher Éclair 2.0 + corpus) ----
 
 fn register(vm: &mut Vm, apk: &Apk) {
     let label = apk
@@ -1643,18 +1643,18 @@ fn register(vm: &mut Vm, apk: &Apk) {
 
 fn boot(display_w: usize, display_h: usize) -> Result<Vm, String> {
     let apps_dir = PathBuf::from(SYSTEM_DIR).join("apps");
-    let launcher_path = apps_dir.join("launcher2.apk");
+    let launcher_path = apps_dir.join("launcher.apk");
     let launcher_bytes = std::fs::read(&launcher_path).map_err(|e| {
         format!(
             "leyendo {}: {e}. El paquete del sistema debe estar en {SYSTEM_DIR}/apps/",
             launcher_path.display()
         )
     })?;
-    let apk = Apk::open(&launcher_bytes).map_err(|e| format!("abriendo Launcher2: {e}"))?;
+    let apk = Apk::open(&launcher_bytes).map_err(|e| format!("abriendo Launcher Éclair 2.0: {e}"))?;
     let activity = apk
         .manifest
         .entry_activity()
-        .ok_or("Launcher2 sin activity de entrada")?;
+        .ok_or("Launcher Éclair sin activity de entrada")?;
     let qualified = apk.manifest.qualified(activity);
     let descriptor = format!("L{};", qualified.replace('.', "/"));
     let app_descriptor = apk
@@ -1701,7 +1701,7 @@ fn boot(display_w: usize, display_h: usize) -> Result<Vm, String> {
         target_sdk,
     });
     // Runtime del Launcher con su Application del manifiesto
-    // (com.android.launcher2.LauncherApplication), igual que
+    // (com.android.launcher.LauncherApplication), igual que
     // apk-run: dex None porque ya es el DEX 0 de la VM.
     {
         let activities: Vec<PackageActivity> = apk
@@ -1742,7 +1742,7 @@ fn boot(display_w: usize, display_h: usize) -> Result<Vm, String> {
             if path.extension().map(|e| e == "apk").unwrap_or(false)
                 && path
                     .file_name()
-                    .map(|n| n != "launcher2.apk")
+                    .map(|n| n != "launcher.apk")
                     .unwrap_or(false)
             {
                 match std::fs::read(&path)
@@ -1868,7 +1868,7 @@ fn boot(display_w: usize, display_h: usize) -> Result<Vm, String> {
     vm.call_instance(act, "onResume", "()V", &[act])
         .map_err(|e| describe(&vm, &e))?;
     let _ = vm.refresh_adapters();
-    log("Launcher Froyo 2.2 arrancado en el Galaxy M11");
+    log("Launcher Éclair 2.0 arrancado en el Galaxy M11");
     Ok(vm)
 }
 
