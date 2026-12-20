@@ -24,11 +24,69 @@ fn main() {
     std::process::exit(child.join().unwrap_or(1));
 }
 
+/// Exercise a closed vertical SlidingDrawer, including input and the actual
+/// VM raster path. With --window also exercise presentation at the active
+/// cadence. Submission timing does not measure the compositor or panel.
+fn bench_drawer(vm: &mut Vm, width: usize, height: usize, cycles: usize, window: bool) -> Result<(), String> {
+    use android2_vm::gui::ViewNode;
+    fn grip(v: &ViewNode) -> Option<(i32, i32, i32)> {
+        if v.visibility != 0 { return None; }
+        if v.simple_name() == "SlidingDrawer" {
+            let id = v.raw_attrs.iter().find(|a| a.0 == 0x0101025a)?.1;
+            let (x, y, w, h) = v.children.iter().find(|c| c.id == id)?.bounds;
+            return Some((x + w / 2, y + h / 2, y - v.bounds.1));
+        }
+        v.children.iter().find_map(grip)
+    }
+    let _ = vm.render_gui_if_needed(width, height);
+    let (x, y, travel) = vm.content_view().and_then(grip).ok_or("sin SlidingDrawer visible")?;
+    if travel < 240 { return Err("el cajón debe empezar cerrado con recorrido >= 240 px".into()); }
+    let mut host = if window { Some(open_window(width, height)?) } else { None };
+    let mut display = Vec::new();
+    let mut samples = Vec::with_capacity(cycles * 60);
+    let started = std::time::Instant::now();
+    let mut deadline = started;
+    for _ in 0..cycles {
+        for step in 1..=60 {
+            let distance = step.min(60-step) * travel / 30;
+            let start = std::time::Instant::now();
+            if !vm.drag_drawer(x, y, y-distance, step == 60).map_err(|e| format!("{e:?}"))? {
+                return Err("gesto rechazado".into());
+            }
+            let android2_vm::FrameState::Drawn(fb) = vm.render_gui_if_needed(width, height) else {
+                return Err(format!("sin dibujo en paso {step}"));
+            };
+            if let Some((win, ww, wh, _)) = host.as_mut() {
+                if !win.is_open() || win.is_key_down(minifb::Key::Escape) {
+                    return Err("prueba interrumpida".into());
+                }
+                set_window_frame(&mut display, fb, *ww, *wh);
+                win.update_with_buffer(&display, *ww, *wh).map_err(|e| e.to_string())?;
+            } else {
+                drop(std::hint::black_box(fb));
+            }
+            samples.push(start.elapsed().as_secs_f64()*1000.);
+            if window { pace_frame(&mut deadline, 60); }
+        }
+    }
+    if window {
+        let elapsed = started.elapsed().as_secs_f64();
+        println!("bench-window: {} envíos en {elapsed:.3} s ({:.2} fps enviados)", samples.len(), samples.len() as f64 / elapsed);
+    }
+    samples.sort_by(f64::total_cmp);
+    let n = samples.len();
+    let mean = samples.iter().sum::<f64>() / n as f64;
+    let misses = samples.iter().filter(|&&ms| ms > 1000. / 60.).count();
+    println!("bench-drawer: {n} frames {width}x{height} media={mean:.2} ms p50={:.2} ms p95={:.2} ms max={:.2} ms fuera_de_16.67ms={misses}",
+        samples[n/2-1], samples[n*95/100-1], samples[n-1]);
+    Ok(())
+}
+
 fn real_main() -> i32 {
     eprintln!("ASTEROID · Android 2.x Compatibility Layer");
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(path) = args.first().cloned() else {
-        eprintln!("uso: apk-run <archivo.apk> [--screenshot out.png] [--window] [--click x,y] [--back] [--home] [--type texto] [--shade] [--install apk] [--media-dir dir] [--data-dir dir]  [--scroll x,y,dy] [--swipe x,y,end_x,end_y] [--drag-hold x,y,end_x,end_y] [--menu] [--nav] [--recents]");
+        eprintln!("uso: apk-run <archivo.apk> [--screenshot out.png] [--window] [--click x,y] [--back] [--home] [--type texto] [--shade] [--install apk] [--media-dir dir] [--data-dir dir]  [--scroll x,y,dy] [--swipe x,y,end_x,end_y] [--drag-hold x,y,end_x,end_y] [--menu] [--nav] [--recents] [--bench-drawer ciclos]");
         std::process::exit(2);
     };
     let mut screenshot: Option<String> = None;
@@ -44,6 +102,7 @@ fn real_main() -> i32 {
     let mut storage_dir: Option<String> = None;
     let mut width: usize = WIDTH;
     let mut height: usize = HEIGHT;
+    let mut bench_drawer_cycles = 0usize;
     let mut bench_render: usize = 0;
     let mut bench_idle: usize = 0;
     let mut density: f32 = 1.0;
@@ -75,6 +134,14 @@ fn real_main() -> i32 {
                             width = w; height = h;
                         }
                     }
+                }
+                i += 2;
+            }
+            "--bench-drawer" => {
+                bench_drawer_cycles = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(0);
+                if !(1..=100).contains(&bench_drawer_cycles) {
+                    eprintln!("--bench-drawer requiere de 1 a 100 recorridos");
+                    return 2;
                 }
                 i += 2;
             }
@@ -602,6 +669,12 @@ fn real_main() -> i32 {
             dump(root, 0);
         }
     }
+    if bench_drawer_cycles > 0 {
+        if let Err(e) = bench_drawer(&mut vm, width, height, bench_drawer_cycles, window) {
+            eprintln!("bench-drawer: {e}");
+            return 1;
+        }
+    }
     if bench_render > 0 {
         let t = std::time::Instant::now();
         let mut drawn = 0usize;
@@ -643,7 +716,7 @@ fn real_main() -> i32 {
             None => println!("captura: sin content view, nada que dibujar"),
         }
     }
-    if window {
+    if window && bench_drawer_cycles == 0 {
         if let Err(e) = run_window(&mut vm, width, height) {
             eprintln!("ventana: {e}");
             exit_code = 1;
@@ -702,8 +775,59 @@ fn drag_cancels_row_click_even_when_returning_to_origin() {
     assert!(press.dragged);
 }
 
-fn run_window(vm: &mut Vm, width: usize, height: usize) -> Result<(), String> {
-    use minifb::{Key, MouseButton, MouseMode, Scale, Window, WindowOptions};
+// Keep only the pixels minifb needs between updates. The common 2:1 case
+// samples the same source pixels as the original ratio calculation.
+fn set_window_frame(
+    display: &mut Vec<u32>,
+    frame: android2_vm::gui::Framebuffer,
+    win_w: usize,
+    win_h: usize,
+) {
+    let (width, height) = (frame.width, frame.height);
+    if (width, height) == (win_w, win_h) {
+        *display = frame.pixels;
+        return;
+    }
+    display.resize(win_w * win_h, 0);
+    let step = width / win_w;
+    for (y, row) in display.chunks_exact_mut(win_w).enumerate() {
+        let start = (y * height / win_h) * width;
+        let src = &frame.pixels[start..start + width];
+        if step * win_w == width {
+            for (dst, pixel) in row.iter_mut().zip(src.iter().step_by(step)) {
+                *dst = *pixel;
+            }
+        } else {
+            for (x, dst) in row.iter_mut().enumerate() {
+                *dst = src[x * width / win_w];
+            }
+        }
+    }
+}
+
+#[test]
+fn window_pixels_match_original_sampling_at_native_even_and_odd_sizes() {
+    let mut display = Vec::new();
+    for (w, h, ww, wh) in [(7, 5, 7, 5), (8, 12, 4, 6), (11, 13, 3, 4), (1, 7, 1, 3)] {
+        let mut frame = android2_vm::gui::Framebuffer::new(w, h, 0);
+        for (i, p) in frame.pixels.iter_mut().enumerate() {
+            *p = i as u32;
+        }
+        set_window_frame(&mut display, frame, ww, wh);
+        assert_eq!(display.len(), ww * wh);
+        for y in 0..wh {
+            for x in 0..ww {
+                assert_eq!(display[y * ww + x] as usize, (y * h / wh) * w + x * w / ww);
+            }
+        }
+    }
+}
+
+fn open_window(width: usize, height: usize) -> Result<(minifb::Window, usize, usize, usize), String> {
+    use minifb::{Scale, Window, WindowOptions};
+    if width == 0 || height == 0 {
+        return Err("la ventana requiere dimensiones positivas".into());
+    }
     // Some backends (XWayland/minifb) fail with very large buffers.
     // Render at requested size for layout/density, but display a
     // downscaled buffer when needed.
@@ -721,27 +845,40 @@ fn run_window(vm: &mut Vm, width: usize, height: usize) -> Result<(), String> {
         },
     )
     .map_err(|e| format!("no se pudo abrir ventana: {e}"))?;
-    win.set_target_fps(30);
+    // Pace *after* processing input. minifb's limiter sleeps after polling
+    // events but before returning them to us, delaying the first drag.
+    win.set_target_fps(0);
+    Ok((win, win_w, win_h, scale_div))
+}
+
+fn pace_frame(deadline: &mut std::time::Instant, hz: u64) {
+    *deadline += std::time::Duration::from_nanos(1_000_000_000 / hz);
+    let now = std::time::Instant::now();
+    if *deadline > now {
+        std::thread::sleep(*deadline - now);
+    } else {
+        *deadline = now;
+    }
+}
+
+fn run_window(vm: &mut Vm, width: usize, height: usize) -> Result<(), String> {
+    use minifb::{Key, MouseButton, MouseMode};
+    use std::time::{Duration, Instant};
+    let (mut win, win_w, win_h, scale_div) = open_window(width, height)?;
     let mut was_down = false;
     let mut press = None;
-    let mut fb = vm.render_gui(width, height).ok_or("sin content view que mostrar")?;
-    let mut display = vec![0u32; win_w * win_h];
+    let fb = vm.render_gui(width, height).ok_or("sin content view que mostrar")?;
+    let mut display = Vec::new();
+    set_window_frame(&mut display, fb, win_w, win_h);
+    let mut deadline = Instant::now();
+    let mut last_activity = deadline;
     while win.is_open() && !win.is_key_down(Key::Escape) {
-        if scale_div == 1 {
-            win.update_with_buffer(&fb.pixels, width, height)
-                .map_err(|e| format!("update_with_buffer: {e}"))?;
-        } else {
-            for y in 0..win_h {
-                let sy = (y * height / win_h).min(height - 1);
-                for x in 0..win_w {
-                    let sx = (x * width / win_w).min(width - 1);
-                    display[y * win_w + x] = fb.pixels[sy * width + sx];
-                }
-            }
-            win.update_with_buffer(&display, win_w, win_h)
-                .map_err(|e| format!("update_with_buffer: {e}"))?;
-        }
+        // minifb 0.26 requires a single update API per window. Present the
+        // cached buffer even when idle to pump mouse and keyboard events.
+        win.update_with_buffer(&display, win_w, win_h)
+            .map_err(|e| format!("update_with_buffer: {e}"))?;
         let down = win.get_mouse_down(MouseButton::Left);
+        if down || was_down { last_activity = Instant::now(); }
         let pos = win.get_mouse_pos(if press.is_some() { MouseMode::Clamp } else { MouseMode::Discard }).map(|(x, y)| ((x as i32) * scale_div as i32, (y as i32) * scale_div as i32));
         if down && !was_down {
             press = pos.map(Press::new);
@@ -779,6 +916,7 @@ fn run_window(vm: &mut Vm, width: usize, height: usize) -> Result<(), String> {
         was_down = down;
         // Host keyboard -> focused EditText.
         for key in win.get_keys_pressed(minifb::KeyRepeat::Yes) {
+            last_activity = Instant::now();
             let ch = key_char(key, win.is_key_down(Key::LeftShift) || win.is_key_down(Key::RightShift));
             if let Some(s) = ch {
                 match vm.type_text(&s) {
@@ -791,10 +929,18 @@ fn run_window(vm: &mut Vm, width: usize, height: usize) -> Result<(), String> {
         }
         // Continue pumping events even when the previous pixels are reusable.
         match vm.render_gui_if_needed(width, height) {
-            android2_vm::FrameState::Drawn(next) => fb = next,
+            android2_vm::FrameState::Drawn(next) => {
+                set_window_frame(&mut display, next, win_w, win_h);
+                last_activity = Instant::now();
+            }
             android2_vm::FrameState::Unchanged => {}
             android2_vm::FrameState::NoContent => return Err("sin content view que mostrar".into()),
         }
+        // At rest preserve the previous 30 Hz input cadence. Use a rolling
+        // deadline to avoid adding render time or sleep jitter to every tick.
+        let now = Instant::now();
+        let hz = if now.duration_since(last_activity) < Duration::from_millis(250) { 60 } else { 30 };
+        pace_frame(&mut deadline, hz);
     }
     Ok(())
 }

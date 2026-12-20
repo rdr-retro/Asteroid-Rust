@@ -490,6 +490,8 @@ struct DrawerDrag {
 
 pub struct Vm {
     drawer_drag: Option<DrawerDrag>,
+    /// Custom canvas of the moving drawer content, scoped to one drag.
+    drawer_canvas: Option<(u32, gui::GuiImage)>,
     dex: Arc<DexFile>,
     /// Every DEX loaded into this VM (index 0 = first app). Classes
     /// from later packages resolve references against their own DEX.
@@ -672,6 +674,9 @@ pub struct Vm {
     #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
     gl_surfaces: HashMap<u32, gpu::Surface>,
     bitmaps: HashMap<u32, gui::GuiImage>,
+    /// Reusable Java handles only. Pixel storage and Canvas state are
+    /// detached after every custom draw, including failed callbacks.
+    draw_handles: Option<(u32, u32)>,
     /// Canvas handle -> target Bitmap handle.
     canvas_targets: HashMap<u32, u32>,
     /// Canvas handle -> matrix/clip/save stack (gui::Canvas2D).
@@ -807,6 +812,7 @@ impl Vm {
             last_frame_fingerprint: None,
             last_frame_size: (0, 0, 0),
             drawer_drag: None,
+            drawer_canvas: None,
             force_render: true,
             last_frame: None,
             last_foreground: String::new(),
@@ -827,6 +833,7 @@ impl Vm {
             #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
             gl_surfaces: HashMap::new(),
             bitmaps: HashMap::new(),
+            draw_handles: None,
             canvas_targets: HashMap::new(),
             canvas_states: HashMap::new(),
             paths: HashMap::new(),
@@ -1134,6 +1141,9 @@ impl Vm {
         }
         roots.extend(self.content_values.keys().copied());
         roots.extend(self.bitmaps.keys().copied());
+        if let Some((canvas, bitmap)) = self.draw_handles {
+            roots.extend([canvas, bitmap]);
+        }
         roots.extend(self.canvas_targets.keys().copied());
         roots.extend(self.canvas_targets.values().copied());
         roots.extend(self.canvas_states.keys().copied());
@@ -1855,6 +1865,7 @@ impl Vm {
     /// Mark the next render_gui_if_needed as needed regardless of
     /// the fingerprint (host input, external state change).
     pub fn invalidate_render(&mut self) {
+        self.drawer_canvas = None;
         self.force_render = true;
     }
 
@@ -2086,11 +2097,16 @@ impl Vm {
                     // sized bitmap would cost more than it saves;
                     // icons are small enough to hash fully.
                     let step = (img.pixels.len() / 4096).max(1);
-                    let mut i = 0;
-                    while i < img.pixels.len() {
-                        mix(h, img.pixels[i] as u64);
-                        i += step;
+                    let mut lanes = [0u64; 4];
+                    let mut chunks = img.pixels.chunks_exact(4 * step);
+                    for block in &mut chunks {
+                        mix(&mut lanes[0], block[0] as u64);
+                        mix(&mut lanes[1], block[step] as u64);
+                        mix(&mut lanes[2], block[2 * step] as u64);
+                        mix(&mut lanes[3], block[3 * step] as u64);
                     }
+                    for lane in lanes { mix(h, lane); }
+                    for &p in chunks.remainder().iter().step_by(step) { mix(h, p as u64); }
                     if let Some(last) = img.pixels.last() { mix(h, *last as u64); }
                 }
             }
@@ -2263,13 +2279,20 @@ impl Vm {
         self.sync_view_visibility();
         let t=std::time::Instant::now(); let fingerprint = self.frame_fingerprint(); self.profile("render fingerprint",t);
         let size_key = (width, height, self.density.to_bits());
+        if self.drawer_canvas.is_some() && (self.drawer_drag.is_none() || executed
+            || self.services.layout_requested || self.tree_has_dirty_rect()
+            || self.has_active_animation_or_gl() || self.last_frame_size != size_key
+            || self.last_frame_fingerprint != Some(fingerprint))
+        {
+            self.drawer_canvas = None;
+        }
         if !force
             && !self.force_render
             && !executed
             && !self.services.layout_requested
             && !self.tree_has_dirty_rect()
             && !self.has_active_animation_or_gl()
-            && !self.has_system_animation()
+            && self.transition.is_none() && self.overlay_since.is_none()
             && self.last_frame_size == size_key
             && self.last_frame_fingerprint == Some(fingerprint)
         {
@@ -2326,6 +2349,7 @@ impl Vm {
         let custom_draw = self.dispatch_custom_on_draw(&mut fb);
         self.profile("render custom_on_draw",t);
         if custom_draw && self.frame_fingerprint() != fingerprint {
+            self.drawer_canvas = None;
             if let Some(root) = self.content_view.as_mut() {
                 fb = render_tree(root);
             }
@@ -2422,7 +2446,16 @@ impl Vm {
                 self.overlay_since = None;
             }
         }
-        self.last_frame = Some(fb.clone());
+        if let Some(previous) = &mut self.last_frame {
+            previous.width = width;
+            previous.height = height;
+            previous.pixels.clone_from(&fb.pixels);
+        } else {
+            self.last_frame = Some(fb.clone());
+        }
+        if self.drawer_canvas.is_some() && self.tree_has_dirty_rect() {
+            self.drawer_canvas = None;
+        }
         // The frame honoured every invalidate(): dirty rects clear.
         fn clear_dirty(node: &mut gui::ViewNode) {
             node.dirty_rect = None;
@@ -2586,7 +2619,6 @@ impl Vm {
     /// like dragging up / wheel down). Clamped to content height.
     pub fn scroll_at(&mut self, x: i32, y: i32, dy: i32) -> Option<String> {
         gui::set_density(self.density);
-        self.force_render = true;
         fn max_scroll(node: &gui::ViewNode) -> i32 {
             if node.simple_name() == "HorizontalScrollView" {
                 (node.content_width - node.bounds.2).max(0)
@@ -2635,8 +2667,10 @@ impl Vm {
         };
         let max = max_scroll(node);
         let old = node.scroll_offset;
-        node.scroll_offset = (node.scroll_offset + dy).clamp(0, max);
+        node.scroll_offset = old.saturating_add(dy).clamp(0, max);
+        if node.scroll_offset == old { return None; }
         let what = format!("{} scroll {} -> {} (max {})", node.simple_name(), old, node.scroll_offset, max);
+        self.force_render = true;
         self.log_framework(what.clone());
         Some(what)
     }

@@ -103,9 +103,31 @@ El controlador recibe únicamente datos validados para glDrawArrays. Se conserva
 
 Compilación optimizada completada. La suite vm+apk registró 190 aprobadas, 0 fallos y 145 omitidas. De las omitidas se ejecutó por separado la de GL10 con éxito. El Launcher de Éclair abrió el cajón por entrada automatizada sin cargar libGL.so.1 ni libEGL.so.1 según LD_DEBUG=libs.
 
+## Iteración 8 · Memoria y fluidez del Launcher
+
+En Ubuntu x86_64 con Core i5-1135G7, Launcher oficial de Éclair y nueve APK locales, cada dibujo personalizado retenía el mapa de bits asociado al Canvas. Ahora se liberan los píxeles y el estado incluso tras una excepción. Se limita la caché de imágenes, texto y sombras. El fondo del cajón se reutiliza durante el gesto y se descarta al soltar o invalidar. Se recorta el repintado de las vistas vecinas. En las capturas a 720×1560 las sombras se ven más ligeras al eliminar las pasadas repetidas.
+
+Comparación sin ventana con dos recorridos de 60 fotogramas a 720×1560, 5.000 comprobaciones en reposo y una captura final. El ejecutable de referencia usó la misma prueba enlazada con las bibliotecas de `713f0cb`. El pico RSS y el tiempo de CPU incluyen el arranque y la captura.
+
+| Medida | Antes | Después |
+|---|---:|---:|
+| Tiempo medio de dibujo con el gesto | 108,94 ms | 4,48 ms |
+| Percentil 95 | 114,84 ms | 5,52 ms |
+| Fotogramas por encima de 16,67 ms | 120/120 | 0/120 |
+| Pico RSS del proceso | 751.340 KiB | 142.516 KiB |
+| CPU de usuario y sistema | 17,60 s | 3,15 s |
+| Coste medio de comprobar reposo | 0,326 ms | 0,140 ms |
+| Redibujos en reposo | 0/5.000 | 0/5.000 |
+
+En 100 recorridos sin ventana, 6.000 fotogramas tardaron 4,65 ms de media, 6,07 ms en el percentil 95 y 12,59 ms de máximo. Las muestras de RSS de /proc tras el arranque se mantuvieron en 125.232 KiB. Es una prueba de unos 30 segundos.
+
+En XWayland con el mismo backend que run.sh se enviaron 600 fotogramas en 10,000 s en cada resolución. El tiempo de trabajo en el percentil 95 fue de 7,13 ms a 720×1280 y 7,50 ms a 720×1560. Ningún envío superó 16,67 ms de trabajo. minifb muestra a mitad de tamaño. El gesto es automático y se mide hasta la entrega a la ventana. Faltan latencia táctil, refresco físico, energía y medición prolongada en el M11.
+
+Compilación optimizada en Ubuntu y de las bibliotecas vm y apk con TLS para aarch64-unknown-linux-musl usando Clang 21. Sin ROM ni prueba en hardware. Pasaron 198 pruebas de vm y apk, 0 fallos, 145 omitidas. La prueba GL10 con EGL pasó por separado en Intel Iris Xe. En `scripts/asteroid-check.sh` AlarmClock guardó el segundo diseño y Camera completó el inicio. En la base y tras el cambio Calculator mostró 45 al probar 2 + 3 con datos previos y Browser falló en onCreate por com.google.android.collect.Maps. Queda aislar el estado de Calculator.
+
 ## Prioridades abiertas
 
 1. Reproducir el coste de Market 2 por método y revisar la semántica de interrupción, espera y reanudación. El intérprete aún puede bloquear la interfaz.
 2. Implementar el proveedor de AlarmClock, resolver el arranque de Browser y comprobar guardado, restauración y finalización de actividades con dos aplicaciones.
 3. Diseñar registro persistente y atómico de paquetes, providers, permisos efectivos y separación de datos antes de certificar instalación o desinstalación.
-4. Validar recursos por configuración, salida PCM, JNI por ABI y pruebas físicas. No hay medición de mejora de FPS ni de consumo sostenido de memoria.
+4. Validar recursos por configuración, salida PCM, JNI por ABI y pruebas físicas. Medir tiempos de presentación, RAM y consumo energético en el M11.

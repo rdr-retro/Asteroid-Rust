@@ -1520,3 +1520,85 @@ fn gallery_drag_uses_child_centers_and_stays_within_bounds() {
     assert_eq!(gallery.gallery_target(160, 60, -500), Some((42, 2)));
     assert_eq!(gallery.gallery_target(160, 10, -72), None);
 }
+
+#[test]
+fn translated_bitmap_matches_general_raster_with_alpha_and_bounds() {
+    let mut tile = GuiImage::new(4, 3, 0xffab_cdef);
+    tile.pixels[4..8].copy_from_slice(&[0x0011_2233, 0x7fbb_aaaa, 0x01ff_ffff, 0xfe11_1122]);
+    let direct = Canvas2D::new();
+    // An explicit full-surface clip forces the general raster path.
+    let mut reference = Canvas2D::new();
+    reference.clip_rect(0.0, 0.0, 5.0, 4.0, RegionOp::Intersect);
+    for (x, y) in [(0., 0.), (-2., -1.), (3., 2.), (-7., 0.), (0., 4.)] {
+        for paint in [PaintData::default(), paint(0xffff_ffff), paint(0x55ff_ffff)] {
+            let mut actual = GuiImage::new(5, 4, 0x7733_5599);
+            let mut expected = actual.clone();
+            direct.draw_bitmap(&mut actual, &tile, x, y, &paint);
+            reference.draw_bitmap(&mut expected, &tile, x, y, &paint);
+            assert_eq!(actual.pixels, expected.pixels, "offset {x}, {y}");
+        }
+    }
+}
+
+#[test]
+fn nine_patch_clipping_preserves_original_stretch_coordinates() {
+    use android2_vm::gui::Framebuffer;
+    let mut patch = GuiImage::new(5, 5, 0);
+    patch.nine_patch = true;
+    patch.pixels[2] = 0xff00_0000;
+    patch.pixels[10] = 0xff00_0000;
+    for y in 1..4 {
+        for x in 1..4 {
+            patch.pixels[y * 5 + x] = 0xff00_0000 | (5 * y + x) as u32;
+        }
+    }
+    let mut full = Framebuffer::new(8, 7, 0);
+    patch.blit(&mut full, (0, 0, 8, 7), 0, 0, 8, 7);
+    let mut cropped = Framebuffer::new(7, 6, 0);
+    patch.blit(&mut cropped, (1, 2, 5, 4), -2, -1, 8, 7);
+    for y in 0..6 {
+        for x in 0..7 {
+            let expected = if (1..6).contains(&x) && y >= 2 {
+                full.pixels[(y + 1) * 8 + x + 2]
+            } else {
+                0
+            };
+            assert_eq!(cropped.pixels[y * 7 + x], expected);
+        }
+    }
+}
+
+#[test]
+fn scaled_icon_cache_tracks_mutated_pixels_at_same_address() {
+    use android2_vm::gui::{draw_subtree, Framebuffer};
+    let mut image = node("Landroid/widget/ImageView;");
+    image.bounds = (0, 0, 48, 48);
+    image.src_image = Some(GuiImage::new(32, 32, 0xff00_ff00));
+    let mut frame = Framebuffer::new(48, 48, 0);
+    for color in [0xff00_ff00, 0xff00_00ff, 0xff00_ff00] {
+        image.src_image.as_mut().unwrap().pixels.fill(color);
+        draw_subtree(&mut frame, &image);
+        assert!(frame.pixels.iter().all(|&p| p == color));
+    }
+}
+
+#[test]
+fn cached_text_shadows_follow_position_radius_and_alpha() {
+    use android2_vm::gui::{draw_subtree, Framebuffer, TextShadow};
+    let mut label = node("Landroid/widget/TextView;");
+    label.text = "ASTEROID".into();
+    label.text_size_sp = 18.0;
+    label.text_color = Some(0xffff_ffff);
+    let mut paint_label = |x, radius, color| {
+        label.bounds = (x, 0, 160, 50);
+        label.text_shadow = Some(TextShadow { radius, dx: 1.0, dy: 2.0, color });
+        let mut frame = Framebuffer::new(180, 50, 0xff77_7777);
+        draw_subtree(&mut frame, &label);
+        frame.pixels.chunks_exact(180).flat_map(|row| row[x as usize..x as usize+160].iter().copied()).collect::<Vec<_>>()
+    };
+    let initial = paint_label(0, 3.0, 0xff00_0000);
+    assert_eq!(initial, paint_label(20, 3.0, 0xff00_0000));
+    assert_ne!(initial, paint_label(20, 3.0, 0x6600_0000));
+    assert_ne!(initial, paint_label(20, 1.0, 0xff00_0000));
+    assert_eq!(initial, paint_label(0, 3.0, 0xff00_0000));
+}

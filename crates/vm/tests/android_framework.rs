@@ -574,6 +574,8 @@ fn render_if_needed_skips_idle_and_redraws_on_change() {
     assert!(matches!(vm.render_gui_if_needed(720, 1560), FrameState::Drawn(_)), "primer frame");
     assert!(matches!(vm.render_gui_if_needed(720, 1560), FrameState::Unchanged), "quieto: sin render");
     assert!(matches!(vm.render_gui_if_needed(720, 1560), FrameState::Unchanged), "sigue quieto");
+    assert!(vm.scroll_at(320, 500, 35).is_none());
+    assert!(matches!(vm.render_gui_if_needed(720, 1560), FrameState::Unchanged), "sin desplazamiento no se redibuja");
 
     let adios = vm.alloc_string("adiós");
     vm.call_instance(tv, "setText", "(Ljava/lang/CharSequence;)V", &[tv, adios]).unwrap();

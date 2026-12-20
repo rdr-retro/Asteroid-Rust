@@ -171,19 +171,25 @@ impl GuiImage {
     /// Paint.FILTER_BITMAP_FLAG; nine-patch borders are honoured
     /// segment by segment.
     pub fn blit(&self, fb: &mut Framebuffer, clip: (i32,i32,i32,i32), x: i32, y: i32, w: i32, h: i32) {
+        if self.width == 0 || self.height == 0 || w <= 0 || h <= 0 { return; }
+        // Skip invisible nine-patches before building either stretch map.
+        let vx0 = x.max(clip.0).max(0);
+        let vy0 = y.max(clip.1).max(0);
+        let vx1 = x.saturating_add(w).min(clip.0.saturating_add(clip.2)).min(fb.width as i32);
+        let vy1 = y.saturating_add(h).min(clip.1.saturating_add(clip.3)).min(fb.height as i32);
+        if vx0 >= vx1 || vy0 >= vy1 { return; }
         if !self.nine_patch {
-            if self.width == 0 || self.height == 0 || w <= 0 || h <= 0 { return; }
-            // Only iterate the visible part: a cover-scaled
-            // wallpaper is wider than the screen, and sampling
-            // the off-screen columns every frame was pure waste.
-            let vx0 = x.max(clip.0).max(0);
-            let vy0 = y.max(clip.1).max(0);
-            let vx1 = (x + w).min(clip.0 + clip.2).min(fb.width as i32);
-            let vy1 = (y + h).min(clip.1 + clip.3).min(fb.height as i32);
-            if vx0 >= vx1 || vy0 >= vy1 { return; }
             if w as usize == self.width && h as usize == self.height {
                 for fy in vy0..vy1 {
                     let sy = (fy - y) as usize;
+                    let len = (vx1 - vx0) as usize;
+                    let src = sy * self.width + (vx0 - x) as usize;
+                    let row = &self.pixels[src..src + len];
+                    if row.iter().all(|p| p >> 24 == 255) {
+                        let dst = fy as usize * fb.width + vx0 as usize;
+                        fb.pixels[dst..dst + len].copy_from_slice(row);
+                        continue;
+                    }
                     for fx in vx0..vx1 {
                         let p = self.pixels[sy * self.width + (fx - x) as usize];
                         if p >> 24 == 0xff {
@@ -206,7 +212,6 @@ impl GuiImage {
             }
             return;
         }
-        if self.width == 0 || self.height == 0 || w <= 0 || h <= 0 { return; }
         let axis_map = |dst_len: i32, src_len: usize, marks: &[bool]| -> Vec<usize> {
             let mut out = Vec::with_capacity(dst_len.max(0) as usize);
             if marks.is_empty() {
@@ -242,14 +247,11 @@ impl GuiImage {
         let (src_w, src_h, off) = if x_marks.is_empty() { (self.width, self.height, 0usize) } else { (self.width-2, self.height-2, 1usize) };
         let x_map = axis_map(w, src_w, &x_marks);
         let y_map = axis_map(h, src_h, &y_marks);
-        for py in 0..h {
-            let sy = off + y_map[py as usize].min(src_h-1);
-            for px in 0..w {
-                let sx = off + x_map[px as usize].min(src_w-1);
-                let (fx, fy) = (x+px, y+py);
-                if fx >= clip.0 && fy >= clip.1 && fx < clip.0+clip.2 && fy < clip.1+clip.3 {
-                    fb.blend_pixel(fx, fy, self.pixel(sx, sy));
-                }
+        for fy in vy0..vy1 {
+            let sy = off + y_map[(fy - y) as usize].min(src_h-1);
+            for fx in vx0..vx1 {
+                let sx = off + x_map[(fx - x) as usize].min(src_w-1);
+                fb.blend_pixel(fx, fy, self.pixel(sx, sy));
             }
         }
     }
@@ -1268,27 +1270,46 @@ pub fn wrap_text(text: &str, max_width: i32, text_size_sp: f32, bold: bool) -> V
     lines
 }
 
-/// Glyph coverage mask for a line of text: (x, y, coverage 0..1)
-/// per covered pixel, antialiased by ab_glyph outline rasterising.
-fn text_coverage(x: i32, y: i32, text: &str, text_size_sp: f32, bold: bool) -> Vec<(i32, i32, f32)> {
-    // Glyph rasterising is the render hot path (every label, every
-    // frame): cache the coverage mask relative to (0,0) per
-    // text/size/weight and just offset it on reuse.
+/// Glyphs are relative to the label origin. Keep the same mask when
+/// scrolling. Bound both the number of strings and the total coverage size.
+struct LabelMask {
+    pixels: Vec<(i32, i32, f32)>,
+    shadow: std::cell::RefCell<Option<ShadowMask>>,
+}
+
+struct ShadowMask {
+    radius: u32,
+    alpha: u8,
+    left: i32,
+    top: i32,
+    width: usize,
+    pixels: Vec<u8>,
+}
+
+fn text_coverage(text: &str, size: f32, bold: bool) -> std::rc::Rc<LabelMask> {
+    type Labels = std::collections::HashMap<(String, u32, bool), std::rc::Rc<LabelMask>>;
     thread_local! {
-        static COVERAGE_CACHE: std::cell::RefCell<std::collections::HashMap<(String, u32, bool), std::rc::Rc<Vec<(i32, i32, f32)>>>> =
-            std::cell::RefCell::new(std::collections::HashMap::new());
+        static CACHE: std::cell::RefCell<(Labels, usize)> = Default::default();
     }
-    let key = (text.to_string(), text_size_sp.to_bits(), bold);
-    if let Some(hit) = COVERAGE_CACHE.with(|c| c.borrow().get(&key).cloned()) {
-        return hit.iter().map(|(px, py, cov)| (px + x, py + y, *cov)).collect();
-    }
-    let rel = text_coverage_uncached(0, 0, text, text_size_sp, bold);
-    COVERAGE_CACHE.with(|c| {
-        let mut cache = c.borrow_mut();
-        if cache.len() > 4096 { cache.clear(); }
-        cache.insert(key, std::rc::Rc::new(rel.clone()));
-    });
-    rel.iter().map(|(px, py, cov)| (px + x, py + y, *cov)).collect()
+    CACHE.with(|cache| {
+        let key = (text.to_owned(), size.to_bits(), bold);
+        if let Some(hit) = cache.borrow().0.get(&key) { return hit.clone(); }
+        let mask = std::rc::Rc::new(LabelMask {
+            pixels: text_coverage_uncached(0, 0, text, size, bold),
+            shadow: Default::default(),
+        });
+        let bytes = mask.pixels.capacity() * std::mem::size_of::<(i32,i32,f32)>() + text.len();
+        if bytes <= 256 * 1024 {
+            let mut cache = cache.borrow_mut();
+            if cache.0.len() >= 128 || cache.1 + bytes > 3 * 1024 * 1024 {
+                cache.0.clear();
+                cache.1 = 0;
+            }
+            cache.0.insert(key, mask.clone());
+            cache.1 += bytes;
+        }
+        mask
+    })
 }
 
 fn text_coverage_uncached(x: i32, y: i32, text: &str, text_size_sp: f32, bold: bool) -> Vec<(i32, i32, f32)> {
@@ -1336,7 +1357,8 @@ fn draw_text(
     color: u32,
 ) {
     let base_alpha = (color >> 24) & 0xff;
-    for (px, py, coverage) in text_coverage(x, y, text, text_size_sp, bold) {
+    for &(gx, gy, coverage) in &text_coverage(text, text_size_sp, bold).pixels {
+        let (px, py) = (x + gx, y + gy);
         if in_clip(clip, px, py) {
             let a = (coverage * base_alpha as f32).round() as u32;
             if a > 0 {
@@ -1402,34 +1424,41 @@ fn draw_text_shadowed(
     color: u32,
     shadow: TextShadow,
 ) {
-    let coverage = text_coverage(x, y, text, text_size_sp, bold);
-    if !coverage.is_empty() && shadow.color >> 24 != 0 {
-        let pad = (shadow.radius.ceil() as i32 + 3).max(3);
-        let min_x = coverage.iter().map(|c| c.0).min().unwrap() - pad;
-        let min_y = coverage.iter().map(|c| c.1).min().unwrap() - pad;
-        let max_x = coverage.iter().map(|c| c.0).max().unwrap() + pad;
-        let max_y = coverage.iter().map(|c| c.1).max().unwrap() + pad;
-        let (w, h) = ((max_x - min_x + 1) as usize, (max_y - min_y + 1) as usize);
-        let mut grid = vec![0f32; w * h];
-        for (px, py, cov) in &coverage {
-            let idx = (py - min_y) as usize * w + (px - min_x) as usize;
-            grid[idx] = (grid[idx] + cov).min(1.0);
+    let label = text_coverage(text, text_size_sp, bold);
+    let coverage = &label.pixels;
+    let alpha = (shadow.color >> 24) as u8;
+    if !coverage.is_empty() && alpha != 0 {
+        let radius = shadow.radius.to_bits();
+        let mut cached = label.shadow.borrow_mut();
+        if !cached.as_ref().is_some_and(|s| s.radius == radius && s.alpha == alpha) {
+            let pad = (shadow.radius.ceil() as i32 + 3).max(3);
+            let left = coverage.iter().map(|c| c.0).min().unwrap() - pad;
+            let top = coverage.iter().map(|c| c.1).min().unwrap() - pad;
+            let right = coverage.iter().map(|c| c.0).max().unwrap() + pad;
+            let bottom = coverage.iter().map(|c| c.1).max().unwrap() + pad;
+            let (width, height) = ((right - left + 1) as usize, (bottom - top + 1) as usize);
+            let mut grid = vec![0f32; width * height];
+            for &(px, py, cov) in coverage {
+                let idx = (py - top) as usize * width + (px - left) as usize;
+                grid[idx] = (grid[idx] + cov).min(1.0);
+            }
+            gaussian_blur_alpha(&mut grid, width, height, shadow.radius);
+            let pixels = grid.into_iter().map(|a| (a * alpha as f32).round() as u8).collect();
+            *cached = Some(ShadowMask { radius, alpha, left, top, width, pixels });
         }
-        gaussian_blur_alpha(&mut grid, w, h, shadow.radius);
-        let base_alpha = ((shadow.color >> 24) & 0xff) as f32;
-        let (ox, oy) = (shadow.dx.round() as i32, shadow.dy.round() as i32);
-        for gy in 0..h {
-            for gx in 0..w {
-                let a = (grid[gy * w + gx] * base_alpha).round() as u32;
-                if a == 0 {
-                    continue;
-                }
-                let (px, py) = (min_x + gx as i32 + ox, min_y + gy as i32 + oy);
-                if in_clip(clip, px, py) {
-                    fb.blend_pixel(px, py, (a.min(255) << 24) | (shadow.color & 0x00ff_ffff));
+        let mask = cached.as_ref().unwrap();
+        let ox = x + mask.left + shadow.dx.round() as i32;
+        let oy = y + mask.top + shadow.dy.round() as i32;
+        for (gy, row) in mask.pixels.chunks_exact(mask.width).enumerate() {
+            for (gx, &a) in row.iter().enumerate() {
+                let (px, py) = (ox + gx as i32, oy + gy as i32);
+                if a != 0 && in_clip(clip, px, py) {
+                    fb.blend_pixel(px, py, ((a as u32) << 24) | (shadow.color & 0x00ff_ffff));
                 }
             }
         }
+        // At most 16 KiB per cached shadow.
+        if mask.pixels.len() > 16384 { *cached = None; }
     }
     draw_text(fb, clip, x, y, text, text_size_sp, bold, color);
 }
@@ -2976,6 +3005,35 @@ impl Canvas2D {
         if src.width == 0 || src.height == 0 || img.width == 0 || img.height == 0 {
             return;
         }
+        // Integer translations cover whole pixels, including with AA. The
+        // launcher tiles its drawer texture this way on every draw.
+        if self.clip.parts.is_empty()
+            && total == Matrix2D::translate(total.e, total.f)
+            && total.e.fract() == 0.0 && total.f.fract() == 0.0
+            && !paint.filter_bitmap && paint.color_filter.is_none()
+            && paint.color >> 24 == 255 && paint.mode() == PorterDuffMode::SrcOver
+        {
+            // Float to usize saturates at zero for the clipped side.
+            let (dx, dy) = (total.e as usize, total.f as usize);
+            let (sx, sy) = ((-total.e) as usize, (-total.f) as usize);
+            let w = img.width.saturating_sub(dx).min(src.width.saturating_sub(sx));
+            let h = img.height.saturating_sub(dy).min(src.height.saturating_sub(sy));
+            if w == 0 || h == 0 { return; }
+            for row in 0..h {
+                let i = (sy + row) * src.width + sx;
+                let j = (dy + row) * img.width + dx;
+                let from = &src.pixels[i..i + w];
+                let to = &mut img.pixels[j..j + w];
+                if from.iter().all(|p| p >> 24 == 255) {
+                    to.copy_from_slice(from);
+                } else {
+                    for (&p, dst) in from.iter().zip(to) {
+                        *dst = porter_duff_composite(p, *dst, PorterDuffMode::SrcOver);
+                    }
+                }
+            }
+            return;
+        }
         let Some(inv) = total.invert() else { return };
         let (bl, bt, br, bb) = total.map_rect_bounds(0.0, 0.0, src.width as f32, src.height as f32);
         let (mut x0, mut y0, mut x1, mut y1) = (
@@ -4264,6 +4322,36 @@ fn draw_image(fb: &mut Framebuffer, clip: (i32, i32, i32, i32), img: &GuiImage, 
         let dh = ((img.height as f32 * scale) as i32).max(1);
         (dw, dh, x + (w - dw) / 2, y + (h - dh) / 2)
     };
+    // Cache small scaled assets (including wide drawer handles). Compare
+    // pixels, not addresses or resource IDs, which are reused across APKs.
+    const MAX_PIXELS: usize = 2 * 1024 * 1024 / 4;
+    let cost = img.pixels.len().saturating_add((dw as usize).saturating_mul(dh as usize));
+    if !img.nine_patch && cost <= MAX_PIXELS / 2
+        && (img.width != dw as usize || img.height != dh as usize)
+    {
+        thread_local! {
+            static SCALED: std::cell::RefCell<std::collections::VecDeque<(GuiImage, GuiImage)>> =
+                const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+        }
+        SCALED.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            if let Some((_, scaled)) = cache.iter().find(|(source, scaled)| {
+                scaled.width == dw as usize && scaled.height == dh as usize && source == img
+            }) {
+                scaled.blit(fb, clip, dx, dy, dw, dh);
+            } else {
+                let mut used: usize = cache.iter().map(|(a,b)| a.pixels.len() + b.pixels.len()).sum();
+                while used + cost > MAX_PIXELS || cache.len() >= 32 {
+                    let Some((a,b)) = cache.pop_front() else { break; };
+                    used -= a.pixels.len() + b.pixels.len();
+                }
+                let scaled = img.resized(dw as usize, dh as usize);
+                scaled.blit(fb, clip, dx, dy, dw, dh);
+                cache.push_back((img.clone(), scaled));
+            }
+        });
+        return;
+    }
     img.blit(fb, clip, dx, dy, dw, dh);
 }
 
@@ -4320,6 +4408,12 @@ pub fn draw_subtree(fb: &mut Framebuffer, node: &ViewNode) {
 /// title bars and at unscrolled positions (Market 2 catalogue
 /// rows over the bar when scrolled on the M11).
 pub fn draw_subtree_at_path(fb: &mut Framebuffer, root: &ViewNode, path: &[usize]) {
+    redraw_subtree(fb, root, path, (0, 0, fb.width as i32, fb.height as i32));
+}
+
+// A custom view cannot overwrite a sibling outside its own canvas.
+// Use the damage rectangle when restoring the original Z order.
+pub(crate) fn redraw_subtree(fb: &mut Framebuffer, root: &ViewNode, path: &[usize], damage: (i32,i32,i32,i32)) {
     fn walk(
         fb: &mut Framebuffer,
         node: &ViewNode,
@@ -4355,8 +4449,7 @@ pub fn draw_subtree_at_path(fb: &mut Framebuffer, root: &ViewNode, path: &[usize
     // App content starts below status+title bars; root bounds
     // already carry that top inset, and ancestor clipping above
     // keeps redraws inside it.
-    let clip = (0, 0, fb.width as i32, fb.height as i32);
-    walk(fb, root, path, clip, (0, 0));
+    walk(fb, root, path, damage, (0, 0));
 }
 
 fn draw_node_off(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i32), off: (i32, i32)) {
@@ -4422,6 +4515,9 @@ fn draw_node_inner(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, 
         }
         return;
     }
+    if clip.2 <= 0 || clip.3 <= 0 || x >= clip.0.saturating_add(clip.2)
+        || y >= clip.1.saturating_add(clip.3) || x.saturating_add(w) <= clip.0
+        || y.saturating_add(h) <= clip.1 { return; }
     let name = node.simple_name();
     let (resolved_bg, resolved_bg_img) = node.resolved_background();
     let has_state_bg = !node.background_states.is_empty();
@@ -5129,7 +5225,7 @@ fn draw_status_bar(fb: &mut Framebuffer, width: i32, notifications: &[Notificati
     let icons_left = ix;
     for name in &names {
         if let Some(icon) = status_icon(name) {
-            icon.blit(fb, (0, 0, width, bar_h), ix, 0, icon_px, icon_px);
+            draw_image(fb, (0, 0, width, bar_h), &icon, ix, 0, icon_px, icon_px, true);
         }
         ix += icon_px;
     }
@@ -5337,7 +5433,19 @@ pub fn render_system_full(
     nav_bar: bool,
     recents: Option<&[RecentItem]>,
 ) -> Framebuffer {
-    let mut fb = Framebuffer::new(width, height, COLOR_WINDOW_BG);
+    // HOME starts from the owned copy of the cached Froyo wallpaper
+    // (framework-res Android 2.2, see assets/wallpaper/NOTICE).
+    // Filling another framebuffer and copying the pixels again would
+    // touch the entire screen twice before drawing the first view.
+    let wallpaper = if title.is_empty() && status_bar {
+        wallpaper_frame(width, height)
+    } else {
+        None
+    };
+    let mut fb = match wallpaper {
+        Some(wp) => Framebuffer { width, height, pixels: wp.pixels },
+        None => Framebuffer::new(width, height, COLOR_WINDOW_BG),
+    };
     let status_h = if status_bar { status_bar_h() } else { 0 };
     let nav_h = if nav_bar { nav_bar_h() } else { 0 };
     let title_h = if title.is_empty() { 0 } else { dp(25.0) };
@@ -5355,19 +5463,6 @@ pub fn render_system_full(
             true,
             COLOR_TEXT,
         );
-    }
-    // HOME apps (no title) show the system wallpaper behind the
-    // workspace (windowShowWallpaper), like Froyo: original
-    // default_wallpaper from framework-res Android 2.2, centre
-    // crop of the 640x480 image. See assets/wallpaper/NOTICE.
-    if title.is_empty() && status_bar {
-        // Cached cover-crop at exactly frame size: decoding the
-        // 640x480 PNG and bilinear-sampling a 2080x1560 cover
-        // rect on every frame was the single biggest render cost
-        // on the M11. Now one memcpy of the cached frame.
-        if let Some(wp) = wallpaper_frame(width, height) {
-            fb.pixels.copy_from_slice(&wp.pixels);
-        }
     }
     layout(root, 0, top, width as i32, height as i32 - top - nav_h);
     draw_node(&mut fb, root, (0, top, width as i32, height as i32 - top - nav_h));

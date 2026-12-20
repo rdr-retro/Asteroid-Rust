@@ -33,7 +33,7 @@ IMPLEMENTADO indica un caso acotado ejercitado. PARCIAL indica cobertura incompl
 | Identidad cooperativa | IMPLEMENTADO | `thread_start_and_join` observa isAlive y currentThread dentro del trabajador, restaura al padre y comprueba la terminación. Los padres suspendidos son raíces de GC. |
 | Debug.threadCpuTimeNanos | PARCIAL | `android.rs` consulta /proc/thread-self/schedstat en Linux. Devuelve -1 y registra la carencia sin contador utilizable. Mide el hilo anfitrión compartido, sin contabilidad por hilo Java. |
 | ViewSwitcher y EditText | PARCIAL | Pruebas `view_switcher_returns_active_child_and_alternates_next_view` y `edit_text_null_background_exposes_parent_color`. Se verifica la selección del hijo activo, su ancho y el fondo transparente al retirar el drawable. Animaciones sin validar. |
-| Calculator de Éclair y Froyo | PARCIAL | En Ubuntu a 720×1560, el APK de cada versión muestra 5 tras pulsar 2 + 3 =. Verificación del campo visible y de la captura. Sin certificar la aplicación entera. |
+| Calculator de Éclair y Froyo | PARCIAL | En Ubuntu a 720×1560, el APK de cada versión muestra 5 tras pulsar 2 + 3 =. Verificación del campo visible y de la captura. Con datos previos de Éclair se reprodujo 45 en la iteración 8. Falta aislar la persistencia. Sin certificar la aplicación entera. |
 | Launcher de Éclair | PARCIAL | SlidingDrawer vertical sigue al cursor en Ubuntu. El tirador y la cuadrícula se desplazan juntos. Sin inercia ni prueba táctil en M11. |
 | AlarmClock de Éclair | PARCIAL | Dibuja el reloj con recursos del APK. Sin proveedor de alarmas. ClockPicker permite elegir la segunda esfera y la conserva al reiniciar. Gallery cambia la vista previa al soltar el arrastre horizontal en Ubuntu. |
 | Browser de Éclair | DEFECTUOSO | Bloqueo reproducible en onCreate por Lcom/google/android/collect/Maps;. |
@@ -48,7 +48,7 @@ IMPLEMENTADO indica un caso acotado ejercitado. PARCIAL indica cobertura incompl
 | Archivos, preferencias, SQLite y sdcard | PARCIAL | `storage_root`, --data-dir, --storage-dir, prueba de Bundle y preferencias. No se ha certificado aislamiento por UID, permisos ni borrado entre apps. |
 | Sonido y cámara | PARCIAL | `media_player_wav_duration_and_position` mide estado y duración. SoundPool y AudioTrack no acreditan PCM audible. Cámara y sensores sin validar. |
 | GL10 en Ubuntu x86_64 | PARCIAL | EGL y OpenGL de escritorio con glDrawArrays, GL_FLOAT, matrices, color uniforme y profundidad. Prueba propia en Intel Iris Xe. Lectura de píxeles para composición en CPU. Sin texturas, glDrawElements ni aceleración en M11. |
-| Fluidez, CPU y memoria | NO VERIFICADO | --bench-idle mide vueltas sin cambio. No mide FPS, latencia de entrada ni memoria sostenida. AsyncTask de Market ha llegado al límite de instrucciones. |
+| Fluidez, CPU y memoria | PARCIAL | Launcher de Éclair en XWayland, 600 envíos en 10 s a 720×1560 y 720×1280. Sin ventana, 6.000 fotogramas de arrastre con RSS estable tras el arranque. Faltan el panel, consumo eléctrico, otras apps y M11. AsyncTask de Market ha llegado al límite de instrucciones. |
 
 ## Validación reproducible
 

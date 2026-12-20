@@ -1258,3 +1258,23 @@ cargo test -p android2-vm --lib gl10_depth_and_transform -- --ignored --nocaptur
 ASTEROID_GL_CAPTURE admite una ruta PNG opcional para esta prueba.
 Faltan texturas, índices, color por vértice, OpenGL ES 2 y validar
 aplicaciones 3D reales. Sin mediciones comparativas de rendimiento.
+
+## ASTEROID · Medir el cajón de Éclair en Ubuntu
+
+Con los nueve APK locales de run.sh y Launcher.apk de Android 2.0, desde la raíz del proyecto
+
+```sh
+CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
+CARGO_PROFILE_RELEASE_PANIC=unwind cargo build --release -p android2-apk --bin apk-run
+scripts/bench-launcher.sh
+CYCLES=100 scripts/bench-launcher.sh
+CYCLES=10 scripts/bench-launcher.sh --window
+SIZE=720x1280 CYCLES=10 scripts/bench-launcher.sh --window
+```
+
+Cada ciclo mueve el tirador desde cerrado y vuelve al origen en 60 pasos.
+Sin ventana se mide el coste de entrada y dibujo sin esperas. Con ventana
+se cuenta también la entrega a minifb y se regula a 60 Hz. Los tiempos
+por fotograma excluyen la espera. La tasa de envíos incluye la espera.
+La prueba del panel físico y del M11 sigue pendiente. Los resultados y
+límites están en [la iteración 8](docs/ASTEROID_PROGRESS.md).

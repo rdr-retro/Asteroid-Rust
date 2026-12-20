@@ -7524,34 +7524,19 @@ impl Vm {
     /// reachable when the call happened (Launcher hides AllApps
     /// during setup), so the object field is the source of truth.
     pub(crate) fn sync_view_visibility(&mut self) {
-        fn collect(node: &gui::ViewNode, out: &mut Vec<(u32, String)>) {
-            if node.handle != 0 {
-                out.push((node.handle, node.class.clone()));
-            }
-            for c in &node.children {
-                collect(c, out);
-            }
-        }
-        let mut views = Vec::new();
-        if let Some(root) = self.content_view.as_ref() {
-            collect(root, &mut views);
-        }
-        for (handle, class) in views {
-            let vis = self.obj_field(handle, &class, "view:visibility", "I");
-            if vis != 0 {
-                if let Some(node) = self.find_view_node_mut(handle) {
-                    node.visibility = vis as i32 - 1;
+        fn sync(node: &mut gui::ViewNode, heap: &[Object]) {
+            if let Some(obj) = node.handle.checked_sub(1).and_then(|i| heap.get(i as usize)) {
+                if let Some((_, &vis)) = obj.fields.iter().find(|((class, name, ty), _)| {
+                    name == "view:visibility" && ty == "I" && class == &node.class
+                }) {
+                    if vis != 0 { node.visibility = vis as i32 - 1; }
                 }
             }
+            for child in &mut node.children { sync(child, heap); }
         }
+        if let Some(root) = self.content_view.as_mut() { sync(root, &self.heap); }
     }
 
-    /// Dispatch onDraw(Canvas) to custom views that override it
-    /// in their DEX (CalculatorDisplay advances its scroll there,
-    /// ES root view paints, ...). Canvas is backed by a real
-    /// bitmap the size of the view, composited over the frame.
-    /// Returns true when a view changed visibility/text, so the
-    /// caller re-renders the tree once.
     /// View.computeScroll() for custom views that override it
     /// (DrawerLayout drives its ViewDragHelper settle here).
     /// Android calls it every frame; without it the ES drawer
@@ -7593,6 +7578,39 @@ impl Vm {
         }
     }
 
+    fn draw_custom_canvas(&mut self, handle: u32, class: &str, draw_method: &str,
+                          w: usize, h: usize) -> Option<gui::GuiImage> {
+        // The Canvas belongs to this callback only. Release all backing
+        // stores before handling exceptions: the GC treats these maps as roots.
+        let (canvas, bitmap) = if let Some(pair) = self.draw_handles.take() {
+            pair
+        } else {
+            let Ok(canvas) = self.alloc_object("Landroid/graphics/Canvas;") else { return None; };
+            let Ok(bitmap) = self.alloc_object("Landroid/graphics/Bitmap;") else { return None; };
+            (canvas, bitmap)
+        };
+        self.set_obj_field(bitmap, "Landroid/graphics/Bitmap;", "mWidth", "I", w as u32);
+        self.set_obj_field(bitmap, "Landroid/graphics/Bitmap;", "mHeight", "I", h as u32);
+        self.bitmaps.insert(bitmap, gui::GuiImage::new(w, h, 0));
+        self.canvas_targets.insert(canvas, bitmap);
+        let result = self.call_instance(handle, draw_method, "(Landroid/graphics/Canvas;)V", &[handle, canvas]);
+        self.canvas_targets.remove(&canvas);
+        self.canvas_states.remove(&canvas);
+        let image = self.bitmaps.remove(&bitmap);
+        self.heap[canvas as usize - 1].fields.clear();
+        self.heap[bitmap as usize - 1].fields.clear();
+        self.draw_handles = Some((canvas, bitmap));
+        if let Err(e) = result {
+            let detail = match e {
+                crate::VmError::UncaughtException(h) => self.describe_exception(h),
+                other => other.to_string(),
+            };
+            self.log_framework(format!("{draw_method} de {class} bloqueado: {detail}"));
+            return None;
+        }
+        image
+    }
+
     pub(crate) fn dispatch_custom_on_draw(&mut self, fb: &mut gui::Framebuffer) -> bool {
         fn collect(
             node: &gui::ViewNode,
@@ -7626,6 +7644,9 @@ impl Vm {
         if let Some(root) = self.content_view.as_ref() {
             collect(root, &mut Vec::new(), (0, 0), (fb.width as i32, fb.height as i32), &mut views);
         }
+        let drawer_content = self.drawer_drag.map_or(0, |d| {
+            self.obj_field(d.owner, "Landroid/widget/SlidingDrawer;", "mContent", "Landroid/view/View;")
+        });
         let mut changed = false;
         for (handle, class, bounds, path) in views {
             // Custom views may override onDraw or draw itself
@@ -7644,40 +7665,19 @@ impl Vm {
             }
             let w = bounds.2.max(1) as usize;
             let h = bounds.3.max(1) as usize;
-            let Ok(bitmap) = self.make_bitmap(gui::GuiImage::new(w, h, 0)) else {
-                continue;
-            };
-            let Ok(canvas) = self.alloc_object("Landroid/graphics/Canvas;") else {
-                continue;
-            };
-            self.canvas_targets.insert(canvas, bitmap);
-            let before: Vec<(u32, i32, String)> = {
-                fn snap(node: &gui::ViewNode, out: &mut Vec<(u32, i32, String)>) {
-                    out.push((node.handle, node.visibility, node.text.clone()));
-                    for c in &node.children {
-                        snap(c, out);
-                    }
-                }
-                let mut v = Vec::new();
-                if let Some(root) = self.content_view.as_ref() {
-                    snap(root, &mut v);
-                }
-                v
-            };
-            if let Err(e) = self.call_instance(
-                handle,
-                draw_method,
-                "(Landroid/graphics/Canvas;)V",
-                &[handle, canvas],
-            ) {
-                let detail = match e {
-                    crate::VmError::UncaughtException(h) => self.describe_exception(h),
-                    other => other.to_string(),
-                };
-                self.log_framework(format!("{draw_method} de {class} bloqueado: {detail}"));
-                continue;
-            }
-            if let Some(img) = self.bitmaps.get(&bitmap).cloned() {
+            // Android draws the content into a cache while the handle moves.
+            // Reuse only this view's own canvas; children still draw normally.
+            let moving_content = handle == drawer_content && w.saturating_mul(h) <= 1_200_000;
+            let cached = if moving_content {
+                self.drawer_canvas.take().filter(|(owner, image)| {
+                    *owner == handle && image.width == w && image.height == h
+                }).map(|(_, image)| image)
+            } else { None };
+            let image = cached.or_else(|| {
+                changed = true;
+                self.draw_custom_canvas(handle, &class, draw_method, w, h)
+            });
+            if let Some(img) = image {
                 img.blit(
                     fb,
                     (bounds.0, bounds.1, bounds.2, bounds.3),
@@ -7686,6 +7686,7 @@ impl Vm {
                     w as i32,
                     h as i32,
                 );
+                if moving_content { self.drawer_canvas = Some((handle, img)); }
                 // Android draw order: a view's onDraw, then its
                 // children, then following siblings. The tree was
                 // rendered before this composite, so redraw what
@@ -7710,27 +7711,11 @@ impl Vm {
                             for i in (path[depth] + 1)..parent.children.len() {
                                 let mut sibling_path = path[..depth].to_vec();
                                 sibling_path.push(i);
-                                gui::draw_subtree_at_path(fb, root, &sibling_path);
+                                gui::redraw_subtree(fb, root, &sibling_path, bounds);
                             }
                         }
                     }
                 }
-            }
-            let after: Vec<(u32, i32, String)> = {
-                fn snap(node: &gui::ViewNode, out: &mut Vec<(u32, i32, String)>) {
-                    out.push((node.handle, node.visibility, node.text.clone()));
-                    for c in &node.children {
-                        snap(c, out);
-                    }
-                }
-                let mut v = Vec::new();
-                if let Some(root) = self.content_view.as_ref() {
-                    snap(root, &mut v);
-                }
-                v
-            };
-            if before != after {
-                changed = true;
             }
         }
         changed
@@ -10110,6 +10095,7 @@ impl Vm {
         if !tracking && !changed { return Ok(()); }
         if tracking {
             self.drawer_drag = None;
+            self.drawer_canvas = None;
             if let Some(node) = self.find_view_node_mut(recv) { node.drawer_y = None; }
         }
         let content = self.obj_field(recv, drawer, "mContent", "Landroid/view/View;");
@@ -15484,16 +15470,20 @@ impl Vm {
         (1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, started, ended)
     }
 
-    /// True while a view animation is running or a GLSurfaceView
-    /// is visible: those change every frame by definition, so
-    /// render_gui_if_needed must not skip. Ended animations
-    /// (fillAfter transform is static, in the fingerprint) and
-    /// plain SurfaceViews (posted frame in the fingerprint) do
-    /// not force renders.
+    /// Advance visible animations and resumed GL renderers. In dirty
+    /// mode GL only needs its first frame and explicit requests.
     pub(crate) fn has_active_animation_or_gl(&self) -> bool {
         fn walk(vm: &Vm, node: &gui::ViewNode) -> bool {
-            if node.visibility == 0 && node.simple_name().contains("GLSurfaceView") {
-                return true;
+            if node.visibility != 0 { return false; }
+            if node.handle != 0 {
+                let gl = "Landroid/opengl/GLSurfaceView;";
+                let field = |key| vm.obj_field(node.handle, gl, key, "I");
+                if vm.object(node.handle).is_some_and(|o| o.fields.keys().any(|k| k.1 == "gl:renderer"))
+                    && vm.obj_field(node.handle, gl, "gl:renderer", "Landroid/opengl/GLSurfaceView$Renderer;") != 0
+                    && field("gl:paused") == 0
+                    && (field("gl:created") == 0 || field("gl:requestRender") != 0
+                        || field("gl:renderModeSet") == 0 || field("gl:renderMode") != 0)
+                { return true; }
             }
             if node.handle != 0 {
                 let anim = vm.obj_field(
@@ -16822,6 +16812,7 @@ impl Vm {
     /// frame in continuous mode or after requestRender.
     pub(crate) fn dispatch_gl_frames(&mut self, _width: usize, _height: usize) {
         fn collect(node: &gui::ViewNode, out: &mut Vec<(u32, (i32, i32, i32, i32))>) {
+            if node.visibility != 0 { return; }
             if node.handle != 0 {
                 out.push((node.handle, node.bounds));
             }
@@ -16834,6 +16825,7 @@ impl Vm {
             collect(root, &mut views);
         }
         for (handle, bounds) in views {
+            if !self.object(handle).is_some_and(|o| o.fields.keys().any(|k| k.1 == "gl:renderer")) { continue; }
             let renderer = self.obj_field(
                 handle, "Landroid/opengl/GLSurfaceView;", "gl:renderer",
                 "Landroid/opengl/GLSurfaceView$Renderer;",
@@ -16967,7 +16959,7 @@ impl Vm {
                 }
                 #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
                 self.read_gl(gl, bitmap);
-            }
+            } else { continue; }
             if let Some(img) = self.bitmaps.get(&bitmap).cloned() {
                 if let Some(node) = self.find_view_node_mut(handle) {
                     node.surface_image = Some(img);
@@ -29454,4 +29446,93 @@ fn gl10_depth_and_transform() {
         "far triangle visible at right"
     );
     assert_eq!(pixel(10, 10) & 255, 51);
+}
+
+#[test]
+fn draw_callback_releases_temporaries_even_on_exception() {
+    // Synthetic View with a real DEX return-void or throw-null instruction.
+    for insns in [vec![0x000e], vec![0x0012, 0x0027]] {
+        let mut vm = Vm::empty();
+        let desc = "Ltest/CustomDrawing;";
+        let method = MethodInfo {
+            name: "onDraw".into(),
+            signature: "(Landroid/graphics/Canvas;)V".into(),
+            access_flags: 1,
+            kind: MethodKind::Code {
+                dex: 0,
+                code: CodeItem {
+                    registers_size: 3, ins_size: 2, outs_size: 0, tries_size: 0,
+                    debug_info_off: 0, insns: insns.clone(), tries: vec![], handlers: vec![],
+                    line_table: vec![], debug_file: None,
+                },
+            },
+        };
+        vm.classes.insert(desc.into(), cls(desc, Some("Landroid/view/View;"), vec![], vec![method]));
+        let mut node = gui::ViewNode::new(desc);
+        node.handle = vm.alloc_object(desc).unwrap();
+        node.bounds = (0, 0, 80, 120);
+        vm.content_view = Some(node);
+        let mut fb = gui::Framebuffer::new(80, 120, 0xff00_0000);
+        let counts = |v: &Vm| (v.bitmaps.len(), v.canvas_targets.len(), v.canvas_states.len());
+        let initial = counts(&vm);
+        for _ in 0..10 {
+            vm.dispatch_custom_on_draw(&mut fb);
+            assert_eq!(counts(&vm), initial);
+        }
+        assert_eq!(vm.framework_log().iter().any(|s| s.contains("onDraw de Ltest/CustomDrawing; bloqueado")), insns.len() == 2);
+    }
+}
+
+#[test]
+fn gl_render_mode_respects_pause_and_dirty_requests() {
+    let mut vm = Vm::empty();
+    let class = "Landroid/opengl/GLSurfaceView;";
+    let mut node = gui::ViewNode::new(class);
+    let view = vm.alloc_object(class).unwrap();
+    node.handle = view;
+    vm.content_view = Some(node);
+    assert!(!vm.has_active_animation_or_gl());
+    let renderer = vm.alloc_object("Landroid/opengl/GLSurfaceView$Renderer;").unwrap();
+    vm.call_instance(view, "setRenderer", "(Landroid/opengl/GLSurfaceView$Renderer;)V", &[view, renderer]).unwrap();
+    vm.call_instance(view, "setRenderMode", "(I)V", &[view, 0]).unwrap();
+    assert!(vm.has_active_animation_or_gl());
+    vm.set_obj_field(view, class, "gl:created", "I", 1);
+    assert!(!vm.has_active_animation_or_gl());
+    vm.call_instance(view, "requestRender", "()V", &[view]).unwrap();
+    assert!(vm.has_active_animation_or_gl());
+    vm.call_instance(view, "onPause", "()V", &[view]).unwrap();
+    assert!(!vm.has_active_animation_or_gl());
+    vm.call_instance(view, "onResume", "()V", &[view]).unwrap();
+    assert!(vm.has_active_animation_or_gl());
+}
+
+#[test]
+fn drawer_canvas_is_scoped_to_gesture_and_invalidations() {
+    let mut vm = Vm::empty();
+    let class = "Landroid/widget/SlidingDrawer;";
+    let owner = vm.alloc_object(class).unwrap();
+    let content = vm.alloc_object("Landroid/view/View;").unwrap();
+    vm.set_obj_field(owner, class, "mContent", "Landroid/view/View;", content);
+    let mut root = gui::ViewNode::new(class);
+    root.handle = owner;
+    let mut child = gui::ViewNode::new("Landroid/view/View;");
+    child.handle = content;
+    root.children.push(child);
+    vm.content_view = Some(root);
+    vm.drawer_drag = Some(crate::DrawerDrag { owner, grab: 4, top: 0, bottom: 60 });
+    vm.render_gui(64, 80).unwrap();
+    let cached = || Some((content, gui::GuiImage::new(64, 60, 0xff00_ff00)));
+    vm.drawer_canvas = cached();
+    vm.drag_drawer(20, 64, 40, false).unwrap();
+    vm.render_gui(64, 80).unwrap();
+    assert!(vm.drawer_canvas.is_some());
+    vm.content_view.as_mut().unwrap().children[0].dirty_rect = Some((0, 0, 1, 1));
+    vm.render_gui(64, 80).unwrap();
+    assert!(vm.drawer_canvas.is_none());
+    vm.drawer_canvas = cached();
+    vm.invalidate_render();
+    assert!(vm.drawer_canvas.is_none());
+    vm.drawer_canvas = cached();
+    vm.drag_drawer(20, 64, 64, true).unwrap();
+    assert!(vm.drawer_canvas.is_none());
 }
