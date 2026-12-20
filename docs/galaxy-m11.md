@@ -1157,3 +1157,19 @@ Medido después (host, misma ruta): Market árbol
 180 -> 1,8 ms/frame, arranque de la app 5,4 -> 1,3 s; ES
 reposo 47 -> 1,9 ms/vuelta (49/50 sin cambio). Secuencia
 cajón -> ES -> Home limpia. Sin probar en hardware todavía.
+
+## v32: commits de Claude (2026-12-20)
+
+Descargados de GitHub `apk-open` 094cd19 (4 commits sobre v31:
+apk-audit y clases Éclair, GC con reutilización, instalador de
+paquetes Android 2.0 y rasterizado por barrido, hilos Java
+reales Thread/AsyncTask) y aplicados conservando binarios
+locales. Host ruta M11 (sin SQLite, TLS, 720x1560 densidad 2):
+inicio y secuencia cajón -> ES -> Home sin excepciones,
+captura galaxy-m11-v32-inicio-720x1560.png. Init aarch64 musl
+estático 8449368 bytes sha256 00064a9a..., compilado con clang
+--target=aarch64-linux-musl para ring. Zip v32 27 MB sha256
+35c9c8b5..., unzip -t OK, init dentro con el mismo sha256,
+launcher.apk/Market 2/bootpatch verificados, manifest
+0.1.0-v32. Sin probar en hardware: falta el dedo de Raúl.
+Sin wipe cache.
