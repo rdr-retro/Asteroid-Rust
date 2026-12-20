@@ -197,6 +197,8 @@ fn step_limit() -> u64 {
 }
 
 mod bigint;
+mod bigdec;
+mod java_math;
 mod x509;
 mod object;
 pub use object::*;
@@ -971,6 +973,7 @@ impl Vm {
         }
         vm.register_bootstraps();
         vm.register_android_framework();
+        vm.register_java_math();
         vm.register_eclair_compat();
         vm.register_installer();
         vm.load_classes();
@@ -4778,6 +4781,8 @@ impl Vm {
             MethodKind::Native(NativeFn::HashSetRemoveAll) => {
                 self.native_hashset_remove_all(args, pc)
             }
+            MethodKind::Native(NativeFn::HashSetContainsAll) => self.native_hashset_contains_retain_all(args, pc, false),
+            MethodKind::Native(NativeFn::HashSetRetainAll) => self.native_hashset_contains_retain_all(args, pc, true),
             MethodKind::Native(NativeFn::HashSetEquals) => self.native_hashset_equals(args, pc),
             MethodKind::Native(NativeFn::HashSetHashCode) => {
                 self.native_hashset_hash_code(args, pc)

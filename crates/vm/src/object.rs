@@ -1121,6 +1121,8 @@ pub enum NativeFn {
     HashSetRemove,
     HashSetIterator,
     HashSetRemoveAll,
+    HashSetContainsAll,
+    HashSetRetainAll,
     HashSetEquals,
     HashSetHashCode,
     CharInit,

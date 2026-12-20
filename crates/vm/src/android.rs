@@ -17891,6 +17891,9 @@ impl Vm {
         if std::env::var_os("A2_TRACE").is_some() {
             eprintln!("trace: {}.{}{}", self.object_class(recv).unwrap_or("?"), name, sig);
         }
+        if let Some(r) = self.java_math_dispatch(declaring, name, sig, args) {
+            return r;
+        }
         // View properties (API 11+): translation/scale/rotation/
         // pivot kept in fields; animate() gives a ViewPropertyAnimator
         // that reaches its end values (no frame-by-frame animation).
@@ -27019,11 +27022,35 @@ impl Vm {
                 Ok(Outcome::ReturnObject(h))
             }
             ("parse", "(Ljava/lang/String;)Ljava/lang/Number;") => {
-                let input = args.get(1).and_then(|h| self.string_value(*h)).unwrap_or("").replace(',', "");
-                let value: f64 = input.trim().parse().unwrap_or(0.0);
-                let h = self.alloc_object("Ljava/lang/Double;")?;
-                self.set_obj_field(h, "Ljava/lang/Double;", "value", "D", value.to_bits() as u32);
-                self.set_obj_field(h, "Ljava/lang/Double;", "valueHi", "I", (value.to_bits() >> 32) as u32);
+                // DecimalFormat.parse: longest numeric prefix; Long when
+                // integral, Double otherwise; ParseException if none.
+                let raw = args.get(1).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                let input = raw.trim().replace(',', "");
+                let mut end = 0;
+                for (i, ch) in input.char_indices() {
+                    let ok = ch.is_ascii_digit() || ch == '.' || ((ch == '-' || ch == '+') && i == 0)
+                        || ((ch == 'e' || ch == 'E') && i > 0);
+                    if !ok { break; }
+                    if input[..i + ch.len_utf8()].parse::<f64>().is_ok() { end = i + ch.len_utf8(); }
+                }
+                let Some(value) = input[..end].parse::<f64>().ok() else {
+                    return Err(VmError::Throw("Ljava/text/ParseException;".into(), format!("Unparseable number: \"{raw}\"")));
+                };
+                let h = if value.fract() == 0.0 && value.abs() < 9.0e18 && !input[..end].contains(['.', 'e', 'E']) {
+                    self.push_object(Object {
+                        class: "Ljava/lang/Long;".into(),
+                        fields: std::collections::HashMap::new(),
+                        kind: ObjectKind::BoxedLong(value as i64),
+                        marked: false,
+                    })
+                } else {
+                    self.push_object(Object {
+                        class: "Ljava/lang/Double;".into(),
+                        fields: std::collections::HashMap::new(),
+                        kind: ObjectKind::BoxedDouble(value.to_bits()),
+                        marked: false,
+                    })
+                };
                 Ok(Outcome::ReturnObject(h))
             }
             ("setMaximumFractionDigits", "(I)V") | ("setMinimumFractionDigits", "(I)V")

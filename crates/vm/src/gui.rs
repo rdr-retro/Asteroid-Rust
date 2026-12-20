@@ -3691,8 +3691,12 @@ pub(crate) fn measure(node: &ViewNode, avail_w: i32, avail_h: i32) -> (i32, i32)
         "AnalogClock" => (dp(72.0), dp(72.0)),
         "EditText" | "AutoCompleteTextView" => {
             let text = if node.text.is_empty() { &node.hint } else { &node.text };
-            let tw = measure_text(text, sp(node.text_size_sp), node.bold);
-            (tw + pad_w + dp(12.0), (line_height(sp(node.text_size_sp)) + pad_h).max(dp(44.0)))
+            let mut tw = measure_text(text, sp(node.text_size_sp), node.bold) + dp(12.0);
+            // TextView.setMinEms/setEms: ems * line height.
+            if let Some(ems) = rule_value(node, "ems").or_else(|| rule_value(node, "minEms")) {
+                tw = tw.max(ems * line_height(sp(node.text_size_sp)));
+            }
+            (tw + pad_w, (line_height(sp(node.text_size_sp)) + pad_h).max(dp(44.0)))
         }
         "ImageView" | "ImageButton" => match &node.src_image {
             Some(img) => (
@@ -3703,6 +3707,10 @@ pub(crate) fn measure(node: &ViewNode, avail_w: i32, avail_h: i32) -> (i32, i32)
         },
         "ProgressBar" => (dp(48.0), dp(48.0)),
         "TabWidget" if !node.tabs.is_empty() => (avail_w, dp(48.0)),
+        "GridLayout" => {
+            let (_, tw, th) = grid_layout_cells(node, inner_w, (avail_h - pad_h).max(0));
+            (tw + pad_w, th + pad_h)
+        }
         "ListView" | "ExpandableListView" | "GridView" => (avail_w, avail_h),
         _ if is_container(node) => {
             if (name == "LinearLayout" && !node.orientation_vertical) || name == "TabWidget" {
@@ -3786,6 +3794,123 @@ pub(crate) fn measure(node: &ViewNode, avail_w: i32, avail_h: i32) -> (i32, i32)
 }
 
 /// Size a child will get inside a parent with `avail` space.
+fn rule_value(node: &ViewNode, key: &str) -> Option<i32> {
+    node.relative_rules.iter().find(|(k, _)| k == key).map(|(_, v)| *v)
+}
+
+/// android.widget.GridLayout (API 14): cells placed by
+/// layout_row/layout_column (or auto-placed in orientation order),
+/// with column/row spans. Columns/rows take their widest/tallest
+/// cell; leftover width goes to the last flexible column (one whose
+/// cells all declare a horizontal gravity), like GridLayout.
+/// Returns (child index, x, y, w, h) relative to the content box,
+/// plus total content width/height.
+fn grid_layout_cells(node: &ViewNode, iw: i32, ih: i32) -> (Vec<(usize, i32, i32, i32, i32)>, i32, i32) {
+    let vertical = node.orientation_vertical;
+    let declared_cols = rule_value(node, "columnCount").filter(|c| *c > 0);
+    let declared_rows = rule_value(node, "rowCount").filter(|c| *c > 0);
+    let max_col = node.children.iter()
+        .filter_map(|c| rule_value(c, "layout_column").map(|v| v + rule_value(c, "layout_columnSpan").unwrap_or(1)))
+        .max().unwrap_or(0);
+    let cols = declared_cols.unwrap_or(0).max(max_col).max(1) as usize;
+    let rows_limit = declared_rows.unwrap_or(i32::MAX).max(1) as usize;
+    // Placement (row, col, rowspan, colspan).
+    let mut placed: Vec<(usize, usize, usize, usize, usize)> = Vec::new();
+    let mut occupied: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
+    let (mut cur_r, mut cur_c) = (0usize, 0usize);
+    for (i, child) in node.children.iter().enumerate() {
+        if child.visibility == 8 { continue; }
+        let cspan = rule_value(child, "layout_columnSpan").unwrap_or(1).max(1) as usize;
+        let rspan = rule_value(child, "layout_rowSpan").unwrap_or(1).max(1) as usize;
+        let row = rule_value(child, "layout_row").filter(|v| *v >= 0).map(|v| v as usize);
+        let col = rule_value(child, "layout_column").filter(|v| *v >= 0).map(|v| v as usize);
+        let (r, c) = match (row, col) {
+            (Some(r), Some(c)) => (r, c),
+            (Some(r), None) => {
+                let mut c = 0;
+                while occupied.contains(&(r, c)) { c += 1; }
+                (r, c)
+            }
+            (None, Some(c)) => {
+                let mut r = cur_r;
+                while occupied.contains(&(r, c)) { r += 1; }
+                (r, c)
+            }
+            (None, None) => {
+                if vertical {
+                    let mut r = cur_r;
+                    let mut c = cur_c;
+                    loop {
+                        if r + rspan > rows_limit && rows_limit != usize::MAX { r = 0; c += 1; }
+                        if !occupied.contains(&(r, c)) { break; }
+                        r += 1;
+                    }
+                    (r, c)
+                } else {
+                    let mut r = cur_r;
+                    let mut c = cur_c;
+                    loop {
+                        if c + cspan > cols { c = 0; r += 1; }
+                        if (0..cspan).all(|k| !occupied.contains(&(r, c + k))) { break; }
+                        c += 1;
+                    }
+                    (r, c)
+                }
+            }
+        };
+        for dr in 0..rspan { for dc in 0..cspan { occupied.insert((r + dr, c + dc)); } }
+        if vertical { cur_r = r + rspan; cur_c = c; } else { cur_r = r; cur_c = c + cspan; }
+        placed.push((i, r, c, rspan, cspan));
+    }
+    let ncols = placed.iter().map(|p| p.2 + p.4).max().unwrap_or(0).max(cols);
+    let nrows = placed.iter().map(|p| p.1 + p.3).max().unwrap_or(0);
+    let mut col_w = vec![0i32; ncols];
+    let mut row_h = vec![0i32; nrows];
+    let mut sizes = vec![(0i32, 0i32); node.children.len()];
+    for &(i, _, _, _, _) in &placed {
+        let child = &node.children[i];
+        let (mw, mh) = measure(child, iw, ih);
+        let w = match child.layout_width { WRAP_CONTENT | MATCH_PARENT => mw, px => px }.max(child.min_width);
+        let h = match child.layout_height { WRAP_CONTENT | MATCH_PARENT => mh, px => px }.max(child.min_height);
+        sizes[i] = (w + child.margin[0] + child.margin[2], h + child.margin[1] + child.margin[3]);
+    }
+    for pass_span in [false, true] {
+        for &(i, r, c, rs, cs) in &placed {
+            let (w, h) = sizes[i];
+            if (cs > 1) == pass_span {
+                let have: i32 = col_w[c..c + cs].iter().sum();
+                if w > have { let extra = (w - have) / cs as i32; for k in c..c + cs { col_w[k] += extra; } col_w[c + cs - 1] += (w - have) % cs as i32; }
+            }
+            if (rs > 1) == pass_span {
+                let have: i32 = row_h[r..r + rs].iter().sum();
+                if h > have { let extra = (h - have) / rs as i32; for k in r..r + rs { row_h[k] += extra; } row_h[r + rs - 1] += (h - have) % rs as i32; }
+            }
+        }
+    }
+    let total_w: i32 = col_w.iter().sum();
+    let fills_width = node.layout_width == MATCH_PARENT || node.layout_width > 0;
+    if fills_width && total_w < iw && ncols > 0 {
+        let flexible = |c: usize| {
+            let cells: Vec<_> = placed.iter().filter(|p| p.2 <= c && c < p.2 + p.4).collect();
+            !cells.is_empty() && cells.iter().all(|p| {
+                let g = node.children[p.0].layout_gravity;
+                g != -1 && g & 0x07 != 0
+            })
+        };
+        if let Some(c) = (0..ncols).rev().find(|&c| flexible(c)) {
+            col_w[c] += iw - total_w;
+        }
+    }
+    let mut col_x = vec![0i32; ncols + 1];
+    for c in 0..ncols { col_x[c + 1] = col_x[c] + col_w[c]; }
+    let mut row_y = vec![0i32; nrows + 1];
+    for r in 0..nrows { row_y[r + 1] = row_y[r] + row_h[r]; }
+    let cells = placed.iter().map(|&(i, r, c, rs, cs)| {
+        (i, col_x[c], row_y[r], col_x[c + cs] - col_x[c], row_y[r + rs] - row_y[r])
+    }).collect();
+    (cells, col_x[ncols], row_y[nrows])
+}
+
 fn child_size(node: &ViewNode, avail_w: i32, avail_h: i32) -> (i32, i32) {
     if node.visibility == 8 {
         return (0, 0);
@@ -4005,6 +4130,27 @@ pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
             idx += 1;
         }
         node.content_height = cy + row_h - (iy - node.scroll_offset);
+    } else if name == "GridLayout" {
+        let (cells, _, th) = grid_layout_cells(node, iw, ih);
+        for (i, cx, cy, cw, ch) in cells {
+            let child = &mut node.children[i];
+            let (mw, mh) = child_size(child, cw, ch);
+            let hg = child.layout_gravity & 0x07;
+            let vg = child.layout_gravity & 0x70;
+            let lg = child.layout_gravity;
+            let fill_h = lg != -1 && hg == 0x07;
+            let fill_v = lg != -1 && vg == 0x70;
+            let w = if fill_h { cw - child.margin[0] - child.margin[2] } else { mw.min(cw) };
+            let h = if fill_v { ch - child.margin[1] - child.margin[3] } else { mh.min(ch) };
+            let x = if lg != -1 && hg == 0x05 { cx + cw - w - child.margin[2] }
+                else if lg != -1 && hg == 0x01 { cx + (cw - w) / 2 }
+                else { cx + child.margin[0] };
+            let y = if lg != -1 && vg == 0x50 { cy + ch - h - child.margin[3] }
+                else if lg != -1 && vg == 0x10 { cy + (ch - h) / 2 }
+                else { cy + child.margin[1] };
+            layout(child, ix + x, iy + y, w.max(0), h.max(0));
+        }
+        node.content_height = th;
     } else if name == "TableLayout" {
         // Rows stack vertically; columns sized by widest cell,
         // stretchColumns absorb leftover, shrinkColumns give it

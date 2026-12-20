@@ -2323,6 +2323,8 @@ impl Vm {
                 native_method("contains", "(Ljava/lang/Object;)Z", NativeFn::HashSetContains),
                 native_method("remove", "(Ljava/lang/Object;)Z", NativeFn::HashSetRemove),
                 native_method("removeAll", "(Ljava/util/Collection;)Z", NativeFn::HashSetRemoveAll),
+                native_method("containsAll", "(Ljava/util/Collection;)Z", NativeFn::HashSetContainsAll),
+                native_method("retainAll", "(Ljava/util/Collection;)Z", NativeFn::HashSetRetainAll),
                 native_method("size", "()I", NativeFn::CollectionSize),
                 native_method("isEmpty", "()Z", NativeFn::CollectionIsEmpty),
                 native_method("clear", "()V", NativeFn::CollectionClear),

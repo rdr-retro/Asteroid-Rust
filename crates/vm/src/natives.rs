@@ -7865,6 +7865,9 @@ impl Vm {
             }
             Some(ObjectKind::ClassObject(d)) => format!("class {d}"),
             _ => {
+                if let Some(text) = self.decimal_repr(handle) {
+                    return text;
+                }
                 let cls = self.object_class(handle).unwrap_or("?");
                 // Framework value objects whose toString is their
                 // stored string (Uri, URL, File).
@@ -15237,6 +15240,36 @@ impl Vm {
         Ok(Outcome::ReturnInt(changed as i32))
     }
 
+    /// HashSet.containsAll (retain=false) / retainAll (retain=true).
+    pub(super) fn native_hashset_contains_retain_all(
+        &mut self,
+        args: &[u32],
+        pc: usize,
+        retain: bool,
+    ) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        let source = args.get(1).copied().unwrap_or(0);
+        if source == 0 {
+            return Err(VmError::NullPointer { pc });
+        }
+        let other = self
+            .collection_elems_snapshot(source)
+            .ok_or_else(|| VmError::NoSuchMethod("containsAll on non-collection".into()))?;
+        let current: Vec<u32> = self.hashset_elems_mut(receiver, pc)?.clone();
+        if !retain {
+            let all = other.iter().all(|o| current.iter().any(|h| self.key_equals(*h, *o)));
+            return Ok(Outcome::ReturnInt(all as i32));
+        }
+        let kept: Vec<u32> = current
+            .iter()
+            .copied()
+            .filter(|h| other.iter().any(|o| self.key_equals(*h, *o)))
+            .collect();
+        let changed = kept.len() != current.len();
+        *self.hashset_elems_mut(receiver, pc)? = kept;
+        Ok(Outcome::ReturnInt(changed as i32))
+    }
+
     pub(super) fn native_hashset_equals(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
         let receiver = args.first().copied().unwrap_or(0);
         let other = args.get(1).copied().unwrap_or(0);
@@ -20825,7 +20858,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         }
     }
 
-    fn alloc_bigint(&mut self, value: crate::bigint::BigInt) -> Result<u32, VmError> {
+    pub(crate) fn alloc_bigint(&mut self, value: crate::bigint::BigInt) -> Result<u32, VmError> {
         let h = self.alloc_object("Ljava/math/BigInteger;")?;
         if let Some(obj) = self.heap.get_mut(h.wrapping_sub(1) as usize) {
             obj.kind = ObjectKind::RustBigInteger(value);
@@ -20833,7 +20866,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         Ok(h)
     }
 
-    fn bigint_of(&self, handle: u32) -> crate::bigint::BigInt {
+    pub(crate) fn bigint_of(&self, handle: u32) -> crate::bigint::BigInt {
         match self.object(handle).map(|o| &o.kind) {
             Some(ObjectKind::RustBigInteger(v)) => v.clone(),
             _ => crate::bigint::BigInt::zero(),
@@ -21799,6 +21832,11 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         }
         match self.object(receiver).map(|o| &o.kind) {
             Some(ObjectKind::BoxedDouble(bits)) => Ok(Outcome::ReturnWide(*bits as i64)),
+            // Number.doubleValue on another box (Long from
+            // NumberFormat.parse, Integer, Float).
+            Some(ObjectKind::BoxedLong(v)) => Ok(Outcome::ReturnWide((*v as f64).to_bits() as i64)),
+            Some(ObjectKind::BoxedInt(v)) => Ok(Outcome::ReturnWide((*v as f64).to_bits() as i64)),
+            Some(ObjectKind::BoxedFloat(b)) => Ok(Outcome::ReturnWide((f32::from_bits(*b) as f64).to_bits() as i64)),
             _ => Err(VmError::NoSuchMethod("doubleValue on non-Double".into())),
         }
     }

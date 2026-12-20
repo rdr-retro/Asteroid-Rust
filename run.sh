@@ -17,6 +17,7 @@ usage() {
     echo 'Uso: ./run.sh                Launcher oficial Android 2.0 Éclair'
     echo '     ./run.sh Calculator     APK individual de Android 2.0'
     echo '     ./run.sh --lista        APK disponibles de Android 2.0'
+    echo 'Apps de Android 3/4: copia el APK en android-3-4-local/instaladas/'
     echo 'Esc cierra la ventana. Registro en la carpeta de datos de cada sesión.'
 }
 if (( $# > 1 )); then usage >&2; exit 2; fi
@@ -67,6 +68,11 @@ if (( $# == 0 )); then
     # que descarga Market 2 (ACTION_VIEW application/vnd.android.package-archive).
     installer="$base/android-2.0-local/apps/PackageInstaller.apk"
     if [[ -r $installer ]]; then args+=(--install "$installer"); else echo "Falta $installer" >&2; fi
+    # Apps de Android 3/4 instaladas (perfil automático por minSdk/targetSdk):
+    # cualquier APK copiado en android-3-4-local/instaladas aparece en el cajón.
+    for file in "$base"/android-3-4-local/instaladas/*.apk; do
+        [[ -r $file ]] && args+=(--install "$file")
+    done
     if prepare_market; then
         args+=(--install "$market")
     else

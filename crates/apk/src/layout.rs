@@ -1144,7 +1144,14 @@ impl ApkResources {
                         }
                     }
                 }
-                "scrollbars" | "focusable" | "focusableInTouchMode" | "inputType" | "ems"
+                "ems" | "minEms" | "maxEms" | "columnCount" | "rowCount" => {
+                    // GridLayout counts and TextView ems, read by the
+                    // layout engine from the rule list.
+                    if let Some(v) = attr.as_int() {
+                        node.relative_rules.push((attr.name.to_string(), v));
+                    }
+                }
+                "scrollbars" | "focusable" | "focusableInTouchMode" | "inputType"
                 | "maxLength" | "cursorVisible" | "selectAllOnFocus" => {}
                 name if name.starts_with("layout_") && name != "layout_width" => {
                     // RelativeLayout rules: bool parent rules and
