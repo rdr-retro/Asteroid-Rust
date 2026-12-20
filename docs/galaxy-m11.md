@@ -1173,3 +1173,19 @@ estático 8449368 bytes sha256 00064a9a..., compilado con clang
 launcher.apk/Market 2/bootpatch verificados, manifest
 0.1.0-v32. Sin probar en hardware: falta el dedo de Raúl.
 Sin wipe cache.
+
+## v33: recursos gráficos de Claude (2026-12-20)
+
+Descargado de GitHub `apk-open` 01caa49 (14:53 CET, formas
+vectoriales, nine-patch compilados y drawables por código) y
+aplicado conservando binarios locales; código idéntico al
+remoto. Pasos completos documentados en
+`docs/galaxy-m11-v33-pasos.md`. Host ruta M11 (sin SQLite, TLS,
+720x1560 densidad 2): inicio y secuencia cajón -> ES -> Home
+sin excepciones, captura galaxy-m11-v33-inicio-720x1560.png.
+Init aarch64 musl estático 8489024 bytes sha256 52b3c9f7....
+Zip v33 27456770 bytes sha256 a5ae5a52..., unzip -t OK, init
+dentro con el mismo sha256, launcher.apk/Market 2/bootpatch
+verificados, manifest 0.1.0-v33. Suite de tests en release sin
+terminar de compilar, no dada por verde. Sin probar en
+hardware: falta el dedo de Raúl. Sin wipe cache.
