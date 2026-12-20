@@ -566,7 +566,9 @@ pub fn nav_bar_h() -> i32 {
 pub enum NavButton {
     Back,
     Home,
-    Recents,
+    /// Classic Android MENU key (KEYCODE_MENU); recent apps open
+    /// with a long press on Home.
+    Menu,
 }
 
 /// Hit-test the navigation bar: three equal zones, back left,
@@ -578,7 +580,7 @@ pub fn nav_hit(x: i32, y: i32, width: i32, height: i32) -> Option<NavButton> {
     Some(match x * 3 / width {
         0 => NavButton::Back,
         1 => NavButton::Home,
-        _ => NavButton::Recents,
+        _ => NavButton::Menu,
     })
 }
 
@@ -5459,86 +5461,78 @@ fn stroke_polyline(fb: &mut Framebuffer, pts: &[(f32, f32)], width_px: f32, colo
     }
 }
 
-/// White navigation bar with black back (straight arrow, no circle) / home
-/// (house) / recents (overlapping rectangles), own line drawing
-/// in the style Raúl asked for. `pressed` highlights one button
-/// with a light grey zone while touched.
+/// Anti-aliased ring (circle outline) of radius `r` centred at
+/// (cx, cy), stroke `w` px.
+fn stroke_ring(fb: &mut Framebuffer, cx: f32, cy: f32, r: f32, w: f32, color: u32) {
+    let pad = r + w / 2.0 + 1.0;
+    for py in (cy - pad).floor() as i32..=(cy + pad).ceil() as i32 {
+        for px in (cx - pad).floor() as i32..=(cx + pad).ceil() as i32 {
+            let d = ((px as f32 + 0.5 - cx).powi(2) + (py as f32 + 0.5 - cy).powi(2)).sqrt();
+            let cov = (w / 2.0 + 0.5 - (d - r).abs()).clamp(0.0, 1.0);
+            if cov > 0.0 {
+                let a = (cov * ((color >> 24) as f32)).round() as u32;
+                fb.blend_pixel(px, py, (a << 24) | (color & 0x00ff_ffff));
+            }
+        }
+    }
+}
+
+/// Anti-aliased filled disc.
+fn fill_disc(fb: &mut Framebuffer, cx: f32, cy: f32, r: f32, color: u32) {
+    for py in (cy - r - 1.0).floor() as i32..=(cy + r + 1.0).ceil() as i32 {
+        for px in (cx - r - 1.0).floor() as i32..=(cx + r + 1.0).ceil() as i32 {
+            let d = ((px as f32 + 0.5 - cx).powi(2) + (py as f32 + 0.5 - cy).powi(2)).sqrt();
+            let cov = (r + 0.5 - d).clamp(0.0, 1.0);
+            if cov > 0.0 {
+                let a = (cov * ((color >> 24) as f32)).round() as u32;
+                fb.blend_pixel(px, py, (a << 24) | (color & 0x00ff_ffff));
+            }
+        }
+    }
+}
+
+/// Navigation bar: light bar with three line icons in one
+/// consistent style (same stroke, rounded ends, anti-aliased):
+/// back = triangle pointing left, home = circle, menu = the
+/// classic Android MENU key (three lines). A held button shows a
+/// soft round highlight, like a touch ripple. Recent apps: long
+/// press on home.
 pub fn draw_nav_bar(fb: &mut Framebuffer, pressed: Option<NavButton>) {
     let width = fb.width as i32;
     let height = fb.height as i32;
     let bar_h = nav_bar_h();
     let top = height - bar_h;
-    fb.fill_rect(0, top, width, bar_h, 0xffff_ffff);
-    fb.fill_rect(0, top, width, dp(1.0).max(1), 0xffd9_d9d9);
+    fb.fill_rect(0, top, width, bar_h, 0xfff8_f9fa);
+    fb.fill_rect(0, top, width, dp(1.0).max(1), 0xffdf_e1e5);
+    let ink = 0xff3c_4043u32;
+    let cy = top as f32 + bar_h as f32 / 2.0;
+    let u = density() * (NAV_BAR_H as f32 / 48.0);
+    let stroke = (1.8 * u).max(1.5);
+    let centre = |idx: i32| width as f32 * (2 * idx + 1) as f32 / 6.0;
     if let Some(btn) = pressed {
         let idx = match btn {
             NavButton::Back => 0,
             NavButton::Home => 1,
-            NavButton::Recents => 2,
+            NavButton::Menu => 2,
         };
-        let x0 = width * idx / 3;
-        let x1 = width * (idx + 1) / 3;
-        fb.fill_rect(x0, top + dp(1.0).max(1), x1 - x0, bar_h - dp(1.0).max(1), 0xffe8_e8e8);
+        fill_disc(fb, centre(idx), cy, 19.0 * u, 0x2e3c_4043);
     }
-    let black = 0xff00_0000;
-    let cy = top as f32 + bar_h as f32 / 2.0;
-    let stroke = (1.9 * density() * (NAV_BAR_H as f32 / 48.0)).max(1.5);
-    // Back: straight arrow pointing left, no circle/arc
-    // (Raúl, v16: «quita el círculo»).
+    // Back: rounded triangle pointing left.
     {
-        let cx = width as f32 / 6.0;
-        let u = density() * (NAV_BAR_H as f32 / 48.0);
-        let tip_x = cx - 12.0 * u;
-        let tail_x = cx + 12.0 * u;
-        let barb = 9.0 * u;
-        // Shaft.
-        stroke_segment(fb, tip_x, cy, tail_x, cy, stroke, black);
-        // Arrow head: two barbs from the tip.
-        stroke_segment(fb, tip_x, cy, tip_x + barb, cy - barb * 0.85, stroke, black);
-        stroke_segment(fb, tip_x, cy, tip_x + barb, cy + barb * 0.85, stroke, black);
+        let cx = centre(0) - 1.0 * u;
+        let (l, r, h) = (cx - 7.5 * u, cx + 7.0 * u, 8.5 * u);
+        let pts = [(r, cy - h), (l, cy), (r, cy + h), (r, cy - h)];
+        stroke_polyline(fb, &pts, stroke, ink);
     }
-    // Home: house outline with door.
+    // Home: circle.
+    stroke_ring(fb, centre(1), cy, 8.5 * u, stroke, ink);
+    // Menu: three lines (classic MENU key).
     {
-        let cx = width as f32 / 2.0;
-        let u = density() * (NAV_BAR_H as f32 / 48.0);
-        let pts = [
-            (cx - 11.0 * u, cy - 1.0 * u),
-            (cx, cy - 11.5 * u),
-            (cx + 11.0 * u, cy - 1.0 * u),
-            (cx + 8.5 * u, cy - 1.0 * u),
-            (cx + 8.5 * u, cy + 10.0 * u),
-            (cx - 8.5 * u, cy + 10.0 * u),
-            (cx - 8.5 * u, cy - 1.0 * u),
-        ];
-        stroke_polyline(fb, &pts, stroke, black);
-        // Door.
-        let door = [
-            (cx - 3.0 * u, cy + 10.0 * u),
-            (cx - 3.0 * u, cy + 3.5 * u),
-            (cx + 3.0 * u, cy + 3.5 * u),
-            (cx + 3.0 * u, cy + 10.0 * u),
-        ];
-        stroke_polyline(fb, &door, stroke * 0.85, black);
-    }
-    // Recents: two overlapping rectangles.
-    {
-        let cx = width as f32 * 5.0 / 6.0;
-        let u = density() * (NAV_BAR_H as f32 / 48.0);
-        let rect = |fb: &mut Framebuffer, x0: f32, y0: f32, x1: f32, y1: f32| {
-            let pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)];
-            stroke_polyline(fb, &pts, stroke, black);
-        };
-        // Back rectangle (upper right), then front one (lower
-        // left) with white fill so the overlap reads clearly.
-        rect(fb, cx - 3.0 * u, cy - 11.0 * u, cx + 11.0 * u, cy + 5.0 * u);
-        fb.fill_rect(
-            (cx - 11.0 * u) as i32,
-            (cy - 5.0 * u) as i32,
-            (14.0 * u) as i32,
-            (16.0 * u) as i32,
-            0xffff_ffff,
-        );
-        rect(fb, cx - 11.0 * u, cy - 5.0 * u, cx + 3.0 * u, cy + 11.0 * u);
+        let cx = centre(2);
+        for dy in [-6.0f32, 0.0, 6.0] {
+            let y = cy + dy * u;
+            stroke_segment(fb, cx - 8.0 * u, y, cx + 8.0 * u, y, stroke, ink);
+        }
     }
 }
 

@@ -1269,7 +1269,7 @@ fn nav_bar_white_black_buttons_content_above_and_clicks() {
     assert_eq!(nav_bar_h(), 128);
     assert_eq!(nav_hit(120, 1512, 720, 1560), Some(NavButton::Back));
     assert_eq!(nav_hit(360, 1512, 720, 1560), Some(NavButton::Home));
-    assert_eq!(nav_hit(600, 1512, 720, 1560), Some(NavButton::Recents));
+    assert_eq!(nav_hit(600, 1512, 720, 1560), Some(NavButton::Menu));
     assert_eq!(nav_hit(360, 1431, 720, 1560), None, "encima de la barra no es barra");
 
     let mut root = ViewNode::new("Landroid/widget/LinearLayout;");
@@ -1283,16 +1283,17 @@ fn nav_bar_white_black_buttons_content_above_and_clicks() {
     // Content: below status bar (70), above nav bar (1560-128).
     assert_eq!(root.bounds.1, 70);
     assert_eq!(root.bounds.1 + root.bounds.3, 1560 - 128, "la barra no tapa la app");
-    // Bar is white with black icon pixels in each third.
+    // Light bar with dark line icons in each third
+    // (back triangle, home circle, menu lines).
     let px = |x: usize, y: usize| fb.pixels[y * fb.width + x];
-    assert_eq!(px(10, 1550), 0xffff_ffff, "barra blanca");
-    assert_eq!(px(710, 1550), 0xffff_ffff, "barra blanca");
-    for (name, x0, x1) in [("atrás", 0usize, 240usize), ("inicio", 240, 480), ("recientes", 480, 720)] {
+    assert_eq!(px(10, 1550), 0xfff8_f9fa, "barra clara");
+    assert_eq!(px(710, 1550), 0xfff8_f9fa, "barra clara");
+    for (name, x0, x1) in [("atrás", 0usize, 240usize), ("inicio", 240, 480), ("menú", 480, 720)] {
         let dark = (1432..1560)
             .flat_map(|y| (x0..x1).map(move |x| (x, y)))
             .filter(|(x, y)| {
                 let p = px(*x, *y);
-                (p >> 16) & 0xff < 60 && (p >> 8) & 0xff < 60 && p & 0xff < 60
+                (p >> 16) & 0xff < 90 && (p >> 8) & 0xff < 90 && p & 0xff < 90
             })
             .count();
         assert!(dark > 80, "icono negro de {name}: solo {dark} píxeles oscuros");
@@ -1315,18 +1316,28 @@ fn nav_bar_white_black_buttons_content_above_and_clicks() {
         &mut root2, 720, 1560, "", None, true, &[], false,
         &StatusBarState::default(), true, Some(&items),
     );
-    assert_eq!(fb2.pixels[1550 * 720 + 10], 0xffff_ffff, "barra visible con recientes abierto");
+    assert_eq!(fb2.pixels[1550 * 720 + 10], 0xfff8_f9fa, "barra visible con recientes abierto");
 
-    // VM clicks on the bar: recents toggles, back closes it,
-    // home/back at the root are honest no-ops.
+    // VM: the right button is the MENU key; recents open with a
+    // long press on Home (no home action on release); back closes.
     let mut vm = android2_vm::Vm::empty();
     vm.set_display(720, 1560, 2.0);
     vm.set_status_bar(true);
     vm.set_nav_bar(true);
     assert!(vm.recent_items().is_empty());
     let what = vm.click_at(600, 1512).unwrap().unwrap();
+    assert!(what.contains("menú"), "{what}");
+    assert!(!vm.recents_open());
+    assert!(vm.nav_touch_down(360, 1512));
+    assert!(vm.nav_touch_poll().is_none(), "aún no es pulsación larga");
+    std::thread::sleep(std::time::Duration::from_millis(550));
+    let what = vm.nav_touch_poll().expect("inicio mantenido");
     assert!(what.contains("recientes"), "{what}");
     assert!(vm.recents_open());
+    let what = vm.nav_touch_up().unwrap().unwrap();
+    assert!(what.contains("soltado"), "{what}");
+    assert!(vm.recents_open(), "soltar no ejecuta inicio");
+    assert!(!vm.nav_touch_down(360, 1400), "fuera de la barra");
     let what = vm.click_at(120, 1512).unwrap().unwrap();
     assert!(what.contains("recientes cerrado"), "{what}");
     assert!(!vm.recents_open());

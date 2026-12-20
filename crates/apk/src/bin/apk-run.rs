@@ -87,13 +87,13 @@ fn real_main() -> i32 {
     eprintln!("ASTEROID · Android 2.x Compatibility Layer");
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(path) = args.first().cloned() else {
-        eprintln!("uso: apk-run <archivo.apk> [--screenshot out.png] [--window] [--click x,y] [--back] [--home] [--type texto] [--shade] [--install apk] [--media-dir dir] [--data-dir dir]  [--scroll x,y,dy] [--swipe x,y,end_x,end_y] [--drag-hold x,y,end_x,end_y] [--menu] [--nav] [--recents] [--bench-drawer ciclos]");
+        eprintln!("uso: apk-run <archivo.apk> [--screenshot out.png] [--window] [--click x,y] [--back] [--home] [--type texto] [--shade] [--install apk] [--media-dir dir] [--data-dir dir]  [--scroll x,y,dy] [--swipe x,y,end_x,end_y] [--drag-hold x,y,end_x,end_y] [--menu] [--long-press x,y] [--nav] [--recents] [--bench-drawer ciclos]");
         std::process::exit(2);
     };
     let mut screenshot: Option<String> = None;
     let mut window = false;
     #[derive(Clone)]
-    enum Action { Swipe(i32, i32, i32, i32, bool), Click(i32, i32), Back, Home, Recents, Menu, Scroll(i32, i32, i32), Wait(u64), Type(String), SwitchProfile(ApiProfile) }
+    enum Action { LongPress(i32, i32), Swipe(i32, i32, i32, i32, bool), Click(i32, i32), Back, Home, Recents, Menu, Scroll(i32, i32, i32), Wait(u64), Type(String), SwitchProfile(ApiProfile) }
     let mut actions: Vec<Action> = Vec::new();
     let mut shade = false;
     let mut nav = false;
@@ -195,6 +195,14 @@ fn real_main() -> i32 {
                 i += 2;
             }
             "--menu" => { actions.push(Action::Menu); i += 1; }
+            "--long-press" => {
+                if let Some((x, y)) = args.get(i + 1).and_then(|s| s.split_once(','))
+                    .and_then(|(x, y)| Some((x.trim().parse::<i32>().ok()?, y.trim().parse::<i32>().ok()?)))
+                {
+                    actions.push(Action::LongPress(x, y));
+                }
+                i += 2;
+            }
             "--home" => { actions.push(Action::Home); i += 1; }
             "--nav" => { nav = true; i += 1; }
             "--recents" => { actions.push(Action::Recents); i += 1; }
@@ -512,7 +520,27 @@ fn real_main() -> i32 {
                 Ok(what) => println!("back: {what}"),
                 Err(e) => println!("back bloqueado: {}", describe(&vm, &e)),
             },
-            Action::Menu => match vm.open_options_menu() {
+            Action::LongPress(x, y) => {
+                // Finger held 700 ms: navigation bar long press
+                // (Home -> recent apps).
+                if vm.nav_touch_down(*x, *y) {
+                    let t0 = std::time::Instant::now();
+                    while t0.elapsed() < std::time::Duration::from_millis(700) {
+                        if let Some(what) = vm.nav_touch_poll() {
+                            println!("pulsación larga: {what}");
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    match vm.nav_touch_up() {
+                        Ok(Some(what)) => println!("soltar: {what}"),
+                        Ok(None) => {}
+                        Err(e) => println!("soltar bloqueado: {e:?}"),
+                    }
+                } else {
+                    println!("pulsación larga ({x},{y}): fuera de la barra de navegación");
+                }
+            }
+            Action::Menu => match vm.press_menu() {
                 Ok(what) => println!("menu: {what}"),
                 Err(e) => println!("menu bloqueado: {}", describe(&vm, &e)),
             },
@@ -855,6 +883,7 @@ fn run_window(vm: &mut Vm, width: usize, height: usize) -> Result<(), String> {
     use std::time::{Duration, Instant};
     let (mut win, win_w, win_h, scale_div) = open_window(width, height)?;
     let mut was_down = false;
+    let mut nav_held = false;
     let mut press = None;
     let fb = vm.render_gui(width, height).ok_or("sin content view que mostrar")?;
     let mut display = Vec::new();
@@ -871,6 +900,33 @@ fn run_window(vm: &mut Vm, width: usize, height: usize) -> Result<(), String> {
         let pos = win.get_mouse_pos(if press.is_some() { MouseMode::Clamp } else { MouseMode::Discard }).map(|(x, y)| ((x as i32) * scale_div as i32, (y as i32) * scale_div as i32));
         if down && !was_down {
             press = pos.map(Press::new);
+            // Navigation bar: tap on release, long press on Home
+            // (recent apps) while held.
+            if let Some((x, y)) = pos {
+                if vm.nav_touch_down(x, y) {
+                    nav_held = true;
+                }
+            }
+        }
+        if nav_held {
+            if let Some(what) = vm.nav_touch_poll() {
+                println!("ventana: {what}");
+            }
+            if !down {
+                nav_held = false;
+                match vm.nav_touch_up() {
+                    Ok(Some(what)) => println!("click ventana: {what}"),
+                    Ok(None) => {}
+                    Err(e) => println!("navegación bloqueada: {e:?}"),
+                }
+            }
+            press = None;
+            was_down = down;
+            if let android2_vm::FrameState::Drawn(next) = vm.render_gui_if_needed(width, height) {
+                set_window_frame(&mut display, next, win_w, win_h);
+            }
+            pace_frame_vm(vm, &mut deadline, 60);
+            continue;
         }
         if let (Some(p), Some((x, y))) = (press.as_mut(), pos) {
             let dy = p.motion(x, y);

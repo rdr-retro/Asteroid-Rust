@@ -632,6 +632,9 @@ pub struct Vm {
     /// White navigation bar at the bottom (SystemUI, v15):
     /// back/home/recents, content laid out above it.
     nav_bar: bool,
+    /// Navigation button under the finger: (button, press time,
+    /// long press already fired).
+    nav_press: Option<(gui::NavButton, std::time::Instant, bool)>,
     /// Recents panel currently open above the navigation bar.
     recents_open: bool,
     /// Recent activities, most recent first (recents panel).
@@ -875,6 +878,7 @@ impl Vm {
             notifications: Vec::new(),
             shade_open: false,
             nav_bar: false,
+            nav_press: None,
             recents_open: false,
             recent_tasks: Vec::new(),
             active_dialog: None,
@@ -2161,6 +2165,63 @@ impl Vm {
     }
 
     /// Recents button: toggle the recents panel.
+    /// Tap on a navigation button.
+    pub fn press_nav_button(&mut self, btn: gui::NavButton) -> Result<String, VmError> {
+        Ok(match btn {
+            gui::NavButton::Back => self.press_back()?,
+            gui::NavButton::Home => self.press_home()?,
+            gui::NavButton::Menu => self.press_menu()?,
+        })
+    }
+
+    /// Finger down: true when it landed on the navigation bar
+    /// (the host then sends nav_touch_poll / nav_touch_up instead
+    /// of a click). The button shows pressed while held.
+    pub fn nav_touch_down(&mut self, x: i32, y: i32) -> bool {
+        if !self.nav_bar {
+            return false;
+        }
+        let height = if self.services.last_render_height > 0 {
+            self.services.last_render_height
+        } else {
+            self.display_height
+        };
+        match gui::nav_hit(x, y, self.last_render_width, height) {
+            Some(btn) => {
+                self.nav_press = Some((btn, std::time::Instant::now(), false));
+                self.force_render = true;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// While held: Home kept down 500 ms opens the recent apps,
+    /// like Android 2.x (PhoneWindowManager long-press HOME).
+    pub fn nav_touch_poll(&mut self) -> Option<String> {
+        let (btn, since, fired) = self.nav_press?;
+        if fired || btn != gui::NavButton::Home || since.elapsed() < std::time::Duration::from_millis(500) {
+            return None;
+        }
+        self.nav_press = Some((btn, since, true));
+        if !self.recents_open {
+            self.press_recents();
+        }
+        Some(format!("inicio mantenido: recientes ({} apps)", self.recent_tasks.len()))
+    }
+
+    /// Finger up: the tap action, unless a long press already ran.
+    pub fn nav_touch_up(&mut self) -> Result<Option<String>, VmError> {
+        let Some((btn, _, fired)) = self.nav_press.take() else {
+            return Ok(None);
+        };
+        self.force_render = true;
+        if fired {
+            return Ok(Some("inicio mantenido: soltado".into()));
+        }
+        self.press_nav_button(btn).map(Some)
+    }
+
     pub fn press_recents(&mut self) -> String {
         self.force_render = true;
         self.recents_open = !self.recents_open;
@@ -2564,7 +2625,7 @@ impl Vm {
             gui::draw_recents(&mut fb, items);
         }
         if nav_bar {
-            gui::draw_nav_bar(&mut fb, None);
+            gui::draw_nav_bar(&mut fb, self.nav_press.map(|(b, _, _)| b));
         }
         // ---- System animations (Android 2) ----
         // Activity change: previous frame slides/fades out while
@@ -3017,11 +3078,7 @@ impl Vm {
                 self.display_height
             };
             if let Some(btn) = gui::nav_hit(x, y, self.last_render_width, height) {
-                return Ok(Some(match btn {
-                    gui::NavButton::Back => self.press_back()?,
-                    gui::NavButton::Home => self.press_home()?,
-                    gui::NavButton::Recents => self.press_recents(),
-                }));
+                return Ok(Some(self.press_nav_button(btn)?));
             }
             if self.recents_open {
                 match gui::recents_hit(x, y, self.last_render_width, height, self.recent_tasks.len()) {

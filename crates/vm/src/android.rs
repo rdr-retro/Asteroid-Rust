@@ -2559,6 +2559,8 @@ impl Vm {
                 nm("setGroupEnabled", "(IZ)V"),
                 nm("hasVisibleItems", "()Z"),
                 nm("close", "()V"),
+                nm("removeGroup", "(I)V"),
+                nm("add", "(I)Landroid/view/MenuItem;"),
             ]);
         }
         if let Some(m) = self.classes.get_mut("Landroid/view/MenuItem;") {
@@ -2579,6 +2581,15 @@ impl Vm {
                 nm("isChecked", "()Z"),
                 nm("setOnMenuItemClickListener", "(Landroid/view/MenuItem$OnMenuItemClickListener;)Landroid/view/MenuItem;"),
                 nm("getMenuInfo", "()Landroid/view/ContextMenu$ContextMenuInfo;"),
+                nm("getGroupId", "()I"),
+                nm("setIcon", "(Landroid/graphics/drawable/Drawable;)Landroid/view/MenuItem;"),
+                nm("setShowAsAction", "(I)V"),
+                nm("setShowAsActionFlags", "(I)Landroid/view/MenuItem;"),
+                nm("setAlphabeticShortcut", "(C)Landroid/view/MenuItem;"),
+                nm("setNumericShortcut", "(C)Landroid/view/MenuItem;"),
+                nm("setShortcut", "(CC)Landroid/view/MenuItem;"),
+                nm("setIntent", "(Landroid/content/Intent;)Landroid/view/MenuItem;"),
+                nm("hasSubMenu", "()Z"),
             ]);
         }
         if let Some(m) = self.classes.get_mut("Landroid/view/MenuInflater;") {
@@ -8544,10 +8555,10 @@ impl Vm {
         Ok(vol)
     }
 
-    #[cfg(feature = "sqlite")]
     /// SQLiteOpenHelper.getDatabaseLocked: open (cached), then
     /// onConfigure, onCreate / onUpgrade / onDowngrade inside one
     /// transaction keyed on PRAGMA user_version, then onOpen.
+    #[cfg(feature = "sqlite")]
     fn open_helper_database(&mut self, helper: u32) -> Result<u32, VmError> {
         const H: &str = "Landroid/database/sqlite/SQLiteOpenHelper;";
         const DB: &str = "Landroid/database/sqlite/SQLiteDatabase;";
@@ -8597,6 +8608,7 @@ impl Vm {
         Ok(db)
     }
 
+    #[cfg(feature = "sqlite")]
     fn open_database(&mut self, name: &str) -> Result<u32, VmError> {
         let path = if name == ":memory:" || name.is_empty() {
             ":memory:".to_string()
@@ -13280,6 +13292,53 @@ impl Vm {
 
     /// Host menu key: ask the foreground activity to build its
     /// options menu and draw the classic bottom panel.
+    /// MENU key (KEYCODE_MENU = 82), as Android 2 delivers it: a
+    /// down+up KeyEvent pair through dispatchKeyEvent, falling back
+    /// to onKeyDown/onKeyUp; an app that consumes it handles the key
+    /// itself (games, custom menus). Otherwise the window toggles
+    /// the options menu (PhoneWindow.onKeyUpPanel).
+    pub fn press_menu(&mut self) -> Result<String, VmError> {
+        self.force_render = true;
+        if self.recents_open {
+            self.recents_open = false;
+        }
+        if self.active_menu.is_some() {
+            self.active_menu = None;
+            return Ok("menú: cerrado".into());
+        }
+        if self.active_dialog.is_some() || self.search_dialog.is_some() {
+            return Ok("menú: ignorado con un diálogo abierto".into());
+        }
+        let Some(handle) = self.activity_stack.last().map(|r| r.handle) else {
+            return Ok("menú: sin actividad".into());
+        };
+        const KEYCODE_MENU: u32 = 82;
+        let key_event = self.alloc_object("Landroid/view/KeyEvent;")?;
+        let mut consumed_any = false;
+        for action in [0u32, 1] {
+            self.call_instance(key_event, "<init>", "(II)V", &[key_event, action, KEYCODE_MENU])?;
+            let mut consumed = matches!(
+                self.call_instance(handle, "dispatchKeyEvent", "(Landroid/view/KeyEvent;)Z", &[handle, key_event]),
+                Ok(Outcome::ReturnInt(v)) if v != 0
+            );
+            if !consumed {
+                let callback = if action == 0 { "onKeyDown" } else { "onKeyUp" };
+                consumed = matches!(
+                    self.call_instance(handle, callback, "(ILandroid/view/KeyEvent;)Z", &[handle, KEYCODE_MENU, key_event]),
+                    Ok(Outcome::ReturnInt(v)) if v != 0
+                );
+            }
+            consumed_any |= consumed;
+        }
+        // The app may have opened its menu itself (openOptionsMenu
+        // from onKeyUp): that counts as handled too.
+        if consumed_any || self.active_menu.is_some() {
+            self.log_framework("menú: KEYCODE_MENU consumido por la app".into());
+            return Ok("menú: tecla consumida por la app".into());
+        }
+        self.open_options_menu()
+    }
+
     pub fn open_options_menu(&mut self) -> Result<String, VmError> {
         self.force_render = true;
         if self.active_menu.is_some() {
@@ -13304,6 +13363,20 @@ impl Vm {
                 return Err(e);
             }
         }
+        // onPrepareOptionsMenu runs before every display; false
+        // means "don't show it" (Activity.onPreparePanel).
+        self.building_menu = Some(items.clone());
+        let prepared = self.call_instance(activity, "onPrepareOptionsMenu", "(Landroid/view/Menu;)Z", &[activity, menu]);
+        let items = self.building_menu.take().unwrap_or(items);
+        if matches!(prepared, Ok(Outcome::ReturnInt(0))) {
+            self.log_framework("onPrepareOptionsMenu devolvió false: sin menú".into());
+            return Ok("sin menú de opciones".into());
+        }
+        // MenuItem.setVisible(false) / setGroupVisible: not shown.
+        let items: Vec<(u32, i32, String)> = items
+            .into_iter()
+            .filter(|(h, _, _)| self.obj_field(*h, "Landroid/view/MenuItem;", "a2:hidden", "I") == 0)
+            .collect();
         if items.is_empty() {
             self.log_framework("menú de opciones vacío".into());
             return Ok("menú vacío".into());
@@ -13311,6 +13384,7 @@ impl Vm {
         let panel = gui::MenuPanel { title: String::new(), items: items.iter().map(|(_, _, t)| t.clone()).collect() };
         self.log_framework(format!("menú de opciones abierto: {:?}", panel.items));
         self.active_menu = Some(ActiveMenu { panel, item_handles: items.iter().map(|(h, _, _)| *h).collect(), activity });
+        let _ = self.call_instance(activity, "onMenuOpened", "(ILandroid/view/Menu;)Z", &[activity, 0, menu]);
         Ok(format!("menú abierto ({} items)", items.len()))
     }
 
@@ -18455,11 +18529,16 @@ impl Vm {
                         } else if sig == "(IIII)Landroid/view/MenuItem;" {
                             let res = args.get(4).copied().unwrap_or(0);
                             (args.get(2).copied().unwrap_or(0) as i32, self.resolve_text_arg("(I)", res))
+                        } else if sig == "(I)Landroid/view/MenuItem;" {
+                            (0, self.resolve_text_arg("(I)", args.get(1).copied().unwrap_or(0)))
                         } else {
                             (0, self.string_value(args.get(1).copied().unwrap_or(0)).unwrap_or("").to_string())
                         };
                         let item = self.alloc_object("Landroid/view/MenuItem;")?;
                         self.set_obj_field(item, "Landroid/view/MenuItem;", "mItemId", "I", id as u32);
+                        if sig.starts_with("(III") {
+                            self.set_obj_field(item, "Landroid/view/MenuItem;", "a2:group", "I", args.get(1).copied().unwrap_or(0));
+                        }
                         let th = self.alloc_string(&title);
                         self.set_obj_field(item, "Landroid/view/MenuItem;", "mTitle", "Ljava/lang/CharSequence;", th);
                         if let Some(items) = self.building_menu.as_mut() {
@@ -18482,7 +18561,25 @@ impl Vm {
                         if let Some(v) = self.building_menu.as_mut() { v.retain(|(_, i, _)| *i != id); }
                         Ok(Outcome::ReturnVoid)
                     }
-                    "hasVisibleItems" => Ok(Outcome::ReturnInt(if self.building_menu.as_ref().map(|v| !v.is_empty()).unwrap_or(false) { 1 } else { 0 })),
+                    "hasVisibleItems" => {
+                        let items: Vec<u32> = self.building_menu.as_ref().map(|v| v.iter().map(|e| e.0).collect()).unwrap_or_default();
+                        let any = items.iter().any(|h| self.obj_field(*h, "Landroid/view/MenuItem;", "a2:hidden", "I") == 0);
+                        Ok(Outcome::ReturnInt(any as i32))
+                    }
+                    "setGroupVisible" | "setGroupEnabled" | "removeGroup" => {
+                        let group = args.get(1).copied().unwrap_or(0);
+                        let on = args.get(2).copied().unwrap_or(0);
+                        let items: Vec<u32> = self.building_menu.as_ref().map(|v| v.iter().map(|e| e.0).collect()).unwrap_or_default();
+                        for h in items {
+                            if self.obj_field(h, "Landroid/view/MenuItem;", "a2:group", "I") != group { continue; }
+                            match name {
+                                "setGroupVisible" => self.set_obj_field(h, "Landroid/view/MenuItem;", "a2:hidden", "I", u32::from(on == 0)),
+                                "setGroupEnabled" => self.set_obj_field(h, "Landroid/view/MenuItem;", "a2:disabled", "I", u32::from(on == 0)),
+                                _ => if let Some(v) = self.building_menu.as_mut() { v.retain(|e| e.0 != h); },
+                            }
+                        }
+                        Ok(Outcome::ReturnVoid)
+                    }
                     _ => Ok(Outcome::ReturnVoid),
                 };
             }
@@ -18499,15 +18596,28 @@ impl Vm {
                         }
                         Ok(Outcome::ReturnObject(recv))
                     }
-                    "isEnabled" | "isVisible" => Ok(Outcome::ReturnInt(1)),
+                    "isVisible" => Ok(Outcome::ReturnInt(i32::from(self.obj_field(recv, &recv_class, "a2:hidden", "I") == 0))),
+                    "isEnabled" => Ok(Outcome::ReturnInt(i32::from(self.obj_field(recv, &recv_class, "a2:disabled", "I") == 0))),
+                    "setVisible" => {
+                        self.set_obj_field(recv, &recv_class, "a2:hidden", "I", u32::from(args.get(1).copied().unwrap_or(0) == 0));
+                        Ok(Outcome::ReturnObject(recv))
+                    }
+                    "setEnabled" => {
+                        self.set_obj_field(recv, &recv_class, "a2:disabled", "I", u32::from(args.get(1).copied().unwrap_or(0) == 0));
+                        Ok(Outcome::ReturnObject(recv))
+                    }
+                    "getGroupId" => Ok(Outcome::ReturnInt(self.obj_field(recv, &recv_class, "a2:group", "I") as i32)),
                     "isChecked" => Ok(Outcome::ReturnInt(self.obj_field(recv, &recv_class, "mChecked", "I") as i32)),
                     "setChecked" => { self.set_obj_field(recv, &recv_class, "mChecked", "I", args.get(1).copied().unwrap_or(0)); Ok(Outcome::ReturnObject(recv)) }
+                    _ if sig.ends_with(")V") => Ok(Outcome::ReturnVoid),
+                    _ if sig.ends_with(")Z") || sig.ends_with(")I") => Ok(Outcome::ReturnInt(0)),
                     _ => Ok(Outcome::ReturnObject(recv)),
                 };
             }
             if recv_class == "Landroid/view/MenuInflater;" && name == "inflate" {
                 let res = args.get(1).copied().unwrap_or(0);
-                self.log_framework(format!("MenuInflater.inflate(0x{res:x}) registrado; menús XML aún no inflados, usa Menu.add"));
+                let menu = args.get(2).copied().unwrap_or(0);
+                self.inflate_menu_xml(res, menu)?;
                 return Ok(Outcome::ReturnVoid);
             }
         }
@@ -27879,6 +27989,12 @@ impl Vm {
                 let h = self.alloc_object("Landroid/view/MenuInflater;")?;
                 Ok(Outcome::ReturnObject(h))
             }
+            // Activity defaults: the menu is shown when prepared;
+            // dispatchKeyEvent leaves the event to onKeyDown/onKeyUp
+            // (called next by press_back/press_menu).
+            ("onPrepareOptionsMenu", "(Landroid/view/Menu;)Z") | ("onMenuOpened", "(ILandroid/view/Menu;)Z") => Ok(Outcome::ReturnInt(1)),
+            ("dispatchKeyEvent", "(Landroid/view/KeyEvent;)Z")
+                if self.class_is(self.object_class(recv).unwrap_or(""), "Landroid/app/Activity;") => Ok(Outcome::ReturnInt(0)),
             ("onCreateOptionsMenu", _) | ("onOptionsItemSelected", _)
             | ("onKeyDown", _) | ("onTouchEvent", _) => Ok(Outcome::ReturnInt(0)),
             ("onBackPressed", _) => {
@@ -31176,6 +31292,66 @@ impl Vm {
                 _ => Outcome::ReturnObject(0),
             },
         })
+    }
+
+    /// MenuInflater.inflate: <menu>/<group>/<item> XML into the
+    /// menu being built (ids, titles, visible/enabled/checked,
+    /// group ids). Items of a nested <menu> (sub-menus) are not
+    /// added to the top-level panel.
+    fn inflate_menu_xml(&mut self, res: u32, _menu: u32) -> Result<(), VmError> {
+        const MI: &str = "Landroid/view/MenuItem;";
+        let events = self.resource_provider.as_ref().map(|p| p.xml_events(res)).unwrap_or_default();
+        if events.is_empty() {
+            self.log_framework(format!("MenuInflater.inflate(0x{res:x}): XML no encontrado"));
+            return Ok(());
+        }
+        let mut groups: Vec<(i32, u32)> = Vec::new(); // (depth, group id)
+        let mut item_depth: Option<i32> = None;
+        let mut added = 0;
+        for ev in &events {
+            if ev.event_type != 2 {
+                continue;
+            }
+            groups.retain(|(d, _)| *d < ev.depth);
+            if let Some(d) = item_depth {
+                if ev.depth > d { continue; } // inside a sub-menu
+                item_depth = None;
+            }
+            let attr = |n: &str| ev.attributes.iter().find(|a| a.1 == n);
+            let as_bool = |n: &str, def: bool| attr(n).map(|a| a.4 != 0).unwrap_or(def);
+            match ev.name.as_str() {
+                "group" => {
+                    let id = attr("id").map(|a| a.4).unwrap_or(0);
+                    groups.push((ev.depth, id));
+                }
+                "item" => {
+                    item_depth = Some(ev.depth);
+                    let id = attr("id").map(|a| a.4).unwrap_or(0) as i32;
+                    let title = match attr("title") {
+                        Some(a) if a.3 == 0x01 => self.resource_provider.as_ref().and_then(|p| p.string(a.4)).unwrap_or_default(),
+                        Some(a) => a.2.clone(),
+                        None => String::new(),
+                    };
+                    let item = self.alloc_object(MI)?;
+                    self.set_obj_field(item, MI, "mItemId", "I", id as u32);
+                    let th = self.alloc_string(&title);
+                    self.set_obj_field(item, MI, "mTitle", "Ljava/lang/CharSequence;", th);
+                    if let Some((_, g)) = groups.last() {
+                        self.set_obj_field(item, MI, "a2:group", "I", *g);
+                    }
+                    if !as_bool("visible", true) { self.set_obj_field(item, MI, "a2:hidden", "I", 1); }
+                    if !as_bool("enabled", true) { self.set_obj_field(item, MI, "a2:disabled", "I", 1); }
+                    if as_bool("checked", false) { self.set_obj_field(item, MI, "mChecked", "I", 1); }
+                    if let Some(items) = self.building_menu.as_mut() {
+                        items.push((item, id, title));
+                    }
+                    added += 1;
+                }
+                _ => {}
+            }
+        }
+        self.log_framework(format!("MenuInflater.inflate(0x{res:x}): {added} items"));
+        Ok(())
     }
 
     /// ActionBar tab selection: unselect previous, select new

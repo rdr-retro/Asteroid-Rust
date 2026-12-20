@@ -2314,6 +2314,7 @@ fn run_launcher(fb: &mut Framebuffer) {
     let mut pending_registered = 0usize;
     // Estado del dedo principal.
     let mut press: Option<(f32, f32)> = None; // origen
+    let mut nav_held = false; // dedo sobre la barra de navegación
     let mut last: (f32, f32) = (0.0, 0.0);
     let mut scrolling = false;
     // Arrastre del tirador SlidingDrawer (v30): en el M11 el
@@ -2451,6 +2452,21 @@ fn run_launcher(fb: &mut Framebuffer) {
                 (Screen::On, _) => {}
             }
             match ev {
+                TouchEvent::Down(x, y) if vm.nav_touch_down(x as i32, y as i32) => {
+                    // Barra de navegación: toque al soltar; Inicio
+                    // mantenido abre las apps recientes.
+                    press = None;
+                    nav_held = true;
+                }
+                TouchEvent::Up(..) | TouchEvent::PrimarySwitch(..) if nav_held => {
+                    nav_held = false;
+                    match vm.nav_touch_up() {
+                        Ok(Some(what)) => log_fast(&format!("navegación: {what}")),
+                        Ok(None) => {}
+                        Err(e) => log_fast(&format!("navegación bloqueada: {e:?}")),
+                    }
+                }
+                TouchEvent::Move(..) if nav_held => {}
                 TouchEvent::Down(x, y) => {
                     press = Some((x, y));
                     last = (x, y);
@@ -2586,12 +2602,18 @@ fn run_launcher(fb: &mut Framebuffer) {
                     Ok(what) => log_fast(&format!("inicio: {what}")),
                     Err(e) => log_fast(&format!("inicio bloqueado: {e:?}")),
                 },
-                TouchEvent::Menu => match vm.open_options_menu() {
+                TouchEvent::Menu => match vm.press_menu() {
                     Ok(what) => log_fast(&format!("menú: {what}")),
                     Err(e) => log_fast(&format!("menú bloqueado: {e:?}")),
                 },
                 // Interceptado arriba, nunca llega aquí.
                 TouchEvent::Power => {}
+            }
+        }
+        // Inicio mantenido: recientes sin esperar a soltar.
+        if nav_held {
+            if let Some(what) = vm.nav_touch_poll() {
+                log_fast(&format!("navegación: {what}"));
             }
         }
         // Inercia del scroll tras soltar, con fricción.
