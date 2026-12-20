@@ -175,7 +175,11 @@ fn manifest_axml() -> Vec<u8> {
 }
 
 fn resources_arsc() -> Vec<u8> {
-    let global = string_pool(&["Hola"]);
+    resource_variants(&["Hola"], &[0])
+}
+
+fn resource_variants(strings: &[&str], densities: &[u16]) -> Vec<u8> {
+    let global = string_pool(strings);
     // Package chunk: header 284 bytes (8 + id + name[128] u16 + 4 u32)
     let mut pkg_body = Vec::new();
     // typeSpec chunk for type id 4
@@ -189,7 +193,7 @@ fn resources_arsc() -> Vec<u8> {
     u32b(&mut spec, 1); // entry count
     u32b(&mut spec, 0); // config flags
     pkg_body.extend(spec);
-    // type chunk id 4, one entry, plain string value -> global pool 0
+    // Type chunk id 4, one entry with a TYPE_STRING value per density.
     let mut ty = Vec::new();
     let type_header = 52usize; // 8 + id/flags/reserved + count + start + config(32)
     let entries_start = type_header + 4; // one u32 offset
@@ -202,7 +206,8 @@ fn resources_arsc() -> Vec<u8> {
     u16b(&mut ty, 0);
     u32b(&mut ty, 1); // entry count
     u32b(&mut ty, entries_start as u32);
-    ty.extend(std::iter::repeat_n(0u8, 32)); // ResTable_config (size 0 = default-ish)
+    u32b(&mut ty, 32); // ResTable_config.size
+    ty.extend(std::iter::repeat_n(0u8, 28));
     u32b(&mut ty, 0); // offset of entry 0
     u16b(&mut ty, 8); // entry size
     u16b(&mut ty, 0); // flags: not complex
@@ -210,8 +215,11 @@ fn resources_arsc() -> Vec<u8> {
     u16b(&mut ty, 8); // Res_value size
     ty.push(0);
     ty.push(0x03); // TYPE_STRING
-    u32b(&mut ty, 0); // global string 0 = "Hola"
-    pkg_body.extend(ty);
+    for (index, density) in densities.iter().enumerate() {
+        ty[34..36].copy_from_slice(&density.to_le_bytes()); // config.density
+        pkg_body.extend_from_slice(&ty);
+        u32b(&mut pkg_body, index as u32);
+    }
 
     // Type/key string pools after the type chunks, as aapt writes
     // them: type id 4 = "string", entry 0 key = "app_name".
@@ -356,6 +364,29 @@ fn synthetic_apk() -> Vec<u8> {
         ("resources.arsc", resources_arsc()),
         ("classes.dex", minimal_dex()),
     ])
+}
+
+#[test]
+fn launcher_uses_native_icon_pixels_at_display_density() {
+    use android2_vm::gui::Framebuffer;
+
+    let paths = ["res/mipmap-mdpi/icon.png", "res/mipmap-xhdpi/icon.png"];
+    let data = zip_stored(&[
+        ("AndroidManifest.xml", manifest_axml()),
+        ("resources.arsc", resource_variants(&paths, &[160, 320])),
+        (paths[0], Framebuffer::new(48, 48, 0xffff0000).to_png()),
+        (paths[1], Framebuffer::new(96, 96, 0xff00ff00).to_png()),
+        ("classes.dex", minimal_dex()),
+    ]);
+    let mut apk = Apk::open_metadata(&data).unwrap();
+    apk.manifest.application_icon = Some(0x7f04_0000);
+    let icon = apk.icon_image_for_density(2.0).unwrap();
+    assert_eq!((icon.width, icon.height), (96, 96));
+    assert_eq!(icon.pixels[0], 0xff00ff00);
+    let default = apk.icon_image().unwrap();
+    assert_eq!((default.width, default.height), (48, 48));
+    assert_eq!(default.pixels[0], 0xffff0000);
+    assert_eq!(apk.resolve_string(0x7f04_0000).as_deref(), Some(paths[0]));
 }
 
 #[test]

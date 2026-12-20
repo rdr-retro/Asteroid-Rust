@@ -471,11 +471,16 @@ impl Apk {
     /// decoded (PNG/nine-patch/XML drawable). None if undeclared or
     /// undecodable; never invented art.
     pub fn icon_image(&self) -> Option<android2_vm::gui::GuiImage> {
+        self.icon_image_for_density(1.0)
+    }
+
+    /// Resolve the icon for the display before decoding, so a native
+    /// xhdpi icon is never reduced to mdpi and enlarged again.
+    pub fn icon_image_for_density(&self, density: f32) -> Option<android2_vm::gui::GuiImage> {
         let res_id = self.manifest.application_icon
             .or_else(|| self.manifest.launcher_activity().and_then(|a| a.icon))
             .or_else(|| self.manifest.home_activity().and_then(|a| a.icon))?;
-        let resources = crate::layout::ApkResources::from_apk(self);
-        resources.drawable_image(res_id)
+        crate::layout::ApkResources::from_apk(self).launcher_icon(res_id, density)
     }
 
     /// AppWidget providers declared in the manifest, with sizes

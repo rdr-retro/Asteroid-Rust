@@ -1686,10 +1686,10 @@ fn install_metadata(vm: &mut Vm, apk: &Apk) {
                 .or(Some(label))
         })
         .unwrap_or_else(|| apk.manifest.package.clone());
-    vm.install_package(InstalledPackage {
+    vm.install_package_with_display_icon(InstalledPackage {
         package: apk.manifest.package.clone(),
         label,
-        icon: apk.icon_image(),
+        icon: apk.icon_image_for_density(vm.density()),
         launcher_activity: apk
             .manifest
             .launcher_activity()
@@ -1784,7 +1784,8 @@ fn boot(
         .unwrap_or_else(|| "Landroid/app/Application;".to_string());
     let package = apk.manifest.package.clone();
     let resources = ApkResources::from_apk(&apk);
-    let icon = apk.icon_image();
+    let density = density_for_width(display_w);
+    let icon = apk.icon_image_for_density(density);
     let launcher_activity = apk
         .manifest
         .launcher_activity()
@@ -1799,7 +1800,6 @@ fn boot(
     // Pantalla completa nativa ANTES de instalar/arrancar apps:
     // DisplayMetrics/dimens/inflación con la densidad real
     // (M11 720x1560 @2.0). Sin esto la UI saldría diminuta.
-    let density = density_for_width(display_w);
     vm.set_display(display_w as i32, display_h as i32, density);
     log(&format!(
         "display nativo {display_w}x{display_h} densidad {density} ({}dpi, {}x{}dp lógicos)",
@@ -1810,7 +1810,7 @@ fn boot(
     vm.set_package_name(&package);
     vm.set_data_dir(PathBuf::from(DATA_DIR));
     vm.set_storage_dir(PathBuf::from(SYSTEM_DIR).join("storage"));
-    vm.install_package(InstalledPackage {
+    vm.install_package_with_display_icon(InstalledPackage {
         package: package.clone(),
         label: "Launcher".to_string(),
         icon,

@@ -294,7 +294,7 @@ fn real_main() -> i32 {
     let self_installed = InstalledPackage {
         package: package.clone(),
         label: title.clone(),
-        icon: apk.icon_image(),
+        icon: apk.icon_image_for_density(density),
         launcher_activity: apk.manifest.launcher_activity().map(|a| apk.manifest.qualified(a)),
         home_activity: apk.manifest.home_activity().map(|a| apk.manifest.qualified(a)),
         widget_providers: apk.widget_providers(),
@@ -312,7 +312,7 @@ fn real_main() -> i32 {
     vm.set_package_name(&package);
     // Installed-package registry for PackageManager: the running app
     // plus every --install APK (real manifests, real labels).
-    vm.install_package(self_installed);
+    vm.install_package_with_display_icon(self_installed);
     {
         let activities: Vec<PackageActivity> = apk
             .manifest

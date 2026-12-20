@@ -1833,6 +1833,11 @@ impl Vm {
                 }
             }
         }
+        self.install_package_with_display_icon(pkg);
+    }
+
+    /// Register a package whose icon is already in display pixels.
+    pub fn install_package_with_display_icon(&mut self, pkg: InstalledPackage) {
         let profile = pkg.api_profile();
         let (package, min_sdk, target_sdk) = (pkg.package.clone(), pkg.min_sdk, pkg.target_sdk);
         self.installed_packages.retain(|p| p.package != pkg.package);

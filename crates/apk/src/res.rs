@@ -490,6 +490,10 @@ pub fn resolve_string_in(data: &[u8], res_id: u32) -> Option<String> {
 /// Walks package -> type chunks -> entry offsets. Returns None for
 /// bags, missing ids, or malformed tables (never guesses).
 pub fn resolve_value_in(data: &[u8], res_id: u32) -> Option<TypedValue> {
+    resolve_value_for_dpi(data, res_id, 160)
+}
+
+pub(crate) fn resolve_value_for_dpi(data: &[u8], res_id: u32, dpi: u16) -> Option<TypedValue> {
     let pkg_id = res_id >> 24;
     let type_id = ((res_id >> 16) & 0xff) as u8;
     let entry_idx = (res_id & 0xffff) as usize;
@@ -508,7 +512,7 @@ pub fn resolve_value_in(data: &[u8], res_id: u32) -> Option<TypedValue> {
                 global = StringPool::parse(data, pos).ok()?.0.strings;
             }
             RES_TABLE_PACKAGE_TYPE if u32le(data, pos + 8, "package id").ok()? == pkg_id => {
-                if let Some(v) = resolve_in_package(data, pos, csize, type_id, entry_idx, &global) {
+                if let Some(v) = resolve_in_package(data, pos, csize, type_id, entry_idx, &global, dpi) {
                     return Some(v);
                 }
             }
@@ -519,13 +523,13 @@ pub fn resolve_value_in(data: &[u8], res_id: u32) -> Option<TypedValue> {
     None
 }
 
-/// Score a ResTable_type config for our device: mdpi (160),
+/// Score a ResTable_type config for our device: mdpi (160) by default,
 /// portrait, 320x480, SDK 8 (Froyo), default locale. Higher wins.
 /// Config layout after ResTable_type header fields: config starts
 /// at +20, size u32, then mcc/mnc, language, country, orientation,
 /// touchscreen, density u16 at config+14, keyboard etc., sdkVersion
 /// u16 at config+24 (when config size allows).
-fn config_score(data: &[u8], pos: usize) -> i32 {
+fn config_score(data: &[u8], pos: usize, dpi: u16) -> i32 {
     let cfg = pos + 20;
     let size = u32le(data, cfg, "config size").unwrap_or(0) as usize;
     if size < 28 { return 0; }
@@ -535,7 +539,12 @@ fn config_score(data: &[u8], pos: usize) -> i32 {
     let orientation = *data.get(cfg+12).unwrap_or(&0);
     if orientation == 0 { score += 10; } else if orientation == 1 { score += 30; } else { score -= 60; }
     let density = u16le(data, cfg+14, "density").unwrap_or(0);
-    score += match density { 0 => 20, 160 => 50, 120 => 35, 240 => 30, 320 => 10, 480 => 0, _ => 5 };
+    // Prefer exact icon artwork, retaining the existing fallback order.
+    score += match density {
+        d if d == dpi => 50,
+        160 => 40, 120 => 35, 240 => 30, 0 => 20, 320 => 10, 480 => 0,
+        _ => 5,
+    };
     if size >= 32 {
         let sdk = u16le(data, cfg+24, "sdk").unwrap_or(0);
         if sdk == 0 { score += 10; } else if sdk <= 8 { score += 20; } else if sdk <= 10 { score += 5; } else { score -= 40; }
@@ -550,6 +559,7 @@ fn resolve_in_package(
     type_id: u8,
     entry_idx: usize,
     global: &[String],
+    dpi: u16,
 ) -> Option<TypedValue> {
     let header_size = u16le(data, off + 2, "package").ok()? as usize;
     let mut pos = off + header_size;
@@ -574,7 +584,7 @@ fn resolve_in_package(
                             if let Ok(eflags) = u16le(data, eoff + 2, "entry") {
                                 if eflags & 0x0001 == 0 {
                                     if let (Some(dtype), Ok(ddata)) = (data.get(eoff + 8 + 3).copied(), u32le(data, eoff + 8 + 4, "entry value")) {
-                                        let score = config_score(data, pos);
+                                        let score = config_score(data, pos, dpi);
                                         if best.as_ref().map(|(bs, _)| score > *bs).unwrap_or(true) {
                                             best = Some((score, TypedValue {
                                                 data_type: dtype,
@@ -670,7 +680,7 @@ fn bag_in_package(data: &[u8], off: usize, size: usize, type_id: u8, entry_idx: 
                             }));
                         }
                         items.sort_by_key(|(k, _)| *k);
-                        let score = config_score(data, pos);
+                        let score = config_score(data, pos, 160);
                         if best.as_ref().map(|(bs, _)| score > *bs).unwrap_or(true) {
                             best = Some((score, (parent, items)));
                         }

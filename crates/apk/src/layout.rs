@@ -20,6 +20,8 @@ pub struct ApkResources {
     /// drawable density scaling. 1.0 mdpi default; VM sets it
     /// (M11: 2.0) before apps boot.
     density: f32,
+    /// Only launcher icons opt into display-specific source selection.
+    preferred_dpi: u16,
 }
 
 impl ApkResources {
@@ -30,7 +32,14 @@ impl ApkResources {
             arsc_bytes: apk.arsc_bytes.clone(),
             manifest: apk.manifest.clone(),
             density: 1.0,
+            preferred_dpi: 160,
         }
+    }
+
+    pub(crate) fn launcher_icon(mut self, res_id: u32, density: f32) -> Option<GuiImage> {
+        self.set_density(density);
+        self.preferred_dpi = (self.density * 160.0).round() as u16;
+        self.drawable_image(res_id)
     }
 
     /// dp -> px at this provider's density.
@@ -299,7 +308,7 @@ impl ApkResources {
     fn resolve_value(&self, res_id: u32) -> Option<TypedValue> {
         self.arsc_bytes
             .as_deref()
-            .and_then(|bytes| res::resolve_value_in(bytes, res_id))
+            .and_then(|bytes| res::resolve_value_for_dpi(bytes, res_id, self.preferred_dpi))
     }
 
     fn resolve_string(&self, res_id: u32) -> Option<String> {

@@ -37,10 +37,10 @@ fn components(apk: &Apk, list: &[crate::ActivityInfo]) -> Vec<PackageActivity> {
 /// Application, activities, services, resources) so it can be listed
 /// and started from other packages.
 pub fn register_apk(vm: &mut Vm, apk: &Apk) {
-    vm.install_package(InstalledPackage {
+    vm.install_package_with_display_icon(InstalledPackage {
         package: apk.manifest.package.clone(),
         label: apk_label(apk),
-        icon: apk.icon_image(),
+        icon: apk.icon_image_for_density(vm.density()),
         launcher_activity: apk.manifest.launcher_activity().map(|a| apk.manifest.qualified(a)),
         home_activity: apk.manifest.home_activity().map(|a| apk.manifest.qualified(a)),
         widget_providers: apk.widget_providers(),
