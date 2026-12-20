@@ -11176,8 +11176,45 @@ impl Vm {
     /// completions. Returns true if any app code ran (the frame
     /// may have changed in ways the view fingerprint cannot see,
     /// e.g. a custom view field read by onDraw).
+    /// Start queued AsyncTasks while the pool has room.
+    pub(crate) fn start_async_tasks(&mut self) {
+        while self.async_running < crate::sched::ASYNC_POOL {
+            let Some((task, params)) = self.async_queue.pop_front() else { break };
+            let thread = match self.alloc_object("Ljava/lang/Thread;") {
+                Ok(t) => t,
+                Err(_) => {
+                    self.async_queue.push_front((task, params));
+                    break;
+                }
+            };
+            self.thread_registry.register(format!("AsyncTask #{}", self.async_running + 1), thread);
+            self.async_running += 1;
+            if !self.spawn_worker(crate::sched::Job::Async { task, params, thread }, "async") {
+                self.async_running -= 1;
+                self.services.async_tasks.push((task, params));
+                break;
+            }
+        }
+    }
+
     pub fn poll_system_services(&mut self) -> bool {
         let mut executed = false;
+        if self.threads_enabled() && !self.on_worker() {
+            self.start_async_tasks();
+            // Background threads get a slice of every frame; the rest
+            // of the time they get in `idle` between frames.
+            if self.run_workers(std::time::Duration::from_millis(8)) {
+                executed = true;
+            }
+            for (task, values) in std::mem::take(&mut self.async_progress) {
+                executed = true;
+                let _ = self.call_instance(task, "onProgressUpdate", "([Ljava/lang/Object;)V", &[task, values]);
+            }
+            if !self.async_done.is_empty() {
+                executed = true;
+                self.finish_async_results();
+            }
+        }
         // One queued AsyncTask per pump (see execute): background
         // work interleaves with frames/touch instead of freezing
         // the UI for the whole batch. Errors are logged, never
@@ -18814,12 +18851,23 @@ impl Vm {
             ("execute", "([Ljava/lang/Object;)Landroid/os/AsyncTask;") => {
                 let params = args.get(1).copied().unwrap_or(0);
                 self.call_instance(recv, "onPreExecute", "()V", &[recv])?;
-                self.services.async_tasks.push((recv, params));
+                if self.threads_enabled() {
+                    // Real AsyncTask: doInBackground on a pool thread.
+                    self.async_queue.push_back((recv, params));
+                    self.start_async_tasks();
+                } else {
+                    self.services.async_tasks.push((recv, params));
+                }
                 Ok(Outcome::ReturnObject(recv))
             }
             ("doInBackground", _) => Ok(Outcome::ReturnObject(0)),
             ("onPreExecute", _) | ("onPostExecute", _) | ("onProgressUpdate", _)
             | ("onCancelled", _) => Ok(Outcome::ReturnVoid),
+            ("publishProgress", _) if self.on_worker() => {
+                // onProgressUpdate runs on the UI thread.
+                self.async_progress.push((recv, args.get(1).copied().unwrap_or(0)));
+                Ok(Outcome::ReturnVoid)
+            }
             ("publishProgress", _) => {
                 let values = args.get(1).copied().unwrap_or(0);
                 self.call_instance(recv, "onProgressUpdate", "([Ljava/lang/Object;)V", &[recv, values])?;
@@ -26653,6 +26701,13 @@ impl Vm {
                 let class = self.object_class(recv).unwrap_or("").to_string();
                 let h = self.alloc_string(class.trim_start_matches('L').trim_end_matches(';'));
                 Ok(Outcome::ReturnObject(h))
+            }
+            ("runOnUiThread", _) if self.on_worker() => {
+                let runnable = args.get(1).copied().unwrap_or(0);
+                if runnable != 0 {
+                    self.services.message_queue.push((std::time::Instant::now(), 0, 0, runnable));
+                }
+                Ok(Outcome::ReturnVoid)
             }
             ("runOnUiThread", _) => {
                 let runnable = args.get(1).copied().unwrap_or(0);

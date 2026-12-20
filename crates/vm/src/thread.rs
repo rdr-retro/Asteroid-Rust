@@ -40,6 +40,37 @@ impl MonitorState {
         }
     }
 
+    /// Take the monitor `count` times at once if free or ours.
+    pub fn try_enter_n(&self, thread_id: u32, count: u32) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if state.1 == 0 || state.0 == thread_id {
+            state.0 = thread_id;
+            state.1 += count.max(1);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Take over the monitor whatever its owner (owner thread gone).
+    pub fn force_enter(&self, thread_id: u32, count: u32) {
+        let mut state = self.state.lock().unwrap();
+        *state = (thread_id, count.max(1));
+    }
+
+    /// Release every hold of `thread_id` (Object.wait); returns the
+    /// count to restore afterwards.
+    pub fn release_all(&self, thread_id: u32) -> u32 {
+        let mut state = self.state.lock().unwrap();
+        if state.0 != thread_id || state.1 == 0 {
+            return 1;
+        }
+        let n = state.1;
+        *state = (0, 0);
+        self.condvar.notify_all();
+        n
+    }
+
     pub fn enter(&self, thread_id: u32) {
         let mut state = self.state.lock().unwrap();
         loop {

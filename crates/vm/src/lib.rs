@@ -204,6 +204,7 @@ pub use object::*;
 mod android;
 mod eclair;
 mod installer;
+mod sched;
 pub use installer::{ApkSummary, PackageHost};
 pub mod profile;
 pub use profile::ApiProfile;
@@ -248,7 +249,7 @@ impl ThreadContext {
 }
 
 #[derive(Debug, Clone)]
-struct TraceFrame {
+pub(crate) struct TraceFrame {
     class: String,
     name: String,
     signature: String,
@@ -735,6 +736,27 @@ pub struct Vm {
     package_host: Option<Box<dyn installer::PackageHost + Send>>,
     /// PackageParser results by Android path of the archive.
     archive_summaries: HashMap<String, installer::ApkSummary>,
+    // ---- real Java threads (sched.rs) ----
+    sched: Option<std::sync::Arc<sched::Sched>>,
+    /// Per-thread fields of threads not holding the baton (key 0 =
+    /// UI thread, else worker id). GC roots.
+    parked: sched::ParkedMap,
+    worker_jobs: HashMap<u32, sched::Job>,
+    /// Finished AsyncTasks (task, result, ok) for the UI thread.
+    async_done: Vec<(u32, u32, bool)>,
+    /// AsyncTasks waiting for a pool thread (task, params).
+    async_queue: std::collections::VecDeque<(u32, u32)>,
+    async_running: usize,
+    /// publishProgress from workers (task, values) for the UI thread.
+    async_progress: Vec<(u32, u32)>,
+    /// 0 on the UI thread, else the worker running (per thread).
+    worker_id: u32,
+    slice_deadline: Option<std::time::Instant>,
+    /// Monitor owner id of the running thread (UI thread = 1).
+    monitor_tid: u32,
+    yield_tick: u32,
+    /// UI thread inside Object.wait(handle): (handle, notified).
+    ui_waiting: Option<(u32, bool)>,
     /// BroadcastReceiver.getResultCode of the broadcast being delivered.
     broadcast_result_code: i32,
     /// Open SQLite databases behind SQLiteDatabase handles.
@@ -894,6 +916,18 @@ impl Vm {
             package_host: None,
             archive_summaries: HashMap::new(),
             broadcast_result_code: 0,
+            sched: None,
+            parked: HashMap::new(),
+            worker_jobs: HashMap::new(),
+            async_done: Vec::new(),
+            async_queue: std::collections::VecDeque::new(),
+            async_running: 0,
+            async_progress: Vec::new(),
+            worker_id: 0,
+            slice_deadline: None,
+            monitor_tid: 1,
+            yield_tick: 0,
+            ui_waiting: None,
             #[cfg(feature = "sqlite")]
             databases: HashMap::new(),
             #[cfg(not(feature = "sqlite"))]
@@ -1159,6 +1193,8 @@ impl Vm {
         if self.last_alloc != 0 { roots.push(self.last_alloc); }
         roots.extend(self.recent_allocs.iter().copied());
         roots.extend(self.local_roots.iter().copied());
+        sched::sched_roots(self, &mut roots);
+        for (t, v) in &self.async_progress { roots.push(*t); roots.push(*v); }
         // GUI tree handles are live roots (children may only be
         // reachable through the host view tree, not Java fields).
         fn view_roots(node: &gui::ViewNode, roots: &mut Vec<u32>) {
@@ -7823,6 +7859,9 @@ impl Vm {
                     if frame.exception != 0 { roots.push(frame.exception); }
                 }
             }
+            // Worker slice over: let the UI thread (and other workers)
+            // run. Roots of this frame were just refreshed.
+            self.maybe_preempt();
         }
         if self.headless
             && matches!(
@@ -7864,9 +7903,13 @@ impl Vm {
                     // main Thread object changes identity mid-run and
                     // a later monitor-enter waits forever on itself
                     // (ES Baidu StatService declared-synchronized).
-                    let thread_id = 1;
+                    // With real threads each thread has its own id
+                    // and a contended enter lets the holder run.
+                    let thread_id = self.monitor_tid;
                     let monitor = self.monitors.get_or_create(h);
-                    if dec.opcode == 0x1d {
+                    if dec.opcode == 0x1d && self.sched.is_some() {
+                        self.monitor_enter_blocking(h, thread_id, 1);
+                    } else if dec.opcode == 0x1d {
                         // monitor-enter
                         monitor.enter(thread_id);
                     } else {

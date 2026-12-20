@@ -1,0 +1,589 @@
+//! Real Java threads for ASTEROID: every `Thread.start()` and every
+//! `AsyncTask` runs on its own OS thread, so long work (TLS, parsing,
+//! downloads) no longer freezes the UI thread.
+//!
+//! The heap is single and not synchronised, so the VM is shared with a
+//! baton (like CPython's GIL): only the thread holding it touches the
+//! `Vm`. The UI thread is the scheduler — between frames it hands the
+//! baton to each runnable worker for a short slice (`run_workers`); a
+//! worker gives it back when its slice expires (checked by the
+//! interpreter between instructions), when it sleeps, waits on a
+//! monitor or blocks on the network (`blocking`: socket I/O runs
+//! without the baton, in parallel with the UI).
+//!
+//! Each OS thread owns a set of per-thread VM fields (current Java
+//! thread, call depth, JNI-style local roots, pending exception, …).
+//! When the baton changes hands those fields are parked in
+//! `Vm::parked`, where the GC still sees them as roots.
+
+use crate::{Outcome, Vm, VmError};
+use std::collections::HashMap;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+/// Worker scheduling state, owned by the scheduler mutex.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum WState {
+    /// Wants the baton.
+    Ready,
+    /// `Thread.sleep` until the instant.
+    Sleep(Instant),
+    /// `Object.wait` on a monitor (until notified or the deadline).
+    Wait { handle: u32, until: Option<Instant>, notified: bool },
+    /// Blocked on I/O without the baton.
+    Io,
+    /// Finished; the OS thread is gone.
+    Done,
+}
+
+struct Worker {
+    id: u32,
+    state: WState,
+}
+
+struct Inner {
+    /// 0 = UI thread, else the worker id holding the baton.
+    owner: u32,
+    workers: Vec<Worker>,
+    /// Address of the Vm (stable: the Vm does not move once threads
+    /// are enabled).
+    vm: usize,
+    /// End of the current worker slice.
+    deadline: Option<Instant>,
+    /// Round-robin cursor.
+    next: usize,
+}
+
+pub(crate) struct Sched {
+    m: Mutex<Inner>,
+    cv: Condvar,
+    next_id: Mutex<u32>,
+}
+
+/// What a worker runs.
+pub(crate) enum Job {
+    /// `Thread.start()`: `thread.run()`.
+    Thread { thread: u32 },
+    /// `AsyncTask.execute()`: `doInBackground` on the worker, the
+    /// result goes back to the UI thread (`onPostExecute`).
+    Async { task: u32, params: u32, thread: u32 },
+}
+
+impl Job {
+    pub(crate) fn handles(&self) -> Vec<u32> {
+        match self {
+            Job::Thread { thread } => vec![*thread],
+            Job::Async { task, params, thread } => vec![*task, *params, *thread],
+        }
+    }
+}
+
+/// Per-OS-thread VM fields, parked while another thread runs.
+#[derive(Default)]
+pub(crate) struct ThreadState {
+    pub current_thread: u32,
+    pub call_depth: usize,
+    pub native_depth: u32,
+    pub rust_context: bool,
+    pub local_roots: Vec<u32>,
+    pub inline_thread_parents: Vec<u32>,
+    pub pending_exception: u32,
+    pub trace_frames: Vec<crate::TraceFrame>,
+    pub pending_trace: Option<crate::TraceFrame>,
+    pub spurious_waits: u32,
+    pub monitor_tid: u32,
+    pub worker_id: u32,
+    pub slice_deadline: Option<Instant>,
+}
+
+impl ThreadState {
+    pub(crate) fn roots(&self) -> impl Iterator<Item = u32> + '_ {
+        [self.current_thread, self.pending_exception]
+            .into_iter()
+            .chain(self.local_roots.iter().copied())
+            .chain(self.inline_thread_parents.iter().copied())
+    }
+}
+
+/// Slice a worker runs before giving the baton back.
+const SLICE: Duration = Duration::from_millis(4);
+/// Monitor ids of workers start here (the UI thread is 1).
+const WORKER_TID_BASE: u32 = 1000;
+/// Android 2.0 AsyncTask pool: 5 core threads.
+pub(crate) const ASYNC_POOL: usize = 5;
+
+struct VmPtr(usize);
+unsafe impl Send for VmPtr {}
+
+impl Vm {
+    /// Run Java threads and AsyncTasks on real OS threads. Call once
+    /// the Vm is in its final place (it must not move afterwards).
+    pub fn enable_threads(&mut self) {
+        if self.sched.is_none() {
+            self.sched = Some(Arc::new(Sched {
+                m: Mutex::new(Inner { owner: 0, workers: Vec::new(), vm: 0, deadline: None, next: 0 }),
+                cv: Condvar::new(),
+                next_id: Mutex::new(1),
+            }));
+            self.monitor_tid = 1;
+        }
+    }
+
+    pub fn threads_enabled(&self) -> bool {
+        self.sched.is_some()
+    }
+
+    /// Running on a worker (not the UI thread)?
+    pub(crate) fn on_worker(&self) -> bool {
+        self.worker_id != 0
+    }
+
+    fn take_thread_state(&mut self) -> ThreadState {
+        ThreadState {
+            current_thread: std::mem::take(&mut self.current_thread),
+            call_depth: std::mem::take(&mut self.call_depth),
+            native_depth: std::mem::take(&mut self.native_depth),
+            rust_context: std::mem::replace(&mut self.rust_context, true),
+            local_roots: std::mem::take(&mut self.local_roots),
+            inline_thread_parents: std::mem::take(&mut self.inline_thread_parents),
+            pending_exception: std::mem::take(&mut self.pending_exception),
+            trace_frames: std::mem::take(&mut self.trace_frames),
+            pending_trace: self.pending_trace.take(),
+            spurious_waits: std::mem::take(&mut self.spurious_waits),
+            monitor_tid: std::mem::replace(&mut self.monitor_tid, 1),
+            worker_id: std::mem::take(&mut self.worker_id),
+            slice_deadline: self.slice_deadline.take(),
+        }
+    }
+
+    fn put_thread_state(&mut self, s: ThreadState) {
+        self.current_thread = s.current_thread;
+        self.call_depth = s.call_depth;
+        self.native_depth = s.native_depth;
+        self.rust_context = s.rust_context;
+        self.local_roots = s.local_roots;
+        self.inline_thread_parents = s.inline_thread_parents;
+        self.pending_exception = s.pending_exception;
+        self.trace_frames = s.trace_frames;
+        self.pending_trace = s.pending_trace;
+        self.spurious_waits = s.spurious_waits;
+        self.monitor_tid = s.monitor_tid;
+        self.worker_id = s.worker_id;
+        self.slice_deadline = s.slice_deadline;
+    }
+
+    fn park(&mut self, key: u32) {
+        let st = self.take_thread_state();
+        self.parked.insert(key, st);
+    }
+
+    fn unpark(&mut self, key: u32) {
+        if let Some(st) = self.parked.remove(&key) {
+            self.put_thread_state(st);
+        }
+    }
+
+    /// Start a worker for `job`. Returns false when threads are off.
+    pub(crate) fn spawn_worker(&mut self, job: Job, name: &str) -> bool {
+        let Some(sched) = self.sched.clone() else { return false };
+        let id = {
+            let mut n = sched.next_id.lock().unwrap();
+            let id = *n;
+            *n += 1;
+            id
+        };
+        let thread = match &job {
+            Job::Thread { thread } | Job::Async { thread, .. } => *thread,
+        };
+        self.parked.insert(
+            id,
+            ThreadState {
+                current_thread: thread,
+                rust_context: true,
+                monitor_tid: WORKER_TID_BASE + id,
+                worker_id: id,
+                ..ThreadState::default()
+            },
+        );
+        self.worker_jobs.insert(id, job);
+        sched.m.lock().unwrap().workers.push(Worker { id, state: WState::Ready });
+        let s2 = sched.clone();
+        let spawned = std::thread::Builder::new()
+            .name(format!("java-{name}"))
+            .stack_size(64 * 1024 * 1024)
+            .spawn(move || worker_main(s2, id));
+        if spawned.is_err() {
+            self.parked.remove(&id);
+            self.worker_jobs.remove(&id);
+            set_state(&sched, id, WState::Done);
+            return false;
+        }
+        true
+    }
+
+    /// UI thread: give runnable workers the baton for up to `budget`.
+    /// Returns true if any worker ran.
+    pub fn run_workers(&mut self, budget: Duration) -> bool {
+        if self.on_worker() {
+            return false;
+        }
+        let Some(sched) = self.sched.clone() else { return false };
+        let start = Instant::now();
+        let mut ran = false;
+        loop {
+            let pick = {
+                let mut g = sched.m.lock().unwrap();
+                g.workers.retain(|w| w.state != WState::Done);
+                let now = Instant::now();
+                let n = g.workers.len();
+                let mut pick = None;
+                for k in 0..n {
+                    let i = (g.next + k) % n;
+                    let w = &mut g.workers[i];
+                    let runnable = match w.state {
+                        WState::Ready => true,
+                        WState::Sleep(t) => t <= now,
+                        WState::Wait { until, notified, .. } => notified || until.is_some_and(|t| t <= now),
+                        WState::Io | WState::Done => false,
+                    };
+                    if runnable {
+                        w.state = WState::Ready;
+                        pick = Some((i, w.id));
+                        break;
+                    }
+                }
+                if let Some((i, _)) = pick {
+                    g.next = i + 1;
+                }
+                pick.map(|p| p.1)
+            };
+            let Some(id) = pick else { break };
+            ran = true;
+            self.park(0);
+            {
+                let mut g = sched.m.lock().unwrap();
+                g.vm = self as *mut Vm as usize;
+                g.deadline = Some(Instant::now() + SLICE);
+                g.owner = id;
+                sched.cv.notify_all();
+                while g.owner != 0 {
+                    g = sched.cv.wait(g).unwrap();
+                }
+            }
+            self.unpark(0);
+            self.finish_async_results();
+            if start.elapsed() >= budget {
+                break;
+            }
+        }
+        ran
+    }
+
+    /// UI thread idle time: run workers, sleep only if none can run.
+    pub fn idle(&mut self, dur: Duration) {
+        let until = Instant::now() + dur;
+        loop {
+            let now = Instant::now();
+            if now >= until {
+                return;
+            }
+            if !self.run_workers(until - now) {
+                std::thread::sleep((until - now).min(Duration::from_millis(1)));
+            }
+        }
+    }
+
+    /// Live workers (not finished).
+    pub fn worker_count(&self) -> usize {
+        self.sched
+            .as_ref()
+            .map(|s| s.m.lock().unwrap().workers.iter().filter(|w| w.state != WState::Done).count())
+            .unwrap_or(0)
+    }
+
+    /// Worker: hand the baton back to the UI thread in `state`, and
+    /// wait until it is ours again.
+    pub(crate) fn worker_yield(&mut self, state: WState) {
+        let Some(sched) = self.sched.clone() else { return };
+        let id = self.worker_id;
+        if id == 0 {
+            return;
+        }
+        self.park(id);
+        let deadline = {
+            let mut g = sched.m.lock().unwrap();
+            if let Some(w) = g.workers.iter_mut().find(|w| w.id == id) {
+                w.state = state;
+            }
+            g.owner = 0;
+            sched.cv.notify_all();
+            while g.owner != id {
+                g = sched.cv.wait(g).unwrap();
+            }
+            g.deadline
+        };
+        self.unpark(id);
+        self.slice_deadline = deadline;
+    }
+
+    /// Interpreter checkpoint: yield when the worker slice is over.
+    #[inline]
+    pub(crate) fn maybe_preempt(&mut self) {
+        if self.worker_id == 0 {
+            return;
+        }
+        self.yield_tick = self.yield_tick.wrapping_add(1);
+        if self.yield_tick & 63 != 0 {
+            return;
+        }
+        if self.slice_deadline.is_some_and(|d| Instant::now() >= d) {
+            self.worker_yield(WState::Ready);
+        }
+    }
+
+    /// Run `f` (which must not touch the VM) without the baton when on
+    /// a worker: network I/O overlaps with the UI thread.
+    pub(crate) fn blocking<R>(&mut self, f: impl FnOnce() -> R) -> R {
+        let Some(sched) = self.sched.clone() else { return f() };
+        let id = self.worker_id;
+        if id == 0 {
+            return f();
+        }
+        self.park(id);
+        {
+            let mut g = sched.m.lock().unwrap();
+            if let Some(w) = g.workers.iter_mut().find(|w| w.id == id) {
+                w.state = WState::Io;
+            }
+            g.owner = 0;
+            sched.cv.notify_all();
+        }
+        let r = f();
+        let deadline = {
+            let mut g = sched.m.lock().unwrap();
+            if let Some(w) = g.workers.iter_mut().find(|w| w.id == id) {
+                w.state = WState::Ready;
+            }
+            while g.owner != id {
+                g = sched.cv.wait(g).unwrap();
+            }
+            g.deadline
+        };
+        self.unpark(id);
+        self.slice_deadline = deadline;
+        r
+    }
+
+    /// `Thread.sleep` on a worker: give the baton away until due.
+    pub(crate) fn worker_sleep(&mut self, d: Duration) {
+        self.worker_yield(WState::Sleep(Instant::now() + d));
+    }
+
+    /// UI thread blocked on something a worker will do (monitor held
+    /// by a worker, `wait()` for a worker's `notify`): run workers
+    /// until `done()` or `until`. Returns `done()`.
+    pub(crate) fn ui_wait_for(&mut self, until: Option<Instant>, mut done: impl FnMut(&mut Vm) -> bool) -> bool {
+        loop {
+            if done(self) {
+                return true;
+            }
+            if until.is_some_and(|t| Instant::now() >= t) {
+                return false;
+            }
+            if self.worker_count() == 0 {
+                // Nobody can change the condition.
+                return done(self);
+            }
+            if !self.run_workers(Duration::from_millis(2)) {
+                std::thread::sleep(Duration::from_micros(500));
+            }
+        }
+    }
+
+    /// `notify`/`notifyAll` on `handle`: wake waiting workers (and the
+    /// UI thread if it waits there).
+    pub(crate) fn sched_notify(&mut self, handle: u32, all: bool) {
+        if self.ui_waiting == Some((handle, false)) {
+            self.ui_waiting = Some((handle, true));
+            if !all {
+                return;
+            }
+        }
+        let Some(sched) = self.sched.clone() else { return };
+        let mut g = sched.m.lock().unwrap();
+        for w in g.workers.iter_mut() {
+            if let WState::Wait { handle: h, notified, .. } = &mut w.state {
+                if *h == handle && !*notified {
+                    *notified = true;
+                    if !all {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    /// `Object.wait` with threads on: release the monitor, wait for a
+    /// notify (or timeout), take the monitor back.
+    pub(crate) fn sched_object_wait(&mut self, handle: u32, timeout: Option<Duration>) -> Result<Outcome, VmError> {
+        let tid = self.monitor_tid;
+        let monitor = self.monitors.get_or_create(handle);
+        if !monitor.is_owned_by(tid) {
+            return Err(VmError::IllegalMonitorState);
+        }
+        let count = monitor.release_all(tid);
+        let until = timeout.filter(|d| !d.is_zero()).map(|d| Instant::now() + d);
+        if self.on_worker() {
+            self.worker_yield(WState::Wait { handle, until, notified: false });
+        } else {
+            self.ui_waiting = Some((handle, false));
+            // A UI wait() nobody can satisfy returns like a spurious
+            // wakeup instead of hanging the app (Java allows it).
+            let until = until.or_else(|| Some(Instant::now() + Duration::from_secs(5)));
+            self.ui_wait_for(until, |vm| vm.ui_waiting == Some((handle, true)));
+            self.ui_waiting = None;
+        }
+        self.monitor_enter_blocking(handle, tid, count);
+        Ok(Outcome::ReturnVoid)
+    }
+
+    /// Take `handle`'s monitor `count` times, letting its holder run.
+    pub(crate) fn monitor_enter_blocking(&mut self, handle: u32, tid: u32, count: u32) {
+        let monitor = self.monitors.get_or_create(handle);
+        if monitor.try_enter_n(tid, count) {
+            return;
+        }
+        if self.on_worker() {
+            while !monitor.try_enter_n(tid, count) {
+                // Not Wait: retried every scheduling round.
+                self.worker_yield(WState::Sleep(Instant::now()));
+            }
+        } else {
+            let m2 = monitor.clone();
+            if !self.ui_wait_for(None, |_| m2.try_enter_n(tid, count)) {
+                // Owner can never release (no live worker): take it
+                // anyway rather than freezing the UI forever.
+                self.log_framework(format!("monitor {handle}: dueño sin hilo vivo, tomado por el hilo principal"));
+                monitor.force_enter(tid, count);
+            }
+        }
+    }
+
+    /// Deliver finished AsyncTasks on the UI thread.
+    pub(crate) fn finish_async_results(&mut self) {
+        if self.on_worker() || self.async_done.is_empty() {
+            return;
+        }
+        let done = std::mem::take(&mut self.async_done);
+        for (task, result, ok) in done {
+            if !ok {
+                continue;
+            }
+            let cancelled = self.obj_field(task, "Landroid/os/AsyncTask;", "mCancelled", "Z") != 0;
+            let callback = if cancelled { "onCancelled" } else { "onPostExecute" };
+            self.set_obj_field(task, "Landroid/os/AsyncTask;", "asteroid:finished", "Z", 1);
+            if let Err(e) = self.call_instance(task, callback, "(Ljava/lang/Object;)V", &[task, result]) {
+                let detail = self.describe_vm_error(&e);
+                self.log_framework(format!("AsyncTask {callback} falló: {detail}"));
+            }
+        }
+    }
+
+    pub(crate) fn describe_vm_error(&self, e: &VmError) -> String {
+        match e {
+            VmError::UncaughtException(h) => self.describe_exception(*h),
+            other => format!("{other:?}"),
+        }
+    }
+
+    /// Body of a worker, run with the baton held.
+    fn run_job(&mut self, id: u32) {
+        let Some(job) = self.worker_jobs.remove(&id) else { return };
+        match job {
+            Job::Thread { thread } => {
+                if let Some(t) = self.thread_registry.get_mut(thread) {
+                    t.alive = true;
+                }
+                let result = self.call_instance(thread, "run", "()V", &[thread]);
+                if let Err(e) = result {
+                    if !matches!(e, VmError::ThreadParked) {
+                        let detail = self.describe_vm_error(&e);
+                        self.log_framework(format!("Thread.run falló: {detail}"));
+                    }
+                }
+                if let Some(t) = self.thread_registry.get_mut(thread) {
+                    t.alive = false;
+                }
+                // join() waits on the Thread object.
+                self.sched_notify(thread, true);
+            }
+            Job::Async { task, params, .. } => {
+                let r = self.call_instance(task, "doInBackground", "([Ljava/lang/Object;)Ljava/lang/Object;", &[task, params]);
+                match r {
+                    Ok(out) => {
+                        let h = match out {
+                            Outcome::ReturnObject(h) => h,
+                            _ => 0,
+                        };
+                        self.async_done.push((task, h, true));
+                    }
+                    Err(e) => {
+                        let detail = self.describe_vm_error(&e);
+                        self.log_framework(format!("AsyncTask doInBackground falló: {detail}"));
+                        self.async_done.push((task, 0, false));
+                    }
+                }
+                self.async_running = self.async_running.saturating_sub(1);
+            }
+        }
+    }
+}
+
+fn set_state(sched: &Sched, id: u32, state: WState) {
+    let mut g = sched.m.lock().unwrap();
+    if let Some(w) = g.workers.iter_mut().find(|w| w.id == id) {
+        w.state = state;
+    }
+}
+
+fn worker_main(sched: Arc<Sched>, id: u32) {
+    let (ptr, deadline) = {
+        let mut g = sched.m.lock().unwrap();
+        while g.owner != id {
+            g = sched.cv.wait(g).unwrap();
+        }
+        (VmPtr(g.vm), g.deadline)
+    };
+    // SAFETY: the baton serialises all access to the Vm; the UI
+    // thread does not touch it until `owner` returns to 0, and the Vm
+    // does not move while threads are enabled.
+    let vm: &mut Vm = unsafe { &mut *(ptr.0 as *mut Vm) };
+    vm.unpark(id);
+    vm.slice_deadline = deadline;
+    vm.run_job(id);
+    // Done: drop our per-thread state and give the baton back.
+    let _ = vm.take_thread_state();
+    let mut g = sched.m.lock().unwrap();
+    if let Some(w) = g.workers.iter_mut().find(|w| w.id == id) {
+        w.state = WState::Done;
+    }
+    g.owner = 0;
+    sched.cv.notify_all();
+}
+
+/// Roots held by the scheduler side tables.
+pub(crate) fn sched_roots(vm: &Vm, out: &mut Vec<u32>) {
+    for st in vm.parked.values() {
+        out.extend(st.roots());
+    }
+    for job in vm.worker_jobs.values() {
+        out.extend(job.handles());
+    }
+    for (task, result, _) in &vm.async_done {
+        out.push(*task);
+        out.push(*result);
+    }
+    out.extend(vm.async_queue.iter().flat_map(|(t, p)| [*t, *p]));
+}
+
+pub(crate) type ParkedMap = HashMap<u32, ThreadState>;

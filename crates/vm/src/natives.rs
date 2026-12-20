@@ -7509,18 +7509,23 @@ impl Vm {
                 }
                 ObjectKind::TcpSocket(sock) => {
                     use std::io::Read;
-                    let mut guard = sock.0.lock().unwrap();
-                    match guard.as_mut() {
-                        Some(stream) => {
-                            let mut b = [0u8; 1];
-                            match stream.read(&mut b) {
-                                Ok(0) => Ok(Outcome::ReturnInt(-1)),
-                                Ok(_) => Ok(Outcome::ReturnInt(b[0] as i32)),
-                                Err(e) => Err(VmError::Io(format!("socket read: {e}"))),
+                    // Network wait without the baton (other threads
+                    // and the UI keep running).
+                    let sock = sock.clone();
+                    self.blocking(move || {
+                        let mut guard = sock.0.lock().unwrap();
+                        match guard.as_mut() {
+                            Some(stream) => {
+                                let mut b = [0u8; 1];
+                                match stream.read(&mut b) {
+                                    Ok(0) => Ok(Outcome::ReturnInt(-1)),
+                                    Ok(_) => Ok(Outcome::ReturnInt(b[0] as i32)),
+                                    Err(e) => Err(VmError::Io(format!("socket read: {e}"))),
+                                }
                             }
+                            None => Ok(Outcome::ReturnInt(-1)),
                         }
-                        None => Ok(Outcome::ReturnInt(-1)),
-                    }
+                    })
                 }
                 _ => Err(VmError::NoSuchMethod(
                     "read called on non-InputStream receiver".into(),
@@ -7562,16 +7567,26 @@ impl Vm {
                 }
                 ObjectKind::TcpSocket(sock) => {
                     use std::io::Read;
-                    let mut guard = sock.0.lock().unwrap();
-                    match guard.as_mut() {
-                        Some(stream) => {
-                            let mut tmp = vec![0u8; want as usize];
-                            match stream.read(&mut tmp) {
-                                Ok(0) => return Ok(Outcome::ReturnInt(-1)),
-                                Ok(n) => tmp[..n].to_vec(),
-                                Err(e) => return Err(VmError::Io(format!("socket read: {e}"))),
+                    let sock = sock.clone();
+                    let read = self.blocking(move || {
+                        let mut guard = sock.0.lock().unwrap();
+                        match guard.as_mut() {
+                            Some(stream) => {
+                                let mut tmp = vec![0u8; want as usize];
+                                match stream.read(&mut tmp) {
+                                    Ok(0) => Ok(None),
+                                    Ok(n) => {
+                                        tmp.truncate(n);
+                                        Ok(Some(tmp))
+                                    }
+                                    Err(e) => Err(VmError::Io(format!("socket read: {e}"))),
+                                }
                             }
+                            None => Ok(None),
                         }
+                    })?;
+                    match read {
+                        Some(c) => c,
                         None => return Ok(Outcome::ReturnInt(-1)),
                     }
                 }
@@ -10083,6 +10098,19 @@ impl Vm {
                     .unwrap_or(0);
                 Ok(Outcome::ReturnInt(alive))
             }
+            "start" if self.threads_enabled() => {
+                // Real thread: run() on its own OS thread (sched.rs).
+                if self.thread_registry.get(receiver).is_none() {
+                    self.thread_registry.register(format!("Thread-{receiver}"), receiver);
+                }
+                if let Some(thread) = self.thread_registry.get_mut(receiver) {
+                    thread.alive = true;
+                }
+                if !self.spawn_worker(crate::sched::Job::Thread { thread: receiver }, &format!("t{receiver}")) {
+                    return Err(VmError::Throw("java.lang.OutOfMemoryError".into(), "no se pudo crear el hilo".into()));
+                }
+                Ok(Outcome::ReturnVoid)
+            }
             "start" => {
                 // Cooperative thread model (declared): this VM has
                 // one heap and a synchronous Handler/Looper, so a
@@ -10148,6 +10176,20 @@ impl Vm {
                     .map(|t| t.interrupted as i32)
                     .unwrap_or(0);
                 Ok(Outcome::ReturnInt(interrupted))
+            }
+            "join" if self.threads_enabled() => {
+                let ms = if args.len() >= 2 { args[1] as u64 } else { 0 };
+                let until = (ms > 0).then(|| std::time::Instant::now() + std::time::Duration::from_millis(ms));
+                let alive = |vm: &mut Vm| vm.thread_registry.get(receiver).map(|t| t.alive).unwrap_or(false);
+                if self.on_worker() {
+                    while alive(self) && !until.is_some_and(|t| std::time::Instant::now() >= t) {
+                        let step = std::time::Instant::now() + std::time::Duration::from_millis(20);
+                        self.worker_yield(crate::sched::WState::Wait { handle: receiver, until: Some(step), notified: false });
+                    }
+                } else {
+                    self.ui_wait_for(until, |vm| !alive(vm));
+                }
+                Ok(Outcome::ReturnVoid)
             }
             "join" => {
                 // Thread.join() - wait for the spawned thread to complete
@@ -19872,6 +19914,12 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         let timeout_ms = if args.len() >= 2 { Some(args[1] as u64) } else { None };
         let timeout_ns = if args.len() >= 3 { Some(args[2] as u64) } else { None };
 
+        if self.threads_enabled() {
+            let ms = timeout_ms.unwrap_or(0);
+            let ns = timeout_ns.unwrap_or(0);
+            let d = std::time::Duration::from_millis(ms) + std::time::Duration::from_nanos(ns);
+            return self.sched_object_wait(receiver, Some(d));
+        }
         let monitor = self.monitors.get_or_create(receiver);
         let thread_id = 1; // cooperative monitor owner, see lib.rs
 
@@ -19931,7 +19979,10 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         }
 
         let monitor = self.monitors.get_or_create(receiver);
-        let thread_id = 1; // cooperative monitor owner, see lib.rs
+        let thread_id = self.monitor_tid;
+        if self.threads_enabled() {
+            self.sched_notify(receiver, false);
+        }
 
         let monitor_guard = &monitor;
         if !monitor_guard.is_owned_by(thread_id) && monitor_guard.lock_count() > 0 {
@@ -19949,7 +20000,10 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         }
 
         let monitor = self.monitors.get_or_create(receiver);
-        let thread_id = 1; // cooperative monitor owner, see lib.rs
+        let thread_id = self.monitor_tid;
+        if self.threads_enabled() {
+            self.sched_notify(receiver, true);
+        }
 
         let monitor_guard = &monitor;
         if !monitor_guard.is_owned_by(thread_id) && monitor_guard.lock_count() > 0 {
@@ -19988,6 +20042,18 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         // forever. Short sleeps really sleep.
         if std::env::var_os("A2_TRACE").is_some() {
             eprintln!("[sleep] {millis}ms inline_depth={}", self.inline_thread_parents.len());
+        }
+        if self.threads_enabled() {
+            let d = std::time::Duration::from_millis(millis) + std::time::Duration::from_nanos(nanos as u64);
+            if self.on_worker() {
+                // Real thread: sleep without the baton, as long as asked.
+                self.worker_sleep(d);
+            } else {
+                // UI thread sleeping: workers use the time.
+                let d = d.min(std::time::Duration::from_millis(1000));
+                self.idle(d);
+            }
+            return Ok(Outcome::ReturnVoid);
         }
         if !self.inline_thread_parents.is_empty() && millis >= 500 {
             return Err(VmError::ThreadParked);

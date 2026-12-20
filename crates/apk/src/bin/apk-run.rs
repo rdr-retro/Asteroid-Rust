@@ -343,6 +343,11 @@ fn real_main() -> i32 {
     if let Some(dir) = &data_dir { vm.set_data_dir(std::path::PathBuf::from(dir)); }
     if let Some(dir) = &storage_dir { vm.set_storage_dir(std::path::PathBuf::from(dir)); }
     vm.set_resource_provider(Box::new(resources));
+    // Real Java threads (Thread/AsyncTask on OS threads); the Vm stays
+    // in this frame from here on. A2_THREADS=0: cooperative model.
+    if std::env::var("A2_THREADS").map(|v| v != "0").unwrap_or(true) {
+        vm.enable_threads();
+    }
     // Classic white Android 2 status bar (SystemUI of the port) is
     // always on top, like the original; HOME apps have no title
     // bar under it, other apps keep their title bar.
@@ -526,14 +531,22 @@ fn real_main() -> i32 {
                 // actually elapse, pumping the queue like a looper.
                 let deadline = std::time::Instant::now()
                     + std::time::Duration::from_millis(*ms);
+                // Main-thread responsiveness: longest gap between
+                // two frames while waiting (what a touch would feel).
+                let mut worst = std::time::Duration::ZERO;
+                let mut frames = 0u32;
                 while std::time::Instant::now() < deadline {
+                    let t = std::time::Instant::now();
                     vm.poll_system_services();
                     // Frames: onDraw-driven animations advance here.
                     let _ = vm.render_gui(width, height);
-                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    worst = worst.max(t.elapsed());
+                    frames += 1;
+                    // Between frames: background Java threads run.
+                    vm.idle(std::time::Duration::from_millis(10));
                 }
                 vm.poll_system_services();
-                println!("wait {ms}ms: cola Handler bombeada");
+                println!("wait {ms}ms: cola Handler bombeada ({frames} fotogramas, peor {:.0} ms)", worst.as_secs_f64() * 1000.0);
             }
             Action::Scroll(sx, sy, dy) => {
                 match vm.scroll_at(*sx, *sy, *dy) {
@@ -809,6 +822,18 @@ fn open_window(width: usize, height: usize) -> Result<(minifb::Window, usize, us
     Ok((win, win_w, win_h, scale_div))
 }
 
+/// Like `pace_frame`, but the wait between frames runs background
+/// Java threads instead of sleeping.
+fn pace_frame_vm(vm: &mut Vm, deadline: &mut std::time::Instant, hz: u64) {
+    *deadline += std::time::Duration::from_nanos(1_000_000_000 / hz);
+    let now = std::time::Instant::now();
+    if *deadline > now {
+        vm.idle(*deadline - now);
+    } else {
+        *deadline = now;
+    }
+}
+
 fn pace_frame(deadline: &mut std::time::Instant, hz: u64) {
     *deadline += std::time::Duration::from_nanos(1_000_000_000 / hz);
     let now = std::time::Instant::now();
@@ -898,7 +923,7 @@ fn run_window(vm: &mut Vm, width: usize, height: usize) -> Result<(), String> {
         // deadline to avoid adding render time or sleep jitter to every tick.
         let now = Instant::now();
         let hz = if now.duration_since(last_activity) < Duration::from_millis(250) { 60 } else { 30 };
-        pace_frame(&mut deadline, hz);
+        pace_frame_vm(vm, &mut deadline, hz);
     }
     Ok(())
 }
