@@ -1091,7 +1091,7 @@ fn java_surface_holder_lock_unlock_and_glsurfaceview() {
         other => panic!("isValid: {other:?}"),
     }
     // GLSurfaceView: renderer stored, render mode round-trips,
-    // software renderer declared in the framework log.
+    // backend selection waits for a surface with measured dimensions.
     let gl_view = vm.alloc_object("Landroid/opengl/GLSurfaceView;").unwrap();
     let renderer = vm.alloc_object(
         "Landroid/opengl/GLSurfaceView$Renderer;",
@@ -1108,8 +1108,8 @@ fn java_surface_holder_lock_unlock_and_glsurfaceview() {
     }
     vm.call_instance(gl_view, "requestRender", "()V", &[gl_view]).unwrap();
     assert!(
-        vm.framework_log().iter().any(|l| l.contains("renderer software")),
-        "GLSurfaceView debe declarar renderer software: {:?}",
+        vm.framework_log().iter().any(|l| l.contains("GLSurfaceView.setRenderer")),
+        "GLSurfaceView debe registrar el renderer: {:?}",
         vm.framework_log()
     );
 }

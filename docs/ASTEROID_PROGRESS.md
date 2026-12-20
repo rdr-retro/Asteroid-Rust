@@ -95,6 +95,14 @@ En Ubuntu con nueve aplicaciones a 720×1560, el gesto vertical antes dejaba el 
 
 Se conserva el punto de agarre. Al soltar se elige el extremo más cercano sin inercia. Compilación optimizada y suite con 190 aprobadas, 0 fallidas, 144 omitidas. Entrada automatizada, sin prueba física del ratón ni del M11.
 
+## Iteración 7 · Primer dibujo 3D de GL10 con EGL
+
+En Ubuntu x86_64, la prueba propia `gl10_depth_and_transform` llama a GL10 desde la VM con un búfer de tres vértices. Antes se obtenía solo el fondo. Tras el cambio, Mesa Intel Iris Xe Graphics (TGL GT2) dibujó dos triángulos con proyección en perspectiva a 720×1560. Se comprobó el color del fondo, la parte visible del triángulo lejano y la oclusión por el cercano. Pedir cuatro vértices al mismo búfer devolvió GL_INVALID_OPERATION.
+
+El controlador recibe únicamente datos validados para glDrawArrays. Se conservan hasta cuatro superficies por VM. La prueba necesita EGL y se ejecuta por separado. Sin APK 3D externo, pruebas en M11 ni comparación de FPS. El Launcher 2D conserva la composición por CPU.
+
+Compilación optimizada completada. La suite vm+apk registró 190 aprobadas, 0 fallos y 145 omitidas. De las omitidas se ejecutó por separado la de GL10 con éxito. El Launcher de Éclair abrió el cajón por entrada automatizada sin cargar libGL.so.1 ni libEGL.so.1 según LD_DEBUG=libs.
+
 ## Prioridades abiertas
 
 1. Reproducir el coste de Market 2 por método y revisar la semántica de interrupción, espera y reanudación. El intérprete aún puede bloquear la interfaz.

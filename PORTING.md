@@ -1240,3 +1240,21 @@ En la ventana de Ubuntu, SlidingDrawer sigue el arrastre vertical desde
 el punto de agarre. Al soltar se ajusta al extremo más cercano sin
 inercia. Verificado con entrada automatizada y el APK a 720×1560 y
 720×1280. Sin prueba con ratón físico ni en el M11.
+
+## ASTEROID · GL10 en Ubuntu x86_64 GNU
+
+GLSurfaceView intenta crear una superficie EGL con profundidad cuando
+tiene dimensiones válidas. Las bibliotecas libEGL.so.1 y libGL.so.1 se
+cargan bajo demanda. El registro indica GL_RENDERER o el motivo del
+fallo. Si falta EGL se conserva el borrado en CPU. El M11 queda fuera
+de esta ruta. El escritorio y la composición final siguen en CPU.
+
+Prueba propia de geometría, sin APK externo, en Mesa Intel Iris Xe
+
+```sh
+cargo test -p android2-vm --lib gl10_depth_and_transform -- --ignored --nocapture
+```
+
+ASTEROID_GL_CAPTURE admite una ruta PNG opcional para esta prueba.
+Faltan texturas, índices, color por vértice, OpenGL ES 2 y validar
+aplicaciones 3D reales. Sin mediciones comparativas de rendimiento.

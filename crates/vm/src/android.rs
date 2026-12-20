@@ -16462,7 +16462,7 @@ impl Vm {
                         recv, "Landroid/opengl/GLSurfaceView;", "gl:created", "I", 0,
                     );
                     self.log_framework(
-                        "GLSurfaceView.setRenderer: renderer software (sin OpenGL; glClearColor/glClear pintan la superficie, resto declarado)".into(),
+                        "GLSurfaceView.setRenderer: se elegirá el motor al crear la superficie".into(),
                     );
                     ok(Outcome::ReturnVoid)
                 }
@@ -16706,9 +16706,39 @@ impl Vm {
         }
     }
 
-    /// Stub GL10: clear colour + clear are real (they fill the
-    /// surface bitmap); every other call is a logged no-op. No
-    /// OpenGL is faked as drawn.
+    #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
+    fn prepare_gl(&mut self, gl: u32, w: usize, h: usize) -> bool {
+        let class = "Ljavax/microedition/khronos/opengles/GL10;";
+        if self.gl_surfaces.get(&gl).is_some_and(|s| s.size == (w, h)) {
+            return false;
+        }
+        if self.obj_field(gl, class, "gl:unavailable", "Z") != 0 { return false; }
+        self.gl_surfaces.remove(&gl);
+        if self.gl_surfaces.len() >= 4 {
+            self.log_framework("GL10: límite de cuatro superficies EGL".into());
+            return false;
+        }
+        match gpu::Surface::new(w, h) {
+            Ok(surface) => {
+                self.log_framework(format!("GL10 EGL {w}x{h}: {}", surface.renderer));
+                self.gl_surfaces.insert(gl, surface);
+                true
+            }
+            Err(e) => {
+                self.set_obj_field(gl, class, "gl:unavailable", "Z", 1);
+                self.log_framework(format!("GL10 sin EGL: {e}. Solo borrado por software"));
+                false
+            }
+        }
+    }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
+    fn read_gl(&mut self, gl: u32, bitmap: u32) {
+        if let (Some(surface), Some(image)) = (self.gl_surfaces.get(&gl), self.bitmaps.get_mut(&bitmap)) {
+            if let Err(e) = surface.read(image) { self.log_framework(e); }
+        }
+    }
+
     fn gl_dispatch(
         &mut self,
         recv: u32,
@@ -16716,6 +16746,16 @@ impl Vm {
         name: &str,
     ) -> Result<Outcome, VmError> {
         let class = "Ljavax/microedition/khronos/opengles/GL10;";
+        #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
+        if let Some(mut surface) = self.gl_surfaces.remove(&recv) {
+            let result = surface.call(self, name, args);
+            self.gl_surfaces.insert(recv, surface);
+            if name == "glVertexPointer" {
+                let buffer = self.gl_surfaces[&recv].vertex_handle();
+                self.set_obj_field(recv, class, "gl:vertices", "Ljava/nio/Buffer;", buffer);
+            }
+            return Ok(result);
+        }
         match name {
             "glClearColor" => {
                 for (i, field) in ["gl:clearR", "gl:clearG", "gl:clearB", "gl:clearA"]
@@ -16777,7 +16817,7 @@ impl Vm {
         }
     }
 
-    /// Run GLSurfaceView renderers (software) before the tree
+    /// Run GLSurfaceView renderers before the tree
     /// renders: onSurfaceCreated/Changed once, onDrawFrame per
     /// frame in continuous mode or after requestRender.
     pub(crate) fn dispatch_gl_frames(&mut self, _width: usize, _height: usize) {
@@ -16808,6 +16848,8 @@ impl Vm {
                 bounds.2.max(1) as usize,
                 bounds.3.max(1) as usize,
             );
+            // Avoid creating a 1x1 EGL context before the first layout pass.
+            if bounds.2 <= 0 || bounds.3 <= 0 { continue; }
             // Surface bitmap for this view.
             let bitmap = {
                 let existing = self.obj_field(
@@ -16859,6 +16901,14 @@ impl Vm {
                 gl, "Ljavax/microedition/khronos/opengles/GL10;", "gl:bitmap",
                 "Landroid/graphics/Bitmap;", bitmap,
             );
+            #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
+            if self.prepare_gl(gl, w, h) {
+                self.set_obj_field(handle, "Landroid/opengl/GLSurfaceView;", "gl:created", "I", 0);
+            }
+            #[cfg(not(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64")))]
+            if self.obj_field(handle, "Landroid/opengl/GLSurfaceView;", "gl:created", "I") == 0 {
+                self.log_framework("GL10 sin EGL en esta plataforma, solo borrado por software".into());
+            }
             let created = self.obj_field(
                 handle, "Landroid/opengl/GLSurfaceView;", "gl:created", "I",
             ) != 0;
@@ -16915,6 +16965,8 @@ impl Vm {
                         "GLSurfaceView.Renderer.onDrawFrame bloqueado: {e:?}"
                     ));
                 }
+                #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
+                self.read_gl(gl, bitmap);
             }
             if let Some(img) = self.bitmaps.get(&bitmap).cloned() {
                 if let Some(node) = self.find_view_node_mut(handle) {
@@ -29291,4 +29343,115 @@ mod net_tests {
         let h = vec![("Content-Type".to_string(), "text/plain".to_string())];
         assert_eq!(decode_headers(&encode_headers(&h)), h);
     }
+}
+
+#[cfg(all(test, target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
+#[test]
+#[ignore = "requires a hardware EGL context on Ubuntu"]
+fn gl10_depth_and_transform() {
+    let mut vm = Vm::empty();
+    let class = "Ljavax/microedition/khronos/opengles/GL10;";
+    let gl = vm.alloc_object(class).unwrap();
+    let (w, h) = (720, 1560);
+    let bitmap = vm.make_bitmap(gui::GuiImage::new(w, h, 0)).unwrap();
+    vm.set_obj_field(gl, class, "gl:bitmap", "Landroid/graphics/Bitmap;", bitmap);
+    assert!(vm.prepare_gl(gl, w, h), "{:?}", vm.framework_log());
+    let renderer = vm.gl_surfaces[&gl].renderer.to_lowercase();
+    println!("GL_RENDERER {renderer}");
+    assert!(!["llvmpipe", "softpipe", "swrast", "swiftshader"]
+        .iter()
+        .any(|r| renderer.contains(r)));
+    let mut call = |method: &str, sig: &str, values: &[u32]| {
+        let mut args = vec![gl];
+        args.extend_from_slice(values);
+        vm.call_instance(gl, method, sig, &args).unwrap()
+    };
+    call(
+        "glClearColor",
+        "(FFFF)V",
+        &[0.05, 0.1, 0.2, 1.0].map(f32::to_bits),
+    );
+    call("glClear", "(I)V", &[0x4100]);
+    call("glEnable", "(I)V", &[0x0b71]);
+    call("glEnableClientState", "(I)V", &[0x8074]);
+    call("glMatrixMode", "(I)V", &[0x1701]);
+    call("glLoadIdentity", "()V", &[]);
+    call(
+        "glFrustumf",
+        "(FFFFFF)V",
+        &[-1., 1., -2., 2., 1., 10.].map(f32::to_bits),
+    );
+    call("glMatrixMode", "(I)V", &[0x1700]);
+    let bytes = [-1., -1., 0., 1., -1., 0., 0., 1., 0.]
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    let buffer = vm.push_object(Object {
+        class: "Ljava/nio/FloatBuffer;".into(),
+        fields: Default::default(),
+        marked: false,
+        kind: ObjectKind::RustByteBuffer {
+            data: bytes,
+            pos: 0,
+            limit: 9,
+            le: true,
+            scale: 4,
+        },
+    });
+    vm.call_instance(
+        gl,
+        "glVertexPointer",
+        "(IIILjava/nio/Buffer;)V",
+        &[gl, 3, 0x1406, 0, buffer],
+    )
+    .unwrap();
+    for (x, z, color) in [
+        (-0.3, -2., [0.1, 0.9, 0.6, 1.]),
+        (0.65, -3., [1., 0.4, 0.1, 1.]),
+    ] {
+        vm.call_instance(gl, "glLoadIdentity", "()V", &[gl])
+            .unwrap();
+        vm.call_instance(
+            gl,
+            "glTranslatef",
+            "(FFF)V",
+            &[gl, f32::to_bits(x), 0, f32::to_bits(z)],
+        )
+        .unwrap();
+        let [r, g, b, a] = color.map(f32::to_bits);
+        vm.call_instance(gl, "glColor4f", "(FFFF)V", &[gl, r, g, b, a])
+            .unwrap();
+        vm.call_instance(gl, "glDrawArrays", "(III)V", &[gl, 4, 0, 3])
+            .unwrap();
+    }
+    vm.read_gl(gl, bitmap);
+    assert_eq!(
+        vm.call_instance(gl, "glGetError", "()I", &[gl]).unwrap(),
+        Outcome::ReturnInt(0)
+    );
+    vm.call_instance(gl, "glDrawArrays", "(III)V", &[gl, 4, 0, 4])
+        .unwrap();
+    assert_eq!(
+        vm.call_instance(gl, "glGetError", "()I", &[gl]).unwrap(),
+        Outcome::ReturnInt(0x502)
+    );
+    let img = &vm.bitmaps[&bitmap];
+    if let Ok(path) = std::env::var("ASTEROID_GL_CAPTURE") {
+        let frame = gui::Framebuffer {
+            width: w,
+            height: h,
+            pixels: img.pixels.clone(),
+        };
+        std::fs::write(path, frame.to_png()).unwrap();
+    }
+    let pixel = |x: usize, y: usize| img.pixels[y * w + x];
+    assert!(
+        pixel(360, 780) >> 8 & 255 > 210,
+        "near triangle must win depth test"
+    );
+    assert!(
+        pixel(460, 780) >> 16 & 255 > 240,
+        "far triangle visible at right"
+    );
+    assert_eq!(pixel(10, 10) & 255, 51);
 }

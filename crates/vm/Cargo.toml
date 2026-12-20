@@ -26,3 +26,6 @@ android2-binder = { path = "../binder" }
 
 [dev-dependencies]
 android2-binder = { path = "../binder" }
+
+[target.'cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))'.dependencies]
+libloading = "0.8"

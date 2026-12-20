@@ -46,7 +46,8 @@ IMPLEMENTADO indica un caso acotado ejercitado. PARCIAL indica cobertura incompl
 | Binder, ActivityManager, PackageManager, ventanas, notificaciones y servicios | PARCIAL | `crates/binder/src/{driver,parcel,servicemanager}.rs` opera en proceso. `android_framework.rs` comprueba notificaciones y grupos de servicios. El inventario previo de 29 servicios en servicios-android2.md no acredita hardware. |
 | java.lang, util, io, net, javax y paquetes Android | PARCIAL | `bootstrap.rs`, `natives.rs`, `android.rs`. Las pruebas de streams, objetos y red son parciales. El inventario de api-android2.md mide resolución contra Froyo, no semántica API 10. |
 | Archivos, preferencias, SQLite y sdcard | PARCIAL | `storage_root`, --data-dir, --storage-dir, prueba de Bundle y preferencias. No se ha certificado aislamiento por UID, permisos ni borrado entre apps. |
-| Sonido, hardware y OpenGL | PARCIAL | `media_player_wav_duration_and_position` mide estado y duración. SoundPool y AudioTrack no acreditan PCM audible. Cámara, sensores y aceleración real sin validar. |
+| Sonido y cámara | PARCIAL | `media_player_wav_duration_and_position` mide estado y duración. SoundPool y AudioTrack no acreditan PCM audible. Cámara y sensores sin validar. |
+| GL10 en Ubuntu x86_64 | PARCIAL | EGL y OpenGL de escritorio con glDrawArrays, GL_FLOAT, matrices, color uniforme y profundidad. Prueba propia en Intel Iris Xe. Lectura de píxeles para composición en CPU. Sin texturas, glDrawElements ni aceleración en M11. |
 | Fluidez, CPU y memoria | NO VERIFICADO | --bench-idle mide vueltas sin cambio. No mide FPS, latencia de entrada ni memoria sostenida. AsyncTask de Market ha llegado al límite de instrucciones. |
 
 ## Validación reproducible

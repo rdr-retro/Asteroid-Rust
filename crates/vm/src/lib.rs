@@ -189,6 +189,8 @@ pub use object::*;
 mod android;
 pub mod profile;
 pub use profile::ApiProfile;
+#[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
+mod gpu;
 pub mod gui;
 pub mod inflate;
 pub mod png;
@@ -667,6 +669,8 @@ pub struct Vm {
     /// Singleton LayoutInflater (AppCompat installs its factory here).
     layout_inflater_object: u32,
     /// Real bitmap pixels behind Bitmap handles (Canvas raster).
+    #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
+    gl_surfaces: HashMap<u32, gpu::Surface>,
     bitmaps: HashMap<u32, gui::GuiImage>,
     /// Canvas handle -> target Bitmap handle.
     canvas_targets: HashMap<u32, u32>,
@@ -820,6 +824,8 @@ impl Vm {
             activity_depth: 0,
             window_object: 0,
             layout_inflater_object: 0,
+            #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
+            gl_surfaces: HashMap::new(),
             bitmaps: HashMap::new(),
             canvas_targets: HashMap::new(),
             canvas_states: HashMap::new(),
@@ -1269,6 +1275,8 @@ impl Vm {
                 *inner = 0;
             }
         }
+        #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
+        self.gl_surfaces.retain(|gl, _| self.heap.get((*gl - 1) as usize).is_some_and(|o| o.marked));
         // Sweep: we cannot compact because handles are indices. Null out unmarked slots.
         for (i, obj) in self.heap.iter_mut().enumerate() {
             if !obj.marked && obj.class != "<freed>" {
@@ -2285,7 +2293,7 @@ impl Vm {
         let keyboard = self.keyboard_open && (self.focused_view != 0 || self.search_dialog.is_some());
         let search_query = self.search_dialog.as_ref().map(|(_, q)| q.clone());
         // View animations advance on the animation clock and
-        // GLSurfaceView renderers draw their software frame
+        // GLSurfaceView renderers draw their frame
         // before the tree renders.
         self.sync_animations();
         self.dispatch_gl_frames(width, height);
