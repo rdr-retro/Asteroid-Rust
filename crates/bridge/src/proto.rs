@@ -80,6 +80,11 @@ pub enum Request {
     Tree,
     /// Java threads of the VM.
     Threads,
+    /// What the UI thread is executing for `ms` milliseconds
+    /// (answered from the bridge thread: works during a hang).
+    Sample(u32),
+    /// Restart the device: "normal", "recovery" or "off".
+    Reboot(String),
 }
 
 impl Request {
@@ -147,6 +152,14 @@ impl Request {
             "launches" => Request::Launches,
             "tree" => Request::Tree,
             "threads" => Request::Threads,
+            "sample" | "muestreo" => Request::Sample(count(1500)?.clamp(10, 20_000) as u32),
+            "reboot" | "reiniciar" => {
+                let mode = if rest.is_empty() { "normal" } else { rest };
+                match mode {
+                    "normal" | "recovery" | "off" => Request::Reboot(mode.to_string()),
+                    _ => return Err("uso: reboot [normal|recovery|off]".into()),
+                }
+            }
             "" => return Err("petición vacía".into()),
             other => return Err(format!("orden desconocida: {other}")),
         })
@@ -171,6 +184,8 @@ impl Request {
             Request::Launches => "launches".into(),
             Request::Tree => "tree".into(),
             Request::Threads => "threads".into(),
+            Request::Sample(ms) => format!("sample {ms}"),
+            Request::Reboot(mode) => format!("reboot {mode}"),
         }
     }
 

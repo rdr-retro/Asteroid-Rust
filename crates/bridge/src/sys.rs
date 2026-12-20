@@ -124,7 +124,13 @@ pub fn find_usb_ports() -> Vec<UsbPort> {
         // device -> USB interface; its parent is the USB device.
         let Ok(iface) = fs::canonicalize(format!("/sys/class/tty/{name}/device")) else { continue };
         let Some(usb) = iface.parent() else { continue };
-        if read_trim(usb.join("manufacturer")).as_deref() != Some("ASTEROID") {
+        // The Samsung kernel overwrites the gadget strings
+        // (SAMSUNG / SAMSUNG_Android): match our ids too. A stock
+        // Samsung phone uses 04e8:*, never 1d6b:0104.
+        let ours = read_trim(usb.join("manufacturer")).as_deref() == Some("ASTEROID")
+            || (read_trim(usb.join("idVendor")).as_deref() == Some("1d6b")
+                && read_trim(usb.join("idProduct")).as_deref() == Some("0104"));
+        if !ours {
             continue;
         }
         found.push(UsbPort {

@@ -618,6 +618,75 @@ pub fn recents_visible_rows(count: usize, height: i32) -> usize {
     (rows.max(0) as usize).min(count)
 }
 
+/// Power menu of Android 2 ("Opciones del teléfono", long press
+/// on Power), plus restart and restart into recovery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PowerAction {
+    PowerOff,
+    Reboot,
+    Recovery,
+}
+
+pub const POWER_MENU: [(PowerAction, &str); 3] = [
+    (PowerAction::PowerOff, "Apagar"),
+    (PowerAction::Reboot, "Reiniciar"),
+    (PowerAction::Recovery, "Reiniciar en modo recovery"),
+];
+
+fn power_menu_box(width: i32, height: i32) -> (i32, i32, i32, i32, i32, i32) {
+    let w = (width - dp(32.0)).min(dp(320.0));
+    let title_h = dp(52.0);
+    let row_h = dp(60.0);
+    let h = title_h + row_h * POWER_MENU.len() as i32 + dp(4.0);
+    ((width - w) / 2, (height - h) / 2, w, h, title_h, row_h)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PowerMenuHit {
+    Item(PowerAction),
+    /// Outside the dialog: cancel, like Android.
+    Close,
+}
+
+pub fn power_menu_hit(x: i32, y: i32, width: i32, height: i32) -> Option<PowerMenuHit> {
+    let (bx, by, bw, bh, title_h, row_h) = power_menu_box(width, height);
+    if x < bx || x >= bx + bw || y < by || y >= by + bh {
+        return Some(PowerMenuHit::Close);
+    }
+    let rows_y = by + title_h;
+    if y < rows_y {
+        return None;
+    }
+    POWER_MENU.get(((y - rows_y) / row_h.max(1)) as usize).map(|(a, _)| PowerMenuHit::Item(*a))
+}
+
+/// Froyo global-actions dialog: dim, dark rounded box, white title
+/// with divider, one row per action with the power glyph.
+pub fn draw_power_menu(fb: &mut Framebuffer) {
+    let (width, height) = (fb.width as i32, fb.height as i32);
+    fb.fill_rect(0, 0, width, height, 0x9900_0000);
+    let (bx, by, bw, bh, title_h, row_h) = power_menu_box(width, height);
+    fb.fill_rect(bx, by, bw, bh, 0xff28_2828);
+    border(fb, bx, by, bw, bh, 0xff60_6060);
+    draw_text(fb, (bx, by, bw, title_h), bx + dp(16.0), by + dp(15.0), "Opciones del teléfono", sp(18.0), true, 0xffff_ffff);
+    fb.fill_rect(bx, by + title_h - dp(2.0), bw, dp(2.0), 0xffff_9a00);
+    for (i, (action, label)) in POWER_MENU.iter().enumerate() {
+        let y = by + title_h + i as i32 * row_h;
+        if i > 0 {
+            fb.fill_rect(bx, y, bw, 1, 0xff44_4444);
+        }
+        // Power glyph: open ring with a bar (recovery: ring + R).
+        let cx = bx + dp(30.0);
+        let cy = y + row_h / 2;
+        let r = dp(11.0) as f32;
+        stroke_ring(fb, cx as f32, cy as f32, r, dp(2.5) as f32, 0xffdd_dddd);
+        fb.fill_rect(cx - dp(4.0), cy - dp(15.0), dp(8.0), dp(10.0), 0xff28_2828);
+        fb.fill_rect(cx - dp(1.25), cy - dp(15.0), dp(2.5).max(2), dp(13.0), 0xffdd_dddd);
+        let _ = action;
+        draw_text(fb, (bx, y, bw, row_h), bx + dp(58.0), y + dp(19.0), label, sp(17.0), false, 0xffff_ffff);
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RecentsHit {
     Row(usize),

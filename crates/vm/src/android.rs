@@ -11506,6 +11506,10 @@ impl Vm {
     /// root (Launcher) back does nothing, like Android home.
     pub fn press_back(&mut self) -> Result<String, VmError> {
         self.force_render = true;
+        if self.power_menu_open() {
+            self.close_power_menu();
+            return Ok("atrás: menú de apagado cerrado".into());
+        }
         if self.recents_open {
             self.recents_open = false;
             return Ok("atrás: recientes cerrado".into());
@@ -29997,11 +30001,64 @@ fn proxy_for_host_port(host: &str, port: u16) -> Option<(String, u16)> {
     proxy_for_url(&format!("{scheme}://{host}:{port}/"))
 }
 
+/// Any network route besides loopback? Read from the kernel's
+/// routing tables (cached 2 s). Without one (Galaxy M11 with no
+/// Wi-Fi up) a connection fails at once, like Android's
+/// UnknownHostException without network, instead of waiting on
+/// DNS timeouts on the UI thread.
+fn network_available() -> bool {
+    use std::sync::Mutex;
+    static CACHE: Mutex<Option<(std::time::Instant, bool)>> = Mutex::new(None);
+    if let Ok(c) = CACHE.lock() {
+        if let Some((at, v)) = *c {
+            if at.elapsed() < std::time::Duration::from_secs(2) {
+                return v;
+            }
+        }
+    }
+    let v4 = std::fs::read_to_string("/proc/net/route")
+        .map(|t| t.lines().skip(1).any(|l| l.split_whitespace().next().map(|i| i != "lo").unwrap_or(false)))
+        .unwrap_or(true);
+    let v6 = std::fs::read_to_string("/proc/net/ipv6_route")
+        .map(|t| t.lines().any(|l| l.split_whitespace().last().map(|i| i != "lo").unwrap_or(false)))
+        .unwrap_or(false);
+    let v = v4 || v6;
+    if let Ok(mut c) = CACHE.lock() {
+        *c = Some((std::time::Instant::now(), v));
+    }
+    v
+}
+
+/// DNS with a deadline: the resolver runs on its own thread so a
+/// dead nameserver cannot freeze the UI loop for its timeouts.
+fn resolve_addr(host: &str, port: u16) -> Result<std::net::SocketAddr, String> {
+    if let Ok(ip) = host.trim_start_matches('[').trim_end_matches(']').parse::<std::net::IpAddr>() {
+        return Ok(std::net::SocketAddr::new(ip, port));
+    }
+    if host != "localhost" && !network_available() {
+        return Err(format!("resolve {host}:{port}: sin red (ninguna interfaz conectada)"));
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let name = host.to_string();
+    std::thread::Builder::new()
+        .name("dns".into())
+        .spawn(move || {
+            let r = std::net::ToSocketAddrs::to_socket_addrs(&(name.as_str(), port))
+                .map(|mut it| it.next())
+                .map_err(|e| e.to_string());
+            let _ = tx.send(r);
+        })
+        .map_err(|e| format!("resolve {host}:{port}: {e}"))?;
+    match rx.recv_timeout(std::time::Duration::from_secs(3)) {
+        Ok(Ok(Some(addr))) => Ok(addr),
+        Ok(Ok(None)) => Err(format!("resolve {host}:{port}: sin direcciones")),
+        Ok(Err(e)) => Err(format!("resolve {host}:{port}: {e}")),
+        Err(_) => Err(format!("resolve {host}:{port}: DNS sin respuesta en 3 s")),
+    }
+}
+
 fn tcp_connect(host: &str, port: u16, timeout_ms: i32) -> Result<std::net::TcpStream, String> {
-    let addr = std::net::ToSocketAddrs::to_socket_addrs(&(host, port))
-        .map_err(|e| format!("resolve {host}:{port}: {e}"))?
-        .next()
-        .ok_or_else(|| format!("resolve {host}:{port}: sin direcciones"))?;
+    let addr = resolve_addr(host, port)?;
     // Cap connect at 5 s: one stalled peer must not freeze the
     // single UI thread (and with it touch) for tens of seconds.
     let timeout = if timeout_ms > 0 {

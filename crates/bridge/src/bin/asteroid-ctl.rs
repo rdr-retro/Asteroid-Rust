@@ -14,6 +14,8 @@
 //! asteroid-ctl launch PAQUETE         open an app: load times
 //! asteroid-ctl bench PAQUETE [N]      N opens (cold+warm), stats
 //! asteroid-ctl log [N] | errors [N]
+//! asteroid-ctl sample [MS]            what the UI thread runs (works while hung)
+//! asteroid-ctl reboot [normal|recovery|off]
 //! asteroid-ctl watch [SEG]            print new errors as they come
 //! asteroid-ctl udev                   permission rule for the USB port
 //! ```
@@ -34,7 +36,8 @@ fn usage() -> ExitCode {
          órdenes: detect | wait [seg] | hello | ping | perf | apps | launches | tree | threads\n\
          \x20        shot FICHERO.png | tap X Y | longpress X Y [ms] | swipe X1 Y1 X2 Y2 [ms]\n\
          \x20        key back|home|menu|power | text TEXTO | launch PAQUETE | bench PAQUETE [N]\n\
-         \x20        log [N] | errors [N] | watch [seg] | udev | raw LÍNEA"
+         \x20        log [N] | errors [N] | watch [seg] | sample [ms] | reboot [normal|recovery|off]\n\
+         \x20        udev | raw LÍNEA"
     );
     ExitCode::from(2)
 }
@@ -174,6 +177,11 @@ fn device_command(c: &mut Client, cmd: &str, rest: &[String]) -> Result<(), Stri
         "launches" => simple(c, Request::Launches),
         "tree" => simple(c, Request::Tree),
         "threads" => simple(c, Request::Threads),
+        "sample" | "muestreo" => simple(c, Request::Sample(num(rest.first(), 1500)?)),
+        "reboot" | "reiniciar" => {
+            let mode = rest.first().map(String::as_str).unwrap_or("normal");
+            simple(c, Request::parse(&format!("reboot {mode}"))?)
+        }
         "log" => simple(c, Request::Log(num(rest.first(), 200)?)),
         "errors" => simple(c, Request::Errors(num(rest.first(), 100)?)),
         "shot" | "screenshot" | "captura" => {

@@ -654,6 +654,9 @@ pub struct Vm {
     nav_press: Option<(gui::NavButton, std::time::Instant, bool)>,
     /// Recents panel currently open above the navigation bar.
     recents_open: bool,
+    /// Android 2 power menu (long press on Power) and its choice.
+    power_menu: bool,
+    power_action: Option<gui::PowerAction>,
     /// Recent activities, most recent first (recents panel).
     recent_tasks: Vec<RecentTask>,
     pub(crate) active_dialog: Option<ActiveDialog>,
@@ -903,6 +906,8 @@ impl Vm {
             nav_bar: false,
             nav_press: None,
             recents_open: false,
+            power_menu: false,
+            power_action: None,
             recent_tasks: Vec::new(),
             active_dialog: None,
             active_menu: None,
@@ -2204,7 +2209,7 @@ impl Vm {
     /// (the host then sends nav_touch_poll / nav_touch_up instead
     /// of a click). The button shows pressed while held.
     pub fn nav_touch_down(&mut self, x: i32, y: i32) -> bool {
-        if !self.nav_bar {
+        if !self.nav_bar || self.power_menu {
             return false;
         }
         let height = if self.services.last_render_height > 0 {
@@ -2325,6 +2330,32 @@ impl Vm {
     pub fn framework_log_tail(&self, n: usize) -> Vec<String> {
         let len = self.framework_log.len();
         self.framework_log[len.saturating_sub(n)..].to_vec()
+    }
+
+    /// Android 2 global actions ("Opciones del teléfono"): the
+    /// host opens it on a long press of Power.
+    pub fn open_power_menu(&mut self) {
+        self.power_menu = true;
+        self.recents_open = false;
+        self.force_render = true;
+        self.log_framework("menú de apagado abierto".into());
+    }
+
+    pub fn power_menu_open(&self) -> bool {
+        self.power_menu
+    }
+
+    pub fn close_power_menu(&mut self) {
+        if self.power_menu {
+            self.power_menu = false;
+            self.force_render = true;
+        }
+    }
+
+    /// The action chosen in the power menu, once (the host does it:
+    /// power off, restart, restart into recovery).
+    pub fn take_power_action(&mut self) -> Option<gui::PowerAction> {
+        self.power_action.take()
     }
 
     pub fn press_recents(&mut self) -> String {
@@ -2736,6 +2767,9 @@ impl Vm {
         }
         if nav_bar {
             gui::draw_nav_bar(&mut fb, self.nav_press.map(|(b, _, _)| b));
+        }
+        if self.power_menu {
+            gui::draw_power_menu(&mut fb);
         }
         // ---- System animations (Android 2) ----
         // Activity change: previous frame slides/fades out while
@@ -3180,6 +3214,28 @@ impl Vm {
     pub fn click_at(&mut self, x: i32, y: i32) -> Result<Option<String>, VmError> {
         gui::set_density(self.density);
         self.force_render = true;
+        // Power menu is modal over everything, nav bar included.
+        if self.power_menu {
+            let height = if self.services.last_render_height > 0 {
+                self.services.last_render_height
+            } else {
+                self.display_height
+            };
+            return Ok(Some(match gui::power_menu_hit(x, y, self.last_render_width, height) {
+                Some(gui::PowerMenuHit::Item(action)) => {
+                    self.power_menu = false;
+                    self.power_action = Some(action);
+                    let label = gui::POWER_MENU.iter().find(|(a, _)| *a == action).map(|(_, l)| *l).unwrap_or("");
+                    self.log_framework(format!("menú de apagado: {label}"));
+                    format!("menú de apagado: {label}")
+                }
+                Some(gui::PowerMenuHit::Close) => {
+                    self.power_menu = false;
+                    "menú de apagado: cerrado".to_string()
+                }
+                None => "menú de apagado: título".to_string(),
+            }));
+        }
         // Navigation bar first: back/home/recents work over
         // dialogs, menus, keyboard, shade and the recents panel.
         if self.nav_bar {
@@ -4167,6 +4223,12 @@ impl Vm {
             }).collect();
             let depth = TRACE_DEPTH.with(|d| { let v = d.get(); d.set(v + 1); v });
             eprintln!("exec:{}{declaring}->{}{} args=[{}]", "  ".repeat(depth.min(40)), method.name, sig, shown.join(", "));
+        }
+        if hang::SAMPLE_LEFT.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+            hang::record(declaring, &method.name, self.call_depth);
+        }
+        if hang::aborting() {
+            return Err(VmError::Runtime("ANR: la app no respondía y el sistema la ha parado".into()));
         }
         let prof = method_profile_enabled();
         if prof { method_profile_enter(); }
@@ -8029,6 +8091,9 @@ impl Vm {
         // the others. Copying every register set into a fresh Vec
         // after each instruction cost an allocation per bytecode.
         if !register_only_opcode(dec.opcode) {
+            if hang::aborting() {
+                return Err(VmError::Runtime("ANR: la app no respondía y el sistema la ha parado".into()));
+            }
             // Check for thread interruption
             if self.current_thread != 0 {
                 if let Some(thread) = self.thread_registry.get_mut(self.current_thread) {
@@ -8883,6 +8948,87 @@ pub(crate) fn gc_flags() -> &'static GcFlags {
         conservative: std::env::var_os("ANDROID2_GC_CONSERVATIVE").is_some(),
         log: std::env::var_os("A2_GC_LOG").is_some(),
     })
+}
+
+// ---- Hang probe and ANR (ASTEROID bridge / device watchdog) ----
+
+/// Cross-thread view of a stuck UI thread. Another OS thread (the
+/// USB bridge, the init's watchdog) can ask the interpreter to
+/// record the Java calls it is making, or to stop the app code
+/// running on it (Android's "app not responding"). Cost when idle:
+/// one relaxed atomic load per call / non-trivial bytecode.
+pub mod hang {
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    pub(crate) static ABORT: AtomicBool = AtomicBool::new(false);
+    pub(crate) static SAMPLE_LEFT: AtomicU32 = AtomicU32::new(0);
+    static SAMPLES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// Stop the app code running on the VM thread: the next call
+    /// or bytecode fails with an ANR error that unwinds to the host.
+    pub fn interrupt() {
+        ABORT.store(true, Ordering::Relaxed);
+    }
+
+    /// Host, after recovering: true if an ANR stop was pending.
+    pub fn take_interrupt() -> bool {
+        ABORT.swap(false, Ordering::Relaxed)
+    }
+
+    #[inline]
+    pub(crate) fn aborting() -> bool {
+        ABORT.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn record(declaring: &str, name: &str, depth: usize) {
+        if let Ok(mut v) = SAMPLES.lock() {
+            v.push(format!("{depth:>3} {declaring}->{name}"));
+        }
+        let _ = SAMPLE_LEFT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
+    }
+
+    /// From another thread: record the next `calls` method calls of
+    /// the VM thread (waiting at most `wait`) and summarise them.
+    pub fn sample(calls: u32, wait: Duration) -> String {
+        if let Ok(mut v) = SAMPLES.lock() {
+            v.clear();
+        }
+        SAMPLE_LEFT.store(calls, Ordering::Relaxed);
+        let start = Instant::now();
+        while SAMPLE_LEFT.load(Ordering::Relaxed) > 0 && start.elapsed() < wait {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        SAMPLE_LEFT.store(0, Ordering::Relaxed);
+        let v = SAMPLES.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default();
+        if v.is_empty() {
+            return format!(
+                "muestreo: ninguna llamada Java en {} ms (hilo en reposo, en código Rust o bloqueado en el sistema)",
+                wait.as_millis()
+            );
+        }
+        let mut counts: std::collections::HashMap<&str, u32> = std::collections::HashMap::new();
+        for s in &v {
+            *counts.entry(s[4..].trim_start()).or_default() += 1;
+        }
+        let mut top: Vec<_> = counts.into_iter().collect();
+        top.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        let mut out = format!(
+            "muestreo: {} llamadas en {} ms\nmás llamados:\n",
+            v.len(),
+            start.elapsed().as_millis()
+        );
+        for (name, n) in top.iter().take(25) {
+            out += &format!("{n:>6} {name}\n");
+        }
+        out += "últimas llamadas (profundidad, método):\n";
+        for s in &v[v.len().saturating_sub(20)..] {
+            out += s;
+            out.push('\n');
+        }
+        out
+    }
 }
 
 // ---- A2_METHOD_PROFILE: per-method self time (diagnostics) ----

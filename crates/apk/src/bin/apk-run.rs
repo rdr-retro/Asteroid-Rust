@@ -739,6 +739,12 @@ fn real_main() -> i32 {
     let bridge = match &bridge_socket {
         Some(path) => match asteroid_bridge::Bridge::listen_unix(path) {
             Ok(b) => {
+                asteroid_bridge::server::set_local_handler(Box::new(|r: &asteroid_bridge::Request| match r {
+                    asteroid_bridge::Request::Sample(ms) => Some(asteroid_bridge::Response::text(
+                        android2_vm::hang::sample(50_000, std::time::Duration::from_millis(*ms as u64)),
+                    )),
+                    _ => None,
+                }));
                 println!("puente ASTEROID escuchando en {} (asteroid-ctl --target local ...)", path.display());
                 Some(BridgeHost { bridge: b, started: std::time::Instant::now() })
             }
@@ -923,6 +929,9 @@ impl BridgeHost {
     /// Serve pending requests; true if any changed the screen.
     fn pump(&mut self, vm: &mut Vm, width: usize, height: usize) -> bool {
         let mut any = false;
+        if let Some(action) = vm.take_power_action() {
+            println!("menú de apagado: {action:?} (en el escritorio no se apaga nada)");
+        }
         while let Some(incoming) = self.bridge.try_recv() {
             any = true;
             let response = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1016,7 +1025,12 @@ impl BridgeHost {
                     Key::Back => vm.press_back(),
                     Key::Home => vm.press_home(),
                     Key::Menu => vm.press_menu(),
-                    Key::Power => return Response::Err("el escritorio no tiene botón de encendido".into()),
+                    // No power button on the desktop: open its menu
+                    // as a long press would on the phone.
+                    Key::Power => {
+                        vm.open_power_menu();
+                        Ok("menú de apagado abierto".to_string())
+                    }
                 };
                 settle(vm);
                 outcome(r.map(Some))

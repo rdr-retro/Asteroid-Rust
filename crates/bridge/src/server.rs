@@ -38,6 +38,19 @@ impl Response {
     }
 }
 
+type LocalHandler = Box<dyn Fn(&Request) -> Option<Response> + Send + Sync>;
+static LOCAL: std::sync::OnceLock<LocalHandler> = std::sync::OnceLock::new();
+
+/// Requests the host answers on the bridge thread itself, without
+/// the UI loop: hang sampling, reboot. Set once at startup.
+pub fn set_local_handler(handler: LocalHandler) {
+    let _ = LOCAL.set(handler);
+}
+
+fn local(request: &Request) -> Option<Response> {
+    LOCAL.get().and_then(|h| h(request))
+}
+
 /// A request waiting for the UI loop.
 pub struct Incoming {
     pub request: Request,
@@ -221,6 +234,10 @@ pub fn serve(
         };
         let response = if request == Request::Ping {
             Response::text("pong")
+        } else if let Some(r) = local(&request) {
+            r
+        } else if matches!(request, Request::Sample(_) | Request::Reboot(_)) {
+            Response::Err("este sistema no lo admite".into())
         } else {
             let budget = request.budget();
             let (rtx, rrx) = mpsc::channel();
@@ -230,12 +247,18 @@ pub fn serve(
             } else {
                 match rrx.recv_timeout(budget) {
                     Ok(r) => r,
-                    Err(_) => Response::Err(format!(
-                        "hilo principal sin responder en {} s a «{}»\n{}",
-                        budget.as_secs(),
-                        request.to_line(),
-                        crate::sys::proc_report()
-                    )),
+                    Err(_) => {
+                        let probe = match local(&Request::Sample(1500)) {
+                            Some(Response::Ok(p)) => String::from_utf8_lossy(&p).into_owned(),
+                            _ => String::new(),
+                        };
+                        Response::Err(format!(
+                            "hilo principal sin responder en {} s a «{}»\n{}{probe}",
+                            budget.as_secs(),
+                            request.to_line(),
+                            crate::sys::proc_report()
+                        ))
+                    }
                 }
             }
         };
