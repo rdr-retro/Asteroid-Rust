@@ -1279,3 +1279,12 @@ se cuenta también la entrega a minifb y se regula a 60 Hz. Los tiempos
 por fotograma excluyen la espera. La tasa de envíos incluye la espera.
 La prueba del panel físico y del M11 sigue pendiente. Los resultados y
 límites están en [la iteración 8](docs/ASTEROID_PROGRESS.md).
+
+## ASTEROID · Galaxy M11 v40
+
+Se corrigió la selección de los iconos xhdpi del Launcher y el doble
+escalado. Prueba en Ubuntu a 720×1560 con los APK de ICS del paquete v39.
+El init ARM64 incorpora el diagnóstico USB de cámara `mountsuper` bajo
+demanda. Se comprobaron los metadatos LP con datos sintéticos. El teléfono
+seguía en v38 al consultar el puente. Quedan pendientes el arranque de v40,
+los montajes en el M11 y la cámara real. Véase [el informe](docs/galaxy-m11.md).
