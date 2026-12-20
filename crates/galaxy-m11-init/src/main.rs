@@ -2113,8 +2113,9 @@ impl BootAnimation {
 /// logo «asteroid» con barrido de brillo) embebida en el init:
 /// assets/bootanimation/0001..0060.png, reescalados a 648x106
 /// y cuantizados a paleta (430 KB en total; los originales
-/// 1867x305 quedan en su zip). Fondo blanco: el logo es
-/// oscuro con transparencia.
+/// 1867x305 quedan en su zip). Fondo negro (v30, pedido por
+/// Raúl): el logo oscuro con transparencia se compone sobre
+/// negro tal cual, sin recolorearlo.
 const BOOT_FRAMES: [&[u8]; 60] = [
     include_bytes!("../assets/bootanimation/0001.png"),
     include_bytes!("../assets/bootanimation/0002.png"),
@@ -2198,10 +2199,10 @@ fn boot_animation_loop(
     }
     let (x0, y0) = ((width - lw) / 2, (height - lh) / 2);
     let mut fb = Framebuffer::open()?;
-    let mut frame = vec![0xffff_ffffu32; width * height];
+    let mut frame = vec![0xff00_0000u32; width * height];
     fb.blit(&frame);
     log(&format!(
-        "bootanimation de Raúl: 60 fotogramas en bucle a 30 fps, logo {lw}x{lh} centrado en {width}x{height} sobre blanco"
+        "bootanimation de Raúl: 60 fotogramas en bucle a 30 fps, logo {lw}x{lh} centrado en {width}x{height} sobre negro"
     ));
     let start = std::time::Instant::now();
     while !stop.load(Ordering::Relaxed) {
@@ -2213,8 +2214,8 @@ fn boot_animation_loop(
                 let sx = (x * fw / lw).min(fw - 1);
                 let p = img.pixels[sy * fw + sx];
                 let a = ((p >> 24) & 0xff) as u32;
-                // Alfa sobre blanco.
-                let blend = |c: u32| (c * a + 255 * (255 - a)) / 255;
+                // Alfa sobre negro.
+                let blend = |c: u32| c * a / 255;
                 let (r, g, b) = (
                     blend((p >> 16) & 0xff),
                     blend((p >> 8) & 0xff),
@@ -2278,6 +2279,11 @@ fn run_launcher(fb: &mut Framebuffer) {
     let mut press: Option<(f32, f32)> = None; // origen
     let mut last: (f32, f32) = (0.0, 0.0);
     let mut scrolling = false;
+    // Arrastre del tirador SlidingDrawer (v30): en el M11 el
+    // init solo hacía scroll_at y nunca llamaba a drag_drawer,
+    // así que el cajón solo subía de toque. Mientras esto sea
+    // true el gesto es del cajón, no del scroll ni del clic.
+    let mut drawer_dragging = false;
     let mut scroll_target: (i32, i32) = (0, 0);
     // Velocidad reciente para la inercia al soltar (px/ms).
     let mut move_hist: Vec<(std::time::Instant, f32)> = Vec::new();
@@ -2311,7 +2317,7 @@ fn run_launcher(fb: &mut Framebuffer) {
     let mut battery_state: Option<Option<(u8, bool)>> = None;
     let mut battery_next = std::time::Instant::now();
     log(&format!(
-        "loop v26: estabilidad (sin precarga, multitarea acotada), render nativo {}x{} densidad {}, poll táctil sin sleep fijo, scroll con inercia, barra navegación blanca, batería real",
+        "loop v30: arrastre tirador cajón, bootanimation fondo negro, estabilidad (sin precarga, multitarea acotada), render nativo {}x{} densidad {}, poll táctil sin sleep fijo, scroll con inercia, barra navegación blanca, batería real",
         fb.width,
         fb.height,
         density_for_width(fb.width)
@@ -2356,6 +2362,12 @@ fn run_launcher(fb: &mut Framebuffer) {
             // las apps.
             match (screen, ev) {
                 (_, TouchEvent::Power) => {
+                    if drawer_dragging {
+                        if let Some((px, py)) = press {
+                            let _ = vm.drag_drawer(px as i32, py as i32, last.1 as i32, true);
+                        }
+                        drawer_dragging = false;
+                    }
                     press = None;
                     scrolling = false;
                     fling_px_frame = 0.0;
@@ -2406,13 +2418,34 @@ fn run_launcher(fb: &mut Framebuffer) {
                     press = Some((x, y));
                     last = (x, y);
                     scrolling = false;
+                    drawer_dragging = false;
                     fling_px_frame = 0.0;
                     move_hist.clear();
                     move_hist.push((std::time::Instant::now(), y));
                 }
                 TouchEvent::Move(x, y) => {
                     if let Some((px, py)) = press {
-                        if !scrolling
+                        // El tirador del cajón manda sobre el scroll:
+                        // si el dedo empezó en el handle del
+                        // SlidingDrawer, el cajón sigue al dedo
+                        // (función normal), no sube de golpe al soltar.
+                        if drawer_dragging {
+                            // Ya capturado: sigue al dedo siempre,
+                            // también al volver cerca del origen.
+                            let _ = vm.drag_drawer(px as i32, py as i32, y as i32, false);
+                            last = (x, y);
+                        } else if !scrolling
+                            && py > status_h
+                            && py < nav_top
+                            && (y - py).abs() > slop
+                            && vm
+                                .drag_drawer(px as i32, py as i32, y as i32, false)
+                                .unwrap_or(false)
+                        {
+                            drawer_dragging = true;
+                            last = (x, y);
+                        } else if !drawer_dragging
+                            && !scrolling
                             && py > status_h
                             && py < nav_top
                             && ((x - px).abs() > slop || (y - py).abs() > slop)
@@ -2435,7 +2468,16 @@ fn run_launcher(fb: &mut Framebuffer) {
                 }
                 TouchEvent::Up(x, y) => {
                     if let Some((px, py)) = press.take() {
-                        if scrolling {
+                        if drawer_dragging {
+                            // Soltar el tirador: el cajón se asienta
+                            // abierto o cerrado según dónde quedó el
+                            // dedo. Sin clic ni inercia después.
+                            let _ = vm.drag_drawer(px as i32, py as i32, y as i32, true);
+                            drawer_dragging = false;
+                            scrolling = false;
+                            fling_px_frame = 0.0;
+                            log_fast("cajón asentado tras arrastre");
+                        } else if scrolling {
                             // Inercia: velocidad media de los
                             // últimos 100 ms, acotada.
                             if let (Some(&(t0, y0)), Some(&(t1, y1))) =
@@ -2488,6 +2530,12 @@ fn run_launcher(fb: &mut Framebuffer) {
                     }
                 }
                 TouchEvent::PrimarySwitch(x, y) => {
+                    if drawer_dragging {
+                        if let Some((px, py)) = press {
+                            let _ = vm.drag_drawer(px as i32, py as i32, last.1 as i32, true);
+                        }
+                        drawer_dragging = false;
+                    }
                     press = Some((x, y));
                     last = (x, y);
                     scrolling = false;

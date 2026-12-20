@@ -1086,3 +1086,39 @@ Zip v29 27 MB sha256 0741d48e..., unzip -t OK. Captura
 galaxy-m11-v29-inicio-720x1560.png (mismo sistema Éclair
 de la v28; solo cambia el instalador). Sin probar en
 hardware: falta el toque de Raúl. Sin wipe cache.
+
+## v30 arrastre del cajón + bootanimation negra (2026-12-20)
+
+Raúl en el M11: no podía arrastrar el tirador del cajón de
+aplicaciones con el dedo (de toque sí subía) y la
+bootanimation tenía el fondo blanco, debe ser negro.
+Causa del arrastre: el init nunca llamaba a
+`vm.drag_drawer`, solo hacía `scroll_at`; el gesto del
+tirador caía en scroll y el cajón solo respondía al clic.
+Arreglo en el init: si el dedo empieza en el handle del
+SlidingDrawer y se mueve, el cajón sigue al dedo
+(`drag_drawer` en cada Move, también al volver cerca del
+origen) y al soltar se asienta abierto o cerrado según
+dónde quedó, sin clic ni inercia; power/cambio de dedo
+principal asientan el cajón antes de soltar el gesto.
+Bootanimation: fondo y composición alfa sobre negro, logo
+«asteroid» de Raúl sin recolorear (se ve oscuro con el
+brillo barriendo, como en la captura).
+
+Verificado host ruta M11 (sin SQLite, TLS, 720x1560
+densidad 2, barra nav, Launcher Éclair 2.0 real del zip
+v29 + 15 apps): arrastre 360,1395 -> 1000 sin soltar deja
+el cajón a mitad siguiendo el dedo
+(galaxy-m11-v30-arrastre-cajon-720x1560.png), soltar en
+500 abre el cajón entero
+(galaxy-m11-v30-cajon-abierto-720x1560.png) y arrastrar
+hacia abajo desde abierto lo cierra, sin excepciones.
+Captura bootanimation
+galaxy-m11-v30-bootanimation-720x1560.png (fotograma 31
+sobre negro, esquinas 0,0,0). Init aarch64 musl estático
+8297464 bytes sha256 aedfc352..., compilado con clang
+--target=aarch64-linux-musl para ring. Zip v30 27 MB
+sha256 f8881f89..., unzip -t OK, init dentro con el mismo
+sha256, launcher.apk/Market 2/bootpatch verificados en el
+listado, manifest 0.1.0-v30. Sin probar en hardware:
+falta el dedo de Raúl. Sin wipe cache.
