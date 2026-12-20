@@ -39,6 +39,9 @@ use android2_apk::layout::ApkResources;
 use android2_apk::Apk;
 use android2_vm::{InstalledPackage, PackageActivity, Vm};
 
+mod lp;
+mod super_camera;
+
 /// Densidad para un ancho de panel: lógico ~360dp de ancho
 /// (720px -> 2.0 exacto en el M11), acotada 1.0..=3.0.
 fn density_for_width(width: usize) -> f32 {
@@ -2327,6 +2330,10 @@ fn system_reboot(mode: &str) {
 fn bridge_local(request: &asteroid_bridge::Request) -> Option<asteroid_bridge::Response> {
     use asteroid_bridge::{Request, Response};
     match request {
+        Request::MountSuper => Some(match super_camera::inspect() {
+            Ok(report) => Response::text(report),
+            Err(error) => Response::Err(format!("mountsuper: {error}")),
+        }),
         Request::Sample(ms) => Some(Response::text(android2_vm::hang::sample(
             50_000,
             Duration::from_millis(*ms as u64),
@@ -2536,7 +2543,7 @@ fn run_launcher(fb: &mut Framebuffer) {
     let mut last_pass = std::time::Instant::now();
     let mut power_down_at: Option<std::time::Instant> = None;
     log(&format!(
-        "loop v39: Navegador y Cámara de Android 4.0 (AOSP), pantalla de bloqueo real de Android 2.2 (pestañas), multitarea al cambiar de app, hilos Java reales (AsyncTask fuera de la interfaz), firmware al instante (táctil sin esperar 60 s), dmesg/cat por USB, menú de apagado (power mantenido, recovery), ANR en 8 s en vez de reinicio, red: fallo inmediato sin conexión y DNS con plazo, muestreo de cuelgues por USB, puente USB ASTEROID (asteroid-ctl), botón menú clásico, recientes con inicio mantenido, recursos gráficos vectoriales/nine-patch, arranque interactivo, runtimes en fondo, presupuesto por frame, arrastre tirador cajón, bootanimation fondo negro, estabilidad (sin precarga, multitarea acotada), render nativo {}x{} densidad {}, poll táctil sin sleep fijo, scroll con inercia, barra navegación blanca, batería real",
+        "loop v40: diagnóstico de cámara mountsuper bajo demanda, iconos a densidad nativa, Navegador y Cámara de Android 4.0 (AOSP), pantalla de bloqueo real de Android 2.2 (pestañas), multitarea al cambiar de app, hilos Java reales (AsyncTask fuera de la interfaz), firmware al instante (táctil sin esperar 60 s), dmesg/cat por USB, menú de apagado (power mantenido, recovery), ANR en 8 s en vez de reinicio, red: fallo inmediato sin conexión y DNS con plazo, muestreo de cuelgues por USB, puente USB ASTEROID (asteroid-ctl), botón menú clásico, recientes con inicio mantenido, recursos gráficos vectoriales/nine-patch, arranque interactivo, runtimes en fondo, presupuesto por frame, arrastre tirador cajón, bootanimation fondo negro, estabilidad (sin precarga, multitarea acotada), render nativo {}x{} densidad {}, poll táctil sin sleep fijo, scroll con inercia, barra navegación blanca, batería real",
         fb.width,
         fb.height,
         density_for_width(fb.width)

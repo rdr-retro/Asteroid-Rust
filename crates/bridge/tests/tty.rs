@@ -46,6 +46,8 @@ fn serial_bridge_roundtrip_over_pty() {
     std::thread::sleep(Duration::from_millis(200));
     let t = Duration::from_secs(10);
     assert_eq!(client.call(&Request::Ping, t).unwrap().unwrap(), b"pong");
+    // Only the M11 init has a handler. Never hand this to a desktop VM.
+    assert_eq!(client.call(&Request::MountSuper, t).unwrap(), Err("este sistema no lo admite".into()));
     assert_eq!(client.call(&Request::Tap(3, 4), t).unwrap().unwrap(), b"tap 3,4");
     let png = client.call(&Request::Screenshot, t).unwrap().unwrap();
     assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n", "binario intacto por el tty");

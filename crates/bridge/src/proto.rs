@@ -89,6 +89,8 @@ pub enum Request {
     Dmesg(usize),
     /// Read a file or list a directory (diagnostics, read-only).
     Cat(String),
+    /// M11 only. Inspect the camera stack on temporary read-only mounts.
+    MountSuper,
 }
 
 impl Request {
@@ -158,6 +160,8 @@ impl Request {
             "threads" => Request::Threads,
             "sample" | "muestreo" => Request::Sample(count(1500)?.clamp(10, 20_000) as u32),
             "dmesg" => Request::Dmesg(count(300)?),
+            "mountsuper" if rest.is_empty() => Request::MountSuper,
+            "mountsuper" => return Err("uso: mountsuper (sin argumentos)".into()),
             "cat" | "ls" => {
                 if rest.is_empty() {
                     return Err("uso: cat RUTA".into());
@@ -199,6 +203,7 @@ impl Request {
             Request::Reboot(mode) => format!("reboot {mode}"),
             Request::Dmesg(n) => format!("dmesg {n}"),
             Request::Cat(p) => format!("cat {p}"),
+            Request::MountSuper => "mountsuper".into(),
         }
     }
 
@@ -339,12 +344,15 @@ mod tests {
         assert_eq!(Request::parse("text hola\\nadiós"), Ok(Request::Text("hola\nadiós".into())));
         assert_eq!(Request::parse("log"), Ok(Request::Log(200)));
         assert!(Request::parse("AT").is_err());
+        assert!(Request::parse("mountsuper /dev/test").is_err());
+        assert!(Request::parse("mountsuper rw").is_err());
         assert!(Request::parse("tap 1").is_err());
         for r in [
             Request::Swipe(1, 2, 3, 4, 5),
             Request::Text("a\\b\nc".into()),
             Request::Launch("de.x.y".into()),
             Request::Errors(7),
+            Request::MountSuper,
         ] {
             assert_eq!(Request::parse(&r.to_line()), Ok(r));
         }

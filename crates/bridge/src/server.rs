@@ -238,7 +238,7 @@ pub fn serve(
             r
         } else if let Some(r) = crate::sys::local_diag(&request) {
             r
-        } else if matches!(request, Request::Sample(_) | Request::Reboot(_)) {
+        } else if matches!(request, Request::Sample(_) | Request::Reboot(_) | Request::MountSuper) {
             Response::Err("este sistema no lo admite".into())
         } else {
             let budget = request.budget();

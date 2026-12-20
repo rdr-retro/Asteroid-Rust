@@ -17,6 +17,7 @@
 //! asteroid-ctl sample [MS]            what the UI thread runs (works while hung)
 //! asteroid-ctl reboot [normal|recovery|off]
 //! asteroid-ctl dmesg [N] | cat RUTA     kernel log, read a file/dir
+//! asteroid-ctl mountsuper              M11 read-only camera inventory
 //! asteroid-ctl watch [SEG]            print new errors as they come
 //! asteroid-ctl udev                   permission rule for the USB port
 //! ```
@@ -38,7 +39,7 @@ fn usage() -> ExitCode {
          \x20        shot FICHERO.png | tap X Y | longpress X Y [ms] | swipe X1 Y1 X2 Y2 [ms]\n\
          \x20        key back|home|menu|power | text TEXTO | launch PAQUETE | bench PAQUETE [N]\n\
          \x20        log [N] | errors [N] | watch [seg] | sample [ms] | reboot [normal|recovery|off]\n\
-         \x20        dmesg [N] | cat RUTA\n\
+         \x20        dmesg [N] | cat RUTA | mountsuper (M11, inventario de cámara en solo lectura)\n\
          \x20        udev | raw LÍNEA"
     );
     ExitCode::from(2)
@@ -180,6 +181,8 @@ fn device_command(c: &mut Client, cmd: &str, rest: &[String]) -> Result<(), Stri
         "tree" => simple(c, Request::Tree),
         "threads" => simple(c, Request::Threads),
         "dmesg" => simple(c, Request::Dmesg(num(rest.first(), 300)?)),
+        "mountsuper" if rest.is_empty() => simple(c, Request::MountSuper),
+        "mountsuper" => Err("uso: mountsuper (sin argumentos)".into()),
         "cat" | "ls" => {
             let path = rest.first().ok_or("uso: cat RUTA")?;
             let out = call(c, &Request::Cat(path.clone()))?;
