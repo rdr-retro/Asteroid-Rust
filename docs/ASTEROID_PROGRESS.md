@@ -125,6 +125,10 @@ En XWayland con el mismo backend que run.sh se enviaron 600 fotogramas en 10,000
 
 Compilación optimizada en Ubuntu y de las bibliotecas vm y apk con TLS para aarch64-unknown-linux-musl usando Clang 21. Sin ROM ni prueba en hardware. Pasaron 198 pruebas de vm y apk, 0 fallos, 145 omitidas. La prueba GL10 con EGL pasó por separado en Intel Iris Xe. En `scripts/asteroid-check.sh` AlarmClock guardó el segundo diseño y Camera completó el inicio. En la base y tras el cambio Calculator mostró 45 al probar 2 + 3 con datos previos y Browser falló en onCreate por com.google.android.collect.Maps. Queda aislar el estado de Calculator.
 
+## Iteración 9 · Escritorio de Ubuntu
+
+El Launcher y las ocho aplicaciones del sistema se cargan desde el SDK 2.0. Se retiró la opción de Launcher2 y se mantuvo Market 2. Se inspeccionaron capturas a 720×1560 antes y después. Los datos del escritorio anterior siguen en disco. La barra y el fondo compartidos de Froyo se mantienen. El benchmark usa ahora los APK de Éclair, por lo que la iteración 8 corresponde al conjunto de APK anterior. Con PackageInstaller y Market 2, 120 fotogramas de arrastre sin ventana a 720×1560 dieron 5,64 ms de media y 0 por encima de 16,67 ms. Suite vm y apk con 215 aprobadas, 0 fallidas y 145 omitidas. Sin cambios en la ROM.
+
 ## Prioridades abiertas
 
 1. Reproducir el coste de Market 2 por método y revisar la semántica de interrupción, espera y reanudación. El intérprete aún puede bloquear la interfaz.

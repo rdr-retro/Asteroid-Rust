@@ -1170,9 +1170,10 @@ Sin probar en el M11.
 `./run.sh` usa por defecto `../android-2.0-local/apps/Launcher.apk`,
 extraído de system.img del SDK android-2.0_r01-linux (API 5, Éclair).
 SHA-256 del APK `265efe6c7f43c0ccdeee0945d58704165137a62a7d23b5c31850252be64e819e`.
-La actividad es com.android.launcher.Launcher. La opción `--froyo`
-conserva Launcher2 del SDK 2.2. Comparten la sdcard y ocho APK
-de `../froyo-local/apps/` pero mantienen bases de escritorio separadas.
+La actividad es com.android.launcher.Launcher. En Ubuntu se usa únicamente
+este Launcher con los ocho APK de `../android-2.0-local/apps/` y Market 2.
+La base de favoritos de `escritorio-eclair` evita recuperar iconos antiguos.
+Se mantiene la sdcard anterior para conservar los archivos de usuario.
 Los recursos y APK se quedan fuera del repositorio. El init del M11
 sigue usando su paquete de Froyo.
 
@@ -1261,7 +1262,7 @@ aplicaciones 3D reales. Sin mediciones comparativas de rendimiento.
 
 ## ASTEROID · Medir el cajón de Éclair en Ubuntu
 
-Con los nueve APK locales de run.sh y Launcher.apk de Android 2.0, desde la raíz del proyecto
+Con los APK locales de run.sh y Launcher.apk de Android 2.0, desde la raíz del proyecto
 
 ```sh
 CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \

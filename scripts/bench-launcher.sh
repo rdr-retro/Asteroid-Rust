@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Measure the installed Éclair launcher with the nine local APKs used by run.sh.
+# Measure the installed Éclair launcher with the local APKs used by run.sh.
 set -euo pipefail
 repo=$(dirname "$(dirname "$(readlink -f -- "$0")")")
 base=$(dirname "$repo")
@@ -7,8 +7,8 @@ bin="$repo/target/release/apk-run"
 launcher="$base/android-2.0-local/apps/Launcher.apk"
 [[ -x $bin ]] || { echo "Compila apk-run en release" >&2; exit 2; }
 apps=()
-for name in Calculator Settings Music AlarmClock Browser Contacts Camera Mms; do
-    apps+=("$base/froyo-local/apps/$name.apk")
+for name in Calculator Settings Music AlarmClock Browser Contacts Camera Mms PackageInstaller; do
+    apps+=("$base/android-2.0-local/apps/$name.apk")
 done
 apps+=("$base/android-2.0-local/market/market.apk")
 for apk in "$launcher" "${apps[@]}"; do
