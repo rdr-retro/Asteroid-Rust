@@ -236,6 +236,8 @@ pub fn serve(
             Response::text("pong")
         } else if let Some(r) = local(&request) {
             r
+        } else if let Some(r) = crate::sys::local_diag(&request) {
+            r
         } else if matches!(request, Request::Sample(_) | Request::Reboot(_)) {
             Response::Err("este sistema no lo admite".into())
         } else {

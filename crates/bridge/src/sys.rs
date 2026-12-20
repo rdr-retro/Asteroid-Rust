@@ -149,3 +149,73 @@ pub fn default_socket() -> PathBuf {
         None => PathBuf::from(format!("/tmp/asteroid-bridge-{}.sock", unsafe { libc::getuid() })),
     }
 }
+
+/// Kernel log records (/dev/kmsg), newest last, as "[s.ms] text".
+pub fn dmesg(n: usize) -> io::Result<String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open("/dev/kmsg")?;
+    let mut lines = std::collections::VecDeque::new();
+    let mut buf = vec![0u8; 8192];
+    loop {
+        match f.read(&mut buf) {
+            Ok(0) => break,
+            Ok(k) => {
+                let rec = String::from_utf8_lossy(&buf[..k]);
+                // "prio,seq,usec,flags;text\n KEY=VAL..."
+                let (head, text) = rec.split_once(';').unwrap_or(("", &rec));
+                let usec: u64 = head.split(',').nth(2).and_then(|v| v.parse().ok()).unwrap_or(0);
+                let text = text.lines().next().unwrap_or("");
+                if lines.len() >= n.max(1) {
+                    lines.pop_front();
+                }
+                lines.push_back(format!("[{:>5}.{:03}] {text}", usec / 1_000_000, usec / 1000 % 1000));
+            }
+            // EPIPE: records overwritten while reading; keep going.
+            Err(e) if e.raw_os_error() == Some(libc::EPIPE) => continue,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(lines.into_iter().collect::<Vec<_>>().join("\n"))
+}
+
+/// Read-only file/dir view for diagnostics (capped at 512 KB).
+pub fn cat(path: &str) -> io::Result<Vec<u8>> {
+    let p = Path::new(path);
+    if p.is_dir() {
+        let mut names: Vec<String> = fs::read_dir(p)?
+            .flatten()
+            .map(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                match e.file_type() {
+                    Ok(t) if t.is_dir() => format!("{n}/"),
+                    Ok(t) if t.is_symlink() => format!("{n}@"),
+                    _ => n,
+                }
+            })
+            .collect();
+        names.sort();
+        return Ok(names.join("\n").into_bytes());
+    }
+    use std::io::Read;
+    let mut out = Vec::new();
+    fs::File::open(p)?.take(512 * 1024).read_to_end(&mut out)?;
+    Ok(out)
+}
+
+/// dmesg / cat, answered on the bridge thread by any host.
+pub fn local_diag(request: &crate::Request) -> Option<crate::Response> {
+    use crate::{Request, Response};
+    Some(match request {
+        Request::Dmesg(n) => match dmesg(*n) {
+            Ok(t) => Response::text(t),
+            Err(e) => Response::Err(format!("/dev/kmsg: {e}")),
+        },
+        Request::Cat(path) => match cat(path) {
+            Ok(b) => Response::Ok(b),
+            Err(e) => Response::Err(format!("{path}: {e}")),
+        },
+        _ => return None,
+    })
+}

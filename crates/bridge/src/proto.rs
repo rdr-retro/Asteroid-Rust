@@ -85,6 +85,10 @@ pub enum Request {
     Sample(u32),
     /// Restart the device: "normal", "recovery" or "off".
     Reboot(String),
+    /// Kernel log (last N lines), from the bridge thread.
+    Dmesg(usize),
+    /// Read a file or list a directory (diagnostics, read-only).
+    Cat(String),
 }
 
 impl Request {
@@ -153,6 +157,13 @@ impl Request {
             "tree" => Request::Tree,
             "threads" => Request::Threads,
             "sample" | "muestreo" => Request::Sample(count(1500)?.clamp(10, 20_000) as u32),
+            "dmesg" => Request::Dmesg(count(300)?),
+            "cat" | "ls" => {
+                if rest.is_empty() {
+                    return Err("uso: cat RUTA".into());
+                }
+                Request::Cat(rest.to_string())
+            }
             "reboot" | "reiniciar" => {
                 let mode = if rest.is_empty() { "normal" } else { rest };
                 match mode {
@@ -186,6 +197,8 @@ impl Request {
             Request::Threads => "threads".into(),
             Request::Sample(ms) => format!("sample {ms}"),
             Request::Reboot(mode) => format!("reboot {mode}"),
+            Request::Dmesg(n) => format!("dmesg {n}"),
+            Request::Cat(p) => format!("cat {p}"),
         }
     }
 
