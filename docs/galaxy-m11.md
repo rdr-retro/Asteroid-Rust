@@ -1060,3 +1060,29 @@ estático sha256 b076eea6... Zip v28 27 MB sha256
 init verificados dentro; el APK es binario y no sube por
 el conector, vive en el zip y en el corpus local. Sin
 probar en hardware: falta el toque de Raúl. Sin wipe cache.
+
+## v29 instalador: launcher.apk (2026-12-20)
+
+Raúl flasheó la v28 y TWRP dio «ERROR: sistema incompleto
+en /cache/android2rust, boot NO tocado». Causa: el
+update-binary seguía comprobando apps/launcher2.apk,
+renombrado a launcher.apk en la v28; el sistema sí se
+copió entero. Reproducido simulando TWRP (bwrap, /sdcard y
+/cache falsos, boot sintético v2): mismo error, exit 1.
+Arreglo en el instalador del repo (que además quedó
+actualizado de v26 a la línea v27/v28/v29): comprueba
+apps/launcher.apk, apps/market2.apk, android2rust-init y
+manifest.json, y el error nombra el archivo que falta.
+Zip v29 = v28 con solo update-binary y manifest 0.1.0-v29
+cambiados; mismo init (b076eea6...), launcher Éclair
+(265efe6c...819e) y bootpatch aarch64. Verificado
+simulando TWRP de principio a fin (bootpatch compilado
+x86_64 solo para la simulación, el del zip es aarch64):
+copia boot, sistema completo, ramdisk stock con /init
+sustituido y android2rust-version=v29, parche
+skip_initramfs->want_initramfs en kernel/dtb/cmdline,
+boot escrito y releído con sha256 coincidente, exit 0.
+Zip v29 27 MB sha256 0741d48e..., unzip -t OK. Captura
+galaxy-m11-v29-inicio-720x1560.png (mismo sistema Éclair
+de la v28; solo cambia el instalador). Sin probar en
+hardware: falta el toque de Raúl. Sin wipe cache.
