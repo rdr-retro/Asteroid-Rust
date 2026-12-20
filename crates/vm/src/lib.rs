@@ -600,6 +600,8 @@ pub struct Vm {
     /// appWidgetId -> (host view handle, provider package): where
     /// AppWidgetManager.updateAppWidget applies RemoteViews.
     widget_hosts: std::collections::HashMap<i32, (u32, String)>,
+    /// View.animate() animators waiting for the next frame.
+    pending_view_animators: Vec<u32>,
     /// Package of the app being run (set by the host from the manifest).
     package_name: Option<String>,
     /// Packages installed on this system (host-registered from real
@@ -859,6 +861,7 @@ impl Vm {
             spurious_waits: 0,
             app_widgets: std::collections::HashMap::new(),
             widget_hosts: std::collections::HashMap::new(),
+            pending_view_animators: Vec::new(),
             package_name: None,
             installed_packages: Vec::new(),
             resource_provider: None,
@@ -2072,8 +2075,11 @@ impl Vm {
             return format!("perfil {} ya activo", profile.label());
         }
         self.api_profile = profile;
-        if profile == ApiProfile::Android3 {
+        if profile != ApiProfile::Android2 {
             self.register_honeycomb_framework();
+        }
+        if profile == ApiProfile::Android4 {
+            self.register_ics_framework();
         }
         self.apply_profile_identity();
         self.method_cache.borrow_mut().clear();

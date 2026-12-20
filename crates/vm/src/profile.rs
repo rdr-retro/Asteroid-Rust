@@ -20,6 +20,9 @@ pub enum ApiProfile {
     Android2,
     /// Android 3.2 Honeycomb, API 13 (tope de la etapa 3.x).
     Android3,
+    /// Android 4.4.2 KitKat, API 19 (tope de la etapa 4.x: ICS,
+    /// Jelly Bean y KitKat; incluye toda la API de Honeycomb).
+    Android4,
 }
 
 impl ApiProfile {
@@ -27,18 +30,21 @@ impl ApiProfile {
         match self {
             ApiProfile::Android2 => 10,
             ApiProfile::Android3 => 13,
+            ApiProfile::Android4 => 19,
         }
     }
     pub fn release(self) -> &'static str {
         match self {
             ApiProfile::Android2 => "2.3.3",
             ApiProfile::Android3 => "3.2",
+            ApiProfile::Android4 => "4.4.2",
         }
     }
     pub fn label(self) -> &'static str {
         match self {
             ApiProfile::Android2 => "Android 2",
             ApiProfile::Android3 => "Android 3",
+            ApiProfile::Android4 => "Android 4",
         }
     }
     pub fn parse(s: &str) -> Option<ApiProfile> {
@@ -47,13 +53,15 @@ impl ApiProfile {
                 Some(ApiProfile::Android2)
             }
             "3" | "android3" | "android-3" | "honeycomb" => Some(ApiProfile::Android3),
+            "4" | "android4" | "android-4" | "ics" | "jellybean" | "kitkat" => Some(ApiProfile::Android4),
             _ => None,
         }
     }
     pub fn other(self) -> ApiProfile {
         match self {
             ApiProfile::Android2 => ApiProfile::Android3,
-            ApiProfile::Android3 => ApiProfile::Android2,
+            ApiProfile::Android3 => ApiProfile::Android4,
+            ApiProfile::Android4 => ApiProfile::Android2,
         }
     }
     /// API mínima que este perfil ofrece a las apps: una app con
@@ -67,11 +75,16 @@ impl ApiProfile {
     /// si es de la época 2.x (o no declara nada) va con
     /// Android 2, identidad Froyo intacta. Una app con minSdk
     /// mayor que 13 recibe Android 3 como mejor esfuerzo de
-    /// esta etapa (la siguiente generación la cubrirá).
+    /// esta etapa. minSdk/targetSdk >= 14 (ICS..KitKat) va con
+    /// Android 4.
     pub fn for_app(min_sdk: Option<i32>, target_sdk: Option<i32>) -> ApiProfile {
-        let needs_honeycomb = min_sdk.map(|m| m >= 11).unwrap_or(false)
-            || target_sdk.map(|t| t >= 11).unwrap_or(false);
-        if needs_honeycomb {
+        let wants = |level: i32| {
+            min_sdk.map(|m| m >= level).unwrap_or(false)
+                || target_sdk.map(|t| t >= level).unwrap_or(false)
+        };
+        if wants(14) {
+            ApiProfile::Android4
+        } else if wants(11) {
             ApiProfile::Android3
         } else {
             ApiProfile::Android2
@@ -89,7 +102,10 @@ mod tests {
         assert_eq!(ApiProfile::Android3.sdk_int(), 13);
         assert_eq!(ApiProfile::parse("honeycomb"), Some(ApiProfile::Android3));
         assert_eq!(ApiProfile::parse("2"), Some(ApiProfile::Android2));
-        assert_eq!(ApiProfile::parse("4"), None);
+        assert_eq!(ApiProfile::parse("4"), Some(ApiProfile::Android4));
+        assert_eq!(ApiProfile::parse("5"), None);
+        assert_eq!(ApiProfile::Android4.sdk_int(), 19);
+        assert!(ApiProfile::Android4.supports_min_sdk(19));
         assert!(ApiProfile::Android3.supports_min_sdk(11));
         assert!(!ApiProfile::Android2.supports_min_sdk(11));
         assert!(ApiProfile::Android2.supports_min_sdk(8));
@@ -105,5 +121,9 @@ mod tests {
         assert_eq!(ApiProfile::for_app(Some(11), Some(13)), ApiProfile::Android3);
         assert_eq!(ApiProfile::for_app(Some(8), Some(13)), ApiProfile::Android3);
         assert_eq!(ApiProfile::for_app(Some(12), None), ApiProfile::Android3);
+        // ICS..KitKat: Android 4.
+        assert_eq!(ApiProfile::for_app(Some(14), Some(18)), ApiProfile::Android4);
+        assert_eq!(ApiProfile::for_app(Some(11), Some(16)), ApiProfile::Android4);
+        assert_eq!(ApiProfile::for_app(Some(8), Some(19)), ApiProfile::Android4);
     }
 }

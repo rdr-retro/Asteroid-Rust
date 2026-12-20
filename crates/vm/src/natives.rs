@@ -10086,6 +10086,14 @@ impl Vm {
                 Ok(Outcome::ReturnObject(h))
             }
             "getThreadGroup" => Ok(Outcome::ReturnObject(self.alloc_object("Ljava/lang/ThreadGroup;").unwrap_or(0))),
+            "getDefaultUncaughtExceptionHandler" => Ok(Outcome::ReturnObject(
+                self.statics.get(&("Ljava/lang/Thread;".to_string(), "defaultHandler".to_string(), "Ljava/lang/Thread$UncaughtExceptionHandler;".to_string())).copied().unwrap_or(0),
+            )),
+            "setDefaultUncaughtExceptionHandler" => {
+                let h = args.first().copied().unwrap_or(0);
+                self.statics.insert(("Ljava/lang/Thread;".to_string(), "defaultHandler".to_string(), "Ljava/lang/Thread$UncaughtExceptionHandler;".to_string()), h);
+                Ok(Outcome::ReturnVoid)
+            }
             "getContextClassLoader" | "getUncaughtExceptionHandler" => Ok(Outcome::ReturnObject(0)),
             "setContextClassLoader" | "setUncaughtExceptionHandler" | "checkAccess" => Ok(Outcome::ReturnVoid),
             "setPriority" | "setDaemon" => Ok(Outcome::ReturnVoid),

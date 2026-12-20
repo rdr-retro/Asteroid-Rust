@@ -4577,6 +4577,8 @@ impl Vm {
                 native_method("setContextClassLoader", "(Ljava/lang/ClassLoader;)V", NativeFn::ThreadFn),
                 native_method("setUncaughtExceptionHandler", "(Ljava/lang/Thread$UncaughtExceptionHandler;)V", NativeFn::ThreadFn),
                 native_method("getUncaughtExceptionHandler", "()Ljava/lang/Thread$UncaughtExceptionHandler;", NativeFn::ThreadFn),
+                native_method("getDefaultUncaughtExceptionHandler", "()Ljava/lang/Thread$UncaughtExceptionHandler;", NativeFn::ThreadFn),
+                native_method("setDefaultUncaughtExceptionHandler", "(Ljava/lang/Thread$UncaughtExceptionHandler;)V", NativeFn::ThreadFn),
                 native_method("checkAccess", "()V", NativeFn::ThreadFn),
             ],
         });
