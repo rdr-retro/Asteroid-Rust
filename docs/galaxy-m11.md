@@ -1209,3 +1209,13 @@ Sin probar en hardware: si el kernel no ofrece la función ACM,
 `init.log` dice «puente usb no disponible» con la lista de UDC y el
 sistema sigue sin puente. Compilar el init como en v33
 (`RUSTFLAGS="-C linker=rust-lld" cargo build --release -p galaxy-m11-init --target aarch64-unknown-linux-musl`).
+
+### Empaquetado v34
+
+`tools/galaxy-m11/make-rom.sh VERSIÓN INIT BOOTPATCH SALIDA.zip launcher.apk market2.apk [apks…]`
+monta el zip con la estructura de siempre y `manifest.json` con sha256.
+El init ya compila sin los PNG de la bootanimation (`build.rs`: si no
+están los 60, arranca en negro hasta el escritorio). La HTTPS (`tls`,
+por defecto) necesita compilador C para aarch64 por `ring`; sin él,
+`--no-default-features` compila el init solo con Rust, pero sin HTTPS
+(Market 2 no descarga).

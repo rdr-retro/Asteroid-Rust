@@ -2189,68 +2189,8 @@ impl BootAnimation {
 /// 1867x305 quedan en su zip). Fondo negro (v30, pedido por
 /// Raúl): el logo oscuro con transparencia se compone sobre
 /// negro tal cual, sin recolorearlo.
-const BOOT_FRAMES: [&[u8]; 60] = [
-    include_bytes!("../assets/bootanimation/0001.png"),
-    include_bytes!("../assets/bootanimation/0002.png"),
-    include_bytes!("../assets/bootanimation/0003.png"),
-    include_bytes!("../assets/bootanimation/0004.png"),
-    include_bytes!("../assets/bootanimation/0005.png"),
-    include_bytes!("../assets/bootanimation/0006.png"),
-    include_bytes!("../assets/bootanimation/0007.png"),
-    include_bytes!("../assets/bootanimation/0008.png"),
-    include_bytes!("../assets/bootanimation/0009.png"),
-    include_bytes!("../assets/bootanimation/0010.png"),
-    include_bytes!("../assets/bootanimation/0011.png"),
-    include_bytes!("../assets/bootanimation/0012.png"),
-    include_bytes!("../assets/bootanimation/0013.png"),
-    include_bytes!("../assets/bootanimation/0014.png"),
-    include_bytes!("../assets/bootanimation/0015.png"),
-    include_bytes!("../assets/bootanimation/0016.png"),
-    include_bytes!("../assets/bootanimation/0017.png"),
-    include_bytes!("../assets/bootanimation/0018.png"),
-    include_bytes!("../assets/bootanimation/0019.png"),
-    include_bytes!("../assets/bootanimation/0020.png"),
-    include_bytes!("../assets/bootanimation/0021.png"),
-    include_bytes!("../assets/bootanimation/0022.png"),
-    include_bytes!("../assets/bootanimation/0023.png"),
-    include_bytes!("../assets/bootanimation/0024.png"),
-    include_bytes!("../assets/bootanimation/0025.png"),
-    include_bytes!("../assets/bootanimation/0026.png"),
-    include_bytes!("../assets/bootanimation/0027.png"),
-    include_bytes!("../assets/bootanimation/0028.png"),
-    include_bytes!("../assets/bootanimation/0029.png"),
-    include_bytes!("../assets/bootanimation/0030.png"),
-    include_bytes!("../assets/bootanimation/0031.png"),
-    include_bytes!("../assets/bootanimation/0032.png"),
-    include_bytes!("../assets/bootanimation/0033.png"),
-    include_bytes!("../assets/bootanimation/0034.png"),
-    include_bytes!("../assets/bootanimation/0035.png"),
-    include_bytes!("../assets/bootanimation/0036.png"),
-    include_bytes!("../assets/bootanimation/0037.png"),
-    include_bytes!("../assets/bootanimation/0038.png"),
-    include_bytes!("../assets/bootanimation/0039.png"),
-    include_bytes!("../assets/bootanimation/0040.png"),
-    include_bytes!("../assets/bootanimation/0041.png"),
-    include_bytes!("../assets/bootanimation/0042.png"),
-    include_bytes!("../assets/bootanimation/0043.png"),
-    include_bytes!("../assets/bootanimation/0044.png"),
-    include_bytes!("../assets/bootanimation/0045.png"),
-    include_bytes!("../assets/bootanimation/0046.png"),
-    include_bytes!("../assets/bootanimation/0047.png"),
-    include_bytes!("../assets/bootanimation/0048.png"),
-    include_bytes!("../assets/bootanimation/0049.png"),
-    include_bytes!("../assets/bootanimation/0050.png"),
-    include_bytes!("../assets/bootanimation/0051.png"),
-    include_bytes!("../assets/bootanimation/0052.png"),
-    include_bytes!("../assets/bootanimation/0053.png"),
-    include_bytes!("../assets/bootanimation/0054.png"),
-    include_bytes!("../assets/bootanimation/0055.png"),
-    include_bytes!("../assets/bootanimation/0056.png"),
-    include_bytes!("../assets/bootanimation/0057.png"),
-    include_bytes!("../assets/bootanimation/0058.png"),
-    include_bytes!("../assets/bootanimation/0059.png"),
-    include_bytes!("../assets/bootanimation/0060.png"),
-];
+/// Vacío si el build no encontró los PNG (ver build.rs).
+const BOOT_FRAMES: &[&[u8]] = include!(concat!(env!("OUT_DIR"), "/boot_frames.rs"));
 
 fn boot_animation_loop(
     width: usize,
@@ -2259,6 +2199,14 @@ fn boot_animation_loop(
 ) -> Result<(), String> {
     use std::sync::atomic::Ordering;
     // Decodificar una vez: 60 fotogramas 648x106 en memoria.
+    if BOOT_FRAMES.is_empty() {
+        // Compilado sin los PNG de la bootanimation: negro hasta
+        // que el escritorio esté listo.
+        let mut fb = Framebuffer::open()?;
+        fb.blit(&vec![0xff00_0000u32; width * height]);
+        log("bootanimation: init compilado sin los PNG, pantalla negra hasta el escritorio");
+        return Ok(());
+    }
     let mut frames = Vec::with_capacity(BOOT_FRAMES.len());
     for bytes in BOOT_FRAMES {
         frames.push(android2_vm::png::decode_png(bytes)?);
