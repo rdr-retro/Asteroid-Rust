@@ -134,7 +134,7 @@ Aviso honesto: hoy NO arranca. Faltan zygote/app_process,
 SurfaceFlinger, framework.jar, bionic ARM y un ejecutable guest
 del port. El paquete sirve para probar la importacion y dejar la
 estructura lista. Detalle: docs/aemulator-plus.md del repo
-rdr-retro/android2-rust.
+rdr-retro/Asteroid-Rust.
 EOF
 (cd "$OUT_DIR" && sha256sum system.img > "$STAGE/SHA256SUMS")
 ZIP="$OUT_DIR/android2-rust-aemulator-plus.zip"

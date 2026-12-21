@@ -45,8 +45,8 @@ rustup target add arm-unknown-linux-gnueabihf
 ### 1. Clone and Build
 
 ```bash
-git clone https://github.com/rdr-retro/android2-rust.git
-cd android2-rust
+git clone https://github.com/rdr-retro/Asteroid-Rust.git
+cd Asteroid-Rust
 
 # Build for ARMv6 (run on Linux machine)
 ./scripts/build_rpi_image_linux.sh

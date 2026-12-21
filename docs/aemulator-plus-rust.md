@@ -2,7 +2,7 @@
 
 Fecha: 2026-12-18. Repo analizado: somerandomusernam2/AEmulator-Plus,
 commit local be052f3 «Version 0.0.0.3.22», clon de solo lectura.
-No se sube nada a ese repo; solo se toca rdr-retro/android2-rust.
+No se sube nada a ese repo; solo se toca rdr-retro/Asteroid-Rust.
 
 ## Qué es AEmulator Plus
 
@@ -28,7 +28,7 @@ de la app anfitriona, en paralelo al motor QEMU:
 
 1. Entrada nueva en la biblioteca: «Android2Rust» junto a los ROM.
 2. Al abrirla, la app descarga el paquete del sistema desde la
-   release de GitHub de rdr-retro/android2-rust
+   release de GitHub de rdr-retro/Asteroid-Rust
    (`android2-rust-system-<version>.zip` + `.sha256`), verifica el
    hash y lo descomprime en su almacenamiento interno.
 3. La librería nativa arm64 del port (`libandroid2_app.so`, crate

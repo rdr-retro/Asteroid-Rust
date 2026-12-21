@@ -353,7 +353,7 @@ impl Vm {
             (
                 "Landroid/os/Build;",
                 "FINGERPRINT",
-                "rdr-retro/android2-rust:2.3.3",
+                "rdr-retro/Asteroid-Rust:2.3.3",
             ),
             ("Landroid/os/Build;", "DISPLAY", "2.3.3"),
             ("Landroid/os/Build;", "HARDWARE", "qemu"),

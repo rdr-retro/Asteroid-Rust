@@ -135,7 +135,7 @@ El init lleva la VM sin SQLite (`default-features = false`) y con TLS
 - Archivos: `crates/galaxy-m11-init/src/main.rs`,
   `tools/galaxy-m11/twrp/update-binary`,
   nota de la v33 en `docs/galaxy-m11.md` y este documento de pasos en
-  `docs/galaxy-m11-v33-pasos.md`, a `rdr-retro/android2-rust` rama `apk-open`.
+  `docs/galaxy-m11-v33-pasos.md`, a `rdr-retro/Asteroid-Rust` rama `apk-open`.
 - El repo `galaxy-m11-init` no se toca en esta versión: el init solo cambia
   el texto del log de versión, y el binario nuevo ya va dentro del zip.
 
