@@ -512,6 +512,12 @@ fn real_main() -> i32 {
         let _ = vm.render_gui(width, height);
         match action {
             Action::Swipe(x, y, end_x, end_y, release) => {
+                // SystemUI first, like the window and the M11 touch
+                // paths: pull down from the status bar opens the shade.
+                if *release && vm.swipe_vertical(*y, *end_y) {
+                    println!("swipe ({x},{y})->({end_x},{end_y}): cortina {}", if vm.shade_open() { "abierta" } else { "cerrada" });
+                    continue;
+                }
                 match vm.drag_drawer(*x, *y, *end_y, *release) {
                     Ok(true) => println!("SlidingDrawer: y={end_y} release={release}"),
                     Ok(false) if *release => swipe_gallery(&mut vm, *x, *y, *end_x, *end_y),

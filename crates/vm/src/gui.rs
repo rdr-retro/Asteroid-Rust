@@ -513,12 +513,23 @@ pub fn shade_height(count: usize) -> i32 {
 pub enum ShadeHit {
     Row(usize),
     Clear,
+    /// Android 17 Quick Settings tile (index into QS_TILE_LABELS).
+    Tile(usize),
+    /// Brightness slider tapped at this level (0..=255).
+    Brightness(u8),
+    Settings,
+    Power,
     /// Tap on the dimmed area below the panel: close the shade.
     Close,
 }
 
 /// Hit-test the open shade at framebuffer coordinates.
 pub fn shade_hit(x: i32, y: i32, width: i32, count: usize) -> Option<ShadeHit> {
+    systemui17::shade_hit_17(x, y, width, count)
+}
+
+#[allow(dead_code)]
+fn shade_hit_android2(x: i32, y: i32, width: i32, count: usize) -> Option<ShadeHit> {
     if y < status_bar_h() {
         return None;
     }
@@ -664,7 +675,7 @@ pub fn power_menu_hit(x: i32, y: i32, width: i32, height: i32) -> Option<PowerMe
 /// with divider, one row per action with the power glyph.
 mod keyguard;
 mod systemui17;
-pub use systemui17::{draw_nav_bar_17, draw_status_bar_17, parse_path_data};
+pub use systemui17::{apply_brightness, draw_nav_bar_17, draw_shade_17, draw_status_bar_17, parse_path_data, qs_state, set_qs_state, shade_layout, QsState, QS_TILES, QS_TILE_LABELS};
 pub use keyguard::{render_keyguard, Keyguard, KeyguardEvent, KeyguardSide};
 
 pub fn draw_power_menu(fb: &mut Framebuffer) {
@@ -5753,7 +5764,8 @@ fn draw_status_bar_android2(fb: &mut Framebuffer, width: i32, notifications: &[N
 /// Notification shade (cortina) in classic Android 2 style: date
 /// header, light rows with icon/title/text/time, Clear button, and
 /// the dimmed desktop below. Own drawing, Froyo-style colours.
-fn draw_shade(fb: &mut Framebuffer, width: i32, height: i32, notifications: &[NotificationItem]) {
+#[allow(dead_code)]
+fn draw_shade_android2(fb: &mut Framebuffer, width: i32, height: i32, notifications: &[NotificationItem]) {
     let panel_h = shade_height(notifications.len());
     // Dim everything below the panel.
     fb.fill_rect(0, status_bar_h() + panel_h, width, height - status_bar_h() - panel_h, 0xaa00_0000);
@@ -6003,7 +6015,7 @@ pub fn render_system_full(
     if status_bar {
         draw_status_bar(&mut fb, width as i32, notifications, state);
         if shade_open {
-            draw_shade(&mut fb, width as i32, height as i32 - nav_h, notifications);
+            draw_shade_17(&mut fb, width as i32, height as i32 - nav_h, notifications, state);
         }
     }
     if let Some(items) = recents {
@@ -6012,6 +6024,7 @@ pub fn render_system_full(
     if nav_bar {
         draw_nav_bar(&mut fb, None);
     }
+    apply_brightness(&mut fb);
     fb
 }
 

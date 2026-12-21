@@ -2892,6 +2892,7 @@ impl Vm {
         if self.power_menu {
             gui::draw_power_menu(&mut fb);
         }
+        gui::apply_brightness(&mut fb);
         // ---- System animations (Android 2) ----
         // Activity change: previous frame slides/fades out while
         // the new one slides in (open: from right; close/home:
@@ -3013,6 +3014,46 @@ impl Vm {
         }
     }
 
+    /// Android 17 Quick Settings tile tap: flips the setting. Wifi and
+    /// airplane mode change the status bar icons; the flashlight drives
+    /// the rear flash LED when the kernel exposes it (Galaxy M11).
+    pub fn toggle_qs_tile(&mut self, i: usize) -> String {
+        let mut qs = gui::qs_state();
+        let label = gui::QS_TILE_LABELS.get(i).copied().unwrap_or("?");
+        let on = match i {
+            0 => {
+                self.status_state.wifi_level = if self.status_state.wifi_level.is_some() { None } else { Some(4) };
+                self.status_state.wifi_level.is_some()
+            }
+            1 => { qs.bluetooth = !qs.bluetooth; qs.bluetooth }
+            2 => {
+                qs.flashlight = !qs.flashlight;
+                let led = write_torch(qs.flashlight);
+                self.log_framework(format!("linterna: LED {}", if led { "del kernel" } else { "no disponible en este equipo" }));
+                qs.flashlight
+            }
+            3 => {
+                qs.dnd = !qs.dnd;
+                // DND silences the ringer like AudioManager.RINGER_MODE_SILENT.
+                self.services.ringer_mode = if qs.dnd { 0 } else { 2 };
+                qs.dnd
+            }
+            4 => { qs.auto_rotate = !qs.auto_rotate; qs.auto_rotate }
+            5 => {
+                qs.airplane = !qs.airplane;
+                self.status_state.wifi_level = if qs.airplane { None } else { Some(4) };
+                qs.airplane
+            }
+            6 => { qs.battery_saver = !qs.battery_saver; qs.battery_saver }
+            _ => { qs.location = !qs.location; qs.location }
+        };
+        gui::set_qs_state(qs);
+        self.force_render = true;
+        let what = format!("{label} {}", if on { "activado" } else { "desactivado" });
+        self.log_framework(format!("SystemUI 17: {what}"));
+        what
+    }
+
     /// Finish a Gallery gesture without dispatching an item click.
     pub fn swipe_gallery(&mut self, x: i32, y: i32, end_x: i32, end_y: i32) -> Result<Option<i32>, VmError> {
         if self.shade_open || self.recents_open || self.active_menu.is_some()
@@ -3068,6 +3109,35 @@ impl Vm {
             return Ok(None);
         }
         match gui::shade_hit(x, y, self.last_render_width, self.notifications.len()) {
+            Some(gui::ShadeHit::Tile(i)) => Ok(Some(self.toggle_qs_tile(i))),
+            Some(gui::ShadeHit::Brightness(level)) => {
+                let mut qs = gui::qs_state();
+                qs.brightness = level.max(10);
+                qs.hw_backlight = write_backlight(qs.brightness);
+                gui::set_qs_state(qs);
+                self.force_render = true;
+                self.log_framework(format!(
+                    "SystemUI 17: brillo {} ({})",
+                    qs.brightness,
+                    if qs.hw_backlight { "retroiluminación" } else { "atenuación por software" }
+                ));
+                Ok(Some(format!("brillo {}", qs.brightness)))
+            }
+            Some(gui::ShadeHit::Settings) => {
+                self.set_shade_open(false);
+                match self.launch_package("com.android.settings") {
+                    Ok(d) => Ok(Some(format!("Ajustes: {d}"))),
+                    Err(e) => {
+                        self.log_framework(format!("SystemUI 17: Ajustes no disponible: {e:?}"));
+                        Ok(Some("Ajustes no instalado".into()))
+                    }
+                }
+            }
+            Some(gui::ShadeHit::Power) => {
+                self.set_shade_open(false);
+                self.open_power_menu();
+                Ok(Some("menú de apagado".into()))
+            }
             Some(gui::ShadeHit::Close) => {
                 self.set_shade_open(false);
                 Ok(Some("cortina cerrada".into()))
@@ -9770,4 +9840,34 @@ mod rx_capture_tests {
         assert_eq!(c[1], None);
         assert_eq!(c[2].as_deref(), Some("c"));
     }
+}
+
+/// Screen backlight through sysfs (Galaxy M11: /sys/class/backlight/*).
+/// False when there is no writable backlight (desktop host).
+fn write_backlight(level: u8) -> bool {
+    let Ok(dir) = std::fs::read_dir("/sys/class/backlight") else { return false };
+    for e in dir.flatten() {
+        let p = e.path();
+        let max: u32 = std::fs::read_to_string(p.join("max_brightness"))
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(255);
+        let v = (level as u32 * max / 255).max(1);
+        if std::fs::write(p.join("brightness"), v.to_string()).is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Rear flash LED as a torch (Samsung kernels expose
+/// /sys/class/camera/flash/rear_flash; generic ones a torch LED).
+fn write_torch(on: bool) -> bool {
+    let v = if on { "1" } else { "0" };
+    for p in ["/sys/class/camera/flash/rear_flash", "/sys/class/leds/torch-light0/brightness", "/sys/class/leds/flashlight/brightness"] {
+        if std::fs::write(p, v).is_ok() {
+            return true;
+        }
+    }
+    false
 }

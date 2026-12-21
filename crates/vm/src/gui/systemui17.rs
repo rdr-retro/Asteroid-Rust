@@ -376,13 +376,34 @@ pub fn draw_status_bar_17(fb: &mut Framebuffer, width: i32, notifications: &[Not
     let syf = bh / 14.0;
     let inner = (bx + (24.0 - 21.75) * sxf, by + 2.25 * syf, 18.5 * sxf, 9.5 * syf);
     fb.fill_rect(inner.0 as i32, inner.1 as i32, inner.2.ceil() as i32, inner.3.ceil() as i32, bg);
+    let qs = qs_state();
     if !state.battery_unknown {
         let level = state.battery_percent.min(100) as f32 / 100.0;
         let fw = (inner.2 * level).round() as i32;
-        let fill = if state.battery_percent <= 15 && !state.charging { 0xffd9_3025 } else if state.charging { 0xff1e_8e3e } else { ink };
+        let fill = if state.charging {
+            0xff1e_8e3e
+        } else if qs.battery_saver {
+            0xfff9_ab00 // battery_unified_attr_powersave
+        } else if state.battery_percent <= 15 {
+            0xffd9_3025
+        } else {
+            ink
+        };
         fb.fill_rect(inner.0 as i32, inner.1 as i32, fw, inner.3.ceil() as i32, fill);
     }
     right = bx - dp(6.0) as f32;
+    if qs.airplane {
+        // stat_sys_airplane_mode in place of the mobile signal.
+        let s = dp(15.0) as f32;
+        let ax = right - s;
+        draw_vector(fb, &[(QS_AIRPLANE, ink)], 24.0, 24.0, (ax, cy - s / 2.0, s, s), false);
+        right = ax - dp(6.0) as f32;
+        if let Some(level) = state.wifi_level {
+            let wx = right - s;
+            draw_vector(fb, &[(WIFI_OUTLINE, dim), (WIFI_LEVEL[level.min(4) as usize], ink)], 24.0, 24.0, (wx, cy - s / 2.0 + dp(0.5) as f32, s, s), false);
+        }
+        return;
+    }
     // Mobile signal 17x12dp, levels 0..4 (unused bars at 30%).
     let (mw, mh) = (dp(15.0) as f32, dp(10.6) as f32);
     let mx = right - mw;
@@ -460,5 +481,367 @@ mod tests {
         let bar = status_bar_h() as usize * 360;
         let light = fb.pixels[..bar].iter().filter(|p| (**p & 0xff) > 0xc0).count();
         assert!(light > 50, "light clock/icons on a dark app: {light}");
+    }
+}
+
+// ======================================================================
+// Android 17 notification shade + Quick Settings (swipe down)
+// ======================================================================
+//
+// Original AOSP android17-qpr2-release icons (Apache 2.0):
+// core/res/res/drawable/ic_qs_{bluetooth,flashlight,auto_rotate,airplane,
+// battery_saver}.xml, packages/SystemUI/res/drawable/ic_location.xml,
+// ic_qs_dnd_on.xml, ic_qs_footer_{power,settings}.xml, ic_brightness_full.xml.
+
+const QS_BLUETOOTH: &str = "M17.71,7.71L12,2h-1v7.59L6.41,5 5,6.41 10.59,12 5,17.59 6.41,19 11,14.41L11,22h1l5.71,-5.71 -4.3,-4.29 4.3,-4.29zM13,5.83l1.88,1.88L13,9.59L13,5.83zM14.88,16.29L13,18.17v-3.76l1.88,1.88z";
+const QS_FLASHLIGHT: [&str; 2] = [
+    "M18,2H6v6l2,3v11h8V11l2,-3L18,2zM16,4l0,1H8V4H16zM14,10.4V20h-4v-9.61l-2,-3V7h8l0,0.39L14,10.4z",
+    "M12,14m-1.5,0a1.5,1.5 0,1 1,3 0a1.5,1.5 0,1 1,-3 0",
+];
+const QS_AUTO_ROTATE: &str = "M7.4,10.94H2.45V5.99l2,0.01v1.53l4.61,-4.61c0.64,-0.64 1.67,-0.66 2.29,-0.04l8.18,8.18h-2.83l-6.48,-6.48L5.86,8.95H7.4V10.94zM16.6,13.06l0.01,2h1.53l-4.36,4.36l-6.48,-6.48H4.46l8.19,8.19c0.62,0.62 1.65,0.6 2.29,-0.04l4.61,-4.61l0.01,0.01v1.530h1.99v-4.95H16.6z";
+const QS_AIRPLANE: &str = "M21,16v-2l-8-5V3.5C13,2.67,12.33,2,11.5,2S10,2.67,10,3.5V9l-8,5v2l8-2.5V19l-2,1.5V22l3.5-1l3.5,1v-1.5L13,19v-5.5L21,16z";
+const QS_BATTERY_SAVER: [&str; 2] = [
+    "M16.67,4H14.5V2h-5v2H7.33C6.6,4 6,4.6 6,5.33V15v5.67C6,21.4 6.6,22 7.33,22h9.33C17.4,22 18,21.4 18,20.67V15V5.33C18,4.6 17.4,4 16.67,4zM16,15v5H8v-5V6h8V15z",
+    "M15,12l-2,0l0,-2l-2,0l0,2l-2,0l0,2l2,0l0,2l2,0l0,-2l2,0z",
+];
+const QS_LOCATION: &str = "M480,880q-14,0 -24,-8t-15,-21q-19,-56 -47.5,-105T314,631q-51,-66 -82.5,-126T200,360q0,-117 81.5,-198.5T480,80q117,0 198.5,81.5T760,360q0,91 -34.5,151.5T646,631q-54,72 -81.5,119.5T519,851q-5,14 -15.5,21.5T480,880ZM480,460q42,0 71,-29t29,-71q0,-42 -29,-71t-71,-29q-42,0 -71,29t-29,71q0,42 29,71t71,29Z";
+const QS_DND: &str = "M320,520h320q17,0 28.5,-11.5T680,480q0,-17 -11.5,-28.5T640,440L320,440q-17,0 -28.5,11.5T280,480q0,17 11.5,28.5T320,520ZM480,880q-83,0 -156,-31.5T197,763q-54,-54 -85.5,-127T80,480q0,-83 31.5,-156T197,197q54,-54 127,-85.5T480,80q83,0 156,31.5T763,197q54,54 85.5,127T880,480q0,83 -31.5,156T763,763q-54,54 -127,85.5T480,880Z";
+const QS_POWER: &str = "M480,914Q389,914 310,880Q231,846 172.5,787.5Q114,729 80,650Q46,571 46,480Q46,405 69,338.5Q92,272 134,217Q150,196 173.5,196Q197,196 215,211Q233,226 238.5,251.5Q244,277 224,307Q199,344 185.5,387.5Q172,431 172,480Q172,610 261,699Q350,788 480,788Q610,788 699,699Q788,610 788,480Q788,431 774.5,387.5Q761,344 736,307Q716,277 721.5,251.5Q727,226 745,211Q763,196 786.5,196Q810,196 826,217Q868,272 891,338.5Q914,405 914,480Q914,571 880,650Q846,729 787.5,787.5Q729,846 650,880Q571,914 480,914ZM480,543Q454,543 435.5,524.5Q417,506 417,480L417,109Q417,83 435.5,64.5Q454,46 480,46Q506,46 524.5,64.5Q543,83 543,109L543,480Q543,506 524.5,524.5Q506,543 480,543Z";
+const QS_SETTINGS: &str = "M433,880Q406,880 386.5,862Q367,844 363,818L354,752Q341,747 329.5,740Q318,733 307,725L245,751Q220,762 195,753Q170,744 156,721L109,639Q95,616 101,590Q107,564 128,547L181,507Q180,500 180,493.5Q180,487 180,480Q180,473 180,466.5Q180,460 181,453L128,413Q107,396 101,370Q95,344 109,321L156,239Q170,216 195,207Q220,198 245,209L307,235Q318,227 330,220Q342,213 354,208L363,142Q367,116 386.5,98Q406,80 433,80L527,80Q554,80 573.5,98Q593,116 597,142L606,208Q619,213 630.5,220Q642,227 653,235L715,209Q740,198 765,207Q790,216 804,239L851,321Q865,344 859,370Q853,396 832,413L779,453Q780,460 780,466.5Q780,473 780,480Q780,487 780,493.5Q780,500 778,507L831,547Q852,564 858,590Q864,616 850,639L802,721Q788,744 763,753Q738,762 713,751L653,725Q642,733 630,740Q618,747 606,752L597,818Q593,844 573.5,862Q554,880 527,880L433,880ZM482,620Q540,620 581,579Q622,538 622,480Q622,422 581,381Q540,340 482,340Q423,340 382.5,381Q342,422 342,480Q342,538 382.5,579Q423,620 482,620Z";
+const QS_BRIGHTNESS: &str = "M346,800L240,800Q207,800 183.5,776.5Q160,753 160,720L160,614L83,536Q72,524 66,509.5Q60,495 60,480Q60,465 66,450.5Q72,436 83,424L160,346L160,240Q160,207 183.5,183.5Q207,160 240,160L346,160L424,83Q436,72 450.5,66Q465,60 480,60Q495,60 509.5,66Q524,72 536,83L614,160L720,160Q753,160 776.5,183.5Q800,207 800,240L800,346L877,424Q888,436 894,450.5Q900,465 900,480Q900,495 894,509.5Q888,524 877,536L800,614L800,720Q800,753 776.5,776.5Q753,800 720,800L614,800L536,877Q524,888 509.5,894Q495,900 480,900Q465,900 450.5,894Q436,888 424,877L346,800ZM480,680Q563,680 621.5,621.5Q680,563 680,480Q680,397 621.5,338.5Q563,280 480,280Q397,280 338.5,338.5Q280,397 280,480Q280,563 338.5,621.5Q397,680 480,680ZM480,600Q430,600 395,565Q360,530 360,480Q360,430 395,395Q430,360 480,360Q530,360 565,395Q600,430 600,480Q600,530 565,565Q530,600 480,600Z";
+
+// Material 3 dark system palette (SystemUI shade on Android 16/17).
+const SHADE_SCRIM: u32 = 0xff0f_1013;
+const TILE_OFF: u32 = 0xff33_3438;
+const TILE_ON: u32 = 0xffa8_c7fa;
+const ON_TILE_ON: u32 = 0xff06_2e6f;
+const TEXT_PRIMARY: u32 = 0xffe3_e3e6;
+const TEXT_SECONDARY: u32 = 0xffc4_c7c5;
+const CARD: u32 = 0xff26_2729;
+
+/// Quick Settings toggles that are not part of StatusBarState (wifi
+/// lives there). Process-wide like Settings.Global.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QsState {
+    pub bluetooth: bool,
+    pub flashlight: bool,
+    pub dnd: bool,
+    pub auto_rotate: bool,
+    pub airplane: bool,
+    pub battery_saver: bool,
+    pub location: bool,
+    /// Screen brightness 0..=255 (Settings.System.SCREEN_BRIGHTNESS).
+    pub brightness: u8,
+    /// A hardware backlight took the brightness (no software dim).
+    pub hw_backlight: bool,
+}
+
+impl Default for QsState {
+    fn default() -> Self {
+        QsState {
+            bluetooth: false,
+            flashlight: false,
+            dnd: false,
+            auto_rotate: true,
+            airplane: false,
+            battery_saver: false,
+            location: true,
+            brightness: 255,
+            hw_backlight: false,
+        }
+    }
+}
+
+static QS: std::sync::Mutex<Option<QsState>> = std::sync::Mutex::new(None);
+
+pub fn qs_state() -> QsState {
+    QS.lock().map(|g| g.unwrap_or_default()).unwrap_or_default()
+}
+
+pub fn set_qs_state(s: QsState) {
+    if let Ok(mut g) = QS.lock() {
+        *g = Some(s);
+    }
+}
+
+pub const QS_TILES: usize = 8;
+/// Tile order of the default AOSP QS (`quick_settings_tiles_default`
+/// minus tiles without hardware here).
+pub const QS_TILE_LABELS: [&str; QS_TILES] = [
+    "Internet",
+    "Bluetooth",
+    "Linterna",
+    "No molestar",
+    "Girar automáticamente",
+    "Modo avión",
+    "Ahorro de batería",
+    "Ubicación",
+];
+
+fn tile_on(i: usize, state: &StatusBarState, qs: &QsState) -> bool {
+    match i {
+        0 => state.wifi_level.is_some(),
+        1 => qs.bluetooth,
+        2 => qs.flashlight,
+        3 => qs.dnd,
+        4 => qs.auto_rotate,
+        5 => qs.airplane,
+        6 => qs.battery_saver,
+        _ => qs.location,
+    }
+}
+
+type R = (i32, i32, i32, i32);
+
+/// Geometry of the open shade, shared by drawing and hit-testing.
+pub struct ShadeLayout {
+    pub clock: (i32, i32),
+    pub settings: R,
+    pub power: R,
+    pub brightness: R,
+    pub tiles: [R; QS_TILES],
+    pub rows: Vec<R>,
+    pub clear: Option<R>,
+    pub empty: Option<R>,
+    pub bottom: i32,
+}
+
+pub fn shade_layout(width: i32, count: usize) -> ShadeLayout {
+    let pad = dp(16.0);
+    let y0 = status_bar_h();
+    let head_y = y0 + dp(8.0);
+    let btn = dp(40.0);
+    let power = (width - pad - btn, head_y + dp(8.0), btn, btn);
+    let settings = (power.0 - dp(8.0) - btn, power.1, btn, btn);
+    let bright_y = head_y + dp(64.0);
+    let brightness = (pad, bright_y, width - 2 * pad, dp(48.0));
+    let ty = bright_y + dp(48.0) + dp(16.0);
+    let gap = dp(8.0);
+    let tw = (width - 2 * pad - gap) / 2;
+    let th = dp(64.0);
+    let mut tiles = [(0, 0, 0, 0); QS_TILES];
+    for (i, t) in tiles.iter_mut().enumerate() {
+        let (c, r) = ((i % 2) as i32, (i / 2) as i32);
+        *t = (pad + c * (tw + gap), ty + r * (th + gap), tw, th);
+    }
+    let mut y = ty + 4 * th + 3 * gap + dp(24.0);
+    let mut rows = Vec::new();
+    let (mut clear, mut empty) = (None, None);
+    if count == 0 {
+        empty = Some((pad, y, width - 2 * pad, dp(56.0)));
+        y += dp(56.0);
+    } else {
+        for _ in 0..count {
+            rows.push((pad, y, width - 2 * pad, dp(72.0)));
+            y += dp(72.0) + dp(4.0);
+        }
+        let label_w = measure_text("Borrar todo", sp(14.0), true) + dp(32.0);
+        clear = Some((width - pad - label_w, y + dp(8.0), label_w, dp(36.0)));
+        y += dp(52.0);
+    }
+    ShadeLayout { clock: (pad + dp(4.0), head_y), settings, power, brightness, tiles, rows, clear, empty, bottom: y + dp(16.0) }
+}
+
+fn inside(r: R, x: i32, y: i32) -> bool {
+    x >= r.0 && x < r.0 + r.2 && y >= r.1 && y < r.1 + r.3
+}
+
+/// Hit-test the Android 17 shade.
+pub fn shade_hit_17(x: i32, y: i32, width: i32, count: usize) -> Option<ShadeHit> {
+    if y < status_bar_h() {
+        return None;
+    }
+    let l = shade_layout(width, count);
+    if y >= l.bottom {
+        return Some(ShadeHit::Close);
+    }
+    if inside(l.settings, x, y) {
+        return Some(ShadeHit::Settings);
+    }
+    if inside(l.power, x, y) {
+        return Some(ShadeHit::Power);
+    }
+    if inside(l.brightness, x, y) {
+        let b = l.brightness;
+        let f = ((x - b.0) as f32 / b.2.max(1) as f32).clamp(0.0, 1.0);
+        return Some(ShadeHit::Brightness((f * 255.0).round() as u8));
+    }
+    if let Some(i) = l.tiles.iter().position(|t| inside(*t, x, y)) {
+        return Some(ShadeHit::Tile(i));
+    }
+    if let Some(i) = l.rows.iter().position(|r| inside(*r, x, y)) {
+        return Some(ShadeHit::Row(i));
+    }
+    if l.clear.is_some_and(|c| inside(c, x, y)) {
+        return Some(ShadeHit::Clear);
+    }
+    None
+}
+
+/// Anti-aliased rounded rectangle fill.
+pub fn fill_round(fb: &mut Framebuffer, r: R, radius: i32, color: u32) {
+    let (x, y, w, h) = r;
+    let rad = (radius.min(w / 2).min(h / 2)).max(0) as f32;
+    let a = color >> 24;
+    for yy in y.max(0)..(y + h).min(fb.height as i32) {
+        // Straight middle band: plain row fill.
+        let fy = yy as f32 + 0.5;
+        let dy = if fy < y as f32 + rad { y as f32 + rad - fy } else if fy > (y + h) as f32 - rad { fy - ((y + h) as f32 - rad) } else { 0.0 };
+        if dy == 0.0 {
+            fb.fill_rect(x, yy, w, 1, color);
+            continue;
+        }
+        for xx in x.max(0)..(x + w).min(fb.width as i32) {
+            let fx = xx as f32 + 0.5;
+            let dx = if fx < x as f32 + rad { x as f32 + rad - fx } else if fx > (x + w) as f32 - rad { fx - ((x + w) as f32 - rad) } else { 0.0 };
+            let d = (dx * dx + dy * dy).sqrt();
+            let cov = if dx == 0.0 { 1.0 } else { (rad - d + 0.5).clamp(0.0, 1.0) };
+            if cov > 0.0 {
+                let alpha = (a as f32 * cov).round() as u32;
+                fb.blend_pixel(xx, yy, (color & 0x00ff_ffff) | (alpha << 24));
+            }
+        }
+    }
+}
+
+fn tile_icon(fb: &mut Framebuffer, i: usize, on: bool, rect: (f32, f32, f32, f32), color: u32) {
+    match i {
+        0 => {
+            if on {
+                draw_vector(fb, &[(WIFI_LEVEL[4], color)], 24.0, 24.0, rect, false)
+            } else {
+                draw_vector(fb, &[(WIFI_OUTLINE, color)], 24.0, 24.0, rect, false)
+            }
+        }
+        1 => draw_vector(fb, &[(QS_BLUETOOTH, color)], 24.0, 24.0, rect, false),
+        2 => draw_vector(fb, &[(QS_FLASHLIGHT[0], color), (QS_FLASHLIGHT[1], color)], 24.0, 24.0, rect, false),
+        3 => draw_vector(fb, &[(QS_DND, color)], 960.0, 960.0, rect, false),
+        4 => draw_vector(fb, &[(QS_AUTO_ROTATE, color)], 24.0, 24.0, rect, false),
+        5 => draw_vector(fb, &[(QS_AIRPLANE, color)], 24.0, 24.0, rect, false),
+        6 => draw_vector(fb, &[(QS_BATTERY_SAVER[0], color), (QS_BATTERY_SAVER[1], color)], 24.0, 24.0, rect, false),
+        _ => draw_vector(fb, &[(QS_LOCATION, color)], 960.0, 960.0, rect, false),
+    }
+}
+
+fn spanish_date() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let days = (secs / 86_400) as i64;
+    let weekday = ["jue", "vie", "sáb", "dom", "lun", "mar", "mié"][(days.rem_euclid(7)) as usize];
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let month = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sept", "oct", "nov", "dic"][(m - 1) as usize];
+    format!("{weekday}, {d} {month}")
+}
+
+/// Android 17 shade: QS header (clock, date, settings, power),
+/// brightness slider, tile grid, notification cards, "Borrar todo".
+pub fn draw_shade_17(fb: &mut Framebuffer, width: i32, height: i32, notifications: &[NotificationItem], state: &StatusBarState) {
+    let qs = qs_state();
+    let l = shade_layout(width, notifications.len());
+    // Opaque Material dark panel over the whole area, scrim below it.
+    let panel_bottom = l.bottom.min(height);
+    fb.fill_rect(0, 0, width, panel_bottom, SHADE_SCRIM);
+    fb.fill_rect(0, panel_bottom, width, height - panel_bottom, 0xb300_0000);
+    // Header.
+    let (clock, _) = host_clock();
+    draw_text(fb, (0, l.clock.1, width, dp(64.0)), l.clock.0, l.clock.1, &clock, sp(34.0), false, TEXT_PRIMARY);
+    let date = spanish_date();
+    draw_text(fb, (0, l.clock.1, width, dp(64.0)), l.clock.0 + dp(2.0), l.clock.1 + line_height(sp(34.0)), &date, sp(14.0), false, TEXT_SECONDARY);
+    for (r, d) in [(l.settings, QS_SETTINGS), (l.power, QS_POWER)] {
+        fill_round(fb, r, r.2 / 2, TILE_OFF);
+        let s = dp(20.0) as f32;
+        let (cx, cy) = (r.0 as f32 + r.2 as f32 / 2.0, r.1 as f32 + r.3 as f32 / 2.0);
+        draw_vector(fb, &[(d, TEXT_PRIMARY)], 960.0, 960.0, (cx - s / 2.0, cy - s / 2.0, s, s), false);
+    }
+    // Brightness slider (track + level fill + sun icon).
+    let b = l.brightness;
+    fill_round(fb, b, b.3 / 2, TILE_OFF);
+    let fw = (b.3 as f32 + (b.2 - b.3) as f32 * qs.brightness as f32 / 255.0).round() as i32;
+    fill_round(fb, (b.0, b.1, fw, b.3), b.3 / 2, TILE_ON);
+    let s = dp(24.0) as f32;
+    draw_vector(fb, &[(QS_BRIGHTNESS, ON_TILE_ON)], 960.0, 960.0, (b.0 as f32 + dp(12.0) as f32, b.1 as f32 + (b.3 as f32 - s) / 2.0, s, s), false);
+    // Tiles.
+    for (i, t) in l.tiles.iter().enumerate() {
+        let on = tile_on(i, state, &qs);
+        let (bg, fg, fg2) = if on { (TILE_ON, ON_TILE_ON, ON_TILE_ON) } else { (TILE_OFF, TEXT_PRIMARY, TEXT_SECONDARY) };
+        fill_round(fb, *t, dp(20.0), bg);
+        let s = dp(24.0) as f32;
+        tile_icon(fb, i, on, (t.0 as f32 + dp(16.0) as f32, t.1 as f32 + (t.3 as f32 - s) / 2.0, s, s), fg);
+        let tx = t.0 + dp(52.0);
+        let maxw = t.2 - dp(60.0);
+        let label = truncate_text(QS_TILE_LABELS[i], maxw, sp(14.0), true);
+        draw_text(fb, *t, tx, t.1 + dp(11.0), &label, sp(14.0), true, fg);
+        let second = match (i, on) {
+            (0, true) => "Wi-Fi".to_string(),
+            (_, true) => "Activado".to_string(),
+            (_, false) => "Desactivado".to_string(),
+        };
+        let second = truncate_text(&second, maxw, sp(12.5), false);
+        draw_text(fb, *t, tx, t.1 + dp(33.0), &second, sp(12.5), false, fg2);
+    }
+    // Notifications.
+    if let Some(e) = l.empty {
+        let msg = "Sin notificaciones";
+        let mw = measure_text(msg, sp(14.0), false);
+        draw_text(fb, e, e.0 + (e.2 - mw) / 2, e.1 + dp(16.0), msg, sp(14.0), false, TEXT_SECONDARY);
+    }
+    let last = l.rows.len().saturating_sub(1);
+    for (i, (r, n)) in l.rows.iter().zip(notifications).enumerate() {
+        // Grouped cards: large radius on the outer corners of the stack.
+        let radius = if i == 0 || i == last { dp(24.0) } else { dp(6.0) };
+        fill_round(fb, *r, radius, CARD);
+        draw_notification_icon(fb, r.0 + dp(16.0), r.1 + dp(18.0), dp(36.0), &n.app_label);
+        let tx = r.0 + dp(64.0);
+        let maxw = r.2 - dp(64.0) - dp(16.0);
+        let when_w = if n.when_label.is_empty() { 0 } else { measure_text(&n.when_label, sp(12.0), false) + dp(8.0) };
+        let title_raw = if n.title.is_empty() { &n.app_label } else { &n.title };
+        let title = truncate_text(title_raw, maxw - when_w, sp(15.0), true);
+        draw_text(fb, *r, tx, r.1 + dp(14.0), &title, sp(15.0), true, TEXT_PRIMARY);
+        if !n.when_label.is_empty() {
+            draw_text(fb, *r, r.0 + r.2 - dp(16.0) - when_w + dp(8.0), r.1 + dp(16.0), &n.when_label, sp(12.0), false, TEXT_SECONDARY);
+        }
+        if !n.text.is_empty() {
+            let text = truncate_text(&n.text, maxw, sp(14.0), false);
+            draw_text(fb, *r, tx, r.1 + dp(38.0), &text, sp(14.0), false, TEXT_SECONDARY);
+        }
+    }
+    if let Some(c) = l.clear {
+        fill_round(fb, c, c.3 / 2, CARD);
+        let lw = measure_text("Borrar todo", sp(14.0), true);
+        draw_text(fb, c, c.0 + (c.2 - lw) / 2, c.1 + (c.3 - line_height(sp(14.0))) / 2, "Borrar todo", sp(14.0), true, TEXT_PRIMARY);
+    }
+    // Drag handle at the panel's bottom edge.
+    let hw = dp(32.0);
+    if panel_bottom < height {
+        fill_round(fb, ((width - hw) / 2, panel_bottom - dp(10.0), hw, dp(4.0)), dp(2.0), 0xff8e_9099);
+    }
+    // The status bar stays on top of the shade, now over the panel.
+    draw_status_bar_17(fb, width, notifications, state);
+}
+
+/// Software brightness when no backlight driver took the level:
+/// darken the final frame (keeps at least 30% so it stays usable).
+pub fn apply_brightness(fb: &mut Framebuffer) {
+    let qs = qs_state();
+    if qs.hw_backlight || qs.brightness >= 250 {
+        return;
+    }
+    let k = 0.3 + 0.7 * qs.brightness as f32 / 255.0;
+    let m = (k * 256.0) as u32;
+    for p in fb.pixels.iter_mut() {
+        let c = *p;
+        let r = (((c >> 16) & 0xff) * m) >> 8;
+        let g = (((c >> 8) & 0xff) * m) >> 8;
+        let b = ((c & 0xff) * m) >> 8;
+        *p = (c & 0xff00_0000) | (r << 16) | (g << 8) | b;
     }
 }

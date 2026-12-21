@@ -79,3 +79,17 @@
   original (la slot table de Compose hace `subList(a, b).clear()`; antes daba UnsupportedOperation).
 - Peek pinta su fondo real #F4F5F1 a pantalla completa; el contenido (texto/iconos) aún no:
   solo 2 grabaciones de RenderNode. Pendiente: recomposición tras cambios de estado.
+
+## Cortina y Ajustes rápidos de Android 17
+
+- Al deslizar hacia abajo desde la barra de estado se abre el panel de SystemUI 17: reloj grande y
+  fecha, botones de Ajustes y Apagado, control de brillo y 8 baldosas (Internet, Bluetooth, Linterna,
+  No molestar, Girar automáticamente, Modo avión, Ahorro de batería, Ubicación) con los iconos AOSP
+  (`ic_qs_*`, `ic_location`, `ic_qs_footer_*`, `ic_brightness_full`), tarjetas de notificación
+  agrupadas y botón «Borrar todo».
+- Efectos reales: Internet/Modo avión cambian los iconos de la barra; No molestar pone el timbre en
+  silencio (`getRingerMode`); Ahorro de batería tiñe la batería; el brillo escribe en
+  `/sys/class/backlight/*` (M11) o atenúa el fotograma en el escritorio; la linterna usa
+  `/sys/class/camera/flash/rear_flash` si el kernel lo expone; Ajustes abre la app; Apagado abre el
+  menú de apagado.
+- `apk-run --swipe x,y,x2,y2` pasa primero por SystemUI, igual que la ventana y el táctil del M11.

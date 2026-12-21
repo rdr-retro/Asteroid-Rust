@@ -427,8 +427,9 @@ fn notification_manager_posts_shade_and_pending_intent_fires() {
     let _ = vm.render_gui(320, 480);
     assert!(vm.click_at(160, 12).unwrap().unwrap().contains("cortina desplegada"));
     assert!(vm.shade_open());
-    // Fila bajo la cabecera + interruptor de perfil (52dp).
-    let what = vm.click_at(160, 90).unwrap().unwrap();
+    // Primera notificación, bajo las baldosas de SystemUI 17.
+    let r0 = android2_vm::gui::shade_layout(320, 1).rows[0];
+    let what = vm.click_at(160, r0.1 + r0.3 / 2).unwrap().unwrap();
     assert!(what.contains("PendingIntent"), "{what}");
     assert!(!vm.shade_open());
     assert!(

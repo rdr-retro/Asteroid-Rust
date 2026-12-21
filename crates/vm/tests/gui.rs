@@ -217,18 +217,30 @@ fn classic_white_status_bar_and_shade() {
     // content right under it (status_bar_h = 28dp).
     let bar = android2_vm::gui::status_bar_h() as usize;
     assert_eq!(fb.pixels[2 * 320 + 160], fb.pixels[bar * 320 + 160], "barra = color del contenido");
-    // Shade open: header dark, first row light.
+    // Android 17 shade open: dark Material panel with QS tiles,
+    // brightness slider and notification cards.
     let fb = render_system(&mut root, 320, 480, "", None, true, &notifs, true);
-    assert_eq!(fb.pixels[52 * 320 + 160], 0xff2b_2b2b);
-    let row_px = fb.pixels[100 * 320 + 200];
-    assert!((row_px >> 16) & 0xff > 0xe0, "fila no clara: {row_px:08x}");
-    // Hit geometry: bar is not shade, row 0, Clear, below = close.
+    let l = android2_vm::gui::shade_layout(320, 1);
+    let px = |x: i32, y: i32| fb.pixels[(y * 320 + x) as usize];
+    assert_eq!(px(2, l.tiles[0].1 - 4), 0xff0f_1013, "panel oscuro de SystemUI 17");
+    let (r0, t1) = (l.rows[0], l.tiles[1]);
+    assert_ne!(px(r0.0 + r0.2 / 2, r0.1 + 2), 0xff0f_1013, "tarjeta de notificación");
+    assert_ne!(px(t1.0 + t1.2 / 2, t1.1 + 2), px(2, t1.1 + 2), "baldosa QS");
+    // Hit geometry: bar is not shade; tiles, slider, row, Clear, close.
     assert_eq!(shade_hit(160, 12, 320, 1), None);
-    // Sin interruptor de perfil: el perfil es automático por
-    // app y no se nota; bajo la cabecera va la primera fila.
-    assert_eq!(shade_hit(160, 90, 320, 1), Some(ShadeHit::Row(0)));
-    assert_eq!(shade_hit(160, 140, 320, 1), Some(ShadeHit::Clear));
-    assert_eq!(shade_hit(160, 300, 320, 1), Some(ShadeHit::Close));
+    let c = |r: (i32, i32, i32, i32)| (r.0 + r.2 / 2, r.1 + r.3 / 2);
+    let (x, y) = c(l.tiles[3]);
+    assert_eq!(shade_hit(x, y, 320, 1), Some(ShadeHit::Tile(3)));
+    let (x, y) = c(l.rows[0]);
+    assert_eq!(shade_hit(x, y, 320, 1), Some(ShadeHit::Row(0)));
+    let (x, y) = c(l.clear.unwrap());
+    assert_eq!(shade_hit(x, y, 320, 1), Some(ShadeHit::Clear));
+    let b = l.brightness;
+    assert!(matches!(shade_hit(b.0 + b.2 - 1, b.1 + 4, 320, 1), Some(ShadeHit::Brightness(l)) if l > 250));
+    assert!(matches!(shade_hit(b.0, b.1 + 4, 320, 1), Some(ShadeHit::Brightness(0))));
+    let (x, y) = c(l.power);
+    assert_eq!(shade_hit(x, y, 320, 1), Some(ShadeHit::Power));
+    assert_eq!(shade_hit(160, l.bottom + 5, 320, 1), Some(ShadeHit::Close));
 }
 
 #[test]
@@ -1246,7 +1258,8 @@ fn density_two_scales_status_bar_dialog_and_text() {
     assert_eq!(dw, 560, "diálogo 280dp = 560px");
     // Shade hit-testing in native px: header 70+60, first row after.
     assert_eq!(shade_hit(360, 25, 720, 1), None, "dentro de la barra");
-    assert_eq!(shade_hit(360, 56 + 60 + 10, 720, 1), Some(ShadeHit::Row(0)), "primera fila bajo la cabecera, sin interruptor");
+    let r0 = android2_vm::gui::shade_layout(720, 1).rows[0];
+    assert_eq!(shade_hit(360, r0.1 + 10, 720, 1), Some(ShadeHit::Row(0)), "primera notificación bajo las baldosas QS");
 
     // Full native frame: status bar occupies top 56px, content below.
     let mut root = ViewNode::new("Landroid/widget/LinearLayout;");
