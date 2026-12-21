@@ -16890,6 +16890,9 @@ impl Vm {
         if let Some(rest) = path.strip_prefix("/data/") {
             return self.data_root().join(rest);
         }
+        if let Some(lib) = crate::jni::system_library_file(&self.data_root(), path) {
+            return lib;
+        }
         if path == "/system" {
             return self.data_root().join("system");
         }
