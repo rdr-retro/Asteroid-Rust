@@ -1,4 +1,4 @@
-use android2_vm::gui::GuiImage;
+use asteroid_vm::gui::GuiImage;
 
 #[test]
 fn nine_patch_padding_from_border_marks() {

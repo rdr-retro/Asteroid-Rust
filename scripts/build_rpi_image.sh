@@ -67,19 +67,19 @@ build_rust_armv6() {
     cd "${PROJECT_ROOT}"
     
     # Build using Docker
-    docker build -f "${SCRIPT_DIR}/Dockerfile.armv6" -t android2-rust-armv6 .
+    docker build -f "${SCRIPT_DIR}/Dockerfile.armv6" -t asteroid-rust-armv6 .
     
     # Create a container and copy binaries out
     local container_id
-    container_id=$(docker create android2-rust-armv6)
+    container_id=$(docker create asteroid-rust-armv6)
     
     mkdir -p "${BUILD_DIR}/artifacts"
     
-    docker cp "${container_id}:/workspace/target/arm-unknown-linux-gnueabihf/release/android2-init" "${BUILD_DIR}/artifacts/"
-    docker cp "${container_id}:/workspace/target/arm-unknown-linux-gnueabihf/release/libandroid2_dex.rlib" "${BUILD_DIR}/artifacts/" 2>/dev/null || true
-    docker cp "${container_id}:/workspace/target/arm-unknown-linux-gnueabihf/release/libandroid2_vm.rlib" "${BUILD_DIR}/artifacts/" 2>/dev/null || true
-    docker cp "${container_id}:/workspace/target/arm-unknown-linux-gnueabihf/release/libandroid2_binder.rlib" "${BUILD_DIR}/artifacts/" 2>/dev/null || true
-    docker cp "${container_id}:/workspace/target/arm-unknown-linux-gnueabihf/release/libandroid2_framework.rlib" "${BUILD_DIR}/artifacts/" 2>/dev/null || true
+    docker cp "${container_id}:/workspace/target/arm-unknown-linux-gnueabihf/release/asteroid-init" "${BUILD_DIR}/artifacts/"
+    docker cp "${container_id}:/workspace/target/arm-unknown-linux-gnueabihf/release/libasteroid_dex.rlib" "${BUILD_DIR}/artifacts/" 2>/dev/null || true
+    docker cp "${container_id}:/workspace/target/arm-unknown-linux-gnueabihf/release/libasteroid_vm.rlib" "${BUILD_DIR}/artifacts/" 2>/dev/null || true
+    docker cp "${container_id}:/workspace/target/arm-unknown-linux-gnueabihf/release/libasteroid_binder.rlib" "${BUILD_DIR}/artifacts/" 2>/dev/null || true
+    docker cp "${container_id}:/workspace/target/arm-unknown-linux-gnueabihf/release/libasteroid_framework.rlib" "${BUILD_DIR}/artifacts/" 2>/dev/null || true
     
     docker rm "${container_id}"
     
@@ -90,7 +90,7 @@ build_rust_armv6() {
 verify_binaries() {
     log_info "Verifying ARMv6 binary architecture..."
     
-    for binary in "${BUILD_DIR}/artifacts"/android2-init; do
+    for binary in "${BUILD_DIR}/artifacts"/asteroid-init; do
         if [[ -f "$binary" ]]; then
             local arch
             arch=$(file "$binary" | grep -oE "ARM.*version [0-9]+" || true)
@@ -284,7 +284,7 @@ on init
     setprop ro.build.version.release 2.0
     setprop ro.build.id ECLAIR
     setprop ro.product.model "Android Rust on RPi Zero"
-    setprop ro.product.brand "android2-rust"
+    setprop ro.product.brand "asteroid-rust"
     setprop ro.product.device "rpi_zero"
     setprop ro.product.board "bcm2835"
     setprop ro.product.cpu.abi armeabi-v6
@@ -376,7 +376,7 @@ service adbd /system/bin/adbd
     oneshot
 
 # Placeholder for our Rust android-init
-service android2_init /system/bin/android2-init
+service asteroid_init /system/bin/asteroid-init
     class core
     user root
     group root
@@ -415,10 +415,10 @@ prepare_rootfs() {
     done
     
     # Copy android-init binary
-    if [[ -f "${BUILD_DIR}/artifacts/android2-init" ]]; then
-        cp "${BUILD_DIR}/artifacts/android2-init" "${ROOTFS_DIR}/system/bin/"
-        cp "${BUILD_DIR}/artifacts/android2-init" "${ROOTFS_DIR}/sbin/init"
-        chmod +x "${ROOTFS_DIR}/system/bin/android2-init"
+    if [[ -f "${BUILD_DIR}/artifacts/asteroid-init" ]]; then
+        cp "${BUILD_DIR}/artifacts/asteroid-init" "${ROOTFS_DIR}/system/bin/"
+        cp "${BUILD_DIR}/artifacts/asteroid-init" "${ROOTFS_DIR}/sbin/init"
+        chmod +x "${ROOTFS_DIR}/system/bin/asteroid-init"
         chmod +x "${ROOTFS_DIR}/sbin/init"
         log_success "android-init copied to rootfs"
     else
@@ -582,7 +582,7 @@ verify_image() {
     ls -la "${rootfs_mnt}/system/bin/"
     
     # Verify android-init binary
-    if [[ -f "${rootfs_mnt}/system/bin/android2-init" ]]; then
+    if [[ -f "${rootfs_mnt}/system/bin/asteroid-init" ]]; then
         log_info "android-init found, checking architecture..."
         # We can't run file on ARM binary from x86, but we can check it exists
         log_success "android-init binary present in rootfs"

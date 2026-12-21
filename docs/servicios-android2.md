@@ -1,4 +1,4 @@
-# Servicios Android 2 en android2-rust: auditoría
+# Servicios Android 2 en asteroid-rust: auditoría
 
 Fecha: 2026-12-18. Rama `apk-open`, commit `8db72c7`.
 Medido leyendo el código real. No se ha ejecutado nada para esta auditoría.
@@ -157,7 +157,7 @@ El crate `crates/framework` (1.773 líneas) define un `SystemServer` con
 2–3 códigos de transacción propios (inventados, no los de AIDL) con
 estado en memoria.
 
-Pero **ningún otro crate depende de `android2-framework`**: no aparece en
+Pero **ningún otro crate depende de `asteroid-framework`**: no aparece en
 ningún `Cargo.toml` fuera del suyo, y `register_all_services` no se llama
 desde la VM ni desde init. Es código aislado con sus tests, no el camino
 que usan las apps. El camino real de las apps es el dispatch de la VM de

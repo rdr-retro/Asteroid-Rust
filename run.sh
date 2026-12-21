@@ -99,7 +99,7 @@ if [[ ! -x $bin ]]; then
         exit 1
     fi
     CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
-    CARGO_PROFILE_RELEASE_PANIC=unwind cargo build --release -p android2-apk --bin apk-run
+    CARGO_PROFILE_RELEASE_PANIC=unwind cargo build --release -p asteroid-apk --bin apk-run
 fi
 log="$state/ventana.log"
 echo "ASTEROID · Abriendo $(basename "$apk") · Esc para salir · Registro en $log"

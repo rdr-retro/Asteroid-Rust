@@ -1,7 +1,7 @@
-use android2_dex::{
+use asteroid_dex::{
     ClassData, ClassDef, CodeItem, DexFile, EncodedMethod, Header, MethodRef, Proto,
 };
-use android2_vm::{Outcome, Vm};
+use asteroid_vm::{Outcome, Vm};
 
 fn const4(dest: u16, lit: u16) -> u16 {
     0x0012 | (dest << 8) | ((lit & 0xf) << 12)

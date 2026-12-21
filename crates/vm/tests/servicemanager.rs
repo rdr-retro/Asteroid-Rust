@@ -1,4 +1,4 @@
-use android2_vm::Vm;
+use asteroid_vm::Vm;
 
 #[test]
 fn service_manager_add_get_check() {
@@ -24,7 +24,7 @@ fn service_manager_add_get_check() {
     );
     assert!(result.is_ok(), "getService should not fail: {:?}", result);
     match result.unwrap() {
-        android2_vm::Outcome::ReturnInt(handle) => assert_ne!(handle, 0),
+        asteroid_vm::Outcome::ReturnInt(handle) => assert_ne!(handle, 0),
         other => panic!("expected int handle, got {:?}", other),
     }
 
@@ -38,7 +38,7 @@ fn service_manager_add_get_check() {
     );
     assert!(result.is_ok(), "checkService should not fail: {:?}", result);
     match result.unwrap() {
-        android2_vm::Outcome::ReturnInt(handle) => assert_ne!(handle, 0),
+        asteroid_vm::Outcome::ReturnInt(handle) => assert_ne!(handle, 0),
         other => panic!("expected int handle, got {:?}", other),
     }
 
@@ -52,7 +52,7 @@ fn service_manager_add_get_check() {
     );
     assert!(result.is_ok(), "checkService should not fail: {:?}", result);
     match result.unwrap() {
-        android2_vm::Outcome::ReturnInt(0) => {}
+        asteroid_vm::Outcome::ReturnInt(0) => {}
         other => panic!("expected 0 for unknown service, got {:?}", other),
     }
 }
@@ -86,7 +86,7 @@ fn service_manager_list_service() {
     );
     assert!(result.is_ok(), "listService should not fail: {:?}", result);
     match result.unwrap() {
-        android2_vm::Outcome::ReturnObject(arr) => {
+        asteroid_vm::Outcome::ReturnObject(arr) => {
             assert!(arr != 0);
             let len = vm.array_len(arr).unwrap();
             assert_eq!(len, 2);
@@ -117,7 +117,7 @@ fn service_manager_transact_through_vm() {
         &[name],
     );
     match result.unwrap() {
-        android2_vm::Outcome::ReturnInt(handle) => {
+        asteroid_vm::Outcome::ReturnInt(handle) => {
             // Transact through the VM's binder driver
             let mut reply = Vec::new();
             let result = vm

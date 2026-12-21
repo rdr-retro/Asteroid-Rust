@@ -48,7 +48,7 @@ build_rust() {
     
     # Copy artifacts
     mkdir -p "${BUILD_DIR}/artifacts"
-    cp "${PROJECT_ROOT}/target/arm-unknown-linux-gnueabihf/release/android2-init" "${BUILD_DIR}/artifacts/"
+    cp "${PROJECT_ROOT}/target/arm-unknown-linux-gnueabihf/release/asteroid-init" "${BUILD_DIR}/artifacts/"
     
     log_success "Rust build complete"
 }
@@ -57,7 +57,7 @@ build_rust() {
 verify_binaries() {
     log_info "Verifying ARMv6 binary architecture..."
     
-    for binary in "${BUILD_DIR}/artifacts"/android2-init; do
+    for binary in "${BUILD_DIR}/artifacts"/asteroid-init; do
         if [[ ! -f "$binary" ]]; then
             log_error "Binary not found: $binary"
             return 1
@@ -254,7 +254,7 @@ on init
     setprop ro.build.version.release 2.0
     setprop ro.build.id ECLAIR
     setprop ro.product.model "Android Rust on RPi Zero"
-    setprop ro.product.brand "android2-rust"
+    setprop ro.product.brand "asteroid-rust"
     setprop ro.product.device "rpi_zero"
     setprop ro.product.board "bcm2835"
     setprop ro.product.cpu.abi armeabi-v6
@@ -343,7 +343,7 @@ service adbd /system/bin/adbd
     oneshot
 
 # Our Rust android-init (runs once at boot)
-service android2_init /system/bin/android2-init
+service asteroid_init /system/bin/asteroid-init
     class core
     user root
     group root
@@ -382,14 +382,14 @@ prepare_rootfs() {
     done
     
     # Copy android-init binary
-    if [[ -f "${BUILD_DIR}/artifacts/android2-init" ]]; then
-        cp "${BUILD_DIR}/artifacts/android2-init" "${ROOTFS_DIR}/system/bin/"
-        cp "${BUILD_DIR}/artifacts/android2-init" "${ROOTFS_DIR}/sbin/init"
-        chmod +x "${ROOTFS_DIR}/system/bin/android2-init"
+    if [[ -f "${BUILD_DIR}/artifacts/asteroid-init" ]]; then
+        cp "${BUILD_DIR}/artifacts/asteroid-init" "${ROOTFS_DIR}/system/bin/"
+        cp "${BUILD_DIR}/artifacts/asteroid-init" "${ROOTFS_DIR}/sbin/init"
+        chmod +x "${ROOTFS_DIR}/system/bin/asteroid-init"
         chmod +x "${ROOTFS_DIR}/sbin/init"
         log_success "android-init copied to rootfs"
     else
-        log_error "android-init binary not found at ${BUILD_DIR}/artifacts/android2-init"
+        log_error "android-init binary not found at ${BUILD_DIR}/artifacts/asteroid-init"
         return 1
     fi
     
@@ -563,10 +563,10 @@ verify_image() {
     ls -la "${rootfs_mnt}/"
     ls -la "${rootfs_mnt}/system/bin/"
     
-    if [[ -f "${rootfs_mnt}/system/bin/android2-init" ]]; then
-        log_success "android2-init present in rootfs"
+    if [[ -f "${rootfs_mnt}/system/bin/asteroid-init" ]]; then
+        log_success "asteroid-init present in rootfs"
     else
-        log_error "android2-init MISSING from rootfs!"
+        log_error "asteroid-init MISSING from rootfs!"
     fi
     
     ${SUDO} umount "${boot_mnt}"

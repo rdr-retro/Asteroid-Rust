@@ -1,8 +1,8 @@
-use android2_dex::{
+use asteroid_dex::{
     CatchEntry, CatchHandler, ClassData, ClassDef, CodeItem, DexFile, EncodedMethod, Header,
     MethodRef, Proto, TryItem,
 };
-use android2_vm::{Outcome, Vm, VmError};
+use asteroid_vm::{Outcome, Vm, VmError};
 
 const BIG_DEX: &str = "../../../android-2.0-aosp/cts/tools/dex-tools/dex/classes.dex";
 

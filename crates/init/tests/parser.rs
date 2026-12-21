@@ -1,4 +1,4 @@
-use android2_init::InitRc;
+use asteroid_init::InitRc;
 
 #[test]
 #[ignore = "reads the real AOSP tree at ../../../android-2.0-aosp/system/core/rootdir/init.rc (not in repo); see HITO 1 / PORTING.md"]

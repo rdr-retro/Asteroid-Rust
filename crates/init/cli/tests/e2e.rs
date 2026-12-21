@@ -11,7 +11,7 @@ fn temp_dir(tag: &str) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!(
-        "android2-init-e2e-{}-{}-{}",
+        "asteroid-init-e2e-{}-{}-{}",
         tag,
         std::process::id(),
         n
@@ -33,7 +33,7 @@ fn script_in(dir: &Path, name: &str, body: &str) -> PathBuf {
 fn run_init(dir: &Path, rc: &str, timeout: &str) -> std::process::Output {
     let rc_path = dir.join("init.rc");
     fs::write(&rc_path, rc).unwrap();
-    Command::new(env!("CARGO_BIN_EXE_android2-init"))
+    Command::new(env!("CARGO_BIN_EXE_asteroid-init"))
         .arg("--rc")
         .arg(&rc_path)
         .arg("--root")
@@ -42,7 +42,7 @@ fn run_init(dir: &Path, rc: &str, timeout: &str) -> std::process::Output {
         .arg("--timeout")
         .arg(timeout)
         .output()
-        .expect("failed to spawn android2-init")
+        .expect("failed to spawn asteroid-init")
 }
 
 #[test]
@@ -258,7 +258,7 @@ fn init_property_service_socket_getprop_and_setprop() {
     let dir = temp_dir("propsvc");
     fs::write(dir.join("init.rc"), "on boot\nexport PATH /sbin\n").unwrap();
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_android2-init"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_asteroid-init"))
         .arg("--rc")
         .arg(dir.join("init.rc"))
         .arg("--root")
@@ -266,13 +266,13 @@ fn init_property_service_socket_getprop_and_setprop() {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
-        .expect("failed to spawn android2-init");
+        .expect("failed to spawn asteroid-init");
 
     std::thread::sleep(Duration::from_secs(1));
 
     // Check the child is still running
     match child.try_wait() {
-        Ok(Some(status)) => panic!("android2-init exited early with status: {status}"),
+        Ok(Some(status)) => panic!("asteroid-init exited early with status: {status}"),
         Ok(None) => {} // still running
         Err(e) => panic!("failed to wait on child: {e}"),
     }

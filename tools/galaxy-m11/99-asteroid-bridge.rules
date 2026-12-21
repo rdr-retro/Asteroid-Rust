@@ -1,4 +1,4 @@
-# ASTEROID bridge: Galaxy M11 con android2-rust conectado por USB.
+# ASTEROID bridge: Galaxy M11 con asteroid-rust conectado por USB.
 # El móvil se presenta como puerto serie CDC-ACM con ids 1d6b:0104
 # (el kernel de Samsung cambia los textos a SAMSUNG_Android, así
 # que se reconoce por los ids). Esta regla da acceso al usuario sin

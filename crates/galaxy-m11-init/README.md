@@ -1,6 +1,6 @@
-# galaxy-m11-init — android2-rust como init en el Galaxy M11
+# galaxy-m11-init — asteroid-rust como init en el Galaxy M11
 
-Init en Rust (PID 1) que arranca android2-rust directamente sobre el
+Init en Rust (PID 1) que arranca asteroid-rust directamente sobre el
 kernel stock de Samsung en un Galaxy M11 (SM-M115F), sin Android
 debajo. Probado en hardware real el 2026-12-18: escritorio del
 Launcher original de Android 2.2 Froyo pintado en el teléfono.
@@ -26,7 +26,7 @@ Launcher original de Android 2.2 Froyo pintado en el teléfono.
   algo falla.
 
 El código completo es `src/main.rs` en esta carpeta. Depende de
-los crates `android2-apk` y `android2-vm` de este mismo repo
+los crates `asteroid-apk` y `asteroid-vm` de este mismo repo
 (`../apk`, `../vm`), así que se compila dentro del workspace.
 
 ## Compilar
@@ -73,7 +73,7 @@ Guía completa, historial de versiones v1–v15 y riesgos:
 Copia de este crate en
 <https://github.com/rdr-retro/galaxy-m11-init> (`main`), con la
 guía en `docs/galaxy-m11.md`. Ojo: el crate depende de `../apk`
-y `../vm` de android2-rust, así que se compila dentro de ese
+y `../vm` de asteroid-rust, así que se compila dentro de ese
 workspace; el repo propio es el escaparate del init.
 
 ## Avisos

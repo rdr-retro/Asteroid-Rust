@@ -144,11 +144,11 @@ verify_image_structure() {
     ls -la "$rootfs_mnt/system/bin/" 2>/dev/null || log_warn "system/bin not found"
     
     # Check for android-init
-    if [[ -f "$rootfs_mnt/system/bin/android2-init" ]]; then
-        log_success "android2-init found in rootfs"
-        check_binary_arch "$rootfs_mnt/system/bin/android2-init"
+    if [[ -f "$rootfs_mnt/system/bin/asteroid-init" ]]; then
+        log_success "asteroid-init found in rootfs"
+        check_binary_arch "$rootfs_mnt/system/bin/asteroid-init"
     else
-        log_error "android2-init NOT found in rootfs!"
+        log_error "asteroid-init NOT found in rootfs!"
     fi
     
     # Check init.rc

@@ -7,7 +7,7 @@
 //! The original `framework.jar` dex still executes on the Dalvik VM
 //! unmodified; Rust provides dex-native overlays for platform services.
 
-use android2_binder::{Binder, BinderDriver, BinderError, ServiceManager};
+use asteroid_binder::{Binder, BinderDriver, BinderError, ServiceManager};
 
 /// Transaction codes understood by the ActivityManagerService.
 mod ams {

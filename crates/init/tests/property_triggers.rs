@@ -1,4 +1,4 @@
-use android2_init::{Init, InitRc};
+use asteroid_init::{Init, InitRc};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -7,7 +7,7 @@ fn temp_dir(tag: &str) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!(
-        "android2-init-property-{}-{}-{}",
+        "asteroid-init-property-{}-{}-{}",
         tag,
         std::process::id(),
         n

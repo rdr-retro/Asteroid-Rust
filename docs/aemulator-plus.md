@@ -1,4 +1,4 @@
-# android2-rust en AEmulator Plus
+# asteroid-rust en AEmulator Plus
 
 Estado: **paquete preparatorio importable, sin boot demostrado.**
 Nada de esto se ha ejecutado dentro de AEmulator Plus todavía.
@@ -23,7 +23,7 @@ Referencia: `somerandomusernam2/AEmulator-Plus` (solo lectura),
   SurfaceFlinger, HALs y bionic de la arquitectura guest (ARM 32-bit
   en Android 2.x), no un programa suelto.
 
-## Qué es android2-rust hoy
+## Qué es asteroid-rust hoy
 
 Port en Rust del userspace Android 2: VM Dalvik propia, framework y
 GUI Canvas en Rust (`crates/vm`), Launcher2 2.3.7 real dibujando
@@ -43,10 +43,10 @@ El framework vive dentro del proceso Rust que ejecuta los APK.
   - `build.prop` Android 2.3.7 / API 10, `armeabi-v7a`.
   - `app/Launcher2.apk`, `app/Music.apk`, `app/notPipe.apk` (reales).
   - `fonts/DroidSans*.ttf` + NOTICE (Apache 2.0).
-  - `etc/init.android2rust.rc`: servicio del port declarado y
+  - `etc/init.asteroid.rc`: servicio del port declarado y
     **disabled a propósito**; no hay binario que arrancar.
   - `framework/` y `bin/` con README explícitos de lo que falta.
-- `android2-rust-aemulator-plus.zip`: `system.img` +
+- `asteroid-rust-aemulator-plus.zip`: `system.img` +
   `README-AEMULATOR.txt` + `SHA256SUMS`, para importar de una pieza.
 
 El script verifica la imagen leyéndola con `debugfs` (build.prop y
@@ -57,7 +57,7 @@ sistema, `ANDROID2_GUEST_BIN=/ruta ./build-image.sh` lo copia a
 ## Cómo importarlo (Raúl)
 
 1. Instala AEmulator Plus en el teléfono (Android 8+, arm64).
-2. **Add firmware** y elige `android2-rust-aemulator-plus.zip`
+2. **Add firmware** y elige `asteroid-rust-aemulator-plus.zip`
    (o `system.img` suelto).
 3. **Start**. Hoy lo esperable es que la importación lo reconozca
    como Android 2.3.7 y el arranque falle o se quede sin servicios:

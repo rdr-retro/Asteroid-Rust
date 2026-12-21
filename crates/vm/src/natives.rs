@@ -4883,7 +4883,7 @@ impl Vm {
         if inner != 0 && !self.is_instance(inner, "Ljava/io/InputStream;") {
             return Err(VmError::NoSuchMethod("FilterInputStream.<init> requires an InputStream".into()));
         }
-        let field = android2_dex::FieldRef {
+        let field = asteroid_dex::FieldRef {
             class_type: "Ljava/io/FilterInputStream;".into(),
             name: "in".into(),
             field_type: "Ljava/io/InputStream;".into(),
@@ -4895,7 +4895,7 @@ impl Vm {
     pub(super) fn native_filter_input_fn(&mut self, args: &[u32], sig: &str, name: &str, pc: usize) -> Result<Outcome, VmError> {
         let receiver = args.first().copied().unwrap_or(0);
         if receiver == 0 { return Err(VmError::NullPointer { pc }); }
-        let field = android2_dex::FieldRef {
+        let field = asteroid_dex::FieldRef {
             class_type: "Ljava/io/FilterInputStream;".into(),
             name: "in".into(),
             field_type: "Ljava/io/InputStream;".into(),
@@ -4984,7 +4984,7 @@ impl Vm {
         if inner != 0 && !self.is_instance(inner, "Ljava/io/OutputStream;") {
             return Err(VmError::NoSuchMethod("FilterOutputStream.<init> requires an OutputStream".into()));
         }
-        let field = android2_dex::FieldRef {
+        let field = asteroid_dex::FieldRef {
             class_type: "Ljava/io/FilterOutputStream;".into(),
             name: "out".into(),
             field_type: "Ljava/io/OutputStream;".into(),
@@ -4996,7 +4996,7 @@ impl Vm {
     pub(super) fn native_filter_output_fn(&mut self, args: &[u32], sig: &str, name: &str, pc: usize) -> Result<Outcome, VmError> {
         let receiver = args.first().copied().unwrap_or(0);
         if receiver == 0 { return Err(VmError::NullPointer { pc }); }
-        let field = android2_dex::FieldRef {
+        let field = asteroid_dex::FieldRef {
             class_type: "Ljava/io/FilterOutputStream;".into(),
             name: "out".into(),
             field_type: "Ljava/io/OutputStream;".into(),
@@ -8230,7 +8230,7 @@ impl Vm {
     // `count`, patching length into `buf`, passing `buf`/`count` on.
     // Keep the fields and the Rust-side data in sync both ways.
     fn baos_field(&self, receiver: u32, name: &str, ty: &str) -> u32 {
-        let field = android2_dex::FieldRef {
+        let field = asteroid_dex::FieldRef {
             class_type: "Ljava/io/ByteArrayOutputStream;".into(),
             name: name.into(),
             field_type: ty.into(),
@@ -8239,7 +8239,7 @@ impl Vm {
     }
 
     fn baos_set_field(&mut self, receiver: u32, name: &str, ty: &str, value: u32) {
-        let field = android2_dex::FieldRef {
+        let field = asteroid_dex::FieldRef {
             class_type: "Ljava/io/ByteArrayOutputStream;".into(),
             name: name.into(),
             field_type: ty.into(),
@@ -9678,13 +9678,13 @@ impl Vm {
                     .transact(receiver, code, &[], &mut reply);
                     match result {
                         Ok(()) => Ok(Outcome::ReturnVoid),
-                        Err(android2_binder::BinderError::BadHandle) => {
+                        Err(asteroid_binder::BinderError::BadHandle) => {
                             Err(VmError::NoSuchMethod(format!("Binder.transact: bad handle {receiver}")))
                         }
-                        Err(android2_binder::BinderError::DeadBinder) => {
+                        Err(asteroid_binder::BinderError::DeadBinder) => {
                             Err(VmError::NoSuchMethod(format!("Binder.transact: dead binder {receiver}")))
                         }
-                        Err(android2_binder::BinderError::TransactionFailed(e)) => {
+                        Err(asteroid_binder::BinderError::TransactionFailed(e)) => {
                             Err(VmError::NoSuchMethod(format!("Binder.transact failed: {e}")))
                         }
                     }
@@ -16236,7 +16236,7 @@ impl Vm {
     pub(super) fn native_char_init(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
         let receiver = args.first().copied().unwrap_or(0);
         let v = args.get(1).copied().unwrap_or(0) as u16;
-        let field = android2_dex::FieldRef {
+        let field = asteroid_dex::FieldRef {
             class_type: "Ljava/lang/Character;".into(),
             field_type: "C".into(),
             name: "value".into(),
@@ -16253,7 +16253,7 @@ impl Vm {
     pub(super) fn native_character_value_of(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
         let v = args.first().copied().unwrap_or(0) as u16;
         let obj = self.alloc_object("Ljava/lang/Character;")?;
-        let field = android2_dex::FieldRef {
+        let field = asteroid_dex::FieldRef {
             class_type: "Ljava/lang/Character;".into(),
             field_type: "C".into(),
             name: "value".into(),
@@ -16648,7 +16648,7 @@ impl Vm {
 
     fn optional_make(&mut self, value: u32, pc: usize) -> Result<u32, VmError> {
         let obj = self.alloc_object("Ljava/util/Optional;")?;
-        let field = android2_dex::FieldRef {
+        let field = asteroid_dex::FieldRef {
             class_type: "Ljava/util/Optional;".into(),
             field_type: "Ljava/lang/Object;".into(),
             name: "value".into(),
@@ -16682,7 +16682,7 @@ impl Vm {
             "<init>" => {
                 let receiver = args.first().copied().unwrap_or(0);
                 let v = args.get(1).copied().unwrap_or(0);
-                let field = android2_dex::FieldRef {
+                let field = asteroid_dex::FieldRef {
                     class_type: "Ljava/util/Optional;".into(),
                     field_type: "Ljava/lang/Object;".into(),
                     name: "value".into(),
@@ -21370,8 +21370,8 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         }
     }
 
-    fn enum_field(name: &str, field_type: &str) -> android2_dex::FieldRef {
-        android2_dex::FieldRef {
+    fn enum_field(name: &str, field_type: &str) -> asteroid_dex::FieldRef {
+        asteroid_dex::FieldRef {
             class_type: "Ljava/lang/Enum;".into(),
             field_type: field_type.into(),
             name: name.into(),
@@ -38097,13 +38097,13 @@ impl Vm {
 /// A simple echo service that copies the transaction data into the reply,
 /// used by `ServiceManager.addService` when registering services from DEX.
 struct ServiceEcho;
-impl android2_binder::Binder for ServiceEcho {
+impl asteroid_binder::Binder for ServiceEcho {
     fn on_transact(
         &mut self,
         _code: u32,
         data: &[u8],
         reply: &mut Vec<u8>,
-    ) -> Result<(), android2_binder::BinderError> {
+    ) -> Result<(), asteroid_binder::BinderError> {
         reply.extend_from_slice(data);
         Ok(())
     }

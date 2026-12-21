@@ -1,8 +1,8 @@
 //! PNG drawable decoder round-trip against the VM framebuffer PNG
 //! encoder, plus filter coverage on a hand-built RGB image.
 
-use android2_apk::png::decode_png;
-use android2_vm::gui::Framebuffer;
+use asteroid_apk::png::decode_png;
+use asteroid_vm::gui::Framebuffer;
 
 #[test]
 fn decodes_framebuffer_png() {

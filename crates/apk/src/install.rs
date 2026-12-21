@@ -4,7 +4,7 @@
 
 use crate::layout::ApkResources;
 use crate::Apk;
-use android2_vm::{ApkSummary, InstalledPackage, PackageActivity, PackageHost, Vm};
+use asteroid_vm::{ApkSummary, InstalledPackage, PackageActivity, PackageHost, Vm};
 use std::path::{Path, PathBuf};
 
 /// Application label, resolving `@0x…` resource references.

@@ -1,5 +1,5 @@
-use android2_binder::Binder;
-use android2_vm::Vm;
+use asteroid_binder::Binder;
+use asteroid_vm::Vm;
 
 struct EchoService;
 impl Binder for EchoService {
@@ -8,15 +8,15 @@ impl Binder for EchoService {
         _code: u32,
         data: &[u8],
         reply: &mut Vec<u8>,
-    ) -> Result<(), android2_binder::BinderError> {
+    ) -> Result<(), asteroid_binder::BinderError> {
         reply.extend_from_slice(data);
         Ok(())
     }
 }
 
-fn empty_dex() -> android2_dex::DexFile {
-    use android2_dex::Header;
-    android2_dex::DexFile {
+fn empty_dex() -> asteroid_dex::DexFile {
+    use asteroid_dex::Header;
+    asteroid_dex::DexFile {
         header: Header {
             file_size: 0,
             header_size: 0,
@@ -67,5 +67,5 @@ fn binder_bad_handle_errors() {
         .binder_driver_mut()
         .transact(9999, 0, b"", &mut reply)
         .unwrap_err();
-    assert!(matches!(err, android2_binder::BinderError::BadHandle));
+    assert!(matches!(err, asteroid_binder::BinderError::BadHandle));
 }

@@ -55,4 +55,4 @@ COPY crates/framework/src crates/framework/src/
 RUN cargo build --workspace --target arm-unknown-linux-gnueabihf --release
 
 # Verify binaries
-RUN file target/arm-unknown-linux-gnueabihf/release/android2-init
+RUN file target/arm-unknown-linux-gnueabihf/release/asteroid-init

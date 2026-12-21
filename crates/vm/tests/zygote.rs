@@ -1,4 +1,4 @@
-use android2_vm::Vm;
+use asteroid_vm::Vm;
 
 #[test]
 fn zygote_init_main_runs() {

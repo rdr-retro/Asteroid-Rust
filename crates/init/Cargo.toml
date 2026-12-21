@@ -1,5 +1,5 @@
 [package]
-name = "android2-init"
+name = "asteroid-init"
 version = "0.1.0"
 edition = "2021"
 

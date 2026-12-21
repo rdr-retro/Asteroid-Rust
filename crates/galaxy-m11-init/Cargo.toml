@@ -2,7 +2,7 @@
 name = "galaxy-m11-init"
 version = "0.1.0"
 edition = "2021"
-description = "android2-rust as PID 1 init for Samsung Galaxy M11 (SM-M115F): fbdev + evdev, Launcher Froyo 2.2"
+description = "asteroid-rust as PID 1 init for Samsung Galaxy M11 (SM-M115F): fbdev + evdev, Launcher Froyo 2.2"
 license = "Apache-2.0"
 
 [[bin]]
@@ -10,10 +10,10 @@ name = "android2rust-init"
 path = "src/main.rs"
 
 [dependencies]
-android2-apk = { path = "../apk", default-features = false }
+asteroid-apk = { path = "../apk", default-features = false }
 # tls (v23): HTTPS real en el móvil (rustls + raíces Mozilla),
 # para que Market 2 cargue catálogo e iconos en red directa.
-android2-vm = { path = "../vm", default-features = false }
+asteroid-vm = { path = "../vm", default-features = false }
 # Puente ASTEROID: el móvil se ve por USB como puerto serie y
 # asteroid-ctl (Ubuntu) lo maneja: capturas, toques, tiempos de
 # carga, logs, memoria.
@@ -26,4 +26,4 @@ libc = "0.2"
 # compilar ring. Sin ella (--no-default-features) el init compila
 # solo con Rust, pero Market 2 no puede descargar por HTTPS.
 default = ["tls"]
-tls = ["android2-vm/tls"]
+tls = ["asteroid-vm/tls"]

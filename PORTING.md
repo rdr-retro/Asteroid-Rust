@@ -48,8 +48,8 @@ subsistema con tests y por hitos de arranque demostrados.
 
 - `cargo test --workspace`: **pasa** en clon limpio sin AOSP externo (verificado).
 - 27 archivos leían `../../../android-2.0-aosp/…`: esas pruebas están `#[ignore]` con motivo escrito (ver `crates/vm/tests/*.rs` y `crates/init/tests/parser.rs`). Los tests que no dependen de AOSP siguen corriendo.
-- Tests de `android2-init`: directorios temporales aislados por test (`temp_dir`/`temp_root` con `process::id()` + `AtomicU64` + tag); pasan en paralelo sin races.
-- `crates/init/cli` es miembro del workspace (`CARGO_BIN_EXE_android2-init` resuelve desde la raíz).
+- Tests de `asteroid-init`: directorios temporales aislados por test (`temp_dir`/`temp_root` con `process::id()` + `AtomicU64` + tag); pasan en paralelo sin races.
+- `crates/init/cli` es miembro del workspace (`CARGO_BIN_EXE_asteroid-init` resuelve desde la raíz).
 - CI: `.github/workflows/ci.yml` (host: build+test+clippy; ARM: `cargo check --target` para `armv7-linux-androideabi` y `arm-unknown-linux-gnueabihf`).
 - LICENSE: pendiente.
 
@@ -92,17 +92,17 @@ Hecho:
 
 - Objetivo corregido por Raúl: no portar todo AOSP; sistema gráfico
   funcionando y todas las apps de Android 2.x (API 5-10, por etapas).
-- Nuevo crate `crates/apk` (`android2-apk`, ~1.650 líneas con tests):
+- Nuevo crate `crates/apk` (`asteroid-apk`, ~1.650 líneas con tests):
   lector ZIP (stored + deflate propio, sin crates nuevos), parser de
   `AndroidManifest.xml` binario (AXML: string pools UTF-16/UTF-8,
   atributos tipados, intent-filters), `resources.arsc` mínimo
   (paquetes/tipos/entradas y resolución de strings por id) y carga de
-  `classes.dex` con `android2-dex`. Binario `apk-info`.
+  `classes.dex` con `asteroid-dex`. Binario `apk-info`.
 - Demostrado con 2 APK reales de Android Market 2: notPipe 0.3.0
   (minSdk 3) y ES File Explorer 4.0.2.3 (minSdk 8): package, permisos,
   activities, LAUNCHER y clase presente en el DEX. Abrir no es
   ejecutar: ninguna app corre ni dibuja todavía. GUI sigue ausente.
-- Tests: `cargo test -p android2-apk` 4/4 (APK sintético construido en
+- Tests: `cargo test -p asteroid-apk` 4/4 (APK sintético construido en
   código, sin binarios en el repo). Workspace: 203/204 pasan,
   `executor_restart_service` flaky en paralelo (aislado pasa),
   144 ignorados por AOSP.
@@ -123,8 +123,8 @@ Hecho:
   framework; `Vm::describe_exception()` da clase, mensaje y frames.
   `setContentView`/`findViewById`/`getResources` se registran y se
   rechazan con error claro: no se finge dibujo (hito 3 pendiente).
-- Nuevo binario `apk-run <archivo.apk>` (crate `android2-apk`, ahora
-  depende de `android2-vm`): ciclo real `Application.onCreate()` →
+- Nuevo binario `apk-run <archivo.apk>` (crate `asteroid-apk`, ahora
+  depende de `asteroid-vm`): ciclo real `Application.onCreate()` →
   `attachBaseContext` → `Activity.<init>` → `onCreate(Bundle vacío)`.
   El manifest parser ahora lee también el nombre de la clase
   `Application`.
@@ -458,7 +458,7 @@ Hecho:
 
 - Raúl: la 0.1.1 se instala en el Xperia 5 III pero se cierra al
   abrirla. Causa raíz (revisión estática, sin emulador: la VM no
-  tiene KVM): libandroid2_app.so usaba ANativeWindow_*/AInputQueue_*/
+  tiene KVM): libasteroid_app.so usaba ANativeWindow_*/AInputQueue_*/
   AMotionEvent_* (libandroid.so) como símbolos no definidos SIN
   entrada DT_NEEDED para libandroid.so y con BIND_NOW; dlopen fallaba
   y NativeActivity cerraba. ANativeActivity_onCreate sí estaba
@@ -490,7 +490,7 @@ Hecho:
   (PackageManager.loadIcon desde el APK instalado).
 - Favoritos/workspace del Launcher con SQLite real: librería
   rusqlite 0.32 (bundled, feature `sqlite` por defecto en
-  android2-vm; android-app compila sin ella). ContentProvider de
+  asteroid-vm; android-app compila sin ella). ContentProvider de
   favoritos query/insert/update/delete sobre launcher.db persistente
   (--data-dir), siembra por defecto con las apps LAUNCHER instaladas
   e icono PNG blob. Escritorio verificado con Music/notPipe/ES.
@@ -515,8 +515,8 @@ Hecho:
   genérica; dibuja pantalla parcial (título, Windows/Clipboard) y
   bloquea después en onCreate con NullPointerException en
   com.estrongs.android.ui.navigation.n.a. Sigue sin ciclo completo.
-- Capturas: android2-rust-launcher-escritorio-iconos.png,
-  android2-rust-allapps-iconos.png, android2-rust-music-mediastore.png
+- Capturas: asteroid-rust-launcher-escritorio-iconos.png,
+  asteroid-rust-allapps-iconos.png, asteroid-rust-music-mediastore.png
   en files/ del objetivo.
 - Tests workspace: 221/222, 144 ignorados AOSP, flaky init en
   paralelo (executor_restart_service; en serie 26/26).
@@ -537,7 +537,7 @@ Hecho:
   system.img ext4 (build.prop 2.3.7/API 10 armeabi-v7a,
   app/Launcher2.apk+Music.apk+notPipe.apk reales, fonts Droid Sans,
   etc/init.android2rust.rc con servicio disabled a propósito) y
-  android2-rust-aemulator-plus.zip importable. Verificado con
+  asteroid-rust-aemulator-plus.zip importable. Verificado con
   debugfs. Artefactos en files/aemulator-plus/ del objetivo:
   system.img 38 MB sha256 cb9937c0…, zip 6,0 MB sha256 d7c8144d….
 - Sin boot demostrado ni fingido: faltan ejecutable guest ARM del
@@ -587,9 +587,9 @@ Hecho:
   en primer plano con artista/álbum/canción y 0:00/0:01.
 - ES File Explorer: enlaza su ESTaskService real; sigue bloqueado
   después en onCreate con NPE de navegación. Parcial, no cuenta.
-- Capturas: android2-rust-launcher-abre-music.png,
-  android2-rust-music-reproduciendo.png,
-  android2-rust-vuelta-escritorio.png en files/ del objetivo.
+- Capturas: asteroid-rust-launcher-abre-music.png,
+  asteroid-rust-music-reproduciendo.png,
+  asteroid-rust-vuelta-escritorio.png en files/ del objetivo.
 - Tests workspace: 223/224, 144 ignorados AOSP, flaky init
   executor_restart_service en paralelo. Nuevos tests de servicios
   y MediaPlayer WAV.
@@ -639,10 +639,10 @@ Hecho:
   activity LAUNCHER (nota-widget, no abrible por el harness).
   Superficie genérica añadida: ReentrantLock/Semaphore/Condition,
   Class.desiredAssertionStatus, Surface/Camera.
-- Capturas: android2-rust-esfile-primera-pantalla.png,
-  android2-rust-torch-primera-pantalla.png,
-  android2-rust-music-menu.png, android2-rust-notpipe-teclado.png,
-  android2-rust-music-metadatos.png en files/ del objetivo.
+- Capturas: asteroid-rust-esfile-primera-pantalla.png,
+  asteroid-rust-torch-primera-pantalla.png,
+  asteroid-rust-music-menu.png, asteroid-rust-notpipe-teclado.png,
+  asteroid-rust-music-metadatos.png en files/ del objetivo.
 - Tests workspace: 224/225, 144 ignorados AOSP, flaky init
   executor_restart_service en paralelo. Nuevo test de overlays
   diálogo/menú/teclado en crates/vm/tests/gui.rs.
@@ -670,7 +670,7 @@ Hecho:
   agrupan a la izquierda porque sus pesos vienen de estilos, y
   temas/estilos siguen sin aplicar.
 - Calculator 2.3.6 completa onCreate/onStart/onResume y dibuja.
-  Captura android2-rust-calculator-primera-pantalla.png.
+  Captura asteroid-rust-calculator-primera-pantalla.png.
 - Apps: dibujan con ciclo completo 6/7 (Launcher, Music, notPipe,
   ES, Torch, Calculator), enteras 0/7, Easy Note sin LAUNCHER.
   Regresión verificada de las 6. Tests 224/225, flaky init.
@@ -734,7 +734,7 @@ Hecho:
   icono dibujado, probado en test. Sin hardware de radio/batería
   detrás, declarado como antes. Reloj Droid Sans Bold igual.
 - Capturas: escritorio Launcher y Music con la barra Froyo y
-  recorte ampliado de la barra (files/android2-rust-*-barra-froyo*.png).
+  recorte ampliado de la barra (files/asteroid-rust-*-barra-froyo*.png).
   El Launcher completó el ciclo en esta corrida (workspace vacío).
 - Tests: workspace 227/228, 144 ignorados AOSP; único fallo el
   flaky `executor_restart_service` de init en paralelo.
@@ -790,11 +790,11 @@ Hecho:
   Music, notPipe, ES, Torch, Calculator, Settings, Gallery,
   DeskClock, Email), bloqueadas 4 (Browser, Contacts, Camera,
   Mms), sin LAUNCHER 2 (Easy Note, Phone). Enteras: 0/16.
-- Capturas: android2-rust-allapps-basicas.png,
-  android2-rust-settings-primera-pantalla.png,
-  android2-rust-deskclock-primera-pantalla.png,
-  android2-rust-email-primera-pantalla.png,
-  android2-rust-gallery-primera-pantalla.png en files/.
+- Capturas: asteroid-rust-allapps-basicas.png,
+  asteroid-rust-settings-primera-pantalla.png,
+  asteroid-rust-deskclock-primera-pantalla.png,
+  asteroid-rust-email-primera-pantalla.png,
+  asteroid-rust-gallery-primera-pantalla.png en files/.
 - Tests: workspace 227/228, 144 ignorados AOSP; único fallo el
   flaky `executor_restart_service` de init en paralelo.
 - Siguiente hito: NPE de Browser/Contacts/Camera/Mms, ES lista de
@@ -839,7 +839,7 @@ Hecho:
 - Medido regresión corpus completo: dibujan 14/16, enteras 0/16,
   sin LAUNCHER Easy Note y Phone. Tests workspace 227/228,
   144 ignorados, flaky init `executor_restart_service`.
-- Capturas reales files/: android2-rust-browser-primera-pantalla,
+- Capturas reales files/: asteroid-rust-browser-primera-pantalla,
   contacts, camera, mms, es-inicio, launcher-escritorio.
 - Falta para perfecto: tema framework/fondos ventana claros,
   ES lista archivos, motor WebView, preview cámara, preferencias
@@ -876,8 +876,8 @@ Hecho:
   con etiqueta debajo, TextView no dibuja el compound dos
   veces, selector sin estado no pinta fondo focused en cada
   celda.
-- Capturas: files/android2-rust-launcher-froyo-escritorio.png y
-  android2-rust-launcher-froyo-allapps.png, verificadas
+- Capturas: files/asteroid-rust-launcher-froyo-escritorio.png y
+  asteroid-rust-launcher-froyo-allapps.png, verificadas
   visualmente. Regresión Music/Settings/Calculator ciclo
   completo. Tests workspace 228/229, 144 ignorados AOSP; único
   fallo el flaky init en paralelo. Binarios (APK, wallpaper PNG)
@@ -934,7 +934,7 @@ Hecho:
   semitransparente preservado. Pasa.
 - Capturas verificadas visualmente: escritorio Launcher Froyo,
   all-apps, Settings con iconos y zoom de barra
-  (android2-rust-*-filtrado.png en files/): iconos suaves, sin
+  (asteroid-rust-*-filtrado.png en files/): iconos suaves, sin
   dentado.
 - Regresión corpus completo: dibujan 14/16, sin LAUNCHER 2/16
   (Easy Note, Phone), enteras 1/16 (Calculator). Sin cambios.
@@ -961,7 +961,7 @@ Hecho:
   visible suave y cero píxeles negros duros. Pasa.
 - Capturas verificadas visualmente: escritorio Launcher Froyo,
   all-apps, Settings y zoom de etiquetas
-  (android2-rust-*-sombra-suave.png, etiquetas-sombra-zoom).
+  (asteroid-rust-*-sombra-suave.png, etiquetas-sombra-zoom).
 - Regresión corpus completo: dibujan 14/16, sin LAUNCHER 2/16
   (Easy Note, Phone), enteras 1/16 (Calculator). Sin cambios.
 - Tests workspace: 232/233, 144 ignorados AOSP; único fallo
@@ -1046,7 +1046,7 @@ Hecho:
   Calculator franja amarilla del panel avanzado, ES iconos
   genéricos sin etiquetas a 720, Email/Contacts contenido
   vacío (sin datos/dialpad). Declarado, no fingido.
-- Tests android2-vm + android2-apk en verde (0 fallos).
+- Tests asteroid-vm + asteroid-apk en verde (0 fallos).
   Sin zip M11 esta pasada.
 
 ## Market 2 legible (2026-12-19)
@@ -1137,7 +1137,7 @@ El init ARM64 no compila en el clon por faltar los 60 PNG originales
 de `assets/bootanimation` (0001.png a 0060.png).
 
 Verificación posterior con el DEX original de CTS de android-2.0_r1
-en la ruta esperada. `cargo test -p android2-vm -p android2-apk`
+en la ruta esperada. `cargo test -p asteroid-vm -p asteroid-apk`
 completó 171 pruebas correctas, 0 fallos y 144 ignoradas.
 
 ## 2026-12-19 — SlidingDrawer de Éclair, soporte parcial
@@ -1161,7 +1161,7 @@ tirador queda arriba. Pendientes la posición, apertura, cierre y
 gestos del cajón. El Launcher de Éclair no completó la primera pantalla.
 El de Froyo sigue siendo el predeterminado en Ubuntu.
 
-cargo test -p android2-vm -p android2-apk en host con el DEX CTS
+cargo test -p asteroid-vm -p asteroid-apk en host con el DEX CTS
 original de Android 2.0 dio 172 correctas, 0 fallos y 144 ignoradas.
 Sin probar en el M11.
 
@@ -1253,7 +1253,7 @@ de esta ruta. El escritorio y la composición final siguen en CPU.
 Prueba propia de geometría, sin APK externo, en Mesa Intel Iris Xe
 
 ```sh
-cargo test -p android2-vm --lib gl10_depth_and_transform -- --ignored --nocapture
+cargo test -p asteroid-vm --lib gl10_depth_and_transform -- --ignored --nocapture
 ```
 
 ASTEROID_GL_CAPTURE admite una ruta PNG opcional para esta prueba.
@@ -1266,7 +1266,7 @@ Con los APK locales de run.sh y Launcher.apk de Android 2.0, desde la raíz del 
 
 ```sh
 CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
-CARGO_PROFILE_RELEASE_PANIC=unwind cargo build --release -p android2-apk --bin apk-run
+CARGO_PROFILE_RELEASE_PANIC=unwind cargo build --release -p asteroid-apk --bin apk-run
 scripts/bench-launcher.sh
 CYCLES=100 scripts/bench-launcher.sh
 CYCLES=10 scripts/bench-launcher.sh --window

@@ -4,10 +4,10 @@
 //!   apk-res app.apk            list res/ entries with their resource names
 //!   apk-res app.apk res/x.xml  dump one binary XML
 
-use android2_apk::res::{parse_axml, resource_name_in, Element, StringPool};
-use android2_apk::{zip_entries, zip_extract};
+use asteroid_apk::res::{parse_axml, resource_name_in, Element, StringPool};
+use asteroid_apk::{zip_entries, zip_extract};
 
-fn value(a: &android2_apk::res::Attribute, pool: &StringPool, arsc: &[u8]) -> String {
+fn value(a: &asteroid_apk::res::Attribute, pool: &StringPool, arsc: &[u8]) -> String {
     match a.data_type {
         0x01 | 0x02 => {
             let id = a.data;

@@ -1,5 +1,5 @@
 //! apk-info <file.apk>: open a real APK and print what is inside.
-use android2_apk::Apk;
+use asteroid_apk::Apk;
 
 fn main() {
     let Some(path) = std::env::args().nth(1) else {

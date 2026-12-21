@@ -6,7 +6,7 @@
 //! a download), parses the archive with the hidden
 //! `android.content.pm.PackageParser`, shows the permissions with
 //! `AppSecurityPermissions` and calls `PackageManager.installPackage`.
-//! Manifest/resource parsing lives in the host (`android2-apk`), so
+//! Manifest/resource parsing lives in the host (`asteroid-apk`), so
 //! the VM asks it through [`PackageHost`]. Installing copies the APK
 //! into the session data dir, registers the package live and
 //! broadcasts PACKAGE_ADDED, so the Launcher lists it at once and the

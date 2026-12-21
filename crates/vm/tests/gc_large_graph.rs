@@ -1,4 +1,4 @@
-use android2_vm::Vm;
+use asteroid_vm::Vm;
 
 #[test]
 fn gc_retains_array_rooted_by_static() {

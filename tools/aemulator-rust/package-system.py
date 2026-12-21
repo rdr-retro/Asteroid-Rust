@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Empaqueta el sistema android2-rust para descargar desde GitHub.
+"""Empaqueta el sistema asteroid-rust para descargar desde GitHub.
 
 Uso: package-system.py <corpus-dir> <version> <salida.zip>
 Incluye apps basicas originales + fuentes/iconos del repo, con
@@ -33,7 +33,7 @@ def main():
         for n in sorted(names):
             p = os.path.join(root, n)
             files.append((p, "assets/" + os.path.relpath(p, os.path.join(repo, "crates/vm/assets"))))
-    manifest = {"name": "android2-rust-system", "version": version,
+    manifest = {"name": "asteroid-rust-system", "version": version,
                 "api": "2.2-2.3 (API 8-10)", "files": []}
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         for path, arc in files:

@@ -43,11 +43,11 @@ Ninguna aplicación nueva certificada de extremo a extremo. La prueba de Calcula
 ## Reproducción
 
 ```sh
-cargo test -p android2-dex -p android2-binder
-cargo test -p android2-vm -p android2-apk
-cargo test -p android2-vm --test exceptions --test streams --test thread_start -- --ignored
+cargo test -p asteroid-dex -p asteroid-binder
+cargo test -p asteroid-vm -p asteroid-apk
+cargo test -p asteroid-vm --test exceptions --test streams --test thread_start -- --ignored
 CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
-CARGO_PROFILE_RELEASE_PANIC=unwind cargo build --release -p android2-apk --bin apk-run
+CARGO_PROFILE_RELEASE_PANIC=unwind cargo build --release -p asteroid-apk --bin apk-run
 ./scripts/asteroid-check.sh ../android-2.0-local/apps
 ```
 
@@ -87,7 +87,7 @@ Antes, la ventana descartaba el toque al arrastrar, pero solo desplazaba en vert
 
 La suite registró 190 aprobadas, 0 fallidas y 144 omitidas. Se usó entrada automatizada a 720×1560. No se probó el ratón físico ni el M11. No hay animación continua ni inercia. El proveedor de alarmas sigue pendiente.
 
-La tanda optimizada pasó AlarmClock. Browser sigue sin Maps. Calculator restauró un 4 y mostró 45 para 42+3. openFileInput usa /tmp/android2-rust-data/calculator.data aunque se indique --data-dir. En una prueba adicional el botón de borrado falló con NoSuchMethodException en CalculatorDisplay.dispatchKeyEvent. Pendiente aislar los datos y corregir el borrado.
+La tanda optimizada pasó AlarmClock. Browser sigue sin Maps. Calculator restauró un 4 y mostró 45 para 42+3. openFileInput usa /tmp/asteroid-rust-data/calculator.data aunque se indique --data-dir. En una prueba adicional el botón de borrado falló con NoSuchMethodException en CalculatorDisplay.dispatchKeyEvent. Pendiente aislar los datos y corregir el borrado.
 
 ## Iteración 6 · Tirador del Launcher de Éclair
 

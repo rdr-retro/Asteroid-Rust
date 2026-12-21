@@ -1,5 +1,5 @@
-use android2_dex::DexFile;
-use android2_vm::{Outcome, Vm, VmError};
+use asteroid_dex::DexFile;
+use asteroid_vm::{Outcome, Vm, VmError};
 
 const BIG_DEX: &str = "../../../android-2.0-aosp/cts/tools/dex-tools/dex/classes.dex";
 const ZIP_FIXTURE: &[u8] = include_bytes!("zip_fixture.bin");
@@ -11,7 +11,7 @@ fn load() -> Vm {
 }
 
 fn tmp_path(name: &str) -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("android2rust_{}_{}", std::process::id(), name))
+    std::env::temp_dir().join(format!("asteroid_{}_{}", std::process::id(), name))
 }
 
 fn expect_string(vm: &Vm, outcome: Outcome) -> String {

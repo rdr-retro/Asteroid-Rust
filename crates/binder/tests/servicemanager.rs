@@ -1,4 +1,4 @@
-use android2_binder::{Binder, BinderError, ServiceManager, ServiceManagerError};
+use asteroid_binder::{Binder, BinderError, ServiceManager, ServiceManagerError};
 
 struct EchoService;
 impl Binder for EchoService {

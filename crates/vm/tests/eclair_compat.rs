@@ -1,7 +1,7 @@
 //! ASTEROID: Android 2.0 (Éclair) compatibility regressions found by
 //! `apk-audit` over the SDK 2.0 APKs and by running them.
 
-use android2_vm::{Outcome, Vm};
+use asteroid_vm::{Outcome, Vm};
 
 fn new_instance(vm: &mut Vm, class: &str) -> u32 {
     let h = vm.alloc_object(class).unwrap();

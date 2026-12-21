@@ -344,12 +344,12 @@ impl Vm {
             ("Landroid/os/Build$VERSION;", "SDK", match self.api_profile.sdk_int() { 13 => "13", 19 => "19", _ => "10" }),
             ("Landroid/os/Build$VERSION;", "RELEASE", self.api_profile.release()),
             ("Landroid/os/Build$VERSION;", "CODENAME", "REL"),
-            ("Landroid/os/Build$VERSION;", "INCREMENTAL", "android2-rust"),
-            ("Landroid/os/Build;", "MODEL", "android2-rust"),
+            ("Landroid/os/Build$VERSION;", "INCREMENTAL", "asteroid-rust"),
+            ("Landroid/os/Build;", "MODEL", "asteroid-rust"),
             ("Landroid/os/Build;", "MANUFACTURER", "rdr-retro"),
-            ("Landroid/os/Build;", "DEVICE", "android2-rust"),
-            ("Landroid/os/Build;", "PRODUCT", "android2-rust"),
-            ("Landroid/os/Build;", "BRAND", "android2-rust"),
+            ("Landroid/os/Build;", "DEVICE", "asteroid-rust"),
+            ("Landroid/os/Build;", "PRODUCT", "asteroid-rust"),
+            ("Landroid/os/Build;", "BRAND", "asteroid-rust"),
             (
                 "Landroid/os/Build;",
                 "FINGERPRINT",
@@ -8616,7 +8616,7 @@ impl Vm {
     }
 
     pub(crate) fn data_root(&self) -> std::path::PathBuf {
-        self.data_dir.clone().unwrap_or_else(|| std::path::PathBuf::from("/tmp/android2-rust-data"))
+        self.data_dir.clone().unwrap_or_else(|| std::path::PathBuf::from("/tmp/asteroid-rust-data"))
     }
 
     /// SharedPreferences persistence: one file per prefs name under
@@ -31095,7 +31095,7 @@ fn http_request(
         let mut req = format!("{method} {target} HTTP/1.1\r\nHost: {host_port}\r\n");
         let has = |name: &str| headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(name));
         if !has("user-agent") {
-            req.push_str("User-Agent: android2-rust\r\n");
+            req.push_str("User-Agent: asteroid-rust\r\n");
         }
         if !has("accept-encoding") {
             req.push_str("Accept-Encoding: identity\r\n");
@@ -31706,7 +31706,7 @@ impl Vm {
             ("SDK", profile.sdk_int().to_string()),
             ("RELEASE", profile.release().to_string()),
             ("CODENAME", "REL".to_string()),
-            ("INCREMENTAL", "android2-rust".to_string()),
+            ("INCREMENTAL", "asteroid-rust".to_string()),
         ] {
             let h = self.alloc_string(&value);
             self.statics.insert(
@@ -31726,7 +31726,7 @@ impl Vm {
             ("ro.build.version.sdk", profile.sdk_int().to_string()),
             ("ro.build.version.release", profile.release().to_string()),
             ("ro.build.version.codename", "REL".to_string()),
-            ("ro.android2rust.profile", profile.label().to_string()),
+            ("ro.asteroid.profile", profile.label().to_string()),
         ] {
             self.system_props.insert(k.into(), v);
         }

@@ -1,4 +1,4 @@
-use android2_vm::{Outcome, Vm};
+use asteroid_vm::{Outcome, Vm};
 
 #[test]
 fn weak_reference_get_and_clear() {

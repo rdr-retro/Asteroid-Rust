@@ -1,5 +1,5 @@
-use android2_dex::CodeItem;
-use android2_vm::{execute, execute_with_limit, Outcome, VmError};
+use asteroid_dex::CodeItem;
+use asteroid_vm::{execute, execute_with_limit, Outcome, VmError};
 
 fn code(registers: u16, ins: u16, insns: Vec<u16>) -> CodeItem {
     CodeItem {

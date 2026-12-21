@@ -1,4 +1,4 @@
-use android2_dex::opcode::{decode, disassemble, format_of, mnemonic, DecodeError, DisasmEntry, Format};
+use asteroid_dex::opcode::{decode, disassemble, format_of, mnemonic, DecodeError, DisasmEntry, Format};
 
 #[test]
 fn decodes_basic_formats() {

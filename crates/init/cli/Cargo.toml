@@ -1,11 +1,11 @@
 [package]
-name = "android2-init-cli"
+name = "asteroid-init-cli"
 version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-android2-init = { path = ".." }
+asteroid-init = { path = ".." }
 
 [[bin]]
-name = "android2-init"
+name = "asteroid-init"
 path = "src/main.rs"

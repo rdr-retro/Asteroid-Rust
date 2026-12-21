@@ -10,7 +10,7 @@ valen para el PC y para el móvil.
 
 ## Cómo va por dentro
 
-- **En el móvil** (`galaxy-m11-init`, v34): android2-rust es PID 1,
+- **En el móvil** (`galaxy-m11-init`, v34): asteroid-rust es PID 1,
   no hay init de Android ni adbd. El init crea por configfs un
   gadget USB con una función **CDC-ACM** (puerto serie): fabricante
   `ASTEROID`, producto `ASTEROID Galaxy M11 bridge`, ids

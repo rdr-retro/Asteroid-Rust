@@ -1,6 +1,6 @@
 //! Opening a real Android 2.x APK: ZIP container, binary
 //! `AndroidManifest.xml`, `resources.arsc`, and `classes.dex` loaded with
-//! the existing `android2-dex` parser. This is milestone 1 of the
+//! the existing `asteroid-dex` parser. This is milestone 1 of the
 //! graphical-system goal: before Activity/Window/Canvas, the system has
 //! to open the package and know what is inside. Nothing here fakes a
 //! result: malformed packages are errors with the exact cause.
@@ -11,7 +11,7 @@ pub mod layout;
 pub mod png;
 pub mod res;
 
-use android2_dex::{DexError, DexFile};
+use asteroid_dex::{DexError, DexFile};
 use res::{Element, ResourceTable, StringPool};
 
 #[derive(Debug)]
@@ -480,13 +480,13 @@ impl Apk {
     /// launcher activity's), resolved through resources.arsc and
     /// decoded (PNG/nine-patch/XML drawable). None if undeclared or
     /// undecodable; never invented art.
-    pub fn icon_image(&self) -> Option<android2_vm::gui::GuiImage> {
+    pub fn icon_image(&self) -> Option<asteroid_vm::gui::GuiImage> {
         self.icon_image_for_density(1.0)
     }
 
     /// Resolve the icon for the display before decoding, so a native
     /// xhdpi icon is never reduced to mdpi and enlarged again.
-    pub fn icon_image_for_density(&self, density: f32) -> Option<android2_vm::gui::GuiImage> {
+    pub fn icon_image_for_density(&self, density: f32) -> Option<asteroid_vm::gui::GuiImage> {
         let res_id = self.manifest.application_icon
             .or_else(|| self.manifest.launcher_activity().and_then(|a| a.icon))
             .or_else(|| self.manifest.home_activity().and_then(|a| a.icon))?;
@@ -495,8 +495,8 @@ impl Apk {
 
     /// AppWidget providers declared in the manifest, with sizes
     /// and initial layout from each appwidget-provider XML.
-    pub fn widget_providers(&self) -> Vec<android2_vm::WidgetProvider> {
-        use android2_vm::gui::ResourceProvider;
+    pub fn widget_providers(&self) -> Vec<asteroid_vm::WidgetProvider> {
+        use asteroid_vm::gui::ResourceProvider;
         let resources = crate::layout::ApkResources::from_apk(self);
         let mut out = Vec::new();
         for recv in &self.manifest.receivers {
@@ -506,7 +506,7 @@ impl Apk {
             let Some((_, Some(info_id))) = recv.meta_data.iter().find(|(n, _)| n == "android.appwidget.provider") else {
                 continue;
             };
-            let mut provider = android2_vm::WidgetProvider {
+            let mut provider = asteroid_vm::WidgetProvider {
                 class_name: self.manifest.qualified(recv),
                 label: recv.label.clone()
                     .and_then(|l| l.strip_prefix("@0x").and_then(|h| u32::from_str_radix(h, 16).ok()).and_then(|id| self.resolve_string(id)).or(Some(l)))

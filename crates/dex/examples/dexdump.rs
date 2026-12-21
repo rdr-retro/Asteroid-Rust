@@ -1,5 +1,5 @@
-use android2_dex::opcode::{DisasmEntry, DecodedInstruction, Format};
-use android2_dex::DexFile;
+use asteroid_dex::opcode::{DisasmEntry, DecodedInstruction, Format};
+use asteroid_dex::DexFile;
 use std::process::exit;
 
 fn resolve(dex: &DexFile, d: &DecodedInstruction) -> Option<String> {

@@ -1,5 +1,5 @@
-use android2_dex::{ClassData, ClassDef, DexFile, EncodedField, FieldRef, Header};
-use android2_vm::Vm;
+use asteroid_dex::{ClassData, ClassDef, DexFile, EncodedField, FieldRef, Header};
+use asteroid_vm::Vm;
 
 fn holder_dex() -> DexFile {
     DexFile {

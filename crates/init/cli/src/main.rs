@@ -6,13 +6,13 @@ use std::path::PathBuf;
 use std::process::exit;
 use std::time::{Duration, Instant};
 
-use android2_init::{ExecError, Init, InitRc};
+use asteroid_init::{ExecError, Init, InitRc};
 
 const BOOT_TRIGGERS: [&str; 4] = ["early-boot", "init", "boot", "late-init"];
 const PROP_SOCKET: &str = "property_service";
 
 fn usage() -> ! {
-    eprintln!("usage: android2-init [--rc <init.rc>] [--root <dir>] [--timeout <secs>] [--once]");
+    eprintln!("usage: asteroid-init [--rc <init.rc>] [--root <dir>] [--timeout <secs>] [--once]");
     exit(2);
 }
 
@@ -119,7 +119,7 @@ fn main() {
             }
             "--once" => once = true,
             "--help" | "-h" => {
-                println!("usage: android2-init [--rc <init.rc>] [--root <dir>] [--timeout <secs>] [--once]");
+                println!("usage: asteroid-init [--rc <init.rc>] [--root <dir>] [--timeout <secs>] [--once]");
                 return;
             }
             other => {

@@ -7,10 +7,10 @@
 //! piece is reported exactly, and the screenshot shows only what the
 //! GUI actually drew.
 
-use android2_apk::layout::ApkResources;
-use android2_apk::Apk;
-use android2_apk::install::{register_apk, HostPackageInstaller};
-use android2_vm::{ApiProfile, InstalledPackage, PackageActivity, Vm, VmError};
+use asteroid_apk::layout::ApkResources;
+use asteroid_apk::Apk;
+use asteroid_apk::install::{register_apk, HostPackageInstaller};
+use asteroid_vm::{ApiProfile, InstalledPackage, PackageActivity, Vm, VmError};
 
 const WIDTH: usize = 320;
 const HEIGHT: usize = 480;
@@ -29,7 +29,7 @@ fn main() {
 /// VM raster path. With --window also exercise presentation at the active
 /// cadence. Submission timing does not measure the compositor or panel.
 fn bench_drawer(vm: &mut Vm, width: usize, height: usize, cycles: usize, window: bool) -> Result<(), String> {
-    use android2_vm::gui::ViewNode;
+    use asteroid_vm::gui::ViewNode;
     fn grip(v: &ViewNode) -> Option<(i32, i32, i32)> {
         if v.visibility != 0 { return None; }
         if v.simple_name() == "SlidingDrawer" {
@@ -54,7 +54,7 @@ fn bench_drawer(vm: &mut Vm, width: usize, height: usize, cycles: usize, window:
             if !vm.drag_drawer(x, y, y-distance, step == 60).map_err(|e| format!("{e:?}"))? {
                 return Err("gesto rechazado".into());
             }
-            let android2_vm::FrameState::Drawn(fb) = vm.render_gui_if_needed(width, height) else {
+            let asteroid_vm::FrameState::Drawn(fb) = vm.render_gui_if_needed(width, height) else {
                 return Err(format!("sin dibujo en paso {step}"));
             };
             if let Some((win, ww, wh, _)) = host.as_mut() {
@@ -354,7 +354,7 @@ fn real_main() -> i32 {
     }
     // Apps the user installed in earlier sessions (PackageInstaller
     // from Market 2 or a file manager) live in <data-dir>/app.
-    let app_dir = std::path::PathBuf::from(data_dir.clone().unwrap_or_else(|| "/tmp/android2-rust-data".into())).join("app");
+    let app_dir = std::path::PathBuf::from(data_dir.clone().unwrap_or_else(|| "/tmp/asteroid-rust-data".into())).join("app");
     let installer = HostPackageInstaller::new(app_dir);
     for path in installer.installed_apks() {
         match Apk::open_path(&path) {
@@ -435,7 +435,7 @@ fn real_main() -> i32 {
                 Some(data) => {
                     let ds = vm.alloc_string(data);
                     match vm.call_static_sig("Landroid/net/Uri;", "parse", "(Ljava/lang/String;)Landroid/net/Uri;", &[ds]) {
-                        Ok(android2_vm::Outcome::ReturnObject(h)) => h,
+                        Ok(asteroid_vm::Outcome::ReturnObject(h)) => h,
                         _ => 0,
                     }
                 }
@@ -654,7 +654,7 @@ fn real_main() -> i32 {
     if std::env::args().any(|a| a == "--dump-tree") {
         let _ = vm.render_gui(width, height);
         if let Some(root) = vm.content_view() {
-            fn dump(node: &android2_vm::gui::ViewNode, depth: usize) {
+            fn dump(node: &asteroid_vm::gui::ViewNode, depth: usize) {
                 println!(
                     "{}- {} id=0x{:08x} bounds={:?} vis={} lw={} lh={} w={} margin={:?} vert={} grav=0x{:x} lgrav=0x{:x} bg={:?} bgimg={} src={} text={:?} tc={:?} alpha={} anim={} disp={} handle={} click={} touch={} clickable={}",
                     "  ".repeat(depth),
@@ -710,9 +710,9 @@ fn real_main() -> i32 {
         let (mut drawn, mut unchanged) = (0usize, 0usize);
         for _ in 0..bench_idle {
             match vm.render_gui_if_needed(width, height) {
-                android2_vm::FrameState::Drawn(_) => drawn += 1,
-                android2_vm::FrameState::Unchanged => unchanged += 1,
-                android2_vm::FrameState::NoContent => {}
+                asteroid_vm::FrameState::Drawn(_) => drawn += 1,
+                asteroid_vm::FrameState::Unchanged => unchanged += 1,
+                asteroid_vm::FrameState::NoContent => {}
             }
         }
         let ms = t.elapsed().as_secs_f64() * 1000.0;
@@ -740,7 +740,7 @@ fn real_main() -> i32 {
         eprint!("{}", vm.threads_report());
     }
     if std::env::var_os("A2_METHOD_PROFILE").is_some() {
-        eprint!("{}", android2_vm::method_profile_report(40));
+        eprint!("{}", asteroid_vm::method_profile_report(40));
     }
     if bench_drawer_cycles > 0 || bench_render > 0 || bench_idle > 0 {
         vm.gc();
@@ -752,7 +752,7 @@ fn real_main() -> i32 {
             Ok(b) => {
                 asteroid_bridge::server::set_local_handler(Box::new(|r: &asteroid_bridge::Request| match r {
                     asteroid_bridge::Request::Sample(ms) => Some(asteroid_bridge::Response::text(
-                        android2_vm::hang::sample(50_000, std::time::Duration::from_millis(*ms as u64)),
+                        asteroid_vm::hang::sample(50_000, std::time::Duration::from_millis(*ms as u64)),
                     )),
                     _ => None,
                 }));
@@ -813,7 +813,7 @@ fn swipe_gallery(vm: &mut Vm, x: i32, y: i32, end_x: i32, end_y: i32) {
 }
 
 fn scroll_window(vm: &mut Vm, x: i32, y: i32, dy: i32) {
-    if dy != 0 && y >= android2_vm::gui::status_bar_h()
+    if dy != 0 && y >= asteroid_vm::gui::status_bar_h()
         && !vm.shade_open() && !vm.recents_open() && !vm.menu_open() && !vm.dialog_open()
     {
         vm.scroll_at(x, y, dy);
@@ -835,7 +835,7 @@ fn drag_cancels_row_click_even_when_returning_to_origin() {
 // samples the same source pixels as the original ratio calculation.
 fn set_window_frame(
     display: &mut Vec<u32>,
-    frame: android2_vm::gui::Framebuffer,
+    frame: asteroid_vm::gui::Framebuffer,
     win_w: usize,
     win_h: usize,
 ) {
@@ -865,7 +865,7 @@ fn set_window_frame(
 fn window_pixels_match_original_sampling_at_native_even_and_odd_sizes() {
     let mut display = Vec::new();
     for (w, h, ww, wh) in [(7, 5, 7, 5), (8, 12, 4, 6), (11, 13, 3, 4), (1, 7, 1, 3)] {
-        let mut frame = android2_vm::gui::Framebuffer::new(w, h, 0);
+        let mut frame = asteroid_vm::gui::Framebuffer::new(w, h, 0);
         for (i, p) in frame.pixels.iter_mut().enumerate() {
             *p = i as u32;
         }
@@ -960,7 +960,7 @@ impl BridgeHost {
             device: "escritorio (apk-run)",
             width,
             height,
-            density: android2_vm::gui::density(),
+            density: asteroid_vm::gui::density(),
             uptime_s: self.started.elapsed().as_secs(),
             extra: String::new(),
         };
@@ -972,7 +972,7 @@ impl BridgeHost {
             vm.poll_system_services();
             let _ = vm.render_gui(width, height);
         };
-        let outcome = |r: Result<Option<String>, android2_vm::VmError>| match r {
+        let outcome = |r: Result<Option<String>, asteroid_vm::VmError>| match r {
             Ok(Some(what)) => Response::text(what),
             Ok(None) => Response::text("nada clicable ahí"),
             Err(e) => Response::Err(format!("{e:?}")),
@@ -1139,7 +1139,7 @@ fn run_window(vm: &mut Vm, width: usize, height: usize, mut bridge: Option<&mut 
             }
             press = None;
             was_down = down;
-            if let android2_vm::FrameState::Drawn(next) = vm.render_gui_if_needed(width, height) {
+            if let asteroid_vm::FrameState::Drawn(next) = vm.render_gui_if_needed(width, height) {
                 set_window_frame(&mut display, next, win_w, win_h);
             }
             pace_frame_vm(vm, &mut deadline, 60);
@@ -1169,7 +1169,7 @@ fn run_window(vm: &mut Vm, width: usize, height: usize, mut bridge: Option<&mut 
             }
             press = None;
             was_down = down;
-            if let android2_vm::FrameState::Drawn(next) = vm.render_gui_if_needed(width, height) {
+            if let asteroid_vm::FrameState::Drawn(next) = vm.render_gui_if_needed(width, height) {
                 set_window_frame(&mut display, next, win_w, win_h);
             }
             pace_frame_vm(vm, &mut deadline, 60);
@@ -1226,12 +1226,12 @@ fn run_window(vm: &mut Vm, width: usize, height: usize, mut bridge: Option<&mut 
         }
         // Continue pumping events even when the previous pixels are reusable.
         match vm.render_gui_if_needed(width, height) {
-            android2_vm::FrameState::Drawn(next) => {
+            asteroid_vm::FrameState::Drawn(next) => {
                 set_window_frame(&mut display, next, win_w, win_h);
                 last_activity = Instant::now();
             }
-            android2_vm::FrameState::Unchanged => {}
-            android2_vm::FrameState::NoContent => return Err("sin content view que mostrar".into()),
+            asteroid_vm::FrameState::Unchanged => {}
+            asteroid_vm::FrameState::NoContent => return Err("sin content view que mostrar".into()),
         }
         // At rest preserve the previous 30 Hz input cadence. Use a rolling
         // deadline to avoid adding render time or sleep jitter to every tick.

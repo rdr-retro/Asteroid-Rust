@@ -1,4 +1,4 @@
-# AEmulator Plus + android2-rust
+# AEmulator Plus + asteroid-rust
 
 Fecha: 2026-12-18. Repo analizado: somerandomusernam2/AEmulator-Plus,
 commit local be052f3 «Version 0.0.0.3.22», clon de solo lectura.
@@ -16,9 +16,9 @@ arm64-v8a, 1-3 GB por firmware. Build con JDK 21 + Android SDK 36
 (`./gradlew copyReleaseApks`).
 
 Su plan genérico de arranque levanta servicemanager, SurfaceFlinger
-y zygote del guest; por eso el paquete anterior de android2-rust
+y zygote del guest; por eso el paquete anterior de asteroid-rust
 falló con «no Android framework (framework.jar) and no native
-MMI/FTM test program»: android2-rust no es un firmware, es VM
+MMI/FTM test program»: asteroid-rust no es un firmware, es VM
 Dalvik + framework + GUI en un proceso Rust.
 
 ## Dónde enganchar el motor Rust
@@ -29,9 +29,9 @@ de la app anfitriona, en paralelo al motor QEMU:
 1. Entrada nueva en la biblioteca: «Android2Rust» junto a los ROM.
 2. Al abrirla, la app descarga el paquete del sistema desde la
    release de GitHub de rdr-retro/Asteroid-Rust
-   (`android2-rust-system-<version>.zip` + `.sha256`), verifica el
+   (`asteroid-rust-system-<version>.zip` + `.sha256`), verifica el
    hash y lo descomprime en su almacenamiento interno.
-3. La librería nativa arm64 del port (`libandroid2_app.so`, crate
+3. La librería nativa arm64 del port (`libasteroid_app.so`, crate
    `crates/android-app`) se carga con `System.loadLibrary` dentro
    de try/catch Throwable: si falla, pantalla de error con el log,
    nunca cierre silencioso (lección del APK 0.1.1/0.1.2 en el
@@ -51,7 +51,7 @@ de la app anfitriona, en paralelo al motor QEMU:
 AEmulator Plus es GPL-3.0: la app modificada, si se distribuye,
 debe distribuirse con su código fuente bajo GPL-3.0 y avisos de
 modificación. El propio repo advierte de una auditoría de
-licencias pendiente sobre precompilados. android2-rust declara
+licencias pendiente sobre precompilados. asteroid-rust declara
 Apache-2.0 en sus crates; mezclarlo en un binario GPL es viable
 (Apache-2.0 es compatible con GPL-3.0), pero el conjunto
 distribuido queda bajo GPL-3.0. Las apps del paquete son
@@ -84,7 +84,7 @@ licencia; ES File Explorer (propietario) queda fuera del paquete.
   debe crearlo privado y dar acceso, o subir el árbol desde su Mac.
 - Modificación local hecha sobre AEmulator-Plus `be052f3`:
   `Android2RustActivity` descarga el sistema de la release, verifica
-  SHA-256, descomprime y carga `libandroid2_app.so` protegida con
+  SHA-256, descomprime y carga `libasteroid_app.so` protegida con
   pantalla de error. Parche y README del fork en files/aemulator-rust.
 - Build completo no conseguido en esta máquina: Gradle no puede bajar
   su distribución/dependencias (proxy rompe el túnel HTTPS de Java).

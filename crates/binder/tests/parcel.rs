@@ -1,4 +1,4 @@
-use android2_binder::{BINDER_TYPE_HANDLE, FlatBinderObject, Parcel, flat_proxy};
+use asteroid_binder::{BINDER_TYPE_HANDLE, FlatBinderObject, Parcel, flat_proxy};
 
 #[test]
 fn u32_round_trip() {

@@ -65,7 +65,7 @@ for d, _, names in os.walk(root):
                       "sha256": hashlib.sha256(open(p, "rb").read()).hexdigest(),
                       "size": os.path.getsize(p)})
 files.sort(key=lambda f: f["path"])
-json.dump({"name": "android2-rust-galaxy-m11", "version": version, "files": files},
+json.dump({"name": "asteroid-rust-galaxy-m11", "version": version, "files": files},
           open(os.path.join(root, "manifest.json"), "w"), indent=2)
 EOF
 

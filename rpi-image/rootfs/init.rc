@@ -48,7 +48,7 @@ on init
     setprop ro.build.version.release 2.0
     setprop ro.build.id ECLAIR
     setprop ro.product.model "Android Rust on RPi Zero"
-    setprop ro.product.brand "android2-rust"
+    setprop ro.product.brand "asteroid-rust"
     setprop ro.product.device "rpi_zero"
     setprop ro.product.board "bcm2835"
     setprop ro.product.cpu.abi armeabi-v6
@@ -137,7 +137,7 @@ service adbd /system/bin/adbd
     oneshot
 
 # Our Rust android-init (runs once at boot)
-service android2_init /system/bin/android2-init
+service asteroid_init /system/bin/asteroid-init
     class core
     user root
     group root

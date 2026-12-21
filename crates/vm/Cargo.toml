@@ -1,5 +1,5 @@
 [package]
-name = "android2-vm"
+name = "asteroid-vm"
 version = "0.1.0"
 edition = "2021"
 description = "Dalvik VM interpreter skeleton in Rust (Android 2.0 port)"
@@ -13,7 +13,7 @@ default = ["sqlite"]
 sqlite = ["dep:rusqlite"]
 # Real TLS (rustls + Mozilla roots) for HttpsURLConnection.
 # Optional so the M11 init can stay lean until it opts in;
-# host apk-run enables it through android2-apk default features.
+# host apk-run enables it through asteroid-apk default features.
 tls = ["dep:rustls", "dep:webpki-roots"]
 
 [dependencies]
@@ -21,15 +21,15 @@ ab_glyph = "0.2"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 webpki-roots = { version = "0.26", optional = true }
 rusqlite = { version = "0.32", features = ["bundled"], optional = true }
-android2-dex = { path = "../dex" }
-android2-binder = { path = "../binder" }
+asteroid-dex = { path = "../dex" }
+asteroid-binder = { path = "../binder" }
 # Unicode property tables for java.util.regex \p{...} (only the
 # tables are used: matching is the VM's own engine).
 regex-syntax = { version = "0.8", default-features = false, features = ["std", "unicode"] }
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 
 [dev-dependencies]
-android2-binder = { path = "../binder" }
+asteroid-binder = { path = "../binder" }
 
 [target.'cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))'.dependencies]
 libloading = "0.8"

@@ -1,6 +1,6 @@
 //! ASTEROID bridge: lets a test tool on Ubuntu (asteroid-ctl, and
 //! through it Claude) detect, watch and drive a device running
-//! android2-rust — the Galaxy M11 over a USB cable, or a desktop
+//! asteroid-rust — the Galaxy M11 over a USB cable, or a desktop
 //! apk-run window over a local socket — to chase errors and load
 //! times on the real hardware: screenshots, taps, keys, typed text,
 //! app launches with their timings, logs, memory and frame times.

@@ -1,4 +1,4 @@
-use android2_dex::{DexError, DexFile};
+use asteroid_dex::{DexError, DexFile};
 
 fn put_u32(buf: &mut [u8], off: usize, val: u32) {
     buf[off..off + 4].copy_from_slice(&val.to_le_bytes());

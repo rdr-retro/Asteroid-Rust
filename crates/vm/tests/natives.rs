@@ -1,8 +1,8 @@
-use android2_dex::{
+use asteroid_dex::{
     CatchHandler, ClassData, ClassDef, CodeItem, DexFile, EncodedMethod, Header, MethodRef, Proto,
     TryItem,
 };
-use android2_vm::{Outcome, Vm, VmError};
+use asteroid_vm::{Outcome, Vm, VmError};
 
 const BIG_DEX: &str = "../../../android-2.0-aosp/cts/tools/dex-tools/dex/classes.dex";
 
@@ -3535,7 +3535,7 @@ fn enumset_enummap_basics() {
 
 fn observer_log(vm: &Vm, rec: u32) -> Vec<(u32, u32)> {
     match vm.object(rec).map(|o| &o.kind) {
-        Some(android2_vm::ObjectKind::RustObserverLog(pairs)) => pairs.clone(),
+        Some(asteroid_vm::ObjectKind::RustObserverLog(pairs)) => pairs.clone(),
         other => panic!("expected observer log, got {other:?}"),
     }
 }
@@ -7677,7 +7677,7 @@ fn cm_new(vm: &mut Vm) -> u32 {
 #[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn shader_and_colorfilter_basics() {
-    use android2_vm::{ObjectKind, ShaderGeom};
+    use asteroid_vm::{ObjectKind, ShaderGeom};
 
     let (_dex, mut vm) = load();
 
@@ -8214,7 +8214,7 @@ fn shader_and_colorfilter_basics() {
 #[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn patheffect_and_friends_basics() {
-    use android2_vm::{MaskFilterBits, ObjectKind, PathEffectBits, ShaderGeom};
+    use asteroid_vm::{MaskFilterBits, ObjectKind, PathEffectBits, ShaderGeom};
 
     let (_dex, mut vm) = load();
     let p = paint_new(&mut vm);
@@ -8731,7 +8731,7 @@ fn ret_float(outcome: Outcome) -> f32 {
 #[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn camera_typeface_interpolator_basics() {
-    use android2_vm::ObjectKind;
+    use asteroid_vm::ObjectKind;
 
     let (_dex, mut vm) = load();
     let ident = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
@@ -9115,7 +9115,7 @@ fn camera_typeface_interpolator_basics() {
 #[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn bitmap_basics() {
-    use android2_vm::ObjectKind;
+    use asteroid_vm::ObjectKind;
 
     let (_dex, mut vm) = load();
     let cfg_argb = paint_enum_const(&mut vm, "Landroid/graphics/Bitmap$Config;", "ARGB_8888");
@@ -9433,8 +9433,8 @@ fn bitmap_basics() {
 #[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn bitmap_factory_and_shader_basics() {
-    use android2_dex::FieldRef;
-    use android2_vm::{ObjectKind, ShaderGeom};
+    use asteroid_dex::FieldRef;
+    use asteroid_vm::{ObjectKind, ShaderGeom};
 
     let (_dex, mut vm) = load();
     let cfg_argb = paint_enum_const(&mut vm, "Landroid/graphics/Bitmap$Config;", "ARGB_8888");
@@ -9967,7 +9967,7 @@ fn canvas_basics() {
 #[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn ninepatch_and_picture_basics() {
-    use android2_vm::ObjectKind;
+    use asteroid_vm::ObjectKind;
 
     let (_dex, mut vm) = load();
     let cfg_argb = paint_enum_const(&mut vm, "Landroid/graphics/Bitmap$Config;", "ARGB_8888");
@@ -10652,7 +10652,7 @@ fn movie_gif_overlay() {
 #[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn bitmap_factory_gif_bmp() {
-    use android2_dex::FieldRef;
+    use asteroid_dex::FieldRef;
     let (_dex, mut vm) = load();
     let cfg_argb = paint_enum_const(&mut vm, "Landroid/graphics/Bitmap$Config;", "ARGB_8888");
     let cfg_565 = paint_enum_const(&mut vm, "Landroid/graphics/Bitmap$Config;", "RGB_565");
@@ -10957,7 +10957,7 @@ fn bitmap_factory_gif_bmp() {
 #[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn bitmap_factory_jpeg() {
-    use android2_dex::FieldRef;
+    use asteroid_dex::FieldRef;
     let (_dex, mut vm) = load();
     let cfg_argb = paint_enum_const(&mut vm, "Landroid/graphics/Bitmap$Config;", "ARGB_8888");
     let cfg_565 = paint_enum_const(&mut vm, "Landroid/graphics/Bitmap$Config;", "RGB_565");
@@ -11492,7 +11492,7 @@ fn bitmap_factory_jpeg() {
 #[ignore = "requires the real AOSP tree at ../../../android-2.0-aosp/... (not in repo); see HITO 1 / PORTING.md"]
 #[test]
 fn bitmap_factory_fd() {
-    use android2_dex::FieldRef;
+    use asteroid_dex::FieldRef;
     use std::io::{Seek, SeekFrom};
     use std::os::fd::AsRawFd;
     let (_dex, mut vm) = load();

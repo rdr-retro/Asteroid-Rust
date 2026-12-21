@@ -11,8 +11,8 @@
 //! Usage: apk-audit [--summary] [--methods] APK...
 //! `--methods` lists the referenced methods of each absent class.
 
-use android2_apk::Apk;
-use android2_vm::Vm;
+use asteroid_apk::Apk;
+use asteroid_vm::Vm;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 struct Api {
@@ -61,7 +61,7 @@ impl Api {
     }
 }
 
-fn signature(dex: &android2_dex::DexFile, proto_index: usize) -> String {
+fn signature(dex: &asteroid_dex::DexFile, proto_index: usize) -> String {
     let p = &dex.protos[proto_index];
     format!("({}){}", p.parameters.concat(), p.return_type)
 }
@@ -102,9 +102,9 @@ fn main() {
             let Some(data) = &c.class_data else { continue };
             for m in data.direct_methods.iter().chain(&data.virtual_methods) {
                 let Some(code) = &m.code else { continue };
-                let Ok(entries) = android2_dex::opcode::disassemble(&code.insns) else { continue };
+                let Ok(entries) = asteroid_dex::opcode::disassemble(&code.insns) else { continue };
                 for e in entries {
-                    if let android2_dex::opcode::DisasmEntry::Instruction { decoded, .. } = e {
+                    if let asteroid_dex::opcode::DisasmEntry::Instruction { decoded, .. } = e {
                         if decoded.opcode == 0x72 || decoded.opcode == 0x78 {
                             interface_refs.insert(decoded.v_b as usize);
                         }

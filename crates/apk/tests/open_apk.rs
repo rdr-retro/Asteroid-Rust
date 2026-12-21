@@ -2,8 +2,8 @@
 //! binary AXML manifest, resources.arsc, minimal DEX v035) and opens it.
 //! No binary fixtures in the repo (PORTING.md rule).
 
-use android2_apk::res::{identifier_in, resource_name_in};
-use android2_apk::{zip_entries, zip_extract, Apk};
+use asteroid_apk::res::{identifier_in, resource_name_in};
+use asteroid_apk::{zip_entries, zip_extract, Apk};
 
 fn u16b(v: &mut Vec<u8>, x: u16) {
     v.extend_from_slice(&x.to_le_bytes());
@@ -368,7 +368,7 @@ fn synthetic_apk() -> Vec<u8> {
 
 #[test]
 fn launcher_uses_native_icon_pixels_at_display_density() {
-    use android2_vm::gui::Framebuffer;
+    use asteroid_vm::gui::Framebuffer;
 
     let paths = ["res/mipmap-mdpi/icon.png", "res/mipmap-xhdpi/icon.png"];
     let data = zip_stored(&[

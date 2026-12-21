@@ -1,8 +1,8 @@
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use android2_dex::CodeItem;
-use android2_vm::{Outcome, Vm};
+use asteroid_dex::CodeItem;
+use asteroid_vm::{Outcome, Vm};
 
 fn simple_code() -> CodeItem {
     CodeItem {
@@ -24,8 +24,8 @@ fn simple_code() -> CodeItem {
 
 #[test]
 fn two_threads_execute_dex_concurrently() {
-    let dex = android2_dex::DexFile {
-        header: android2_dex::Header {
+    let dex = asteroid_dex::DexFile {
+        header: asteroid_dex::Header {
             file_size: 0,
             header_size: 0,
             endian_tag: 0,

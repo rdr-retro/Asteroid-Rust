@@ -1,7 +1,7 @@
 //! GUI milestone tests: measure/layout/draw/hit-test on a synthetic
 //! Android 2 style tree (search row + warning + list), no APK needed.
 
-use android2_vm::gui::{hit_test, layout, render, ViewNode, MATCH_PARENT, WRAP_CONTENT};
+use asteroid_vm::gui::{hit_test, layout, render, ViewNode, MATCH_PARENT, WRAP_CONTENT};
 
 fn node(class: &str) -> ViewNode {
     ViewNode::new(class)
@@ -125,7 +125,7 @@ fn gone_views_take_no_space() {
 
 #[test]
 fn list_rows_layout_and_item_hit() {
-    use android2_vm::gui::hit_test_full;
+    use asteroid_vm::gui::hit_test_full;
     let mut list = node("Landroid/widget/ListView;");
     list.handle = 20;
     list.layout_width = MATCH_PARENT;
@@ -176,7 +176,7 @@ fn grid_rows_layout_in_columns() {
 
 #[test]
 fn framework_strings_resolve() {
-    use android2_vm::gui::framework_string;
+    use asteroid_vm::gui::framework_string;
     assert_eq!(framework_string(0x0104_000c), Some("Search"));
     assert_eq!(framework_string(0x0104_000a), Some("OK"));
     assert_eq!(framework_string(0x0104_0000), Some("Cancel"));
@@ -185,7 +185,7 @@ fn framework_strings_resolve() {
 
 #[test]
 fn home_shows_froyo_default_wallpaper() {
-    use android2_vm::gui::render_system;
+    use asteroid_vm::gui::render_system;
     let mut root = node("Landroid/widget/FrameLayout;");
     root.layout_width = MATCH_PARENT;
     root.layout_height = MATCH_PARENT;
@@ -202,7 +202,7 @@ fn home_shows_froyo_default_wallpaper() {
 
 #[test]
 fn classic_white_status_bar_and_shade() {
-    use android2_vm::gui::{render_system, shade_hit, NotificationItem, ShadeHit};
+    use asteroid_vm::gui::{render_system, shade_hit, NotificationItem, ShadeHit};
     let mut root = search_screen();
     let notifs = vec![NotificationItem {
         app_label: "NotifyDemo".into(),
@@ -215,12 +215,12 @@ fn classic_white_status_bar_and_shade() {
     let fb = render_system(&mut root, 320, 480, "", None, true, &notifs, false);
     // Android 17 SystemUI: edge-to-edge bar takes the colour of the
     // content right under it (status_bar_h = 28dp).
-    let bar = android2_vm::gui::status_bar_h() as usize;
+    let bar = asteroid_vm::gui::status_bar_h() as usize;
     assert_eq!(fb.pixels[2 * 320 + 160], fb.pixels[bar * 320 + 160], "barra = color del contenido");
     // Android 17 shade open: dark Material panel with QS tiles,
     // brightness slider and notification cards.
     let fb = render_system(&mut root, 320, 480, "", None, true, &notifs, true);
-    let l = android2_vm::gui::shade_layout(320, 1);
+    let l = asteroid_vm::gui::shade_layout(320, 1);
     let px = |x: i32, y: i32| fb.pixels[(y * 320 + x) as usize];
     assert_eq!(px(2, l.tiles[0].1 - 4), 0xff0f_1013, "panel oscuro de SystemUI 17");
     let (r0, t1) = (l.rows[0], l.tiles[1]);
@@ -245,7 +245,7 @@ fn classic_white_status_bar_and_shade() {
 
 #[test]
 fn dialog_menu_keyboard_overlays_hit_test() {
-    use android2_vm::gui::{
+    use asteroid_vm::gui::{
         dialog_hit, keyboard_hit, menu_hit, DialogButton, DialogHit, DialogItem, KeyHit,
         MenuPanel,
     };
@@ -263,7 +263,7 @@ fn dialog_menu_keyboard_overlays_hit_test() {
     };
     // Bottom-left button area vs outside.
     assert_eq!(dialog_hit(80, 430, 320, 480, &dialog), DialogHit::Outside);
-    let (dx, dy, dw, dh) = android2_vm::gui::dialog_rect(320, 480, &dialog);
+    let (dx, dy, dw, dh) = asteroid_vm::gui::dialog_rect(320, 480, &dialog);
     assert_eq!(
         dialog_hit(dx + dw / 4, dy + dh - 20, 320, 480, &dialog),
         DialogHit::Button(0)
@@ -378,7 +378,7 @@ fn custom_pager_view_animator_keeps_manually_placed_pages() {
 
 #[test]
 fn froyo_status_icons_follow_declared_state() {
-    use android2_vm::gui::{render_system_with_state, StatusBarState};
+    use asteroid_vm::gui::{render_system_with_state, StatusBarState};
     let mut root = search_screen();
     let full = render_system_with_state(
         &mut root, 320, 480, "", None, true, &[], false,
@@ -390,7 +390,7 @@ fn froyo_status_icons_follow_declared_state() {
     );
     // Icon cluster (wifi+signal+battery, right side, AOSP 17 vectors)
     // changes with the declared levels.
-    let strip = |fb: &android2_vm::gui::Framebuffer| {
+    let strip = |fb: &asteroid_vm::gui::Framebuffer| {
         (0..28).flat_map(|y| (200..320).map(move |x| fb.pixels[y * 320 + x])).collect::<Vec<_>>()
     };
     assert_ne!(strip(&full), strip(&low));
@@ -408,7 +408,7 @@ fn froyo_status_icons_follow_declared_state() {
 
 #[test]
 fn bitmap_scaling_is_filtered_not_nearest() {
-    use android2_vm::gui::GuiImage;
+    use asteroid_vm::gui::GuiImage;
     // 2x1 black|white scaled to 4x1: bilinear gives a grey ramp,
     // nearest would give black,black,white,white.
     let img = GuiImage { width: 2, height: 1, pixels: vec![0xff00_0000, 0xffff_ffff], nine_patch: false, shape: None };
@@ -429,7 +429,7 @@ fn bitmap_scaling_is_filtered_not_nearest() {
 
 #[test]
 fn text_shadow_is_blurred_not_hard_offset() {
-    use android2_vm::gui::{draw_text_on_image_shadowed, GuiImage, TextShadow};
+    use asteroid_vm::gui::{draw_text_on_image_shadowed, GuiImage, TextShadow};
     // White text with black shadow radius 2 over mid-blue: the
     // shadow must spread as soft dark pixels around the glyphs,
     // with no fully-black hard fringe (the old +1,+1 copy).
@@ -449,7 +449,7 @@ fn text_shadow_is_blurred_not_hard_offset() {
 
 // ---- Canvas/Paint/Path rasterizer (Android 2.2 graphics) ----
 
-use android2_vm::gui::{
+use asteroid_vm::gui::{
     break_text_width, measure_text_width, porter_duff_composite, Canvas2D,
     ColorFilterKind, FillType, GuiImage, MaskFilterKind, Matrix2D, PaintData,
     PaintStyle, PathData, PathEffectKind, PorterDuffMode, RegionOp, Shader,
@@ -742,7 +742,7 @@ fn raster_dash_corner_and_blur_mask() {
     // Blur mask spreads soft alpha outside the shape.
     let mut blurred = paint(0xff00_0000);
     blurred.mask_filter = Some(MaskFilterKind {
-        radius: 4.0, style: android2_vm::gui::BlurStyle::Normal,
+        radius: 4.0, style: asteroid_vm::gui::BlurStyle::Normal,
     });
     let mut img = GuiImage::new(40, 40, 0xffff_ffff);
     canvas.draw_circle(&mut img, 20.0, 20.0, 6.0, &blurred);
@@ -793,7 +793,7 @@ fn text_measure_and_break_are_real_droid() {
 
 #[test]
 fn java_paint_canvas_path_shader_draw_real_pixels() {
-    use android2_vm::{Outcome, Vm};
+    use asteroid_vm::{Outcome, Vm};
     let mut vm = Vm::empty();
     let alloc = |vm: &mut Vm, class: &str| {
         let h = vm.alloc_object(class).unwrap();
@@ -913,8 +913,8 @@ fn java_paint_canvas_path_shader_draw_real_pixels() {
 
 #[test]
 fn java_bitmap_factory_options_sample_density_bounds() {
-    use android2_vm::gui::Framebuffer;
-    use android2_vm::{Outcome, Vm};
+    use asteroid_vm::gui::Framebuffer;
+    use asteroid_vm::{Outcome, Vm};
     let mut vm = Vm::empty();
     // 40x40 red PNG bytes.
     let fb = Framebuffer::new(40, 40, 0xffff_0000);
@@ -926,7 +926,7 @@ fn java_bitmap_factory_options_sample_density_bounds() {
     let options = vm.alloc_object("Landroid/graphics/BitmapFactory$Options;").unwrap();
     vm.call_instance(options, "<init>", "()V", &[options]).unwrap();
     let set_field = |vm: &mut Vm, name: &str, ty: &str, value: u32| {
-        vm.set_field(options, &android2_dex::FieldRef {
+        vm.set_field(options, &asteroid_dex::FieldRef {
             class_type: "Landroid/graphics/BitmapFactory$Options;".into(),
             field_type: ty.into(),
             name: name.into(),
@@ -969,7 +969,7 @@ fn java_bitmap_factory_options_sample_density_bounds() {
 
 #[test]
 fn view_animation_transform_applies_in_render() {
-    use android2_vm::gui::{layout, render, ViewNode, MATCH_PARENT};
+    use asteroid_vm::gui::{layout, render, ViewNode, MATCH_PARENT};
     let mut root = ViewNode::new("Landroid/widget/LinearLayout;");
     root.layout_width = MATCH_PARENT;
     root.layout_height = MATCH_PARENT;
@@ -995,7 +995,7 @@ fn view_animation_transform_applies_in_render() {
 
 #[test]
 fn java_animation_transformation_and_interpolator() {
-    use android2_vm::{Outcome, Vm};
+    use asteroid_vm::{Outcome, Vm};
     let mut vm = Vm::empty();
     // AlphaAnimation(0, 1), duration 1000, start at t=0:
     // getTransformation(250) must report alpha ~= 0.25.
@@ -1069,7 +1069,7 @@ fn java_animation_transformation_and_interpolator() {
 
 #[test]
 fn java_surface_holder_lock_unlock_and_glsurfaceview() {
-    use android2_vm::{Outcome, Vm};
+    use asteroid_vm::{Outcome, Vm};
     let mut vm = Vm::empty();
     let view = vm.alloc_object("Landroid/view/SurfaceView;").unwrap();
     let holder = match vm.call_instance(
@@ -1136,7 +1136,7 @@ fn text_view_paint_carries_view_text_size_and_color() {
     // (black, 12px) because setTextSize wrote onto the view object
     // and getPaint never seeded from the view, so digits rendered
     // as a dark miniature inside the real glyph.
-    use android2_vm::{Outcome, Vm};
+    use asteroid_vm::{Outcome, Vm};
     let mut vm = Vm::empty();
     let button = vm.alloc_object("Landroid/widget/Button;").unwrap();
     // COMPLEX_UNIT_PX = 0, as adjustFontSize-style callers use.
@@ -1193,7 +1193,7 @@ fn blend_onto_transparent_keeps_rgb_and_alpha() {
     // AA text drawn into a transparent Canvas bitmap kept its
     // coverage alpha; mixing with transparent black and forcing
     // opaque alpha produced dark fringes when composited.
-    use android2_vm::gui::Framebuffer;
+    use asteroid_vm::gui::Framebuffer;
     let mut layer = Framebuffer::new(4, 4, 0);
     layer.blend_pixel(1, 1, 0x80ff_ffff);
     assert_eq!(layer.pixels[5], 0x80ff_ffff);
@@ -1210,7 +1210,7 @@ fn custom_on_draw_view_text_not_drawn_by_tree() {
     // A TextView/Button subclass overriding onDraw paints its own
     // text; the tree renderer drawing the node text too doubled
     // the glyph, offset.
-    use android2_vm::gui::{layout, render, ViewNode, MATCH_PARENT};
+    use asteroid_vm::gui::{layout, render, ViewNode, MATCH_PARENT};
     let bright = |custom: bool| {
         let mut root = ViewNode::new("Landroid/widget/LinearLayout;");
         root.layout_width = MATCH_PARENT;
@@ -1238,7 +1238,7 @@ fn custom_on_draw_view_text_not_drawn_by_tree() {
 fn density_two_scales_status_bar_dialog_and_text() {
     // v13 M11: 720x1560 @ density 2.0 (360x780dp). GUI-hardcoded
     // geometry is dp/sp and must double; host density 1 unchanged.
-    use android2_vm::gui::{
+    use asteroid_vm::gui::{
         dialog_rect, dp, measure_text, render_system, set_density, shade_hit, sp,
         status_bar_h, DialogItem, ShadeHit, ViewNode, MATCH_PARENT,
     };
@@ -1258,7 +1258,7 @@ fn density_two_scales_status_bar_dialog_and_text() {
     assert_eq!(dw, 560, "diálogo 280dp = 560px");
     // Shade hit-testing in native px: header 70+60, first row after.
     assert_eq!(shade_hit(360, 25, 720, 1), None, "dentro de la barra");
-    let r0 = android2_vm::gui::shade_layout(720, 1).rows[0];
+    let r0 = asteroid_vm::gui::shade_layout(720, 1).rows[0];
     assert_eq!(shade_hit(360, r0.1 + 10, 720, 1), Some(ShadeHit::Row(0)), "primera notificación bajo las baldosas QS");
 
     // Full native frame: status bar occupies top 56px, content below.
@@ -1277,7 +1277,7 @@ fn density_two_scales_status_bar_dialog_and_text() {
 fn nav_bar_white_black_buttons_content_above_and_clicks() {
     // v15/v26 M11: white navigation bar 64dp = 128px at density 2,
     // black back/home/recents, app content laid out above it.
-    use android2_vm::gui::{
+    use asteroid_vm::gui::{
         nav_bar_h, nav_hit, recents_hit, render_system_full, set_density, NavButton,
         RecentItem, RecentsHit, StatusBarState, ViewNode, MATCH_PARENT,
     };
@@ -1320,7 +1320,7 @@ fn nav_bar_white_black_buttons_content_above_and_clicks() {
         RecentItem { label: "Calculator".into(), detail: "com.android.calculator2".into(), icon: None, foreground: true },
         RecentItem { label: "Music".into(), detail: "com.android.music".into(), icon: None, foreground: false },
     ];
-    let panel_top = 1560 - 96 - android2_vm::gui::recents_panel_h(2, 1560);
+    let panel_top = 1560 - 96 - asteroid_vm::gui::recents_panel_h(2, 1560);
     assert_eq!(recents_hit(360, panel_top + 88 + 10, 720, 1560, 2), Some(RecentsHit::Row(0)));
     assert_eq!(recents_hit(360, panel_top + 88 + 128 + 10, 720, 1560, 2), Some(RecentsHit::Row(1)));
     assert_eq!(recents_hit(360, 200, 720, 1560, 2), Some(RecentsHit::Close));
@@ -1336,7 +1336,7 @@ fn nav_bar_white_black_buttons_content_above_and_clicks() {
 
     // VM: the right button is the MENU key; recents open with a
     // long press on Home (no home action on release); back closes.
-    let mut vm = android2_vm::Vm::empty();
+    let mut vm = asteroid_vm::Vm::empty();
     vm.set_display(720, 1560, 2.0);
     vm.set_status_bar(true);
     vm.set_nav_bar(true);
@@ -1367,7 +1367,7 @@ fn expandable_subclass_rows_keep_item_click() {
     // ES NaviListView extends ExpandableListView: the VM marks it
     // adapter_view from the superclass chain, so its rows must
     // route onItemClick like a plain ListView row.
-    use android2_vm::gui::hit_test_full;
+    use asteroid_vm::gui::hit_test_full;
     let mut list = node("Lcom/estrongs/android/ui/view/NaviListView;");
     list.handle = 40;
     list.adapter_view = true;
@@ -1395,7 +1395,7 @@ fn expandable_subclass_rows_keep_item_click() {
 
 #[test]
 fn closed_drawer_rows_do_not_intercept_clicks() {
-    use android2_vm::gui::hit_test_full;
+    use asteroid_vm::gui::hit_test_full;
     let mut root = node("Lcom/estrongs/android/pop/esclasses/ESDrawerLayout;");
     root.handle = 50;
     root.layout_width = MATCH_PARENT;
@@ -1569,7 +1569,7 @@ fn translated_bitmap_matches_general_raster_with_alpha_and_bounds() {
 
 #[test]
 fn nine_patch_clipping_preserves_original_stretch_coordinates() {
-    use android2_vm::gui::Framebuffer;
+    use asteroid_vm::gui::Framebuffer;
     let mut patch = GuiImage::new(5, 5, 0);
     patch.nine_patch = true;
     patch.pixels[2] = 0xff00_0000;
@@ -1597,7 +1597,7 @@ fn nine_patch_clipping_preserves_original_stretch_coordinates() {
 
 #[test]
 fn scaled_icon_cache_tracks_mutated_pixels_at_same_address() {
-    use android2_vm::gui::{draw_subtree, Framebuffer};
+    use asteroid_vm::gui::{draw_subtree, Framebuffer};
     let mut image = node("Landroid/widget/ImageView;");
     image.bounds = (0, 0, 48, 48);
     image.src_image = Some(GuiImage::new(32, 32, 0xff00_ff00));
@@ -1611,7 +1611,7 @@ fn scaled_icon_cache_tracks_mutated_pixels_at_same_address() {
 
 #[test]
 fn cached_text_shadows_follow_position_radius_and_alpha() {
-    use android2_vm::gui::{draw_subtree, Framebuffer, TextShadow};
+    use asteroid_vm::gui::{draw_subtree, Framebuffer, TextShadow};
     let mut label = node("Landroid/widget/TextView;");
     label.text = "ASTEROID".into();
     label.text_size_sp = 18.0;

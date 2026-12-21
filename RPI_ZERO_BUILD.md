@@ -96,7 +96,7 @@ output/
 
 rpi-image/
 ├── artifacts/
-│   └── android2-init            # Main init binary (ARMv6)
+│   └── asteroid-init            # Main init binary (ARMv6)
 ├── boot/
 │   ├── bootcode.bin             # GPU bootloader
 │   ├── start.elf                # GPU firmware
@@ -106,11 +106,11 @@ rpi-image/
 │   ├── config.txt               # Boot configuration
 │   └── cmdline.txt              # Kernel command line
 └── rootfs/                      # Root filesystem (EXT4)
-    ├── init → /system/bin/android2-init
-    ├── sbin/init → /system/bin/android2-init
+    ├── init → /system/bin/asteroid-init
+    ├── sbin/init → /system/bin/asteroid-init
     ├── system/
     │   ├── bin/
-    │   │   ├── android2-init    # Our Rust init
+    │   │   ├── asteroid-init    # Our Rust init
     │   │   ├── servicemanager   # Placeholder
     │   │   ├── vold             # Placeholder
     │   │   ├── netd             # Placeholder
@@ -189,7 +189,7 @@ CONFIG_SERIAL_AMBA_PL011_CONSOLE=y
 ### Check Binary Architecture
 
 ```bash
-file rpi-image/artifacts/android2-init
+file rpi-image/artifacts/asteroid-init
 # Should show: ELF 32-bit LSB executable, ARM, EABI5 version 1 (SYSV), dynamically linked, ...
 # With: version 6 (ARMv6), little-endian
 ```
@@ -197,7 +197,7 @@ file rpi-image/artifacts/android2-init
 ### Check Dynamic Dependencies
 
 ```bash
-arm-linux-gnueabihf-readelf -d rpi-image/artifacts/android2-init
+arm-linux-gnueabihf-readelf -d rpi-image/artifacts/asteroid-init
 ```
 
 ### Verify Image Structure
@@ -240,14 +240,14 @@ Configure your serial terminal at **115200 baud, 8N1**.
 2. **GPU loads kernel** (kernel.img) and DTB
 3. **Kernel starts** with cmdline.txt parameters
 4. **Kernel mounts rootfs** (mmcblk0p2) and executes `/init`
-5. **Our android2-init runs** as PID 1
-6. **android2-init parses init.rc** and starts Android services
+5. **Our asteroid-init runs** as PID 1
+6. **asteroid-init parses init.rc** and starts Android services
 
 ## Current Status
 
 ### Implemented ✅
 - ARMv6 cross-compilation setup
-- android2-init binary for ARMv6
+- asteroid-init binary for ARMv6
 - Raspberry Pi Zero firmware download
 - Boot configuration (config.txt, cmdline.txt)
 - Android init.rc adapted for Pi Zero
@@ -288,9 +288,9 @@ Configure your serial terminal at **115200 baud, 8N1**.
 - Check config.txt has `enable_uart=1`.
 - Verify cmdline.txt has `console=ttyAMA0,115200`.
 
-### "android2-init not found"
+### "asteroid-init not found"
 - Verify binary was copied to rootfs/system/bin/
-- Check init.rc has correct path: `/system/bin/android2-init`
+- Check init.rc has correct path: `/system/bin/asteroid-init`
 - Ensure binary is executable (`chmod +x`)
 
 ## Image Flashing Commands
@@ -316,13 +316,13 @@ Use **balenaEtcher** or **Rufus** to flash the .img file.
 ## Project Structure
 
 ```
-android2-rust/
+asteroid-rust/
 ├── crates/
 │   ├── dex/          # DEX parser
 │   ├── vm/           # Dalvik VM interpreter
 │   ├── binder/       # Binder IPC
 │   ├── init/         # Android init parser + executor
-│   │   └── cli/      # android2-init binary
+│   │   └── cli/      # asteroid-init binary
 │   └── framework/    # Android framework services
 ├── scripts/
 │   ├── build_rpi_image_linux.sh   # Main build script (run on Linux)

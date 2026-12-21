@@ -172,9 +172,9 @@
 //! `UncaughtException(handle)` until caught or reaching the host.
 //! GC and full libcore are still ahead.
 
-use android2_dex::opcode::{decode, mnemonic, DecodeError};
-use android2_dex::{CodeItem, DexError, DexFile, EncodedValue, ACC_STATIC};
-pub use android2_binder::{Binder, BinderDriver, FlatBinderObject, Parcel, ServiceManager};
+use asteroid_dex::opcode::{decode, mnemonic, DecodeError};
+use asteroid_dex::{CodeItem, DexError, DexFile, EncodedValue, ACC_STATIC};
+pub use asteroid_binder::{Binder, BinderDriver, FlatBinderObject, Parcel, ServiceManager};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
@@ -1061,7 +1061,7 @@ impl Vm {
 
     /// VM with an empty DEX, used by the legacy headless `execute()`.
     pub fn empty() -> Vm {
-        use android2_dex::Header;
+        use asteroid_dex::Header;
         let dex = DexFile {
             header: Header {
                 file_size: 0,
@@ -4263,7 +4263,7 @@ impl Vm {
     fn get_instance_field(
         &self,
         handle: u32,
-        field: &android2_dex::FieldRef,
+        field: &asteroid_dex::FieldRef,
         pc: usize,
     ) -> Result<u32, VmError> {
         let obj = self
@@ -4284,7 +4284,7 @@ impl Vm {
     fn set_instance_field(
         &mut self,
         handle: u32,
-        field: &android2_dex::FieldRef,
+        field: &asteroid_dex::FieldRef,
         value: u32,
         pc: usize,
     ) -> Result<(), VmError> {
@@ -4353,7 +4353,7 @@ impl Vm {
     pub fn set_field(
         &mut self,
         handle: u32,
-        field: &android2_dex::FieldRef,
+        field: &asteroid_dex::FieldRef,
         value: u32,
     ) -> Result<(), VmError> {
         self.set_instance_field(handle, field, value, 0)
@@ -4367,7 +4367,7 @@ impl Vm {
     fn get_instance_field_wide(
         &self,
         handle: u32,
-        field: &android2_dex::FieldRef,
+        field: &asteroid_dex::FieldRef,
         pc: usize,
     ) -> Result<i64, VmError> {
         let lo = self.get_instance_field(handle, field, pc)? as u64;
@@ -4380,7 +4380,7 @@ impl Vm {
     fn set_instance_field_wide(
         &mut self,
         handle: u32,
-        field: &android2_dex::FieldRef,
+        field: &asteroid_dex::FieldRef,
         value: i64,
         pc: usize,
     ) -> Result<(), VmError> {
@@ -5867,7 +5867,7 @@ impl Vm {
         self.pending_exception = h;
         if !msg.is_empty() {
             let mh = self.alloc_string(&msg);
-            let field = android2_dex::FieldRef {
+            let field = asteroid_dex::FieldRef {
                 class_type: "Ljava/lang/Throwable;".into(),
                 name: "detailMessage".into(),
                 field_type: "Ljava/lang/String;".into(),

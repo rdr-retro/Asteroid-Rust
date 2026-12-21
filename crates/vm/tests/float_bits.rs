@@ -1,10 +1,10 @@
-use android2_vm::{Outcome, Vm};
+use asteroid_vm::{Outcome, Vm};
 
 const BIG_DEX: &str = "../../../android-2.0-aosp/cts/tools/dex-tools/dex/classes.dex";
 
 fn load() -> Vm {
     let data = std::fs::read(BIG_DEX).expect("real classes.dex from the AOSP tree");
-    let dex = android2_dex::DexFile::parse(&data).expect("parse classes.dex");
+    let dex = asteroid_dex::DexFile::parse(&data).expect("parse classes.dex");
     Vm::new(dex)
 }
 

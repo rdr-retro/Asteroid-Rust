@@ -3,7 +3,7 @@
 
 use crate::proto::Request;
 use crate::server::Response;
-use android2_vm::{gui, Vm};
+use asteroid_vm::{gui, Vm};
 
 /// Facts about the host that the VM does not know.
 pub struct HostInfo<'a> {
@@ -28,7 +28,7 @@ pub fn is_error_line(line: &str) -> bool {
 
 pub fn hello(vm: &Vm, host: &HostInfo) -> String {
     format!(
-        "sistema: ASTEROID android2-rust {}\ndispositivo: {}\npantalla: {}x{} densidad {}\nprimer_plano: {}\npila_actividades: {}\nperfil_api: {}\napps_instaladas: {}\nactivo_s: {}\n{}",
+        "sistema: ASTEROID asteroid-rust {}\ndispositivo: {}\npantalla: {}x{} densidad {}\nprimer_plano: {}\npila_actividades: {}\nperfil_api: {}\napps_instaladas: {}\nactivo_s: {}\n{}",
         env!("CARGO_PKG_VERSION"),
         host.device,
         host.width,
@@ -76,7 +76,7 @@ pub fn answer(vm: &Vm, host: &HostInfo, request: &Request) -> Option<Response> {
     })
 }
 
-pub fn launch_line(r: &android2_vm::LaunchRecord) -> String {
+pub fn launch_line(r: &asteroid_vm::LaunchRecord) -> String {
     format!(
         "{}\t{}\tciclo {:.1} ms\tprimer_fotograma {}\t{}{}",
         r.package,

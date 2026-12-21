@@ -53,7 +53,7 @@ En Ubuntu con los recursos locales preparados, usa `./run.sh` desde tu cuenta de
   `armv5te-unknown-linux-gnueabi` Rust targets are installed (rust-std
   components) and the workspace compiles for both — verified
   `cargo build --workspace --target armv7-linux-androideabi` and
-  `--target armv5te-unknown-linux-gnueabi` (libraries; the `android2-init`
+  `--target armv5te-unknown-linux-gnueabi` (libraries; the `asteroid-init`
   CLI binary in `crates/init/cli` is built for the host and its e2e tests
   run via `cargo test --manifest-path crates/init/cli/Cargo.toml`).
   Remaining: a C cross-compiler for
@@ -99,11 +99,11 @@ android-rust-rpi-zero.img (1GB)
 │   ├── config.txt            # Boot configuration
 │   └── cmdline.txt           # Kernel command line
 └── ROOTFS (EXT4, ~896MB)
-    ├── init → /system/bin/android2-init
-    ├── sbin/init → /system/bin/android2-init
+    ├── init → /system/bin/asteroid-init
+    ├── sbin/init → /system/bin/asteroid-init
     ├── system/
     │   ├── bin/
-    │   │   ├── android2-init   # Our Rust init (ARMv6)
+    │   │   ├── asteroid-init   # Our Rust init (ARMv6)
     │   │   ├── servicemanager  # Placeholder
     │   │   ├── vold            # Placeholder
     │   │   ├── netd            # Placeholder
@@ -168,8 +168,8 @@ hitos de arranque demostrados. Inventario completo y siguiente paso exacto en
 
 - `cargo test --workspace` pasa en un clon limpio sin el árbol AOSP externo.
 - 27 archivos leían `../../../android-2.0-aosp/…`: esas pruebas están `#[ignore]` con motivo (ver HITO 1 / PORTING.md).
-- Los tests de `android2-init` usan directorios temporales aislados y pasan en paralelo.
-- `crates/init/cli` es miembro del workspace (`CARGO_BIN_EXE_android2-init` resuelve).
+- Los tests de `asteroid-init` usan directorios temporales aislados y pasan en paralelo.
+- `crates/init/cli` es miembro del workspace (`CARGO_BIN_EXE_asteroid-init` resuelve).
 - LICENSE: pendiente. CI: `.github/workflows/ci.yml` (host + ARM cross-check).
 
 ### Qué NO es cierto (corregido en esta sesión)

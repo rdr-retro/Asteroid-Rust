@@ -1,13 +1,13 @@
-use android2_dex::{
+use asteroid_dex::{
     ClassData, ClassDef, CodeItem, EncodedField, EncodedMethod, FieldRef, MethodRef, Proto,
 };
-use android2_vm::{Outcome, Vm};
+use asteroid_vm::{Outcome, Vm};
 
 const BIG_DEX: &str = "../../../android-2.0-aosp/cts/tools/dex-tools/dex/classes.dex";
 
 fn load() -> Vm {
     let data = std::fs::read(BIG_DEX).expect("real classes.dex from the AOSP tree");
-    let mut dex = android2_dex::DexFile::parse(&data).expect("parse classes.dex");
+    let mut dex = asteroid_dex::DexFile::parse(&data).expect("parse classes.dex");
     // ASTEROID test class added to the in-memory fixture only. Record
     // both observations from run(), before a fast thread can terminate.
     let probe = "LTestThread;";

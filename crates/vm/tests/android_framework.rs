@@ -2,7 +2,7 @@
 //! Activity can be instantiated and onCreate(Bundle) called. GUI calls
 //! must fail loudly and be recorded, never faked as drawn.
 
-use android2_vm::{Outcome, Vm, VmError};
+use asteroid_vm::{Outcome, Vm, VmError};
 
 fn new_instance(vm: &mut Vm, class: &str) -> u32 {
     let h = vm.alloc_object(class).unwrap();
@@ -428,7 +428,7 @@ fn notification_manager_posts_shade_and_pending_intent_fires() {
     assert!(vm.click_at(160, 12).unwrap().unwrap().contains("cortina desplegada"));
     assert!(vm.shade_open());
     // Primera notificación, bajo las baldosas de SystemUI 17.
-    let r0 = android2_vm::gui::shade_layout(320, 1).rows[0];
+    let r0 = asteroid_vm::gui::shade_layout(320, 1).rows[0];
     let what = vm.click_at(160, r0.1 + r0.3 / 2).unwrap().unwrap();
     assert!(what.contains("PendingIntent"), "{what}");
     assert!(!vm.shade_open());
@@ -561,7 +561,7 @@ fn media_player_wav_duration_and_position() {
 fn render_if_needed_skips_idle_and_redraws_on_change() {
     // v13: idle desktop must not re-render every frame; a real
     // change (setText) or explicit invalidate must redraw.
-    use android2_vm::FrameState;
+    use asteroid_vm::FrameState;
     let mut vm = Vm::empty();
     vm.set_display(720, 1560, 2.0);
     vm.set_status_bar(true);
@@ -1017,11 +1017,11 @@ fn resources_resource_names_come_from_provider() {
     // getIdentifier(name, type, themePackage) got id 0 (empty
     // drawable, getColor(0) black) on the ES File Explorer home.
     struct Names;
-    impl android2_vm::gui::ResourceProvider for Names {
+    impl asteroid_vm::gui::ResourceProvider for Names {
         fn inflate_layout(
             &self,
             _res_id: u32,
-        ) -> Result<android2_vm::gui::ViewNode, String> {
+        ) -> Result<asteroid_vm::gui::ViewNode, String> {
             Err("sin layout".into())
         }
         fn string(&self, _res_id: u32) -> Option<String> {
@@ -1071,15 +1071,15 @@ fn find_view_by_id_on_detached_row_stays_in_that_row() {
     // so every ES home cell customized the same icon/name node and
     // the rest kept layout defaults ("Images" + generic icon).
     struct Rows;
-    impl android2_vm::gui::ResourceProvider for Rows {
+    impl asteroid_vm::gui::ResourceProvider for Rows {
         fn inflate_layout(
             &self,
             res_id: u32,
-        ) -> Result<android2_vm::gui::ViewNode, String> {
+        ) -> Result<asteroid_vm::gui::ViewNode, String> {
             let mut root =
-                android2_vm::gui::ViewNode::new("Landroid/widget/LinearLayout;");
+                asteroid_vm::gui::ViewNode::new("Landroid/widget/LinearLayout;");
             let mut name =
-                android2_vm::gui::ViewNode::new("Landroid/widget/TextView;");
+                asteroid_vm::gui::ViewNode::new("Landroid/widget/TextView;");
             name.id = 0x7f0b_007a;
             name.text = if res_id == 1 { "content" } else { "Images" }.into();
             root.children.push(name);
@@ -1151,15 +1151,15 @@ fn remove_and_readd_view_keeps_its_subtree() {
     // the same view synthesised an empty shell, so ES rebuilt its
     // home page blank. Android views keep their children.
     struct Rows;
-    impl android2_vm::gui::ResourceProvider for Rows {
+    impl asteroid_vm::gui::ResourceProvider for Rows {
         fn inflate_layout(
             &self,
             _res_id: u32,
-        ) -> Result<android2_vm::gui::ViewNode, String> {
+        ) -> Result<asteroid_vm::gui::ViewNode, String> {
             let mut root =
-                android2_vm::gui::ViewNode::new("Landroid/widget/LinearLayout;");
+                asteroid_vm::gui::ViewNode::new("Landroid/widget/LinearLayout;");
             let mut name =
-                android2_vm::gui::ViewNode::new("Landroid/widget/TextView;");
+                asteroid_vm::gui::ViewNode::new("Landroid/widget/TextView;");
             name.id = 0x7f0b_007a;
             name.text = "Music".into();
             root.children.push(name);
@@ -1377,11 +1377,11 @@ fn resources_get_string_format_unwraps_boxed_numbers() {
     // because getString(id, args) printed the VM handle of the
     // boxed Integer instead of its value.
     struct Templates;
-    impl android2_vm::gui::ResourceProvider for Templates {
+    impl asteroid_vm::gui::ResourceProvider for Templates {
         fn inflate_layout(
             &self,
             _res_id: u32,
-        ) -> Result<android2_vm::gui::ViewNode, String> {
+        ) -> Result<asteroid_vm::gui::ViewNode, String> {
             Err("sin layout".into())
         }
         fn string(&self, res_id: u32) -> Option<String> {
@@ -1444,7 +1444,7 @@ fn set_text_color_on_detached_row_reaches_the_node() {
 
 #[test]
 fn sliding_drawer_binds_xml_children_by_id() {
-    use android2_vm::gui::{ResourceProvider, ViewNode};
+    use asteroid_vm::gui::{ResourceProvider, ViewNode};
     struct Layout;
     impl ResourceProvider for Layout {
         fn inflate_layout(&self, _: u32) -> Result<ViewNode, String> {
@@ -1456,7 +1456,7 @@ fn sliding_drawer_binds_xml_children_by_id() {
                 child.id = id;
                 if id == 42 {
                     child.layout_height = 56;
-                    child.layout_width = android2_vm::gui::MATCH_PARENT;
+                    child.layout_width = asteroid_vm::gui::MATCH_PARENT;
                     child.clickable = true;
                 }
                 drawer.children.push(child);
@@ -1559,14 +1559,14 @@ fn array_adapter_sorts_and_updates_its_backing_list() {
 
 #[test]
 fn view_switcher_returns_active_child_and_alternates_next_view() {
-    use android2_vm::gui::{ResourceProvider, ViewNode};
+    use asteroid_vm::gui::{ResourceProvider, ViewNode};
     struct Layout;
     impl ResourceProvider for Layout {
         fn inflate_layout(&self, _: u32) -> Result<ViewNode, String> {
             let mut root = ViewNode::new("Landroid/widget/ViewSwitcher;");
             for _ in 0..2 {
                 let mut child = ViewNode::new("Landroid/widget/EditText;");
-                child.layout_width = android2_vm::gui::MATCH_PARENT;
+                child.layout_width = asteroid_vm::gui::MATCH_PARENT;
                 root.children.push(child);
             }
             Ok(root)

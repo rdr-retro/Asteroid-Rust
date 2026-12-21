@@ -55,9 +55,9 @@ IMPLEMENTADO indica un caso acotado ejercitado. PARCIAL indica cobertura incompl
 Ejecutar desde la raíz con Rust estable. Los APK y el DEX CTS son entradas locales externas. Los tests ignorados se cuentan aparte.
 
 ```sh
-cargo test -p android2-dex -p android2-binder
-cargo test -p android2-vm -p android2-apk
-cargo test -p android2-vm --test streams -- --ignored
+cargo test -p asteroid-dex -p asteroid-binder
+cargo test -p asteroid-vm -p asteroid-apk
+cargo test -p asteroid-vm --test streams -- --ignored
 ```
 
 Las aplicaciones y los resultados por iteración figuran en [ASTEROID_PROGRESS.md](ASTEROID_PROGRESS.md). Se prioriza corregir fallos de ejecución antes de ampliar el registro de paquetes. Una instalación persistente necesita definir primero los límites entre datos, permisos y clases de cada aplicación.

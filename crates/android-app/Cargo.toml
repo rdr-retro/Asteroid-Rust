@@ -1,21 +1,21 @@
 [package]
-name = "android2-app"
+name = "asteroid-app"
 version = "0.1.2"
 edition = "2021"
 description = "Android2Rust: host APK that runs the Android 2 Rust port (Launcher2) on a modern phone"
 license = "Apache-2.0"
 
 [lib]
-name = "android2_app"
+name = "asteroid_app"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 ab_glyph = "0.2"
-android2-apk = { path = "../apk", default-features = false }
-android2-vm = { path = "../vm", default-features = false }
+asteroid-apk = { path = "../apk", default-features = false }
+asteroid-vm = { path = "../vm", default-features = false }
 
 [package.metadata.android]
-package = "es.raul.android2rust"
+package = "es.raul.asteroid"
 build_targets = ["aarch64-linux-android"]
 
 [package.metadata.android.sdk]

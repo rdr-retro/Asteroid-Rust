@@ -1,4 +1,4 @@
-use android2_vm::Vm;
+use asteroid_vm::Vm;
 
 #[test]
 fn thread_group_get_parent_returns_null() {
@@ -8,7 +8,7 @@ fn thread_group_get_parent_returns_null() {
     let result = vm.call_instance(tg, "getParent", "()Ljava/lang/ThreadGroup;", &[tg]);
     assert!(result.is_ok(), "getParent should not fail: {:?}", result);
     match result.unwrap() {
-        android2_vm::Outcome::ReturnObject(0) => {}
+        asteroid_vm::Outcome::ReturnObject(0) => {}
         other => panic!("expected null parent, got {:?}", other),
     }
 }
@@ -20,7 +20,7 @@ fn thread_group_get_name_returns_default() {
     let result = vm.call_instance(tg, "getName", "()Ljava/lang/String;", &[tg]);
     assert!(result.is_ok(), "getName should not fail: {:?}", result);
     match result.unwrap() {
-        android2_vm::Outcome::ReturnObject(h) => assert_ne!(h, 0),
+        asteroid_vm::Outcome::ReturnObject(h) => assert_ne!(h, 0),
         other => panic!("expected string handle, got {:?}", other),
     }
 }
@@ -32,7 +32,7 @@ fn thread_group_active_count_returns_zero() {
     let result = vm.call_instance(tg, "activeCount", "()I", &[tg]);
     assert!(result.is_ok(), "activeCount should not fail: {:?}", result);
     match result.unwrap() {
-        android2_vm::Outcome::ReturnInt(0) => {}
+        asteroid_vm::Outcome::ReturnInt(0) => {}
         other => panic!("expected 0, got {:?}", other),
     }
 }
@@ -44,7 +44,7 @@ fn thread_group_is_destroyed_returns_false() {
     let result = vm.call_instance(tg, "isDestroyed", "()Z", &[tg]);
     assert!(result.is_ok(), "isDestroyed should not fail: {:?}", result);
     match result.unwrap() {
-        android2_vm::Outcome::ReturnInt(0) => {}
+        asteroid_vm::Outcome::ReturnInt(0) => {}
         other => panic!("expected 0 (false), got {:?}", other),
     }
 }

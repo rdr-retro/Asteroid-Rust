@@ -29,18 +29,18 @@ mkdir -p "$WORK/classes" "$WORK/dex" "$WORK/stage/lib/arm64-v8a"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
 export CC_aarch64_linux_android="$CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER"
 export AR_aarch64_linux_android="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
-cargo build --release -p android2-app --target aarch64-linux-android \
+cargo build --release -p asteroid-app --target aarch64-linux-android \
     --manifest-path "$REPO_ROOT/Cargo.toml"
-cp "$REPO_ROOT/target/aarch64-linux-android/release/libandroid2_app.so" \
+cp "$REPO_ROOT/target/aarch64-linux-android/release/libasteroid_app.so" \
    "$WORK/stage/lib/arm64-v8a/"
 
 # 2. Java host activity -> classes.dex.
 javac -source 8 -target 8 \
     -bootclasspath "$SDK/platforms/android-34/android.jar" \
     -d "$WORK/classes" \
-    android/java/es/raul/android2rust/MainActivity.java
+    android/java/es/raul/asteroid/MainActivity.java
 "$BT/d8" --min-api 24 --output "$WORK/dex" \
-    "$WORK/classes/es/raul/android2rust/MainActivity.class"
+    "$WORK/classes/es/raul/asteroid/MainActivity.class"
 cp "$WORK/dex/classes.dex" "$WORK/stage/"
 
 # 3. Resources + manifest -> unsigned APK.

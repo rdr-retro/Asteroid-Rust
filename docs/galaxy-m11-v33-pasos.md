@@ -18,7 +18,7 @@ Autorización previa de Raúl: «Sí, autorizo descargar, compilar y preparar la
 
 ## Paso 1. Revisar el clon local antes de tocar nada
 
-- Clon: `~/workspace/goals/open-linux-based-operating-system/hidden_files/android2-rust`,
+- Clon: `~/workspace/goals/open-linux-based-operating-system/hidden_files/asteroid-rust`,
   rama `apk-open`.
 - `git status`: HEAD local `9b15d96` «Recursos gráficos: formas vectoriales,
   nine-patch compilados y drawables por código» (el commit de Claude ya
@@ -73,7 +73,7 @@ Comando (el documentado en `docs/galaxy-m11.md`):
 `RUSTFLAGS="-C linker=rust-lld" cargo build --release -p galaxy-m11-init --target aarch64-unknown-linux-musl`
 El init lleva la VM sin SQLite (`default-features = false`) y con TLS
 (rustls), igual que en el teléfono.
-- Resultado: compiló en 3 min 48 s (125 warnings conocidos de `android2-vm`,
+- Resultado: compiló en 3 min 48 s (125 warnings conocidos de `asteroid-vm`,
   ningún error). Init nuevo: 8.489.024 bytes, ELF aarch64 musl estático,
   sha256 `52b3c9f7d8f11ef088e1df7b65442fe2a0f4a9b5ee478c687ba9b41d139ca330`.
   (En la v32 el init era 8.449.368 bytes: crece por los recursos gráficos.)
@@ -81,7 +81,7 @@ El init lleva la VM sin SQLite (`default-features = false`) y con TLS
 ## Paso 5. Compilar la ruta host igual que el M11 y capturar
 
 - Host sin SQLite y con TLS, como el teléfono:
-  `cargo build --release -p android2-apk --bin apk-run --no-default-features --features window,tls`
+  `cargo build --release -p asteroid-apk --bin apk-run --no-default-features --features window,tls`
   Resultado: compila sin errores.
 - Captura de inicio a 720×1560, densidad 2, con barra de navegación,
   Launcher Éclair real y las 14 apps del sistema instaladas con `--install`
@@ -93,7 +93,7 @@ El init lleva la VM sin SQLite (`default-features = false`) y con TLS
   atrás, abrir ES File Explorer desde el escritorio, Home. Resultado: ciclo
   completado sin excepciones (avisos internos conocidos de ES en el log, sin
   tumbar nada).
-- Tests: la suite de librería `android2-vm` + `android2-apk` en release no
+- Tests: la suite de librería `asteroid-vm` + `asteroid-apk` en release no
   terminó de compilar en 110 s y se cortó, igual que en v27–v32. No se da
   por verde. Lo verificado es la compilación del init y del host y la
   secuencia anterior sin excepciones.

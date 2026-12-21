@@ -1,7 +1,7 @@
 //! Lectura de la ranura 0 de super en el M11, sin A/B ni snapshots.
 //! Formato y posiciones de AOSP fs_mgr/liblp (metadata_format.h y utility.cpp).
 
-use android2_vm::sha256_digest;
+use asteroid_vm::sha256_digest;
 use std::fs::File;
 use std::os::unix::fs::FileExt;
 

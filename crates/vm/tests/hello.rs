@@ -1,5 +1,5 @@
-use android2_dex::{CodeItem, DexFile};
-use android2_vm::{Outcome, Vm};
+use asteroid_dex::{CodeItem, DexFile};
+use asteroid_vm::{Outcome, Vm};
 
 const BIG_DEX: &str = "../../../android-2.0-aosp/cts/tools/dex-tools/dex/classes.dex";
 

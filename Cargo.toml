@@ -7,8 +7,8 @@ resolver = "2"
 [profile.release.package.galaxy-m11-init]
 opt-level = 3
 
-[profile.release.package.android2-vm]
+[profile.release.package.asteroid-vm]
 opt-level = 3
 
-[profile.release.package.android2-apk]
+[profile.release.package.asteroid-apk]
 opt-level = 3

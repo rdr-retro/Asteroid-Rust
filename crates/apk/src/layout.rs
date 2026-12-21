@@ -1,5 +1,5 @@
 //! Layout inflation: binary layout XML (AXML) from the APK ->
-//! generic `android2_vm::gui::ViewNode` tree, resolving strings,
+//! generic `asteroid_vm::gui::ViewNode` tree, resolving strings,
 //! colors, dimensions and PNG drawables through resources.arsc.
 //! Unknown elements/attributes become warnings on the node, never
 //! silently faked; android: framework resources that are not in the
@@ -8,7 +8,7 @@
 use crate::png::decode_png;
 use crate::res::{self, Attribute, Element, StringPool, TypedValue};
 use crate::{zip_extract, Apk, ZipEntry};
-use android2_vm::gui::{framework_string, GuiImage, ResourceProvider, TextShadow, ViewNode, XmlEvent};
+use asteroid_vm::gui::{framework_string, GuiImage, ResourceProvider, TextShadow, ViewNode, XmlEvent};
 
 /// Host resources handed to the VM (owns a copy of the APK bytes).
 pub struct ApkResources {
@@ -106,8 +106,8 @@ impl ApkResources {
     }
 
     /// `<shape>` -> vector ShapeSpec (drawn at the view's size).
-    fn shape_spec(&self, el: &Element) -> android2_vm::shape::ShapeSpec {
-        use android2_vm::shape::*;
+    fn shape_spec(&self, el: &Element) -> asteroid_vm::shape::ShapeSpec {
+        use asteroid_vm::shape::*;
         let int_attr = |e: &Element, n: &str| e.attr(n).and_then(|a| a.as_int());
         let kind = match int_attr(el, "shape").unwrap_or(0) {
             1 => ShapeKind::Oval,
@@ -187,11 +187,11 @@ impl ApkResources {
     fn drawable_as_image(&self, d: Drawable) -> Option<GuiImage> {
         match d {
             Drawable::Image(i) => Some(i),
-            Drawable::Color(c) => Some(android2_vm::shape::ShapeSpec { solid: Some(c), ..Default::default() }.into_image()),
+            Drawable::Color(c) => Some(asteroid_vm::shape::ShapeSpec { solid: Some(c), ..Default::default() }.into_image()),
             Drawable::States(st) => {
                 let pick = st.iter().position(|(s, _, _)| s.is_empty()).unwrap_or(0);
                 st.into_iter().nth(pick).and_then(|(_, c, i)| {
-                    i.or_else(|| c.map(|c| android2_vm::shape::ShapeSpec { solid: Some(c), ..Default::default() }.into_image()))
+                    i.or_else(|| c.map(|c| asteroid_vm::shape::ShapeSpec { solid: Some(c), ..Default::default() }.into_image()))
                 })
             }
         }
@@ -245,7 +245,7 @@ impl ApkResources {
                 // Layers keep their own kind (bitmap, nine-patch,
                 // shape) and are drawn at the view size, inset by
                 // their left/top/right/bottom.
-                let mut spec = android2_vm::shape::ShapeSpec::default();
+                let mut spec = asteroid_vm::shape::ShapeSpec::default();
                 for item in root.children.iter().filter(|i| i.name == "item") {
                     let d = |n: &str| self.attr_dim(item, n).unwrap_or(0.0);
                     if let Some(img) = self.item_drawable(item, pool, path) {
@@ -266,7 +266,7 @@ impl ApkResources {
                 };
                 let ins = [d("insetLeft"), d("insetTop"), d("insetRight"), d("insetBottom")];
                 let size = ((img.width as f32 + ins[0] + ins[2]) as i32, (img.height as f32 + ins[1] + ins[3]) as i32);
-                let mut spec = android2_vm::shape::ShapeSpec { size: Some(size), ..Default::default() };
+                let mut spec = asteroid_vm::shape::ShapeSpec { size: Some(size), ..Default::default() };
                 spec.layers.push((ins, img));
                 Ok(Drawable::Image(spec.into_image()))
             }
@@ -342,7 +342,7 @@ impl ApkResources {
             // data in npTc instead of the 1px marker border.
             let base = match &img.nine_patch {
                 Some(np) => {
-                    let (width, height, pixels) = android2_vm::png::with_nine_patch_border(&img, np);
+                    let (width, height, pixels) = asteroid_vm::png::with_nine_patch_border(&img, np);
                     GuiImage { width, height, pixels, nine_patch: true, shape: None }
                 }
                 None => GuiImage { width: img.width, height: img.height, pixels: img.pixels, nine_patch: path.ends_with(".9.png"), shape: None },
@@ -897,8 +897,8 @@ impl ApkResources {
         if el.name == "merge" {
             // <merge> root: children in a vertical container.
             let mut node = ViewNode::new("Landroid/widget/LinearLayout;");
-            node.layout_width = android2_vm::gui::MATCH_PARENT;
-            node.layout_height = android2_vm::gui::MATCH_PARENT;
+            node.layout_width = asteroid_vm::gui::MATCH_PARENT;
+            node.layout_height = asteroid_vm::gui::MATCH_PARENT;
             node.children = el.children.iter().map(|c| self.convert(c, pool)).collect();
             return node;
         }

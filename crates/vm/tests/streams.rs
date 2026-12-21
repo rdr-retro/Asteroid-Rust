@@ -1,5 +1,5 @@
-use android2_dex::{CatchEntry, CatchHandler, CodeItem, DexFile, TryItem};
-use android2_vm::{Outcome, Vm};
+use asteroid_dex::{CatchEntry, CatchHandler, CodeItem, DexFile, TryItem};
+use asteroid_vm::{Outcome, Vm};
 
 const BIG_DEX: &str = "../../../android-2.0-aosp/cts/tools/dex-tools/dex/classes.dex";
 
@@ -10,7 +10,7 @@ fn load() -> (DexFile, Vm) {
     (dex, vm)
 }
 fn tmp_path(name: &str) -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("android2rust_{}_{}", std::process::id(), name))
+    std::env::temp_dir().join(format!("asteroid_{}_{}", std::process::id(), name))
 }
 fn invoke35(opcode: u16, method: u16, regs: &[u16]) -> Vec<u16> {
     let count = regs.len() as u16;
@@ -150,7 +150,7 @@ fn missing_input_file_raises_catchable_file_not_found() {
         line_table: Vec::new(),
         debug_file: None,
     };
-    let bad = vm.alloc_string("/nonexistent_dir_android2rust_xyz/nope.txt");
+    let bad = vm.alloc_string("/nonexistent_dir_asteroid_xyz/nope.txt");
     match vm.execute_code(&c, &[bad]).unwrap() {
         Outcome::ReturnObject(h) => {
             assert_eq!(vm.object_class(h), Some("Ljava/io/FileNotFoundException;"))
@@ -376,7 +376,7 @@ fn arraylist_iterator_and_entry_set_iteration() {
     assert_eq!(
         vm.call_instance(it, "next", "()Ljava/lang/Object;", &[it])
             .unwrap_err(),
-        android2_vm::VmError::NoSuchElement
+        asteroid_vm::VmError::NoSuchElement
     );
 
     // HashMap entrySet iteration with getKey/getValue on each entry.
@@ -1053,7 +1053,7 @@ fn baos_write_byte_array_and_protected_buf_count() {
     vm.call_instance(baos, "<init>", "(I)V", &[baos, 64]).unwrap();
     vm.call_instance(baos, "write", "(I)V", &[baos, 1]).unwrap();
     // Reserve 3 length bytes like HandshakeMessage: count += 3.
-    let count_field = android2_dex::FieldRef {
+    let count_field = asteroid_dex::FieldRef {
         class_type: "Ljava/io/ByteArrayOutputStream;".into(),
         name: "count".into(),
         field_type: "I".into(),

@@ -3,7 +3,7 @@
 #
 # Output (default: target/aemulator/):
 #   system.img                          ext4 image, root = /system contents
-#   android2-rust-aemulator-plus.zip    system.img + README + SHA256SUMS
+#   asteroid-rust-aemulator-plus.zip    system.img + README + SHA256SUMS
 #
 # Honest scope: this packages what exists today (Android 2.3.7/API 10
 # build.prop, Launcher2/Music/notPipe APKs, Droid Sans fonts). It does
@@ -46,8 +46,8 @@ cp "$REPO_ROOT/crates/vm/assets/fonts/NOTICE" "$SYS/fonts/NOTICE-DroidSans.txt"
 # The port's framework already reports 2.3.3/API 10; the image claims
 # 2.3.7 because the bundled Launcher2/Music come from the API 10 image.
 cat > "$SYS/build.prop" <<'EOF'
-ro.build.id=android2-rust
-ro.build.display.id=android2-rust 2.3.7 (port en Rust, sin boot en AEmulator todavia)
+ro.build.id=asteroid-rust
+ro.build.display.id=asteroid-rust 2.3.7 (port en Rust, sin boot en AEmulator todavia)
 ro.build.version.incremental=0.1.2
 ro.build.version.sdk=10
 ro.build.version.codename=REL
@@ -55,43 +55,43 @@ ro.build.version.release=2.3.7
 ro.build.date.utc=0
 ro.build.type=userdebug
 ro.build.user=raul
-ro.build.host=android2-rust
+ro.build.host=asteroid-rust
 ro.build.tags=test-keys
 ro.product.model=Android2Rust
-ro.product.brand=android2-rust
-ro.product.name=android2rust
-ro.product.device=android2rust
-ro.product.board=android2rust
+ro.product.brand=asteroid-rust
+ro.product.name=asteroid
+ro.product.device=asteroid
+ro.product.board=asteroid
 ro.product.cpu.abi=armeabi-v7a
 ro.product.cpu.abi2=armeabi
 ro.product.manufacturer=Raul Diaz
-ro.build.description=android2rust-userdebug 2.3.7 android2-rust test-keys
-ro.build.fingerprint=android2-rust/android2rust/android2rust:2.3.7/android2-rust/0.1.2:userdebug/test-keys
+ro.build.description=asteroid-userdebug 2.3.7 asteroid-rust test-keys
+ro.build.fingerprint=asteroid-rust/asteroid/asteroid:2.3.7/asteroid-rust/0.1.2:userdebug/test-keys
 ro.sf.lcd_density=160
 dalvik.vm.heapsize=32m
 EOF
 
 # --- init fragment: declares the future service, disabled on purpose.
 # Nothing in this image can start it yet; enabling it would fake a boot.
-cat > "$SYS/etc/init.android2rust.rc" <<'EOF'
-# android2-rust: servicio del port, todavia sin binario guest ARM.
+cat > "$SYS/etc/init.asteroid.rc" <<'EOF'
+# asteroid-rust: servicio del port, todavia sin binario guest ARM.
 # Queda disabled a proposito: ver docs/aemulator-plus.md.
-service android2rust /system/bin/android2-system
+service asteroid /system/bin/android2-system
     class main
     user root
     disabled
 EOF
 
 # --- Explicit missing pieces, inside the image so nobody is fooled.
-cat > "$SYS/framework/README-android2-rust.txt" <<'EOF'
+cat > "$SYS/framework/README-asteroid-rust.txt" <<'EOF'
 Este directorio deberia llevar core.jar/framework.jar de un Android 2.x
-real. El port android2-rust NO los usa: su framework vive en Rust
+real. El port asteroid-rust NO los usa: su framework vive en Rust
 (crates/vm) y ejecuta los APK directamente en su VM Dalvik.
 Sin zygote/app_process, SurfaceFlinger, servicemanager real ni bionic
 ARM, AEmulator Plus no puede arrancar esta imagen todavia.
 Ver docs/aemulator-plus.md en el repo.
 EOF
-cat > "$SYS/bin/README-android2-rust.txt" <<'EOF'
+cat > "$SYS/bin/README-asteroid-rust.txt" <<'EOF'
 Sin ejecutable guest ARM todavia. El port corre hoy en host Linux
 (apk-run) y como libreria arm64 dentro de su APK host. Cuando exista
 un binario ARM del sistema, build-image.sh lo copia aqui como
@@ -122,7 +122,7 @@ debugfs -R "ls -l /app" "$IMG" 2>/dev/null | tail -n +2
 
 # --- Importable ZIP: system.img + notes + checksums
 cat > "$STAGE/README-AEMULATOR.txt" <<'EOF'
-android2-rust para AEmulator Plus (paquete preparatorio, sin boot)
+asteroid-rust para AEmulator Plus (paquete preparatorio, sin boot)
 ==================================================================
 Contiene system.img (ext4, Android 2.3.7/API 10) con Launcher2,
 Music y notPipe reales y fuentes Droid Sans.
@@ -137,7 +137,7 @@ estructura lista. Detalle: docs/aemulator-plus.md del repo
 rdr-retro/Asteroid-Rust.
 EOF
 (cd "$OUT_DIR" && sha256sum system.img > "$STAGE/SHA256SUMS")
-ZIP="$OUT_DIR/android2-rust-aemulator-plus.zip"
+ZIP="$OUT_DIR/asteroid-rust-aemulator-plus.zip"
 rm -f "$ZIP"
 (cd "$OUT_DIR" && zip -q "$ZIP" system.img)
 (cd "$STAGE" && zip -q "$ZIP" README-AEMULATOR.txt SHA256SUMS)

@@ -1,5 +1,5 @@
 #!/sbin/sh
-# Instalador TWRP android2-rust para Galaxy M11 SM-M115F.
+# Instalador TWRP asteroid-rust para Galaxy M11 SM-M115F.
 # 1) Copia previa de la partición boot a /sdcard.
 # 2) Instala el sistema en /cache/android2rust (sin cifrar); si
 #    cache no monta en este TWRP (v2 falló así en el M11 de Raúl:

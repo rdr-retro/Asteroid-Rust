@@ -18,9 +18,9 @@ use std::ffi::{c_char, c_int, c_void};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use android2_apk::layout::ApkResources;
-use android2_apk::Apk;
-use android2_vm::{InstalledPackage, Vm};
+use asteroid_apk::layout::ApkResources;
+use asteroid_apk::Apk;
+use asteroid_vm::{InstalledPackage, Vm};
 
 const WIDTH: usize = 320;
 const HEIGHT: usize = 480;
@@ -168,7 +168,7 @@ fn report_error(msg: String) {
     log(&format!("ERROR: {msg}"));
     let path = SHARED.lock().unwrap().data_path.clone();
     if let Some(dir) = path {
-        let _ = std::fs::write(format!("{dir}/android2rust-error.log"), format!("{msg}\n"));
+        let _ = std::fs::write(format!("{dir}/asteroid-error.log"), format!("{msg}\n"));
     }
     SHARED.lock().unwrap().error = Some(msg);
 }
@@ -345,8 +345,8 @@ fn boot() -> Result<Vm, String> {
     vm.set_resource_provider(Box::new(resources));
     vm.set_status_bar(true);
     vm.set_window_title("");
-    let describe = |vm: &Vm, e: &android2_vm::VmError| match e {
-        android2_vm::VmError::UncaughtException(h) => {
+    let describe = |vm: &Vm, e: &asteroid_vm::VmError| match e {
+        asteroid_vm::VmError::UncaughtException(h) => {
             format!("excepción no capturada {}", vm.describe_exception(*h))
         }
         other => format!("{other:?}"),

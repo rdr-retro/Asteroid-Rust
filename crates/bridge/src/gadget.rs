@@ -1,6 +1,6 @@
 //! USB gadget of the phone: the Galaxy M11 shows up on the PC as
 //! a CDC-ACM serial port ("ASTEROID", /dev/ttyACM* on Ubuntu, no
-//! driver to install), built through configfs because android2-rust
+//! driver to install), built through configfs because asteroid-rust
 //! is PID 1 and no Android init/adbd configured the USB port.
 //!
 //! Every step is logged; a kernel without the ACM function or with
