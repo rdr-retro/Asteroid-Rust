@@ -327,13 +327,22 @@ pub fn parse_axml(data: &[u8]) -> Result<(Element, StringPool), ResError> {
                         offset: aoff,
                     })?;
                     let adata = u32le(data, aoff + 16, "attribute value")?;
+                    let resource_id = resource_map.get(aname_idx as usize).copied();
+                    let mut aname = pool
+                        .get(aname_idx)?
+                        .ok_or(ResError::BadStringPool("attribute without name"))?
+                        .to_string();
+                    // Shrunk APKs drop attribute names and keep only the
+                    // resource map: recover android:* names from the id.
+                    if aname.is_empty() {
+                        if let Some(n) = resource_id.and_then(crate::android_attrs::android_attr_by_id) {
+                            aname = n.to_string();
+                        }
+                    }
                     attributes.push(Attribute {
                         namespace: pool.get(ns_idx)?.map(|s| s.to_string()),
-                        name: pool
-                            .get(aname_idx)?
-                            .ok_or(ResError::BadStringPool("attribute without name"))?
-                            .to_string(),
-                        resource_id: resource_map.get(aname_idx as usize).copied(),
+                        name: aname,
+                        resource_id,
                         raw_value: pool.get(raw_idx)?.map(|s| s.to_string()),
                         data_type,
                         data: adata,

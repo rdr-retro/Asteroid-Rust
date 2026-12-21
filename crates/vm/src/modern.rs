@@ -1835,8 +1835,12 @@ impl Vm {
                     Outcome::ReturnObject(self.alloc_string(&pkg))
                 }
                 "checkSelfPermission" => Outcome::ReturnInt(0), // PERMISSION_GRANTED (declared model)
+                // As in ContextImpl: a new base Context (not the wrapper
+                // itself: apps re-wrap the result, which would recurse).
                 "createConfigurationContext" | "createDeviceProtectedStorageContext"
-                | "createDisplayContext" | "createWindowContext" => Outcome::ReturnObject(recv),
+                | "createDisplayContext" | "createWindowContext" => {
+                    Outcome::ReturnObject(self.alloc_object("Landroid/app/ContextImpl;")?)
+                }
                 "getMainExecutor" => {
                     let h = self.alloc_object("Ljava/util/concurrent/Executors;")
                         .unwrap_or(0);
@@ -2344,6 +2348,14 @@ impl Vm {
                         let h = self.alloc_object("Ljava/util/ArrayList;")?;
                         let _ = self.call_instance(h, "<init>", "()V", &[h]);
                         return Ok(Outcome::ReturnObject(h));
+                    }
+                    if matches!(ret, "Ljava/util/Iterator;" | "Ljava/util/ListIterator;") {
+                        // Unmodelled method: an empty (working) iterator.
+                        self.log_framework(format!("{declaring}.{name}: iterador vacío (sin modelar)"));
+                        let l = self.alloc_object("Ljava/util/ArrayList;")?;
+                        let _ = self.call_instance(l, "<init>", "()V", &[l]);
+                        let m = if ret.contains("List") { "listIterator" } else { "iterator" };
+                        return self.call_instance(l, m, &format!("(){ret}"), &[l]);
                     }
                     if matches!(ret, "Ljava/util/Set;" | "Ljava/util/HashSet;") {
                         let h = self.alloc_object("Ljava/util/HashSet;")?;

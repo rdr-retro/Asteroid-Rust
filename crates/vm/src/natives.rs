@@ -1,5 +1,12 @@
 use super::*;
 
+#[allow(non_snake_case)]
+fn MAIN_THREAD_KEY() -> FieldKey {
+    ("Ljava/lang/Thread;".to_string(), "a2:main".to_string(), "Ljava/lang/Thread;".to_string())
+}
+pub(crate) const EXEC_WORKER: &str = "Lasteroid/vm/ExecutorWorker;";
+pub(crate) const EXEC_STATE: &str = "Ljava/util/concurrent/ThreadPoolExecutor;";
+
 type PathSnapshot = (Vec<u8>, Vec<(f32, f32)>, i32);
 type QuadSeg = [(f32, f32); 3];
 type CubicSeg = [(f32, f32); 4];
@@ -6211,6 +6218,69 @@ impl Vm {
     /// the task inline (declared, like Thread.start), Future.get
     /// returns the real result. ES thumbnail loader creates a
     /// ThreadPoolExecutor while binding RecyclerView rows.
+    /// ThreadPoolExecutor.execute with real threads: a FIFO queue per
+    /// executor drained by up to the pool's thread count of workers
+    /// (started on demand, ending when the queue is empty). Tasks run
+    /// off the caller's thread, as on Android; single-thread pools keep
+    /// submission order.
+    fn executor_enqueue(&mut self, exec: u32, task: u32) -> Result<(), VmError> {
+        let mut q = self.obj_field(exec, EXEC_STATE, "queue", "Ljava/util/ArrayList;");
+        if q == 0 {
+            q = self.alloc_object("Ljava/util/ArrayList;")?;
+            self.call_instance(q, "<init>", "()V", &[q])?;
+            self.set_obj_field(exec, EXEC_STATE, "queue", "Ljava/util/ArrayList;", q);
+        }
+        self.call_instance(q, "add", "(Ljava/lang/Object;)Z", &[q, task])?;
+        // Up to the pool's thread count (unset: 16) concurrent workers.
+        let cap = match self.obj_field(exec, EXEC_STATE, "threads", "I") {
+            0 => 16,
+            n => n,
+        };
+        let workers = self.obj_field(exec, EXEC_STATE, "workers", "I");
+        if std::env::var_os("A2_EXEC_TRACE").is_some() {
+            eprintln!("EXEC #{exec} {:?} task {:?} workers {workers}/{cap}", self.object_class(exec), self.object_class(task));
+        }
+        if workers < cap {
+            self.set_obj_field(exec, EXEC_STATE, "workers", "I", workers + 1);
+            let worker = self.alloc_object(EXEC_WORKER)?;
+            self.set_obj_field(worker, EXEC_WORKER, "executor", "Ljava/lang/Object;", exec);
+            let t = self.alloc_object("Ljava/lang/Thread;")?;
+            self.call_instance(t, "<init>", "(Ljava/lang/Runnable;)V", &[t, worker])?;
+            self.call_instance(t, "start", "()V", &[t])?;
+        }
+        Ok(())
+    }
+
+    /// Run a FutureTask's task once, storing its result or exception.
+    fn future_task_run(&mut self, ft: u32) -> Result<(), VmError> {
+        const FT: &str = "Ljava/util/concurrent/FutureTask;";
+        if self.obj_field(ft, FT, "done", "Z") != 0 {
+            return Ok(());
+        }
+        let task = self.obj_field(ft, FT, "task", "Ljava/lang/Object;");
+        self.set_obj_field(ft, FT, "done", "Z", 1);
+        if task == 0 {
+            return Ok(());
+        }
+        let callable = self.obj_field(ft, FT, "callable", "Z") != 0;
+        let r = if callable {
+            self.call_instance(task, "call", "()Ljava/lang/Object;", &[task])
+        } else {
+            self.call_instance(task, "run", "()V", &[task])
+        };
+        match r {
+            Ok(Outcome::ReturnObject(h)) if callable => self.set_obj_field(ft, FT, "result", "Ljava/lang/Object;", h),
+            Ok(_) => {}
+            Err(VmError::UncaughtException(ex)) => self.set_obj_field(ft, FT, "exception", "Ljava/lang/Throwable;", ex),
+            Err(e) => return Err(e),
+        }
+        // FutureTask.done() hook (overridden by subclasses).
+        if self.object_class(ft) != Some(FT) {
+            let _ = self.call_instance(ft, "done", "()V", &[ft]);
+        }
+        Ok(())
+    }
+
     pub(super) fn native_executor_fn(
         &mut self,
         args: &[u32],
@@ -6219,8 +6289,127 @@ impl Vm {
         pc: usize,
     ) -> Result<Outcome, VmError> {
         let receiver = args.first().copied().unwrap_or(0);
+        const FT: &str = "Ljava/util/concurrent/FutureTask;";
+        let is_future = self.class_assignable(self.object_class(receiver).unwrap_or(""), FT);
         match name {
-            "<init>" => Ok(Outcome::ReturnVoid),
+            // FutureTask(Callable) / FutureTask(Runnable[, result]): keep
+            // the task; run() (or a get() before it) executes it once.
+            "<init>" if is_future && (sig.contains("Callable") || sig.starts_with("(Ljava/lang/Runnable;")) => {
+                let task = args.get(1).copied().unwrap_or(0);
+                if task == 0 {
+                    return Err(VmError::NullPointer { pc });
+                }
+                self.set_obj_field(receiver, FT, "task", "Ljava/lang/Object;", task);
+                self.set_obj_field(receiver, FT, "callable", "Z", sig.contains("Callable") as u32);
+                self.set_obj_field(receiver, FT, "result", "Ljava/lang/Object;", args.get(2).copied().unwrap_or(0));
+                Ok(Outcome::ReturnVoid)
+            }
+            "<init>" => {
+                // ThreadPoolExecutor(core, max, ...): with the usual
+                // unbounded queue only core threads ever run; core 0
+                // (cached pools) grows up to max.
+                // ScheduledThreadPoolExecutor(core).
+                if !is_future && sig.starts_with("(I") {
+                    let core = args.get(1).copied().unwrap_or(1) as i32;
+                    let max = if sig.starts_with("(II") { args.get(2).copied().unwrap_or(1) as i32 } else { core };
+                    // Threads beyond core only start when the queue refuses
+                    // work: a SynchronousQueue (or a bounded one) grows to
+                    // max; an unbounded LinkedBlockingQueue stays at core.
+                    let queue = if sig.starts_with("(IIJ") { args.get(6).copied().unwrap_or(0) } else { 0 };
+                    let unbounded = matches!(
+                        self.object_class(queue),
+                        Some("Ljava/util/concurrent/LinkedBlockingQueue;" | "Ljava/util/concurrent/LinkedBlockingDeque;"
+                            | "Ljava/util/concurrent/PriorityBlockingQueue;" | "Ljava/util/concurrent/DelayQueue;")
+                    );
+                    let n = if unbounded && core > 0 { core } else { core.max(max) };
+                    self.set_obj_field(receiver, EXEC_STATE, "threads", "I", n.clamp(1, 64) as u32);
+                }
+                Ok(Outcome::ReturnVoid)
+            }
+            "setCorePoolSize" | "setMaximumPoolSize" if !is_future => {
+                let n = (args.get(1).copied().unwrap_or(1) as i32).clamp(1, 64) as u32;
+                if name == "setCorePoolSize" || self.obj_field(receiver, EXEC_STATE, "threads", "I") == 0 {
+                    self.set_obj_field(receiver, EXEC_STATE, "threads", "I", n);
+                }
+                Ok(Outcome::ReturnVoid)
+            }
+            "run" if is_future => {
+                self.future_task_run(receiver)?;
+                Ok(Outcome::ReturnVoid)
+            }
+            "get" if is_future => {
+                self.future_task_run(receiver)?;
+                let ex = self.obj_field(receiver, FT, "exception", "Ljava/lang/Throwable;");
+                if ex != 0 {
+                    let ee = self.alloc_object("Ljava/util/concurrent/ExecutionException;")?;
+                    self.set_throwable_word(ee, "cause", "Ljava/lang/Throwable;", ex);
+                    return Err(VmError::UncaughtException(ee));
+                }
+                Ok(Outcome::ReturnObject(self.obj_field(receiver, FT, "result", "Ljava/lang/Object;")))
+            }
+            "isDone" if is_future => Ok(Outcome::ReturnInt(self.obj_field(receiver, FT, "done", "Z") as i32)),
+            // AbstractExecutorService.submit: wrap in a FutureTask and hand
+            // it to the subclass's execute(), as the JDK does.
+            "submit" if !self.object_class(receiver).is_some_and(|c| c.starts_with("Ljava/util/concurrent/")) => {
+                let task = args.get(1).copied().unwrap_or(0);
+                if task == 0 {
+                    return Err(VmError::NullPointer { pc });
+                }
+                let ft = self.alloc_object(FT)?;
+                self.set_obj_field(ft, FT, "task", "Ljava/lang/Object;", task);
+                self.set_obj_field(ft, FT, "callable", "Z", sig.contains("Callable") as u32);
+                self.set_obj_field(ft, FT, "result", "Ljava/lang/Object;", args.get(2).copied().unwrap_or(0));
+                self.call_instance(receiver, "execute", "(Ljava/lang/Runnable;)V", &[receiver, ft])?;
+                Ok(Outcome::ReturnObject(ft))
+            }
+            // Pool worker (see executor_enqueue): drain the queue in order.
+            "run" if self.object_class(receiver) == Some(EXEC_WORKER) => {
+                let exec = self.obj_field(receiver, EXEC_WORKER, "executor", "Ljava/lang/Object;");
+                loop {
+                    let q = self.obj_field(exec, EXEC_STATE, "queue", "Ljava/util/ArrayList;");
+                    let empty = q == 0 || matches!(self.call_instance(q, "isEmpty", "()Z", &[q])?, Outcome::ReturnInt(1));
+                    if empty {
+                        let n = self.obj_field(exec, EXEC_STATE, "workers", "I");
+                        self.set_obj_field(exec, EXEC_STATE, "workers", "I", n.saturating_sub(1));
+                        return Ok(Outcome::ReturnVoid);
+                    }
+                    let task = match self.call_instance(q, "remove", "(I)Ljava/lang/Object;", &[q, 0])? {
+                        Outcome::ReturnObject(t) => t,
+                        _ => 0,
+                    };
+                    if task == 0 {
+                        continue;
+                    }
+                    match self.call_instance(task, "run", "()V", &[task]) {
+                        Ok(_) => {}
+                        Err(VmError::UncaughtException(ex)) => {
+                            let d = self.describe_exception(ex);
+                            self.log_framework(format!("Executor: tarea lanzó {d}"));
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+            "execute" if self.threads_enabled() => {
+                let task = args.get(1).copied().unwrap_or(0);
+                if task == 0 {
+                    return Err(VmError::NullPointer { pc });
+                }
+                self.executor_enqueue(receiver, task)?;
+                Ok(Outcome::ReturnVoid)
+            }
+            "submit" if self.threads_enabled() && !is_future => {
+                let task = args.get(1).copied().unwrap_or(0);
+                if task == 0 {
+                    return Err(VmError::NullPointer { pc });
+                }
+                let ft = self.alloc_object(FT)?;
+                self.set_obj_field(ft, FT, "task", "Ljava/lang/Object;", task);
+                self.set_obj_field(ft, FT, "callable", "Z", sig.contains("Callable") as u32);
+                self.set_obj_field(ft, FT, "result", "Ljava/lang/Object;", args.get(2).copied().unwrap_or(0));
+                self.executor_enqueue(receiver, ft)?;
+                Ok(Outcome::ReturnObject(ft))
+            }
             "execute" => {
                 let task = args.get(1).copied().unwrap_or(0);
                 if task != 0 {
@@ -6260,6 +6449,12 @@ impl Vm {
             "newFixedThreadPool" | "newCachedThreadPool" | "newSingleThreadExecutor"
             | "newScheduledThreadPool" | "newSingleThreadScheduledExecutor" => {
                 let pool = self.alloc_object("Ljava/util/concurrent/ThreadPoolExecutor;")?;
+                let threads = match name {
+                    "newSingleThreadExecutor" | "newSingleThreadScheduledExecutor" => 1,
+                    "newCachedThreadPool" => 64,
+                    _ => args.first().copied().unwrap_or(1).clamp(1, 64),
+                };
+                self.set_obj_field(pool, EXEC_STATE, "threads", "I", threads);
                 Ok(Outcome::ReturnObject(pool))
             }
             "defaultThreadFactory" => {
@@ -11171,9 +11366,11 @@ impl Vm {
         let receiver = args.first().copied().unwrap_or(0);
         let entries: Vec<(u32, u32)> = self.hm_entries_mut(receiver, pc)?.clone();
         let keys: Vec<u32> = entries.iter().map(|(k, _)| *k).collect();
+        let mut fields: HashMap<FieldKey, u32> = HashMap::new();
+        fields.insert(("Ljava/util/HashMap$KeySet;".to_string(), "__map".to_string(), "Ljava/lang/Object;".to_string()), receiver);
         let h = self.push_object(Object {
             class: "Ljava/util/HashMap$KeySet;".into(),
-            fields: HashMap::new(),
+            fields,
             kind: ObjectKind::RustCollectionView(keys),
                     marked: false,
         });
@@ -11184,13 +11381,70 @@ impl Vm {
         let receiver = args.first().copied().unwrap_or(0);
         let entries: Vec<(u32, u32)> = self.hm_entries_mut(receiver, pc)?.clone();
         let values: Vec<u32> = entries.iter().map(|(_, v)| *v).collect();
+        let mut fields: HashMap<FieldKey, u32> = HashMap::new();
+        fields.insert(("Ljava/util/HashMap$Values;".to_string(), "__map".to_string(), "Ljava/lang/Object;".to_string()), receiver);
         let h = self.push_object(Object {
             class: "Ljava/util/HashMap$Values;".into(),
-            fields: HashMap::new(),
+            fields,
             kind: ObjectKind::RustCollectionView(values),
                     marked: false,
         });
         Ok(Outcome::ReturnObject(h))
+    }
+
+    /// Mutating ops of HashMap.keySet()/values(): they act on the backing
+    /// map (Java views are live), then refresh the view's snapshot.
+    pub(super) fn native_map_view_fn(&mut self, args: &[u32], name: &str, sig: &str, pc: usize) -> Result<Outcome, VmError> {
+        let view = args.first().copied().unwrap_or(0);
+        let class = self.object_class(view).unwrap_or("").to_string();
+        let keys_view = class.ends_with("$KeySet;");
+        let map = self.obj_field(view, &class, "__map", "Ljava/lang/Object;");
+        if map == 0 {
+            return Err(VmError::NoSuchMethod(format!("{class}.{name}: vista sin mapa")));
+        }
+        let arg = args.get(1).copied().unwrap_or(0);
+        if arg == 0 && name != "remove" {
+            return Err(VmError::NullPointer { pc });
+        }
+        let others: Vec<u32> = if name == "remove" {
+            vec![arg]
+        } else if name == "removeIf" {
+            Vec::new()
+        } else {
+            self.collection_elems_snapshot(arg).unwrap_or_default()
+        };
+        let entries: Vec<(u32, u32)> = self.hm_entries_mut(map, pc)?.clone();
+        let mut keep = Vec::with_capacity(entries.len());
+        let mut changed = false;
+        let mut removed_one = false;
+        for (k, v) in entries {
+            let item = if keys_view { k } else { v };
+            let hit = match name {
+                "removeIf" => matches!(
+                    self.call_instance(arg, "test", "(Ljava/lang/Object;)Z", &[arg, item])?,
+                    Outcome::ReturnInt(x) if x != 0
+                ),
+                _ => others.iter().any(|o| self.key_equals(*o, item)),
+            };
+            let drop = match name {
+                "retainAll" => !hit,
+                "remove" => hit && !removed_one,
+                _ => hit,
+            };
+            if drop {
+                changed = true;
+                removed_one = true;
+            } else {
+                keep.push((k, v));
+            }
+        }
+        let snapshot: Vec<u32> = keep.iter().map(|(k, v)| if keys_view { *k } else { *v }).collect();
+        *self.hm_entries_mut(map, pc)? = keep;
+        if let Some(o) = self.heap.get_mut(view.wrapping_sub(1) as usize) {
+            o.kind = ObjectKind::RustCollectionView(snapshot);
+        }
+        let _ = sig;
+        Ok(Outcome::ReturnInt(changed as i32))
     }
 
     pub(super) fn native_hashmap_put_all(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
@@ -14542,7 +14796,9 @@ impl Vm {
         if receiver == 0 {
             return Err(VmError::NullPointer { pc });
         }
-        let elems = self.collection_elems_snapshot(receiver).unwrap_or_default();
+        // App collections (no Rust kind) are read through size/get or
+        // their own iterator(), as AbstractCollection.toArray does.
+        let elems = self.collection_elems_snapshot_mut(receiver).unwrap_or_default();
         if sig.starts_with("([") {
             let dst = args.get(1).copied().unwrap_or(0);
             let dst_len = self.array_len_checked(dst, pc)?;
@@ -18037,6 +18293,16 @@ impl Vm {
         Ok(Outcome::ReturnVoid)
     }
 
+    /// Immutable snapshot entry (TreeMap's navigation results).
+    fn tm_entry_object(&mut self, key: u32, value: u32) -> u32 {
+        self.push_object(Object {
+            class: "Ljava/util/HashMap$Entry;".into(),
+            fields: HashMap::new(),
+            kind: ObjectKind::RustMapEntry { key, value },
+            marked: false,
+        })
+    }
+
     pub(super) fn native_treemap_fn(&mut self, args: &[u32], sig: &str, name: &str, pc: usize) -> Result<Outcome, VmError> {
         let receiver = args.first().copied().unwrap_or(0);
         if receiver == 0 { return Err(VmError::NullPointer { pc }); }
@@ -18105,6 +18371,50 @@ impl Vm {
             "lastKey" => {
                 if entries.is_empty() { return Err(VmError::NoSuchElement); }
                 Ok(Outcome::ReturnObject(entries[entries.len() - 1].0))
+            }
+            // NavigableMap / NavigableSet queries over the sorted entries.
+            "ceilingKey" | "ceilingEntry" | "floorKey" | "floorEntry" | "higherKey" | "higherEntry"
+            | "lowerKey" | "lowerEntry" | "ceiling" | "floor" | "higher" | "lower" => {
+                let key = args.get(1).copied().unwrap_or(0);
+                if key == 0 && comparator == 0 {
+                    return Err(VmError::NullPointer { pc });
+                }
+                let mut found: Option<usize> = None;
+                let op = name.trim_end_matches("Key").trim_end_matches("Entry");
+                for (i, (k, _)) in entries.iter().enumerate() {
+                    let c = self.tm_compare(comparator, *k, key, pc)?;
+                    match op {
+                        "ceiling" if c >= 0 => { found = Some(i); break; }
+                        "higher" if c > 0 => { found = Some(i); break; }
+                        "floor" if c <= 0 => found = Some(i),
+                        "lower" if c < 0 => found = Some(i),
+                        _ => {}
+                    }
+                }
+                let Some(i) = found else { return Ok(Outcome::ReturnObject(0)) };
+                let (k, v) = entries[i];
+                if name.ends_with("Entry") {
+                    Ok(Outcome::ReturnObject(self.tm_entry_object(k, v)))
+                } else {
+                    Ok(Outcome::ReturnObject(k))
+                }
+            }
+            "firstEntry" | "lastEntry" | "pollFirstEntry" | "pollLastEntry" | "pollFirst" | "pollLast" => {
+                if entries.is_empty() {
+                    return Ok(Outcome::ReturnObject(0));
+                }
+                let i = if name.contains("First") { 0 } else { entries.len() - 1 };
+                let (k, v) = entries[i];
+                if name.starts_with("poll") {
+                    let (mut e, comparator) = self.tm_entries(receiver, pc)?;
+                    e.remove(i);
+                    self.tm_store(receiver, e, comparator, pc)?;
+                }
+                if name.ends_with("Entry") {
+                    Ok(Outcome::ReturnObject(self.tm_entry_object(k, v)))
+                } else {
+                    Ok(Outcome::ReturnObject(k))
+                }
             }
             "comparator" => Ok(Outcome::ReturnObject(comparator)),
             "clone" => Ok(Outcome::ReturnObject(self.tm_alloc_map(entries, comparator))),
@@ -19354,9 +19664,10 @@ impl Vm {
             Some(ObjectKind::RustIterator { items, pos, .. }) => {
                 Ok(Outcome::ReturnInt((*pos < items.len()) as i32))
             }
-            _ => Err(VmError::NoSuchMethod(
-                "hasNext called on non-Iterator receiver".into(),
-            )),
+            _ => Err(VmError::NoSuchMethod(format!(
+                "hasNext called on non-Iterator receiver {:?}",
+                self.object_class(receiver)
+            ))),
         }
     }
 
@@ -21106,6 +21417,11 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         let timeout_ms = if args.len() >= 2 { Some(args[1] as u64) } else { None };
         let timeout_ns = if args.len() >= 3 { Some(args[2] as u64) } else { None };
 
+        if std::env::var_os("A2_WAIT_TRACE").is_some() {
+            let frames: Vec<String> = self.trace_frames.iter().rev().filter(|f| !f.class.is_empty()).take(14)
+                .map(|f| format!("{}.{}", f.class, f.name)).collect();
+            eprintln!("WAIT[{}] on {:?} #{receiver}:\n    {}", self.current_thread, self.object_class(receiver), frames.join("\n    "));
+        }
         if self.threads_enabled() {
             let ms = timeout_ms.unwrap_or(0);
             let ns = timeout_ns.unwrap_or(0);
@@ -21221,7 +21537,32 @@ fn format_unsigned(u: u64, radix: i32) -> String {
             }
             self.current_thread = thread_obj;
         }
+        // Remember the UI thread's Thread object (Looper.getMainLooper()
+        // .getThread() must be it, whatever thread asks).
+        if !self.on_worker() && self.inline_thread_parents.is_empty() {
+            self.statics.entry(MAIN_THREAD_KEY()).or_insert(self.current_thread);
+        }
         Ok(Outcome::ReturnObject(self.current_thread))
+    }
+
+    /// Thread object of the UI (main) thread.
+    pub(crate) fn main_thread_object(&mut self) -> Result<u32, VmError> {
+        if let Some(h) = self.statics.get(&MAIN_THREAD_KEY()).copied().filter(|h| *h != 0) {
+            return Ok(h);
+        }
+        if !self.on_worker() && self.inline_thread_parents.is_empty() {
+            if let Outcome::ReturnObject(h) = self.native_thread_current(&[], 0)? {
+                return Ok(h);
+            }
+        }
+        // Asked from a worker before the UI thread ever named itself.
+        let h = self.alloc_object("Ljava/lang/Thread;")?;
+        self.thread_registry.register("main".to_string(), h);
+        if let Some(t) = self.thread_registry.get_mut(h) {
+            t.alive = true;
+        }
+        self.statics.insert(MAIN_THREAD_KEY(), h);
+        Ok(h)
     }
 
     pub(super) fn native_thread_sleep(&mut self, args: &[u32], _pc: usize) -> Result<Outcome, VmError> {
@@ -21856,11 +22197,43 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         sig: &str,
         pc: usize,
     ) -> Result<Outcome, VmError> {
+        if name == "current" {
+            // ThreadLocalRandom.current(): one seeded instance (per VM),
+            // not a fresh, identically seeded one per call.
+            const TLR: &str = "Ljava/util/concurrent/ThreadLocalRandom;";
+            let key = (TLR.to_string(), "a2:instance".to_string(), TLR.to_string());
+            if let Some(h) = self.statics.get(&key).copied().filter(|h| *h != 0) {
+                return Ok(Outcome::ReturnObject(h));
+            }
+            let h = self.alloc_object(TLR)?;
+            self.native_random_init(&[h], "()V", pc)?;
+            self.statics.insert(key, h);
+            return Ok(Outcome::ReturnObject(h));
+        }
         let receiver = args.first().copied().unwrap_or(0);
         if receiver == 0 {
             return Err(VmError::NullPointer { pc });
         }
         match name {
+            // Bounded variants (Java 17 RandomGenerator / ThreadLocalRandom).
+            "nextInt" if sig == "(II)I" => {
+                let (lo, hi) = (args.get(1).copied().unwrap_or(0) as i32, args.get(2).copied().unwrap_or(0) as i32);
+                if lo >= hi {
+                    return Err(VmError::IllegalArgument(String::new()));
+                }
+                let span = (hi as i64 - lo as i64) as u64;
+                let r = ((self.rnd_next(receiver, 32, pc)? as u32 as u64) << 32 | self.rnd_next(receiver, 32, pc)? as u32 as u64) % span;
+                Ok(Outcome::ReturnInt((lo as i64 + r as i64) as i32))
+            }
+            "nextLong" if sig == "(J)J" || sig == "(JJ)J" => {
+                let (lo, hi) = if sig == "(J)J" { (0i64, wide_arg(args, 1)) } else { (wide_arg(args, 1), wide_arg(args, 3)) };
+                if lo >= hi {
+                    return Err(VmError::IllegalArgument(String::new()));
+                }
+                let span = hi.wrapping_sub(lo) as u64;
+                let r = ((self.rnd_next(receiver, 32, pc)? as u32 as u64) << 32 | self.rnd_next(receiver, 32, pc)? as u32 as u64) % span;
+                Ok(Outcome::ReturnWide(lo.wrapping_add(r as i64)))
+            }
             "setSeed" => {
                 self.rnd_set_seed(receiver, wide_arg(args, 1), pc)?;
                 Ok(Outcome::ReturnVoid)
@@ -38787,16 +39160,68 @@ impl Vm {
         Ok(Outcome::ReturnObject(0))
     }
 
-    /// `java.util.ServiceLoader` native implementations.
-    ///
-    /// Phase-1 stubs: `load` returns null (no service providers registered),
-    /// `iterator` returns null (empty iteration).
+    /// `java.util.ServiceLoader`: providers listed in the APK's
+    /// `META-INF/services/<interface>` (as libcore reads them through
+    /// the class loader), instantiated with their no-arg constructor
+    /// when iterated.
     pub(super) fn native_service_loader_fn(
         &mut self,
-        _args: &[u32],
-        _pc: usize,
+        args: &[u32],
+        name: &str,
+        pc: usize,
     ) -> Result<Outcome, VmError> {
-        Ok(Outcome::ReturnObject(0))
+        const SL: &str = "Ljava/util/ServiceLoader;";
+        match name {
+            "load" | "loadInstalled" => {
+                let cls = args.first().copied().unwrap_or(0);
+                let desc = self.class_descriptor_of(cls).ok_or(VmError::NullPointer { pc })?;
+                let h = self.alloc_object(SL)?;
+                let d = self.alloc_string(&desc);
+                self.set_obj_field(h, SL, "service", "Ljava/lang/String;", d);
+                Ok(Outcome::ReturnObject(h))
+            }
+            "reload" => Ok(Outcome::ReturnVoid),
+            _ => {
+                let recv = args.first().copied().unwrap_or(0);
+                let dh = self.obj_field(recv, SL, "service", "Ljava/lang/String;");
+                let desc = self.string_value(dh).unwrap_or("").to_string();
+                let binary = desc.trim_start_matches('L').trim_end_matches(';').replace('/', ".");
+                let mut providers = Vec::new();
+                if let Some(pkg) = self.package_name.clone() {
+                    let apk = self.package_code_path(&pkg);
+                    if let Some(bytes) = self.android_file_bytes(&format!("{apk}!/META-INF/services/{binary}")) {
+                        for line in String::from_utf8_lossy(&bytes).lines() {
+                            let l = line.split('#').next().unwrap_or("").trim();
+                            if !l.is_empty() {
+                                providers.push(format!("L{};", l.replace('.', "/")));
+                            }
+                        }
+                    }
+                }
+                let list = self.alloc_object("Ljava/util/ArrayList;")?;
+                self.call_instance(list, "<init>", "()V", &[list])?;
+                for p in providers {
+                    // Missing providers are skipped (R8 may strip them).
+                    if self.ensure_initialized(&p).is_err() || !self.classes.contains_key(&p) {
+                        continue;
+                    }
+                    let obj = self.alloc_object(&p)?;
+                    self.call_instance(obj, "<init>", "()V", &[obj])?;
+                    self.call_instance(list, "add", "(Ljava/lang/Object;)Z", &[list, obj])?;
+                }
+                if name == "findFirst" {
+                    let first = match self.call_instance(list, "isEmpty", "()Z", &[list])? {
+                        Outcome::ReturnInt(0) => match self.call_instance(list, "get", "(I)Ljava/lang/Object;", &[list, 0])? {
+                            Outcome::ReturnObject(o) => o,
+                            _ => 0,
+                        },
+                        _ => 0,
+                    };
+                    return self.call_static_sig("Ljava/util/Optional;", "ofNullable", "(Ljava/lang/Object;)Ljava/util/Optional;", &[first]);
+                }
+                self.call_instance(list, "iterator", "()Ljava/util/Iterator;", &[list])
+            }
+        }
     }
 
     /// `java.util.Objects.requireNonNull(Object)` — returns the argument,

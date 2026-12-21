@@ -10,6 +10,7 @@ pub mod install;
 pub mod layout;
 pub mod png;
 pub mod res;
+mod android_attrs;
 
 use asteroid_dex::{DexError, DexFile};
 use res::{Element, ResourceTable, StringPool};
@@ -182,6 +183,35 @@ pub struct ActivityInfo {
     /// <meta-data android:name android:resource> pairs (widget
     /// provider info lives here: android.appwidget.provider).
     pub meta_data: Vec<(String, Option<u32>)>,
+    /// Every <meta-data> with its typed value (GET_META_DATA).
+    pub meta_values: Vec<(String, asteroid_vm::MetaValue)>,
+}
+
+/// `<meta-data>` children of a manifest element, typed like Android's
+/// Bundle values (android:value) or a resource id (android:resource).
+fn parse_meta(el: &Element, pool: &StringPool) -> Vec<(String, asteroid_vm::MetaValue)> {
+    use asteroid_vm::MetaValue;
+    let mut out = Vec::new();
+    for meta in el.children_named("meta-data") {
+        let Some(name) = attr_string(meta, pool, "name") else { continue };
+        let v = if let Some(r) = meta.attr("resource").and_then(|a| a.as_reference()) {
+            Some(MetaValue::Res(r))
+        } else if let Some(a) = meta.attr("value") {
+            a.as_bool()
+                .map(MetaValue::Bool)
+                .or_else(|| a.as_int().map(MetaValue::Int))
+                .or_else(|| a.as_float().map(MetaValue::Float))
+                .or_else(|| a.as_color().map(|c| MetaValue::Int(c as i32)))
+                .or_else(|| a.as_reference().map(MetaValue::Res))
+                .or_else(|| a.as_string(pool).map(MetaValue::Str))
+        } else {
+            None
+        };
+        if let Some(v) = v {
+            out.push((name, v));
+        }
+    }
+    out
 }
 
 #[derive(Debug, Clone, Default)]
@@ -198,6 +228,8 @@ pub struct Manifest {
     pub application_icon: Option<u32>,
     /// android:theme style resource id of <application>.
     pub application_theme: Option<u32>,
+    /// <meta-data> of <application>.
+    pub application_meta: Vec<(String, asteroid_vm::MetaValue)>,
     pub activities: Vec<ActivityInfo>,
     pub services: Vec<ActivityInfo>,
     pub receivers: Vec<ActivityInfo>,
@@ -281,6 +313,7 @@ fn parse_manifest(root: &Element, pool: &StringPool) -> Result<Manifest, ApkErro
                 m.application_name = attr_string(child, pool, "name");
                 m.application_icon = child.attr("icon").and_then(|a| a.as_reference());
                 m.application_theme = child.attr("theme").and_then(|a| a.as_reference());
+                m.application_meta = parse_meta(child, pool);
                 for act in child.children_named("activity") {
                     let Some(name) = attr_string(act, pool, "name") else {
                         continue;
@@ -317,6 +350,7 @@ fn parse_manifest(root: &Element, pool: &StringPool) -> Result<Manifest, ApkErro
                             .intent_categories
                             .iter()
                             .any(|c| c == "android.intent.category.LAUNCHER");
+                    info.meta_values = parse_meta(act, pool);
                     m.activities.push(info);
                 }
                 for svc in child.children_named("service") {
@@ -340,6 +374,7 @@ fn parse_manifest(root: &Element, pool: &StringPool) -> Result<Manifest, ApkErro
                             }
                         }
                     }
+                    info.meta_values = parse_meta(svc, pool);
                     m.services.push(info);
                 }
                 for recv in child.children_named("receiver") {
@@ -372,6 +407,7 @@ fn parse_manifest(root: &Element, pool: &StringPool) -> Result<Manifest, ApkErro
                             ));
                         }
                     }
+                    info.meta_values = parse_meta(recv, pool);
                     m.receivers.push(info);
                 }
             }

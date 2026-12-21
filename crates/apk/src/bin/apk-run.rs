@@ -16,6 +16,14 @@ const WIDTH: usize = 320;
 const HEIGHT: usize = 480;
 
 fn main() {
+    // A2_METHOD_PROFILE_EVERY=<s>: dump the method profile periodically
+    // (diagnosing hangs, where the end-of-run report never comes).
+    if let Some(secs) = std::env::var("A2_METHOD_PROFILE_EVERY").ok().and_then(|v| v.parse::<u64>().ok()) {
+        std::thread::spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_secs(secs.max(1)));
+            eprint!("{}", asteroid_vm::method_profile_report(25));
+        });
+    }
     // Big stack like the M11 init: deep Java call chains recurse
     // on the native stack (VM depth guard is the real protection).
     let child = std::thread::Builder::new()
@@ -319,6 +327,17 @@ fn real_main() -> i32 {
     // Installed-package registry for PackageManager: the running app
     // plus every --install APK (real manifests, real labels).
     vm.install_package_with_display_icon(self_installed);
+    {
+        // Manifest <meta-data> for PackageManager.GET_META_DATA.
+        let m = &apk.manifest;
+        let mut meta: Vec<(String, String, asteroid_vm::MetaValue)> =
+            m.application_meta.iter().map(|(n, v)| (String::new(), n.clone(), v.clone())).collect();
+        for c in m.activities.iter().chain(&m.services).chain(&m.receivers) {
+            let q = m.qualified(c);
+            meta.extend(c.meta_values.iter().map(|(n, v)| (q.clone(), n.clone(), v.clone())));
+        }
+        vm.set_component_meta(&package, meta);
+    }
     {
         let activities: Vec<PackageActivity> = apk
             .manifest

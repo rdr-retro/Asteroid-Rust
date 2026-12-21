@@ -311,6 +311,16 @@ pub struct WidgetProvider {
     pub initial_layout: u32,
 }
 
+/// Typed `<meta-data android:value|android:resource>` of a manifest.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MetaValue {
+    Bool(bool),
+    Int(i32),
+    Float(f32),
+    Str(String),
+    Res(u32),
+}
+
 #[derive(Debug, Clone)]
 pub struct InstalledPackage {
     pub package: String,
@@ -651,6 +661,11 @@ pub struct Vm {
     /// ("/data/app/<pkg>/base.apk") resolves here, and split APKs
     /// (split_*.apk) beside it become splitSourceDirs.
     package_apks: HashMap<String, std::path::PathBuf>,
+    /// package -> (component class, "" = <application>) -> meta-data.
+    pub(crate) component_meta: HashMap<String, Vec<(String, String, MetaValue)>>,
+    /// (class, name, type) of an instance-field reference -> declaring
+    /// app class (see app_field_owner).
+    field_owner_cache: std::cell::RefCell<HashMap<(String, String, String), Option<String>>>,
     /// java.util.zip.ZipFile archives, read once per host path.
     zip_archives: HashMap<std::path::PathBuf, std::sync::Arc<zipfile::ZipArchive>>,
     /// Host APK resources (layout inflation, strings) for the GUI.
@@ -945,6 +960,8 @@ impl Vm {
             package_name: None,
             installed_packages: Vec::new(),
             package_apks: HashMap::new(),
+            component_meta: HashMap::new(),
+            field_owner_cache: Default::default(),
             zip_archives: HashMap::new(),
             resource_provider: None,
             content_view: None,
@@ -2054,6 +2071,13 @@ impl Vm {
     }
     /// Persistent data directory (databases live under it).
     /// Record the host APK of `package` (see `package_apks`).
+    /// Manifest `<meta-data>` of a package's components (class name,
+    /// fully qualified; "" for `<application>`), for
+    /// PackageManager.GET_META_DATA.
+    pub fn set_component_meta(&mut self, package: &str, meta: Vec<(String, String, MetaValue)>) {
+        self.component_meta.insert(package.to_string(), meta);
+    }
+
     pub fn set_package_apk(&mut self, package: &str, apk: std::path::PathBuf) {
         let apk = apk.canonicalize().unwrap_or(apk);
         self.package_apks.insert(package.to_string(), apk);
@@ -4106,6 +4130,32 @@ impl Vm {
         // tracks superclasses only, so this table supplies the rest.
         match class {
             "Ljava/util/concurrent/ExecutorService;" => &["Ljava/util/concurrent/Executor;"],
+            "Ljava/util/concurrent/AbstractExecutorService;" | "Ljava/util/concurrent/ThreadPoolExecutor;" => {
+                &["Ljava/util/concurrent/ExecutorService;", "Ljava/util/concurrent/Executor;"]
+            }
+            "Ljava/util/concurrent/ScheduledThreadPoolExecutor;" => &[
+                "Ljava/util/concurrent/ScheduledExecutorService;",
+                "Ljava/util/concurrent/ExecutorService;",
+                "Ljava/util/concurrent/Executor;",
+            ],
+            "Lasteroid/vm/ExecutorWorker;" => &["Ljava/lang/Runnable;"],
+            "Ljava/util/concurrent/locks/ReentrantLock;" => &["Ljava/util/concurrent/locks/Lock;", "Ljava/io/Serializable;"],
+            "Ljava/util/concurrent/locks/ReentrantReadWriteLock;" => &["Ljava/util/concurrent/locks/ReadWriteLock;", "Ljava/io/Serializable;"],
+            "Ljava/util/concurrent/locks/ReentrantReadWriteLock$ReadLock;"
+            | "Ljava/util/concurrent/locks/ReentrantReadWriteLock$WriteLock;" => &["Ljava/util/concurrent/locks/Lock;"],
+            "Ljava/util/concurrent/ConcurrentHashMap;" => &["Ljava/util/concurrent/ConcurrentMap;", "Ljava/util/Map;"],
+            "Ljava/util/concurrent/LinkedBlockingQueue;" | "Ljava/util/concurrent/ArrayBlockingQueue;"
+            | "Ljava/util/concurrent/LinkedBlockingDeque;" | "Ljava/util/concurrent/PriorityBlockingQueue;" => &[
+                "Ljava/util/concurrent/BlockingQueue;",
+                "Ljava/util/Queue;",
+                "Ljava/util/Collection;",
+                "Ljava/lang/Iterable;",
+            ],
+            "Ljava/util/concurrent/FutureTask;" => &[
+                "Ljava/util/concurrent/RunnableFuture;",
+                "Ljava/util/concurrent/Future;",
+                "Ljava/lang/Runnable;",
+            ],
             "Ljava/util/concurrent/ScheduledExecutorService;" => {
                 &["Ljava/util/concurrent/ExecutorService;", "Ljava/util/concurrent/Executor;"]
             }
@@ -4353,6 +4403,47 @@ impl Vm {
         }
     }
 
+    /// Declaring class of an instance field of app (dex) code, walking
+    /// the superclass chain from the referenced class as the JVM does.
+    /// None for framework classes (the port's own field model keys
+    /// those loosely) and unknown classes.
+    fn app_field_owner(&self, field: &asteroid_dex::FieldRef) -> Option<String> {
+        let key = (field.class_type.clone(), field.name.clone(), field.field_type.clone());
+        if let Some(v) = self.field_owner_cache.borrow().get(&key) {
+            return v.clone();
+        }
+        let framework = |c: &str| {
+            ["Landroid/", "Ljava/", "Ljavax/", "Ldalvik/", "Lcom/android/", "Lorg/apache/", "Lorg/json/", "Lorg/xml/", "Lorg/w3c/", "Llibcore/", "Lsun/"]
+                .iter()
+                .any(|p| c.starts_with(p))
+        };
+        let mut owner = None;
+        let mut cur = Some(field.class_type.clone());
+        let mut depth = 0;
+        while let Some(c) = cur {
+            depth += 1;
+            if depth > 64 || framework(&c) {
+                break;
+            }
+            let Some(class) = self.classes.get(&c) else {
+                // Not loaded yet: answer without caching.
+                return None;
+            };
+            let base = field.name.strip_suffix("#hi").unwrap_or(&field.name);
+            if class
+                .instance_fields
+                .iter()
+                .any(|f| f.name == base && f.type_desc == field.field_type)
+            {
+                owner = Some(c);
+                break;
+            }
+            cur = class.superclass.clone();
+        }
+        self.field_owner_cache.borrow_mut().insert(key, owner.clone());
+        owner
+    }
+
     fn get_instance_field(
         &self,
         handle: u32,
@@ -4363,6 +4454,13 @@ impl Vm {
             .object(handle)
             .ok_or(VmError::BadHandle { handle, pc })?;
         let exact = (field.class_type.clone(), field.name.clone(), field.field_type.clone());
+        if let Some(owner) = self.app_field_owner(field) {
+            // JVM field resolution: the declaring class found walking up
+            // from the referenced class. Obfuscated apps reuse one name
+            // and type in several classes of a hierarchy.
+            let key = (owner, field.name.clone(), field.field_type.clone());
+            return Ok(obj.fields.get(&key).or_else(|| obj.fields.get(&exact)).copied().unwrap_or(0));
+        }
         if let Some(v) = obj.fields.get(&exact) {
             return Ok(*v);
         }
@@ -4381,11 +4479,19 @@ impl Vm {
         value: u32,
         pc: usize,
     ) -> Result<(), VmError> {
+        let exact = (field.class_type.clone(), field.name.clone(), field.field_type.clone());
+        if let Some(owner) = self.app_field_owner(field) {
+            let obj = self
+                .heap
+                .get_mut((handle.wrapping_sub(1)) as usize)
+                .ok_or(VmError::BadHandle { handle, pc })?;
+            obj.fields.insert((owner, field.name.clone(), field.field_type.clone()), value);
+            return Ok(());
+        }
         let obj = self
             .heap
             .get_mut((handle.wrapping_sub(1)) as usize)
             .ok_or(VmError::BadHandle { handle, pc })?;
-        let exact = (field.class_type.clone(), field.name.clone(), field.field_type.clone());
         if let Some(slot) = obj.fields.get_mut(&exact) {
             *slot = value;
             return Ok(());
@@ -5682,7 +5788,7 @@ impl Vm {
                 self.native_object_stream_class_fn(args, pc)
             }
             MethodKind::Native(NativeFn::ServiceLoaderFn) => {
-                self.native_service_loader_fn(args, pc)
+                self.native_service_loader_fn(args, &method.name.clone(), pc)
             }
             MethodKind::Native(NativeFn::ObjectsRequireNonNullFn) => {
                 self.native_objects_require_non_null_fn(args, pc)
@@ -5771,6 +5877,7 @@ impl Vm {
             }
             MethodKind::Native(NativeFn::HashMapKeySet) => self.native_hashmap_key_set(args, pc),
             MethodKind::Native(NativeFn::HashMapValues) => self.native_hashmap_values(args, pc),
+            MethodKind::Native(NativeFn::MapViewFn) => self.native_map_view_fn(args, &method.name.clone(), sig, pc),
             MethodKind::Native(NativeFn::HashMapPutAll) => self.native_hashmap_put_all(args, pc),
             MethodKind::Native(NativeFn::ObjectFinalize) => Ok(Outcome::ReturnVoid),
             MethodKind::Native(NativeFn::LocaleInit) => self.native_locale_init(args, pc),

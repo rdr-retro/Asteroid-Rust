@@ -1178,6 +1178,17 @@ pub trait ResourceProvider: Send {
     fn window_background_color(&self) -> Option<u32> {
         None
     }
+    /// Value a style (or, with style_id 0, the app theme) assigns to
+    /// attr_id, walking style parents: (data_type, data, string).
+    /// ?attr references inside the style are resolved via the theme.
+    fn style_value(&self, _style_id: u32, _attr_id: u32) -> Option<(u8, u32, Option<String>)> {
+        None
+    }
+    /// Root element name of an XML resource file (e.g. "vector",
+    /// "selector"); None for non-XML resources.
+    fn xml_root_name(&self, _res_id: u32) -> Option<String> {
+        None
+    }
     /// XmlPullParser events for a binary XML resource (layout/xml/anim).
     fn xml_events(&self, _res_id: u32) -> Vec<XmlEvent> {
         Vec::new()

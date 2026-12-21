@@ -1194,6 +1194,7 @@ pub enum NativeFn {
     StreamMark,
     HashMapKeySet,
     HashMapValues,
+    MapViewFn,
     HashMapPutAll,
     ObjectFinalize,
     LocaleInit,

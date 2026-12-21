@@ -306,9 +306,20 @@ impl ApkResources {
         out
     }
     fn resolve_value(&self, res_id: u32) -> Option<TypedValue> {
-        self.arsc_bytes
-            .as_deref()
-            .and_then(|bytes| res::resolve_value_for_dpi(bytes, res_id, self.preferred_dpi))
+        let bytes = self.arsc_bytes.as_deref()?;
+        let mut v = res::resolve_value_for_dpi(bytes, res_id, self.preferred_dpi)?;
+        // Follow @references (TYPE_REFERENCE) as AssetManager does; apps
+        // alias values across types (e.g. a "dimen" pointing at a string).
+        for _ in 0..8 {
+            if v.data_type != 0x01 || v.data == 0 || v.data >> 24 != res_id >> 24 {
+                break;
+            }
+            match res::resolve_value_for_dpi(bytes, v.data, self.preferred_dpi) {
+                Some(next) => v = next,
+                None => break,
+            }
+        }
+        Some(v)
     }
 
     fn resolve_string(&self, res_id: u32) -> Option<String> {
@@ -534,6 +545,43 @@ impl ResourceProvider for ApkResources {
         }
     }
 
+    fn style_value(&self, style_id: u32, attr_id: u32) -> Option<(u8, u32, Option<String>)> {
+        fn lookup(res: &ApkResources, style_id: u32, attr_id: u32, depth: usize) -> Option<res::TypedValue> {
+            if depth > 32 || style_id == 0 || style_id >> 24 == 0x01 {
+                return None;
+            }
+            let (parent, items) = res.bag(style_id)?;
+            if let Some((_, v)) = items.iter().find(|(k, _)| *k == attr_id) {
+                return Some(v.clone());
+            }
+            lookup(res, parent, attr_id, depth + 1)
+        }
+        let mut v = if style_id == 0 {
+            self.theme_attribute(attr_id)?
+        } else {
+            lookup(self, style_id, attr_id, 0)?
+        };
+        // ?attr/x inside a style: the theme's value for x.
+        let mut hops = 0;
+        while v.data_type == 0x02 && hops < 8 {
+            v = self.theme_attribute(v.data)?;
+            hops += 1;
+        }
+        if v.data_type == 0x00 {
+            return None;
+        }
+        Some((v.data_type, v.data, v.string))
+    }
+
+    fn xml_root_name(&self, res_id: u32) -> Option<String> {
+        let path = self.resolve_value(res_id)?.string?;
+        if !path.ends_with(".xml") {
+            return None;
+        }
+        let bytes = self.entry_bytes(&path)?;
+        res::parse_axml(&bytes).ok().map(|(root, _)| root.name)
+    }
+
     fn xml_events(&self, res_id: u32) -> Vec<XmlEvent> {
         let Some(value) = self.resolve_value(res_id) else {
             return Vec::new();
@@ -652,7 +700,7 @@ impl ApkResources {
     /// Framework (android:) parents contribute no attributes here:
     /// the port's Android 2 widget defaults already cover them.
     fn style_attributes(&self, style_id: u32, depth: usize) -> Vec<Attribute> {
-        if depth > 8 || style_id >> 24 == 0x01 {
+        if depth > 32 || style_id >> 24 == 0x01 {
             return Vec::new();
         }
         let Some((parent, items)) = self.bag(style_id) else {
@@ -688,7 +736,7 @@ impl ApkResources {
             attr_id: u32,
             depth: usize,
         ) -> Option<res::TypedValue> {
-            if depth > 8 || style_id >> 24 == 0x01 {
+            if depth > 32 || style_id >> 24 == 0x01 {
                 return None;
             }
             let (parent, items) = res.bag(style_id)?;

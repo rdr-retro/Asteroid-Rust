@@ -754,6 +754,26 @@ fn sc_to_host(b: c_int) -> Option<c_int> {
 /// bionic `pc_to_host` constant → glibc (generated from the NDK and glibc headers).
 fn pc_to_host(b: c_int) -> Option<c_int> {
     Some(match b {
+        0 => 13, // _PC_FILESIZEBITS
+        1 => 0, // _PC_LINK_MAX
+        2 => 1, // _PC_MAX_CANON
+        3 => 2, // _PC_MAX_INPUT
+        4 => 3, // _PC_NAME_MAX
+        5 => 4, // _PC_PATH_MAX
+        6 => 5, // _PC_PIPE_BUF
+        7 => 20, // _PC_2_SYMLINKS
+        8 => 18, // _PC_ALLOC_SIZE_MIN
+        9 => 14, // _PC_REC_INCR_XFER_SIZE
+        10 => 15, // _PC_REC_MAX_XFER_SIZE
+        11 => 16, // _PC_REC_MIN_XFER_SIZE
+        12 => 17, // _PC_REC_XFER_ALIGN
+        13 => 19, // _PC_SYMLINK_MAX
+        14 => 6, // _PC_CHOWN_RESTRICTED
+        15 => 7, // _PC_NO_TRUNC
+        16 => 8, // _PC_VDISABLE
+        17 => 10, // _PC_ASYNC_IO
+        18 => 11, // _PC_PRIO_IO
+        19 => 9, // _PC_SYNC_IO
         _ => return None,
     })
 }

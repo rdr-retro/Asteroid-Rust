@@ -2429,6 +2429,10 @@ impl Vm {
             static_fields: Vec::new(),
             instance_fields: Vec::new(),
             methods: vec![
+                native_method("remove", "(Ljava/lang/Object;)Z", NativeFn::MapViewFn),
+                native_method("removeAll", "(Ljava/util/Collection;)Z", NativeFn::MapViewFn),
+                native_method("retainAll", "(Ljava/util/Collection;)Z", NativeFn::MapViewFn),
+                native_method("removeIf", "(Ljava/util/function/Predicate;)Z", NativeFn::MapViewFn),
                 native_method("size", "()I", NativeFn::CollectionSize),
                 native_method("isEmpty", "()Z", NativeFn::CollectionIsEmpty),
                 native_method("clear", "()V", NativeFn::CollectionClear),
@@ -2444,6 +2448,10 @@ impl Vm {
             static_fields: Vec::new(),
             instance_fields: Vec::new(),
             methods: vec![
+                native_method("remove", "(Ljava/lang/Object;)Z", NativeFn::MapViewFn),
+                native_method("removeAll", "(Ljava/util/Collection;)Z", NativeFn::MapViewFn),
+                native_method("retainAll", "(Ljava/util/Collection;)Z", NativeFn::MapViewFn),
+                native_method("removeIf", "(Ljava/util/function/Predicate;)Z", NativeFn::MapViewFn),
                 native_method("size", "()I", NativeFn::CollectionSize),
                 native_method("isEmpty", "()Z", NativeFn::CollectionIsEmpty),
                 native_method("clear", "()V", NativeFn::CollectionClear),
@@ -2508,6 +2516,18 @@ impl Vm {
                 native_method("firstKey", "()Ljava/lang/Object;", NativeFn::TreeMapFn),
                 native_method("lastKey", "()Ljava/lang/Object;", NativeFn::TreeMapFn),
                 native_method("comparator", "()Ljava/util/Comparator;", NativeFn::TreeMapFn),
+                native_method("ceilingEntry", "(Ljava/lang/Object;)Ljava/util/Map$Entry;", NativeFn::TreeMapFn),
+                native_method("floorEntry", "(Ljava/lang/Object;)Ljava/util/Map$Entry;", NativeFn::TreeMapFn),
+                native_method("higherEntry", "(Ljava/lang/Object;)Ljava/util/Map$Entry;", NativeFn::TreeMapFn),
+                native_method("lowerEntry", "(Ljava/lang/Object;)Ljava/util/Map$Entry;", NativeFn::TreeMapFn),
+                native_method("ceilingKey", "(Ljava/lang/Object;)Ljava/lang/Object;", NativeFn::TreeMapFn),
+                native_method("floorKey", "(Ljava/lang/Object;)Ljava/lang/Object;", NativeFn::TreeMapFn),
+                native_method("higherKey", "(Ljava/lang/Object;)Ljava/lang/Object;", NativeFn::TreeMapFn),
+                native_method("lowerKey", "(Ljava/lang/Object;)Ljava/lang/Object;", NativeFn::TreeMapFn),
+                native_method("firstEntry", "()Ljava/util/Map$Entry;", NativeFn::TreeMapFn),
+                native_method("lastEntry", "()Ljava/util/Map$Entry;", NativeFn::TreeMapFn),
+                native_method("pollFirstEntry", "()Ljava/util/Map$Entry;", NativeFn::TreeMapFn),
+                native_method("pollLastEntry", "()Ljava/util/Map$Entry;", NativeFn::TreeMapFn),
                 native_method("clone", "()Ljava/lang/Object;", NativeFn::TreeMapFn),
                 native_method("entrySet", "()Ljava/util/Set;", NativeFn::TreeMapFn),
                 native_method("keySet", "()Ljava/util/Set;", NativeFn::TreeMapFn),
@@ -3157,6 +3177,18 @@ impl Vm {
                 native_method("nextDouble", "()D", NativeFn::RandomFn),
                 native_method("nextGaussian", "()D", NativeFn::RandomFn),
                 native_method("nextBytes", "([B)V", NativeFn::RandomFn),
+            ],
+        });
+        self.classes.insert("Ljava/util/concurrent/ThreadLocalRandom;".into(), ClassInfo {
+            descriptor: "Ljava/util/concurrent/ThreadLocalRandom;".into(),
+            superclass: Some("Ljava/util/Random;".into()),
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            methods: vec![
+                native_method("current", "()Ljava/util/concurrent/ThreadLocalRandom;", NativeFn::RandomFn),
+                native_method("nextInt", "(II)I", NativeFn::RandomFn),
+                native_method("nextLong", "(J)J", NativeFn::RandomFn),
+                native_method("nextLong", "(JJ)J", NativeFn::RandomFn),
             ],
         });
         self.classes.insert("Ljava/security/Permission;".into(), ClassInfo {
@@ -4026,6 +4058,10 @@ impl Vm {
             instance_fields: Vec::new(),
             methods: vec![
                 native_method("load", "(Ljava/lang/Class;)Ljava/util/ServiceLoader;", NativeFn::ServiceLoaderFn),
+                native_method("load", "(Ljava/lang/Class;Ljava/lang/ClassLoader;)Ljava/util/ServiceLoader;", NativeFn::ServiceLoaderFn),
+                native_method("loadInstalled", "(Ljava/lang/Class;)Ljava/util/ServiceLoader;", NativeFn::ServiceLoaderFn),
+                native_method("reload", "()V", NativeFn::ServiceLoaderFn),
+                native_method("findFirst", "()Ljava/util/Optional;", NativeFn::ServiceLoaderFn),
                 native_method("iterator", "()Ljava/util/Iterator;", NativeFn::ServiceLoaderFn),
                 native_method("toString", "()Ljava/lang/String;", NativeFn::ObjectToString),
             ],
@@ -4111,12 +4147,20 @@ impl Vm {
                 ],
             });
         }
+        self.classes.insert(crate::natives::EXEC_WORKER.into(), ClassInfo {
+            descriptor: crate::natives::EXEC_WORKER.into(),
+            superclass: Some("Ljava/lang/Object;".into()),
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            methods: vec![native_method("run", "()V", NativeFn::ExecutorFn)],
+        });
         for desc in [
             "Ljava/util/concurrent/ThreadPoolExecutor;",
             "Ljava/util/concurrent/FutureTask;",
             "Ljava/util/concurrent/Executors;",
             "Ljava/util/concurrent/Executors$DefaultThreadFactory;",
             "Ljava/util/concurrent/ScheduledThreadPoolExecutor;",
+            "Ljava/util/concurrent/AbstractExecutorService;",
         ] {
             self.classes.insert(desc.into(), ClassInfo {
                 descriptor: desc.into(),
@@ -4126,6 +4170,7 @@ impl Vm {
                     native_method("<init>", "()V", NativeFn::ExecutorFn),
                     native_method("<init>", "(Ljava/lang/Runnable;)V", NativeFn::ExecutorFn),
                     native_method("<init>", "(Ljava/util/concurrent/Callable;)V", NativeFn::ExecutorFn),
+                    native_method("<init>", "(Ljava/lang/Runnable;Ljava/lang/Object;)V", NativeFn::ExecutorFn),
                     native_method("<init>", "(IIJLjava/util/concurrent/TimeUnit;Ljava/util/concurrent/BlockingQueue;)V", NativeFn::ExecutorFn),
                     native_method("<init>", "(IIJLjava/util/concurrent/TimeUnit;Ljava/util/concurrent/BlockingQueue;Ljava/util/concurrent/ThreadFactory;)V", NativeFn::ExecutorFn),
                     native_method("<init>", "(IIJLjava/util/concurrent/TimeUnit;Ljava/util/concurrent/BlockingQueue;Ljava/util/concurrent/RejectedExecutionHandler;)V", NativeFn::ExecutorFn),
@@ -4133,6 +4178,8 @@ impl Vm {
                     native_method("<init>", "(I)V", NativeFn::ExecutorFn),
                     native_method("<init>", "(ILjava/util/concurrent/ThreadFactory;)V", NativeFn::ExecutorFn),
                     native_method("execute", "(Ljava/lang/Runnable;)V", NativeFn::ExecutorFn),
+                    native_method("setCorePoolSize", "(I)V", NativeFn::ExecutorFn),
+                    native_method("setMaximumPoolSize", "(I)V", NativeFn::ExecutorFn),
                     native_method("submit", "(Ljava/lang/Runnable;)Ljava/util/concurrent/Future;", NativeFn::ExecutorFn),
                     native_method("submit", "(Ljava/lang/Runnable;Ljava/lang/Object;)Ljava/util/concurrent/Future;", NativeFn::ExecutorFn),
                     native_method("submit", "(Ljava/util/concurrent/Callable;)Ljava/util/concurrent/Future;", NativeFn::ExecutorFn),
@@ -4584,7 +4631,8 @@ impl Vm {
                 MethodInfo { name: "isEmpty".into(), access_flags: 0x0001, signature: "()Z".into(), kind: MethodKind::Abstract },
                 MethodInfo { name: "contains".into(), access_flags: 0x0001, signature: "(Ljava/lang/Object;)Z".into(), kind: MethodKind::Abstract },
                 MethodInfo { name: "iterator".into(), access_flags: 0x0001, signature: "()Ljava/util/Iterator;".into(), kind: MethodKind::Abstract },
-                MethodInfo { name: "toArray".into(), access_flags: 0x0001, signature: "()[Ljava/lang/Object;".into(), kind: MethodKind::Abstract },
+                native_method("toArray", "()[Ljava/lang/Object;", NativeFn::CollectionToArray),
+                native_method("toArray", "([Ljava/lang/Object;)[Ljava/lang/Object;", NativeFn::CollectionToArray),
                 MethodInfo { name: "add".into(), access_flags: 0x0001, signature: "(Ljava/lang/Object;)Z".into(), kind: MethodKind::Abstract },
                 MethodInfo { name: "remove".into(), access_flags: 0x0001, signature: "(Ljava/lang/Object;)Z".into(), kind: MethodKind::Abstract },
                 MethodInfo { name: "containsAll".into(), access_flags: 0x0001, signature: "(Ljava/util/Collection;)Z".into(), kind: MethodKind::Abstract },
