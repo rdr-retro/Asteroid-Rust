@@ -4173,6 +4173,46 @@ impl Vm {
                 ("Landroid/graphics/Paint;".into(), name.into(), "I".into()), value,
             );
         }
+        // Typeface constants: Compose's default font family resolves
+        // through Typeface.DEFAULT; without these statics sget-object
+        // returned null and Peek died in Application.onCreate.
+        if let Some(tf) = self.classes.get_mut("Landroid/graphics/Typeface;") {
+            tf.static_fields.extend([
+                field("NORMAL", "I"), field("BOLD", "I"),
+                field("ITALIC", "I"), field("BOLD_ITALIC", "I"),
+                field("DEFAULT", "Landroid/graphics/Typeface;"),
+                field("DEFAULT_BOLD", "Landroid/graphics/Typeface;"),
+                field("SANS_SERIF", "Landroid/graphics/Typeface;"),
+                field("SERIF", "Landroid/graphics/Typeface;"),
+                field("MONOSPACE", "Landroid/graphics/Typeface;"),
+            ]);
+            tf.methods.extend([
+                nm("getSystemFontFamilyName", "()Ljava/lang/String;"),
+                nm("getWeight", "()I"),
+            ]);
+        }
+        for (name, value) in [("NORMAL", 0u32), ("BOLD", 1), ("ITALIC", 2), ("BOLD_ITALIC", 3)] {
+            self.statics.insert(
+                ("Landroid/graphics/Typeface;".into(), name.into(), "I".into()), value,
+            );
+        }
+        for (name, style, family) in [
+            ("DEFAULT", 0u32, "sans-serif"),
+            ("DEFAULT_BOLD", 1, "sans-serif"),
+            ("SANS_SERIF", 0, "sans-serif"),
+            ("SERIF", 0, "serif"),
+            ("MONOSPACE", 0, "monospace"),
+        ] {
+            if let Ok(h) = self.alloc_object("Landroid/graphics/Typeface;") {
+                self.set_obj_field(h, "Landroid/graphics/Typeface;", "tfStyle", "I", style);
+                let fh = self.alloc_string(family);
+                self.set_obj_field(h, "Landroid/graphics/Typeface;", "tfFamily", "Ljava/lang/String;", fh);
+                self.statics.insert(
+                    ("Landroid/graphics/Typeface;".into(), name.into(),
+                     "Landroid/graphics/Typeface;".into()), h,
+                );
+            }
+        }
         if let Some(canvas) = self.classes.get_mut("Landroid/graphics/Canvas;") {
             canvas.methods.extend([
                 nm("drawARGB", "(IIII)V"), nm("drawRGB", "(III)V"),
@@ -8027,14 +8067,18 @@ impl Vm {
         for (handle, class, bounds, path) in views {
             // Custom views may override onDraw or draw itself
             // (ESRootView.draw triggers its first file window).
-            let draw_method = self.classes.get(&class).and_then(|info| {
-                let has = |name: &str| info.methods.iter().any(|m| {
-                    m.name == name
-                        && m.signature == "(Landroid/graphics/Canvas;)V"
-                        && matches!(m.kind, crate::object::MethodKind::Code { .. })
-                });
-                if has("draw") { Some("draw") } else if has("onDraw") { Some("onDraw") } else { None }
-            });
+            let draw_method = {
+                let has_code = |vm: &Self, name: &str| {
+                    vm.find_method_declaring(&class, name, "(Landroid/graphics/Canvas;)V")
+                        .map(|(decl, m)| !decl.starts_with("Landroid/")
+                            && matches!(m.kind, crate::object::MethodKind::Code { .. }))
+                        .unwrap_or(false)
+                };
+                if has_code(self, "dispatchDraw") { Some("dispatchDraw") }
+                else if has_code(self, "draw") { Some("draw") }
+                else if has_code(self, "onDraw") { Some("onDraw") }
+                else { None }
+            };
             let Some(draw_method) = draw_method else { continue };
             if std::env::var_os("A2_TRACE").is_some() {
                 eprintln!("[draw] {draw_method} {class} handle={handle} bounds={bounds:?}");
@@ -11994,6 +12038,9 @@ impl Vm {
 
     pub fn poll_system_services(&mut self) -> bool {
         let mut executed = false;
+        let poll_t = std::time::Instant::now();
+        if self.pump_frame_callbacks() { executed = true; }
+        self.profile("poll frame_callbacks", poll_t);
         if !self.pending_view_animators.is_empty() && !self.on_worker() {
             executed = true;
             for anim in std::mem::take(&mut self.pending_view_animators) {
@@ -12009,7 +12056,9 @@ impl Vm {
             // Background work does not by itself change the screen:
             // its UI effects arrive via post/onPostExecute/
             // postInvalidate, which mark the frame dirty themselves.
+            let workers_t = std::time::Instant::now();
             self.run_workers(std::time::Duration::from_millis(8));
+            self.profile("poll workers", workers_t);
             for (task, values) in std::mem::take(&mut self.async_progress) {
                 executed = true;
                 let _ = self.call_instance(task, "onProgressUpdate", "([Ljava/lang/Object;)V", &[task, values]);
@@ -18270,6 +18319,13 @@ impl Vm {
             "isItalic" => ok(Outcome::ReturnInt(
                 ((self.obj_field(recv, "Landroid/graphics/Typeface;", "tfStyle", "I") >> 1) & 1) as i32,
             )),
+            "getWeight" => ok(Outcome::ReturnInt(
+                if self.obj_field(recv, "Landroid/graphics/Typeface;", "tfStyle", "I") & 1 != 0 { 700 } else { 400 },
+            )),
+            "getSystemFontFamilyName" => {
+                let h = self.obj_field(recv, "Landroid/graphics/Typeface;", "tfFamily", "Ljava/lang/String;");
+                ok(Outcome::ReturnObject(if h != 0 { h } else { self.alloc_string("sans-serif") }))
+            }
             "<init>" => ok(Outcome::ReturnVoid),
             _ => None,
         }
@@ -18289,6 +18345,14 @@ impl Vm {
         }
         if let Some(r) = self.java_math_dispatch(declaring, name, sig, args) {
             return r;
+        }
+        if let Some(r) = self.modern_dispatch(declaring, recv, args, sig, name) {
+            return r;
+        }
+        if self.api_profile == crate::profile::ApiProfile::Android17 {
+            if let Some(r) = self.modern_platform_dispatch(declaring, recv, args, sig, name) {
+                return r;
+            }
         }
         // View properties (API 11+): translation/scale/rotation/
         // pivot kept in fields; animate() gives a ViewPropertyAnimator
@@ -19525,6 +19589,21 @@ impl Vm {
                 if sig == "(Landroid/os/Looper;)V" {
                     self.set_obj_field(recv, "Landroid/os/Handler;", "mLooper", "Landroid/os/Looper;", args.get(1).copied().unwrap_or(0));
                 }
+                if sig.starts_with("(Landroid/content/Context;") {
+                    // View(Context[,attrs...]) / ContextWrapper(Context):
+                    // programmatic views (ComposeView) need getContext().
+                    let ctx = args.get(1).copied().unwrap_or(0);
+                    if ctx != 0 {
+                        let own = self.object_class(recv).unwrap_or("").to_string();
+                        if self.class_is(&own, "Landroid/view/View;") {
+                            self.set_obj_field(recv, "Landroid/view/View;", "mContext", "Landroid/content/Context;", ctx);
+                        }
+                        if self.class_is(&own, "Landroid/content/ContextWrapper;")
+                            || own == "Landroid/content/ContextWrapper;" {
+                            self.set_obj_field(recv, "Landroid/content/ContextWrapper;", "mBase", "Landroid/content/Context;", ctx);
+                        }
+                    }
+                }
                 if sig == "(Z)V"
                     && self.class_is(self.object_class(recv).unwrap_or(""), "Landroid/os/ConditionVariable;")
                 {
@@ -19655,6 +19734,7 @@ impl Vm {
                 if let Some(root) = self.content_view.clone() {
                     self.finish_inflate(&root);
                 }
+                self.modern_after_set_content_view(recv)?;
                 self.log_framework(format!(
                     "setContentView(layoutId=0x{layout:08x}) inflado: {nodes} views"
                 ));
@@ -19720,6 +19800,7 @@ impl Vm {
                     node.layout_height = crate::gui::MATCH_PARENT;
                     self.apply_window_background(&mut node);
                     self.content_view = Some(node);
+                    self.modern_after_set_content_view(recv)?;
                     self.log_framework(format!("setContentView(View {class}) programática"));
                 }
                 Ok(Outcome::ReturnVoid)
@@ -20005,7 +20086,12 @@ impl Vm {
             ("requestFeature", _) | ("hasFeature", _) => Ok(Outcome::ReturnInt(1)),
             ("getUiOptions", _) | ("getWindowAnimations", _) => Ok(Outcome::ReturnInt(0)),
             ("isFloating", _) => Ok(Outcome::ReturnInt(0)),
-            ("peekDecorView", _) | ("getCurrentFocus", _) => {
+            ("peekDecorView", _) => {
+                let h = if self.decor_view != 0 { self.decor_view }
+                    else { self.content_view.as_ref().map(|r| r.handle).unwrap_or(0) };
+                Ok(Outcome::ReturnObject(h))
+            }
+            ("getCurrentFocus", _) => {
                 let h = self.content_view.as_ref().map(|r| r.handle).unwrap_or(0);
                 Ok(Outcome::ReturnObject(h))
             }
@@ -20014,11 +20100,14 @@ impl Vm {
                 Ok(Outcome::ReturnObject(h))
             }
             ("getDecorView", _) => {
-                let h = self
-                    .content_view
-                    .as_ref()
-                    .map(|root| root.handle)
-                    .unwrap_or(0);
+                if self.api_profile == crate::profile::ApiProfile::Android17 {
+                    // Window receiver: context is the activity in mContext
+                    // if present; decor must be stable and non-null.
+                    let ctx = self.obj_field(recv, "Landroid/view/Window;", "mContext", "Landroid/content/Context;");
+                    let h = self.ensure_decor_view(ctx)?;
+                    return Ok(Outcome::ReturnObject(h));
+                }
+                let h = self.content_view.as_ref().map(|root| root.handle).unwrap_or(0);
                 Ok(Outcome::ReturnObject(h))
             }
             // ---- Handler / Message / Looper ----
@@ -29073,7 +29162,8 @@ impl Vm {
                 Ok(Outcome::ReturnInt(v as i32))
             }
             ("getBoolean", _) | ("getBooleanExtra", _)
-            | ("getInt", _) | ("getIntExtra", _) if !sig.contains("Landroid/content/ContentResolver;") => {
+            | ("getInt", _) | ("getIntExtra", _) if !sig.contains("Landroid/content/ContentResolver;")
+                && (sig.ends_with(")I") || sig.ends_with(")Z")) => {
                 let Some(key) = args.get(1).and_then(|h| self.bundle_key(*h)) else {
                     return Err(VmError::NullPointer { pc });
                 };
@@ -29095,7 +29185,8 @@ impl Vm {
                     args.get(2).copied().unwrap_or(0) as i32
                 }))
             }
-            ("getFloat", _) | ("getFloatExtra", _) if !sig.contains("Landroid/content/ContentResolver;") => {
+            ("getFloat", _) | ("getFloatExtra", _) if !sig.contains("Landroid/content/ContentResolver;")
+                && sig.ends_with(")F") => {
                 let Some(key) = args.get(1).and_then(|h| self.bundle_key(*h)) else {
                     return Err(VmError::NullPointer { pc });
                 };
@@ -29104,7 +29195,8 @@ impl Vm {
                 let v = self.obj_field(recv, &class, &format!("extra:{key}"), "Ljava/lang/Object;");
                 Ok(Outcome::ReturnInt(if has { v as i32 } else { args.get(2).copied().unwrap_or(0) as i32 }))
             }
-            ("getLong", _) | ("getLongExtra", _) if !sig.contains("Landroid/content/ContentResolver;") => {
+            ("getLong", _) | ("getLongExtra", _) if !sig.contains("Landroid/content/ContentResolver;")
+                && sig.ends_with(")J") => {
                 let Some(key) = args.get(1).and_then(|h| self.bundle_key(*h)) else {
                     return Err(VmError::NullPointer { pc });
                 };
@@ -29486,11 +29578,39 @@ impl Vm {
             ("inKeyguardRestrictedInputMode", _) | ("isKeyguardLocked", _)
             | ("isKeyguardSecure", _) => Ok(Outcome::ReturnInt(0)),
             ("getSystemService", _) => {
-                let svc = args
-                    .get(1)
-                    .and_then(|h| self.string_value(*h))
-                    .unwrap_or("?")
-                    .to_string();
+                // getSystemService(Class<T>) (API 23+): map the class
+                // to its service name; the string form is unchanged.
+                let svc = if sig.contains("Ljava/lang/Class;") {
+                    let desc = args.get(1).and_then(|h| self.class_descriptor_of(*h)).unwrap_or_default();
+                    match desc.as_str() {
+                        "Landroid/app/NotificationManager;" => "notification".to_string(),
+                        "Landroid/app/ActivityManager;" => "activity".to_string(),
+                        "Landroid/app/AlarmManager;" => "alarm".to_string(),
+                        "Landroid/app/KeyguardManager;" => "keyguard".to_string(),
+                        "Landroid/app/UiModeManager;" => "uimode".to_string(),
+                        "Landroid/app/SearchManager;" => "search".to_string(),
+                        "Landroid/app/WallpaperManager;" => "wallpaper".to_string(),
+                        "Landroid/app/DownloadManager;" => "download".to_string(),
+                        "Landroid/view/LayoutInflater;" => "layout_inflater".to_string(),
+                        "Landroid/view/WindowManager;" => "window".to_string(),
+                        "Landroid/view/inputmethod/InputMethodManager;" => "input_method".to_string(),
+                        "Landroid/view/accessibility/AccessibilityManager;" => "accessibility".to_string(),
+                        "Landroid/net/ConnectivityManager;" => "connectivity".to_string(),
+                        "Landroid/net/wifi/WifiManager;" => "wifi".to_string(),
+                        "Landroid/os/PowerManager;" => "power".to_string(),
+                        "Landroid/os/Vibrator;" => "vibrator".to_string(),
+                        "Landroid/os/storage/StorageManager;" => "storage".to_string(),
+                        "Landroid/location/LocationManager;" => "location".to_string(),
+                        "Landroid/telephony/TelephonyManager;" => "phone".to_string(),
+                        "Landroid/media/AudioManager;" => "audio".to_string(),
+                        "Landroid/content/ClipboardManager;" => "clipboard".to_string(),
+                        "Landroid/hardware/SensorManager;" => "sensor".to_string(),
+                        "Landroid/accounts/AccountManager;" => "account".to_string(),
+                        _ => desc,
+                    }
+                } else {
+                    args.get(1).and_then(|h| self.string_value(*h)).unwrap_or("?").to_string()
+                };
                 let class = match svc.as_str() {
                     "layout_inflater" => Some("Landroid/view/LayoutInflater;"),
                     "window" => Some("Landroid/view/WindowManager;"),
@@ -29503,7 +29623,7 @@ impl Vm {
                     "location" => Some("Landroid/location/LocationManager;"),
                     "phone" => Some("Landroid/telephony/TelephonyManager;"),
                     "audio" => Some("Landroid/media/AudioManager;"),
-                    "clipboard" => Some("Landroid/text/ClipboardManager;"),
+                    "clipboard" => Some("Landroid/content/ClipboardManager;"),
                     "sensor" => Some("Landroid/hardware/SensorManager;"),
                     "wifi" => Some("Landroid/net/wifi/WifiManager;"),
                     "search" => Some("Landroid/app/SearchManager;"),
@@ -30408,6 +30528,11 @@ impl Vm {
                 Ok(Outcome::ReturnObject(h))
             }
             _ => {
+                if self.api_profile == crate::profile::ApiProfile::Android17 {
+                    if let Some(r) = self.modern_auto_dispatch(declaring, recv, args, sig, name) {
+                        return r;
+                    }
+                }
                 self.log_framework(format!("framework sin implementar: {name}{sig}"));
                 Err(VmError::NoSuchMethod(format!(
                     "android framework: {name}{sig} no implementado"
@@ -31502,6 +31627,9 @@ impl Vm {
     /// frameworks/base Build.java): VERSION_CODES.CINNAMON_BUN=37
     /// y VERSION_CODES_FULL. No finge API 20-36 entera.
     pub(super) fn register_android17_framework(&mut self) {
+        self.register_modern_text_graphics();
+        self.register_modern_platform();
+        self.register_modern_auto_refs();
         if self.classes.contains_key("Landroid/os/Build$VERSION_CODES;") { return; }
         let mut codes = cls("Landroid/os/Build$VERSION_CODES;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V")]);
         codes.static_fields = vec![field("BASE", "I"), field("CUPCAKE", "I"), field("DONUT", "I"), field("ECLAIR", "I"), field("FROYO", "I"), field("GINGERBREAD", "I"), field("HONEYCOMB", "I"), field("ICE_CREAM_SANDWICH", "I"), field("JELLY_BEAN", "I"), field("KITKAT", "I"), field("LOLLIPOP", "I"), field("M", "I"), field("N", "I"), field("O", "I"), field("P", "I"), field("Q", "I"), field("R", "I"), field("S", "I"), field("TIRAMISU", "I"), field("UPSIDE_DOWN_CAKE", "I"), field("VANILLA_ICE_CREAM", "I"), field("BAKLAVA", "I"), field("CINNAMON_BUN", "I"), field("CUR_DEVELOPMENT", "I")];

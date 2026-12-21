@@ -13,3 +13,9 @@
 - Cadena completa portada: Unsafe, AtomicReference/*Array/*FieldUpdater, Arrays.fill range, Looper.getThread, Character int, String.subSequence, multidex classes2 (4.284 clases extra), TimeUnit constantes+conversiones, Handler.createAsync, LocaleList, Locale.forLanguageTag, Float/Double.compare/min/max/sum, Paint.setHinting y setters modernos.
 - Estado final hito: Peek entra en `PeekApplication.onCreate` con perfil Android 17 automático y avanza hasta inicializar Compose (`qf.<init>`), donde muere con NullPointerException sin mensaje. Aún no dibuja primera pantalla; no fingirla. Dalvik/Android 2 intacto (app test target37 sigue abriendo, captura).
 - Test: `crates/vm/tests/unsafe_atomic.rs`.
+
+## Peek hasta ComposeView (2026-12-21)
+- Causa del NPE: `Typeface.DEFAULT` devolvía null; portadas constantes Typeface y estilos.
+- Peek completa Application y MainActivity (onCreate/onStart/onResume), crea ComposeView/AndroidComposeView y termina ciclo sin excepciones; 175 frames, peor 19 ms en host.
+- Aún no dibuja contenido Compose: captura 720x1560 solo barra/título, resto negro. Falta trazar Choreographer/onPreDraw/measure/Flow/coroutines. No dar por dibujada.
+- Superficie moderna en `crates/vm/src/modern.rs`; 1.456 métodos referenciados registrados con superficie declarada, no implementaciones completas.

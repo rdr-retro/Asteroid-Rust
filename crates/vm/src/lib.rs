@@ -204,6 +204,7 @@ mod object;
 pub use object::*;
 
 mod android;
+mod modern;
 mod eclair;
 mod installer;
 mod sched;
@@ -592,7 +593,9 @@ pub struct Vm {
     /// Invoke is the interpreter hot path; walking the superclass
     /// chain with linear method scans per call made app opens take
     /// seconds on the M11.
-    method_cache: std::cell::RefCell<std::collections::HashMap<(String, String, String), Option<(String, MethodInfo)>>>,
+    method_cache: std::cell::RefCell<std::collections::HashMap<u64, Vec<((String, String, String), Option<(String, MethodInfo)>)>>>,
+    /// DEX-declared interfaces by class (is_instance / default methods).
+    dex_interfaces: HashMap<String, Vec<String>>,
     /// Parked tasks (multitasking): activities kept alive after
     /// Home, keyed by package, restored without onCreate.
     parked_tasks: Vec<ActivityStackRecord>,
@@ -752,6 +755,15 @@ pub struct Vm {
     activity_depth: i32,
     /// Singleton android.view.Window for the running Activity.
     window_object: u32,
+    /// Modern profile: stable DecorView + android.R.id.content frame.
+    decor_view: u32,
+    content_frame: u32,
+    /// Views already dispatched onAttachedToWindow (modern profile).
+    attached_views: Vec<u32>,
+    /// Choreographer frame callbacks: (due, callback handle).
+    frame_callbacks: Vec<(std::time::Instant, u32)>,
+    /// Framework methods auto-registered from DEX refs (Android 17).
+    modern_auto_methods: HashSet<(String, String, String)>,
     /// Singleton LayoutInflater (AppCompat installs its factory here).
     layout_inflater_object: u32,
     /// Real bitmap pixels behind Bitmap handles (Canvas raster).
@@ -892,6 +904,7 @@ impl Vm {
             pending_trace: None,
             framework_log: Vec::new(),
             method_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
+            dex_interfaces: HashMap::new(),
             parked_tasks: Vec::new(),
             inline_thread_parents: Vec::new(),
             pending_exception: 0,
@@ -958,6 +971,11 @@ impl Vm {
             native_depth: 0,
             activity_depth: 0,
             window_object: 0,
+            decor_view: 0,
+            content_frame: 0,
+            attached_views: Vec::new(),
+            frame_callbacks: Vec::new(),
+            modern_auto_methods: HashSet::new(),
             layout_inflater_object: 0,
             #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
             gl_surfaces: HashMap::new(),
@@ -1078,6 +1096,10 @@ impl Vm {
     fn load_classes_from(&mut self, dex: &Arc<DexFile>, dex_id: usize) {
         let dex = dex.clone();
         for cdef in &dex.classes {
+            if !cdef.interfaces.is_empty() {
+                self.dex_interfaces.entry(cdef.class_descriptor.clone())
+                    .or_insert_with(|| cdef.interfaces.clone());
+            }
             let mut info = ClassInfo {
                 descriptor: cdef.class_descriptor.clone(),
                 superclass: cdef.superclass.clone(),
@@ -1665,18 +1687,13 @@ impl Vm {
             return Err(VmError::UnknownClass(class.to_string()));
         }
         self.ensure_initialized(class)?;
-        let mut fields = HashMap::new();
-        let mut cur = Some(class.to_string());
-        while let Some(cname) = cur {
-            let Some(info) = self.classes.get(&cname) else { break };
-            for f in &info.instance_fields {
-                fields.insert((cname.clone(), f.name.clone(), f.type_desc.clone()), 0);
-            }
-            cur = info.superclass.clone();
-        }
+        // Instance fields are sparse: absent reads as 0/null, which
+        // is exactly the Java default. Pre-populating every field
+        // of the hierarchy cloned three Strings per field per
+        // allocation and dominated large parses (Peek Brand.json).
         Ok(self.push_object(Object {
             class: class.to_string(),
-            fields,
+            fields: HashMap::new(),
             kind: ObjectKind::Ordinary,
             marked: false,
         }))
@@ -3838,14 +3855,32 @@ impl Vm {
         name: &str,
         sig: &str,
     ) -> Option<(String, MethodInfo)> {
-        let cache_key = (class.to_string(), name.to_string(), sig.to_string());
-        if let Some(hit) = self.method_cache.borrow().get(&cache_key) {
-            return hit.clone();
+        fn hash3(a: &str, b: &str, c: &str) -> u64 {
+            // FNV-1a over the three parts with separators.
+            let mut h: u64 = 0xcbf29ce484222325;
+            for part in [a, b, c] {
+                for byte in part.bytes() {
+                    h ^= byte as u64;
+                    h = h.wrapping_mul(0x100000001b3);
+                }
+                h ^= 0xff;
+                h = h.wrapping_mul(0x100000001b3);
+            }
+            h
+        }
+        let hash = hash3(class, name, sig);
+        if let Some(bucket) = self.method_cache.borrow().get(&hash) {
+            for ((c, n, s), hit) in bucket {
+                if c == class && n == name && s == sig {
+                    return hit.clone();
+                }
+            }
         }
         let found = self.find_method_declaring_uncached(class, name, sig);
         let mut cache = self.method_cache.borrow_mut();
         if cache.len() > 65536 { cache.clear(); }
-        cache.insert(cache_key, found.clone());
+        cache.entry(hash).or_default()
+            .push(((class.to_string(), name.to_string(), sig.to_string()), found.clone()));
         found
     }
 
@@ -3881,6 +3916,45 @@ impl Vm {
                 return Some((cname.clone(), m.clone()));
             }
             cur = info.superclass.clone();
+        }
+        // Default interface methods (Kotlin/Compose rely on them:
+        // CoroutineContext.Element.getKey and friends). Search the
+        // interfaces of the class and its superclasses, transitively,
+        // for a concrete implementation.
+        let mut queue: Vec<String> = Vec::new();
+        let mut cur = Some(class.to_string());
+        while let Some(cname) = cur {
+            for iface in Self::declared_interfaces(&cname) {
+                queue.push((*iface).to_string());
+            }
+            if let Some(ifaces) = self.dex_interfaces.get(&cname) {
+                queue.extend(ifaces.iter().cloned());
+            }
+            cur = self.classes.get(&cname).and_then(|i| i.superclass.clone());
+        }
+        let mut visited: HashSet<String> = HashSet::new();
+        let mut idx = 0;
+        while idx < queue.len() {
+            let iface = queue[idx].clone();
+            idx += 1;
+            if !visited.insert(iface.clone()) { continue; }
+            if let Some(info) = self.classes.get(&iface) {
+                if let Some(m) = info.methods.iter().find(|m| {
+                    m.name == name && m.signature == sig
+                        && !matches!(m.kind, MethodKind::Abstract)
+                }) {
+                    return Some((iface.clone(), m.clone()));
+                }
+                if let Some(sup) = &info.superclass {
+                    if sup != "Ljava/lang/Object;" { queue.push(sup.clone()); }
+                }
+            }
+            for parent in Self::declared_interfaces(&iface) {
+                queue.push((*parent).to_string());
+            }
+            if let Some(ifaces) = self.dex_interfaces.get(&iface) {
+                queue.extend(ifaces.iter().cloned());
+            }
         }
         None
     }
@@ -4060,8 +4134,8 @@ impl Vm {
                 queue.push((*iface).to_string());
             }
             // Interfaces declared by app classes in the DEX itself.
-            if let Some(def) = self.dexes.iter().flat_map(|d| d.classes.iter()).find(|d| d.class_descriptor == cname) {
-                for iface in &def.interfaces {
+            if let Some(ifaces) = self.dex_interfaces.get(&cname) {
+                for iface in ifaces {
                     queue.push(iface.clone());
                 }
             }
@@ -4830,6 +4904,9 @@ impl Vm {
             }
             MethodKind::Native(NativeFn::BoxedHashCode) => {
                 self.native_boxed_hash_code(args, pc)
+            }
+            MethodKind::Native(NativeFn::BoxedStaticHashCode) => {
+                self.native_boxed_static_hash_code(args, sig)
             }
             MethodKind::Native(NativeFn::BoxedInit) => self.native_boxed_init(args, sig, pc),
             MethodKind::Native(NativeFn::BoxedInstanceToString) => {
@@ -5749,6 +5826,9 @@ impl Vm {
         let id = self.dexes.len();
         self.dexes.push(arc.clone());
         self.load_classes_from(&arc, id);
+        if self.api_profile == ApiProfile::Android17 {
+            self.register_modern_auto_refs();
+        }
         id
     }
 

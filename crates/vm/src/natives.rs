@@ -7448,11 +7448,15 @@ impl Vm {
             }
             "getLongVolatile" => {
                 let (t, off) = (args.get(1).copied().unwrap_or(0), wide_arg(args, 2));
-                Ok(Outcome::ReturnWide(read(self, t, off, pc)? as i32 as i64))
+                let key = self.unsafe_offsets.get((off - 1).max(0) as usize).cloned()
+                    .ok_or(VmError::BadHandle { handle: t, pc })?;
+                Ok(Outcome::ReturnWide(self.field_read_wide(&key.0, &key.1, &key.2, t, pc)?))
             }
             "putLongVolatile" => {
                 let (t, off, v) = (args.get(1).copied().unwrap_or(0), wide_arg(args, 2), wide_arg(args, 4));
-                write(self, t, off, v as u32, pc)?;
+                let key = self.unsafe_offsets.get((off - 1).max(0) as usize).cloned()
+                    .ok_or(VmError::BadHandle { handle: t, pc })?;
+                self.field_write_wide(&key.0, &key.1, &key.2, t, v, pc)?;
                 Ok(Outcome::ReturnVoid)
             }
             "compareAndSwapObject" | "compareAndSwapInt" => {
@@ -7468,8 +7472,10 @@ impl Vm {
             "compareAndSwapLong" => {
                 let (t, off) = (args.get(1).copied().unwrap_or(0), wide_arg(args, 2));
                 let (expect, update) = (wide_arg(args, 4), wide_arg(args, 6));
-                if read(self, t, off, pc)? as i32 as i64 == expect {
-                    write(self, t, off, update as u32, pc)?;
+                let key = self.unsafe_offsets.get((off - 1).max(0) as usize).cloned()
+                    .ok_or(VmError::BadHandle { handle: t, pc })?;
+                if self.field_read_wide(&key.0, &key.1, &key.2, t, pc)? == expect {
+                    self.field_write_wide(&key.0, &key.1, &key.2, t, update, pc)?;
                     Ok(Outcome::ReturnInt(1))
                 } else {
                     Ok(Outcome::ReturnInt(0))
@@ -7615,40 +7621,59 @@ impl Vm {
         let key = self.unsafe_offsets.get(offset.wrapping_sub(1)).cloned()
             .ok_or(VmError::BadHandle { handle: receiver, pc })?;
         let cur = self.field_read_word(&key.0, &key.1, &key.2, target, pc)?;
-        let wide = sig.ends_with(")J") || sig.contains(";J)");
+        let wide = key.2 == "J" || sig.ends_with(")J") || sig.contains(";J)") || sig.contains(";JJ)");
+        let cur_wide = if wide { self.field_read_wide(&key.0, &key.1, &key.2, target, pc)? } else { cur as i32 as i64 };
         let ret = |v: u32| if sig.ends_with(")J") { Outcome::ReturnWide(v as i32 as i64) }
             else if sig.ends_with(")I") { Outcome::ReturnInt(v as i32) }
             else { Outcome::ReturnObject(v) };
         match name {
-            "get" => Ok(ret(cur)),
+            "get" => Ok(if wide { Outcome::ReturnWide(cur_wide) } else { ret(cur) }),
             "set" | "lazySet" => {
-                let v = if wide { wide_arg(args, 2) as u32 } else { args.get(2).copied().unwrap_or(0) };
-                self.field_write_word(&key.0, &key.1, &key.2, target, v, pc)?;
+                if wide {
+                    self.field_write_wide(&key.0, &key.1, &key.2, target, wide_arg(args, 2), pc)?;
+                } else {
+                    self.field_write_word(&key.0, &key.1, &key.2, target, args.get(2).copied().unwrap_or(0), pc)?;
+                }
                 Ok(Outcome::ReturnVoid)
             }
             "getAndSet" => {
-                let v = if wide { wide_arg(args, 2) as u32 } else { args.get(2).copied().unwrap_or(0) };
-                self.field_write_word(&key.0, &key.1, &key.2, target, v, pc)?;
-                Ok(ret(cur))
+                if wide {
+                    self.field_write_wide(&key.0, &key.1, &key.2, target, wide_arg(args, 2), pc)?;
+                    Ok(Outcome::ReturnWide(cur_wide))
+                } else {
+                    self.field_write_word(&key.0, &key.1, &key.2, target, args.get(2).copied().unwrap_or(0), pc)?;
+                    Ok(ret(cur))
+                }
             }
             "compareAndSet" | "weakCompareAndSet" => {
-                let (expect, update) = if sig.contains(";JJ)") {
-                    (wide_arg(args, 2) as u32, wide_arg(args, 4) as u32)
+                if sig.contains(";JJ)") {
+                    let (expect, update) = (wide_arg(args, 2), wide_arg(args, 4));
+                    if cur_wide == expect {
+                        self.field_write_wide(&key.0, &key.1, &key.2, target, update, pc)?;
+                        Ok(Outcome::ReturnInt(1))
+                    } else { Ok(Outcome::ReturnInt(0)) }
                 } else {
-                    (args.get(2).copied().unwrap_or(0), args.get(3).copied().unwrap_or(0))
-                };
-                if cur == expect {
-                    self.field_write_word(&key.0, &key.1, &key.2, target, update, pc)?;
-                    Ok(Outcome::ReturnInt(1))
-                } else { Ok(Outcome::ReturnInt(0)) }
+                    let (expect, update) = (args.get(2).copied().unwrap_or(0), args.get(3).copied().unwrap_or(0));
+                    if cur == expect {
+                        self.field_write_word(&key.0, &key.1, &key.2, target, update, pc)?;
+                        Ok(Outcome::ReturnInt(1))
+                    } else { Ok(Outcome::ReturnInt(0)) }
+                }
             }
             "getAndIncrement" | "incrementAndGet" | "getAndDecrement" | "decrementAndGet" | "getAndAdd" | "addAndGet" => {
-                let d: i32 = if name.contains("Add") {
-                    if wide { wide_arg(args, 2) as i32 } else { args.get(2).copied().unwrap_or(0) as i32 }
-                } else if name.contains("Decrement") { -1 } else { 1 };
-                let new = (cur as i32).wrapping_add(d);
-                self.field_write_word(&key.0, &key.1, &key.2, target, new as u32, pc)?;
-                Ok(ret(if name.starts_with("get") { cur } else { new as u32 }))
+                if wide {
+                    let d: i64 = if name.contains("Add") { wide_arg(args, 2) }
+                        else if name.contains("Decrement") { -1 } else { 1 };
+                    let new = cur_wide.wrapping_add(d);
+                    self.field_write_wide(&key.0, &key.1, &key.2, target, new, pc)?;
+                    Ok(Outcome::ReturnWide(if name.starts_with("get") { cur_wide } else { new }))
+                } else {
+                    let d: i32 = if name.contains("Add") { args.get(2).copied().unwrap_or(0) as i32 }
+                        else if name.contains("Decrement") { -1 } else { 1 };
+                    let new = (cur as i32).wrapping_add(d);
+                    self.field_write_word(&key.0, &key.1, &key.2, target, new as u32, pc)?;
+                    Ok(ret(if name.starts_with("get") { cur } else { new as u32 }))
+                }
             }
             _ => Err(VmError::NoSuchMethod(format!("AtomicFieldUpdater.{name}"))),
         }
@@ -11854,6 +11879,36 @@ impl Vm {
         Ok(())
     }
 
+    /// Wide field through Unsafe/updaters: low word under the field
+    /// key, high word under `<name>#hi` (same convention as
+    /// iget-wide). Truncating to 32 bits corrupted packed-long
+    /// state (kotlinx WorkQueue head/tail) and made its segment
+    /// expand exponentially.
+    fn field_read_wide(&self, declaring: &str, name: &str, ty: &str, target: u32, pc: usize)
+        -> Result<i64, VmError> {
+        if self.field_is_static(declaring, name, ty) {
+            let key = (declaring.to_string(), name.to_string(), ty.to_string());
+            if let Some(v) = self.statics_wide.get(&key) {
+                return Ok(*v as i64);
+            }
+        }
+        let lo = self.field_read_word(declaring, name, ty, target, pc)? as u64;
+        let hi = self.field_read_word(declaring, &format!("{name}#hi"), ty, target, pc)? as u64;
+        Ok(((hi << 32) | lo) as i64)
+    }
+
+    fn field_write_wide(&mut self, declaring: &str, name: &str, ty: &str, target: u32, value: i64, pc: usize)
+        -> Result<(), VmError> {
+        if self.field_is_static(declaring, name, ty) {
+            let key = (declaring.to_string(), name.to_string(), ty.to_string());
+            self.statics_wide.insert(key.clone(), value as u64);
+            self.statics.insert(key, value as u32);
+            return Ok(());
+        }
+        self.field_write_word(declaring, name, ty, target, value as u32, pc)?;
+        self.field_write_word(declaring, &format!("{name}#hi"), ty, target, (value >> 32) as u32, pc)
+    }
+
     pub(super) fn native_class_reflect_fn(&mut self, args: &[u32], name: &str, pc: usize) -> Result<Outcome, VmError> {
         let desc = self.class_receiver_desc(args, pc, name)?;
         match name {
@@ -12594,7 +12649,7 @@ impl Vm {
                 if source == 0 {
                     return Err(VmError::NullPointer { pc });
                 }
-                elems = self.collection_elems_snapshot(source).unwrap_or_default();
+                elems = self.collection_elems_snapshot_mut(source).unwrap_or_default();
                 if is_vec {
                     capacity = elems.len();
                 }
@@ -14025,7 +14080,7 @@ impl Vm {
         if source == 0 {
             return Err(VmError::NullPointer { pc });
         }
-        let items = self.collection_elems_snapshot(source).unwrap_or_default();
+        let items = self.collection_elems_snapshot_mut(source).unwrap_or_default();
         let mut modified = false;
         for e in items {
             let out = self.call_instance(receiver, "add", "(Ljava/lang/Object;)Z", &[receiver, e])?;
@@ -14066,7 +14121,7 @@ impl Vm {
             if source == 0 {
                 return Err(VmError::NullPointer { pc });
             }
-            let items = self.collection_elems_snapshot(source).unwrap_or_default();
+            let items = self.collection_elems_snapshot_mut(source).unwrap_or_default();
             for (i, e) in items.iter().enumerate() {
                 let loc = (start as u32).wrapping_add(i as u32);
                 self.call_instance(receiver, "add", "(ILjava/lang/Object;)V", &[receiver, loc, *e])?;
@@ -15107,6 +15162,10 @@ impl Vm {
                 .heap
                 .get_mut(idx)
                 .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+            if let ObjectKind::RustHashSet(v) = &obj.kind {
+                let v = v.clone();
+                obj.kind = ObjectKind::RustArrayList(v);
+            }
             if matches!(obj.kind, ObjectKind::Ordinary) {
                 obj.kind = if obj.class == "Ljava/util/Vector;" || obj.class == "Ljava/util/Stack;" {
                     ObjectKind::RustVector { elems: Vec::new(), capacity: 10, increment: 0 }
@@ -15267,6 +15326,53 @@ impl Vm {
             }
             _ => None,
         }
+    }
+
+    /// Snapshot of any Collection, including app/Kotlin collections
+    /// (EmptyList, persistent lists) via size()/get() or iterator().
+    fn collection_elems_snapshot_mut(&mut self, handle: u32) -> Option<Vec<u32>> {
+        if let Some(v) = self.collection_elems_snapshot(handle) {
+            return Some(v);
+        }
+        if handle == 0 { return None; }
+        let class = self.object_class(handle)?.to_string();
+        if self.find_method_declaring(&class, "size", "()I").is_some()
+            && self.find_method_declaring(&class, "get", "(I)Ljava/lang/Object;").is_some() {
+            if let Ok(Outcome::ReturnInt(n)) = self.call_instance(handle, "size", "()I", &[handle]) {
+                if (0..=100_000).contains(&n) {
+                    let mut out = Vec::with_capacity(n as usize);
+                    for i in 0..n {
+                        match self.call_instance(handle, "get", "(I)Ljava/lang/Object;", &[handle, i as u32]) {
+                            Ok(Outcome::ReturnObject(v)) => out.push(v),
+                            _ => return None,
+                        }
+                    }
+                    return Some(out);
+                }
+            }
+        }
+        if self.find_method_declaring(&class, "iterator", "()Ljava/util/Iterator;").is_some() {
+            if let Ok(Outcome::ReturnObject(it)) = self.call_instance(
+                handle, "iterator", "()Ljava/util/Iterator;", &[handle]) {
+                if it != 0 {
+                    let mut out = Vec::new();
+                    loop {
+                        match self.call_instance(it, "hasNext", "()Z", &[it]) {
+                            Ok(Outcome::ReturnInt(0)) => break,
+                            Ok(Outcome::ReturnInt(_)) => {}
+                            _ => return None,
+                        }
+                        match self.call_instance(it, "next", "()Ljava/lang/Object;", &[it]) {
+                            Ok(Outcome::ReturnObject(v)) => out.push(v),
+                            _ => return None,
+                        }
+                        if out.len() > 100_000 { return None; }
+                    }
+                    return Some(out);
+                }
+            }
+        }
+        None
     }
 
     pub(super) fn native_string_hash_code(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
@@ -15451,7 +15557,7 @@ impl Vm {
             return Err(VmError::NullPointer { pc });
         }
         let snapshot = self
-            .collection_elems_snapshot(source)
+            .collection_elems_snapshot_mut(source)
             .ok_or_else(|| VmError::NoSuchMethod("addAll on non-collection".into()))?;
         let changed = !snapshot.is_empty();
         if let Some(index) = at {
@@ -15517,6 +15623,10 @@ impl Vm {
                 .heap
                 .get_mut(idx)
                 .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+            if let ObjectKind::RustArrayList(v) = &obj.kind {
+                let v = v.clone();
+                obj.kind = ObjectKind::RustHashSet(v);
+            }
             if matches!(obj.kind, ObjectKind::Ordinary) {
                 obj.kind = ObjectKind::RustHashSet(Vec::new());
             }
@@ -15601,7 +15711,7 @@ impl Vm {
             return Err(VmError::NullPointer { pc });
         }
         let remove = self
-            .collection_elems_snapshot(source)
+            .collection_elems_snapshot_mut(source)
             .ok_or_else(|| VmError::NoSuchMethod("removeAll on non-collection".into()))?;
         let current: Vec<u32> = self.hashset_elems_mut(receiver, pc)?.clone();
         let kept: Vec<u32> = current
@@ -15626,7 +15736,7 @@ impl Vm {
             return Err(VmError::NullPointer { pc });
         }
         let other = self
-            .collection_elems_snapshot(source)
+            .collection_elems_snapshot_mut(source)
             .ok_or_else(|| VmError::NoSuchMethod("containsAll on non-collection".into()))?;
         let current: Vec<u32> = self.hashset_elems_mut(receiver, pc)?.clone();
         if !retain {
@@ -16986,7 +17096,7 @@ impl Vm {
         if source == 0 {
             return Err(VmError::NullPointer { pc });
         }
-        let elems = self.collection_elems_snapshot(source).unwrap_or_default();
+        let elems = self.collection_elems_snapshot_mut(source).unwrap_or_default();
         let mut deduped: Vec<u32> = Vec::new();
         for e in elems {
             if !deduped.iter().any(|x| self.key_equals(*x, e)) {
@@ -21057,6 +21167,9 @@ fn format_unsigned(u: u64, radix: i32) -> String {
             .heap
             .get_mut(receiver.wrapping_sub(1) as usize)
             .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+        if matches!(obj.kind, ObjectKind::Ordinary) {
+            obj.kind = ObjectKind::RustRandom { seed: 0, gauss_spare: None };
+        }
         match &mut obj.kind {
             ObjectKind::RustRandom { seed: s, gauss_spare } => {
                 *s = (seed as u64 ^ 0x5DEE_CE66D) & ((1u64 << 48) - 1);
@@ -21075,6 +21188,9 @@ fn format_unsigned(u: u64, radix: i32) -> String {
             .heap
             .get_mut((receiver - 1) as usize)
             .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+        if matches!(obj.kind, ObjectKind::Ordinary) {
+            obj.kind = ObjectKind::RustRandom { seed: 0x2545F4914F6CDD1D & ((1u64 << 48) - 1), gauss_spare: None };
+        }
         match &mut obj.kind {
             ObjectKind::RustRandom { seed, .. } => {
                 *seed = seed
@@ -23813,6 +23929,29 @@ fn format_unsigned(u: u64, radix: i32) -> String {
                 ((u ^ (u >> 32)) & 0xFFFF_FFFF) as u32 as i32
             }
             _ => receiver as i32,
+        };
+        Ok(Outcome::ReturnInt(hash))
+    }
+
+    pub(super) fn native_boxed_static_hash_code(
+        &mut self,
+        args: &[u32],
+        sig: &str,
+    ) -> Result<Outcome, VmError> {
+        // Java 8 static hashCode(value) on wrapper classes.
+        let a = args.first().copied().unwrap_or(0);
+        let hash = match sig {
+            "(Z)I" => if a != 0 { 1231 } else { 1237 },
+            "(B)I" => a as u8 as i8 as i32,
+            "(S)I" => a as u16 as i16 as i32,
+            "(C)I" => (a & 0xFFFF) as i32,
+            "(F)I" => Self::float_bits_canonical(a) as i32,
+            "(J)I" | "(D)I" => {
+                let u = ((args.get(1).copied().unwrap_or(0) as u64) << 32) | a as u64;
+                let u = if sig == "(D)I" { Self::double_bits_canonical(u) } else { u };
+                ((u ^ (u >> 32)) & 0xFFFF_FFFF) as u32 as i32
+            }
+            _ => a as i32,
         };
         Ok(Outcome::ReturnInt(hash))
     }
