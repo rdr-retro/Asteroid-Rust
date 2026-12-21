@@ -10,6 +10,8 @@ use crate::res::{self, Attribute, Element, StringPool, TypedValue};
 use crate::{zip_extract, Apk, ZipEntry};
 use asteroid_vm::gui::{framework_string, GuiImage, ResourceProvider, TextShadow, ViewNode, XmlEvent};
 
+mod modern_icon;
+
 /// Host resources handed to the VM (owns a copy of the APK bytes).
 pub struct ApkResources {
     data: Vec<u8>,
@@ -40,6 +42,22 @@ impl ApkResources {
         self.set_density(density);
         self.preferred_dpi = (self.density * 160.0).round() as u16;
         self.drawable_image(res_id)
+    }
+
+    /// Is the launcher icon in a format old launchers cannot read
+    /// (WebP, `<vector>`, `<adaptive-icon>`)? Those get converted to a
+    /// classic bitmap and cached at install time.
+    pub(crate) fn launcher_icon_is_modern(mut self, res_id: u32, density: f32) -> bool {
+        self.set_density(density);
+        self.preferred_dpi = (self.density * 160.0).round() as u16;
+        let Some(path) = self.resolve_value(res_id).and_then(|v| v.string) else { return false };
+        if path.ends_with(".webp") {
+            return true;
+        }
+        path.ends_with(".xml")
+            && self.entry_bytes(&path)
+                .and_then(|b| res::parse_axml(&b).ok())
+                .is_some_and(|(root, _)| matches!(root.name.as_str(), "vector" | "adaptive-icon"))
     }
 
     /// dp -> px at this provider's density.
@@ -286,6 +304,10 @@ impl ApkResources {
                 shape_solid_color(chosen, pool, self).map(Drawable::Color)
                     .ok_or_else(|| format!("{} {path} sin drawable", root.name))
             }
+            "vector" => self.vector_image(root, pool).map(Drawable::Image)
+                .ok_or_else(|| format!("vector {path} sin tamaño/viewport")),
+            "adaptive-icon" => self.adaptive_icon(root, pool, path).map(Drawable::Image)
+                .ok_or_else(|| format!("adaptive-icon {path} sin capas")),
             "color" => root.attr("color").and_then(|a| a.as_color()).map(Drawable::Color)
                 .ok_or_else(|| format!("color {path} sin valor")),
             _ => Err(format!("drawable xml {path} (<{}>) no soportado", root.name)),
@@ -365,6 +387,14 @@ impl ApkResources {
             // their content padding scales in convert().
             let factor = self.density / source_density(&path);
             return Ok(Drawable::Image(if base.nine_patch { base } else { scale_image_factor(base, factor) }));
+        }
+        if path.ends_with(".webp") {
+            let img = modern_icon::decode_webp(&bytes)?;
+            // Shrunk APKs rename files to res/<x>.webp and lose the
+            // density folder: the entry was already picked for this
+            // display density, so keep its pixels as they are.
+            let factor = if path.matches('/').count() <= 1 { 1.0 } else { self.density / source_density(&path) };
+            return Ok(Drawable::Image(scale_image_factor(img, factor)));
         }
         if path.ends_with(".xml") {
             let (root, pool) = res::parse_axml(&bytes)

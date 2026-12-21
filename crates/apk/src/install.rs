@@ -33,14 +33,73 @@ fn components(apk: &Apk, list: &[crate::ActivityInfo]) -> Vec<PackageActivity> {
         .collect()
 }
 
+/// File of the classic icon converted from a modern one.
+fn legacy_icon_file(dir: &Path, package: &str, density: f32) -> PathBuf {
+    dir.join(format!("{package}@{density}x.png"))
+}
+
+/// Delete every cached classic icon of `package` (all densities).
+pub fn remove_legacy_icons(dir: &Path, package: &str) {
+    let prefix = format!("{package}@");
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with(&prefix) && name.ends_with("x.png") {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+}
+
+/// Launcher icon for old launchers. Classic icons (PNG) are used as
+/// they are; modern ones (adaptive-icon, vector, WebP) are converted
+/// to a 48dp bitmap once and kept in `cache_dir`, reused while the
+/// cache is newer than the APK file.
+pub fn legacy_icon(apk: &Apk, density: f32, cache_dir: Option<&Path>, apk_path: Option<&Path>) -> Option<asteroid_vm::gui::GuiImage> {
+    if !apk.icon_is_modern(density) {
+        return apk.icon_image_for_density(density);
+    }
+    let Some(dir) = cache_dir else {
+        return apk.icon_image_for_density(density);
+    };
+    let file = legacy_icon_file(dir, &apk.manifest.package, density);
+    let fresh = match (std::fs::metadata(&file).and_then(|m| m.modified()), apk_path.map(|p| std::fs::metadata(p).and_then(|m| m.modified()))) {
+        (Ok(cached), Some(Ok(source))) => cached >= source,
+        (Ok(_), _) => true,
+        _ => false,
+    };
+    if fresh {
+        if let Some(img) = std::fs::read(&file).ok().and_then(|b| asteroid_vm::png::decode_png(&b).ok()) {
+            return Some(asteroid_vm::gui::GuiImage { width: img.width, height: img.height, pixels: img.pixels, nine_patch: false, shape: None });
+        }
+    }
+    let icon = apk.icon_image_for_density(density)?;
+    let fb = asteroid_vm::gui::Framebuffer { width: icon.width, height: icon.height, pixels: icon.pixels.clone() };
+    if std::fs::create_dir_all(dir).is_ok() {
+        let tmp = dir.join(format!(".{}.tmp", apk.manifest.package));
+        if std::fs::write(&tmp, fb.to_png()).is_ok() && std::fs::rename(&tmp, &file).is_ok() {
+            println!("icono moderno convertido a clásico: {}", file.display());
+        } else {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+    Some(icon)
+}
+
 /// Register `apk` as an installed package with its runtime (DEX,
 /// Application, activities, services, resources) so it can be listed
 /// and started from other packages.
 pub fn register_apk(vm: &mut Vm, apk: &Apk) {
+    register_apk_with_icon_cache(vm, apk, None, None);
+}
+
+/// As `register_apk`, keeping a converted classic icon in `cache_dir`.
+pub fn register_apk_with_icon_cache(vm: &mut Vm, apk: &Apk, cache_dir: Option<&Path>, apk_path: Option<&Path>) {
     vm.install_package_with_display_icon(InstalledPackage {
         package: apk.manifest.package.clone(),
         label: apk_label(apk),
-        icon: apk.icon_image_for_density(vm.density()),
+        icon: legacy_icon(apk, vm.density(), cache_dir, apk_path),
         launcher_activity: apk.manifest.launcher_activity().map(|a| apk.manifest.qualified(a)),
         home_activity: apk.manifest.home_activity().map(|a| apk.manifest.qualified(a)),
         widget_providers: apk.widget_providers(),
@@ -73,6 +132,17 @@ pub struct HostPackageInstaller {
 impl HostPackageInstaller {
     pub fn new(app_dir: PathBuf) -> Self {
         HostPackageInstaller { app_dir }
+    }
+
+    /// Classic icons converted from modern ones: `<app_dir>/iconos`.
+    pub fn icon_dir(&self) -> PathBuf {
+        self.app_dir.join("iconos")
+    }
+
+    /// Register an APK (installed now or in an earlier session) with
+    /// its classic icon cached in `icon_dir`.
+    pub fn register(&self, vm: &mut Vm, apk: &Apk, apk_path: &Path) {
+        register_apk_with_icon_cache(vm, apk, Some(&self.icon_dir()), Some(apk_path));
     }
 
     /// APKs installed in earlier sessions, sorted by file name.
@@ -140,7 +210,9 @@ impl PackageHost for HostPackageInstaller {
             let _ = std::fs::remove_file(&tmp);
             e.to_string()
         })?;
-        register_apk(vm, &apk);
+        // New install or update: convert the icon again.
+        remove_legacy_icons(&self.icon_dir(), &package);
+        self.register(vm, &apk, &dest);
         Ok(package)
     }
 
@@ -152,6 +224,8 @@ impl PackageHost for HostPackageInstaller {
             return Err(format!("{package} no es una app instalada por el usuario"));
         }
         std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+        // Its converted classic icon goes with it.
+        remove_legacy_icons(&self.icon_dir(), package);
         vm.remove_package(package);
         Ok(())
     }

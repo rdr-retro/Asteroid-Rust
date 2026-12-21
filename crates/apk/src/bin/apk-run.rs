@@ -9,7 +9,7 @@
 
 use asteroid_apk::layout::ApkResources;
 use asteroid_apk::Apk;
-use asteroid_apk::install::{register_apk, HostPackageInstaller};
+use asteroid_apk::install::{legacy_icon, HostPackageInstaller};
 use asteroid_vm::{ApiProfile, InstalledPackage, PackageActivity, Vm, VmError};
 
 const WIDTH: usize = 320;
@@ -299,10 +299,15 @@ fn real_main() -> i32 {
         .unwrap_or_else(|| apk.manifest.package.clone());
 
     let package = apk.manifest.package.clone();
+    // Persistent installer dir (<data-dir>/app) and its cache of classic
+    // icons converted from modern ones (adaptive/vector/WebP).
+    let app_dir = std::path::PathBuf::from(data_dir.clone().unwrap_or_else(|| "/tmp/asteroid-rust-data".into())).join("app");
+    let installer = HostPackageInstaller::new(app_dir);
+    let icon_cache = installer.icon_dir();
     let self_installed = InstalledPackage {
         package: package.clone(),
         label: title.clone(),
-        icon: apk.icon_image_for_density(density),
+        icon: legacy_icon(&apk, density, Some(&icon_cache), Some(std::path::Path::new(&path))),
         launcher_activity: apk.manifest.launcher_activity().map(|a| apk.manifest.qualified(a)),
         home_activity: apk.manifest.home_activity().map(|a| apk.manifest.qualified(a)),
         widget_providers: apk.widget_providers(),
@@ -368,21 +373,19 @@ fn real_main() -> i32 {
             Ok(other) => {
                 println!("instalado: {} ({path})", other.manifest.package);
                 vm.set_package_apk(&other.manifest.package, std::path::PathBuf::from(path));
-                register_apk(&mut vm, &other);
+                installer.register(&mut vm, &other, std::path::Path::new(path));
             }
             Err(e) => eprintln!("--install {path}: {e}"),
         }
     }
     // Apps the user installed in earlier sessions (PackageInstaller
     // from Market 2 or a file manager) live in <data-dir>/app.
-    let app_dir = std::path::PathBuf::from(data_dir.clone().unwrap_or_else(|| "/tmp/asteroid-rust-data".into())).join("app");
-    let installer = HostPackageInstaller::new(app_dir);
     for path in installer.installed_apks() {
         match Apk::open_path(&path) {
             Ok(other) if other.manifest.package != package => {
                 println!("instalado por el usuario: {} ({})", other.manifest.package, path.display());
                 vm.set_package_apk(&other.manifest.package, path.clone());
-                register_apk(&mut vm, &other);
+                installer.register(&mut vm, &other, &path);
             }
             Ok(_) => {}
             Err(e) => eprintln!("app instalada {}: {e}", path.display()),

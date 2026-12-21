@@ -529,6 +529,15 @@ impl Apk {
         crate::layout::ApkResources::from_apk(self).launcher_icon(res_id, density)
     }
 
+    /// True when the launcher icon is modern (adaptive, vector, WebP)
+    /// and old launchers need the converted classic bitmap.
+    pub fn icon_is_modern(&self, density: f32) -> bool {
+        let Some(res_id) = self.manifest.application_icon
+            .or_else(|| self.manifest.launcher_activity().and_then(|a| a.icon))
+            .or_else(|| self.manifest.home_activity().and_then(|a| a.icon)) else { return false };
+        crate::layout::ApkResources::from_apk(self).launcher_icon_is_modern(res_id, density)
+    }
+
     /// AppWidget providers declared in the manifest, with sizes
     /// and initial layout from each appwidget-provider XML.
     pub fn widget_providers(&self) -> Vec<asteroid_vm::WidgetProvider> {

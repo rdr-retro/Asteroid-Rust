@@ -10,6 +10,8 @@ asteroid-dex = { path = "../dex" }
 asteroid-vm = { path = "../vm", default-features = false }
 minifb = { version = "0.26", optional = true }
 asteroid-bridge = { path = "../bridge", features = ["vm"], optional = true }
+image-webp = { version = "0.2", default-features = false }
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
 
 [features]
 default = ["window", "sqlite", "tls"]
