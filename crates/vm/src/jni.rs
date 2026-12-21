@@ -170,6 +170,19 @@ impl Vm {
         if SYSTEM_LIBRARIES.contains(&name.as_str()) {
             return Ok(Outcome::ReturnVoid);
         }
+        // The app's real native code, for this device's ABI.
+        #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+        {
+            self.native_properties();
+            match self.native_load(arg) {
+                Ok(true) => return Ok(Outcome::ReturnVoid),
+                Ok(false) => {}
+                Err(e) => {
+                    self.log_framework(format!("JNI: {e}"));
+                    return Err(VmError::UnsatisfiedLink(e));
+                }
+            }
+        }
         if HLE_LIBRARIES.contains(&name.as_str()) {
             self.log_framework(format!("JNI: lib{name}.so cargada (implementación Rust)"));
             return Ok(Outcome::ReturnVoid);
@@ -186,7 +199,12 @@ impl Vm {
     }
 
     /// A `native` method declared in the app's DEX.
-    pub(crate) fn jni_call(&mut self, class: &str, name: &str, sig: &str, args: &[u32]) -> Result<Outcome, VmError> {
+    pub(crate) fn jni_call(&mut self, class: &str, name: &str, sig: &str, flags: u32, args: &[u32]) -> Result<Outcome, VmError> {
+        #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+        if let Some(r) = self.native_invoke(class, name, sig, flags & 0x0008 != 0, args) {
+            return r;
+        }
+        let _ = flags;
         if let Some(r) = self.jni_hle(class, name, sig, args) {
             return r;
         }
@@ -268,7 +286,7 @@ impl Vm {
     /// Bytes of an Android path, including "x.apk!/entry" inside APKs.
     /// A bare "libfoo.so" is looked up like the dynamic linker does:
     /// the app's native library dir, then lib/<abi>/ in its APKs.
-    fn android_file_bytes(&mut self, path: &str) -> Option<Vec<u8>> {
+    pub(crate) fn android_file_bytes(&mut self, path: &str) -> Option<Vec<u8>> {
         if !path.contains('/') && path.ends_with(".so") {
             let pkg = self.package_name.clone()?;
             let mut apks = vec![self.package_code_path(&pkg)];
@@ -282,7 +300,12 @@ impl Vm {
                 return Some(b);
             }
             for apk in apks {
-                for abi in ["arm64-v8a", "armeabi-v7a", "armeabi"] {
+                // This device's ABI first (code that can run here).
+                #[cfg(target_arch = "x86_64")]
+                let abis = ["x86_64", "x86", "arm64-v8a", "armeabi-v7a", "armeabi"];
+                #[cfg(not(target_arch = "x86_64"))]
+                let abis = ["arm64-v8a", "armeabi-v7a", "armeabi", "x86_64", "x86"];
+                for abi in abis {
                     if let Some(b) = self.android_file_bytes(&format!("{apk}!/lib/{abi}/{path}")) {
                         return Some(b);
                     }

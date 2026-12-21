@@ -1,0 +1,418 @@
+//! Native code of Android apps, executed for real: the app's own
+//! `lib*.so` files (unmodified, from its APK) are loaded by a Rust port
+//! of Android's dynamic linker, linked against bionic implemented over
+//! the host libc, and talk to the VM through a Rust JNI.
+//!
+//! The ABI is the device's, as on Android: x86_64 libraries on a PC,
+//! arm64-v8a on ARM devices (Galaxy M11). No CPU emulation.
+//!
+//! Reference implementations: AOSP bionic/linker, libnativehelper and
+//! ART runtime/jni (Apache-2.0).
+
+pub(crate) mod bionic;
+pub mod call;
+mod jnienv;
+pub(crate) mod linker;
+
+use crate::{Outcome, Vm, VmError};
+use std::sync::atomic::Ordering;
+
+/// Android ABI directory name of this host.
+#[cfg(target_arch = "x86_64")]
+pub const HOST_ABI: &str = "x86_64";
+#[cfg(target_arch = "aarch64")]
+pub const HOST_ABI: &str = "arm64-v8a";
+
+pub(crate) mod registry {
+    use super::linker::Library;
+    use crate::Vm;
+    use std::collections::HashMap;
+    use std::ffi::CString;
+    use std::sync::atomic::{AtomicPtr, AtomicU32};
+    use std::sync::Mutex;
+
+    pub struct Loaded {
+        pub file: String,
+        pub cname: CString,
+        pub lib: Library,
+    }
+
+    /// Boxed so a library's address stays fixed while others load.
+    pub static LIBS: Mutex<Vec<Box<Loaded>>> = Mutex::new(Vec::new());
+    pub static BINDINGS: Mutex<Option<HashMap<(String, String, String), usize>>> = Mutex::new(None);
+    pub static GLOBALS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+    /// Exception raised through JNI, pending until native code returns.
+    pub static PENDING: AtomicU32 = AtomicU32::new(0);
+    /// The VM whose thread is running native code.
+    pub static CURRENT: AtomicPtr<Vm> = AtomicPtr::new(std::ptr::null_mut());
+
+    pub fn bind(class: &str, name: &str, sig: &str, f: usize) {
+        let mut g = BINDINGS.lock().unwrap_or_else(|e| e.into_inner());
+        g.get_or_insert_with(HashMap::new).insert((class.into(), name.into(), sig.into()), f);
+    }
+
+    pub fn unbind_class(class: &str) {
+        let mut g = BINDINGS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(m) = g.as_mut() {
+            m.retain(|(c, _, _), _| c != class);
+        }
+    }
+
+    pub fn binding(class: &str, name: &str, sig: &str) -> Option<usize> {
+        let g = BINDINGS.lock().unwrap_or_else(|e| e.into_inner());
+        g.as_ref()?.get(&(class.to_string(), name.to_string(), sig.to_string())).copied()
+    }
+
+    pub fn lookup_global(name: &str) -> Option<usize> {
+        let libs = LIBS.lock().unwrap_or_else(|e| e.into_inner());
+        libs.iter().find_map(|l| l.lib.lookup(name))
+    }
+
+    pub fn lookup_in(idx: usize, name: &str) -> Option<usize> {
+        let libs = LIBS.lock().unwrap_or_else(|e| e.into_inner());
+        libs.get(idx)?.lib.lookup(name)
+    }
+
+    pub fn index_of(file: &str) -> Option<usize> {
+        LIBS.lock().unwrap_or_else(|e| e.into_inner()).iter().position(|l| l.file == file)
+    }
+
+    pub fn lib_for_addr(addr: usize) -> Option<(*const std::ffi::c_char, usize)> {
+        let libs = LIBS.lock().unwrap_or_else(|e| e.into_inner());
+        libs.iter().find(|l| l.lib.contains(addr)).map(|l| (l.cname.as_ptr(), l.lib.base))
+    }
+
+    pub fn phdr_list() -> Vec<(*const std::ffi::c_char, usize, usize, u16)> {
+        let libs = LIBS.lock().unwrap_or_else(|e| e.into_inner());
+        libs.iter().map(|l| (l.cname.as_ptr(), l.lib.load_bias(), l.lib.phdr, l.lib.phnum)).collect()
+    }
+
+    /// dlopen() from native code: load through the VM running it.
+    pub fn dlopen_hook(name: &str) -> Result<Option<usize>, String> {
+        let file = name.rsplit('/').next().unwrap_or(name).to_string();
+        if let Some(i) = index_of(&file) {
+            return Ok(Some(i));
+        }
+        let lib = file.trim_start_matches("lib").trim_end_matches(".so");
+        if crate::jni::SYSTEM_LIBRARIES.contains(&lib) {
+            return Ok(None);
+        }
+        let p = CURRENT.load(std::sync::atomic::Ordering::Acquire);
+        if p.is_null() {
+            return Err(format!("dlopen {name}: sin VM"));
+        }
+        // SAFETY: CURRENT is the VM blocked in this native call.
+        let vm = unsafe { &mut *p };
+        match vm.native_load(name) {
+            Ok(true) => Ok(index_of(&file)),
+            Ok(false) => Err(format!("dlopen failed: library \"{name}\" not found")),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// Handles kept alive by native code (global refs, pending exception).
+pub(crate) fn gc_roots() -> Vec<u32> {
+    let mut v = registry::GLOBALS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let p = registry::PENDING.load(Ordering::Acquire);
+    if p != 0 {
+        v.push(p);
+    }
+    v
+}
+
+/// JNI short name mangling ("Java_<class>_<method>").
+pub fn mangle(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        match c {
+            '/' => out.push('_'),
+            '_' => out.push_str("_1"),
+            ';' => out.push_str("_2"),
+            '[' => out.push_str("_3"),
+            c if c.is_ascii_alphanumeric() => out.push(c),
+            c => {
+                let mut b = [0u16; 2];
+                for u in c.encode_utf16(&mut b) {
+                    out.push_str(&format!("_0{:04x}", u));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Symbol names a native method may be exported under.
+pub fn jni_symbols(class: &str, name: &str, sig: &str) -> [String; 2] {
+    let cls = class.trim_start_matches('L').trim_end_matches(';');
+    let short = format!("Java_{}_{}", mangle(cls), mangle(name));
+    let params = sig.trim_start_matches('(').split(')').next().unwrap_or("");
+    [short.clone(), format!("{short}__{}", mangle(params))]
+}
+
+impl Vm {
+    /// Load an app library and its dependencies with the Rust linker,
+    /// then run its initializers and JNI_OnLoad. Ok(false): no library
+    /// of this device's ABI was found (the caller falls back).
+    pub(crate) fn native_load(&mut self, arg: &str) -> Result<bool, String> {
+        let file = if arg.contains('/') || arg.ends_with(".so") {
+            arg.rsplit('/').next().unwrap_or(arg).to_string()
+        } else {
+            format!("lib{arg}.so")
+        };
+        if registry::index_of(&file).is_some() {
+            return Ok(true);
+        }
+        let short = file.trim_start_matches("lib").trim_end_matches(".so");
+        if crate::jni::SYSTEM_LIBRARIES.contains(&short) {
+            return Ok(true);
+        }
+        let bytes = if arg.contains('/') { self.android_file_bytes(arg) } else { None };
+        let Some(bytes) = bytes.or_else(|| self.android_file_bytes(&file)) else { return Ok(false) };
+        match linker::Library::machine_of(&bytes) {
+            Some(m) if m == linker::HOST_MACHINE => {}
+            Some(m) => {
+                self.log_framework(format!(
+                    "JNI: {file} es para otra ABI (e_machine {m}); este sistema ejecuta {HOST_ABI}"
+                ));
+                return Ok(false);
+            }
+            None => return Ok(false),
+        }
+        let mut lib = linker::Library::map(&file, &bytes).map_err(|e| e.to_string())?;
+        for dep in lib.needed.clone() {
+            let dshort = dep.trim_start_matches("lib").trim_end_matches(".so");
+            if crate::jni::SYSTEM_LIBRARIES.contains(&dshort) || registry::index_of(&dep).is_some() {
+                continue;
+            }
+            if !self.native_load(&dep)? {
+                return Err(format!("dlopen failed: library \"{dep}\" needed by \"{file}\" not found"));
+            }
+        }
+        lib.relocate(&mut |name| bionic::resolve(name)).map_err(|e| e.to_string())?;
+        let has_onload = lib.lookup("JNI_OnLoad");
+        let cname = std::ffi::CString::new(file.clone()).unwrap_or_default();
+        let idx = {
+            let mut libs = registry::LIBS.lock().unwrap_or_else(|e| e.into_inner());
+            libs.push(Box::new(registry::Loaded { file: file.clone(), cname, lib }));
+            libs.len() - 1
+        };
+        // Initializers run without the registry lock (they may dlopen).
+        let lib_ptr = {
+            let libs = registry::LIBS.lock().unwrap_or_else(|e| e.into_inner());
+            &libs[idx].lib as *const linker::Library
+        };
+        // SAFETY: boxed entries of LIBS are never removed or moved.
+        self.with_native(|_| unsafe { (*lib_ptr).run_init() });
+        self.log_framework(format!("JNI: {file} cargada con el enlazador de Rust ({HOST_ABI}, código nativo real)"));
+        if let Some(onload) = has_onload {
+            let vm_ptr = jnienv::java_vm_ptr() as u64;
+            let mut a = call::Args::default();
+            a.int(vm_ptr).map_err(|e| e.to_string())?;
+            a.int(0).map_err(|e| e.to_string())?;
+            let (ver, pending) = self.with_native(|_| unsafe { call::call_int(onload, &a) } as u32 as i32);
+            if let Some(h) = pending {
+                return Err(format!("JNI_OnLoad de {file} lanzó {}", self.describe_exception(h)));
+            }
+            if ver < 0 {
+                return Err(format!("JNI_OnLoad de {file} falló ({ver})"));
+            }
+        }
+        Ok(true)
+    }
+
+    /// Run `f` with this VM as the JNI target; returns its result and
+    /// the exception native code left pending, if any.
+    fn with_native<R>(&mut self, f: impl FnOnce(&mut Vm) -> R) -> (R, Option<u32>) {
+        let prev = registry::CURRENT.swap(self as *mut Vm, Ordering::AcqRel);
+        let prev_pending = registry::PENDING.swap(0, Ordering::AcqRel);
+        let roots = self.local_roots.len();
+        let r = f(self);
+        self.local_roots.truncate(roots);
+        let pending = registry::PENDING.swap(prev_pending, Ordering::AcqRel);
+        registry::CURRENT.store(prev, Ordering::Release);
+        (r, (pending != 0).then_some(pending))
+    }
+
+    /// Call a `native` method implemented in a loaded library (bound by
+    /// RegisterNatives or exported as Java_...). None: not bound.
+    pub(crate) fn native_invoke(
+        &mut self,
+        class: &str,
+        name: &str,
+        sig: &str,
+        is_static: bool,
+        args: &[u32],
+    ) -> Option<Result<Outcome, VmError>> {
+        let f = registry::binding(class, name, sig).or_else(|| {
+            let [short, long] = jni_symbols(class, name, sig);
+            let f = registry::lookup_global(&long).or_else(|| registry::lookup_global(&short))?;
+            registry::bind(class, name, sig, f);
+            Some(f)
+        })?;
+        Some(self.native_call(f, class, sig, is_static, args))
+    }
+
+    fn native_call(&mut self, f: usize, class: &str, sig: &str, is_static: bool, args: &[u32]) -> Result<Outcome, VmError> {
+        let (params, ret) = jnienv::sig_types(sig);
+        let this = if is_static { self.class_object_for(class)? } else { args.first().copied().unwrap_or(0) };
+        let mut a = call::Args::default();
+        let err = |e: String| VmError::Runtime(format!("JNI: {e}"));
+        a.int(jnienv::env_ptr() as u64).map_err(err)?;
+        a.int(this as u64).map_err(err)?;
+        let mut i = if is_static { 0 } else { 1 };
+        for t in &params {
+            let w = |k: usize| args.get(k).copied().unwrap_or(0);
+            match t {
+                'J' => {
+                    a.int(w(i) as u64 | (w(i + 1) as u64) << 32).map_err(err)?;
+                    i += 2;
+                }
+                'D' => {
+                    a.f64(f64::from_bits(w(i) as u64 | (w(i + 1) as u64) << 32)).map_err(err)?;
+                    i += 2;
+                }
+                'F' => {
+                    a.f32(f32::from_bits(w(i))).map_err(err)?;
+                    i += 1;
+                }
+                'Z' | 'B' | 'C' | 'S' | 'I' => {
+                    a.int(w(i) as i32 as i64 as u64).map_err(err)?;
+                    i += 1;
+                }
+                _ => {
+                    a.int(w(i) as u64).map_err(err)?;
+                    i += 1;
+                }
+            }
+        }
+        // Arguments stay reachable while native code runs.
+        let live: Vec<u32> = args.iter().copied().filter(|h| *h != 0 && self.object(*h).is_some()).collect();
+        self.local_roots.extend(live);
+        self.local_roots.push(this);
+        let (raw, pending) = self.with_native(|_| unsafe {
+            if ret == 'F' || ret == 'D' { call::call_fp(f, &a) } else { call::call_int(f, &a) }
+        });
+        if let Some(h) = pending {
+            return Err(VmError::UncaughtException(h));
+        }
+        Ok(match ret {
+            'V' => Outcome::ReturnVoid,
+            'Z' => Outcome::ReturnInt((raw as u8 != 0) as i32),
+            'B' => Outcome::ReturnInt(raw as u8 as i8 as i32),
+            'C' => Outcome::ReturnInt(raw as u16 as i32),
+            'S' => Outcome::ReturnInt(raw as u16 as i16 as i32),
+            'I' | 'F' => Outcome::ReturnInt(raw as u32 as i32),
+            'J' | 'D' => Outcome::ReturnWide(raw as i64),
+            _ => Outcome::ReturnObject(raw as u32),
+        })
+    }
+
+    /// Publish system properties to native code.
+    pub(crate) fn native_properties(&self) {
+        let sdk = self.api_profile.sdk_int().to_string();
+        bionic::set_property("ro.build.version.sdk", &sdk);
+        bionic::set_property("ro.build.version.release", self.api_profile.release());
+        bionic::set_property("ro.product.cpu.abi", HOST_ABI);
+        bionic::set_property("ro.product.model", "asteroid-rust");
+        bionic::set_property("ro.product.manufacturer", "rdr-retro");
+        bionic::set_property("ro.product.brand", "asteroid-rust");
+        bionic::set_property("ro.hardware", "asteroid");
+        bionic::set_property("ro.debuggable", "0");
+        bionic::set_property("ro.kernel.qemu", "0");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jni_names() {
+        let [s, l] = jni_symbols("Lcom/foo_bar/Baz;", "do_it", "(I[Ljava/lang/String;)V");
+        assert_eq!(s, "Java_com_foo_1bar_Baz_do_1it");
+        assert_eq!(l, "Java_com_foo_1bar_Baz_do_1it__I_3Ljava_lang_String_2");
+    }
+}
+
+/// End-to-end: an NDK-built JNI library (crates/vm/tests/native) loaded
+/// by the Rust linker, JNI_OnLoad + RegisterNatives, calls both ways.
+#[cfg(test)]
+mod e2e {
+    use crate::object::{ClassInfo, MethodInfo, MethodKind};
+    use crate::{Outcome, Vm, VmError};
+
+    fn empty_dex() -> asteroid_dex::DexFile {
+        asteroid_dex::DexFile {
+            header: asteroid_dex::Header {
+                file_size: 0, header_size: 0, endian_tag: 0, string_ids_size: 0, string_ids_off: 0,
+                type_ids_size: 0, type_ids_off: 0, proto_ids_size: 0, proto_ids_off: 0, field_ids_size: 0,
+                field_ids_off: 0, method_ids_size: 0, method_ids_off: 0, class_defs_size: 0,
+                class_defs_off: 0, data_size: 0, data_off: 0,
+            },
+            strings: Vec::new(), types: Vec::new(), protos: Vec::new(), fields: Vec::new(),
+            methods: Vec::new(), classes: Vec::new(),
+        }
+    }
+
+    fn native(name: &str, sig: &str) -> MethodInfo {
+        MethodInfo { name: name.into(), signature: sig.into(), access_flags: 0x0109, kind: MethodKind::Abstract }
+    }
+
+    fn fixture() -> Option<std::path::PathBuf> {
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/native").join(super::HOST_ABI).join("libnativetest.so");
+        p.exists().then_some(p)
+    }
+
+    #[test]
+    fn ndk_library_runs_through_rust_linker_and_jni() {
+        let Some(lib) = fixture() else { return };
+        let mut vm = Vm::new(empty_dex());
+        vm.classes.insert("Lasteroid/NativeTest;".into(), ClassInfo {
+            descriptor: "Lasteroid/NativeTest;".into(),
+            superclass: Some("Ljava/lang/Object;".into()),
+            static_fields: Vec::new(),
+            instance_fields: Vec::new(),
+            methods: vec![
+                native("add", "(II)I"), native("mul", "(II)I"),
+                native("hello", "(Ljava/lang/String;)Ljava/lang/String;"),
+                native("sum", "([I)I"), native("jlength", "(Ljava/lang/String;)I"),
+                native("mix", "(IDJFIIIIDF)D"), native("max3", "(III)I"),
+                native("thread", "(I)I"), native("fail", "(Ljava/lang/String;)V"),
+            ],
+        });
+        assert!(vm.native_load(lib.to_str().unwrap()).expect("load"), "cargada");
+        let c = "Lasteroid/NativeTest;";
+        let call = |vm: &mut Vm, name: &str, sig: &str, args: &[u32]| vm.call_static_sig(c, name, sig, args);
+        assert_eq!(call(&mut vm, "add", "(II)I", &[40, 2]).unwrap(), Outcome::ReturnInt(42));
+        assert_eq!(call(&mut vm, "mul", "(II)I", &[6, 7]).unwrap(), Outcome::ReturnInt(42), "Java_ export");
+        let who = vm.alloc_string("Raúl");
+        let Outcome::ReturnObject(s) = call(&mut vm, "hello", "(Ljava/lang/String;)Ljava/lang/String;", &[who]).unwrap() else { panic!() };
+        assert_eq!(vm.string_value(s), Some("hola Raúl desde C (42)"));
+        let arr = vm.alloc_array("[I", 4).unwrap();
+        for i in 0..4 { vm.array_set_at(arr, i, (i + 1) as u64).unwrap(); }
+        assert_eq!(call(&mut vm, "sum", "([I)I", &[arr]).unwrap(), Outcome::ReturnInt(10));
+        assert_eq!(vm.array_get_at(arr, 3).unwrap(), 8, "copia de vuelta al liberar");
+        let txt = vm.alloc_string("cinco");
+        assert_eq!(call(&mut vm, "jlength", "(Ljava/lang/String;)I", &[txt]).unwrap(), Outcome::ReturnInt(5));
+        assert_eq!(call(&mut vm, "max3", "(III)I", &[3, 9, 4]).unwrap(), Outcome::ReturnInt(9));
+        // mix(1, 2.5, 3L, 4.5f, 5, 6, 7, 8, 9.25, 10.5f)
+        let d = |v: f64| { let b = v.to_bits(); [b as u32, (b >> 32) as u32] };
+        let mut a = vec![1u32];
+        a.extend(d(2.5)); a.extend([3, 0]); a.push(4.5f32.to_bits());
+        a.extend([5, 6, 7, 8]); a.extend(d(9.25)); a.push(10.5f32.to_bits());
+        match call(&mut vm, "mix", "(IDJFIIIIDF)D", &a).unwrap() {
+            Outcome::ReturnWide(w) => assert_eq!(f64::from_bits(w as u64), 1.0 + 2.5 + 3.0 + 4.5 + 5.0 + 6.0 + 7.0 + 8.0 + 9.25 + 10.5),
+            o => panic!("{o:?}"),
+        }
+        assert_eq!(call(&mut vm, "thread", "(I)I", &[7]).unwrap(), Outcome::ReturnInt(21));
+        let m = vm.alloc_string("de C a Java");
+        match call(&mut vm, "fail", "(Ljava/lang/String;)V", &[m]) {
+            Err(VmError::UncaughtException(h)) => {
+                let d = vm.describe_exception(h);
+                assert!(d.contains("IllegalStateException") && d.contains("de C a Java"), "{d}");
+            }
+            o => panic!("{o:?}"),
+        }
+    }
+}

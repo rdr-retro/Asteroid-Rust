@@ -20822,7 +20822,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         Ok(Outcome::ReturnObject(h))
     }
 
-    fn class_object_for(&mut self, desc: &str) -> Result<u32, VmError> {
+    pub(crate) fn class_object_for(&mut self, desc: &str) -> Result<u32, VmError> {
         if let Some(h) = self.class_objects.get(desc) {
             return Ok(*h);
         }

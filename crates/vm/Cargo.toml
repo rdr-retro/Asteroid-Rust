@@ -27,6 +27,9 @@ asteroid-binder = { path = "../binder" }
 # tables are used: matching is the VM's own engine).
 regex-syntax = { version = "0.8", default-features = false, features = ["std", "unicode"] }
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
+# Native code of apps (ELF linker, bionic over the host libc, JNI):
+# mmap/mprotect/dlsym/dl_iterate_phdr.
+libc = "0.2"
 
 [dev-dependencies]
 asteroid-binder = { path = "../binder" }

@@ -202,6 +202,8 @@ mod java_math;
 mod nio;
 mod zipfile;
 mod jni;
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+pub(crate) mod native;
 mod x509;
 mod object;
 pub use object::*;
@@ -1305,6 +1307,8 @@ impl Vm {
         if self.last_alloc != 0 { roots.push(self.last_alloc); }
         roots.extend(self.recent_allocs.iter().copied());
         roots.extend(self.local_roots.iter().copied());
+        #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+        roots.extend(native::gc_roots());
         sched::sched_roots(self, &mut roots);
         for (t, v) in &self.async_progress { roots.push(*t); roots.push(*v); }
         // GUI tree handles are live roots (children may only be
@@ -5785,7 +5789,7 @@ impl Vm {
             MethodKind::Native(NativeFn::LogFn) => self.native_log_fn(args, &method.name, pc),
             MethodKind::Code { code, dex } => self.execute_code_in_dex(&code, args, dex),
             MethodKind::Abstract if method.access_flags & 0x0100 != 0 => {
-                self.jni_call(declaring, &method.name, sig, args)
+                self.jni_call(declaring, &method.name, sig, method.access_flags, args)
             }
             MethodKind::Abstract => Err(VmError::NoSuchMethod(format!(
                 "abstract/no-code method ->{}{}",
@@ -5839,14 +5843,14 @@ impl Vm {
     /// `Ok(true)` when handled (frame.pc already redirected); otherwise
     /// propagates `UncaughtException(handle)` (or the original error when
     /// it has no Java-exception mapping).
-    fn raise_at(
-        &mut self,
-        dex: &DexFile,
-        code: &CodeItem,
-        frame: &mut Frame,
-        pc: usize,
-        err: &VmError,
-    ) -> Result<bool, VmError> {
+    /// The Java Throwable for a VM error (class + detail message, stack
+    /// captured), set as the pending exception. `UncaughtException`
+    /// already is one. Errors with no Java equivalent are returned.
+    pub(crate) fn error_to_throwable(&mut self, err: &VmError, pc: usize) -> Result<u32, VmError> {
+        if let VmError::UncaughtException(h) = err {
+            self.pending_exception = *h;
+            return Ok(*h);
+        }
         let (class, msg): (&str, String) = match err {
             VmError::UnsatisfiedLink(m) => ("Ljava/lang/UnsatisfiedLinkError;", m.clone()),
             VmError::Arithmetic(m) => ("Ljava/lang/ArithmeticException;", m.to_string()),
@@ -5943,6 +5947,18 @@ impl Vm {
         if std::env::var_os("A2_TRACE_EXC").is_some() {
             eprintln!("[exc] {}", self.describe_exception(h));
         }
+        Ok(h)
+    }
+
+    fn raise_at(
+        &mut self,
+        dex: &DexFile,
+        code: &CodeItem,
+        frame: &mut Frame,
+        pc: usize,
+        err: &VmError,
+    ) -> Result<bool, VmError> {
+        let h = self.error_to_throwable(err, pc)?;
         frame.exception = h;
         match self.find_handler(dex, code, pc, h) {
             Some(addr) => {
@@ -5999,7 +6015,7 @@ impl Vm {
             }
             MethodKind::Native(_) => self.exec_method(class, &method, &method.signature, args, 0),
             MethodKind::Abstract if method.access_flags & 0x0100 != 0 => {
-                self.jni_call(class, &method.name, &method.signature, args)
+                self.jni_call(class, &method.name, &method.signature, method.access_flags, args)
             }
             MethodKind::Abstract => Err(VmError::NoSuchMethod(format!(
                 "method {class}->{name} is abstract"
