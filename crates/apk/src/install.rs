@@ -52,6 +52,9 @@ pub fn register_apk(vm: &mut Vm, apk: &Apk) {
         .qualified_application()
         .map(|q| format!("L{};", q.replace('.', "/")))
         .unwrap_or_else(|| "Landroid/app/Application;".to_string());
+    for extra in &apk.extra_dexes {
+        vm.load_dex(extra.clone());
+    }
     vm.register_package_runtime_services(
         &apk.manifest.package,
         Some(apk.dex.clone()),

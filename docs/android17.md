@@ -6,3 +6,10 @@
 - Fallo medido antes: `classes.dex: unsupported DEX version 039` (solo se aceptaba 035).
 - Hecho: perfil automático Android17/API37 invisible, identidad Build, VERSION_CODES/VERSION_CODES_FULL, DEX 037-041 aceptado, opcodes modernos fa-ff decodificados.
 - No hecho / no fingir: API Android 5-16 y 17 entera, invoke-custom/invoke-polymorphic ejecutándose, ART, native .so, Compose/AndroidX reales. Apps modernas fallarán claro por API/opcode que falte.
+
+## App real target37: Peek 1.1.39 (2026-12-20)
+- App real de terceros: Peek `com.plhery.peekdeliverytracker` 1.1.39 (versionCode 33), F-Droid, minSdk 31 / targetSdk 37, 13,2 MB, sha256 `d40d9c83…`. No es app de Muse.
+- Fallos medidos en cadena y portados en Rust: `sun.misc.Unsafe` ausente → Unsafe real sobre campos (offsets registro, CAS, volátiles, allocateInstance, array base/scale) + AtomicReference/Atomic*Array; `Arrays.fill([JIIJ)V` (firmas range corregidas); Lifecycle «must be called on main thread» (`Looper.getThread()` devolvía null → hilo principal real); `Character.getType(I)I` (+ overloads int); `String.subSequence`.
+- Cadena completa portada: Unsafe, AtomicReference/*Array/*FieldUpdater, Arrays.fill range, Looper.getThread, Character int, String.subSequence, multidex classes2 (4.284 clases extra), TimeUnit constantes+conversiones, Handler.createAsync, LocaleList, Locale.forLanguageTag, Float/Double.compare/min/max/sum, Paint.setHinting y setters modernos.
+- Estado final hito: Peek entra en `PeekApplication.onCreate` con perfil Android 17 automático y avanza hasta inicializar Compose (`qf.<init>`), donde muere con NullPointerException sin mensaje. Aún no dibuja primera pantalla; no fingirla. Dalvik/Android 2 intacto (app test target37 sigue abriendo, captura).
+- Test: `crates/vm/tests/unsafe_atomic.rs`.

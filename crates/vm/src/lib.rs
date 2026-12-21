@@ -616,6 +616,9 @@ pub struct Vm {
     spurious_waits: u32,
     /// Bound appWidgetId -> (package, provider class).
     app_widgets: std::collections::HashMap<i32, (String, String)>,
+    /// sun.misc.Unsafe field offsets: offset = index+1 into this registry
+    /// (real field keys, so CAS/volatile access hits the actual field).
+    unsafe_offsets: Vec<FieldKey>,
     /// appWidgetId -> (host view handle, provider package): where
     /// AppWidgetManager.updateAppWidget applies RemoteViews.
     widget_hosts: std::collections::HashMap<i32, (u32, String)>,
@@ -896,6 +899,7 @@ impl Vm {
             recent_allocs: Vec::new(),
             spurious_waits: 0,
             app_widgets: std::collections::HashMap::new(),
+            unsafe_offsets: Vec::new(),
             widget_hosts: std::collections::HashMap::new(),
             pending_view_animators: Vec::new(),
             package_name: None,
@@ -4386,6 +4390,10 @@ impl Vm {
             MethodKind::Native(NativeFn::AtomicIntegerFn) => self.native_atomic_int_fn(args, sig, &method.name, pc),
             MethodKind::Native(NativeFn::AtomicLongFn) => self.native_atomic_long_fn(args, sig, &method.name, pc),
             MethodKind::Native(NativeFn::AtomicBooleanFn) => self.native_atomic_bool_fn(args, sig, &method.name, pc),
+            MethodKind::Native(NativeFn::UnsafeFn) => self.native_unsafe_fn(args, sig, &method.name, pc),
+            MethodKind::Native(NativeFn::AtomicRefFn) => self.native_atomic_ref_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::AtomicArrayFn) => self.native_atomic_array_fn(args, sig, &method.name, pc),
+            MethodKind::Native(NativeFn::AtomicUpdaterFn) => self.native_atomic_updater_fn(args, sig, &method.name, pc),
             MethodKind::Native(NativeFn::CountDownLatchInit) => self.native_cdl_init(args, pc),
             MethodKind::Native(NativeFn::CountDownLatchFn) => self.native_cdl_fn(args, &method.name, pc),
             MethodKind::Native(NativeFn::BlockingQueueInit) => self.native_bq_init(args, pc),

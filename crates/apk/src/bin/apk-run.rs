@@ -302,7 +302,12 @@ fn real_main() -> i32 {
         target_sdk: apk.manifest.target_sdk,
     };
     let resources = ApkResources::from_apk(&apk);
+    let extra_dexes = apk.extra_dexes.clone();
     let mut vm = Vm::new(apk.dex);
+    for extra in extra_dexes {
+        println!("multidex: cargando dex extra ({} clases)", extra.classes.len());
+        vm.load_dex(extra);
+    }
     // Display before install/boot so DisplayMetrics, dimens and
     // layout inflation agree (M11: --size 720x1560 --density 2).
     vm.set_display(width as i32, height as i32, density);

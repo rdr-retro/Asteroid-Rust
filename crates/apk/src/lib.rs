@@ -391,6 +391,8 @@ pub struct Apk {
     pub resources: Option<ResourceTable>,
     pub arsc_bytes: Option<Vec<u8>>,
     pub dex: DexFile,
+    /// Multidex: classes2.dex, classes3.dex, ... (modern apps).
+    pub extra_dexes: Vec<DexFile>,
     pub dex_bytes_len: usize,
 }
 
@@ -429,12 +431,19 @@ impl Apk {
         };
 
         let dex_entry = find("classes.dex").ok_or(ApkError::MissingEntry("classes.dex"))?;
-        let (dex, dex_bytes_len) = if parse_dex {
+        let (dex, dex_bytes_len, extra_dexes) = if parse_dex {
             let dex_bytes = zip_extract(data, dex_entry)?;
             let len = dex_bytes.len();
-            (DexFile::parse(&dex_bytes)?, len)
+            let mut extra = Vec::new();
+            for n in 2..=16 {
+                match find(&format!("classes{n}.dex")) {
+                    Some(entry) => extra.push(DexFile::parse(&zip_extract(data, entry)?)?),
+                    None => break,
+                }
+            }
+            (DexFile::parse(&dex_bytes)?, len, extra)
         } else {
-            (DexFile::empty(), dex_entry.size)
+            (DexFile::empty(), dex_entry.size, Vec::new())
         };
 
         Ok(Apk {
@@ -445,6 +454,7 @@ impl Apk {
             arsc_bytes,
             dex_bytes_len,
             dex,
+            extra_dexes,
         })
     }
 

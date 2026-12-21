@@ -932,6 +932,8 @@ impl Vm {
                     nm("obtainMessage", "(I)Landroid/os/Message;"),
                     nm("obtainMessage", "(ILjava/lang/Object;)Landroid/os/Message;"),
                     nm("getLooper", "()Landroid/os/Looper;"),
+                    sm("createAsync", "(Landroid/os/Looper;)Landroid/os/Handler;"),
+                    sm("createAsync", "(Landroid/os/Looper;Landroid/os/Handler$Callback;)Landroid/os/Handler;"),
                 ],
             ),
         );
@@ -3231,6 +3233,29 @@ impl Vm {
             ),
         );
         self.classes.insert(
+            "Landroid/os/LocaleList;".into(),
+            cls(
+                "Landroid/os/LocaleList;",
+                Some("Ljava/lang/Object;"),
+                vec![],
+                vec![
+                    nm("<init>", "([Ljava/util/Locale;)V"),
+                    nm("<init>", "(Ljava/util/Locale;)V"),
+                    sm("getDefault", "()Landroid/os/LocaleList;"),
+                    sm("getAdjustedDefault", "()Landroid/os/LocaleList;"),
+                    sm("forLanguageTags", "(Ljava/lang/String;)Landroid/os/LocaleList;"),
+                    sm("getEmptyLocaleList", "()Landroid/os/LocaleList;"),
+                    nm("size", "()I"),
+                    nm("isEmpty", "()Z"),
+                    nm("get", "(I)Ljava/util/Locale;"),
+                    nm("indexOf", "(Ljava/util/Locale;)I"),
+                    nm("toLanguageTags", "()Ljava/lang/String;"),
+                    nm("getFirstMatch", "([Ljava/lang/String;)Ljava/util/Locale;"),
+                    nm("toString", "()Ljava/lang/String;"),
+                ],
+            ),
+        );
+        self.classes.insert(
             "Landroid/content/res/Resources$Theme;".into(),
             cls(
                 "Landroid/content/res/Resources$Theme;",
@@ -4117,6 +4142,18 @@ impl Vm {
                 nm("getTextBounds", "([CIILandroid/graphics/Rect;)V"),
                 nm("getTextPath", "(Ljava/lang/String;IIFFLandroid/graphics/Path;)V"),
                 nm("getFillPath", "(Landroid/graphics/Path;Landroid/graphics/Path;)Z"),
+                nm("setHinting", "(I)V"), nm("getHinting", "()I"),
+                nm("setLetterSpacing", "(F)V"), nm("getLetterSpacing", "()F"),
+                nm("setFontFeatureSettings", "(Ljava/lang/String;)V"),
+                nm("getFontFeatureSettings", "()Ljava/lang/String;"),
+                nm("setElegantTextHeight", "(Z)V"), nm("isElegantTextHeight", "()Z"),
+                nm("setTextLocale", "(Ljava/util/Locale;)V"),
+                nm("getTextLocale", "()Ljava/util/Locale;"),
+                nm("setTextLocales", "(Landroid/os/LocaleList;)V"),
+                nm("getTextLocales", "()Landroid/os/LocaleList;"),
+                nm("setWordSpacing", "(F)V"), nm("getWordSpacing", "()F"),
+                nm("setEndHyphenEdit", "(I)V"), nm("getEndHyphenEdit", "()I"),
+                nm("setStartHyphenEdit", "(I)V"), nm("getStartHyphenEdit", "()I"),
             ]);
             paint.static_fields.extend([
                 field("ANTI_ALIAS_FLAG", "I"), field("FILTER_BITMAP_FLAG", "I"),
@@ -14027,6 +14064,50 @@ impl Vm {
             "getFlags" => {
                 ok(Outcome::ReturnInt(self.paint_field(recv, "paintFlags", "I") as i32))
             }
+            "setHinting" => {
+                self.set_paint_field(recv, "paintHinting", "I", args.get(1).copied().unwrap_or(0));
+                ok(Outcome::ReturnVoid)
+            }
+            "getHinting" => ok(Outcome::ReturnInt(self.paint_field(recv, "paintHinting", "I") as i32)),
+            "setLetterSpacing" | "setWordSpacing" => {
+                let key = if name == "setLetterSpacing" { "paintLetterSpacing" } else { "paintWordSpacing" };
+                self.set_paint_field(recv, key, "F", args.get(1).copied().unwrap_or(0));
+                ok(Outcome::ReturnVoid)
+            }
+            "getLetterSpacing" => ok(Outcome::ReturnInt(self.paint_field(recv, "paintLetterSpacing", "F") as i32)),
+            "getWordSpacing" => ok(Outcome::ReturnInt(self.paint_field(recv, "paintWordSpacing", "F") as i32)),
+            "setFontFeatureSettings" | "setTextLocale" | "setTextLocales" => ok(Outcome::ReturnVoid),
+            "getFontFeatureSettings" => {
+                let h = self.alloc_string("");
+                ok(Outcome::ReturnObject(h))
+            }
+            "setElegantTextHeight" => {
+                self.set_paint_field(recv, "paintElegant", "I", args.get(1).copied().unwrap_or(0));
+                ok(Outcome::ReturnVoid)
+            }
+            "isElegantTextHeight" => ok(Outcome::ReturnInt(self.paint_field(recv, "paintElegant", "I") as i32)),
+            "setEndHyphenEdit" | "setStartHyphenEdit" => {
+                let key = if name == "setEndHyphenEdit" { "paintEndHyphen" } else { "paintStartHyphen" };
+                self.set_paint_field(recv, key, "I", args.get(1).copied().unwrap_or(0));
+                ok(Outcome::ReturnVoid)
+            }
+            "getEndHyphenEdit" => ok(Outcome::ReturnInt(self.paint_field(recv, "paintEndHyphen", "I") as i32)),
+            "getStartHyphenEdit" => ok(Outcome::ReturnInt(self.paint_field(recv, "paintStartHyphen", "I") as i32)),
+            "getTextLocale" => {
+                let lang = self.alloc_string("en");
+                let country = self.alloc_string("US");
+                match self.alloc_object("Ljava/util/Locale;") {
+                    Ok(loc) => {
+                        let _ = self.call_instance(loc, "<init>", "(Ljava/lang/String;Ljava/lang/String;)V", &[loc, lang, country]);
+                        ok(Outcome::ReturnObject(loc))
+                    }
+                    Err(e) => Some(Err(e)),
+                }
+            }
+            "getTextLocales" => match self.alloc_object("Landroid/os/LocaleList;") {
+                Ok(h) => ok(Outcome::ReturnObject(h)),
+                Err(e) => Some(Err(e)),
+            },
             "setAntiAlias" | "setFilterBitmap" | "setDither" | "setUnderlineText"
             | "setStrikeThruText" | "setFakeBoldText" | "setSubpixelText"
             | "setLinearText" => {
@@ -19996,6 +20077,39 @@ impl Vm {
                 Ok(Outcome::ReturnInt(1))
             }
             ("handleMessage", _) => Ok(Outcome::ReturnVoid),
+            ("getDefault", "()Landroid/os/LocaleList;")
+            | ("getAdjustedDefault", _)
+            | ("forLanguageTags", _)
+            | ("getEmptyLocaleList", _) => {
+                let h = self.alloc_object("Landroid/os/LocaleList;")?;
+                Ok(Outcome::ReturnObject(h))
+            }
+            ("getLocales", _) => {
+                let h = self.alloc_object("Landroid/os/LocaleList;")?;
+                Ok(Outcome::ReturnObject(h))
+            }
+            ("size", _) if self.object_class(recv) == Some("Landroid/os/LocaleList;") => {
+                Ok(Outcome::ReturnInt(1))
+            }
+            ("isEmpty", _) if self.object_class(recv) == Some("Landroid/os/LocaleList;") => {
+                Ok(Outcome::ReturnInt(0))
+            }
+            ("get", "(I)Ljava/util/Locale;") | ("getFirstMatch", _) => {
+                // Default locale en-US, same as Locale.getDefault.
+                let lang = self.alloc_string("en");
+                let country = self.alloc_string("US");
+                let loc = self.alloc_object("Ljava/util/Locale;")?;
+                self.call_instance(loc, "<init>", "(Ljava/lang/String;Ljava/lang/String;)V", &[loc, lang, country])?;
+                Ok(Outcome::ReturnObject(loc))
+            }
+            ("toLanguageTags", _) => {
+                let h = self.alloc_string("en-US");
+                Ok(Outcome::ReturnObject(h))
+            }
+            ("createAsync", _) => {
+                let h = self.alloc_object("Landroid/os/Handler;")?;
+                Ok(Outcome::ReturnObject(h))
+            }
             ("obtainMessage", _) | ("obtain", _) => {
                 let msg = self.alloc_object("Landroid/os/Message;")?;
                 // obtainMessage(what[, arg1[, arg2[, obj]]]) /
@@ -20093,7 +20207,10 @@ impl Vm {
                 Ok(Outcome::ReturnObject(h))
             }
             ("quit", _) => Ok(Outcome::ReturnInt(1)),
-            ("getThread", _) => Ok(Outcome::ReturnObject(0)),
+            // Looper.getThread: the main looper runs on the main thread
+            // (AndroidX ArchTaskExecutor.isMainThread compares identity;
+            // returning null made every Lifecycle call "off main thread").
+            ("getThread", _) => self.native_thread_current(&[], 0),
             ("sendToTarget", _) => {
                 let handler = self.obj_field(recv, "Landroid/os/Message;", "target", "Landroid/os/Handler;");
                 if handler == 0 { return Err(VmError::NullPointer { pc: 0 }); }

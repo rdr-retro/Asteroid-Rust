@@ -6006,33 +6006,63 @@ impl Vm {
     }
 
     pub(super) fn native_timeunit_fn(&mut self, args: &[u32], name: &str, pc: usize) -> Result<Outcome, VmError> {
-        let receiver = args.first().copied().unwrap_or(0);
-        if receiver == 0 { return Err(VmError::NullPointer { pc }); }
-        let factor: i64 = if name == "toMillis" {
-            // determine unit by enum name field
-            let nameh = self.field_read_word("Ljava/lang/Enum;", "name", "Ljava/lang/String;", receiver, pc).unwrap_or(0);
-            let uname = self.string_value(nameh).unwrap_or("").to_string();
-            match uname.as_str() {
-                "NANOSECONDS" => 0, // toMillis truncates, approx 0 for small; use /1_000_000
-                "MICROSECONDS" => 0,
-                "MILLISECONDS" => 1,
-                "SECONDS" => 1000,
-                "MINUTES" => 60_000,
-                "HOURS" => 3_600_000,
-                "DAYS" => 86_400_000,
-                _ => 1,
+        fn nanos_per(vm: &Vm, handle: u32, pc: usize) -> i128 {
+            let nameh = vm.field_read_word("Ljava/lang/Enum;", "name", "Ljava/lang/String;", handle, pc).unwrap_or(0);
+            match vm.string_value(nameh).unwrap_or("") {
+                "NANOSECONDS" => 1,
+                "MICROSECONDS" => 1_000,
+                "MILLISECONDS" => 1_000_000,
+                "SECONDS" => 1_000_000_000,
+                "MINUTES" => 60_000_000_000,
+                "HOURS" => 3_600_000_000_000,
+                "DAYS" => 86_400_000_000_000,
+                _ => 1_000_000,
             }
-        } else { 1 };
-        let dur = wide_arg(args, 1);
-        let res = if factor == 0 {
-            // nanos/micros -> millis
-            let unit_name = self.field_read_word("Ljava/lang/Enum;", "name", "Ljava/lang/String;", receiver, pc).unwrap_or(0);
-            let uname = self.string_value(unit_name).unwrap_or("").to_string();
-            if uname == "NANOSECONDS" { dur / 1_000_000 } else { dur / 1000 }
-        } else {
-            dur * factor
-        };
-        if name == "toMillis" { Ok(Outcome::ReturnWide(res)) } else { Ok(Outcome::ReturnVoid) }
+        }
+        const UNITS: [&str; 7] = ["NANOSECONDS", "MICROSECONDS", "MILLISECONDS", "SECONDS", "MINUTES", "HOURS", "DAYS"];
+        let unit_handle = |vm: &Vm, uname: &str| vm.statics.get(&(
+            "Ljava/util/concurrent/TimeUnit;".to_string(), uname.to_string(),
+            "Ljava/util/concurrent/TimeUnit;".to_string(),
+        )).copied().unwrap_or(0);
+        match name {
+            "values" => {
+                let arr = self.alloc_array("[Ljava/util/concurrent/TimeUnit;", UNITS.len())?;
+                for (i, u) in UNITS.iter().enumerate() {
+                    let h = unit_handle(self, u);
+                    self.array_set_at(arr, i, h as u64)?;
+                }
+                Ok(Outcome::ReturnObject(arr))
+            }
+            "valueOf" => {
+                let target = self.receiver_string(args.first().copied().unwrap_or(0), pc)?;
+                Ok(Outcome::ReturnObject(unit_handle(self, &target)))
+            }
+            "convert" => {
+                let receiver = args.first().copied().unwrap_or(0);
+                if receiver == 0 { return Err(VmError::NullPointer { pc }); }
+                let dur = wide_arg(args, 1) as i128;
+                let src = args.get(3).copied().unwrap_or(0);
+                let v = dur * nanos_per(self, src, pc) / nanos_per(self, receiver, pc);
+                Ok(Outcome::ReturnWide(v.clamp(i64::MIN as i128, i64::MAX as i128) as i64))
+            }
+            _ => {
+                let receiver = args.first().copied().unwrap_or(0);
+                if receiver == 0 { return Err(VmError::NullPointer { pc }); }
+                let target_nanos: i128 = match name {
+                    "toNanos" => 1,
+                    "toMicros" => 1_000,
+                    "toMillis" => 1_000_000,
+                    "toSeconds" => 1_000_000_000,
+                    "toMinutes" => 60_000_000_000,
+                    "toHours" => 3_600_000_000_000,
+                    "toDays" => 86_400_000_000_000,
+                    _ => return Err(VmError::NoSuchMethod(format!("TimeUnit.{name}"))),
+                };
+                let dur = wide_arg(args, 1) as i128;
+                let v = dur * nanos_per(self, receiver, pc) / target_nanos;
+                Ok(Outcome::ReturnWide(v.clamp(i64::MIN as i128, i64::MAX as i128) as i64))
+            }
+        }
     }
 
     fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
@@ -7324,6 +7354,303 @@ impl Vm {
                 }
             }
             _ => Err(VmError::NoSuchMethod(format!("AtomicInteger.{}", name))),
+        }
+    }
+
+
+    /// sun.misc.Unsafe over the real object model: field offsets are
+    /// registry indices (+1) into `unsafe_offsets` holding the actual
+    /// (declaring, name, type) key, so CAS/volatile reads and writes hit
+    /// the same slot iget/iput use. Array offsets use base 16 + index*scale.
+    pub(super) fn native_unsafe_fn(&mut self, args: &[u32], _sig: &str, name: &str, pc: usize) -> Result<Outcome, VmError> {
+        // (target, offset) -> current word; arrays decode by index.
+        fn read(vm: &Vm, target: u32, offset: i64, pc: usize) -> Result<u32, VmError> {
+            if let Some(ObjectKind::Array { elem_type, .. }) = vm.object(target).map(|o| &o.kind) {
+                let scale: i64 = match elem_type.as_str() { "J" | "D" => 8, "B" | "Z" => 1, "C" | "S" => 2, _ => 4 };
+                let idx = ((offset - 16) / scale).max(0) as usize;
+                return Ok(vm.array_get_at(target, idx).unwrap_or(0) as u32);
+            }
+            let key = vm.unsafe_offsets.get((offset - 1).max(0) as usize).cloned()
+                .ok_or(VmError::BadHandle { handle: target, pc })?;
+            vm.field_read_word(&key.0, &key.1, &key.2, target, pc)
+        }
+        fn write(vm: &mut Vm, target: u32, offset: i64, word: u32, pc: usize) -> Result<(), VmError> {
+            if let Some(ObjectKind::Array { elem_type, .. }) = vm.object(target).map(|o| &o.kind) {
+                let scale: i64 = match elem_type.as_str() { "J" | "D" => 8, "B" | "Z" => 1, "C" | "S" => 2, _ => 4 };
+                let idx = ((offset - 16) / scale).max(0) as usize;
+                return vm.array_set_at(target, idx, word as u64);
+            }
+            let key = vm.unsafe_offsets.get((offset - 1).max(0) as usize).cloned()
+                .ok_or(VmError::BadHandle { handle: target, pc })?;
+            vm.field_write_word(&key.0, &key.1, &key.2, target, word, pc)
+        }
+        match name {
+            "<init>" | "fullFence" | "loadFence" | "storeFence" => Ok(Outcome::ReturnVoid),
+            "getUnsafe" => Ok(Outcome::ReturnObject(self.statics.get(&(
+                "Lsun/misc/Unsafe;".to_string(), "theUnsafe".to_string(), "Lsun/misc/Unsafe;".to_string(),
+            )).copied().unwrap_or(0))),
+            "objectFieldOffset" | "staticFieldOffset" => {
+                let field = args.get(1).copied().unwrap_or(0);
+                let key = match self.object(field).map(|o| &o.kind) {
+                    Some(ObjectKind::RustReflectField { class_desc, name: n, type_desc }) =>
+                        (class_desc.clone(), n.clone(), type_desc.clone()),
+                    _ => return Err(VmError::BadHandle { handle: field, pc }),
+                };
+                if let Some(i) = self.unsafe_offsets.iter().position(|k| *k == key) {
+                    return Ok(Outcome::ReturnWide(i as i64 + 1));
+                }
+                self.unsafe_offsets.push(key);
+                Ok(Outcome::ReturnWide(self.unsafe_offsets.len() as i64))
+            }
+            "staticFieldBase" => {
+                let field = args.get(1).copied().unwrap_or(0);
+                let declaring = match self.object(field).map(|o| &o.kind) {
+                    Some(ObjectKind::RustReflectField { class_desc, .. }) => class_desc.clone(),
+                    _ => return Err(VmError::BadHandle { handle: field, pc }),
+                };
+                Ok(Outcome::ReturnObject(self.class_object_for(&declaring)?))
+            }
+            "arrayBaseOffset" => Ok(Outcome::ReturnInt(16)),
+            "arrayIndexScale" => {
+                let cls = args.get(1).copied().unwrap_or(0);
+                let desc = match self.object(cls).map(|o| &o.kind) {
+                    Some(ObjectKind::ClassObject(d)) => d.clone(),
+                    _ => String::new(),
+                };
+                let elem = desc.strip_prefix('[').unwrap_or(&desc);
+                Ok(Outcome::ReturnInt(match elem { "J" | "D" => 8, "B" | "Z" => 1, "C" | "S" => 2, _ => 4 }))
+            }
+            "allocateInstance" => {
+                let cls = args.get(1).copied().unwrap_or(0);
+                let desc = match self.object(cls).map(|o| &o.kind) {
+                    Some(ObjectKind::ClassObject(d)) => d.clone(),
+                    _ => return Err(VmError::BadHandle { handle: cls, pc }),
+                };
+                Ok(Outcome::ReturnObject(self.alloc_object(&desc)?))
+            }
+            "getObjectVolatile" | "getObject" => {
+                let (t, off) = (args.get(1).copied().unwrap_or(0), wide_arg(args, 2));
+                Ok(Outcome::ReturnObject(read(self, t, off, pc)?))
+            }
+            "putObjectVolatile" | "putObject" => {
+                let (t, off, v) = (args.get(1).copied().unwrap_or(0), wide_arg(args, 2), args.get(4).copied().unwrap_or(0));
+                write(self, t, off, v, pc)?;
+                Ok(Outcome::ReturnVoid)
+            }
+            "getIntVolatile" | "getBooleanVolatile" => {
+                let (t, off) = (args.get(1).copied().unwrap_or(0), wide_arg(args, 2));
+                Ok(Outcome::ReturnInt(read(self, t, off, pc)? as i32))
+            }
+            "putIntVolatile" | "putBooleanVolatile" => {
+                let (t, off, v) = (args.get(1).copied().unwrap_or(0), wide_arg(args, 2), args.get(4).copied().unwrap_or(0));
+                write(self, t, off, v, pc)?;
+                Ok(Outcome::ReturnVoid)
+            }
+            "getLongVolatile" => {
+                let (t, off) = (args.get(1).copied().unwrap_or(0), wide_arg(args, 2));
+                Ok(Outcome::ReturnWide(read(self, t, off, pc)? as i32 as i64))
+            }
+            "putLongVolatile" => {
+                let (t, off, v) = (args.get(1).copied().unwrap_or(0), wide_arg(args, 2), wide_arg(args, 4));
+                write(self, t, off, v as u32, pc)?;
+                Ok(Outcome::ReturnVoid)
+            }
+            "compareAndSwapObject" | "compareAndSwapInt" => {
+                let (t, off) = (args.get(1).copied().unwrap_or(0), wide_arg(args, 2));
+                let (expect, update) = (args.get(4).copied().unwrap_or(0), args.get(5).copied().unwrap_or(0));
+                if read(self, t, off, pc)? == expect {
+                    write(self, t, off, update, pc)?;
+                    Ok(Outcome::ReturnInt(1))
+                } else {
+                    Ok(Outcome::ReturnInt(0))
+                }
+            }
+            "compareAndSwapLong" => {
+                let (t, off) = (args.get(1).copied().unwrap_or(0), wide_arg(args, 2));
+                let (expect, update) = (wide_arg(args, 4), wide_arg(args, 6));
+                if read(self, t, off, pc)? as i32 as i64 == expect {
+                    write(self, t, off, update as u32, pc)?;
+                    Ok(Outcome::ReturnInt(1))
+                } else {
+                    Ok(Outcome::ReturnInt(0))
+                }
+            }
+            _ => Err(VmError::NoSuchMethod(format!("Unsafe.{name}"))),
+        }
+    }
+
+
+    pub(super) fn native_atomic_ref_fn(&mut self, args: &[u32], name: &str, pc: usize) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        let key = ("Ljava/util/concurrent/atomic/AtomicReference;".to_string(), "value".to_string(), "Ljava/lang/Object;".to_string());
+        let cur = self.object(receiver).and_then(|o| o.fields.get(&key)).copied().unwrap_or(0);
+        let mut set = |vm: &mut Vm, v: u32| -> Result<(), VmError> {
+            let obj = vm.heap.get_mut(receiver.wrapping_sub(1) as usize)
+                .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+            obj.fields.insert(key.clone(), v);
+            Ok(())
+        };
+        match name {
+            "<init>" => { set(self, args.get(1).copied().unwrap_or(0))?; Ok(Outcome::ReturnVoid) }
+            "get" => Ok(Outcome::ReturnObject(cur)),
+            "set" | "lazySet" => { set(self, args.get(1).copied().unwrap_or(0))?; Ok(Outcome::ReturnVoid) }
+            "getAndSet" => { set(self, args.get(1).copied().unwrap_or(0))?; Ok(Outcome::ReturnObject(cur)) }
+            "compareAndSet" | "weakCompareAndSet" => {
+                if cur == args.get(1).copied().unwrap_or(0) {
+                    set(self, args.get(2).copied().unwrap_or(0))?;
+                    Ok(Outcome::ReturnInt(1))
+                } else { Ok(Outcome::ReturnInt(0)) }
+            }
+            "toString" => {
+                let h = self.alloc_string(&format!("AtomicReference({cur})"));
+                Ok(Outcome::ReturnObject(h))
+            }
+            _ => Err(VmError::NoSuchMethod(format!("AtomicReference.{name}"))),
+        }
+    }
+
+    pub(super) fn native_atomic_array_fn(&mut self, args: &[u32], sig: &str, name: &str, pc: usize) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        match name {
+            "<init>" => {
+                let len = args.get(1).copied().unwrap_or(0) as usize;
+                let class = self.object(receiver).map(|o| o.class.clone()).unwrap_or_default();
+                let elem = if class.contains("Integer") { "I" } else if class.contains("Long") { "J" } else { "Ljava/lang/Object;" };
+                let obj = self.heap.get_mut(receiver.wrapping_sub(1) as usize)
+                    .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+                obj.kind = ObjectKind::Array { elem_type: elem.to_string(), elems: vec![0; len] };
+                Ok(Outcome::ReturnVoid)
+            }
+            "length" => Ok(Outcome::ReturnInt(self.array_len(receiver).unwrap_or(0) as i32)),
+            "get" => {
+                let v = self.array_get_at(receiver, args.get(1).copied().unwrap_or(0) as usize).unwrap_or(0);
+                Ok(if sig.ends_with(")J") { Outcome::ReturnWide(v as i64) }
+                   else if sig.ends_with(")I") { Outcome::ReturnInt(v as i32) }
+                   else { Outcome::ReturnObject(v as u32) })
+            }
+            "set" | "lazySet" => {
+                let idx = args.get(1).copied().unwrap_or(0) as usize;
+                let v = if sig.contains("IJ") { wide_arg(args, 2) as u64 } else { args.get(2).copied().unwrap_or(0) as u64 };
+                self.array_set_at(receiver, idx, v)?;
+                Ok(Outcome::ReturnVoid)
+            }
+            "getAndSet" => {
+                let idx = args.get(1).copied().unwrap_or(0) as usize;
+                let old = self.array_get_at(receiver, idx).unwrap_or(0);
+                let v = if sig.contains("IJ") { wide_arg(args, 2) as u64 } else { args.get(2).copied().unwrap_or(0) as u64 };
+                self.array_set_at(receiver, idx, v)?;
+                Ok(if sig.ends_with(")J") { Outcome::ReturnWide(old as i64) }
+                   else if sig.ends_with(")I") { Outcome::ReturnInt(old as i32) }
+                   else { Outcome::ReturnObject(old as u32) })
+            }
+            "compareAndSet" => {
+                let idx = args.get(1).copied().unwrap_or(0) as usize;
+                let old = self.array_get_at(receiver, idx).unwrap_or(0);
+                let (expect, update) = if sig.contains("IJJ") {
+                    (wide_arg(args, 2) as u64, wide_arg(args, 4) as u64)
+                } else {
+                    (args.get(2).copied().unwrap_or(0) as u64, args.get(3).copied().unwrap_or(0) as u64)
+                };
+                if old == expect {
+                    self.array_set_at(receiver, idx, update)?;
+                    Ok(Outcome::ReturnInt(1))
+                } else { Ok(Outcome::ReturnInt(0)) }
+            }
+            "getAndIncrement" | "incrementAndGet" | "getAndAdd" | "addAndGet" => {
+                let idx = args.get(1).copied().unwrap_or(0) as usize;
+                let old = self.array_get_at(receiver, idx).unwrap_or(0) as i32;
+                let d = if name.contains("Add") { args.get(2).copied().unwrap_or(0) as i32 } else { 1 };
+                self.array_set_at(receiver, idx, (old + d) as u32 as u64)?;
+                Ok(Outcome::ReturnInt(if name.starts_with("get") { old } else { old + d }))
+            }
+            _ => Err(VmError::NoSuchMethod(format!("AtomicArray.{name}"))),
+        }
+    }
+
+
+    pub(super) fn native_atomic_updater_fn(&mut self, args: &[u32], sig: &str, name: &str, pc: usize) -> Result<Outcome, VmError> {
+        if name == "newUpdater" {
+            // static: (Class, String) or (Class, Class, String)
+            let cls = args.first().copied().unwrap_or(0);
+            let desc = match self.object(cls).map(|o| &o.kind) {
+                Some(ObjectKind::ClassObject(d)) => d.clone(),
+                _ => return Err(VmError::BadHandle { handle: cls, pc }),
+            };
+            let fname_h = if sig.contains("Class;Ljava/lang/Class;") { args.get(2) } else { args.get(1) }
+                .copied().unwrap_or(0);
+            let fname = self.receiver_string(fname_h, pc)?;
+            // Find declaring class + type walking the hierarchy.
+            let mut cur = Some(desc.clone());
+            let mut found: Option<FieldKey> = None;
+            while let Some(c) = cur {
+                let Some(info) = self.classes.get(&c) else { break };
+                if let Some(f) = info.instance_fields.iter().find(|f| f.name == fname) {
+                    found = Some((c.clone(), f.name.clone(), f.type_desc.clone()));
+                    break;
+                }
+                cur = info.superclass.clone();
+            }
+            let key = found.unwrap_or((desc, fname, "Ljava/lang/Object;".to_string()));
+            let offset = match self.unsafe_offsets.iter().position(|k| *k == key) {
+                Some(i) => i as u32 + 1,
+                None => { self.unsafe_offsets.push(key); self.unsafe_offsets.len() as u32 }
+            };
+            let updater_class = if sig.ends_with("AtomicLongFieldUpdater;") {
+                "Ljava/util/concurrent/atomic/AtomicLongFieldUpdater;"
+            } else if sig.ends_with("AtomicReferenceFieldUpdater;") {
+                "Ljava/util/concurrent/atomic/AtomicReferenceFieldUpdater;"
+            } else {
+                "Ljava/util/concurrent/atomic/AtomicIntegerFieldUpdater;"
+            };
+            let h = self.alloc_object(updater_class)?;
+            let obj = self.heap.get_mut((h - 1) as usize).ok_or(VmError::BadHandle { handle: h, pc })?;
+            obj.fields.insert((updater_class.to_string(), "offset".to_string(), "I".to_string()), offset);
+            return Ok(Outcome::ReturnObject(h));
+        }
+        let receiver = args.first().copied().unwrap_or(0);
+        let target = args.get(1).copied().unwrap_or(0);
+        let offset = self.object(receiver)
+            .and_then(|o| o.fields.iter().find(|((_, n, _), _)| n == "offset").map(|(_, v)| *v))
+            .unwrap_or(0) as usize;
+        let key = self.unsafe_offsets.get(offset.wrapping_sub(1)).cloned()
+            .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+        let cur = self.field_read_word(&key.0, &key.1, &key.2, target, pc)?;
+        let wide = sig.ends_with(")J") || sig.contains(";J)");
+        let ret = |v: u32| if sig.ends_with(")J") { Outcome::ReturnWide(v as i32 as i64) }
+            else if sig.ends_with(")I") { Outcome::ReturnInt(v as i32) }
+            else { Outcome::ReturnObject(v) };
+        match name {
+            "get" => Ok(ret(cur)),
+            "set" | "lazySet" => {
+                let v = if wide { wide_arg(args, 2) as u32 } else { args.get(2).copied().unwrap_or(0) };
+                self.field_write_word(&key.0, &key.1, &key.2, target, v, pc)?;
+                Ok(Outcome::ReturnVoid)
+            }
+            "getAndSet" => {
+                let v = if wide { wide_arg(args, 2) as u32 } else { args.get(2).copied().unwrap_or(0) };
+                self.field_write_word(&key.0, &key.1, &key.2, target, v, pc)?;
+                Ok(ret(cur))
+            }
+            "compareAndSet" | "weakCompareAndSet" => {
+                let (expect, update) = if sig.contains(";JJ)") {
+                    (wide_arg(args, 2) as u32, wide_arg(args, 4) as u32)
+                } else {
+                    (args.get(2).copied().unwrap_or(0), args.get(3).copied().unwrap_or(0))
+                };
+                if cur == expect {
+                    self.field_write_word(&key.0, &key.1, &key.2, target, update, pc)?;
+                    Ok(Outcome::ReturnInt(1))
+                } else { Ok(Outcome::ReturnInt(0)) }
+            }
+            "getAndIncrement" | "incrementAndGet" | "getAndDecrement" | "decrementAndGet" | "getAndAdd" | "addAndGet" => {
+                let d: i32 = if name.contains("Add") {
+                    if wide { wide_arg(args, 2) as i32 } else { args.get(2).copied().unwrap_or(0) as i32 }
+                } else if name.contains("Decrement") { -1 } else { 1 };
+                let new = (cur as i32).wrapping_add(d);
+                self.field_write_word(&key.0, &key.1, &key.2, target, new as u32, pc)?;
+                Ok(ret(if name.starts_with("get") { cur } else { new as u32 }))
+            }
+            _ => Err(VmError::NoSuchMethod(format!("AtomicFieldUpdater.{name}"))),
         }
     }
 
@@ -11955,6 +12282,19 @@ impl Vm {
                 }
                 Ok(Outcome::ReturnObject(self.default_locale))
             }
+            "forLanguageTag" => {
+                let tag = self.receiver_string(args.first().copied().unwrap_or(0), pc)?;
+                let mut parts = tag.split(['-', '_']);
+                let lang = parts.next().unwrap_or("").to_lowercase();
+                let country = parts.next().unwrap_or("").to_uppercase();
+                let h = self.push_object(Object {
+                    class: "Ljava/util/Locale;".into(),
+                    fields: HashMap::new(),
+                    kind: ObjectKind::RustLocale { lang, country, variant: String::new() },
+                    marked: false,
+                });
+                Ok(Outcome::ReturnObject(h))
+            }
             "setDefault" => {
                 self.default_locale = args.first().copied().unwrap_or(0);
                 Ok(Outcome::ReturnVoid)
@@ -11975,6 +12315,19 @@ impl Vm {
                 let receiver = args.first().copied().unwrap_or(0);
                 let (lang, country, variant) = self.locale_parts(receiver).unwrap_or_default();
                 match name {
+                    "toLanguageTag" => {
+                        let tag = if country.is_empty() { lang.clone() } else { format!("{lang}-{country}") };
+                        let h = self.alloc_string(&tag);
+                        Ok(Outcome::ReturnObject(h))
+                    }
+                    "getScript" | "getISO3Language" | "getISO3Country" => {
+                        let h = self.alloc_string("");
+                        Ok(Outcome::ReturnObject(h))
+                    }
+                    "getDisplayName" => {
+                        let h = self.alloc_string(&lang);
+                        Ok(Outcome::ReturnObject(h))
+                    }
                     "getLanguage" | "getDisplayLanguage" => {
                         let h = self.alloc_string(&lang);
                         Ok(Outcome::ReturnObject(h))
@@ -15003,9 +15356,13 @@ impl Vm {
         let range = matches!(
             sig,
             "([IIII)V"
-                | "([JJII)V"
-                | "([FFII)V"
-                | "([DDII)V"
+                | "([JIIJ)V"
+                | "([FIIF)V"
+                | "([DIID)V"
+                | "([ZIIZ)V"
+                | "([BIIB)V"
+                | "([CIIC)V"
+                | "([SIIS)V"
                 | "([Ljava/lang/Object;IILjava/lang/Object;)V"
         );
         if range {
@@ -15019,7 +15376,7 @@ impl Vm {
                     pc,
                 });
             }
-            let value: u64 = if sig.starts_with("([JJ") || sig.starts_with("([DD") {
+            let value: u64 = if sig.contains("IIJ") || sig.contains("IID") {
                 wide_arg(args, 3) as u64
             } else {
                 args.get(3).copied().unwrap_or(0) as u64
@@ -15030,7 +15387,7 @@ impl Vm {
             return Ok(Outcome::ReturnVoid);
         }
         let len = self.array_len_checked(arr, pc)?;
-        let value: u64 = if sig.starts_with("([JJ") || sig.starts_with("([DD") {
+        let value: u64 = if sig.contains("IIJ") || sig.contains("IID") {
             wide_arg(args, 1) as u64
         } else {
             args.get(1).copied().unwrap_or(0) as u64
@@ -15481,38 +15838,38 @@ impl Vm {
                 })?;
                 Ok(Outcome::ReturnInt(mine.cmp(&other) as i32))
             }
-            ("isLetter", "(C)Z") => {
+            ("isLetter", _) => {
                 let c = as_char(args.first().copied().unwrap_or(0));
                 Ok(Outcome::ReturnInt(c.is_alphabetic() as i32))
             }
-            ("isLetterOrDigit", "(C)Z") => {
+            ("isLetterOrDigit", _) => {
                 let c = as_char(args.first().copied().unwrap_or(0));
                 Ok(Outcome::ReturnInt(c.is_alphanumeric() as i32))
             }
-            ("isDigit", "(C)Z") => {
+            ("isDigit", _) => {
                 let c = as_char(args.first().copied().unwrap_or(0));
                 let decimal_radix = 10u32;
                 Ok(Outcome::ReturnInt(c.is_digit(decimal_radix) as i32))
             }
-            ("isWhitespace", "(C)Z") => {
+            ("isWhitespace", _) => {
                 let c = as_char(args.first().copied().unwrap_or(0));
                 let v = c.is_whitespace() && !matches!(c, '\u{a0}' | '\u{2007}' | '\u{202f}');
                 Ok(Outcome::ReturnInt(v as i32))
             }
-            ("isLowerCase", "(C)Z") => {
+            ("isLowerCase", _) => {
                 let c = as_char(args.first().copied().unwrap_or(0));
                 Ok(Outcome::ReturnInt(c.is_lowercase() as i32))
             }
-            ("isUpperCase", "(C)Z") => {
+            ("isUpperCase", _) => {
                 let c = as_char(args.first().copied().unwrap_or(0));
                 Ok(Outcome::ReturnInt(c.is_uppercase() as i32))
             }
-            ("toLowerCase", "(C)C") => {
+            ("toLowerCase", _) => {
                 let c = as_char(args.first().copied().unwrap_or(0));
                 let v = c.to_lowercase().next().unwrap_or(c);
                 Ok(Outcome::ReturnInt(v as u32 as i32))
             }
-            ("toUpperCase", "(C)C") | ("toTitleCase", "(C)C") => {
+            ("toUpperCase", _) | ("toTitleCase", _) => {
                 let c = as_char(args.first().copied().unwrap_or(0));
                 let v = c.to_uppercase().next().unwrap_or(c);
                 Ok(Outcome::ReturnInt(v as u32 as i32))
@@ -15539,7 +15896,7 @@ impl Vm {
                 };
                 Ok(Outcome::ReturnInt(v))
             }
-            ("getNumericValue", "(C)I") => {
+            ("getNumericValue", _) => {
                 let c = as_char(args.first().copied().unwrap_or(0));
                 let v = if c.is_ascii_alphanumeric() {
                     c.to_digit(36).unwrap() as i32
@@ -15715,7 +16072,7 @@ impl Vm {
                 }
                 Ok(Outcome::ReturnInt(i as i32))
             }
-            ("getType", "(C)I") => {
+            ("getType", _) => {
                 let c = as_char(args.first().copied().unwrap_or(0));
                 let decimal_radix = 10u32;
                 let v = if (c as u32) < 32 || (c as u32) == 0x7f {
@@ -15734,6 +16091,41 @@ impl Vm {
                     0 // UNASSIGNED (approximation for punctuation/symbols)
                 };
                 Ok(Outcome::ReturnInt(v))
+            }
+            ("isSpaceChar", _) => {
+                let c = as_char(args.first().copied().unwrap_or(0));
+                Ok(Outcome::ReturnInt((c.is_whitespace() || c == '\u{a0}') as i32))
+            }
+            ("isTitleCase", _) => {
+                let c = as_char(args.first().copied().unwrap_or(0));
+                Ok(Outcome::ReturnInt(c.is_uppercase() as i32))
+            }
+            ("isDefined", _) => {
+                let v = args.first().copied().unwrap_or(0);
+                Ok(Outcome::ReturnInt(char::from_u32(v).is_some() as i32))
+            }
+            ("charCount", _) => {
+                let cp = args.first().copied().unwrap_or(0);
+                Ok(Outcome::ReturnInt(if cp >= 0x10000 { 2 } else { 1 }))
+            }
+            ("isValidCodePoint", _) => {
+                let cp = args.first().copied().unwrap_or(0);
+                Ok(Outcome::ReturnInt((cp <= 0x10FFFF) as i32))
+            }
+            ("isBmpCodePoint", _) => {
+                let cp = args.first().copied().unwrap_or(0);
+                Ok(Outcome::ReturnInt((cp <= 0xFFFF) as i32))
+            }
+            ("toChars", _) => {
+                let cp = args.first().copied().unwrap_or(0);
+                let c = as_char(cp);
+                let mut buf = [0u16; 2];
+                let units = c.encode_utf16(&mut buf);
+                let arr = self.alloc_array("[C", units.len())?;
+                for (i, u) in units.iter().enumerate() {
+                    self.array_set_at(arr, i, *u as u64)?;
+                }
+                Ok(Outcome::ReturnObject(arr))
             }
             _ => Err(VmError::NoSuchMethod(format!("Character.{name}{sig}"))),
         }
@@ -19291,6 +19683,28 @@ impl Vm {
             ("isInfinite", "(D)Z") => {
                 let d = wide_double_arg(args, 0);
                 Ok(Outcome::ReturnInt(d.is_infinite() as i32))
+            }
+            ("compare", "(FF)I") => {
+                let a = f32::from_bits(args.first().copied().unwrap_or(0));
+                let b = f32::from_bits(args.get(1).copied().unwrap_or(0));
+                Ok(Outcome::ReturnInt(a.total_cmp(&b) as i32))
+            }
+            ("compare", "(DD)I") => {
+                let a = wide_double_arg(args, 0);
+                let b = wide_double_arg(args, 2);
+                Ok(Outcome::ReturnInt(a.total_cmp(&b) as i32))
+            }
+            ("min", "(FF)F") | ("max", "(FF)F") | ("sum", "(FF)F") => {
+                let a = f32::from_bits(args.first().copied().unwrap_or(0));
+                let b = f32::from_bits(args.get(1).copied().unwrap_or(0));
+                let v = match name { "min" => a.min(b), "max" => a.max(b), _ => a + b };
+                Ok(Outcome::ReturnInt(v.to_bits() as i32))
+            }
+            ("min", "(DD)D") | ("max", "(DD)D") | ("sum", "(DD)D") => {
+                let a = wide_double_arg(args, 0);
+                let b = wide_double_arg(args, 2);
+                let v = match name { "min" => a.min(b), "max" => a.max(b), _ => a + b };
+                Ok(Outcome::ReturnWide(v.to_bits() as i64))
             }
             _ => Err(VmError::NoSuchMethod(format!(
                 "Float/Double.{name}{sig}"
