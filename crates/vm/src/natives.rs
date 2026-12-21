@@ -8782,6 +8782,9 @@ impl Vm {
             "elapsedRealtime" | "uptimeMillis" | "currentThreadTimeMillis" => Ok(
                 Outcome::ReturnWide(self.boot_instant.elapsed().as_millis() as i64),
             ),
+            "elapsedRealtimeNanos" | "uptimeNanos" => Ok(
+                Outcome::ReturnWide(self.boot_instant.elapsed().as_nanos() as i64),
+            ),
             "sleep" => Ok(Outcome::ReturnVoid),
             "setCurrentTimeMillis" => Ok(Outcome::ReturnInt(0)),
             _ => Err(VmError::NoSuchMethod(format!("SystemClock.{name}"))),

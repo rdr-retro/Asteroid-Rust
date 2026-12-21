@@ -6166,6 +6166,8 @@ impl Vm {
                     nm("<init>", "()V"),
                     sm("uptimeMillis", "()J"),
                     sm("elapsedRealtime", "()J"),
+                    sm("elapsedRealtimeNanos", "()J"),
+                    sm("uptimeNanos", "()J"),
                     sm("currentThreadTimeMillis", "()J"),
                     sm("sleep", "(J)V"),
                 ],
@@ -27538,6 +27540,9 @@ impl Vm {
             | ("currentAnimationTimeMillis", _)
             | ("currentThreadTimeMillis", _) => {
                 Ok(Outcome::ReturnWide(self.boot_instant.elapsed().as_millis() as i64))
+            }
+            ("elapsedRealtimeNanos", _) | ("uptimeNanos", _) => {
+                Ok(Outcome::ReturnWide(self.boot_instant.elapsed().as_nanos() as i64))
             }
             ("sleep", "(J)V") => Ok(Outcome::ReturnVoid),
             ("myPid", _) => Ok(Outcome::ReturnInt(std::process::id() as i32)),

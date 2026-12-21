@@ -90,7 +90,9 @@ impl ApiProfile {
             min_sdk.map(|m| m >= level).unwrap_or(false)
                 || target_sdk.map(|t| t >= level).unwrap_or(false)
         };
-        if wants(37) {
+        // minSdk above KitKat (API 19) cannot be met by the Android 4
+        // profile: such apps (e.g. minSdk 23) get the modern one.
+        if wants(37) || min_sdk.is_some_and(|m| m > 19) {
             ApiProfile::Android17
         } else if wants(14) {
             ApiProfile::Android4
