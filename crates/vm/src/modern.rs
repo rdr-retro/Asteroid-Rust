@@ -928,17 +928,22 @@ impl Vm {
                     "getFontMetricsInt" => {
                         let ascent = -(size * 0.9).ceil() as i32;
                         let descent = (size * 0.25).ceil() as i32;
-                        let target = if sig.contains("FontMetricsInt;") && args.len() > 1 {
+                        // (FontMetricsInt)I fills the argument if given
+                        // (null allowed, AOSP) and returns the line
+                        // spacing; ()FontMetricsInt returns a new object.
+                        let returns_int = sig.ends_with(")I");
+                        let h = if returns_int {
                             args.get(1).copied().unwrap_or(0)
-                        } else { 0 };
-                        let h = if target != 0 { target } else {
+                        } else {
                             self.alloc_object("Landroid/graphics/Paint$FontMetricsInt;")?
                         };
-                        for (f, v) in [("top", ascent), ("ascent", ascent), ("descent", descent),
-                                       ("bottom", descent), ("leading", 0)] {
-                            self.set_obj_field(h, "Landroid/graphics/Paint$FontMetricsInt;", f, "I", v as u32);
+                        if h != 0 {
+                            for (f, v) in [("top", ascent), ("ascent", ascent), ("descent", descent),
+                                           ("bottom", descent), ("leading", 0)] {
+                                self.set_obj_field(h, "Landroid/graphics/Paint$FontMetricsInt;", f, "I", v as u32);
+                            }
                         }
-                        if target != 0 { Outcome::ReturnInt(descent - ascent) } else { Outcome::ReturnObject(h) }
+                        if returns_int { Outcome::ReturnInt(descent - ascent) } else { Outcome::ReturnObject(h) }
                     }
                     "getFontMetrics" => {
                         let ascent = -size * 0.9;

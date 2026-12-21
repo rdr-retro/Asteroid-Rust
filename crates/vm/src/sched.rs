@@ -404,6 +404,72 @@ impl Vm {
         }
     }
 
+    /// java.util.concurrent.locks.LockSupport (static methods), real
+    /// park/unpark with one permit per Thread. A parked worker hands the
+    /// baton back (it used to return at once, so kotlinx's idle
+    /// CoroutineScheduler workers spun millions of times and starved
+    /// the worker doing real work).
+    pub(crate) fn lock_support(&mut self, name: &str, sig: &str, args: &[u32]) -> Option<Result<Outcome, VmError>> {
+        let wide = |i: usize| -> i64 {
+            ((args.get(i + 1).copied().unwrap_or(0) as u64) << 32 | args.get(i).copied().unwrap_or(0) as u64) as i64
+        };
+        match (name, sig) {
+            ("unpark", "(Ljava/lang/Thread;)V") => {
+                let t = args.first().copied().unwrap_or(0);
+                if t != 0 {
+                    self.park_permits.insert(t);
+                    self.sched_notify(t, true);
+                }
+                Some(Ok(Outcome::ReturnVoid))
+            }
+            ("park", "()V") | ("park", "(Ljava/lang/Object;)V") => {
+                self.ls_park(None);
+                Some(Ok(Outcome::ReturnVoid))
+            }
+            ("parkNanos", "(J)V") | ("parkNanos", "(Ljava/lang/Object;J)V") => {
+                let nanos = wide(if sig == "(J)V" { 0 } else { 1 });
+                if nanos > 0 {
+                    self.ls_park(Some(Instant::now() + Duration::from_nanos(nanos as u64)));
+                }
+                Some(Ok(Outcome::ReturnVoid))
+            }
+            ("parkUntil", "(J)V") | ("parkUntil", "(Ljava/lang/Object;J)V") => {
+                let deadline_ms = wide(if sig == "(J)V" { 0 } else { 1 });
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0);
+                if deadline_ms > now_ms {
+                    self.ls_park(Some(Instant::now() + Duration::from_millis((deadline_ms - now_ms) as u64)));
+                }
+                Some(Ok(Outcome::ReturnVoid))
+            }
+            ("getBlocker", _) => Some(Ok(Outcome::ReturnObject(0))),
+            _ => None,
+        }
+    }
+
+    fn ls_park(&mut self, until: Option<Instant>) {
+        if self.current_thread == 0 && !self.on_worker() {
+            let _ = self.native_thread_current(&[], 0);
+        }
+        let me = self.current_thread;
+        if self.park_permits.remove(&me) {
+            return;
+        }
+        if self.on_worker() {
+            self.worker_yield(WState::Wait { handle: me, until, notified: false });
+        } else if self.threads_enabled() {
+            // UI thread: let workers run until unparked or the deadline
+            // (unbounded park capped like a UI Object.wait).
+            let until = until.or_else(|| Some(Instant::now() + Duration::from_secs(5)));
+            self.ui_wait_for(until, |vm| vm.park_permits.contains(&me));
+        }
+        // Cooperative mode (threads off): nobody else can unpark us;
+        // return like a spurious wakeup (allowed by LockSupport).
+        self.park_permits.remove(&me);
+    }
+
     /// `notify`/`notifyAll` on `handle`: wake waiting workers (and the
     /// UI thread if it waits there).
     pub(crate) fn sched_notify(&mut self, handle: u32, all: bool) {

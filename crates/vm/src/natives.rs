@@ -5746,7 +5746,12 @@ impl Vm {
             "maxMemory" => Ok(Outcome::ReturnWide(i64::MAX)),
             "gc" | "runFinalization" => Ok(Outcome::ReturnVoid),
             "addShutdownHook" | "removeShutdownHook" => Ok(Outcome::ReturnVoid),
-            "availableProcessors" => Ok(Outcome::ReturnInt(1)),
+            // Real core count (M11: 8). Executors and kotlinx's
+            // CoroutineScheduler size their pools from it; 1 made every
+            // Dispatchers.Default/IO task queue behind the first one.
+            "availableProcessors" => Ok(Outcome::ReturnInt(
+                std::thread::available_parallelism().map(|n| n.get().min(64) as i32).unwrap_or(1),
+            )),
             "halt" | "exit" => {
                 let code = args.get(1).copied().unwrap_or(0) as i32;
                 Err(VmError::Exit(code))
@@ -8098,7 +8103,7 @@ impl Vm {
         };
         if self.baos_is_socket(receiver) {
             self.baos_socket_write(receiver, &bytes)?;
-        } else {
+        } else if !self.baos_append_fast(receiver, &bytes) {
             let mut data = self.baos_sync_in(receiver);
             data.extend_from_slice(&bytes);
             self.baos_sync_out(receiver, &data);
@@ -8106,9 +8111,62 @@ impl Vm {
         Ok(Outcome::ReturnVoid)
     }
 
+    /// Amortised O(len) append when the Rust copy and the Java
+    /// `buf`/`count` fields agree (the usual state): only the new bytes
+    /// are written and `buf` grows by doubling, like Java's
+    /// ByteArrayOutputStream. The full resync was O(size) per write,
+    /// quadratic for large streams (Peek's 3 MB Brand.json: 4.7 s).
+    fn baos_append_fast(&mut self, receiver: u32, bytes: &[u8]) -> bool {
+        let data_len = match self.object(receiver).map(|o| &o.kind) {
+            Some(ObjectKind::ByteArrayOutputStream(d)) => d.len(),
+            _ => return false,
+        };
+        let count = self.baos_field(receiver, "count", "I") as usize;
+        let mut buf = self.baos_field(receiver, "buf", "[B");
+        if buf == 0 || count != data_len {
+            return false;
+        }
+        let cap = self.array_len(buf).unwrap_or(0);
+        let need = count + bytes.len();
+        if cap < need {
+            let new_cap = need.max(cap.saturating_mul(2)).max(64);
+            let old: Vec<u64> = match self.object(buf).map(|o| &o.kind) {
+                Some(ObjectKind::Array { elems, .. }) => elems[..count.min(elems.len())].to_vec(),
+                _ => return false,
+            };
+            let Ok(h) = self.alloc_array("[B", new_cap) else { return false };
+            if let Some(ObjectKind::Array { elems, .. }) = self.heap.get_mut(h.wrapping_sub(1) as usize).map(|o| &mut o.kind) {
+                elems[..old.len()].copy_from_slice(&old);
+            }
+            buf = h;
+            self.baos_set_field(receiver, "buf", "[B", buf);
+        }
+        match self.heap.get_mut(buf.wrapping_sub(1) as usize).map(|o| &mut o.kind) {
+            Some(ObjectKind::Array { elems, .. }) => {
+                for (i, b) in bytes.iter().enumerate() {
+                    // Same encoding as baos_sync_out / array_set_at.
+                    elems[count + i] = *b as u64;
+                }
+            }
+            _ => return false,
+        }
+        if let Some(ObjectKind::ByteArrayOutputStream(d)) = self.heap.get_mut(receiver.wrapping_sub(1) as usize).map(|o| &mut o.kind) {
+            d.extend_from_slice(bytes);
+        }
+        self.baos_set_field(receiver, "count", "I", need as u32);
+        true
+    }
+
     pub(super) fn native_baos_size(&mut self, args: &[u32], _pc: usize) -> Result<Outcome, VmError> {
         let receiver = args.first().copied().unwrap_or(0);
-        let n = self.baos_sync_in(receiver).len();
+        // Same length baos_sync_in would produce, without copying.
+        let data_len = match self.object(receiver).map(|o| &o.kind) {
+            Some(ObjectKind::ByteArrayOutputStream(d)) => d.len(),
+            _ => 0,
+        };
+        let count = self.baos_field(receiver, "count", "I") as i32;
+        let buf = self.baos_field(receiver, "buf", "[B");
+        let n = if count < 0 || buf == 0 || (count as usize) < data_len { data_len } else { count as usize };
         Ok(Outcome::ReturnInt(n as i32))
     }
 
@@ -15075,6 +15133,7 @@ impl Vm {
     pub(super) fn native_file_output_stream_write(
         &mut self,
         args: &[u32],
+        sig: &str,
         pc: usize,
     ) -> Result<Outcome, VmError> {
         let receiver = args.first().copied().unwrap_or(0);
@@ -15090,7 +15149,10 @@ impl Vm {
             }
         };
         let second = args.get(1).copied().unwrap_or(0);
-        let bytes: Vec<u8> = if args.len() >= 4 {
+        // By signature: write(I) must never be read as write([B) just
+        // because the byte value happens to be a live array handle
+        // ('4' = 52 was, and MODE_APPEND data was lost).
+        let bytes: Vec<u8> = if sig == "([BII)V" {
             let buf = args[1];
             let offset = args[2] as i32;
             let len = args[3] as i32;
@@ -15101,8 +15163,9 @@ impl Vm {
             (0..len)
                 .map(|i| self.array_get(buf, offset + i, pc).map(|v| v as u8))
                 .collect::<Result<Vec<u8>, VmError>>()?
-        } else if let Some(len) = self.array_len(second) {
+        } else if sig == "([B)V" {
             // write([B) overload: whole array
+            let len = self.array_len_checked(second, pc)?;
             (0..len)
                 .map(|i| self.array_get(second, i as i32, pc).map(|v| v as u8))
                 .collect::<Result<Vec<u8>, VmError>>()?
@@ -22764,9 +22827,24 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         Ok(Outcome::ReturnObject(h))
     }
 
+    /// Charset of a String constructor / getBytes argument: a charset
+    /// name (String) or a java.nio.charset.Charset (its mName). None =
+    /// platform default (UTF-8 on Android).
+    fn charset_label(&self, h: u32) -> String {
+        if h == 0 {
+            return "UTF-8".into();
+        }
+        if let Some(s) = self.string_value(h) {
+            return s.to_string();
+        }
+        let n = self.obj_field(h, "Ljava/nio/charset/Charset;", "mName", "Ljava/lang/String;");
+        self.string_value(n).unwrap_or("UTF-8").to_string()
+    }
+
     pub(super) fn native_string_get_bytes(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
         let s = self.receiver_string(args.first().copied().unwrap_or(0), pc)?;
-        let bytes = s.as_bytes().to_vec();
+        let label = self.charset_label(args.get(1).copied().unwrap_or(0));
+        let bytes = charset_encode(&s, &label);
         let arr = self.alloc_array("[B", bytes.len())?;
         for (i, b) in bytes.iter().enumerate() {
             self.array_set(arr, i as i32, *b as u64, pc)?;
@@ -22778,10 +22856,17 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         let receiver = args.first().copied().unwrap_or(0);
         let buf = args.get(1).copied().unwrap_or(0);
         let len = self.array_len_checked(buf, pc)?;
+        // ([B) / ([BLcs;) / ([BII) / ([BIILcs;): the charset (name or
+        // Charset) is the last argument when the count is odd.
         let (offset, count) = if args.len() >= 4 {
             (args[2] as i32, args[3] as i32)
         } else {
             (0, len as i32)
+        };
+        let charset = match args.len() {
+            3 => Some(args[2]),
+            5 => Some(args[4]),
+            _ => None,
         };
         if offset < 0 || count < 0 || offset as usize + count as usize > len {
             return Err(VmError::ArrayIndexOutOfBounds {
@@ -22794,7 +22879,8 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         for i in 0..count {
             bytes.push(self.array_get(buf, offset + i, pc)? as u8);
         }
-        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let label = self.charset_label(charset.unwrap_or(0));
+        let text = charset_decode(&bytes, &label);
         let obj = self
             .heap
             .get_mut(receiver.wrapping_sub(1) as usize)
@@ -24393,7 +24479,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         }
     }
 
-    pub(super) fn native_zip_output_write(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
+    pub(super) fn native_zip_output_write(&mut self, args: &[u32], sig: &str, pc: usize) -> Result<Outcome, VmError> {
         let receiver = args.first().copied().unwrap_or(0);
         if receiver == 0 {
             return Err(VmError::NullPointer { pc });
@@ -24414,7 +24500,10 @@ fn format_unsigned(u: u64, radix: i32) -> String {
             (0..len)
                 .map(|i| self.array_get(buf, offset + i, pc).map(|v| v as u8))
                 .collect::<Result<Vec<u8>, VmError>>()?
-        } else if let Some(len) = self.array_len(second) {
+        } else if sig.starts_with("([B)") {
+            // By signature: an int argument is never an array, even if
+            // its value is a live array handle.
+            let len = self.array_len_checked(second, pc)?;
             (0..len)
                 .map(|i| self.array_get(second, i as i32, pc).map(|v| v as u8))
                 .collect::<Result<Vec<u8>, VmError>>()?
@@ -24571,7 +24660,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         self.native_crc32_init(args, pc)
     }
 
-    pub(super) fn native_crc32_update(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
+    pub(super) fn native_crc32_update(&mut self, args: &[u32], sig: &str, pc: usize) -> Result<Outcome, VmError> {
         let receiver = args.first().copied().unwrap_or(0);
         let state = match self.object(receiver).map(|o| &o.kind) {
             Some(ObjectKind::RustCrc32(s)) => *s,
@@ -24597,7 +24686,10 @@ fn format_unsigned(u: u64, radix: i32) -> String {
             (0..len)
                 .map(|i| self.array_get(buf, offset + i, pc).map(|v| v as u8))
                 .collect::<Result<Vec<u8>, VmError>>()?
-        } else if let Some(len) = self.array_len(second) {
+        } else if sig.starts_with("([B)") {
+            // By signature: an int argument is never an array, even if
+            // its value is a live array handle.
+            let len = self.array_len_checked(second, pc)?;
             (0..len)
                 .map(|i| self.array_get(second, i as i32, pc).map(|v| v as u8))
                 .collect::<Result<Vec<u8>, VmError>>()?
@@ -24639,7 +24731,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         self.native_adler_init(args, pc)
     }
 
-    pub(super) fn native_adler_update(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
+    pub(super) fn native_adler_update(&mut self, args: &[u32], sig: &str, pc: usize) -> Result<Outcome, VmError> {
         let receiver = args.first().copied().unwrap_or(0);
         let state = match self.object(receiver).map(|o| &o.kind) {
             Some(ObjectKind::RustAdler32(s)) => *s,
@@ -24665,7 +24757,10 @@ fn format_unsigned(u: u64, radix: i32) -> String {
             (0..len)
                 .map(|i| self.array_get(buf, offset + i, pc).map(|v| v as u8))
                 .collect::<Result<Vec<u8>, VmError>>()?
-        } else if let Some(len) = self.array_len(second) {
+        } else if sig.starts_with("([B)") {
+            // By signature: an int argument is never an array, even if
+            // its value is a live array handle.
+            let len = self.array_len_checked(second, pc)?;
             (0..len)
                 .map(|i| self.array_get(second, i as i32, pc).map(|v| v as u8))
                 .collect::<Result<Vec<u8>, VmError>>()?
@@ -24801,7 +24896,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         Ok(Outcome::ReturnVoid)
     }
 
-    pub(super) fn native_gzip_write(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
+    pub(super) fn native_gzip_write(&mut self, args: &[u32], sig: &str, pc: usize) -> Result<Outcome, VmError> {
         let receiver = args.first().copied().unwrap_or(0);
         if receiver == 0 {
             return Err(VmError::NullPointer { pc });
@@ -24822,7 +24917,10 @@ fn format_unsigned(u: u64, radix: i32) -> String {
             (0..len)
                 .map(|i| self.array_get(buf, offset + i, pc).map(|v| v as u8))
                 .collect::<Result<Vec<u8>, VmError>>()?
-        } else if let Some(len) = self.array_len(second) {
+        } else if sig.starts_with("([B)") {
+            // By signature: an int argument is never an array, even if
+            // its value is a live array handle.
+            let len = self.array_len_checked(second, pc)?;
             (0..len)
                 .map(|i| self.array_get(second, i as i32, pc).map(|v| v as u8))
                 .collect::<Result<Vec<u8>, VmError>>()?
@@ -38957,3 +39055,55 @@ pub(super) fn native_text_utils_fn(
 }
 }
 
+
+/// Decode bytes like java.lang.String(byte[], Charset): malformed input
+/// becomes U+FFFD. Unknown charsets decode as UTF-8 (Android's default).
+pub(crate) fn charset_decode(bytes: &[u8], label: &str) -> String {
+    let l = label.to_ascii_uppercase().replace('_', "-");
+    match l.as_str() {
+        "ISO-8859-1" | "LATIN1" | "ISO8859-1" | "8859-1" => bytes.iter().map(|&b| b as char).collect(),
+        "US-ASCII" | "ASCII" => bytes.iter().map(|&b| if b < 0x80 { b as char } else { '\u{FFFD}' }).collect(),
+        "UTF-16BE" | "UTF-16LE" | "UTF-16" => {
+            let (mut le, mut body) = (l == "UTF-16LE", bytes);
+            if l == "UTF-16" && body.len() >= 2 {
+                if body[..2] == [0xFF, 0xFE] { le = true; body = &body[2..]; }
+                else if body[..2] == [0xFE, 0xFF] { body = &body[2..]; }
+            }
+            let units: Vec<u16> = body.chunks(2).map(|c| {
+                let (a, b) = (c[0], *c.get(1).unwrap_or(&0));
+                if le { u16::from_le_bytes([a, b]) } else { u16::from_be_bytes([a, b]) }
+            }).collect();
+            String::from_utf16_lossy(&units)
+        }
+        _ => String::from_utf8_lossy(bytes).into_owned(),
+    }
+}
+
+/// Encode like String.getBytes(Charset): unmappable chars become '?'.
+pub(crate) fn charset_encode(s: &str, label: &str) -> Vec<u8> {
+    let l = label.to_ascii_uppercase().replace('_', "-");
+    match l.as_str() {
+        "ISO-8859-1" | "LATIN1" | "ISO8859-1" | "8859-1" => s.chars().map(|c| if (c as u32) < 256 { c as u8 } else { b'?' }).collect(),
+        "US-ASCII" | "ASCII" => s.chars().map(|c| if (c as u32) < 128 { c as u8 } else { b'?' }).collect(),
+        "UTF-16BE" => s.encode_utf16().flat_map(|u| u.to_be_bytes()).collect(),
+        "UTF-16LE" => s.encode_utf16().flat_map(|u| u.to_le_bytes()).collect(),
+        // Java's "UTF-16" encoder writes a big-endian BOM.
+        "UTF-16" => [0xFE, 0xFF].into_iter().chain(s.encode_utf16().flat_map(|u| u.to_be_bytes())).collect(),
+        _ => s.as_bytes().to_vec(),
+    }
+}
+
+#[cfg(test)]
+mod charset_tests {
+    use super::{charset_decode, charset_encode};
+
+    #[test]
+    fn decode_and_encode_follow_java() {
+        assert_eq!(charset_decode(&[0x63, 0x61, 0x66, 0xC3, 0xA9], "UTF-8"), "café");
+        assert_eq!(charset_decode(&[0x63, 0xE9], "ISO-8859-1"), "cé");
+        assert_eq!(charset_decode(&[0xFF, 0xFE, 0x41, 0x00], "UTF-16"), "A");
+        assert_eq!(charset_encode("cé€", "ISO-8859-1"), vec![0x63, 0xE9, b'?']);
+        assert_eq!(charset_encode("A", "UTF-16"), vec![0xFE, 0xFF, 0x00, 0x41]);
+        assert_eq!(charset_encode("é", "utf_8"), vec![0xC3, 0xA9]);
+    }
+}

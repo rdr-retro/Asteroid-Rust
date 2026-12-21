@@ -3866,6 +3866,11 @@ impl Vm {
                 vec![nm("<init>", "()V")],
             ),
             (
+                "Landroid/graphics/Paint$FontMetricsInt;",
+                vec![field("top", "I"), field("ascent", "I"), field("descent", "I"), field("bottom", "I"), field("leading", "I")],
+                vec![nm("<init>", "()V")],
+            ),
+            (
                 "Landroid/text/TextPaint;",
                 vec![],
                 vec![
@@ -18345,6 +18350,11 @@ impl Vm {
         }
         if let Some(r) = self.java_math_dispatch(declaring, name, sig, args) {
             return r;
+        }
+        if declaring == "Ljava/util/concurrent/locks/LockSupport;" {
+            if let Some(r) = self.lock_support(name, sig, args) {
+                return r;
+            }
         }
         if let Some(r) = self.modern_dispatch(declaring, recv, args, sig, name) {
             return r;

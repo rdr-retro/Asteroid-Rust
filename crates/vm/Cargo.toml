@@ -23,6 +23,9 @@ webpki-roots = { version = "0.26", optional = true }
 rusqlite = { version = "0.32", features = ["bundled"], optional = true }
 android2-dex = { path = "../dex" }
 android2-binder = { path = "../binder" }
+# Unicode property tables for java.util.regex \p{...} (only the
+# tables are used: matching is the VM's own engine).
+regex-syntax = { version = "0.8", default-features = false, features = ["std", "unicode"] }
 
 [dev-dependencies]
 android2-binder = { path = "../binder" }

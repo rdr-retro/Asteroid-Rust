@@ -1132,7 +1132,8 @@ fn arrays_fill_range() {
     assert_eq!(arr_to_str(&mut vm, "[I", a), "[0, 7, 7, 7, 0]");
     // long range fill with wide value
     let la = vm.alloc_array("[J", 4).unwrap();
-    vm.call_static_sig("Ljava/util/Arrays;", "fill", "([JJII)V", &[la, 0, 3, 42])
+    // fill(long[] a, int from, int to, long val): the wide value is last.
+    vm.call_static_sig("Ljava/util/Arrays;", "fill", "([JIIJ)V", &[la, 0, 3, 42, 0])
         .unwrap();
     assert_eq!(arr_to_str(&mut vm, "[J", la), "[42, 42, 42, 0]");
     // Object range fill

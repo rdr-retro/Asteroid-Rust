@@ -19,3 +19,43 @@
 - Peek completa Application y MainActivity (onCreate/onStart/onResume), crea ComposeView/AndroidComposeView y termina ciclo sin excepciones; 175 frames, peor 19 ms en host.
 - Aún no dibuja contenido Compose: captura 720x1560 solo barra/título, resto negro. Falta trazar Choreographer/onPreDraw/measure/Flow/coroutines. No dar por dibujada.
 - Superficie moderna en `crates/vm/src/modern.rs`; 1.456 métodos referenciados registrados con superficie declarada, no implementaciones completas.
+
+## Peek: por qué sigue negro y qué se ha arreglado (2026-12-21, tarde)
+- Causa del negro, medida: no es Choreographer ni Compose. Peek usa SplashScreen
+  (`setKeepOnScreenCondition`): `onPreDraw` devuelve false hasta que
+  `PeekApplication.h.g` (repositorio) deja de ser null. Ese estado lo llenan
+  corrutinas en `Dispatchers.IO` que cargan `assets/peek/Brand.json` (3 MB) y
+  `Localization.json` (1,5 MB). Sin datos no hay composición: la raíz Compose
+  (`LayoutNode`) dibuja sin hijos, por eso cero `Canvas.draw*`. Choreographer/
+  AndroidUiDispatcher funcionan (post + removeFrameCallback es lo normal).
+- Fallos de VM encontrados en esa carga y portados (todos genéricos, no de Peek):
+  - `String(byte[],int,int,Charset)`/`(byte[],Charset)`/`getBytes(Charset)` no
+    existían: la cadena quedaba vacía y el JSON se leía como `length=0`
+    (`ArrayIndexOutOfBounds` → la corrutina se cancelaba en silencio). Ahora
+    decodifican/codifican UTF-8, ISO-8859-1, US-ASCII y UTF-16(BE/LE, BOM).
+  - `HashMap$Values` (e `IdentityHashMap` vistas) no eran `Collection/Iterable`
+    → `ClassCastException`.
+  - Regex: `\x{h..h}`, lookahead/lookbehind (`(?=)(?!)(?<=)(?<!)`, lookbehind
+    acotado como Java/ICU), intersección `[a&&[^b]]`, clases anidadas,
+    `\p{..}`/`\P{..}` (categorías, scripts, propiedades Unicode con tablas de
+    `regex-syntax`; POSIX Java ASCII; `java*`), grupos con nombre `(?<n>..)`.
+  - `ByteArrayOutputStream.write` era O(tamaño) por escritura (cuadrático):
+    4.697 ms → 26 ms para Brand.json. `size()` O(1).
+  - `LockSupport` no existía (stub): `parkNanos` volvía al instante y los
+    workers ociosos de kotlinx giraban 2,8 M veces robando el turno. Ahora
+    park/parkNanos/parkUntil/unpark reales con permiso por hilo sobre el
+    planificador (el worker cede el testigo en `Wait`).
+  - `Runtime.availableProcessors()` devolvía 1: las tareas IO/Default hacían
+    cola tras la primera. Ahora el número real de núcleos (M11: 8).
+  - `write(int)` vs `write(byte[])` en FileOutputStream/Zip/GZIP/CRC32/Adler32
+    se distinguía por «¿el entero es un handle de array?»: un byte cuyo valor
+    coincidía con un array vivo se perdía (MODE_APPEND). Ahora por firma.
+  - `Paint$FontMetricsInt` declarado; `getFontMetricsInt(null)` devuelve alto.
+- Estado medido (host, sin traza): bloque Brand.json 10,1 s; Localization.json
+  no termina en 30 s; captura aún solo barra/título (contenido 1 color). No hay
+  excepciones. Peor frame 27 ms (antes ~700 ms).
+- Siguiente cuello: velocidad bruta del intérprete (~1 µs por byte recorrido en
+  el parser JSON de Peek, ~100× ART con JIT). No fingir la pantalla.
+- Diagnóstico nuevo: `A2_TRACE_ONLY="Lclase;->metodo,..."` traza solo esas
+  llamadas con argumentos, retorno, excepción y tiempo, a velocidad casi normal.
+- Tests: 276 OK (3 fallos preexistentes en `da79bc2` corregidos).

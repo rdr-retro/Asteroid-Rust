@@ -819,6 +819,9 @@ pub struct Vm {
     yield_tick: u32,
     /// UI thread inside Object.wait(handle): (handle, notified).
     ui_waiting: Option<(u32, bool)>,
+    /// LockSupport permits: Thread objects that were unparked and have
+    /// not consumed the permit yet.
+    park_permits: HashSet<u32>,
     /// BroadcastReceiver.getResultCode of the broadcast being delivered.
     broadcast_result_code: i32,
     /// Open SQLite databases behind SQLiteDatabase handles.
@@ -1008,6 +1011,7 @@ impl Vm {
             monitor_tid: 1,
             yield_tick: 0,
             ui_waiting: None,
+            park_permits: HashSet::new(),
             #[cfg(feature = "sqlite")]
             databases: HashMap::new(),
             #[cfg(not(feature = "sqlite"))]
@@ -4052,8 +4056,13 @@ impl Vm {
             "Ljava/util/Collections$UnmodifiableMap;"
             | "Ljava/util/Collections$SynchronizedMap;" => &["Ljava/util/Map;"],
             "Ljava/util/HashMap$Entry;" => &["Ljava/util/Map$Entry;"],
-            "Ljava/util/HashMap$EntrySet;" | "Ljava/util/HashMap$KeySet;" => {
-                &["Ljava/util/Set;", "Ljava/util/Collection;"]
+            "Ljava/util/HashMap$EntrySet;" | "Ljava/util/HashMap$KeySet;"
+            | "Ljava/util/IdentityHashMap$KeySet;" | "Ljava/util/IdentityHashMap$EntrySet;" => {
+                &["Ljava/util/Set;", "Ljava/util/Collection;", "Ljava/lang/Iterable;"]
+            }
+            // Map.values() views: a Collection (Iterable), not a Set.
+            "Ljava/util/HashMap$Values;" | "Ljava/util/IdentityHashMap$Values;" => {
+                &["Ljava/util/Collection;", "Ljava/lang/Iterable;"]
             }
             "Ljava/util/TreeMap;" => &[
                 "Ljava/util/SortedMap;",
@@ -4383,6 +4392,23 @@ impl Vm {
         pc: usize,
     ) -> Result<Outcome, VmError> {
         static TRACE_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        // A2_TRACE_ONLY="Lfoo;->bar,Lbaz;": only calls whose
+        // "class->method" contains one of the patterns (with return
+        // value and time), cheap enough to keep the app at speed.
+        static TRACE_ONLY: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+        let only = TRACE_ONLY.get_or_init(|| std::env::var("A2_TRACE_ONLY").map(|v| v.split(',').filter(|s| !s.is_empty()).map(str::to_string).collect()).unwrap_or_default());
+        let picked = !only.is_empty() && {
+            let key = format!("{declaring}->{}", method.name);
+            only.iter().any(|p| key.contains(p.as_str()))
+        };
+        let picked_start = picked.then(std::time::Instant::now);
+        if picked {
+            let shown: Vec<String> = args.iter().take(6).map(|a| match self.string_value(*a) {
+                Some(v) => format!("{a}:{:?}", v.chars().take(60).collect::<String>()),
+                None => a.to_string(),
+            }).collect();
+            eprintln!("only:{declaring}->{}{} args=[{}] t={:?}", method.name, sig, shown.join(", "), self.boot_instant.elapsed());
+        }
         let trace = *TRACE_ON.get_or_init(|| std::env::var_os("A2_TRACE").is_some());
         if trace {
             let shown: Vec<String> = args.iter().map(|a| match self.string_value(*a) {
@@ -4416,6 +4442,17 @@ impl Vm {
             }
         }
         if prof { method_profile_exit(declaring, &method.name, is_native); }
+        if let Some(t0) = picked_start {
+            let r = match &result {
+                Ok(Outcome::ReturnInt(v)) => format!("int {v}"),
+                Ok(Outcome::ReturnObject(h)) => format!("obj {h} {}", self.object_class(*h).unwrap_or("null")),
+                Ok(Outcome::ReturnWide(v)) => format!("wide {v}"),
+                Ok(_) => "void/otro".into(),
+                Err(VmError::UncaughtException(h)) => format!("EXCEPCIÓN {}", self.describe_exception(*h)),
+                Err(e) => format!("ERROR {e:?}"),
+            };
+            eprintln!("only:<- {declaring}->{} = {r} ({:?})", method.name, t0.elapsed());
+        }
         if trace {
             TRACE_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
             if let Ok(Outcome::ReturnInt(v)) = result {
@@ -4740,7 +4777,7 @@ impl Vm {
                 self.native_file_output_stream_init(args, pc)
             }
             MethodKind::Native(NativeFn::FileOutputStreamWrite) => {
-                self.native_file_output_stream_write(args, pc)
+                self.native_file_output_stream_write(args, sig, pc)
             }
             MethodKind::Native(NativeFn::StreamClose) => Ok(Outcome::ReturnVoid),
             MethodKind::Native(NativeFn::SystemArraycopy) => self.native_system_arraycopy(args, pc),
@@ -4997,18 +5034,18 @@ impl Vm {
             MethodKind::Native(NativeFn::ZipOutputPutNextEntry) => {
                 self.native_zip_output_put_next_entry(args, pc)
             }
-            MethodKind::Native(NativeFn::ZipOutputWrite) => self.native_zip_output_write(args, pc),
+            MethodKind::Native(NativeFn::ZipOutputWrite) => self.native_zip_output_write(args, sig, pc),
             MethodKind::Native(NativeFn::ZipOutputCloseEntry) => {
                 self.native_zip_output_close_entry(args, pc)
             }
             MethodKind::Native(NativeFn::ZipOutputFinish) => self.native_zip_output_finish(args, pc),
             MethodKind::Native(NativeFn::ZipOutputClose) => self.native_zip_output_close(args, pc),
             MethodKind::Native(NativeFn::Crc32Init) => self.native_crc32_init(args, pc),
-            MethodKind::Native(NativeFn::Crc32Update) => self.native_crc32_update(args, pc),
+            MethodKind::Native(NativeFn::Crc32Update) => self.native_crc32_update(args, sig, pc),
             MethodKind::Native(NativeFn::Crc32GetValue) => self.native_crc32_get_value(args, pc),
             MethodKind::Native(NativeFn::Crc32Reset) => self.native_crc32_reset(args, pc),
             MethodKind::Native(NativeFn::AdlerInit) => self.native_adler_init(args, pc),
-            MethodKind::Native(NativeFn::AdlerUpdate) => self.native_adler_update(args, pc),
+            MethodKind::Native(NativeFn::AdlerUpdate) => self.native_adler_update(args, sig, pc),
             MethodKind::Native(NativeFn::AdlerGetValue) => self.native_adler_get_value(args, pc),
             MethodKind::Native(NativeFn::AdlerReset) => self.native_adler_reset(args, pc),
             MethodKind::Native(NativeFn::GzipInputInit) => self.native_gzip_input_init(args, pc),
@@ -5019,7 +5056,7 @@ impl Vm {
             MethodKind::Native(NativeFn::GzipOutputInit) => {
                 self.native_gzip_output_init(args, pc)
             }
-            MethodKind::Native(NativeFn::GzipWrite) => self.native_gzip_write(args, pc),
+            MethodKind::Native(NativeFn::GzipWrite) => self.native_gzip_write(args, sig, pc),
             MethodKind::Native(NativeFn::GzipFinish) => self.native_gzip_finish(args, pc),
             MethodKind::Native(NativeFn::GzipOutputClose) => {
                 self.native_gzip_output_close(args, pc)
@@ -6497,20 +6534,54 @@ pub enum RxAssert {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RxClass {
+    /// Sorted, non-overlapping (see `rx_normalize`).
     ranges: Vec<(char, char)>,
     negated_sets: Vec<Vec<(char, char)>>,
     negated: bool,
     ci: bool,
+    /// Nested classes `[a[b]]` (union).
+    nested: Vec<RxClass>,
+    /// `[A&&B]`: every one of these must also match.
+    intersect: Vec<RxClass>,
+}
+
+/// Sort and merge ranges so membership is a binary search.
+fn rx_normalize(mut r: Vec<(char, char)>) -> Vec<(char, char)> {
+    r.sort_unstable();
+    let mut out: Vec<(char, char)> = Vec::with_capacity(r.len());
+    for (lo, hi) in r {
+        if let Some(last) = out.last_mut() {
+            if (lo as u32) <= (last.1 as u32).saturating_add(1) {
+                if hi > last.1 {
+                    last.1 = hi;
+                }
+                continue;
+            }
+        }
+        out.push((lo, hi));
+    }
+    out
+}
+
+fn rx_in_ranges(r: &[(char, char)], ch: char) -> bool {
+    match r.binary_search_by(|(lo, hi)| {
+        if *hi < ch { std::cmp::Ordering::Less } else if *lo > ch { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Equal }
+    }) {
+        Ok(_) => true,
+        Err(_) => false,
+    }
 }
 
 impl RxClass {
+    fn simple(ranges: Vec<(char, char)>, negated: bool, ci: bool) -> RxClass {
+        RxClass { ranges: rx_normalize(ranges), negated_sets: Vec::new(), negated, ci, nested: Vec::new(), intersect: Vec::new() }
+    }
+
     fn contains(&self, c: char) -> bool {
         let inside = |ch: char| {
-            self.ranges.iter().any(|(lo, hi)| *lo <= ch && ch <= *hi)
-                || self
-                    .negated_sets
-                    .iter()
-                    .any(|s| !s.iter().any(|(lo, hi)| *lo <= ch && ch <= *hi))
+            rx_in_ranges(&self.ranges, ch)
+                || self.negated_sets.iter().any(|s| !rx_in_ranges(s, ch))
+                || self.nested.iter().any(|n| n.contains(ch))
         };
         let mut m = inside(c);
         if !m && self.ci {
@@ -6521,7 +6592,78 @@ impl RxClass {
                 }
             }
         }
+        if m && !self.intersect.iter().all(|k| k.contains(c)) {
+            m = false;
+        }
         m ^ self.negated
+    }
+}
+
+/// Code points of a Unicode/Java character property (`\p{name}`).
+/// Java's POSIX names are ASCII-only (as in java.util.regex without
+/// UNICODE_CHARACTER_CLASS); `java*` names follow java.lang.Character;
+/// the rest (categories, scripts, binary properties) come from the
+/// Unicode tables of regex-syntax.
+fn rx_unicode_property(name: &str) -> Result<Vec<(char, char)>, String> {
+    let posix = match name {
+        "Lower" => Some("lower"), "Upper" => Some("upper"), "Alpha" => Some("alpha"),
+        "Digit" => Some("digit"), "Alnum" => Some("alnum"), "Punct" => Some("punct"),
+        "Graph" => Some("graph"), "Print" => Some("print"), "Cntrl" => Some("cntrl"),
+        "XDigit" => Some("xdigit"), "Space" => Some("space"),
+        _ => None,
+    };
+    if let Some(p) = posix {
+        return rx_posix_ranges(p).ok_or_else(|| format!("Unknown character property name {{{name}}}"));
+    }
+    match name {
+        "ASCII" => return Ok(vec![('\0', '\u{7f}')]),
+        "Blank" => return Ok(vec![(' ', ' '), ('\t', '\t')]),
+        "javaWhitespace" => {
+            // Character.isWhitespace: Zs/Zl/Zp minus no-break spaces,
+            // plus \t \n \x0B \f \r and \x1C-\x1F.
+            let mut r = rx_unicode_property("Z")?;
+            r.retain(|_| true);
+            let mut out = Vec::new();
+            for (lo, hi) in r {
+                let mut s = lo as u32;
+                for nb in [0xA0u32, 0x2007, 0x202F] {
+                    if nb >= s && nb <= hi as u32 {
+                        if nb > s { out.push((char::from_u32(s).unwrap(), char::from_u32(nb - 1).unwrap())); }
+                        s = nb + 1;
+                    }
+                }
+                if s <= hi as u32 { out.push((char::from_u32(s).unwrap(), hi)); }
+            }
+            out.extend([('\t', '\r'), ('\u{1c}', '\u{1f}')]);
+            return Ok(out);
+        }
+        _ => {}
+    }
+    let mapped = match name {
+        "javaLowerCase" => "Lowercase", "javaUpperCase" => "Uppercase", "javaTitleCase" => "Lt",
+        "javaAlphabetic" => "Alphabetic", "javaIdeographic" => "Ideographic", "javaLetter" => "L",
+        "javaDigit" => "Nd", "javaSpaceChar" => "Z", "javaMirrored" => "Bidi_Mirrored",
+        "javaLetterOrDigit" => {
+            let mut r = rx_unicode_property("L")?;
+            r.extend(rx_unicode_property("Nd")?);
+            return Ok(r);
+        }
+        n if n.starts_with("In") && n.len() > 2 => {
+            return Err(format!("Unicode blocks not supported yet: {{{n}}}"));
+        }
+        n => n.strip_prefix("Is").filter(|s| !s.is_empty()).unwrap_or(n),
+    };
+    let pat = format!("\\p{{{mapped}}}");
+    let hir = regex_syntax::ParserBuilder::new()
+        .unicode(true)
+        .build()
+        .parse(&pat)
+        .map_err(|_| format!("Unknown character property name {{{name}}}"))?;
+    match hir.kind() {
+        regex_syntax::hir::HirKind::Class(regex_syntax::hir::Class::Unicode(c)) => {
+            Ok(c.ranges().iter().map(|r| (r.start(), r.end())).collect())
+        }
+        _ => Err(format!("Unknown character property name {{{name}}}")),
     }
 }
 
@@ -6535,6 +6677,8 @@ enum RxNode {
     Alt(Vec<RxNode>),
     /// Capturing group n (1-based).
     Group(usize, Box<RxNode>),
+    /// Lookaround: (?=X) (?!X) (?<=X) (?<!X).
+    Look { behind: bool, negate: bool, node: Box<RxNode> },
     Repeat {
         node: Box<RxNode>,
         min: u32,
@@ -6554,6 +6698,9 @@ pub enum RxInst {
     /// Record the current position in capture slot n (2g = start,
     /// 2g+1 = end of group g).
     Save(usize),
+    /// Zero-width lookaround with its own program; `max` bounds a
+    /// lookbehind's length (Java requires an obvious maximum).
+    Look { behind: bool, negate: bool, max: usize, prog: std::sync::Arc<Vec<RxInst>> },
     Match,
 }
 
@@ -6568,6 +6715,7 @@ struct RxParser {
     pos: usize,
     flags: RxFlags,
     groups: usize,
+    group_names: Vec<(String, usize)>,
 }
 
 fn rx_digit_ranges() -> Vec<(char, char)> {
@@ -6642,6 +6790,30 @@ impl RxParser {
         char::from_u32(v).ok_or_else(|| "Invalid unicode codepoint".to_string())
     }
 
+    /// After `\x`: `hh` or Java's `{h...h}` (any code point).
+    fn parse_hex_x(&mut self) -> Result<char, String> {
+        if !self.eat('{') {
+            return self.parse_hex(2);
+        }
+        let mut v: u32 = 0;
+        let mut digits = 0;
+        loop {
+            let c = self.bump().ok_or_else(|| "Unclosed hexadecimal escape sequence".to_string())?;
+            if c == '}' {
+                break;
+            }
+            let d = c.to_digit(16).ok_or_else(|| "Illegal hexadecimal escape sequence".to_string())?;
+            v = v.checked_mul(16).and_then(|v| v.checked_add(d))
+                .filter(|v| *v <= 0x10FFFF)
+                .ok_or_else(|| "Hexadecimal codepoint is too big".to_string())?;
+            digits += 1;
+        }
+        if digits == 0 {
+            return Err("Illegal hexadecimal escape sequence".into());
+        }
+        char::from_u32(v).ok_or_else(|| "Invalid unicode codepoint".to_string())
+    }
+
     fn parse_alt(&mut self) -> Result<RxNode, String> {
         let mut branches = Vec::new();
         loop {
@@ -6665,7 +6837,7 @@ impl RxParser {
                 break;
             }
             let mut atom = self.parse_atom()?;
-            if matches!(atom, RxNode::Assert(_)) {
+            if matches!(atom, RxNode::Assert(_) | RxNode::Look { .. }) {
                 if matches!(self.peek(), Some('*' | '+' | '?')) {
                     return Err("Dangling meta character (repetition over assertion)".into());
                 }
@@ -6794,10 +6966,43 @@ impl RxParser {
                             return Ok(node);
                         }
                         Some('=') | Some('!') => {
-                            return Err("Lookahead not supported".into());
+                            let negate = self.bump() == Some('!');
+                            let saved = self.flags;
+                            let node = self.parse_alt()?;
+                            self.expect_group_close()?;
+                            self.flags = saved;
+                            return Ok(RxNode::Look { behind: false, negate, node: Box::new(node) });
+                        }
+                        Some('<') if matches!(self.peek2(), Some('=') | Some('!')) => {
+                            self.bump();
+                            let negate = self.bump() == Some('!');
+                            let saved = self.flags;
+                            let node = self.parse_alt()?;
+                            self.expect_group_close()?;
+                            self.flags = saved;
+                            return Ok(RxNode::Look { behind: true, negate, node: Box::new(node) });
                         }
                         Some('<') => {
-                            return Err("Lookbehind not supported".into());
+                            // Java named group (?<name>X): a numbered
+                            // capturing group as well.
+                            self.bump();
+                            let mut name = String::new();
+                            loop {
+                                match self.bump() {
+                                    Some('>') => break,
+                                    Some(ch) if ch.is_ascii_alphanumeric() => name.push(ch),
+                                    _ => return Err("named capturing group is missing trailing '>'".into()),
+                                }
+                            }
+                            if name.is_empty() || !name.starts_with(|c: char| c.is_ascii_alphabetic()) {
+                                return Err("capturing group name does not start with a Latin letter".into());
+                            }
+                            self.groups += 1;
+                            let idx = self.groups;
+                            self.group_names.push((name, idx));
+                            let node = self.parse_alt()?;
+                            self.expect_group_close()?;
+                            return Ok(RxNode::Group(idx, Box::new(node)));
                         }
                         Some('P') => {
                             self.bump();
@@ -6870,7 +7075,7 @@ impl RxParser {
             'v' => '\u{b}',
             'a' => '\u{7}',
             'b' => '\u{8}',
-            'x' => self.parse_hex(2)?,
+            'x' => self.parse_hex_x()?,
             'u' => self.parse_hex(4)?,
             '0' => {
                 let mut v: u32 = 0;
@@ -6888,15 +7093,40 @@ impl RxParser {
 
     fn parse_class(&mut self) -> Result<RxNode, String> {
         let negated = self.eat('^');
+        Ok(RxNode::Class(self.parse_class_body(negated, true)?))
+    }
+
+    /// Class contents up to and including the closing ']'.
+    fn parse_class_body(&mut self, negated: bool, first_literal: bool) -> Result<RxClass, String> {
         let mut ranges = Vec::new();
         let mut negated_sets = Vec::new();
-        let mut first = true;
+        let mut nested = Vec::new();
+        let mut intersect = Vec::new();
+        let mut first = first_literal;
         loop {
             let c = self.bump().ok_or_else(|| "Unclosed character class".to_string())?;
             if c == ']' && !first {
                 break;
             }
             first = false;
+            // [A&&B]: intersect what came before with the rest.
+            if c == '&' && self.peek() == Some('&') {
+                self.bump();
+                intersect.push(self.parse_class_body(false, false)?);
+                break;
+            }
+            // Nested class [a[b-c]] (union); '[:' is POSIX below.
+            if c == '[' && self.peek() != Some(':') {
+                let neg = self.eat('^');
+                nested.push(self.parse_class_body(neg, true)?);
+                continue;
+            }
+            if c == '\\' && matches!(self.peek(), Some('p') | Some('P')) {
+                let neg = self.bump() == Some('P');
+                let r = rx_normalize(self.parse_property()?);
+                if neg { negated_sets.push(r); } else { ranges.extend(r); }
+                continue;
+            }
             if c == '[' && self.peek() == Some(':') {
                 self.bump();
                 let mut name = String::new();
@@ -6976,24 +7206,38 @@ impl RxParser {
                 ranges.push((lo, lo));
             }
         }
-        Ok(RxNode::Class(RxClass {
-            ranges,
-            negated_sets,
+        Ok(RxClass {
+            ranges: rx_normalize(ranges),
+            negated_sets: negated_sets.into_iter().map(rx_normalize).collect(),
             negated,
             ci: self.flags.i,
-        }))
+            nested,
+            intersect,
+        })
+    }
+
+    /// After `\p` / `\P`: `{Name}` or a one-letter category (`\pL`).
+    fn parse_property(&mut self) -> Result<Vec<(char, char)>, String> {
+        let name = if self.eat('{') {
+            let mut n = String::new();
+            loop {
+                match self.bump() {
+                    Some('}') => break,
+                    Some(ch) => n.push(ch),
+                    None => return Err("Unclosed character family".into()),
+                }
+            }
+            n
+        } else {
+            self.bump().ok_or_else(|| "Illegal character family".to_string())?.to_string()
+        };
+        rx_unicode_property(&name)
     }
 
     fn parse_escape(&mut self, _in_class: bool) -> Result<RxNode, String> {
         let c = self.bump().ok_or_else(|| "Trailing backslash".to_string())?;
-        let class_node = |ranges: Vec<(char, char)>, negated: bool| {
-            RxNode::Class(RxClass {
-                ranges,
-                negated_sets: Vec::new(),
-                negated,
-                ci: self.flags.i,
-            })
-        };
+        let ci = self.flags.i;
+        let class_node = |ranges: Vec<(char, char)>, negated: bool| RxNode::Class(RxClass::simple(ranges, negated, ci));
         Ok(match c {
             'd' => class_node(rx_digit_ranges(), false),
             'D' => class_node(rx_digit_ranges(), true),
@@ -7014,7 +7258,7 @@ impl RxParser {
             'v' => RxNode::Char('\u{b}', self.flags.i),
             'a' => RxNode::Char('\u{7}', self.flags.i),
             'e' => RxNode::Char('\u{1b}', self.flags.i),
-            'x' => RxNode::Char(self.parse_hex(2)?, self.flags.i),
+            'x' => RxNode::Char(self.parse_hex_x()?, self.flags.i),
             'u' => RxNode::Char(self.parse_hex(4)?, self.flags.i),
             'Q' => {
                 let mut lit = Vec::new();
@@ -7027,7 +7271,10 @@ impl RxParser {
                 }
                 RxNode::Concat(lit)
             }
-            'p' | 'P' => return Err("Unicode category not supported".into()),
+            'p' | 'P' => {
+                let r = self.parse_property()?;
+                class_node(r, c == 'P')
+            }
             '1'..='9' => return Err("Backreference not supported".into()),
             '0' => {
                 let mut v: u32 = 0;
@@ -7076,6 +7323,18 @@ fn rx_emit(node: &RxNode, prog: &mut Vec<RxInst>) -> Result<(), String> {
             prog.push(RxInst::Save(2 * idx));
             rx_emit(inner, prog)?;
             prog.push(RxInst::Save(2 * idx + 1));
+            Ok(())
+        }
+        RxNode::Look { behind, negate, node } => {
+            let max = if *behind {
+                rx_max_len(node).ok_or_else(|| "Look-behind group does not have an obvious maximum length".to_string())?
+            } else {
+                0
+            };
+            let mut sub = Vec::new();
+            rx_emit(node, &mut sub)?;
+            sub.push(RxInst::Match);
+            prog.push(RxInst::Look { behind: *behind, negate: *negate, max, prog: std::sync::Arc::new(sub) });
             Ok(())
         }
         RxNode::Alt(branches) => {
@@ -7143,11 +7402,39 @@ fn rx_emit(node: &RxNode, prog: &mut Vec<RxInst>) -> Result<(), String> {
     }
 }
 
+/// Longest text a node can match (None = unbounded).
+fn rx_max_len(node: &RxNode) -> Option<usize> {
+    match node {
+        RxNode::Empty | RxNode::Assert(_) | RxNode::Look { .. } => Some(0),
+        RxNode::Char(..) | RxNode::Any(_) | RxNode::Class(_) => Some(1),
+        RxNode::Concat(v) => v.iter().try_fold(0usize, |a, n| rx_max_len(n).map(|m| a + m)),
+        RxNode::Alt(v) => v.iter().try_fold(0usize, |a, n| rx_max_len(n).map(|m| a.max(m))),
+        RxNode::Group(_, n) => rx_max_len(n),
+        RxNode::Repeat { node, max, .. } => {
+            let m = (*max)? as usize;
+            rx_max_len(node).map(|l| l * m)
+        }
+    }
+}
+
+/// Does the lookaround at `pos` hold?
+fn rx_look_holds(behind: bool, negate: bool, max: usize, sub: &[RxInst], text: &[char], pos: usize) -> bool {
+    let found = if behind {
+        let lo = pos.saturating_sub(max);
+        (lo..=pos).rev().any(|s| rx_match_between(sub, text, s, pos))
+    } else {
+        rx_anchored(sub, text, pos).is_some()
+    };
+    found != negate
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RxProg {
     pub prog: Vec<RxInst>,
     /// Number of capturing groups.
     pub groups: usize,
+    /// Java named groups `(?<name>X)` -> group number.
+    pub group_names: Vec<(String, usize)>,
 }
 
 impl RxProg {
@@ -7157,6 +7444,7 @@ impl RxProg {
             pos: 0,
             flags: RxFlags { i: false, s: false },
             groups: 0,
+            group_names: Vec::new(),
         };
         let node = parser.parse_alt()?;
         if parser.pos != parser.chars.len() {
@@ -7165,7 +7453,7 @@ impl RxProg {
         let mut prog = Vec::new();
         rx_emit(&node, &mut prog)?;
         prog.push(RxInst::Match);
-        Ok(RxProg { prog, groups: parser.groups })
+        Ok(RxProg { prog, groups: parser.groups, group_names: parser.group_names })
     }
 }
 
@@ -7207,6 +7495,11 @@ fn rx_add(
     match prog[pc] {
         RxInst::Jmp(x) => rx_add(list, visited, gen, prog, x, text, pos),
         RxInst::Save(_) => rx_add(list, visited, gen, prog, pc + 1, text, pos),
+        RxInst::Look { behind, negate, max, prog: ref sub } => {
+            if rx_look_holds(behind, negate, max, sub, text, pos) {
+                rx_add(list, visited, gen, prog, pc + 1, text, pos);
+            }
+        }
         RxInst::Split(a, b) => {
             rx_add(list, visited, gen, prog, a, text, pos);
             rx_add(list, visited, gen, prog, b, text, pos);
@@ -7300,6 +7593,11 @@ fn rx_captures(prog: &[RxInst], groups: usize, text: &[char], start: usize) -> O
                     caps[n] = Some(pos);
                 }
                 add(list, visited, gen, prog, pc + 1, text, pos, caps);
+            }
+            RxInst::Look { behind, negate, max, prog: ref sub } => {
+                if rx_look_holds(behind, negate, max, sub, text, pos) {
+                    add(list, visited, gen, prog, pc + 1, text, pos, caps);
+                }
             }
             _ => list.push((pc, caps)),
         }
@@ -7419,13 +7717,19 @@ fn rx_replace_all(
 /// True when some NFA path consumes the entire input (subset
 /// simulation without the greedy match cut used by `rx_anchored`).
 fn rx_matches_full(text: &[char], prog: &[RxInst]) -> bool {
+    rx_match_between(prog, text, 0, text.len())
+}
+
+/// Some NFA path consumes exactly text[start..end] (assertions and
+/// lookarounds still see the whole text).
+fn rx_match_between(prog: &[RxInst], text: &[char], start: usize, end: usize) -> bool {
     let mut visited = vec![0u32; prog.len()];
     let mut gen = 1u32;
     let mut clist: Vec<usize> = Vec::new();
-    rx_add(&mut clist, &mut visited, gen, prog, 0, text, 0);
-    let mut pos = 0usize;
+    rx_add(&mut clist, &mut visited, gen, prog, 0, text, start);
+    let mut pos = start;
     loop {
-        if pos == text.len() {
+        if pos == end {
             return clist.iter().any(|&pc| matches!(prog[pc], RxInst::Match));
         }
         if clist.is_empty() {
@@ -9373,6 +9677,45 @@ mod rx_capture_tests {
             .collect()
     }
 
+    fn find(pat: &str, text: &str) -> Option<(usize, usize)> {
+        let p = RxProg::compile(pat).unwrap();
+        let t: Vec<char> = text.chars().collect();
+        rx_find_from(&t, &p.prog, 0)
+    }
+
+    #[test]
+    fn lookaround_intersection_and_properties() {
+        // Lookahead / negative lookahead.
+        assert_eq!(find("foo(?=bar)", "foobaz foobar"), Some((7, 10)));
+        assert_eq!(find("foo(?!bar)", "foobar foobaz"), Some((7, 10)));
+        // Lookbehind / negative lookbehind (bounded).
+        assert_eq!(find("(?<=\\$)\\d+", "a1 $42"), Some((4, 6)));
+        assert_eq!(find("(?<!\\r)\\n", "\r\n\n"), Some((2, 3)));
+        assert!(RxProg::compile("(?<=a+)b").is_err());
+        // Intersection and nested classes.
+        assert_eq!(find("[a-z&&[^aeiou]]+", "aeixyz"), Some((3, 6)));
+        assert_eq!(find("[\\w&&[^\\d]]+", "12ab3"), Some((2, 4)));
+        assert_eq!(find("[x[0-9]]+", "-x9x-"), Some((1, 4)));
+        // Unicode categories (combining marks Mn) and Java POSIX names.
+        assert_eq!(find("\\p{Mn}", "e\u{301}"), Some((1, 2)));
+        assert_eq!(find("\\P{L}", "ab1"), Some((2, 3)));
+        assert_eq!(find("\\p{IsLatin}+", "\u{3b1}abc"), Some((1, 4)));
+        assert_eq!(find("\\p{Alpha}+", "\u{e9}ab"), Some((1, 3)));
+        assert_eq!(find("\\p{javaLowerCase}+", "ABc\u{e9}"), Some((2, 4)));
+        // Named groups count as numbered groups.
+        let p = RxProg::compile("(?<year>\\d{4})-(\\d\\d)").unwrap();
+        assert_eq!(p.groups, 2);
+        assert_eq!(p.group_names, vec![("year".to_string(), 1)]);
+        // Peek's (kotlinx/ICU-style) Unicode word boundary pattern compiles
+        // and finds the boundary before a word after a space.
+        let w = "[\\w&&[^\\p{Mn}\\p{Me}\\p{Cf}\\x{FF9E}\\x{FF9F}\\x{1D16E}-\\x{1D172}]]";
+        let m = format!("[\\p{{Mn}}\\p{{Me}}\\p{{Cf}}\\x{{FF9E}}\\x{{FF9F}}]");
+        let pat = format!("(?:(?={w})(?<!{w}{m}*))");
+        let _ = RxProg::compile(&pat).map_err(|e| e.to_string()).expect_err("unbounded lookbehind (Java rejects it too)");
+        let pat = format!("(?:(?={w})(?<!{w}{m}{{0,8}}))");
+        assert_eq!(find(&pat, "  hola"), Some((2, 2)));
+    }
+
     #[test]
     fn groups_follow_java_semantics() {
         // ICS Browser UrlUtils.STRIP_URL_PATTERN (lazy group).
@@ -9380,6 +9723,9 @@ mod rx_capture_tests {
         let c = caps("(?i)((?:http|https|file):\\/\\/|(?:inline|data|about|javascript):)(.*)", "HTTP://a.b/c");
         assert_eq!(c[1].as_deref(), Some("HTTP://"));
         assert_eq!(c[2].as_deref(), Some("a.b/c"));
+        // Java \x{h...h} escapes, in and out of classes (Peek's y43).
+        assert_eq!(caps("[\\t\\x{0B}\\x{2028}]+(\\x{41})", "\u{2028}\u{b}A")[1].as_deref(), Some("A"));
+        assert!(RxProg::compile("\\x{}").is_err());
         // Unmatched optional group is null; non-capturing groups not counted.
         let c = caps("a(x)?(?:b)(c)", "abc");
         assert_eq!(RxProg::compile("a(x)?(?:b)(c)").unwrap().groups, 2);
