@@ -36,7 +36,7 @@ Prueba de apertura directa con APK locales del SDK Android 2.0 y datos nuevos. S
 | Calculator | Sin probar | Ciclo inicial completado y teclado visible | Cuatro clics en 2 + 3 =. El campo visible del árbol sigue en 2+3 y el visor queda blanco | Sin probar | Sin probar | Sin probar |
 | AlarmClock | Sin probar | Ciclo inicial completado, pero solo se ven el título y las barras. Área de contenido negra, adaptador con cero filas | Sin probar | Sin probar | Sin probar | Sin probar |
 | Camera | Sin probar | Antes fallaba en onResume. Ahora dibuja controles con visor negro y cámara declarada sin hardware | Sin validar captura | Sin probar | Sin probar | Sin probar |
-| Browser | Sin probar | Falla en onCreate por UnknownClass de com.google.android.collect.Maps. Un PNG de error no acredita la app | Bloqueado | Sin probar | Sin probar | Sin probar |
+| Browser | Sin probar | Falla en onCreate por UnknownClass de com.<fabricante>.android.collect.Maps. Un PNG de error no acredita la app | Bloqueado | Sin probar | Sin probar | Sin probar |
 
 Ninguna aplicación nueva certificada de extremo a extremo. La prueba de Calculator de Éclair no reproduce el éxito histórico de otro corpus. Sin comparación en un dispositivo API 10, sin flasheo y sin pruebas físicas en el Galaxy M11.
 
@@ -73,13 +73,13 @@ En Ubuntu con datos nuevos, el APK de Éclair leía false para show_clock aunque
 
 En las capturas a 720×1560 el reloj pasó de tamaño cero a 720×384 en (0, 120). El script comprueba la visibilidad y las dimensiones en el árbol. La revisión de la esfera y las agujas fue visual. Al pulsar (360, 310), ClockPicker.onCreate lanza NoSuchMethodException en Gallery.setSelection(IZ)V. ContentResolver.query devuelve un cursor vacío por falta de proveedor para content://com.android.alarmclock/alarm. Quedan sin verificar la programación y el disparo de alarmas, así como el M11.
 
-La suite vm+apk registró 188 aprobadas, 0 fallidas y 144 omitidas. Compilación optimizada verificada. El script salió con 1 por Browser (falta com.google.android.collect.Maps).
+La suite vm+apk registró 188 aprobadas, 0 fallidas y 144 omitidas. Compilación optimizada verificada. El script salió con 1 por Browser (falta com.<fabricante>.android.collect.Maps).
 
 ## Iteración 4 · Selector de AlarmClock
 
 En Ubuntu a 720×1560, el toque (360,310) pasó de NoSuchMethodException a abrir ClockPicker con vista previa y cinco vistas del adaptador. El toque (536,1350) seleccionó la segunda esfera. Otro proceso con el mismo directorio de datos mostró el diseño elegido. Gallery centra la selección sin animación y aún no admite arrastre. No se verificaron las demás esferas ni el M11.
 
-Se aisló la prueba de preferencias que fallaba al repetir la suite. Compilación optimizada y 189 pruebas aprobadas, 0 fallidas, 144 omitidas. El script comprueba el toque y la preferencia guardada. Sigue fallando Browser por la ausencia de com.google.android.collect.Maps.
+Se aisló la prueba de preferencias que fallaba al repetir la suite. Compilación optimizada y 189 pruebas aprobadas, 0 fallidas, 144 omitidas. El script comprueba el toque y la preferencia guardada. Sigue fallando Browser por la ausencia de com.<fabricante>.android.collect.Maps.
 
 ## Iteración 5 · Arrastre horizontal de Gallery
 
@@ -123,7 +123,7 @@ En 100 recorridos sin ventana, 6.000 fotogramas tardaron 4,65 ms de media, 6,07 
 
 En XWayland con el mismo backend que run.sh se enviaron 600 fotogramas en 10,000 s en cada resolución. El tiempo de trabajo en el percentil 95 fue de 7,13 ms a 720×1280 y 7,50 ms a 720×1560. Ningún envío superó 16,67 ms de trabajo. minifb muestra a mitad de tamaño. El gesto es automático y se mide hasta la entrega a la ventana. Faltan latencia táctil, refresco físico, energía y medición prolongada en el M11.
 
-Compilación optimizada en Ubuntu y de las bibliotecas vm y apk con TLS para aarch64-unknown-linux-musl usando Clang 21. Sin ROM ni prueba en hardware. Pasaron 198 pruebas de vm y apk, 0 fallos, 145 omitidas. La prueba GL10 con EGL pasó por separado en Intel Iris Xe. En `scripts/asteroid-check.sh` AlarmClock guardó el segundo diseño y Camera completó el inicio. En la base y tras el cambio Calculator mostró 45 al probar 2 + 3 con datos previos y Browser falló en onCreate por com.google.android.collect.Maps. Queda aislar el estado de Calculator.
+Compilación optimizada en Ubuntu y de las bibliotecas vm y apk con TLS para aarch64-unknown-linux-musl usando Clang 21. Sin ROM ni prueba en hardware. Pasaron 198 pruebas de vm y apk, 0 fallos, 145 omitidas. La prueba GL10 con EGL pasó por separado en Intel Iris Xe. En `scripts/asteroid-check.sh` AlarmClock guardó el segundo diseño y Camera completó el inicio. En la base y tras el cambio Calculator mostró 45 al probar 2 + 3 con datos previos y Browser falló en onCreate por com.<fabricante>.android.collect.Maps. Queda aislar el estado de Calculator.
 
 ## Iteración 9 · Escritorio de Ubuntu
 

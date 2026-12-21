@@ -80,9 +80,15 @@ fn text(vm: &Vm, h: u32) -> Option<String> {
 }
 
 #[test]
-fn google_collect_factories_build_java_collections() {
+fn vendor_collect_factories_build_java_collections() {
     let mut vm = Vm::empty();
-    let map = obj(vm.call_static_sig("Lcom/google/android/collect/Maps;", "newHashMap", "()Ljava/util/HashMap;", &[]).unwrap());
+    // Registered from the descriptors the app's dex references.
+    vm.register_collect_helpers(&[
+        "Lcom/vendor/android/collect/Maps;".to_string(),
+        "Lcom/vendor/android/collect/Lists;".to_string(),
+        "Lcom/vendor/android/collect/Sets;".to_string(),
+    ]);
+    let map = obj(vm.call_static_sig("Lcom/vendor/android/collect/Maps;", "newHashMap", "()Ljava/util/HashMap;", &[]).unwrap());
     assert_eq!(vm.object_class(map), Some("Ljava/util/HashMap;"));
 
     let arr = vm.alloc_array("[Ljava/lang/Object;", 2).unwrap();
@@ -90,11 +96,11 @@ fn google_collect_factories_build_java_collections() {
     vm.array_set_at(arr, 0, a as u64).unwrap();
     vm.array_set_at(arr, 1, b as u64).unwrap();
     let list = obj(vm
-        .call_static_sig("Lcom/google/android/collect/Lists;", "newArrayList", "([Ljava/lang/Object;)Ljava/util/ArrayList;", &[arr])
+        .call_static_sig("Lcom/vendor/android/collect/Lists;", "newArrayList", "([Ljava/lang/Object;)Ljava/util/ArrayList;", &[arr])
         .unwrap());
     assert_eq!(int(vm.call_instance(list, "size", "()I", &[list]).unwrap()), 2);
     let set = obj(vm
-        .call_static_sig("Lcom/google/android/collect/Sets;", "newHashSet", "([Ljava/lang/Object;)Ljava/util/HashSet;", &[arr])
+        .call_static_sig("Lcom/vendor/android/collect/Sets;", "newHashSet", "([Ljava/lang/Object;)Ljava/util/HashSet;", &[arr])
         .unwrap());
     assert_eq!(int(vm.call_instance(set, "contains", "(Ljava/lang/Object;)Z", &[set, b]).unwrap()), 1);
 }

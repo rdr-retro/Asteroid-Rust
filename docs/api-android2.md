@@ -1,7 +1,7 @@
 # API Android 2.2/2.3: inventario medido (2026-12-18)
 
 Medición: clases/métodos definidos en `framework.jar` + `core.jar` de
-Android 2.2 Froyo (FRF91, paquete oficial Google) contra lo registrado
+Android 2.2 Froyo (FRF91, paquete oficial del SDK de Android) contra lo registrado
 en la VM (`Vm::registered_api`, ejemplo `crates/vm/examples/api_audit.rs`).
 «Resoluble» = el método se encuentra subiendo por la cadena de
 superclases, como hace la resolución en runtime. No mide semántica:

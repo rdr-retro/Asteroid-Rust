@@ -3,7 +3,7 @@ stat_sys_battery_* / stat_sys_signal_0..4 / stat_sys_wifi_signal_0..4
 (mdpi, 25x25), taken unmodified from AOSP platform/frameworks/base
 core/res/res/drawable-mdpi at tag android-2.2_r1
 (commit 71beeab14a891297b6658c4aeb47557083091aa1,
-https://android.googlesource.com/platform/frameworks/base).
+AOSP `platform/frameworks/base`).
 
 Android 2.2 has no "_fully" signal/wifi variants (those arrived with
 Gingerbread 2.3) and its battery levels are only

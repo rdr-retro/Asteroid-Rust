@@ -260,8 +260,8 @@ Hecho:
 
 ## Sesión 2026-12-17 (noche): Launcher de Android 2 / UI del sistema
 
-- Origen del APK: imagen oficial de Google API 10
-  `https://dl.google.com/android/repository/sys-img/android/armeabi-v7a-10_r05.zip`
+- Origen del APK: imagen oficial del SDK de Android (API 10)
+  `armeabi-v7a-10_r05.zip` (repositorio oficial del SDK de Android)
   (sha256 b3c6188ca95bea7299b8325bd3bbd4f504fc85545befec979728f2ed169878df).
   `system.img` es Android 2.3.7 (sdk 10, build GINGERBREAD 3644351).
   Extraído `system/app/Launcher2.apk` (5.538.173 bytes, sha256
@@ -743,7 +743,7 @@ Hecho:
 
 ## 2026-12-18 — Apps básicas originales (Settings etc.)
 
-- Origen: imagen oficial Google API 10 `armeabi-v7a-10_r05.zip`
+- Origen: imagen oficial del SDK de Android (API 10) `armeabi-v7a-10_r05.zip`
   (sha256 b3c6188ca95bea7299b8325bd3bbd4f504fc85545befec979728f2ed169878df),
   Android 2.3.7/API 10, `system/app/*.apk` + `.odex` desodexados con
   baksmali/smali 2.5.2 y el bootclasspath de la propia imagen, DEX
@@ -849,7 +849,7 @@ Hecho:
 
 - Raúl: el Launcher se veía raro, que sea el original de
   Android 2.2. Sustituido Launcher2 2.3.7 (API 10) por el
-  Launcher2 2.2 (API 8) original: paquete oficial Google
+  Launcher2 2.2 (API 8) original: paquete oficial del SDK de Android
   `android-2.2_r03-linux.zip` (sha256
   7c9ea1bd7cb225504bd085d7c93ae27d52bd88d29b621d28108f82fef68177c0),
   build FRF91 sdk-eng 2.2, `images/system.img` YAFFS2 (sha256
@@ -1210,7 +1210,7 @@ ViewSwitcher devuelve el campo activo y setBackgroundDrawable(null)
 retira el fondo predeterminado. En Ubuntu a 720×1560 los dos APK
 muestran 5 tras 2 + 3 =. En Éclair se verificó también × 4 = 20.
 Suite vm+apk con 188 aprobadas, 0 fallos y 144 omitidas. Browser sigue
-bloqueado en onCreate por com.google.android.collect.Maps. Sin prueba
+bloqueado en onCreate por com.<fabricante>.android.collect.Maps. Sin prueba
 en el M11 ni validación completa de Calculator.
 
 ## ASTEROID · AlarmClock de Éclair

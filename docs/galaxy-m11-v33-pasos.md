@@ -25,7 +25,7 @@ Autorización previa de Raúl: «Sí, autorizo descargar, compilar y preparar la
   aplicado sobre la v32 en la pasada parada), con 2 archivos modificados sin
   commitear de aquella pasada: `crates/galaxy-m11-init/src/main.rs` (solo el
   texto del log `loop v32` → `loop v33`) y el instalador TWRP
-  `tools/galaxy-m11/twrp/META-INF/com/google/android/update-binary` (solo
+  `tools/galaxy-m11/twrp/update-binary` (solo
   textos v32 → v33). Se revisan con `git diff` antes de reutilizarlos: son
   exactamente el cambio de versión que necesita la v33, nada más.
 - Inventario de binarios locales que GitHub no lleva y que no se deben perder
@@ -104,7 +104,7 @@ El init lleva la VM sin SQLite (`default-features = false`) y con TLS
   wallpaper y `bootpatch` aarch64, que no cambian en esta versión),
   descomprimido en una carpeta de trabajo.
 - Se sustituye `system/android2rust-init` por el init v33 recién compilado.
-- Se sustituye el instalador `META-INF/com/google/android/update-binary`
+- Se sustituye el instalador `META-INF/com/<fabricante>/android/update-binary`
   por el del repo con textos v33.
 - `system/manifest.json`: versión `0.1.0-v32` → `0.1.0-v33` (los sha256 de
   apps y assets no cambian porque esos archivos no cambian).
@@ -133,7 +133,7 @@ El init lleva la VM sin SQLite (`default-features = false`) y con TLS
 - Solo texto, como siempre: el conector no sube binarios (APK, fuentes,
   iconos y bootanimation quedan en local y dentro del zip).
 - Archivos: `crates/galaxy-m11-init/src/main.rs`,
-  `tools/galaxy-m11/twrp/META-INF/com/google/android/update-binary`,
+  `tools/galaxy-m11/twrp/update-binary`,
   nota de la v33 en `docs/galaxy-m11.md` y este documento de pasos en
   `docs/galaxy-m11-v33-pasos.md`, a `rdr-retro/android2-rust` rama `apk-open`.
 - El repo `galaxy-m11-init` no se toca en esta versión: el init solo cambia

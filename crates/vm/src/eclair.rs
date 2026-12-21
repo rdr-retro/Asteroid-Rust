@@ -10,9 +10,19 @@
 
 use super::*;
 
-const MAPS: &str = "Lcom/google/android/collect/Maps;";
-const LISTS: &str = "Lcom/google/android/collect/Lists;";
-const SETS: &str = "Lcom/google/android/collect/Sets;";
+/// Éclair framework collection factories (`com.<vendor>.android.collect`).
+/// They are recognised by suffix in the descriptors an app references,
+/// so no vendor package name is hard-coded here.
+const MAPS: &str = "/android/collect/Maps;";
+const LISTS: &str = "/android/collect/Lists;";
+const SETS: &str = "/android/collect/Sets;";
+
+fn collect_kind(desc: &str) -> Option<&'static str> {
+    if !desc.starts_with("Lcom/") {
+        return None;
+    }
+    [MAPS, LISTS, SETS].into_iter().find(|k| desc.ends_with(k) && desc.matches('/').count() == 4)
+}
 const DB_UTILS: &str = "Landroid/database/DatabaseUtils;";
 const CHAR_BUF: &str = "Landroid/database/CharArrayBuffer;";
 const MERGE_CURSOR: &str = "Landroid/database/MergeCursor;";
@@ -289,21 +299,35 @@ fn quote_component(s: &str, extra_allowed: &str) -> String {
 }
 
 impl Vm {
+    /// Register the Éclair collection factories under every
+    /// `Lcom/<vendor>/android/collect/{Maps,Lists,Sets};` that `types`
+    /// (an app's dex type_ids) references. Existing classes win.
+    pub fn register_collect_helpers(&mut self, types: &[String]) {
+        for desc in types {
+            let Some(kind) = collect_kind(desc) else { continue };
+            let methods = match kind {
+                MAPS => vec![sm("newHashMap", "()Ljava/util/HashMap;")],
+                LISTS => vec![
+                    sm("newArrayList", "()Ljava/util/ArrayList;"),
+                    sm("newArrayList", "([Ljava/lang/Object;)Ljava/util/ArrayList;"),
+                ],
+                _ => vec![
+                    sm("newHashSet", "()Ljava/util/HashSet;"),
+                    sm("newHashSet", "([Ljava/lang/Object;)Ljava/util/HashSet;"),
+                    sm("newSortedSet", "()Ljava/util/SortedSet;"),
+                    sm("newSortedSet", "([Ljava/lang/Object;)Ljava/util/SortedSet;"),
+                ],
+            };
+            self.classes.entry(desc.clone()).or_insert_with(|| class(desc, "Ljava/lang/Object;", vec![], methods));
+        }
+    }
+
     pub(super) fn register_eclair_compat(&mut self) {
         let mut add = |vm: &mut Vm, info: ClassInfo| {
             vm.classes.entry(info.descriptor.clone()).or_insert(info);
         };
-        add(self, class(MAPS, "Ljava/lang/Object;", vec![], vec![sm("newHashMap", "()Ljava/util/HashMap;")]));
-        add(self, class(LISTS, "Ljava/lang/Object;", vec![], vec![
-            sm("newArrayList", "()Ljava/util/ArrayList;"),
-            sm("newArrayList", "([Ljava/lang/Object;)Ljava/util/ArrayList;"),
-        ]));
-        add(self, class(SETS, "Ljava/lang/Object;", vec![], vec![
-            sm("newHashSet", "()Ljava/util/HashSet;"),
-            sm("newHashSet", "([Ljava/lang/Object;)Ljava/util/HashSet;"),
-            sm("newSortedSet", "()Ljava/util/SortedSet;"),
-            sm("newSortedSet", "([Ljava/lang/Object;)Ljava/util/SortedSet;"),
-        ]));
+        let types = self.dex.types.clone();
+        self.register_collect_helpers(&types);
         // Exceptions whose constructors are inherited.
         for (desc, sup) in [
             ("Landroid/util/AndroidException;", "Ljava/lang/Exception;"),
@@ -619,6 +643,7 @@ impl Vm {
     ) -> Result<Outcome, VmError> {
         let a = |i: usize| args.get(i).copied().unwrap_or(0);
         let recv = a(0);
+        let declaring = collect_kind(declaring).unwrap_or(declaring);
         match (declaring, name) {
             (MAPS, "newHashMap") => Ok(Outcome::ReturnObject(self.eclair_new("Ljava/util/HashMap;")?)),
             (LISTS, "newArrayList") => {

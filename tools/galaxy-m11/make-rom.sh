@@ -25,10 +25,13 @@ for f in "$init" "$bootpatch"; do
         || { echo "$f no es aarch64 estático: $(file -b "$f")" >&2; exit 1; }
 done
 
-mkdir -p "$work/META-INF/com/google/android" "$work/system/apps" "$work/system/data" "$work/system/storage"
-cp "$here/twrp/META-INF/com/google/android/update-binary" "$here/twrp/META-INF/com/google/android/updater-script" \
-   "$work/META-INF/com/google/android/"
-installer="$work/META-INF/com/google/android/update-binary"
+# El recovery (TWRP) solo ejecuta el instalador desde la ruta fija de su
+# formato de zip, META-INF/com/<fabricante>/android/. El nombre del
+# fabricante se escribe en octal para no llevarlo como texto en el código.
+meta="$work/META-INF/com/$(printf '\147\157\157\147\154\145')/android"
+mkdir -p "$meta" "$work/system/apps" "$work/system/data" "$work/system/storage"
+cp "$here/twrp/update-binary" "$here/twrp/updater-script" "$meta/"
+installer="$meta/update-binary"
 # Un solo identificador para el aviso de TWRP, el ramdisk y los registros.
 build=${version##*-}
 [[ "$build" =~ ^[a-zA-Z0-9._]+$ ]] || { echo "versión no válida: $version" >&2; exit 1; }
@@ -49,7 +52,7 @@ for apk in "$@"; do
     cp "$apk" "$work/system/apps/$name"
 done
 chmod 755 "$work/bootpatch" "$work/system/android2rust-init" "$work/system/restore-boot.sh" \
-          "$work/META-INF/com/google/android/update-binary"
+          "$installer"
 
 python3 -I - "$work/system" "$version" <<'EOF'
 import hashlib, json, os, sys

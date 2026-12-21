@@ -7,7 +7,7 @@
 //!
 //! Honest scope: what runs on the phone is the port itself (Dalvik
 //! VM + framework + GUI in Rust) executing the original Launcher2
-//! 2.3.7 APK (deodexed from Google's official API 10 image) plus the
+//! 2.3.7 APK (deodexed from the official API 10 SDK system image) plus the
 //! bundled corpus APKs (Music 2.3.3, notPipe 0.3.0). ES File
 //! Explorer is NOT bundled (proprietary, and it still blocks in the
 //! port). The host is only the NativeActivity shell: window, touch

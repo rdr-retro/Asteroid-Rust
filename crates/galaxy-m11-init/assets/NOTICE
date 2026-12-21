@@ -1,6 +1,6 @@
 android-logo-mask.png and android-logo-shine.png are the original
 Android 2.2 (Froyo) boot animation assets, unmodified, from
-framework-res.apk (assets/images/) in the official Google
+framework-res.apk (assets/images/) in the official
 android-2.2_r03-linux system image (FRF91, API 8). In AOSP they
 live at frameworks/base/core/res/assets/images/ and are played by
 frameworks/base/cmds/bootanimation (BootAnimation::android()):

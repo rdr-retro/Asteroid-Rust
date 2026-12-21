@@ -55,7 +55,7 @@ licencias pendiente sobre precompilados. android2-rust declara
 Apache-2.0 en sus crates; mezclarlo en un binario GPL es viable
 (Apache-2.0 es compatible con GPL-3.0), pero el conjunto
 distribuido queda bajo GPL-3.0. Las apps del paquete son
-originales de Google/AOSP y de Android Market 2: cada una con su
+originales de AOSP y de Android Market 2: cada una con su
 licencia; ES File Explorer (propietario) queda fuera del paquete.
 
 ## Estado y bloqueo

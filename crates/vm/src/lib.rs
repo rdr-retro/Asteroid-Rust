@@ -1105,6 +1105,7 @@ impl Vm {
     /// package defining the same descriptor (shared-library model).
     fn load_classes_from(&mut self, dex: &Arc<DexFile>, dex_id: usize) {
         let dex = dex.clone();
+        self.register_collect_helpers(&dex.types);
         for cdef in &dex.classes {
             if !cdef.interfaces.is_empty() {
                 self.dex_interfaces.entry(cdef.class_descriptor.clone())

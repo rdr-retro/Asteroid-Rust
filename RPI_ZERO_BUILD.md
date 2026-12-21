@@ -348,6 +348,6 @@ Apache-2.0 (matching AOSP)
 
 - [Raspberry Pi Firmware](https://github.com/raspberrypi/firmware)
 - [Raspberry Pi Linux Kernel](https://github.com/raspberrypi/linux)
-- [Android 2.0 AOSP](https://android.googlesource.com/platform/manifest/+android-2.0_r1)
+- Android 2.0 AOSP (AOSP `platform/manifest/+android-2.0_r1`)
 - [Rust ARMv6 Target](https://doc.rust-lang.org/nightly/rustc/platform-support/arm-unknown-linux-gnueabihf.html)
 - [BCM2835 Datasheet](https://www.raspberrypi.org/documentation/hardware/raspberrypi/bcm2835/README.md)
