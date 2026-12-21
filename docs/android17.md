@@ -59,3 +59,23 @@
 - Diagnóstico nuevo: `A2_TRACE_ONLY="Lclase;->metodo,..."` traza solo esas
   llamadas con argumentos, retorno, excepción y tiempo, a velocidad casi normal.
 - Tests: 276 OK (3 fallos preexistentes en `da79bc2` corregidos).
+
+## SystemUI de Android 17 (sustituye a la de Android 2.0)
+
+- `crates/vm/src/gui/systemui17.rs`: barra de estado y barra de navegación de 3 botones
+  dibujadas con los vectores originales de AOSP `android17-qpr2-release`
+  (`ic_sysbar_back`, `ic_sysbar_home`, `ic_menu_moreoverflow_material` para la tecla MENÚ,
+  `ic_wifi_signal_0..4`, `ic_mobile_4_4_bar`, `battery_unified_frame`), con un parser propio de
+  `pathData` SVG (M L H V C S Q T A Z, relativos y abreviados).
+- Medidas AOSP: barra de navegación 48dp, barra de estado 28dp (24dp + recorte de cámara del M11),
+  reloj a la izquierda, wifi/cobertura/batería a la derecha; batería ≤15 % en rojo, cargando en verde.
+- Edge-to-edge como Android 15+: las barras toman el color del contenido de la app y eligen iconos
+  claros u oscuros por contraste.
+- `run.sh` instala además todo APK de `android-17-local/instaladas/` (Peek 1.1.39 queda instalado).
+
+## Peek: avances
+
+- `List.subList()` es ahora una vista real: `clear/set/add/remove/addAll` escriben en la lista
+  original (la slot table de Compose hace `subList(a, b).clear()`; antes daba UnsupportedOperation).
+- Peek pinta su fondo real #F4F5F1 a pantalla completa; el contenido (texto/iconos) aún no:
+  solo 2 grabaciones de RenderNode. Pendiente: recomposición tras cambios de estado.

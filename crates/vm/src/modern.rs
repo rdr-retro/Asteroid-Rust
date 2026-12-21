@@ -783,6 +783,44 @@ impl Vm {
         {
             return Some((|| -> Result<Outcome, VmError> {
                 Ok(match name {
+                    "beginRecording" if class == "Landroid/graphics/RenderNode;" => {
+                        Outcome::ReturnObject(self.render_node_begin(recv, args)?)
+                    }
+                    "endRecording" if class == "Landroid/graphics/RenderNode;" => {
+                        self.render_node_end(recv);
+                        Outcome::ReturnVoid
+                    }
+                    "discardDisplayList" if class == "Landroid/graphics/RenderNode;" => {
+                        self.render_node_discard(recv);
+                        Outcome::ReturnVoid
+                    }
+                    "setAlpha" | "setTranslationX" | "setTranslationY" | "setScaleX" | "setScaleY"
+                    | "setPivotX" | "setPivotY" | "setClipToBounds"
+                        if class == "Landroid/graphics/RenderNode;" =>
+                    {
+                        // Stored as f32 bits + a set flag (unset = AOSP default).
+                        let v = args.get(1).copied().unwrap_or(0);
+                        self.set_obj_field(recv, &class, &format!("a2:{name}"), "I", v);
+                        self.set_obj_field(recv, &class, &format!("a2:{name}:set"), "I", 1);
+                        Outcome::ReturnInt(1)
+                    }
+                    "getAlpha" | "getTranslationX" | "getTranslationY" | "getScaleX" | "getScaleY"
+                    | "getPivotX" | "getPivotY"
+                        if class == "Landroid/graphics/RenderNode;" =>
+                    {
+                        let key = format!("a2:set{}", &name[3..]);
+                        let default = if matches!(name, "getAlpha" | "getScaleX" | "getScaleY") { 1.0f32 } else { 0.0 };
+                        Outcome::ReturnInt(self.render_node_f(recv, &key[..], default).to_bits() as i32)
+                    }
+                    "offsetLeftAndRight" | "offsetTopAndBottom" if class == "Landroid/graphics/RenderNode;" => {
+                        let d = args.get(1).copied().unwrap_or(0) as i32;
+                        let f = if name == "offsetLeftAndRight" { "a2:left" } else { "a2:top" };
+                        let cur = self.obj_field(recv, &class, f, "I") as i32;
+                        self.set_obj_field(recv, &class, f, "I", (cur + d) as u32);
+                        Outcome::ReturnInt(1)
+                    }
+                    "getLeft" | "getTop" if class == "Landroid/graphics/RenderNode;" => Outcome::ReturnInt(
+                        self.obj_field(recv, &class, if name == "getLeft" { "a2:left" } else { "a2:top" }, "I") as i32),
                     "beginRecording" => {
                         let w = args.get(1).copied().unwrap_or(0);
                         let h = args.get(2).copied().unwrap_or(0);
@@ -811,6 +849,8 @@ impl Vm {
                         let b = args.get(4).copied().unwrap_or(0) as i32;
                         self.set_obj_field(recv, &class, "a2:width", "I", (r - l).max(0) as u32);
                         self.set_obj_field(recv, &class, "a2:height", "I", (b - t).max(0) as u32);
+                        self.set_obj_field(recv, &class, "a2:left", "I", l as u32);
+                        self.set_obj_field(recv, &class, "a2:top", "I", t as u32);
                         Outcome::ReturnInt(1)
                     }
                     "of" if class == "Landroid/graphics/Insets;" && sig == "(IIII)Landroid/graphics/Insets;" => {
@@ -979,7 +1019,12 @@ impl Vm {
         {
             return Some((|| -> Result<Outcome, VmError> {
                 Ok(match name {
-                    "isHardwareAccelerated" => Outcome::ReturnInt(0),
+                    // Modern apps (Compose GraphicsLayer) draw through
+                    // RenderNode + drawRenderNode when accelerated, as on
+                    // every API 29+ device; RenderNode is software-backed
+                    // here. Older profiles keep the software path.
+                    "isHardwareAccelerated" => Outcome::ReturnInt(
+                        (self.api_profile == crate::profile::ApiProfile::Android17) as i32),
                     "getMaximumBitmapWidth" | "getMaximumBitmapHeight" => Outcome::ReturnInt(16384),
                     "clipOutPath" | "clipOutRect" => Outcome::ReturnInt(1),
                     "disableZ" | "enableZ" | "setDrawFilter" => Outcome::ReturnVoid,
@@ -1000,7 +1045,11 @@ impl Vm {
                         Outcome::ReturnVoid
                     }
                     "drawPosText" => Outcome::ReturnVoid,
-                    "drawRenderNode" | "drawPicture" | "drawDoubleRoundRect" => {
+                    "drawRenderNode" => {
+                        self.draw_render_node(recv, args.get(1).copied().unwrap_or(0));
+                        Outcome::ReturnVoid
+                    }
+                    "drawPicture" | "drawDoubleRoundRect" => {
                         self.log_framework(format!("Canvas.{name}: contenido grabado no reproducido todavía (declarado)"));
                         Outcome::ReturnVoid
                     }
@@ -1746,6 +1795,20 @@ impl Vm {
     ) -> Option<Result<Outcome, VmError>> {
         let result = (|| -> Result<Option<Outcome>, VmError> {
             Ok(Some(match name {
+                "registerActivityLifecycleCallbacks" | "unregisterActivityLifecycleCallbacks" => {
+                    // Owner 0 = the Application (every activity); else the
+                    // Activity itself (API 29, AndroidX ReportFragment).
+                    let cb = args.get(1).copied().unwrap_or(0);
+                    let owner = if self.is_instance(recv, "Landroid/app/Activity;") { recv } else { 0 };
+                    if name.starts_with("register") {
+                        if cb != 0 && !self.activity_callbacks.contains(&(owner, cb)) {
+                            self.activity_callbacks.push((owner, cb));
+                        }
+                    } else {
+                        self.activity_callbacks.retain(|e| *e != (owner, cb));
+                    }
+                    Outcome::ReturnVoid
+                }
                 "getOnBackInvokedDispatcher" | "findOnBackInvokedDispatcher" => {
                     let existing = self.obj_field(recv, "Landroid/app/Activity;",
                         "a2:backDispatcher", "Landroid/window/OnBackInvokedDispatcher;");
@@ -1760,7 +1823,6 @@ impl Vm {
                 | "onMultiWindowModeChanged" | "onPictureInPictureModeChanged"
                 | "onPictureInPictureUiStateChanged" | "onProvideKeyboardShortcuts"
                 | "onRequestPermissionsResult" | "requestPermissions"
-                | "registerActivityLifecycleCallbacks" | "unregisterActivityLifecycleCallbacks"
                 | "registerComponentCallbacks" | "unregisterComponentCallbacks"
                 | "finishAndRemoveTask" => Outcome::ReturnVoid,
                 "isChangingConfigurations" | "isInMultiWindowMode" => Outcome::ReturnInt(0),
@@ -2334,5 +2396,101 @@ impl Vm {
                 }
             })
         })())
+    }
+}
+
+
+/// android.graphics.RenderNode in software: each node records into its
+/// own ARGB bitmap (beginRecording -> a RecordingCanvas bound to it) and
+/// Canvas.drawRenderNode composites that bitmap with the node's
+/// position, translation, scale (around the pivot) and alpha, in the
+/// drawing canvas's current matrix/clip. This is how Compose
+/// (GraphicsLayer) and RecyclerView draw on API 29+.
+impl Vm {
+    const RN: &'static str = "Landroid/graphics/RenderNode;";
+
+    fn render_node_f(&self, node: u32, key: &str, default: f32) -> f32 {
+        // key is "a2:setX" -> fields "a2:setX" / "a2:setX:set"
+        if self.obj_field(node, Self::RN, &format!("{key}:set"), "I") != 0 {
+            f32::from_bits(self.obj_field(node, Self::RN, key, "I"))
+        } else {
+            default
+        }
+    }
+
+    fn render_node_begin(&mut self, node: u32, args: &[u32]) -> Result<u32, VmError> {
+        let (mut w, mut h) = (args.get(1).copied().unwrap_or(0) as i32, args.get(2).copied().unwrap_or(0) as i32);
+        if args.len() < 3 {
+            w = self.obj_field(node, Self::RN, "a2:width", "I") as i32;
+            h = self.obj_field(node, Self::RN, "a2:height", "I") as i32;
+        }
+        let (w, h) = (w.clamp(0, 8192) as usize, h.clamp(0, 8192) as usize);
+        self.render_node_discard(node);
+        let canvas = self.alloc_object("Landroid/graphics/RecordingCanvas;")?;
+        let bitmap = self.alloc_object("Landroid/graphics/Bitmap;")?;
+        self.set_obj_field(bitmap, "Landroid/graphics/Bitmap;", "mWidth", "I", w as u32);
+        self.set_obj_field(bitmap, "Landroid/graphics/Bitmap;", "mHeight", "I", h as u32);
+        self.bitmaps.insert(bitmap, gui::GuiImage::new(w, h, 0));
+        self.canvas_targets.insert(canvas, bitmap);
+        self.set_obj_field(node, Self::RN, "a2:canvas", "Landroid/graphics/Canvas;", canvas);
+        self.set_obj_field(node, Self::RN, "a2:bitmap", "Landroid/graphics/Bitmap;", bitmap);
+        self.set_obj_field(node, Self::RN, "a2:hasDisplayList", "Z", 0);
+        Ok(canvas)
+    }
+
+    fn render_node_end(&mut self, node: u32) {
+        let canvas = self.obj_field(node, Self::RN, "a2:canvas", "Landroid/graphics/Canvas;");
+        self.canvas_targets.remove(&canvas);
+        self.canvas_states.remove(&canvas);
+        self.set_obj_field(node, Self::RN, "a2:canvas", "Landroid/graphics/Canvas;", 0);
+        self.set_obj_field(node, Self::RN, "a2:hasDisplayList", "Z", 1);
+    }
+
+    fn render_node_discard(&mut self, node: u32) {
+        let canvas = self.obj_field(node, Self::RN, "a2:canvas", "Landroid/graphics/Canvas;");
+        if canvas != 0 {
+            self.canvas_targets.remove(&canvas);
+            self.canvas_states.remove(&canvas);
+        }
+        let bitmap = self.obj_field(node, Self::RN, "a2:bitmap", "Landroid/graphics/Bitmap;");
+        if bitmap != 0 {
+            self.bitmaps.remove(&bitmap);
+        }
+        self.set_obj_field(node, Self::RN, "a2:bitmap", "Landroid/graphics/Bitmap;", 0);
+        self.set_obj_field(node, Self::RN, "a2:hasDisplayList", "Z", 0);
+    }
+
+    pub(crate) fn draw_render_node(&mut self, canvas: u32, node: u32) {
+        if node == 0 || self.obj_field(node, Self::RN, "a2:hasDisplayList", "Z") == 0 {
+            return;
+        }
+        let bitmap = self.obj_field(node, Self::RN, "a2:bitmap", "Landroid/graphics/Bitmap;");
+        let target = self.canvas_targets.get(&canvas).copied().unwrap_or(0);
+        if bitmap == 0 || target == 0 || bitmap == target {
+            return;
+        }
+        let left = self.obj_field(node, Self::RN, "a2:left", "I") as i32 as f32;
+        let top = self.obj_field(node, Self::RN, "a2:top", "I") as i32 as f32;
+        let tx = self.render_node_f(node, "a2:setTranslationX", 0.0);
+        let ty = self.render_node_f(node, "a2:setTranslationY", 0.0);
+        let sx = self.render_node_f(node, "a2:setScaleX", 1.0);
+        let sy = self.render_node_f(node, "a2:setScaleY", 1.0);
+        let px = self.render_node_f(node, "a2:setPivotX", 0.0);
+        let py = self.render_node_f(node, "a2:setPivotY", 0.0);
+        let alpha = self.render_node_f(node, "a2:setAlpha", 1.0).clamp(0.0, 1.0);
+        if alpha <= 0.0 {
+            return;
+        }
+        let Some(src) = self.bitmaps.remove(&bitmap) else { return };
+        let mut state = self.canvas_states.get(&canvas).cloned().unwrap_or_default();
+        state.translate(left + tx, top + ty);
+        if sx != 1.0 || sy != 1.0 {
+            state.scale_pivot(sx, sy, px, py);
+        }
+        let paint = gui::PaintData { color: ((alpha * 255.0).round() as u32) << 24, ..Default::default() };
+        if let Some(dst) = self.bitmaps.get_mut(&target) {
+            state.draw_bitmap(dst, &src, 0.0, 0.0, &paint);
+        }
+        self.bitmaps.insert(bitmap, src);
     }
 }

@@ -822,6 +822,10 @@ pub struct Vm {
     /// LockSupport permits: Thread objects that were unparked and have
     /// not consumed the permit yet.
     park_permits: HashSet<u32>,
+    /// Char-index caches of large strings (see natives::StrIndex).
+    str_index: Vec<natives::StrIndex>,
+    /// (owner activity or 0 = Application, ActivityLifecycleCallbacks).
+    pub(crate) activity_callbacks: Vec<(u32, u32)>,
     /// BroadcastReceiver.getResultCode of the broadcast being delivered.
     broadcast_result_code: i32,
     /// Open SQLite databases behind SQLiteDatabase handles.
@@ -1012,6 +1016,8 @@ impl Vm {
             yield_tick: 0,
             ui_waiting: None,
             park_permits: HashSet::new(),
+            str_index: Vec::new(),
+            activity_callbacks: Vec::new(),
             #[cfg(feature = "sqlite")]
             databases: HashMap::new(),
             #[cfg(not(feature = "sqlite"))]
@@ -3968,6 +3974,10 @@ impl Vm {
         // themselves) declare, for check-cast/instance-of: ClassInfo
         // tracks superclasses only, so this table supplies the rest.
         match class {
+            "Ljava/util/concurrent/ExecutorService;" => &["Ljava/util/concurrent/Executor;"],
+            "Ljava/util/concurrent/ScheduledExecutorService;" => {
+                &["Ljava/util/concurrent/ExecutorService;", "Ljava/util/concurrent/Executor;"]
+            }
             "Landroid/database/CursorWrapper;"
             | "Landroid/database/AbstractCursor;"
             | "Landroid/database/MatrixCursor;"
@@ -4124,10 +4134,29 @@ impl Vm {
                 }
             }
         }
-        let mut queue: Vec<String> = self
-            .object_class(handle)
-            .map(|s| vec![s.to_string()])
-            .unwrap_or_default();
+        match self.object_class(handle) {
+            Some(c) => self.class_assignable(c, target),
+            None => false,
+        }
+    }
+
+    /// JLS 5.2 assignability of class descriptor `from` to `target`,
+    /// including array covariance: S[] is a T[] when S is a T
+    /// (references only), and every array is an Object, Cloneable and
+    /// Serializable.
+    fn class_assignable(&self, from: &str, target: &str) -> bool {
+        if from == target {
+            return true;
+        }
+        if let Some(elem) = from.strip_prefix('[') {
+            if matches!(target, "Ljava/lang/Object;" | "Ljava/lang/Cloneable;" | "Ljava/io/Serializable;") {
+                return true;
+            }
+            let Some(telem) = target.strip_prefix('[') else { return false };
+            let is_ref = |d: &str| d.starts_with('L') || d.starts_with('[');
+            return is_ref(elem) && is_ref(telem) && self.class_assignable(elem, telem);
+        }
+        let mut queue: Vec<String> = vec![from.to_string()];
         let mut visited: HashSet<String> = HashSet::new();
         while let Some(cname) = queue.pop() {
             if cname == target {
@@ -5285,7 +5314,7 @@ impl Vm {
                 self.native_wrapped_collection_fn(args, &method.name, sig, pc)
             }
             MethodKind::Native(NativeFn::SubListFn) => {
-                self.native_sublist_fn(args, &method.name, pc)
+                self.native_sublist_fn(args, &method.name, sig, pc)
             }
             MethodKind::Native(NativeFn::DateInit) => self.native_date_init(args, sig, pc),
             MethodKind::Native(NativeFn::DateFn) => self.native_date_fn(args, &method.name, pc),
@@ -9619,9 +9648,12 @@ fn method_profile_enabled() -> bool {
 struct MethodProfile {
     /// (start, child time) per active call.
     stack: Vec<(std::time::Instant, std::time::Duration)>,
-    /// key -> (calls, self time, native)
-    totals: HashMap<String, (u64, std::time::Duration, bool)>,
 }
+
+/// key -> (calls, self time, native), summed over every thread (UI and
+/// workers): Java threads are OS threads, so the stacks stay per thread.
+static METHOD_PROFILE_TOTALS: std::sync::Mutex<Option<HashMap<String, (u64, std::time::Duration, bool)>>> =
+    std::sync::Mutex::new(None);
 
 thread_local! {
     static METHOD_PROFILE: std::cell::RefCell<MethodProfile> = std::cell::RefCell::new(MethodProfile::default());
@@ -9632,32 +9664,38 @@ fn method_profile_enter() {
 }
 
 fn method_profile_exit(declaring: &str, name: &str, native: bool) {
-    METHOD_PROFILE.with(|p| {
+    let self_time = METHOD_PROFILE.with(|p| {
         let mut p = p.borrow_mut();
-        let Some((start, child)) = p.stack.pop() else { return };
+        let (start, child) = p.stack.pop()?;
         let total = start.elapsed();
         if let Some(parent) = p.stack.last_mut() {
             parent.1 += total;
         }
-        let e = p.totals.entry(format!("{declaring}->{name}")).or_insert((0, std::time::Duration::ZERO, native));
-        e.0 += 1;
-        e.1 += total.saturating_sub(child);
+        Some(total.saturating_sub(child))
     });
+    let Some(self_time) = self_time else { return };
+    let mut g = METHOD_PROFILE_TOTALS.lock().unwrap();
+    let e = g
+        .get_or_insert_with(HashMap::new)
+        .entry(format!("{declaring}->{name}"))
+        .or_insert((0, std::time::Duration::ZERO, native));
+    e.0 += 1;
+    e.1 += self_time;
 }
 
-/// Top methods by self time since start (A2_METHOD_PROFILE=1).
+/// Top methods by self time since start (A2_METHOD_PROFILE=1), all threads.
 pub fn method_profile_report(top: usize) -> String {
-    METHOD_PROFILE.with(|p| {
-        let p = p.borrow();
-        let mut v: Vec<_> = p.totals.iter().collect();
-        v.sort_by(|a, b| b.1 .1.cmp(&a.1 .1));
-        let all: std::time::Duration = p.totals.values().map(|x| x.1).sum();
-        let mut out = format!("perfil de métodos: {:.1} ms en total\n", all.as_secs_f64() * 1000.0);
-        for (k, (calls, t, native)) in v.into_iter().take(top) {
-            out.push_str(&format!("{:>9.1} ms {:>9} llamadas {} {k}\n", t.as_secs_f64() * 1000.0, calls, if *native { "N" } else { " " }));
-        }
-        out
-    })
+    let g = METHOD_PROFILE_TOTALS.lock().unwrap();
+    let empty = HashMap::new();
+    let totals = g.as_ref().unwrap_or(&empty);
+    let mut v: Vec<_> = totals.iter().collect();
+    v.sort_by(|a, b| b.1 .1.cmp(&a.1 .1));
+    let all: std::time::Duration = totals.values().map(|x| x.1).sum();
+    let mut out = format!("perfil de métodos: {:.1} ms en total\n", all.as_secs_f64() * 1000.0);
+    for (k, (calls, t, native)) in v.into_iter().take(top) {
+        out.push_str(&format!("{:>9.1} ms {:>9} llamadas {} {k}\n", t.as_secs_f64() * 1000.0, calls, if *native { "N" } else { " " }));
+    }
+    out
 }
 
 #[cfg(test)]

@@ -2005,11 +2005,11 @@ fn boot(
         .map_err(|e| describe(&vm, &e))?;
     vm.call_instance(bundle, "<init>", "()V", &[bundle])
         .map_err(|e| describe(&vm, &e))?;
-    vm.call_instance(act, "onCreate", "(Landroid/os/Bundle;)V", &[act, bundle])
+    vm.perform_activity_lifecycle(act, "onCreate", bundle)
         .map_err(|e| describe(&vm, &e))?;
-    vm.call_instance(act, "onStart", "()V", &[act])
+    vm.perform_activity_lifecycle(act, "onStart", 0)
         .map_err(|e| describe(&vm, &e))?;
-    vm.call_instance(act, "onResume", "()V", &[act])
+    vm.perform_activity_lifecycle(act, "onResume", 0)
         .map_err(|e| describe(&vm, &e))?;
     let _ = vm.refresh_adapters();
     log("Launcher Éclair 2.0 arrancado en el Galaxy M11 (interactivo; runtimes en fondo)");

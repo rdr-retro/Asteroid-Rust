@@ -207,6 +207,221 @@ impl<'a> PmIter<'a> {
         nanos: i64,
     }
 
+/// Char -> byte index of one large immutable string, so charAt/length/
+/// indexOf/substring on a multi-MB JSON text cost O(1)/O(k) instead of
+/// copying and re-decoding the whole string on every call (Peek's
+/// Localization.json: ~100 µs per charAt).
+/// Keyed by handle plus the buffer's address, length and a sample of its
+/// bytes, so a recycled handle can never reuse a stale index.
+#[derive(Debug, Clone)]
+pub(crate) struct StrIndex {
+    handle: u32,
+    ptr: usize,
+    len: usize,
+    sample: u64,
+    nchars: usize,
+    ascii: bool,
+    /// Byte offset of char k * STR_MARK.
+    marks: Vec<usize>,
+}
+
+const STR_MARK: usize = 256;
+const STR_INDEX_MIN: usize = 2048;
+const STR_INDEX_SLOTS: usize = 8;
+
+fn str_sample(s: &str) -> u64 {
+    let b = s.as_bytes();
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let n = b.len();
+    for i in [0, n / 7, n / 3, n / 2, (2 * n) / 3, n.saturating_sub(1)] {
+        if let Some(&x) = b.get(i) {
+            h = (h ^ x as u64).wrapping_mul(0x100_0000_01b3);
+        }
+    }
+    h
+}
+
+impl StrIndex {
+    fn build(handle: u32, s: &str) -> StrIndex {
+        let ascii = s.is_ascii();
+        let mut marks = Vec::new();
+        let nchars = if ascii {
+            s.len()
+        } else {
+            let mut n = 0usize;
+            for (b, _) in s.char_indices() {
+                if n % STR_MARK == 0 {
+                    marks.push(b);
+                }
+                n += 1;
+            }
+            n
+        };
+        StrIndex { handle, ptr: s.as_ptr() as usize, len: s.len(), sample: str_sample(s), nchars, ascii, marks }
+    }
+
+    fn matches(&self, handle: u32, s: &str) -> bool {
+        self.handle == handle && self.ptr == s.as_ptr() as usize && self.len == s.len() && self.sample == str_sample(s)
+    }
+
+    /// Byte offset of char `i` (i <= nchars).
+    pub(crate) fn byte_of(&self, s: &str, i: usize) -> usize {
+        if self.ascii {
+            return i;
+        }
+        if i >= self.nchars {
+            return s.len();
+        }
+        let base = self.marks[i / STR_MARK];
+        let skip = i % STR_MARK;
+        match s[base..].char_indices().nth(skip) {
+            Some((b, _)) => base + b,
+            None => s.len(),
+        }
+    }
+
+    /// Char index of byte offset `b` (a char boundary).
+    pub(crate) fn char_of(&self, s: &str, b: usize) -> usize {
+        if self.ascii {
+            return b;
+        }
+        let k = match self.marks.binary_search(&b) {
+            Ok(k) => return k * STR_MARK,
+            Err(k) => k - 1,
+        };
+        k * STR_MARK + s[self.marks[k]..b].chars().count()
+    }
+}
+
+const SUBLIST: &str = "Ljava/util/AbstractList$SubList;";
+
+impl Vm {
+    /// Mutations of a subList view: applied to the backing list (which
+    /// enforces its own rules, e.g. unmodifiable lists still throw) and
+    /// mirrored in the view's own snapshot.
+    fn sublist_write(&mut self, view: u32, args: &[u32], name: &str, sig: &str, pc: usize) -> Result<Outcome, VmError> {
+        let field = |vm: &Vm, n: &str, t: &str| vm.object(view)
+            .and_then(|o| o.fields.get(&(SUBLIST.to_string(), n.to_string(), t.to_string())).copied())
+            .unwrap_or(0);
+        let parent = field(self, "a2:parent", "Ljava/util/List;");
+        let from = field(self, "a2:from", "I") as i32;
+        if parent == 0 {
+            return Err(VmError::UnsupportedOperation);
+        }
+        let mut items = self.collection_elems_snapshot(view).unwrap_or_default();
+        let len = items.len() as i32;
+        let oob = |i: i32| VmError::ArrayIndexOutOfBounds { index: i, len: len as usize, pc };
+        let out = match (name, sig) {
+            ("clear", _) => {
+                for i in (0..len).rev() {
+                    self.call_instance(parent, "remove", "(I)Ljava/lang/Object;", &[parent, (from + i) as u32])?;
+                }
+                items.clear();
+                Outcome::ReturnVoid
+            }
+            ("set", _) => {
+                let (i, v) = (args.get(1).copied().unwrap_or(0) as i32, args.get(2).copied().unwrap_or(0));
+                if i < 0 || i >= len { return Err(oob(i)); }
+                let old = self.call_instance(parent, "set", "(ILjava/lang/Object;)Ljava/lang/Object;", &[parent, (from + i) as u32, v])?;
+                items[i as usize] = v;
+                old
+            }
+            ("add", "(Ljava/lang/Object;)Z") | ("add", "(ILjava/lang/Object;)V") => {
+                let (i, v) = if args.len() >= 3 { (args[1] as i32, args[2]) } else { (len, args.get(1).copied().unwrap_or(0)) };
+                if i < 0 || i > len { return Err(oob(i)); }
+                self.call_instance(parent, "add", "(ILjava/lang/Object;)V", &[parent, (from + i) as u32, v])?;
+                items.insert(i as usize, v);
+                if args.len() >= 3 { Outcome::ReturnVoid } else { Outcome::ReturnInt(1) }
+            }
+            ("remove", "(I)Ljava/lang/Object;") => {
+                let i = args.get(1).copied().unwrap_or(0) as i32;
+                if i < 0 || i >= len { return Err(oob(i)); }
+                let old = self.call_instance(parent, "remove", "(I)Ljava/lang/Object;", &[parent, (from + i) as u32])?;
+                items.remove(i as usize);
+                old
+            }
+            ("remove", _) => {
+                let target = args.get(1).copied().unwrap_or(0);
+                match items.iter().position(|h| self.key_equals(*h, target)) {
+                    Some(i) => {
+                        self.call_instance(parent, "remove", "(I)Ljava/lang/Object;", &[parent, (from + i as i32) as u32])?;
+                        items.remove(i);
+                        Outcome::ReturnInt(1)
+                    }
+                    None => Outcome::ReturnInt(0),
+                }
+            }
+            ("addAll", _) => {
+                let (mut i, coll) = if args.len() >= 3 { (args[1] as i32, args[2]) } else { (len, args.get(1).copied().unwrap_or(0)) };
+                if i < 0 || i > len { return Err(oob(i)); }
+                let add = self.collection_elems_snapshot(coll).unwrap_or_default();
+                for v in &add {
+                    self.call_instance(parent, "add", "(ILjava/lang/Object;)V", &[parent, (from + i) as u32, *v])?;
+                    items.insert(i as usize, *v);
+                    i += 1;
+                }
+                Outcome::ReturnInt(!add.is_empty() as i32)
+            }
+            _ => return Err(VmError::UnsupportedOperation),
+        };
+        if let Some(o) = self.heap.get_mut(view.wrapping_sub(1) as usize) {
+            o.kind = ObjectKind::RustCollectionView(items);
+        }
+        Ok(out)
+    }
+
+    /// Collection.toArray() / toArray(T[] a) semantics: fill `a` when it
+    /// is large enough (null-terminating a longer one), else a new array
+    /// of a's runtime type; Object[] without `a`.
+    pub(crate) fn elems_to_array(&mut self, elems: &[u32], dst: Option<u32>, pc: usize) -> Result<u32, VmError> {
+        if let Some(dst) = dst {
+            let dst_len = self.array_len_checked(dst, pc)?;
+            if dst_len >= elems.len() {
+                for (i, e) in elems.iter().enumerate() {
+                    self.array_set(dst, i as i32, *e as u64, pc)?;
+                }
+                if dst_len > elems.len() {
+                    self.array_set(dst, elems.len() as i32, 0, pc)?;
+                }
+                return Ok(dst);
+            }
+            let ty = self.object_class(dst).unwrap_or("[Ljava/lang/Object;").to_string();
+            let h = self.alloc_array(&ty, elems.len())?;
+            for (i, e) in elems.iter().enumerate() {
+                self.array_set(h, i as i32, *e as u64, pc)?;
+            }
+            return Ok(h);
+        }
+        let h = self.alloc_array("[Ljava/lang/Object;", elems.len())?;
+        for (i, e) in elems.iter().enumerate() {
+            self.array_set(h, i as i32, *e as u64, pc)?;
+        }
+        Ok(h)
+    }
+
+    /// The string behind `handle` and, when it is large, its char index.
+    /// Returns (index slot, nchars); the string itself is re-borrowed by
+    /// the caller through `string_value`.
+    pub(crate) fn str_index_of(&mut self, handle: u32) -> Option<usize> {
+        let s = match self.heap.get(handle.wrapping_sub(1) as usize).map(|o| &o.kind) {
+            Some(ObjectKind::RustString(s)) => s,
+            _ => return None,
+        };
+        if s.len() < STR_INDEX_MIN {
+            return None;
+        }
+        if let Some(k) = self.str_index.iter().position(|e| e.matches(handle, s)) {
+            return Some(k);
+        }
+        let e = StrIndex::build(handle, s);
+        if self.str_index.len() >= STR_INDEX_SLOTS {
+            self.str_index.remove(0);
+        }
+        self.str_index.push(e);
+        Some(self.str_index.len() - 1)
+    }
+}
+
 impl Vm {
     pub(super) fn overlay_dex_natives(&mut self) {
         let overlays: &[(&str, &str, &str, NativeFn)] = &[
@@ -5663,11 +5878,8 @@ impl Vm {
             "comparator" => Ok(Outcome::ReturnObject(0)),
             "toArray" => {
                 let items = self.pq_elems(receiver);
-                let h = self.alloc_array("[Ljava/lang/Object;", items.len())?;
-                for (i, item) in items.iter().enumerate() {
-                    self.array_set(h, i as i32, *item as u64, pc)?;
-                }
-                Ok(Outcome::ReturnObject(h))
+                let dst = if args.len() >= 2 { Some(args[1]) } else { None };
+                Ok(Outcome::ReturnObject(self.elems_to_array(&items, dst, pc)?))
             }
             _ => Err(VmError::NoSuchMethod(format!("PriorityQueue.{}", name))),
         }
@@ -6653,6 +6865,19 @@ impl Vm {
             }
         };
         match name {
+            "now" => {
+                // Wall clock (System.currentTimeMillis's source), ns precision.
+                let d = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default();
+                let obj = self.push_object(Object {
+                    class: "Ljava/time/Instant;".into(),
+                    fields: HashMap::new(),
+                    kind: ObjectKind::RustInstant(d.as_secs() as i64, d.subsec_nanos() as i32),
+                    marked: false,
+                });
+                Ok(Outcome::ReturnObject(obj))
+            }
             "ofEpochSecond" => {
                 let s = wide_arg(args, 1);
                 let n = if sig.starts_with("(JI") {
@@ -7441,6 +7666,45 @@ impl Vm {
                 let (t, off, v) = (args.get(1).copied().unwrap_or(0), wide_arg(args, 2), args.get(4).copied().unwrap_or(0));
                 write(self, t, off, v, pc)?;
                 Ok(Outcome::ReturnVoid)
+            }
+            // Atomic read-modify-write (JDK 8 Unsafe, used by kotlinx
+            // atomicfu and java.util.concurrent). The VM runs one Java
+            // thread at a time (GIL), so read+write here is atomic.
+            "getAndSetObject" | "getAndSetInt" | "getAndAddInt" => {
+                let (t, off, v) = (args.get(1).copied().unwrap_or(0), wide_arg(args, 2), args.get(4).copied().unwrap_or(0));
+                let old = read(self, t, off, pc)?;
+                let new = if name == "getAndAddInt" { (old as i32).wrapping_add(v as i32) as u32 } else { v };
+                write(self, t, off, new, pc)?;
+                Ok(if name == "getAndSetObject" { Outcome::ReturnObject(old) } else { Outcome::ReturnInt(old as i32) })
+            }
+            "getAndSetLong" | "getAndAddLong" => {
+                let (t, off, v) = (args.get(1).copied().unwrap_or(0), wide_arg(args, 2), wide_arg(args, 4));
+                let key = self.unsafe_offsets.get((off - 1).max(0) as usize).cloned()
+                    .ok_or(VmError::BadHandle { handle: t, pc })?;
+                let old = self.field_read_wide(&key.0, &key.1, &key.2, t, pc)?;
+                let new = if name == "getAndAddLong" { old.wrapping_add(v) } else { v };
+                self.field_write_wide(&key.0, &key.1, &key.2, t, new, pc)?;
+                Ok(Outcome::ReturnWide(old))
+            }
+            "getInt" => {
+                let (t, off) = (args.get(1).copied().unwrap_or(0), wide_arg(args, 2));
+                Ok(Outcome::ReturnInt(read(self, t, off, pc)? as i32))
+            }
+            "putInt" | "putOrderedInt" | "putOrderedObject" => {
+                let (t, off, v) = (args.get(1).copied().unwrap_or(0), wide_arg(args, 2), args.get(4).copied().unwrap_or(0));
+                write(self, t, off, v, pc)?;
+                Ok(Outcome::ReturnVoid)
+            }
+            "getLong" | "putLong" | "putOrderedLong" => {
+                let (t, off) = (args.get(1).copied().unwrap_or(0), wide_arg(args, 2));
+                let key = self.unsafe_offsets.get((off - 1).max(0) as usize).cloned()
+                    .ok_or(VmError::BadHandle { handle: t, pc })?;
+                if name == "getLong" {
+                    Ok(Outcome::ReturnWide(self.field_read_wide(&key.0, &key.1, &key.2, t, pc)?))
+                } else {
+                    self.field_write_wide(&key.0, &key.1, &key.2, t, wide_arg(args, 4), pc)?;
+                    Ok(Outcome::ReturnVoid)
+                }
             }
             "getIntVolatile" | "getBooleanVolatile" => {
                 let (t, off) = (args.get(1).copied().unwrap_or(0), wide_arg(args, 2));
@@ -9440,13 +9704,27 @@ impl Vm {
     }
 
     pub(super) fn native_string_length(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
-        let s = self.receiver_string(args.first().copied().unwrap_or(0), pc)?;
+        let h = args.first().copied().unwrap_or(0);
+        if let Some(k) = self.str_index_of(h) {
+            return Ok(Outcome::ReturnInt(self.str_index[k].nchars as i32));
+        }
+        let s = self.string_value(h).ok_or(VmError::NullPointer { pc })?;
         Ok(Outcome::ReturnInt(s.chars().count() as i32))
     }
 
     pub(super) fn native_string_char_at(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
-        let s = self.receiver_string(args.first().copied().unwrap_or(0), pc)?;
+        let h = args.first().copied().unwrap_or(0);
         let index = args.get(1).copied().unwrap_or(0) as i32;
+        if let Some(k) = self.str_index_of(h) {
+            let e = &self.str_index[k];
+            if index < 0 || index as usize >= e.nchars {
+                return Err(VmError::ArrayIndexOutOfBounds { index, len: e.nchars, pc });
+            }
+            let s = self.string_value(h).unwrap_or("");
+            let ch = s[e.byte_of(s, index as usize)..].chars().next().unwrap_or('\0');
+            return Ok(Outcome::ReturnInt(ch as u32 as i32));
+        }
+        let s = self.string_value(h).ok_or(VmError::NullPointer { pc })?;
         let len = s.chars().count();
         if index < 0 || index as usize >= len {
             return Err(VmError::ArrayIndexOutOfBounds {
@@ -9522,7 +9800,32 @@ impl Vm {
         sig: &str,
         pc: usize,
     ) -> Result<Outcome, VmError> {
-        let s = self.receiver_string(args.first().copied().unwrap_or(0), pc)?;
+        let h = args.first().copied().unwrap_or(0);
+        if let Some(k) = self.str_index_of(h) {
+            // Large string: search the UTF-8 bytes from the start char's
+            // byte offset; same results as the char loop below.
+            let needle: Option<String> = match sig {
+                "(Ljava/lang/String;)I" | "(Ljava/lang/String;I)I" => {
+                    Some(self.receiver_string(args.get(1).copied().unwrap_or(0), pc)?)
+                }
+                "(I)I" | "(CI)I" | "(II)I" => {
+                    char::from_u32(args.get(1).copied().unwrap_or(0)).map(|c| c.to_string())
+                }
+                _ => return Err(VmError::NoSuchMethod(format!("String.indexOf{sig}"))),
+            };
+            let from = if sig == "(I)I" || sig == "(Ljava/lang/String;)I" { 0 } else { args.get(2).copied().unwrap_or(0) as i32 };
+            let e = &self.str_index[k];
+            let start = (from.max(0) as usize).min(e.nchars);
+            let Some(needle) = needle else { return Ok(Outcome::ReturnInt(-1)) };
+            let s = self.string_value(h).unwrap_or("");
+            let b = e.byte_of(s, start);
+            let idx = match s[b..].find(needle.as_str()) {
+                Some(off) => e.char_of(s, b + off) as i32,
+                None => -1,
+            };
+            return Ok(Outcome::ReturnInt(idx));
+        }
+        let s = self.receiver_string(h, pc)?;
         let chars: Vec<char> = s.chars().collect();
         let idx: i32 = match sig {
             "(Ljava/lang/String;)I" | "(Ljava/lang/String;I)I" => {
@@ -13359,6 +13662,7 @@ impl Vm {
         &mut self,
         args: &[u32],
         name: &str,
+        sig: &str,
         pc: usize,
     ) -> Result<Outcome, VmError> {
         let receiver = args.first().copied().unwrap_or(0);
@@ -13374,13 +13678,22 @@ impl Vm {
                 return Err(VmError::IndexOutOfBounds(String::new()));
             }
             let slice: Vec<u32> = items[from as usize..to as usize].to_vec();
+            // A view (List.subList contract): structural changes write
+            // through to the backing list at offset `from` (Compose's
+            // slot table does subList(a, b).clear()).
+            let mut fields = HashMap::new();
+            fields.insert((SUBLIST.into(), "a2:parent".into(), "Ljava/util/List;".into()), receiver);
+            fields.insert((SUBLIST.into(), "a2:from".into(), "I".into()), from as u32);
             let h = self.push_object(Object {
-                class: "Ljava/util/AbstractList$SubList;".into(),
-                fields: HashMap::new(),
+                class: SUBLIST.into(),
+                fields,
                 kind: ObjectKind::RustCollectionView(slice),
                             marked: false,
             });
             return Ok(Outcome::ReturnObject(h));
+        }
+        if matches!(name, "add" | "set" | "remove" | "addAll" | "clear") {
+            return self.sublist_write(receiver, args, name, sig, pc);
         }
         let items = self.collection_elems_snapshot(receiver).unwrap_or_default();
         match name {
@@ -13414,11 +13727,8 @@ impl Vm {
             }
             "iterator" => Ok(Outcome::ReturnObject(self.new_iterator(items))),
             "toArray" => {
-                let arr = self.alloc_array("[Ljava/lang/Object;", items.len())?;
-                for (i, h) in items.iter().enumerate() {
-                    self.array_set(arr, i as i32, *h as u64, pc)?;
-                }
-                Ok(Outcome::ReturnObject(arr))
+                let dst = if args.len() >= 2 { Some(args[1]) } else { None };
+                Ok(Outcome::ReturnObject(self.elems_to_array(&items, dst, pc)?))
             }
             _ => Err(VmError::NoSuchMethod(format!("SubList.{name}"))),
         }
@@ -14076,7 +14386,9 @@ impl Vm {
             let dst = args.get(1).copied().unwrap_or(0);
             let dst_len = self.array_len_checked(dst, pc)?;
             if dst_len < elems.len() {
-                let h = self.alloc_array("[Ljava/lang/Object;", elems.len())?;
+                // Java: a new array of the *runtime type* of dst (T[]).
+                let ty = self.object_class(dst).unwrap_or("[Ljava/lang/Object;").to_string();
+                let h = self.alloc_array(&ty, elems.len())?;
                 for (i, e) in elems.iter().enumerate() {
                     self.array_set(h, i as i32, *e as u64, pc)?;
                 }
@@ -14479,7 +14791,23 @@ impl Vm {
     }
 
     pub(super) fn native_string_substring(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
-        let s = self.receiver_string(args.first().copied().unwrap_or(0), pc)?;
+        let h = args.first().copied().unwrap_or(0);
+        if let Some(k) = self.str_index_of(h) {
+            let e = &self.str_index[k];
+            let n = e.nchars;
+            let begin = args.get(1).copied().unwrap_or(0) as i32;
+            let end = if args.len() >= 3 { args[2] as i32 } else { n as i32 };
+            if begin < 0 || end < begin || end as usize > n {
+                return Err(VmError::ArrayIndexOutOfBounds { index: begin, len: n, pc });
+            }
+            let s = self.string_value(h).unwrap_or("");
+            let b0 = e.byte_of(s, begin as usize);
+            let b1 = e.byte_of(s, end as usize);
+            let text = s[b0..b1].to_string();
+            let out = self.alloc_string(&text);
+            return Ok(Outcome::ReturnObject(out));
+        }
+        let s = self.receiver_string(h, pc)?;
         let chars: Vec<char> = s.chars().collect();
         let begin = args.get(1).copied().unwrap_or(0) as i32;
         let end = if args.len() >= 3 {
@@ -14536,7 +14864,7 @@ impl Vm {
         Ok(())
     }
 
-    fn charseq_string(&self, handle: u32, pc: usize) -> Result<String, VmError> {
+    pub(crate) fn charseq_string(&self, handle: u32, pc: usize) -> Result<String, VmError> {
         match self.object(handle).map(|o| &o.kind) {
             Some(ObjectKind::RustStringBuilder(s)) => Ok(s.clone()),
             _ => self.receiver_string(handle, pc),
@@ -15579,7 +15907,9 @@ impl Vm {
             let dst = args.get(1).copied().unwrap_or(0);
             let dst_len = self.array_len_checked(dst, pc)?;
             if dst_len < elems.len() {
-                let h = self.alloc_array("[Ljava/lang/Object;", elems.len())?;
+                // Java: a new array of the *runtime type* of dst (T[]).
+                let ty = self.object_class(dst).unwrap_or("[Ljava/lang/Object;").to_string();
+                let h = self.alloc_array(&ty, elems.len())?;
                 for (i, e) in elems.iter().enumerate() {
                     self.array_set(h, i as i32, *e as u64, pc)?;
                 }
@@ -23410,10 +23740,20 @@ fn format_unsigned(u: u64, radix: i32) -> String {
     }
 
     /// `[I`-style array descriptor from a method descriptor (`"([I)[I"` -> `"[I"`).
+    /// Descriptor of the first array parameter: "([II)[I" -> "[I",
+    /// "([Ljava/lang/String;I)..." -> "[Ljava/lang/String;".
     fn sig_array_desc(sig: &str) -> Option<&str> {
         let open = sig.find('[')?;
-        let close = sig[open..].find(')')? + open;
-        Some(&sig[open..close])
+        let b = sig.as_bytes();
+        let mut i = open;
+        while b.get(i) == Some(&b'[') {
+            i += 1;
+        }
+        let end = match b.get(i)? {
+            b'L' => sig[i..].find(';')? + i + 1,
+            _ => i + 1,
+        };
+        Some(&sig[open..end])
     }
 
     pub(super) fn native_arrays_copy_of(
@@ -23430,6 +23770,13 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         let elems = self.array_elems_snapshot(src, pc)?;
         let desc = Self::sig_array_desc(sig)
             .ok_or_else(|| VmError::BadArrayDescriptor(sig.into()))?;
+        // Reference arrays keep the source's runtime type (String[] stays
+        // String[]), as Arrays.copyOf(T[], int) does.
+        let src_ty = self.object_class(src).map(str::to_string);
+        let desc: &str = match (&src_ty, desc.starts_with("[L") || desc.starts_with("[[")) {
+            (Some(t), true) if t.starts_with("[L") || t.starts_with("[[") => t.as_str(),
+            _ => desc,
+        };
         let out = self.alloc_array(desc, new_len)?;
         let n = new_len.min(elems.len());
         for (i, v) in elems.iter().take(n).enumerate() {
@@ -23462,6 +23809,13 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         let n = (to - from) as usize;
         let desc = Self::sig_array_desc(sig)
             .ok_or_else(|| VmError::BadArrayDescriptor(sig.into()))?;
+        // Reference arrays keep the source's runtime type (String[] stays
+        // String[]), as Arrays.copyOf(T[], int) does.
+        let src_ty = self.object_class(src).map(str::to_string);
+        let desc: &str = match (&src_ty, desc.starts_with("[L") || desc.starts_with("[[")) {
+            (Some(t), true) if t.starts_with("[L") || t.starts_with("[[") => t.as_str(),
+            _ => desc,
+        };
         let out = self.alloc_array(desc, n)?;
         for i in 0..n {
             self.array_set_at(out, i, elems[(from + i as i32) as usize])?;

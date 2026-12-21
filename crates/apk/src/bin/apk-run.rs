@@ -471,13 +471,13 @@ fn real_main() -> i32 {
             .map_err(|e| format!("alloc Bundle: {}", describe(vm, &e)))?;
         vm.call_instance(bundle, "<init>", "()V", &[bundle])
             .map_err(|e| format!("Bundle.<init>()V: {}", describe(vm, &e)))?;
-        vm.call_instance(act, "onCreate", "(Landroid/os/Bundle;)V", &[act, bundle])
+        vm.perform_activity_lifecycle(act, "onCreate", bundle)
             .map_err(|e| format!("onCreate(Bundle)V: {}", describe(vm, &e)))?;
         println!("onCreate(Bundle)V completado");
-        vm.call_instance(act, "onStart", "()V", &[act])
+        vm.perform_activity_lifecycle(act, "onStart", 0)
             .map_err(|e| format!("onStart()V: {}", describe(vm, &e)))?;
         println!("onStart()V completado");
-        vm.call_instance(act, "onResume", "()V", &[act])
+        vm.perform_activity_lifecycle(act, "onResume", 0)
             .map_err(|e| format!("onResume()V: {}", describe(vm, &e)))?;
         println!("onResume()V completado");
         // Real lifecycle continues: post-resume + window focus.

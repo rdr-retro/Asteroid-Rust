@@ -110,6 +110,9 @@ impl Vm {
                     nm("getPackageManager", "()Landroid/content/pm/PackageManager;"),
                     nm("getFilesDir", "()Ljava/io/File;"),
                     nm("getCacheDir", "()Ljava/io/File;"),
+                    nm("getNoBackupFilesDir", "()Ljava/io/File;"),
+                    nm("getCodeCacheDir", "()Ljava/io/File;"),
+                    nm("getDataDir", "()Ljava/io/File;"),
                     nm("getDir", "(Ljava/lang/String;I)Ljava/io/File;"),
                     nm("openFileInput", "(Ljava/lang/String;)Ljava/io/FileInputStream;"),
                     nm("getFileStreamPath", "(Ljava/lang/String;)Ljava/io/File;"),
@@ -605,6 +608,73 @@ impl Vm {
                         "getAcceptedIssuers",
                         "()[Ljava/security/cert/X509Certificate;",
                     ),
+                ],
+            ),
+        );
+        // System trust: TrustManagerFactory.getInstance(PKIX).init(null)
+        // yields one X509TrustManager, Conscrypt's TrustManagerImpl on
+        // Android. OkHttp/Retrofit refuse to start with an empty list.
+        // Certificate checks themselves happen in the rustls handshake
+        // (Mozilla roots), so this manager reports no extra issuers.
+        self.classes.insert(
+            "Ljavax/net/ssl/TrustManagerFactory;".into(),
+            cls(
+                "Ljavax/net/ssl/TrustManagerFactory;",
+                Some("Ljava/lang/Object;"),
+                vec![],
+                vec![
+                    sm("getDefaultAlgorithm", "()Ljava/lang/String;"),
+                    sm("getInstance", "(Ljava/lang/String;)Ljavax/net/ssl/TrustManagerFactory;"),
+                    sm("getInstance", "(Ljava/lang/String;Ljava/lang/String;)Ljavax/net/ssl/TrustManagerFactory;"),
+                    sm("getInstance", "(Ljava/lang/String;Ljava/security/Provider;)Ljavax/net/ssl/TrustManagerFactory;"),
+                    nm("init", "(Ljava/security/KeyStore;)V"),
+                    nm("init", "(Ljavax/net/ssl/ManagerFactoryParameters;)V"),
+                    nm("getTrustManagers", "()[Ljavax/net/ssl/TrustManager;"),
+                    nm("getAlgorithm", "()Ljava/lang/String;"),
+                ],
+            ),
+        );
+        self.classes.insert(
+            "Ljava/text/Normalizer;".into(),
+            cls(
+                "Ljava/text/Normalizer;",
+                Some("Ljava/lang/Object;"),
+                vec![],
+                vec![
+                    sm("normalize", "(Ljava/lang/CharSequence;Ljava/text/Normalizer$Form;)Ljava/lang/String;"),
+                    sm("isNormalized", "(Ljava/lang/CharSequence;Ljava/text/Normalizer$Form;)Z"),
+                ],
+            ),
+        );
+        self.classes.insert(
+            "Ljavax/net/ssl/X509ExtendedTrustManager;".into(),
+            cls("Ljavax/net/ssl/X509ExtendedTrustManager;", Some("Ljavax/net/ssl/X509TrustManager;"), vec![], vec![]),
+        );
+        self.classes.insert(
+            "Lcom/android/org/conscrypt/TrustManagerImpl;".into(),
+            cls(
+                "Lcom/android/org/conscrypt/TrustManagerImpl;",
+                Some("Ljavax/net/ssl/X509ExtendedTrustManager;"),
+                vec![],
+                vec![
+                    nm("checkClientTrusted", "([Ljava/security/cert/X509Certificate;Ljava/lang/String;)V"),
+                    nm("checkServerTrusted", "([Ljava/security/cert/X509Certificate;Ljava/lang/String;)V"),
+                    nm("checkServerTrusted", "([Ljava/security/cert/X509Certificate;Ljava/lang/String;Ljava/lang/String;)Ljava/util/List;"),
+                    nm("getAcceptedIssuers", "()[Ljava/security/cert/X509Certificate;"),
+                ],
+            ),
+        );
+        self.classes.insert(
+            "Landroid/net/http/X509TrustManagerExtensions;".into(),
+            cls(
+                "Landroid/net/http/X509TrustManagerExtensions;",
+                Some("Ljava/lang/Object;"),
+                vec![],
+                vec![
+                    nm("<init>", "(Ljavax/net/ssl/X509TrustManager;)V"),
+                    nm("checkServerTrusted", "([Ljava/security/cert/X509Certificate;Ljava/lang/String;Ljava/lang/String;)Ljava/util/List;"),
+                    nm("isUserAddedCertificate", "(Ljava/security/cert/X509Certificate;)Z"),
+                    nm("isSameTrustConfiguration", "(Ljava/lang/String;Ljava/lang/String;)Z"),
                 ],
             ),
         );
@@ -3821,6 +3891,7 @@ impl Vm {
                     nm("<init>", "()V"),
                     nm("<init>", "(I)V"),
                     nm("setColor", "(I)V"),
+                    nm("setColor", "(J)V"),
                     nm("getColor", "()I"),
                     nm("setTextSize", "(F)V"),
                     nm("setAntiAlias", "(Z)V"),
@@ -4025,6 +4096,9 @@ impl Vm {
             // ES RecyclerView row creation sets ellipsize END;
             // without this enum onLayout died in onCreateViewHolder.
             ("Landroid/text/TextUtils$TruncateAt;", vec!["START", "MIDDLE", "END", "MARQUEE"]),
+            // java.text.Normalizer (API 9): accent folding in search/
+            // localisation code (Peek's ja6/r43 use NFD).
+            ("Ljava/text/Normalizer$Form;", vec!["NFD", "NFC", "NFKD", "NFKC"]),
         ] {
             let mut info = cls(desc, Some("Ljava/lang/Enum;"), vec![], vec![
                 nm("<init>", "(Ljava/lang/String;I)V"),
@@ -11526,8 +11600,8 @@ impl Vm {
         {
             if let Some(top) = self.activity_stack.last() {
                 let prev = top.handle;
-                let _ = self.call_instance(prev, "onPause", "()V", &[prev]);
-                let _ = self.call_instance(prev, "onStop", "()V", &[prev]);
+                let _ = self.perform_activity_lifecycle(prev, "onPause", 0);
+                let _ = self.perform_activity_lifecycle(prev, "onStop", 0);
             }
             if let Some(top) = self.activity_stack.last_mut() {
                 top.content_view = self.content_view.take();
@@ -11544,9 +11618,9 @@ impl Vm {
             self.detached_views.clear();
             let handle = record.handle;
             self.activity_stack.push(record);
-            let _ = self.call_instance(handle, "onRestart", "()V", &[handle]);
-            let _ = self.call_instance(handle, "onStart", "()V", &[handle]);
-            let _ = self.call_instance(handle, "onResume", "()V", &[handle]);
+            let _ = self.perform_activity_lifecycle(handle, "onRestart", 0);
+            let _ = self.perform_activity_lifecycle(handle, "onStart", 0);
+            let _ = self.perform_activity_lifecycle(handle, "onResume", 0);
             let label = self
                 .installed_packages
                 .iter()
@@ -11562,8 +11636,8 @@ impl Vm {
         // Pause/stop and save the current foreground.
         if let Some(top) = self.activity_stack.last() {
             let prev = top.handle;
-            let _ = self.call_instance(prev, "onPause", "()V", &[prev]);
-            let _ = self.call_instance(prev, "onStop", "()V", &[prev]);
+            let _ = self.perform_activity_lifecycle(prev, "onPause", 0);
+            let _ = self.perform_activity_lifecycle(prev, "onStop", 0);
         }
         if let Some(top) = self.activity_stack.last_mut() {
             top.content_view = self.content_view.take();
@@ -11645,11 +11719,11 @@ impl Vm {
             let bundle = self.alloc_object("Landroid/os/Bundle;")?;
             self.call_instance(bundle, "<init>", "()V", &[bundle])?;
             let t = std::time::Instant::now();
-            self.call_instance(act, "onCreate", "(Landroid/os/Bundle;)V", &[act, bundle])?;
+            self.perform_activity_lifecycle(act, "onCreate", bundle)?;
             self.profile("launch onCreate", t);
             let t = std::time::Instant::now();
-            self.call_instance(act, "onStart", "()V", &[act])?;
-            self.call_instance(act, "onResume", "()V", &[act])?;
+            self.perform_activity_lifecycle(act, "onStart", 0)?;
+            self.perform_activity_lifecycle(act, "onResume", 0)?;
             self.profile("launch onStart+onResume", t);
             Ok(act)
         })();
@@ -11728,9 +11802,9 @@ impl Vm {
         self.package_name = Some(package);
         self.resources_object = 0;
         self.detached_views.clear();
-        let _ = self.call_instance(handle, "onRestart", "()V", &[handle]);
-        let _ = self.call_instance(handle, "onStart", "()V", &[handle]);
-        let _ = self.call_instance(handle, "onResume", "()V", &[handle]);
+        let _ = self.perform_activity_lifecycle(handle, "onRestart", 0);
+        let _ = self.perform_activity_lifecycle(handle, "onStart", 0);
+        let _ = self.perform_activity_lifecycle(handle, "onResume", 0);
     }
 
     /// Finish the foreground activity: lifecycle down, pop the
@@ -11741,9 +11815,9 @@ impl Vm {
             return Ok(false);
         }
         let record = self.activity_stack.pop().unwrap();
-        let _ = self.call_instance(record.handle, "onPause", "()V", &[record.handle]);
-        let _ = self.call_instance(record.handle, "onStop", "()V", &[record.handle]);
-        let _ = self.call_instance(record.handle, "onDestroy", "()V", &[record.handle]);
+        let _ = self.perform_activity_lifecycle(record.handle, "onPause", 0);
+        let _ = self.perform_activity_lifecycle(record.handle, "onStop", 0);
+        let _ = self.perform_activity_lifecycle(record.handle, "onDestroy", 0);
         // Its resources go back to its package runtime.
         let resources = self.resource_provider.take();
         if let Some(runtime) = self.package_runtimes.get_mut(&record.package) {
@@ -11900,8 +11974,8 @@ impl Vm {
     pub(crate) fn park_above(&mut self, keep: usize) -> usize {
         if self.activity_stack.len() > keep {
             let handle = self.activity_stack.last().unwrap().handle;
-            let _ = self.call_instance(handle, "onPause", "()V", &[handle]);
-            let _ = self.call_instance(handle, "onStop", "()V", &[handle]);
+            let _ = self.perform_activity_lifecycle(handle, "onPause", 0);
+            let _ = self.perform_activity_lifecycle(handle, "onStop", 0);
             if let Some(top) = self.activity_stack.last_mut().filter(|r| r.handle == handle) {
                 top.content_view = self.content_view.take();
                 top.window_title = std::mem::take(&mut self.window_title);
@@ -11932,7 +12006,7 @@ impl Vm {
         // state. Destroy the oldest beyond 3.
         while self.parked_tasks.len() > 3 {
             let mut old = self.parked_tasks.remove(0);
-            let _ = self.call_instance(old.handle, "onDestroy", "()V", &[old.handle]);
+            let _ = self.perform_activity_lifecycle(old.handle, "onDestroy", 0);
             // Its APK resources go back to the package runtime (as in
             // finish_top_activity); dropping them left the next cold
             // launch with no layouts ("sin proveedor de recursos").
@@ -14034,7 +14108,15 @@ impl Vm {
                 ok(Outcome::ReturnVoid)
             }
             "setColor" => {
-                self.set_paint_field(recv, "paintColor", "I", args.get(1).copied().unwrap_or(0));
+                // setColor(long) (API 26 ColorLong, used by Compose) vs setColor(int).
+                let color = if sig == "(J)V" {
+                    let lo = args.get(1).copied().unwrap_or(0) as u64;
+                    let hi = args.get(2).copied().unwrap_or(0) as u64;
+                    color_long_to_argb((hi << 32) | lo)
+                } else {
+                    args.get(1).copied().unwrap_or(0)
+                };
+                self.set_paint_field(recv, "paintColor", "I", color);
                 self.set_paint_field(recv, "paintColorSet", "I", 1);
                 ok(Outcome::ReturnVoid)
             }
@@ -18355,6 +18437,12 @@ impl Vm {
             if let Some(r) = self.lock_support(name, sig, args) {
                 return r;
             }
+        }
+        if let Some(r) = self.trust_manager_dispatch(declaring, name, sig, args) {
+            return r;
+        }
+        if name == "drawChild" && sig == "(Landroid/graphics/Canvas;Landroid/view/View;J)Z" {
+            return self.view_group_draw_child(args);
         }
         if let Some(r) = self.modern_dispatch(declaring, recv, args, sig, name) {
             return r;
@@ -25496,7 +25584,14 @@ impl Vm {
                 Ok(Outcome::ReturnVoid)
             }
             ("setColor", _) => {
-                let color = args.get(1).copied().unwrap_or(0);
+                let color = if sig == "(J)V" {
+                    // ColorLong (API 26, Compose): two VM words, low first.
+                    let lo = args.get(1).copied().unwrap_or(0) as u64;
+                    let hi = args.get(2).copied().unwrap_or(0) as u64;
+                    color_long_to_argb((hi << 32) | lo)
+                } else {
+                    args.get(1).copied().unwrap_or(0)
+                };
                 self.set_obj_field(recv, "Landroid/graphics/Paint;", "paintColor", "I", color);
                 let class = self.object_class(recv).unwrap_or("").to_string();
                 self.set_obj_field(recv, &class, "mColor", "I", color);
@@ -27276,7 +27371,8 @@ impl Vm {
             | ("getDataDirectory", _) | ("getRootDirectory", _)
             | ("getDownloadCacheDirectory", _) | ("getFilesDir", _)
             | ("getCacheDir", _) | ("getDir", _) | ("getDatabasePath", _)
-            | ("getExternalFilesDir", _) | ("getExternalCacheDir", _) => {
+            | ("getExternalFilesDir", _) | ("getExternalCacheDir", _)
+            | ("getNoBackupFilesDir", _) | ("getCodeCacheDir", _) | ("getDataDir", _) => {
                 // Android-namespace paths only (like a real device):
                 // host backing dirs are created, but apps never see
                 // host paths, so volume comparisons work (ES).
@@ -27289,7 +27385,10 @@ impl Vm {
                     "getExternalFilesDir" => format!("/mnt/sdcard/Android/data/files/{ty}"),
                     "getExternalCacheDir" => "/mnt/sdcard/Android/data/cache".to_string(),
                     "getRootDirectory" => "/system".to_string(),
-                    "getDataDirectory" => "/data".to_string(),
+                    "getDataDirectory" | "getDataDir" => "/data".to_string(),
+                    // API 21 / 24: siblings of files/ and cache/.
+                    "getNoBackupFilesDir" => "/data/no_backup".to_string(),
+                    "getCodeCacheDir" => "/data/code_cache".to_string(),
                     "getDownloadCacheDirectory" | "getCacheDir" => "/data/cache".to_string(),
                     "getDir" => format!("/data/app_{}", if ty.is_empty() { "dir" } else { &ty }),
                     "getDatabasePath" => format!("/data/databases/{}", if ty.is_empty() { "db" } else { &ty }),
@@ -32648,4 +32747,221 @@ fn drawer_canvas_is_scoped_to_gesture_and_invalidations() {
     vm.drawer_canvas = cached();
     vm.drag_drawer(20, 64, 64, true).unwrap();
     assert!(vm.drawer_canvas.is_none());
+}
+
+
+impl Vm {
+    /// javax.net.ssl system trust (see the class table): one
+    /// TrustManagerImpl; verification itself is done by rustls.
+    fn trust_manager_dispatch(&mut self, declaring: &str, name: &str, sig: &str, args: &[u32]) -> Option<Result<Outcome, VmError>> {
+        let recv = args.first().copied().unwrap_or(0);
+        if declaring == "Ljava/text/Normalizer;" {
+            let text = match self.charseq_string(recv, 0) { Ok(t) => t, Err(e) => return Some(Err(e)) };
+            let form = args.get(1).copied().unwrap_or(0);
+            let ordinal = self.obj_field(form, "Ljava/lang/Enum;", "ordinal", "I");
+            let out: String = match ordinal {
+                0 => icu_normalizer::DecomposingNormalizerBorrowed::new_nfd().normalize(&text).into_owned(),
+                2 => icu_normalizer::DecomposingNormalizerBorrowed::new_nfkd().normalize(&text).into_owned(),
+                3 => icu_normalizer::ComposingNormalizerBorrowed::new_nfkc().normalize(&text).into_owned(),
+                _ => icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(&text).into_owned(),
+            };
+            return Some(Ok(match name {
+                "isNormalized" => Outcome::ReturnInt((out == text) as i32),
+                _ => Outcome::ReturnObject(self.alloc_string(&out)),
+            }));
+        }
+        let r = match (declaring, name) {
+            ("Ljavax/net/ssl/TrustManagerFactory;", "getDefaultAlgorithm") => {
+                Outcome::ReturnObject(self.alloc_string("PKIX"))
+            }
+            ("Ljavax/net/ssl/TrustManagerFactory;", "getInstance") => {
+                let alg = args.first().copied().unwrap_or(0);
+                let h = match self.alloc_object("Ljavax/net/ssl/TrustManagerFactory;") { Ok(h) => h, Err(e) => return Some(Err(e)) };
+                self.set_obj_field(h, "Ljavax/net/ssl/TrustManagerFactory;", "a2:algorithm", "Ljava/lang/String;", alg);
+                Outcome::ReturnObject(h)
+            }
+            ("Ljavax/net/ssl/TrustManagerFactory;", "getAlgorithm") => Outcome::ReturnObject(
+                self.obj_field(recv, "Ljavax/net/ssl/TrustManagerFactory;", "a2:algorithm", "Ljava/lang/String;"),
+            ),
+            ("Ljavax/net/ssl/TrustManagerFactory;", "init") => Outcome::ReturnVoid,
+            ("Ljavax/net/ssl/TrustManagerFactory;", "getTrustManagers") => {
+                let tm = match self.alloc_object("Lcom/android/org/conscrypt/TrustManagerImpl;") { Ok(h) => h, Err(e) => return Some(Err(e)) };
+                let arr = match self.alloc_array("[Ljavax/net/ssl/TrustManager;", 1) { Ok(h) => h, Err(e) => return Some(Err(e)) };
+                let _ = self.array_set_at(arr, 0, tm as u64);
+                Outcome::ReturnObject(arr)
+            }
+            ("Lcom/android/org/conscrypt/TrustManagerImpl;", "getAcceptedIssuers") => {
+                match self.alloc_array("[Ljava/security/cert/X509Certificate;", 0) { Ok(h) => Outcome::ReturnObject(h), Err(e) => return Some(Err(e)) }
+            }
+            ("Lcom/android/org/conscrypt/TrustManagerImpl;", "checkClientTrusted")
+            | ("Lcom/android/org/conscrypt/TrustManagerImpl;", "checkServerTrusted")
+            | ("Landroid/net/http/X509TrustManagerExtensions;", "checkServerTrusted")
+                if sig.ends_with(")Ljava/util/List;") =>
+            {
+                // The verified chain is the presented chain (rustls has
+                // already checked it against the system roots).
+                let chain = args.get(1).copied().unwrap_or(0);
+                let list = match self.alloc_object("Ljava/util/ArrayList;") { Ok(h) => h, Err(e) => return Some(Err(e)) };
+                if let Err(e) = self.call_instance(list, "<init>", "()V", &[list]) { return Some(Err(e)) }
+                let n = self.array_len(chain).unwrap_or(0);
+                for i in 0..n {
+                    let c = self.array_get_at(chain, i).unwrap_or(0) as u32;
+                    if let Err(e) = self.call_instance(list, "add", "(Ljava/lang/Object;)Z", &[list, c]) { return Some(Err(e)) }
+                }
+                Outcome::ReturnObject(list)
+            }
+            ("Lcom/android/org/conscrypt/TrustManagerImpl;", "checkClientTrusted")
+            | ("Lcom/android/org/conscrypt/TrustManagerImpl;", "checkServerTrusted") => Outcome::ReturnVoid,
+            ("Landroid/net/http/X509TrustManagerExtensions;", "<init>") => {
+                let tm = args.get(1).copied().unwrap_or(0);
+                self.set_obj_field(recv, "Landroid/net/http/X509TrustManagerExtensions;", "a2:tm", "Ljavax/net/ssl/X509TrustManager;", tm);
+                Outcome::ReturnVoid
+            }
+            ("Landroid/net/http/X509TrustManagerExtensions;", "isUserAddedCertificate") => Outcome::ReturnInt(0),
+            ("Landroid/net/http/X509TrustManagerExtensions;", "isSameTrustConfiguration") => Outcome::ReturnInt(1),
+            _ => return None,
+        };
+        Some(Ok(r))
+    }
+}
+
+
+impl Vm {
+    /// Activity lifecycle step `method` (onCreate, onStart, onResume,
+    /// onPause, onStop, onDestroy, onRestart) with AOSP's
+    /// ActivityLifecycleCallbacks around it (Activity.performXxx):
+    /// onActivityPreXxx, the method, onActivityXxx, onActivityPostXxx.
+    /// Application callbacks come first going up, last going down. With
+    /// no callbacks registered this is exactly the plain call, so
+    /// Android 2 apps see no change; AndroidX (API 29+) drives
+    /// Lifecycle ON_CREATE/ON_START/ON_RESUME from the Post callbacks.
+    pub fn perform_activity_lifecycle(&mut self, act: u32, method: &str, bundle: u32) -> Result<Outcome, VmError> {
+        let sig = if method == "onCreate" { "(Landroid/os/Bundle;)V" } else { "()V" };
+        let event = match method {
+            "onCreate" => Some("Created"),
+            "onStart" => Some("Started"),
+            "onResume" => Some("Resumed"),
+            "onPause" => Some("Paused"),
+            "onStop" => Some("Stopped"),
+            "onDestroy" => Some("Destroyed"),
+            _ => None,
+        };
+        let mut cbs: Vec<u32> = self
+            .activity_callbacks
+            .iter()
+            .filter(|(o, _)| *o == 0)
+            .chain(self.activity_callbacks.iter().filter(|(o, _)| *o == act))
+            .map(|(_, c)| *c)
+            .collect();
+        let down = matches!(method, "onPause" | "onStop" | "onDestroy");
+        if down {
+            cbs.reverse();
+        }
+        let notify = |vm: &mut Vm, cbs: &[u32], name: String| {
+            let with_bundle = name.ends_with("Created");
+            let csig = if with_bundle { "(Landroid/app/Activity;Landroid/os/Bundle;)V" } else { "(Landroid/app/Activity;)V" };
+            for &cb in cbs {
+                let args: Vec<u32> = if with_bundle { vec![cb, act, bundle] } else { vec![cb, act] };
+                // Pre/Post are API 29 default methods: an older callback
+                // class simply has no body for them.
+                if let Err(e) = vm.call_instance(cb, &name, csig, &args) {
+                    if !matches!(e, VmError::NoSuchMethod(_)) {
+                        vm.log_framework(format!("ActivityLifecycleCallbacks.{name}: {e:?}"));
+                    }
+                }
+            }
+        };
+        if let (Some(ev), false) = (event, cbs.is_empty()) {
+            notify(self, &cbs, format!("onActivityPre{ev}"));
+        }
+        let args: Vec<u32> = if method == "onCreate" { vec![act, bundle] } else { vec![act] };
+        let out = self.call_instance(act, method, sig, &args)?;
+        if let Some(ev) = event {
+            // Callbacks registered during onCreate (ReportFragment) see
+            // the Post event, as on Android.
+            let mut cbs: Vec<u32> = self
+                .activity_callbacks
+                .iter()
+                .filter(|(o, _)| *o == 0)
+                .chain(self.activity_callbacks.iter().filter(|(o, _)| *o == act))
+                .map(|(_, c)| *c)
+                .collect();
+            if down {
+                cbs.reverse();
+            }
+            if !cbs.is_empty() {
+                notify(self, &cbs, format!("onActivity{ev}"));
+                notify(self, &cbs, format!("onActivityPost{ev}"));
+            }
+            if method == "onDestroy" {
+                self.activity_callbacks.retain(|(o, _)| *o != act);
+            }
+        }
+        Ok(out)
+    }
+}
+
+
+impl Vm {
+    /// ViewGroup.drawChild(canvas, child, drawingTime) (API 1): the child
+    /// draws itself into the parent's canvas at its own position
+    /// (left/top minus scroll, plus translation), like View.draw(Canvas,
+    /// ViewGroup, long) in software rendering. Compose draws its
+    /// ViewLayers and AndroidView children this way.
+    fn view_group_draw_child(&mut self, args: &[u32]) -> Result<Outcome, VmError> {
+        let canvas = args.get(1).copied().unwrap_or(0);
+        let child = args.get(2).copied().unwrap_or(0);
+        if canvas == 0 || child == 0 {
+            return Ok(Outcome::ReturnInt(0));
+        }
+        let int = |vm: &mut Vm, m: &str| match vm.call_instance(child, m, "()I", &[child]) {
+            Ok(Outcome::ReturnInt(v)) => v,
+            _ => 0,
+        };
+        let float = |vm: &mut Vm, m: &str| match vm.call_instance(child, m, "()F", &[child]) {
+            Ok(Outcome::ReturnInt(v)) => f32::from_bits(v as u32),
+            _ => 0.0,
+        };
+        if int(self, "getVisibility") != 0 {
+            return Ok(Outcome::ReturnInt(0));
+        }
+        let dx = int(self, "getLeft") as f32 - int(self, "getScrollX") as f32 + float(self, "getTranslationX");
+        let dy = int(self, "getTop") as f32 - int(self, "getScrollY") as f32 + float(self, "getTranslationY");
+        let saved = match self.call_instance(canvas, "save", "()I", &[canvas])? {
+            Outcome::ReturnInt(v) => v as u32,
+            _ => 0,
+        };
+        self.call_instance(canvas, "translate", "(FF)V", &[canvas, dx.to_bits(), dy.to_bits()])?;
+        let r = self.call_instance(child, "draw", "(Landroid/graphics/Canvas;)V", &[child, canvas]);
+        self.call_instance(canvas, "restoreToCount", "(I)V", &[canvas, saved])?;
+        r?;
+        Ok(Outcome::ReturnInt(0))
+    }
+}
+
+
+/// android.graphics.Color long encoding -> ARGB8888. ColorSpace id 0
+/// (sRGB) keeps the int color in the high 32 bits; other spaces store
+/// R, G, B as half floats (bits 48, 32, 16) and alpha in 10 bits (6..16).
+pub(crate) fn color_long_to_argb(c: u64) -> u32 {
+    if c & 0x3f == 0 {
+        return (c >> 32) as u32;
+    }
+    fn half(h: u16) -> f32 {
+        let s = if h & 0x8000 != 0 { -1.0 } else { 1.0 };
+        let e = ((h >> 10) & 0x1f) as i32;
+        let m = (h & 0x3ff) as f32;
+        let v = match e {
+            0 => m / 1024.0 * 2f32.powi(-14),
+            31 => f32::INFINITY,
+            _ => (1.0 + m / 1024.0) * 2f32.powi(e - 15),
+        };
+        s * v
+    }
+    let ch = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let r = ch(half((c >> 48) as u16));
+    let g = ch(half((c >> 32) as u16));
+    let b = ch(half((c >> 16) as u16));
+    let a = (((c >> 6) & 0x3ff) as f32 / 1023.0 * 255.0).round() as u32;
+    (a << 24) | (r << 16) | (g << 8) | b
 }

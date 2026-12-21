@@ -213,10 +213,10 @@ fn classic_white_status_bar_and_shade() {
         ongoing: false,
     }];
     let fb = render_system(&mut root, 320, 480, "", None, true, &notifs, false);
-    // White classic bar: top-left area is light, not black.
-    let px = fb.pixels[2 * 320 + 160];
-    let (r, g, b) = ((px >> 16) & 0xff, (px >> 8) & 0xff, px & 0xff);
-    assert!(r > 0xc0 && g > 0xc0 && b > 0xc0, "barra no blanca: {px:08x}");
+    // Android 17 SystemUI: edge-to-edge bar takes the colour of the
+    // content right under it (status_bar_h = 28dp).
+    let bar = android2_vm::gui::status_bar_h() as usize;
+    assert_eq!(fb.pixels[2 * 320 + 160], fb.pixels[bar * 320 + 160], "barra = color del contenido");
     // Shade open: header dark, first row light.
     let fb = render_system(&mut root, 320, 480, "", None, true, &notifs, true);
     assert_eq!(fb.pixels[52 * 320 + 160], 0xff2b_2b2b);
@@ -376,19 +376,22 @@ fn froyo_status_icons_follow_declared_state() {
         &mut root, 320, 480, "", None, true, &[], false,
         &StatusBarState { battery_percent: 20, charging: false, battery_unknown: false, signal_level: 1, wifi_level: Some(1) },
     );
-    // Icon strip (wifi+signal+battery, right of centre) changes
-    // with the declared levels: original Froyo PNGs, not drawing.
+    // Icon cluster (wifi+signal+battery, right side, AOSP 17 vectors)
+    // changes with the declared levels.
     let strip = |fb: &android2_vm::gui::Framebuffer| {
-        (0..25).flat_map(|y| (180..280).map(move |x| fb.pixels[y * 320 + x])).collect::<Vec<_>>()
+        (0..28).flat_map(|y| (200..320).map(move |x| fb.pixels[y * 320 + x])).collect::<Vec<_>>()
     };
     assert_ne!(strip(&full), strip(&low));
-    // Battery 75% maps to Froyo stat_sys_battery_60: green fill
-    // pixels exist in the bar.
-    let green = strip(&full).iter().filter(|px| {
+    // Low battery (<=15%, not charging): AOSP unified battery fills red.
+    let crit = render_system_with_state(
+        &mut root, 320, 480, "", None, true, &[], false,
+        &StatusBarState { battery_percent: 10, ..StatusBarState::default() },
+    );
+    let red = strip(&crit).iter().filter(|px| {
         let (r, g, b) = ((**px >> 16) & 0xff, (**px >> 8) & 0xff, **px & 0xff);
-        g > 0x90 && r < 0xa0 && b < 0x60
+        r > 0xb0 && g < 0x60 && b < 0x60
     }).count();
-    assert!(green > 20, "sin verde de bateria Froyo: {green}");
+    assert!(red > 2, "sin rojo de bateria baja: {red}");
 }
 
 #[test]
@@ -1228,12 +1231,12 @@ fn density_two_scales_status_bar_dialog_and_text() {
         status_bar_h, DialogItem, ShadeHit, ViewNode, MATCH_PARENT,
     };
     set_density(1.0);
-    assert_eq!(status_bar_h(), 35);
+    assert_eq!(status_bar_h(), 28);
     assert_eq!(dp(48.0), 48);
     let w1 = measure_text("Music", sp(14.0), false);
 
     set_density(2.0);
-    assert_eq!(status_bar_h(), 70, "barra blanca 35dp = 70px en M11 (v26 mas ancha)");
+    assert_eq!(status_bar_h(), 56, "SystemUI 17: 28dp = 56px en M11");
     assert_eq!(dp(48.0), 96, "icono 48dp = 96px");
     assert_eq!(sp(14.0), 28.0);
     let w2 = measure_text("Music", sp(14.0), false);
@@ -1243,17 +1246,17 @@ fn density_two_scales_status_bar_dialog_and_text() {
     assert_eq!(dw, 560, "diálogo 280dp = 560px");
     // Shade hit-testing in native px: header 70+60, first row after.
     assert_eq!(shade_hit(360, 25, 720, 1), None, "dentro de la barra");
-    assert_eq!(shade_hit(360, 70 + 60 + 10, 720, 1), Some(ShadeHit::Row(0)), "primera fila bajo la cabecera, sin interruptor");
+    assert_eq!(shade_hit(360, 56 + 60 + 10, 720, 1), Some(ShadeHit::Row(0)), "primera fila bajo la cabecera, sin interruptor");
 
-    // Full native frame: status bar occupies top 70px, content below.
+    // Full native frame: status bar occupies top 56px, content below.
     let mut root = ViewNode::new("Landroid/widget/LinearLayout;");
     root.layout_width = MATCH_PARENT;
     root.layout_height = MATCH_PARENT;
     root.background = Some(0xff10_2030);
     let fb = render_system(&mut root, 720, 1560, "", None, true, &[], false);
     assert_eq!((fb.width, fb.height), (720, 1560));
-    assert_eq!(root.bounds.1, 70, "contenido bajo la barra de 70px");
-    assert_eq!(root.bounds.3, 1560 - 70);
+    assert_eq!(root.bounds.1, 56, "contenido bajo la barra de 56px");
+    assert_eq!(root.bounds.3, 1560 - 56);
     set_density(1.0);
 }
 
@@ -1266,7 +1269,7 @@ fn nav_bar_white_black_buttons_content_above_and_clicks() {
         RecentItem, RecentsHit, StatusBarState, ViewNode, MATCH_PARENT,
     };
     set_density(2.0);
-    assert_eq!(nav_bar_h(), 128);
+    assert_eq!(nav_bar_h(), 96, "AOSP navigation_bar_height 48dp");
     assert_eq!(nav_hit(120, 1512, 720, 1560), Some(NavButton::Back));
     assert_eq!(nav_hit(360, 1512, 720, 1560), Some(NavButton::Home));
     assert_eq!(nav_hit(600, 1512, 720, 1560), Some(NavButton::Menu));
@@ -1280,23 +1283,23 @@ fn nav_bar_white_black_buttons_content_above_and_clicks() {
         &mut root, 720, 1560, "", None, true, &[], false,
         &StatusBarState::default(), true, None,
     );
-    // Content: below status bar (70), above nav bar (1560-128).
-    assert_eq!(root.bounds.1, 70);
-    assert_eq!(root.bounds.1 + root.bounds.3, 1560 - 128, "la barra no tapa la app");
-    // Light bar with dark line icons in each third
-    // (back triangle, home circle, menu lines).
+    // Content: below status bar (56), above nav bar (1560-96).
+    assert_eq!(root.bounds.1, 56);
+    assert_eq!(root.bounds.1 + root.bounds.3, 1560 - 96, "la barra no tapa la app");
+    // Android 17 bar: content colour behind, light AOSP glyphs on a
+    // dark app (back, home, menu) in each third.
     let px = |x: usize, y: usize| fb.pixels[y * fb.width + x];
-    assert_eq!(px(10, 1550), 0xfff8_f9fa, "barra clara");
-    assert_eq!(px(710, 1550), 0xfff8_f9fa, "barra clara");
+    assert_eq!(px(10, 1550), 0xff10_2030, "barra del color de la app");
+    assert_eq!(px(710, 1550), 0xff10_2030, "barra del color de la app");
     for (name, x0, x1) in [("atrás", 0usize, 240usize), ("inicio", 240, 480), ("menú", 480, 720)] {
-        let dark = (1432..1560)
+        let light = (1464..1560)
             .flat_map(|y| (x0..x1).map(move |x| (x, y)))
             .filter(|(x, y)| {
                 let p = px(*x, *y);
-                (p >> 16) & 0xff < 90 && (p >> 8) & 0xff < 90 && p & 0xff < 90
+                (p >> 16) & 0xff > 200 && (p >> 8) & 0xff > 200 && p & 0xff > 200
             })
             .count();
-        assert!(dark > 80, "icono negro de {name}: solo {dark} píxeles oscuros");
+        assert!(light > 80, "icono claro de {name}: solo {light} píxeles");
     }
 
     // Recents panel geometry: rows above the bar, dim area closes.
@@ -1304,7 +1307,7 @@ fn nav_bar_white_black_buttons_content_above_and_clicks() {
         RecentItem { label: "Calculator".into(), detail: "com.android.calculator2".into(), icon: None, foreground: true },
         RecentItem { label: "Music".into(), detail: "com.android.music".into(), icon: None, foreground: false },
     ];
-    let panel_top = 1560 - 128 - android2_vm::gui::recents_panel_h(2, 1560);
+    let panel_top = 1560 - 96 - android2_vm::gui::recents_panel_h(2, 1560);
     assert_eq!(recents_hit(360, panel_top + 88 + 10, 720, 1560, 2), Some(RecentsHit::Row(0)));
     assert_eq!(recents_hit(360, panel_top + 88 + 128 + 10, 720, 1560, 2), Some(RecentsHit::Row(1)));
     assert_eq!(recents_hit(360, 200, 720, 1560, 2), Some(RecentsHit::Close));
@@ -1316,7 +1319,7 @@ fn nav_bar_white_black_buttons_content_above_and_clicks() {
         &mut root2, 720, 1560, "", None, true, &[], false,
         &StatusBarState::default(), true, Some(&items),
     );
-    assert_eq!(fb2.pixels[1550 * 720 + 10], 0xfff8_f9fa, "barra visible con recientes abierto");
+    assert_eq!(fb2.pixels[1550 * 720 + 10], fb2.pixels[1463 * 720 + 10], "barra visible con recientes abierto");
 
     // VM: the right button is the MENU key; recents open with a
     // long press on Home (no home action on release); back closes.

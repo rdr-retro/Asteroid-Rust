@@ -494,7 +494,7 @@ pub fn keyboard_hit(x: i32, y: i32, width: i32, height: i32) -> Option<KeyHit> {
 /// Status bar height in dp. Classic Android 2 is 25dp; Raúl
 /// asked for a wider UI bar (v26) with elements in proportion,
 /// so 35dp (x1.4) and draw_status_bar scales icons/text to fit.
-pub const STATUS_BAR_H: i32 = 35;
+pub const STATUS_BAR_H: i32 = systemui17::STATUS_BAR_17_DP; // Android 17 SystemUI (was 35dp Froyo-style)
 pub const SHADE_HEADER_H: i32 = 30;
 pub const SHADE_ROW_H: i32 = 58;
 pub const SHADE_CLEAR_H: i32 = 38;
@@ -557,7 +557,7 @@ pub fn shade_hit(x: i32, y: i32, width: i32, count: usize) -> Option<ShadeHit> {
 /// status bar/shade and the host (galaxy-m11-init) enables it.
 /// The bar reserves its height: app content is laid out above it,
 /// never underneath.
-pub const NAV_BAR_H: i32 = 64; // v26: wider bar (was 48dp), glyphs scale with it
+pub const NAV_BAR_H: i32 = systemui17::NAV_BAR_17_DP; // AOSP navigation_bar_height
 pub fn nav_bar_h() -> i32 {
     dp(NAV_BAR_H as f32)
 }
@@ -663,6 +663,8 @@ pub fn power_menu_hit(x: i32, y: i32, width: i32, height: i32) -> Option<PowerMe
 /// Froyo global-actions dialog: dim, dark rounded box, white title
 /// with divider, one row per action with the power glyph.
 mod keyguard;
+mod systemui17;
+pub use systemui17::{draw_nav_bar_17, draw_status_bar_17, parse_path_data};
 pub use keyguard::{render_keyguard, Keyguard, KeyguardEvent, KeyguardSide};
 
 pub fn draw_power_menu(fb: &mut Framebuffer) {
@@ -5569,7 +5571,15 @@ fn fill_disc(fb: &mut Framebuffer, cx: f32, cy: f32, r: f32, color: u32) {
 /// classic Android MENU key (three lines). A held button shows a
 /// soft round highlight, like a touch ripple. Recent apps: long
 /// press on home.
+/// Navigation bar: the Android 17 SystemUI one (AOSP glyphs),
+/// replacing the Android 2.0 bar.
 pub fn draw_nav_bar(fb: &mut Framebuffer, pressed: Option<NavButton>) {
+    draw_nav_bar_17(fb, pressed)
+}
+
+/// Former Android 2.0-style navigation bar (kept for reference).
+#[allow(dead_code)]
+fn draw_nav_bar_android2(fb: &mut Framebuffer, pressed: Option<NavButton>) {
     let width = fb.width as i32;
     let height = fb.height as i32;
     let bar_h = nav_bar_h();
@@ -5682,7 +5692,13 @@ pub fn draw_recents(fb: &mut Framebuffer, items: &[RecentItem]) {
 /// declared state (no radio/battery hardware behind them yet); the
 /// clock is the host clock in UTC. Notification icons sit on the
 /// left with the latest ticker text, like the original ticker.
+/// Status bar: the Android 17 SystemUI one, replacing Android 2.0's.
 fn draw_status_bar(fb: &mut Framebuffer, width: i32, notifications: &[NotificationItem], state: &StatusBarState) {
+    draw_status_bar_17(fb, width, notifications, state)
+}
+
+#[allow(dead_code)]
+fn draw_status_bar_android2(fb: &mut Framebuffer, width: i32, notifications: &[NotificationItem], state: &StatusBarState) {
     let bar_h = status_bar_h();
     // White/grey vertical gradient.
     for y in 0..bar_h {
