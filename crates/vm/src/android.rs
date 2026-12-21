@@ -161,6 +161,12 @@ impl Vm {
                 ],
             ),
         );
+        // The real Context behind every ContextWrapper (Application,
+        // Activity, Service): inherits Context's framework methods.
+        self.classes.insert(
+            "Landroid/app/ContextImpl;".into(),
+            cls("Landroid/app/ContextImpl;", Some("Landroid/content/Context;"), vec![], vec![]),
+        );
         self.classes.insert(
             "Landroid/view/ContextThemeWrapper;".into(),
             cls(
@@ -829,6 +835,22 @@ impl Vm {
                  nm("getClassAttribute", "()Ljava/lang/String;"),
                  nm("getStyleAttribute", "()I")],
         ));
+        // android.hardware.display.DisplayManager (API 17): one display.
+        self.classes.insert(
+            "Landroid/hardware/display/DisplayManager;".into(),
+            cls(
+                "Landroid/hardware/display/DisplayManager;",
+                Some("Ljava/lang/Object;"),
+                vec![],
+                vec![
+                    nm("getDisplay", "(I)Landroid/view/Display;"),
+                    nm("getDisplays", "()[Landroid/view/Display;"),
+                    nm("getDisplays", "(Ljava/lang/String;)[Landroid/view/Display;"),
+                    nm("registerDisplayListener", "(Landroid/hardware/display/DisplayManager$DisplayListener;Landroid/os/Handler;)V"),
+                    nm("unregisterDisplayListener", "(Landroid/hardware/display/DisplayManager$DisplayListener;)V"),
+                ],
+            ),
+        );
         if let Some(wm) = self.classes.get_mut("Landroid/view/WindowManager;") {
             wm.methods.extend([
                 nm("getDefaultDisplay", "()Landroid/view/Display;"),
@@ -6518,7 +6540,7 @@ impl Vm {
         self.classes.entry("Landroid/database/AbstractCursor;".into()).or_insert_with(|| cls("Landroid/database/AbstractCursor;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V")]));
         self.classes.entry("Landroid/database/ContentObserver;".into()).or_insert_with(|| cls("Landroid/database/ContentObserver;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("<init>", "(Landroid/os/Handler;)V")]));
         self.classes.entry("Landroid/database/CursorWindow;".into()).or_insert_with(|| cls("Landroid/database/CursorWindow;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("acquireReference", "()V"), nm("allocRow", "()Z"), nm("clear", "()V"), nm("freeLastRow", "()V"), nm("putBlob", "([BII)Z"), nm("putNull", "(II)Z"), nm("putString", "(Ljava/lang/String;II)Z"), nm("releaseReference", "()V"), nm("setNumColumns", "(I)Z"), nm("setStartPosition", "(I)V")]));
-        self.classes.entry("Landroid/database/SQLException;".into()).or_insert_with(|| cls("Landroid/database/SQLException;", Some("Ljava/lang/RuntimeException;"), vec![], vec![nm("<init>", "()V"), nm("getMessage", "()Ljava/lang/String;")]));
+        self.classes.entry("Landroid/database/SQLException;".into()).or_insert_with(|| cls("Landroid/database/SQLException;", Some("Ljava/lang/RuntimeException;"), vec![], vec![]));
         self.classes.entry("Landroid/graphics/Bitmap$CompressFormat;".into()).or_insert_with(|| cls("Landroid/graphics/Bitmap$CompressFormat;", Some("Ljava/lang/Object;"), vec![field("PNG", "Landroid/graphics/Bitmap$CompressFormat;")], vec![nm("<init>", "()V")]));
         self.classes.entry("Landroid/graphics/BlurMaskFilter$Blur;".into()).or_insert_with(|| cls("Landroid/graphics/BlurMaskFilter$Blur;", Some("Ljava/lang/Object;"), vec![field("NORMAL", "Landroid/graphics/BlurMaskFilter$Blur;")], vec![nm("<init>", "()V")]));
         self.classes.entry("Landroid/graphics/ColorMatrix;".into()).or_insert_with(|| cls("Landroid/graphics/ColorMatrix;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("setSaturation", "(F)V")]));
@@ -11508,7 +11530,9 @@ impl Vm {
             .unwrap_or_else(|| "Landroid/app/Application;".to_string());
         let app = self.alloc_object(&descriptor)?;
         self.call_instance(app, "<init>", "()V", &[app])?;
-        self.call_instance(app, "attachBaseContext", "(Landroid/content/Context;)V", &[app, app])?;
+        // As on Android: the Application wraps a ContextImpl.
+        let base = self.alloc_object("Landroid/app/ContextImpl;")?;
+        self.call_instance(app, "attachBaseContext", "(Landroid/content/Context;)V", &[app, base])?;
         // Register BEFORE onCreate (same as host/root path):
         // Application.onCreate binding/starting a service
         // re-enters ensure_application via ensure_service;
@@ -19880,7 +19904,18 @@ impl Vm {
                     "mBase",
                     "Landroid/content/Context;",
                 );
-                Ok(Outcome::ReturnObject(if base != 0 { base } else { recv }))
+                if base != 0 {
+                    return Ok(Outcome::ReturnObject(base));
+                }
+                // As on Android, a wrapper's base is a ContextImpl (not a
+                // ContextWrapper): apps unwrap with
+                // `while (c instanceof ContextWrapper) c = c.getBaseContext()`.
+                if self.class_is(self.object_class(recv).unwrap_or(""), "Landroid/content/ContextWrapper;") {
+                    let imp = self.alloc_object("Landroid/app/ContextImpl;")?;
+                    self.set_obj_field(recv, "Landroid/content/ContextWrapper;", "mBase", "Landroid/content/Context;", imp);
+                    return Ok(Outcome::ReturnObject(imp));
+                }
+                Ok(Outcome::ReturnObject(recv))
             }
             ("onCreate", "()V") | ("onTerminate", _) | ("onCreate", _) | ("onStart", _) | ("onResume", _) | ("onPause", _)
             | ("onStop", _) | ("onDestroy", _) => {
@@ -23374,6 +23409,21 @@ impl Vm {
                 let h = self.alloc_object("Landroid/view/Display;")?;
                 Ok(Outcome::ReturnObject(h))
             }
+            // DisplayManager: the default display (id 0) only.
+            ("getDisplay", "(I)Landroid/view/Display;") => {
+                if args.get(1).copied().unwrap_or(0) != 0 {
+                    return Ok(Outcome::ReturnObject(0));
+                }
+                let h = self.alloc_object("Landroid/view/Display;")?;
+                Ok(Outcome::ReturnObject(h))
+            }
+            ("getDisplays", _) => {
+                let d = self.alloc_object("Landroid/view/Display;")?;
+                let arr = self.alloc_array("[Landroid/view/Display;", 1)?;
+                let _ = self.array_set_at(arr, 0, d as u64);
+                Ok(Outcome::ReturnObject(arr))
+            }
+            ("registerDisplayListener", _) | ("unregisterDisplayListener", _) => Ok(Outcome::ReturnVoid),
             ("getMetrics", "(Landroid/util/DisplayMetrics;)V") => {
                 let m = args.get(1).copied().unwrap_or(0);
                 if m != 0 {
@@ -29830,6 +29880,7 @@ impl Vm {
                         "Landroid/content/ClipboardManager;" => "clipboard".to_string(),
                         "Landroid/hardware/SensorManager;" => "sensor".to_string(),
                         "Landroid/accounts/AccountManager;" => "account".to_string(),
+                        "Landroid/hardware/display/DisplayManager;" => "display".to_string(),
                         _ => desc,
                     }
                 } else {
@@ -29866,6 +29917,7 @@ impl Vm {
                     "dropbox" => Some("Landroid/os/DropBoxManager;"),
                     "download" => Some("Landroid/app/DownloadManager;"),
                     "nfc" => Some("Landroid/nfc/NfcManager;"),
+                    "display" => Some("Landroid/hardware/display/DisplayManager;"),
                     _ => None,
                 };
                 match class {
@@ -30771,6 +30823,15 @@ impl Vm {
                 Ok(Outcome::ReturnObject(h))
             }
             _ => {
+                // A declared-only framework method must not hide a real
+                // inherited one (SQLException.getMessage → Throwable's).
+                if let Some(sup) = self.classes.get(declaring).and_then(|c| c.superclass.clone()) {
+                    if let Some((decl, m)) = self.find_method_declaring(&sup, name, sig) {
+                        if decl != declaring {
+                            return self.exec_method(&decl, &m, sig, args, 0);
+                        }
+                    }
+                }
                 if self.api_profile == crate::profile::ApiProfile::Android17 {
                     if let Some(r) = self.modern_auto_dispatch(declaring, recv, args, sig, name) {
                         return r;

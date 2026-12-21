@@ -403,11 +403,15 @@ fn real_main() -> i32 {
             .map_err(|e| format!("alloc {app_descriptor}: {}", describe(vm, &e)))?;
         vm.call_instance(app, "<init>", "()V", &[app])
             .map_err(|e| format!("Application.<init>()V: {}", describe(vm, &e)))?;
+        // As on Android: the Application wraps a ContextImpl.
+        let base = vm
+            .alloc_object("Landroid/app/ContextImpl;")
+            .map_err(|e| format!("alloc ContextImpl: {}", describe(vm, &e)))?;
         vm.call_instance(
             app,
             "attachBaseContext",
             "(Landroid/content/Context;)V",
-            &[app, app],
+            &[app, base],
         )
         .map_err(|e| format!("Application.attachBaseContext: {}", describe(vm, &e)))?;
         vm.set_application_handle(&package, app);
@@ -558,7 +562,7 @@ fn real_main() -> i32 {
                         if let Some(what) = vm.nav_touch_poll() {
                             println!("pulsación larga: {what}");
                         }
-                        std::thread::sleep(std::time::Duration::from_millis(20));
+                        asteroid_vm::idle_sleep(std::time::Duration::from_millis(20));
                     }
                     match vm.nav_touch_up() {
                         Ok(Some(what)) => println!("soltar: {what}"),
@@ -726,7 +730,7 @@ fn real_main() -> i32 {
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(600);
         while vm.has_system_animation() && std::time::Instant::now() < deadline {
             let _ = vm.render_gui(width, height);
-            std::thread::sleep(std::time::Duration::from_millis(16));
+            asteroid_vm::idle_sleep(std::time::Duration::from_millis(16));
         }
         match vm.render_gui(width, height) {
             Some(fb) => match std::fs::write(shot, fb.to_png()) {
@@ -926,7 +930,7 @@ fn pace_frame(deadline: &mut std::time::Instant, hz: u64) {
     *deadline += std::time::Duration::from_nanos(1_000_000_000 / hz);
     let now = std::time::Instant::now();
     if *deadline > now {
-        std::thread::sleep(*deadline - now);
+        asteroid_vm::idle_sleep(*deadline - now);
     } else {
         *deadline = now;
     }
@@ -1002,7 +1006,7 @@ impl BridgeHost {
                         break;
                     }
                     let _ = vm.render_gui_if_needed(width, height);
-                    std::thread::sleep(std::time::Duration::from_millis(16));
+                    asteroid_vm::idle_sleep(std::time::Duration::from_millis(16));
                 }
                 settle(vm);
                 Response::text(what.unwrap_or_else(|| "pestaña soltada antes del objetivo".into()))
@@ -1022,7 +1026,7 @@ impl BridgeHost {
                     if let Some(what) = vm.nav_touch_poll() {
                         held = Some(what);
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(16));
+                    asteroid_vm::idle_sleep(std::time::Duration::from_millis(16));
                 }
                 let up = vm.nav_touch_up();
                 settle(vm);
@@ -1043,7 +1047,7 @@ impl BridgeHost {
                         scroll_window(vm, *x1, *y1, dy);
                     }
                     let _ = vm.render_gui(width, height);
-                    std::thread::sleep(std::time::Duration::from_millis(16));
+                    asteroid_vm::idle_sleep(std::time::Duration::from_millis(16));
                 }
                 let what = if captured {
                     "cajón arrastrado".to_string()

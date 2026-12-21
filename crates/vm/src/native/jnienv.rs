@@ -69,6 +69,8 @@ unsafe extern "C" fn jvm_attach(_vm: *mut JavaVm, env: *mut *mut JniEnv, _args: 
     0
 }
 unsafe extern "C" fn jvm_detach(_vm: *mut JavaVm) -> i32 {
+    let me = std::thread::current().id();
+    registry::THREAD_LOCALS.lock().unwrap_or_else(|e| e.into_inner()).retain(|(t, _)| *t != me);
     0
 }
 unsafe extern "C" fn jvm_get_env(_vm: *mut JavaVm, env: *mut *mut JniEnv, _version: i32) -> i32 {
@@ -90,7 +92,12 @@ fn vm() -> &'static mut Vm {
 /// Register a handle as a local reference and return it as a jobject.
 fn local(h: u32) -> usize {
     if h != 0 {
-        vm().local_roots.push(h);
+        if crate::native::gil::is_vm_thread() {
+            vm().local_roots.push(h);
+        } else {
+            // Native threads: kept until DetachCurrentThread.
+            registry::THREAD_LOCALS.lock().unwrap_or_else(|e| e.into_inner()).push((std::thread::current().id(), h));
+        }
     }
     h as usize
 }
@@ -641,15 +648,18 @@ pub(crate) unsafe fn array_region(arr: usize, code: char, start: i32, len: i32, 
 // ---- the hand-written entries ----
 
 unsafe extern "C" fn j_GetVersion(_env: *mut JniEnv) -> i32 {
+    let _gil = crate::native::gil::Guard::enter();
     0x0001_0006
 }
 
 unsafe extern "C" fn j_DefineClass(_env: *mut JniEnv, name: *const c_char, _loader: usize, _buf: *const u8, _len: i32) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     throw_class("Ljava/lang/UnsupportedOperationException;", &format!("DefineClass {}", cstr(name)));
     0
 }
 
 unsafe extern "C" fn j_FindClass(_env: *mut JniEnv, name: *const c_char) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     let n = cstr(name).replace('.', "/");
     let desc = if n.starts_with('[') { n.clone() } else { format!("L{n};") };
     let vm = vm();
@@ -667,23 +677,28 @@ unsafe extern "C" fn j_FindClass(_env: *mut JniEnv, name: *const c_char) -> usiz
 }
 
 unsafe extern "C" fn j_FromReflectedMethod(_env: *mut JniEnv, _m: usize) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     throw_class("Ljava/lang/UnsupportedOperationException;", "FromReflectedMethod");
     0
 }
 unsafe extern "C" fn j_FromReflectedField(_env: *mut JniEnv, _f: usize) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     throw_class("Ljava/lang/UnsupportedOperationException;", "FromReflectedField");
     0
 }
 unsafe extern "C" fn j_ToReflectedMethod(_env: *mut JniEnv, _c: usize, _m: usize, _s: u8) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     throw_class("Ljava/lang/UnsupportedOperationException;", "ToReflectedMethod");
     0
 }
 unsafe extern "C" fn j_ToReflectedField(_env: *mut JniEnv, _c: usize, _f: usize, _s: u8) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     throw_class("Ljava/lang/UnsupportedOperationException;", "ToReflectedField");
     0
 }
 
 unsafe extern "C" fn j_GetSuperclass(_env: *mut JniEnv, clazz: usize) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     let vm = vm();
     let Some(desc) = class_desc(clazz) else { return 0 };
     let sup = vm.classes.get(&desc).and_then(|c| c.superclass.clone());
@@ -694,6 +709,7 @@ unsafe extern "C" fn j_GetSuperclass(_env: *mut JniEnv, clazz: usize) -> usize {
 }
 
 unsafe extern "C" fn j_IsAssignableFrom(_env: *mut JniEnv, c1: usize, c2: usize) -> u8 {
+    let _gil = crate::native::gil::Guard::enter();
     match (class_desc(c1), class_desc(c2)) {
         (Some(a), Some(b)) => vm().class_assignable(&a, &b) as u8,
         _ => 0,
@@ -701,21 +717,25 @@ unsafe extern "C" fn j_IsAssignableFrom(_env: *mut JniEnv, c1: usize, c2: usize)
 }
 
 unsafe extern "C" fn j_Throw(_env: *mut JniEnv, obj: usize) -> i32 {
+    let _gil = crate::native::gil::Guard::enter();
     registry::PENDING.store(obj as u32, Ordering::Release);
     0
 }
 
 unsafe extern "C" fn j_ThrowNew(_env: *mut JniEnv, clazz: usize, msg: *const c_char) -> i32 {
+    let _gil = crate::native::gil::Guard::enter();
     let Some(desc) = class_desc(clazz) else { return -1 };
     throw(VmError::Throw(desc, cstr(msg)));
     0
 }
 
 unsafe extern "C" fn j_ExceptionOccurred(_env: *mut JniEnv) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     local(registry::PENDING.load(Ordering::Acquire))
 }
 
 unsafe extern "C" fn j_ExceptionDescribe(_env: *mut JniEnv) {
+    let _gil = crate::native::gil::Guard::enter();
     let h = registry::PENDING.load(Ordering::Acquire);
     if h != 0 {
         eprintln!("JNI ExceptionDescribe: {}", vm().describe_exception(h));
@@ -723,54 +743,67 @@ unsafe extern "C" fn j_ExceptionDescribe(_env: *mut JniEnv) {
 }
 
 unsafe extern "C" fn j_ExceptionClear(_env: *mut JniEnv) {
+    let _gil = crate::native::gil::Guard::enter();
     registry::PENDING.store(0, Ordering::Release);
 }
 
 unsafe extern "C" fn j_ExceptionCheck(_env: *mut JniEnv) -> u8 {
+    let _gil = crate::native::gil::Guard::enter();
     (registry::PENDING.load(Ordering::Acquire) != 0) as u8
 }
 
 unsafe extern "C" fn j_FatalError(_env: *mut JniEnv, msg: *const c_char) {
+    let _gil = crate::native::gil::Guard::enter();
     eprintln!("JNI FatalError: {}", cstr(msg));
     std::process::abort();
 }
 
 unsafe extern "C" fn j_PushLocalFrame(_env: *mut JniEnv, _cap: i32) -> i32 {
+    let _gil = crate::native::gil::Guard::enter();
     0
 }
 unsafe extern "C" fn j_PopLocalFrame(_env: *mut JniEnv, result: usize) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     result
 }
 unsafe extern "C" fn j_EnsureLocalCapacity(_env: *mut JniEnv, _cap: i32) -> i32 {
+    let _gil = crate::native::gil::Guard::enter();
     0
 }
 
 unsafe extern "C" fn j_NewGlobalRef(_env: *mut JniEnv, obj: usize) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     if obj != 0 {
         registry::GLOBALS.lock().unwrap_or_else(|e| e.into_inner()).push(obj as u32);
     }
     obj
 }
 unsafe extern "C" fn j_DeleteGlobalRef(_env: *mut JniEnv, obj: usize) {
+    let _gil = crate::native::gil::Guard::enter();
     let mut g = registry::GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(i) = g.iter().position(|h| *h == obj as u32) {
         g.swap_remove(i);
     }
 }
 unsafe extern "C" fn j_NewWeakGlobalRef(env: *mut JniEnv, obj: usize) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     unsafe { j_NewGlobalRef(env, obj) }
 }
 unsafe extern "C" fn j_DeleteWeakGlobalRef(env: *mut JniEnv, obj: usize) {
+    let _gil = crate::native::gil::Guard::enter();
     unsafe { j_DeleteGlobalRef(env, obj) }
 }
 unsafe extern "C" fn j_DeleteLocalRef(_env: *mut JniEnv, _obj: usize) {}
 unsafe extern "C" fn j_NewLocalRef(_env: *mut JniEnv, obj: usize) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     local(obj as u32)
 }
 unsafe extern "C" fn j_IsSameObject(_env: *mut JniEnv, a: usize, b: usize) -> u8 {
+    let _gil = crate::native::gil::Guard::enter();
     (a == b) as u8
 }
 unsafe extern "C" fn j_GetObjectRefType(_env: *mut JniEnv, obj: usize) -> i32 {
+    let _gil = crate::native::gil::Guard::enter();
     if obj == 0 {
         0
     } else if registry::GLOBALS.lock().unwrap_or_else(|e| e.into_inner()).contains(&(obj as u32)) {
@@ -781,6 +814,7 @@ unsafe extern "C" fn j_GetObjectRefType(_env: *mut JniEnv, obj: usize) -> i32 {
 }
 
 unsafe extern "C" fn j_AllocObject(_env: *mut JniEnv, clazz: usize) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     let Some(desc) = class_desc(clazz) else { return 0 };
     match vm().alloc_object(&desc) {
         Ok(h) => local(h),
@@ -792,12 +826,14 @@ unsafe extern "C" fn j_AllocObject(_env: *mut JniEnv, clazz: usize) -> usize {
 }
 
 unsafe extern "C" fn j_GetObjectClass(_env: *mut JniEnv, obj: usize) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     let vm = vm();
     let Some(c) = vm.object_class(obj as u32).map(str::to_string) else { return 0 };
     vm.class_object_for(&c).map(local).unwrap_or(0)
 }
 
 unsafe extern "C" fn j_IsInstanceOf(_env: *mut JniEnv, obj: usize, clazz: usize) -> u8 {
+    let _gil = crate::native::gil::Guard::enter();
     if obj == 0 {
         return 1;
     }
@@ -829,9 +865,11 @@ fn method_id(clazz: usize, name: *const c_char, sig: *const c_char, is_static: b
 }
 
 unsafe extern "C" fn j_GetMethodID(_env: *mut JniEnv, clazz: usize, name: *const c_char, sig: *const c_char) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     method_id(clazz, name, sig, false)
 }
 unsafe extern "C" fn j_GetStaticMethodID(_env: *mut JniEnv, clazz: usize, name: *const c_char, sig: *const c_char) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     method_id(clazz, name, sig, true)
 }
 
@@ -850,20 +888,25 @@ fn field_id(clazz: usize, name: *const c_char, sig: *const c_char, is_static: bo
 }
 
 unsafe extern "C" fn j_GetFieldID(_env: *mut JniEnv, clazz: usize, name: *const c_char, sig: *const c_char) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     field_id(clazz, name, sig, false)
 }
 unsafe extern "C" fn j_GetStaticFieldID(_env: *mut JniEnv, clazz: usize, name: *const c_char, sig: *const c_char) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     field_id(clazz, name, sig, true)
 }
 
 unsafe extern "C" fn j_NewString(_env: *mut JniEnv, chars: *const u16, len: i32) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     let units = if chars.is_null() || len <= 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(chars, len as usize) } };
     local(vm().alloc_string(&String::from_utf16_lossy(units)))
 }
 unsafe extern "C" fn j_GetStringLength(_env: *mut JniEnv, s: usize) -> i32 {
+    let _gil = crate::native::gil::Guard::enter();
     string_units(s).len() as i32
 }
 unsafe extern "C" fn j_GetStringChars(_env: *mut JniEnv, s: usize, is_copy: *mut u8) -> *const u16 {
+    let _gil = crate::native::gil::Guard::enter();
     let units = string_units(s);
     let bytes: Vec<u8> = units.iter().flat_map(|u| u.to_le_bytes()).collect();
     if !is_copy.is_null() {
@@ -872,9 +915,11 @@ unsafe extern "C" fn j_GetStringChars(_env: *mut JniEnv, s: usize, is_copy: *mut
     malloc_copy(&bytes, false) as *const u16
 }
 unsafe extern "C" fn j_ReleaseStringChars(_env: *mut JniEnv, _s: usize, chars: *const u16) {
+    let _gil = crate::native::gil::Guard::enter();
     unsafe { libc::free(chars as *mut _) };
 }
 unsafe extern "C" fn j_NewStringUTF(_env: *mut JniEnv, utf: *const c_char) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     if utf.is_null() {
         return 0;
     }
@@ -882,18 +927,22 @@ unsafe extern "C" fn j_NewStringUTF(_env: *mut JniEnv, utf: *const c_char) -> us
     local(vm().alloc_string(&mutf8_decode(b)))
 }
 unsafe extern "C" fn j_GetStringUTFLength(_env: *mut JniEnv, s: usize) -> i32 {
+    let _gil = crate::native::gil::Guard::enter();
     mutf8_encode(&string_units(s)).len() as i32
 }
 unsafe extern "C" fn j_GetStringUTFChars(_env: *mut JniEnv, s: usize, is_copy: *mut u8) -> *const c_char {
+    let _gil = crate::native::gil::Guard::enter();
     if !is_copy.is_null() {
         unsafe { *is_copy = 1 };
     }
     malloc_copy(&mutf8_encode(&string_units(s)), true) as *const c_char
 }
 unsafe extern "C" fn j_ReleaseStringUTFChars(_env: *mut JniEnv, _s: usize, chars: *const c_char) {
+    let _gil = crate::native::gil::Guard::enter();
     unsafe { libc::free(chars as *mut _) };
 }
 unsafe extern "C" fn j_GetStringRegion(_env: *mut JniEnv, s: usize, start: i32, len: i32, buf: *mut u16) {
+    let _gil = crate::native::gil::Guard::enter();
     let u = string_units(s);
     if start < 0 || len < 0 || start as usize + len as usize > u.len() {
         throw_class("Ljava/lang/StringIndexOutOfBoundsException;", "GetStringRegion");
@@ -902,6 +951,7 @@ unsafe extern "C" fn j_GetStringRegion(_env: *mut JniEnv, s: usize, start: i32, 
     unsafe { std::ptr::copy_nonoverlapping(u[start as usize..].as_ptr(), buf, len as usize) };
 }
 unsafe extern "C" fn j_GetStringUTFRegion(_env: *mut JniEnv, s: usize, start: i32, len: i32, buf: *mut c_char) {
+    let _gil = crate::native::gil::Guard::enter();
     let u = string_units(s);
     if start < 0 || len < 0 || start as usize + len as usize > u.len() {
         throw_class("Ljava/lang/StringIndexOutOfBoundsException;", "GetStringUTFRegion");
@@ -914,16 +964,20 @@ unsafe extern "C" fn j_GetStringUTFRegion(_env: *mut JniEnv, s: usize, start: i3
     }
 }
 unsafe extern "C" fn j_GetStringCritical(env: *mut JniEnv, s: usize, is_copy: *mut u8) -> *const u16 {
+    let _gil = crate::native::gil::Guard::enter();
     unsafe { j_GetStringChars(env, s, is_copy) }
 }
 unsafe extern "C" fn j_ReleaseStringCritical(env: *mut JniEnv, s: usize, chars: *const u16) {
+    let _gil = crate::native::gil::Guard::enter();
     unsafe { j_ReleaseStringChars(env, s, chars) }
 }
 
 unsafe extern "C" fn j_GetArrayLength(_env: *mut JniEnv, arr: usize) -> i32 {
+    let _gil = crate::native::gil::Guard::enter();
     vm().array_len(arr as u32).unwrap_or(0) as i32
 }
 unsafe extern "C" fn j_NewObjectArray(_env: *mut JniEnv, len: i32, elem: usize, init: usize) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     let Some(desc) = class_desc(elem) else { return 0 };
     let a = new_prim_array(&format!("[{desc}"), len);
     if a != 0 && init != 0 {
@@ -934,6 +988,7 @@ unsafe extern "C" fn j_NewObjectArray(_env: *mut JniEnv, len: i32, elem: usize, 
     a
 }
 unsafe extern "C" fn j_GetObjectArrayElement(_env: *mut JniEnv, arr: usize, i: i32) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     match vm().array_get_at(arr as u32, i as usize) {
         Ok(v) => local(v as u32),
         Err(_) => {
@@ -943,15 +998,18 @@ unsafe extern "C" fn j_GetObjectArrayElement(_env: *mut JniEnv, arr: usize, i: i
     }
 }
 unsafe extern "C" fn j_SetObjectArrayElement(_env: *mut JniEnv, arr: usize, i: i32, v: usize) {
+    let _gil = crate::native::gil::Guard::enter();
     if vm().array_set_at(arr as u32, i as usize, v as u64).is_err() {
         throw(VmError::ArrayIndexOutOfBounds { index: i, len: vm().array_len(arr as u32).unwrap_or(0), pc: 0 });
     }
 }
 unsafe extern "C" fn j_GetPrimitiveArrayCritical(_env: *mut JniEnv, arr: usize, is_copy: *mut u8) -> *mut u8 {
+    let _gil = crate::native::gil::Guard::enter();
     let code = array_code(arr).unwrap_or('B');
     unsafe { array_elements(arr, code, is_copy) }
 }
 unsafe extern "C" fn j_ReleasePrimitiveArrayCritical(_env: *mut JniEnv, arr: usize, elems: *mut u8, mode: i32) {
+    let _gil = crate::native::gil::Guard::enter();
     unsafe { release_elements(arr, elems, mode) }
 }
 
@@ -963,6 +1021,7 @@ struct NativeMethod {
 }
 
 unsafe extern "C" fn j_RegisterNatives(_env: *mut JniEnv, clazz: usize, methods: *const NativeMethod, n: i32) -> i32 {
+    let _gil = crate::native::gil::Guard::enter();
     let Some(desc) = class_desc(clazz) else { return -1 };
     for i in 0..n.max(0) as usize {
         let m = unsafe { &*methods.add(i) };
@@ -971,32 +1030,39 @@ unsafe extern "C" fn j_RegisterNatives(_env: *mut JniEnv, clazz: usize, methods:
     0
 }
 unsafe extern "C" fn j_UnregisterNatives(_env: *mut JniEnv, clazz: usize) -> i32 {
+    let _gil = crate::native::gil::Guard::enter();
     if let Some(desc) = class_desc(clazz) {
         registry::unbind_class(&desc);
     }
     0
 }
 unsafe extern "C" fn j_MonitorEnter(_env: *mut JniEnv, _obj: usize) -> i32 {
+    let _gil = crate::native::gil::Guard::enter();
     0
 }
 unsafe extern "C" fn j_MonitorExit(_env: *mut JniEnv, _obj: usize) -> i32 {
+    let _gil = crate::native::gil::Guard::enter();
     0
 }
 unsafe extern "C" fn j_GetJavaVM(_env: *mut JniEnv, out: *mut *mut JavaVm) -> i32 {
+    let _gil = crate::native::gil::Guard::enter();
     unsafe { *out = java_vm_ptr() };
     0
 }
 
 unsafe extern "C" fn j_NewDirectByteBuffer(_env: *mut JniEnv, addr: *mut u8, cap: i64) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     // Copy semantics for now: the VM's buffers own their bytes.
     let data = if addr.is_null() || cap <= 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(addr, cap as usize) }.to_vec() };
     let n = data.len();
     local(vm().new_byte_buffer("Ljava/nio/ByteBuffer;", data, 0, n, false, 1))
 }
 unsafe extern "C" fn j_GetDirectBufferAddress(_env: *mut JniEnv, _buf: usize) -> *mut u8 {
+    let _gil = crate::native::gil::Guard::enter();
     std::ptr::null_mut()
 }
 unsafe extern "C" fn j_GetDirectBufferCapacity(_env: *mut JniEnv, buf: usize) -> i64 {
+    let _gil = crate::native::gil::Guard::enter();
     match vm().object(buf as u32).map(|o| &o.kind) {
         Some(ObjectKind::RustByteBuffer { data, scale, .. }) => (data.len() / (*scale).max(1)) as i64,
         _ => -1,

@@ -175,9 +175,14 @@ impl Vm {
     fn park(&mut self, key: u32) {
         let st = self.take_thread_state();
         self.parked.insert(key, st);
+        // The VM lock (for app native threads) travels with the baton.
+        #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+        crate::native::gil::baton_release();
     }
 
     fn unpark(&mut self, key: u32) {
+        #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+        crate::native::gil::baton_acquire();
         if let Some(st) = self.parked.remove(&key) {
             self.put_thread_state(st);
         }
@@ -292,7 +297,7 @@ impl Vm {
                 return;
             }
             if !self.run_workers(until - now) {
-                std::thread::sleep((until - now).min(Duration::from_millis(1)));
+                crate::idle_sleep((until - now).min(Duration::from_millis(1)));
             }
         }
     }
@@ -399,7 +404,7 @@ impl Vm {
                 return done(self);
             }
             if !self.run_workers(Duration::from_millis(2)) {
-                std::thread::sleep(Duration::from_micros(500));
+                crate::idle_sleep(Duration::from_micros(500));
             }
         }
     }
@@ -635,6 +640,8 @@ fn worker_main(sched: Arc<Sched>, id: u32) {
     vm.run_job(id);
     // Done: drop our per-thread state and give the baton back.
     let _ = vm.take_thread_state();
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    crate::native::gil::baton_release();
     let mut g = sched.m.lock().unwrap();
     if let Some(w) = g.workers.iter_mut().find(|w| w.id == id) {
         w.state = WState::Done;

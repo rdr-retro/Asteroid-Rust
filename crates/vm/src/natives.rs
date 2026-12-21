@@ -5782,21 +5782,73 @@ impl Vm {
         }
     }
 
-    pub(super) fn native_pq_init(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
+    pub(super) fn native_pq_init(&mut self, args: &[u32], sig: &str, pc: usize) -> Result<Outcome, VmError> {
         let receiver = args.first().copied().unwrap_or(0);
         if receiver == 0 { return Err(VmError::NullPointer { pc }); }
         let mut elems: Vec<u32> = Vec::new();
-        if args.len() == 2 {
-            let c = args.get(1).copied().unwrap_or(0);
-            if c != 0 {
+        let mut comparator = 0u32;
+        match sig {
+            "(ILjava/util/Comparator;)V" => comparator = args.get(2).copied().unwrap_or(0),
+            "(Ljava/util/Comparator;)V" => comparator = args.get(1).copied().unwrap_or(0),
+            "(Ljava/util/Collection;)V" | "(Ljava/util/PriorityQueue;)V" | "(Ljava/util/SortedSet;)V" => {
+                let c = args.get(1).copied().unwrap_or(0);
+                if c == 0 {
+                    return Err(VmError::NullPointer { pc });
+                }
                 if let Some(snap) = self.collection_elems_snapshot(c) {
                     elems = snap;
                 }
+                // A PriorityQueue or SortedSet keeps its ordering.
+                comparator = self.pq_comparator(c);
+                if comparator == 0 && !matches!(self.object(c).map(|o| &o.kind), Some(ObjectKind::RustPriorityQueue(_))) {
+                    if let Ok(Outcome::ReturnObject(cmp)) = self.call_instance(c, "comparator", "()Ljava/util/Comparator;", &[c]) {
+                        comparator = cmp;
+                    }
+                }
             }
+            _ => {}
         }
         let obj = self.heap.get_mut(receiver.wrapping_sub(1) as usize).ok_or(VmError::BadHandle { handle: receiver, pc })?;
         obj.kind = ObjectKind::RustPriorityQueue(elems);
+        if comparator != 0 {
+            obj.fields.insert(Self::pq_comparator_key(), comparator);
+        }
         Ok(Outcome::ReturnVoid)
+    }
+
+    fn pq_comparator_key() -> crate::object::FieldKey {
+        ("Ljava/util/PriorityQueue;".to_string(), "a2:comparator".to_string(), "Ljava/util/Comparator;".to_string())
+    }
+
+    fn pq_comparator(&self, r: u32) -> u32 {
+        self.object(r).and_then(|o| o.fields.get(&Self::pq_comparator_key()).copied()).unwrap_or(0)
+    }
+
+    /// Queue order: the queue's Comparator, else natural ordering.
+    fn pq_cmp(&mut self, q: u32, a: u32, b: u32) -> i32 {
+        let cmp = self.pq_comparator(q);
+        if cmp == 0 {
+            return self.cmp_handles(a, b);
+        }
+        self.call_instance(cmp, "compare", "(Ljava/lang/Object;Ljava/lang/Object;)I", &[cmp, a, b])
+            .ok()
+            .and_then(|o| match o { Outcome::ReturnInt(v) => Some(v), _ => None })
+            .unwrap_or(0)
+    }
+
+    /// Index of the head (least element) of a priority queue.
+    fn pq_head(&mut self, q: u32) -> Option<usize> {
+        let elems = self.pq_elems(q);
+        if elems.is_empty() {
+            return None;
+        }
+        let mut best = 0usize;
+        for i in 1..elems.len() {
+            if self.pq_cmp(q, elems[i], elems[best]) < 0 {
+                best = i;
+            }
+        }
+        Some(best)
     }
 
     fn pq_elems(&self, r: u32) -> Vec<u32> {
@@ -5836,30 +5888,33 @@ impl Vm {
                 self.pq_elems_mut(receiver, pc)?.push(x);
                 Ok(Outcome::ReturnInt(1))
             }
-            "peek" => {
-                let elems = self.pq_elems(receiver);
-                if elems.is_empty() { return Ok(Outcome::ReturnObject(0)); }
-                // find min
-                let mut best = elems[0];
-                for &e in &elems[1..] {
-                    if self.cmp_handles(e, best) < 0 { best = e; }
+            "peek" | "element" => match self.pq_head(receiver) {
+                Some(i) => Ok(Outcome::ReturnObject(self.pq_elems(receiver)[i])),
+                None if name == "element" => Err(VmError::Throw("Ljava/util/NoSuchElementException;".into(), String::new())),
+                None => Ok(Outcome::ReturnObject(0)),
+            },
+            // poll(); remove() is AbstractQueue's: poll or throw.
+            "poll" | "remove" if name == "poll" || args.len() == 1 => match self.pq_head(receiver) {
+                Some(i) => {
+                    let mut v = self.pq_elems(receiver);
+                    let best = v.remove(i);
+                    *self.pq_elems_mut(receiver, pc)? = v;
+                    Ok(Outcome::ReturnObject(best))
                 }
-                Ok(Outcome::ReturnObject(best))
-            }
-            "poll" => {
-                let elems = self.pq_elems(receiver);
-                if elems.is_empty() { return Ok(Outcome::ReturnObject(0)); }
-                // find min index
-                let mut best_idx = 0usize;
-                for i in 1..elems.len() {
-                    if self.cmp_handles(elems[i], elems[best_idx]) < 0 { best_idx = i; }
+                None if name == "remove" => Err(VmError::Throw("Ljava/util/NoSuchElementException;".into(), String::new())),
+                None => Ok(Outcome::ReturnObject(0)),
+            },
+            "addAll" => {
+                let c = args.get(1).copied().unwrap_or(0);
+                if c == 0 {
+                    return Err(VmError::NullPointer { pc });
                 }
-                let best = elems[best_idx];
-                let mut v = self.pq_elems(receiver);
-                v.remove(best_idx);
-                *self.pq_elems_mut(receiver, pc)? = v;
-                Ok(Outcome::ReturnObject(best))
+                let items = self.collection_elems_snapshot(c).unwrap_or_default();
+                let changed = !items.is_empty();
+                self.pq_elems_mut(receiver, pc)?.extend(items);
+                Ok(Outcome::ReturnInt(changed as i32))
             }
+            "comparator" => Ok(Outcome::ReturnObject(self.pq_comparator(receiver))),
             "remove" => {
                 let x = args.get(1).copied().unwrap_or(0);
                 let mut v = self.pq_elems(receiver);
@@ -5875,7 +5930,6 @@ impl Vm {
                 let items = self.pq_elems(receiver);
                 Ok(Outcome::ReturnObject(self.new_iterator(items)))
             }
-            "comparator" => Ok(Outcome::ReturnObject(0)),
             "toArray" => {
                 let items = self.pq_elems(receiver);
                 let dst = if args.len() >= 2 { Some(args[1]) } else { None };
@@ -8566,6 +8620,21 @@ impl Vm {
         }
     }
 
+    fn set_throwable_word(&mut self, handle: u32, field: &str, ty: &str, v: u32) {
+        if handle == 0 {
+            return;
+        }
+        if let Some(obj) = self.heap.get_mut((handle - 1) as usize) {
+            let key = obj
+                .fields
+                .keys()
+                .find(|(_, n, t)| n == field && t == ty)
+                .cloned()
+                .unwrap_or_else(|| ("Ljava/lang/Throwable;".to_string(), field.to_string(), ty.to_string()));
+            obj.fields.insert(key, v);
+        }
+    }
+
     fn throwable_word(&self, handle: u32, field: &str, ty: &str) -> u32 {
         match self.object(handle) {
             Some(obj) => obj
@@ -8743,6 +8812,52 @@ impl Vm {
             "getCause" => Ok(Outcome::ReturnObject(
                 self.throwable_word(receiver, "cause", "Ljava/lang/Throwable;"),
             )),
+            "getLocalizedMessage" => Ok(Outcome::ReturnObject(self.throwable_word(
+                receiver,
+                "detailMessage",
+                "Ljava/lang/String;",
+            ))),
+            "initCause" => {
+                let cause = args.get(1).copied().unwrap_or(0);
+                self.set_throwable_word(receiver, "cause", "Ljava/lang/Throwable;", cause);
+                Ok(Outcome::ReturnObject(receiver))
+            }
+            "setStackTrace" => {
+                let st = args.get(1).copied().unwrap_or(0);
+                self.set_throwable_word(receiver, "stackTrace", "Ljava/lang/Object;", st);
+                Ok(Outcome::ReturnVoid)
+            }
+            "addSuppressed" => {
+                let ex = args.get(1).copied().unwrap_or(0);
+                if ex == 0 {
+                    return Err(VmError::NullPointer { pc });
+                }
+                let old = self.throwable_word(receiver, "suppressed", "[Ljava/lang/Throwable;");
+                let n = if old == 0 { 0 } else { self.array_len(old).unwrap_or(0) };
+                let arr = self.alloc_array("[Ljava/lang/Throwable;", n + 1)?;
+                for i in 0..n {
+                    let v = self.array_get_at(old, i).unwrap_or(0);
+                    let _ = self.array_set_at(arr, i, v);
+                }
+                let _ = self.array_set_at(arr, n, ex as u64);
+                self.set_throwable_word(receiver, "suppressed", "[Ljava/lang/Throwable;", arr);
+                Ok(Outcome::ReturnVoid)
+            }
+            "getSuppressed" => {
+                let v = self.throwable_word(receiver, "suppressed", "[Ljava/lang/Throwable;");
+                if v != 0 {
+                    // A copy, as in libcore.
+                    let n = self.array_len(v).unwrap_or(0);
+                    let arr = self.alloc_array("[Ljava/lang/Throwable;", n)?;
+                    for i in 0..n {
+                        let x = self.array_get_at(v, i).unwrap_or(0);
+                        let _ = self.array_set_at(arr, i, x);
+                    }
+                    Ok(Outcome::ReturnObject(arr))
+                } else {
+                    Ok(Outcome::ReturnObject(self.alloc_array("[Ljava/lang/Throwable;", 0)?))
+                }
+            }
             "getStackTrace" => {
                 let v = self.throwable_word(receiver, "stackTrace", "Ljava/lang/Object;");
                 if v != 0 {
@@ -21142,7 +21257,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
             1000
         } else { millis };
         let duration = std::time::Duration::from_millis(millis) + std::time::Duration::from_nanos(nanos as u64);
-        std::thread::sleep(duration);
+        crate::idle_sleep(duration);
         Ok(Outcome::ReturnVoid)
     }
 

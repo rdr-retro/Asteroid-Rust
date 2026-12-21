@@ -1,0 +1,145 @@
+//! The VM lock. ASTEROID's VM is single-threaded; app native code is
+//! not. Like ART's mutator lock, the VM thread holds it while running
+//! Java and releases it while running native code and while idle; every
+//! JNI entry point takes it, so native threads (pthreads of the app)
+//! can call into Java safely.
+
+use std::cell::Cell;
+use std::sync::{Condvar, Mutex};
+
+struct State {
+    owned: bool,
+    waiters: usize,
+}
+
+static STATE: Mutex<State> = Mutex::new(State { owned: false, waiters: 0 });
+static FREED: Condvar = Condvar::new();
+
+thread_local! {
+    static DEPTH: Cell<usize> = const { Cell::new(0) };
+    static VM_THREAD: Cell<bool> = const { Cell::new(false) };
+}
+
+fn lock_raw() {
+    let mut s = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    s.waiters += 1;
+    while s.owned {
+        s = FREED.wait(s).unwrap_or_else(|e| e.into_inner());
+    }
+    s.waiters -= 1;
+    s.owned = true;
+}
+
+fn unlock_raw() {
+    let mut s = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    s.owned = false;
+    drop(s);
+    FREED.notify_all();
+}
+
+/// Held for the duration of one JNI call (re-entrant per thread).
+pub struct Guard;
+
+impl Guard {
+    pub fn enter() -> Guard {
+        let d = DEPTH.with(|d| d.get());
+        if d == 0 {
+            lock_raw();
+        }
+        DEPTH.with(|c| c.set(d + 1));
+        Guard
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        let d = DEPTH.with(|d| d.get()) - 1;
+        DEPTH.with(|c| c.set(d));
+        if d == 0 {
+            unlock_raw();
+        }
+    }
+}
+
+/// The calling thread runs the VM (and holds the lock when not in
+/// native code).
+pub fn is_vm_thread() -> bool {
+    VM_THREAD.with(|v| v.get()) && !DETACHED.with(|d| d.get())
+}
+
+thread_local! {
+    /// A Java worker running native code without the baton.
+    static DETACHED: Cell<bool> = const { Cell::new(false) };
+}
+
+pub fn set_detached(on: bool) {
+    DETACHED.with(|d| d.set(on));
+}
+
+/// VM thread: release the lock completely; returns the depth to restore.
+pub fn release_all() -> usize {
+    VM_THREAD.with(|v| v.set(true));
+    let d = DEPTH.with(|d| d.get());
+    if d > 0 {
+        DEPTH.with(|c| c.set(0));
+        unlock_raw();
+    }
+    d.max(1)
+}
+
+/// VM thread: take the lock back after native code / idle time.
+pub fn reacquire(depth: usize) {
+    if DEPTH.with(|d| d.get()) == 0 {
+        lock_raw();
+    }
+    DEPTH.with(|c| c.set(depth));
+}
+
+/// VM thread safepoint: let native threads waiting for the VM run.
+pub fn safepoint() {
+    if !is_vm_thread() {
+        return;
+    }
+    let waiting = STATE.lock().map(|s| s.waiters > 0).unwrap_or(false);
+    if waiting {
+        let d = release_all();
+        std::thread::yield_now();
+        reacquire(d);
+    }
+}
+
+/// VM thread: sleep without blocking native threads that need the VM.
+pub fn idle_sleep(d: std::time::Duration) {
+    if !is_vm_thread() {
+        std::thread::sleep(d);
+        return;
+    }
+    let depth = release_all();
+    std::thread::sleep(d);
+    reacquire(depth);
+}
+
+thread_local! {
+    static SAVED: Cell<usize> = const { Cell::new(0) };
+}
+
+/// The scheduler's baton leaves this OS thread (another Java thread will
+/// run the VM): release the lock with it.
+pub fn baton_release() {
+    let d = DEPTH.with(|d| d.get());
+    SAVED.with(|s| s.set(d));
+    if d > 0 {
+        DEPTH.with(|c| c.set(0));
+        unlock_raw();
+    }
+}
+
+/// This OS thread receives the baton and runs Java: hold the lock.
+pub fn baton_acquire() {
+    VM_THREAD.with(|v| v.set(true));
+    if DEPTH.with(|d| d.get()) == 0 {
+        lock_raw();
+        let d = SAVED.with(|s| s.replace(0)).max(1);
+        DEPTH.with(|c| c.set(d));
+    }
+}

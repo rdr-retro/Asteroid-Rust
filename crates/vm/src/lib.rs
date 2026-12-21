@@ -202,6 +202,15 @@ mod java_math;
 mod nio;
 mod zipfile;
 mod jni;
+
+/// Sleep on the VM thread without holding the VM lock, so that native
+/// threads of the app waiting to call into Java can run meanwhile.
+pub fn idle_sleep(d: std::time::Duration) {
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    native::gil::idle_sleep(d);
+    #[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
+    std::thread::sleep(d);
+}
 #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
 pub(crate) mod native;
 mod x509;
@@ -1603,6 +1612,10 @@ impl Vm {
     pub fn alloc_class_object(&mut self, descriptor: &str) -> Result<u32, VmError> {
         if let Some(h) = self.class_objects.get(descriptor) {
             return Ok(*h);
+        }
+        // Array classes (int[].class, from Java or JNI) have no ClassInfo.
+        if descriptor.starts_with('[') {
+            return self.class_object_for(descriptor);
         }
         if !self.classes.contains_key(descriptor) {
             return Err(VmError::UnknownClass(descriptor.to_string()));
@@ -4310,6 +4323,18 @@ impl Vm {
             for iface in Self::declared_interfaces(&cname) {
                 queue.push((*iface).to_string());
             }
+            // libcore supertypes of collections the VM implements in
+            // Rust: for type checks only (method lookup must keep
+            // reaching the Rust implementations, not the abstract bases).
+            let extra: &[&str] = match cname.as_str() {
+                "Ljava/util/HashSet;" | "Ljava/util/LinkedHashSet;" | "Ljava/util/TreeSet;" => {
+                    &["Ljava/util/AbstractSet;", "Ljava/util/AbstractCollection;"]
+                }
+                "Ljava/util/AbstractSet;" => &["Ljava/util/AbstractCollection;", "Ljava/util/Set;"],
+                "Ljava/util/HashMap;" | "Ljava/util/TreeMap;" | "Ljava/util/LinkedHashMap;" => &["Ljava/util/AbstractMap;"],
+                _ => &[],
+            };
+            queue.extend(extra.iter().map(|s| s.to_string()));
             // Interfaces declared by app classes in the DEX itself.
             if let Some(ifaces) = self.dex_interfaces.get(&cname) {
                 for iface in ifaces {
@@ -4689,7 +4714,7 @@ impl Vm {
             MethodKind::Native(NativeFn::ScannerFn) => self.native_scanner_fn(args, sig, &method.name, pc),
             MethodKind::Native(NativeFn::RuntimeFn) => self.native_runtime_fn(args, &method.name, pc),
             MethodKind::Native(NativeFn::StackTraceElementFn) => self.native_ste_fn(args, sig, &method.name, pc),
-            MethodKind::Native(NativeFn::PriorityQueueInit) => self.native_pq_init(args, pc),
+            MethodKind::Native(NativeFn::PriorityQueueInit) => self.native_pq_init(args, &method.signature, pc),
             MethodKind::Native(NativeFn::PriorityQueueFn) => self.native_pq_fn(args, &method.name, pc),
             MethodKind::Native(NativeFn::StringTokenizerInit) => self.native_st_init(args, pc),
             MethodKind::Native(NativeFn::StringTokenizerFn) => self.native_st_fn(args, sig, &method.name, pc),
@@ -9759,7 +9784,7 @@ pub mod hang {
         SAMPLE_LEFT.store(calls, Ordering::Relaxed);
         let start = Instant::now();
         while SAMPLE_LEFT.load(Ordering::Relaxed) > 0 && start.elapsed() < wait {
-            std::thread::sleep(Duration::from_millis(20));
+            crate::idle_sleep(Duration::from_millis(20));
         }
         SAMPLE_LEFT.store(0, Ordering::Relaxed);
         let v = SAMPLES.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default();

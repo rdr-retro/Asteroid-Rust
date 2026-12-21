@@ -2,680 +2,849 @@
 // Call*/Get*/Set*/array entries of the JNIEnv function table.
 
 unsafe extern "C" fn j_CallObjectMethodA(env: *mut JniEnv, obj: usize, mid: usize, args: *const u64) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Virtual, obj, 0, mid, |types| unsafe { args_from_jvalues(types, args) });
     raw as usize
 }
 unsafe extern "C" fn j_CallObjectMethodV(env: *mut JniEnv, obj: usize, mid: usize, ap: *mut u8) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Virtual, obj, 0, mid, |types| unsafe { args_from_va(types, ap) });
     raw as usize
 }
 crate::a2_regs_fn!(fn j_CallObjectMethod -> usize, |r| {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = call_method(Kind::Virtual, r.ints[1] as usize, 0, r.ints[2] as usize, |types| args_from_regs(types, r, 3));
     raw as usize
 });
 unsafe extern "C" fn j_CallNonvirtualObjectMethodA(env: *mut JniEnv, obj: usize, clazz: usize, mid: usize, args: *const u64) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Nonvirtual, obj, clazz, mid, |types| unsafe { args_from_jvalues(types, args) });
     raw as usize
 }
 unsafe extern "C" fn j_CallNonvirtualObjectMethodV(env: *mut JniEnv, obj: usize, clazz: usize, mid: usize, ap: *mut u8) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Nonvirtual, obj, clazz, mid, |types| unsafe { args_from_va(types, ap) });
     raw as usize
 }
 crate::a2_regs_fn!(fn j_CallNonvirtualObjectMethod -> usize, |r| {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = call_method(Kind::Nonvirtual, r.ints[1] as usize, r.ints[2] as usize, r.ints[3] as usize, |types| args_from_regs(types, r, 4));
     raw as usize
 });
 unsafe extern "C" fn j_CallStaticObjectMethodA(env: *mut JniEnv, obj: usize, mid: usize, args: *const u64) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Static, obj, 0, mid, |types| unsafe { args_from_jvalues(types, args) });
     raw as usize
 }
 unsafe extern "C" fn j_CallStaticObjectMethodV(env: *mut JniEnv, obj: usize, mid: usize, ap: *mut u8) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Static, obj, 0, mid, |types| unsafe { args_from_va(types, ap) });
     raw as usize
 }
 crate::a2_regs_fn!(fn j_CallStaticObjectMethod -> usize, |r| {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = call_method(Kind::Static, r.ints[1] as usize, 0, r.ints[2] as usize, |types| args_from_regs(types, r, 3));
     raw as usize
 });
 unsafe extern "C" fn j_CallBooleanMethodA(env: *mut JniEnv, obj: usize, mid: usize, args: *const u64) -> u8 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Virtual, obj, 0, mid, |types| unsafe { args_from_jvalues(types, args) });
     (raw as u8 != 0) as u8
 }
 unsafe extern "C" fn j_CallBooleanMethodV(env: *mut JniEnv, obj: usize, mid: usize, ap: *mut u8) -> u8 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Virtual, obj, 0, mid, |types| unsafe { args_from_va(types, ap) });
     (raw as u8 != 0) as u8
 }
 crate::a2_regs_fn!(fn j_CallBooleanMethod -> u8, |r| {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = call_method(Kind::Virtual, r.ints[1] as usize, 0, r.ints[2] as usize, |types| args_from_regs(types, r, 3));
     (raw as u8 != 0) as u8
 });
 unsafe extern "C" fn j_CallNonvirtualBooleanMethodA(env: *mut JniEnv, obj: usize, clazz: usize, mid: usize, args: *const u64) -> u8 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Nonvirtual, obj, clazz, mid, |types| unsafe { args_from_jvalues(types, args) });
     (raw as u8 != 0) as u8
 }
 unsafe extern "C" fn j_CallNonvirtualBooleanMethodV(env: *mut JniEnv, obj: usize, clazz: usize, mid: usize, ap: *mut u8) -> u8 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Nonvirtual, obj, clazz, mid, |types| unsafe { args_from_va(types, ap) });
     (raw as u8 != 0) as u8
 }
 crate::a2_regs_fn!(fn j_CallNonvirtualBooleanMethod -> u8, |r| {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = call_method(Kind::Nonvirtual, r.ints[1] as usize, r.ints[2] as usize, r.ints[3] as usize, |types| args_from_regs(types, r, 4));
     (raw as u8 != 0) as u8
 });
 unsafe extern "C" fn j_CallStaticBooleanMethodA(env: *mut JniEnv, obj: usize, mid: usize, args: *const u64) -> u8 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Static, obj, 0, mid, |types| unsafe { args_from_jvalues(types, args) });
     (raw as u8 != 0) as u8
 }
 unsafe extern "C" fn j_CallStaticBooleanMethodV(env: *mut JniEnv, obj: usize, mid: usize, ap: *mut u8) -> u8 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Static, obj, 0, mid, |types| unsafe { args_from_va(types, ap) });
     (raw as u8 != 0) as u8
 }
 crate::a2_regs_fn!(fn j_CallStaticBooleanMethod -> u8, |r| {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = call_method(Kind::Static, r.ints[1] as usize, 0, r.ints[2] as usize, |types| args_from_regs(types, r, 3));
     (raw as u8 != 0) as u8
 });
 unsafe extern "C" fn j_CallByteMethodA(env: *mut JniEnv, obj: usize, mid: usize, args: *const u64) -> i8 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Virtual, obj, 0, mid, |types| unsafe { args_from_jvalues(types, args) });
     raw as i8
 }
 unsafe extern "C" fn j_CallByteMethodV(env: *mut JniEnv, obj: usize, mid: usize, ap: *mut u8) -> i8 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Virtual, obj, 0, mid, |types| unsafe { args_from_va(types, ap) });
     raw as i8
 }
 crate::a2_regs_fn!(fn j_CallByteMethod -> i8, |r| {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = call_method(Kind::Virtual, r.ints[1] as usize, 0, r.ints[2] as usize, |types| args_from_regs(types, r, 3));
     raw as i8
 });
 unsafe extern "C" fn j_CallNonvirtualByteMethodA(env: *mut JniEnv, obj: usize, clazz: usize, mid: usize, args: *const u64) -> i8 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Nonvirtual, obj, clazz, mid, |types| unsafe { args_from_jvalues(types, args) });
     raw as i8
 }
 unsafe extern "C" fn j_CallNonvirtualByteMethodV(env: *mut JniEnv, obj: usize, clazz: usize, mid: usize, ap: *mut u8) -> i8 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Nonvirtual, obj, clazz, mid, |types| unsafe { args_from_va(types, ap) });
     raw as i8
 }
 crate::a2_regs_fn!(fn j_CallNonvirtualByteMethod -> i8, |r| {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = call_method(Kind::Nonvirtual, r.ints[1] as usize, r.ints[2] as usize, r.ints[3] as usize, |types| args_from_regs(types, r, 4));
     raw as i8
 });
 unsafe extern "C" fn j_CallStaticByteMethodA(env: *mut JniEnv, obj: usize, mid: usize, args: *const u64) -> i8 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Static, obj, 0, mid, |types| unsafe { args_from_jvalues(types, args) });
     raw as i8
 }
 unsafe extern "C" fn j_CallStaticByteMethodV(env: *mut JniEnv, obj: usize, mid: usize, ap: *mut u8) -> i8 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Static, obj, 0, mid, |types| unsafe { args_from_va(types, ap) });
     raw as i8
 }
 crate::a2_regs_fn!(fn j_CallStaticByteMethod -> i8, |r| {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = call_method(Kind::Static, r.ints[1] as usize, 0, r.ints[2] as usize, |types| args_from_regs(types, r, 3));
     raw as i8
 });
 unsafe extern "C" fn j_CallCharMethodA(env: *mut JniEnv, obj: usize, mid: usize, args: *const u64) -> u16 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Virtual, obj, 0, mid, |types| unsafe { args_from_jvalues(types, args) });
     raw as u16
 }
 unsafe extern "C" fn j_CallCharMethodV(env: *mut JniEnv, obj: usize, mid: usize, ap: *mut u8) -> u16 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Virtual, obj, 0, mid, |types| unsafe { args_from_va(types, ap) });
     raw as u16
 }
 crate::a2_regs_fn!(fn j_CallCharMethod -> u16, |r| {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = call_method(Kind::Virtual, r.ints[1] as usize, 0, r.ints[2] as usize, |types| args_from_regs(types, r, 3));
     raw as u16
 });
 unsafe extern "C" fn j_CallNonvirtualCharMethodA(env: *mut JniEnv, obj: usize, clazz: usize, mid: usize, args: *const u64) -> u16 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Nonvirtual, obj, clazz, mid, |types| unsafe { args_from_jvalues(types, args) });
     raw as u16
 }
 unsafe extern "C" fn j_CallNonvirtualCharMethodV(env: *mut JniEnv, obj: usize, clazz: usize, mid: usize, ap: *mut u8) -> u16 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Nonvirtual, obj, clazz, mid, |types| unsafe { args_from_va(types, ap) });
     raw as u16
 }
 crate::a2_regs_fn!(fn j_CallNonvirtualCharMethod -> u16, |r| {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = call_method(Kind::Nonvirtual, r.ints[1] as usize, r.ints[2] as usize, r.ints[3] as usize, |types| args_from_regs(types, r, 4));
     raw as u16
 });
 unsafe extern "C" fn j_CallStaticCharMethodA(env: *mut JniEnv, obj: usize, mid: usize, args: *const u64) -> u16 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Static, obj, 0, mid, |types| unsafe { args_from_jvalues(types, args) });
     raw as u16
 }
 unsafe extern "C" fn j_CallStaticCharMethodV(env: *mut JniEnv, obj: usize, mid: usize, ap: *mut u8) -> u16 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Static, obj, 0, mid, |types| unsafe { args_from_va(types, ap) });
     raw as u16
 }
 crate::a2_regs_fn!(fn j_CallStaticCharMethod -> u16, |r| {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = call_method(Kind::Static, r.ints[1] as usize, 0, r.ints[2] as usize, |types| args_from_regs(types, r, 3));
     raw as u16
 });
 unsafe extern "C" fn j_CallShortMethodA(env: *mut JniEnv, obj: usize, mid: usize, args: *const u64) -> i16 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Virtual, obj, 0, mid, |types| unsafe { args_from_jvalues(types, args) });
     raw as i16
 }
 unsafe extern "C" fn j_CallShortMethodV(env: *mut JniEnv, obj: usize, mid: usize, ap: *mut u8) -> i16 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Virtual, obj, 0, mid, |types| unsafe { args_from_va(types, ap) });
     raw as i16
 }
 crate::a2_regs_fn!(fn j_CallShortMethod -> i16, |r| {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = call_method(Kind::Virtual, r.ints[1] as usize, 0, r.ints[2] as usize, |types| args_from_regs(types, r, 3));
     raw as i16
 });
 unsafe extern "C" fn j_CallNonvirtualShortMethodA(env: *mut JniEnv, obj: usize, clazz: usize, mid: usize, args: *const u64) -> i16 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Nonvirtual, obj, clazz, mid, |types| unsafe { args_from_jvalues(types, args) });
     raw as i16
 }
 unsafe extern "C" fn j_CallNonvirtualShortMethodV(env: *mut JniEnv, obj: usize, clazz: usize, mid: usize, ap: *mut u8) -> i16 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Nonvirtual, obj, clazz, mid, |types| unsafe { args_from_va(types, ap) });
     raw as i16
 }
 crate::a2_regs_fn!(fn j_CallNonvirtualShortMethod -> i16, |r| {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = call_method(Kind::Nonvirtual, r.ints[1] as usize, r.ints[2] as usize, r.ints[3] as usize, |types| args_from_regs(types, r, 4));
     raw as i16
 });
 unsafe extern "C" fn j_CallStaticShortMethodA(env: *mut JniEnv, obj: usize, mid: usize, args: *const u64) -> i16 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Static, obj, 0, mid, |types| unsafe { args_from_jvalues(types, args) });
     raw as i16
 }
 unsafe extern "C" fn j_CallStaticShortMethodV(env: *mut JniEnv, obj: usize, mid: usize, ap: *mut u8) -> i16 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Static, obj, 0, mid, |types| unsafe { args_from_va(types, ap) });
     raw as i16
 }
 crate::a2_regs_fn!(fn j_CallStaticShortMethod -> i16, |r| {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = call_method(Kind::Static, r.ints[1] as usize, 0, r.ints[2] as usize, |types| args_from_regs(types, r, 3));
     raw as i16
 });
 unsafe extern "C" fn j_CallIntMethodA(env: *mut JniEnv, obj: usize, mid: usize, args: *const u64) -> i32 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Virtual, obj, 0, mid, |types| unsafe { args_from_jvalues(types, args) });
     raw as i32
 }
 unsafe extern "C" fn j_CallIntMethodV(env: *mut JniEnv, obj: usize, mid: usize, ap: *mut u8) -> i32 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Virtual, obj, 0, mid, |types| unsafe { args_from_va(types, ap) });
     raw as i32
 }
 crate::a2_regs_fn!(fn j_CallIntMethod -> i32, |r| {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = call_method(Kind::Virtual, r.ints[1] as usize, 0, r.ints[2] as usize, |types| args_from_regs(types, r, 3));
     raw as i32
 });
 unsafe extern "C" fn j_CallNonvirtualIntMethodA(env: *mut JniEnv, obj: usize, clazz: usize, mid: usize, args: *const u64) -> i32 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Nonvirtual, obj, clazz, mid, |types| unsafe { args_from_jvalues(types, args) });
     raw as i32
 }
 unsafe extern "C" fn j_CallNonvirtualIntMethodV(env: *mut JniEnv, obj: usize, clazz: usize, mid: usize, ap: *mut u8) -> i32 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Nonvirtual, obj, clazz, mid, |types| unsafe { args_from_va(types, ap) });
     raw as i32
 }
 crate::a2_regs_fn!(fn j_CallNonvirtualIntMethod -> i32, |r| {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = call_method(Kind::Nonvirtual, r.ints[1] as usize, r.ints[2] as usize, r.ints[3] as usize, |types| args_from_regs(types, r, 4));
     raw as i32
 });
 unsafe extern "C" fn j_CallStaticIntMethodA(env: *mut JniEnv, obj: usize, mid: usize, args: *const u64) -> i32 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Static, obj, 0, mid, |types| unsafe { args_from_jvalues(types, args) });
     raw as i32
 }
 unsafe extern "C" fn j_CallStaticIntMethodV(env: *mut JniEnv, obj: usize, mid: usize, ap: *mut u8) -> i32 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Static, obj, 0, mid, |types| unsafe { args_from_va(types, ap) });
     raw as i32
 }
 crate::a2_regs_fn!(fn j_CallStaticIntMethod -> i32, |r| {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = call_method(Kind::Static, r.ints[1] as usize, 0, r.ints[2] as usize, |types| args_from_regs(types, r, 3));
     raw as i32
 });
 unsafe extern "C" fn j_CallLongMethodA(env: *mut JniEnv, obj: usize, mid: usize, args: *const u64) -> i64 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Virtual, obj, 0, mid, |types| unsafe { args_from_jvalues(types, args) });
     raw as i64
 }
 unsafe extern "C" fn j_CallLongMethodV(env: *mut JniEnv, obj: usize, mid: usize, ap: *mut u8) -> i64 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Virtual, obj, 0, mid, |types| unsafe { args_from_va(types, ap) });
     raw as i64
 }
 crate::a2_regs_fn!(fn j_CallLongMethod -> i64, |r| {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = call_method(Kind::Virtual, r.ints[1] as usize, 0, r.ints[2] as usize, |types| args_from_regs(types, r, 3));
     raw as i64
 });
 unsafe extern "C" fn j_CallNonvirtualLongMethodA(env: *mut JniEnv, obj: usize, clazz: usize, mid: usize, args: *const u64) -> i64 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Nonvirtual, obj, clazz, mid, |types| unsafe { args_from_jvalues(types, args) });
     raw as i64
 }
 unsafe extern "C" fn j_CallNonvirtualLongMethodV(env: *mut JniEnv, obj: usize, clazz: usize, mid: usize, ap: *mut u8) -> i64 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Nonvirtual, obj, clazz, mid, |types| unsafe { args_from_va(types, ap) });
     raw as i64
 }
 crate::a2_regs_fn!(fn j_CallNonvirtualLongMethod -> i64, |r| {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = call_method(Kind::Nonvirtual, r.ints[1] as usize, r.ints[2] as usize, r.ints[3] as usize, |types| args_from_regs(types, r, 4));
     raw as i64
 });
 unsafe extern "C" fn j_CallStaticLongMethodA(env: *mut JniEnv, obj: usize, mid: usize, args: *const u64) -> i64 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Static, obj, 0, mid, |types| unsafe { args_from_jvalues(types, args) });
     raw as i64
 }
 unsafe extern "C" fn j_CallStaticLongMethodV(env: *mut JniEnv, obj: usize, mid: usize, ap: *mut u8) -> i64 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Static, obj, 0, mid, |types| unsafe { args_from_va(types, ap) });
     raw as i64
 }
 crate::a2_regs_fn!(fn j_CallStaticLongMethod -> i64, |r| {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = call_method(Kind::Static, r.ints[1] as usize, 0, r.ints[2] as usize, |types| args_from_regs(types, r, 3));
     raw as i64
 });
 unsafe extern "C" fn j_CallFloatMethodA(env: *mut JniEnv, obj: usize, mid: usize, args: *const u64) -> f32 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Virtual, obj, 0, mid, |types| unsafe { args_from_jvalues(types, args) });
     f32::from_bits(raw as u32)
 }
 unsafe extern "C" fn j_CallFloatMethodV(env: *mut JniEnv, obj: usize, mid: usize, ap: *mut u8) -> f32 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Virtual, obj, 0, mid, |types| unsafe { args_from_va(types, ap) });
     f32::from_bits(raw as u32)
 }
 crate::a2_regs_fn!(fn j_CallFloatMethod -> f32, |r| {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = call_method(Kind::Virtual, r.ints[1] as usize, 0, r.ints[2] as usize, |types| args_from_regs(types, r, 3));
     f32::from_bits(raw as u32)
 });
 unsafe extern "C" fn j_CallNonvirtualFloatMethodA(env: *mut JniEnv, obj: usize, clazz: usize, mid: usize, args: *const u64) -> f32 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Nonvirtual, obj, clazz, mid, |types| unsafe { args_from_jvalues(types, args) });
     f32::from_bits(raw as u32)
 }
 unsafe extern "C" fn j_CallNonvirtualFloatMethodV(env: *mut JniEnv, obj: usize, clazz: usize, mid: usize, ap: *mut u8) -> f32 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Nonvirtual, obj, clazz, mid, |types| unsafe { args_from_va(types, ap) });
     f32::from_bits(raw as u32)
 }
 crate::a2_regs_fn!(fn j_CallNonvirtualFloatMethod -> f32, |r| {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = call_method(Kind::Nonvirtual, r.ints[1] as usize, r.ints[2] as usize, r.ints[3] as usize, |types| args_from_regs(types, r, 4));
     f32::from_bits(raw as u32)
 });
 unsafe extern "C" fn j_CallStaticFloatMethodA(env: *mut JniEnv, obj: usize, mid: usize, args: *const u64) -> f32 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Static, obj, 0, mid, |types| unsafe { args_from_jvalues(types, args) });
     f32::from_bits(raw as u32)
 }
 unsafe extern "C" fn j_CallStaticFloatMethodV(env: *mut JniEnv, obj: usize, mid: usize, ap: *mut u8) -> f32 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Static, obj, 0, mid, |types| unsafe { args_from_va(types, ap) });
     f32::from_bits(raw as u32)
 }
 crate::a2_regs_fn!(fn j_CallStaticFloatMethod -> f32, |r| {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = call_method(Kind::Static, r.ints[1] as usize, 0, r.ints[2] as usize, |types| args_from_regs(types, r, 3));
     f32::from_bits(raw as u32)
 });
 unsafe extern "C" fn j_CallDoubleMethodA(env: *mut JniEnv, obj: usize, mid: usize, args: *const u64) -> f64 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Virtual, obj, 0, mid, |types| unsafe { args_from_jvalues(types, args) });
     f64::from_bits(raw)
 }
 unsafe extern "C" fn j_CallDoubleMethodV(env: *mut JniEnv, obj: usize, mid: usize, ap: *mut u8) -> f64 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Virtual, obj, 0, mid, |types| unsafe { args_from_va(types, ap) });
     f64::from_bits(raw)
 }
 crate::a2_regs_fn!(fn j_CallDoubleMethod -> f64, |r| {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = call_method(Kind::Virtual, r.ints[1] as usize, 0, r.ints[2] as usize, |types| args_from_regs(types, r, 3));
     f64::from_bits(raw)
 });
 unsafe extern "C" fn j_CallNonvirtualDoubleMethodA(env: *mut JniEnv, obj: usize, clazz: usize, mid: usize, args: *const u64) -> f64 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Nonvirtual, obj, clazz, mid, |types| unsafe { args_from_jvalues(types, args) });
     f64::from_bits(raw)
 }
 unsafe extern "C" fn j_CallNonvirtualDoubleMethodV(env: *mut JniEnv, obj: usize, clazz: usize, mid: usize, ap: *mut u8) -> f64 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Nonvirtual, obj, clazz, mid, |types| unsafe { args_from_va(types, ap) });
     f64::from_bits(raw)
 }
 crate::a2_regs_fn!(fn j_CallNonvirtualDoubleMethod -> f64, |r| {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = call_method(Kind::Nonvirtual, r.ints[1] as usize, r.ints[2] as usize, r.ints[3] as usize, |types| args_from_regs(types, r, 4));
     f64::from_bits(raw)
 });
 unsafe extern "C" fn j_CallStaticDoubleMethodA(env: *mut JniEnv, obj: usize, mid: usize, args: *const u64) -> f64 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Static, obj, 0, mid, |types| unsafe { args_from_jvalues(types, args) });
     f64::from_bits(raw)
 }
 unsafe extern "C" fn j_CallStaticDoubleMethodV(env: *mut JniEnv, obj: usize, mid: usize, ap: *mut u8) -> f64 {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Static, obj, 0, mid, |types| unsafe { args_from_va(types, ap) });
     f64::from_bits(raw)
 }
 crate::a2_regs_fn!(fn j_CallStaticDoubleMethod -> f64, |r| {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = call_method(Kind::Static, r.ints[1] as usize, 0, r.ints[2] as usize, |types| args_from_regs(types, r, 3));
     f64::from_bits(raw)
 });
 unsafe extern "C" fn j_CallVoidMethodA(env: *mut JniEnv, obj: usize, mid: usize, args: *const u64) {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Virtual, obj, 0, mid, |types| unsafe { args_from_jvalues(types, args) });
     let _ = raw;
 }
 unsafe extern "C" fn j_CallVoidMethodV(env: *mut JniEnv, obj: usize, mid: usize, ap: *mut u8) {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Virtual, obj, 0, mid, |types| unsafe { args_from_va(types, ap) });
     let _ = raw;
 }
 crate::a2_regs_fn!(fn j_CallVoidMethod -> (), |r| {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = call_method(Kind::Virtual, r.ints[1] as usize, 0, r.ints[2] as usize, |types| args_from_regs(types, r, 3));
     let _ = raw;
 });
 unsafe extern "C" fn j_CallNonvirtualVoidMethodA(env: *mut JniEnv, obj: usize, clazz: usize, mid: usize, args: *const u64) {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Nonvirtual, obj, clazz, mid, |types| unsafe { args_from_jvalues(types, args) });
     let _ = raw;
 }
 unsafe extern "C" fn j_CallNonvirtualVoidMethodV(env: *mut JniEnv, obj: usize, clazz: usize, mid: usize, ap: *mut u8) {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Nonvirtual, obj, clazz, mid, |types| unsafe { args_from_va(types, ap) });
     let _ = raw;
 }
 crate::a2_regs_fn!(fn j_CallNonvirtualVoidMethod -> (), |r| {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = call_method(Kind::Nonvirtual, r.ints[1] as usize, r.ints[2] as usize, r.ints[3] as usize, |types| args_from_regs(types, r, 4));
     let _ = raw;
 });
 unsafe extern "C" fn j_CallStaticVoidMethodA(env: *mut JniEnv, obj: usize, mid: usize, args: *const u64) {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Static, obj, 0, mid, |types| unsafe { args_from_jvalues(types, args) });
     let _ = raw;
 }
 unsafe extern "C" fn j_CallStaticVoidMethodV(env: *mut JniEnv, obj: usize, mid: usize, ap: *mut u8) {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     let raw = call_method(Kind::Static, obj, 0, mid, |types| unsafe { args_from_va(types, ap) });
     let _ = raw;
 }
 crate::a2_regs_fn!(fn j_CallStaticVoidMethod -> (), |r| {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = call_method(Kind::Static, r.ints[1] as usize, 0, r.ints[2] as usize, |types| args_from_regs(types, r, 3));
     let _ = raw;
 });
 unsafe extern "C" fn j_NewObjectA(env: *mut JniEnv, clazz: usize, mid: usize, args: *const u64) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     new_object(clazz, mid, |types| unsafe { args_from_jvalues(types, args) })
 }
 unsafe extern "C" fn j_NewObjectV(env: *mut JniEnv, clazz: usize, mid: usize, ap: *mut u8) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     let _ = env;
     new_object(clazz, mid, |types| unsafe { args_from_va(types, ap) })
 }
 crate::a2_regs_fn!(fn j_NewObject -> usize, |r| {
+    let _gil = crate::native::gil::Guard::enter();
     new_object(r.ints[1] as usize, r.ints[2] as usize, |types| args_from_regs(types, r, 3))
 });
 unsafe extern "C" fn j_GetObjectField(_env: *mut JniEnv, obj: usize, fid: usize) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = get_field(obj, fid, false);
     raw as usize
 }
 unsafe extern "C" fn j_SetObjectField(_env: *mut JniEnv, obj: usize, fid: usize, v: usize) {
+    let _gil = crate::native::gil::Guard::enter();
     set_field(obj, fid, false, v as u64);
 }
 unsafe extern "C" fn j_GetStaticObjectField(_env: *mut JniEnv, clazz: usize, fid: usize) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = get_field(clazz, fid, true);
     raw as usize
 }
 unsafe extern "C" fn j_SetStaticObjectField(_env: *mut JniEnv, clazz: usize, fid: usize, v: usize) {
+    let _gil = crate::native::gil::Guard::enter();
     set_field(clazz, fid, true, v as u64);
 }
 unsafe extern "C" fn j_GetBooleanField(_env: *mut JniEnv, obj: usize, fid: usize) -> u8 {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = get_field(obj, fid, false);
     (raw as u8 != 0) as u8
 }
 unsafe extern "C" fn j_SetBooleanField(_env: *mut JniEnv, obj: usize, fid: usize, v: u8) {
+    let _gil = crate::native::gil::Guard::enter();
     set_field(obj, fid, false, v as u64);
 }
 unsafe extern "C" fn j_GetStaticBooleanField(_env: *mut JniEnv, clazz: usize, fid: usize) -> u8 {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = get_field(clazz, fid, true);
     (raw as u8 != 0) as u8
 }
 unsafe extern "C" fn j_SetStaticBooleanField(_env: *mut JniEnv, clazz: usize, fid: usize, v: u8) {
+    let _gil = crate::native::gil::Guard::enter();
     set_field(clazz, fid, true, v as u64);
 }
 unsafe extern "C" fn j_GetByteField(_env: *mut JniEnv, obj: usize, fid: usize) -> i8 {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = get_field(obj, fid, false);
     raw as i8
 }
 unsafe extern "C" fn j_SetByteField(_env: *mut JniEnv, obj: usize, fid: usize, v: i8) {
+    let _gil = crate::native::gil::Guard::enter();
     set_field(obj, fid, false, v as i32 as u32 as u64);
 }
 unsafe extern "C" fn j_GetStaticByteField(_env: *mut JniEnv, clazz: usize, fid: usize) -> i8 {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = get_field(clazz, fid, true);
     raw as i8
 }
 unsafe extern "C" fn j_SetStaticByteField(_env: *mut JniEnv, clazz: usize, fid: usize, v: i8) {
+    let _gil = crate::native::gil::Guard::enter();
     set_field(clazz, fid, true, v as i32 as u32 as u64);
 }
 unsafe extern "C" fn j_GetCharField(_env: *mut JniEnv, obj: usize, fid: usize) -> u16 {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = get_field(obj, fid, false);
     raw as u16
 }
 unsafe extern "C" fn j_SetCharField(_env: *mut JniEnv, obj: usize, fid: usize, v: u16) {
+    let _gil = crate::native::gil::Guard::enter();
     set_field(obj, fid, false, v as u64);
 }
 unsafe extern "C" fn j_GetStaticCharField(_env: *mut JniEnv, clazz: usize, fid: usize) -> u16 {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = get_field(clazz, fid, true);
     raw as u16
 }
 unsafe extern "C" fn j_SetStaticCharField(_env: *mut JniEnv, clazz: usize, fid: usize, v: u16) {
+    let _gil = crate::native::gil::Guard::enter();
     set_field(clazz, fid, true, v as u64);
 }
 unsafe extern "C" fn j_GetShortField(_env: *mut JniEnv, obj: usize, fid: usize) -> i16 {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = get_field(obj, fid, false);
     raw as i16
 }
 unsafe extern "C" fn j_SetShortField(_env: *mut JniEnv, obj: usize, fid: usize, v: i16) {
+    let _gil = crate::native::gil::Guard::enter();
     set_field(obj, fid, false, v as i32 as u32 as u64);
 }
 unsafe extern "C" fn j_GetStaticShortField(_env: *mut JniEnv, clazz: usize, fid: usize) -> i16 {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = get_field(clazz, fid, true);
     raw as i16
 }
 unsafe extern "C" fn j_SetStaticShortField(_env: *mut JniEnv, clazz: usize, fid: usize, v: i16) {
+    let _gil = crate::native::gil::Guard::enter();
     set_field(clazz, fid, true, v as i32 as u32 as u64);
 }
 unsafe extern "C" fn j_GetIntField(_env: *mut JniEnv, obj: usize, fid: usize) -> i32 {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = get_field(obj, fid, false);
     raw as i32
 }
 unsafe extern "C" fn j_SetIntField(_env: *mut JniEnv, obj: usize, fid: usize, v: i32) {
+    let _gil = crate::native::gil::Guard::enter();
     set_field(obj, fid, false, v as i32 as u32 as u64);
 }
 unsafe extern "C" fn j_GetStaticIntField(_env: *mut JniEnv, clazz: usize, fid: usize) -> i32 {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = get_field(clazz, fid, true);
     raw as i32
 }
 unsafe extern "C" fn j_SetStaticIntField(_env: *mut JniEnv, clazz: usize, fid: usize, v: i32) {
+    let _gil = crate::native::gil::Guard::enter();
     set_field(clazz, fid, true, v as i32 as u32 as u64);
 }
 unsafe extern "C" fn j_GetLongField(_env: *mut JniEnv, obj: usize, fid: usize) -> i64 {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = get_field(obj, fid, false);
     raw as i64
 }
 unsafe extern "C" fn j_SetLongField(_env: *mut JniEnv, obj: usize, fid: usize, v: i64) {
+    let _gil = crate::native::gil::Guard::enter();
     set_field(obj, fid, false, v as u64);
 }
 unsafe extern "C" fn j_GetStaticLongField(_env: *mut JniEnv, clazz: usize, fid: usize) -> i64 {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = get_field(clazz, fid, true);
     raw as i64
 }
 unsafe extern "C" fn j_SetStaticLongField(_env: *mut JniEnv, clazz: usize, fid: usize, v: i64) {
+    let _gil = crate::native::gil::Guard::enter();
     set_field(clazz, fid, true, v as u64);
 }
 unsafe extern "C" fn j_GetFloatField(_env: *mut JniEnv, obj: usize, fid: usize) -> f32 {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = get_field(obj, fid, false);
     f32::from_bits(raw as u32)
 }
 unsafe extern "C" fn j_SetFloatField(_env: *mut JniEnv, obj: usize, fid: usize, v: f32) {
+    let _gil = crate::native::gil::Guard::enter();
     set_field(obj, fid, false, v.to_bits() as u64);
 }
 unsafe extern "C" fn j_GetStaticFloatField(_env: *mut JniEnv, clazz: usize, fid: usize) -> f32 {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = get_field(clazz, fid, true);
     f32::from_bits(raw as u32)
 }
 unsafe extern "C" fn j_SetStaticFloatField(_env: *mut JniEnv, clazz: usize, fid: usize, v: f32) {
+    let _gil = crate::native::gil::Guard::enter();
     set_field(clazz, fid, true, v.to_bits() as u64);
 }
 unsafe extern "C" fn j_GetDoubleField(_env: *mut JniEnv, obj: usize, fid: usize) -> f64 {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = get_field(obj, fid, false);
     f64::from_bits(raw)
 }
 unsafe extern "C" fn j_SetDoubleField(_env: *mut JniEnv, obj: usize, fid: usize, v: f64) {
+    let _gil = crate::native::gil::Guard::enter();
     set_field(obj, fid, false, v.to_bits());
 }
 unsafe extern "C" fn j_GetStaticDoubleField(_env: *mut JniEnv, clazz: usize, fid: usize) -> f64 {
+    let _gil = crate::native::gil::Guard::enter();
     let raw = get_field(clazz, fid, true);
     f64::from_bits(raw)
 }
 unsafe extern "C" fn j_SetStaticDoubleField(_env: *mut JniEnv, clazz: usize, fid: usize, v: f64) {
+    let _gil = crate::native::gil::Guard::enter();
     set_field(clazz, fid, true, v.to_bits());
 }
 unsafe extern "C" fn j_NewBooleanArray(_env: *mut JniEnv, len: i32) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     new_prim_array("[Z", len)
 }
 unsafe extern "C" fn j_GetBooleanArrayElements(_env: *mut JniEnv, arr: usize, is_copy: *mut u8) -> *mut u8 {
+    let _gil = crate::native::gil::Guard::enter();
     unsafe { array_elements(arr, 'Z', is_copy) as *mut u8 }
 }
 unsafe extern "C" fn j_ReleaseBooleanArrayElements(_env: *mut JniEnv, arr: usize, elems: *mut u8, mode: i32) {
+    let _gil = crate::native::gil::Guard::enter();
     unsafe { release_elements(arr, elems as *mut u8, mode) }
 }
 unsafe extern "C" fn j_GetBooleanArrayRegion(_env: *mut JniEnv, arr: usize, start: i32, len: i32, buf: *mut u8) {
+    let _gil = crate::native::gil::Guard::enter();
     unsafe { array_region(arr, 'Z', start, len, buf as *mut u8, false) }
 }
 unsafe extern "C" fn j_SetBooleanArrayRegion(_env: *mut JniEnv, arr: usize, start: i32, len: i32, buf: *const u8) {
+    let _gil = crate::native::gil::Guard::enter();
     unsafe { array_region(arr, 'Z', start, len, buf as *mut u8, true) }
 }
 unsafe extern "C" fn j_NewByteArray(_env: *mut JniEnv, len: i32) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     new_prim_array("[B", len)
 }
 unsafe extern "C" fn j_GetByteArrayElements(_env: *mut JniEnv, arr: usize, is_copy: *mut u8) -> *mut i8 {
+    let _gil = crate::native::gil::Guard::enter();
     unsafe { array_elements(arr, 'B', is_copy) as *mut i8 }
 }
 unsafe extern "C" fn j_ReleaseByteArrayElements(_env: *mut JniEnv, arr: usize, elems: *mut i8, mode: i32) {
+    let _gil = crate::native::gil::Guard::enter();
     unsafe { release_elements(arr, elems as *mut u8, mode) }
 }
 unsafe extern "C" fn j_GetByteArrayRegion(_env: *mut JniEnv, arr: usize, start: i32, len: i32, buf: *mut i8) {
+    let _gil = crate::native::gil::Guard::enter();
     unsafe { array_region(arr, 'B', start, len, buf as *mut u8, false) }
 }
 unsafe extern "C" fn j_SetByteArrayRegion(_env: *mut JniEnv, arr: usize, start: i32, len: i32, buf: *const i8) {
+    let _gil = crate::native::gil::Guard::enter();
     unsafe { array_region(arr, 'B', start, len, buf as *mut u8, true) }
 }
 unsafe extern "C" fn j_NewCharArray(_env: *mut JniEnv, len: i32) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     new_prim_array("[C", len)
 }
 unsafe extern "C" fn j_GetCharArrayElements(_env: *mut JniEnv, arr: usize, is_copy: *mut u8) -> *mut u16 {
+    let _gil = crate::native::gil::Guard::enter();
     unsafe { array_elements(arr, 'C', is_copy) as *mut u16 }
 }
 unsafe extern "C" fn j_ReleaseCharArrayElements(_env: *mut JniEnv, arr: usize, elems: *mut u16, mode: i32) {
+    let _gil = crate::native::gil::Guard::enter();
     unsafe { release_elements(arr, elems as *mut u8, mode) }
 }
 unsafe extern "C" fn j_GetCharArrayRegion(_env: *mut JniEnv, arr: usize, start: i32, len: i32, buf: *mut u16) {
+    let _gil = crate::native::gil::Guard::enter();
     unsafe { array_region(arr, 'C', start, len, buf as *mut u8, false) }
 }
 unsafe extern "C" fn j_SetCharArrayRegion(_env: *mut JniEnv, arr: usize, start: i32, len: i32, buf: *const u16) {
+    let _gil = crate::native::gil::Guard::enter();
     unsafe { array_region(arr, 'C', start, len, buf as *mut u8, true) }
 }
 unsafe extern "C" fn j_NewShortArray(_env: *mut JniEnv, len: i32) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     new_prim_array("[S", len)
 }
 unsafe extern "C" fn j_GetShortArrayElements(_env: *mut JniEnv, arr: usize, is_copy: *mut u8) -> *mut i16 {
+    let _gil = crate::native::gil::Guard::enter();
     unsafe { array_elements(arr, 'S', is_copy) as *mut i16 }
 }
 unsafe extern "C" fn j_ReleaseShortArrayElements(_env: *mut JniEnv, arr: usize, elems: *mut i16, mode: i32) {
+    let _gil = crate::native::gil::Guard::enter();
     unsafe { release_elements(arr, elems as *mut u8, mode) }
 }
 unsafe extern "C" fn j_GetShortArrayRegion(_env: *mut JniEnv, arr: usize, start: i32, len: i32, buf: *mut i16) {
+    let _gil = crate::native::gil::Guard::enter();
     unsafe { array_region(arr, 'S', start, len, buf as *mut u8, false) }
 }
 unsafe extern "C" fn j_SetShortArrayRegion(_env: *mut JniEnv, arr: usize, start: i32, len: i32, buf: *const i16) {
+    let _gil = crate::native::gil::Guard::enter();
     unsafe { array_region(arr, 'S', start, len, buf as *mut u8, true) }
 }
 unsafe extern "C" fn j_NewIntArray(_env: *mut JniEnv, len: i32) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     new_prim_array("[I", len)
 }
 unsafe extern "C" fn j_GetIntArrayElements(_env: *mut JniEnv, arr: usize, is_copy: *mut u8) -> *mut i32 {
+    let _gil = crate::native::gil::Guard::enter();
     unsafe { array_elements(arr, 'I', is_copy) as *mut i32 }
 }
 unsafe extern "C" fn j_ReleaseIntArrayElements(_env: *mut JniEnv, arr: usize, elems: *mut i32, mode: i32) {
+    let _gil = crate::native::gil::Guard::enter();
     unsafe { release_elements(arr, elems as *mut u8, mode) }
 }
 unsafe extern "C" fn j_GetIntArrayRegion(_env: *mut JniEnv, arr: usize, start: i32, len: i32, buf: *mut i32) {
+    let _gil = crate::native::gil::Guard::enter();
     unsafe { array_region(arr, 'I', start, len, buf as *mut u8, false) }
 }
 unsafe extern "C" fn j_SetIntArrayRegion(_env: *mut JniEnv, arr: usize, start: i32, len: i32, buf: *const i32) {
+    let _gil = crate::native::gil::Guard::enter();
     unsafe { array_region(arr, 'I', start, len, buf as *mut u8, true) }
 }
 unsafe extern "C" fn j_NewLongArray(_env: *mut JniEnv, len: i32) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     new_prim_array("[J", len)
 }
 unsafe extern "C" fn j_GetLongArrayElements(_env: *mut JniEnv, arr: usize, is_copy: *mut u8) -> *mut i64 {
+    let _gil = crate::native::gil::Guard::enter();
     unsafe { array_elements(arr, 'J', is_copy) as *mut i64 }
 }
 unsafe extern "C" fn j_ReleaseLongArrayElements(_env: *mut JniEnv, arr: usize, elems: *mut i64, mode: i32) {
+    let _gil = crate::native::gil::Guard::enter();
     unsafe { release_elements(arr, elems as *mut u8, mode) }
 }
 unsafe extern "C" fn j_GetLongArrayRegion(_env: *mut JniEnv, arr: usize, start: i32, len: i32, buf: *mut i64) {
+    let _gil = crate::native::gil::Guard::enter();
     unsafe { array_region(arr, 'J', start, len, buf as *mut u8, false) }
 }
 unsafe extern "C" fn j_SetLongArrayRegion(_env: *mut JniEnv, arr: usize, start: i32, len: i32, buf: *const i64) {
+    let _gil = crate::native::gil::Guard::enter();
     unsafe { array_region(arr, 'J', start, len, buf as *mut u8, true) }
 }
 unsafe extern "C" fn j_NewFloatArray(_env: *mut JniEnv, len: i32) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     new_prim_array("[F", len)
 }
 unsafe extern "C" fn j_GetFloatArrayElements(_env: *mut JniEnv, arr: usize, is_copy: *mut u8) -> *mut f32 {
+    let _gil = crate::native::gil::Guard::enter();
     unsafe { array_elements(arr, 'F', is_copy) as *mut f32 }
 }
 unsafe extern "C" fn j_ReleaseFloatArrayElements(_env: *mut JniEnv, arr: usize, elems: *mut f32, mode: i32) {
+    let _gil = crate::native::gil::Guard::enter();
     unsafe { release_elements(arr, elems as *mut u8, mode) }
 }
 unsafe extern "C" fn j_GetFloatArrayRegion(_env: *mut JniEnv, arr: usize, start: i32, len: i32, buf: *mut f32) {
+    let _gil = crate::native::gil::Guard::enter();
     unsafe { array_region(arr, 'F', start, len, buf as *mut u8, false) }
 }
 unsafe extern "C" fn j_SetFloatArrayRegion(_env: *mut JniEnv, arr: usize, start: i32, len: i32, buf: *const f32) {
+    let _gil = crate::native::gil::Guard::enter();
     unsafe { array_region(arr, 'F', start, len, buf as *mut u8, true) }
 }
 unsafe extern "C" fn j_NewDoubleArray(_env: *mut JniEnv, len: i32) -> usize {
+    let _gil = crate::native::gil::Guard::enter();
     new_prim_array("[D", len)
 }
 unsafe extern "C" fn j_GetDoubleArrayElements(_env: *mut JniEnv, arr: usize, is_copy: *mut u8) -> *mut f64 {
+    let _gil = crate::native::gil::Guard::enter();
     unsafe { array_elements(arr, 'D', is_copy) as *mut f64 }
 }
 unsafe extern "C" fn j_ReleaseDoubleArrayElements(_env: *mut JniEnv, arr: usize, elems: *mut f64, mode: i32) {
+    let _gil = crate::native::gil::Guard::enter();
     unsafe { release_elements(arr, elems as *mut u8, mode) }
 }
 unsafe extern "C" fn j_GetDoubleArrayRegion(_env: *mut JniEnv, arr: usize, start: i32, len: i32, buf: *mut f64) {
+    let _gil = crate::native::gil::Guard::enter();
     unsafe { array_region(arr, 'D', start, len, buf as *mut u8, false) }
 }
 unsafe extern "C" fn j_SetDoubleArrayRegion(_env: *mut JniEnv, arr: usize, start: i32, len: i32, buf: *const f64) {
+    let _gil = crate::native::gil::Guard::enter();
     unsafe { array_region(arr, 'D', start, len, buf as *mut u8, true) }
 }
 

@@ -10,6 +10,8 @@
 //! ART runtime/jni (Apache-2.0).
 
 pub(crate) mod bionic;
+pub(crate) mod bionic_abi;
+pub mod gil;
 pub mod call;
 mod jnienv;
 pub(crate) mod linker;
@@ -28,7 +30,7 @@ pub(crate) mod registry {
     use crate::Vm;
     use std::collections::HashMap;
     use std::ffi::CString;
-    use std::sync::atomic::{AtomicPtr, AtomicU32};
+    use std::sync::atomic::AtomicPtr;
     use std::sync::Mutex;
 
     pub struct Loaded {
@@ -41,8 +43,26 @@ pub(crate) mod registry {
     pub static LIBS: Mutex<Vec<Box<Loaded>>> = Mutex::new(Vec::new());
     pub static BINDINGS: Mutex<Option<HashMap<(String, String, String), usize>>> = Mutex::new(None);
     pub static GLOBALS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
-    /// Exception raised through JNI, pending until native code returns.
-    pub static PENDING: AtomicU32 = AtomicU32::new(0);
+    /// Exception raised through JNI, pending until native code returns
+    /// (per thread, as in JNI).
+    pub struct Pending;
+    thread_local! {
+        static PENDING_EXC: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+    impl Pending {
+        pub fn load(&self, _o: std::sync::atomic::Ordering) -> u32 {
+            PENDING_EXC.with(|p| p.get())
+        }
+        pub fn store(&self, v: u32, _o: std::sync::atomic::Ordering) {
+            PENDING_EXC.with(|p| p.set(v))
+        }
+        pub fn swap(&self, v: u32, _o: std::sync::atomic::Ordering) -> u32 {
+            PENDING_EXC.with(|p| p.replace(v))
+        }
+    }
+    pub static PENDING: Pending = Pending;
+    /// Local references created by native threads other than the VM's.
+    pub static THREAD_LOCALS: Mutex<Vec<(std::thread::ThreadId, u32)>> = Mutex::new(Vec::new());
     /// The VM whose thread is running native code.
     pub static CURRENT: AtomicPtr<Vm> = AtomicPtr::new(std::ptr::null_mut());
 
@@ -89,6 +109,7 @@ pub(crate) mod registry {
 
     /// dlopen() from native code: load through the VM running it.
     pub fn dlopen_hook(name: &str) -> Result<Option<usize>, String> {
+        let _gil = super::gil::Guard::enter();
         let file = name.rsplit('/').next().unwrap_or(name).to_string();
         if let Some(i) = index_of(&file) {
             return Ok(Some(i));
@@ -114,6 +135,7 @@ pub(crate) mod registry {
 /// Handles kept alive by native code (global refs, pending exception).
 pub(crate) fn gc_roots() -> Vec<u32> {
     let mut v = registry::GLOBALS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    v.extend(registry::THREAD_LOCALS.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(_, h)| *h));
     let p = registry::PENDING.load(Ordering::Acquire);
     if p != 0 {
         v.push(p);
@@ -224,13 +246,31 @@ impl Vm {
     /// Run `f` with this VM as the JNI target; returns its result and
     /// the exception native code left pending, if any.
     fn with_native<R>(&mut self, f: impl FnOnce(&mut Vm) -> R) -> (R, Option<u32>) {
-        let prev = registry::CURRENT.swap(self as *mut Vm, Ordering::AcqRel);
+        // The VM stays reachable for native threads after this call.
+        registry::CURRENT.store(self as *mut Vm, Ordering::Release);
         let prev_pending = registry::PENDING.swap(0, Ordering::AcqRel);
         let roots = self.local_roots.len();
-        let r = f(self);
+        let r = if self.on_worker() {
+            // A Java worker thread: native code may block for long (event
+            // loops, waits on other native threads), so it runs without
+            // the baton, as a blocking call; other Java threads go on.
+            let me = self as *mut Vm;
+            gil::set_detached(true);
+            // SAFETY: while detached, `f` reaches the VM only through JNI,
+            // which takes the VM lock.
+            let r = self.blocking(|| f(unsafe { &mut *me }));
+            gil::set_detached(false);
+            let tid = std::thread::current().id();
+            registry::THREAD_LOCALS.lock().unwrap_or_else(|e| e.into_inner()).retain(|(t, _)| *t != tid);
+            r
+        } else {
+            let depth = gil::release_all();
+            let r = f(self);
+            gil::reacquire(depth);
+            r
+        };
         self.local_roots.truncate(roots);
         let pending = registry::PENDING.swap(prev_pending, Ordering::AcqRel);
-        registry::CURRENT.store(prev, Ordering::Release);
         (r, (pending != 0).then_some(pending))
     }
 
@@ -310,7 +350,18 @@ impl Vm {
 
     /// Publish system properties to native code.
     pub(crate) fn native_properties(&self) {
+        *bionic::PATHS.lock().unwrap_or_else(|e| e.into_inner()) = Some(bionic::PathMap {
+            data: self.data_root(),
+            storage: self.storage_root(),
+            apks: self.package_apks.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+        });
         let sdk = self.api_profile.sdk_int().to_string();
+        if let Some(pkg) = &self.package_name {
+            let mut g = bionic_abi::PROGNAME.lock().unwrap_or_else(|e| e.into_inner());
+            if g.is_none() {
+                *g = std::ffi::CString::new(pkg.clone()).ok();
+            }
+        }
         bionic::set_property("ro.build.version.sdk", &sdk);
         bionic::set_property("ro.build.version.release", self.api_profile.release());
         bionic::set_property("ro.product.cpu.abi", HOST_ABI);

@@ -322,7 +322,7 @@ impl Vm {
         std::fs::read(self.host_path_for(path)).ok()
     }
 
-    fn asset_bytes(&mut self, asset: &str) -> Option<Vec<u8>> {
+    pub(crate) fn asset_bytes(&mut self, asset: &str) -> Option<Vec<u8>> {
         let pkg = self.package_name.clone()?;
         let apk = format!("{}!/assets/{asset}", self.package_code_path(&pkg));
         self.android_file_bytes(&apk)
