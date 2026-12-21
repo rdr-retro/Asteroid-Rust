@@ -1084,12 +1084,28 @@ fn system_stub(name: &str) -> Option<usize> {
         std::ptr::copy_nonoverlapping(code.as_ptr(), at as *mut u8, code.len());
         libc::mprotect(page.base as *mut c_void, STUB_PAGE, libc::PROT_READ | libc::PROT_EXEC);
     }
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", not(target_env = "musl")))]
     unsafe {
         unsafe extern "C" {
             fn __clear_cache(b: *mut c_char, e: *mut c_char);
         }
         __clear_cache(at as *mut c_char, (at + code.len()) as *mut c_char);
+    }
+    #[cfg(all(target_arch = "aarch64", target_env = "musl"))]
+    unsafe {
+        // musl has no __clear_cache: clean D-cache to PoU, invalidate I-cache.
+        let mut a = at & !63;
+        while a < at + code.len() {
+            std::arch::asm!("dc cvau, {x}", x = in(reg) a, options(nostack));
+            a += 64;
+        }
+        std::arch::asm!("dsb ish", options(nostack));
+        let mut a = at & !63;
+        while a < at + code.len() {
+            std::arch::asm!("ic ivau, {x}", x = in(reg) a, options(nostack));
+            a += 64;
+        }
+        std::arch::asm!("dsb ish", "isb", options(nostack));
     }
     page.used += len;
     Some(at)

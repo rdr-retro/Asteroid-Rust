@@ -548,10 +548,15 @@ unsafe extern "C" fn b_getprogname() -> *const c_char {
 /// bionic `mallinfo` has size_t fields: glibc's `mallinfo2`.
 unsafe extern "C" fn b_mallinfo(out: *mut [usize; 10]) -> *mut [usize; 10] {
     // Returned by value through the hidden result pointer (sret).
-    unsafe extern "C" {
-        fn mallinfo2() -> [usize; 10];
+    #[cfg(target_env = "musl")]
+    unsafe { *out = [0; 10] };
+    #[cfg(not(target_env = "musl"))]
+    unsafe {
+        unsafe extern "C" {
+            fn mallinfo2() -> [usize; 10];
+        }
+        *out = mallinfo2();
     }
-    unsafe { *out = mallinfo2() };
     out
 }
 
