@@ -336,13 +336,21 @@ impl Vm {
             field("SUPPORTED_32_BIT_ABIS", "[Ljava/lang/String;"),
         ];
         self.classes.insert("Landroid/os/Build;".into(), build);
-        // ABIs: the port runs app natives as Rust HLE, keyed on the ARM
-        // libraries apps ship (Process.is64Bit is true).
-        for (name, abis) in [
+        // ABIs: the device's own, as on Android: app native code runs
+        // unmodified with the host CPU (Process.is64Bit is true).
+        #[cfg(target_arch = "x86_64")]
+        let device_abis: [(&str, &[&str]); 3] = [
+            ("SUPPORTED_ABIS", &["x86_64", "x86"][..]),
+            ("SUPPORTED_64_BIT_ABIS", &["x86_64"][..]),
+            ("SUPPORTED_32_BIT_ABIS", &["x86"][..]),
+        ];
+        #[cfg(not(target_arch = "x86_64"))]
+        let device_abis: [(&str, &[&str]); 3] = [
             ("SUPPORTED_ABIS", &["arm64-v8a", "armeabi-v7a", "armeabi"][..]),
             ("SUPPORTED_64_BIT_ABIS", &["arm64-v8a"][..]),
             ("SUPPORTED_32_BIT_ABIS", &["armeabi-v7a", "armeabi"][..]),
-        ] {
+        ];
+        for (name, abis) in device_abis {
             if let Ok(arr) = self.alloc_array("[Ljava/lang/String;", abis.len()) {
                 for (i, a) in abis.iter().enumerate() {
                     let h = self.alloc_string(a);
@@ -377,8 +385,8 @@ impl Vm {
             ),
             ("Landroid/os/Build;", "DISPLAY", "2.3.3"),
             ("Landroid/os/Build;", "HARDWARE", "qemu"),
-            ("Landroid/os/Build;", "CPU_ABI", "arm64-v8a"),
-            ("Landroid/os/Build;", "CPU_ABI2", "armeabi-v7a"),
+            ("Landroid/os/Build;", "CPU_ABI", if cfg!(target_arch = "x86_64") { "x86_64" } else { "arm64-v8a" }),
+            ("Landroid/os/Build;", "CPU_ABI2", if cfg!(target_arch = "x86_64") { "x86" } else { "armeabi-v7a" }),
         ] {
             let h = self.alloc_string(value);
             self.statics
