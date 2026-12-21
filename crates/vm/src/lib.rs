@@ -199,6 +199,9 @@ fn step_limit() -> u64 {
 mod bigint;
 mod bigdec;
 mod java_math;
+mod nio;
+mod zipfile;
+mod jni;
 mod x509;
 mod object;
 pub use object::*;
@@ -633,6 +636,12 @@ pub struct Vm {
     /// APK manifests). PackageManager answers from this registry;
     /// empty means only the running package is known.
     installed_packages: Vec<InstalledPackage>,
+    /// Host APK file of each package: ApplicationInfo.sourceDir
+    /// ("/data/app/<pkg>/base.apk") resolves here, and split APKs
+    /// (split_*.apk) beside it become splitSourceDirs.
+    package_apks: HashMap<String, std::path::PathBuf>,
+    /// java.util.zip.ZipFile archives, read once per host path.
+    zip_archives: HashMap<std::path::PathBuf, std::sync::Arc<zipfile::ZipArchive>>,
     /// Host APK resources (layout inflation, strings) for the GUI.
     resource_provider: Option<Box<dyn gui::ResourceProvider>>,
     /// Inflated content view tree (setContentView), if any.
@@ -924,6 +933,8 @@ impl Vm {
             pending_view_animators: Vec::new(),
             package_name: None,
             installed_packages: Vec::new(),
+            package_apks: HashMap::new(),
+            zip_archives: HashMap::new(),
             resource_provider: None,
             content_view: None,
             window_title: String::new(),
@@ -1050,6 +1061,9 @@ impl Vm {
         }
         vm.register_bootstraps();
         vm.register_android_framework();
+        vm.register_nio();
+        vm.register_zipfile();
+        vm.register_jni();
         vm.register_java_math();
         vm.register_eclair_compat();
         vm.register_installer();
@@ -1461,8 +1475,11 @@ impl Vm {
                     if *key != 0 { stack.push(*key); }
                     if *value != 0 { stack.push(*value); }
                 }
+                ObjectKind::RustThreadLocal(values) => {
+                    for (_, v) in values { if *v != 0 { stack.push(*v); } }
+                }
                 ObjectKind::RustIterator { items, parent, .. } => { for e in items { if *e!=0{stack.push(*e);} } if let Some(p)=parent { if *p!=0{stack.push(*p);} } }
-                ObjectKind::RustBufferedOutput { inner, .. } | ObjectKind::RustPrintWriter(inner) | ObjectKind::RustInputStreamReader(inner) | ObjectKind::RustOutputStreamWriter(inner) | ObjectKind::RustDataOutputStream(inner) | ObjectKind::RustDataInputStream(inner) | ObjectKind::RustAsListArray(inner) | ObjectKind::RustThreadLocal(inner) | ObjectKind::RustWrappedCollection { target: inner, .. } => { if *inner!=0{stack.push(*inner);} }
+                ObjectKind::RustBufferedOutput { inner, .. } | ObjectKind::RustPrintWriter(inner) | ObjectKind::RustInputStreamReader(inner) | ObjectKind::RustOutputStreamWriter(inner) | ObjectKind::RustDataOutputStream(inner) | ObjectKind::RustDataInputStream(inner) | ObjectKind::RustAsListArray(inner) | ObjectKind::RustWrappedCollection { target: inner, .. } => { if *inner!=0{stack.push(*inner);} }
                 ObjectKind::RustBufferedReader { inner, .. } | ObjectKind::RustBufferedWriter { inner, .. } => { if *inner!=0{stack.push(*inner);} }
                 ObjectKind::RustZipOutput { inner, .. } | ObjectKind::RustGzipOutput { inner, .. } | ObjectKind::RustPushbackInput { inner, .. } | ObjectKind::RustPushbackReader { inner, .. } if *inner != 0 => {
                     stack.push(*inner);
@@ -2019,6 +2036,32 @@ impl Vm {
         self.media_dir = Some(dir);
     }
     /// Persistent data directory (databases live under it).
+    /// Record the host APK of `package` (see `package_apks`).
+    pub fn set_package_apk(&mut self, package: &str, apk: std::path::PathBuf) {
+        let apk = apk.canonicalize().unwrap_or(apk);
+        self.package_apks.insert(package.to_string(), apk);
+    }
+
+    /// Split APKs installed with `package` (split_*.apk next to its
+    /// base APK), sorted by name.
+    pub(crate) fn package_splits(&self, package: &str) -> Vec<std::path::PathBuf> {
+        let Some(base) = self.package_apks.get(package) else { return Vec::new() };
+        let Some(dir) = base.parent() else { return Vec::new() };
+        let mut out: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
+            .map(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        let n = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                        n.starts_with("split_") && n.ends_with(".apk")
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.sort();
+        out
+    }
+
     pub fn set_data_dir(&mut self, dir: std::path::PathBuf) {
         self.data_dir = Some(dir);
     }
@@ -4093,9 +4136,30 @@ impl Vm {
                 "Ljava/util/Collection;",
                 "Ljava/lang/Iterable;",
             ],
-            "Ljava/util/LinkedList;" => {
-                &["Ljava/util/List;", "Ljava/util/Collection;", "Ljava/lang/Iterable;"]
-            }
+            "Ljava/util/LinkedList;" => &[
+                "Ljava/util/List;",
+                "Ljava/util/Deque;",
+                "Ljava/util/Queue;",
+                "Ljava/util/Collection;",
+                "Ljava/lang/Iterable;",
+                "Ljava/lang/Cloneable;",
+                "Ljava/io/Serializable;",
+            ],
+            "Ljava/util/ArrayDeque;"
+            | "Ljava/util/concurrent/ConcurrentLinkedDeque;"
+            | "Ljava/util/concurrent/LinkedBlockingDeque;" => &[
+                "Ljava/util/Deque;",
+                "Ljava/util/Queue;",
+                "Ljava/util/Collection;",
+                "Ljava/lang/Iterable;",
+                "Ljava/io/Serializable;",
+            ],
+            "Ljava/util/concurrent/ConcurrentLinkedQueue;" => &[
+                "Ljava/util/Queue;",
+                "Ljava/util/Collection;",
+                "Ljava/lang/Iterable;",
+                "Ljava/io/Serializable;",
+            ],
             "Ljava/util/Vector;" | "Ljava/util/Stack;" => &[
                 "Ljava/util/List;",
                 "Ljava/util/RandomAccess;",
@@ -5493,10 +5557,8 @@ impl Vm {
                 if handle == 0 {
                     return Err(VmError::NullPointer { pc });
                 }
-                let name = self.string_value(handle).ok_or(VmError::BadHandle { handle, pc })?;
-                let message = format!("JNI no disponible para la biblioteca {name}");
-                self.log_framework(message.clone());
-                Err(VmError::UnsatisfiedLink(message))
+                let name = self.string_value(handle).ok_or(VmError::BadHandle { handle, pc })?.to_string();
+                self.jni_load_library(&name)
             }
             MethodKind::Native(NativeFn::SystemSetOut) => {
                 let v = args.get(1).copied().unwrap_or(0);
@@ -5722,6 +5784,9 @@ impl Vm {
             MethodKind::Native(NativeFn::ThreadJoin) => self.native_thread_fn(args, "join", pc),
             MethodKind::Native(NativeFn::LogFn) => self.native_log_fn(args, &method.name, pc),
             MethodKind::Code { code, dex } => self.execute_code_in_dex(&code, args, dex),
+            MethodKind::Abstract if method.access_flags & 0x0100 != 0 => {
+                self.jni_call(declaring, &method.name, sig, args)
+            }
             MethodKind::Abstract => Err(VmError::NoSuchMethod(format!(
                 "abstract/no-code method ->{}{}",
                 method.name, sig
@@ -5933,6 +5998,9 @@ impl Vm {
                 self.execute_code_in_dex(&code, args, dex)
             }
             MethodKind::Native(_) => self.exec_method(class, &method, &method.signature, args, 0),
+            MethodKind::Abstract if method.access_flags & 0x0100 != 0 => {
+                self.jni_call(class, &method.name, &method.signature, args)
+            }
             MethodKind::Abstract => Err(VmError::NoSuchMethod(format!(
                 "method {class}->{name} is abstract"
             ))),

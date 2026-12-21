@@ -318,7 +318,9 @@ pub enum ObjectKind {
     RustWeakRef(u32),
     /// Per-instance value backing `java.lang.ThreadLocal` stubs
     /// (single-threaded model: one slot per ThreadLocal object).
-    RustThreadLocal(u32),
+    /// java.lang.ThreadLocal: (thread id, value) per thread that set or
+    /// initialised it; a missing entry means initialValue() is due.
+    RustThreadLocal(Vec<(u32, u32)>),
     /// Snapshot elements backing `HashMap$KeySet`/`HashMap$Values` views.
     RustCollectionView(Vec<u32>),
     /// Byte buffer + cursor backing the `android.os.Parcel` native

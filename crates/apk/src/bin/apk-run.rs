@@ -304,6 +304,7 @@ fn real_main() -> i32 {
     let resources = ApkResources::from_apk(&apk);
     let extra_dexes = apk.extra_dexes.clone();
     let mut vm = Vm::new(apk.dex);
+    vm.set_package_apk(&apk.manifest.package, std::path::PathBuf::from(&path));
     for extra in extra_dexes {
         println!("multidex: cargando dex extra ({} clases)", extra.classes.len());
         vm.load_dex(extra);
@@ -347,6 +348,7 @@ fn real_main() -> i32 {
         match Apk::open_path(std::path::Path::new(path)) {
             Ok(other) => {
                 println!("instalado: {} ({path})", other.manifest.package);
+                vm.set_package_apk(&other.manifest.package, std::path::PathBuf::from(path));
                 register_apk(&mut vm, &other);
             }
             Err(e) => eprintln!("--install {path}: {e}"),
@@ -360,6 +362,7 @@ fn real_main() -> i32 {
         match Apk::open_path(&path) {
             Ok(other) if other.manifest.package != package => {
                 println!("instalado por el usuario: {} ({})", other.manifest.package, path.display());
+                vm.set_package_apk(&other.manifest.package, path.clone());
                 register_apk(&mut vm, &other);
             }
             Ok(_) => {}

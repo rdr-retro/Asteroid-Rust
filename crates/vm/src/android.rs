@@ -329,8 +329,28 @@ impl Vm {
             field("FINGERPRINT", "Ljava/lang/String;"),
             field("DISPLAY", "Ljava/lang/String;"),
             field("HARDWARE", "Ljava/lang/String;"),
+            field("CPU_ABI", "Ljava/lang/String;"),
+            field("CPU_ABI2", "Ljava/lang/String;"),
+            field("SUPPORTED_ABIS", "[Ljava/lang/String;"),
+            field("SUPPORTED_64_BIT_ABIS", "[Ljava/lang/String;"),
+            field("SUPPORTED_32_BIT_ABIS", "[Ljava/lang/String;"),
         ];
         self.classes.insert("Landroid/os/Build;".into(), build);
+        // ABIs: the port runs app natives as Rust HLE, keyed on the ARM
+        // libraries apps ship (Process.is64Bit is true).
+        for (name, abis) in [
+            ("SUPPORTED_ABIS", &["arm64-v8a", "armeabi-v7a", "armeabi"][..]),
+            ("SUPPORTED_64_BIT_ABIS", &["arm64-v8a"][..]),
+            ("SUPPORTED_32_BIT_ABIS", &["armeabi-v7a", "armeabi"][..]),
+        ] {
+            if let Ok(arr) = self.alloc_array("[Ljava/lang/String;", abis.len()) {
+                for (i, a) in abis.iter().enumerate() {
+                    let h = self.alloc_string(a);
+                    let _ = self.array_set_at(arr, i, h as u64);
+                }
+                self.statics.insert(("Landroid/os/Build;".into(), name.into(), "[Ljava/lang/String;".into()), arr);
+            }
+        }
         let sdk_int = self.api_profile.sdk_int() as u32;
         self.statics.insert(
             (
@@ -357,6 +377,8 @@ impl Vm {
             ),
             ("Landroid/os/Build;", "DISPLAY", "2.3.3"),
             ("Landroid/os/Build;", "HARDWARE", "qemu"),
+            ("Landroid/os/Build;", "CPU_ABI", "arm64-v8a"),
+            ("Landroid/os/Build;", "CPU_ABI2", "armeabi-v7a"),
         ] {
             let h = self.alloc_string(value);
             self.statics
@@ -6188,6 +6210,15 @@ impl Vm {
                     sm("setThreadPriority", "(II)V"),
                     sm("getThreadPriority", "(I)I"),
                     sm("killProcess", "(I)V"),
+                    // A normal app process: not isolated, 64-bit,
+                    // regular app uid (API 16+/23+/28+ queries).
+                    sm("isIsolated", "()Z"),
+                    sm("is64Bit", "()Z"),
+                    sm("isApplicationUid", "(I)Z"),
+                    sm("myProcessName", "()Ljava/lang/String;"),
+                    sm("getStartElapsedRealtime", "()J"),
+                    sm("getStartUptimeMillis", "()J"),
+                    sm("getElapsedCpuTime", "()J"),
                 ],
             ),
         );
@@ -7732,6 +7763,16 @@ impl Vm {
         Ok(self.resources_object)
     }
 
+    /// Android path of a package's APK: "/data/app/<pkg>/base.apk"
+    /// when the host file is known, the classic flat name otherwise.
+    pub(crate) fn package_code_path(&self, package: &str) -> String {
+        if self.package_apks.contains_key(package) {
+            format!("/data/app/{package}/base.apk")
+        } else {
+            format!("/data/app/{package}.apk")
+        }
+    }
+
     pub(crate) fn make_application_info(&mut self, package: &str) -> Result<u32, VmError> {
         let h = self.alloc_object("Landroid/content/pm/ApplicationInfo;")?;
         let pkg = self.alloc_string(package);
@@ -7753,6 +7794,27 @@ impl Vm {
         self.set_obj_field(h, "Landroid/content/pm/ApplicationInfo;", "uid", "I", 10000);
         let data_dir = self.alloc_string("/data");
         self.set_obj_field(h, "Landroid/content/pm/ApplicationInfo;", "dataDir", "Ljava/lang/String;", data_dir);
+        let app = "Landroid/content/pm/ApplicationInfo;";
+        let src = self.alloc_string(&self.package_code_path(package));
+        self.set_obj_field(h, app, "sourceDir", "Ljava/lang/String;", src);
+        self.set_obj_field(h, app, "publicSourceDir", "Ljava/lang/String;", src);
+        let lib = self.alloc_string(&format!("/data/app/{package}/lib/arm64"));
+        self.set_obj_field(h, app, "nativeLibraryDir", "Ljava/lang/String;", lib);
+        let splits = self.package_splits(package);
+        if !splits.is_empty() {
+            let dirs = self.alloc_array("[Ljava/lang/String;", splits.len())?;
+            let names = self.alloc_array("[Ljava/lang/String;", splits.len())?;
+            for (i, p) in splits.iter().enumerate() {
+                let file = p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+                let d = self.alloc_string(&format!("/data/app/{package}/{file}"));
+                self.array_set_at(dirs, i, d as u64)?;
+                let n = self.alloc_string(file.trim_start_matches("split_").trim_end_matches(".apk"));
+                self.array_set_at(names, i, n as u64)?;
+            }
+            self.set_obj_field(h, app, "splitSourceDirs", "[Ljava/lang/String;", dirs);
+            self.set_obj_field(h, app, "splitPublicSourceDirs", "[Ljava/lang/String;", dirs);
+            self.set_obj_field(h, app, "splitNames", "[Ljava/lang/String;", names);
+        }
         Ok(h)
     }
 
@@ -18432,6 +18494,15 @@ impl Vm {
         if std::env::var_os("A2_TRACE").is_some() {
             eprintln!("trace: {}.{}{}", self.object_class(recv).unwrap_or("?"), name, sig);
         }
+        if let Some(r) = self.jni_dispatch(declaring, name, args) {
+            return r;
+        }
+        if let Some(r) = self.zipfile_dispatch(declaring, name, sig, args) {
+            return r;
+        }
+        if let Some(r) = self.nio_dispatch(declaring, name, sig, args) {
+            return r;
+        }
         if let Some(r) = self.java_math_dispatch(declaring, name, sig, args) {
             return r;
         }
@@ -18445,6 +18516,12 @@ impl Vm {
         }
         if name == "drawChild" && sig == "(Landroid/graphics/Canvas;Landroid/view/View;J)Z" {
             return self.view_group_draw_child(args);
+        }
+        // Application.getProcessName() (static, API 28): the main
+        // process is named after the package.
+        if name == "getProcessName" && sig == "()Ljava/lang/String;" && declaring == "Landroid/app/Application;" {
+            let pkg = self.package_name.clone().unwrap_or_default();
+            return Ok(Outcome::ReturnObject(self.alloc_string(&pkg)));
         }
         if let Some(r) = self.modern_dispatch(declaring, recv, args, sig, name) {
             return r;
@@ -19772,6 +19849,21 @@ impl Vm {
                     base,
                 );
                 Ok(Outcome::ReturnVoid)
+            }
+            ("getApplicationContext", _) => {
+                // ContextWrapper -> mBase -> ContextImpl answers with the
+                // package's Application, even when the app wrapped its
+                // base context (WhatsApp casts the result to Application).
+                let package = self.package_name.clone().unwrap_or_default();
+                let app = self.package_runtimes.get(&package).map(|r| r.app_handle).unwrap_or(0);
+                if app != 0 {
+                    return Ok(Outcome::ReturnObject(app));
+                }
+                if self.class_is(self.object_class(recv).unwrap_or(""), "Landroid/app/Application;") {
+                    return Ok(Outcome::ReturnObject(recv));
+                }
+                let base = self.obj_field(recv, "Landroid/content/ContextWrapper;", "mBase", "Landroid/content/Context;");
+                Ok(Outcome::ReturnObject(if base != 0 { base } else { recv }))
             }
             ("getBaseContext", _) | ("getApplicationContext", _) => {
                 let base = self.obj_field(
@@ -26336,7 +26428,7 @@ impl Vm {
             }
             ("getPackageCodePath", _) | ("getPackageResourcePath", _) => {
                 let pkg = self.package_name.clone().unwrap_or_else(|| "app".into());
-                let h = self.alloc_string(&format!("/data/app/{pkg}.apk"));
+                let h = self.alloc_string(&self.package_code_path(&pkg));
                 Ok(Outcome::ReturnObject(h))
             }
             ("getApplicationInfo", "()Landroid/content/pm/ApplicationInfo;") => {
@@ -27549,6 +27641,16 @@ impl Vm {
             ("setThreadPriority", _) | ("killProcess", _) => Ok(Outcome::ReturnVoid),
             ("getThreadPriority", _) => Ok(Outcome::ReturnInt(0)),
             ("myUid", _) | ("myTid", _) => Ok(Outcome::ReturnInt(1000)),
+            ("isIsolated", "()Z") => Ok(Outcome::ReturnInt(0)),
+            ("is64Bit", "()Z") => Ok(Outcome::ReturnInt(1)),
+            ("isApplicationUid", "(I)Z") => Ok(Outcome::ReturnInt(1)),
+            ("myProcessName", _) => {
+                let name = self.package_name.clone().unwrap_or_default();
+                Ok(Outcome::ReturnObject(self.alloc_string(&name)))
+            }
+            ("getStartElapsedRealtime", _) | ("getStartUptimeMillis", _) => Ok(Outcome::ReturnWide(0)),
+            ("getElapsedCpuTime", _) => Ok(Outcome::ReturnWide(self.boot_instant.elapsed().as_millis() as i64)),
+
             ("startQuery", _) => {
                 // Synchronous model: real provider query, delivered
                 // to onQueryComplete immediately.
@@ -30537,9 +30639,28 @@ impl Vm {
                 self.set_obj_field(h, "Ljava/nio/charset/Charset;", "mName", "Ljava/lang/String;", name);
                 Ok(Outcome::ReturnObject(h))
             }
-            ("name", "()Ljava/lang/String;") if self.object_class(recv) == Some("Ljava/nio/charset/Charset;") => {
+            ("name", "()Ljava/lang/String;") | ("displayName", "()Ljava/lang/String;") | ("toString", "()Ljava/lang/String;")
+                if self.object_class(recv) == Some("Ljava/nio/charset/Charset;") =>
+            {
                 let h = self.obj_field(recv, "Ljava/nio/charset/Charset;", "mName", "Ljava/lang/String;");
-                Ok(Outcome::ReturnObject(h))
+                if h != 0 {
+                    let canon = self.string_value(h).and_then(canonical_charset);
+                    if let Some(c) = canon {
+                        return Ok(Outcome::ReturnObject(self.alloc_string(&c)));
+                    }
+                    return Ok(Outcome::ReturnObject(h));
+                }
+                // java.nio.charset.StandardCharsets constants.
+                const SC: &str = "Ljava/nio/charset/StandardCharsets;";
+                let name = [("UTF_8", "UTF-8"), ("ISO_8859_1", "ISO-8859-1"), ("US_ASCII", "US-ASCII"),
+                    ("UTF_16", "UTF-16"), ("UTF_16BE", "UTF-16BE"), ("UTF_16LE", "UTF-16LE")]
+                    .into_iter()
+                    .find(|(f, _)| self.get_static(SC, f, "Ljava/nio/charset/Charset;") == recv)
+                    .map(|(_, n)| n)
+                    .unwrap_or("UTF-8");
+                let s = self.alloc_string(name);
+                self.set_obj_field(recv, "Ljava/nio/charset/Charset;", "mName", "Ljava/lang/String;", s);
+                Ok(Outcome::ReturnObject(s))
             }
             ("getCurrentTab", _) => Ok(Outcome::ReturnInt(0)),
             ("getCurrentTabTag", _) => Ok(Outcome::ReturnObject(0)),
@@ -32969,4 +33090,21 @@ pub(crate) fn color_long_to_argb(c: u64) -> u32 {
     let b = ch(half((c >> 16) as u16));
     let a = (((c >> 6) & 0x3ff) as f32 / 1023.0 * 255.0).round() as u32;
     (a << 24) | (r << 16) | (g << 8) | b
+}
+
+/// Canonical java.nio charset name for the aliases apps pass to
+/// Charset.forName ("utf8", "latin1", ...); None when already canonical
+/// or unknown.
+fn canonical_charset(name: &str) -> Option<String> {
+    let n = name.to_ascii_lowercase().replace('_', "-");
+    let c = match n.as_str() {
+        "utf-8" | "utf8" => "UTF-8",
+        "iso-8859-1" | "latin1" | "iso8859-1" | "8859-1" => "ISO-8859-1",
+        "us-ascii" | "ascii" => "US-ASCII",
+        "utf-16" | "utf16" => "UTF-16",
+        "utf-16be" => "UTF-16BE",
+        "utf-16le" => "UTF-16LE",
+        _ => return None,
+    };
+    (c != name).then(|| c.to_string())
 }

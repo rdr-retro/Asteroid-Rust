@@ -2716,7 +2716,7 @@ impl Vm {
         });
         self.classes.insert("Ljava/lang/ref/WeakReference;".into(), ClassInfo {
             descriptor: "Ljava/lang/ref/WeakReference;".into(),
-            superclass: Some("Ljava/lang/Object;".into()),
+            superclass: Some("Ljava/lang/ref/Reference;".into()),
             static_fields: Vec::new(),
             instance_fields: Vec::new(),
             methods: vec![
@@ -2727,6 +2727,7 @@ impl Vm {
                 native_method("clear", "()V", NativeFn::WeakRefFn),
                 native_method("isEnqueued", "()Z", NativeFn::WeakRefFn),
                 native_method("enqueue", "()Z", NativeFn::WeakRefFn),
+                native_method("refersTo", "(Ljava/lang/Object;)Z", NativeFn::WeakRefFn),
             ],
         });
         self.classes.insert("Ljava/lang/ThreadLocal;".into(), ClassInfo {
@@ -2740,6 +2741,12 @@ impl Vm {
                 native_method("set", "(Ljava/lang/Object;)V", NativeFn::ThreadLocalFn),
                 native_method("remove", "()V", NativeFn::ThreadLocalFn),
                 native_method("initialValue", "()Ljava/lang/Object;", NativeFn::ThreadLocalFn),
+                MethodInfo {
+                    name: "withInitial".into(),
+                    access_flags: 0x0001 | ACC_STATIC,
+                    signature: "(Ljava/util/function/Supplier;)Ljava/lang/ThreadLocal;".into(),
+                    kind: MethodKind::Native(NativeFn::ThreadLocalFn),
+                },
             ],
         });
         self.classes.insert("Ljava/lang/InheritableThreadLocal;".into(), ClassInfo {
@@ -3506,6 +3513,10 @@ impl Vm {
                 native_method("peekLast", "()Ljava/lang/Object;", NativeFn::LinkedListFn),
                 native_method("pollFirst", "()Ljava/lang/Object;", NativeFn::LinkedListFn),
                 native_method("pollLast", "()Ljava/lang/Object;", NativeFn::LinkedListFn),
+                native_method("offer", "(Ljava/lang/Object;)Z", NativeFn::LinkedListFn),
+                native_method("poll", "()Ljava/lang/Object;", NativeFn::LinkedListFn),
+                native_method("peek", "()Ljava/lang/Object;", NativeFn::LinkedListFn),
+                native_method("element", "()Ljava/lang/Object;", NativeFn::LinkedListFn),
                 native_method("push", "(Ljava/lang/Object;)V", NativeFn::LinkedListFn),
                 native_method("pop", "()Ljava/lang/Object;", NativeFn::LinkedListFn),
                 native_method("contains", "(Ljava/lang/Object;)Z", NativeFn::ArrayListContains),
@@ -3523,6 +3534,33 @@ impl Vm {
                 native_method("addAll", "(ILjava/util/Collection;)Z", NativeFn::ArrayListAddAll),
             ],
         });
+        // ConcurrentLinkedQueue/Deque, LinkedBlockingDeque: the
+        // LinkedList storage and Queue/Deque methods; heap access is
+        // already serialised by the VM, so they are thread-safe.
+        if let Some(linked) = self.classes.get("Ljava/util/LinkedList;").cloned() {
+            for desc in [
+                "Ljava/util/concurrent/ConcurrentLinkedQueue;",
+                "Ljava/util/concurrent/ConcurrentLinkedDeque;",
+                "Ljava/util/concurrent/LinkedBlockingDeque;",
+            ] {
+                let methods = linked
+                    .methods
+                    .iter()
+                    .filter(|m| !matches!(m.name.as_str(), "get" | "set" | "indexOf" | "lastIndexOf" | "listIterator")
+                        && !(m.name == "add" && m.signature.starts_with("(I"))
+                        && !(m.name == "remove" && m.signature == "(I)Ljava/lang/Object;")
+                        && !(m.name == "addAll" && m.signature.starts_with("(I")))
+                    .cloned()
+                    .collect();
+                self.classes.entry(desc.into()).or_insert(ClassInfo {
+                    descriptor: desc.into(),
+                    superclass: Some("Ljava/util/AbstractCollection;".into()),
+                    static_fields: Vec::new(),
+                    instance_fields: Vec::new(),
+                    methods,
+                });
+            }
+        }
         self.classes.insert("Ljava/util/ArrayDeque;".into(), ClassInfo {
             descriptor: "Ljava/util/ArrayDeque;".into(),
             superclass: Some("Ljava/util/AbstractCollection;".into()),
@@ -3547,6 +3585,16 @@ impl Vm {
                 native_method("push", "(Ljava/lang/Object;)V", NativeFn::ArrayDequeFn),
                 native_method("pop", "()Ljava/lang/Object;", NativeFn::ArrayDequeFn),
                 native_method("element", "()Ljava/lang/Object;", NativeFn::ArrayDequeFn),
+                native_method("add", "(Ljava/lang/Object;)Z", NativeFn::ArrayListAdd),
+                native_method("offer", "(Ljava/lang/Object;)Z", NativeFn::ArrayDequeFn),
+                native_method("poll", "()Ljava/lang/Object;", NativeFn::ArrayDequeFn),
+                native_method("peek", "()Ljava/lang/Object;", NativeFn::ArrayDequeFn),
+                native_method("remove", "()Ljava/lang/Object;", NativeFn::ArrayDequeFn),
+                native_method("remove", "(Ljava/lang/Object;)Z", NativeFn::ArrayListRemoveObject),
+                native_method("iterator", "()Ljava/util/Iterator;", NativeFn::ArrayListIterator),
+                native_method("toArray", "()[Ljava/lang/Object;", NativeFn::ArrayListToArray),
+                native_method("toArray", "([Ljava/lang/Object;)[Ljava/lang/Object;", NativeFn::ArrayListToArray),
+                native_method("addAll", "(Ljava/util/Collection;)Z", NativeFn::ArrayListAddAll),
                 native_method("size", "()I", NativeFn::CollectionSize),
                 native_method("isEmpty", "()Z", NativeFn::CollectionIsEmpty),
                 native_method("clear", "()V", NativeFn::CollectionClear),
@@ -5270,6 +5318,7 @@ impl Vm {
                 native_method("clear", "()V", NativeFn::WeakRefFn),
                 native_method("isEnqueued", "()Z", NativeFn::WeakRefFn),
                 native_method("enqueue", "()Z", NativeFn::WeakRefFn),
+                native_method("refersTo", "(Ljava/lang/Object;)Z", NativeFn::WeakRefFn),
             ],
         });
         self.classes.insert("Ljava/lang/ref/SoftReference;".into(), ClassInfo {

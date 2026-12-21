@@ -11006,6 +11006,14 @@ impl Vm {
             }
             "poll" | "remove" => Ok(Outcome::ReturnObject(0)),
             "isEnqueued" | "enqueue" => Ok(Outcome::ReturnInt(0)),
+            // Reference.refersTo (API 33): same referent, without get().
+            "refersTo" => {
+                let target = match self.object(receiver).map(|o| &o.kind) {
+                    Some(ObjectKind::RustWeakRef(t)) => *t,
+                    _ => 0,
+                };
+                Ok(Outcome::ReturnInt(i32::from(target == args.get(1).copied().unwrap_or(0))))
+            }
             _ => Err(VmError::NoSuchMethod(format!("WeakReference.{name}"))),
         }
     }
@@ -11510,11 +11518,30 @@ impl Vm {
         }
     }
 
-    fn bb_take(
+    /// byte[] shared with a ByteBuffer (wrap(byte[]) / array()):
+    /// Java aliases them, so writes through either side are visible to
+    /// the other. 0 when the buffer has no Java-visible array.
+    fn bb_backing(&self, handle: u32) -> u32 {
+        self.object(handle)
+            .and_then(|o| o.fields.get(&("Ljava/nio/ByteBuffer;".to_string(), "a2:backing".to_string(), "[B".to_string())))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn bb_take(
         &self,
         handle: u32,
         pc: usize,
     ) -> Result<(Vec<u8>, usize, usize, bool, usize), VmError> {
+        let backing = self.bb_backing(handle);
+        if backing != 0 {
+            if let (Some(ObjectKind::RustByteBuffer { pos, limit, le, scale, .. }), Some(ObjectKind::Array { elems, .. })) =
+                (self.object(handle).map(|o| &o.kind), self.object(backing).map(|o| &o.kind))
+            {
+                let data = elems.iter().map(|v| *v as u8).collect();
+                return Ok((data, *pos, *limit, *le, *scale));
+            }
+        }
         match self.object(handle).map(|o| &o.kind) {
             Some(ObjectKind::RustByteBuffer {
                 data,
@@ -11528,7 +11555,7 @@ impl Vm {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn bb_store(
+    pub(crate) fn bb_store(
         &mut self,
         handle: u32,
         data: Vec<u8>,
@@ -11538,6 +11565,16 @@ impl Vm {
         scale: usize,
         pc: usize,
     ) -> Result<(), VmError> {
+        let backing = self.bb_backing(handle);
+        if backing != 0 {
+            if let Some(Object { kind: ObjectKind::Array { elems, .. }, .. }) = self.heap.get_mut(backing.wrapping_sub(1) as usize) {
+                if elems.len() == data.len() {
+                    for (e, b) in elems.iter_mut().zip(data.iter()) {
+                        *e = *b as u64;
+                    }
+                }
+            }
+        }
         let obj = self
             .heap
             .get_mut(handle.wrapping_sub(1) as usize)
@@ -11552,7 +11589,7 @@ impl Vm {
         Ok(())
     }
 
-    fn new_byte_buffer(&mut self, class: &str, data: Vec<u8>, pos: usize, limit: usize, le: bool, scale: usize) -> u32 {
+    pub(crate) fn new_byte_buffer(&mut self, class: &str, data: Vec<u8>, pos: usize, limit: usize, le: bool, scale: usize) -> u32 {
         self.push_object(Object {
             class: class.to_string(),
             fields: HashMap::new(),
@@ -11650,6 +11687,7 @@ impl Vm {
                     (0, len)
                 };
                 let h = self.new_byte_buffer("Ljava/nio/ByteBuffer;", data, pos, limit, false, 1);
+                self.set_obj_field(h, "Ljava/nio/ByteBuffer;", "a2:backing", "[B", arr);
                 return Ok(Outcome::ReturnObject(h));
             }
             _ => {}
@@ -11725,10 +11763,15 @@ impl Vm {
             }
             "mark" | "reset" => Ok(Outcome::ReturnVoid),
             "array" => {
+                let linked = self.bb_backing(receiver);
+                if linked != 0 {
+                    return Ok(Outcome::ReturnObject(linked));
+                }
                 let h = self.alloc_array("[B", data.len())?;
                 for (i, b) in data.iter().enumerate() {
                     self.array_set(h, i as i32, *b as u64, pc)?;
                 }
+                self.set_obj_field(receiver, "Ljava/nio/ByteBuffer;", "a2:backing", "[B", h);
                 Ok(Outcome::ReturnObject(h))
             }
             "order" => {
@@ -14520,11 +14563,11 @@ impl Vm {
                 self.al_elems_mut(receiver, pc)?.push(value);
                 Ok(Outcome::ReturnVoid)
             }
-            "offerLast" => {
+            "offerLast" | "offer" => {
                 self.al_elems_mut(receiver, pc)?.push(value);
                 Ok(Outcome::ReturnInt(1))
             }
-            "getFirst" => {
+            "getFirst" | "element" => {
                 let elems = self.al_elems_mut(receiver, pc)?;
                 match elems.first() {
                     Some(v) => Ok(Outcome::ReturnObject(*v)),
@@ -14553,7 +14596,7 @@ impl Vm {
                     None => Err(VmError::NoSuchElement),
                 }
             }
-            "peekFirst" => {
+            "peekFirst" | "peek" => {
                 let elems = self.al_elems_mut(receiver, pc)?;
                 Ok(Outcome::ReturnObject(elems.first().copied().unwrap_or(0)))
             }
@@ -14561,7 +14604,7 @@ impl Vm {
                 let elems = self.al_elems_mut(receiver, pc)?;
                 Ok(Outcome::ReturnObject(elems.last().copied().unwrap_or(0)))
             }
-            "pollFirst" => {
+            "pollFirst" | "poll" => {
                 let elems = self.al_elems_mut(receiver, pc)?;
                 Ok(Outcome::ReturnObject(
                     if elems.is_empty() { 0 } else { elems.remove(0) },
@@ -16762,7 +16805,7 @@ impl Vm {
         }
     }
 
-    fn file_path_of(&self, handle: u32, pc: usize) -> Result<String, VmError> {
+    pub(crate) fn file_path_of(&self, handle: u32, pc: usize) -> Result<String, VmError> {
         match self.object(handle).map(|o| &o.kind) {
             Some(ObjectKind::RustFilePath(p)) => Ok(p.clone()),
             Some(ObjectKind::Ordinary) => Ok(String::new()),
@@ -16823,6 +16866,22 @@ impl Vm {
             }
             if let Some(rest) = path.strip_prefix(&format!("{prefix}/")) {
                 return self.storage_root().join(rest);
+            }
+        }
+        // /data/app/<pkg>/{base.apk,split_*.apk}: the host APK files;
+        // /data/app/<pkg>/lib/...: extracted natives in the data root.
+        if let Some(rest) = path.strip_prefix("/data/app/") {
+            if let Some((pkg, file)) = rest.split_once('/') {
+                if let Some(base) = self.package_apks.get(pkg) {
+                    if file == "base.apk" {
+                        return base.clone();
+                    }
+                    if !file.contains('/') && file.ends_with(".apk") {
+                        if let Some(dir) = base.parent() {
+                            return dir.join(file);
+                        }
+                    }
+                }
             }
         }
         if path == "/data" {
@@ -19212,7 +19271,7 @@ impl Vm {
         self.new_iterator_for(None, items)
     }
 
-    fn new_iterator_for(&mut self, parent: Option<u32>, items: Vec<u32>) -> u32 {
+    pub(crate) fn new_iterator_for(&mut self, parent: Option<u32>, items: Vec<u32>) -> u32 {
         self.push_object(Object {
             class: "Ljava/util/Iterator;".into(),
             fields: HashMap::new(),
@@ -20845,39 +20904,77 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         name: &str,
         pc: usize,
     ) -> Result<Outcome, VmError> {
+        const SUPPLIER: (&str, &str, &str) = ("Ljava/lang/ThreadLocal;", "a2:supplier", "Ljava/util/function/Supplier;");
+        if name == "withInitial" {
+            // ThreadLocal.withInitial(Supplier): initialValue() asks it.
+            let supplier = args.first().copied().unwrap_or(0);
+            let tl = self.alloc_object("Ljava/lang/ThreadLocal;")?;
+            if let Some(o) = self.heap.get_mut(tl.wrapping_sub(1) as usize) {
+                o.kind = ObjectKind::RustThreadLocal(Vec::new());
+            }
+            self.set_obj_field(tl, SUPPLIER.0, SUPPLIER.1, SUPPLIER.2, supplier);
+            return Ok(Outcome::ReturnObject(tl));
+        }
         let receiver = args.first().copied().unwrap_or(0);
         if receiver == 0 {
             return Err(VmError::NullPointer { pc });
         }
+        let thread = self.current_thread;
+        let lookup = |vm: &Vm| match vm.object(receiver).map(|o| &o.kind) {
+            Some(ObjectKind::RustThreadLocal(values)) => values.iter().find(|(t, _)| *t == thread).map(|(_, v)| *v),
+            _ => None,
+        };
+        let store = |vm: &mut Vm, value: Option<u32>| -> Result<(), VmError> {
+            let obj = vm
+                .heap
+                .get_mut(receiver.wrapping_sub(1) as usize)
+                .ok_or(VmError::BadHandle { handle: receiver, pc })?;
+            if !matches!(obj.kind, ObjectKind::RustThreadLocal(_)) {
+                obj.kind = ObjectKind::RustThreadLocal(Vec::new());
+            }
+            if let ObjectKind::RustThreadLocal(values) = &mut obj.kind {
+                values.retain(|(t, _)| *t != thread);
+                if let Some(v) = value {
+                    values.push((thread, v));
+                }
+            }
+            Ok(())
+        };
         match name {
             "<init>" => {
-                let obj = self
-                    .heap
-                    .get_mut(receiver.wrapping_sub(1) as usize)
-                    .ok_or(VmError::BadHandle { handle: receiver, pc })?;
-                obj.kind = ObjectKind::RustThreadLocal(0);
+                store(self, None)?;
                 Ok(Outcome::ReturnVoid)
             }
-            "get" => Ok(Outcome::ReturnObject(
-                match self.object(receiver).map(|o| &o.kind) {
-                    Some(ObjectKind::RustThreadLocal(v)) => *v,
+            "get" => {
+                if let Some(v) = lookup(self) {
+                    return Ok(Outcome::ReturnObject(v));
+                }
+                // First get() on this thread: initialValue(), virtual so
+                // app subclasses (and withInitial) supply the value.
+                let v = match self.call_instance(receiver, "initialValue", "()Ljava/lang/Object;", &[receiver])? {
+                    Outcome::ReturnObject(h) => h,
+                    Outcome::ReturnInt(h) => h as u32,
                     _ => 0,
-                },
-            )),
-            "set" | "remove" => {
-                let value = if name == "set" {
-                    args.get(1).copied().unwrap_or(0)
-                } else {
-                    0
                 };
-                let obj = self
-                    .heap
-                    .get_mut(receiver.wrapping_sub(1) as usize)
-                    .ok_or(VmError::BadHandle { handle: receiver, pc })?;
-                obj.kind = ObjectKind::RustThreadLocal(value);
+                store(self, Some(v))?;
+                Ok(Outcome::ReturnObject(v))
+            }
+            "set" => {
+                store(self, Some(args.get(1).copied().unwrap_or(0)))?;
                 Ok(Outcome::ReturnVoid)
             }
-            "initialValue" => Ok(Outcome::ReturnObject(0)),
+            "remove" => {
+                store(self, None)?;
+                Ok(Outcome::ReturnVoid)
+            }
+            "initialValue" => {
+                let supplier = self.obj_field(receiver, SUPPLIER.0, SUPPLIER.1, SUPPLIER.2);
+                if supplier != 0 {
+                    return self.call_instance(supplier, "get", "()Ljava/lang/Object;", &[supplier]);
+                }
+                Ok(Outcome::ReturnObject(0))
+            }
+            "childValue" => Ok(Outcome::ReturnObject(args.get(1).copied().unwrap_or(0))),
             _ => Err(VmError::NoSuchMethod(format!("ThreadLocal.{name}"))),
         }
     }
@@ -38337,7 +38434,7 @@ impl Vm {
                     None => Err(VmError::NoSuchElement),
                 }
             }
-            "peekFirst" => {
+            "peekFirst" | "peek" => {
                 let elems = self.al_elems_mut(receiver, pc)?;
                 Ok(Outcome::ReturnObject(elems.first().copied().unwrap_or(0)))
             }
