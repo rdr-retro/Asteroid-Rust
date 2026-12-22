@@ -45,8 +45,8 @@ En el móvil no se ha medido todavía.
 - Init ARM emulado con todas las apps: abren Ajustes 17, Contactos,
   Calendario, Teléfono, la Calculadora de Android 2.0 y WhatsApp.
 - Instalación simulada encima de la v50.
-- El primer arranque tarda más porque prepara los iconos de las apps nuevas:
-  unos 29 s hasta el escritorio en el emulador; los siguientes, menos de 4 s.
+- Arranque hasta el escritorio en el emulador: 4,5 s la primera vez y 3,8 s
+  las siguientes (3 s sin las apps de Android 17).
 - La v51 **no se ha probado en un móvil real**.
 
 ## Sigue sin haber WiFi
