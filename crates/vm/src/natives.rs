@@ -6251,6 +6251,37 @@ impl Vm {
         Ok(Outcome::ReturnVoid)
     }
 
+    /// LinkedBlockingDeque's blocking operations over its LinkedList
+    /// storage (unbounded: puts never block).
+    pub(super) fn native_blocking_deque_fn(&mut self, args: &[u32], name: &str, sig: &str, pc: usize) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        if receiver == 0 {
+            return Err(VmError::NullPointer { pc });
+        }
+        let first = !name.ends_with("Last");
+        match name {
+            "put" | "putLast" | "putFirst" | "offer" | "offerLast" | "offerFirst" => {
+                let (add, add_sig) = if name.ends_with("First") { ("addFirst", "(Ljava/lang/Object;)V") } else { ("addLast", "(Ljava/lang/Object;)V") };
+                let x = args.get(1).copied().unwrap_or(0);
+                self.call_instance(receiver, add, add_sig, &[receiver, x])?;
+                Ok(if name.starts_with("offer") { Outcome::ReturnInt(1) } else { Outcome::ReturnVoid })
+            }
+            _ => {
+                // take/takeFirst/takeLast, poll*/(J, TimeUnit)
+                let until = if sig.starts_with("(J") {
+                    let (lo, hi, unit) = (args.get(1).copied().unwrap_or(0), args.get(2).copied().unwrap_or(0), args.get(3).copied().unwrap_or(0));
+                    self.timeout_deadline(lo, hi, unit)
+                } else {
+                    None
+                };
+                self.blocking_wait(until, |vm| matches!(
+                    vm.call_instance(receiver, "isEmpty", "()Z", &[receiver]), Ok(Outcome::ReturnInt(0))));
+                let poll = if first { "pollFirst" } else { "pollLast" };
+                self.call_instance(receiver, poll, "()Ljava/lang/Object;", &[receiver])
+            }
+        }
+    }
+
     pub(super) fn native_bq_fn(&mut self, args: &[u32], name: &str, pc: usize) -> Result<Outcome, VmError> {
         let receiver = args.first().copied().unwrap_or(0);
         if receiver == 0 { return Err(VmError::NullPointer { pc }); }
@@ -6276,13 +6307,27 @@ impl Vm {
                 if name == "offer" { Ok(Outcome::ReturnInt(1)) } else { Ok(Outcome::ReturnVoid) }
             }
             "take" | "poll" => {
+                // take() and poll(timeout, unit) block until an element
+                // arrives from another thread (or the timeout passes).
+                let timed = args.len() >= 4;
+                if name == "take" || timed {
+                    let until = if timed {
+                        let (lo, hi, unit) = (args[1], args[2], args[3]);
+                        self.timeout_deadline(lo, hi, unit)
+                    } else {
+                        None
+                    };
+                    self.blocking_wait(until, |vm| matches!(
+                        vm.object(receiver).map(|o| &o.kind),
+                        Some(ObjectKind::RustBlockingQueue(v)) if !v.is_empty()));
+                }
                 let obj = self.heap.get_mut((receiver-1) as usize).ok_or(VmError::BadHandle { handle: receiver, pc })?;
                 let val = if let ObjectKind::RustBlockingQueue(v) = &mut obj.kind {
                     if v.is_empty() { None } else { Some(v.remove(0)) }
                 } else { None };
                 match val {
                     Some(v) => Ok(Outcome::ReturnObject(v)),
-                    None => if name == "poll" { Ok(Outcome::ReturnObject(0)) } else { Err(VmError::NoSuchElement) },
+                    None => if name == "poll" || timed { Ok(Outcome::ReturnObject(0)) } else { Err(VmError::NoSuchElement) },
                 }
             }
             "peek" => {
@@ -11264,8 +11309,31 @@ impl Vm {
                 self.statics.insert(("Ljava/lang/Thread;".to_string(), "defaultHandler".to_string(), "Ljava/lang/Thread$UncaughtExceptionHandler;".to_string()), h);
                 Ok(Outcome::ReturnVoid)
             }
-            "getContextClassLoader" | "getUncaughtExceptionHandler" => Ok(Outcome::ReturnObject(0)),
-            "setContextClassLoader" | "setUncaughtExceptionHandler" | "checkAccess" => Ok(Outcome::ReturnVoid),
+            // AOSP: the thread's own handler, else its ThreadGroup
+            // (which forwards to the default handler).
+            "getUncaughtExceptionHandler" => {
+                let own = self.obj_field(receiver, "Ljava/lang/Thread;", "a2:ueh", "Ljava/lang/Thread$UncaughtExceptionHandler;");
+                if own != 0 {
+                    return Ok(Outcome::ReturnObject(own));
+                }
+                let key = ("Ljava/lang/ThreadGroup;".to_string(), "a2:main".to_string(), "Ljava/lang/ThreadGroup;".to_string());
+                let group = match self.statics.get(&key).copied() {
+                    Some(g) if g != 0 => g,
+                    _ => {
+                        let g = self.alloc_object("Ljava/lang/ThreadGroup;").unwrap_or(0);
+                        self.statics.insert(key, g);
+                        g
+                    }
+                };
+                Ok(Outcome::ReturnObject(group))
+            }
+            "setUncaughtExceptionHandler" => {
+                let h = args.get(1).copied().unwrap_or(0);
+                self.set_obj_field(receiver, "Ljava/lang/Thread;", "a2:ueh", "Ljava/lang/Thread$UncaughtExceptionHandler;", h);
+                Ok(Outcome::ReturnVoid)
+            }
+            "getContextClassLoader" => Ok(Outcome::ReturnObject(0)),
+            "setContextClassLoader" | "checkAccess" => Ok(Outcome::ReturnVoid),
             "setPriority" | "setDaemon" => Ok(Outcome::ReturnVoid),
             "getPriority" => Ok(Outcome::ReturnInt(5)),
             "isDaemon" => Ok(Outcome::ReturnInt(0)),
@@ -17929,6 +17997,38 @@ impl Vm {
         Some(h.finish())
     }
 
+    /// Bucket hash of any key, as java.util.HashMap does: native
+    /// content hash for Strings/boxes, the app's hashCode() for objects
+    /// that override it, identity for objects with neither hashCode nor
+    /// equals. None (linear scan) for equals() without hashCode().
+    fn map_key_hash_mut(&mut self, k: u32) -> Option<u64> {
+        if let Some(h) = self.map_key_hash(k) {
+            return Some(h);
+        }
+        if !matches!(self.object(k).map(|o| &o.kind), Some(ObjectKind::Ordinary)) {
+            return None;
+        }
+        let class = self.object_class(k)?.to_string();
+        let overrides = |vm: &Self, name: &str, sig: &str| {
+            vm.find_method_declaring(&class, name, sig).is_some_and(|(declaring, m)| {
+                declaring != "Ljava/lang/Object;" && matches!(m.kind, crate::object::MethodKind::Code { .. })
+            })
+        };
+        let hash_code = overrides(self, "hashCode", "()I");
+        let equals = overrides(self, "equals", "(Ljava/lang/Object;)Z");
+        let tagged = |tag: u64, v: u64| (tag << 56) ^ v.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        if hash_code {
+            match self.call_instance(k, "hashCode", "()I", &[k]) {
+                Ok(Outcome::ReturnInt(v)) => Some(tagged(9, v as u32 as u64)),
+                _ => None,
+            }
+        } else if !equals {
+            Some(tagged(8, k as u64))
+        } else {
+            None
+        }
+    }
+
     fn map_vec_id(&self, receiver: u32) -> Option<(usize, usize)> {
         match self.object(receiver).map(|o| &o.kind) {
             Some(ObjectKind::RustHashMap(v)) => Some((v.as_ptr() as usize, v.len())),
@@ -17942,20 +18042,25 @@ impl Vm {
         if snapshot.len() < MAP_INDEX_MIN {
             return None;
         }
-        let kh = self.map_key_hash(key)?;
+        let kh = self.map_key_hash_mut(key)?;
         let (ptr, len) = self.map_vec_id(receiver)?;
         if len != snapshot.len() {
             return None;
         }
         let valid = self.map_index.get(&receiver).is_some_and(|ix| ix.ptr == ptr && ix.len == len);
         if !valid {
+            // hashCode() calls below run app code: build against the
+            // entries as they are, and re-check the Vec afterwards.
             let mut by: crate::object::FxMap<u64, Vec<u32>> = Default::default();
             let mut ok = true;
             for (i, (k, _)) in snapshot.iter().enumerate() {
-                match self.map_key_hash(*k) {
+                match self.map_key_hash_mut(*k) {
                     Some(h) => by.entry(h).or_default().push(i as u32),
                     None => { ok = false; break; }
                 }
+            }
+            if self.map_vec_id(receiver) != Some((ptr, len)) {
+                return None;
             }
             self.map_index.insert(receiver, MapIndex { ptr, len, by_hash: ok.then_some(by) });
         }
@@ -17964,7 +18069,7 @@ impl Vm {
         let cands = by.get(&kh).cloned().unwrap_or_default();
         for p in cands {
             let p = p as usize;
-            if p < snapshot.len() && self.key_equals(snapshot[p].0, key) {
+            if p < snapshot.len() && self.key_equals_mut(snapshot[p].0, key, 0) {
                 return Some(Some(p));
             }
         }
@@ -17978,7 +18083,11 @@ impl Vm {
         if ix.ptr != before.0 || ix.len != before.1 {
             return;
         }
-        let (Some(kh), Some(now)) = (self.map_key_hash(key), self.map_vec_id(receiver)) else { return };
+        let Some(now) = self.map_vec_id(receiver) else { return };
+        let Some(kh) = self.map_key_hash_mut(key) else { return };
+        if self.map_vec_id(receiver) != Some(now) {
+            return;
+        }
         if now.1 != before.1 + 1 {
             return;
         }
@@ -39155,6 +39264,29 @@ impl Vm {
         }
         // Return 0 threads (no threads registered yet in stub mode).
         Ok(Outcome::ReturnInt(0))
+    }
+
+    /// ThreadGroup.uncaughtException (AOSP): the default handler if
+    /// one is set, else "Exception in thread" on the log. The process
+    /// is not killed here: the default handler decides that.
+    pub(super) fn native_thread_group_uncaught(&mut self, args: &[u32], _pc: usize) -> Result<Outcome, VmError> {
+        let thread = args.get(1).copied().unwrap_or(0);
+        let error = args.get(2).copied().unwrap_or(0);
+        let key = ("Ljava/lang/Thread;".to_string(), "defaultHandler".to_string(), "Ljava/lang/Thread$UncaughtExceptionHandler;".to_string());
+        let handler = self.statics.get(&key).copied().unwrap_or(0);
+        if handler != 0 && self.object_class(handler) != Some("Ljava/lang/ThreadGroup;") {
+            return match self.call_instance(handler, "uncaughtException",
+                "(Ljava/lang/Thread;Ljava/lang/Throwable;)V", &[handler, thread, error]) {
+                Ok(_) => Ok(Outcome::ReturnVoid),
+                Err(e) => {
+                    self.log_framework(format!("UncaughtExceptionHandler falló: {e:?}"));
+                    Ok(Outcome::ReturnVoid)
+                }
+            };
+        }
+        let text = self.describe_exception(error);
+        self.log_framework(format!("Exception in thread: {text}"));
+        Ok(Outcome::ReturnVoid)
     }
 
     pub(super) fn native_thread_group_destroy(

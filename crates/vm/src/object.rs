@@ -1244,6 +1244,8 @@ pub enum NativeFn {
     ThreadGroupActiveCount,
     ThreadGroupEnumerate,
     ThreadGroupDestroy,
+    ThreadGroupUncaught,
+    BlockingDequeFn,
     ThreadGroupIsDestroyed,
     ArrayDequeFn,
     ProxyNewProxyInstance,

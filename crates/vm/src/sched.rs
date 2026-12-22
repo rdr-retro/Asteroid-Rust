@@ -406,6 +406,45 @@ impl Vm {
         }
     }
 
+    /// Block the calling Java thread until `done` or the deadline
+    /// (BlockingQueue.take/poll(timeout)). Workers sleep in short
+    /// slices handing the baton back; the UI thread runs workers.
+    /// Without threads nobody else can fill the queue: one check.
+    pub(crate) fn blocking_wait(&mut self, until: Option<Instant>, mut done: impl FnMut(&mut Vm) -> bool) -> bool {
+        if !self.threads_enabled() {
+            return done(self);
+        }
+        if !self.on_worker() {
+            return self.ui_wait_for(until, done);
+        }
+        loop {
+            if done(self) {
+                return true;
+            }
+            let now = Instant::now();
+            if until.is_some_and(|t| now >= t) {
+                return false;
+            }
+            let step = now + Duration::from_millis(2);
+            let wake = until.map_or(step, |t| t.min(step));
+            self.worker_yield(WState::Sleep(wake));
+        }
+    }
+
+    /// Deadline for a (long timeout, TimeUnit unit) argument pair.
+    pub(crate) fn timeout_deadline(&mut self, lo: u32, hi: u32, unit: u32) -> Option<Instant> {
+        let amount = ((hi as u64) << 32 | lo as u64) as i64;
+        let nanos = if unit == 0 {
+            amount.saturating_mul(1_000_000)
+        } else {
+            match self.call_instance(unit, "toNanos", "(J)J", &[unit, lo, hi]) {
+                Ok(crate::Outcome::ReturnWide(n)) => n,
+                _ => amount.saturating_mul(1_000_000),
+            }
+        };
+        Some(Instant::now() + Duration::from_nanos(nanos.max(0) as u64))
+    }
+
     /// java.util.concurrent.locks.LockSupport (static methods), real
     /// park/unpark with one permit per Thread. A parked worker hands the
     /// baton back (it used to return at once, so kotlinx's idle

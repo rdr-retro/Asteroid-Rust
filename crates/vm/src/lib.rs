@@ -4973,6 +4973,7 @@ impl Vm {
             MethodKind::Native(NativeFn::CountDownLatchFn) => self.native_cdl_fn(args, &method.name, pc),
             MethodKind::Native(NativeFn::BlockingQueueInit) => self.native_bq_init(args, pc),
             MethodKind::Native(NativeFn::BlockingQueueFn) => self.native_bq_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::BlockingDequeFn) => self.native_blocking_deque_fn(args, &method.name, sig, pc),
             MethodKind::Native(NativeFn::ExecutorFn) => self.native_executor_fn(args, &method.name, sig, pc),
             MethodKind::Native(NativeFn::TimeUnitFn) => self.native_timeunit_fn(args, &method.name, pc),
             MethodKind::Native(NativeFn::LocalDateFn) => self.native_time_fn("Ljava/time/LocalDate;", args, sig, &method.name, pc),
@@ -5910,6 +5911,9 @@ impl Vm {
             }
             MethodKind::Native(NativeFn::ThreadGroupEnumerate) => {
                 self.native_thread_group_enumerate(args, pc)
+            }
+            MethodKind::Native(NativeFn::ThreadGroupUncaught) => {
+                self.native_thread_group_uncaught(args, pc)
             }
             MethodKind::Native(NativeFn::ThreadGroupDestroy) => {
                 self.native_thread_group_destroy(args, pc)

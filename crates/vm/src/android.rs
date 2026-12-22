@@ -1363,11 +1363,6 @@ impl Vm {
                 nm("type", "()Ljava/net/Proxy$Type;"),
                 nm("address", "()Ljava/net/SocketAddress;"),
             ]),
-            ("Ljava/net/Proxy$Type;", vec![
-                nm("<init>", "()V"),
-                sm("valueOf", "(Ljava/lang/String;)Ljava/net/Proxy$Type;"),
-                sm("values", "()[Ljava/net/Proxy$Type;"),
-            ]),
             ("Ljava/net/ServerSocket;", vec![
                 nm("<init>", "()V"),
                 nm("<init>", "(I)V"),
@@ -4196,6 +4191,9 @@ impl Vm {
             // java.text.Normalizer (API 9): accent folding in search/
             // localisation code (Peek's ja6/r43 use NFD).
             ("Ljava/text/Normalizer$Form;", vec!["NFD", "NFC", "NFKD", "NFKC"]),
+            // java.net.Proxy.Type: OkHttp compares proxy.type() with
+            // Proxy.Type.DIRECT before every connection.
+            ("Ljava/net/Proxy$Type;", vec!["DIRECT", "HTTP", "SOCKS"]),
         ] {
             let mut info = cls(desc, Some("Ljava/lang/Enum;"), vec![], vec![
                 nm("<init>", "(Ljava/lang/String;I)V"),
@@ -4213,6 +4211,17 @@ impl Vm {
                 self.set_obj_field(h, "Ljava/lang/Enum;", "ordinal", "I", i as u32);
                 self.statics.insert((desc.into(), c.to_string(), desc.into()), h);
             }
+        }
+        // Proxy.NO_PROXY: a DIRECT proxy without address (AOSP).
+        if let Some(info) = self.classes.get_mut("Ljava/net/Proxy;") {
+            if !info.static_fields.iter().any(|f| f.name == "NO_PROXY") {
+                info.static_fields.push(field("NO_PROXY", "Ljava/net/Proxy;"));
+            }
+        }
+        if let Ok(no_proxy) = self.alloc_object("Ljava/net/Proxy;") {
+            let direct = self.statics.get(&("Ljava/net/Proxy$Type;".into(), "DIRECT".into(), "Ljava/net/Proxy$Type;".into())).copied().unwrap_or(0);
+            self.set_obj_field(no_proxy, "Ljava/net/Proxy;", "type", "Ljava/net/Proxy$Type;", direct);
+            self.statics.insert(("Ljava/net/Proxy;".into(), "NO_PROXY".into(), "Ljava/net/Proxy;".into()), no_proxy);
         }
         // Shader / filter / effect classes (state in VM maps keyed
         // by handle; constructors store real parameters).
@@ -14924,6 +14933,10 @@ impl Vm {
                 "DIFFERENCE", "INTERSECT", "UNION", "XOR", "REVERSE_DIFFERENCE", "REPLACE",
             ],
             "Landroid/text/TextUtils$TruncateAt;" => &["START", "MIDDLE", "END", "MARQUEE"],
+            // Keep in step with the constants seeded in register (same
+            // tables): values()/valueOf() read this list.
+            "Ljava/text/Normalizer$Form;" => &["NFD", "NFC", "NFKD", "NFKC"],
+            "Ljava/net/Proxy$Type;" => &["DIRECT", "HTTP", "SOCKS"],
             "Landroid/graphics/Canvas$EdgeType;" => &["BW", "AA"],
             "Landroid/graphics/Canvas$VertexMode;" => {
                 &["TRIANGLES", "TRIANGLE_STRIP", "TRIANGLE_FAN"]
@@ -20747,6 +20760,23 @@ impl Vm {
                 // before the <init> catch-all below.
                 self.native_statfs_fn(args, "native_setup", pc)
             }
+            // java.net.Proxy (type + address; NO_PROXY is DIRECT).
+            ("<init>", "(Ljava/net/Proxy$Type;Ljava/net/SocketAddress;)V") => {
+                let ty = args.get(1).copied().unwrap_or(0);
+                let addr = args.get(2).copied().unwrap_or(0);
+                self.set_obj_field(recv, "Ljava/net/Proxy;", "type", "Ljava/net/Proxy$Type;", ty);
+                self.set_obj_field(recv, "Ljava/net/Proxy;", "address", "Ljava/net/SocketAddress;", addr);
+                Ok(Outcome::ReturnVoid)
+            }
+            ("type", "()Ljava/net/Proxy$Type;") => {
+                let mut ty = self.obj_field(recv, "Ljava/net/Proxy;", "type", "Ljava/net/Proxy$Type;");
+                if ty == 0 {
+                    ty = self.statics.get(&("Ljava/net/Proxy$Type;".into(), "DIRECT".into(), "Ljava/net/Proxy$Type;".into())).copied().unwrap_or(0);
+                }
+                Ok(Outcome::ReturnObject(ty))
+            }
+            ("address", "()Ljava/net/SocketAddress;") => Ok(Outcome::ReturnObject(
+                self.obj_field(recv, "Ljava/net/Proxy;", "address", "Ljava/net/SocketAddress;"))),
             ("<init>", _) => {
                 // This catch-all shadows the specific constructor arms
                 // further down the match, so (String,String) constructors

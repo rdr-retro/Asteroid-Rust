@@ -3592,6 +3592,21 @@ impl Vm {
                         && !(m.name == "addAll" && m.signature.starts_with("(I")))
                     .cloned()
                     .collect();
+                let mut methods: Vec<MethodInfo> = methods;
+                if desc == "Ljava/util/concurrent/LinkedBlockingDeque;" {
+                    for (n, sg) in [
+                        ("put", "(Ljava/lang/Object;)V"), ("putFirst", "(Ljava/lang/Object;)V"), ("putLast", "(Ljava/lang/Object;)V"),
+                        ("offer", "(Ljava/lang/Object;JLjava/util/concurrent/TimeUnit;)Z"),
+                        ("offerFirst", "(Ljava/lang/Object;JLjava/util/concurrent/TimeUnit;)Z"),
+                        ("offerLast", "(Ljava/lang/Object;JLjava/util/concurrent/TimeUnit;)Z"),
+                        ("take", "()Ljava/lang/Object;"), ("takeFirst", "()Ljava/lang/Object;"), ("takeLast", "()Ljava/lang/Object;"),
+                        ("poll", "(JLjava/util/concurrent/TimeUnit;)Ljava/lang/Object;"),
+                        ("pollFirst", "(JLjava/util/concurrent/TimeUnit;)Ljava/lang/Object;"),
+                        ("pollLast", "(JLjava/util/concurrent/TimeUnit;)Ljava/lang/Object;"),
+                    ] {
+                        methods.push(native_method(n, sg, NativeFn::BlockingDequeFn));
+                    }
+                }
                 self.classes.entry(desc.into()).or_insert(ClassInfo {
                     descriptor: desc.into(),
                     superclass: Some("Ljava/util/AbstractCollection;".into()),
@@ -4116,8 +4131,10 @@ impl Vm {
                 native_method("<init>", "(I)V", NativeFn::BlockingQueueInit),
                 native_method("put", "(Ljava/lang/Object;)V", NativeFn::BlockingQueueFn),
                 native_method("offer", "(Ljava/lang/Object;)Z", NativeFn::BlockingQueueFn),
+                native_method("offer", "(Ljava/lang/Object;JLjava/util/concurrent/TimeUnit;)Z", NativeFn::BlockingQueueFn),
                 native_method("take", "()Ljava/lang/Object;", NativeFn::BlockingQueueFn),
                 native_method("poll", "()Ljava/lang/Object;", NativeFn::BlockingQueueFn),
+                native_method("poll", "(JLjava/util/concurrent/TimeUnit;)Ljava/lang/Object;", NativeFn::BlockingQueueFn),
                 native_method("peek", "()Ljava/lang/Object;", NativeFn::BlockingQueueFn),
                 native_method("size", "()I", NativeFn::BlockingQueueFn),
                 native_method("isEmpty", "()Z", NativeFn::BlockingQueueFn),
@@ -5001,6 +5018,7 @@ impl Vm {
                 native_method("activeCount", "()I", NativeFn::ThreadGroupActiveCount),
                 native_method("enumerate", "([Ljava/lang/Thread;)I", NativeFn::ThreadGroupEnumerate),
                 native_method("destroy", "()V", NativeFn::ThreadGroupDestroy),
+                native_method("uncaughtException", "(Ljava/lang/Thread;Ljava/lang/Throwable;)V", NativeFn::ThreadGroupUncaught),
                 native_method("isDestroyed", "()Z", NativeFn::ThreadGroupIsDestroyed),
             ],
         });
