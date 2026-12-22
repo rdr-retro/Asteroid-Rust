@@ -24,7 +24,12 @@ pub struct ApkResources {
     density: f32,
     /// Only launcher icons opt into display-specific source selection.
     preferred_dpi: u16,
+    /// Parsed style bags (parent, items) by resource id: theme lookups
+    /// walk 10+ parents per attribute and must not rescan the arsc.
+    bag_cache: std::sync::Mutex<std::collections::HashMap<u32, Option<BagEntry>>>,
 }
+
+type BagEntry = std::sync::Arc<(u32, Vec<(u32, res::TypedValue)>)>;
 
 impl ApkResources {
     pub fn from_apk(apk: &Apk) -> ApkResources {
@@ -35,6 +40,7 @@ impl ApkResources {
             manifest: apk.manifest.clone(),
             density: 1.0,
             preferred_dpi: 160,
+            bag_cache: Default::default(),
         }
     }
 
@@ -580,7 +586,8 @@ impl ResourceProvider for ApkResources {
             if depth > 32 || style_id == 0 || style_id >> 24 == 0x01 {
                 return None;
             }
-            let (parent, items) = res.bag(style_id)?;
+            let bag = res.bag(style_id)?;
+            let (parent, items) = (bag.0, &bag.1);
             if let Some((_, v)) = items.iter().find(|(k, _)| *k == attr_id) {
                 return Some(v.clone());
             }
@@ -719,10 +726,19 @@ impl ApkResources {
             .or(self.manifest.application_theme)
     }
 
-    fn bag(&self, res_id: u32) -> Option<(u32, Vec<(u32, res::TypedValue)>)> {
-        self.arsc_bytes
+    fn bag(&self, res_id: u32) -> Option<BagEntry> {
+        if let Some(hit) = self.bag_cache.lock().ok().and_then(|c| c.get(&res_id).cloned()) {
+            return hit;
+        }
+        let bag = self
+            .arsc_bytes
             .as_deref()
             .and_then(|bytes| res::resolve_bag_entries_in(bytes, res_id))
+            .map(std::sync::Arc::new);
+        if let Ok(mut c) = self.bag_cache.lock() {
+            c.insert(res_id, bag.clone());
+        }
+        bag
     }
 
     /// Style/theme bag as attributes, parent first (explicit
@@ -733,9 +749,10 @@ impl ApkResources {
         if depth > 32 || style_id >> 24 == 0x01 {
             return Vec::new();
         }
-        let Some((parent, items)) = self.bag(style_id) else {
+        let Some(bag) = self.bag(style_id) else {
             return Vec::new();
         };
+        let (parent, items) = (bag.0, bag.1.clone());
         let mut out = if parent != 0 {
             self.style_attributes(parent, depth + 1)
         } else {
@@ -769,8 +786,9 @@ impl ApkResources {
             if depth > 32 || style_id >> 24 == 0x01 {
                 return None;
             }
-            let (parent, items) = res.bag(style_id)?;
-            for (key, value) in &items {
+            let bag = res.bag(style_id)?;
+            let (parent, items) = (bag.0, &bag.1);
+            for (key, value) in items {
                 if *key == attr_id {
                     if value.data_type == 0x02 {
                         return lookup(res, style_id, value.data, depth + 1);
@@ -864,7 +882,7 @@ impl ApkResources {
                 _ if cur >> 24 == 0x01 => return None,
                 _ => {}
             }
-            let (parent, _) = self.bag(cur)?;
+            let parent = self.bag(cur)?.0;
             if parent == 0 {
                 return None;
             }
@@ -995,6 +1013,13 @@ impl ApkResources {
             .iter()
             .filter_map(|a| a.resource_id.map(|id| (id, a.data as i32, a.data_type)))
             .collect();
+        node.raw_strings = el
+            .attributes
+            .iter()
+            .filter(|a| a.data_type == 0x03)
+            .filter_map(|a| Some((a.resource_id?, a.as_string(pool)?)))
+            .collect();
+        node.style_res = el.attr("style").and_then(|a| a.as_reference()).unwrap_or(0);
         // Android 2 defaults: buttons/edit texts are clickable.
         if matches!(
             el.name.as_str(),

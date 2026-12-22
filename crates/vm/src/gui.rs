@@ -829,6 +829,10 @@ pub struct ViewNode {
     pub stub_inflated_id: i32,
     /// Raw layout attributes: (resource id, typed data, data type).
     pub raw_attrs: Vec<(u32, i32, u8)>,
+    /// String values of raw attributes (literal strings in the XML).
+    pub raw_strings: Vec<(u32, String)>,
+    /// The element's style="@style/..." (0 when absent).
+    pub style_res: u32,
     /// RelativeLayout rules: (rule name, anchor id or bool as 0/1).
     pub relative_rules: Vec<(String, i32)>,
     pub tag: String,
@@ -894,6 +898,11 @@ pub struct ViewNode {
     /// it paints itself, so the tree renderer must not also draw
     /// the node's text underneath (double glyph, offset).
     pub custom_on_draw: bool,
+    /// Framework widget a custom class extends, for drawing:
+    /// 0 none/unknown, 1 TextView (not a Button), 2 Button.
+    pub widget_base: u8,
+    /// Size the Java background drawable was last rasterized at.
+    pub java_bg_size: (i32, i32),
 }
 
 impl ViewNode {
@@ -975,6 +984,8 @@ impl ViewNode {
             stub_layout: 0,
             stub_inflated_id: -1,
             raw_attrs: Vec::new(),
+            raw_strings: Vec::new(),
+            style_res: 0,
             relative_rules: Vec::new(),
             tag: String::new(),
             relative_layout: false,
@@ -1013,6 +1024,8 @@ impl ViewNode {
             dirty_rect: None,
             surface_image: None,
             custom_on_draw: false,
+            widget_base: 0,
+            java_bg_size: (0, 0),
             adapter_view: false,
             expandable_list: false,
         }
@@ -5034,7 +5047,11 @@ fn draw_node_inner(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, 
     if clip.2 <= 0 || clip.3 <= 0 || x >= clip.0.saturating_add(clip.2)
         || y >= clip.1.saturating_add(clip.3) || x.saturating_add(w) <= clip.0
         || y.saturating_add(h) <= clip.1 { return; }
-    let name = node.simple_name();
+    let name = match node.widget_base {
+        1 => "TextView",
+        2 => "Button",
+        _ => node.simple_name(),
+    };
     let (resolved_bg, resolved_bg_img) = node.resolved_background();
     let has_state_bg = !node.background_states.is_empty();
     if (node.pressed || node.selected) && !has_state_bg {
@@ -5086,7 +5103,11 @@ fn draw_node_inner(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, 
                 }
             }
             let showing_hint = node.text.is_empty() && !node.hint.is_empty();
-            let text = if showing_hint { &node.hint } else { &node.text };
+            // A modern Button subclass with its own onDraw paints its
+            // label itself.
+            let empty = String::new();
+            let text = if node.widget_base == 2 && node.custom_on_draw { &empty }
+                else if showing_hint { &node.hint } else { &node.text };
             let color = if showing_hint { COLOR_HINT } else { node.resolved_text_color().unwrap_or(COLOR_TEXT) };
             let compound_left_w = node.compound_drawables[0].as_ref().map(|i| i.width as i32 + node.compound_padding).unwrap_or(0);
             let compound_right_w = node.compound_drawables[2].as_ref().map(|i| i.width as i32 + node.compound_padding).unwrap_or(0);

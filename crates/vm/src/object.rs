@@ -847,6 +847,7 @@ pub enum NativeFn {
     DataInputStreamReadInt,
     DataInputStreamReadLong,
     DataInputStreamReadShort,
+    DataInputStreamReadSmall,
     DataInputStreamReadUnsignedShort,
     DataInputStreamReadFloat,
     DataInputStreamReadDouble,

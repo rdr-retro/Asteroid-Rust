@@ -41,6 +41,11 @@ pub(crate) mod registry {
 
     /// Boxed so a library's address stays fixed while others load.
     pub static LIBS: Mutex<Vec<Box<Loaded>>> = Mutex::new(Vec::new());
+    /// Libraries whose initializers / JNI_OnLoad are still running, and
+    /// the thread loading each. Like bionic's dlopen lock, another
+    /// thread asking for one waits until it is fully loaded (its
+    /// RegisterNatives done) instead of seeing it half-initialised.
+    pub static LOADING: Mutex<Vec<(String, std::thread::ThreadId)>> = Mutex::new(Vec::new());
     pub static BINDINGS: Mutex<Option<HashMap<(String, String, String), usize>>> = Mutex::new(None);
     pub static GLOBALS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
     /// Exception raised through JNI, pending until native code returns
@@ -182,9 +187,43 @@ impl Vm {
         } else {
             format!("lib{arg}.so")
         };
-        if registry::index_of(&file).is_some() {
-            return Ok(true);
+        let me = std::thread::current().id();
+        let loading_elsewhere = |f: &str| {
+            registry::LOADING.lock().unwrap_or_else(|e| e.into_inner())
+                .iter().any(|(n, t)| n == f && *t != me)
+        };
+        if loading_elsewhere(&file) {
+            // Another thread is running this library's initializers:
+            // wait for it without holding the VM (it needs JNI).
+            let f = file.clone();
+            if self.on_worker() {
+                self.blocking(|| {
+                    while loading_elsewhere(&f) {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                });
+            } else {
+                self.ui_wait_for(None, |_| !loading_elsewhere(&f));
+            }
         }
+        {
+            let mut loading = registry::LOADING.lock().unwrap_or_else(|e| e.into_inner());
+            if registry::index_of(&file).is_some() {
+                return Ok(true);
+            }
+            if loading.iter().any(|(n, _)| *n == file) {
+                // Same thread, re-entrant dlopen from its own init.
+                return Ok(true);
+            }
+            loading.push((file.clone(), me));
+        }
+        struct Done(String);
+        impl Drop for Done {
+            fn drop(&mut self) {
+                registry::LOADING.lock().unwrap_or_else(|e| e.into_inner()).retain(|(n, _)| *n != self.0);
+            }
+        }
+        let _done = Done(file.clone());
         let short = file.trim_start_matches("lib").trim_end_matches(".so");
         if crate::jni::SYSTEM_LIBRARIES.contains(&short) {
             return Ok(true);

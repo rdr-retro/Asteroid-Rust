@@ -3460,6 +3460,34 @@ impl Vm {
         Ok(Outcome::ReturnInt(i16::from_be_bytes(b) as i32))
     }
 
+    /// readBoolean/readByte/readUnsignedByte/readChar/skipBytes;
+    /// EOF before a full value is EOFException, as in Java.
+    pub(super) fn native_dis_read_small(&mut self, args: &[u32], name: &str, pc: usize) -> Result<Outcome, VmError> {
+        let receiver = args.first().copied().unwrap_or(0);
+        if receiver == 0 { return Err(VmError::NullPointer { pc }); }
+        let inner = self.dis_inner(receiver);
+        if name == "skipBytes" {
+            let n = args.get(1).copied().unwrap_or(0) as i32;
+            let mut done = 0;
+            while done < n && self.read_byte_from_stream(inner, pc)? >= 0 { done += 1; }
+            return Ok(Outcome::ReturnInt(done));
+        }
+        let count = if name == "readChar" { 2 } else { 1 };
+        let mut v: i32 = 0;
+        for _ in 0..count {
+            let b = self.read_byte_from_stream(inner, pc)?;
+            if b < 0 {
+                return Err(VmError::Throw("Ljava/io/EOFException;".into(), String::new()));
+            }
+            v = (v << 8) | b;
+        }
+        Ok(Outcome::ReturnInt(match name {
+            "readBoolean" => (v != 0) as i32,
+            "readByte" => v as u8 as i8 as i32,
+            _ => v,
+        }))
+    }
+
     pub(super) fn native_dis_read_unsigned_short(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
         let receiver = args.first().copied().unwrap_or(0);
         if receiver == 0 { return Err(VmError::NullPointer { pc }); }
@@ -6141,10 +6169,59 @@ impl Vm {
         match name {
             "countDown" => {
                 let obj = self.heap.get_mut((receiver-1) as usize).ok_or(VmError::BadHandle { handle: receiver, pc })?;
-                if let ObjectKind::RustCountDownLatch(n) = &mut obj.kind { if *n > 0 { *n -= 1; } }
+                let mut opened = false;
+                if let ObjectKind::RustCountDownLatch(n) = &mut obj.kind {
+                    if *n > 0 { *n -= 1; opened = *n == 0; }
+                }
+                if opened {
+                    self.sched_notify(receiver, true);
+                }
                 Ok(Outcome::ReturnVoid)
             }
-            "await" => Ok(Outcome::ReturnVoid), // single-thread: no wait
+            "await" => {
+                // Real wait with threads on: block until the count reaches
+                // zero (WhatsApp's DecompressionAwareSoSource waits here
+                // for libraries still being decompressed by a worker).
+                let count = |vm: &Vm| match vm.object(receiver).map(|o| &o.kind) {
+                    Some(ObjectKind::RustCountDownLatch(n)) => *n,
+                    _ => 0,
+                };
+                let timed = args.len() >= 4;
+                let until = if timed {
+                    let lo = args.get(1).copied().unwrap_or(0);
+                    let hi = args.get(2).copied().unwrap_or(0);
+                    let unit = args.get(3).copied().unwrap_or(0);
+                    let nanos = match self.call_instance(unit, "toNanos", "(J)J", &[unit, lo, hi])? {
+                        Outcome::ReturnWide(v) => v.max(0) as u64,
+                        _ => 0,
+                    };
+                    Some(std::time::Instant::now() + std::time::Duration::from_nanos(nanos))
+                } else {
+                    None
+                };
+                if count(self) > 0 && self.threads_enabled() {
+                    if self.on_worker() {
+                        while count(self) > 0 {
+                            let now = std::time::Instant::now();
+                            if until.is_some_and(|t| now >= t) { break; }
+                            let step = now + std::time::Duration::from_millis(10);
+                            let wake = until.map(|t| t.min(step)).unwrap_or(step);
+                            self.worker_yield(crate::sched::WState::Wait { handle: receiver, until: Some(wake), notified: false });
+                        }
+                    } else {
+                        // UI thread: run workers meanwhile; never hang the
+                        // app forever on a latch nobody will open.
+                        let cap = std::time::Instant::now() + std::time::Duration::from_secs(30);
+                        let limit = until.map(|t| t.min(cap)).unwrap_or(cap);
+                        self.ui_wait_for(Some(limit), |vm| count(vm) == 0);
+                    }
+                }
+                if timed {
+                    Ok(Outcome::ReturnInt((count(self) == 0) as i32))
+                } else {
+                    Ok(Outcome::ReturnVoid)
+                }
+            }
             "getCount" => {
                 let n = match self.object(receiver).map(|o| &o.kind) { Some(ObjectKind::RustCountDownLatch(n)) => *n, _ => 0 };
                 Ok(Outcome::ReturnWide(n as i64))

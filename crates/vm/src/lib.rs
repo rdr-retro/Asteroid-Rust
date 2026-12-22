@@ -448,6 +448,9 @@ pub(crate) struct ActivityStackRecord {
     pub package: String,
     pub descriptor: String,
     pub content_view: Option<gui::ViewNode>,
+    /// Its own android.view.Window, DecorView and content frame
+    /// (each Activity has its own window in Android).
+    pub window: [u32; 3],
     pub window_title: String,
     pub resources: Option<Box<dyn gui::ResourceProvider>>,
     pub request_code: i32,
@@ -788,6 +791,8 @@ pub struct Vm {
     native_depth: u32,
     /// Nested startActivity depth guard.
     activity_depth: i32,
+    /// Spans of Spannable text objects: text → (span, start, end, flags).
+    pub(crate) text_spans: HashMap<u32, Vec<(u32, i32, i32, i32)>>,
     /// Singleton android.view.Window for the running Activity.
     window_object: u32,
     /// Modern profile: stable DecorView + android.R.id.content frame.
@@ -1016,6 +1021,7 @@ impl Vm {
             free_slots: Vec::new(),
             native_depth: 0,
             activity_depth: 0,
+            text_spans: HashMap::new(),
             window_object: 0,
             decor_view: 0,
             content_frame: 0,
@@ -1355,13 +1361,19 @@ impl Vm {
             roots.push(record.handle);
             roots.push(record.result_data);
             if let Some(root) = &record.content_view { view_roots(root, &mut roots); }
+            roots.extend(record.window);
         }
         for record in &self.parked_tasks {
             roots.push(record.handle);
             roots.push(record.result_data);
             if let Some(root) = &record.content_view { view_roots(root, &mut roots); }
+            roots.extend(record.window);
         }
         for runtime in self.package_runtimes.values() { roots.push(runtime.app_handle); }
+        for (text, spans) in &self.text_spans {
+            roots.push(*text);
+            roots.extend(spans.iter().map(|s| s.0));
+        }
         for n in &self.notifications {
             roots.push(n.content_intent);
             roots.push(n.delete_intent);
@@ -2042,6 +2054,7 @@ impl Vm {
             package: package.to_string(),
             descriptor: descriptor.to_string(),
             content_view: None,
+            window: [0; 3],
             window_title: String::new(),
             resources: None,
             request_code: -1,
@@ -2921,6 +2934,7 @@ impl Vm {
         // before the tree renders.
         self.sync_animations();
         self.dispatch_gl_frames(width, height);
+        self.rasterize_java_backgrounds();
         let render_tree = |root: &mut gui::ViewNode| {
             gui::render_system_full(
                 root, width, height, &title, toast.as_deref(),
@@ -4381,6 +4395,15 @@ impl Vm {
                     &["Ljava/util/AbstractSet;", "Ljava/util/AbstractCollection;"]
                 }
                 "Ljava/util/AbstractSet;" => &["Ljava/util/AbstractCollection;", "Ljava/util/Set;"],
+                "Ljava/util/ArrayList;" | "Ljava/util/Vector;" => {
+                    &["Ljava/util/AbstractList;", "Ljava/util/List;", "Ljava/util/RandomAccess;"]
+                }
+                "Ljava/util/LinkedList;" => &["Ljava/util/AbstractSequentialList;", "Ljava/util/List;", "Ljava/util/Deque;"],
+                "Ljava/util/AbstractSequentialList;" => &["Ljava/util/AbstractList;"],
+                "Ljava/util/concurrent/CopyOnWriteArrayList;" => &["Ljava/util/List;", "Ljava/util/RandomAccess;"],
+                "Ljava/util/AbstractList;" => &["Ljava/util/AbstractCollection;", "Ljava/util/List;"],
+                "Ljava/util/ArrayDeque;" | "Ljava/util/PriorityQueue;" => &["Ljava/util/AbstractCollection;"],
+                "Ljava/util/concurrent/ConcurrentHashMap;" | "Ljava/util/WeakHashMap;" | "Ljava/util/IdentityHashMap;" => &["Ljava/util/AbstractMap;"],
                 "Ljava/util/HashMap;" | "Ljava/util/TreeMap;" | "Ljava/util/LinkedHashMap;" => &["Ljava/util/AbstractMap;"],
                 _ => &[],
             };
@@ -4929,6 +4952,7 @@ impl Vm {
             MethodKind::Native(NativeFn::DataInputStreamReadInt) => self.native_dis_read_int(args, pc),
             MethodKind::Native(NativeFn::DataInputStreamReadLong) => self.native_dis_read_long(args, pc),
             MethodKind::Native(NativeFn::DataInputStreamReadShort) => self.native_dis_read_short(args, pc),
+            MethodKind::Native(NativeFn::DataInputStreamReadSmall) => self.native_dis_read_small(args, &method.name, pc),
             MethodKind::Native(NativeFn::DataInputStreamReadUnsignedShort) => self.native_dis_read_unsigned_short(args, pc),
             MethodKind::Native(NativeFn::DataInputStreamReadFloat) => self.native_dis_read_float(args, pc),
             MethodKind::Native(NativeFn::DataInputStreamReadDouble) => self.native_dis_read_double(args, pc),
@@ -6013,6 +6037,12 @@ impl Vm {
             }
             VmError::ClassNotFound(n) => {
                 ("Ljava/lang/ClassNotFoundException;", n.clone())
+            }
+            // A class the app links against but nobody provides:
+            // NoClassDefFoundError, which apps catch when probing
+            // optional APIs (androidx.window sidecar/extensions).
+            VmError::UnknownClass(n) => {
+                ("Ljava/lang/NoClassDefFoundError;", n.trim_start_matches('L').trim_end_matches(';').replace('/', "."))
             }
             VmError::IllegalArgument(s) => {
                 ("Ljava/lang/IllegalArgumentException;", s.clone())
@@ -8898,6 +8928,11 @@ impl Vm {
     ) -> Result<Outcome, VmError> {
         const MAX_CALL_DEPTH: usize = 384;
         if self.call_depth >= MAX_CALL_DEPTH {
+            if std::env::var_os("A2_TRACE_EXC").is_some() {
+                let names: Vec<String> = self.trace_frames.iter().rev().take(24)
+                    .map(|f| format!("{}.{}", f.class, f.name)).collect();
+                eprintln!("[overflow] últimos marcos: {}", names.join(" <- "));
+            }
             return Err(VmError::Runtime(format!(
                 "java.lang.StackOverflowError: profundidad Java {MAX_CALL_DEPTH} (guarda del port, pila nativa protegida)"
             )));

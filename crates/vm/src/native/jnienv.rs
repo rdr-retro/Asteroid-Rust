@@ -395,6 +395,11 @@ pub(crate) fn call_method(kind: Kind, obj: usize, clazz: usize, mid: usize, buil
     let m = unsafe { &*(mid as *const JMethod) };
     let words = to_words(&build(&m.params));
     let vm = vm();
+    // A native thread (not a Java one) runs on its own stack: its
+    // Java depth starts at zero, not at whatever depth the Java
+    // thread whose state is loaded had reached.
+    let native_thread = !crate::native::gil::is_vm_thread();
+    let saved_depth = if native_thread { std::mem::take(&mut vm.call_depth) } else { 0 };
     let result = match kind {
         Kind::Virtual => {
             if obj == 0 {
@@ -427,6 +432,9 @@ pub(crate) fn call_method(kind: Kind, obj: usize, clazz: usize, mid: usize, buil
             }
         }
     };
+    if native_thread {
+        vm.call_depth = saved_depth;
+    }
     match result {
         Ok(o) => outcome_raw(o),
         Err(e) => {
@@ -664,8 +672,23 @@ unsafe extern "C" fn j_FindClass(_env: *mut JniEnv, name: *const c_char) -> usiz
     let desc = if n.starts_with('[') { n.clone() } else { format!("L{n};") };
     let vm = vm();
     if !n.starts_with('[') && !vm.classes.contains_key(&desc) {
-        throw_class("Ljava/lang/NoClassDefFoundError;", &n);
-        return 0;
+        // Core library types the port has no model for (interfaces
+        // like java.util.concurrent.ScheduledFuture): native code only
+        // needs the class to exist; a NoClassDefFoundError here aborts
+        // the whole process (fbjni). Methods resolve on the instances.
+        if n.starts_with("java/") || n.starts_with("javax/") {
+            vm.classes.insert(desc.clone(), crate::object::ClassInfo {
+                descriptor: desc.clone(),
+                superclass: Some("Ljava/lang/Object;".into()),
+                static_fields: Vec::new(),
+                instance_fields: Vec::new(),
+                methods: Vec::new(),
+            });
+            vm.log_framework(format!("JNI FindClass({n}): clase del núcleo sin modelo, registrada vacía"));
+        } else {
+            throw_class("Ljava/lang/NoClassDefFoundError;", &n);
+            return 0;
+        }
     }
     match vm.class_object_for(&desc) {
         Ok(h) => local(h),
@@ -1057,9 +1080,15 @@ unsafe extern "C" fn j_NewDirectByteBuffer(_env: *mut JniEnv, addr: *mut u8, cap
     let n = data.len();
     local(vm().new_byte_buffer("Ljava/nio/ByteBuffer;", data, 0, n, false, 1))
 }
-unsafe extern "C" fn j_GetDirectBufferAddress(_env: *mut JniEnv, _buf: usize) -> *mut u8 {
+unsafe extern "C" fn j_GetDirectBufferAddress(_env: *mut JniEnv, buf: usize) -> *mut u8 {
     let _gil = crate::native::gil::Guard::enter();
-    std::ptr::null_mut()
+    // The buffer's own bytes: a Vec's allocation stays put while its
+    // length does not change, so native code reads/writes the Java
+    // buffer in place, as with a real direct buffer.
+    match vm().heap.get_mut((buf as u32).wrapping_sub(1) as usize).map(|o| &mut o.kind) {
+        Some(ObjectKind::RustByteBuffer { data, .. }) if !data.is_empty() => data.as_mut_ptr(),
+        _ => std::ptr::null_mut(),
+    }
 }
 unsafe extern "C" fn j_GetDirectBufferCapacity(_env: *mut JniEnv, buf: usize) -> i64 {
     let _gil = crate::native::gil::Guard::enter();

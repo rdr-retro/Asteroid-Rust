@@ -2069,6 +2069,69 @@ impl Vm {
                 }
             }
         }
+        // App subclasses calling an inherited framework method
+        // (WaTextView.isAllCaps → TextView.isAllCaps): the DEX ref
+        // names the app class, so walk up to the first framework
+        // ancestor and declare the method there.
+        {
+            let mut where_def: std::collections::HashMap<&str, (usize, usize)> = std::collections::HashMap::new();
+            for (di, dex) in self.dexes.iter().enumerate() {
+                for (ci, c) in dex.classes.iter().enumerate() {
+                    where_def.entry(c.class_descriptor.as_str()).or_insert((di, ci));
+                }
+            }
+            let defines = |cls: &str, name: &str, sig: &str| -> Option<bool> {
+                let &(di, ci) = where_def.get(cls)?;
+                let dex = &self.dexes[di];
+                let c = &dex.classes[ci];
+                let Some(data) = c.class_data.as_ref() else { return Some(false) };
+                Some(data.direct_methods.iter().chain(data.virtual_methods.iter()).any(|em| {
+                    dex.methods.get(em.method_index).is_some_and(|m| {
+                        m.name == name && dex.protos.get(m.proto_index).is_some_and(|p| {
+                            sig.len() == p.parameters.iter().map(|x| x.len()).sum::<usize>() + p.return_type.len() + 2
+                                && sig == format!("({}){}", p.parameters.join(""), p.return_type)
+                        })
+                    })
+                }))
+            };
+            let mut seen: std::collections::HashSet<(String, String, String)> = std::collections::HashSet::new();
+            let mut extra = Vec::new();
+            for dex in &self.dexes {
+                for m in &dex.methods {
+                    if m.name == "<init>" || m.name == "<clinit>" || !where_def.contains_key(m.class_type.as_str()) {
+                        continue;
+                    }
+                    let Some(proto) = dex.protos.get(m.proto_index) else { continue };
+                    let sig = format!("({}){}", proto.parameters.join(""), proto.return_type);
+                    let mut cur = m.class_type.clone();
+                    let mut depth = 0;
+                    loop {
+                        depth += 1;
+                        if depth > 40 { break; }
+                        match defines(&cur, &m.name, &sig) {
+                            Some(true) => break,
+                            Some(false) => {
+                                let &(di, ci) = where_def.get(cur.as_str()).unwrap();
+                                match self.dexes[di].classes[ci].superclass.clone() {
+                                    Some(sup) => cur = sup,
+                                    None => break,
+                                }
+                            }
+                            None => {
+                                if framework(&cur) && (cur.contains("/view/") || cur.contains("/widget/")) {
+                                    let key = (cur.clone(), m.name.clone(), sig.clone());
+                                    if seen.insert(key.clone()) {
+                                        extra.push(key);
+                                    }
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            refs.extend(extra);
+        }
         refs.sort(); refs.dedup();
         field_refs.sort(); field_refs.dedup();
         let mut added = 0usize;
@@ -2192,7 +2255,15 @@ impl Vm {
         let key = (declaring.to_string(), name.to_string(), sig.to_string());
         let key_own = (own.clone(), name.to_string(), sig.to_string());
         if !self.modern_auto_methods.contains(&key) && !self.modern_auto_methods.contains(&key_own) {
-            return None;
+            // Declared-but-unported View methods: same stateful
+            // property semantics for simple getters/setters.
+            let simple = (name.starts_with("set") && sig.ends_with(")V"))
+                || ((name.starts_with("get") || name.starts_with("is") || name.starts_with("has")) && sig.starts_with("()"));
+            let is_view = recv != 0 && declaring.starts_with("Landroid/")
+                && self.class_is(&own, "Landroid/view/View;");
+            if !(simple && is_view) {
+                return None;
+            }
         }
         Some((|| -> Result<Outcome, VmError> {
             let ret = sig.rsplit(')').next().unwrap_or("V");
@@ -2301,8 +2372,15 @@ impl Vm {
                         | "isCancelled" | "isCanceled" | "isClosed" | "isShutdown" | "isTerminated"
                         | "isAnonymousClass" | "isLocalClass" | "isSynthetic" | "isPrimitive"
                         | "isArray" | "isInterface" | "isEnum" | "isAnnotation" | "isHidden"
-                        | "isRecord" | "isSealed" | "isMemberClass"))),
+                        | "isRecord" | "isSealed" | "isMemberClass"
+                        // View state that is off unless set.
+                        | "isAllCaps" | "isSelected" | "isPressed" | "isActivated" | "isHovered"
+                        | "isTextSelectable" | "isAccessibilityFocused" | "isInEditMode"
+                        | "isHorizontallyScrollable" | "isSingleLine" | "isElegantTextHeight"
+                        | "isFallbackLineSpacing" | "hasOnClickListeners" | "isScrollContainer"
+                        | "isTemporarilyDetached" | "isInLayout" | "isLayoutRequested"))),
                 "I" | "B" | "S" | "C" => Outcome::ReturnInt(match name {
+                    "getMaxWidth" | "getMaxHeight" | "getMaxLines" | "getMaxEms" => i32::MAX,
                     "getWidth" | "getMeasuredWidth" => self.display_width,
                     "getHeight" | "getMeasuredHeight" => self.display_height,
                     "getDensityDpi" => 320,
@@ -2310,7 +2388,8 @@ impl Vm {
                     _ => 0,
                 }),
                 "F" => Outcome::ReturnInt(match name {
-                    "getDensity" | "getScaledDensity" | "getAlpha" | "getScaleX" | "getScaleY" =>
+                    "getDensity" | "getScaledDensity" | "getAlpha" | "getScaleX" | "getScaleY"
+                    | "getLineSpacingMultiplier" | "getTextScaleX" =>
                         1.0f32.to_bits() as i32,
                     "getRefreshRate" => 60.0f32.to_bits() as i32,
                     _ => 0.0f32.to_bits() as i32,
