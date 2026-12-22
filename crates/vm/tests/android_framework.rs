@@ -1727,3 +1727,26 @@ fn large_hashmap_index_stays_consistent() {
     vm.call_instance(map, "clear", "()V", &[map]).unwrap();
     assert_eq!(int(vm.call_instance(map, "containsKey", "(Ljava/lang/Object;)Z", &[map, k5]).unwrap()), 0);
 }
+
+#[test]
+fn view_get_drawing_time_and_viewgroup_draw_child_exist_in_android2() {
+    // Regresión v44/v45: sin estos dos métodos, Workspace.dispatchDraw
+    // del Launcher Éclair moría y el escritorio no pintaba iconos
+    // (Ajustes «faltaba» en el M11 aunque settings.apk estaba).
+    let mut vm = Vm::empty();
+    let view = new_instance(&mut vm, "Landroid/view/View;");
+    match vm.call_instance(view, "getDrawingTime", "()J", &[view]).unwrap() {
+        Outcome::ReturnWide(ms) => assert!(ms >= 0),
+        other => panic!("getDrawingTime: {other:?}"),
+    }
+    let group = new_instance(&mut vm, "Landroid/view/ViewGroup;");
+    let canvas = new_instance(&mut vm, "Landroid/graphics/Canvas;");
+    // drawChild con hijo no adjunto: debe resolver y responder, no
+    // NoSuchMethod. El valor exacto depende del árbol; basta Ok.
+    let _ = vm.call_instance(
+        group,
+        "drawChild",
+        "(Landroid/graphics/Canvas;Landroid/view/View;J)Z",
+        &[group, canvas, view, 0, 0],
+    );
+}
