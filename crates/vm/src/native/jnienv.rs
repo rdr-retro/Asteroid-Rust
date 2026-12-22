@@ -398,8 +398,7 @@ pub(crate) fn call_method(kind: Kind, obj: usize, clazz: usize, mid: usize, buil
     // A native thread (not a Java one) runs on its own stack: its
     // Java depth starts at zero, not at whatever depth the Java
     // thread whose state is loaded had reached.
-    let native_thread = !crate::native::gil::is_vm_thread();
-    let saved_depth = if native_thread { std::mem::take(&mut vm.call_depth) } else { 0 };
+
     let result = match kind {
         Kind::Virtual => {
             if obj == 0 {
@@ -432,9 +431,6 @@ pub(crate) fn call_method(kind: Kind, obj: usize, clazz: usize, mid: usize, buil
             }
         }
     };
-    if native_thread {
-        vm.call_depth = saved_depth;
-    }
     match result {
         Ok(o) => outcome_raw(o),
         Err(e) => {

@@ -12151,6 +12151,37 @@ impl Vm {
         };
         let is_get_typed = name.starts_with("get") && typed_size(name) > 1 || name == "getInt" || name == "getShort" || name == "getLong" || name == "getFloat" || name == "getDouble" || name == "getChar";
         let is_put_typed = name.starts_with("put") && typed_size(name) > 1;
+        // java.nio.ByteBuffer value semantics over the remaining
+        // bytes (pinning sets hold ByteBuffer.wrap(sha256)).
+        if scale == 1 && matches!((name, sig), ("hashCode", "()I") | ("equals", "(Ljava/lang/Object;)Z") | ("compareTo", _)) {
+            let rem = |d: &[u8], p: usize, l: usize| d[p.min(d.len())..l.min(d.len())].to_vec();
+            let mine = rem(&data, pos, limit);
+            return match name {
+                "hashCode" => {
+                    // AOSP ByteBuffer.hashCode: h = 1; for i from limit-1
+                    // down to position: h = 31*h + get(i).
+                    let mut h: i32 = 1;
+                    for b in mine.iter().rev() {
+                        h = h.wrapping_mul(31).wrapping_add(*b as i8 as i32);
+                    }
+                    Ok(Outcome::ReturnInt(h))
+                }
+                _ => {
+                    let other = args.get(1).copied().unwrap_or(0);
+                    let theirs = match self.object(other).map(|o| &o.kind) {
+                        Some(ObjectKind::RustByteBuffer { .. }) => self.bb_take(other, pc).ok().map(|(d, p, l, _, _)| rem(&d, p, l)),
+                        _ => None,
+                    };
+                    if name == "equals" {
+                        Ok(Outcome::ReturnInt(theirs.is_some_and(|t| t == mine) as i32))
+                    } else {
+                        let t = theirs.unwrap_or_default();
+                        let ord = mine.iter().map(|b| *b as i8).cmp(t.iter().map(|b| *b as i8));
+                        Ok(Outcome::ReturnInt(ord as i32))
+                    }
+                }
+            };
+        }
         match name {
             "position" => {
                 if sig == "(I)Ljava/nio/ByteBuffer;" || sig.starts_with("(I)L") {
@@ -16544,7 +16575,7 @@ impl Vm {
         let receiver = args.first().copied().unwrap_or(0);
         let value = args.get(1).copied().unwrap_or(0);
         let snapshot: Vec<u32> = self.hashset_elems_mut(receiver, pc)?.clone();
-        if snapshot.iter().any(|h| self.key_equals(*h, value)) {
+        if snapshot.iter().any(|h| self.key_equals_mut(*h, value, pc)) {
             return Ok(Outcome::ReturnInt(0));
         }
         self.hashset_elems_mut(receiver, pc)?.push(value);
@@ -16559,7 +16590,7 @@ impl Vm {
         let receiver = args.first().copied().unwrap_or(0);
         let target = args.get(1).copied().unwrap_or(0);
         let snapshot: Vec<u32> = self.hashset_elems_mut(receiver, pc)?.clone();
-        let found = snapshot.iter().any(|h| self.key_equals(*h, target));
+        let found = snapshot.iter().any(|h| self.key_equals_mut(*h, target, pc));
         Ok(Outcome::ReturnInt(found as i32))
     }
 
@@ -16567,7 +16598,7 @@ impl Vm {
         let receiver = args.first().copied().unwrap_or(0);
         let target = args.get(1).copied().unwrap_or(0);
         let snapshot: Vec<u32> = self.hashset_elems_mut(receiver, pc)?.clone();
-        match snapshot.iter().position(|h| self.key_equals(*h, target)) {
+        match snapshot.iter().position(|h| self.key_equals_mut(*h, target, pc)) {
             Some(pos) => {
                 self.hashset_elems_mut(receiver, pc)?.remove(pos);
                 Ok(Outcome::ReturnInt(1))
@@ -17791,6 +17822,17 @@ impl Vm {
             (Some(ObjectKind::RustLocale { lang: a, country: b, variant: c }),
              Some(ObjectKind::RustLocale { lang: d, country: e, variant: f })) => {
                 a == d && b == e && c == f
+            }
+            // ByteBuffer.equals: same remaining bytes.
+            (Some(ObjectKind::RustByteBuffer { .. }), Some(ObjectKind::RustByteBuffer { .. })) => {
+                match (self.bb_take(a, 0), self.bb_take(b, 0)) {
+                    (Ok((da, pa, la, _, sa)), Ok((db, pb, lb, _, sb))) => {
+                        let ra = &da[(pa * sa).min(da.len())..(la * sa).min(da.len())];
+                        let rb = &db[(pb * sb).min(db.len())..(lb * sb).min(db.len())];
+                        sa == sb && ra == rb
+                    }
+                    _ => false,
+                }
             }
             _ => false,
         }
@@ -22716,7 +22758,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         }
     }
 
-    fn alloc_certificate(&mut self, cert: crate::x509::X509Cert) -> Result<u32, VmError> {
+    pub(crate) fn alloc_certificate(&mut self, cert: crate::x509::X509Cert) -> Result<u32, VmError> {
         let h = self.alloc_object("Ljava/security/cert/X509Certificate;")?;
         if let Some(obj) = self.heap.get_mut(h.wrapping_sub(1) as usize) {
             obj.kind = ObjectKind::RustCertificate(Box::new(cert));
@@ -22724,7 +22766,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         Ok(h)
     }
 
-    fn certificate_of(&self, handle: u32) -> Option<crate::x509::X509Cert> {
+    pub(crate) fn certificate_of(&self, handle: u32) -> Option<crate::x509::X509Cert> {
         match self.object(handle).map(|o| &o.kind) {
             Some(ObjectKind::RustCertificate(c)) => Some((**c).clone()),
             _ => None,
@@ -39183,12 +39225,72 @@ impl Vm {
     /// `java.lang.ProcessBuilder` native implementations.
     ///
     /// Phase-1 stubs: `start` returns null (no real process spawning yet).
+    /// `java.lang.ProcessBuilder` / `java.lang.Process`. The app
+    /// does not get host processes: the device's own tools are
+    /// interpreted. `getprop [name]` answers from the system
+    /// properties (as toybox does); any other command starts, prints
+    /// nothing and exits 0. Output is a ByteArrayInputStream.
     pub(super) fn native_process_builder_fn(
         &mut self,
-        _args: &[u32],
+        args: &[u32],
+        name: &str,
+        _sig: &str,
         _pc: usize,
     ) -> Result<Outcome, VmError> {
-        Ok(Outcome::ReturnObject(0))
+        const PB: &str = "Ljava/lang/ProcessBuilder;";
+        const P: &str = "Ljava/lang/Process;";
+        let recv = args.first().copied().unwrap_or(0);
+        match name {
+            "<init>" | "command" => {
+                self.set_obj_field(recv, PB, "a2:cmd", "[Ljava/lang/String;", args.get(1).copied().unwrap_or(0));
+                Ok(if name == "command" { Outcome::ReturnObject(recv) } else { Outcome::ReturnVoid })
+            }
+            "redirectErrorStream" => Ok(Outcome::ReturnObject(recv)),
+            "start" => {
+                let arr = self.obj_field(recv, PB, "a2:cmd", "[Ljava/lang/String;");
+                let n = self.array_len(arr).unwrap_or(0);
+                let cmd: Vec<String> = (0..n)
+                    .map(|i| {
+                        let h = self.array_get_at(arr, i).unwrap_or(0) as u32;
+                        self.string_value(h).unwrap_or("").to_string()
+                    })
+                    .collect();
+                let tool = cmd.first().map(|c| c.rsplit('/').next().unwrap_or("").to_string()).unwrap_or_default();
+                let out = match tool.as_str() {
+                    "getprop" => match cmd.get(1) {
+                        Some(k) => format!("{}\n", self.system_props.get(k.as_str()).cloned().unwrap_or_default()),
+                        None => {
+                            let mut v: Vec<_> = self.system_props.iter().map(|(k, v)| format!("[{k}]: [{v}]\n")).collect();
+                            v.sort();
+                            v.concat()
+                        }
+                    },
+                    _ => String::new(),
+                };
+                self.log_framework(format!("Process: {cmd:?} interpretado ({} bytes)", out.len()));
+                let p = self.alloc_object(P)?;
+                let bytes = self.alloc_byte_array(out.as_bytes());
+                self.set_obj_field(p, P, "a2:out", "[B", bytes);
+                Ok(Outcome::ReturnObject(p))
+            }
+            "getInputStream" | "getErrorStream" => {
+                let bytes = if name == "getInputStream" {
+                    self.obj_field(recv, P, "a2:out", "[B")
+                } else {
+                    self.alloc_byte_array(&[])
+                };
+                let s = self.alloc_object("Ljava/io/ByteArrayInputStream;")?;
+                self.call_instance(s, "<init>", "([B)V", &[s, bytes])?;
+                Ok(Outcome::ReturnObject(s))
+            }
+            "getOutputStream" => {
+                let s = self.alloc_object("Ljava/io/ByteArrayOutputStream;")?;
+                self.call_instance(s, "<init>", "()V", &[s])?;
+                Ok(Outcome::ReturnObject(s))
+            }
+            "waitFor" | "exitValue" => Ok(Outcome::ReturnInt(0)),
+            _ => Ok(Outcome::ReturnVoid),
+        }
     }
 
     /// `java.lang.RuntimePermission` native implementations.

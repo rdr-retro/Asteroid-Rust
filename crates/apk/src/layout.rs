@@ -993,6 +993,7 @@ impl ApkResources {
         if el.name == "merge" {
             // <merge> root: children in a vertical container.
             let mut node = ViewNode::new("Landroid/widget/LinearLayout;");
+            node.is_merge = true;
             node.layout_width = asteroid_vm::gui::MATCH_PARENT;
             node.layout_height = asteroid_vm::gui::MATCH_PARENT;
             node.children = el.children.iter().map(|c| self.convert(c, pool)).collect();

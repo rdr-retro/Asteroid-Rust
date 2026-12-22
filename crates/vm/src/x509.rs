@@ -607,6 +607,42 @@ fn verify_ecdsa(cert: &X509Cert, key: &PublicKeyData, hash: &[u8]) -> bool {
     }
 }
 
+/// System trust anchors (DER), as the device's CA store holds them:
+/// /system/etc/security/cacerts on a device, the host bundle on a PC.
+/// Loaded once.
+pub fn system_ca_certs() -> &'static [X509Cert] {
+    static CAS: std::sync::OnceLock<Vec<X509Cert>> = std::sync::OnceLock::new();
+    CAS.get_or_init(|| {
+        let mut out = Vec::new();
+        let mut add_pem_text = |text: &str| {
+            let mut rest = text;
+            while let Some(start) = rest.find("-----BEGIN CERTIFICATE-----") {
+                let Some(end) = rest[start..].find("-----END CERTIFICATE-----") else { break };
+                let block = &rest[start..start + end + "-----END CERTIFICATE-----".len()];
+                let der = decode_pem_or_der(block.as_bytes());
+                if let Some(c) = parse_certificate(&der) {
+                    out.push(c);
+                }
+                rest = &rest[start + end + 1..];
+            }
+        };
+        if let Ok(dir) = std::fs::read_dir("/system/etc/security/cacerts") {
+            for e in dir.flatten() {
+                if let Ok(t) = std::fs::read_to_string(e.path()) {
+                    add_pem_text(&t);
+                }
+            }
+        }
+        for f in ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem"] {
+            if let Ok(t) = std::fs::read_to_string(f) {
+                add_pem_text(&t);
+                break;
+            }
+        }
+        out
+    })
+}
+
 /// Accept DER directly or PEM (-----BEGIN CERTIFICATE-----).
 pub fn decode_pem_or_der(raw: &[u8]) -> Vec<u8> {
     let text = String::from_utf8_lossy(raw);

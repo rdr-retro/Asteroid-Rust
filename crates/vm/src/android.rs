@@ -4791,6 +4791,7 @@ impl Vm {
                     nm("encodedOpaquePart", "(Ljava/lang/String;)Landroid/net/Uri$Builder;"),
                     nm("clearQuery", "()Landroid/net/Uri$Builder;"),
                     nm("build", "()Landroid/net/Uri;"),
+                    nm("toString", "()Ljava/lang/String;"),
                 ],
             ),
         );
@@ -8056,11 +8057,16 @@ impl Vm {
                 }
                 false
             };
-            let (has_layout, has_size, has_measure) = (
+            let (mut has_layout, has_size, has_measure) = (
                 has("onLayout", "(ZIIII)V"),
                 has("onSizeChanged", "(IIII)V"),
                 has("onMeasure", "(II)V"),
             );
+            // FrameLayout subclasses (CardView) lay their children
+            // out with the framework FrameLayout.onLayout.
+            if modern && has_measure && !has_layout && self.class_is(&class, "Landroid/widget/FrameLayout;") {
+                has_layout = true;
+            }
             if !has_layout && !has_size && !has_measure {
                 continue;
             }
@@ -8126,8 +8132,9 @@ impl Vm {
                 // Real measure pass: children get a measured
                 // dimension before the parent's onLayout reads
                 // getMeasuredWidth() to place them (ES pager
-                // pages measured 0 and collapsed).
-                let children: Vec<(u32, String, i32, i32)> = self
+                // pages measured 0 and collapsed). A modern view
+                // whose onMeasure just ran measured them itself.
+                let children: Vec<(u32, String, i32, i32)> = if modern && has_measure { Vec::new() } else { self
                     .find_view_node_mut(handle)
                     .map(|n| {
                         n.children
@@ -8148,7 +8155,7 @@ impl Vm {
                             })
                             .collect()
                     })
-                    .unwrap_or_default();
+                    .unwrap_or_default() };
                 for (ch, cclass, w, h) in children {
                     if ch != 0 {
                         self.set_obj_field(ch, &cclass, "view:measuredW", "I", w as u32);
@@ -8298,6 +8305,159 @@ impl Vm {
                     other => other.to_string(),
                 };
                 self.log_framework(format!("computeScroll de {class} bloqueado: {detail}"));
+            }
+        }
+    }
+
+    /// Modern profile: views with their own onMeasure that sit in a
+    /// framework-laid parent are measured as AOSP does — specs from
+    /// their LayoutParams and the parent's room (UNSPECIFIED height
+    /// inside a vertical ScrollView) — and the tree layout adopts
+    /// the result instead of forcing its estimate with EXACTLY.
+    pub(crate) fn java_measure_pass(&mut self) {
+        if self.api_profile != crate::profile::ApiProfile::Android17 {
+            return;
+        }
+        const EX: u32 = 0x4000_0000;
+        const AT: u32 = 0x8000_0000;
+        fn sig(node: &gui::ViewNode, h: &mut u64) {
+            use std::hash::{Hash, Hasher};
+            let mut s = std::collections::hash_map::DefaultHasher::new();
+            (*h, node.handle, node.visibility, node.layout_width, node.layout_height, &node.text, node.children.len()).hash(&mut s);
+            *h = s.finish();
+            for c in &node.children { sig(c, h); }
+        }
+        let mut todo: Vec<(u32, String, u32, u32, u64)> = Vec::new();
+        {
+            let classes = &self.classes;
+            let own_measure = |class: &str| -> bool {
+                let mut cur = Some(class.to_string());
+                while let Some(c) = cur {
+                    if c.starts_with("Landroid/") { return false; }
+                    let Some(info) = classes.get(&c) else { return false };
+                    if info.methods.iter().any(|m| m.name == "onMeasure" && m.signature == "(II)V"
+                        && matches!(m.kind, crate::object::MethodKind::Code { .. })) {
+                        return true;
+                    }
+                    cur = info.superclass.clone();
+                }
+                false
+            };
+            fn walk(node: &gui::ViewNode, avail_w: i32, avail_h: i32, unbounded: bool,
+                    own: &dyn Fn(&str) -> bool, out: &mut Vec<(u32, String, u32, u32, u64)>) {
+                for c in &node.children {
+                    if c.visibility == 8 { continue; }
+                    let aw = (avail_w - c.margin[0] - c.margin[2]).max(0);
+                    let ah = (avail_h - c.margin[1] - c.margin[3]).max(0);
+                    if c.handle != 0 && own(&c.class) {
+                        if aw == 0 { continue; }
+                        let ws = match c.layout_width { w if w >= 0 => EX | w as u32, -1 => EX | aw as u32, _ => AT | aw as u32 };
+                        let hs = match c.layout_height {
+                            h if h >= 0 => EX | h as u32,
+                            -1 if !unbounded => EX | ah as u32,
+                            _ if unbounded => 0,
+                            _ => AT | ah as u32,
+                        };
+                        let mut h = 0u64;
+                        sig(c, &mut h);
+                        out.push((c.handle, c.class.clone(), ws, hs, h));
+                        continue;
+                    }
+                    let pw = c.padding[0] + c.padding[2];
+                    let ph = c.padding[1] + c.padding[3];
+                    let cw = if c.layout_width >= 0 { c.layout_width } else if c.layout_width == -1 || c.bounds.2 == 0 { aw } else { c.bounds.2 };
+                    let ch = if c.layout_height >= 0 { c.layout_height } else { ah };
+                    let name = c.simple_name();
+                    let scroll = name.ends_with("ScrollView") && !name.contains("Horizontal");
+                    walk(c, (cw - pw).max(0), (ch - ph).max(0), scroll || (unbounded && c.layout_height == -2), own, out);
+                }
+            }
+            if let Some(root) = self.content_view.as_ref() {
+                let (w, h) = (root.bounds.2, root.bounds.3);
+                walk(root, w - root.padding[0] - root.padding[2], h - root.padding[1] - root.padding[3], false, &own_measure, &mut todo);
+            }
+        }
+        for (handle, class, ws, hs, h) in todo {
+            const V: &str = "Landroid/view/View;";
+            let key = (self.obj_field(handle, V, "a2:jmW", "I"), self.obj_field(handle, V, "a2:jmH", "I"));
+            let lo = self.obj_field(handle, V, "a2:jmSig", "I");
+            let hi = self.obj_field(handle, V, "a2:jmSig2", "I");
+            let cached = self.find_view_node_mut(handle).is_some_and(|n| n.java_measured.is_some());
+            if cached && key == (ws, hs) && (lo, hi) == (h as u32, (h >> 32) as u32) {
+                continue;
+            }
+            if let Err(e) = self.call_instance(handle, "measure", "(II)V", &[handle, ws, hs]) {
+                let detail = match e {
+                    crate::VmError::UncaughtException(x) => self.describe_exception(x),
+                    other => other.to_string(),
+                };
+                self.log_framework(format!("measure de {class} bloqueado: {detail}"));
+                continue;
+            }
+            let get = |vm: &mut Vm, m: &str| match vm.call_instance(handle, m, "()I", &[handle]) {
+                Ok(Outcome::ReturnInt(v)) => v,
+                _ => 0,
+            };
+            let (mw, mh) = (get(self, "getMeasuredWidth"), get(self, "getMeasuredHeight"));
+            self.set_obj_field(handle, V, "a2:jmW", "I", ws);
+            self.set_obj_field(handle, V, "a2:jmH", "I", hs);
+            // Signature after measuring: onMeasure may itself change
+            // children (text, visibility); measure again only when
+            // something changes later.
+            let mut h2 = 0u64;
+            if let Some(n) = self.find_view_node_mut(handle) {
+                n.java_measured = Some((mw.max(0), mh.max(0)));
+                sig(n, &mut h2);
+            }
+            // A new measurement needs its layout pass (onLayout).
+            if !self.services.layout_dirty.contains(&handle) { self.services.layout_dirty.push(handle); }
+            self.set_obj_field(handle, V, "a2:jmSig", "I", h2 as u32);
+            self.set_obj_field(handle, V, "a2:jmSig2", "I", (h2 >> 32) as u32);
+            if std::env::var_os("A2_TRACE").is_some() {
+                eprintln!("[jmeasure] {class}#{handle} spec=({ws:#x},{hs:#x}) -> {mw}x{mh}");
+            }
+        }
+    }
+
+    /// Children of a framework ViewGroup measured through View.measure
+    /// (AOSP getChildMeasureSpec); views with their own onMeasure keep
+    /// the result as `java_measured` for the tree layout.
+    fn measure_children_java(&mut self, parent: u32, w_spec: u32, h_spec: u32) {
+        const EX: u32 = 0x4000_0000;
+        const AT: u32 = 0x8000_0000;
+        let Some(node) = self.find_view_node_mut(parent) else { return };
+        if node.children.is_empty() { return; }
+        let pad = node.padding;
+        let kids: Vec<(u32, String, i32, i32, [i32; 4], u8)> = node.children.iter()
+            .filter(|c| c.visibility != 8 && c.handle != 0)
+            .map(|c| (c.handle, c.class.clone(), c.layout_width, c.layout_height, c.margin, 0))
+            .collect();
+        let child_spec = |spec: u32, used: i32, lp: i32| -> u32 {
+            let mode = spec & 0xc000_0000;
+            let size = ((spec & 0x3fff_ffff) as i32 - used).max(0) as u32;
+            match (lp, mode) {
+                (px, _) if px >= 0 => EX | px as u32,
+                (-1, EX) => EX | size,
+                (-1, AT) => AT | size,
+                (-2, EX) | (-2, AT) => AT | size,
+                _ => 0,
+            }
+        };
+        for (h, class, lw, lh, m, _) in kids {
+            let ws = child_spec(w_spec, pad[0] + pad[2] + m[0] + m[2], lw);
+            let hs = child_spec(h_spec, pad[1] + pad[3] + m[1] + m[3], lh);
+            let own = self.find_method_declaring(&class, "onMeasure", "(II)V")
+                .is_some_and(|(d, mm)| !d.starts_with("Landroid/") && matches!(mm.kind, crate::object::MethodKind::Code { .. }));
+            if self.call_instance(h, "measure", "(II)V", &[h, ws, hs]).is_err() { continue; }
+            if own {
+                let get = |vm: &mut Vm, mth: &str| match vm.call_instance(h, mth, "()I", &[h]) {
+                    Ok(Outcome::ReturnInt(v)) => v,
+                    _ => 0,
+                };
+                let (mw, mh) = (get(self, "getMeasuredWidth"), get(self, "getMeasuredHeight"));
+                if let Some(n) = self.find_view_node_mut(h) {
+                    n.java_measured = Some((mw.max(0), mh.max(0)));
+                }
             }
         }
     }
@@ -20115,7 +20275,12 @@ impl Vm {
         // TCP. Intercepted before the name-based match so Socket
         // getInputStream/connect/close never hit URLConnection arms.
         {
-            let recv_class = self.object_class(recv).unwrap_or("").to_string();
+            let mut recv_class = self.object_class(recv).unwrap_or("").to_string();
+            // Static InetAddress.getByName/getAllByName/getLocalHost:
+            // there is no receiver (args[0] is the host string).
+            if declaring == "Ljava/net/InetAddress;" && matches!(name, "getByName" | "getAllByName" | "getLocalHost") {
+                recv_class = "Ljava/net/InetAddress;".to_string();
+            }
             if recv_class == "Ljava/net/InetAddress;" {
                 return match name {
                     "getByName" | "getLocalHost" => {
@@ -21160,6 +21325,26 @@ impl Vm {
                 } else {
                     parent != 0
                 };
+                if parent != 0 && attach && tree.is_merge && self.api_profile == crate::profile::ApiProfile::Android17
+                    && self.find_view_node_mut(parent).is_some()
+                {
+                    // LayoutInflater.rInflate for <merge>: the children
+                    // go straight into root; inflate returns root.
+                    let kids = std::mem::take(&mut tree.children);
+                    let handles: Vec<u32> = kids.iter().map(|k| k.handle).collect();
+                    let parent_class = self.object_class(parent).unwrap_or("").to_string();
+                    if let Some(parent_node) = self.find_view_node_mut(parent) {
+                        parent_node.children.extend(kids);
+                        for h in handles {
+                            self.dispatch_view_added(parent, &parent_class, h);
+                        }
+                        if !self.services.layout_dirty.contains(&parent) { self.services.layout_dirty.push(parent); }
+                        self.log_framework(format!(
+                            "LayoutInflater.inflate(0x{layout:08x}) <merge> fusionado en el padre"
+                        ));
+                        return Ok(Outcome::ReturnObject(parent));
+                    }
+                }
                 if parent != 0 && attach {
                     if let Some(parent_node) = self.find_view_node_mut(parent) {
                         parent_node.children.push(tree);
@@ -21406,7 +21591,7 @@ impl Vm {
                 });
                 Ok(Outcome::ReturnInt(any as i32))
             }
-            ("getLooper", _) if self.object_class(recv) == Some("Landroid/os/HandlerThread;") => {
+            ("getLooper", _) if self.class_is(self.object_class(recv).unwrap_or(""), "Landroid/os/HandlerThread;") => {
                 let existing = self.obj_field(recv, "Landroid/os/HandlerThread;", "mLooper", "Landroid/os/Looper;");
                 if existing != 0 {
                     return Ok(Outcome::ReturnObject(existing));
@@ -21435,8 +21620,19 @@ impl Vm {
                 self.set_obj_field(recv, "Landroid/graphics/drawable/AnimationDrawable;", "mRunning", "Z", 0);
                 Ok(Outcome::ReturnVoid)
             }
-            ("start", "()V") if self.object_class(recv) == Some("Landroid/os/HandlerThread;") => {
+            ("start", "()V") if self.class_is(self.object_class(recv).unwrap_or(""), "Landroid/os/HandlerThread;") => {
                 self.log_framework("HandlerThread.start: hilo trabajador en modelo monohilo síncrono (post ejecuta ya)".into());
+                // HandlerThread.run (AOSP): Looper.prepare, then
+                // onLooperPrepared() before loop().
+                if self.obj_field(recv, "Landroid/os/HandlerThread;", "a2:started", "Z") == 0 {
+                    self.set_obj_field(recv, "Landroid/os/HandlerThread;", "a2:started", "Z", 1);
+                    let class = self.object_class(recv).unwrap_or("").to_string();
+                    let own = self.find_method_declaring(&class, "onLooperPrepared", "()V")
+                        .is_some_and(|(d, m)| !d.starts_with("Landroid/") && matches!(m.kind, crate::object::MethodKind::Code { .. }));
+                    if own {
+                        self.call_instance(recv, "onLooperPrepared", "()V", &[recv])?;
+                    }
+                }
                 Ok(Outcome::ReturnVoid)
             }
             ("myQueue", _) => {
@@ -24339,13 +24535,16 @@ impl Vm {
                     let v: u32 = std::env::var("A2_CL_OPT").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
                     self.set_obj_field(recv, "Landroidx/constraintlayout/widget/ConstraintLayout;", "A05", "I", v);
                 }
-                if overrides {
+                // Modern apps: the framework onMeasure runs too
+                // (FrameLayout/generic), so the pass reaches the Java
+                // views below framework parents.
+                let modern = self.api_profile == crate::profile::ApiProfile::Android17;
+                if overrides || modern {
                     let _ = self.call_instance(recv, "onMeasure", "(II)V", &[recv, w_spec, h_spec]);
                 }
                 // Modern apps: whatever onMeasure passed to
                 // setMeasuredDimension is the measured size, as in AOSP.
-                if overrides
-                    && self.api_profile == crate::profile::ApiProfile::Android17
+                if modern
                     && self.obj_field(recv, &class, "view:measSet", "Z") != 0
                 {
                     return Ok(Outcome::ReturnVoid);
@@ -24509,6 +24708,10 @@ impl Vm {
                 let class = self.object_class(recv).unwrap_or("Landroid/view/View;").to_string();
                 let w_spec = args.get(1).copied().unwrap_or(0);
                 let h_spec = args.get(2).copied().unwrap_or(0);
+                // Framework ViewGroup (LinearLayout...): measure the
+                // children first, so Java views below report their own
+                // size to the estimate instead of being guessed.
+                self.measure_children_java(recv, w_spec, h_spec);
                 let content = self
                     .find_view_node_mut(recv)
                     .map(|n| {
@@ -25881,6 +26084,14 @@ impl Vm {
                     let th = self.obj_field(recv, &class, "mUri", "Ljava/lang/String;");
                     if th != 0 {
                         return Ok(Outcome::ReturnObject(th));
+                    }
+                }
+                // Uri.Builder.toString (AOSP): build().toString().
+                if class == "Landroid/net/Uri$Builder;" {
+                    if let Outcome::ReturnObject(uri) = self.call_instance(recv, "build", "()Landroid/net/Uri;", &[recv])? {
+                        if uri != 0 {
+                            return self.call_instance(uri, "toString", "()Ljava/lang/String;", &[uri]);
+                        }
                     }
                 }
                 // Object.toString semantics for framework objects.
@@ -32429,9 +32640,10 @@ impl Vm {
                         return r;
                     }
                 }
-                self.log_framework(format!("framework sin implementar: {name}{sig}"));
+                let rc = self.object_class(recv).unwrap_or("?").to_string();
+                self.log_framework(format!("framework sin implementar: {declaring}{name}{sig} (receptor {rc})"));
                 Err(VmError::NoSuchMethod(format!(
-                    "android framework: {name}{sig} no implementado"
+                    "android framework: {declaring}->{name}{sig} no implementado (receptor {rc})"
                 )))
             }
         }
@@ -34591,9 +34803,27 @@ impl Vm {
                 let list = match self.alloc_object("Ljava/util/ArrayList;") { Ok(h) => h, Err(e) => return Some(Err(e)) };
                 if let Err(e) = self.call_instance(list, "<init>", "()V", &[list]) { return Some(Err(e)) }
                 let n = self.array_len(chain).unwrap_or(0);
+                let mut last = None;
                 for i in 0..n {
                     let c = self.array_get_at(chain, i).unwrap_or(0) as u32;
                     if let Err(e) = self.call_instance(list, "add", "(Ljava/lang/Object;)Z", &[list, c]) { return Some(Err(e)) }
+                    last = self.certificate_of(c);
+                }
+                // TrustManagerImpl (Conscrypt): the trusted chain ends at
+                // the trust anchor from the system CA store, which servers
+                // do not send. Pinning checks (CA keys) look at it.
+                if let Some(last) = last {
+                    if last.issuer_der != last.subject_der {
+                        let anchor = crate::x509::system_ca_certs().iter()
+                            .find(|ca| ca.subject_der == last.issuer_der)
+                            .cloned();
+                        if let Some(ca) = anchor {
+                            let h = match self.alloc_certificate(ca) { Ok(h) => h, Err(e) => return Some(Err(e)) };
+                            if let Err(e) = self.call_instance(list, "add", "(Ljava/lang/Object;)Z", &[list, h]) { return Some(Err(e)) }
+                        } else {
+                            self.log_framework(format!("TrustManager: ancla para '{}' no está en el almacén del sistema", last.issuer_name));
+                        }
+                    }
                 }
                 Outcome::ReturnObject(list)
             }

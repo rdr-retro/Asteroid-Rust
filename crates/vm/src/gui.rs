@@ -903,6 +903,12 @@ pub struct ViewNode {
     pub widget_base: u8,
     /// Size the Java background drawable was last rasterized at.
     pub java_bg_size: (i32, i32),
+    /// Root of an inflated `<merge>`: its children belong to the
+    /// parent it is inflated into.
+    pub is_merge: bool,
+    /// Size the view's own Java onMeasure gave (modern profile):
+    /// the tree layout uses it instead of estimating.
+    pub java_measured: Option<(i32, i32)>,
 }
 
 impl ViewNode {
@@ -1026,6 +1032,8 @@ impl ViewNode {
             custom_on_draw: false,
             widget_base: 0,
             java_bg_size: (0, 0),
+            is_merge: false,
+            java_measured: None,
             adapter_view: false,
             expandable_list: false,
         }
@@ -3763,13 +3771,20 @@ fn is_container(node: &ViewNode) -> bool {
 
 /// Intrinsic (wrap-content) size of a node given available space.
 pub(crate) fn measure(node: &ViewNode, avail_w: i32, avail_h: i32) -> (i32, i32) {
+    if let Some(m) = node.java_measured {
+        return m;
+    }
     let pad_w = node.padding[0] + node.padding[2];
     let pad_h = node.padding[1] + node.padding[3];
     let inner_w = (avail_w - pad_w).max(0);
     let name = if node.linear_layout && node.simple_name() != "TableRow" {
         "LinearLayout"
     } else {
-        node.simple_name()
+        match node.widget_base {
+            1 => "TextView",
+            2 => "Button",
+            _ => node.simple_name(),
+        }
     };
     let (mut w, mut h) = match name {
         "TextView" | "Button" | "CheckBox" | "RadioButton" | "ToggleButton" | "BubbleTextView" => {

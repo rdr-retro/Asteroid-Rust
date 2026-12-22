@@ -2918,6 +2918,9 @@ impl Vm {
                 native_method("allocateDirect", "(I)Ljava/nio/ByteBuffer;", NativeFn::ByteBufferFn),
                 native_method("wrap", "([B)Ljava/nio/ByteBuffer;", NativeFn::ByteBufferFn),
                 native_method("wrap", "([BII)Ljava/nio/ByteBuffer;", NativeFn::ByteBufferFn),
+                native_method("hashCode", "()I", NativeFn::ByteBufferFn),
+                native_method("equals", "(Ljava/lang/Object;)Z", NativeFn::ByteBufferFn),
+                native_method("compareTo", "(Ljava/nio/ByteBuffer;)I", NativeFn::ByteBufferFn),
                 native_method("get", "()B", NativeFn::ByteBufferFn),
                 native_method("get", "([B)V", NativeFn::ByteBufferFn),
                 native_method("get", "([BII)I", NativeFn::ByteBufferFn),
@@ -4530,12 +4533,12 @@ impl Vm {
             static_fields: Vec::new(),
             instance_fields: Vec::new(),
             methods: vec![
-                native_method("exit", "(I)V", NativeFn::SystemExit),
-                native_method("waitFor", "()I", NativeFn::ProcessNativeFn),
-                native_method("destroy", "()V", NativeFn::ProcessNativeFn),
-                native_method("getInputStream", "()Ljava/io/InputStream;", NativeFn::ProcessNativeFn),
-                native_method("getOutputStream", "()Ljava/io/OutputStream;", NativeFn::ProcessNativeFn),
-                native_method("getErrorStream", "()Ljava/io/InputStream;", NativeFn::ProcessNativeFn),
+                native_method("exitValue", "()I", NativeFn::ProcessBuilderFn),
+                native_method("waitFor", "()I", NativeFn::ProcessBuilderFn),
+                native_method("destroy", "()V", NativeFn::ProcessBuilderFn),
+                native_method("getInputStream", "()Ljava/io/InputStream;", NativeFn::ProcessBuilderFn),
+                native_method("getOutputStream", "()Ljava/io/OutputStream;", NativeFn::ProcessBuilderFn),
+                native_method("getErrorStream", "()Ljava/io/InputStream;", NativeFn::ProcessBuilderFn),
             ],
         });
         self.classes.insert("Ljava/lang/ProcessBuilder;".into(), ClassInfo {
@@ -4548,6 +4551,7 @@ impl Vm {
                 native_method("<init>", "([Ljava/lang/String;)V", NativeFn::ProcessBuilderFn),
                 native_method("command", "([Ljava/lang/String;)Ljava/lang/ProcessBuilder;", NativeFn::ProcessBuilderFn),
                 native_method("start", "()Ljava/lang/Process;", NativeFn::ProcessBuilderFn),
+                native_method("redirectErrorStream", "(Z)Ljava/lang/ProcessBuilder;", NativeFn::ProcessBuilderFn),
             ],
         });
         self.classes.insert("Ljava/lang/ProcessBuilder$Redirect;".into(), ClassInfo {

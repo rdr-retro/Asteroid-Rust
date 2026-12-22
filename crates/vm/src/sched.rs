@@ -82,7 +82,6 @@ impl Job {
 #[derive(Default)]
 pub(crate) struct ThreadState {
     pub current_thread: u32,
-    pub call_depth: usize,
     pub native_depth: u32,
     pub rust_context: bool,
     pub local_roots: Vec<u32>,
@@ -141,7 +140,6 @@ impl Vm {
     fn take_thread_state(&mut self) -> ThreadState {
         ThreadState {
             current_thread: std::mem::take(&mut self.current_thread),
-            call_depth: std::mem::take(&mut self.call_depth),
             native_depth: std::mem::take(&mut self.native_depth),
             rust_context: std::mem::replace(&mut self.rust_context, true),
             local_roots: std::mem::take(&mut self.local_roots),
@@ -158,7 +156,6 @@ impl Vm {
 
     fn put_thread_state(&mut self, s: ThreadState) {
         self.current_thread = s.current_thread;
-        self.call_depth = s.call_depth;
         self.native_depth = s.native_depth;
         self.rust_context = s.rust_context;
         self.local_roots = s.local_roots;

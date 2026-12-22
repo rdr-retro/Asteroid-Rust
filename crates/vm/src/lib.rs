@@ -610,7 +610,6 @@ pub struct Vm {
     trace_frames: Vec<TraceFrame>,
     /// Java call depth guard: recursion must raise a catchable
     /// error, never overflow the native Rust stack.
-    call_depth: usize,
     pending_trace: Option<TraceFrame>,
     /// Ordered record of Android framework calls the app made that the
     /// host handled or refused (setContentView, Log, missing GUI...).
@@ -947,7 +946,6 @@ impl Vm {
             headless: false,
             event_log: Vec::new(),
             trace_frames: Vec::new(),
-            call_depth: 0,
             pending_trace: None,
             framework_log: Vec::new(),
             method_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
@@ -2842,7 +2840,7 @@ impl Vm {
     fn render_gui_inner_timed(&mut self, width: usize, height: usize, force: bool) -> FrameState {
         // Frame boundary with nothing below on the Rust stack: the
         // host-level local references of the previous frame are dead.
-        if self.call_depth == 0 && self.native_depth == 0 {
+        if java_depth() == 0 && self.native_depth == 0 {
             self.local_roots.clear();
         }
         gui::set_density(self.density);
@@ -2934,6 +2932,7 @@ impl Vm {
         // before the tree renders.
         self.sync_animations();
         self.dispatch_gl_frames(width, height);
+        self.java_measure_pass();
         self.rasterize_java_backgrounds();
         let render_tree = |root: &mut gui::ViewNode| {
             gui::render_system_full(
@@ -4741,7 +4740,7 @@ impl Vm {
             eprintln!("exec:{}{declaring}->{}{} args=[{}]", "  ".repeat(depth.min(40)), method.name, sig, shown.join(", "));
         }
         if hang::SAMPLE_LEFT.load(std::sync::atomic::Ordering::Relaxed) > 0 {
-            hang::record(declaring, &method.name, self.call_depth);
+            hang::record(declaring, &method.name, java_depth());
         }
         if hang::aborting() {
             return Err(VmError::Runtime("ANR: la app no respondía y el sistema la ha parado".into()));
@@ -5797,7 +5796,7 @@ impl Vm {
                 self.native_class_loader_fn(args, &method.name, pc)
             }
             MethodKind::Native(NativeFn::ProcessBuilderFn) => {
-                self.native_process_builder_fn(args, pc)
+                self.native_process_builder_fn(args, &method.name, sig, pc)
             }
             MethodKind::Native(NativeFn::RuntimePermissionFn) => {
                 self.native_runtime_permission_fn(args, pc)
@@ -8907,6 +8906,18 @@ fn lit8_base(op: u8) -> u8 {
     }
 }
 
+thread_local! {
+    /// Java frames nested on this OS thread's stack. The overflow
+    /// guard protects that native stack, so the count belongs to the
+    /// OS thread: app pthreads entering through JNI start at zero and
+    /// interleaved threads cannot corrupt each other's count.
+    static JAVA_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) fn java_depth() -> usize {
+    JAVA_DEPTH.with(|d| d.get())
+}
+
 impl Vm {
     /// Execute a code item with the given incoming registers (the `ins`
     /// tail of the frame), up to `step_limit` instructions.
@@ -8927,21 +8938,23 @@ impl Vm {
         dex_id: usize,
     ) -> Result<Outcome, VmError> {
         const MAX_CALL_DEPTH: usize = 384;
-        if self.call_depth >= MAX_CALL_DEPTH {
+        if java_depth() >= MAX_CALL_DEPTH {
             if std::env::var_os("A2_TRACE_EXC").is_some() {
                 let names: Vec<String> = self.trace_frames.iter().rev().take(24)
                     .map(|f| format!("{}.{}", f.class, f.name)).collect();
-                eprintln!("[overflow] últimos marcos: {}", names.join(" <- "));
+                let frames = self.thread_contexts.get(&self.current_thread).map(|c| c.frame_roots.len()).unwrap_or(0);
+                eprintln!("[overflow] hilo {} nativo={} marcos reales={} últimos: {}", self.current_thread,
+                    !crate::native::gil::is_vm_thread(), frames, names.join(" <- "));
             }
             return Err(VmError::Runtime(format!(
                 "java.lang.StackOverflowError: profundidad Java {MAX_CALL_DEPTH} (guarda del port, pila nativa protegida)"
             )));
         }
-        self.call_depth += 1;
+        JAVA_DEPTH.with(|d| d.set(d.get() + 1));
         let caller_rust = std::mem::replace(&mut self.rust_context, false);
         let result = self.execute_code_inner(code, incoming, step_limit, dex_id);
         self.rust_context = caller_rust;
-        self.call_depth -= 1;
+        JAVA_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
         if caller_rust {
             // Rust caller receives the object in a local: root it.
             if let Ok(Outcome::ReturnObject(h)) = &result {
