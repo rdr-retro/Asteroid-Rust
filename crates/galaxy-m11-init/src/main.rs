@@ -832,6 +832,21 @@ fn basic_mounts() {
             64 + i,
         );
     }
+    // Sin devtmpfs nadie más los crea. Sin urandom, WhatsApp caía al abrir.
+    for (name, minor) in [("null", 3), ("zero", 5), ("full", 7), ("random", 8), ("urandom", 9)] {
+        let path = format!("/dev/{name}");
+        // Abrir para escribir pudo dejar un archivo normal en su lugar.
+        if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file()) {
+            let _ = std::fs::remove_file(&path);
+        }
+        mknod(&path, libc::S_IFCHR | 0o666, 1, minor);
+        let _ = std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o666));
+    }
+    mknod("/dev/tty", libc::S_IFCHR | 0o666, 5, 0);
+    let _ = std::os::unix::fs::symlink("pts/ptmx", "/dev/ptmx");
+    let _ = std::os::unix::fs::symlink("/proc/self/fd", "/dev/fd");
+    let _ = std::fs::create_dir_all("/dev/shm");
+    mount_bounded("tmpfs", "/dev/shm", "tmpfs", 3);
     mknod("/dev/console", libc::S_IFCHR | 0o620, 5, 1);
     mknod("/dev/kmsg", libc::S_IFCHR | 0o620, 1, 11);
     mknod("/dev/watchdog", libc::S_IFCHR | 0o620, 10, 130);
@@ -1050,7 +1065,7 @@ fn discover_storage() -> Option<String> {
         flush_early_log();
         marker("sd-montada");
     }
-    // v49: el sistema completo vive en el almacenamiento interno
+    // v50: el sistema completo vive en el almacenamiento interno
     // (/data/android2rust, fuera de las carpetas que Android cifra).
     // Solo vale si el instalador lo dejó marcado como completo; si no
     // se puede leer, arranca el rescate de cache.
@@ -2323,7 +2338,7 @@ fn saved_time_zone(data: &[u8]) -> Option<String> {
 }
 
 fn run() {
-    log("asteroid-rust init v49 para Galaxy M11 SM-M115F (PID 1 vivo, sistema completo en /data, rescate en cache)");
+    log("asteroid-rust init v50 para Galaxy M11 SM-M115F (PID 1 vivo, sistema completo en /data, rescate en cache)");
     basic_mounts();
     start_firmware_helper();
     refresh_mount_cache();
@@ -2643,41 +2658,60 @@ fn serve_boot_error(bridge: &asteroid_bridge::Bridge, error: &str, px: &[u32], w
     }
 }
 
-fn run_launcher(fb: &mut Framebuffer) {
-    // Watchdog con latido real (v26): el hilo solo alimenta el
-    // watchdog si el bucle principal ha iterado hace <15 s. Antes
-    // se alimentaba siempre, así que un UI colgado (Market 2 en
-    // red) nunca disparaba recuperación. Si el bucle muere o se
-    // atasca de verdad, el watchdog del kernel reinicia.
-    let heartbeat = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let boot_instant = std::time::Instant::now();
-    let mut watchdog = open_watchdog();
-    {
-        // ANR (v34): si el bucle lleva 8 s sin dar vuelta (una app
-        // atascada), se para el código de la app y el bucle vuelve
-        // al Launcher, como «La aplicación no responde» de Android.
-        // Antes el watchdog del kernel reiniciaba el móvil entero.
-        let hb = heartbeat.clone();
-        std::thread::spawn(move || {
-            let mut anr_for = u64::MAX;
-            loop {
-                let last = hb.load(std::sync::atomic::Ordering::Relaxed);
-                let now = boot_instant.elapsed().as_secs();
-                let stalled = now.saturating_sub(last);
-                if stalled >= 8 && last > 0 && anr_for != last {
-                    anr_for = last;
-                    log_sync(&format!("ANR: bucle principal parado {stalled} s; parando la app"));
-                    asteroid_vm::hang::interrupt();
-                }
-                if stalled < 15 {
-                    if let Some(wd) = watchdog.as_mut() {
-                        let _ = wd.write_all(b"\0");
-                    }
-                }
-                std::thread::sleep(Duration::from_secs(1));
+/// Segundos sin que el bucle dé una vuelta antes de parar la app: abrir
+/// una app grande en frío (WhatsApp) pasa de sobra de los 8 s de antes.
+const ANR_SECS: u64 = 60;
+const ANR_LAUNCH_SECS: u64 = 180;
+
+/// Vigilante del bucle principal. Con la app atascada para su código y el
+/// bucle vuelve al Launcher, como «La aplicación no responde» de Android.
+/// El watchdog del kernel se alimenta mientras quede plazo: si ni así
+/// vuelve el bucle, reinicia el móvil.
+fn supervise(mut watchdog: Option<File>) -> impl Fn() {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    let heartbeat = std::sync::Arc::new(AtomicU64::new(0));
+    let start = std::time::Instant::now();
+    let hb = heartbeat.clone();
+    let forced = std::env::var("A2R_ANR").ok().and_then(|v| v.parse::<u64>().ok());
+    std::thread::spawn(move || {
+        let mut anr_for = u64::MAX;
+        loop {
+            let last = hb.load(Relaxed);
+            let stalled = start.elapsed().as_secs().saturating_sub(last);
+            let limit = forced.unwrap_or(if asteroid_vm::hang::launching() { ANR_LAUNCH_SECS } else { ANR_SECS });
+            if stalled >= limit && last > 0 && anr_for != last {
+                anr_for = last;
+                log_sync(&format!("ANR: bucle principal parado {stalled} s; parando la app"));
+                asteroid_vm::hang::interrupt();
             }
-        });
+            if stalled < limit + 15 {
+                if let Some(wd) = watchdog.as_mut() {
+                    let _ = wd.write_all(b"\0");
+                }
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    });
+    move || heartbeat.store(start.elapsed().as_secs().max(1), Relaxed)
+}
+
+/// La app atascada ya ha sido parada: vuelta al Launcher.
+fn recover_anr(vm: &mut Vm) -> bool {
+    if !asteroid_vm::hang::take_interrupt() {
+        return false;
     }
+    let fg = vm.foreground_activity().unwrap_or("-").to_string();
+    log_sync(&format!("ANR: {fg} no respondía; parada y vuelta al Launcher"));
+    match vm.press_home() {
+        Ok(what) => log(&format!("ANR: {what}")),
+        Err(e) => log(&format!("ANR: inicio bloqueado: {e:?}")),
+    }
+    true
+}
+
+fn run_launcher(fb: &mut Framebuffer) {
+    let boot_instant = std::time::Instant::now();
+    let heartbeat = supervise(open_watchdog());
     marker("04-cargando-launcher");
     let mut touch = Touch::open();
     let bridge = start_bridge();
@@ -2778,17 +2812,14 @@ fn run_launcher(fb: &mut Framebuffer) {
     let mut last_pass = std::time::Instant::now();
     let mut power_down_at: Option<std::time::Instant> = None;
     log(&format!(
-        "loop v49: Ajustes y WhatsApp 2.27.1.71 instalados, bootanimation Wake up,  codigo nativo real (enlazador ELF/bionic/JNI, WhatsApp onCreate en host), SystemUI 17, perfil moderno, renombre Asteroid + mountsuper bajo demanda, iconos a densidad nativa, Navegador y Cámara de Android 4.0 (AOSP), pantalla de bloqueo real de Android 2.2 (pestañas), multitarea al cambiar de app, hilos Java reales (AsyncTask fuera de la interfaz), firmware al instante (táctil sin esperar 60 s), dmesg/cat por USB, menú de apagado (power mantenido, recovery), ANR en 8 s en vez de reinicio, red: fallo inmediato sin conexión y DNS con plazo, muestreo de cuelgues por USB, puente USB ASTEROID (asteroid-ctl), botón menú clásico, recientes con inicio mantenido, recursos gráficos vectoriales/nine-patch, arranque interactivo, runtimes en fondo, presupuesto por frame, arrastre tirador cajón, bootanimation fondo negro, estabilidad (sin precarga, multitarea acotada), render nativo {}x{} densidad {}, poll táctil sin sleep fijo, scroll con inercia, barra navegación blanca, batería real",
+        "loop v50: Ajustes y WhatsApp 2.27.1.71 instalados, bootanimation Wake up,  codigo nativo real (enlazador ELF/bionic/JNI, WhatsApp onCreate en host), SystemUI 17, perfil moderno, renombre Asteroid + mountsuper bajo demanda, iconos a densidad nativa, Navegador y Cámara de Android 4.0 (AOSP), pantalla de bloqueo real de Android 2.2 (pestañas), multitarea al cambiar de app, hilos Java reales (AsyncTask fuera de la interfaz), firmware al instante (táctil sin esperar 60 s), dmesg/cat por USB, menú de apagado (power mantenido, recovery), ANR en 8 s en vez de reinicio, red: fallo inmediato sin conexión y DNS con plazo, muestreo de cuelgues por USB, puente USB ASTEROID (asteroid-ctl), botón menú clásico, recientes con inicio mantenido, recursos gráficos vectoriales/nine-patch, arranque interactivo, runtimes en fondo, presupuesto por frame, arrastre tirador cajón, bootanimation fondo negro, estabilidad (sin precarga, multitarea acotada), render nativo {}x{} densidad {}, poll táctil sin sleep fijo, scroll con inercia, barra navegación blanca, batería real",
         fb.width,
         fb.height,
         density_for_width(fb.width)
     ));
     loop {
         let loop_start = std::time::Instant::now();
-        heartbeat.store(
-            boot_instant.elapsed().as_secs(),
-            std::sync::atomic::Ordering::Relaxed,
-        );
+        heartbeat();
         reap_zombies();
         if std::time::Instant::now() >= battery_next {
             battery_next = std::time::Instant::now() + Duration::from_secs(2);
@@ -2816,16 +2847,10 @@ fn run_launcher(fb: &mut Framebuffer) {
             }
         }
         // ANR: la app atascada ya ha sido parada; vuelta al Launcher.
-        if asteroid_vm::hang::take_interrupt() {
-            let fg = vm.foreground_activity().unwrap_or("-").to_string();
-            log_sync(&format!("ANR: {fg} no respondía; parada y vuelta al Launcher"));
+        if recover_anr(&mut vm) {
             press = None;
             scrolling = false;
             fling_px_frame = 0.0;
-            match vm.press_home() {
-                Ok(what) => log(&format!("ANR: {what}")),
-                Err(e) => log(&format!("ANR: inicio bloqueado: {e:?}")),
-            }
         }
         // Respuestas pendientes del puente cuya acción ya se dibujó.
         if !waiting.is_empty() {
@@ -3467,6 +3492,8 @@ fn dry_run(script: &str) {
         .and_then(|s| Some(s.lines().find(|l| l.starts_with("VmRSS"))?.split_whitespace().nth(1)?.parse::<u64>().ok()? / 1024))
         .unwrap_or(0);
     println!("PRUEBA: escritorio a los {} ms, {} MB", start.elapsed().as_millis(), mem());
+    let heartbeat = supervise(None);
+    let mut had_content = true;
     let mut registered = 0;
     let mut spin = |vm: &mut Vm, time: Duration| {
         let until = std::time::Instant::now() + time;
@@ -3475,7 +3502,13 @@ fn dry_run(script: &str) {
                 register_runtime(vm, &apk, &path);
                 registered += 1;
             }
-            let _ = vm.render_gui_if_needed(w, h);
+            heartbeat();
+            recover_anr(vm);
+            let content = !matches!(vm.render_gui_if_needed(w, h), asteroid_vm::FrameState::NoContent);
+            if !content && had_content {
+                println!("PRUEBA: ERROR: el escritorio se ha quedado sin contenido (primer plano {:?})", vm.foreground_activity());
+            }
+            had_content = content;
             vm.idle(Duration::from_millis(16));
         }
     };

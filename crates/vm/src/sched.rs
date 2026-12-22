@@ -878,6 +878,25 @@ mod tests {
         assert!(vm.initializing.is_empty() && vm.init_waits.is_empty());
     }
 
+    /// Tras un pánico al abrir una app, el hilo queda como estaba.
+    #[test]
+    fn a_panic_leaves_nothing_locked() {
+        let mut vm = Vm::empty();
+        vm.enable_threads();
+        let me = vm.monitor_tid;
+        assert!(vm.monitors.get_or_create(3).try_enter(me));
+        let guard = vm.panic_guard();
+        assert!(vm.monitors.get_or_create(3).try_enter(me));
+        assert!(vm.monitors.get_or_create(4).try_enter(me));
+        assert!(vm.monitors.get_or_create(5).try_enter(1001));
+        vm.initializing.insert("LMedia;".into(), me);
+        vm.recover_panic(guard);
+        let mut held = vm.monitors.held();
+        held.sort();
+        assert_eq!(held, vec![(3, me, 1), (5, 1001, 1)]);
+        assert!(vm.initializing.is_empty());
+    }
+
     /// El hilo que frena al principal recibe la mitad de los turnos.
     #[test]
     fn ui_blocker_follows_the_chain() {

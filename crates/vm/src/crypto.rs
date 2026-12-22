@@ -27,6 +27,22 @@ const OBJ: &str = "Ljava/lang/Object;";
 pub(crate) fn os_random(n: usize) -> Vec<u8> {
     use std::io::Read;
     let mut out = vec![0u8; n];
+    // La llamada al núcleo no depende de que exista el nodo de /dev.
+    #[cfg(target_os = "linux")]
+    {
+        let mut done = 0;
+        while done < n {
+            let got = unsafe { libc::getrandom(out[done..].as_mut_ptr().cast(), n - done, 0) };
+            if got > 0 {
+                done += got as usize;
+            } else if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                break;
+            }
+        }
+        if done == n {
+            return out;
+        }
+    }
     std::fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut out))
         .expect("sin fuente de azar del sistema");

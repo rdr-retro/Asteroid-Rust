@@ -9397,7 +9397,44 @@ pub(crate) fn java_depth() -> usize {
     JAVA_DEPTH.with(|d| d.get())
 }
 
+/// Estado del hilo antes de un código que puede acabar en pánico.
+pub(crate) struct PanicGuard {
+    depth: usize,
+    frames: usize,
+    rust_context: bool,
+    held: Vec<(u32, u32, u32)>,
+}
+
 impl Vm {
+    pub(crate) fn panic_guard(&self) -> PanicGuard {
+        PanicGuard {
+            depth: java_depth(),
+            frames: self.trace_frames.len(),
+            rust_context: self.rust_context,
+            held: self.monitors.held(),
+        }
+    }
+
+    /// Deja el hilo como en `guard`: el pánico se saltó las salidas de
+    /// método, así que se sueltan los monitores cogidos desde entonces.
+    pub(crate) fn recover_panic(&mut self, guard: PanicGuard) {
+        JAVA_DEPTH.with(|d| d.set(guard.depth));
+        self.trace_frames.truncate(guard.frames);
+        self.rust_context = guard.rust_context;
+        self.pending_trace = None;
+        let me = self.monitor_tid;
+        for (h, owner, count) in self.monitors.held() {
+            let before = guard.held.iter().find(|x| x.0 == h && x.1 == me).map_or(0, |x| x.2);
+            if owner == me {
+                for _ in before..count {
+                    let _ = self.monitors.get_or_create(h).exit(me);
+                }
+            }
+        }
+        // Las clases a medio inicializar se podrán volver a intentar.
+        self.initializing.retain(|_, tid| *tid != me);
+    }
+
     /// Execute a code item with the given incoming registers (the `ins`
     /// tail of the frame), up to `step_limit` instructions.
     pub fn execute_code_with_limit(
@@ -10430,6 +10467,7 @@ pub mod hang {
     use std::time::{Duration, Instant};
 
     pub(crate) static ABORT: AtomicBool = AtomicBool::new(false);
+    static LAUNCHING: AtomicU32 = AtomicU32::new(0);
     pub(crate) static SAMPLE_LEFT: AtomicU32 = AtomicU32::new(0);
     static SAMPLES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -10437,6 +10475,24 @@ pub mod hang {
     /// or bytecode fails with an ANR error that unwinds to the host.
     pub fn interrupt() {
         ABORT.store(true, Ordering::Relaxed);
+    }
+
+    /// An activity is being created (cold starts may take long).
+    pub fn launching() -> bool {
+        LAUNCHING.load(Ordering::Relaxed) > 0
+    }
+
+    pub(crate) struct Launching;
+    impl Launching {
+        pub(crate) fn enter() -> Launching {
+            LAUNCHING.fetch_add(1, Ordering::Relaxed);
+            Launching
+        }
+    }
+    impl Drop for Launching {
+        fn drop(&mut self) {
+            LAUNCHING.fetch_sub(1, Ordering::Relaxed);
+        }
     }
 
     /// Host, after recovering: true if an ANR stop was pending.

@@ -12790,6 +12790,7 @@ impl Vm {
     ) -> Result<(), VmError> {
         let started = std::time::Instant::now();
         let warm = self.parked_tasks.iter().any(|r| r.package == package && r.descriptor == descriptor);
+        let _launching = crate::hang::Launching::enter();
         let result = self.launch_activity_inner(package, descriptor, intent, context, request_code);
         let lifecycle_ms = started.elapsed().as_secs_f64() * 1000.0;
         self.pending_launch = Some(crate::LaunchRecord {
@@ -12916,7 +12917,8 @@ impl Vm {
         self.window_title = if is_home { String::new() } else { title };
 
         let launch_started = std::time::Instant::now();
-        let launch = (|| -> Result<u32, VmError> {
+        let guard = self.panic_guard();
+        let launch = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<u32, VmError> {
             let t = std::time::Instant::now();
             let app = self.ensure_application(package)?;
             self.profile("launch ensure_application", t);
@@ -12961,7 +12963,16 @@ impl Vm {
             self.perform_activity_lifecycle(act, "onResume", 0)?;
             self.profile("launch onStart+onResume", t);
             Ok(act)
-        })();
+        }));
+        // Un fallo interno al abrir una app no se lleva el escritorio.
+        let launch = launch.unwrap_or_else(|payload| {
+            self.recover_panic(guard);
+            let why = payload.downcast_ref::<String>().cloned()
+                .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_default();
+            self.log_framework(format!("fallo interno al abrir {package}: {why}"));
+            Err(VmError::Runtime(format!("fallo interno al abrir {package}: {why}")))
+        });
         self.profile("launch total", launch_started);
         match launch {
             Ok(act) => {
