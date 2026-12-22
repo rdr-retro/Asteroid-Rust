@@ -547,6 +547,9 @@ fn real_main() -> i32 {
                     println!("swipe ({x},{y})->({end_x},{end_y}): cortina {}", if vm.shade_open() { "abierta" } else { "cerrada" });
                     continue;
                 }
+                if vm.touch_is_shade_gesture(*y) {
+                    continue;
+                }
                 match vm.drag_drawer(*x, *y, *end_y, *release) {
                     Ok(true) => println!("SlidingDrawer: y={end_y} release={release}"),
                     Ok(false) if *release => swipe_gallery(&mut vm, *x, *y, *end_x, *end_y),
@@ -1206,11 +1209,15 @@ fn run_window(vm: &mut Vm, width: usize, height: usize, mut bridge: Option<&mut 
         }
         if let (Some(p), Some((x, y))) = (press.as_mut(), pos) {
             let dy = p.motion(x, y);
-            let captured = p.dragged && vm.drag_drawer(p.x, p.y, y, !down).unwrap_or_else(|e| {
+            // Pulling the shade (or dragging on it) does not move the
+            // desktop/app underneath: its icons scrolled with the
+            // finger and overlapped while the shade came down.
+            let shade_gesture = vm.touch_is_shade_gesture(p.y);
+            let captured = !shade_gesture && p.dragged && vm.drag_drawer(p.x, p.y, y, !down).unwrap_or_else(|e| {
                 println!("arrastre bloqueado: {e:?}");
                 true
             });
-            if !captured { scroll_window(vm, p.x, p.y, dy); }
+            if !captured && !shade_gesture { scroll_window(vm, p.x, p.y, dy); }
             if !down && !captured {
                 if vm.swipe_vertical(p.y, y) {
                     println!("arrastre ventana: cortina {}", if vm.shade_open() { "desplegada" } else { "cerrada" });

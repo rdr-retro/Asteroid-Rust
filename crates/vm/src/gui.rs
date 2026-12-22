@@ -6075,6 +6075,49 @@ pub fn render_system_full(
     fb
 }
 
+/// System layers that sit above the app (shade, recents, navigation
+/// bar), drawn again after the app's own Canvas views were composited:
+/// custom onDraw output (Launcher cells, widgets) otherwise covered the
+/// open shade. Brightness was already applied to the frame; the
+/// redrawn layers get it too.
+pub fn redraw_system_layers(
+    fb: &mut Framebuffer,
+    width: usize,
+    height: usize,
+    status_bar: bool,
+    notifications: &[NotificationItem],
+    shade_open: bool,
+    state: &StatusBarState,
+    nav_bar: bool,
+    recents: Option<&[RecentItem]>,
+) {
+    let covered = (status_bar && shade_open) || recents.is_some();
+    if !covered {
+        return;
+    }
+    let nav_h = if nav_bar { nav_bar_h() } else { 0 };
+    let mut layer = Framebuffer { width: fb.width, height: fb.height, pixels: fb.pixels.clone() };
+    if status_bar && shade_open {
+        draw_shade_17(&mut layer, width as i32, height as i32 - nav_h, notifications, state);
+    }
+    if let Some(items) = recents {
+        draw_recents(&mut layer, items);
+    }
+    if nav_bar {
+        draw_nav_bar(&mut layer, None);
+    }
+    // The copy started from the already dimmed frame: dim only the
+    // pixels the layers changed, so the rest is not darkened twice.
+    let before = std::mem::take(&mut fb.pixels);
+    let mut dimmed = Framebuffer { width: layer.width, height: layer.height, pixels: layer.pixels.clone() };
+    apply_brightness(&mut dimmed);
+    fb.pixels = before
+        .iter()
+        .zip(layer.pixels.iter().zip(dimmed.pixels.iter()))
+        .map(|(old, (new, dim))| if old == new { *old } else { *dim })
+        .collect();
+}
+
 pub fn render_ex(
     root: &mut ViewNode,
     width: usize,

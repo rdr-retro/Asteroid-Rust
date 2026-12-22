@@ -2969,6 +2969,12 @@ impl Vm {
             }
             self.dispatch_custom_on_draw(&mut fb);
         }
+        // Custom views were blitted over the system layers: put the
+        // shade/recents/navigation bar back on top.
+        gui::redraw_system_layers(
+            &mut fb, width, height, status_bar, &items, shade, &status_state,
+            nav_bar, recents_items.as_deref(),
+        );
         gui::draw_overlays_inset(
             &mut fb,
             dialog_item.as_ref(),
@@ -3171,6 +3177,14 @@ impl Vm {
     /// Vertical swipe on the status bar / shade (host drag):
     /// pulling down from the bar opens the shade, pushing up
     /// closes it, like the original.
+    /// A touch that belongs to the status bar/shade (starts on the
+    /// bar, or the shade is open): the content underneath must not
+    /// scroll or drag with it.
+    pub fn touch_is_shade_gesture(&self, from_y: i32) -> bool {
+        gui::set_density(self.density);
+        self.status_bar && (self.shade_open || from_y < gui::status_bar_h())
+    }
+
     pub fn swipe_vertical(&mut self, from_y: i32, to_y: i32) -> bool {
         gui::set_density(self.density);
         if !self.status_bar {
