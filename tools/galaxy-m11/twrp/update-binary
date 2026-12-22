@@ -112,8 +112,8 @@ fail() { ui "ERROR: $1"; exit 1; }
 # la interfaz): Market 2 ya no congela el sistema al pulsar Continuar.
 # v38: pantalla de bloqueo real de Android 2.2 (pestañas desbloquear
 # y sonido), multitarea al reabrir apps, modo de timbre normal.
-BUILD=v46
-ui "ASTEROID para Galaxy M11 SM-M115F ($BUILD, SIN wipe cache)"
+BUILD=v47
+ui "ASTEROID para Galaxy M11 SM-M115F ($BUILD, NAND interna, SIN wipe cache)"
 BOOT=/dev/block/by-name/boot
 [ -e "$BOOT" ] || BOOT=/dev/block/bootdevice/by-name/boot
 [ -e "$BOOT" ] || fail "no encuentro la partición boot"
@@ -126,11 +126,18 @@ mount /external_sd 2>/dev/null
 # La copia tiene que caer en almacenamiento real montado, no en el
 # ramdisk de TWRP (se perdería al reiniciar). Si /sdcard no está
 # montado de verdad, se prueba la SD externa; si ninguna, aborto.
+# v47: Raúl no tiene SD externa. Todo va a la NAND interna:
+# /sdcard en TWRP es userdata (/data/media/0), que el init monta
+# al arrancar buscando PARTNAME=userdata.
 BACKUP_DIR=""
-for d in /external_sd /sdcard; do
-  if grep -q " $d " /proc/mounts; then BACKUP_DIR=$d; break; fi
-done
-[ -n "$BACKUP_DIR" ] || fail "ni /sdcard ni /external_sd están montados: sin copia segura no sigo. Monta la SD en TWRP (Mount) y reintenta"
+if grep -q " /sdcard " /proc/mounts; then
+  BACKUP_DIR=/sdcard
+elif grep -q " /data " /proc/mounts && [ -d /data/media/0 ]; then
+  BACKUP_DIR=/data/media/0
+fi
+[ -n "$BACKUP_DIR" ] || fail "memoria interna no montada: sin copia segura no sigo. Monta Data en TWRP (Mount) y reintenta"
+ui "NAND interna: $BACKUP_DIR"
+df -k "$BACKUP_DIR" 2>/dev/null | while IFS= read -r line; do ui "df $line"; done
 
 # Podar copias viejas: cada intento guardaba 67 MB y la SD se
 # llenó (v7 abortó por eso en el M11 de Raúl). Se conserva la
@@ -158,43 +165,28 @@ BACKUP_SIZE=$(stat -c %s $BACKUP)
 [ "$BACKUP_SIZE" -gt 1048576 ] || fail "copia del boot sospechosamente pequeña ($BACKUP_SIZE), no sigo"
 ui "Copia verificada: $BACKUP_SIZE bytes en $BACKUP_DIR"
 
-# --- 2) Sistema a /cache/android2rust o, si no monta, a la SD ---
-# v46: NO descomprimir todo el sistema en /tmp ni duplicarlo en
-# cache. La v45 (WhatsApp 124 MB, sistema 173 MB) llenaba el
-# tmpfs/cache y el init quedaba vacío: «no es ELF (magic )».
-# Ahora cada archivo se extrae en streaming (unzip -p) directo
-# a su destino .new, se verifica tamaño y se renombra.
-SYSROOT=""
+# --- 2) Sistema a la NAND interna ($BACKUP_DIR/android2rust) ---
+# v45/v46: el sistema de 173 MB (WhatsApp 124 MB) no cabía en la
+# cache pequeña del M11 y la extracción abortaba sin tocar boot.
+# v47: sistema completo en userdata interna; cache solo conserva
+# logs. Cada archivo se extrae en streaming (unzip -p) directo a
+# su destino .new, se verifica tamaño y se renombra.
+SYSROOT=$BACKUP_DIR/android2rust
+# Limpiar el sistema parcial viejo de cache (v45/v46) para liberar
+# espacio y que nunca tape al nuevo: apps e init fuera, logs y
+# datos se quedan.
 mkdir -p /cache
-if grep -q " /cache " /proc/mounts; then
-  ui "cache ya montada por TWRP"
-  SYSROOT=/cache/android2rust
-else
-  # Rutas conocidas de la partición cache en Samsung/Qualcomm.
-  for dev in /dev/block/by-name/cache \
-             /dev/block/bootdevice/by-name/cache \
-             /dev/block/platform/*/by-name/cache \
-             /dev/block/platform/soc/*/by-name/cache; do
+if ! grep -q " /cache " /proc/mounts; then
+  for dev in /dev/block/by-name/cache /dev/block/bootdevice/by-name/cache /dev/block/platform/*/by-name/cache /dev/block/platform/soc/*/by-name/cache; do
     [ -e "$dev" ] || continue
-    ui "cache en $dev, probando montar"
-    # Sin -t (auto), ext4 y f2fs: el fstype varía por firmware y
-    # forzar ext4 fue el fallo de v2. SELinux en TWRP va permisivo.
-    if mount "$dev" /cache 2>/dev/null || \
-       mount -t ext4 "$dev" /cache 2>/dev/null || \
-       mount -t f2fs "$dev" /cache 2>/dev/null || \
-       mount -o rw "$dev" /cache 2>/dev/null; then
-      SYSROOT=/cache/android2rust
-      ui "cache montada desde $dev"
-      break
-    fi
+    mount "$dev" /cache 2>/dev/null || mount -t ext4 "$dev" /cache 2>/dev/null || mount -t f2fs "$dev" /cache 2>/dev/null || true
+    grep -q " /cache " /proc/mounts && break
   done
 fi
-if [ -z "$SYSROOT" ]; then
-  # Alternativa segura: la SD externa ya está montada de verdad
-  # (ahí cayó la copia del boot) y el init la busca al arrancar.
-  # Ojo: no saques la SD, el sistema vive en ella.
-  ui "cache no monta en este TWRP: instalo en $BACKUP_DIR/android2rust"
-  SYSROOT=$BACKUP_DIR/android2rust
+if grep -q " /cache " /proc/mounts && [ -d /cache/android2rust ]; then
+  rm -f /cache/android2rust/apps/*.apk /cache/android2rust/apps/*.new /cache/android2rust/*.new /cache/android2rust/android2rust-init /cache/android2rust/manifest.json
+  ui "cache limpiada: sistema parcial viejo fuera (logs/datos quedan)"
+  df -k /cache 2>/dev/null | while IFS= read -r line; do ui "df $line"; done
 fi
 ui "Instalando sistema en $SYSROOT"
 # Apartar los logs del intento anterior: son la
@@ -214,7 +206,7 @@ rm -rf "$SYSROOT/.install-"* 2>/dev/null
 extract() {
   # $1 ruta en zip, $2 destino; streaming, verifica no vacío
   unzip -p "$ZIP" "$1" > "$2.new" 2>/dev/null || { rm -f "$2.new"; fail "no pude extraer $1 (¿sin espacio?), boot NO tocado"; }
-  [ -s "$2.new" ] || { rm -f "$2.new"; fail "$1 quedó vacío al extraer (¿sin espacio en cache?), boot NO tocado"; }
+  [ -s "$2.new" ] || { rm -f "$2.new"; fail "$1 quedó vacío al extraer (¿sin espacio en NAND?), boot NO tocado"; }
   mv -f "$2.new" "$2" || fail "falló al instalar $1, boot NO tocado"
 }
 for app in browser calculator2 camera contacts deskclock email esfileexplorer gallery launcher market2 mms music notpipe phone settings torch whatsapp; do
@@ -325,7 +317,7 @@ chmod 755 init
 echo "$BUILD" > android2rust-version
 # Puntos de montaje y nodos mínimos, por si el ramdisk stock no
 # los trae o es desde cero.
-mkdir -p proc sys dev cache external_sd android2rust tmp sdcard dev/pts
+mkdir -p proc sys dev cache external_sd android2rust tmp sdcard data dev/pts
 mknod dev/console c 5 1 2>/dev/null; chmod 620 dev/console 2>/dev/null
 mknod dev/null c 1 3 2>/dev/null; chmod 666 dev/null 2>/dev/null
 mknod dev/kmsg c 1 11 2>/dev/null; chmod 620 dev/kmsg 2>/dev/null
@@ -422,7 +414,8 @@ cp "$BACKUP_DIR/android2rust-install-$BUILD.log" "$SYSROOT/install-$BUILD.log" 2
 sync
 ui "Hecho $BUILD. Reinicia y pulsa Power en el aviso."
 ui "Esperado: vibra 3 init, 1 montajes, 2 log, 4 nodo fb0, 5 open/mmap, 6 colores, 2 sistema, 3 Launcher y Eclair. Larga = error, mira stage.txt."
-ui "Log: /cache/android2rust/init.log y $BACKUP_DIR/android2rust-init.log"
-ui "Etapas: /cache/android2rust/stage.txt y $BACKUP_DIR/android2rust-stage.txt"
+ui "Sistema en NAND interna: $SYSROOT"
+ui "Log: $BACKUP_DIR/android2rust-init.log"
+ui "Etapas: $BACKUP_DIR/android2rust-stage.txt"
 ui "Si no arranca: TWRP > Install Image > $BACKUP en boot."
 exit 0

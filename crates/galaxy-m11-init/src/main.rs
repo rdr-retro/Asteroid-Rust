@@ -106,7 +106,8 @@ const DATA_DIR: &str = "/android2rust/data";
 /// rastro y la pantalla negra no decía nada. Ahora se escribe en
 /// todos los sitios montados que puedan existir (cache y SD
 /// externa se montan aunque el sistema no esté), con fsync.
-const LOG_PATHS: [&str; 4] = [
+const LOG_PATHS: [&str; 5] = [
+    "/data/media/0/android2rust-init.log",
     "/cache/android2rust/init.log",
     "/external_sd/android2rust-init.log",
     "/android2rust/init.log",
@@ -144,6 +145,7 @@ fn refresh_mount_cache() {
             (2, "/external_sd"),
             (4, "/android2rust"),
             (8, "/sdcard"),
+            (16, "/data"),
         ] {
             if mounts.lines().any(|l| l.contains(&format!(" {target} "))) {
                 mask |= bit;
@@ -163,8 +165,10 @@ fn persistent_log_ready(path: &str) -> bool {
         mask & 1 != 0
     } else if path.starts_with("/external_sd/") {
         mask & 2 != 0
+    } else if path.starts_with("/data/") {
+        mask & 16 != 0
     } else if path.starts_with("/android2rust/") {
-        mask & 7 != 0
+        mask & 23 != 0
     } else if path.starts_with("/sdcard/") {
         mask & 8 != 0
     } else {
@@ -313,6 +317,7 @@ fn marker(stage: &str) {
     flush_early_log();
     log(&format!("ETAPA {stage}"));
     for (mount, path) in [
+        ("/data", "/data/media/0/android2rust-stage.txt"),
         ("/cache", "/cache/android2rust/stage.txt"),
         ("/external_sd", "/external_sd/android2rust-stage.txt"),
     ] {
@@ -467,7 +472,8 @@ fn diagnostics() {
     log_dir("/sys/class/leds");
     if let Ok(mounts) = std::fs::read_to_string("/proc/mounts") {
         for line in mounts.lines() {
-            if line.contains(" /cache ")
+            if line.contains(" /data ")
+                || line.contains(" /cache ")
                 || line.contains(" /external_sd ")
                 || line.contains(" /android2rust ")
                 || line.contains(" /dev ")
@@ -819,6 +825,7 @@ fn discover_storage() -> Option<String> {
         std::thread::sleep(Duration::from_millis(200));
     }
     let mut cache_devs: Vec<String> = Vec::new();
+    let mut userdata_devs: Vec<String> = Vec::new();
     let mut sd_devs: Vec<String> = Vec::new();
     if let Ok(entries) = std::fs::read_dir("/sys/class/block") {
         for e in entries.flatten() {
@@ -826,6 +833,9 @@ fn discover_storage() -> Option<String> {
             let uevent = std::fs::read_to_string(e.path().join("uevent")).unwrap_or_default();
             if uevent.lines().any(|l| l.trim() == "PARTNAME=cache") {
                 cache_devs.push(ensure_block_node(&name));
+            }
+            if uevent.lines().any(|l| l.trim() == "PARTNAME=userdata") {
+                userdata_devs.push(ensure_block_node(&name));
             }
             if (name.starts_with("mmcblk1p")
                 || name == "mmcblk1"
@@ -846,16 +856,53 @@ fn discover_storage() -> Option<String> {
             cache_devs.push(cand.into());
         }
     }
+    for cand in [
+        "/dev/block/by-name/userdata",
+        "/dev/block/bootdevice/by-name/userdata",
+    ] {
+        if Path::new(cand).exists() {
+            userdata_devs.push(cand.into());
+        }
+    }
+    userdata_devs.dedup();
     sd_devs.sort();
     sd_devs.dedup();
+    log(&format!(
+        "particiones userdata (NAND interna) candidatas: {}",
+        userdata_devs.join(" ")
+    ));
     log(&format!(
         "particiones cache candidatas: {}",
         cache_devs.join(" ")
     ));
     log(&format!("particiones SD candidatas: {}", sd_devs.join(" ")));
 
-    // Cache primero: es donde el instalador deja el sistema y
-    // el primer sitio donde puede quedar log persistente.
+    // v47: el sistema vive en la NAND interna (userdata,
+    // /data/media/0/android2rust = /sdcard/android2rust en TWRP).
+    // La cache del M11 es pequeña: con WhatsApp (124 MB) el
+    // sistema de 173 MB no cabía (v45/v46 abortaron sin tocar
+    // boot) y Raúl no tiene SD externa. Userdata primero.
+    let _ = std::fs::create_dir_all("/data");
+    let mut data_mounted = is_mounted("/data");
+    if !data_mounted {
+        for dev in &userdata_devs {
+            if try_mount_keep(dev, "/data", &["f2fs", "ext4"]).is_some() {
+                data_mounted = true;
+                break;
+            }
+        }
+    }
+    if data_mounted {
+        flush_early_log();
+        marker("userdata-montada");
+        if system_at("/data/media/0") {
+            log("sistema encontrado en NAND interna /data/media/0");
+        } else if system_at("/data") {
+            log("sistema encontrado en NAND interna /data");
+        }
+    }
+    // Cache después: solo log y compatibilidad con instalaciones
+    // viejas sin WhatsApp.
     let mut cache_mounted = is_mounted("/cache");
     if !cache_mounted {
         for dev in &cache_devs {
@@ -886,10 +933,16 @@ fn discover_storage() -> Option<String> {
         flush_early_log();
         marker("sd-montada");
     }
-    let found = if system_at("/cache") {
-        Some("/cache".to_string())
+    // Preferencia v47: NAND interna antes que cache, para que un
+    // sistema parcial viejo en cache (v45/v46) nunca tape al nuevo.
+    let found = if system_at("/data/media/0") {
+        Some("/data/media/0".to_string())
+    } else if system_at("/data") {
+        Some("/data".to_string())
     } else if system_at("/external_sd") {
         Some("/external_sd".to_string())
+    } else if system_at("/cache") {
+        Some("/cache".to_string())
     } else {
         None
     };
@@ -917,7 +970,7 @@ fn discover_storage() -> Option<String> {
             marker(&format!("02-sistema-encontrado-en-{root}"));
         }
         None => {
-            log("sistema no encontrado ni en cache ni en SD externa");
+            log("sistema no encontrado ni en NAND interna, cache ni SD externa");
             marker("02-sin-sistema");
         }
     }
@@ -2104,7 +2157,7 @@ fn reap_zombies() {
 }
 
 fn run() {
-    log("asteroid-rust init v26 para Galaxy M11 SM-M115F (PID 1 vivo)");
+    log("asteroid-rust init v47 para Galaxy M11 SM-M115F (PID 1 vivo, sistema en NAND interna)");
     basic_mounts();
     start_firmware_helper();
     refresh_mount_cache();
@@ -2130,7 +2183,7 @@ fn run() {
         // sin patrón de colores parpadeando.
         loop {
             let px = error_framebuffer(
-                "Sistema no encontrado en cache ni SD. Log en external_sd/android2rust-init.log. Reintentando...",
+                "Sistema no encontrado en NAND interna. Log en android2rust-init.log. Reintentando...",
                 fb.width, fb.height,
             );
             fb.blit(&px);
