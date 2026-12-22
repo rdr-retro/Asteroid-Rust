@@ -1499,7 +1499,7 @@ impl fmt::Display for VmError {
                 write!(f, "java.util.FormatterClosedException")
             }
             VmError::Throw(class, msg) => {
-                let name = class.trim_start_matches('L').trim_end_matches(';').replace('/', ".");
+                let name = crate::spaces::java_name(&class);
                 write!(f, "{name}: {msg}")
             }
         }

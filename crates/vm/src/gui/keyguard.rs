@@ -287,10 +287,11 @@ fn clock_and_date() -> (String, String) {
 /// Pinta la pantalla de bloqueo completa: fondo de pantalla con el
 /// velo #70000000, barra de estado, textos y las dos pestañas.
 pub fn render_keyguard(width: usize, height: usize, kg: &Keyguard, state: &StatusBarState) -> Framebuffer {
-    let mut fb = match wallpaper_frame(width, height) {
-        Some(wp) => Framebuffer { width, height, pixels: wp.pixels },
-        None => Framebuffer::new(width, height, 0xff00_0000),
-    };
+    let mut pixels = Vec::with_capacity(width * height);
+    if !wallpaper_frame(width, height, &mut pixels) {
+        pixels.resize(width * height, 0xff00_0000);
+    }
+    let mut fb = Framebuffer { width, height, pixels };
     let (w, h) = (width as i32, height as i32);
     fb.fill_rect(0, 0, w, h, 0x7000_0000);
     let clip = (0, 0, w, h);

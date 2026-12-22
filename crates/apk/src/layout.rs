@@ -396,10 +396,8 @@ impl ApkResources {
     }
 
     fn resolve_value_uncached(&self, res_id: u32) -> Option<TypedValue> {
-        if self.modern && res_id >> 16 == 0x0106 {
-            // @android:color/white, black y transparent.
-            let data = match res_id & 0xffff { 0x0b => 0xffff_ffff, 0x0c => 0xff00_0000, 0x0d => 0, _ => return None };
-            return Some(TypedValue { data_type: 0x1c, data, string: None });
+        if self.modern && res_id >> 24 == 1 {
+            return framework_value(res_id);
         }
         let bytes: &[u8] = (**self.arsc_bytes.as_ref()?).as_ref();
         let cfg = self.value_cfg();
@@ -407,7 +405,7 @@ impl ApkResources {
         // Follow @references (TYPE_REFERENCE) as AssetManager does; apps
         // alias values across types (e.g. a "dimen" pointing at a string).
         for _ in 0..8 {
-            if self.modern && v.data_type == 0x01 && v.data >> 16 == 0x0106 {
+            if self.modern && v.data_type == 0x01 && v.data >> 24 == 1 {
                 return self.resolve_value_uncached(v.data).or(Some(v));
             }
             if v.data_type != 0x01 || v.data == 0 || v.data >> 24 != res_id >> 24 {
@@ -617,6 +615,19 @@ impl ResourceProvider for ApkResources {
         self.window_theme_colors().map(|(bg, _text)| bg)
     }
 
+    fn quantity_string(&self, res_id: u32, quantity: i32) -> Option<String> {
+        // Claves de <plurals> en el arsc: 4 = other, 6 = one.
+        const OTHER: u32 = 0x0100_0004;
+        const ONE: u32 = 0x0100_0006;
+        let bytes: &[u8] = (**self.arsc_bytes.as_ref()?).as_ref();
+        let (_, items) = res::resolve_bag_entries_cfg(bytes, res_id, &self.value_cfg())?;
+        let get = |key: u32| {
+            let v = items.iter().find(|(k, _)| *k == key).map(|(_, v)| v)?;
+            v.string.clone().or_else(|| (v.data_type == 0x01).then(|| self.resolve_string(v.data)).flatten())
+        };
+        if quantity == 1 { get(ONE).or_else(|| get(OTHER)) } else { get(OTHER) }
+    }
+
     fn array_values(&self, res_id: u32) -> Vec<(u8, u32, Option<String>)> {
         self.arsc_bytes.as_ref().map(|b| -> &[u8] { (**b).as_ref() })
             .and_then(|bytes| {
@@ -721,6 +732,20 @@ impl ResourceProvider for ApkResources {
             return None;
         }
         Some((v.data_type, v.data, v.string))
+    }
+
+    fn drawable_layers(&self, res_id: u32) -> Vec<(u32, [f32; 4], GuiImage)> {
+        let Some(path) = self.resolve_value(res_id).and_then(|v| v.string).filter(|p| p.ends_with(".xml")) else { return Vec::new() };
+        let Some((root, pool)) = self.entry_bytes(&path).and_then(|b| res::parse_axml(&b).ok()) else { return Vec::new() };
+        if root.name != "layer-list" && root.name != "ripple" { return Vec::new(); }
+        root.children.iter().filter(|i| i.name == "item").map(|item| {
+            let d = |n: &str| self.attr_dim(item, n).unwrap_or(0.0);
+            // Una capa sin dibujo conserva su sitio: la app la rellena luego.
+            let image = self.item_drawable(item, &pool, &path)
+                .unwrap_or_else(|| asteroid_vm::shape::ShapeSpec { solid: Some(0), ..Default::default() }.into_image());
+            let id = item.attr("id").and_then(|a| a.as_reference()).unwrap_or(0);
+            (id, [d("left"), d("top"), d("right"), d("bottom")], image)
+        }).collect()
     }
 
     fn xml_root_name(&self, res_id: u32) -> Option<String> {
@@ -1044,6 +1069,17 @@ impl ApkResources {
         attr.clone()
     }
 
+    /// Número con decimales, también por referencia (`@dimen/…`, `@integer/…`).
+    fn float(&self, attr: &Attribute) -> Option<f32> {
+        let Some(reference) = attr.as_reference() else { return attr.as_float() };
+        let value = self.resolve_value(reference)?;
+        match value.data_type {
+            0x04 => Some(f32::from_bits(value.data)),
+            0x10 | 0x11 => Some(value.data as i32 as f32),
+            _ => None,
+        }
+    }
+
     fn dimension(&self, attr: &Attribute) -> Option<i32> {
         if let Some(px) = attr.as_dimension_px_density(self.density) {
             return Some(px.round() as i32);
@@ -1071,6 +1107,21 @@ impl ApkResources {
             ));
         }
         String::new()
+    }
+
+    /// Hijos de un elemento. Un `<include>` de un `<merge>` aporta los suyos
+    /// directamente, sin caja intermedia (LayoutInflater.parseInclude).
+    fn convert_children(&self, el: &Element, pool: &StringPool) -> Vec<ViewNode> {
+        let mut out = Vec::with_capacity(el.children.len());
+        for child in &el.children {
+            let node = self.convert(child, pool);
+            if self.modern && node.is_merge && child.name == "include" {
+                out.extend(node.children);
+            } else {
+                out.push(node);
+            }
+        }
+        out
     }
 
     fn convert(&self, el: &Element, pool: &StringPool) -> ViewNode {
@@ -1102,7 +1153,7 @@ impl ApkResources {
                                 included.layout_height = v;
                             }
                         }
-                        if let Some(w) = el.attr("layout_weight").and_then(|a| a.as_float()) {
+                        if let Some(w) = el.attr("layout_weight").and_then(|a| self.float(a)) {
                             included.weight = w;
                         }
                         if let Some(g) = el.attr("layout_gravity").and_then(|a| a.as_int()) {
@@ -1132,7 +1183,7 @@ impl ApkResources {
             node.is_merge = true;
             node.layout_width = asteroid_vm::gui::MATCH_PARENT;
             node.layout_height = asteroid_vm::gui::MATCH_PARENT;
-            node.children = el.children.iter().map(|c| self.convert(c, pool)).collect();
+            node.children = self.convert_children(el, pool);
             return node;
         }
         // <view class="android.widget.ImageButton" .../> form.
@@ -1212,7 +1263,7 @@ impl ApkResources {
                     }
                 }
                 "layout_weight" => {
-                    if let Some(w) = attr.as_float() {
+                    if let Some(w) = self.float(attr) {
                         node.weight = w;
                     }
                 }
@@ -1469,7 +1520,7 @@ impl ApkResources {
             node.warnings
                 .push("WebView sin motor web: se dibuja vacío".into());
         }
-        node.children = el.children.iter().map(|c| self.convert(c, pool)).collect();
+        node.children = self.convert_children(el, pool);
         node
     }
 }
@@ -1627,4 +1678,37 @@ fn parse_column_list(attr: &Attribute, pool: &StringPool) -> Vec<i32> {
     text.split(',')
         .filter_map(|t| t.trim().parse::<i32>().ok())
         .collect()
+}
+
+/// Valores públicos de android.R que las apps modernas piden por referencia.
+fn framework_value(res_id: u32) -> Option<TypedValue> {
+    static TABLE: std::sync::OnceLock<std::collections::HashMap<u32, TypedValue>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        include_str!("framework17_values.txt").lines().filter(|l| !l.starts_with('#')).filter_map(|l| {
+            let mut parts = l.splitn(3, ' ');
+            let id = u32::from_str_radix(parts.next()?, 16).ok()?;
+            let data_type = u8::from_str_radix(parts.next()?, 16).ok()?;
+            let value = parts.next()?;
+            Some((id, if data_type == 0x03 {
+                TypedValue { data_type, data: 0, string: Some(value.to_string()) }
+            } else {
+                TypedValue { data_type, data: u32::from_str_radix(value, 16).ok()?, string: None }
+            }))
+        }).collect()
+    }).get(&res_id).cloned()
+}
+
+#[cfg(test)]
+mod framework_value_tests {
+    use super::*;
+
+    #[test]
+    fn public_values_have_their_type() {
+        let get = |id| framework_value(id).unwrap();
+        assert_eq!((get(0x0106_000b).data_type, get(0x0106_000b).data), (0x1c, 0xffff_ffff));
+        assert_eq!(res::complex_dimension_px(get(0x0105_0000).data, 2.0), 96.0);
+        assert_eq!(get(0x0104_000a).string.as_deref(), Some("OK"));
+        assert_eq!(get(0x010e_0000).data, 200);
+        assert!(framework_value(0x0106_0001).is_none());
+    }
 }

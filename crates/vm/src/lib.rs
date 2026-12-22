@@ -249,6 +249,8 @@ mod android;
 #[cfg(feature = "sqlite")]
 mod sqlite;
 mod api17;
+mod sysapps;
+pub mod spaces;
 mod api37;
 pub mod material;
 mod modern;
@@ -293,6 +295,7 @@ pub mod png;
 mod bootstrap;
 mod natives;
 mod thread;
+mod timefmt;
 mod unicode_data;
 pub use thread::{MonitorRegistry, MonitorState, ThreadRegistry, JavaThread};
 
@@ -683,6 +686,8 @@ pub struct Vm {
     /// Invoke is the interpreter hot path; walking the superclass
     /// chain with linear method scans per call made app opens take
     /// seconds on the M11.
+    /// Por cada DEX, el primero de su app (ver spaces.rs).
+    dex_groups: Vec<usize>,
     method_cache: std::cell::RefCell<object::FxMap<u64, Vec<((String, String, String), Option<(String, MethodInfo)>)>>>,
     /// DEX-declared interfaces by class (is_instance / default methods).
     dex_interfaces: object::FxMap<String, Vec<String>>,
@@ -757,6 +762,8 @@ pub struct Vm {
     /// hay interruptor visible: el sistema lo aplica solo al
     /// abrir/volver a cada app según su manifiesto.
     api_profile: ApiProfile,
+    /// Apps que han creado objetos del framework (ver `stamp_owner`).
+    owner_ids: Vec<String>,
     /// Declared battery/signal/wifi levels for the original Froyo
     /// status icons (no radio/battery hardware behind them yet).
     status_state: gui::StatusBarState,
@@ -811,7 +818,15 @@ pub struct Vm {
     last_frame_size: (usize, usize, u32),
     force_render: bool,
     /// Last presented frame (system transition snapshot source).
-    last_frame: Option<gui::Framebuffer>,
+    last_frame: Option<std::sync::Arc<gui::Framebuffer>>,
+    /// Píxeles de un fotograma anterior que ya nadie usa.
+    spare_frame: Vec<u32>,
+    /// Lienzos de onDraw para reutilizar.
+    canvas_pool: Vec<Vec<u32>>,
+    /// Canales y grupos de notificación: (paquete, clase, id).
+    channels: HashMap<(String, &'static str, String), u32>,
+    /// android:label de cada paquete cuando es un recurso.
+    label_resources: HashMap<String, u32>,
     /// Foreground descriptor at last frame; a change starts the
     /// Android 2 activity transition (slide/fade, 220ms).
     last_foreground: String,
@@ -821,7 +836,7 @@ pub struct Vm {
     launch_records: std::collections::VecDeque<LaunchRecord>,
     /// Last frame render times (ms), for the bridge's perf report.
     frame_times: std::collections::VecDeque<f32>,
-    transition: Option<(gui::Framebuffer, std::time::Instant, bool)>,
+    transition: Option<(std::sync::Arc<gui::Framebuffer>, std::time::Instant, bool)>,
     /// Overlay (dialog/menu/shade/recents/keyboard) entry anim.
     overlay_key: String,
     overlay_since: Option<std::time::Instant>,
@@ -997,7 +1012,7 @@ fn signature(params: &[String], ret: &str) -> String {
 /// visible changed since the last frame (host keeps presenting
 /// the previous one; no blit/commit needed), or no content view.
 pub enum FrameState {
-    Drawn(gui::Framebuffer),
+    Drawn(std::sync::Arc<gui::Framebuffer>),
     Unchanged,
     NoContent,
 }
@@ -1040,6 +1055,7 @@ impl Vm {
             trace_frames: Vec::new(),
             pending_trace: None,
             framework_log: Vec::new(),
+            dex_groups: Vec::new(),
             method_cache: Default::default(),
             dex_interfaces: Default::default(),
             parked_tasks: Vec::new(),
@@ -1066,6 +1082,7 @@ impl Vm {
             window_title: String::new(),
             status_bar: false,
             api_profile: ApiProfile::Android2,
+            owner_ids: Vec::new(),
             status_state: gui::StatusBarState::default(),
             notifications: Vec::new(),
             shade_open: false,
@@ -1095,6 +1112,10 @@ impl Vm {
             drawer_canvas: None,
             force_render: true,
             last_frame: None,
+            spare_frame: Vec::new(),
+            canvas_pool: Vec::new(),
+            channels: HashMap::new(),
+            label_resources: HashMap::new(),
             last_foreground: String::new(),
             pending_launch: None,
             launch_records: std::collections::VecDeque::new(),
@@ -1506,6 +1527,7 @@ impl Vm {
         // of the canvas itself). Side tables of graphics objects are
         // purged with their owners after marking.
         roots.extend(self.canvas_targets.values().copied());
+        roots.extend(self.channels.values().copied());
         if conservative {
             roots.extend(self.canvas_targets.keys().copied());
             roots.extend(self.canvas_states.keys().copied());
@@ -2966,7 +2988,7 @@ impl Vm {
 
     pub fn render_gui(&mut self, width: usize, height: usize) -> Option<gui::Framebuffer> {
         match self.render_gui_inner(width, height, true) {
-            FrameState::Drawn(fb) => Some(fb),
+            FrameState::Drawn(fb) => Some(std::sync::Arc::unwrap_or_clone(fb)),
             _ => None,
         }
     }
@@ -3016,7 +3038,7 @@ impl Vm {
             }
             self.keyguard_key = key;
             self.force_render = false;
-            return FrameState::Drawn(fb);
+            return FrameState::Drawn(std::sync::Arc::new(fb));
         }
         let t=std::time::Instant::now(); let executed = self.poll_system_services(); self.profile("render poll_services",t);
         self.last_render_width = width as i32;
@@ -3108,51 +3130,58 @@ impl Vm {
         self.rasterize_java_backgrounds();
         self.sync_outline_clips();
         self.rasterize_java_src_drawables();
-        let render_tree = |root: &mut gui::ViewNode| {
-            gui::render_system_full(
-                root, width, height, &title, toast.as_deref(),
-                status_bar, &items, shade, &status_state,
-                nav_bar, recents_items.as_deref(),
-            )
+        // Primero se mide y se llama a la app; se dibuja una sola vez, con
+        // el árbol ya definitivo y lo que pintó cada vista en su sitio.
+        let place = |vm: &mut Self| {
+            if let Some(root) = vm.content_view.as_mut() {
+                gui::layout_system(root, width, height, &title, status_bar, nav_bar);
+            }
         };
-        let Some(root) = self.content_view.as_mut() else {
-            return FrameState::NoContent;
-        };
-        let t=std::time::Instant::now(); let mut fb = render_tree(root); self.profile("render tree1",t);
+        let t=std::time::Instant::now(); place(self); self.profile("render layout",t);
         // Custom parents lay out children in onLayout; that can
-        // move/hide views, so render again after dispatching.
+        // move/hide views, so measure again after dispatching.
         let t=std::time::Instant::now();
         self.dispatch_compute_scroll();
         let custom_layout = self.dispatch_custom_layout();
         self.profile("render custom_layout",t);
         if custom_layout && self.frame_fingerprint() != fingerprint {
-            if let Some(root) = self.content_view.as_mut() {
-                fb = render_tree(root);
-            }
+            place(self);
         }
         self.dispatch_tree_observers();
         // La primera disposición da las medidas que faltaban a los contornos.
         if self.sync_outline_clips() {
-            if let Some(root) = self.content_view.as_mut() { fb = render_tree(root); }
+            place(self);
         }
         // Custom views draw themselves / advance scroll state in
-        // onDraw; if that changed the tree, render it once more.
+        // onDraw; if that changed the tree, ask them once more.
         let t=std::time::Instant::now();
-        let custom_draw = self.dispatch_custom_on_draw(&mut fb);
-        self.profile("render custom_on_draw",t);
+        let screen = (width as i32, height as i32);
+        let (custom_draw, mut canvases) = self.dispatch_custom_on_draw(screen);
         if custom_draw && self.frame_fingerprint() != fingerprint {
             self.drawer_canvas = None;
-            if let Some(root) = self.content_view.as_mut() {
-                fb = render_tree(root);
-            }
-            self.dispatch_custom_on_draw(&mut fb);
+            place(self);
+            self.recycle_canvases(canvases);
+            canvases = self.dispatch_custom_on_draw(screen).1;
         }
-        // Custom views were blitted over the system layers: put the
-        // shade/recents/navigation bar back on top.
-        gui::redraw_system_layers(
-            &mut fb, width, height, status_bar, &items, shade, &status_state,
-            nav_bar, recents_items.as_deref(),
+        self.profile("render custom_on_draw",t);
+        let t=std::time::Instant::now();
+        let spare = std::mem::take(&mut self.spare_frame);
+        let Some(root) = self.content_view.as_ref() else {
+            return FrameState::NoContent;
+        };
+        let mut fb = gui::draw_system(
+            root, width, height, &title, toast.as_deref(),
+            status_bar, &items, shade, &status_state,
+            nav_bar, recents_items.as_deref(), &mut canvases, spare,
         );
+        if let Some(d) = self.drawer_drag {
+            let content = self.obj_field(d.owner, "Landroid/widget/SlidingDrawer;", "mContent", "Landroid/view/View;");
+            if let Some(img) = canvases.remove(&content).filter(|img| img.pixels.len() <= Self::MAX_DRAWER_CANVAS) {
+                self.drawer_canvas = Some((content, img));
+            }
+        }
+        self.recycle_canvases(canvases);
+        self.profile("render tree",t);
         gui::draw_overlays_inset(
             &mut fb,
             dialog_item.as_ref(),
@@ -3208,25 +3237,7 @@ impl Vm {
             if t < 1.0 && prev.width == width && prev.height == height {
                 let e = ease(t);
                 let shift = ((1.0 - e) * width as f32) as i32;
-                let dir: i32 = if opening { 1 } else { -1 };
-                let mut out = prev.clone();
-                for y in 0..height {
-                    for x in 0..width {
-                        let sx = x as i32 - dir * shift;
-                        if sx >= 0 && (sx as usize) < width {
-                            out.pixels[y * width + x] = fb.pixels[y * width + sx as usize];
-                        } else {
-                            // old frame dimmed behind
-                            let p = prev.pixels[y * width + x];
-                            let dim = |c: u32| ((c as f32) * (1.0 - 0.35 * e)) as u32;
-                            out.pixels[y * width + x] = 0xff000000
-                                | (dim((p >> 16) & 0xff) << 16)
-                                | (dim((p >> 8) & 0xff) << 8)
-                                | dim(p & 0xff);
-                        }
-                    }
-                }
-                fb = out;
+                gui::slide_over(&mut fb, &prev, if opening { shift } else { -shift }, e);
                 self.transition = Some((prev, since, opening));
             }
         } else if let Some(since) = self.overlay_since {
@@ -3235,26 +3246,16 @@ impl Vm {
                 if let Some(prev) = &self.last_frame {
                     if prev.width == width && prev.height == height {
                         let e = ease(t);
-                        for i in 0..fb.pixels.len() {
-                            let a = prev.pixels[i]; let b = fb.pixels[i];
-                            let mix = |ca: u32, cb: u32| (ca as f32 + (cb as f32 - ca as f32) * e) as u32;
-                            fb.pixels[i] = 0xff000000
-                                | (mix((a >> 16) & 0xff, (b >> 16) & 0xff) << 16)
-                                | (mix((a >> 8) & 0xff, (b >> 8) & 0xff) << 8)
-                                | mix(a & 0xff, b & 0xff);
-                        }
+                        gui::fade_from(&mut fb, &prev.pixels, e);
                     }
                 }
             } else {
                 self.overlay_since = None;
             }
         }
-        if let Some(previous) = &mut self.last_frame {
-            previous.width = width;
-            previous.height = height;
-            previous.pixels.clone_from(&fb.pixels);
-        } else {
-            self.last_frame = Some(fb.clone());
+        let fb = std::sync::Arc::new(fb);
+        if let Some(old) = self.last_frame.replace(fb.clone()).and_then(std::sync::Arc::into_inner) {
+            self.spare_frame = old.pixels;
         }
         if self.drawer_canvas.is_some() && self.tree_has_dirty_rect() {
             self.drawer_canvas = None;
@@ -4240,6 +4241,26 @@ impl Vm {
         self.find_method_declaring(class, name, sig).map(|(_, m)| m)
     }
 
+    /// Método virtual que ejecuta `receiver` al llamar a `named`.name, con
+    /// las reglas de acceso de Java (ClassLinker::LinkVirtualMethods).
+    fn overriding_method(&self, receiver: &str, named: &str, name: &str, sig: &str) -> Option<(String, MethodInfo)> {
+        fn package(class: &str) -> &str { class.rsplit_once('/').map_or("", |p| p.0) }
+        let base = self.find_method_declaring(named, name, sig)?;
+        let open = base.1.access_flags & 0x5 != 0;
+        let mut cur = Some(receiver.to_string());
+        while let Some(class) = cur {
+            if class == base.0 { break; }
+            let info = self.classes.get(&class)?;
+            if let Some(m) = info.methods.iter().find(|m| m.name == name && m.signature == sig) {
+                if m.access_flags & 0x2 == 0 && (open || package(&class) == package(&base.0)) {
+                    return Some((class, m.clone()));
+                }
+            }
+            cur = info.superclass.clone();
+        }
+        Some(base)
+    }
+
     fn find_method_declaring(
         &self,
         class: &str,
@@ -5003,6 +5024,13 @@ impl Vm {
             .as_deref()
             .and_then(|c| self.find_method_declaring(c, &mref.name, &sig))
             .or_else(|| self.find_method_declaring(&mref.class_type, &mref.name, &sig));
+        // Un método privado, o de paquete en otro paquete, no redefine al
+        // que nombra la llamada aunque se llame igual.
+        let found = match (&receiver_class, found) {
+            (Some(rc), Some((d, m))) if m.access_flags & 0x5 == 0 && d != mref.class_type && matches!(m.kind, MethodKind::Code { .. }) =>
+                Some(self.overriding_method(rc, &mref.class_type, &mref.name, &sig).unwrap_or((d, m))),
+            (_, found) => found,
+        };
         let (declaring, method) = match found {
             Some(x) => x,
             None => {
@@ -6305,8 +6333,8 @@ impl Vm {
                 self.jni_call(declaring, &method.name, sig, method.access_flags, args)
             }
             MethodKind::Abstract => Err(VmError::NoSuchMethod(format!(
-                "abstract/no-code method ->{}{}",
-                method.name, sig
+                "abstract/no-code method {declaring}->{}{} (receptor {})",
+                method.name, sig, args.first().and_then(|h| self.object_class(*h)).unwrap_or("?")
             ))),
         };
         result
@@ -6400,7 +6428,7 @@ impl Vm {
             // NoClassDefFoundError, which apps catch when probing
             // optional APIs (androidx.window sidecar/extensions).
             VmError::UnknownClass(n) => {
-                ("Ljava/lang/NoClassDefFoundError;", n.trim_start_matches('L').trim_end_matches(';').replace('/', "."))
+                ("Ljava/lang/NoClassDefFoundError;", crate::spaces::java_name(n))
             }
             VmError::IllegalArgument(s) => {
                 ("Ljava/lang/IllegalArgumentException;", s.clone())
@@ -6568,8 +6596,21 @@ impl Vm {
     /// Carga todos los DEX de una app (multidex) y devuelve el índice
     /// del primero.
     pub fn load_dexes(&mut self, dexes: Vec<DexFile>) -> usize {
+        let group = self.dexes.len();
+        self.load_dexes_of(group, dexes)
+    }
+
+    /// DEX adicionales de la app arrancada con `Vm::new` (multidex).
+    pub fn load_main_dexes(&mut self, dexes: Vec<DexFile>) {
+        self.load_dexes_of(0, dexes);
+    }
+
+    fn load_dexes_of(&mut self, group: usize, dexes: Vec<DexFile>) -> usize {
         self.method_cache.borrow_mut().clear();
         let id = self.dexes.len();
+        self.isolate_dexes(&dexes, group);
+        self.dex_groups.resize(id, 0);
+        self.dex_groups.resize(id + dexes.len(), group);
         for dex in dexes {
             let arc = Arc::new(dex);
             self.dexes.push(arc.clone());
@@ -6681,7 +6722,7 @@ impl Vm {
                 .class
                 .strip_prefix('L')
                 .and_then(|s| s.strip_suffix(';'))
-                .map(|s| s.replace('/', "."))
+                .map(crate::spaces::java_name)
                 .unwrap_or_else(|| f.class.clone());
             let file_str = self
                 .dex
@@ -7213,7 +7254,7 @@ fn sig_return_desc(sig: &str) -> String {
 fn dotted_class_name(desc: &str) -> String {
     let core = desc.trim_start_matches('[');
     let dims = desc.len() - core.len();
-    let name = core.trim_start_matches('L').trim_end_matches(';');
+    let name = crate::spaces::java_name(core);
     let mut s: String = name.chars().map(|c| if c == '/' { '.' } else { c }).collect();
     for _ in 0..dims {
         s.push_str("[]");

@@ -380,8 +380,17 @@ impl crate::Vm {
     /// Vuelca al árbol el estado Java de los widgets antes de medir y pintar.
     pub(crate) fn sync_material_widgets(&mut self) {
         if !crate::gui::modern() { return; }
+        // El botón de navegación de una barra no lleva el fondo de botón.
+        fn bare_bar_buttons(n: &mut ViewNode) {
+            let bar = n.simple_name().contains("Toolbar") || n.simple_name().contains("ActionBarView");
+            for c in &mut n.children {
+                if bar { if let Some(w) = c.widget.as_mut().filter(|w| w.kind == Kind::ImageButton) { w.own_background = true; } }
+                bare_bar_buttons(c);
+            }
+        }
+        if let Some(root) = self.content_view.as_mut() { bare_bar_buttons(root); }
         fn collect(n: &ViewNode, out: &mut Vec<u32>) {
-            if n.widget.is_some() && n.handle != 0 { out.push(n.handle); }
+            if (n.widget.is_some() || n.class.ends_with("Clock;")) && n.handle != 0 { out.push(n.handle); }
             n.children.iter().for_each(|c| collect(c, out));
         }
         if let Some(bg) = self.resource_provider.as_ref().and_then(|p| p.window_background_color()) {
@@ -397,7 +406,8 @@ impl crate::Vm {
         for h in handles {
             let class = self.object_class(h).unwrap_or("").to_string();
             if class == "Landroid/widget/Spinner;" { self.sync_spinner(h, &class); }
-            let clock = match class.as_str() {
+            let shown = if self.class_is(&class, "Landroid/widget/TextClock;") { "Landroid/widget/TextClock;" } else { class.as_str() };
+            let clock = match shown {
                 "Landroid/widget/TextClock;" => {
                     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| crate::localtime::local_secs(d.as_secs())).unwrap_or(0);
                     let (hour, half) = ((t / 3600) % 24, if (t / 3600) % 24 < 12 { "AM" } else { "PM" });
@@ -418,7 +428,7 @@ impl crate::Vm {
             let enabled = get(self, "view:enabled");
             let checked = get(self, "mChecked") != 0;
             const MCB: &str = "Lcom/google/android/material/checkbox/MaterialCheckBox;";
-            let partial = self.class_is(&class, MCB) && self.obj_field(h, MCB, "checkedState", "I") == 2;
+            let partial = self.class_is(&crate::spaces::plain_class(&class), MCB) && self.obj_field(h, MCB, "checkedState", "I") == 2;
             let label = self.obj_field(h, &class, if checked { "a2:textOn" } else { "a2:textOff" }, "Ljava/lang/CharSequence;");
             let label = self.string_value(label).map(str::to_string);
             let Some(node) = self.find_view_node_mut(h) else { continue };

@@ -381,7 +381,7 @@ impl Vm {
                     None => (INSTALL_FAILED_INVALID_URI, String::new()),
                     Some(path) => match self.inst_summary(&path) {
                         None => (INSTALL_FAILED_INVALID_APK, String::new()),
-                        Some(s) if self.installed_packages.iter().any(|p| p.package == s.package)
+                        Some(s) if self.installed_packages.iter().any(|p| p.package == self.space_id(&s.package, crate::profile::ApiProfile::for_app(s.min_sdk, s.target_sdk), None))
                             && flags & INSTALL_REPLACE_EXISTING == 0 =>
                         {
                             (INSTALL_FAILED_ALREADY_EXISTS, s.package)

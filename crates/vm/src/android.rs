@@ -5149,6 +5149,7 @@ impl Vm {
             ("Landroid/provider/ContactsContract;", "content://com.android.contacts"),
             ("Landroid/provider/ContactsContract$Contacts;", "content://com.android.contacts/contacts"),
             ("Landroid/provider/ContactsContract$Data;", "content://com.android.contacts/data"),
+            ("Landroid/provider/ContactsContract$ProviderStatus;", "content://com.android.contacts/provider_status"),
             ("Landroid/provider/ContactsContract$PhoneLookup;", "content://com.android.contacts/phone_lookup"),
             ("Landroid/provider/ContactsContract$Presence;", "content://com.android.contacts/presence"),
             ("Landroid/provider/ContactsContract$CommonDataKinds;", "content://com.android.contacts/data"),
@@ -5198,7 +5199,7 @@ impl Vm {
         for (desc, super_desc) in [
             ("Landroid/app/ListActivity;", "Landroid/app/Activity;"),
             ("Landroid/app/ExpandableListActivity;", "Landroid/app/Activity;"),
-            ("Landroid/app/TabActivity;", "Landroid/app/Activity;"),
+            ("Landroid/app/TabActivity;", "Landroid/app/ActivityGroup;"),
         ] {
             self.classes.insert(
                 desc.into(),
@@ -6233,6 +6234,7 @@ impl Vm {
                     field("hour", "I"), field("minute", "I"), field("second", "I"),
                     field("weekDay", "I"), field("yearDay", "I"), field("isDst", "I"),
                     field("timezone", "Ljava/lang/String;"),
+                    field("allDay", "Z"), field("gmtoff", "J"),
                 ],
                 vec![
                     nm("<init>", "()V"),
@@ -7992,6 +7994,21 @@ impl Vm {
         Ok(Some(b))
     }
 
+    /// Estado guardado de una actividad que se abre por primera vez: null,
+    /// como en Android. El perfil 2.0 sigue recibiendo un Bundle vacío.
+    pub fn first_saved_state(&mut self) -> Result<u32, VmError> {
+        if self.api_profile == crate::profile::ApiProfile::Android17 {
+            return Ok(0);
+        }
+        let bundle = self.alloc_object("Landroid/os/Bundle;")?;
+        self.call_instance(bundle, "<init>", "()V", &[bundle])?;
+        Ok(bundle)
+    }
+
+    pub fn set_package_label_resource(&mut self, package: &str, id: u32) {
+        self.label_resources.insert(package.to_string(), id);
+    }
+
     pub(crate) fn make_application_info(&mut self, package: &str) -> Result<u32, VmError> {
         let h = self.alloc_object("Landroid/content/pm/ApplicationInfo;")?;
         let pkg = self.alloc_string(package);
@@ -8003,6 +8020,9 @@ impl Vm {
         if let Some(label_text) = self.installed_packages.iter().find(|p| p.package == package).map(|p| p.label.clone()) {
             let label = self.alloc_string(&label_text);
             self.set_obj_field(h, "Landroid/content/pm/PackageItemInfo;", "nonLocalizedLabel", "Ljava/lang/CharSequence;", label);
+        }
+        if let Some(&id) = self.label_resources.get(package) {
+            self.set_obj_field(h, "Landroid/content/pm/PackageItemInfo;", "labelRes", "I", id);
         }
         let target_sdk = self.installed_packages.iter()
             .find(|p| p.package == package)
@@ -8693,6 +8713,15 @@ impl Vm {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn draw_on_canvas(&mut self, handle: u32, class: &str, draw_method: &str, sig: &str, rest: &[u32],
                           w: usize, h: usize) -> Option<gui::GuiImage> {
+        let img = self.draw_on_lazy_canvas(handle, class, draw_method, sig, rest, w, h)?;
+        Some(if img.pixels.is_empty() { gui::GuiImage::new(img.width, img.height, 0) } else { img })
+    }
+
+    /// Como `draw_on_canvas`, pero si no pintó nada la imagen vuelve sin
+    /// píxeles: muchos contenedores solo redefinen dispatchDraw.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_on_lazy_canvas(&mut self, handle: u32, class: &str, draw_method: &str, sig: &str, rest: &[u32],
+                          w: usize, h: usize) -> Option<gui::GuiImage> {
         // Una vista con medidas corruptas no debe tumbar el proceso: el
         // lienzo se limita y el fallo de medida queda en el registro.
         const MAX: usize = 8192;
@@ -8711,7 +8740,10 @@ impl Vm {
         };
         self.set_obj_field(bitmap, "Landroid/graphics/Bitmap;", "mWidth", "I", w as u32);
         self.set_obj_field(bitmap, "Landroid/graphics/Bitmap;", "mHeight", "I", h as u32);
-        self.bitmaps.insert(bitmap, gui::GuiImage::new(w, h, 0));
+        // Los píxeles se piden al dibujar por primera vez (`draw_target`).
+        let mut blank = gui::GuiImage::new(0, 0, 0);
+        (blank.width, blank.height) = (w, h);
+        self.bitmaps.insert(bitmap, blank);
         self.canvas_targets.insert(canvas, bitmap);
         let mut args = vec![handle, canvas];
         args.extend_from_slice(rest);
@@ -8733,13 +8765,57 @@ impl Vm {
         image
     }
 
-    pub(crate) fn dispatch_custom_on_draw(&mut self, fb: &mut gui::Framebuffer) -> bool {
+    /// Lienzo máximo que se guarda mientras se arrastra el cajón.
+    pub(crate) const MAX_DRAWER_CANVAS: usize = 1_200_000;
+
+    /// Guarda los lienzos ya dibujados para el fotograma siguiente.
+    pub(crate) fn recycle_canvases(&mut self, canvases: HashMap<u32, gui::GuiImage>) {
+        let mut images: Vec<_> = canvases.into_values().map(|img| img.pixels).collect();
+        images.append(&mut self.canvas_pool);
+        images.sort_by_key(|p| std::cmp::Reverse(p.capacity()));
+        let mut left = 4 * Self::MAX_DRAWER_CANVAS;
+        images.retain(|p| {
+            let keep = p.capacity() <= left;
+            if keep { left -= p.capacity(); }
+            keep
+        });
+        self.canvas_pool = images;
+    }
+
+    /// Lienzo transparente, reutilizando memoria si hay una a medida.
+    fn blank_pixels(&mut self, n: usize) -> Vec<u32> {
+        let fit = self.canvas_pool.iter().enumerate()
+            .filter(|(_, p)| p.capacity() >= n && p.capacity() <= 2 * n)
+            .min_by_key(|(_, p)| p.capacity()).map(|(i, _)| i);
+        match fit {
+            Some(i) => {
+                let mut p = self.canvas_pool.swap_remove(i);
+                p.clear();
+                p.resize(n, 0);
+                p
+            }
+            None => vec![0; n],
+        }
+    }
+
+    /// Bitmap en el que dibuja `canvas` (0 si ninguno), con sus píxeles listos.
+    pub(crate) fn draw_target(&mut self, canvas: u32) -> u32 {
+        let target = self.canvas_targets.get(&canvas).copied().unwrap_or(0);
+        if let Some(n) = self.bitmaps.get(&target).filter(|i| i.pixels.is_empty()).map(|i| i.width * i.height) {
+            let pixels = self.blank_pixels(n);
+            if let Some(img) = self.bitmaps.get_mut(&target) { img.pixels = pixels; }
+        }
+        target
+    }
+
+    /// Llama al onDraw de las vistas propias visibles. Devuelve si alguna
+    /// se ha ejecutado y lo que pintó cada una.
+    pub(crate) fn dispatch_custom_on_draw(&mut self, screen: (i32, i32)) -> (bool, HashMap<u32, gui::GuiImage>) {
         fn collect(
             node: &gui::ViewNode,
-            path: &mut Vec<usize>,
             off: (i32, i32),
             screen: (i32, i32),
-            out: &mut Vec<(u32, String, (i32, i32, i32, i32), Vec<usize>)>,
+            out: &mut Vec<(u32, String, (i32, i32, i32, i32))>,
         ) {
             if node.visibility != 0 {
                 return;
@@ -8753,24 +8829,23 @@ impl Vm {
                 // must not paint or burn CPU on the M11.
                 if b.2 > 0 && b.3 > 0 && b.0 + b.2 > 0 && b.1 + b.3 > 0
                     && b.0 < screen.0 && b.1 < screen.1 {
-                    out.push((node.handle, node.class.clone(), b, path.clone()));
+                    out.push((node.handle, node.class.clone(), b));
                 }
             }
-            for (i, c) in node.children.iter().enumerate() {
-                path.push(i);
-                collect(c, path, (off.0 - node.scroll_x, off.1 - node.scroll_y), screen, out);
-                path.pop();
+            for c in &node.children {
+                collect(c, (off.0 - node.scroll_x, off.1 - node.scroll_y), screen, out);
             }
         }
         let mut views = Vec::new();
         if let Some(root) = self.content_view.as_ref() {
-            collect(root, &mut Vec::new(), (0, 0), (fb.width as i32, fb.height as i32), &mut views);
+            collect(root, (0, 0), screen, &mut views);
         }
         let drawer_content = self.drawer_drag.map_or(0, |d| {
             self.obj_field(d.owner, "Landroid/widget/SlidingDrawer;", "mContent", "Landroid/view/View;")
         });
         let mut changed = false;
-        for (handle, class, bounds, path) in views {
+        let mut canvases = HashMap::new();
+        for (handle, class, bounds) in views {
             // Botones y casillas de biblioteca: ya los pinta material.rs;
             // su onDraw volvería a escribir el texto encima.
             if (class.starts_with("Lcom/google/android/material/") || class.starts_with("Landroidx/appcompat/"))
@@ -8797,7 +8872,7 @@ impl Vm {
             let h = bounds.3.max(1) as usize;
             // Android draws the content into a cache while the handle moves.
             // Reuse only this view's own canvas; children still draw normally.
-            let moving_content = handle == drawer_content && w.saturating_mul(h) <= 1_200_000;
+            let moving_content = handle == drawer_content && w.saturating_mul(h) <= Self::MAX_DRAWER_CANVAS;
             let cached = if moving_content {
                 self.drawer_canvas.take().filter(|(owner, image)| {
                     *owner == handle && image.width == w && image.height == h
@@ -8805,7 +8880,7 @@ impl Vm {
             } else { None };
             let image = cached.or_else(|| {
                 changed = true;
-                self.draw_custom_canvas(handle, &class, draw_method, w, h)
+                self.draw_on_lazy_canvas(handle, &class, draw_method, "(Landroid/graphics/Canvas;)V", &[], w, h)
             });
             if let (Some(img), true) = (image.as_ref(), std::env::var_os("A2_CANVAS_STATS").is_some()) {
                 let opaque = img.pixels.iter().filter(|p| *p >> 24 != 0).count();
@@ -8816,65 +8891,11 @@ impl Vm {
                 top.truncate(3);
                 eprintln!("[canvas] {class}#{handle} {}x{} opaque={opaque} top={:08x?}", img.width, img.height, top);
             }
-            if let Some(mut img) = image {
-                // Recorte de los contenedores con clipToOutline.
-                if let Some(mut node) = self.content_view.as_ref() {
-                    let (mut ox, mut oy) = (0, 0);
-                    for i in &path {
-                        if let Some((r, rad)) = node.clip_outline {
-                            let (x, y) = (node.bounds.0 + ox - bounds.0, node.bounds.1 + oy - bounds.1);
-                            img.clip_round(((r[0] + x) as f32, (r[1] + y) as f32, (r[2] + x) as f32, (r[3] + y) as f32), rad);
-                        }
-                        ox -= node.scroll_x; oy -= node.scroll_y;
-                        let Some(next) = node.children.get(*i) else { break };
-                        node = next;
-                    }
-                }
-                if let Some((r, rad)) = self.find_view_node_mut(handle).and_then(|n| n.clip_outline) {
-                    let r = (r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32);
-                    img.clip_round(r, rad);
-                }
-                img.blit(
-                    fb,
-                    (bounds.0, bounds.1, bounds.2, bounds.3),
-                    bounds.0,
-                    bounds.1,
-                    w as i32,
-                    h as i32,
-                );
-                if moving_content { self.drawer_canvas = Some((handle, img)); }
-                // Android draw order: a view's onDraw, then its
-                // children, then following siblings. The tree was
-                // rendered before this composite, so redraw what
-                // must paint over the custom view.
-                if let Some(root) = self.content_view.as_ref() {
-                    fn at_path<'a>(root: &'a gui::ViewNode, path: &[usize]) -> Option<&'a gui::ViewNode> {
-                        let mut node = root;
-                        for i in path {
-                            node = node.children.get(*i)?;
-                        }
-                        Some(node)
-                    }
-                    if let Some(node) = at_path(root, &path) {
-                        for i in 0..node.children.len() {
-                            let mut child_path = path.clone();
-                            child_path.push(i);
-                            gui::draw_subtree_at_path(fb, root, &child_path);
-                        }
-                    }
-                    for depth in (0..path.len()).rev() {
-                        if let Some(parent) = at_path(root, &path[..depth]) {
-                            for i in (path[depth] + 1)..parent.children.len() {
-                                let mut sibling_path = path[..depth].to_vec();
-                                sibling_path.push(i);
-                                gui::redraw_subtree(fb, root, &sibling_path, bounds);
-                            }
-                        }
-                    }
-                }
+            if let Some(img) = image.filter(|img| !img.pixels.is_empty()) {
+                canvases.insert(handle, img);
             }
         }
-        changed
+        (changed, canvases)
     }
 
     // ---- Bitmap / Drawable / Cursor / SQLite helpers ----
@@ -8931,7 +8952,7 @@ impl Vm {
         let saved_package = self.package_name.clone();
         self.package_name = Some(package.to_string());
         let result = (|| -> Result<(), VmError> {
-            let provider = self.alloc_object(&descriptor)?;
+            let provider = self.alloc_object(&self.class_in_app(package, &descriptor))?;
             self.call_instance(provider, "<init>", "()V", &[provider])?;
             let manager = self.alloc_object("Landroid/appwidget/AppWidgetManager;")?;
             let ids = self.alloc_array("[I", 1)?;
@@ -9288,12 +9309,20 @@ impl Vm {
     /// %-escaping. Real disk persistence like Android, so a setting
     /// changed in Settings survives the next run with the same
     /// data dir.
+    /// Las preferencias en memoria tampoco se comparten entre versiones.
+    fn prefs_key(&self, name: &str) -> String {
+        match self.package_name.as_deref().map_or(self.api_profile, |p| self.package_profile(p)) {
+            crate::profile::ApiProfile::Android2 => format!("prefs:{name}"),
+            other => format!("prefs:{}:{name}", other.sdk_int()),
+        }
+    }
+
     fn prefs_path(&self, name: &str) -> std::path::PathBuf {
         let safe: String = name
             .chars()
             .map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
             .collect();
-        self.data_root().join("shared_prefs").join(format!("{safe}.txt"))
+        self.app_data_root().join("shared_prefs").join(format!("{safe}.txt"))
     }
 
     fn prefs_load(&mut self, handle: u32, name: &str) {
@@ -9375,7 +9404,7 @@ impl Vm {
     pub(crate) fn prefs_default(&mut self) -> Result<u32, VmError> {
         let key = (
             "Landroid/content/SharedPreferences;".to_string(),
-            "prefs:default".to_string(),
+            self.prefs_key("default"),
             "Landroid/content/SharedPreferences;".to_string(),
         );
         if let Some(h) = self.statics.get(&key).copied().filter(|h| *h != 0) {
@@ -9466,6 +9495,8 @@ impl Vm {
         // start enabled like the SDK emulator; Settings can turn it off.
         stored.or_else(|| match key {
             "install_non_market_apps" => Some("1".into()),
+            // No hay asistente de configuración: el equipo ya está listo.
+            "device_provisioned" | "user_setup_complete" => Some("1".into()),
             _ => None,
         })
     }
@@ -9660,7 +9691,7 @@ impl Vm {
             }
             host.to_string_lossy().into_owned()
         } else {
-            let dir = self.data_root().join("databases");
+            let dir = self.app_data_root().join("databases");
             let _ = std::fs::create_dir_all(&dir);
             dir.join(name).to_string_lossy().into_owned()
         };
@@ -10370,6 +10401,10 @@ impl Vm {
             self.log_framework(format!("ContentResolver.query({uri}): MediaStore audio, {} archivos reales escaneados", rows.len()));
             return self.project_cursor(all_cols, rows, projection);
         }
+        // ProviderStatus.STATUS_NORMAL: no hay ninguna migración en marcha.
+        if uri == "content://com.android.contacts/provider_status" {
+            return self.project_cursor(vec!["status".into(), "data1".into()], vec![vec![CursorCell::Int(0), CursorCell::Null]], projection);
+        }
         self.log_framework(format!("ContentResolver.query({uri}) sin proveedor: cursor vacío con columnas de la proyección"));
         self.make_cursor(projection.to_vec(), vec![])
     }
@@ -10842,12 +10877,11 @@ impl Vm {
             self.string_value(h).unwrap_or("").to_string()
         };
         let component = get("mComponent");
-        let want_package = get("mPackage");
+        let want_package = self.package_in_space(&get("mPackage"));
         let action = get("mAction");
         let mime = get("mType");
         let categories = get("mCategories");
-        let mut packages: Vec<&String> = self.package_runtimes.keys().collect();
-        packages.sort();
+        let packages = self.packages_by_space();
         let mut out = Vec::new();
         for pkg in packages {
             if !want_package.is_empty() && pkg != &want_package {
@@ -10878,7 +10912,7 @@ impl Vm {
     }
 
     fn make_declared_resolve_info(&mut self, package: &str, descriptor: &str) -> Result<u32, VmError> {
-        let class_name = descriptor.trim_start_matches('L').trim_end_matches(';').replace('/', ".");
+        let class_name = crate::spaces::java_name(&descriptor);
         let pkg = self.installed_packages.iter().find(|p| p.package == package).cloned()
             .unwrap_or_else(|| crate::InstalledPackage {
                 package: package.to_string(),
@@ -10927,8 +10961,13 @@ impl Vm {
     pub(crate) fn layout_params_class(&self, parent_class: &str) -> String {
         let mut cur = Some(parent_class.to_string());
         while let Some(c) = cur {
-            let inner = c.trim_start_matches('L').trim_end_matches(';');
-            let candidate = format!("L{inner}$LayoutParams;");
+            let plain = crate::spaces::plain_class(&c);
+            let candidate = format!("{}$LayoutParams;", plain.trim_end_matches(';'));
+            // En la misma app que la clase del padre.
+            let candidate = match c.split_once('~') {
+                Some((_, tag)) => format!("{}~{tag}", candidate.trim_end_matches(';')),
+                None => candidate,
+            };
             if self.classes.contains_key(&candidate) {
                 return candidate;
             }
@@ -11268,7 +11307,49 @@ impl Vm {
         self.assign_view_handles_inner(node, context, true);
     }
 
+    /// LayoutParams de una vista inflada para `parent`.
+    fn params_from_parent(&mut self, parent_handle: u32, parent_class: &str, child_snapshot: &crate::gui::ViewNode) {
+        // LayoutInflater.rInflate: params = parent.generateLayoutParams(attrs)
+        // when the parent's class has that method in its own code
+        // (ConstraintLayout.LayoutParams reads its constraints there).
+        if parent_handle != 0 && child_snapshot.handle != 0 {
+            let gsig = "(Landroid/util/AttributeSet;)Landroid/view/ViewGroup$LayoutParams;";
+            let real = self.find_method_declaring(parent_class, "generateLayoutParams", gsig)
+                .is_some_and(|(_, m)| matches!(m.kind, crate::object::MethodKind::Code { .. }));
+            if real {
+                // layout_width/height may come from the element's
+                // style; the node already resolved them.
+                let mut raw = child_snapshot.raw_attrs.clone();
+                for (id, v) in [(0x0101_00f4u32, child_snapshot.layout_width), (0x0101_00f5, child_snapshot.layout_height)] {
+                    if !raw.iter().any(|a| a.0 == id) {
+                        raw.push((id, v, 0x10));
+                    }
+                }
+                let attrs = self.make_attribute_set_full(&raw, &child_snapshot.raw_strings, child_snapshot.style_res);
+                let r = self.call_instance(parent_handle, "generateLayoutParams", gsig, &[parent_handle, attrs]);
+                if let Err(e) = &r {
+                    let detail = match e {
+                        VmError::UncaughtException(h) => self.describe_exception(*h),
+                        other => format!("{other:?}"),
+                    };
+                    self.log_framework(format!("generateLayoutParams de {parent_class} para {} falló: {detail}", child_snapshot.class));
+                }
+                if let Ok(Outcome::ReturnObject(params)) = r
+                {
+                    if params != 0 {
+                        let vclass = self.object_class(child_snapshot.handle).unwrap_or("Landroid/view/View;").to_string();
+                        if self.obj_field(child_snapshot.handle, &vclass, "mLayoutParams", "Landroid/view/ViewGroup$LayoutParams;") == 0 {
+                            self.set_obj_field(child_snapshot.handle, &vclass, "mLayoutParams", "Landroid/view/ViewGroup$LayoutParams;", params);
+                        }
+                    }
+                }
+            }
+        }
+        self.materialize_layout_params(parent_class, child_snapshot);
+    }
+
     fn assign_view_handles_inner(&mut self, node: &mut crate::gui::ViewNode, context: u32, is_root: bool) {
+        node.class = self.class_here(&node.class);
         node.custom_on_draw = self.classes.get(&node.class).is_some_and(|info| {
             info.methods.iter().any(|m| {
                 (m.name == "onDraw" || m.name == "draw")
@@ -11386,6 +11467,7 @@ impl Vm {
                 );
             }
         }
+        let mut built: Vec<crate::gui::ViewNode> = Vec::new();
         // Custom (app) view classes: call their real constructor so
         // their fields are initialized, as LayoutInflater does.
         // AttributeSet is null (attrs already applied to the node by
@@ -11450,6 +11532,12 @@ impl Vm {
                             }
                             if d.padding != [0; 4] && node.padding == [0; 4] {
                                 node.padding = d.padding;
+                            }
+                            // Lo que el constructor añadió con addView va
+                            // delante de los hijos del XML.
+                            if self.api_profile == crate::profile::ApiProfile::Android17 {
+                                built = d.children;
+                                node.orientation_vertical |= d.orientation_vertical;
                             }
                         }
                     }
@@ -11517,46 +11605,14 @@ impl Vm {
         for child in &mut node.children {
             self.assign_view_handles_inner(child, context, false);
             let child_snapshot = child.clone();
-            // LayoutInflater.rInflate: params = parent.generateLayoutParams(attrs)
-            // when the parent's class has that method in its own code
-            // (ConstraintLayout.LayoutParams reads its constraints there).
-            if parent_handle != 0 && child_snapshot.handle != 0 {
-                let gsig = "(Landroid/util/AttributeSet;)Landroid/view/ViewGroup$LayoutParams;";
-                let real = self.find_method_declaring(&parent_class, "generateLayoutParams", gsig)
-                    .is_some_and(|(_, m)| matches!(m.kind, crate::object::MethodKind::Code { .. }));
-                if real {
-                    // layout_width/height may come from the element's
-                    // style; the node already resolved them.
-                    let mut raw = child_snapshot.raw_attrs.clone();
-                    for (id, v) in [(0x0101_00f4u32, child_snapshot.layout_width), (0x0101_00f5, child_snapshot.layout_height)] {
-                        if !raw.iter().any(|a| a.0 == id) {
-                            raw.push((id, v, 0x10));
-                        }
-                    }
-                    let attrs = self.make_attribute_set_full(&raw, &child_snapshot.raw_strings, child_snapshot.style_res);
-                    let r = self.call_instance(parent_handle, "generateLayoutParams", gsig, &[parent_handle, attrs]);
-                    if let Err(e) = &r {
-                        let detail = match e {
-                            VmError::UncaughtException(h) => self.describe_exception(*h),
-                            other => format!("{other:?}"),
-                        };
-                        self.log_framework(format!("generateLayoutParams de {parent_class} para {} falló: {detail}", child_snapshot.class));
-                    }
-                    if let Ok(Outcome::ReturnObject(params)) = r
-                    {
-                        if params != 0 {
-                            let vclass = self.object_class(child_snapshot.handle).unwrap_or("Landroid/view/View;").to_string();
-                            if self.obj_field(child_snapshot.handle, &vclass, "mLayoutParams", "Landroid/view/ViewGroup$LayoutParams;") == 0 {
-                                self.set_obj_field(child_snapshot.handle, &vclass, "mLayoutParams", "Landroid/view/ViewGroup$LayoutParams;", params);
-                            }
-                        }
-                    }
-                }
-            }
-            self.materialize_layout_params(&parent_class, &child_snapshot);
+            self.params_from_parent(parent_handle, &parent_class, &child_snapshot);
             if parent_handle != 0 && child_snapshot.handle != 0 {
                 self.dispatch_view_added(parent_handle, &parent_class, child_snapshot.handle);
             }
+        }
+        if !built.is_empty() {
+            built.retain(|b| b.handle == 0 || !node.children.iter().any(|c| c.handle == b.handle));
+            node.children.splice(0..0, built);
         }
         // SlidingDrawer.onFinishInflate binds named children once, after
         // their Java handles exist. XML child order is not significant.
@@ -11597,13 +11653,9 @@ impl Vm {
             self.finish_inflate(child);
         }
         if node.handle != 0 {
-            let has = self.classes.get(&node.class).map(|info| {
-                info.methods.iter().any(|m| {
-                    m.name == "onFinishInflate"
-                        && m.signature == "()V"
-                        && matches!(m.kind, crate::object::MethodKind::Code { .. })
-                })
-            }).unwrap_or(false);
+            // También el que hereda de otra clase de la app.
+            let has = self.find_method_declaring(&node.class, "onFinishInflate", "()V")
+                .is_some_and(|(_, m)| matches!(m.kind, crate::object::MethodKind::Code { .. }));
             if has {
                 match self.call_instance(node.handle, "onFinishInflate", "()V", &[node.handle]) {
                     Ok(_) => self.log_framework(format!("onFinishInflate de {} ejecutado", node.class)),
@@ -12408,7 +12460,7 @@ impl Vm {
             self.string_value(h).unwrap_or("").to_string()
         };
         let component = get("mComponent");
-        let want_package = get("mPackage");
+        let want_package = self.package_in_space(&get("mPackage"));
         let action = get("mAction");
         let mime = get("mType");
         let categories = get("mCategories");
@@ -12421,7 +12473,8 @@ impl Vm {
             if !want_package.is_empty() {
                 return Some((want_package, component));
             }
-            for (pkg, runtime) in &self.package_runtimes {
+            for pkg in self.packages_by_space() {
+                let runtime = &self.package_runtimes[pkg];
                 if runtime.activities.iter().any(|a| a.descriptor == component) {
                     return Some((pkg.clone(), component));
                 }
@@ -12443,8 +12496,7 @@ impl Vm {
             ));
         }
         // Implicit: search registered runtimes' intent filters.
-        let mut packages: Vec<&String> = self.package_runtimes.keys().collect();
-        packages.sort();
+        let packages = self.packages_by_space();
         for pkg in packages {
             if !want_package.is_empty() && pkg != &want_package {
                 continue;
@@ -12508,13 +12560,14 @@ impl Vm {
             self.string_value(h).unwrap_or("").to_string()
         };
         let component = get("mComponent");
-        let want_package = get("mPackage");
+        let want_package = self.package_in_space(&get("mPackage"));
         let action = get("mAction");
         if !component.is_empty() {
             if !want_package.is_empty() {
                 return Some((want_package, component));
             }
-            for (pkg, runtime) in &self.package_runtimes {
+            for pkg in self.packages_by_space() {
+                let runtime = &self.package_runtimes[pkg];
                 if runtime.services.iter().any(|a| a.descriptor == component) {
                     return Some((pkg.clone(), component));
                 }
@@ -12524,8 +12577,7 @@ impl Vm {
         if action.is_empty() {
             return None;
         }
-        let mut packages: Vec<&String> = self.package_runtimes.keys().collect();
-        packages.sort();
+        let packages = self.packages_by_space();
         for pkg in packages {
             if !want_package.is_empty() && pkg != &want_package {
                 continue;
@@ -12541,7 +12593,7 @@ impl Vm {
 
     fn make_component_name(&mut self, package: &str, descriptor: &str) -> Result<u32, VmError> {
         let cn = self.alloc_object("Landroid/content/ComponentName;")?;
-        let class = descriptor.trim_start_matches('L').trim_end_matches(';').replace('/', ".");
+        let class = crate::spaces::java_name(&descriptor);
         let ph = self.alloc_string(package);
         let ch = self.alloc_string(&class);
         self.set_obj_field(cn, "Landroid/content/ComponentName;", "mPackage", "Ljava/lang/String;", ph);
@@ -12575,7 +12627,7 @@ impl Vm {
             return Ok(*pair);
         }
         let app = self.ensure_application(package)?;
-        let service = self.alloc_object(descriptor)?;
+        let service = self.alloc_object(&self.class_in_app(package, descriptor))?;
         self.call_instance(service, "<init>", "()V", &[service])?;
         self.call_instance(service, "attachBaseContext", "(Landroid/content/Context;)V", &[service, app])?;
         // Register BEFORE onCreate: a service that starts/binds
@@ -12663,7 +12715,7 @@ impl Vm {
             .get(package)
             .map(|r| r.application.clone())
             .unwrap_or_else(|| "Landroid/app/Application;".to_string());
-        let app = self.alloc_object(&descriptor)?;
+        let app = self.alloc_object(&self.class_in_app(package, &descriptor))?;
         self.call_instance(app, "<init>", "()V", &[app])?;
         // As on Android: the Application wraps a ContextImpl.
         let base = self.alloc_object("Landroid/app/ContextImpl;")?;
@@ -12922,7 +12974,7 @@ impl Vm {
             let t = std::time::Instant::now();
             let app = self.ensure_application(package)?;
             self.profile("launch ensure_application", t);
-            let act = self.alloc_object(descriptor)?;
+            let act = self.alloc_object(&self.class_in_app(package, descriptor))?;
             self.call_instance(act, "<init>", "()V", &[act])?;
             let base = if app != 0 { app } else { context };
             self.call_instance(
@@ -12953,8 +13005,7 @@ impl Vm {
                 result_data: 0,
                 finishing: false,
             });
-            let bundle = self.alloc_object("Landroid/os/Bundle;")?;
-            self.call_instance(bundle, "<init>", "()V", &[bundle])?;
+            let bundle = self.first_saved_state()?;
             let t = std::time::Instant::now();
             self.perform_activity_lifecycle(act, "onCreate", bundle)?;
             self.profile("launch onCreate", t);
@@ -13481,7 +13532,7 @@ impl Vm {
             let saved = self.extra_gc_roots.len();
             self.extra_gc_roots.extend([handler, msg, runnable].into_iter().filter(|h| *h != 0));
             let (what, result) = if runnable != 0 {
-                ("Runnable", self.call_instance(runnable, "run", "()V", &[runnable]).map(|_| ()))
+                ("Runnable", self.run_as_owner(&[runnable, handler], |vm| vm.call_instance(runnable, "run", "()V", &[runnable])).map(|_| ()))
             } else if msg != 0 {
                 if std::env::var_os("A2_TRACE").is_some() {
                     eprintln!("[msg] handler={} what={} arg1={} arg2={} obj={}",
@@ -13491,7 +13542,8 @@ impl Vm {
                         self.obj_field(msg, "Landroid/os/Message;", "arg2", "I") as i32,
                         self.obj_field(msg, "Landroid/os/Message;", "obj", "Ljava/lang/Object;"));
                 }
-                ("handleMessage de", self.dispatch_message(handler, msg))
+                let task = self.obj_field(msg, "Landroid/os/Message;", "callback", "Ljava/lang/Runnable;");
+                ("handleMessage de", self.run_as_owner(&[handler, task], |vm| vm.dispatch_message(handler, msg)))
             } else {
                 ("", Ok(()))
             };
@@ -13574,7 +13626,7 @@ impl Vm {
         let comp_h = self.obj_field(intent, "Landroid/content/Intent;", "mComponent", "Ljava/lang/String;");
         let component = self.string_value(comp_h).unwrap_or("").to_string();
         if !component.is_empty() {
-            let class_name = component.trim_start_matches('L').trim_end_matches(';').replace('/', ".");
+            let class_name = crate::spaces::java_name(&component);
             let package = self.installed_packages.iter()
                 .find(|p| p.widget_providers.iter().any(|w| w.class_name == class_name))
                 .map(|p| p.package.clone());
@@ -13606,7 +13658,7 @@ impl Vm {
         let saved_package = self.package_name.clone();
         self.package_name = Some(package.to_string());
         let result = (|| -> Result<(), VmError> {
-            let receiver = self.alloc_object(descriptor)?;
+            let receiver = self.alloc_object(&self.class_in_app(package, descriptor))?;
             self.call_instance(receiver, "<init>", "()V", &[receiver])?;
             self.call_instance(
                 receiver,
@@ -14018,7 +14070,7 @@ impl Vm {
                                     let mk_cn = |vm: &mut Vm, pkg: &str, desc: &str| -> u32 {
                                         let cn = vm.alloc_object("Landroid/content/ComponentName;").unwrap_or(0);
                                         let ph = vm.alloc_string(pkg);
-                                        let class_name = desc.trim_start_matches('L').trim_end_matches(';').replace('/', ".");
+                                        let class_name = crate::spaces::java_name(&desc);
                                         let ch = vm.alloc_string(&class_name);
                                         vm.set_obj_field(cn, "Landroid/content/ComponentName;", "mPackage", "Ljava/lang/String;", ph);
                                         vm.set_obj_field(cn, "Landroid/content/ComponentName;", "mClass", "Ljava/lang/String;", ch);
@@ -15328,9 +15380,9 @@ impl Vm {
     }
 
     /// Canvas target bitmap + cloned state for one draw call.
-    fn canvas_draw_target(&self, canvas: u32) -> (u32, gui::Canvas2D) {
+    fn canvas_draw_target(&mut self, canvas: u32) -> (u32, gui::Canvas2D) {
         (
-            self.canvas_targets.get(&canvas).copied().unwrap_or(0),
+            self.draw_target(canvas),
             self.canvas_states.get(&canvas).cloned().unwrap_or_default(),
         )
     }
@@ -15838,7 +15890,7 @@ impl Vm {
                 ok(Outcome::ReturnInt(size as i32))
             }
             "isOpaque" => {
-                let target = self.canvas_targets.get(&recv).copied().unwrap_or(0);
+                let target = self.draw_target(recv);
                 let opaque = self.bitmaps.get(&target)
                     .map(|img| img.pixels.iter().all(|p| p >> 24 == 0xff))
                     .unwrap_or(false);
@@ -19882,6 +19934,7 @@ impl Vm {
             if let Some(r) = self.message_call(declaring, args, sig, name) { return r; }
             if let Some(r) = self.span_call(declaring, args, sig, name) { return r; }
             if let Some(r) = self.scroll_and_alpha_call(declaring, args, name) { return r; }
+            if let Some(r) = self.sysapp_call(declaring, recv, args, sig, name) { return r; }
             if let Some(r) = self.api17_call(declaring, recv, args, sig, name) { return r; }
             if let Some(r) = self.material_setter(recv, args, sig, name) { return r; }
         }
@@ -20926,7 +20979,7 @@ impl Vm {
                 }
                 let class_name = if sig.contains("Class;") {
                     self.class_descriptor_of(arg)
-                        .map(|d| d.trim_start_matches('L').trim_end_matches(';').replace('/', "."))
+                        .map(|d| crate::spaces::java_name(&d))
                         .unwrap_or_default()
                 } else {
                     self.string_value(arg).unwrap_or("").to_string()
@@ -20948,7 +21001,7 @@ impl Vm {
             {
                 let class_obj = args.get(2).copied().unwrap_or(0);
                 if let Some(desc) = self.class_descriptor_of(class_obj) {
-                    let h = self.alloc_string(&desc);
+                    let h = self.alloc_string(&crate::spaces::plain_class(&desc));
                     self.set_obj_field(recv, "Landroid/content/Intent;", "mComponent", "Ljava/lang/String;", h);
                 }
                 Ok(Outcome::ReturnVoid)
@@ -21101,6 +21154,7 @@ impl Vm {
                 self.obj_field(recv, "Ljava/net/Proxy;", "address", "Ljava/net/SocketAddress;"))),
             // SQLiteOpenHelper tiene su propio constructor más abajo.
             ("<init>", _) if declaring == "Landroid/os/Handler;" => {
+                self.stamp_owner(recv);
                 let with_looper = sig.starts_with("(Landroid/os/Looper;");
                 if with_looper {
                     self.set_obj_field(recv, "Landroid/os/Handler;", "mLooper", "Landroid/os/Looper;", args.get(1).copied().unwrap_or(0));
@@ -21722,10 +21776,15 @@ impl Vm {
                             eprintln!("  root {} #{} id={:x} hijos={:?}", r.class, r.handle, r.id, r.children.iter().map(|c| (c.class.clone(), c.handle, c.id)).collect::<Vec<_>>());
                         }
                     }
-                    if !is_window {
+                    // Activity.findViewById pasa por su ventana, que crea el
+                    // marco aunque aún no haya contenido.
+                    let is_activity = self.object_class(recv).is_some_and(|c| self.class_is(c, "Landroid/app/Activity;"));
+                    if !is_window && !(is_activity && self.content_view.is_none()) {
                         return None;
                     }
-                    let ctx = self.obj_field(recv, "Landroid/view/Window;", "mContext", "Landroid/content/Context;");
+                    let ctx = if is_activity { recv } else {
+                        self.obj_field(recv, "Landroid/view/Window;", "mContext", "Landroid/content/Context;")
+                    };
                     self.ensure_decor_view(ctx).ok()?;
                     let frame = self.content_frame;
                     if frame == 0 || self.obj_field(frame, "Landroid/view/View;", "mID", "I") as i32 != id {
@@ -21890,6 +21949,7 @@ impl Vm {
                     }
                     let handles: Vec<u32> = kids.iter().map(|k| k.handle).collect();
                     let parent_class = self.object_class(parent).unwrap_or("").to_string();
+                    let inflated = kids.clone();
                     if let Some(parent_node) = self.find_view_node_mut(parent) {
                         parent_node.children.extend(kids);
                         for h in handles {
@@ -21899,20 +21959,29 @@ impl Vm {
                         self.log_framework(format!(
                             "LayoutInflater.inflate(0x{layout:08x}) <merge> fusionado en el padre"
                         ));
+                        for kid in &inflated { self.finish_inflate(kid); }
                         return Ok(Outcome::ReturnObject(parent));
                     }
                 }
                 if parent != 0 && attach {
                     if let Some(parent_node) = self.find_view_node_mut(parent) {
+                        let inflated = tree.clone();
                         parent_node.children.push(tree);
                         self.log_framework(format!(
                             "LayoutInflater.inflate(0x{layout:08x}) adjuntado al padre"
                         ));
+                        if self.api_profile == crate::profile::ApiProfile::Android17 { self.finish_inflate(&inflated); }
                         return Ok(Outcome::ReturnObject(parent));
                     }
                     self.log_framework(format!(
                         "LayoutInflater.inflate(0x{layout:08x}) attach pedido pero el padre no está en el árbol; se devuelve la raíz sin adjuntar"
                     ));
+                }
+                // inflate(res, parent, false): la raíz recibe los
+                // LayoutParams de ese padre aunque no se cuelgue de él.
+                if parent != 0 && self.api_profile == crate::profile::ApiProfile::Android17 {
+                    let parent_class = self.object_class(parent).unwrap_or("").to_string();
+                    self.params_from_parent(parent, &parent_class, &tree);
                 }
                 // Keep the inflated tree reachable for findViewById
                 // only when there is no content view yet; otherwise it
@@ -22079,6 +22148,7 @@ impl Vm {
             }
             ("createAsync", _) => {
                 let h = self.alloc_object("Landroid/os/Handler;")?;
+                self.stamp_owner(h);
                 self.set_obj_field(h, "Landroid/os/Handler;", "mLooper", "Landroid/os/Looper;", recv);
                 if sig.contains("Landroid/os/Handler$Callback;") {
                     self.set_obj_field(h, "Landroid/os/Handler;", "mCallback", "Landroid/os/Handler$Callback;", args.get(1).copied().unwrap_or(0));
@@ -25138,7 +25208,10 @@ impl Vm {
                     let (lw, lh) = if lp != 0 {
                         (self.obj_field_loose(lp, "Landroid/view/ViewGroup$LayoutParams;", "width", "I") as i32,
                          self.obj_field_loose(lp, "Landroid/view/ViewGroup$LayoutParams;", "height", "I") as i32)
-                    } else { (-2, -2) };
+                    } else {
+                        // Raíz del contenido, aún sin LayoutParams: los del XML.
+                        self.find_view_node_mut(child).map_or((-2, -2), |n| (n.layout_width, n.layout_height))
+                    };
                     let (mut mw, mut mh) = (0, 0);
                     if name == "measureChildWithMargins" && lp != 0 {
                         let f = |vm: &Vm, n: &str| vm.obj_field_loose(lp, "Landroid/view/ViewGroup$MarginLayoutParams;", n, "I") as i32;
@@ -25187,7 +25260,7 @@ impl Vm {
                 let w_spec = args.get(1).copied().unwrap_or(0);
                 let h_spec = args.get(2).copied().unwrap_or(0);
                 self.set_obj_field(recv, &class, "view:measSet", "Z", 0);
-                if std::env::var_os("A2_CL_OPT").is_some() && self.class_is(&class, "Landroidx/constraintlayout/widget/ConstraintLayout;") {
+                if std::env::var_os("A2_CL_OPT").is_some() && self.class_is(&crate::spaces::plain_class(&class), "Landroidx/constraintlayout/widget/ConstraintLayout;") {
                     let v: u32 = std::env::var("A2_CL_OPT").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
                     self.set_obj_field(recv, "Landroidx/constraintlayout/widget/ConstraintLayout;", "A05", "I", v);
                 }
@@ -25620,9 +25693,12 @@ impl Vm {
                 Ok(Outcome::ReturnVoid)
             }
             ("getParent", _) => {
-                let parent = self.content_view.as_ref()
+                let mut parent = self.content_view.as_ref()
                     .and_then(|root| root.parent_handle_of(recv))
                     .unwrap_or(0);
+                if parent == 0 && self.api_profile == crate::profile::ApiProfile::Android17 {
+                    parent = self.detached_views.iter().find_map(|t| t.parent_handle_of(recv)).unwrap_or(0);
+                }
                 Ok(Outcome::ReturnObject(parent))
             }
             ("bringToFront", _) => {
@@ -26793,7 +26869,7 @@ impl Vm {
                     }
                 }
                 // Object.toString semantics for framework objects.
-                let name = class.trim_start_matches('L').trim_end_matches(';').replace('/', ".");
+                let name = crate::spaces::java_name(&class);
                 let h = self.alloc_string(&format!("{name}@{recv:x}"));
                 Ok(Outcome::ReturnObject(h))
             }
@@ -28043,7 +28119,7 @@ impl Vm {
                 Ok(Outcome::ReturnVoid)
             }
             ("drawColor", _) | ("drawRect", _) | ("drawRoundRect", _) => {
-                let target = self.canvas_targets.get(&recv).copied().unwrap_or(0);
+                let target = self.draw_target(recv);
                 let (x, y, w, h, color) = if name == "drawColor" {
                     (0, 0, i32::MAX / 2, i32::MAX / 2, args.get(1).copied().unwrap_or(0))
                 } else if sig.starts_with("(FFFF") {
@@ -28070,7 +28146,7 @@ impl Vm {
             }
             ("drawBitmap", _) => {
                 let src = args.get(1).copied().unwrap_or(0);
-                let target = self.canvas_targets.get(&recv).copied().unwrap_or(0);
+                let target = self.draw_target(recv);
                 let src_img = self.drawable_image_of(src);
                 let rect_vals = if sig.contains("Rect") {
                     let dst_rect = args.get(3).copied().unwrap_or(0);
@@ -28096,7 +28172,7 @@ impl Vm {
             | ("drawArc", _) | ("drawPath", _) | ("drawPoint", _) => {
                 // Rasterised as their bounding rect for now; the
                 // call is real, shape fidelity is the declared gap.
-                let target = self.canvas_targets.get(&recv).copied().unwrap_or(0);
+                let target = self.draw_target(recv);
                 let paint = args.last().copied().unwrap_or(0);
                 let color = self.obj_field(paint, "Landroid/graphics/Paint;", "paintColor", "I");
                 let color = if color == 0 { 0xff00_0000 } else { color };
@@ -28119,7 +28195,7 @@ impl Vm {
                 Ok(Outcome::ReturnVoid)
             }
             ("drawText", _) => {
-                let target = self.canvas_targets.get(&recv).copied().unwrap_or(0);
+                let target = self.draw_target(recv);
                 let full = self.resolve_text_arg(sig, args.get(1).copied().unwrap_or(0));
                 let (text, x, y, paint) = if sig.contains("IIFF") {
                     let start = args.get(2).copied().unwrap_or(0) as usize;
@@ -28984,7 +29060,7 @@ impl Vm {
                         continue;
                     }
                     if !comp_desc.is_empty() {
-                        let class_name = comp_desc.trim_start_matches('L').trim_end_matches(';').replace('/', ".");
+                        let class_name = crate::spaces::java_name(&comp_desc);
                         let info = self.make_resolve_info(pkg, &class_name)?;
                         return Ok(Outcome::ReturnObject(info));
                     }
@@ -29338,7 +29414,7 @@ impl Vm {
             ("setClass", _) => {
                 let class_obj = args.get(2).copied().unwrap_or(0);
                 if let Some(desc) = self.class_descriptor_of(class_obj) {
-                    let h = self.alloc_string(&desc);
+                    let h = self.alloc_string(&crate::spaces::plain_class(&desc));
                     self.set_obj_field(recv, "Landroid/content/Intent;", "mComponent", "Ljava/lang/String;", h);
                 }
                 Ok(Outcome::ReturnObject(recv))
@@ -30120,7 +30196,7 @@ impl Vm {
             }
             ("draw", "(Landroid/graphics/Canvas;)V") => {
                 let canvas = args.get(1).copied().unwrap_or(0);
-                let target = self.canvas_targets.get(&canvas).copied().unwrap_or(0);
+                let target = self.draw_target(canvas);
                 let src_img = self.drawable_image_of(recv);
                 let l = self.obj_field(recv, "Landroid/graphics/drawable/Drawable;", "boundsLeft", "I") as i32;
                 let t = self.obj_field(recv, "Landroid/graphics/drawable/Drawable;", "boundsTop", "I") as i32;
@@ -30255,6 +30331,10 @@ impl Vm {
                     // TypedArray.getDrawable(index): resolve bag value.
                     let index = res_id as i32;
                     res_id = self.obj_field(recv, "Landroid/content/res/TypedArray;", &format!("typedarray:value:{index}"), "I");
+                    // Atributo ausente o @null: sin drawable.
+                    if res_id == 0 && self.api_profile == ApiProfile::Android17 {
+                        return Ok(Outcome::ReturnObject(0));
+                    }
                 }
                 let image = self.resource_provider.as_ref().and_then(|p| p.drawable_image(res_id));
                 let is_vector = self.resource_provider.as_ref()
@@ -30271,6 +30351,13 @@ impl Vm {
                     }
                     self.log_framework(format!("Resources.getDrawable(0x{res_id:08x}): VectorDrawable"));
                     return Ok(Outcome::ReturnObject(h));
+                }
+                if self.api_profile == crate::profile::ApiProfile::Android17 {
+                    let layers = self.resource_provider.as_ref().map(|p| p.drawable_layers(res_id)).unwrap_or_default();
+                    if !layers.is_empty() {
+                        let ripple = self.resource_provider.as_ref().and_then(|p| p.xml_root_name(res_id)).as_deref() == Some("ripple");
+                        return self.make_layer_drawable(ripple, layers).map(Outcome::ReturnObject);
+                    }
                 }
                 // Framework progress_indeterminate (0x01080279) and
                 // friends are AnimationDrawables in Android 2.
@@ -31457,6 +31544,7 @@ impl Vm {
                 if def_package.is_empty() {
                     def_package = self.package_name.clone().unwrap_or_default();
                 }
+                let def_package = crate::spaces::plain_package(&def_package).to_string();
                 let id = self
                     .resource_provider
                     .as_ref()
@@ -32047,6 +32135,17 @@ impl Vm {
                     ))),
                 }
             }
+            ("getQuantityString" | "getQuantityText", _) => {
+                let (id, quantity) = (args.get(1).copied().unwrap_or(0), args.get(2).copied().unwrap_or(0) as i32);
+                let Some(text) = self.resource_provider.as_ref().and_then(|p| p.quantity_string(id, quantity)) else {
+                    return Err(VmError::Runtime(format!("{name}(0x{id:08x}, {quantity}): plural no resuelto en resources.arsc")));
+                };
+                let h = self.alloc_string(&text);
+                if args.len() < 4 {
+                    return Ok(Outcome::ReturnObject(h));
+                }
+                self.native_string_format(&[h, args[3]], "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;", pc)
+            }
             ("getString", "(I[Ljava/lang/Object;)Ljava/lang/String;") => {
                 // Resources.getString(id, args...) is String.format
                 // over the template: arguments are boxed objects, so
@@ -32225,7 +32324,7 @@ impl Vm {
                     out.push_str(&format!("category={cat};"));
                 }
                 if !comp.is_empty() {
-                    let class_name = comp.trim_start_matches('L').trim_end_matches(';').replace('/', ".");
+                    let class_name = crate::spaces::java_name(&comp);
                     let package = if pkg.is_empty() {
                         class_name.rsplit_once('.').map(|(p, _)| p.to_string()).unwrap_or_default()
                     } else { pkg };
@@ -32246,7 +32345,7 @@ impl Vm {
                 if desc.is_empty() {
                     return Ok(Outcome::ReturnObject(0));
                 }
-                let class_name = desc.trim_start_matches('L').trim_end_matches(';').replace('/', ".");
+                let class_name = crate::spaces::java_name(&desc);
                 let pkg_h = self.obj_field(recv, "Landroid/content/Intent;", "mPackage", "Ljava/lang/String;");
                 let package = self.string_value(pkg_h).map(|v| v.to_string())
                     .filter(|v| !v.is_empty())
@@ -32312,7 +32411,7 @@ impl Vm {
                     .to_string();
                 let key = (
                     "Landroid/content/SharedPreferences;".to_string(),
-                    format!("prefs:{name}"),
+                    self.prefs_key(&name),
                     "Landroid/content/SharedPreferences;".to_string(),
                 );
                 if let Some(h) = self.statics.get(&key).copied().filter(|h| *h != 0) {
@@ -34718,6 +34817,7 @@ impl Vm {
     pub(super) fn register_android17_framework(&mut self) {
         self.register_modern_text_graphics();
         self.register_modern_platform();
+        self.register_sysapps();
         self.register_modern_auto_refs();
         self.register_netmon();
         self.register_sockets();
@@ -35205,12 +35305,70 @@ impl Vm {
         if tag != 0 { self.set_obj_field(frag, F, "mTag", "Ljava/lang/String;", tag); }
         self.set_obj_field(frag, F, "mActivity", "Landroid/app/Activity;", activity);
         self.set_obj_field(frag, F, "mAdded", "Z", 1);
+        self.set_obj_field(frag, F, "a2:state", "I", 0);
         let mut list = self.activity_fragments(activity);
         if !list.contains(&frag) { list.push(frag); }
         self.set_activity_fragments(activity, &list);
+        // Sin estado apuntado (actividad creada fuera del ciclo): en marcha.
+        let state = self.obj_field(activity, "Landroid/app/Activity;", "a2:fragState", "I");
+        self.fragment_advance(activity, frag, if state == 0 { 4 } else { state })
+    }
+
+    /// Lleva los fragmentos de `activity` al estado de la actividad:
+    /// 1 creada, 2 con vistas, 3 visible, 4 en primer plano.
+    fn dispatch_fragment_state(&mut self, activity: u32, state: u32) -> Result<(), VmError> {
+        self.set_obj_field(activity, "Landroid/app/Activity;", "a2:fragState", "I", state);
+        for frag in self.activity_fragments(activity) {
+            if state >= self.obj_field(frag, "Landroid/app/Fragment;", "a2:state", "I") {
+                self.fragment_advance(activity, frag, state)?;
+            } else {
+                self.fragment_step_down(frag, state)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// onPause/onStop hasta bajar a `target`.
+    fn fragment_step_down(&mut self, frag: u32, target: u32) -> Result<(), VmError> {
+        const F: &str = "Landroid/app/Fragment;";
+        for (state, method) in [(4, "onPause"), (3, "onStop")] {
+            if self.obj_field(frag, F, "a2:state", "I") == state && target < state {
+                self.set_obj_field(frag, F, "a2:state", "I", state - 1);
+                self.call_instance(frag, method, "()V", &[frag])?;
+            }
+        }
+        Ok(())
+    }
+
+    fn fragment_advance(&mut self, activity: u32, frag: u32, target: u32) -> Result<(), VmError> {
+        const F: &str = "Landroid/app/Fragment;";
+        loop {
+            let state = self.obj_field(frag, F, "a2:state", "I");
+            if state >= target || self.obj_field(frag, F, "mAdded", "Z") == 0 { return Ok(()); }
+            self.set_obj_field(frag, F, "a2:state", "I", state + 1);
+            match state {
+                0 => {
+                    let class = self.object_class(frag).unwrap_or(F).to_string();
+                    const CTX: &str = "(Landroid/content/Context;)V";
+                    if self.find_method_declaring(&class, "onAttach", CTX)
+                        .is_some_and(|(_, m)| matches!(m.kind, crate::object::MethodKind::Code { .. }))
+                    {
+                        self.call_instance(frag, "onAttach", CTX, &[frag, activity])?;
+                    }
+                    self.call_instance(frag, "onAttach", "(Landroid/app/Activity;)V", &[frag, activity])?;
+                    self.call_instance(frag, "onCreate", "(Landroid/os/Bundle;)V", &[frag, 0])?;
+                }
+                1 => self.fragment_create_view(activity, frag)?,
+                2 => { self.call_instance(frag, "onStart", "()V", &[frag])?; }
+                _ => { self.call_instance(frag, "onResume", "()V", &[frag])?; }
+            }
+        }
+    }
+
+    fn fragment_create_view(&mut self, activity: u32, frag: u32) -> Result<(), VmError> {
+        const F: &str = "Landroid/app/Fragment;";
         let cls = self.object_class(frag).unwrap_or("?").to_string();
-        self.call_instance(frag, "onAttach", "(Landroid/app/Activity;)V", &[frag, activity])?;
-        self.call_instance(frag, "onCreate", "(Landroid/os/Bundle;)V", &[frag, 0])?;
+        let container = self.obj_field(frag, F, "mId", "I");
         let parent = if container != 0 {
             match self.call_instance(activity, "findViewById", "(I)Landroid/view/View;", &[activity, container])? {
                 Outcome::ReturnObject(h) => h,
@@ -35241,8 +35399,6 @@ impl Vm {
             self.call_instance(frag, "onViewCreated", "(Landroid/view/View;Landroid/os/Bundle;)V", &[frag, view, 0])?;
         }
         self.call_instance(frag, "onActivityCreated", "(Landroid/os/Bundle;)V", &[frag, 0])?;
-        self.call_instance(frag, "onStart", "()V", &[frag])?;
-        self.call_instance(frag, "onResume", "()V", &[frag])?;
         self.log_framework(format!(
             "Fragment {cls} añadido (contenedor 0x{container:x}, vista {})",
             if view != 0 { if parent != 0 { "insertada" } else { "sin contenedor" } } else { "ninguna" }
@@ -35252,8 +35408,8 @@ impl Vm {
 
     fn fragment_remove(&mut self, activity: u32, frag: u32) -> Result<(), VmError> {
         const F: &str = "Landroid/app/Fragment;";
-        self.call_instance(frag, "onPause", "()V", &[frag])?;
-        self.call_instance(frag, "onStop", "()V", &[frag])?;
+        self.fragment_step_down(frag, 2)?;
+        self.set_obj_field(frag, F, "a2:state", "I", 0);
         let view = self.obj_field(frag, F, "mView", "Landroid/view/View;");
         let parent = self.obj_field(frag, F, "a2:container", "Landroid/view/ViewGroup;");
         if view != 0 && parent != 0 {
@@ -35276,7 +35432,7 @@ impl Vm {
         let activity = self.obj_field(recv, F, "mActivity", "Landroid/app/Activity;");
         let a1 = args.get(1).copied().unwrap_or(0);
         Ok(match name {
-            "getActivity" => Outcome::ReturnObject(activity),
+            "getActivity" | "getContext" | "getHost" => Outcome::ReturnObject(activity),
             "getView" => Outcome::ReturnObject(self.obj_field(recv, F, "mView", "Landroid/view/View;")),
             "getId" => Outcome::ReturnInt(self.obj_field(recv, F, "mId", "I") as i32),
             "getTag" => Outcome::ReturnObject(self.obj_field(recv, F, "mTag", "Ljava/lang/String;")),
@@ -35669,11 +35825,11 @@ fn draw_callback_releases_temporaries_even_on_exception() {
         node.handle = vm.alloc_object(desc).unwrap();
         node.bounds = (0, 0, 80, 120);
         vm.content_view = Some(node);
-        let mut fb = gui::Framebuffer::new(80, 120, 0xff00_0000);
         let counts = |v: &Vm| (v.bitmaps.len(), v.canvas_targets.len(), v.canvas_states.len());
         let initial = counts(&vm);
         for _ in 0..10 {
-            vm.dispatch_custom_on_draw(&mut fb);
+            let canvases = vm.dispatch_custom_on_draw((80, 120)).1;
+            vm.recycle_canvases(canvases);
             assert_eq!(counts(&vm), initial);
         }
         assert_eq!(vm.framework_log().iter().any(|s| s.contains("onDraw de Ltest/CustomDrawing; bloqueado")), insns.len() == 2);
@@ -35878,7 +36034,20 @@ impl Vm {
             notify(self, &cbs, format!("onActivityPre{ev}"));
         }
         let args: Vec<u32> = if method == "onCreate" { vec![act, bundle] } else { vec![act] };
+        // Los fragmentos siguen a la actividad: suben tras ella y bajan antes.
+        match method {
+            "onCreate" => self.set_obj_field(act, "Landroid/app/Activity;", "a2:fragState", "I", 1),
+            "onPause" => self.dispatch_fragment_state(act, 3)?,
+            "onStop" => self.dispatch_fragment_state(act, 2)?,
+            _ => {}
+        }
         let out = self.call_instance(act, method, sig, &args)?;
+        match method {
+            "onCreate" => self.dispatch_fragment_state(act, 2)?,
+            "onStart" => self.dispatch_fragment_state(act, 3)?,
+            "onResume" => self.dispatch_fragment_state(act, 4)?,
+            _ => {}
+        }
         if let Some(ev) = event {
             // Callbacks registered during onCreate (ReportFragment) see
             // the Post event, as on Android.

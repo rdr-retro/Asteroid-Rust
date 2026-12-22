@@ -63,7 +63,7 @@ pub fn legacy_icon(apk: &Apk, density: f32, cache_dir: Option<&Path>, apk_path: 
     let Some(dir) = cache_dir else {
         return apk.icon_image_for_density(density);
     };
-    let file = legacy_icon_file(dir, &apk.manifest.package, density);
+    let file = legacy_icon_file(dir, apk.manifest.id(), density);
     let fresh = match (std::fs::metadata(&file).and_then(|m| m.modified()), apk_path.map(|p| std::fs::metadata(p).and_then(|m| m.modified()))) {
         (Ok(cached), Some(Ok(source))) => cached >= source,
         (Ok(_), _) => true,
@@ -77,7 +77,7 @@ pub fn legacy_icon(apk: &Apk, density: f32, cache_dir: Option<&Path>, apk_path: 
     let icon = apk.icon_image_for_density(density)?;
     let fb = asteroid_vm::gui::Framebuffer { width: icon.width, height: icon.height, pixels: icon.pixels.clone() };
     if std::fs::create_dir_all(dir).is_ok() {
-        let tmp = dir.join(format!(".{}.tmp", apk.manifest.package));
+        let tmp = dir.join(format!(".{}.tmp", apk.manifest.id()));
         if std::fs::write(&tmp, fb.to_png()).is_ok() && std::fs::rename(&tmp, &file).is_ok() {
             println!("icono moderno convertido a clásico: {}", file.display());
         } else {
@@ -85,6 +85,13 @@ pub fn legacy_icon(apk: &Apk, density: f32, cache_dir: Option<&Path>, apk_path: 
         }
     }
     Some(icon)
+}
+
+/// Coloca la app en su espacio antes de registrarla (ver vm::spaces).
+pub fn enter_space(vm: &Vm, apk: &mut Apk, path: &Path) {
+    let m = &apk.manifest;
+    let id = vm.space_id(&m.package, asteroid_vm::profile::ApiProfile::for_app(m.min_sdk, m.target_sdk), path.file_stem().and_then(|s| s.to_str()));
+    apk.manifest.space_id = (id != m.package).then_some(id);
 }
 
 /// Register `apk` as an installed package with its runtime (DEX,
@@ -97,8 +104,8 @@ pub fn register_apk(vm: &mut Vm, apk: &Apk) {
 /// As `register_apk`, keeping a converted classic icon in `cache_dir`.
 pub fn register_apk_with_icon_cache(vm: &mut Vm, apk: &Apk, cache_dir: Option<&Path>, apk_path: Option<&Path>) {
     vm.install_package_with_display_icon(InstalledPackage {
-        package: apk.manifest.package.clone(),
-        label: apk_label(apk),
+        package: apk.manifest.id().to_string(),
+        label: apk_label(apk) + asteroid_vm::spaces::label_mark(apk.manifest.id()),
         icon: legacy_icon(apk, vm.density(), cache_dir, apk_path),
         launcher_activity: apk.manifest.launcher_activity().map(|a| apk.manifest.qualified(a)),
         home_activity: apk.manifest.home_activity().map(|a| apk.manifest.qualified(a)),
@@ -109,9 +116,20 @@ pub fn register_apk_with_icon_cache(vm: &mut Vm, apk: &Apk, cache_dir: Option<&P
     register_runtime(vm, apk);
 }
 
+/// ApplicationInfo.labelRes, si el nombre de la app es un recurso.
+pub fn register_label(vm: &mut Vm, manifest: &crate::Manifest) {
+    let id = manifest.application_label.as_deref()
+        .and_then(|l| l.strip_prefix("@0x"))
+        .and_then(|hex| u32::from_str_radix(hex, 16).ok());
+    if let Some(id) = id {
+        vm.set_package_label_resource(manifest.id(), id);
+    }
+}
+
 /// DEX, Application, actividades, servicios y recursos de un paquete ya
 /// dado de alta en el registro.
 pub fn register_runtime(vm: &mut Vm, apk: &Apk) {
+    register_label(vm, &apk.manifest);
     let app_descriptor = apk
         .manifest
         .qualified_application()
@@ -121,7 +139,7 @@ pub fn register_runtime(vm: &mut Vm, apk: &Apk) {
     let mut dexes = vec![apk.dex.clone()];
     dexes.extend(apk.extra_dexes.iter().cloned());
     vm.register_package_runtime_services(
-        &apk.manifest.package,
+        apk.manifest.id(),
         dexes,
         &app_descriptor,
         components(apk, &apk.manifest.activities),
@@ -203,8 +221,9 @@ impl PackageHost for HostPackageInstaller {
     fn install(&mut self, vm: &mut Vm, host_path: &Path) -> Result<String, String> {
         // Fully parse (DEX included) before touching the app dir, so
         // a broken archive never replaces a working installation.
-        let apk = Apk::open_path(host_path).map_err(|e| format!("{}: {e}", host_path.display()))?;
-        let package = apk.manifest.package.clone();
+        let mut apk = Apk::open_path(host_path).map_err(|e| format!("{}: {e}", host_path.display()))?;
+        enter_space(vm, &mut apk, Path::new(""));
+        let package = apk.manifest.id().to_string();
         let name = Self::safe_name(&package).ok_or_else(|| format!("nombre de paquete no válido: {package}"))?;
         std::fs::create_dir_all(&self.app_dir).map_err(|e| e.to_string())?;
         let dest = self.app_dir.join(&name);
@@ -218,7 +237,8 @@ impl PackageHost for HostPackageInstaller {
         // New install or update: convert the icon again.
         remove_legacy_icons(&self.icon_dir(), &package);
         // Desde su sitio definitivo: el original puede desaparecer.
-        let apk = Apk::open_path(&dest).map_err(|e| format!("{e}"))?;
+        let mut apk = Apk::open_path(&dest).map_err(|e| format!("{e}"))?;
+        apk.manifest.space_id = (package != apk.manifest.package).then(|| package.clone());
         self.register(vm, &apk, &dest);
         Ok(package)
     }

@@ -95,6 +95,9 @@ pub(crate) struct ThreadState {
     pub monitor_tid: u32,
     pub worker_id: u32,
     pub slice_deadline: Option<Instant>,
+    /// App y versión de Android del hilo, y actividad que había delante.
+    pub app: Option<(Option<String>, crate::profile::ApiProfile)>,
+    pub top: u32,
 }
 
 impl ThreadState {
@@ -155,6 +158,8 @@ impl Vm {
             monitor_tid: std::mem::replace(&mut self.monitor_tid, 1),
             worker_id: std::mem::take(&mut self.worker_id),
             slice_deadline: self.slice_deadline.take(),
+            app: Some((self.package_name.clone(), self.api_profile)),
+            top: self.activity_stack.last().map_or(0, |r| r.handle),
         }
     }
 
@@ -171,6 +176,16 @@ impl Vm {
         self.monitor_tid = s.monitor_tid;
         self.worker_id = s.worker_id;
         self.slice_deadline = s.slice_deadline;
+        // El hilo principal sigue a la actividad que otro haya puesto delante.
+        let top = self.activity_stack.last().map_or(0, |r| r.handle);
+        if self.worker_id == 0 && s.top != top {
+            if let Some(p) = self.activity_stack.last().map(|r| r.package.clone()) {
+                let profile = self.package_profile(&p);
+                self.adopt(Some(p), profile);
+            }
+        } else if let Some((package, profile)) = s.app {
+            self.adopt(package, profile);
+        }
     }
 
     fn park(&mut self, key: u32) {
@@ -201,6 +216,9 @@ impl Vm {
         let thread = match &job {
             Job::Thread { thread } | Job::Async { thread, .. } => *thread,
         };
+        let target = self.obj_field(thread, "Ljava/lang/Thread;", "target", "Ljava/lang/Runnable;");
+        let owner = self.owner_of(&[thread, target]).or_else(|| self.package_name.clone());
+        let profile = owner.as_deref().map_or(self.api_profile, |p| self.package_profile(p));
         self.parked.insert(
             id,
             ThreadState {
@@ -208,6 +226,7 @@ impl Vm {
                 rust_context: true,
                 monitor_tid: WORKER_TID_BASE + id,
                 worker_id: id,
+                app: Some((owner, profile)),
                 ..ThreadState::default()
             },
         );

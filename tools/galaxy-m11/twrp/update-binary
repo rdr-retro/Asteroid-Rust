@@ -117,13 +117,13 @@ fail() { ui "ERROR: $1"; exit 1; }
 # init no lo encontró en crudo (¿FBE?). v48: núcleo (~42 MB) en
 # cache como v11-v44 y WhatsApp en la NAND interna como app
 # extra que el init busca si userdata monta legible.
-# v50: TODO el sistema en el almacenamiento interno, en
+# v51: TODO el sistema en el almacenamiento interno, en
 # /data/android2rust (raíz de userdata). /sdcard es /data/media/0 y
 # Android lo cifra por carpetas (FBE): por eso el init no vio la v47.
 # Una carpeta nueva en la raíz de /data no hereda ese cifrado. En cache
 # queda un rescate pequeño (escritorio, Ajustes, Market...) por si el
 # init no pudiera leer /data. No se formatea ni se borra nada tuyo.
-BUILD=v50
+BUILD=v51
 ui "ASTEROID para Galaxy M11 SM-M115F ($BUILD, sistema completo en almacenamiento interno, sin borrar datos)"
 BOOT=/dev/block/by-name/boot
 [ -e "$BOOT" ] || BOOT=/dev/block/bootdevice/by-name/boot

@@ -2265,6 +2265,13 @@ impl Vm {
                     "J" => 0,
                     "F" | "D" => 0,
                     "Ljava/lang/String;" => self.alloc_string(""),
+                    "Ljava/util/Map;" | "Ljava/util/List;" | "Ljava/util/Set;" if name.starts_with("EMPTY_") => {
+                        let real = match name.as_str() { "EMPTY_MAP" => "Ljava/util/HashMap;", "EMPTY_LIST" => "Ljava/util/ArrayList;", _ => "Ljava/util/HashSet;" };
+                        let h = self.alloc_object(real).unwrap_or(0);
+                        self.statics.insert(key.clone(), h);
+                        let _ = self.call_instance(h, "<init>", "()V", &[h]);
+                        h
+                    }
                     _ if ty.starts_with('L') => {
                         if !self.classes.contains_key(&ty) && framework(&ty) {
                             let sup = self.modern_guess_superclass(&ty);
@@ -2679,7 +2686,7 @@ impl Vm {
             return;
         }
         let bitmap = self.obj_field(node, Self::RN, "a2:bitmap", "Landroid/graphics/Bitmap;");
-        let target = self.canvas_targets.get(&canvas).copied().unwrap_or(0);
+        let target = self.draw_target(canvas);
         if bitmap == 0 || bitmap == target {
             return;
         }

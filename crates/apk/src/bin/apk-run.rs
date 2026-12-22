@@ -110,7 +110,7 @@ fn real_main() -> i32 {
     let mut screenshot: Option<String> = None;
     let mut window = false;
     #[derive(Clone)]
-    enum Action { LongPress(i32, i32), Swipe(i32, i32, i32, i32, bool), Click(i32, i32), Back, Home, Recents, Menu, Scroll(i32, i32, i32), Wait(u64), Type(String), SwitchProfile(ApiProfile) }
+    enum Action { LongPress(i32, i32), Swipe(i32, i32, i32, i32, bool), Click(i32, i32), Back, Home, Recents, Menu, Scroll(i32, i32, i32), Wait(u64), Type(String), SwitchProfile(ApiProfile), Open(String), Snap(String) }
     let mut actions: Vec<Action> = Vec::new();
     let mut bridge_socket: Option<std::path::PathBuf> = None;
     let mut shade = false;
@@ -222,6 +222,8 @@ fn real_main() -> i32 {
                 i += 2;
             }
             "--home" => { actions.push(Action::Home); i += 1; }
+            "--open" => { actions.push(Action::Open(args.get(i + 1).cloned().unwrap_or_default())); i += 2; }
+            "--snap" => { actions.push(Action::Snap(args.get(i + 1).cloned().unwrap_or_default())); i += 2; }
             "--nav" => { nav = true; i += 1; }
             "--recents" => { actions.push(Action::Recents); i += 1; }
             "--shade" => {
@@ -308,6 +310,7 @@ fn real_main() -> i32 {
         .unwrap_or_else(|| apk.manifest.package.clone());
 
     let package = apk.manifest.package.clone();
+
     // Persistent installer dir (<data-dir>/app) and its cache of classic
     // icons converted from modern ones (adaptive/vector/WebP).
     let app_dir = std::path::PathBuf::from(data_dir.clone().unwrap_or_else(|| "/tmp/asteroid-rust-data".into())).join("app");
@@ -329,7 +332,7 @@ fn real_main() -> i32 {
     vm.set_package_apk(&apk.manifest.package, std::path::PathBuf::from(&path));
     if !extra_dexes.is_empty() {
         println!("multidex: {} DEX extra", extra_dexes.len());
-        vm.load_dexes(extra_dexes);
+        vm.load_main_dexes(extra_dexes);
     }
     // Display before install/boot so DisplayMetrics, dimens and
     // layout inflation agree (M11: --size 720x1560 --density 2).
@@ -343,6 +346,7 @@ fn real_main() -> i32 {
     if profile != ApiProfile::Android2 {
         println!("{}", vm.switch_api_profile(profile));
     }
+    asteroid_apk::install::register_label(&mut vm, &apk.manifest);
     vm.set_package_name(&package);
     // Installed-package registry for PackageManager: the running app
     // plus every --install APK (real manifests, real labels).
@@ -385,9 +389,10 @@ fn real_main() -> i32 {
     }
     for path in &install_paths {
         match Apk::open_path(std::path::Path::new(path)) {
-            Ok(other) => {
-                println!("instalado: {} ({path})", other.manifest.package);
-                vm.set_package_apk(&other.manifest.package, std::path::PathBuf::from(path));
+            Ok(mut other) => {
+                asteroid_apk::install::enter_space(&vm, &mut other, std::path::Path::new(path));
+                println!("instalado: {} ({path})", other.manifest.id());
+                vm.set_package_apk(other.manifest.id(), std::path::PathBuf::from(path));
                 installer.register(&mut vm, &other, std::path::Path::new(path));
             }
             Err(e) => eprintln!("--install {path}: {e}"),
@@ -397,9 +402,10 @@ fn real_main() -> i32 {
     // from Market 2 or a file manager) live in <data-dir>/app.
     for path in installer.installed_apks() {
         match Apk::open_path(&path) {
-            Ok(other) if other.manifest.package != package => {
-                println!("instalado por el usuario: {} ({})", other.manifest.package, path.display());
-                vm.set_package_apk(&other.manifest.package, path.clone());
+            Ok(mut other) if other.manifest.package != package => {
+                asteroid_apk::install::enter_space(&vm, &mut other, &path);
+                println!("instalado por el usuario: {} ({})", other.manifest.id(), path.display());
+                vm.set_package_apk(other.manifest.id(), path.clone());
                 installer.register(&mut vm, &other, &path);
             }
             Ok(_) => {}
@@ -510,11 +516,8 @@ fn real_main() -> i32 {
             let _ = vm.call_instance(intent, "setComponent", "(Landroid/content/ComponentName;)Landroid/content/Intent;", &[intent, comp]);
             let _ = vm.call_instance(act, "setIntent", "(Landroid/content/Intent;)V", &[act, intent]);
         }
-        let bundle = vm
-            .alloc_object("Landroid/os/Bundle;")
-            .map_err(|e| format!("alloc Bundle: {}", describe(vm, &e)))?;
-        vm.call_instance(bundle, "<init>", "()V", &[bundle])
-            .map_err(|e| format!("Bundle.<init>()V: {}", describe(vm, &e)))?;
+        let bundle = vm.first_saved_state()
+            .map_err(|e| format!("Bundle: {}", describe(vm, &e)))?;
         vm.perform_activity_lifecycle(act, "onCreate", bundle)
             .map_err(|e| format!("onCreate(Bundle)V: {}", describe(vm, &e)))?;
         println!("onCreate(Bundle)V completado");
@@ -621,6 +624,14 @@ fn real_main() -> i32 {
                 Ok(what) => println!("home: {what}"),
                 Err(e) => println!("home bloqueado: {}", describe(&vm, &e)),
             },
+            Action::Open(package) => match vm.launch_package(package) {
+                Ok(what) => println!("abierta {package}: {what}"),
+                Err(e) => println!("open {package} bloqueado: {}", describe(&vm, &e)),
+            },
+            Action::Snap(file) => {
+                let png = vm.render_gui(width, height).map(|fb| fb.to_png());
+                if let Err(e) = std::fs::write(file, png.unwrap_or_default()) { println!("{file}: {e}"); }
+            }
             Action::Recents => {
                 println!("recents: {}", vm.press_recents());
             }
@@ -882,13 +893,13 @@ fn drag_cancels_row_click_even_when_returning_to_origin() {
 // samples the same source pixels as the original ratio calculation.
 fn set_window_frame(
     display: &mut Vec<u32>,
-    frame: asteroid_vm::gui::Framebuffer,
+    frame: std::sync::Arc<asteroid_vm::gui::Framebuffer>,
     win_w: usize,
     win_h: usize,
 ) {
     let (width, height) = (frame.width, frame.height);
     if (width, height) == (win_w, win_h) {
-        *display = frame.pixels;
+        display.clone_from(&frame.pixels);
         return;
     }
     display.resize(win_w * win_h, 0);
@@ -916,7 +927,7 @@ fn window_pixels_match_original_sampling_at_native_even_and_odd_sizes() {
         for (i, p) in frame.pixels.iter_mut().enumerate() {
             *p = i as u32;
         }
-        set_window_frame(&mut display, frame, ww, wh);
+        set_window_frame(&mut display, frame.into(), ww, wh);
         assert_eq!(display.len(), ww * wh);
         for y in 0..wh {
             for x in 0..ww {
@@ -1164,7 +1175,7 @@ fn run_window(vm: &mut Vm, width: usize, height: usize, mut bridge: Option<&mut 
     let mut press = None;
     let fb = vm.render_gui(width, height).ok_or("sin content view que mostrar")?;
     let mut display = Vec::new();
-    set_window_frame(&mut display, fb, win_w, win_h);
+    set_window_frame(&mut display, fb.into(), win_w, win_h);
     let mut deadline = Instant::now();
     let mut last_activity = deadline;
     while win.is_open() && !win.is_key_down(Key::Escape) {

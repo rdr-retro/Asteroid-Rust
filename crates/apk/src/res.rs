@@ -103,6 +103,33 @@ impl StringPool {
     }
 }
 
+/// La misma tabla sin copiarla: cada texto se descodifica al pedirlo. Una
+/// consulta de recursos usa uno o ninguno, y las tablas tienen miles.
+#[derive(Clone, Copy, Default)]
+struct PoolView<'a> { data: &'a [u8], offsets: usize, strings: usize, count: usize, utf8: bool }
+
+impl<'a> PoolView<'a> {
+    fn new(data: &'a [u8], off: usize) -> Option<PoolView<'a>> {
+        if u16le(data, off, "string pool header").ok()? != RES_STRING_POOL_TYPE { return None; }
+        let header_size = u16le(data, off + 2, "string pool header").ok()? as usize;
+        let size = u32le(data, off + 4, "string pool header").ok()? as usize;
+        if header_size < 28 || size < header_size || off + size > data.len() { return None; }
+        Some(PoolView {
+            data,
+            offsets: off + header_size,
+            strings: off + u32le(data, off + 20, "string pool").ok()? as usize,
+            count: u32le(data, off + 8, "string pool").ok()? as usize,
+            utf8: u32le(data, off + 16, "string pool").ok()? & UTF8_FLAG != 0,
+        })
+    }
+
+    fn get(&self, idx: usize) -> Option<String> {
+        if idx >= self.count { return None; }
+        let pos = self.strings + u32le(self.data, self.offsets + idx * 4, "string offsets").ok()? as usize;
+        if self.utf8 { decode_utf8_string(self.data, pos) } else { decode_utf16_string(self.data, pos) }.ok()
+    }
+}
+
 fn decode_utf16_string(data: &[u8], mut pos: usize) -> Result<String, ResError> {
     // Length in UTF-16 code units; high bit set means a second u16 follows.
     let first = u16le(data, pos, "utf16 string length")? as usize;
@@ -492,7 +519,16 @@ pub struct TypedValue {
 
 /// Resolve a plain string resource (id 0xPPTTEEEE) from raw arsc bytes.
 pub fn resolve_string_in(data: &[u8], res_id: u32) -> Option<String> {
-    resolve_value_in(data, res_id).and_then(|v| v.string)
+    let mut id = res_id;
+    // Un texto puede apuntar a otro (`<string name="a">@string/b</string>`).
+    for _ in 0..8 {
+        let v = resolve_value_in(data, id)?;
+        if v.string.is_some() || v.data_type != 0x01 || v.data == 0 {
+            return v.string;
+        }
+        id = v.data;
+    }
+    None
 }
 
 /// Resolve any plain (non-bag) typed resource value by id.
@@ -551,7 +587,14 @@ fn config_key_modern(data: &[u8], pos: usize, cfg: &ResConfig) -> Option<[i64; 1
     // Locale: the device speaks English; other languages are only a
     // last resort (never chosen over the default).
     let lang = [b(8), b(9)];
-    let locale = if lang == [0, 0] { 1 } else if &lang == b"en" { 2 } else { return None };
+    // Otra región del inglés (en-GB, o los idiomas de prueba en-XA y ar-XB)
+    // no sustituye al texto por defecto.
+    let locale = match (&lang, &[b(10), b(11)]) {
+        ([0, 0], _) => 1,
+        (b"en", [0, 0]) => 2,
+        (b"en", b"US") => 3,
+        _ => return None,
+    };
     let orientation = b(12);
     if orientation != 0 && orientation != 1 {
         return None;
@@ -654,7 +697,7 @@ pub(crate) fn resolve_value_cfg(data: &[u8], res_id: u32, cfg: &ResConfig) -> Op
     let entry_idx = (res_id & 0xffff) as usize;
     let header_size = u16le(data, 2, "arsc").ok()? as usize;
     let total = (u32le(data, 4, "arsc").ok()? as usize).min(data.len());
-    let mut global: Vec<String> = Vec::new();
+    let mut global = PoolView::default();
     let mut pos = header_size;
     while pos + 8 <= total {
         let ctype = u16le(data, pos, "arsc chunk").ok()?;
@@ -664,7 +707,7 @@ pub(crate) fn resolve_value_cfg(data: &[u8], res_id: u32, cfg: &ResConfig) -> Op
         }
         match ctype {
             RES_STRING_POOL_TYPE => {
-                global = StringPool::parse(data, pos).ok()?.0.strings;
+                global = PoolView::new(data, pos)?;
             }
             RES_TABLE_PACKAGE_TYPE if u32le(data, pos + 8, "package id").ok()? == pkg_id => {
                 if let Some(v) = resolve_in_package(data, pos, csize, type_id, entry_idx, &global, cfg) {
@@ -713,7 +756,7 @@ fn resolve_in_package(
     size: usize,
     type_id: u8,
     entry_idx: usize,
-    global: &[String],
+    global: &PoolView,
     cfg: &ResConfig,
 ) -> Option<TypedValue> {
     let header_size = u16le(data, off + 2, "package").ok()? as usize;
@@ -748,7 +791,7 @@ fn resolve_in_package(
                                             best = Some((score, TypedValue {
                                                 data_type: dtype,
                                                 data: ddata,
-                                                string: if dtype == 0x03 { global.get(ddata as usize).cloned() } else { None },
+                                                string: if dtype == 0x03 { global.get(ddata as usize) } else { None },
                                             }));
                                         }
                                     }
@@ -848,14 +891,14 @@ pub(crate) fn resolve_bag_entries_cfg(
     let entry_idx = (res_id & 0xffff) as usize;
     let header_size = u16le(data, 2, "arsc").ok()? as usize;
     let total = (u32le(data, 4, "arsc").ok()? as usize).min(data.len());
-    let mut global: Vec<String> = Vec::new();
+    let mut global = PoolView::default();
     let mut pos = header_size;
     while pos + 8 <= total {
         let ctype = u16le(data, pos, "arsc chunk").ok()?;
         let csize = u32le(data, pos + 4, "arsc chunk").ok()? as usize;
         if csize < 8 || pos + csize > data.len() { return None; }
         match ctype {
-            RES_STRING_POOL_TYPE => { global = StringPool::parse(data, pos).ok()?.0.strings; }
+            RES_STRING_POOL_TYPE => { global = PoolView::new(data, pos)?; }
             RES_TABLE_PACKAGE_TYPE if u32le(data, pos + 8, "package id").ok()? == pkg_id => {
                 if let Some(v) = bag_in_package(data, pos, csize, type_id, entry_idx, &global, cfg) {
                     return Some(v);
@@ -868,7 +911,7 @@ pub(crate) fn resolve_bag_entries_cfg(
     None
 }
 
-fn bag_in_package(data: &[u8], off: usize, size: usize, type_id: u8, entry_idx: usize, global: &[String], cfg: &ResConfig) -> Option<(u32, Vec<(u32, TypedValue)>)> {
+fn bag_in_package(data: &[u8], off: usize, size: usize, type_id: u8, entry_idx: usize, global: &PoolView, cfg: &ResConfig) -> Option<(u32, Vec<(u32, TypedValue)>)> {
     let header_size = u16le(data, off + 2, "package").ok()? as usize;
     let mut pos = off + header_size;
     let end = off + size;
@@ -897,7 +940,7 @@ fn bag_in_package(data: &[u8], off: usize, size: usize, type_id: u8, entry_idx: 
                             items.push((key, TypedValue {
                                 data_type: dtype,
                                 data: ddata,
-                                string: if dtype == 0x03 { global.get(ddata as usize).cloned() } else { None },
+                                string: if dtype == 0x03 { global.get(ddata as usize) } else { None },
                             }));
                         }
                         items.sort_by_key(|(k, _)| *k);
@@ -1049,9 +1092,9 @@ fn resource_name_in_package(
     if type_strings_off == 0 || key_strings_off == 0 {
         return None;
     }
-    let type_strings = StringPool::parse(data, off + type_strings_off).ok()?.0.strings;
-    let key_strings = StringPool::parse(data, off + key_strings_off).ok()?.0.strings;
-    let type_name = type_strings.get((type_id - 1) as usize)?.clone();
+    let type_strings = PoolView::new(data, off + type_strings_off)?;
+    let key_strings = PoolView::new(data, off + key_strings_off)?;
+    let type_name = type_strings.get((type_id - 1) as usize)?;
     let header_size = u16le(data, off + 2, "package").ok()? as usize;
     let mut pos = off + header_size;
     let end = off + size;
@@ -1071,7 +1114,7 @@ fn resource_name_in_package(
                         let eoff = pos + entries_start + rel;
                         let key_idx = entry_key_index(data, eoff)?;
                         if let Some(entry) = key_strings.get(key_idx) {
-                            return Some((pkg_name, type_name, entry.clone()));
+                            return Some((pkg_name, type_name, entry));
                         }
                     }
                 }
@@ -1105,4 +1148,22 @@ fn dimension_unit_scale(unit: u32, density: f32) -> f32 {
 /// dimension values referenced from layouts/code).
 pub fn complex_dimension_px(data: u32, density: f32) -> f32 {
     complex_to_float(data) * dimension_unit_scale(data & 0x0f, density)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pool_view_reads_the_same_strings() {
+        // Cabecera (28 bytes), 2 desplazamientos y los textos UTF-8 "a" y "ñu".
+        let texts = [1u8, 1, b'a', 0, 2, 3, 0xc3, 0xb1, b'u', 0, 0, 0];
+        let mut d = vec![1u8, 0, 28, 0];
+        for v in [(36 + texts.len()) as u32, 2, 0, UTF8_FLAG, 36, 0, 0, 4] { d.extend(v.to_le_bytes()); }
+        d.extend(texts);
+        let (pool, _) = StringPool::parse(&d, 0).unwrap();
+        let view = PoolView::new(&d, 0).unwrap();
+        assert_eq!(pool.strings, ["a", "ñu"]);
+        assert_eq!((view.get(0).as_deref(), view.get(1).as_deref(), view.get(2)), (Some("a"), Some("ñu"), None));
+    }
 }

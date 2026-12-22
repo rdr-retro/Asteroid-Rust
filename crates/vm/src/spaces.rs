@@ -1,0 +1,349 @@
+//! Espacios de apps: las de Android 2-4 (clásico) y las de Android 17
+//! (moderno) conviven aunque compartan nombre de paquete.
+//!
+//! Sin coincidencias nada cambia. Si llega una app de la otra generación
+//! con un paquete ya ocupado, entra con un identificador propio (paquete
+//! más sufijo de su espacio). Los lanzadores ven las dos.
+//!
+//! Cada app tiene además sus propias clases y cada versión de Android sus
+//! propios datos: lo que haga una no se ve desde otra.
+use crate::profile::ApiProfile;
+use crate::Vm;
+use asteroid_dex::DexFile;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+const MODERN: &str = ".moderno";
+const CLASSIC: &str = ".clasico";
+
+/// Paquete declarado por la app, sin el sufijo del espacio.
+pub fn plain_package(id: &str) -> &str {
+    id.strip_suffix(MODERN).or_else(|| id.strip_suffix(CLASSIC)).unwrap_or(id)
+}
+
+fn is_modern(profile: ApiProfile) -> bool {
+    profile == ApiProfile::Android17
+}
+
+/// Marca que distingue en los lanzadores a la app con identificador propio.
+pub fn label_mark(id: &str) -> &'static str {
+    if id.ends_with(MODERN) { " 17" } else if id.ends_with(CLASSIC) { " 2.0" } else { "" }
+}
+
+impl Vm {
+    fn package_known(&self, id: &str) -> bool {
+        self.installed_packages.iter().any(|p| p.package == id)
+    }
+
+    /// Identificador con el que entra una app. `file` es el nombre de su
+    /// APK sin extensión: el instalador guarda ahí el que ya tenía.
+    pub fn space_id(&self, package: &str, profile: ApiProfile, file: Option<&str>) -> String {
+        let own = format!("{package}{}", if is_modern(profile) { MODERN } else { CLASSIC });
+        let taken = self.package_known(package) && is_modern(self.package_profile(package)) != is_modern(profile);
+        if taken || file == Some(own.as_str()) || self.package_known(&own) { own } else { package.to_string() }
+    }
+
+    /// Paquete que nombra la app en primer plano: si existe en los dos
+    /// espacios, el del suyo. Un lanzador elige siempre el exacto.
+    pub(crate) fn package_in_space(&self, wanted: &str) -> String {
+        let Some(caller) = self.package_name.as_deref() else { return wanted.to_string() };
+        if wanted.is_empty() || plain_package(wanted) != wanted
+            || self.installed_packages.iter().any(|p| p.package == caller && p.home_activity.is_some())
+        {
+            return wanted.to_string();
+        }
+        let modern = is_modern(self.package_profile(caller));
+        let own = format!("{wanted}{}", if modern { MODERN } else { CLASSIC });
+        if self.package_known(&own) { own } else { wanted.to_string() }
+    }
+
+    /// Paquetes en el orden en que se buscan: el que pregunta, los de su
+    /// espacio y los demás, por nombre.
+    pub(crate) fn packages_by_space(&self) -> Vec<&String> {
+        let caller = self.package_name.as_deref().unwrap_or("");
+        let modern = is_modern(self.package_profile(caller));
+        let mut out: Vec<&String> = self.package_runtimes.keys().collect();
+        out.sort_by_key(|p| (p.as_str() != caller, is_modern(self.package_profile(p)) != modern, p.as_str()));
+        out
+    }
+
+    /// Carpeta de datos de la app en primer plano: una por versión de
+    /// Android. Las de Android 2 siguen en la raíz, donde siempre.
+    pub(crate) fn app_data_root(&self) -> PathBuf {
+        let root = self.data_root();
+        let profile = self.package_name.as_deref().map_or(self.api_profile, |p| self.package_profile(p));
+        let dir = match profile {
+            ApiProfile::Android2 => return root,
+            ApiProfile::Android3 => "android3",
+            ApiProfile::Android4 => "android4",
+            ApiProfile::Android17 => "android17",
+        };
+        let own = root.join("espacios").join(dir);
+        if !own.exists() && root.exists() {
+            seed_space(&root, &own);
+        }
+        own
+    }
+
+    /// Carpeta que respalda `/data/<rest>`: lo del sistema es común.
+    pub(crate) fn data_path(&self, rest: &str) -> PathBuf {
+        if is_shared(rest) { self.data_root().join(rest) } else { self.app_data_root().join(rest) }
+    }
+
+    /// Ruta de Android de un fichero de datos del equipo.
+    pub(crate) fn data_android_path(&self, host: &str) -> Option<String> {
+        for root in [self.app_data_root(), self.data_root()] {
+            if let Ok(rest) = std::path::Path::new(host).strip_prefix(&root) {
+                let rest = rest.display().to_string();
+                return Some(if rest.is_empty() { "/data".into() } else { format!("/data/{rest}") });
+            }
+        }
+        None
+    }
+
+    // ---- clases: cada app con su cargador, como en Android ----
+
+    /// Prepara los DEX de una app: las clases que ya define otra app pasan
+    /// a tener aquí un nombre interno propio. Las del framework mandan
+    /// siempre, como en el cargador padre de Android.
+    pub(crate) fn isolate_dexes(&self, dexes: &[DexFile], group: usize) {
+        let mut names: HashMap<String, String> = HashMap::new();
+        for dex in dexes {
+            for n in 0..dex.types.len() {
+                let Some(t) = dex.peek_type(n) else { continue };
+                if t.starts_with('L') && !names.contains_key(&t)
+                    && self.classes.dex_id(&t).is_some_and(|id| self.dex_group(id) != group)
+                {
+                    names.insert(t.clone(), tagged(&t, group));
+                }
+            }
+        }
+        if !names.is_empty() {
+            for dex in dexes { dex.rename_types(names.clone()); }
+        }
+    }
+
+    pub(crate) fn dex_group(&self, dex_id: usize) -> usize {
+        self.dex_groups.get(dex_id).copied().unwrap_or(dex_id)
+    }
+
+    /// Clase `desc` tal como la ve la app `package`.
+    pub(crate) fn class_in_app(&self, package: &str, desc: &str) -> String {
+        if let Some(rt) = self.package_runtimes.get(package) {
+            let own = tagged(desc, rt.dex_id);
+            if self.classes.contains_key(own.trim_start_matches('[')) { return own; }
+        }
+        desc.to_string()
+    }
+
+    /// Clase `desc` tal como la ve la app en marcha.
+    pub(crate) fn class_here(&self, desc: &str) -> String {
+        match self.package_name.as_deref() {
+            Some(p) if !desc.contains('~') => self.class_in_app(p, desc),
+            _ => desc.to_string(),
+        }
+    }
+
+    /// Lo mismo con los tipos de una firma de método.
+    pub(crate) fn signature_here(&self, sig: &str) -> String {
+        let mut out = String::with_capacity(sig.len());
+        let mut rest = sig;
+        while let Some(i) = rest.find('L') {
+            let Some(len) = rest[i..].find(';') else { break };
+            out.push_str(&rest[..i]);
+            out.push_str(&self.class_here(&rest[i..=i + len]));
+            rest = &rest[i + len + 1..];
+        }
+        out + rest
+    }
+
+    pub(crate) fn classes_here(&self, node: &mut crate::gui::ViewNode) {
+        node.class = self.class_here(&node.class);
+        for c in &mut node.children { self.classes_here(c); }
+    }
+
+    // ---- quién ejecuta: hilos y mensajes van en la versión de su app ----
+
+    /// Anota en un objeto del framework (un Handler) la app que lo crea.
+    pub(crate) fn stamp_owner(&mut self, h: u32) {
+        if let Some(package) = self.package_name.clone() { self.stamp(h, package); }
+    }
+
+    /// Lo mismo con una app concreta.
+    pub(crate) fn stamp(&mut self, h: u32, package: String) {
+        let i = self.owner_ids.iter().position(|p| *p == package).unwrap_or_else(|| {
+            self.owner_ids.push(package);
+            self.owner_ids.len() - 1
+        });
+        self.set_obj_field(h, "Ljava/lang/Object;", "a2:owner", "I", i as u32 + 1);
+    }
+
+    fn stamped_owner(&self, handles: &[u32]) -> Option<String> {
+        handles.iter().filter(|h| **h != 0).find_map(|h| {
+            let i = self.obj_field(*h, "Ljava/lang/Object;", "a2:owner", "I") as usize;
+            self.owner_ids.get(i.checked_sub(1)?).cloned()
+        })
+    }
+
+    /// App que define la clase de alguno de estos objetos o, si son del
+    /// framework, la que los creó.
+    pub(crate) fn owner_of(&self, handles: &[u32]) -> Option<String> {
+        let Some(id) = handles.iter().filter(|h| **h != 0)
+            .find_map(|h| self.classes.dex_id(self.object_class(*h)?)) else { return self.stamped_owner(handles) };
+        let group = self.dex_group(id);
+        if let Some(cur) = &self.package_name {
+            if self.package_runtimes.get(cur).is_some_and(|r| r.dex_id == group) { return Some(cur.clone()); }
+        }
+        self.package_runtimes.iter().find(|(_, r)| r.dex_id == group).map(|(p, _)| p.clone())
+    }
+
+    /// Pone la identidad de una app en este hilo, sin tocar la pantalla.
+    pub(crate) fn adopt(&mut self, package: Option<String>, profile: ApiProfile) {
+        self.package_name = package;
+        if profile == self.api_profile { return; }
+        self.api_profile = profile;
+        crate::gui::set_modern(is_modern(profile));
+        const VERSION: &str = "Landroid/os/Build$VERSION;";
+        for (name, v) in [("SDK_INT", profile.sdk_int()), ("SDK_INT_FULL", profile.sdk_int() * 100_000)] {
+            self.statics.insert((VERSION.into(), name.into(), "I".into()), v as u32);
+        }
+    }
+
+    /// Ejecuta `f` como la app dueña de `handles`. Si `f` abre otra
+    /// actividad, se queda la nueva.
+    pub(crate) fn run_as_owner<R>(&mut self, handles: &[u32], f: impl FnOnce(&mut Vm) -> R) -> R {
+        let owner = self.owner_of(handles);
+        if owner.is_none() || owner == self.package_name { return f(self); }
+        let saved = (self.package_name.clone(), self.api_profile);
+        let top = self.activity_stack.last().map(|r| r.handle);
+        let profile = self.package_profile(owner.as_deref().unwrap_or(""));
+        self.adopt(owner, profile);
+        let r = f(self);
+        if self.activity_stack.last().map(|r| r.handle) == top {
+            self.adopt(saved.0, saved.1);
+        }
+        r
+    }
+}
+
+/// Carpetas de `/data` que son del sistema y no de una versión.
+const SHARED: [&str; 5] = ["app", "system", "misc", "settings", "espacios"];
+
+/// ¿`/data/<rest>` es del sistema?
+pub(crate) fn is_shared(rest: &str) -> bool {
+    SHARED.contains(&rest.split('/').next().unwrap_or(""))
+}
+
+/// Primer uso de un espacio: parte de una copia de los datos que había
+/// cuando todas las versiones los compartían. Los originales no se tocan.
+fn seed_space(root: &Path, own: &Path) {
+    let tmp = own.with_extension("nuevo");
+    let _ = std::fs::remove_dir_all(&tmp);
+    let skip = |name: &str| SHARED.contains(&name) || matches!(name, "cache" | "sdcard" | "storage" | "launcher-favorites.txt");
+    let copied = std::fs::create_dir_all(&tmp).and_then(|_| {
+        for e in std::fs::read_dir(root)?.flatten() {
+            if !skip(&e.file_name().to_string_lossy()) { copy_tree(&e.path(), &tmp.join(e.file_name()))?; }
+        }
+        Ok(())
+    });
+    if copied.is_err() {
+        // Sin sitio para la copia: el espacio empieza vacío.
+        let _ = std::fs::remove_dir_all(&tmp);
+        let _ = std::fs::create_dir_all(&tmp);
+    }
+    let _ = std::fs::rename(&tmp, own);
+}
+
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    let meta = std::fs::symlink_metadata(from)?;
+    if meta.is_dir() {
+        std::fs::create_dir_all(to)?;
+        for e in std::fs::read_dir(from)?.flatten() { copy_tree(&e.path(), &to.join(e.file_name()))?; }
+    } else if meta.is_file() {
+        std::fs::copy(from, to)?;
+    }
+    Ok(())
+}
+
+/// Nombre interno de una clase repetida: `Lcom/a/B;` -> `Lcom/a/B~7;`.
+fn tagged(desc: &str, group: usize) -> String {
+    match desc.strip_suffix(';') {
+        Some(core) => format!("{core}~{group};"),
+        None => desc.to_string(),
+    }
+}
+
+/// Descriptor que escribió la app, sin nombre interno.
+pub fn plain_class(desc: &str) -> String {
+    match desc.split_once('~') {
+        Some((core, _)) => format!("{core};"),
+        None => desc.to_string(),
+    }
+}
+
+/// Nombre Java de un descriptor (`Lcom/a/B~7;` -> `com.a.B`).
+pub fn java_name(desc: &str) -> String {
+    let core = desc.trim_start_matches('L').trim_end_matches(';');
+    core.split('~').next().unwrap_or(core).replace('/', ".")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::InstalledPackage;
+
+    fn add(vm: &mut Vm, package: &str, sdk: i32) -> String {
+        let id = vm.space_id(package, ApiProfile::for_app(Some(sdk), Some(sdk)), None);
+        vm.install_package_with_display_icon(InstalledPackage {
+            package: id.clone(), label: "Contactos".into(), icon: None, launcher_activity: None,
+            home_activity: None, widget_providers: Vec::new(), min_sdk: Some(sdk), target_sdk: Some(sdk),
+        });
+        id
+    }
+
+    #[test]
+    fn both_generations_live_together() {
+        let mut vm = Vm::empty();
+        assert_eq!(add(&mut vm, "com.a", 5), "com.a");
+        assert_eq!(add(&mut vm, "com.b", 37), "com.b");
+        assert_eq!(add(&mut vm, "com.a", 37), "com.a.moderno");
+        assert_eq!(add(&mut vm, "com.b", 5), "com.b.clasico");
+        // Actualizar no crea copias.
+        assert_eq!(add(&mut vm, "com.a", 37), "com.a.moderno");
+        assert_eq!(add(&mut vm, "com.a", 5), "com.a");
+        assert_eq!(vm.installed_packages.len(), 4);
+        vm.package_name = Some("com.b".into());
+        assert_eq!(vm.package_in_space("com.a"), "com.a.moderno");
+        vm.package_name = Some("com.a".into());
+        assert_eq!(vm.package_in_space("com.a"), "com.a");
+    }
+
+    #[test]
+    fn each_android_keeps_its_data() {
+        let root = std::env::temp_dir().join(format!("asteroid-espacios-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("databases")).unwrap();
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::write(root.join("databases/a.db"), "antes").unwrap();
+        let mut vm = Vm::empty();
+        vm.set_data_dir(root.clone());
+        add(&mut vm, "com.viejo", 5);
+        add(&mut vm, "com.nuevo", 37);
+        vm.package_name = Some("com.nuevo".into());
+        let own = vm.host_path_for("/data/databases/a.db");
+        assert_eq!(std::fs::read_to_string(&own).unwrap(), "antes");
+        assert_eq!(vm.data_android_path(own.to_str().unwrap()).unwrap(), "/data/databases/a.db");
+        std::fs::write(&own, "17").unwrap();
+        assert_eq!(vm.host_path_for("/data/app/x"), root.join("app/x"));
+        vm.package_name = Some("com.viejo".into());
+        assert_eq!(std::fs::read_to_string(vm.host_path_for("/data/databases/a.db")).unwrap(), "antes");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn internal_names_do_not_leak() {
+        assert_eq!(tagged("[Lcom/a/B$C;", 7), "[Lcom/a/B$C~7;");
+        assert_eq!(plain_class("Lcom/a/B$C~7;"), "Lcom/a/B$C;");
+        assert_eq!(java_name("Lcom/a/B$C~7;"), "com.a.B$C");
+    }
+}

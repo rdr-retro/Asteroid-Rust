@@ -392,7 +392,7 @@ impl Vm {
 
     fn jmismatch(&mut self, at: Option<&str>, h: u32, want: &str) -> VmError {
         let text = self.jtext(h).unwrap_or_default();
-        let class = self.object_class(h).unwrap_or("?").trim_start_matches('L').trim_end_matches(';').replace('/', ".");
+        let class = crate::spaces::java_name(self.object_class(h).unwrap_or("?"));
         if h == 0 { return jerr("Value is null."); }
         match at {
             Some(k) => jerr(format!("Value {text} at {k} of type {class} cannot be converted to {want}")),

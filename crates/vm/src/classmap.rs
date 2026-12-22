@@ -92,6 +92,10 @@ impl ClassMap {
         let (dex, n, _) = slot.lazy.as_ref()?;
         Some(slot.interfaces.get_or_init(|| dex.peek_class(*n as usize, false).map(|c| c.interfaces).unwrap_or_default()))
     }
+    /// Número del DEX que define una clase de app; None si es del framework.
+    pub(crate) fn dex_id(&self, k: &str) -> Option<usize> {
+        self.0.get(k)?.lazy.as_ref().map(|(_, _, id)| *id as usize)
+    }
     /// DEX e índice de una clase de app (no de las del framework).
     pub(crate) fn origin(&self, k: &str) -> Option<(&Arc<DexFile>, usize)> {
         self.0.get(k)?.lazy.as_ref().map(|(d, n, _)| (d, *n as usize))

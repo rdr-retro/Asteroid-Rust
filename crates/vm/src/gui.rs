@@ -240,20 +240,7 @@ impl GuiImage {
                     let sy = (fy - y) as usize;
                     let len = (vx1 - vx0) as usize;
                     let src = sy * self.width + (vx0 - x) as usize;
-                    let row = &self.pixels[src..src + len];
-                    if row.iter().all(|p| p >> 24 == 255) {
-                        let dst = fy as usize * fb.width + vx0 as usize;
-                        fb.pixels[dst..dst + len].copy_from_slice(row);
-                        continue;
-                    }
-                    for fx in vx0..vx1 {
-                        let p = self.pixels[sy * self.width + (fx - x) as usize];
-                        if p >> 24 == 0xff {
-                            fb.pixels[fy as usize * fb.width + fx as usize] = p;
-                        } else if p >> 24 != 0 {
-                            fb.blend_pixel(fx, fy, p);
-                        }
-                    }
+                    fb.blend_span(vx0 as usize, fy as usize, &self.pixels[src..src + len]);
                 }
                 return;
             }
@@ -301,14 +288,8 @@ impl GuiImage {
                 for fy in vy0..vy1 {
                     let cy = ((fy - y) as f32 + 0.5) * foot_h - 0.5;
                     let p = self.sample_area(0.0, cy, foot_w, foot_h);
-                    if p >> 24 == 0xff {
-                        let dst = fy as usize * fb.width + vx0 as usize;
-                        fb.pixels[dst..dst + (vx1 - vx0) as usize].fill(p);
-                    } else if p >> 24 != 0 {
-                        for fx in vx0..vx1 {
-                            fb.blend_pixel(fx, fy, p);
-                        }
-                    }
+                    let dst = fy as usize * fb.width + vx0 as usize;
+                    blend_row_color(&mut fb.pixels[dst..dst + (vx1 - vx0) as usize], p);
                 }
                 return;
             }
@@ -321,13 +302,7 @@ impl GuiImage {
                     })
                     .collect();
                 for fy in vy0..vy1 {
-                    for (i, &p) in cols.iter().enumerate() {
-                        if p >> 24 == 0xff {
-                            fb.pixels[fy as usize * fb.width + vx0 as usize + i] = p;
-                        } else if p >> 24 != 0 {
-                            fb.blend_pixel(vx0 + i as i32, fy, p);
-                        }
-                    }
+                    fb.blend_span(vx0 as usize, fy as usize, &cols);
                 }
                 return;
             }
@@ -375,12 +350,19 @@ impl GuiImage {
         let (src_w, src_h, off) = if x_marks.is_empty() { (self.width, self.height, 0usize) } else { (self.width-2, self.height-2, 1usize) };
         let x_map = axis_map(w, src_w, &x_marks);
         let y_map = axis_map(h, src_h, &y_marks);
+        let x_map: Vec<usize> = x_map[(vx0 - x) as usize..(vx1 - x) as usize]
+            .iter().map(|&sx| off + sx.min(src_w - 1)).collect();
+        // Las filas que se estiran repiten origen: se componen una vez.
+        let mut row = vec![0u32; x_map.len()];
+        let mut row_y = usize::MAX;
         for fy in vy0..vy1 {
             let sy = off + y_map[(fy - y) as usize].min(src_h-1);
-            for fx in vx0..vx1 {
-                let sx = off + x_map[(fx - x) as usize].min(src_w-1);
-                fb.blend_pixel(fx, fy, self.pixel(sx, sy));
+            if sy != row_y {
+                let src = &self.pixels[sy * self.width..(sy + 1) * self.width];
+                for (d, &sx) in row.iter_mut().zip(&x_map) { *d = src[sx]; }
+                row_y = sy;
             }
+            fb.blend_span(vx0 as usize, fy as usize, &row);
         }
     }
 }
@@ -1291,11 +1273,19 @@ pub trait ResourceProvider: Send {
     fn xml_root_name(&self, _res_id: u32) -> Option<String> {
         None
     }
+    /// Capas de un `<layer-list>`: id, márgenes y dibujo de cada una.
+    fn drawable_layers(&self, _res_id: u32) -> Vec<(u32, [f32; 4], GuiImage)> {
+        Vec::new()
+    }
     /// XmlPullParser events for a binary XML resource (layout/xml/anim).
     fn xml_events(&self, _res_id: u32) -> Vec<XmlEvent> {
         Vec::new()
     }
     /// Bag/array resource values: (data_type, data, string).
+    /// Texto de `<plurals>` para una cantidad.
+    fn quantity_string(&self, _res_id: u32, _quantity: i32) -> Option<String> {
+        None
+    }
     fn array_values(&self, _res_id: u32) -> Vec<(u8, u32, Option<String>)> {
         Vec::new()
     }
@@ -1334,6 +1324,113 @@ pub struct Framebuffer {
     pub pixels: Vec<u32>,
 }
 
+/// `src` sobre `dst` con alfa sin premultiplicar.
+fn blend_over(src: u32, dst: u32) -> u32 {
+    let a = src >> 24;
+    let dst_a = dst >> 24;
+    if a == 0 {
+        return dst;
+    }
+    if dst_a == 0xff {
+        return blend_on_opaque(src, dst);
+    }
+    let out_a = a + dst_a * (255 - a) / 255;
+    if out_a == 0 {
+        return 0;
+    }
+    let mix = |s: u32, d: u32| (s * a * 255 + d * dst_a * (255 - a)) / (out_a * 255);
+    let r = mix((src >> 16) & 0xff, (dst >> 16) & 0xff);
+    let g = mix((src >> 8) & 0xff, (dst >> 8) & 0xff);
+    let b = mix(src & 0xff, dst & 0xff);
+    (out_a << 24) | (r << 16) | (g << 8) | b
+}
+
+/// Igual que `blend_over` con destino opaco: dos canales por operación y
+/// división exacta por 255, sin saltos, para que se vectorice.
+#[inline(always)]
+fn blend_on_opaque(src: u32, dst: u32) -> u32 {
+    let a = src >> 24;
+    let b = 255 - a;
+    let div = |v: u32| ((v + 0x0001_0001 + ((v >> 8) & 0x00ff_00ff)) >> 8) & 0x00ff_00ff;
+    let rb = div((src & 0x00ff_00ff) * a + (dst & 0x00ff_00ff) * b);
+    let g = div(((src >> 8) & 0xff) * a + ((dst >> 8) & 0xff) * b);
+    0xff00_0000 | rb | (g << 8)
+}
+
+/// Una fila de `src` sobre `dst`, del mismo largo.
+pub(crate) fn blend_row(dst: &mut [u32], src: &[u32]) {
+    for (d, s) in dst.chunks_mut(32).zip(src.chunks(32)) {
+        let (all, any) = s.iter().fold((u32::MAX, 0), |(all, any), &p| (all & p, any | p));
+        if any >> 24 == 0 {
+            continue;
+        }
+        if all >> 24 == 0xff {
+            d.copy_from_slice(s);
+        } else if d.iter().fold(u32::MAX, |all, &p| all & p) >> 24 == 0xff {
+            for (d, &s) in d.iter_mut().zip(s) {
+                *d = blend_on_opaque(s, *d);
+            }
+        } else {
+            for (d, &s) in d.iter_mut().zip(s) {
+                *d = blend_over(s, *d);
+            }
+        }
+    }
+}
+
+/// `a` y `b` mezclados: `t` de 0 (todo `a`) a 256 (todo `b`). Queda opaco.
+#[inline(always)]
+fn mix_opaque(a: u32, b: u32, t: u32) -> u32 {
+    let rb = ((a & 0x00ff_00ff) * (256 - t) + (b & 0x00ff_00ff) * t) >> 8;
+    let g = ((a & 0xff00) * (256 - t) + (b & 0xff00) * t) >> 8;
+    0xff00_0000 | (rb & 0x00ff_00ff) | (g & 0xff00)
+}
+
+/// `fb` entra desplazado `shift` píxeles (positivo: desde la derecha)
+/// sobre `prev`, que se oscurece con el avance `e` (0..=1).
+pub(crate) fn slide_over(fb: &mut Framebuffer, prev: &Framebuffer, shift: i32, e: f32) {
+    let w = fb.width;
+    let n = (shift.unsigned_abs() as usize).min(w);
+    let dim = (0.35 * e * 256.0) as u32;
+    for (row, old) in fb.pixels.chunks_exact_mut(w.max(1)).zip(prev.pixels.chunks_exact(w.max(1))) {
+        let under = if shift >= 0 {
+            row.copy_within(..w - n, n);
+            0..n
+        } else {
+            row.copy_within(n.., 0);
+            w - n..w
+        };
+        for (d, &p) in row[under.clone()].iter_mut().zip(&old[under]) {
+            *d = mix_opaque(p, 0, dim);
+        }
+    }
+}
+
+/// Fundido de `prev` a `fb` con avance `e` (0..=1).
+pub(crate) fn fade_from(fb: &mut Framebuffer, prev: &[u32], e: f32) {
+    let t = (e * 256.0) as u32;
+    for (d, &p) in fb.pixels.iter_mut().zip(prev) {
+        *d = mix_opaque(p, *d, t);
+    }
+}
+
+/// Un solo color sobre una fila.
+fn blend_row_color(dst: &mut [u32], color: u32) {
+    match color >> 24 {
+        0 => {}
+        0xff => dst.fill(color),
+        _ => {
+            for d in dst.chunks_mut(32) {
+                if d.iter().fold(u32::MAX, |all, &p| all & p) >> 24 == 0xff {
+                    d.iter_mut().for_each(|d| *d = blend_on_opaque(color, *d));
+                } else {
+                    d.iter_mut().for_each(|d| *d = blend_over(color, *d));
+                }
+            }
+        }
+    }
+}
+
 impl Framebuffer {
     pub fn new(width: usize, height: usize, fill: u32) -> Framebuffer {
         Framebuffer {
@@ -1356,20 +1453,13 @@ impl Framebuffer {
             self.pixels[idx] = argb;
             return;
         }
-        let dst = self.pixels[idx];
-        let dst_a = (dst >> 24) & 0xff;
-        let out_a = a + dst_a * (255 - a) / 255;
-        if out_a == 0 {
-            self.pixels[idx] = 0;
-            return;
-        }
-        let mix = |s: u32, d: u32| {
-            (s * a * 255 + d * dst_a * (255 - a)) / (out_a * 255)
-        };
-        let r = mix((argb >> 16) & 0xff, (dst >> 16) & 0xff);
-        let g = mix((argb >> 8) & 0xff, (dst >> 8) & 0xff);
-        let b = mix(argb & 0xff, dst & 0xff);
-        self.pixels[idx] = (out_a << 24) | (r << 16) | (g << 8) | b;
+        self.pixels[idx] = blend_over(argb, self.pixels[idx]);
+    }
+
+    /// Mezcla una fila ya recortada a partir de (x, y).
+    pub(crate) fn blend_span(&mut self, x: usize, y: usize, src: &[u32]) {
+        let start = y * self.width + x;
+        blend_row(&mut self.pixels[start..start + src.len()], src);
     }
 
     pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, argb: u32) {
@@ -1391,9 +1481,8 @@ impl Framebuffer {
             return;
         }
         for yy in y0..y1 {
-            for xx in x0..x1 {
-                self.blend_pixel(xx, yy, argb);
-            }
+            let start = yy as usize * self.width + x0 as usize;
+            blend_row_color(&mut self.pixels[start..start + (x1 - x0) as usize], argb);
         }
     }
 
@@ -1920,8 +2009,13 @@ pub fn draw_text_on_image(img: &mut GuiImage, x: i32, baseline_y: i32, text: &st
 
 /// Canvas.drawText with a Paint shadow layer, if the paint has one.
 pub fn draw_text_on_image_shadowed(img: &mut GuiImage, x: i32, baseline_y: i32, text: &str, size: f32, bold: bool, color: u32, shadow: Option<TextShadow>) {
-    let mut fb = Framebuffer { width: img.width, height: img.height, pixels: std::mem::take(&mut img.pixels) };
     let clip = (0, 0, img.width as i32, img.height as i32);
+    draw_text_on_image_clipped(img, clip, x, baseline_y, text, size, bold, color, shadow);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_text_on_image_clipped(img: &mut GuiImage, clip: (i32, i32, i32, i32), x: i32, baseline_y: i32, text: &str, size: f32, bold: bool, color: u32, shadow: Option<TextShadow>) {
+    let mut fb = Framebuffer { width: img.width, height: img.height, pixels: std::mem::take(&mut img.pixels) };
     // draw_text positions by line-box top; convert baseline -> top.
     let top = baseline_y - if modern() { font(bold).as_scaled(em_scale(font(bold), size)).ascent().round() as i32 }
         else { (line_height(size) as f32 * 0.8) as i32 };
@@ -2886,6 +2980,22 @@ impl ClipRegion {
         }
         acc
     }
+    /// El recorte si es un rectángulo alineado (lo normal: `clipRect`).
+    /// Sin recorte, el plano entero.
+    pub fn as_rect(&self) -> Option<(f32, f32, f32, f32)> {
+        let mut out = (f32::NEG_INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::INFINITY);
+        for (subs, fill, op) in &self.parts {
+            if !matches!(op, RegionOp::Intersect) || fill.is_inverse() || subs.len() != 1 { return None; }
+            let mut pts = subs[0].0.as_slice();
+            if pts.len() == 5 && pts[0] == pts[4] { pts = &pts[..4]; }
+            let &[p, q, r, s] = pts else { return None };
+            let across = p.1 == q.1 && q.0 == r.0 && r.1 == s.1 && s.0 == p.0;
+            let down = p.0 == q.0 && q.1 == r.1 && r.0 == s.0 && s.1 == p.1;
+            if !across && !down { return None; }
+            out = (out.0.max(p.0.min(r.0)), out.1.max(p.1.min(r.1)), out.2.min(p.0.max(r.0)), out.3.min(p.1.max(r.1)));
+        }
+        Some(out)
+    }
     /// Bounds from intersect/replace parts, if any constrain us.
     pub fn bounds(&self) -> Option<(f32, f32, f32, f32)> {
         let mut out: Option<(f32, f32, f32, f32)> = None;
@@ -3630,8 +3740,20 @@ impl Canvas2D {
         let ss: i32 = if paint.anti_alias { 4 } else { 1 };
         let mode = paint.mode();
         let paint_alpha = (paint.color >> 24) & 0xff;
+        let clip_rect = self.clip.as_rect();
+        // Fuera de la imagen no hay nada que mezclar: en una capa de texto
+        // casi todo está vacío.
+        let skip_empty = mode == PorterDuffMode::SrcOver && !paint.filter_bitmap && paint.color_filter.is_none();
         for py in y0..y1 {
             for px in x0..x1 {
+                if skip_empty {
+                    let (ux, uy) = inv.map(px as f32 + 0.5, py as f32 + 0.5);
+                    let at = src.pixel(
+                        (ux.floor() as i32).clamp(0, src.width as i32 - 1) as usize,
+                        (uy.floor() as i32).clamp(0, src.height as i32 - 1) as usize,
+                    );
+                    if at >> 24 == 0 { continue; }
+                }
                 let mut hit = 0i32;
                 for sy in 0..ss {
                     for sx in 0..ss {
@@ -3640,7 +3762,10 @@ impl Canvas2D {
                         let (ux, uy) = inv.map(fx, fy);
                         if ux >= 0.0 && uy >= 0.0
                             && ux < src.width as f32 && uy < src.height as f32
-                            && self.clip.contains(fx, fy)
+                            && match clip_rect {
+                                Some((l, t, r, b)) => fx >= l && fx < r && fy >= t && fy < b,
+                                None => self.clip.contains(fx, fy),
+                            }
                         {
                             hit += 1;
                         }
@@ -3791,17 +3916,23 @@ impl Canvas2D {
             2 => x - width,
             _ => x,
         };
-        // Fast path: identity matrix, no clip/filter/xfermode
-        // draws glyphs directly (the common onDraw case).
-        if self.matrix.is_identity()
-            && self.clip.parts.is_empty()
-            && paint.color_filter.is_none()
+        // Fast path: a plain translation, a rectangular clip and no
+        // filter/xfermode draw glyphs directly (the common onDraw case).
+        let (tx, ty) = (self.matrix.e, self.matrix.f);
+        let clip = self.clip.as_rect().filter(|_| self.matrix == Matrix2D::translate(tx, ty)
+            && (self.matrix.is_identity() || !(paint.underline || paint.strike_thru)));
+        let plain = paint.color_filter.is_none()
             && matches!(paint.xfermode, None | Some(PorterDuffMode::SrcOver))
-            && paint.mask_filter.is_none()
-        {
+            && paint.mask_filter.is_none();
+        if let (Some((cl, ct, cr, cb)), true) = (clip, plain) {
             let color = paint.shade(start_x, y);
-            draw_text_on_image_shadowed(
-                img, start_x.round() as i32, y.round() as i32,
+            let bounds = (
+                cl.max(0.0).round() as i32, ct.max(0.0).round() as i32,
+                cr.min(img.width as f32).round() as i32, cb.min(img.height as f32).round() as i32,
+            );
+            if bounds.0 >= bounds.2 || bounds.1 >= bounds.3 { return; }
+            draw_text_on_image_clipped(
+                img, bounds, (start_x + tx).round() as i32, (y + ty).round() as i32,
                 text, size, paint.fake_bold, color, paint.shadow,
             );
             if paint.underline || paint.strike_thru {
@@ -4006,8 +4137,21 @@ fn is_container(node: &ViewNode) -> bool {
         )
 }
 
+/// ¿Hay dentro una lista que se rellena según el sitio que le den? Lo que
+/// lleva puesto no dice cuánto ocuparía.
+fn holds_list(node: &ViewNode) -> bool {
+    let name = node.simple_name();
+    ["RecyclerView", "ListView", "GridView", "ViewPager"].iter().any(|l| name.contains(l))
+        || node.children.iter().any(|c| c.visibility != 8 && holds_list(c))
+}
+
 /// Intrinsic (wrap-content) size of a node given available space.
 pub(crate) fn measure(node: &ViewNode, avail_w: i32, avail_h: i32) -> (i32, i32) {
+    measure_as(node, node.layout_width, node.layout_height, avail_w, avail_h)
+}
+
+/// Como [`measure`], con otros `layout_width` y `layout_height`.
+fn measure_as(node: &ViewNode, layout_width: i32, layout_height: i32, avail_w: i32, avail_h: i32) -> (i32, i32) {
     if let Some(m) = node.java_measured {
         return m;
     }
@@ -4016,8 +4160,8 @@ pub(crate) fn measure(node: &ViewNode, avail_w: i32, avail_h: i32) -> (i32, i32)
     let pad_h = node.padding[1] + node.padding[3];
     let inner_w = (avail_w - pad_w).max(0);
     let name = if let Some(m) = crate::material::intrinsic(node, inner_w) {
-        return (if node.layout_width >= 0 { node.layout_width } else { m.0.max(node.min_width) },
-                if node.layout_height >= 0 { node.layout_height } else { m.1.max(node.min_height) });
+        return (if layout_width >= 0 { layout_width } else { m.0.max(node.min_width) },
+                if layout_height >= 0 { layout_height } else { m.1.max(node.min_height) });
     } else if node.widget.is_some() {
         "TextView"
     } else if node.linear_layout && node.simple_name() != "TableRow" {
@@ -4093,8 +4237,10 @@ pub(crate) fn measure(node: &ViewNode, avail_w: i32, avail_h: i32) -> (i32, i32)
                 let mut tw = pad_w;
                 let mut th = 0;
                 for child in node.children.iter().filter(|c| c.visibility != 8) {
-                    let (mw, mh) = measure(child, inner_w, avail_h - pad_h);
-                    let cw = if child.layout_width >= 0 { child.layout_width } else { mw };
+                    let grows = modern() && child.weight > 0.0 && child.layout_width == 0 && !holds_list(child);
+                    let lw = if grows { WRAP_CONTENT } else { child.layout_width };
+                    let (mw, mh) = measure_as(child, lw, child.layout_height, inner_w, avail_h - pad_h);
+                    let cw = if !grows && child.layout_width >= 0 { child.layout_width } else { mw };
                     let ch = if child.layout_height >= 0 { child.layout_height } else { mh };
                     tw += cw + child.margin[0] + child.margin[2];
                     th = th.max(ch + child.margin[1] + child.margin[3]);
@@ -4104,9 +4250,12 @@ pub(crate) fn measure(node: &ViewNode, avail_w: i32, avail_h: i32) -> (i32, i32)
                 let mut tw = 0;
                 let mut th = pad_h;
                 for child in node.children.iter().filter(|c| c.visibility != 8) {
-                    let (mw, mh) = measure(child, inner_w, avail_h - pad_h);
+                    // Un hijo "0dp + peso" mide lo suyo si la caja se ajusta a él.
+                    let grows = modern() && child.weight > 0.0 && child.layout_height == 0 && !holds_list(child);
+                    let lh = if grows { WRAP_CONTENT } else { child.layout_height };
+                    let (mw, mh) = measure_as(child, child.layout_width, lh, inner_w, avail_h - pad_h);
                     let cw = if child.layout_width >= 0 { child.layout_width } else { mw };
-                    let ch = if child.layout_height >= 0 { child.layout_height } else { mh };
+                    let ch = if !grows && child.layout_height >= 0 { child.layout_height } else { mh };
                     tw = tw.max(cw + child.margin[0] + child.margin[2]);
                     th += ch + child.margin[1] + child.margin[3];
                 }
@@ -4158,11 +4307,11 @@ pub(crate) fn measure(node: &ViewNode, avail_w: i32, avail_h: i32) -> (i32, i32)
             _ => (pad_w, pad_h),
         },
     };
-    if node.layout_width >= 0 {
-        w = node.layout_width;
+    if layout_width >= 0 {
+        w = layout_width;
     }
-    if node.layout_height >= 0 {
-        h = node.layout_height;
+    if layout_height >= 0 {
+        h = layout_height;
     }
     w = w.max(node.min_width);
     h = h.max(node.min_height);
@@ -4327,10 +4476,16 @@ fn shift_subtree(node: &mut ViewNode, dx: i32, dy: i32) {
 
 /// Lay out `node` into rect (x, y, w, h), recursing into children.
 pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
+    // Android 17: un contenedor colocado con View.layout() reparte su sitio
+    // entre los hijos como cualquier otro (peso, gravedad, reglas), salvo
+    // que también los haya colocado a mano.
+    let own_layout = modern() && node.manual_bounds && !node.children.is_empty()
+        && node.children.iter().all(|c| !c.manual_bounds);
+    let (x, y, w, h) = if own_layout { node.bounds } else { (x, y, w, h) };
     // Workspace/CellLayout have real grid/pager layout below;
     // their onLayout manual bounds ignore scroll offset and
     // measured cell size in this port, so don't honour them.
-    if node.manual_bounds && !matches!(node.simple_name(), "Workspace" | "CellLayout" | "TabHost" | "TabWidget") {
+    if node.manual_bounds && !own_layout && !matches!(node.simple_name(), "Workspace" | "CellLayout" | "TabHost" | "TabWidget") {
         // Placed by a custom parent's onLayout via View.layout();
         // keep those bounds and lay out only non-manual children
         // inside their own bounds.
@@ -5247,57 +5402,6 @@ pub fn draw_subtree(fb: &mut Framebuffer, node: &ViewNode) {
     draw_node(fb, node, clip);
 }
 
-/// Redraw the node at `path` (child indices from root) with the
-/// clip and scroll offset its ancestors impose. The plain
-/// draw_subtree used full-screen clip and zero offset, so after a
-/// custom onDraw, following siblings repainted over the status/
-/// title bars and at unscrolled positions (Market 2 catalogue
-/// rows over the bar when scrolled on the M11).
-pub fn draw_subtree_at_path(fb: &mut Framebuffer, root: &ViewNode, path: &[usize]) {
-    redraw_subtree(fb, root, path, (0, 0, fb.width as i32, fb.height as i32));
-}
-
-// A custom view cannot overwrite a sibling outside its own canvas.
-// Use the damage rectangle when restoring the original Z order.
-pub(crate) fn redraw_subtree(fb: &mut Framebuffer, root: &ViewNode, path: &[usize], damage: (i32,i32,i32,i32)) {
-    fn walk(
-        fb: &mut Framebuffer,
-        node: &ViewNode,
-        path: &[usize],
-        clip: (i32, i32, i32, i32),
-        off: (i32, i32),
-    ) {
-        if path.is_empty() {
-            draw_node_off(fb, node, clip, off);
-            return;
-        }
-        let (x, y, w, h) = (node.bounds.0 + off.0, node.bounds.1 + off.1, node.bounds.2, node.bounds.3);
-        let inner = if w > 0 && h > 0 {
-            (
-                clip.0.max(x),
-                clip.1.max(y),
-                (clip.0 + clip.2).min(x + w) - clip.0.max(x),
-                (clip.1 + clip.3).min(y + h) - clip.1.max(y),
-            )
-        } else {
-            clip
-        };
-        if let Some(child) = node.children.get(path[0]) {
-            walk(
-                fb,
-                child,
-                &path[1..],
-                inner,
-                (off.0 - node.scroll_x, off.1 - node.scroll_y),
-            );
-        }
-    }
-    // App content starts below status+title bars; root bounds
-    // already carry that top inset, and ancestor clipping above
-    // keeps redraws inside it.
-    walk(fb, root, path, damage, (0, 0));
-}
-
 fn draw_node_off(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i32), off: (i32, i32)) {
     let animated = node.anim_alpha < 0.999
         || node.anim_dx.abs() > 0.01 || node.anim_dy.abs() > 0.01
@@ -5697,6 +5801,14 @@ fn draw_node_body(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i
             }
         }
         _ => {}
+    }
+    // Lo que la vista pinta en su onDraw va entre su contenido y sus hijos.
+    if node.handle != 0 {
+        OWN_CANVAS.with(|c| {
+            if let Some(img) = c.borrow().get(&node.handle) {
+                img.blit(fb, inner_clip, x, y, img.width as i32, img.height as i32);
+            }
+        });
     }
     let animator_restricts = node.view_animator
         && !node.children.iter().any(|c| c.manual_bounds && c.visibility == 0);
@@ -6289,7 +6401,8 @@ fn draw_shade_android2(fb: &mut Framebuffer, width: i32, height: i32, notificati
 /// Default Froyo wallpaper cover-cropped to exactly (width,
 /// height), cached per size per thread. None if the bundled PNG
 /// fails to decode (then the window background shows, as before).
-fn wallpaper_frame(width: usize, height: usize) -> Option<GuiImage> {
+/// Añade el fondo de pantalla a `out`; false si no se puede leer.
+fn wallpaper_frame(width: usize, height: usize, out: &mut Vec<u32>) -> bool {
     thread_local! {
         static WALLPAPER: std::cell::RefCell<Option<(usize, usize, GuiImage)>> =
             const { std::cell::RefCell::new(None) };
@@ -6297,10 +6410,11 @@ fn wallpaper_frame(width: usize, height: usize) -> Option<GuiImage> {
     WALLPAPER.with(|cache| {
         if let Some((w, h, img)) = &*cache.borrow() {
             if *w == width && *h == height {
-                return Some(img.clone());
+                out.extend_from_slice(&img.pixels);
+                return true;
             }
         }
-        let img = crate::png::decode_png(include_bytes!("../assets/wallpaper/default_wallpaper.png")).ok()?;
+        let Ok(img) = crate::png::decode_png(include_bytes!("../assets/wallpaper/default_wallpaper.png")) else { return false };
         let wp = GuiImage { width: img.width, height: img.height, pixels: img.pixels, nine_patch: false, shape: None };
         let scale = (width as f32 / wp.width as f32).max(height as f32 / wp.height as f32);
         let dw = ((wp.width as f32 * scale).ceil() as usize).max(width);
@@ -6314,8 +6428,9 @@ fn wallpaper_frame(width: usize, height: usize) -> Option<GuiImage> {
             pixels[y * width..(y + 1) * width].copy_from_slice(&scaled.pixels[src..src + width]);
         }
         let frame = GuiImage { width, height, pixels, nine_patch: false, shape: None };
-        *cache.borrow_mut() = Some((width, height, frame.clone()));
-        Some(frame)
+        out.extend_from_slice(&frame.pixels);
+        *cache.borrow_mut() = Some((width, height, frame));
+        true
     })
 }
 
@@ -6370,22 +6485,62 @@ pub fn render_system_full(
     nav_bar: bool,
     recents: Option<&[RecentItem]>,
 ) -> Framebuffer {
+    layout_system(root, width, height, title, status_bar, nav_bar);
+    let mut canvases = std::collections::HashMap::new();
+    draw_system(
+        root, width, height, title, toast, status_bar, notifications,
+        shade_open, state, nav_bar, recents, &mut canvases, Vec::new(),
+    )
+}
+
+thread_local! {
+    /// onDraw de cada vista propia durante `draw_system`.
+    static OWN_CANVAS: std::cell::RefCell<std::collections::HashMap<u32, GuiImage>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Alto de las barras superiores y de la de navegación.
+fn system_insets(title: &str, status_bar: bool, nav_bar: bool) -> (i32, i32, i32) {
+    let status_h = if status_bar { status_bar_h() } else { 0 };
+    let title_h = if title.is_empty() || title == "\u{0}" { 0 } else { dp(25.0) };
+    (status_h, title_h, if nav_bar { nav_bar_h() } else { 0 })
+}
+
+/// Coloca el árbol en la zona que dejan las barras, sin dibujar.
+pub(crate) fn layout_system(root: &mut ViewNode, width: usize, height: usize, title: &str, status_bar: bool, nav_bar: bool) {
+    let (status_h, title_h, nav_h) = system_insets(title, status_bar, nav_bar);
+    let top = status_h + title_h;
+    layout(root, 0, top, width as i32, height as i32 - top - nav_h);
+}
+
+/// Dibuja un árbol ya colocado. `canvases` lleva lo que pintó cada vista
+/// propia; `pixels` es un búfer que se reaprovecha.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_system(
+    root: &ViewNode,
+    width: usize,
+    height: usize,
+    title: &str,
+    toast: Option<&str>,
+    status_bar: bool,
+    notifications: &[NotificationItem],
+    shade_open: bool,
+    state: &StatusBarState,
+    nav_bar: bool,
+    recents: Option<&[RecentItem]>,
+    canvases: &mut std::collections::HashMap<u32, GuiImage>,
+    mut pixels: Vec<u32>,
+) -> Framebuffer {
     // HOME starts from the owned copy of the cached Froyo wallpaper
     // (framework-res Android 2.2, see assets/wallpaper/NOTICE).
     // Filling another framebuffer and copying the pixels again would
     // touch the entire screen twice before drawing the first view.
-    let wallpaper = if title.is_empty() && status_bar {
-        wallpaper_frame(width, height)
-    } else {
-        None
-    };
-    let mut fb = match wallpaper {
-        Some(wp) => Framebuffer { width, height, pixels: wp.pixels },
-        None => Framebuffer::new(width, height, COLOR_WINDOW_BG),
-    };
-    let status_h = if status_bar { status_bar_h() } else { 0 };
-    let nav_h = if nav_bar { nav_bar_h() } else { 0 };
-    let title_h = if title.is_empty() || title == "\u{0}" { 0 } else { dp(25.0) };
+    pixels.clear();
+    if !(title.is_empty() && status_bar && wallpaper_frame(width, height, &mut pixels)) {
+        pixels.resize(width * height, COLOR_WINDOW_BG);
+    }
+    let mut fb = Framebuffer { width, height, pixels };
+    let (status_h, title_h, nav_h) = system_insets(title, status_bar, nav_bar);
     let top = status_h + title_h;
     if title_h > 0 {
         fb.fill_rect(0, status_h, width as i32, title_h, 0xff2a_2a2a);
@@ -6401,8 +6556,9 @@ pub fn render_system_full(
             COLOR_TEXT,
         );
     }
-    layout(root, 0, top, width as i32, height as i32 - top - nav_h);
+    OWN_CANVAS.with(|c| std::mem::swap(&mut *c.borrow_mut(), canvases));
     draw_node(&mut fb, root, (0, top, width as i32, height as i32 - top - nav_h));
+    OWN_CANVAS.with(|c| std::mem::swap(&mut *c.borrow_mut(), canvases));
     if let Some(text) = toast {
         let bw = (width as i32 - dp(32.0)).min(measure_text(text, sp(14.0), false) + dp(32.0));
         let lines = wrap_text(text, bw - dp(24.0), sp(14.0), false);
@@ -6441,49 +6597,6 @@ pub fn render_system_full(
     }
     apply_brightness(&mut fb);
     fb
-}
-
-/// System layers that sit above the app (shade, recents, navigation
-/// bar), drawn again after the app's own Canvas views were composited:
-/// custom onDraw output (Launcher cells, widgets) otherwise covered the
-/// open shade. Brightness was already applied to the frame; the
-/// redrawn layers get it too.
-pub fn redraw_system_layers(
-    fb: &mut Framebuffer,
-    width: usize,
-    height: usize,
-    status_bar: bool,
-    notifications: &[NotificationItem],
-    shade_open: bool,
-    state: &StatusBarState,
-    nav_bar: bool,
-    recents: Option<&[RecentItem]>,
-) {
-    let covered = (status_bar && shade_open) || recents.is_some();
-    if !covered {
-        return;
-    }
-    let nav_h = if nav_bar { nav_bar_h() } else { 0 };
-    let mut layer = Framebuffer { width: fb.width, height: fb.height, pixels: fb.pixels.clone() };
-    if status_bar && shade_open {
-        draw_shade_17(&mut layer, width as i32, height as i32 - nav_h, notifications, state);
-    }
-    if let Some(items) = recents {
-        draw_recents(&mut layer, items);
-    }
-    if nav_bar {
-        draw_nav_bar(&mut layer, None);
-    }
-    // The copy started from the already dimmed frame: dim only the
-    // pixels the layers changed, so the rest is not darkened twice.
-    let before = std::mem::take(&mut fb.pixels);
-    let mut dimmed = Framebuffer { width: layer.width, height: layer.height, pixels: layer.pixels.clone() };
-    apply_brightness(&mut dimmed);
-    fb.pixels = before
-        .iter()
-        .zip(layer.pixels.iter().zip(dimmed.pixels.iter()))
-        .map(|(old, (new, dim))| if old == new { *old } else { *dim })
-        .collect();
 }
 
 pub fn render_ex(
@@ -6888,5 +7001,68 @@ impl PathData {
             }
         }
         0.0
+    }
+}
+
+#[cfg(test)]
+mod blend_tests {
+    use super::*;
+
+    /// La fórmula original, píxel a píxel.
+    fn reference(src: u32, dst: u32) -> u32 {
+        let (a, dst_a) = (src >> 24, dst >> 24);
+        if a == 0 { return dst; }
+        if a == 0xff { return src; }
+        let out_a = a + dst_a * (255 - a) / 255;
+        let mix = |s: u32, d: u32| (s * a * 255 + d * dst_a * (255 - a)) / (out_a * 255);
+        (out_a << 24) | (mix(src >> 16 & 0xff, dst >> 16 & 0xff) << 16)
+            | (mix(src >> 8 & 0xff, dst >> 8 & 0xff) << 8) | mix(src & 0xff, dst & 0xff)
+    }
+
+    #[test]
+    fn opaque_blend_is_exact_for_every_value() {
+        for a in 0..256u32 {
+            for s in 0..256u32 {
+                for d in 0..256u32 {
+                    let (src, dst) = (a << 24 | s << 16 | (255 - s) << 8 | s, 0xff00_0000 | d << 16 | d << 8 | (255 - d));
+                    assert_eq!(blend_on_opaque(src, dst), reference(src, dst), "{src:08x} {dst:08x}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn slide_shows_both_frames() {
+        let prev = Framebuffer::new(4, 2, 0xff64_6464);
+        let new = || Framebuffer { width: 4, height: 2, pixels: (1..=8).map(|v| 0xff00_0000 | v).collect() };
+        let mut fb = new();
+        slide_over(&mut fb, &prev, 1, 0.0);
+        assert_eq!(fb.pixels[..4], [0xff64_6464, 0xff00_0001, 0xff00_0002, 0xff00_0003]);
+        let mut fb = new();
+        slide_over(&mut fb, &prev, -3, 1.0);
+        assert_eq!(fb.pixels[0], 0xff00_0004);
+        assert!(fb.pixels[1] < 0xff64_6464 && fb.pixels[1] > 0xff30_3030);
+        let mut fb = new();
+        fade_from(&mut fb, &prev.pixels, 0.0);
+        assert_eq!(fb.pixels, prev.pixels);
+        let mut fb = new();
+        fade_from(&mut fb, &prev.pixels, 1.0);
+        assert_eq!(fb.pixels, new().pixels);
+    }
+
+    #[test]
+    fn rows_match_single_pixels() {
+        let mut seed = 7u32;
+        let mut next = || { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; seed };
+        for kind in 0..6u32 {
+            let src: Vec<u32> = (0..101).map(|_| match kind { 0 => next() | 0xff00_0000, 1 => next() & 0xff_ffff, _ => next() }).collect();
+            let dst: Vec<u32> = (0..101).map(|_| if kind % 2 == 0 { next() | 0xff00_0000 } else { next() }).collect();
+            let mut row = dst.clone();
+            blend_row(&mut row, &src);
+            assert_eq!(row, src.iter().zip(&dst).map(|(&s, &d)| reference(s, d)).collect::<Vec<_>>());
+            let mut row = dst.clone();
+            blend_row_color(&mut row, src[0]);
+            assert_eq!(row, dst.iter().map(|&d| reference(src[0], d)).collect::<Vec<_>>());
+        }
     }
 }

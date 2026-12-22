@@ -3,6 +3,7 @@
 //! clase se decodifica la primera vez que se usa.
 
 use super::*;
+use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 /// Bytes del DEX: en memoria o un fichero mapeado.
@@ -12,10 +13,12 @@ pub type DexBytes = Arc<dyn AsRef<[u8]> + Send + Sync>;
 pub struct RawDex {
     pub header: Header,
     bytes: DexBytes,
+    /// Tipos que aquí se llaman de otra forma (aislamiento entre apps).
+    renames: OnceLock<HashMap<String, String>>,
 }
 
 impl RawDex {
-    pub(crate) fn new(header: Header, bytes: DexBytes) -> Arc<RawDex> { Arc::new(RawDex { header, bytes }) }
+    pub(crate) fn new(header: Header, bytes: DexBytes) -> Arc<RawDex> { Arc::new(RawDex { header, bytes, renames: OnceLock::new() }) }
     fn data(&self) -> &[u8] { (*self.bytes).as_ref() }
 
     pub fn string(&self, n: usize) -> Result<String, DexError> {
@@ -32,7 +35,13 @@ impl RawDex {
     pub fn ty(&self, n: usize) -> Result<String, DexError> {
         let h = &self.header;
         if n >= h.type_ids_size as usize { return Err(DexError::IndexOutOfBounds { what: "type", index: n as u32 }); }
-        self.string(u32le(self.data(), h.type_ids_off as usize + n * 4, "type_ids")? as usize)
+        let name = self.string(u32le(self.data(), h.type_ids_off as usize + n * 4, "type_ids")? as usize)?;
+        let Some(map) = self.renames.get() else { return Ok(name) };
+        let core = name.trim_start_matches('[');
+        Ok(match map.get(core) {
+            Some(new) => format!("{}{new}", &name[..name.len() - core.len()]),
+            None => name,
+        })
     }
 
     fn type_list(&self, off: usize) -> Result<Vec<String>, DexError> {
@@ -115,6 +124,11 @@ impl RawDex {
 
 /// Lecturas sueltas: no dejan nada guardado en las tablas.
 impl DexFile {
+    /// Da otro nombre a los tipos de `map` en todo este DEX. Solo antes de
+    /// decodificar nada: después devuelve `false` y no cambia nada.
+    pub fn rename_types(&self, map: HashMap<String, String>) -> bool {
+        self.raw.as_ref().is_some_and(|r| r.renames.set(map).is_ok())
+    }
     pub fn peek_type(&self, n: usize) -> Option<String> {
         match &self.raw { Some(r) => r.ty(n).ok(), None => self.types.get(n).cloned() }
     }

@@ -666,8 +666,8 @@ unsafe extern "C" fn j_DefineClass(_env: *mut JniEnv, name: *const c_char, _load
 unsafe extern "C" fn j_FindClass(_env: *mut JniEnv, name: *const c_char) -> usize {
     let _gil = crate::native::gil::Guard::enter();
     let n = cstr(name).replace('.', "/");
-    let desc = if n.starts_with('[') { n.clone() } else { format!("L{n};") };
     let vm = vm();
+    let desc = vm.class_here(&if n.starts_with('[') { n.clone() } else { format!("L{n};") });
     if !n.starts_with('[') && !vm.classes.contains_key(&desc) {
         // Core library types the port has no model for (interfaces
         // like java.util.concurrent.ScheduledFuture): native code only
@@ -869,8 +869,8 @@ fn method_id(clazz: usize, name: *const c_char, sig: *const c_char, is_static: b
         throw_class("Ljava/lang/NullPointerException;", "jclass null");
         return 0;
     };
-    let (n, s) = (cstr(name), cstr(sig));
     let vm = vm();
+    let (n, s) = (cstr(name), vm.signature_here(&cstr(sig)));
     if is_static {
         if let Err(e) = vm.ensure_initialized(&desc) {
             throw(e);
@@ -912,7 +912,7 @@ fn field_id(clazz: usize, name: *const c_char, sig: *const c_char, is_static: bo
             return 0;
         }
     }
-    intern_field(&desc, &cstr(name), &cstr(sig))
+    intern_field(&desc, &cstr(name), &vm().signature_here(&cstr(sig)))
 }
 
 unsafe extern "C" fn j_GetFieldID(_env: *mut JniEnv, clazz: usize, name: *const c_char, sig: *const c_char) -> usize {

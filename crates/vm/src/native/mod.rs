@@ -173,6 +173,7 @@ pub fn mangle(s: &str) -> String {
 
 /// Symbol names a native method may be exported under.
 pub fn jni_symbols(class: &str, name: &str, sig: &str) -> [String; 2] {
+    let class = crate::spaces::plain_class(class);
     let cls = class.trim_start_matches('L').trim_end_matches(';');
     let short = format!("Java_{}_{}", mangle(cls), mangle(name));
     let params = sig.trim_start_matches('(').split(')').next().unwrap_or("");
@@ -393,6 +394,7 @@ impl Vm {
     pub(crate) fn native_properties(&self) {
         *bionic::PATHS.lock().unwrap_or_else(|e| e.into_inner()) = Some(bionic::PathMap {
             data: self.data_root(),
+            app_data: self.app_data_root(),
             storage: self.storage_root(),
             apks: self.package_apks.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
         });

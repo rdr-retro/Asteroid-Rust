@@ -1065,7 +1065,7 @@ fn discover_storage() -> Option<String> {
         flush_early_log();
         marker("sd-montada");
     }
-    // v50: el sistema completo vive en el almacenamiento interno
+    // v51: el sistema completo vive en el almacenamiento interno
     // (/data/android2rust, fuera de las carpetas que Android cifra).
     // Solo vale si el instalador lo dejó marcado como completo; si no
     // se puede leer, arranca el rescate de cache.
@@ -1475,6 +1475,118 @@ impl Framebuffer {
     }
 }
 
+/// Lleva los fotogramas al panel en su propio hilo: copiar y esperar al
+/// panel no frena a la interfaz, que ya puede preparar el siguiente.
+struct Presenter {
+    width: usize,
+    height: usize,
+    shared: std::sync::Arc<(std::sync::Mutex<PresentState>, std::sync::Condvar)>,
+}
+
+type Frame = std::sync::Arc<asteroid_vm::gui::Framebuffer>;
+
+#[derive(Default)]
+struct PresentState {
+    next: Option<Frame>,
+    /// Último fotograma entregado.
+    last: Option<Frame>,
+    /// Hay una copia o un envío al panel en curso.
+    busy: bool,
+    stats: PresentStats,
+}
+
+#[derive(Default, Clone, Copy)]
+struct PresentStats {
+    frames: u64,
+    identical: u64,
+    blit_ms: f64,
+    commit_ms: f64,
+}
+
+impl Presenter {
+    /// `out` recibe cada fotograma con la zona que cambia y devuelve lo que
+    /// tardaron la copia y el envío.
+    fn start(
+        width: usize,
+        height: usize,
+        mut out: impl FnMut(&[u32], (usize, usize, usize, usize)) -> (f64, f64) + Send + 'static,
+    ) -> Presenter {
+        let shared = std::sync::Arc::new((std::sync::Mutex::new(PresentState::default()), std::sync::Condvar::new()));
+        let state = shared.clone();
+        std::thread::Builder::new()
+            .name("pantalla".into())
+            .spawn(move || {
+                let mut shown: Option<Frame> = None;
+                let mut guard = state.0.lock().unwrap();
+                loop {
+                    let Some(frame) = guard.next.take() else {
+                        guard = state.1.wait(guard).unwrap();
+                        continue;
+                    };
+                    guard.busy = true;
+                    drop(guard);
+                    state.1.notify_all();
+                    let rect = match &shown {
+                        Some(old) => dirty_rect(&old.pixels, &frame.pixels, width, height),
+                        None => Some((0, 0, width, height)),
+                    };
+                    let done = rect.map(|rect| out(&frame.pixels, rect));
+                    shown = Some(frame);
+                    guard = state.0.lock().unwrap();
+                    guard.busy = false;
+                    match done {
+                        Some((blit, commit)) => {
+                            guard.stats.frames += 1;
+                            guard.stats.blit_ms += blit;
+                            guard.stats.commit_ms += commit;
+                        }
+                        None => guard.stats.identical += 1,
+                    }
+                    state.1.notify_all();
+                }
+            })
+            .expect("hilo de pantalla");
+        Presenter { width, height, shared }
+    }
+
+    /// Encola un fotograma. Espera si aún hay otro sin recoger, para no
+    /// dibujar más deprisa de lo que admite el panel.
+    fn show(&self, frame: Frame) {
+        let mut guard = self.shared.0.lock().unwrap();
+        if guard.next.is_some() {
+            drop(guard);
+            asteroid_vm::unlocked(|| {
+                let guard = self.shared.0.lock().unwrap();
+                drop(self.shared.1.wait_while(guard, |s| s.next.is_some()).unwrap());
+            });
+            guard = self.shared.0.lock().unwrap();
+        }
+        guard.last = Some(frame.clone());
+        guard.next = Some(frame);
+        self.shared.1.notify_all();
+    }
+
+    /// Encola y espera a que esté en el panel.
+    fn show_now(&self, pixels: Vec<u32>) {
+        self.show(std::sync::Arc::new(asteroid_vm::gui::Framebuffer { width: self.width, height: self.height, pixels }));
+        self.flush();
+    }
+
+    fn flush(&self) {
+        let guard = self.shared.0.lock().unwrap();
+        drop(self.shared.1.wait_while(guard, |s| s.next.is_some() || s.busy).unwrap());
+    }
+
+    /// Lo último que se mandó a la pantalla.
+    fn last(&self) -> Option<Frame> {
+        self.shared.0.lock().unwrap().last.clone()
+    }
+
+    fn take_stats(&self) -> PresentStats {
+        std::mem::take(&mut self.shared.0.lock().unwrap().stats)
+    }
+}
+
 /// Dirty-rect entre dos frames nativos (w x h); None si idénticos.
 /// Comparación por filas (memcmp) y solo escanea píxeles en las
 /// filas que difieren.
@@ -1874,8 +1986,8 @@ fn install_metadata(vm: &mut Vm, apk: &Apk) {
         })
         .unwrap_or_else(|| apk.manifest.package.clone());
     vm.install_package_with_display_icon(InstalledPackage {
-        package: apk.manifest.package.clone(),
-        label,
+        package: apk.manifest.id().to_string(),
+        label: label + asteroid_vm::spaces::label_mark(apk.manifest.id()),
         icon: apk.icon_image_for_density(vm.density()),
         launcher_activity: apk
             .manifest
@@ -1898,16 +2010,17 @@ fn install_metadata(vm: &mut Vm, apk: &Apk) {
     // Launcher.onCreate hace cast a LauncherApplication y muere
     // con ClassCastException (visto en el M11 con v10).
 fn register_runtime(vm: &mut Vm, apk: &Apk, path: &Path) {
+    asteroid_apk::install::register_label(vm, &apk.manifest);
     let m = &apk.manifest;
     // La app lee sus propios archivos y librerías nativas de su APK.
-    vm.set_package_apk(&m.package, path.to_path_buf());
+    vm.set_package_apk(m.id(), path.to_path_buf());
     let mut meta: Vec<(String, String, asteroid_vm::MetaValue)> =
         m.application_meta.iter().map(|(n, v)| (String::new(), n.clone(), v.clone())).collect();
     for c in m.activities.iter().chain(&m.services).chain(&m.receivers) {
         let q = m.qualified(c);
         meta.extend(c.meta_values.iter().map(|(n, v)| (q.clone(), n.clone(), v.clone())));
     }
-    vm.set_component_meta(&m.package, meta);
+    vm.set_component_meta(m.id(), meta);
     asteroid_apk::install::register_runtime(vm, apk);
 }
 
@@ -2029,10 +2142,11 @@ fn boot(
             {
                 match Apk::open_metadata_path(&path)
                 {
-                    Ok(other) => {
+                    Ok(mut other) => {
+                        asteroid_apk::install::enter_space(&vm, &mut other, &path);
                         log(&format!(
                             "metadatos instalados: {} ({})",
-                            other.manifest.package,
+                            other.manifest.id(),
                             path.file_name().unwrap().to_string_lossy()
                         ));
                         install_metadata(&mut vm, &other);
@@ -2075,10 +2189,11 @@ fn boot(
                 }
                 match Apk::open_metadata_path(&path)
                 {
-                    Ok(other) => {
+                    Ok(mut other) => {
+                        asteroid_apk::install::enter_space(&vm, &mut other, &path);
                         log(&format!(
                             "metadatos extra instalados: {} ({name} en {extra_dir})",
-                            other.manifest.package
+                            other.manifest.id()
                         ));
                         install_metadata(&mut vm, &other);
                         seen.push(name);
@@ -2096,8 +2211,9 @@ fn boot(
     let installer = asteroid_apk::install::HostPackageInstaller::new(PathBuf::from(DATA_DIR).join("app"));
     for path in installer.installed_apks() {
         match Apk::open_metadata_path(&path) {
-            Ok(other) => {
-                log(&format!("app del usuario: {} ({})", other.manifest.package, path.display()));
+            Ok(mut other) => {
+                asteroid_apk::install::enter_space(&vm, &mut other, &path);
+                log(&format!("app del usuario: {} ({})", other.manifest.id(), path.display()));
                 install_metadata(&mut vm, &other);
                 pending_paths.push(path);
             }
@@ -2338,7 +2454,7 @@ fn saved_time_zone(data: &[u8]) -> Option<String> {
 }
 
 fn run() {
-    log("asteroid-rust init v50 para Galaxy M11 SM-M115F (PID 1 vivo, sistema completo en /data, rescate en cache)");
+    log("asteroid-rust init v51 para Galaxy M11 SM-M115F (PID 1 vivo, sistema completo en /data, rescate en cache)");
     basic_mounts();
     start_firmware_helper();
     refresh_mount_cache();
@@ -2388,7 +2504,7 @@ fn run() {
         found_root.as_deref().unwrap_or("?")
     ));
     marker("03-sistema-encontrado");
-    run_launcher(&mut fb);
+    run_launcher(fb);
 }
 
 /// Bootanimation de Raúl (v23, sustituye a la Froyo de v18):
@@ -2595,7 +2711,7 @@ fn bridge_local(request: &asteroid_bridge::Request) -> Option<asteroid_bridge::R
 }
 
 /// Pantalla de aviso mientras se apaga/reinicia.
-fn power_message(fb: &mut Framebuffer, text: &str) {
+fn power_message(fb: &Presenter, text: &str) {
     use ab_glyph::{Font, FontArc, PxScale, ScaleFont};
     let (width, height) = (fb.width, fb.height);
     let mut px = vec![0xff00_0000u32; width * height];
@@ -2621,7 +2737,7 @@ fn power_message(fb: &mut Framebuffer, text: &str) {
             cx += advance;
         }
     }
-    fb.blit(&px);
+    fb.show_now(px);
 }
 
 /// Log del init + del framework para `asteroid-ctl log/errors`.
@@ -2709,7 +2825,7 @@ fn recover_anr(vm: &mut Vm) -> bool {
     true
 }
 
-fn run_launcher(fb: &mut Framebuffer) {
+fn run_launcher(mut fb: Framebuffer) {
     let boot_instant = std::time::Instant::now();
     let heartbeat = supervise(open_watchdog());
     marker("04-cargando-launcher");
@@ -2756,6 +2872,13 @@ fn run_launcher(fb: &mut Framebuffer) {
         camera_hal::start();
     });
     marker("06-launcher-arrancado");
+    // Desde aquí la pantalla es del hilo que presenta.
+    unsafe impl Send for Framebuffer {}
+    let fb = {
+        let (width, height) = (fb.width, fb.height);
+        let mut panel = fb;
+        Presenter::start(width, height, move |pixels, rect| panel.blit_rect(pixels, rect))
+    };
     let mut pending_registered = 0usize;
     // Estado del dedo principal.
     let mut press: Option<(f32, f32)> = None; // origen
@@ -2773,14 +2896,10 @@ fn run_launcher(fb: &mut Framebuffer) {
     let mut fling_px_frame: f32 = 0.0;
     let mut frames: u64 = 0;
     let mut diag_shown = false;
-    let mut prev_pixels: Vec<u32> = Vec::new();
     let mut stat_start = std::time::Instant::now();
-    let mut stat_frames: u64 = 0;
+    let mut stat_drawn: u64 = 0;
     let mut stat_idle: u64 = 0;
-    let mut stat_identical: u64 = 0;
     let mut stat_render_ms: f64 = 0.0;
-    let mut stat_blit_ms: f64 = 0.0;
-    let mut stat_commit_ms: f64 = 0.0;
     let mut stat_touches: u64 = 0;
     let mut idle_streak: u64 = 0;
     // Botón power (v21): encendido -> apagado -> bloqueo ->
@@ -2812,7 +2931,7 @@ fn run_launcher(fb: &mut Framebuffer) {
     let mut last_pass = std::time::Instant::now();
     let mut power_down_at: Option<std::time::Instant> = None;
     log(&format!(
-        "loop v50: Ajustes y WhatsApp 2.27.1.71 instalados, bootanimation Wake up,  codigo nativo real (enlazador ELF/bionic/JNI, WhatsApp onCreate en host), SystemUI 17, perfil moderno, renombre Asteroid + mountsuper bajo demanda, iconos a densidad nativa, Navegador y Cámara de Android 4.0 (AOSP), pantalla de bloqueo real de Android 2.2 (pestañas), multitarea al cambiar de app, hilos Java reales (AsyncTask fuera de la interfaz), firmware al instante (táctil sin esperar 60 s), dmesg/cat por USB, menú de apagado (power mantenido, recovery), ANR en 8 s en vez de reinicio, red: fallo inmediato sin conexión y DNS con plazo, muestreo de cuelgues por USB, puente USB ASTEROID (asteroid-ctl), botón menú clásico, recientes con inicio mantenido, recursos gráficos vectoriales/nine-patch, arranque interactivo, runtimes en fondo, presupuesto por frame, arrastre tirador cajón, bootanimation fondo negro, estabilidad (sin precarga, multitarea acotada), render nativo {}x{} densidad {}, poll táctil sin sleep fijo, scroll con inercia, barra navegación blanca, batería real",
+        "loop v51: Ajustes y WhatsApp 2.27.1.71 instalados, bootanimation Wake up,  codigo nativo real (enlazador ELF/bionic/JNI, WhatsApp onCreate en host), SystemUI 17, perfil moderno, renombre Asteroid + mountsuper bajo demanda, iconos a densidad nativa, Navegador y Cámara de Android 4.0 (AOSP), pantalla de bloqueo real de Android 2.2 (pestañas), multitarea al cambiar de app, hilos Java reales (AsyncTask fuera de la interfaz), firmware al instante (táctil sin esperar 60 s), dmesg/cat por USB, menú de apagado (power mantenido, recovery), ANR en 8 s en vez de reinicio, red: fallo inmediato sin conexión y DNS con plazo, muestreo de cuelgues por USB, puente USB ASTEROID (asteroid-ctl), botón menú clásico, recientes con inicio mantenido, recursos gráficos vectoriales/nine-patch, arranque interactivo, runtimes en fondo, presupuesto por frame, arrastre tirador cajón, bootanimation fondo negro, estabilidad (sin precarga, multitarea acotada), render nativo {}x{} densidad {}, poll táctil sin sleep fijo, scroll con inercia, barra navegación blanca, batería real",
         fb.width,
         fb.height,
         density_for_width(fb.width)
@@ -2895,11 +3014,10 @@ fn run_launcher(fb: &mut Framebuffer) {
                 let ms = Duration::from_millis;
                 match inc.request.clone() {
                     Request::Screenshot => {
-                        let px = if prev_pixels.len() == fb.width * fb.height {
-                            prev_pixels.clone()
-                        } else {
-                            vec![0xff00_0000u32; fb.width * fb.height]
-                        };
+                        let px = fb.last().map_or_else(
+                            || vec![0xff00_0000u32; fb.width * fb.height],
+                            |f| f.pixels.clone(),
+                        );
                         inc.reply(Response::png(fb.width, fb.height, px));
                     }
                     Request::Tap(x, y) => {
@@ -3066,9 +3184,7 @@ fn run_launcher(fb: &mut Framebuffer) {
                     fling_px_frame = 0.0;
                     match screen {
                         Screen::On | Screen::Locked => {
-                            let black = vec![0xff00_0000u32; fb.width * fb.height];
-                            fb.blit(&black);
-                            prev_pixels = black;
+                            fb.show_now(vec![0xff00_0000u32; fb.width * fb.height]);
                             sleep_display();
                             screen = Screen::Off;
                             log("power: pantalla bloqueada y apagada");
@@ -3079,10 +3195,7 @@ fn run_launcher(fb: &mut Framebuffer) {
                             // (v38): la dibuja la VM, con pestañas.
                             vm.lock_screen();
                             if let Some(frame) = vm.render_gui(fb.width, fb.height) {
-                                fb.blit(&frame.pixels);
-                                prev_pixels = frame.pixels;
-                            } else {
-                                prev_pixels = Vec::new();
+                                fb.show_now(frame.pixels);
                             }
                             screen = Screen::Locked;
                             log("power: pantalla de bloqueo de Android 2.2");
@@ -3115,7 +3228,6 @@ fn run_launcher(fb: &mut Framebuffer) {
                         if !vm.is_locked() {
                             screen = Screen::On;
                             press = None;
-                            prev_pixels = Vec::new();
                         }
                     }
                     continue;
@@ -3288,7 +3400,7 @@ fn run_launcher(fb: &mut Framebuffer) {
                 asteroid_vm::gui::PowerAction::Reboot => ("normal", "Reiniciando..."),
                 asteroid_vm::gui::PowerAction::Recovery => ("recovery", "Reiniciando en modo recovery..."),
             };
-            power_message(fb, text);
+            power_message(&fb, text);
             system_reboot(mode);
         }
         // Inicio mantenido: recientes sin esperar a soltar.
@@ -3328,7 +3440,6 @@ fn run_launcher(fb: &mut Framebuffer) {
             Err(_) => {
                 log_sync("PANIC en render: recuperando al Launcher");
                 let _ = vm.press_home();
-                prev_pixels = Vec::new();
                 asteroid_vm::FrameState::NoContent
             }
         };
@@ -3340,21 +3451,10 @@ fn run_launcher(fb: &mut Framebuffer) {
                 diag_shown = false;
                 idle_streak = 0;
                 stat_render_ms += render_ms;
-                match dirty_rect(&prev_pixels, &frame.pixels, fb.width, fb.height) {
-                    None => {
-                        stat_identical += 1;
-                        prev_pixels = frame.pixels;
-                    }
-                    Some(rect) => {
-                        let (blit_ms, commit_ms) = fb.blit_rect(&frame.pixels, rect);
-                        stat_blit_ms += blit_ms;
-                        stat_commit_ms += commit_ms;
-                        prev_pixels = frame.pixels;
-                        frames += 1;
-                        stat_frames += 1;
-                        presented = true;
-                    }
-                }
+                stat_drawn += 1;
+                fb.show(frame);
+                frames += 1;
+                presented = true;
                 if frames == 1 {
                     marker("07-primer-frame-launcher");
                     log("primer frame del Launcher presentado (escritorio directo, sin colores)");
@@ -3370,33 +3470,28 @@ fn run_launcher(fb: &mut Framebuffer) {
                     diag_shown = true;
                     log_sync("render sin content view: pintando error una vez");
                     let px = error_framebuffer(
-                        "Launcher arrancó pero no hay content view (setContentView no llegó). Log en cache/android2rust/init.log",
+                        "Launcher arrancó pero no hay content view (setContentView no llegó). Log en /data/android2rust/init.log",
                         fb.width, fb.height,
                     );
-                    fb.blit(&px);
-                    prev_pixels = px;
+                    fb.show_now(px);
                 }
             }
         }
         if stat_start.elapsed() >= Duration::from_secs(5) {
             let secs = stat_start.elapsed().as_secs_f64();
+            let shown = fb.take_stats();
+            let per_frame = |ms: f64| if shown.frames > 0 { ms / shown.frames as f64 } else { 0.0 };
             log(&format!(
                 "fps v26: {:.1} presentados/s, {} vueltas sin cambio, {} idénticos, {} eventos táctiles, render medio {:.1} ms, blit medio {:.1} ms, commit medio {:.1} ms",
-                stat_frames as f64 / secs, stat_idle, stat_identical, stat_touches,
-                if stat_frames + stat_identical > 0 {
-                    stat_render_ms / (stat_frames + stat_identical) as f64
-                } else { 0.0 },
-                if stat_frames > 0 { stat_blit_ms / stat_frames as f64 } else { 0.0 },
-                if stat_frames > 0 { stat_commit_ms / stat_frames as f64 } else { 0.0 }
+                shown.frames as f64 / secs, stat_idle, shown.identical, stat_touches,
+                if stat_drawn > 0 { stat_render_ms / stat_drawn as f64 } else { 0.0 },
+                per_frame(shown.blit_ms), per_frame(shown.commit_ms)
             ));
             stat_start = std::time::Instant::now();
-            stat_frames = 0;
+            stat_drawn = 0;
             stat_idle = 0;
-            stat_identical = 0;
             stat_touches = 0;
             stat_render_ms = 0.0;
-            stat_blit_ms = 0.0;
-            stat_commit_ms = 0.0;
         }
         // Runtimes diferidos (v31): un registro por vuelta y
         // solo sin dedo encima, entre frames. El parseo ya vino
@@ -3404,7 +3499,8 @@ fn run_launcher(fb: &mut Framebuffer) {
         // la VM. Táctil y barra de estado siguen vivos entre
         // registro y registro.
         if press.is_none() && pending_registered < pending_total {
-            if let Ok((apk, path)) = pending_rx.try_recv() {
+            if let Ok((mut apk, path)) = pending_rx.try_recv() {
+                asteroid_apk::install::enter_space(&vm, &mut apk, &path);
                 let t = std::time::Instant::now();
                 register_runtime(&mut vm, &apk, &path);
                 pending_registered += 1;
@@ -3498,7 +3594,8 @@ fn dry_run(script: &str) {
     let mut spin = |vm: &mut Vm, time: Duration| {
         let until = std::time::Instant::now() + time;
         while std::time::Instant::now() < until || registered < total {
-            if let Ok((apk, path)) = rx.try_recv() {
+            if let Ok((mut apk, path)) = rx.try_recv() {
+                asteroid_apk::install::enter_space(vm, &mut apk, &path);
                 register_runtime(vm, &apk, &path);
                 registered += 1;
             }
@@ -3621,6 +3718,24 @@ mod tests {
         cur[10 * 100 + 20] = 1;
         cur[12 * 100 + 30] = 1;
         assert_eq!(dirty_rect(&prev, &cur, 100, 50), Some((20, 10, 31, 13)));
+    }
+    #[test]
+    fn el_hilo_de_pantalla_entrega_en_orden_y_cuenta_iguales() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let p = super::Presenter::start(4, 2, move |px, rect| {
+            log.lock().unwrap().push((px[5], rect));
+            (1.0, 2.0)
+        });
+        for v in [7u32, 7, 9] {
+            let mut px = vec![0u32; 8];
+            px[5] = v;
+            p.show_now(px);
+        }
+        assert_eq!(*seen.lock().unwrap(), vec![(7, (0, 0, 4, 2)), (9, (1, 1, 2, 2))]);
+        let s = p.take_stats();
+        assert_eq!((s.frames, s.identical, s.blit_ms, s.commit_ms), (2, 1, 2.0, 4.0));
+        assert_eq!(p.last().unwrap().pixels[5], 9);
     }
     #[test]
     fn bateria_real_desde_power_supply() {

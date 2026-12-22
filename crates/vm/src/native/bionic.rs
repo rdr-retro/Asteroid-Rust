@@ -738,6 +738,8 @@ fn android_shim(name: &str) -> Option<usize> {
 /// Snapshot of the VM's path mapping (usable from native threads).
 pub struct PathMap {
     pub data: std::path::PathBuf,
+    /// Datos de la versión de Android de la app (ver spaces.rs).
+    pub app_data: std::path::PathBuf,
     pub storage: std::path::PathBuf,
     pub apks: Vec<(String, std::path::PathBuf)>,
 }
@@ -769,10 +771,10 @@ pub fn map_android_path(path: &str) -> Option<std::path::PathBuf> {
         }
     }
     if path == "/data" {
-        return Some(m.data.clone());
+        return Some(m.app_data.clone());
     }
     if let Some(rest) = path.strip_prefix("/data/") {
-        return Some(m.data.join(rest));
+        return Some(if crate::spaces::is_shared(rest) { m.data.join(rest) } else { m.app_data.join(rest) });
     }
     if let Some(lib) = crate::jni::system_library_file(&m.data, path) {
         return Some(lib);

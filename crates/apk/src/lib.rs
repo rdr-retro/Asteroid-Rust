@@ -232,6 +232,8 @@ fn parse_meta(el: &Element, pool: &StringPool) -> Vec<(String, asteroid_vm::Meta
 #[derive(Debug, Clone, Default)]
 pub struct Manifest {
     pub package: String,
+    /// Identificador en el sistema si no es el paquete (ver vm::spaces).
+    pub space_id: Option<String>,
     pub version_code: Option<i32>,
     pub version_name: Option<String>,
     pub min_sdk: Option<i32>,
@@ -251,6 +253,10 @@ pub struct Manifest {
 }
 
 impl Manifest {
+    /// Identificador con el que el sistema conoce a la app.
+    pub fn id(&self) -> &str {
+        self.space_id.as_deref().unwrap_or(&self.package)
+    }
     pub fn launcher_activity(&self) -> Option<&ActivityInfo> {
         self.activities.iter().find(|a| a.is_launcher)
     }
@@ -306,6 +312,7 @@ fn parse_manifest(root: &Element, pool: &StringPool) -> Result<Manifest, ApkErro
         return Err(ApkError::BadManifest("root element is not <manifest>"));
     }
     let mut m = Manifest {
+        space_id: None,
         package: attr_string(root, pool, "package")
             .ok_or(ApkError::BadManifest("no package attribute"))?,
         version_code: root.attr("versionCode").and_then(|a| a.as_int()),
@@ -367,6 +374,50 @@ fn parse_manifest(root: &Element, pool: &StringPool) -> Result<Manifest, ApkErro
                             .any(|c| c == "android.intent.category.LAUNCHER");
                     info.meta_values = parse_meta(act, pool);
                     m.activities.push(info);
+                }
+                // Un alias es otra entrada a una actividad que ya existe: suma
+                // sus filtros, y su nombre e icono si es la del escritorio.
+                for act in child.children_named("activity-alias") {
+                    let Some(target) = attr_string(act, pool, "targetActivity") else { continue };
+                    if act.attr("enabled").and_then(|a| a.as_bool()) == Some(false) { continue }
+                    let mut info = ActivityInfo::default();
+                    for filter in act.children_named("intent-filter") {
+                        for action in filter.children_named("action") {
+                            if let Some(v) = attr_string(action, pool, "name") {
+                                info.intent_actions.push(v);
+                            }
+                        }
+                        for cat in filter.children_named("category") {
+                            if let Some(v) = attr_string(cat, pool, "name") {
+                                info.intent_categories.push(v);
+                            }
+                        }
+                        for data in filter.children_named("data") {
+                            if let Some(v) = attr_string(data, pool, "mimeType") {
+                                info.intent_mime_types.push(v);
+                            }
+                        }
+                    }
+                    info.is_launcher = info
+                        .intent_actions
+                        .iter()
+                        .any(|a| a == "android.intent.action.MAIN")
+                        && info
+                            .intent_categories
+                            .iter()
+                            .any(|c| c == "android.intent.category.LAUNCHER");
+                    let full = |n: &str| if n.starts_with('.') { format!("{}{n}", m.package) } else { n.to_string() };
+                    let target = full(&target);
+                    let Some(at) = m.activities.iter().position(|a| full(&a.name) == target) else { continue };
+                    let real = &mut m.activities[at];
+                    if info.is_launcher && !real.is_launcher {
+                        real.is_launcher = true;
+                        real.label = attr_string(act, pool, "label").or(real.label.take());
+                        real.icon = act.attr("icon").and_then(|a| a.as_reference()).or(real.icon);
+                    }
+                    real.intent_actions.extend(info.intent_actions);
+                    real.intent_categories.extend(info.intent_categories);
+                    real.intent_mime_types.extend(info.intent_mime_types);
                 }
                 for svc in child.children_named("service") {
                     let Some(name) = attr_string(svc, pool, "name") else {

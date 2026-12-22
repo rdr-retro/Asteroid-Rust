@@ -6383,6 +6383,9 @@ impl Vm {
             self.set_obj_field(exec, EXEC_STATE, "workers", "I", workers + 1);
             let worker = self.alloc_object(EXEC_WORKER)?;
             self.set_obj_field(worker, EXEC_WORKER, "executor", "Ljava/lang/Object;", exec);
+            // El hilo es de la app de la tarea, no de la que está delante.
+            let inner = self.obj_field(task, "Ljava/util/concurrent/FutureTask;", "task", "Ljava/lang/Object;");
+            if let Some(owner) = self.owner_of(&[inner, task, exec]) { self.stamp(worker, owner); }
             let t = self.alloc_object("Ljava/lang/Thread;")?;
             self.call_instance(t, "<init>", "(Ljava/lang/Runnable;)V", &[t, worker])?;
             self.call_instance(t, "start", "()V", &[t])?;
@@ -6434,6 +6437,7 @@ impl Vm {
             // FutureTask(Callable) / FutureTask(Runnable[, result]): keep
             // the task; run() (or a get() before it) executes it once.
             "<init>" if is_future && (sig.contains("Callable") || sig.starts_with("(Ljava/lang/Runnable;")) => {
+                self.stamp_owner(receiver);
                 let task = args.get(1).copied().unwrap_or(0);
                 if task == 0 {
                     return Err(VmError::NullPointer { pc });
@@ -6444,6 +6448,7 @@ impl Vm {
                 Ok(Outcome::ReturnVoid)
             }
             "<init>" => {
+                self.stamp_owner(receiver);
                 // ThreadPoolExecutor(core, max, ...): with the usual
                 // unbounded queue only core threads ever run; core 0
                 // (cached pools) grows up to max.
@@ -6494,9 +6499,25 @@ impl Vm {
                 if task == 0 {
                     return Err(VmError::NullPointer { pc });
                 }
+                // La subclase puede fabricar su propia tarea (newTaskFor).
+                let class = self.object_class(receiver).unwrap_or("").to_string();
+                let callable = sig.contains("Callable");
+                let make = if callable { "(Ljava/util/concurrent/Callable;)Ljava/util/concurrent/RunnableFuture;" }
+                    else { "(Ljava/lang/Runnable;Ljava/lang/Object;)Ljava/util/concurrent/RunnableFuture;" };
+                if self.find_method_declaring(&class, "newTaskFor", make)
+                    .is_some_and(|(_, m)| matches!(m.kind, MethodKind::Code { .. }))
+                {
+                    let mut call = vec![receiver, task];
+                    if !callable { call.push(args.get(2).copied().unwrap_or(0)); }
+                    let Outcome::ReturnObject(ft) = self.call_instance(receiver, "newTaskFor", make, &call)? else {
+                        return Err(VmError::NullPointer { pc });
+                    };
+                    self.call_instance(receiver, "execute", "(Ljava/lang/Runnable;)V", &[receiver, ft])?;
+                    return Ok(Outcome::ReturnObject(ft));
+                }
                 let ft = self.alloc_object(FT)?;
                 self.set_obj_field(ft, FT, "task", "Ljava/lang/Object;", task);
-                self.set_obj_field(ft, FT, "callable", "Z", sig.contains("Callable") as u32);
+                self.set_obj_field(ft, FT, "callable", "Z", callable as u32);
                 self.set_obj_field(ft, FT, "result", "Ljava/lang/Object;", args.get(2).copied().unwrap_or(0));
                 self.call_instance(receiver, "execute", "(Ljava/lang/Runnable;)V", &[receiver, ft])?;
                 Ok(Outcome::ReturnObject(ft))
@@ -6519,7 +6540,8 @@ impl Vm {
                     if task == 0 {
                         continue;
                     }
-                    match self.call_instance(task, "run", "()V", &[task]) {
+                    let inner = self.obj_field(task, FT, "task", "Ljava/lang/Object;");
+                    match self.run_as_owner(&[inner, task], |vm| vm.call_instance(task, "run", "()V", &[task])) {
                         Ok(_) => {}
                         Err(VmError::UncaughtException(ex)) => {
                             let d = self.describe_exception(ex);
@@ -12670,7 +12692,7 @@ impl Vm {
                     .object(receiver)
                     .map(|o| o.class.clone())
                     .unwrap_or_else(|| "Ljava/nio/ByteBuffer;".to_string());
-                let name_part = cls.trim_start_matches('L').trim_end_matches(';').replace('/', ".");
+                let name_part = crate::spaces::java_name(&cls);
                 let h = self.alloc_string(&format!(
                     "{name_part}[pos={pos} lim={limit} cap={cap_elems}]"
                 ));
@@ -17607,10 +17629,10 @@ impl Vm {
             }
         }
         if path == "/data" {
-            return self.data_root();
+            return self.app_data_root();
         }
         if let Some(rest) = path.strip_prefix("/data/") {
-            return self.data_root().join(rest);
+            return self.data_path(rest);
         }
         if let Some(lib) = crate::jni::system_library_file(&self.data_root(), path) {
             return lib;
@@ -17873,9 +17895,7 @@ impl Vm {
                 let sd = self.storage_root().to_string_lossy().into_owned();
                 if canon == sd { canon = "/mnt/sdcard".into(); }
                 else if let Some(rest) = canon.strip_prefix(&format!("{sd}/")) { canon = format!("/mnt/sdcard/{rest}"); }
-                let data = self.data_root().to_string_lossy().into_owned();
-                if canon == data { canon = "/data".into(); }
-                else if let Some(rest) = canon.strip_prefix(&format!("{data}/")) { canon = format!("/data/{rest}"); }
+                if let Some(p) = self.data_android_path(&canon) { canon = p; }
                 let mut parts: Vec<&str> = Vec::new();
                 for part in canon.split('/') {
                     match part {
@@ -22622,7 +22642,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
                 return Ok(Outcome::ReturnObject(h));
             }
         }
-        let dotted = desc.trim_start_matches('L').trim_end_matches(';').replace('/', ".");
+        let dotted = crate::spaces::java_name(&desc);
         Err(VmError::IllegalArgument(format!("No enum constant {dotted}.{target}")))
     }
 
@@ -22659,7 +22679,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
             _ => format!("L{};", name.replace('.', "/")),
         };
         let h = self
-            .class_object_for(&desc)
+            .class_object_for(&self.class_here(&desc))
             .map_err(|_| VmError::ClassNotFound(name.clone()))?;
         Ok(Outcome::ReturnObject(h))
     }
@@ -22683,9 +22703,9 @@ fn format_unsigned(u: u64, radix: i32) -> String {
             "F" => "float".to_string(),
             "D" => "double".to_string(),
             "V" => "void".to_string(),
-            _ if desc.starts_with('[') => desc.replace('/', "."),
+            _ if desc.starts_with('[') => crate::spaces::plain_class(&desc).replace('/', "."),
             _ if desc.starts_with('L') && desc.ends_with(';') => {
-                desc[1..desc.len() - 1].replace('/', ".")
+                crate::spaces::java_name(&desc)
             }
             _ => desc.clone(),
         };
@@ -39769,7 +39789,7 @@ impl Vm {
                     format!("L{};", dotted.replace('.', "/"))
                 };
                 self.log_framework(format!("ClassLoader.loadClass({dotted}) -> {desc}"));
-                match self.class_object_for(&desc) {
+                match self.class_object_for(&self.class_here(&desc)) {
                     Ok(h) => Ok(Outcome::ReturnObject(h)),
                     Err(e) => {
                         self.log_framework(format!("ClassLoader.loadClass({dotted}) falló: {e:?}"));
@@ -39925,7 +39945,7 @@ impl Vm {
                 let recv = args.first().copied().unwrap_or(0);
                 let dh = self.obj_field(recv, SL, "service", "Ljava/lang/String;");
                 let desc = self.string_value(dh).unwrap_or("").to_string();
-                let binary = desc.trim_start_matches('L').trim_end_matches(';').replace('/', ".");
+                let binary = crate::spaces::java_name(&desc);
                 let mut providers = Vec::new();
                 if let Some(pkg) = self.package_name.clone() {
                     let apk = self.package_code_path(&pkg);
@@ -39933,7 +39953,7 @@ impl Vm {
                         for line in String::from_utf8_lossy(&bytes).lines() {
                             let l = line.split('#').next().unwrap_or("").trim();
                             if !l.is_empty() {
-                                providers.push(format!("L{};", l.replace('.', "/")));
+                                providers.push(self.class_here(&format!("L{};", l.replace('.', "/"))));
                             }
                         }
                     }

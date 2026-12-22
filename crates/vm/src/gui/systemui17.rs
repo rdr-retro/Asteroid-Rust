@@ -292,6 +292,45 @@ fn arc_to(cmds: &mut Vec<PathCmd>, p0: (f32, f32), r: (f32, f32), rot_deg: f32, 
 /// Fill AOSP vector paths (viewport `vw`x`vh`) into `fb` at
 /// (x, y, w, h); `mirror` flips horizontally (autoMirrored drawables).
 pub fn draw_vector(fb: &mut Framebuffer, paths: &[(&str, u32)], vw: f32, vh: f32, rect: (f32, f32, f32, f32), mirror: bool) {
+    // Los iconos de las barras son los mismos en cada fotograma: se
+    // rasterizan una vez por tamaño, color y posición subpíxel.
+    type Key = (Vec<(String, u32)>, [u32; 6], bool);
+    const MAX_SIDE: f32 = 256.0;
+    thread_local! {
+        static ICONS: std::cell::RefCell<std::collections::VecDeque<(Key, GuiImage)>> =
+            const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+    }
+    let (x, y, w, h) = rect;
+    if !(w > 0.0 && h > 0.0 && w <= MAX_SIDE && h <= MAX_SIDE) {
+        return raster_vector(fb, paths, vw, vh, rect, mirror);
+    }
+    const PAD: f32 = 2.0;
+    let (ix, iy) = (x.floor(), y.floor());
+    let (fx, fy) = (x - ix, y - iy);
+    let dims = [vw, vh, fx, fy, w, h].map(f32::to_bits);
+    ICONS.with(|icons| {
+        let mut icons = icons.borrow_mut();
+        let found = icons.iter().position(|((p, d, m), _)| {
+            *d == dims && *m == mirror && p.len() == paths.len()
+                && p.iter().zip(paths).all(|(a, b)| a.1 == b.1 && a.0 == b.0)
+        });
+        let at = found.unwrap_or_else(|| {
+            let mut layer = Framebuffer::new((w + fx + 2.0 * PAD).ceil() as usize, (h + fy + 2.0 * PAD).ceil() as usize, 0);
+            raster_vector(&mut layer, paths, vw, vh, (fx + PAD, fy + PAD, w, h), mirror);
+            let icon = GuiImage { width: layer.width, height: layer.height, pixels: layer.pixels, nine_patch: false, shape: None };
+            if icons.len() >= 64 {
+                icons.pop_front();
+            }
+            icons.push_back(((paths.iter().map(|(d, c)| (d.to_string(), *c)).collect(), dims, mirror), icon));
+            icons.len() - 1
+        });
+        let icon = &icons[at].1;
+        let full = (0, 0, fb.width as i32, fb.height as i32);
+        icon.blit(fb, full, (ix - PAD) as i32, (iy - PAD) as i32, icon.width as i32, icon.height as i32);
+    });
+}
+
+fn raster_vector(fb: &mut Framebuffer, paths: &[(&str, u32)], vw: f32, vh: f32, rect: (f32, f32, f32, f32), mirror: bool) {
     let (x, y, w, h) = rect;
     let mut img = GuiImage {
         width: fb.width,
@@ -453,6 +492,25 @@ pub fn draw_nav_bar_17(fb: &mut Framebuffer, pressed: Option<NavButton>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_icons_match_direct_drawing() {
+        let draw = |f: fn(&mut Framebuffer, &[(&str, u32)], f32, f32, (f32, f32, f32, f32), bool)| {
+            let mut fb = Framebuffer::new(80, 80, 0xff33_6699);
+            for color in [0xffff_ffff, 0xe61f_1f1f] {
+                for x in [3.0, 30.5] {
+                    f(&mut fb, &[(SYSBAR_HOME, color)], 20.0, 20.0, (x, 12.25, 40.0, 40.0), false);
+                }
+            }
+            fb.pixels
+        };
+        draw(draw_vector);
+        for (a, b) in draw(draw_vector).iter().zip(draw(raster_vector)) {
+            for shift in [0, 8, 16, 24] {
+                assert!((a >> shift & 0xff).abs_diff(b >> shift & 0xff) <= 2, "{a:08x} {b:08x}");
+            }
+        }
+    }
 
     #[test]
     fn parses_aosp_path_commands() {

@@ -581,11 +581,7 @@ impl Vm {
             }
             "getPath" => {
                 let p = self.databases[&db].path.clone();
-                let root = self.data_root();
-                let android = match std::path::Path::new(&p).strip_prefix(&root) {
-                    Ok(rest) => format!("/data/{}", rest.display()),
-                    Err(_) => p,
-                };
+                let android = self.data_android_path(&p).unwrap_or(p);
                 Ok(Outcome::ReturnObject(self.alloc_string(&android)))
             }
             "getVersion" => pragma(self, "PRAGMA user_version").map(|v| Outcome::ReturnInt(v as i32)),
