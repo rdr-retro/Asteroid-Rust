@@ -205,6 +205,23 @@ mod jni;
 
 /// Sleep on the VM thread without holding the VM lock, so that native
 /// threads of the app waiting to call into Java can run meanwhile.
+/// A2_ALLOW_PTRACE=1: let a debugger attach without being the parent
+/// (sampling native stacks with `gdb -p` when perf is not allowed).
+/// Map keys resolved for one iget/iput field reference.
+pub(crate) struct ResolvedFieldKeys {
+    exact: object::FieldKey,
+    owner: Option<object::FieldKey>,
+}
+
+pub fn allow_debugger_attach() {
+    if std::env::var_os("A2_ALLOW_PTRACE").is_some() {
+        #[cfg(target_os = "linux")]
+        unsafe {
+            libc::prctl(libc::PR_SET_PTRACER, libc::PR_SET_PTRACER_ANY as libc::c_ulong, 0, 0, 0);
+        }
+    }
+}
+
 pub fn idle_sleep(d: std::time::Duration) {
     #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
     native::gil::idle_sleep(d);
@@ -586,11 +603,11 @@ pub struct Vm {
     /// Per-thread execution state (register frames as GC roots, pending
     /// exception, move-result values). Keyed by Java thread id. The thread
     /// identified by `current_thread` is the one whose frames are active.
-    thread_contexts: HashMap<u32, ThreadContext>,
-    classes: HashMap<String, ClassInfo>,
-    statics: HashMap<FieldKey, u32>,
-    statics_wide: HashMap<FieldKey, u64>,
-    class_objects: HashMap<String, u32>,
+    thread_contexts: object::FxMap<u32, ThreadContext>,
+    classes: object::FxMap<String, ClassInfo>,
+    statics: object::FxMap<FieldKey, u32>,
+    statics_wide: object::FxMap<FieldKey, u64>,
+    class_objects: object::FxMap<String, u32>,
     output: String,
     resources: HashMap<String, Vec<u8>>,
     resource_roots: Vec<std::path::PathBuf>,
@@ -598,8 +615,8 @@ pub struct Vm {
     thread_registry: ThreadRegistry,
     rng_state: u64,
     runtime: u32,
-    initialized: HashSet<String>,
-    initializing: HashSet<String>,
+    initialized: std::collections::HashSet<String, object::FxBuild>,
+    initializing: std::collections::HashSet<String, object::FxBuild>,
     system_props: HashMap<String, String>,
     default_locale: u32,
     boot_instant: std::time::Instant,
@@ -619,9 +636,9 @@ pub struct Vm {
     /// Invoke is the interpreter hot path; walking the superclass
     /// chain with linear method scans per call made app opens take
     /// seconds on the M11.
-    method_cache: std::cell::RefCell<std::collections::HashMap<u64, Vec<((String, String, String), Option<(String, MethodInfo)>)>>>,
+    method_cache: std::cell::RefCell<object::FxMap<u64, Vec<((String, String, String), Option<(String, MethodInfo)>)>>>,
     /// DEX-declared interfaces by class (is_instance / default methods).
-    dex_interfaces: HashMap<String, Vec<String>>,
+    dex_interfaces: object::FxMap<String, Vec<String>>,
     /// Parked tasks (multitasking): activities kept alive after
     /// Home, keyed by package, restored without onCreate.
     parked_tasks: Vec<ActivityStackRecord>,
@@ -667,7 +684,19 @@ pub struct Vm {
     pub(crate) component_meta: HashMap<String, Vec<(String, String, MetaValue)>>,
     /// (class, name, type) of an instance-field reference -> declaring
     /// app class (see app_field_owner).
-    field_owner_cache: std::cell::RefCell<HashMap<(String, String, String), Option<String>>>,
+    field_owner_cache: std::cell::RefCell<object::FxMap<(String, String, String), Option<String>>>,
+    /// iget/iput resolution per (dex, field index, high half): the map
+    /// keys of the declaring class and of the referenced class, built
+    /// once instead of on every executed instruction.
+    field_key_cache: std::cell::RefCell<object::FxMap<(usize, u32, bool), Arc<ResolvedFieldKeys>>>,
+    /// Hash index of large java.util.HashMap objects (handle -> index),
+    /// see natives::MapIndex. Dropped on any mutation but put.
+    pub(crate) map_index: object::FxMap<u32, natives::MapIndex>,
+    /// Pre-decoded bytecode per method body: (insns address, length) ->
+    /// (copy of the insns to validate the address, instruction at each
+    /// code unit). Decoding every executed instruction again was a
+    /// quarter of the interpreter's time.
+    decoded_code: object::FxMap<(usize, usize), (Arc<[u16]>, Arc<Vec<Option<asteroid_dex::opcode::DecodedInstruction>>>)>,
     /// java.util.zip.ZipFile archives, read once per host path.
     zip_archives: HashMap<std::path::PathBuf, std::sync::Arc<zipfile::ZipArchive>>,
     /// Host APK resources (layout inflation, strings) for the GUI.
@@ -922,13 +951,13 @@ impl Vm {
             heap: Vec::new(),
             current_thread: 0,
             service_manager: ServiceManager::new(),
-            thread_contexts: HashMap::new(),
-            classes: HashMap::new(),
-            statics: HashMap::new(),
-            statics_wide: HashMap::new(),
-            class_objects: HashMap::new(),
+            thread_contexts: Default::default(),
+            classes: Default::default(),
+            statics: Default::default(),
+            statics_wide: Default::default(),
+            class_objects: Default::default(),
             output: String::new(),
-            resources: HashMap::new(),
+            resources: Default::default(),
             resource_roots: Vec::new(),
             monitors: MonitorRegistry::new(),
             thread_registry: ThreadRegistry::new(),
@@ -938,9 +967,9 @@ impl Vm {
                 .unwrap_or(0x2545F4914F6CDD1D))
                  | 1,
             runtime: 0,
-            initialized: HashSet::new(),
-            initializing: HashSet::new(),
-            system_props: HashMap::new(),
+            initialized: Default::default(),
+            initializing: Default::default(),
+            system_props: Default::default(),
             default_locale: 0,
             boot_instant: std::time::Instant::now(),
             headless: false,
@@ -948,8 +977,8 @@ impl Vm {
             trace_frames: Vec::new(),
             pending_trace: None,
             framework_log: Vec::new(),
-            method_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
-            dex_interfaces: HashMap::new(),
+            method_cache: Default::default(),
+            dex_interfaces: Default::default(),
             parked_tasks: Vec::new(),
             inline_thread_parents: Vec::new(),
             pending_exception: 0,
@@ -965,6 +994,9 @@ impl Vm {
             package_apks: HashMap::new(),
             component_meta: HashMap::new(),
             field_owner_cache: Default::default(),
+            field_key_cache: Default::default(),
+            map_index: Default::default(),
+            decoded_code: Default::default(),
             zip_archives: HashMap::new(),
             resource_provider: None,
             content_view: None,
@@ -1298,6 +1330,11 @@ impl Vm {
     pub fn gc(&mut self) {
         let gc_started = std::time::Instant::now();
         self.gc_inner();
+        // Freed map handles may be reused by new objects.
+        let heap = &self.heap;
+        self.map_index.retain(|h, _| matches!(
+            heap.get(h.wrapping_sub(1) as usize).map(|o| &o.kind),
+            Some(object::ObjectKind::RustHashMap(_))));
         self.profile("gc", gc_started);
     }
 
@@ -1593,7 +1630,7 @@ impl Vm {
                 }
                 obj.class = "<freed>".into();
                 // Release the memory, not only the contents.
-                obj.fields = HashMap::new();
+                obj.fields = Default::default();
                 obj.kind = ObjectKind::Ordinary;
                 obj.marked = false;
                 if reuse { self.free_slots.push(i as u32 + 1); }
@@ -1630,7 +1667,7 @@ impl Vm {
     pub fn alloc_string(&mut self, s: &str) -> u32 {
         self.push_object(Object {
             class: "Ljava/lang/String;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::RustString(s.to_string()),
             marked: false,
         })
@@ -1649,7 +1686,7 @@ impl Vm {
         }
         let h = self.push_object(Object {
             class: "Ljava/lang/Class;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::ClassObject(descriptor.to_string()),
             marked: false,
         });
@@ -1765,7 +1802,7 @@ impl Vm {
         // allocation and dominated large parses (Peek Brand.json).
         Ok(self.push_object(Object {
             class: class.to_string(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::Ordinary,
             marked: false,
         }))
@@ -1777,7 +1814,7 @@ impl Vm {
             .ok_or_else(|| VmError::BadArrayDescriptor(array_descriptor.to_string()))?;
         Ok(self.push_object(Object {
             class: array_descriptor.to_string(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::Array {
                 elem_type: elem_type.to_string(),
                 elems: vec![0; len],
@@ -4503,6 +4540,69 @@ impl Vm {
         owner
     }
 
+    /// Map keys for an iget/iput of field `index` of `dex` (`hi`: the
+    /// high half of a wide field). Cached when the owner lookup is
+    /// final (the referenced class chain is loaded).
+    fn field_keys(&self, dex: &Arc<DexFile>, index: usize, hi: bool) -> Option<Arc<ResolvedFieldKeys>> {
+        let cache_key = (Arc::as_ptr(dex) as usize, index as u32, hi);
+        if let Some(r) = self.field_key_cache.borrow().get(&cache_key) {
+            return Some(r.clone());
+        }
+        let mut field = dex.fields.get(index)?.clone();
+        if hi {
+            field.name.push_str("#hi");
+        }
+        let owner = self.app_field_owner(&field);
+        let cacheable = self.field_owner_cache.borrow().contains_key(&(
+            field.class_type.clone(), field.name.clone(), field.field_type.clone()));
+        let keys = Arc::new(ResolvedFieldKeys {
+            owner: owner.map(|o| (o, field.name.clone(), field.field_type.clone())),
+            exact: (field.class_type, field.name, field.field_type),
+        });
+        if cacheable {
+            self.field_key_cache.borrow_mut().insert(cache_key, keys.clone());
+        }
+        Some(keys)
+    }
+
+    fn get_field_by_keys(&self, handle: u32, keys: &ResolvedFieldKeys, pc: usize) -> Result<u32, VmError> {
+        let obj = self.object(handle).ok_or(VmError::BadHandle { handle, pc })?;
+        if let Some(owner) = &keys.owner {
+            return Ok(obj.fields.get(owner).or_else(|| obj.fields.get(&keys.exact)).copied().unwrap_or(0));
+        }
+        if let Some(v) = obj.fields.get(&keys.exact) {
+            return Ok(*v);
+        }
+        for ((_, name, ty), v) in &obj.fields {
+            if *name == keys.exact.1 && *ty == keys.exact.2 {
+                return Ok(*v);
+            }
+        }
+        Ok(0)
+    }
+
+    fn set_field_by_keys(&mut self, handle: u32, keys: &ResolvedFieldKeys, value: u32, pc: usize) -> Result<(), VmError> {
+        let obj = self
+            .heap
+            .get_mut(handle.wrapping_sub(1) as usize)
+            .ok_or(VmError::BadHandle { handle, pc })?;
+        if let Some(owner) = &keys.owner {
+            if let Some(slot) = obj.fields.get_mut(owner) {
+                *slot = value;
+            } else {
+                obj.fields.insert(owner.clone(), value);
+            }
+            return Ok(());
+        }
+        if let Some(slot) = obj.fields.get_mut(&keys.exact) {
+            *slot = value;
+            return Ok(());
+        }
+        let found = obj.fields.keys().find(|(_, n, t)| *n == keys.exact.1 && *t == keys.exact.2).cloned();
+        obj.fields.insert(found.unwrap_or_else(|| keys.exact.clone()), value);
+        Ok(())
+    }
+
     fn get_instance_field(
         &self,
         handle: u32,
@@ -5084,7 +5184,7 @@ impl Vm {
                 let v = args.first().copied().unwrap_or(0) as i32;
                 let h = self.push_object(Object {
                     class: "Ljava/lang/Integer;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::BoxedInt(v),
                                     marked: false,
                 });
@@ -5108,7 +5208,7 @@ impl Vm {
                 let v = wide_arg(args, 0);
                 let h = self.push_object(Object {
                     class: "Ljava/lang/Long;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::BoxedLong(v),
                                     marked: false,
                 });
@@ -9007,6 +9107,28 @@ impl Vm {
         result
     }
 
+    fn predecoded(&mut self, code: &CodeItem) -> Arc<Vec<Option<asteroid_dex::opcode::DecodedInstruction>>> {
+        let key = (code.insns.as_ptr() as usize, code.insns.len());
+        if let Some((copy, dec)) = self.decoded_code.get(&key) {
+            if copy[..] == code.insns[..] {
+                return dec.clone();
+            }
+        }
+        let mut out = vec![None; code.insns.len()];
+        if let Ok(entries) = asteroid_dex::opcode::disassemble(&code.insns) {
+            for e in entries {
+                if let asteroid_dex::opcode::DisasmEntry::Instruction { offset, decoded } = e {
+                    if offset < out.len() {
+                        out[offset] = Some(decoded);
+                    }
+                }
+            }
+        }
+        let dec = Arc::new(out);
+        self.decoded_code.insert(key, (Arc::from(&code.insns[..]), dec.clone()));
+        dec
+    }
+
     fn execute_code_inner(
         &mut self,
         code: &CodeItem,
@@ -9015,10 +9137,12 @@ impl Vm {
         dex_id: usize,
     ) -> Result<Outcome, VmError> {
         let dex = self.dexes.get(dex_id).cloned().unwrap_or_else(|| self.dex.clone());
+        let predecoded = self.predecoded(code);
         let mut frame = Frame::new(code, incoming)?;
     frame.code_len = code.insns.len();
     let len = code.insns.len();
     let mut steps: u64 = 0;
+    let mut branch_ticks: u32 = 0;
     // Capture the context key at entry: Thread.currentThread()
     // may re-key current_thread mid-frame, and updating roots
     // under the new key orphaned every caller frame (GC then
@@ -9050,7 +9174,10 @@ impl Vm {
                 top.pc = pc as u32;
             }
         }
-        let mut dec = decode(&code.insns[pc..]).map_err(VmError::Decode)?;
+        let mut dec = match predecoded.get(pc) {
+            Some(Some(d)) => d.clone(),
+            _ => decode(&code.insns[pc..]).map_err(VmError::Decode)?,
+        };
         // Map dexopt/odex "quickened" opcodes to their non-quick equivalents so
         // the existing match arms handle them. Quickened instructions use the
         // same format as their non-quick counterparts; they only assume the
@@ -9074,7 +9201,15 @@ impl Vm {
         // GC roots and the interrupt flag are refreshed only before
         // the others. Copying every register set into a fresh Vec
         // after each instruction cost an allocation per bytecode.
-        if !register_only_opcode(dec.opcode) {
+        // Branches (goto, if-*) neither allocate nor change registers:
+        // the roots refreshed at the last heavy opcode are still exact.
+        // Check for abort/interrupt/preemption on every 64th branch
+        // only, so tight loops still yield.
+        let light_branch = branch_opcode(dec.opcode) && {
+            branch_ticks = branch_ticks.wrapping_add(1);
+            branch_ticks & 63 != 0
+        };
+        if !register_only_opcode(dec.opcode) && !light_branch {
             if hang::aborting() {
                 return Err(VmError::Runtime("ANR: la app no respondía y el sistema la ha parado".into()));
             }
@@ -9493,10 +9628,8 @@ impl Vm {
             }
             0x52..=0x58 => {
                 // iget*
-                let field = dex
-                    .fields
-                    .get(c)
-                    .cloned()
+                let keys = self
+                    .field_keys(&dex, c, false)
                     .ok_or(DexError::IndexOutOfBounds { what: "field", index: dec.v_c })?;
                 let h = frame.get(b, pc)?;
                 if h == 0 {
@@ -9507,19 +9640,21 @@ impl Vm {
                 }
                 if dec.opcode == 0x53 {
                     // iget-wide
-                    let v = self.get_instance_field_wide(h, &field, pc)?;
-                    frame.set_wide(a, v, pc)?;
+                    let hi_keys = self
+                        .field_keys(&dex, c, true)
+                        .ok_or(DexError::IndexOutOfBounds { what: "field", index: dec.v_c })?;
+                    let lo = self.get_field_by_keys(h, &keys, pc)? as u64;
+                    let hi = self.get_field_by_keys(h, &hi_keys, pc)? as u64;
+                    frame.set_wide(a, ((hi << 32) | lo) as i64, pc)?;
                 } else {
-                    let v = self.get_instance_field(h, &field, pc)?;
+                    let v = self.get_field_by_keys(h, &keys, pc)?;
                     frame.set(a, v, pc)?;
                 }
             }
             0x59..=0x5f => {
                 // iput*
-                let field = dex
-                    .fields
-                    .get(c)
-                    .cloned()
+                let keys = self
+                    .field_keys(&dex, c, false)
                     .ok_or(DexError::IndexOutOfBounds { what: "field", index: dec.v_c })?;
                 let h = frame.get(b, pc)?;
                 if h == 0 {
@@ -9530,11 +9665,15 @@ impl Vm {
                 }
                 if dec.opcode == 0x5a {
                     // iput-wide
+                    let hi_keys = self
+                        .field_keys(&dex, c, true)
+                        .ok_or(DexError::IndexOutOfBounds { what: "field", index: dec.v_c })?;
                     let v = frame.get_wide(a, pc)?;
-                    self.set_instance_field_wide(h, &field, v, pc)?;
+                    self.set_field_by_keys(h, &keys, v as u32, pc)?;
+                    self.set_field_by_keys(h, &hi_keys, (v >> 32) as u32, pc)?;
                 } else {
                     let v = frame.get(a, pc)?;
-                    self.set_instance_field(h, &field, v, pc)?;
+                    self.set_field_by_keys(h, &keys, v, pc)?;
                 }
             }
             0x21 => {
@@ -9902,6 +10041,12 @@ mod recents_tests {
 /// interrupt bookkeeping for them. Division and remainder are left
 /// out (ArithmeticException allocates).
 #[inline]
+/// goto, goto/16, goto/32 and the if-test opcodes (not the switches:
+/// they read payloads but are as cheap; kept heavy for simplicity).
+fn branch_opcode(op: u8) -> bool {
+    matches!(op, 0x28..=0x2a | 0x32..=0x3d)
+}
+
 fn register_only_opcode(op: u8) -> bool {
     matches!(op,
         0x00..=0x0d            // nop, move*, move-result*, move-exception

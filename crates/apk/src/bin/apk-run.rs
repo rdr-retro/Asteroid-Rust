@@ -16,6 +16,7 @@ const WIDTH: usize = 320;
 const HEIGHT: usize = 480;
 
 fn main() {
+    asteroid_vm::allow_debugger_attach();
     // A2_METHOD_PROFILE_EVERY=<s>: dump the method profile periodically
     // (diagnosing hangs, where the end-of-run report never comes).
     if let Some(secs) = std::env::var("A2_METHOD_PROFILE_EVERY").ok().and_then(|v| v.parse::<u64>().ok()) {

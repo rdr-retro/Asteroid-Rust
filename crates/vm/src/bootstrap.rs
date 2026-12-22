@@ -517,7 +517,7 @@ impl Vm {
         }
         let char_type = self.push_object(Object {
             class: "Ljava/lang/Class;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::ClassObject("C".into()),
             marked: false,
         });
@@ -599,7 +599,7 @@ impl Vm {
         }
         let int_type = self.push_object(Object {
             class: "Ljava/lang/Class;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::ClassObject("I".into()),
             marked: false,
         });
@@ -688,7 +688,7 @@ impl Vm {
         );
         let long_type = self.push_object(Object {
             class: "Ljava/lang/Class;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::ClassObject("J".into()),
             marked: false,
         });
@@ -724,7 +724,7 @@ impl Vm {
         });
         let bool_type = self.push_object(Object {
             class: "Ljava/lang/Class;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::ClassObject("Z".into()),
             marked: false,
         });
@@ -770,7 +770,7 @@ impl Vm {
         });
         let float_type = self.push_object(Object {
             class: "Ljava/lang/Class;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::ClassObject("F".into()),
             marked: false,
         });
@@ -816,7 +816,7 @@ impl Vm {
         });
         let double_type = self.push_object(Object {
             class: "Ljava/lang/Class;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::ClassObject("D".into()),
             marked: false,
         });
@@ -1065,7 +1065,7 @@ impl Vm {
         }
         let byte_type = self.push_object(Object {
             class: "Ljava/lang/Class;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::ClassObject("B".into()),
             marked: false,
         });
@@ -1120,7 +1120,7 @@ impl Vm {
         }
         let short_type = self.push_object(Object {
             class: "Ljava/lang/Class;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::ClassObject("S".into()),
             marked: false,
         });
@@ -1140,7 +1140,7 @@ impl Vm {
         });
         let void_type = self.push_object(Object {
             class: "Ljava/lang/Class;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::ClassObject("V".into()),
             marked: false,
         });
@@ -2899,7 +2899,7 @@ impl Vm {
         for (name, le) in [("BIG_ENDIAN", false), ("LITTLE_ENDIAN", true)] {
             let h = self.push_object(Object {
                 class: "Ljava/nio/ByteOrder;".into(),
-                fields: HashMap::new(),
+                fields: Default::default(),
                 kind: ObjectKind::RustByteOrder(le),
                             marked: false,
             });
@@ -3329,7 +3329,7 @@ impl Vm {
         ] {
             let h = self.push_object(Object {
                 class: "Ljava/math/BigInteger;".into(),
-                fields: HashMap::new(),
+                fields: Default::default(),
                 kind: ObjectKind::RustBigInteger(value),
                 marked: false,
             });
@@ -4235,7 +4235,7 @@ impl Vm {
         });
         for (ordinal, uname) in ["NANOSECONDS", "MICROSECONDS", "MILLISECONDS", "SECONDS", "MINUTES", "HOURS", "DAYS"].iter().enumerate() {
             let name_h = self.alloc_string(uname);
-            let mut fields = HashMap::new();
+            let mut fields = crate::object::FieldMap::default();
             fields.insert(("Ljava/lang/Enum;".to_string(), "name".to_string(), "Ljava/lang/String;".to_string()), name_h);
             fields.insert(("Ljava/lang/Enum;".to_string(), "ordinal".to_string(), "I".to_string()), ordinal as u32);
             let h = self.push_object(Object {
@@ -4483,7 +4483,7 @@ impl Vm {
         });
         let the_unsafe = self.push_object(Object {
             class: "Lsun/misc/Unsafe;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::Ordinary,
             marked: false,
         });
@@ -4910,7 +4910,7 @@ impl Vm {
         ] {
             let h = self.push_object(Object {
                 class: "Ljava/util/Locale;".into(),
-                fields: HashMap::new(),
+                fields: Default::default(),
                 kind: ObjectKind::RustLocale {
                     lang: lang.to_string(),
                     country: country.to_string(),
@@ -5099,13 +5099,13 @@ impl Vm {
         });
         let out_handle = self.push_object(Object {
             class: "Ljava/io/PrintStream;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::PrintStream,
                     marked: false,
         });
         let err_handle = self.push_object(Object {
             class: "Ljava/io/PrintStream;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::PrintStream,
                     marked: false,
         });

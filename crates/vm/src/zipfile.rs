@@ -171,7 +171,7 @@ impl Vm {
     fn zip_entry_object(&mut self, e: &ZipIndexEntry) -> u32 {
         let h = self.push_object(Object {
             class: ZIP_ENTRY.into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::RustZipEntry {
                 name: e.name.clone(),
                 size: e.size,
@@ -262,7 +262,7 @@ impl Vm {
                 let data = zip.bytes(&zip.entries[i])?;
                 let h = self.push_object(Object {
                     class: "Ljava/io/ByteArrayInputStream;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::InputStream { data, pos: 0 },
                     marked: false,
                 });

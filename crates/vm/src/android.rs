@@ -7808,7 +7808,7 @@ impl Vm {
                 self.set_obj_field(recv, &class, "mContentLength", "I", resp.body.len() as u32);
                 let stream = self.push_object(Object {
                     class: "Ljava/io/ByteArrayInputStream;".into(),
-                    fields: std::collections::HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::InputStream { data: resp.body, pos: 0 },
                     marked: false,
                 });
@@ -14198,7 +14198,7 @@ impl Vm {
                     ("getInputStream", Some(e)) if !closed => {
                         let h = self.push_object(Object {
                             class: "Ljava/io/ByteArrayInputStream;".into(),
-                            fields: std::collections::HashMap::new(),
+                            fields: Default::default(),
                             kind: ObjectKind::InputStream { data: e.data, pos: 0 },
                             marked: false,
                         });
@@ -20504,7 +20504,7 @@ impl Vm {
                         };
                         let stream = self.push_object(Object {
                             class: class.into(),
-                            fields: std::collections::HashMap::new(),
+                            fields: Default::default(),
                             kind,
                             marked: false,
                         });
@@ -21944,7 +21944,7 @@ impl Vm {
                 }
                 let stream = self.push_object(Object {
                     class: "Ljava/io/ByteArrayOutputStream;".into(),
-                    fields: std::collections::HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::ByteArrayOutputStream(Vec::new()),
                     marked: false,
                 });
@@ -23263,7 +23263,7 @@ impl Vm {
                         self.log_framework(format!("AssetManager.open(\"{name}\") {} bytes", bytes.len()));
                         let stream = self.push_object(Object {
                             class: "Ljava/io/ByteArrayInputStream;".into(),
-                            fields: std::collections::HashMap::new(),
+                            fields: Default::default(),
                             kind: ObjectKind::InputStream { data: bytes, pos: 0 },
                             marked: false,
                         });
@@ -23363,7 +23363,7 @@ impl Vm {
                         self.log_framework(format!("Resources.openRawResource(0x{res_id:08x}): {} bytes del APK", bytes.len()));
                         let stream = self.push_object(Object {
                             class: "Ljava/io/ByteArrayInputStream;".into(),
-                            fields: std::collections::HashMap::new(),
+                            fields: Default::default(),
                             kind: ObjectKind::InputStream { data: bytes, pos: 0 },
                             marked: false,
                         });
@@ -28121,7 +28121,7 @@ impl Vm {
                             self.log_framework(format!("ContentResolver.openInputStream({uri_s}): {} bytes", bytes.len()));
                             let stream = self.push_object(Object {
                                 class: "Ljava/io/ByteArrayInputStream;".into(),
-                                fields: std::collections::HashMap::new(),
+                                fields: Default::default(),
                                 kind: ObjectKind::InputStream { data: bytes, pos: 0 },
                                 marked: false,
                             });
@@ -30164,14 +30164,14 @@ impl Vm {
                 let h = if value.fract() == 0.0 && value.abs() < 9.0e18 && !input[..end].contains(['.', 'e', 'E']) {
                     self.push_object(Object {
                         class: "Ljava/lang/Long;".into(),
-                        fields: std::collections::HashMap::new(),
+                        fields: Default::default(),
                         kind: ObjectKind::BoxedLong(value as i64),
                         marked: false,
                     })
                 } else {
                     self.push_object(Object {
                         class: "Ljava/lang/Double;".into(),
-                        fields: std::collections::HashMap::new(),
+                        fields: Default::default(),
                         kind: ObjectKind::BoxedDouble(value.to_bits()),
                         marked: false,
                     })

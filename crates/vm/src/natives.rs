@@ -232,6 +232,19 @@ pub(crate) struct StrIndex {
     marks: Vec<usize>,
 }
 
+/// Index of a large HashMap whose keys are all Strings / boxed
+/// integers (equality decided natively): content hash -> positions.
+/// Valid while the entry Vec keeps the same buffer and length; every
+/// other mutation path drops it (hm_entries_mut, clear, kind changes).
+pub(crate) struct MapIndex {
+    ptr: usize,
+    len: usize,
+    /// None: some key needs equals(); use the linear scan.
+    by_hash: Option<crate::object::FxMap<u64, Vec<u32>>>,
+}
+
+const MAP_INDEX_MIN: usize = 16;
+
 const STR_MARK: usize = 256;
 const STR_INDEX_MIN: usize = 2048;
 const STR_INDEX_SLOTS: usize = 8;
@@ -3229,7 +3242,7 @@ impl Vm {
             Some(bytes) => {
                 let h = self.push_object(Object {
                     class: "Ljava/io/InputStream;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::InputStream { data: bytes, pos: 0 },
                                     marked: false,
                 });
@@ -5486,7 +5499,7 @@ impl Vm {
     fn bs_alloc(&mut self, words: Vec<u64>, actual: usize) -> u32 {
         self.push_object(Object {
             class: "Ljava/util/BitSet;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::RustBitSet { words, actual },
             marked: false,
         })
@@ -6864,7 +6877,7 @@ impl Vm {
                 }
                 let h = self.push_object(Object {
                     class: "Ljava/time/LocalDate;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustLocalDate(Self::days_from_civil(y, m, d)),
                     marked: false,
                 });
@@ -6873,7 +6886,7 @@ impl Vm {
             "ofEpochDay" => {
                 let h = self.push_object(Object {
                     class: "Ljava/time/LocalDate;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustLocalDate(wide_arg(args, 1)),
                     marked: false,
                 });
@@ -6917,7 +6930,7 @@ impl Vm {
                 };
                 let h = self.push_object(Object {
                     class: "Ljava/time/LocalDate;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustLocalDate(new_ed),
                     marked: false,
                 });
@@ -6971,7 +6984,7 @@ impl Vm {
                 };
                 let h = self.push_object(Object {
                     class: "Ljava/time/LocalDateTime;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustLocalDateTime(ed(recv)?, tn),
                     marked: false,
                 });
@@ -6993,7 +7006,7 @@ impl Vm {
                 let nd = nd.min(Self::month_len(ny, nm));
                 let h = self.push_object(Object {
                     class: "Ljava/time/LocalDate;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustLocalDate(Self::days_from_civil(ny, nm, nd)),
                     marked: false,
                 });
@@ -7014,7 +7027,7 @@ impl Vm {
                 let new_ed = base + sign * pd as i64;
                 let h = self.push_object(Object {
                     class: "Ljava/time/LocalDate;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustLocalDate(new_ed),
                     marked: false,
                 });
@@ -7026,7 +7039,7 @@ impl Vm {
                 let h = Self::days_from_civil(y, m, d);
                 Ok(Outcome::ReturnObject(self.push_object(Object {
                     class: "Ljava/time/LocalDate;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustLocalDate(h),
                     marked: false,
                 })))
@@ -7035,7 +7048,7 @@ impl Vm {
                 let e = ed(recv)?;
                 Ok(Outcome::ReturnObject(self.push_object(Object {
                     class: "Ljava/time/LocalDateTime;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustLocalDateTime(e, 0),
                     marked: false,
                 })))
@@ -7074,7 +7087,7 @@ impl Vm {
                 let n = ((h * 3600 + mi * 60 + s) * 1_000_000_000) + nano;
                 let obj = self.push_object(Object {
                     class: "Ljava/time/LocalTime;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustLocalTime(n),
                     marked: false,
                 });
@@ -7102,7 +7115,7 @@ impl Vm {
                 let newn = (cur + delta * secs).rem_euclid(86_400_000_000_000);
                 let obj = self.push_object(Object {
                     class: "Ljava/time/LocalTime;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustLocalTime(newn),
                     marked: false,
                 });
@@ -7154,7 +7167,7 @@ impl Vm {
                 };
                 let h = self.push_object(Object {
                     class: "Ljava/time/LocalDateTime;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustLocalDateTime(ed, nod(recv)?),
                     marked: false,
                 });
@@ -7166,7 +7179,7 @@ impl Vm {
                 let n = ((h * 3600 + mi * 60 + s) * 1_000_000_000) + nano;
                 Ok(Outcome::ReturnObject(self.push_object(Object {
                     class: "Ljava/time/LocalTime;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustLocalTime(n),
                     marked: false,
                 })))
@@ -7198,7 +7211,7 @@ impl Vm {
                     .unwrap_or_default();
                 let obj = self.push_object(Object {
                     class: "Ljava/time/Instant;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustInstant(d.as_secs() as i64, d.subsec_nanos() as i32),
                     marked: false,
                 });
@@ -7218,7 +7231,7 @@ impl Vm {
                 );
                 let obj = self.push_object(Object {
                     class: "Ljava/time/Instant;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustInstant(norm.0, norm.1),
                     marked: false,
                 });
@@ -7230,7 +7243,7 @@ impl Vm {
                 let n = (m.rem_euclid(1000) * 1_000_000) as i32;
                 let obj = self.push_object(Object {
                     class: "Ljava/time/Instant;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustInstant(s, n),
                     marked: false,
                 });
@@ -7255,7 +7268,7 @@ impl Vm {
                 };
                 let obj = self.push_object(Object {
                     class: "Ljava/time/Instant;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustInstant(ns, nn),
                     marked: false,
                 });
@@ -7323,7 +7336,7 @@ impl Vm {
                 let secs = Self::days_from_civil(y, m, d) * 86_400 + h * 3_600 + mi * 60 + s;
                 Ok(Outcome::ReturnObject(self.push_object(Object {
                     class: "Ljava/time/Instant;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustInstant(secs, nano as i32),
                     marked: false,
                 })))
@@ -7366,7 +7379,7 @@ impl Vm {
             };
             v.push_object(Object {
                 class: "Ljava/time/Duration;".into(),
-                fields: HashMap::new(),
+                fields: Default::default(),
                 kind: ObjectKind::RustDuration(ns, nn),
                 marked: false,
             })
@@ -7483,7 +7496,7 @@ impl Vm {
                 let n = total.rem_euclid(1_000_000_000) as i32;
                 Ok(Outcome::ReturnObject(self.push_object(Object {
                     class: "Ljava/time/Duration;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustDuration(s, n),
                     marked: false,
                 })))
@@ -7495,7 +7508,7 @@ impl Vm {
                 let n2 = total.rem_euclid(1_000_000_000) as i32;
                 Ok(Outcome::ReturnObject(self.push_object(Object {
                     class: "Ljava/time/Duration;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustDuration(s2, n2),
                     marked: false,
                 })))
@@ -7521,7 +7534,7 @@ impl Vm {
         let mk = |v: &mut Vm, y: i32, mo: i32, d: i32| -> u32 {
             v.push_object(Object {
                 class: "Ljava/time/Period;".into(),
-                fields: HashMap::new(),
+                fields: Default::default(),
                 kind: ObjectKind::RustPeriod(y, mo, d),
                 marked: false,
             })
@@ -7602,7 +7615,7 @@ impl Vm {
                 }
                 Ok(Outcome::ReturnObject(self.push_object(Object {
                     class: "Ljava/time/Period;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustPeriod(d.years as i32, d.months as i32, d.days as i32),
                     marked: false,
                 })))
@@ -7628,7 +7641,7 @@ impl Vm {
         let mk = |v: &mut Vm, e: i64, n: i64| -> u32 {
             v.push_object(Object {
                 class: "Ljava/time/LocalDateTime;".into(),
-                fields: HashMap::new(),
+                fields: Default::default(),
                 kind: ObjectKind::RustLocalDateTime(e, n),
                 marked: false,
             })
@@ -7734,7 +7747,7 @@ impl Vm {
                 let (e, _) = ed(&*self, recv)?;
                 let h = self.push_object(Object {
                     class: "Ljava/time/LocalDate;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustLocalDate(e),
                     marked: false,
                 });
@@ -7744,7 +7757,7 @@ impl Vm {
                 let (_, n) = ed(&*self, recv)?;
                 let h = self.push_object(Object {
                     class: "Ljava/time/LocalTime;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustLocalTime(n),
                     marked: false,
                 });
@@ -10843,7 +10856,7 @@ impl Vm {
                 let prog = RxProg::compile(&source).map_err(VmError::PatternSyntax)?;
                 let h = self.push_object(Object {
                     class: "Ljava/util/regex/Pattern;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustPattern { source, prog },
                                     marked: false,
                 });
@@ -10861,7 +10874,7 @@ impl Vm {
                 let text = self.charseq_string(args.get(1).copied().unwrap_or(0), pc)?;
                 let h = self.push_object(Object {
                     class: "Ljava/util/regex/Matcher;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustMatcher {
                         prog,
                         text: text.chars().collect(),
@@ -11478,7 +11491,7 @@ impl Vm {
         let receiver = args.first().copied().unwrap_or(0);
         let entries: Vec<(u32, u32)> = self.hm_entries_mut(receiver, pc)?.clone();
         let keys: Vec<u32> = entries.iter().map(|(k, _)| *k).collect();
-        let mut fields: HashMap<FieldKey, u32> = HashMap::new();
+        let mut fields: crate::object::FieldMap = Default::default();
         fields.insert(("Ljava/util/HashMap$KeySet;".to_string(), "__map".to_string(), "Ljava/lang/Object;".to_string()), receiver);
         let h = self.push_object(Object {
             class: "Ljava/util/HashMap$KeySet;".into(),
@@ -11493,7 +11506,7 @@ impl Vm {
         let receiver = args.first().copied().unwrap_or(0);
         let entries: Vec<(u32, u32)> = self.hm_entries_mut(receiver, pc)?.clone();
         let values: Vec<u32> = entries.iter().map(|(_, v)| *v).collect();
-        let mut fields: HashMap<FieldKey, u32> = HashMap::new();
+        let mut fields: crate::object::FieldMap = Default::default();
         fields.insert(("Ljava/util/HashMap$Values;".to_string(), "__map".to_string(), "Ljava/lang/Object;".to_string()), receiver);
         let h = self.push_object(Object {
             class: "Ljava/util/HashMap$Values;".into(),
@@ -11611,7 +11624,7 @@ impl Vm {
     fn new_calendar(&mut self, millis: i64, offset_min: i32) -> u32 {
         self.push_object(Object {
             class: "Ljava/util/Calendar;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::RustCalendar { millis, offset_min },
                     marked: false,
         })
@@ -11620,7 +11633,7 @@ impl Vm {
     fn new_timezone(&mut self, id: &str, offset_min: i32) -> u32 {
         self.push_object(Object {
             class: "Ljava/util/TimeZone;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::RustTimeZone {
                 id: id.to_string(),
                 offset_min,
@@ -11744,7 +11757,7 @@ impl Vm {
             "getTime" => {
                 let h = self.push_object(Object {
                     class: "Ljava/util/Date;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustDate(millis),
                                     marked: false,
                 });
@@ -11946,7 +11959,7 @@ impl Vm {
                     .unwrap_or_else(|| "Ljava/util/Calendar;".to_string());
                 let h = self.push_object(Object {
                     class: cls,
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustCalendar { millis, offset_min: offset },
                                     marked: false,
                 });
@@ -12073,7 +12086,7 @@ impl Vm {
     pub(crate) fn new_byte_buffer(&mut self, class: &str, data: Vec<u8>, pos: usize, limit: usize, le: bool, scale: usize) -> u32 {
         self.push_object(Object {
             class: class.to_string(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::RustByteBuffer {
                 data,
                 pos,
@@ -12298,7 +12311,7 @@ impl Vm {
                 } else {
                     let h = self.push_object(Object {
                         class: "Ljava/nio/ByteOrder;".into(),
-                        fields: HashMap::new(),
+                        fields: Default::default(),
                         kind: ObjectKind::RustByteOrder(le),
                                             marked: false,
                     });
@@ -12611,7 +12624,7 @@ impl Vm {
             } else {
                 "Ljava/lang/reflect/Method;".into()
             },
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::RustReflectMethod {
                 class_desc: class_desc.to_string(),
                 name: name.to_string(),
@@ -12625,7 +12638,7 @@ impl Vm {
     fn alloc_reflect_field(&mut self, class_desc: &str, name: &str, type_desc: &str) -> u32 {
         self.push_object(Object {
             class: "Ljava/lang/reflect/Field;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::RustReflectField {
                 class_desc: class_desc.to_string(),
                 name: name.to_string(),
@@ -12711,7 +12724,7 @@ impl Vm {
         };
         self.push_object(Object {
             class: class.into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind,
             marked: false,
         })
@@ -13244,7 +13257,7 @@ impl Vm {
                 if self.default_locale == 0 {
                     let h = self.push_object(Object {
                         class: "Ljava/util/Locale;".into(),
-                        fields: HashMap::new(),
+                        fields: Default::default(),
                         kind: ObjectKind::RustLocale {
                             lang: "en".into(),
                             country: "US".into(),
@@ -13263,7 +13276,7 @@ impl Vm {
                 let country = parts.next().unwrap_or("").to_uppercase();
                 let h = self.push_object(Object {
                     class: "Ljava/util/Locale;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustLocale { lang, country, variant: String::new() },
                     marked: false,
                 });
@@ -13590,7 +13603,7 @@ impl Vm {
     fn alloc_wrapper(&mut self, class: &str, target: u32, kind: WrapKind) -> u32 {
         self.push_object(Object {
             class: class.to_string(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::RustWrappedCollection { target, kind },
                     marked: false,
         })
@@ -14239,7 +14252,7 @@ impl Vm {
             // A view (List.subList contract): structural changes write
             // through to the backing list at offset `from` (Compose's
             // slot table does subList(a, b).clear()).
-            let mut fields = HashMap::new();
+            let mut fields = crate::object::FieldMap::default();
             fields.insert((SUBLIST.into(), "a2:parent".into(), "Ljava/util/List;".into()), receiver);
             fields.insert((SUBLIST.into(), "a2:from".into(), "I".into()), from as u32);
             let h = self.push_object(Object {
@@ -14305,6 +14318,7 @@ impl Vm {
         if self.is_hashtable(receiver) && entries.iter().any(|(k, v)| *k == 0 || *v == 0) {
             return Err(VmError::NullPointer { pc });
         }
+        self.map_index.remove(&receiver);
         let obj = self
             .heap
             .get_mut(receiver.wrapping_sub(1) as usize)
@@ -14706,6 +14720,7 @@ impl Vm {
                 if receiver == 0 {
                     return Err(VmError::NullPointer { pc });
                 }
+                self.map_index.remove(&receiver);
                 if let Some(obj) = self.heap.get_mut((receiver - 1) as usize) {
                     if matches!(obj.kind, ObjectKind::Ordinary) {
                         obj.kind = ObjectKind::RustHashMap(Vec::new());
@@ -16342,7 +16357,7 @@ impl Vm {
         }
         let h = self.push_object(Object {
             class: "Ljava/util/Arrays$ArrayList;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::RustAsListArray(arr),
                     marked: false,
         });
@@ -17330,7 +17345,7 @@ impl Vm {
     fn make_file(&mut self, path: &str) -> u32 {
         self.push_object(Object {
             class: "Ljava/io/File;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::RustFilePath(path.to_string()),
                     marked: false,
         })
@@ -17810,6 +17825,7 @@ impl Vm {
         if receiver == 0 {
             return Err(VmError::NullPointer { pc });
         }
+        self.map_index.remove(&receiver);
         let obj = self
             .heap
             .get_mut((receiver - 1) as usize)
@@ -17892,6 +17908,97 @@ impl Vm {
         self.java_equals_of(a, b, pc) || self.java_equals_of(b, a, pc)
     }
 
+    /// Content hash of a key whose equals() is native (String, boxed
+    /// integral types, null); None for anything else.
+    fn map_key_hash(&self, k: u32) -> Option<u64> {
+        use std::hash::{Hash, Hasher};
+        let mut h = crate::object::FxHasher::default();
+        if k == 0 {
+            return Some(0x9e37_79b9);
+        }
+        match self.object(k).map(|o| &o.kind) {
+            Some(ObjectKind::RustString(x)) => { 1u8.hash(&mut h); x.hash(&mut h) }
+            Some(ObjectKind::BoxedInt(x)) => { 2u8.hash(&mut h); x.hash(&mut h) }
+            Some(ObjectKind::BoxedLong(x)) => { 3u8.hash(&mut h); x.hash(&mut h) }
+            Some(ObjectKind::BoxedChar(x)) => { 4u8.hash(&mut h); x.hash(&mut h) }
+            Some(ObjectKind::BoxedShort(x)) => { 5u8.hash(&mut h); x.hash(&mut h) }
+            Some(ObjectKind::BoxedByte(x)) => { 6u8.hash(&mut h); x.hash(&mut h) }
+            Some(ObjectKind::BoxedBool(x)) => { 7u8.hash(&mut h); x.hash(&mut h) }
+            _ => return None,
+        }
+        Some(h.finish())
+    }
+
+    fn map_vec_id(&self, receiver: u32) -> Option<(usize, usize)> {
+        match self.object(receiver).map(|o| &o.kind) {
+            Some(ObjectKind::RustHashMap(v)) => Some((v.as_ptr() as usize, v.len())),
+            _ => None,
+        }
+    }
+
+    /// Indexed lookup: Some(result) when the index answers, None to
+    /// fall back to the linear scan.
+    fn map_pos_indexed(&mut self, receiver: u32, snapshot: &[(u32, u32)], key: u32) -> Option<Option<usize>> {
+        if snapshot.len() < MAP_INDEX_MIN {
+            return None;
+        }
+        let kh = self.map_key_hash(key)?;
+        let (ptr, len) = self.map_vec_id(receiver)?;
+        if len != snapshot.len() {
+            return None;
+        }
+        let valid = self.map_index.get(&receiver).is_some_and(|ix| ix.ptr == ptr && ix.len == len);
+        if !valid {
+            let mut by: crate::object::FxMap<u64, Vec<u32>> = Default::default();
+            let mut ok = true;
+            for (i, (k, _)) in snapshot.iter().enumerate() {
+                match self.map_key_hash(*k) {
+                    Some(h) => by.entry(h).or_default().push(i as u32),
+                    None => { ok = false; break; }
+                }
+            }
+            self.map_index.insert(receiver, MapIndex { ptr, len, by_hash: ok.then_some(by) });
+        }
+        let ix = self.map_index.get(&receiver)?;
+        let by = ix.by_hash.as_ref()?;
+        let cands = by.get(&kh).cloned().unwrap_or_default();
+        for p in cands {
+            let p = p as usize;
+            if p < snapshot.len() && self.key_equals(snapshot[p].0, key) {
+                return Some(Some(p));
+            }
+        }
+        Some(None)
+    }
+
+    /// Record a key appended by put at position `pos` (the index was
+    /// valid for the Vec as it was before the push).
+    fn map_index_appended(&mut self, receiver: u32, before: (usize, usize), key: u32) {
+        let Some(mut ix) = self.map_index.remove(&receiver) else { return };
+        if ix.ptr != before.0 || ix.len != before.1 {
+            return;
+        }
+        let (Some(kh), Some(now)) = (self.map_key_hash(key), self.map_vec_id(receiver)) else { return };
+        if now.1 != before.1 + 1 {
+            return;
+        }
+        if let Some(by) = ix.by_hash.as_mut() {
+            by.entry(kh).or_default().push(before.1 as u32);
+        } else {
+            return;
+        }
+        ix.ptr = now.0;
+        ix.len = now.1;
+        self.map_index.insert(receiver, ix);
+    }
+
+    fn map_pos_in(&mut self, receiver: u32, snapshot: &[(u32, u32)], key: u32, pc: usize) -> Option<usize> {
+        if let Some(r) = self.map_pos_indexed(receiver, snapshot, key) {
+            return r;
+        }
+        self.map_pos(snapshot, key, pc)
+    }
+
     fn map_pos(&mut self, snapshot: &[(u32, u32)], key: u32, pc: usize) -> Option<usize> {
         for (i, (k, _)) in snapshot.iter().enumerate() {
             if self.key_equals_mut(*k, key, pc) {
@@ -17909,6 +18016,7 @@ impl Vm {
         if receiver == 0 {
             return Err(VmError::NullPointer { pc });
         }
+        self.map_index.remove(&receiver);
         let idx = (receiver - 1) as usize;
         {
             let obj = self
@@ -17931,12 +18039,21 @@ impl Vm {
         }
     }
 
+    /// Copy of a map's entries without dropping its index (reads).
+    fn hm_snapshot(&mut self, receiver: u32, pc: usize) -> Result<Vec<(u32, u32)>, VmError> {
+        match self.object(receiver).map(|o| &o.kind) {
+            Some(ObjectKind::RustHashMap(v)) => Ok(v.clone()),
+            _ => Ok(self.hm_entries_mut(receiver, pc)?.clone()),
+        }
+    }
+
     fn is_hashtable(&self, receiver: u32) -> bool {
         receiver != 0 && self.is_instance(receiver, "Ljava/util/Hashtable;")
     }
 
     pub(super) fn native_hashmap_init(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
         let receiver = args.first().copied().unwrap_or(0);
+        self.map_index.remove(&receiver);
         let obj = self
             .heap
             .get_mut(receiver.wrapping_sub(1) as usize)
@@ -17997,6 +18114,7 @@ impl Vm {
             }
             _ => (Vec::new(), false),
         };
+        self.map_index.remove(&receiver);
         let obj = self
             .heap
             .get_mut((receiver - 1) as usize)
@@ -18040,13 +18158,27 @@ impl Vm {
     }
 
     fn lhm_before_insert(&mut self, receiver: u32, pc: usize) -> Result<(), VmError> {
-        let snapshot: Vec<(u32, u32)> = self.hm_entries_mut(receiver, pc)?.clone();
-        let Some((eldest_key, eldest_value)) = snapshot.first().copied() else {
+        // LinkedHashMap.removeEldestEntry is `return false` unless the
+        // app subclass overrides it (LRU caches).
+        let class = self.object_class(receiver).unwrap_or("").to_string();
+        let overridden = self
+            .find_method_declaring(&class, "removeEldestEntry", "(Ljava/util/Map$Entry;)Z")
+            .is_some_and(|(declaring, m)| {
+                !declaring.starts_with("Ljava/") && matches!(m.kind, crate::object::MethodKind::Code { .. })
+            });
+        if !overridden {
+            return Ok(());
+        }
+        let eldest = match self.object(receiver).map(|o| &o.kind) {
+            Some(ObjectKind::RustHashMap(v)) => v.first().copied(),
+            _ => self.hm_entries_mut(receiver, pc)?.first().copied(),
+        };
+        let Some((eldest_key, eldest_value)) = eldest else {
             return Ok(());
         };
         let entry_h = self.push_object(Object {
             class: "Ljava/util/HashMap$Entry;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::RustMapEntry {
                 key: eldest_key,
                 value: eldest_value,
@@ -18276,7 +18408,7 @@ impl Vm {
                 let keys: Vec<u32> = entries.iter().map(|(k, _)| *k).collect();
                 let h = self.push_object(Object {
                     class: "Ljava/util/IdentityHashMap$KeySet;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustCollectionView(keys),
                     marked: false,
                 });
@@ -18287,7 +18419,7 @@ impl Vm {
                 let values: Vec<u32> = entries.iter().map(|(_, v)| *v).collect();
                 let h = self.push_object(Object {
                     class: "Ljava/util/IdentityHashMap$Values;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustCollectionView(values),
                     marked: false,
                 });
@@ -18297,7 +18429,7 @@ impl Vm {
                 let entries: Vec<(u32, u32)> = self.idhm_entries_mut(receiver, pc)?.clone();
                 let h = self.push_object(Object {
                     class: "Ljava/util/IdentityHashMap$EntrySet;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustEntrySet(entries),
                     marked: false,
                 });
@@ -18404,7 +18536,7 @@ impl Vm {
     fn tm_alloc_map(&mut self, entries: Vec<(u32, u32)>, comparator: u32) -> u32 {
         self.push_object(Object {
             class: "Ljava/util/TreeMap;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::RustTreeMap { entries, comparator },
             marked: false,
         })
@@ -18413,7 +18545,7 @@ impl Vm {
     fn ts_alloc_set(&mut self, elems: Vec<u32>, comparator: u32) -> u32 {
         self.push_object(Object {
             class: "Ljava/util/TreeSet;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::RustTreeSet { elems, comparator },
             marked: false,
         })
@@ -18451,7 +18583,7 @@ impl Vm {
     fn tm_entry_object(&mut self, key: u32, value: u32) -> u32 {
         self.push_object(Object {
             class: "Ljava/util/HashMap$Entry;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::RustMapEntry { key, value },
             marked: false,
         })
@@ -18573,7 +18705,7 @@ impl Vm {
             "comparator" => Ok(Outcome::ReturnObject(comparator)),
             "clone" => Ok(Outcome::ReturnObject(self.tm_alloc_map(entries, comparator))),
             "entrySet" => {
-                let mut fields: HashMap<FieldKey, u32> = HashMap::new();
+                let mut fields: crate::object::FieldMap = Default::default();
                 fields.insert(
                     (
                         "Ljava/util/HashMap$EntrySet;".to_string(),
@@ -18594,7 +18726,7 @@ impl Vm {
                 let keys: Vec<u32> = entries.iter().map(|(k, _)| *k).collect();
                 let h = self.push_object(Object {
                     class: "Ljava/util/HashMap$KeySet;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustCollectionView(keys),
                     marked: false,
                 });
@@ -18604,7 +18736,7 @@ impl Vm {
                 let values: Vec<u32> = entries.iter().map(|(_, v)| *v).collect();
                 let h = self.push_object(Object {
                     class: "Ljava/util/HashMap$Values;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustCollectionView(values),
                     marked: false,
                 });
@@ -18855,7 +18987,7 @@ impl Vm {
         };
         self.push_object(Object {
             class: class.into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::RustReverseComparator(wrapped),
             marked: false,
         })
@@ -18983,7 +19115,7 @@ impl Vm {
     fn em_alloc(&mut self, key_type: String, entries: Vec<(u32, u32)>) -> u32 {
         self.push_object(Object {
             class: "Ljava/util/EnumMap;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::RustEnumMap { key_type, entries },
             marked: false,
         })
@@ -19107,7 +19239,7 @@ impl Vm {
                 let keys: Vec<u32> = entries.iter().map(|(k, _)| *k).collect();
                 let h = self.push_object(Object {
                     class: "Ljava/util/HashMap$KeySet;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustCollectionView(keys),
                     marked: false,
                 });
@@ -19117,14 +19249,14 @@ impl Vm {
                 let values: Vec<u32> = entries.iter().map(|(_, v)| *v).collect();
                 let h = self.push_object(Object {
                     class: "Ljava/util/HashMap$Values;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustCollectionView(values),
                     marked: false,
                 });
                 Ok(Outcome::ReturnObject(h))
             }
             "entrySet" => {
-                let mut fields: HashMap<FieldKey, u32> = HashMap::new();
+                let mut fields: crate::object::FieldMap = Default::default();
                 fields.insert(
                     (
                         "Ljava/util/HashMap$EntrySet;".to_string(),
@@ -19194,7 +19326,7 @@ impl Vm {
     fn es_alloc(&mut self, element_type: String, elems: Vec<u32>) -> u32 {
         self.push_object(Object {
             class: "Ljava/util/EnumSet;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::RustEnumSet { element_type, elems },
             marked: false,
         })
@@ -19728,8 +19860,8 @@ impl Vm {
             return Err(VmError::NullPointer { pc });
         }
         let linked = self.is_instance(receiver, "Ljava/util/LinkedHashMap;");
-        let snapshot: Vec<(u32, u32)> = self.hm_entries_mut(receiver, pc)?.clone();
-        let pos = self.map_pos(&snapshot, key, pc);
+        let snapshot: Vec<(u32, u32)> = self.hm_snapshot(receiver, pc)?;
+        let pos = self.map_pos_in(receiver, &snapshot, key, pc);
         match pos {
             Some(i) => {
                 let make_tail = linked && self.lhm_access_order(receiver);
@@ -19746,8 +19878,14 @@ impl Vm {
                 if linked {
                     self.lhm_before_insert(receiver, pc)?;
                 }
+                let before = self.map_vec_id(receiver);
+                let index = self.map_index.remove(&receiver);
                 let entries = self.hm_entries_mut(receiver, pc)?;
                 entries.push((key, value));
+                if let (Some(before), Some(ix)) = (before, index) {
+                    self.map_index.insert(receiver, ix);
+                    self.map_index_appended(receiver, before, key);
+                }
                 Ok(Outcome::ReturnObject(0))
             }
         }
@@ -19759,8 +19897,8 @@ impl Vm {
         if self.is_hashtable(receiver) && key == 0 {
             return Err(VmError::NullPointer { pc });
         }
-        let snapshot: Vec<(u32, u32)> = self.hm_entries_mut(receiver, pc)?.clone();
-        let pos = self.map_pos(&snapshot, key, pc);
+        let snapshot: Vec<(u32, u32)> = self.hm_snapshot(receiver, pc)?;
+        let pos = self.map_pos_in(receiver, &snapshot, key, pc);
         match pos {
             Some(i) => {
                 let value = snapshot[i].1;
@@ -19787,8 +19925,8 @@ impl Vm {
         if self.is_hashtable(receiver) && key == 0 {
             return Err(VmError::NullPointer { pc });
         }
-        let snapshot: Vec<(u32, u32)> = self.hm_entries_mut(receiver, pc)?.clone();
-        let found = self.map_pos(&snapshot, key, pc).is_some();
+        let snapshot: Vec<(u32, u32)> = self.hm_snapshot(receiver, pc)?;
+        let found = self.map_pos_in(receiver, &snapshot, key, pc).is_some();
         Ok(Outcome::ReturnInt(found as i32))
     }
 
@@ -19798,8 +19936,8 @@ impl Vm {
         if self.is_hashtable(receiver) && key == 0 {
             return Err(VmError::NullPointer { pc });
         }
-        let snapshot: Vec<(u32, u32)> = self.hm_entries_mut(receiver, pc)?.clone();
-        let pos = self.map_pos(&snapshot, key, pc);
+        let snapshot: Vec<(u32, u32)> = self.hm_snapshot(receiver, pc)?;
+        let pos = self.map_pos_in(receiver, &snapshot, key, pc);
         match pos {
             Some(i) => {
                 let (_, v) = self.hm_entries_mut(receiver, pc)?.remove(i);
@@ -19857,7 +19995,7 @@ impl Vm {
     pub(crate) fn new_iterator_for(&mut self, parent: Option<u32>, items: Vec<u32>) -> u32 {
         self.push_object(Object {
             class: "Ljava/util/Iterator;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::RustIterator { items, pos: 0, parent, last: None, unmodifiable: false },
                     marked: false,
         })
@@ -19903,6 +20041,7 @@ impl Vm {
                     _ => Vec::new(),
                 };
                 if let Some(pos) = entries.iter().position(|(k, _)| self.key_equals(*k, key)) {
+                    self.map_index.remove(&parent);
                     if let Some(obj) = self.heap.get_mut((parent - 1) as usize) {
                         if let ObjectKind::RustHashMap(v) = &mut obj.kind {
                             v.remove(pos);
@@ -20033,7 +20172,7 @@ impl Vm {
     fn new_list_iterator(&mut self, parent: Option<u32>, items: Vec<u32>, pos: usize) -> u32 {
         self.push_object(Object {
             class: "Ljava/util/ListIterator;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::RustIterator { items, pos, parent, last: None, unmodifiable: false },
                     marked: false,
         })
@@ -20272,7 +20411,7 @@ impl Vm {
     ) -> Result<Outcome, VmError> {
         let receiver = args.first().copied().unwrap_or(0);
         let entries: Vec<(u32, u32)> = self.hm_entries_mut(receiver, pc)?.clone();
-        let mut fields: HashMap<FieldKey, u32> = HashMap::new();
+        let mut fields: crate::object::FieldMap = Default::default();
         fields.insert(
             (
                 "Ljava/util/HashMap$EntrySet;".to_string(),
@@ -20312,7 +20451,7 @@ impl Vm {
         for (k, v) in entries {
             let h = self.push_object(Object {
                 class: "Ljava/util/HashMap$Entry;".into(),
-                fields: HashMap::new(),
+                fields: Default::default(),
                 kind: ObjectKind::RustMapEntry { key: k, value: v },
                             marked: false,
             });
@@ -21345,7 +21484,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         if sig.ends_with("Ljava/lang/Integer;") {
             let h = self.push_object(Object {
                 class: "Ljava/lang/Integer;".into(),
-                fields: HashMap::new(),
+                fields: Default::default(),
                 kind: ObjectKind::BoxedInt(v as i32),
                             marked: false,
             });
@@ -21368,7 +21507,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         if sig.ends_with("Ljava/lang/Long;") {
             let h = self.push_object(Object {
                 class: "Ljava/lang/Long;".into(),
-                fields: HashMap::new(),
+                fields: Default::default(),
                 kind: ObjectKind::BoxedLong(v),
                             marked: false,
             });
@@ -21383,7 +21522,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         let v = java_decode(&s, i32::MAX as u64, 2_147_483_648)?;
         let h = self.push_object(Object {
             class: "Ljava/lang/Integer;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::BoxedInt(v as i32),
                     marked: false,
         });
@@ -21395,7 +21534,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         let v = java_decode(&s, i64::MAX as u64, 1u64 << 63)?;
         let h = self.push_object(Object {
             class: "Ljava/lang/Long;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::BoxedLong(v),
                     marked: false,
         });
@@ -21429,7 +21568,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         }
         let h = self.push_object(Object {
             class: "Ljava/lang/Class;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::ClassObject(desc.to_string()),
                     marked: false,
         });
@@ -23227,7 +23366,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
     fn alloc_uuid(&mut self, msb: u64, lsb: u64) -> u32 {
         self.push_object(Object {
             class: "Ljava/util/UUID;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::RustUuid { msb, lsb },
                     marked: false,
         })
@@ -23377,7 +23516,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         let v: i32 = s.parse().map_err(|_| VmError::NumberFormat(s.clone()))?;
         let h = self.push_object(Object {
             class: "Ljava/lang/Integer;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::BoxedInt(v),
                     marked: false,
         });
@@ -23401,7 +23540,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         let v: i64 = s.parse().map_err(|_| VmError::NumberFormat(s.clone()))?;
         let h = self.push_object(Object {
             class: "Ljava/lang/Long;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::BoxedLong(v),
                     marked: false,
         });
@@ -23436,7 +23575,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         let v = args.first().copied().unwrap_or(0) != 0;
         let h = self.push_object(Object {
             class: "Ljava/lang/Boolean;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::BoxedBool(v),
                     marked: false,
         });
@@ -23476,7 +23615,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         let v = f32::from_bits(args.first().copied().unwrap_or(0));
         let h = self.push_object(Object {
             class: "Ljava/lang/Float;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::BoxedFloat(v.to_bits()),
                     marked: false,
         });
@@ -23498,7 +23637,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         let v = wide_double_arg(args, 0);
         let h = self.push_object(Object {
             class: "Ljava/lang/Double;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::BoxedDouble(v.to_bits()),
                     marked: false,
         });
@@ -23529,7 +23668,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         let v = args.first().copied().unwrap_or(0) as i8;
         let h = self.push_object(Object {
             class: "Ljava/lang/Byte;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::BoxedByte(v),
             marked: false,
         });
@@ -23567,7 +23706,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         if sig.ends_with("Ljava/lang/Byte;") {
             let h = self.push_object(Object {
                 class: "Ljava/lang/Byte;".into(),
-                fields: HashMap::new(),
+                fields: Default::default(),
                 kind: ObjectKind::BoxedByte(v as i8),
                 marked: false,
             });
@@ -23587,7 +23726,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
             .map_err(|_| VmError::NumberFormat(s.clone()))?;
         let h = self.push_object(Object {
             class: "Ljava/lang/Byte;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::BoxedByte(v as i8),
             marked: false,
         });
@@ -23602,7 +23741,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         }
         let h = self.push_object(Object {
             class: "Ljava/lang/Byte;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::BoxedByte(v as i8),
             marked: false,
         });
@@ -23613,7 +23752,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         let v = args.first().copied().unwrap_or(0) as i16;
         let h = self.push_object(Object {
             class: "Ljava/lang/Short;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::BoxedShort(v),
             marked: false,
         });
@@ -23651,7 +23790,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         if sig.ends_with("Ljava/lang/Short;") {
             let h = self.push_object(Object {
                 class: "Ljava/lang/Short;".into(),
-                fields: HashMap::new(),
+                fields: Default::default(),
                 kind: ObjectKind::BoxedShort(v as i16),
                 marked: false,
             });
@@ -23671,7 +23810,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
             .map_err(|_| VmError::NumberFormat(s.clone()))?;
         let h = self.push_object(Object {
             class: "Ljava/lang/Short;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::BoxedShort(v as i16),
             marked: false,
         });
@@ -23686,7 +23825,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         }
         let h = self.push_object(Object {
             class: "Ljava/lang/Short;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::BoxedShort(v as i16),
             marked: false,
         });
@@ -23825,7 +23964,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         if sig.ends_with("Ljava/lang/Boolean;") {
             let h = self.push_object(Object {
                 class: "Ljava/lang/Boolean;".into(),
-                fields: HashMap::new(),
+                fields: Default::default(),
                 kind: ObjectKind::BoxedBool(v),
                 marked: false,
             });
@@ -24163,6 +24302,21 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         let end = args.get(3).copied().unwrap_or(0) as i32;
         if other == 0 {
             return Err(VmError::NullPointer { pc });
+        }
+        // Large String source (a JSON reader appending a token): slice
+        // through the char index instead of copying the whole text.
+        if let Some(k) = self.str_index_of(other) {
+            let nchars = self.str_index[k].nchars;
+            if start < 0 || end < start || end as usize > nchars {
+                return Err(VmError::ArrayIndexOutOfBounds { index: start, len: nchars, pc });
+            }
+            let sub = {
+                let e = &self.str_index[k];
+                let text = self.string_value(other).unwrap_or("");
+                text[e.byte_of(text, start as usize)..e.byte_of(text, end as usize)].to_string()
+            };
+            self.sb_push(receiver, &sub, pc)?;
+            return Ok(Outcome::ReturnObject(receiver));
         }
         let src = self.charseq_string(other, pc)?;
         let chars: Vec<char> = src.chars().collect();
@@ -25381,7 +25535,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         let size = data.len();
         let eh = self.push_object(Object {
             class: "Ljava/util/zip/ZipEntry;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::RustZipEntry {
                 name: entry.name.clone(),
                 size,
@@ -26615,7 +26769,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
                 };
                 let h = self.push_object(Object {
                     class: "Landroid/graphics/Matrix$Native;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustMatrix(std::array::from_fn(|i| m[i].to_bits())),
                     marked: false,
                 });
@@ -26993,7 +27147,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
     fn path_new_object(&mut self, verbs: Vec<u8>, pts: Vec<(f32, f32)>, fill_type: i32) -> u32 {
         self.push_object(Object {
             class: "Landroid/graphics/Path$Native;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::RustPath {
                 verbs,
                 pts: pts.iter().map(|&(x, y)| (x.to_bits(), y.to_bits())).collect(),
@@ -27947,7 +28101,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
     fn region_new_object(&mut self, rects: Vec<[i32; 4]>) -> u32 {
         self.push_object(Object {
             class: "Landroid/graphics/Region$Native;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::RustRegion(rects),
             marked: false,
         })
@@ -28703,7 +28857,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
                 let rects = self.region_get(h, pc)?;
                 let iter_h = self.push_object(Object {
                     class: "Landroid/graphics/RegionIterator$Native;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustRegionIter { rects, index: 0 },
                     marked: false,
                 });
@@ -29191,7 +29345,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
                 let (verbs, pts) = path_snapshot(self, arg(0))?;
                 let h = self.push_object(Object {
                     class: "Landroid/graphics/PathMeasure$Native;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustPathMeasure {
                         verbs,
                         pts,
@@ -29471,7 +29625,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
     fn paint_new_object(&mut self, state: &PaintState) -> u32 {
         self.push_object(Object {
             class: "Landroid/graphics/Paint$Native;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::RustPaint(PaintBits {
                 color: state.color,
                 flags: state.flags,
@@ -30477,7 +30631,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
     fn shader_new_object(&mut self, bits: ShaderBits) -> u32 {
         self.push_object(Object {
             class: "Landroid/graphics/Shader$Native;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::RustShader(bits),
             marked: false,
         })
@@ -30536,7 +30690,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         };
         let h = self.push_object(Object {
             class: "Landroid/graphics/ColorFilter$Native;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::RustColorFilter(bits),
             marked: false,
         });
@@ -30563,7 +30717,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         let _ = pc;
         let h = self.push_object(Object {
             class: "Landroid/graphics/Xfermode$Native;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::RustXfermode { kind, a, b, c },
             marked: false,
         });
@@ -30751,7 +30905,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
     fn path_effect_new_object(&mut self, bits: PathEffectBits) -> u32 {
         self.push_object(Object {
             class: "Landroid/graphics/PathEffect$Native;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::RustPathEffect(bits),
             marked: false,
         })
@@ -30867,7 +31021,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         };
         let h = self.push_object(Object {
             class: "Landroid/graphics/MaskFilter$Native;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::RustMaskFilter(bits),
             marked: false,
         });
@@ -30886,7 +31040,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
             "nativeConstructor" => {
                 let h = self.push_object(Object {
                     class: "Landroid/graphics/Rasterizer$Native;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustLayerRasterizer(Vec::new()),
                     marked: false,
                 });
@@ -30930,7 +31084,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
                 }
                 let h = self.push_object(Object {
                     class: "Landroid/graphics/DrawFilter$Native;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustDrawFilter { clear, set },
                     marked: false,
                 });
@@ -31006,7 +31160,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
                 let this_h = arg(0);
                 let h = self.push_object(Object {
                     class: "Landroid/graphics/Camera$Native;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustCamera(vec![Self::camera_mat_id()]),
                     marked: false,
                 });
@@ -31121,7 +31275,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         let new_face = |vm: &mut Vm, family: Option<String>, style: i32, file: Option<String>| {
             let h = vm.push_object(Object {
                 class: "Landroid/graphics/Typeface$Native;".into(),
-                fields: HashMap::new(),
+                fields: Default::default(),
                 kind: ObjectKind::RustTypeface { family, style, file },
                 marked: false,
             });
@@ -31250,7 +31404,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
                 let elem = (arg(0) as u8) as usize;
                 let h = self.push_object(Object {
                     class: "Landroid/graphics/Interpolator$Native;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustInterpolator {
                         elem,
                         frames: Self::interp_new(elem, arg(1) as i32),
@@ -31551,7 +31705,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
     ) -> Result<u32, VmError> {
         let h = self.push_object(Object {
             class: "Landroid/graphics/Bitmap$Native;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::RustBitmap(bits),
             marked: false,
         });
@@ -35551,7 +35705,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
                 };
                 let handle = self.push_object(Object {
                     class: "<res-string-pool>".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustStringPool(pool),
                     marked: false,
                 });
@@ -36223,7 +36377,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
     fn canvas_new_object(&mut self, bits: CanvasBits) -> u32 {
         self.push_object(Object {
             class: "Landroid/graphics/Canvas$Native;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::RustCanvas(bits),
             marked: false,
         })
@@ -37189,7 +37343,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
     fn picture_new_object(&mut self, bits: PictureBits) -> u32 {
         self.push_object(Object {
             class: "Landroid/graphics/Picture$Native;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::RustPicture(bits),
             marked: false,
         })
@@ -37764,7 +37918,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
                 }
                 let h = self.push_object(Object {
                     class: "Landroid/graphics/Region$Native;".into(),
-                    fields: HashMap::new(),
+                    fields: Default::default(),
                     kind: ObjectKind::RustRegion(rects),
                     marked: false,
                 });
@@ -38295,7 +38449,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
     fn movie_new_object(&mut self, bits: MovieBits) -> Result<u32, VmError> {
         let h = self.push_object(Object {
             class: "Landroid/graphics/Movie$Native;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::RustMovie(bits),
             marked: false,
         });
@@ -39152,7 +39306,7 @@ impl Vm {
 
         let proxy = self.push_object(Object {
             class: "Ljava/lang/reflect/Proxy;".into(),
-            fields: HashMap::new(),
+            fields: Default::default(),
             kind: ObjectKind::RustProxy {
                 handler,
                 interfaces,

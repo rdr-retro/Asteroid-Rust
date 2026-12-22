@@ -1683,3 +1683,47 @@ fn pointf_set_offset_and_length() {
         other => panic!("length: {other:?}"),
     }
 }
+
+#[test]
+fn large_hashmap_index_stays_consistent() {
+    // Maps over 16 String keys are looked up through a hash index;
+    // removals and re-insertions must not leave it stale.
+    let mut vm = Vm::empty();
+    let map = vm.alloc_object("Ljava/util/HashMap;").unwrap();
+    vm.call_instance(map, "<init>", "()V", &[map]).unwrap();
+    let put = "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;";
+    let get = "(Ljava/lang/Object;)Ljava/lang/Object;";
+    let obj = |o: Outcome| match o { Outcome::ReturnObject(h) => h, other => panic!("{other:?}") };
+    let int = |o: Outcome| match o { Outcome::ReturnInt(v) => v, other => panic!("{other:?}") };
+    for i in 0..60 {
+        let k = vm.alloc_string(&format!("key{i}"));
+        let v = vm.alloc_string(&format!("val{i}"));
+        vm.call_instance(map, "put", put, &[map, k, v]).unwrap();
+    }
+    // Lookups with equal but distinct String objects.
+    for i in [0, 17, 59] {
+        let k = vm.alloc_string(&format!("key{i}"));
+        let v = obj(vm.call_instance(map, "get", get, &[map, k]).unwrap());
+        assert_eq!(vm.string_value(v), Some(format!("val{i}").as_str()));
+    }
+    // Remove, then put again under the same key: one entry, new value.
+    let k = vm.alloc_string("key5");
+    vm.call_instance(map, "remove", get, &[map, k]).unwrap();
+    let missing = obj(vm.call_instance(map, "get", get, &[map, k]).unwrap());
+    assert_eq!(missing, 0);
+    let k2 = vm.alloc_string("key5");
+    let nv = vm.alloc_string("nuevo");
+    vm.call_instance(map, "put", put, &[map, k2, nv]).unwrap();
+    let k3 = vm.alloc_string("key5");
+    let v = obj(vm.call_instance(map, "get", get, &[map, k3]).unwrap());
+    assert_eq!(vm.string_value(v), Some("nuevo"));
+    assert_eq!(int(vm.call_instance(map, "size", "()I", &[map]).unwrap()), 60);
+    // Overwrite keeps the size.
+    let k4 = vm.alloc_string("key40");
+    vm.call_instance(map, "put", put, &[map, k4, nv]).unwrap();
+    assert_eq!(int(vm.call_instance(map, "size", "()I", &[map]).unwrap()), 60);
+    let k5 = vm.alloc_string("key40");
+    assert_eq!(int(vm.call_instance(map, "containsKey", "(Ljava/lang/Object;)Z", &[map, k5]).unwrap()), 1);
+    vm.call_instance(map, "clear", "()V", &[map]).unwrap();
+    assert_eq!(int(vm.call_instance(map, "containsKey", "(Ljava/lang/Object;)Z", &[map, k5]).unwrap()), 0);
+}
