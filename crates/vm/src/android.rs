@@ -1645,6 +1645,7 @@ impl Vm {
             nm("setId", "(I)V"),
             nm("getVisibility", "()I"),
             nm("getWindowVisibility", "()I"),
+            nm("getDrawingTime", "()J"),
             nm("setVisibility", "(I)V"),
             nm("setEnabled", "(Z)V"),
             nm("isEnabled", "()Z"),
@@ -1935,6 +1936,9 @@ impl Vm {
             nm("getChildVisibleRect", "(Landroid/view/View;Landroid/graphics/Rect;Landroid/graphics/Point;)Z"),
             nm("offsetChildrenTopAndBottom", "(I)V"),
             nm("offsetChildrenLeftAndRight", "(I)V"),
+            // Sin registrar, Workspace.dispatchDraw del Launcher
+            // Éclair moría y el escritorio no pintaba iconos.
+            nm("drawChild", "(Landroid/graphics/Canvas;Landroid/view/View;J)Z"),
         ];
         self.classes.insert(
             "Landroid/view/ViewGroup;".into(),
@@ -25708,6 +25712,13 @@ impl Vm {
                 }
             }
             ("performLongClick", _) => Ok(Outcome::ReturnInt(0)),
+            // View.getDrawingTime(): ms desde arranque. Sin esto
+            // Workspace.dispatchDraw del Launcher Éclair moría con
+            // NoSuchMethod y el escritorio no pintaba iconos
+            // (Ajustes «faltaba» en el M11, v44).
+            ("getDrawingTime", _) => Ok(Outcome::ReturnWide(
+                self.boot_instant.elapsed().as_millis() as i64,
+            )),
             ("isShown", _) => Ok(Outcome::ReturnInt(
                 if self.find_view_node_mut(recv).map(|n| n.visibility == 0).unwrap_or(false) { 1 } else { 0 },
             )),

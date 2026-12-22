@@ -1,16 +1,21 @@
-# Bootanimation de Raúl (v23)
+# Bootanimation de Raúl (v45, «Wake up»)
 
-Secuencia de 60 fotogramas PNG creada por Raúl en Blender
-(logo «asteroid» con barrido de brillo, fondo transparente),
-pasada el 2026-12-19 como `bootanimation.zip`
-(`transparent/0001.png` … `0060.png`, 1867×305).
+SVG animado SMIL pasado por Raúl el 2026-12-22
+(`ASTEROID_bootanimation_wakeup_aura_texto.svg` (FINAL), 1080×1920,
+fondo negro): logo, antenas, ojos, boca/cabeza, aura azul
+en bucle, parpadeo y texto «asteroid»: el logo sube a
+los 3,05 s y el texto entra a los 3,60 s. Intro de
+4,3 s y aura cada 2,65 s.
 
-Aquí van reescalados a 648×106 y cuantizados a paleta de
-256 colores con alfa (430 KB en total) para embeberlos en
-el init con `include_bytes!`. El init los reproduce en
-bucle a 30 fps, centrados sobre fondo blanco (el logo es
-oscuro), mientras el Launcher termina de arrancar, y para
-en cuanto el escritorio está listo.
+El init no reproduce SVG: aquí van 139 fotogramas PNG
+540×540 cuantizados a paleta (1,2 MB), renderizados del
+SVG evaluando sus animaciones SMIL a 20 fps (t=0 a 6,9 s,
+recorte centrado en el logo con el aura completa). El
+init reproduce los 86 primeros (intro) una vez y luego
+repite en bucle el resto (ciclo del aura), decodificando
+cada fotograma bajo demanda para no cargar los 139 en
+memoria, centrado sobre negro, y para en cuanto el
+escritorio está listo.
 
 Los PNG son binarios: el conector de GitHub no los sube,
 igual que el resto de binarios del repo. Viven en el clon
