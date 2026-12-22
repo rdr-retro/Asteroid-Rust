@@ -3938,6 +3938,7 @@ impl Vm {
                 vec![
                     nm("<init>", "()V"),
                     nm("<init>", "(IIII)V"),
+                    nm("<init>", "(Landroid/graphics/Rect;)V"),
                     nm("width", "()I"),
                     nm("height", "()I"),
                     nm("set", "(IIII)V"),
@@ -3966,7 +3967,12 @@ impl Vm {
             (
                 "Landroid/graphics/Point;",
                 vec![field("x", "I"), field("y", "I")],
-                vec![nm("<init>", "()V"), nm("<init>", "(II)V"), nm("set", "(II)V")],
+                vec![
+                    nm("<init>", "()V"), nm("<init>", "(II)V"), nm("<init>", "(Landroid/graphics/Point;)V"),
+                    nm("set", "(II)V"), nm("offset", "(II)V"), nm("negate", "()V"),
+                    nm("equals", "(II)Z"), nm("equals", "(Ljava/lang/Object;)Z"), nm("hashCode", "()I"),
+                    nm("toString", "()Ljava/lang/String;"),
+                ],
             ),
             (
                 "Landroid/graphics/Paint;",
@@ -4128,7 +4134,14 @@ impl Vm {
             (
                 "Landroid/graphics/PointF;",
                 vec![field("x", "F"), field("y", "F")],
-                vec![nm("<init>", "()V"), nm("<init>", "(FF)V"), nm("set", "(FF)V")],
+                vec![
+                    nm("<init>", "()V"), nm("<init>", "(FF)V"), nm("<init>", "(Landroid/graphics/Point;)V"),
+                    nm("<init>", "(Landroid/graphics/PointF;)V"),
+                    nm("set", "(FF)V"), nm("set", "(Landroid/graphics/PointF;)V"), nm("offset", "(FF)V"),
+                    nm("negate", "()V"), nm("length", "()F"), sm("length", "(FF)F"),
+                    nm("equals", "(FF)Z"), nm("equals", "(Ljava/lang/Object;)Z"), nm("hashCode", "()I"),
+                    nm("toString", "()Ljava/lang/String;"),
+                ],
             ),
             (
                 "Landroid/graphics/Typeface;",
@@ -8527,6 +8540,46 @@ impl Vm {
         }
     }
 
+    /// ImageViews showing the app's own Drawable (Lottie and similar):
+    /// draw it at its intrinsic size through its draw(Canvas). Running
+    /// animations are redrawn at most every 80 ms.
+    pub(crate) fn rasterize_java_src_drawables(&mut self) {
+        if self.api_profile != crate::profile::ApiProfile::Android17 {
+            return;
+        }
+        fn collect(node: &gui::ViewNode, out: &mut Vec<(u32, i32, i32, (i32, i32))>) {
+            if node.visibility != 0 { return; }
+            if node.handle != 0 && node.bounds.2 > 0 && node.bounds.3 > 0 {
+                out.push((node.handle, node.bounds.2, node.bounds.3, node.java_src_size));
+            }
+            for c in &node.children { collect(c, out); }
+        }
+        let mut todo = Vec::new();
+        if let Some(root) = self.content_view.as_ref() { collect(root, &mut todo); }
+        let now = self.boot_instant.elapsed().as_millis() as u32;
+        for (handle, w, h, last) in todo {
+            let d = self.obj_field(handle, "Landroid/widget/ImageView;", "a2:srcDrawable", "Landroid/graphics/drawable/Drawable;");
+            if d == 0 { continue; }
+            let dclass = self.object_class(d).unwrap_or("").to_string();
+            if dclass.is_empty() || dclass.starts_with("Landroid/") { continue; }
+            let running = matches!(self.call_instance(d, "isRunning", "()Z", &[d]), Ok(Outcome::ReturnInt(1)));
+            let stamp = self.obj_field(handle, "Landroid/widget/ImageView;", "a2:srcStamp", "I");
+            if last != (0, 0) && !(running && now.wrapping_sub(stamp) >= 80) { continue; }
+            let iw = match self.call_instance(d, "getIntrinsicWidth", "()I", &[d]) { Ok(Outcome::ReturnInt(v)) if v > 0 => v, _ => w };
+            let ih = match self.call_instance(d, "getIntrinsicHeight", "()I", &[d]) { Ok(Outcome::ReturnInt(v)) if v > 0 => v, _ => h };
+            let (iw, ih) = (iw.min(4096), ih.min(4096));
+            let _ = self.call_instance(d, "setBounds", "(IIII)V", &[d, 0, 0, iw as u32, ih as u32]);
+            let img = self.draw_custom_canvas(d, &dclass, "draw", iw as usize, ih as usize);
+            self.set_obj_field(handle, "Landroid/widget/ImageView;", "a2:srcStamp", "I", now);
+            if let Some(node) = self.find_view_node_mut(handle) {
+                node.java_src_size = (iw, ih);
+                if let Some(img) = img {
+                    node.src_image = Some(img);
+                }
+            }
+        }
+    }
+
     fn draw_custom_canvas(&mut self, handle: u32, class: &str, draw_method: &str,
                           w: usize, h: usize) -> Option<gui::GuiImage> {
         // The Canvas belongs to this callback only. Release all backing
@@ -10734,6 +10787,64 @@ impl Vm {
     /// parsed XML node, stored on the child under its real class.
     /// ViewGroup.addViewInner → onViewAdded(child), when the parent's
     /// class overrides it (ConstraintLayout registers children there).
+    /// LayoutParams.resolveLayoutDirection(LTR) of a view, once per
+    /// params object (AOSP View.resolveLayoutParams). Only DEX
+    /// overrides matter (ConstraintLayout.LayoutParams resolves its
+    /// start/end constraints there; framework margins are already LTR).
+    pub(crate) fn resolve_layout_params_direction(&mut self, view: u32) {
+        if view == 0 {
+            return;
+        }
+        let vclass = self.object_class(view).unwrap_or("Landroid/view/View;").to_string();
+        let lp = self.obj_field(view, &vclass, "mLayoutParams", "Landroid/view/ViewGroup$LayoutParams;");
+        if lp == 0 {
+            return;
+        }
+        if self.obj_field(lp, "Landroid/view/ViewGroup$LayoutParams;", "a2:rtlResolved", "Z") != 0 {
+            return;
+        }
+        self.set_obj_field(lp, "Landroid/view/ViewGroup$LayoutParams;", "a2:rtlResolved", "Z", 1);
+        let lclass = self.object_class(lp).unwrap_or("").to_string();
+        let sig = "(I)V";
+        let real = self.find_method_declaring(&lclass, "resolveLayoutDirection", sig)
+            .is_some_and(|(_, m)| matches!(m.kind, crate::object::MethodKind::Code { .. }));
+        if real {
+            if let Err(e) = self.call_instance(lp, "resolveLayoutDirection", sig, &[lp, 0]) {
+                let detail = match e {
+                    VmError::UncaughtException(h) => self.describe_exception(h),
+                    other => format!("{other:?}"),
+                };
+                self.log_framework(format!("resolveLayoutDirection de {lclass} falló: {detail}"));
+            }
+        }
+    }
+
+    /// `old` left `parent` and `new` took its place (ViewStub.inflate):
+    /// the parent's onViewRemoved/onViewAdded hooks and a relayout.
+    fn view_replaced_in_parent(&mut self, parent: u32, old: u32, new: u32) {
+        let parent_class = self.object_class(parent).unwrap_or("Landroid/view/ViewGroup;").to_string();
+        let sig = "(Landroid/view/View;)V";
+        let real = self.find_method_declaring(&parent_class, "onViewRemoved", sig)
+            .is_some_and(|(_, m)| matches!(m.kind, crate::object::MethodKind::Code { .. }));
+        if real {
+            if let Err(e) = self.call_instance(parent, "onViewRemoved", sig, &[parent, old]) {
+                let detail = match e {
+                    VmError::UncaughtException(h) => self.describe_exception(h),
+                    other => format!("{other:?}"),
+                };
+                self.log_framework(format!("onViewRemoved de {parent_class} falló: {detail}"));
+            }
+        }
+        self.dispatch_view_added(parent, &parent_class, new);
+        for h in [parent, new] {
+            self.set_obj_field(h, "Landroid/view/View;", "a2:laidOut", "Z", 0);
+            if !self.services.layout_dirty.contains(&h) {
+                self.services.layout_dirty.push(h);
+            }
+        }
+        self.services.layout_requested = true;
+    }
+
     fn dispatch_view_added(&mut self, parent: u32, parent_class: &str, child: u32) {
         let sig = "(Landroid/view/View;)V";
         let real = self.find_method_declaring(parent_class, "onViewAdded", sig)
@@ -20659,6 +20770,76 @@ impl Vm {
                         _ => {}
                     }
                 }
+                // Rect/RectF/Point/PointF value constructors: their edges
+                // are read straight from the fields (width(), Lottie's
+                // composition bounds new Rect(0, 0, w, h) came out empty).
+                match (self.object_class(recv).unwrap_or(""), sig) {
+                    ("Landroid/graphics/Rect;", "(IIII)V") => {
+                        for (i, f) in ["left", "top", "right", "bottom"].iter().enumerate() {
+                            self.set_obj_field(recv, "Landroid/graphics/Rect;", f, "I", args.get(1 + i).copied().unwrap_or(0));
+                        }
+                    }
+                    ("Landroid/graphics/Rect;", "(Landroid/graphics/Rect;)V") => {
+                        let src = args.get(1).copied().unwrap_or(0);
+                        if src != 0 {
+                            for f in ["left", "top", "right", "bottom"] {
+                                let v = self.obj_field(src, "Landroid/graphics/Rect;", f, "I");
+                                self.set_obj_field(recv, "Landroid/graphics/Rect;", f, "I", v);
+                            }
+                        }
+                    }
+                    ("Landroid/graphics/RectF;", "(FFFF)V") => {
+                        for (i, f) in ["left", "top", "right", "bottom"].iter().enumerate() {
+                            self.set_obj_field(recv, "Landroid/graphics/RectF;", f, "F", args.get(1 + i).copied().unwrap_or(0));
+                        }
+                    }
+                    ("Landroid/graphics/RectF;", "(Landroid/graphics/RectF;)V") | ("Landroid/graphics/RectF;", "(Landroid/graphics/Rect;)V") => {
+                        let src = args.get(1).copied().unwrap_or(0);
+                        if src != 0 {
+                            let from_int = sig.contains("Rect;)") && !sig.contains("RectF");
+                            for f in ["left", "top", "right", "bottom"] {
+                                let v = if from_int {
+                                    (self.obj_field(src, "Landroid/graphics/Rect;", f, "I") as i32 as f32).to_bits()
+                                } else {
+                                    self.obj_field(src, "Landroid/graphics/RectF;", f, "F")
+                                };
+                                self.set_obj_field(recv, "Landroid/graphics/RectF;", f, "F", v);
+                            }
+                        }
+                    }
+                    ("Landroid/graphics/Point;", "(II)V") => {
+                        self.set_obj_field(recv, "Landroid/graphics/Point;", "x", "I", args.get(1).copied().unwrap_or(0));
+                        self.set_obj_field(recv, "Landroid/graphics/Point;", "y", "I", args.get(2).copied().unwrap_or(0));
+                    }
+                    ("Landroid/graphics/PointF;", "(FF)V") => {
+                        self.set_obj_field(recv, "Landroid/graphics/PointF;", "x", "F", args.get(1).copied().unwrap_or(0));
+                        self.set_obj_field(recv, "Landroid/graphics/PointF;", "y", "F", args.get(2).copied().unwrap_or(0));
+                    }
+                    ("Landroid/graphics/Point;", "(Landroid/graphics/Point;)V") => {
+                        let src = args.get(1).copied().unwrap_or(0);
+                        if src != 0 {
+                            for f in ["x", "y"] {
+                                let v = self.obj_field(src, "Landroid/graphics/Point;", f, "I");
+                                self.set_obj_field(recv, "Landroid/graphics/Point;", f, "I", v);
+                            }
+                        }
+                    }
+                    ("Landroid/graphics/PointF;", "(Landroid/graphics/PointF;)V") | ("Landroid/graphics/PointF;", "(Landroid/graphics/Point;)V") => {
+                        let src = args.get(1).copied().unwrap_or(0);
+                        if src != 0 {
+                            let from_int = sig.contains("Point;)");
+                            for f in ["x", "y"] {
+                                let v = if from_int {
+                                    (self.obj_field(src, "Landroid/graphics/Point;", f, "I") as i32 as f32).to_bits()
+                                } else {
+                                    self.obj_field(src, "Landroid/graphics/PointF;", f, "F")
+                                };
+                                self.set_obj_field(recv, "Landroid/graphics/PointF;", f, "F", v);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
                 if sig == "(I)V"
                     && self.object_class(recv) == Some("Landroid/graphics/drawable/ColorDrawable;")
                 {
@@ -22724,6 +22905,15 @@ impl Vm {
                 Ok(Outcome::ReturnInt(0))
             }
             ("getCurrVelocity", _) => Ok(Outcome::ReturnInt(0f32.to_bits() as i32)),
+            ("invalidateDrawable", "(Landroid/graphics/drawable/Drawable;)V")
+                if self.obj_field(recv, "Landroid/widget/ImageView;", "a2:srcDrawable", "Landroid/graphics/drawable/Drawable;") != 0 =>
+            {
+                // The app drawable changed (animation frame): draw again.
+                if let Some(node) = self.find_view_node_mut(recv) {
+                    node.java_src_size = (0, 0);
+                }
+                Ok(Outcome::ReturnVoid)
+            }
             ("setFriction", _) | ("forceFinished", _) | ("abortAnimation", _)
             | ("extendDuration", _) | ("setFinalX", _) | ("setFinalY", _)
             | ("startScroll", _) | ("fling", _) | ("notifyHorizontalEdgeReached", _)
@@ -23100,7 +23290,11 @@ impl Vm {
                 }
                 Ok(Outcome::ReturnObject(arr))
             }
-            ("close", "()V") => Ok(Outcome::ReturnVoid),
+            ("close", "()V")
+                if !self.class_is(self.object_class(recv).unwrap_or(""), "Landroid/os/ConditionVariable;") =>
+            {
+                Ok(Outcome::ReturnVoid)
+            }
             ("updateConfiguration", _) => Ok(Outcome::ReturnVoid),
             ("setTo", "(Landroid/content/res/Configuration;)V")
             | ("updateFrom", "(Landroid/content/res/Configuration;)I")
@@ -24088,6 +24282,9 @@ impl Vm {
             ("setBackgroundDrawable", _) | ("setImageDrawable", _) | ("setImageBitmap", _) => {
                 let drawable = args.get(1).copied().unwrap_or(0);
                 let recv_class = self.object_class(recv).unwrap_or("").to_string();
+                if name == "setImageDrawable" {
+                    self.set_obj_field(recv, "Landroid/widget/ImageView;", "a2:srcDrawable", "Landroid/graphics/drawable/Drawable;", drawable);
+                }
                 if name == "setBackgroundDrawable" {
                     let vclass = if recv_class.is_empty() {
                         "Landroid/view/View;".to_string()
@@ -24155,7 +24352,18 @@ impl Vm {
                     }
                     None => {
                         let dc = self.object_class(drawable).unwrap_or("?").to_string();
-                        self.log_framework(format!("View.{name}: drawable {dc} sin píxeles (no dibujado)"))
+                        if name == "setImageDrawable" && !dc.starts_with("Landroid/") && dc != "?" {
+                            // The app's own Drawable (Lottie, vector wrappers):
+                            // drawn through its draw(Canvas) by the raster pass.
+                            if let Some(node) = self.ensure_view_node(recv) {
+                                node.src_image = None;
+                                node.java_src_size = (0, 0);
+                            }
+                            let _ = self.call_instance(drawable, "setCallback", "(Landroid/graphics/drawable/Drawable$Callback;)V", &[drawable, recv]);
+                            self.log_framework(format!("View.{name}: drawable {dc} de la app; se dibuja con su draw(Canvas)"));
+                        } else {
+                            self.log_framework(format!("View.{name}: drawable {dc} sin píxeles (no dibujado)"))
+                        }
                     }
                 }
                 Ok(Outcome::ReturnVoid)
@@ -24509,6 +24717,19 @@ impl Vm {
                 Ok(Outcome::ReturnVoid)
             }
             ("measure", "(II)V") => {
+                // View.measure → resolveRtlPropertiesIfNeeded →
+                // resolveLayoutParams: the LayoutParams map start/end
+                // to left/right (ConstraintLayout's constraints).
+                self.resolve_layout_params_direction(recv);
+                // Children too: attached children were resolved by AOSP
+                // before their parent's onMeasure reads their params
+                // (ConstraintLayout builds its constraints first).
+                let kids: Vec<u32> = self.find_view_node_mut(recv)
+                    .map(|n| n.children.iter().map(|c| c.handle).filter(|h| *h != 0).collect())
+                    .unwrap_or_default();
+                for k in kids {
+                    self.resolve_layout_params_direction(k);
+                }
                 // Dispatch onMeasure with EXACTLY specs from the
                 // laid-out size; custom views may setMeasuredDimension.
                 let class = self.object_class(recv).unwrap_or("").to_string();
@@ -24858,30 +25079,39 @@ impl Vm {
                     }
                 }
                 // Replace the stub in its parent, like Android.
-                fn replace(node: &mut crate::gui::ViewNode, stub: u32, tree: &mut Option<crate::gui::ViewNode>) -> bool {
+                fn replace(node: &mut crate::gui::ViewNode, stub: u32, tree: &mut Option<crate::gui::ViewNode>, parent: &mut u32) -> bool {
                     for child in &mut node.children {
                         if child.handle == stub {
                             if let Some(t) = tree.take() {
                                 *child = t;
                             }
+                            *parent = node.handle;
                             return true;
                         }
-                        if replace(child, stub, tree) {
+                        if replace(child, stub, tree, parent) {
                             return true;
                         }
                     }
                     false
                 }
                 let mut slot = Some(tree);
+                let mut stub_parent = 0u32;
                 let mut replaced = self
                     .content_view
                     .as_mut()
-                    .map(|root| replace(root, recv, &mut slot))
+                    .map(|root| replace(root, recv, &mut slot, &mut stub_parent))
                     .unwrap_or(false);
                 if !replaced {
                     for t in self.detached_views.iter_mut() {
-                        if replace(t, recv, &mut slot) { replaced = true; break; }
+                        if replace(t, recv, &mut slot, &mut stub_parent) { replaced = true; break; }
                     }
+                }
+                // parent.removeViewInLayout(stub) + addView(view, index,
+                // stubParams): the parent's onViewRemoved/onViewAdded run
+                // (ConstraintLayout marks its hierarchy dirty there; it
+                // kept solving the GONE stub's widget at 0x0 otherwise).
+                if replaced && stub_parent != 0 && root_handle != 0 {
+                    self.view_replaced_in_parent(stub_parent, recv, root_handle);
                 }
                 if !replaced {
                     if let Some(t) = slot.take() {
@@ -24987,6 +25217,12 @@ impl Vm {
                 let params = args.get(1).copied().unwrap_or(0);
                 let vclass = self.object_class(recv).unwrap_or("Landroid/view/View;").to_string();
                 self.set_obj_field(recv, &vclass, "mLayoutParams", "Landroid/view/ViewGroup$LayoutParams;", params);
+                if params != 0 {
+                    // AOSP setLayoutParams → resolveLayoutParams (again:
+                    // the app may have changed start/end constraints).
+                    self.set_obj_field(params, "Landroid/view/ViewGroup$LayoutParams;", "a2:rtlResolved", "Z", 0);
+                    self.resolve_layout_params_direction(recv);
+                }
                 if params != 0 {
                     let class = self.object_class(params).unwrap_or("").to_string();
                     let w = self.obj_field(params, &class, "width", "I") as i32;
@@ -25195,30 +25431,39 @@ impl Vm {
                     }
                 }
                 // Replace the stub in its parent, like Android.
-                fn replace(node: &mut crate::gui::ViewNode, stub: u32, tree: &mut Option<crate::gui::ViewNode>) -> bool {
+                fn replace(node: &mut crate::gui::ViewNode, stub: u32, tree: &mut Option<crate::gui::ViewNode>, parent: &mut u32) -> bool {
                     for child in &mut node.children {
                         if child.handle == stub {
                             if let Some(t) = tree.take() {
                                 *child = t;
                             }
+                            *parent = node.handle;
                             return true;
                         }
-                        if replace(child, stub, tree) {
+                        if replace(child, stub, tree, parent) {
                             return true;
                         }
                     }
                     false
                 }
                 let mut slot = Some(tree);
+                let mut stub_parent = 0u32;
                 let mut replaced = self
                     .content_view
                     .as_mut()
-                    .map(|root| replace(root, recv, &mut slot))
+                    .map(|root| replace(root, recv, &mut slot, &mut stub_parent))
                     .unwrap_or(false);
                 if !replaced {
                     for t in self.detached_views.iter_mut() {
-                        if replace(t, recv, &mut slot) { replaced = true; break; }
+                        if replace(t, recv, &mut slot, &mut stub_parent) { replaced = true; break; }
                     }
+                }
+                // parent.removeViewInLayout(stub) + addView(view, index,
+                // stubParams): the parent's onViewRemoved/onViewAdded run
+                // (ConstraintLayout marks its hierarchy dirty there; it
+                // kept solving the GONE stub's widget at 0x0 otherwise).
+                if replaced && stub_parent != 0 && root_handle != 0 {
+                    self.view_replaced_in_parent(stub_parent, recv, root_handle);
                 }
                 if !replaced {
                     if let Some(t) = slot.take() {
@@ -26838,18 +27083,49 @@ impl Vm {
                 match name {
                     "open" => {
                         self.set_obj_field(recv, "Landroid/os/ConditionVariable;", "mCondition", "Z", 1);
+                        self.sched_notify(recv, true);
                         Ok(Outcome::ReturnVoid)
                     }
                     "close" => {
                         self.set_obj_field(recv, "Landroid/os/ConditionVariable;", "mCondition", "Z", 0);
                         Ok(Outcome::ReturnVoid)
                     }
-                    _ if sig == "(J)Z" => Ok(Outcome::ReturnInt(open as i32)),
                     _ => {
-                        if !open {
+                        // Real wait with threads on: until another thread
+                        // calls open() (or the timeout). Returning at once
+                        // made `close(); block(t)` loops spin millions of
+                        // times and starve the threads doing the work.
+                        let timed = sig == "(J)Z";
+                        let millis = if timed {
+                            (args.get(1).copied().unwrap_or(0) as u64) | ((args.get(2).copied().unwrap_or(0) as u64) << 32)
+                        } else {
+                            0
+                        };
+                        let is_open = |vm: &Vm| vm.obj_field(recv, "Landroid/os/ConditionVariable;", "mCondition", "Z") != 0;
+                        if !open && self.threads_enabled() {
+                            let now = std::time::Instant::now();
+                            let until = timed.then(|| now + std::time::Duration::from_millis(millis.min(3_600_000)));
+                            if self.on_worker() {
+                                while !is_open(self) {
+                                    let now = std::time::Instant::now();
+                                    if until.is_some_and(|t| now >= t) { break; }
+                                    let step = now + std::time::Duration::from_millis(10);
+                                    let wake = until.map(|t| t.min(step)).unwrap_or(step);
+                                    self.worker_yield(crate::sched::WState::Wait { handle: recv, until: Some(wake), notified: false });
+                                }
+                            } else {
+                                let cap = now + std::time::Duration::from_secs(30);
+                                let limit = until.map(|t| t.min(cap)).unwrap_or(cap);
+                                self.ui_wait_for(Some(limit), |vm| is_open(vm));
+                            }
+                        } else if !open && !timed {
                             self.log_framework("ConditionVariable.block(): cerrada; modelo monohilo, no se espera (declarado)".into());
                         }
-                        Ok(Outcome::ReturnVoid)
+                        if timed {
+                            Ok(Outcome::ReturnInt(is_open(self) as i32))
+                        } else {
+                            Ok(Outcome::ReturnVoid)
+                        }
                     }
                 }
             }
@@ -26937,6 +27213,8 @@ impl Vm {
                 let class = "Landroid/graphics/drawable/TransitionDrawable;";
                 let cached = self.obj_field(recv, "Landroid/widget/ImageView;", "transition", class);
                 if cached != 0 { return Ok(Outcome::ReturnObject(cached)); }
+                let set = self.obj_field(recv, "Landroid/widget/ImageView;", "a2:srcDrawable", "Landroid/graphics/drawable/Drawable;");
+                if set != 0 { return Ok(Outcome::ReturnObject(set)); }
                 let src = self.find_view_node_mut(recv).and_then(|v| v.raw_attrs.iter()
                     .find(|a| a.0 == 0x01010119 && a.2 == 1).map(|a| a.1 as u32));
                 let events = src.and_then(|id| self.resource_provider.as_ref().map(|r| r.xml_events(id))).unwrap_or_default();
@@ -27121,6 +27399,72 @@ impl Vm {
             }
 
 
+            // android.graphics.Point / PointF (plain x/y value holders).
+            (_, _) if matches!(self.object_class(recv), Some("Landroid/graphics/Point;") | Some("Landroid/graphics/PointF;"))
+                && matches!(name, "set" | "offset" | "negate" | "length" | "equals" | "hashCode" | "toString" | "<init>") =>
+            {
+                let class = self.object_class(recv).unwrap_or("").to_string();
+                let float = class == "Landroid/graphics/PointF;";
+                let ty = if float { "F" } else { "I" };
+                let get = |vm: &Self, h: u32, f: &str| -> f32 {
+                    let c = vm.object_class(h).unwrap_or("").to_string();
+                    let v = vm.obj_field(h, &c, f, if c == "Landroid/graphics/PointF;" { "F" } else { "I" });
+                    if c == "Landroid/graphics/PointF;" { f32::from_bits(v) } else { v as i32 as f32 }
+                };
+                let put = |vm: &mut Self, f: &str, v: f32| {
+                    let raw = if float { v.to_bits() } else { v as i32 as u32 };
+                    vm.set_obj_field(recv, &class, f, ty, raw);
+                };
+                let arg = |i: usize| -> f32 {
+                    let raw = args.get(i).copied().unwrap_or(0);
+                    if float { f32::from_bits(raw) } else { raw as i32 as f32 }
+                };
+                let (x, y) = (get(self, recv, "x"), get(self, recv, "y"));
+                match (name, sig) {
+                    ("<init>", _) | ("set", _) if sig.contains("Point") => {
+                        let src = args.get(1).copied().unwrap_or(0);
+                        if src != 0 {
+                            let (sx, sy) = (get(self, src, "x"), get(self, src, "y"));
+                            put(self, "x", sx);
+                            put(self, "y", sy);
+                        }
+                        Ok(Outcome::ReturnVoid)
+                    }
+                    ("<init>", _) | ("set", _) => {
+                        if args.len() >= 3 {
+                            put(self, "x", arg(1));
+                            put(self, "y", arg(2));
+                        }
+                        Ok(Outcome::ReturnVoid)
+                    }
+                    ("offset", _) => {
+                        put(self, "x", x + arg(1));
+                        put(self, "y", y + arg(2));
+                        Ok(Outcome::ReturnVoid)
+                    }
+                    ("negate", _) => {
+                        put(self, "x", -x);
+                        put(self, "y", -y);
+                        Ok(Outcome::ReturnVoid)
+                    }
+                    ("length", _) => Ok(Outcome::ReturnInt((x * x + y * y).sqrt().to_bits() as i32)),
+                    ("equals", "(Ljava/lang/Object;)Z") => {
+                        let o = args.get(1).copied().unwrap_or(0);
+                        let same = o != 0 && self.object_class(o) == Some(class.as_str())
+                            && get(self, o, "x") == x && get(self, o, "y") == y;
+                        Ok(Outcome::ReturnInt(same as i32))
+                    }
+                    ("equals", _) => Ok(Outcome::ReturnInt((arg(1) == x && arg(2) == y) as i32)),
+                    ("hashCode", _) => {
+                        let (hx, hy) = if float { (x.to_bits() as i32, y.to_bits() as i32) } else { (x as i32, y as i32) };
+                        Ok(Outcome::ReturnInt(hx.wrapping_mul(31).wrapping_add(hy)))
+                    }
+                    _ => {
+                        let text = if float { format!("PointF({x}, {y})") } else { format!("Point({}, {})", x as i32, y as i32) };
+                        Ok(Outcome::ReturnObject(self.alloc_string(&text)))
+                    }
+                }
+            }
             ("set", "(IIII)V") => {
                 for (i, f) in ["left", "top", "right", "bottom"].iter().enumerate() {
                     let v = args.get(1 + i).copied().unwrap_or(0);
@@ -29346,6 +29690,19 @@ impl Vm {
             ("getLevel", _) | ("getChangingConfigurations", _) => Ok(Outcome::ReturnInt(0)),
             ("getOpacity", _) => Ok(Outcome::ReturnInt(-3)),
             ("mutate", _) => Ok(Outcome::ReturnObject(recv)),
+            // Drawable visibility (AOSP: visible by default; setVisible
+            // returns whether it changed). Lottie waits for a visible
+            // drawable before playing.
+            ("isVisible", "()Z") => {
+                let hidden = self.obj_field(recv, "Landroid/graphics/drawable/Drawable;", "a2:hidden", "Z");
+                Ok(Outcome::ReturnInt((hidden == 0) as i32))
+            }
+            ("setVisible", "(ZZ)Z") => {
+                let was_hidden = self.obj_field(recv, "Landroid/graphics/drawable/Drawable;", "a2:hidden", "Z") != 0;
+                let visible = args.get(1).copied().unwrap_or(0) != 0;
+                self.set_obj_field(recv, "Landroid/graphics/drawable/Drawable;", "a2:hidden", "Z", (!visible) as u32);
+                Ok(Outcome::ReturnInt((was_hidden == visible) as i32))
+            }
             ("setVisible", _) | ("isVisible", _) | ("setLevel", _)
             | ("setState", _) | ("isStateful", _) => Ok(Outcome::ReturnInt(0)),
             ("getBounds", _) => {
@@ -30428,10 +30785,29 @@ impl Vm {
             }
             ("setTheme", _) | ("applyStyle", _) | ("setTo", _) => Ok(Outcome::ReturnVoid),
             ("resolveAttribute", _) => Ok(Outcome::ReturnInt(0)),
-            ("getIndexCount", _) => Ok(Outcome::ReturnInt(
-                self.obj_field(recv, "Landroid/content/res/TypedArray;", "typedarray:len", "I") as i32,
-            )),
-            ("getIndex", _) => Ok(Outcome::ReturnInt(args.get(1).copied().unwrap_or(0) as i32)),
+            // AOSP: only the attributes that have a value (XML, style or
+            // theme) are listed. Listing every requested index made
+            // loops like ConstraintLayout.LayoutParams' switch apply
+            // modes (width percent, ratio...) for absent attributes.
+            ("getIndexCount", _) => {
+                let ta = "Landroid/content/res/TypedArray;";
+                let len = self.obj_field(recv, ta, "typedarray:len", "I") as usize;
+                let n = (0..len)
+                    .filter(|i| self.obj_field(recv, ta, &format!("typedarray:type:{i}"), "I") != 0)
+                    .count();
+                Ok(Outcome::ReturnInt(n as i32))
+            }
+            ("getIndex", _) => {
+                let ta = "Landroid/content/res/TypedArray;";
+                let len = self.obj_field(recv, ta, "typedarray:len", "I") as usize;
+                let want = args.get(1).copied().unwrap_or(0) as usize;
+                let idx = (0..len)
+                    .filter(|i| self.obj_field(recv, ta, &format!("typedarray:type:{i}"), "I") != 0)
+                    .nth(want)
+                    .map(|i| i as i32)
+                    .unwrap_or(-1);
+                Ok(Outcome::ReturnInt(idx))
+            }
             ("hasValue", _) => {
                 let index = args.get(1).copied().unwrap_or(0) as i32;
                 let len = self.obj_field(recv, "Landroid/content/res/TypedArray;", "typedarray:len", "I") as i32;
@@ -30650,6 +31026,10 @@ impl Vm {
                 self.set_obj_field(h, "Landroid/content/res/Configuration;", "densityDpi", "I", self.density_dpi() as u32);
                 self.set_obj_field(h, "Landroid/content/res/Configuration;", "screenWidthDp", "I", (self.display_width as f32 / self.density) as u32);
                 self.set_obj_field(h, "Landroid/content/res/Configuration;", "screenHeightDp", "I", (self.display_height as f32 / self.density) as u32);
+                self.set_obj_field(
+                    h, "Landroid/content/res/Configuration;", "smallestScreenWidthDp", "I",
+                    (self.display_width.min(self.display_height) as f32 / self.density) as u32,
+                );
                 if let Ok(locale) = self.alloc_object("Ljava/util/Locale;") {
                     self.set_obj_field(h, "Landroid/content/res/Configuration;", "locale", "Ljava/util/Locale;", locale);
                 }

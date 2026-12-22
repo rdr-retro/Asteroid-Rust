@@ -798,7 +798,7 @@ pub struct Vm {
     decor_view: u32,
     content_frame: u32,
     /// Views already dispatched onAttachedToWindow (modern profile).
-    attached_views: Vec<u32>,
+    attached_views: std::collections::HashSet<u32>,
     /// Choreographer frame callbacks: (due, callback handle).
     frame_callbacks: Vec<(std::time::Instant, u32)>,
     /// Framework methods auto-registered from DEX refs (Android 17).
@@ -1023,7 +1023,7 @@ impl Vm {
             window_object: 0,
             decor_view: 0,
             content_frame: 0,
-            attached_views: Vec::new(),
+            attached_views: Default::default(),
             frame_callbacks: Vec::new(),
             modern_auto_methods: HashSet::new(),
             layout_inflater_object: 0,
@@ -2067,6 +2067,14 @@ impl Vm {
     }
 
     /// Foreground activity descriptor, if the stack is known.
+    fn tree_has_unattached_views(&self) -> bool {
+        fn any(node: &gui::ViewNode, seen: &std::collections::HashSet<u32>) -> bool {
+            (node.handle != 0 && !seen.contains(&node.handle))
+                || node.children.iter().any(|c| any(c, seen))
+        }
+        self.content_view.as_ref().is_some_and(|root| any(root, &self.attached_views))
+    }
+
     pub fn foreground_activity(&self) -> Option<&str> {
         self.activity_stack.last().map(|r| r.descriptor.as_str())
     }
@@ -2910,7 +2918,15 @@ impl Vm {
         {
             return FrameState::Unchanged;
         }
-        let title = self.window_title.clone();
+        // Modern themes (AppCompat/Material, android:windowNoTitle)
+        // have no framework title bar: the app draws its own toolbar.
+        // "\u{0}" tells the renderer: no title bar, but not the HOME
+        // wallpaper either.
+        let title = if self.api_profile == ApiProfile::Android17 && !self.window_title.is_empty() {
+            "\u{0}".to_string()
+        } else {
+            self.window_title.clone()
+        };
         let toast = self.toast_text.clone();
         let items: Vec<gui::NotificationItem> =
             self.notifications.iter().map(|n| n.item.clone()).collect();
@@ -2932,8 +2948,15 @@ impl Vm {
         // before the tree renders.
         self.sync_animations();
         self.dispatch_gl_frames(width, height);
+        // Views added after setContentView (addView, ViewStub, fragments)
+        // get onAttachedToWindow like on a device (Lottie's autoplay
+        // starts there).
+        if self.api_profile == ApiProfile::Android17 && self.tree_has_unattached_views() {
+            self.dispatch_attach();
+        }
         self.java_measure_pass();
         self.rasterize_java_backgrounds();
+        self.rasterize_java_src_drawables();
         let render_tree = |root: &mut gui::ViewNode| {
             gui::render_system_full(
                 root, width, height, &title, toast.as_deref(),
@@ -4743,6 +4766,12 @@ impl Vm {
                 None => a.to_string(),
             }).collect();
             eprintln!("only:{declaring}->{}{} args=[{}] t={:?}", method.name, sig, shown.join(", "), self.boot_instant.elapsed());
+            // A2_TRACE_CALLERS=N: also the N calling frames.
+            static CALLERS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+            let n = *CALLERS.get_or_init(|| std::env::var("A2_TRACE_CALLERS").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+            for f in self.trace_frames.iter().rev().take(n) {
+                eprintln!("only:    desde {}.{}", f.class_name(), f.method_name());
+            }
         }
         let trace = *TRACE_ON.get_or_init(|| std::env::var_os("A2_TRACE").is_some());
         if trace {

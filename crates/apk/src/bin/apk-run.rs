@@ -325,6 +325,12 @@ fn real_main() -> i32 {
     // Display before install/boot so DisplayMetrics, dimens and
     // layout inflation agree (M11: --size 720x1560 --density 2).
     vm.set_display(width as i32, height as i32, density);
+    // values-h600dp / layout-sw360dp selection (Configuration
+    // screenWidthDp/HeightDp: whole display, as for SDK 35+ targets).
+    asteroid_apk::res::set_screen_dp(
+        (width as f32 / density) as u16,
+        (height as f32 / density) as u16,
+    );
     if profile != ApiProfile::Android2 {
         println!("{}", vm.switch_api_profile(profile));
     }

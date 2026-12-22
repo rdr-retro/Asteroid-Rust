@@ -1530,7 +1530,7 @@ impl Vm {
         collect(&root, &mut handles);
         for handle in handles {
             if self.attached_views.contains(&handle) { continue; }
-            self.attached_views.push(handle);
+            self.attached_views.insert(handle);
             let class = self.object_class(handle).unwrap_or("").to_string();
             // Only call DEX overrides; framework View.onAttachedToWindow
             // is a no-op in modern_dispatch.

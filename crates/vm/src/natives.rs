@@ -8321,7 +8321,42 @@ impl Vm {
                     Ok(Outcome::ReturnWide(v))
                 }
             }
-            _ => Err(VmError::NoSuchMethod(format!("AtomicLong.{}", name))),
+            _ => {
+                // The rest of java.util.concurrent.atomic.AtomicLong: one
+                // interpreter step is atomic with respect to app threads.
+                let cur = match self.object(receiver).map(|o| &o.kind) { Some(ObjectKind::RustAtomicLong(n)) => *n, _ => 0 };
+                let store = |vm: &mut Self, v: i64| -> Result<(), VmError> {
+                    let obj = vm.heap.get_mut((receiver - 1) as usize).ok_or(VmError::BadHandle { handle: receiver, pc })?;
+                    if let ObjectKind::RustAtomicLong(n) = &mut obj.kind { *n = v; }
+                    Ok(())
+                };
+                match name {
+                    n if n.starts_with("compareAndSet") || n.starts_with("weakCompareAndSet") => {
+                        let (exp, upd) = (wide_arg(args, 1), wide_arg(args, 3));
+                        if cur == exp {
+                            store(self, upd)?;
+                            Ok(Outcome::ReturnInt(1))
+                        } else {
+                            Ok(Outcome::ReturnInt(0))
+                        }
+                    }
+                    n if n.starts_with("compareAndExchange") => {
+                        let (exp, upd) = (wide_arg(args, 1), wide_arg(args, 3));
+                        if cur == exp { store(self, upd)?; }
+                        Ok(Outcome::ReturnWide(cur))
+                    }
+                    "decrementAndGet" => { store(self, cur.wrapping_sub(1))?; Ok(Outcome::ReturnWide(cur.wrapping_sub(1))) }
+                    "getAndDecrement" => { store(self, cur.wrapping_sub(1))?; Ok(Outcome::ReturnWide(cur)) }
+                    "addAndGet" => { let d = wide_arg(args, 1); store(self, cur.wrapping_add(d))?; Ok(Outcome::ReturnWide(cur.wrapping_add(d))) }
+                    "getAndAdd" => { let d = wide_arg(args, 1); store(self, cur.wrapping_add(d))?; Ok(Outcome::ReturnWide(cur)) }
+                    "lazySet" | "setPlain" | "setOpaque" | "setRelease" => { store(self, wide_arg(args, 1))?; Ok(Outcome::ReturnVoid) }
+                    "getPlain" | "getOpaque" | "getAcquire" => Ok(Outcome::ReturnWide(cur)),
+                    "intValue" => Ok(Outcome::ReturnInt(cur as i32)),
+                    "floatValue" => Ok(Outcome::ReturnInt((cur as f32).to_bits() as i32)),
+                    "doubleValue" => Ok(Outcome::ReturnWide((cur as f64).to_bits() as i64)),
+                    _ => Err(VmError::NoSuchMethod(format!("AtomicLong.{}", name))),
+                }
+            }
         }
     }
 

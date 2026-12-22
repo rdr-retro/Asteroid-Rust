@@ -27,6 +27,13 @@ pub struct ApkResources {
     /// Parsed style bags (parent, items) by resource id: theme lookups
     /// walk 10+ parents per attribute and must not rescan the arsc.
     bag_cache: std::sync::Mutex<std::collections::HashMap<u32, Option<BagEntry>>>,
+    /// Theme of the context resolving attributes right now: the base
+    /// theme then the styles applied with Theme.applyStyle (later wins),
+    /// as a Resources.Theme holds them. Empty: the manifest theme.
+    theme_chain: std::sync::Mutex<Vec<u32>>,
+    /// Android 17 profile app: resources are selected with AOSP's
+    /// configuration rules (see res::ResConfig).
+    modern: bool,
 }
 
 type BagEntry = std::sync::Arc<(u32, Vec<(u32, res::TypedValue)>)>;
@@ -41,6 +48,22 @@ impl ApkResources {
             density: 1.0,
             preferred_dpi: 160,
             bag_cache: Default::default(),
+            theme_chain: Default::default(),
+            modern: asteroid_vm::ApiProfile::for_app(apk.manifest.min_sdk, apk.manifest.target_sdk)
+                == asteroid_vm::ApiProfile::Android17,
+        }
+    }
+
+    /// Configuration plain values resolve against.
+    fn value_cfg(&self) -> res::ResConfig {
+        if self.modern {
+            res::ResConfig {
+                modern: true,
+                dpi: (self.density * 160.0).round() as u16,
+                sdk: asteroid_vm::ApiProfile::Android17.sdk_int() as u16,
+            }
+        } else {
+            res::ResConfig::legacy(self.preferred_dpi)
         }
     }
 
@@ -335,14 +358,15 @@ impl ApkResources {
     }
     fn resolve_value(&self, res_id: u32) -> Option<TypedValue> {
         let bytes = self.arsc_bytes.as_deref()?;
-        let mut v = res::resolve_value_for_dpi(bytes, res_id, self.preferred_dpi)?;
+        let cfg = self.value_cfg();
+        let mut v = res::resolve_value_cfg(bytes, res_id, &cfg)?;
         // Follow @references (TYPE_REFERENCE) as AssetManager does; apps
         // alias values across types (e.g. a "dimen" pointing at a string).
         for _ in 0..8 {
             if v.data_type != 0x01 || v.data == 0 || v.data >> 24 != res_id >> 24 {
                 break;
             }
-            match res::resolve_value_for_dpi(bytes, v.data, self.preferred_dpi) {
+            match res::resolve_value_cfg(bytes, v.data, &cfg) {
                 Some(next) => v = next,
                 None => break,
             }
@@ -551,7 +575,14 @@ impl ResourceProvider for ApkResources {
     fn array_values(&self, res_id: u32) -> Vec<(u8, u32, Option<String>)> {
         self.arsc_bytes
             .as_deref()
-            .and_then(|bytes| res::resolve_bag_in(bytes, res_id))
+            .and_then(|bytes| {
+                if self.modern {
+                    res::resolve_bag_entries_cfg(bytes, res_id, &self.value_cfg())
+                        .map(|(_, items)| items.into_iter().map(|(_, v)| v).collect())
+                } else {
+                    res::resolve_bag_in(bytes, res_id)
+                }
+            })
             .map(|vals| vals.into_iter().map(|v| (v.data_type, v.data, v.string)).collect())
             .unwrap_or_default()
     }
@@ -579,6 +610,28 @@ impl ResourceProvider for ApkResources {
         if density > 0.0 && density.is_finite() {
             self.density = density;
         }
+    }
+
+    fn set_theme_chain(&self, chain: &[u32]) {
+        if let Ok(mut c) = self.theme_chain.lock() {
+            if c.as_slice() != chain {
+                *c = chain.to_vec();
+            }
+        }
+    }
+
+    fn activity_theme(&self, descriptor: &str) -> Option<u32> {
+        let dotted = descriptor.trim_start_matches('L').trim_end_matches(';').replace('/', ".");
+        self.manifest
+            .activities
+            .iter()
+            .find(|a| self.manifest.qualified(a) == dotted)
+            .and_then(|a| a.theme)
+            .or(self.manifest.application_theme)
+    }
+
+    fn application_theme(&self) -> Option<u32> {
+        self.manifest.application_theme
     }
 
     fn style_value(&self, style_id: u32, attr_id: u32) -> Option<(u8, u32, Option<String>)> {
@@ -733,7 +786,13 @@ impl ApkResources {
         let bag = self
             .arsc_bytes
             .as_deref()
-            .and_then(|bytes| res::resolve_bag_entries_in(bytes, res_id))
+            .and_then(|bytes| {
+                if self.modern {
+                    res::resolve_bag_entries_cfg(bytes, res_id, &self.value_cfg())
+                } else {
+                    res::resolve_bag_entries_in(bytes, res_id)
+                }
+            })
             .map(std::sync::Arc::new);
         if let Ok(mut c) = self.bag_cache.lock() {
             c.insert(res_id, bag.clone());
@@ -800,6 +859,10 @@ impl ApkResources {
                 return lookup(res, parent, attr_id, depth + 1);
             }
             None
+        }
+        let chain = self.theme_chain.lock().map(|c| c.clone()).unwrap_or_default();
+        if !chain.is_empty() {
+            return chain.iter().rev().find_map(|&t| lookup(self, t, attr_id, 0));
         }
         self.theme_id()
             .and_then(|theme| lookup(self, theme, attr_id, 0))

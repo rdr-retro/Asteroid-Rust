@@ -903,6 +903,9 @@ pub struct ViewNode {
     pub widget_base: u8,
     /// Size the Java background drawable was last rasterized at.
     pub java_bg_size: (i32, i32),
+    /// Size the app's own src Drawable (ImageView) was last
+    /// rasterized at; (0, 0) = not yet.
+    pub java_src_size: (i32, i32),
     /// Root of an inflated `<merge>`: its children belong to the
     /// parent it is inflated into.
     pub is_merge: bool,
@@ -1032,6 +1035,7 @@ impl ViewNode {
             custom_on_draw: false,
             widget_base: 0,
             java_bg_size: (0, 0),
+            java_src_size: (0, 0),
             is_merge: false,
             java_measured: None,
             adapter_view: false,
@@ -1203,6 +1207,18 @@ pub trait ResourceProvider: Send {
     /// attr_id, walking style parents: (data_type, data, string).
     /// ?attr references inside the style are resolved via the theme.
     fn style_value(&self, _style_id: u32, _attr_id: u32) -> Option<(u8, u32, Option<String>)> {
+        None
+    }
+    /// Theme used by style_value(0, ..) from now on: base theme then
+    /// applied styles (Resources.Theme). Empty: the manifest theme.
+    fn set_theme_chain(&self, _chain: &[u32]) {}
+    /// android:theme of an activity (descriptor), else the
+    /// application's.
+    fn activity_theme(&self, _descriptor: &str) -> Option<u32> {
+        None
+    }
+    /// android:theme of <application>.
+    fn application_theme(&self) -> Option<u32> {
         None
     }
     /// Root element name of an XML resource file (e.g. "vector",
@@ -6017,7 +6033,7 @@ pub fn render_system_full(
     };
     let status_h = if status_bar { status_bar_h() } else { 0 };
     let nav_h = if nav_bar { nav_bar_h() } else { 0 };
-    let title_h = if title.is_empty() { 0 } else { dp(25.0) };
+    let title_h = if title.is_empty() || title == "\u{0}" { 0 } else { dp(25.0) };
     let top = status_h + title_h;
     if title_h > 0 {
         fb.fill_rect(0, status_h, width as i32, title_h, 0xff2a_2a2a);

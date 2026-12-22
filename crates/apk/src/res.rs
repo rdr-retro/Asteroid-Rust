@@ -502,7 +502,153 @@ pub fn resolve_value_in(data: &[u8], res_id: u32) -> Option<TypedValue> {
     resolve_value_for_dpi(data, res_id, 160)
 }
 
+/// Device configuration resources are selected for.
+/// Legacy (Android 2-4 apps) keeps the historical mdpi-leaning score;
+/// modern apps (Android 17 profile) use AOSP's ResTable_config rules:
+/// qualifiers that do not fit the device are rejected and the most
+/// specific remaining config wins (sw/w/h dp, -vNN, density...).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResConfig {
+    pub modern: bool,
+    pub dpi: u16,
+    pub sdk: u16,
+}
+
+impl ResConfig {
+    pub const fn legacy(dpi: u16) -> ResConfig {
+        ResConfig { modern: false, dpi, sdk: 8 }
+    }
+}
+
+/// Screen size in dp (width, height of the app area), shared by every
+/// package of the process: values-h600dp / layout-sw360dp selection.
+static SCREEN_DP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn set_screen_dp(width_dp: u16, height_dp: u16) {
+    SCREEN_DP.store(((width_dp as u32) << 16) | height_dp as u32, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn screen_dp() -> (u16, u16) {
+    let v = SCREEN_DP.load(std::sync::atomic::Ordering::Relaxed);
+    if v == 0 { (360, 640) } else { ((v >> 16) as u16, v as u16) }
+}
+
+/// AOSP-style preference key of a config for the device, or None
+/// when one of its qualifiers does not match (ResTable_config::match).
+/// Keys compare lexicographically, bigger = better, following the
+/// precedence of ResTable_config::isBetterThan.
+fn config_key_modern(data: &[u8], pos: usize, cfg: &ResConfig) -> Option<[i64; 12]> {
+    let c = pos + 20;
+    let size = u32le(data, c, "config size").ok()? as usize;
+    let b = |o: usize| -> u8 { if o < size { *data.get(c + o).unwrap_or(&0) } else { 0 } };
+    let w = |o: usize| -> u16 { if o + 1 < size { u16le(data, c + o, "cfg").unwrap_or(0) } else { 0 } };
+    let (scr_w, scr_h) = screen_dp();
+    let dev_sw = scr_w.min(scr_h);
+    // mcc/mnc: no SIM.
+    if w(4) != 0 || w(6) != 0 {
+        return None;
+    }
+    // Locale: the device speaks English; other languages are only a
+    // last resort (never chosen over the default).
+    let lang = [b(8), b(9)];
+    let locale = if lang == [0, 0] { 1 } else if &lang == b"en" { 2 } else { return None };
+    let orientation = b(12);
+    if orientation != 0 && orientation != 1 {
+        return None;
+    }
+    let touch = b(13);
+    if touch == 1 {
+        return None;
+    }
+    let keyboard = b(16);
+    if keyboard > 1 {
+        return None;
+    }
+    let navigation = b(17);
+    if navigation > 1 {
+        return None;
+    }
+    let sdk = w(24);
+    if sdk > cfg.sdk {
+        return None;
+    }
+    let layout = b(28);
+    let layout_size = layout & 0x0f;
+    if layout_size > 2 {
+        return None; // large/xlarge
+    }
+    let layout_long = (layout & 0x30) >> 4; // 0 any, 1 notlong, 2 long
+    if (layout & 0xc0) == 0x80 {
+        return None; // ldrtl
+    }
+    let ui = b(29);
+    let ui_type = ui & 0x0f;
+    if ui_type > 1 {
+        return None; // desk/car/tv/appliance/watch/vr
+    }
+    let night = (ui & 0x30) >> 4;
+    if night == 2 {
+        return None; // night yes: the device is in light mode
+    }
+    let sw = w(30);
+    if sw > dev_sw {
+        return None;
+    }
+    let wdp = w(32);
+    let hdp = w(34);
+    if wdp > scr_w || hdp > scr_h {
+        return None;
+    }
+    let layout2 = b(48);
+    if layout2 & 0x03 == 2 {
+        return None; // round
+    }
+    let color = b(49);
+    if color & 0x03 == 2 || color & 0x0c == 8 {
+        return None; // wide color gamut / HDR
+    }
+    let density = w(14);
+    let req = cfg.dpi.max(1) as i64;
+    let d = if density == 0 { 160 } else { density as i64 };
+    let density_key = match density {
+        0xfffe => 3_000_000,               // anydpi (vector): always best
+        0xffff => 999_999,                 // nodpi: matches, rarely preferred
+        _ if d == req => 2_500_000,
+        _ if d > req => 2_000_000 - (d - req), // scale down from the closest higher
+        _ => 1_000_000 + d,                // else the highest lower one
+    };
+    Some([
+        locale,
+        sw as i64,
+        wdp as i64,
+        hdp as i64,
+        layout_size as i64,
+        if layout_long == 2 { 1 } else { 0 },
+        orientation as i64,
+        ui_type as i64,
+        night as i64,
+        density_key,
+        touch as i64,
+        sdk as i64,
+    ])
+}
+
+/// Score of a config for `cfg` (bigger is better); i64::MIN = no match.
+fn config_rank(data: &[u8], pos: usize, cfg: &ResConfig) -> Option<[i64; 12]> {
+    if cfg.modern {
+        config_key_modern(data, pos, cfg)
+    } else {
+        let mut k = [0i64; 12];
+        k[0] = config_score(data, pos, cfg.dpi) as i64;
+        Some(k)
+    }
+}
+
 pub(crate) fn resolve_value_for_dpi(data: &[u8], res_id: u32, dpi: u16) -> Option<TypedValue> {
+    resolve_value_cfg(data, res_id, &ResConfig::legacy(dpi))
+}
+
+pub(crate) fn resolve_value_cfg(data: &[u8], res_id: u32, cfg: &ResConfig) -> Option<TypedValue> {
     let pkg_id = res_id >> 24;
     let type_id = ((res_id >> 16) & 0xff) as u8;
     let entry_idx = (res_id & 0xffff) as usize;
@@ -521,7 +667,7 @@ pub(crate) fn resolve_value_for_dpi(data: &[u8], res_id: u32, dpi: u16) -> Optio
                 global = StringPool::parse(data, pos).ok()?.0.strings;
             }
             RES_TABLE_PACKAGE_TYPE if u32le(data, pos + 8, "package id").ok()? == pkg_id => {
-                if let Some(v) = resolve_in_package(data, pos, csize, type_id, entry_idx, &global, dpi) {
+                if let Some(v) = resolve_in_package(data, pos, csize, type_id, entry_idx, &global, cfg) {
                     return Some(v);
                 }
             }
@@ -568,12 +714,12 @@ fn resolve_in_package(
     type_id: u8,
     entry_idx: usize,
     global: &[String],
-    dpi: u16,
+    cfg: &ResConfig,
 ) -> Option<TypedValue> {
     let header_size = u16le(data, off + 2, "package").ok()? as usize;
     let mut pos = off + header_size;
     let end = off + size;
-    let mut best: Option<(i32, TypedValue)> = None;
+    let mut best: Option<([i64; 12], TypedValue)> = None;
     while pos + 8 <= end {
         let ctype = u16le(data, pos, "package chunk").ok()?;
         let csize = u32le(data, pos + 4, "package chunk").ok()? as usize;
@@ -593,7 +739,7 @@ fn resolve_in_package(
                             if let Ok(eflags) = u16le(data, eoff + 2, "entry") {
                                 if eflags & 0x0001 == 0 {
                                     if let (Some(dtype), Ok(ddata)) = (data.get(eoff + 8 + 3).copied(), u32le(data, eoff + 8 + 4, "entry value")) {
-                                        let score = config_score(data, pos, dpi);
+                                        let Some(score) = config_rank(data, pos, cfg) else { pos += csize; continue; };
                                         if best.as_ref().map(|(bs, _)| score > *bs).unwrap_or(true) {
                                             best = Some((score, TypedValue {
                                                 data_type: dtype,
@@ -628,6 +774,14 @@ pub fn resolve_bag_entries_in(
     data: &[u8],
     res_id: u32,
 ) -> Option<(u32, Vec<(u32, TypedValue)>)> {
+    resolve_bag_entries_cfg(data, res_id, &ResConfig::legacy(160))
+}
+
+pub(crate) fn resolve_bag_entries_cfg(
+    data: &[u8],
+    res_id: u32,
+    cfg: &ResConfig,
+) -> Option<(u32, Vec<(u32, TypedValue)>)> {
     let pkg_id = res_id >> 24;
     let type_id = ((res_id >> 16) & 0xff) as u8;
     let entry_idx = (res_id & 0xffff) as usize;
@@ -642,7 +796,7 @@ pub fn resolve_bag_entries_in(
         match ctype {
             RES_STRING_POOL_TYPE => { global = StringPool::parse(data, pos).ok()?.0.strings; }
             RES_TABLE_PACKAGE_TYPE if u32le(data, pos + 8, "package id").ok()? == pkg_id => {
-                if let Some(v) = bag_in_package(data, pos, csize, type_id, entry_idx, &global) {
+                if let Some(v) = bag_in_package(data, pos, csize, type_id, entry_idx, &global, cfg) {
                     return Some(v);
                 }
             }
@@ -653,11 +807,11 @@ pub fn resolve_bag_entries_in(
     None
 }
 
-fn bag_in_package(data: &[u8], off: usize, size: usize, type_id: u8, entry_idx: usize, global: &[String]) -> Option<(u32, Vec<(u32, TypedValue)>)> {
+fn bag_in_package(data: &[u8], off: usize, size: usize, type_id: u8, entry_idx: usize, global: &[String], cfg: &ResConfig) -> Option<(u32, Vec<(u32, TypedValue)>)> {
     let header_size = u16le(data, off + 2, "package").ok()? as usize;
     let mut pos = off + header_size;
     let end = off + size;
-    let mut best: Option<(i32, (u32, Vec<(u32, TypedValue)>))> = None;
+    let mut best: Option<([i64; 12], (u32, Vec<(u32, TypedValue)>))> = None;
     while pos + 8 <= end {
         let ctype = u16le(data, pos, "package chunk").ok()?;
         let csize = u32le(data, pos + 4, "package chunk").ok()? as usize;
@@ -689,9 +843,10 @@ fn bag_in_package(data: &[u8], off: usize, size: usize, type_id: u8, entry_idx: 
                             }));
                         }
                         items.sort_by_key(|(k, _)| *k);
-                        let score = config_score(data, pos, 160);
-                        if best.as_ref().map(|(bs, _)| score > *bs).unwrap_or(true) {
-                            best = Some((score, (parent, items)));
+                        if let Some(score) = config_rank(data, pos, cfg) {
+                            if best.as_ref().map(|(bs, _)| score > *bs).unwrap_or(true) {
+                                best = Some((score, (parent, items)));
+                            }
                         }
                     }
                 }

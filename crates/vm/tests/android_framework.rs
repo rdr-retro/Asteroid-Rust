@@ -1636,3 +1636,50 @@ fn edit_text_null_background_exposes_parent_color() {
     assert_eq!(node.background, Some(0));
     assert!(node.background_image.is_none());
 }
+
+#[test]
+fn rect_int_constructor_keeps_its_edges() {
+    // Lottie's composition bounds: new Rect(0, 0, 560, 560).width()
+    // returned 0, so its drawable had no intrinsic size.
+    let mut vm = Vm::empty();
+    let r = vm.alloc_object("Landroid/graphics/Rect;").unwrap();
+    vm.call_instance(r, "<init>", "(IIII)V", &[r, 0, 0, 560, 560]).unwrap();
+    match vm.call_instance(r, "width", "()I", &[r]).unwrap() {
+        Outcome::ReturnInt(v) => assert_eq!(v, 560),
+        other => panic!("width: {other:?}"),
+    }
+}
+
+#[test]
+fn rectf_and_point_constructors_keep_their_values() {
+    let mut vm = Vm::empty();
+    let r = vm.alloc_object("Landroid/graphics/RectF;").unwrap();
+    let (a, b, c, d) = (1.5f32.to_bits(), 2.0f32.to_bits(), 11.5f32.to_bits(), 22.0f32.to_bits());
+    vm.call_instance(r, "<init>", "(FFFF)V", &[r, a, b, c, d]).unwrap();
+    match vm.call_instance(r, "width", "()F", &[r]).unwrap() {
+        Outcome::ReturnInt(v) => assert_eq!(f32::from_bits(v as u32), 10.0),
+        other => panic!("width: {other:?}"),
+    }
+    let ri = vm.alloc_object("Landroid/graphics/Rect;").unwrap();
+    vm.call_instance(ri, "<init>", "(IIII)V", &[ri, 1, 2, 5, 9]).unwrap();
+    let copy = vm.alloc_object("Landroid/graphics/Rect;").unwrap();
+    vm.call_instance(copy, "<init>", "(Landroid/graphics/Rect;)V", &[copy, ri]).unwrap();
+    match vm.call_instance(copy, "height", "()I", &[copy]).unwrap() {
+        Outcome::ReturnInt(v) => assert_eq!(v, 7),
+        other => panic!("height: {other:?}"),
+    }
+}
+
+#[test]
+fn pointf_set_offset_and_length() {
+    // Lottie's path animations call PointF.set(FF) on every frame.
+    let mut vm = Vm::empty();
+    let p = vm.alloc_object("Landroid/graphics/PointF;").unwrap();
+    vm.call_instance(p, "<init>", "()V", &[p]).unwrap();
+    vm.call_instance(p, "set", "(FF)V", &[p, 3.0f32.to_bits(), 1.0f32.to_bits()]).unwrap();
+    vm.call_instance(p, "offset", "(FF)V", &[p, 0.0f32.to_bits(), 3.0f32.to_bits()]).unwrap();
+    match vm.call_instance(p, "length", "()F", &[p]).unwrap() {
+        Outcome::ReturnInt(v) => assert_eq!(f32::from_bits(v as u32), 5.0),
+        other => panic!("length: {other:?}"),
+    }
+}
