@@ -729,16 +729,20 @@ fn resolve_in_package(
         if ctype == RES_TABLE_TYPE_TYPE {
             let id = *data.get(pos + 8)?;
             if id == type_id {
-                let theader = u16le(data, pos + 2, "type").ok()? as usize;
-                let entry_count = u32le(data, pos + 12, "type").ok()? as usize;
                 let entries_start = u32le(data, pos + 16, "type").ok()? as usize;
-                if entry_idx < entry_count {
-                    if let Ok(rel) = u32le(data, pos + theader + entry_idx * 4, "entry offset") {
-                        if rel != NO_INDEX {
-                            let eoff = pos + entries_start + rel as usize;
+                {
+                    if let Some(rel) = type_entry_rel(data, pos, entry_idx) {
+                        {
+                            let eoff = pos + entries_start + rel;
                             if let Ok(eflags) = u16le(data, eoff + 2, "entry") {
                                 if eflags & 0x0001 == 0 {
-                                    if let (Some(dtype), Ok(ddata)) = (data.get(eoff + 8 + 3).copied(), u32le(data, eoff + 8 + 4, "entry value")) {
+                                    // FLAG_COMPACT: type in the flags' high byte, data inline.
+                                    let (dtype, ddata) = if eflags & 0x0008 != 0 {
+                                        ((eflags >> 8) as u8 as u32, u32le(data, eoff + 4, "compact value"))
+                                    } else {
+                                        (data.get(eoff + 8 + 3).copied().map(|v| v as u32).unwrap_or(u32::MAX), u32le(data, eoff + 8 + 4, "entry value"))
+                                    };
+                                    if let (Some(dtype), Ok(ddata)) = ((dtype != u32::MAX).then_some(dtype as u8), ddata) {
                                         let Some(score) = config_rank(data, pos, cfg) else { pos += csize; continue; };
                                         if best.as_ref().map(|(bs, _)| score > *bs).unwrap_or(true) {
                                             best = Some((score, TypedValue {
@@ -758,6 +762,63 @@ fn resolve_in_package(
         pos += csize;
     }
     best.map(|(_, v)| v)
+}
+
+/// Offset of entry `entry_idx` relative to the type chunk's entries
+/// start, honouring the Android 13+ type chunk flags aapt2 emits for
+/// modern apps: FLAG_SPARSE (sorted (index, offset/4) u16 pairs) and
+/// FLAG_OFFSET16 (u16 offset/4, 0xffff = absent). None = absent.
+fn type_entry_rel(data: &[u8], pos: usize, entry_idx: usize) -> Option<usize> {
+    let flags = *data.get(pos + 9)?;
+    let theader = u16le(data, pos + 2, "type").ok()? as usize;
+    let entry_count = u32le(data, pos + 12, "type").ok()? as usize;
+    let table = pos + theader;
+    if flags & 0x01 != 0 {
+        let (mut lo, mut hi) = (0usize, entry_count);
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            let idx = u16le(data, table + mid * 4, "sparse idx").ok()? as usize;
+            if idx == entry_idx {
+                return Some(u16le(data, table + mid * 4 + 2, "sparse off").ok()? as usize * 4);
+            }
+            if idx < entry_idx { lo = mid + 1; } else { hi = mid; }
+        }
+        None
+    } else if entry_idx >= entry_count {
+        None
+    } else if flags & 0x02 != 0 {
+        let v = u16le(data, table + entry_idx * 2, "entry offset16").ok()?;
+        (v != 0xffff).then_some(v as usize * 4)
+    } else {
+        let v = u32le(data, table + entry_idx * 4, "entry offset").ok()?;
+        (v != NO_INDEX).then_some(v as usize)
+    }
+}
+
+/// Every present (entry index, relative offset) of a type chunk.
+fn type_entries(data: &[u8], pos: usize) -> Vec<(usize, usize)> {
+    let flags = data.get(pos + 9).copied().unwrap_or(0);
+    let entry_count = u32le(data, pos + 12, "type").map(|v| v as usize).unwrap_or(0);
+    if flags & 0x01 != 0 {
+        let theader = u16le(data, pos + 2, "type").map(|v| v as usize).unwrap_or(0);
+        (0..entry_count)
+            .filter_map(|i| Some((u16le(data, pos + theader + i * 4, "sparse idx").ok()? as usize,
+                                  u16le(data, pos + theader + i * 4 + 2, "sparse off").ok()? as usize * 4)))
+            .collect()
+    } else {
+        (0..entry_count).filter_map(|i| Some((i, type_entry_rel(data, pos, i)?))).collect()
+    }
+}
+
+/// Key string index of an entry (FLAG_COMPACT entries keep it in
+/// their first u16).
+fn entry_key_index(data: &[u8], eoff: usize) -> Option<usize> {
+    let eflags = u16le(data, eoff + 2, "entry").ok()?;
+    if eflags & 0x0008 != 0 {
+        Some(u16le(data, eoff, "compact key").ok()? as usize)
+    } else {
+        Some(u32le(data, eoff + 4, "entry key").ok()? as usize)
+    }
 }
 
 /// Resolve a bag (array/style) resource: complex entry with
@@ -817,13 +878,10 @@ fn bag_in_package(data: &[u8], off: usize, size: usize, type_id: u8, entry_idx: 
         let csize = u32le(data, pos + 4, "package chunk").ok()? as usize;
         if csize < 8 || pos + csize > data.len() { return None; }
         if ctype == RES_TABLE_TYPE_TYPE && *data.get(pos + 8)? == type_id {
-            let theader = u16le(data, pos + 2, "type").ok()? as usize;
-            let entry_count = u32le(data, pos + 12, "type").ok()? as usize;
             let entries_start = u32le(data, pos + 16, "type").ok()? as usize;
-            if entry_idx < entry_count {
-                let rel = u32le(data, pos + theader + entry_idx * 4, "entry offset").ok()?;
-                if rel != NO_INDEX {
-                    let eoff = pos + entries_start + rel as usize;
+            {
+                if let Some(rel) = type_entry_rel(data, pos, entry_idx) {
+                    let eoff = pos + entries_start + rel;
                     let eflags = u16le(data, eoff + 2, "entry").ok()?;
                     if eflags & 0x0001 != 0 {
                         // ResTable_map_entry after 8-byte entry:
@@ -917,16 +975,10 @@ fn identifier_in_package(
             return None;
         }
         if ctype == RES_TABLE_TYPE_TYPE && *data.get(pos + 8)? as u32 == type_id {
-            let theader = u16le(data, pos + 2, "type").ok()? as usize;
-            let entry_count = u32le(data, pos + 12, "type").ok()? as usize;
             let entries_start = u32le(data, pos + 16, "type").ok()? as usize;
-            for entry_idx in 0..entry_count {
-                let rel = u32le(data, pos + theader + entry_idx * 4, "entry offset").ok()?;
-                if rel == NO_INDEX {
-                    continue;
-                }
-                let eoff = pos + entries_start + rel as usize;
-                let key_idx = u32le(data, eoff + 4, "entry key").ok()? as usize;
+            for (entry_idx, rel) in type_entries(data, pos) {
+                let eoff = pos + entries_start + rel;
+                let key_idx = entry_key_index(data, eoff)?;
                 if key_strings.get(key_idx).map(|s| s.as_str()) == Some(name) {
                     return Some((pkg_id << 24) | (type_id << 16) | entry_idx as u32);
                 }
@@ -1010,16 +1062,14 @@ fn resource_name_in_package(
             return None;
         }
         if ctype == RES_TABLE_TYPE_TYPE && *data.get(pos + 8)? as u32 == type_id {
-            let theader = u16le(data, pos + 2, "type").ok()? as usize;
-            let entry_count = u32le(data, pos + 12, "type").ok()? as usize;
             let entries_start = u32le(data, pos + 16, "type").ok()? as usize;
-            if entry_idx < entry_count {
+            {
                 // An entry may be absent in this configuration
                 // (NO_INDEX); a later config chunk can carry it.
-                if let Ok(rel) = u32le(data, pos + theader + entry_idx * 4, "entry offset") {
-                    if rel != NO_INDEX {
-                        let eoff = pos + entries_start + rel as usize;
-                        let key_idx = u32le(data, eoff + 4, "entry key").ok()? as usize;
+                if let Some(rel) = type_entry_rel(data, pos, entry_idx) {
+                    {
+                        let eoff = pos + entries_start + rel;
+                        let key_idx = entry_key_index(data, eoff)?;
                         if let Some(entry) = key_strings.get(key_idx) {
                             return Some((pkg_name, type_name, entry.clone()));
                         }

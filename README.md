@@ -170,7 +170,7 @@ hitos de arranque demostrados. Inventario completo y siguiente paso exacto en
 - 27 archivos leían `../../../android-2.0-aosp/…`: esas pruebas están `#[ignore]` con motivo (ver HITO 1 / PORTING.md).
 - Los tests de `asteroid-init` usan directorios temporales aislados y pasan en paralelo.
 - `crates/init/cli` es miembro del workspace (`CARGO_BIN_EXE_asteroid-init` resuelve).
-- LICENSE: pendiente. CI: `.github/workflows/ci.yml` (host + ARM cross-check).
+- LICENSE: CC BY-NC-SA 4.0. CI: `.github/workflows/ci.yml` (host + ARM cross-check).
 
 ### Qué NO es cierto (corregido en esta sesión)
 
@@ -194,5 +194,10 @@ subsistema y el siguiente paso exacto de cada hito.
 
 ## Licencia
 
-Solo `dex`/`vm`/`binder` declaran Apache-2.0. No hay LICENSE en el repo. No se
-cambia la licencia sin preguntar.
+**CC BY-NC-SA 4.0** ([LICENSE](LICENSE), resumen y material de terceros en
+[NOTICE](NOTICE)): se puede usar, modificar y compartir gratis citando la
+autoría; **sin uso comercial**, y las versiones modificadas que se compartan
+llevan esta misma licencia. Lo derivado de AOSP sigue bajo Apache 2.0.
+
+Al prohibir el uso comercial no es «open source» según la definición de la
+OSI. No se cambia la licencia sin preguntar.

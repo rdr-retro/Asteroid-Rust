@@ -1,0 +1,29 @@
+ASTEROID
+Copyright (c) 2026 Raúl Díaz Gutiérrez y colaboradores de ASTEROID
+
+El código propio de ASTEROID se ofrece bajo la licencia Creative Commons
+Atribución-NoComercial-CompartirIgual 4.0 Internacional (CC BY-NC-SA 4.0).
+Texto completo en LICENSE.
+
+Resumen, que no sustituye a la licencia:
+
+  - Puedes usarlo, estudiarlo, modificarlo y compartirlo gratis.
+  - Debes reconocer la autoría, enlazar la licencia e indicar los cambios.
+  - No puedes usarlo con fines comerciales, seas del tamaño que seas.
+  - Si compartes una versión modificada, debe llevar esta misma licencia, sin
+    añadir condiciones ni medidas técnicas que quiten estos derechos.
+
+Para un uso comercial hay que pedir permiso por escrito a los titulares.
+
+MATERIAL DE TERCEROS
+
+Lo que no es nuestro conserva su propia licencia, y la de arriba no la limita:
+
+  - Partes derivadas de The Android Open Source Project (iconos, recursos,
+    datos de la API y código de referencia): Apache License 2.0. Los ficheros
+    afectados lo indican en su cabecera; el detalle está en PORTING.md.
+  - Fuentes de crates/vm/assets/fonts: ver el NOTICE de esa carpeta.
+  - Dependencias de Cargo: la licencia que declara cada una.
+
+Las versiones publicadas antes de este cambio declaraban Apache-2.0 en sus
+Cargo.toml, y quien las recibió así conserva esos permisos sobre ellas.

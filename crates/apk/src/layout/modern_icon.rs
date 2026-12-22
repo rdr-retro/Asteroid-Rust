@@ -95,7 +95,7 @@ impl ApkResources {
         }
     }
 
-    fn string_attr(&self, el: &Element, name: &str, pool: &StringPool) -> Option<String> {
+    pub(super) fn string_attr(&self, el: &Element, name: &str, pool: &StringPool) -> Option<String> {
         let a = el.attr(name)?;
         a.as_string(pool)
             .or_else(|| a.raw_value.clone())

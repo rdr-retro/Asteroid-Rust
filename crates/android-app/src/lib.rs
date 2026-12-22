@@ -235,7 +235,7 @@ pub extern "C" fn ANativeActivity_onCreate(
         // Big stack: the Dalvik interpreter recurses per Java call.
         let _ = std::thread::Builder::new()
             .name("android2-system".into())
-            .stack_size(64 * 1024 * 1024)
+            .stack_size(asteroid_vm::JAVA_STACK_BYTES)
             .spawn(run_system_guarded);
     }
 }
@@ -683,7 +683,7 @@ pub extern "C" fn Java_app_aemu_ui_Android2RustActivity_nativeStart(
         log("Android2Rust: puente JNI conectado, arrancando sistema");
         let _ = std::thread::Builder::new()
             .name("android2-system".into())
-            .stack_size(64 * 1024 * 1024)
+            .stack_size(asteroid_vm::JAVA_STACK_BYTES)
             .spawn(run_system_guarded);
     }
 }

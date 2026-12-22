@@ -3,7 +3,7 @@ name = "asteroid-vm"
 version = "0.1.0"
 edition = "2021"
 description = "Dalvik VM interpreter skeleton in Rust (Android 2.0 port)"
-license = "Apache-2.0"
+license = "CC-BY-NC-SA-4.0"
 
 [features]
 default = ["sqlite"]
@@ -20,7 +20,7 @@ tls = ["dep:rustls", "dep:webpki-roots"]
 ab_glyph = "0.2"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 webpki-roots = { version = "0.26", optional = true }
-rusqlite = { version = "0.32", features = ["bundled"], optional = true }
+rusqlite = { version = "0.32", features = ["bundled", "collation"], optional = true }
 asteroid-dex = { path = "../dex" }
 asteroid-binder = { path = "../binder" }
 # Unicode property tables for java.util.regex \p{...} (only the
@@ -30,6 +30,11 @@ icu_normalizer = { version = "2", default-features = false, features = ["compile
 # Native code of apps (ELF linker, bionic over the host libc, JNI):
 # mmap/mprotect/dlsym/dl_iterate_phdr.
 libc = "0.2"
+# AES y GHASH para javax.crypto.
+aes = "0.8"
+ghash = "0.5"
+# Deflate en flujo para java.util.zip.
+miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
 
 [dev-dependencies]
 asteroid-binder = { path = "../binder" }

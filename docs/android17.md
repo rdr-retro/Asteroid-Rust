@@ -93,3 +93,21 @@
   `/sys/class/camera/flash/rear_flash` si el kernel lo expone; Ajustes abre la app; Apagado abre el
   menú de apagado.
 - `apk-run --swipe x,y,x2,y2` pasa primero por SystemUI, igual que la ventana y el táctil del M11.
+
+## WhatsApp como dispositivo vinculado
+
+En un PC no hay telefonía, así que WhatsApp ofrece vincularse a un teléfono
+con un código QR. Funciona sin modificar la app: claves con sus bibliotecas
+nativas, conexión cifrada con el servidor (certificado verificado de verdad)
+y QR legible por un lector externo.
+
+- `sockets.rs`: `java.net` (direcciones, `Socket`, `SocketFactory`).
+- `messages.rs`: `Message`/`Handler` con copias, tokens y tiempos.
+- `zlib.rs`: `Deflater`/`Inflater` y sus streams.
+- `spans.rs`: texto con estilo, spans propios de la app y `TextUtils`.
+
+**Sin comprobar:** completar la vinculación con una cuenta real. La
+integridad del dispositivo se informa como no disponible; no se falsifica.
+
+**Pendiente:** iconos dentro del texto, diferencias visuales en la pantalla de
+bienvenida, unos 3,3 GB de memoria y 60-75 s la primera vez (claves).

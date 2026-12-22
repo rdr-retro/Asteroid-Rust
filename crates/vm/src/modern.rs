@@ -1065,6 +1065,18 @@ impl Vm {
 impl Vm {
     pub(super) fn register_modern_platform(&mut self) {
         for (desc, sup, methods) in [
+            ("Landroid/util/Size;", "Ljava/lang/Object;", vec![
+                nm("<init>", "(II)V"), nm("getWidth", "()I"), nm("getHeight", "()I"),
+                nm("equals", "(Ljava/lang/Object;)Z"), nm("hashCode", "()I"),
+                nm("toString", "()Ljava/lang/String;"),
+                sm("parseSize", "(Ljava/lang/String;)Landroid/util/Size;"),
+            ]),
+            ("Landroid/util/SizeF;", "Ljava/lang/Object;", vec![
+                nm("<init>", "(FF)V"), nm("getWidth", "()F"), nm("getHeight", "()F"),
+                nm("equals", "(Ljava/lang/Object;)Z"), nm("hashCode", "()I"),
+                nm("toString", "()Ljava/lang/String;"),
+                sm("parseSizeF", "(Ljava/lang/String;)Landroid/util/SizeF;"),
+            ]),
             ("Landroid/os/Trace;", "Ljava/lang/Object;", vec![
                 nm("<init>", "()V"),
                 sm("beginSection", "(Ljava/lang/String;)V"),
@@ -1601,6 +1613,57 @@ impl Vm {
         let class = if declaring.starts_with("Landroid/") || declaring.starts_with("Lcom/android/") {
             declaring.to_string()
         } else { own.clone() };
+        // android.util.Size / SizeF: immutable (width, height).
+        if class == "Landroid/util/Size;" || class == "Landroid/util/SizeF;" {
+            let float = class.ends_with("SizeF;");
+            return Some((|| -> Result<Outcome, VmError> {
+                let fmt = |vm: &Vm, h: u32, k: &str| -> String {
+                    let v = vm.obj_field(h, &class, k, "I");
+                    if float { format!("{}", f32::from_bits(v)) } else { (v as i32).to_string() }
+                };
+                Ok(match name {
+                    "<init>" => {
+                        self.set_obj_field(recv, &class, "mWidth", "I", args.get(1).copied().unwrap_or(0));
+                        self.set_obj_field(recv, &class, "mHeight", "I", args.get(2).copied().unwrap_or(0));
+                        Outcome::ReturnVoid
+                    }
+                    "getWidth" => Outcome::ReturnInt(self.obj_field(recv, &class, "mWidth", "I") as i32),
+                    "getHeight" => Outcome::ReturnInt(self.obj_field(recv, &class, "mHeight", "I") as i32),
+                    "equals" => {
+                        let o = args.get(1).copied().unwrap_or(0);
+                        let same = o != 0 && self.object_class(o) == Some(class.as_str())
+                            && self.obj_field(o, &class, "mWidth", "I") == self.obj_field(recv, &class, "mWidth", "I")
+                            && self.obj_field(o, &class, "mHeight", "I") == self.obj_field(recv, &class, "mHeight", "I");
+                        Outcome::ReturnInt(same as i32)
+                    }
+                    "hashCode" => {
+                        let w = self.obj_field(recv, &class, "mWidth", "I");
+                        let h = self.obj_field(recv, &class, "mHeight", "I");
+                        Outcome::ReturnInt((h ^ w.rotate_left(16)) as i32)
+                    }
+                    "toString" => {
+                        let t = format!("{}x{}", fmt(self, recv, "mWidth"), fmt(self, recv, "mHeight"));
+                        Outcome::ReturnObject(self.alloc_string(&t))
+                    }
+                    "parseSize" | "parseSizeF" => {
+                        let text = args.first().and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                        let parts: Vec<&str> = text.split(|c| c == 'x' || c == '*').collect();
+                        let bad = || VmError::Throw("Ljava/lang/NumberFormatException;".into(), format!("Invalid Size: \"{text}\""));
+                        if parts.len() != 2 { return Err(bad()); }
+                        let (w, h) = if float {
+                            (parts[0].trim().parse::<f32>().map_err(|_| bad())?.to_bits(), parts[1].trim().parse::<f32>().map_err(|_| bad())?.to_bits())
+                        } else {
+                            (parts[0].trim().parse::<i32>().map_err(|_| bad())? as u32, parts[1].trim().parse::<i32>().map_err(|_| bad())? as u32)
+                        };
+                        let o = self.alloc_object(&class)?;
+                        self.set_obj_field(o, &class, "mWidth", "I", w);
+                        self.set_obj_field(o, &class, "mHeight", "I", h);
+                        Outcome::ReturnObject(o)
+                    }
+                    _ => return Err(VmError::NoSuchMethod(format!("{class}->{name}{sig}"))),
+                })
+            })());
+        }
         // Trace / SdkExtensions / StrictMode: declared no-op surface.
         if matches!(class.as_str(), "Landroid/os/Trace;" | "Landroid/os/ext/SdkExtensions;"
             | "Landroid/os/StrictMode;" | "Landroid/os/StrictMode$VmPolicy$Builder;")
@@ -2005,7 +2068,20 @@ impl Vm {
 }
 
 impl Vm {
-    fn modern_guess_superclass(desc: &str) -> &'static str {
+    fn modern_guess_superclass(&self, desc: &str) -> String {
+        // The public API says it; only follow it to classes this VM has.
+        let mut cur = desc.to_string();
+        let mut known = false;
+        while let Some(t) = crate::api37::api_type(&cur) {
+            known = true;
+            cur = format!("L{};", t.superclass);
+            if self.classes.contains_key(&cur) { return cur; }
+        }
+        if known { return "Ljava/lang/Object;".into(); }
+        Self::guess_superclass_by_name(desc).into()
+    }
+
+    fn guess_superclass_by_name(desc: &str) -> &'static str {
         let name = desc.trim_start_matches('L').trim_end_matches(';')
             .rsplit('/').next().unwrap_or("");
         let base = name.split('$').next().unwrap_or(name);
@@ -2138,9 +2214,9 @@ impl Vm {
         for (class, name, sig) in refs {
             if self.find_method_declaring(&class, &name, &sig).is_some() { continue; }
             if !self.classes.contains_key(&class) {
-                let sup = Self::modern_guess_superclass(&class);
-                let sup = if sup == class { "Ljava/lang/Object;" } else { sup };
-                self.classes.insert(class.clone(), cls(&class, Some(sup), vec![], vec![]));
+                let sup = self.modern_guess_superclass(&class);
+                let sup = if sup == class { "Ljava/lang/Object;".to_string() } else { sup };
+                self.classes.insert(class.clone(), cls(&class, Some(sup.as_str()), vec![], vec![]));
             }
             if let Some(info) = self.classes.get_mut(&class) {
                 if !info.methods.iter().any(|m| m.name == name && m.signature == sig) {
@@ -2152,9 +2228,9 @@ impl Vm {
         }
         for (class, name, ty) in field_refs {
             if !self.classes.contains_key(&class) {
-                let sup = Self::modern_guess_superclass(&class);
-                let sup = if sup == class { "Ljava/lang/Object;" } else { sup };
-                self.classes.insert(class.clone(), cls(&class, Some(sup), vec![], vec![]));
+                let sup = self.modern_guess_superclass(&class);
+                let sup = if sup == class { "Ljava/lang/Object;".to_string() } else { sup };
+                self.classes.insert(class.clone(), cls(&class, Some(sup.as_str()), vec![], vec![]));
             }
             let exists = self.classes.get(&class).map(|i| {
                 i.instance_fields.iter().chain(i.static_fields.iter())
@@ -2183,11 +2259,11 @@ impl Vm {
                     "Ljava/lang/String;" => self.alloc_string(""),
                     _ if ty.starts_with('L') => {
                         if !self.classes.contains_key(&ty) && framework(&ty) {
-                            let sup = Self::modern_guess_superclass(&ty);
-                            self.classes.insert(ty.clone(), cls(&ty, Some(sup), vec![], vec![]));
+                            let sup = self.modern_guess_superclass(&ty);
+                            self.classes.insert(ty.clone(), cls(&ty, Some(sup.as_str()), vec![], vec![]));
                         }
                         {
-                            let h = self.alloc_object(&ty).unwrap_or(0);
+                            let h = self.alloc_object(if name == "CASE_INSENSITIVE_ORDER" { "Ljava/lang/String$CaseInsensitiveComparator;" } else if name == "NULL" && class == "Lorg/json/JSONObject;" { "Lorg/json/JSONObject$1;" } else { &ty }).unwrap_or(0);
                             if h != 0 {
                                 let kind = match ty.as_str() {
                                     "Ljava/lang/Boolean;" => Some(ObjectKind::BoxedBool(name == "TRUE")),
@@ -2216,7 +2292,7 @@ impl Vm {
                                         "Landroid/graphics/Paint$Align;" => &["LEFT","CENTER","RIGHT"],
                                         "Landroid/text/TextUtils$TruncateAt;" => &["START","MIDDLE","END","MARQUEE","END_SMALL"],
                                         "Ljava/util/concurrent/TimeUnit;" => &["NANOSECONDS","MICROSECONDS","MILLISECONDS","SECONDS","MINUTES","HOURS","DAYS"],
-                                        _ => &[],
+                                        _ => crate::api37::api_type(&class).map(|t| t.enums.as_slice()).unwrap_or(&[]),
                                     };
                                     let ordinal = known.iter().position(|n| *n == name)
                                         .unwrap_or_else(|| self.statics.keys()
@@ -2456,8 +2532,8 @@ impl Vm {
                         return Ok(Outcome::ReturnObject(0));
                     }
                     if !self.classes.contains_key(ret) {
-                        let sup = Self::modern_guess_superclass(ret);
-                        self.classes.insert(ret.to_string(), cls(ret, Some(sup), vec![], vec![]));
+                        let sup = self.modern_guess_superclass(ret);
+                        self.classes.insert(ret.to_string(), cls(ret, Some(sup.as_str()), vec![], vec![]));
                     }
                     // Enum-like: first static constant of that type.
                     let constant = self.statics.iter()
@@ -2531,6 +2607,13 @@ impl Vm {
 
     fn render_node_end(&mut self, node: u32) {
         let canvas = self.obj_field(node, Self::RN, "a2:canvas", "Landroid/graphics/Canvas;");
+        if std::env::var_os("A2_RN_STATS").is_some() {
+            let bmp = self.obj_field(node, Self::RN, "a2:bitmap", "Landroid/graphics/Bitmap;");
+            if let Some(img) = self.bitmaps.get(&bmp) {
+                let opaque = img.pixels.iter().filter(|p| *p >> 24 != 0).count();
+                eprintln!("[rn] node={node} {}x{} opaque={opaque}", img.width, img.height);
+            }
+        }
         self.canvas_targets.remove(&canvas);
         self.canvas_states.remove(&canvas);
         self.set_obj_field(node, Self::RN, "a2:canvas", "Landroid/graphics/Canvas;", 0);
@@ -2551,13 +2634,51 @@ impl Vm {
         self.set_obj_field(node, Self::RN, "a2:hasDisplayList", "Z", 0);
     }
 
+    fn draw_render_node_via_canvas(&mut self, canvas: u32, node: u32, bitmap: u32) {
+        let left = self.obj_field(node, Self::RN, "a2:left", "I") as i32 as f32;
+        let top = self.obj_field(node, Self::RN, "a2:top", "I") as i32 as f32;
+        let tx = self.render_node_f(node, "a2:setTranslationX", 0.0);
+        let ty = self.render_node_f(node, "a2:setTranslationY", 0.0);
+        let sx = self.render_node_f(node, "a2:setScaleX", 1.0);
+        let sy = self.render_node_f(node, "a2:setScaleY", 1.0);
+        let px = self.render_node_f(node, "a2:setPivotX", 0.0);
+        let py = self.render_node_f(node, "a2:setPivotY", 0.0);
+        let alpha = self.render_node_f(node, "a2:setAlpha", 1.0).clamp(0.0, 1.0);
+        if alpha <= 0.0 {
+            return;
+        }
+        let f = |v: f32| v.to_bits();
+        let _ = self.call_instance(canvas, "save", "()I", &[canvas]);
+        let _ = self.call_instance(canvas, "translate", "(FF)V", &[canvas, f(left + tx), f(top + ty)]);
+        if sx != 1.0 || sy != 1.0 {
+            let _ = self.call_instance(canvas, "scale", "(FFFF)V", &[canvas, f(sx), f(sy), f(px), f(py)]);
+        }
+        let mut paint = 0;
+        if alpha < 1.0 {
+            if let Ok(p) = self.alloc_object("Landroid/graphics/Paint;") {
+                let _ = self.call_instance(p, "<init>", "()V", &[p]);
+                let _ = self.call_instance(p, "setAlpha", "(I)V", &[p, (alpha * 255.0).round() as u32]);
+                paint = p;
+            }
+        }
+        let _ = self.call_instance(canvas, "drawBitmap", "(Landroid/graphics/Bitmap;FFLandroid/graphics/Paint;)V",
+            &[canvas, bitmap, 0, 0, paint]);
+        let _ = self.call_instance(canvas, "restore", "()V", &[canvas]);
+    }
+
     pub(crate) fn draw_render_node(&mut self, canvas: u32, node: u32) {
         if node == 0 || self.obj_field(node, Self::RN, "a2:hasDisplayList", "Z") == 0 {
             return;
         }
         let bitmap = self.obj_field(node, Self::RN, "a2:bitmap", "Landroid/graphics/Bitmap;");
         let target = self.canvas_targets.get(&canvas).copied().unwrap_or(0);
-        if bitmap == 0 || target == 0 || bitmap == target {
+        if bitmap == 0 || bitmap == target {
+            return;
+        }
+        if target == 0 {
+            // The window's own canvas (view-tree renderer): replay the
+            // node's pixels through the ordinary Canvas operations.
+            self.draw_render_node_via_canvas(canvas, node, bitmap);
             return;
         }
         let left = self.obj_field(node, Self::RN, "a2:left", "I") as i32 as f32;
@@ -2579,6 +2700,9 @@ impl Vm {
             state.scale_pivot(sx, sy, px, py);
         }
         let paint = gui::PaintData { color: ((alpha * 255.0).round() as u32) << 24, ..Default::default() };
+        if let Some(path) = self.render_node_clip(node) {
+            state.clip_path(&path, gui::RegionOp::Intersect);
+        }
         if let Some(dst) = self.bitmaps.get_mut(&target) {
             state.draw_bitmap(dst, &src, 0.0, 0.0, &paint);
         }

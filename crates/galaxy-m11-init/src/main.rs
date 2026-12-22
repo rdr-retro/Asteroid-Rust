@@ -3223,7 +3223,7 @@ fn main() {
     // Pila grande: el intérprete Dalvik recursa por llamada Java.
     let child = std::thread::Builder::new()
         .name("android2-system".into())
-        .stack_size(64 * 1024 * 1024)
+        .stack_size(asteroid_vm::JAVA_STACK_BYTES)
         .spawn(|| {
             if let Err(payload) = std::panic::catch_unwind(run) {
                 let msg = payload

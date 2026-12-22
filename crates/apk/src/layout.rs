@@ -11,6 +11,7 @@ use crate::{zip_extract, Apk, ZipEntry};
 use asteroid_vm::gui::{framework_string, GuiImage, ResourceProvider, TextShadow, ViewNode, XmlEvent};
 
 mod modern_icon;
+mod platform_icon;
 
 /// Host resources handed to the VM (owns a copy of the APK bytes).
 pub struct ApkResources {
@@ -27,6 +28,8 @@ pub struct ApkResources {
     /// Parsed style bags (parent, items) by resource id: theme lookups
     /// walk 10+ parents per attribute and must not rescan the arsc.
     bag_cache: std::sync::Mutex<std::collections::HashMap<u32, Option<BagEntry>>>,
+    /// Valores ya resueltos: cada consulta recorría la tabla entera.
+    value_cache: std::sync::Mutex<std::collections::HashMap<(u32, u16, u16, u16), Option<TypedValue>>>,
     /// Theme of the context resolving attributes right now: the base
     /// theme then the styles applied with Theme.applyStyle (later wins),
     /// as a Resources.Theme holds them. Empty: the manifest theme.
@@ -48,6 +51,7 @@ impl ApkResources {
             density: 1.0,
             preferred_dpi: 160,
             bag_cache: Default::default(),
+            value_cache: Default::default(),
             theme_chain: Default::default(),
             modern: asteroid_vm::ApiProfile::for_app(apk.manifest.min_sdk, apk.manifest.target_sdk)
                 == asteroid_vm::ApiProfile::Android17,
@@ -350,19 +354,62 @@ impl ApkResources {
         let Ok((root, _pool)) = res::parse_axml(&bytes) else { return Vec::new() };
         let mut out = Vec::new();
         for item in &root.children {
-            let color = item.attr("color").and_then(|a| a.as_color()
+            let mut color = item.attr("color").and_then(|a| a.as_color()
                 .or_else(|| a.as_reference().and_then(|r| self.resolve_value(r)).and_then(|v| typed_color(&v))));
+            if self.modern {
+                if let (None, Some(a)) = (color, item.attr("color")) {
+                    // ?attr/x o @color/selector: color en reposo.
+                    let target = a.as_attribute().and_then(|t| self.theme_attribute(t));
+                    color = target.as_ref().and_then(typed_color).or_else(|| {
+                        let id = target.filter(|v| v.data_type == 0x01).map(|v| v.data).or(a.as_reference())?;
+                        if id == res_id { return None; }
+                        let states = self.color_states(id);
+                        states.iter().find(|s| s.0.is_empty()).or(states.last()).map(|s| s.1)
+                    });
+                }
+                let alpha = item.attr("alpha").and_then(|a| match a.as_reference() {
+                    Some(r) => self.resolve_value(r).filter(|v| v.data_type == 0x04).map(|v| f32::from_bits(v.data)),
+                    None => (a.data_type == 0x04).then(|| f32::from_bits(a.data)),
+                });
+                if let (Some(c), Some(al)) = (color, alpha) {
+                    let v = ((c >> 24) as f32 * al.clamp(0.0, 1.0)).round() as u32;
+                    color = Some(v << 24 | (c & 0x00ff_ffff));
+                }
+            }
             if let Some(c) = color { out.push((state_attrs(item), c)); }
         }
         out
     }
     fn resolve_value(&self, res_id: u32) -> Option<TypedValue> {
+        // La configuración elegida forma parte de la clave.
+        let cfg = self.value_cfg();
+        let screen = res::screen_dp();
+        let key = (res_id, cfg.dpi, screen.0, screen.1);
+        if let Some(hit) = self.value_cache.lock().ok().and_then(|c| c.get(&key).cloned()) {
+            return hit;
+        }
+        let value = self.resolve_value_uncached(res_id);
+        if let Ok(mut c) = self.value_cache.lock() {
+            c.insert(key, value.clone());
+        }
+        value
+    }
+
+    fn resolve_value_uncached(&self, res_id: u32) -> Option<TypedValue> {
+        if self.modern && res_id >> 16 == 0x0106 {
+            // @android:color/white, black y transparent.
+            let data = match res_id & 0xffff { 0x0b => 0xffff_ffff, 0x0c => 0xff00_0000, 0x0d => 0, _ => return None };
+            return Some(TypedValue { data_type: 0x1c, data, string: None });
+        }
         let bytes = self.arsc_bytes.as_deref()?;
         let cfg = self.value_cfg();
         let mut v = res::resolve_value_cfg(bytes, res_id, &cfg)?;
         // Follow @references (TYPE_REFERENCE) as AssetManager does; apps
         // alias values across types (e.g. a "dimen" pointing at a string).
         for _ in 0..8 {
+            if self.modern && v.data_type == 0x01 && v.data >> 16 == 0x0106 {
+                return self.resolve_value_uncached(v.data).or(Some(v));
+            }
             if v.data_type != 0x01 || v.data == 0 || v.data >> 24 != res_id >> 24 {
                 break;
             }
@@ -634,6 +681,17 @@ impl ResourceProvider for ApkResources {
         self.manifest.application_theme
     }
 
+    fn style_has(&self, style_id: u32, attr_id: u32) -> bool {
+        let mut style = style_id;
+        for _ in 0..32 {
+            if style == 0 || style >> 24 == 0x01 { return false; }
+            let Some(bag) = self.bag(style) else { return false };
+            if bag.1.iter().any(|(k, _)| *k == attr_id) { return true; }
+            style = bag.0;
+        }
+        false
+    }
+
     fn style_value(&self, style_id: u32, attr_id: u32) -> Option<(u8, u32, Option<String>)> {
         fn lookup(res: &ApkResources, style_id: u32, attr_id: u32, depth: usize) -> Option<res::TypedValue> {
             if depth > 32 || style_id == 0 || style_id >> 24 == 0x01 {
@@ -647,7 +705,12 @@ impl ResourceProvider for ApkResources {
             lookup(res, parent, attr_id, depth + 1)
         }
         let mut v = if style_id == 0 {
-            self.theme_attribute(attr_id)?
+            match self.theme_attribute(attr_id) {
+                Some(v) => v,
+                // El tema de la plataforma siempre define textAppearance.
+                None if self.modern && attr_id == 0x0101_0034 => return Some((0x01, 0x0103_003e, None)),
+                None => return None,
+            }
         } else {
             lookup(self, style_id, attr_id, 0)?
         };
@@ -862,7 +925,21 @@ impl ApkResources {
         }
         let chain = self.theme_chain.lock().map(|c| c.clone()).unwrap_or_default();
         if !chain.is_empty() {
-            return chain.iter().rev().find_map(|&t| lookup(self, t, attr_id, 0));
+            // Un ?attr dentro de una capa puede estar definido en otra:
+            // cada salto vuelve a recorrer la pila entera.
+            fn raw(res: &ApkResources, style: u32, attr: u32, depth: usize) -> Option<res::TypedValue> {
+                if depth > 32 || style == 0 || style >> 24 == 0x01 { return None; }
+                let bag = res.bag(style)?;
+                if let Some((_, v)) = bag.1.iter().find(|(k, _)| *k == attr) { return Some(v.clone()); }
+                raw(res, bag.0, attr, depth + 1)
+            }
+            let mut attr = attr_id;
+            for _ in 0..16 {
+                let v = chain.iter().rev().find_map(|&t| raw(self, t, attr, 0))?;
+                if v.data_type != 0x02 { return Some(v); }
+                attr = v.data;
+            }
+            return None;
         }
         self.theme_id()
             .and_then(|theme| lookup(self, theme, attr_id, 0))
@@ -1092,6 +1169,18 @@ impl ApkResources {
         ) {
             node.clickable = true;
         }
+        asteroid_vm::material::init_node(&mut node);
+        if let Some(widget) = node.widget.as_mut() {
+            widget.own_background = el.attr("background").is_some();
+            // El fondo propio trae su relleno; el de por defecto se pierde.
+            if widget.own_background { node.padding = [0; 4]; }
+            if let Some(a) = el.attr("backgroundTint") {
+                let a = self.deref_attr(a);
+                widget.tint = a.as_reference().and_then(|r| self.resolve_value(r)).and_then(|v| typed_color(&v))
+                    .or_else(|| self.attr_color(el, "backgroundTint"));
+            }
+        }
+        if let Some(a) = el.attr("textAllCaps") { node.all_caps = a.as_int().unwrap_or(0) != 0; }
         // Style first, explicit layout attributes override it.
         let mut effective: Vec<Attribute> = Vec::new();
         if let Some(style_id) = el.attr("style").and_then(|a| a.as_reference()) {
@@ -1141,6 +1230,10 @@ impl ApkResources {
                         node.padding = [v; 4];
                     }
                 }
+                "paddingHorizontal" => { let v = self.dimension(attr).unwrap_or(0); node.padding[0] = v; node.padding[2] = v; }
+                "paddingVertical" => { let v = self.dimension(attr).unwrap_or(0); node.padding[1] = v; node.padding[3] = v; }
+                "paddingStart" => node.padding[0] = self.dimension(attr).unwrap_or(0),
+                "paddingEnd" => node.padding[2] = self.dimension(attr).unwrap_or(0),
                 "paddingLeft" => node.padding[0] = self.dimension(attr).unwrap_or(0),
                 "paddingTop" => node.padding[1] = self.dimension(attr).unwrap_or(0),
                 "paddingRight" => node.padding[2] = self.dimension(attr).unwrap_or(0),
@@ -1150,6 +1243,10 @@ impl ApkResources {
                         node.margin = [v; 4];
                     }
                 }
+                "layout_marginHorizontal" => { let v = self.dimension(attr).unwrap_or(0); node.margin[0] = v; node.margin[2] = v; }
+                "layout_marginVertical" => { let v = self.dimension(attr).unwrap_or(0); node.margin[1] = v; node.margin[3] = v; }
+                "layout_marginStart" => node.margin[0] = self.dimension(attr).unwrap_or(0),
+                "layout_marginEnd" => node.margin[2] = self.dimension(attr).unwrap_or(0),
                 "layout_marginLeft" => node.margin[0] = self.dimension(attr).unwrap_or(0),
                 "layout_marginTop" => node.margin[1] = self.dimension(attr).unwrap_or(0),
                 "layout_marginRight" => node.margin[2] = self.dimension(attr).unwrap_or(0),
@@ -1364,6 +1461,14 @@ impl ApkResources {
                 node.padding = pad;
             }
         }
+        let family = self.string_attr(el, "fontFamily", pool).unwrap_or_default();
+        node.family = match family.as_str() { "monospace" => 2, "serif" => 1, _ => node.family };
+        // android:tint (SRC_ATOP) de ImageView.
+        if asteroid_vm::gui::modern() && el.name.starts_with("Image") {
+            if let (Some(t), Some(img)) = (self.attr_color(el, "tint"), node.src_image.as_mut()) {
+                img.pixels.iter_mut().for_each(|p| *p = (*p & 0xff00_0000) | (t & 0x00ff_ffff));
+            }
+        }
         if el.name == "WebView" {
             node.warnings
                 .push("WebView sin motor web: se dibuja vacío".into());
@@ -1376,6 +1481,9 @@ impl ApkResources {
 /// android.R.drawable icons drawn with our own pixels (generic
 /// Android 2 glyphs, not copied assets). Unknown ids stay errors.
 fn framework_drawable(res_id: u32) -> Option<Drawable> {
+    if let Some(icon) = platform_icon::platform_icon(res_id) {
+        return Some(Drawable::Image(icon));
+    }
     // Common Android 2 framework drawables as solid/selector colors
     // matching Froyo defaults (own values, not copied assets).
     match res_id {

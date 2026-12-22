@@ -235,10 +235,23 @@ mod object;
 pub use object::*;
 
 mod android;
+#[cfg(feature = "sqlite")]
+mod sqlite;
+mod api17;
+mod api37;
+pub mod material;
 mod modern;
 mod eclair;
 mod installer;
 mod sched;
+mod jlocks;
+mod netmon;
+mod sockets;
+mod messages;
+mod spans;
+mod zlib;
+mod json;
+mod crypto;
 pub mod shape;
 pub use installer::{ApkSummary, PackageHost};
 pub mod profile;
@@ -429,6 +442,14 @@ pub(crate) struct CursorData {
 pub(crate) struct DbHandle {
     pub conn: rusqlite::Connection,
     pub path: String,
+    /// Objeto cuyo monitor da el turno de escritura.
+    pub lock: u32,
+    /// Transacciones abiertas, la exterior primero.
+    pub tx: Vec<sqlite::TxFrame>,
+    /// Aperturas vivas de la misma ruta.
+    pub opens: u32,
+    pub wal: bool,
+    pub read_only: bool,
 }
 
 /// One activity declared by an installed package (manifest data the
@@ -499,6 +520,7 @@ pub(crate) struct SystemServices {
     /// Delayed Handler messages: (due, handler, message, runnable).
     /// Exactly one of message/runnable is non-zero.
     pub message_queue: Vec<(std::time::Instant, u32, u32, u32)>,
+    pub net: netmon::NetState,
     /// AsyncTasks queued by execute(): (task, params). One runs
     /// per poll_system_services call so the UI paints and touch
     /// is processed between tasks instead of freezing for the
@@ -516,6 +538,8 @@ pub(crate) struct SystemServices {
     /// ViewTreeObserver listeners: (kind, listener handle).
     pub tree_observers: Vec<(String, u32)>,
     pub dispatching_tree_observers: bool,
+    /// Algo se desplazó: toca avisar a los OnScrollChangedListener.
+    pub tree_scrolled: bool,
     /// SurfaceHolder callbacks pending surfaceCreated dispatch
     /// (after onResume, like Android): (callback, holder).
     pub surface_callbacks: Vec<(u32, u32)>,
@@ -820,6 +844,10 @@ pub struct Vm {
     /// Nested startActivity depth guard.
     activity_depth: i32,
     /// Spans of Spannable text objects: text → (span, start, end, flags).
+    /// Consulta de tema en curso (evita reentrar en theme_call).
+    pub(crate) theme_busy: bool,
+    /// setChecked/setEnabled… en curso, para refrescar una sola vez.
+    pub(crate) state_busy: bool,
     pub(crate) text_spans: HashMap<u32, Vec<(u32, i32, i32, i32)>>,
     /// Singleton android.view.Window for the running Activity.
     window_object: u32,
@@ -884,6 +912,10 @@ pub struct Vm {
     slice_deadline: Option<std::time::Instant>,
     /// Monitor owner id of the running thread (UI thread = 1).
     monitor_tid: u32,
+    /// Estado de los candados de java.util.concurrent.
+    jlocks: HashMap<u32, jlocks::JLock>,
+    /// javax.crypto.Cipher inicializados.
+    ciphers: HashMap<u32, crypto::CipherState>,
     yield_tick: u32,
     /// UI thread inside Object.wait(handle): (handle, notified).
     ui_waiting: Option<(u32, bool)>,
@@ -899,6 +931,9 @@ pub struct Vm {
     /// Open SQLite databases behind SQLiteDatabase handles.
     #[cfg(feature = "sqlite")]
     databases: HashMap<u32, DbHandle>,
+    /// SQLiteStatement y SQLiteQuery vivos.
+    #[cfg(feature = "sqlite")]
+    sql_programs: HashMap<u32, sqlite::Program>,
     /// Launcher favourites rows when built without the SQLite
     /// engine (Galaxy M11 init: no C cross toolchain for the
     /// bundled amalgamation). Same schema/seed as launcher.db,
@@ -1051,6 +1086,8 @@ impl Vm {
             free_slots: Vec::new(),
             native_depth: 0,
             activity_depth: 0,
+            theme_busy: false,
+            state_busy: false,
             text_spans: HashMap::new(),
             window_object: 0,
             decor_view: 0,
@@ -1088,6 +1125,8 @@ impl Vm {
             worker_id: 0,
             slice_deadline: None,
             monitor_tid: 1,
+            jlocks: HashMap::new(),
+            ciphers: HashMap::new(),
             yield_tick: 0,
             ui_waiting: None,
             park_permits: HashSet::new(),
@@ -1095,6 +1134,8 @@ impl Vm {
             activity_callbacks: Vec::new(),
             #[cfg(feature = "sqlite")]
             databases: HashMap::new(),
+            #[cfg(feature = "sqlite")]
+            sql_programs: HashMap::new(),
             #[cfg(not(feature = "sqlite"))]
             favorites_store: None,
             media_dir: None,
@@ -1429,6 +1470,7 @@ impl Vm {
         }
         let conservative = gc_flags().conservative;
         if conservative { roots.extend(self.cursors.keys().copied()); }
+        roots.extend(self.services.net.roots());
         for (_, handler, msg, runnable) in &self.services.message_queue {
             roots.push(*handler); roots.push(*msg); roots.push(*runnable);
         }
@@ -1459,7 +1501,13 @@ impl Vm {
             roots.extend(self.regions.keys().copied());
         }
         #[cfg(feature = "sqlite")]
-        roots.extend(self.databases.keys().copied());
+        for (h, d) in &self.databases {
+            roots.push(*h);
+            roots.push(d.lock);
+            roots.extend(d.tx.iter().filter_map(|t| t.root()));
+        }
+        #[cfg(feature = "sqlite")]
+        roots.extend(self.sql_programs.values().map(|p| p.root()));
         for h in [self.resources_object, self.focused_view, self.main_looper,
                   self.window_object, self.layout_inflater_object] {
             if h != 0 { roots.push(h); }
@@ -1522,6 +1570,8 @@ impl Vm {
                     if *comparator != 0 { stack.push(*comparator); }
                     for e in elems { if *e != 0 { stack.push(*e); } }
                 }
+                ObjectKind::RustJsonObject(v) => { for (_, h) in v { if *h != 0 { stack.push(*h); } } }
+                ObjectKind::RustJsonArray(v) => { for h in v { if *h != 0 { stack.push(*h); } } }
                 ObjectKind::RustReverseComparator(inner) => {
                     if *inner != 0 { stack.push(*inner); }
                 }
@@ -1597,6 +1647,10 @@ impl Vm {
             self.uri_parts.retain(|h, _| live(h));
             if !conservative {
                 self.cursors.retain(|h, _| live(h));
+                self.jlocks.retain(|h, _| live(h));
+                self.ciphers.retain(|h, _| live(h));
+                #[cfg(feature = "sqlite")]
+                self.sql_programs.retain(|h, _| live(h));
                 self.content_values.retain(|h, _| live(h));
                 self.bitmaps.retain(|h, _| live(h));
                 self.canvas_targets.retain(|h, _| live(h));
@@ -2300,6 +2354,7 @@ impl Vm {
             return format!("perfil {} ya activo", profile.label());
         }
         self.api_profile = profile;
+        gui::set_modern(profile == ApiProfile::Android17);
         if profile != ApiProfile::Android2 {
             self.register_honeycomb_framework();
         }
@@ -2984,6 +3039,7 @@ impl Vm {
         // GLSurfaceView renderers draw their frame
         // before the tree renders.
         self.sync_animations();
+        self.sync_material_widgets();
         self.dispatch_gl_frames(width, height);
         // Views added after setContentView (addView, ViewStub, fragments)
         // get onAttachedToWindow like on a device (Lottie's autoplay
@@ -2993,6 +3049,7 @@ impl Vm {
         }
         self.java_measure_pass();
         self.rasterize_java_backgrounds();
+        self.sync_outline_clips();
         self.rasterize_java_src_drawables();
         let render_tree = |root: &mut gui::ViewNode| {
             gui::render_system_full(
@@ -3017,6 +3074,10 @@ impl Vm {
             }
         }
         self.dispatch_tree_observers();
+        // La primera disposición da las medidas que faltaban a los contornos.
+        if self.sync_outline_clips() {
+            if let Some(root) = self.content_view.as_mut() { fb = render_tree(root); }
+        }
         // Custom views draw themselves / advance scroll state in
         // onDraw; if that changed the tree, render it once more.
         let t=std::time::Instant::now();
@@ -3431,6 +3492,7 @@ impl Vm {
         let old = node.scroll_offset;
         node.scroll_offset = old.saturating_add(dy).clamp(0, max);
         if node.scroll_offset == old { return None; }
+        self.services.tree_scrolled = true;
         let what = format!("{} scroll {} -> {} (max {})", node.simple_name(), old, node.scroll_offset, max);
         self.force_render = true;
         self.log_framework(what.clone());
@@ -4246,10 +4308,16 @@ impl Vm {
             "Ljava/util/concurrent/ScheduledExecutorService;" => {
                 &["Ljava/util/concurrent/ExecutorService;", "Ljava/util/concurrent/Executor;"]
             }
+            "Landroid/security/keystore2/AndroidKeyStoreSecretKey;" => &["Ljavax/crypto/SecretKey;", "Ljava/security/Key;"],
+            "Ljavax/crypto/spec/GCMParameterSpec;" | "Landroid/security/keystore/KeyGenParameterSpec;" => &["Ljava/security/spec/AlgorithmParameterSpec;"],
+            "Ljavax/crypto/spec/PBEKeySpec;" => &["Ljava/security/spec/KeySpec;"],
+            "Ljava/security/KeyStore$SecretKeyEntry;" => &["Ljava/security/KeyStore$Entry;"],
+            "Landroid/database/sqlite/SQLiteDirectCursorDriver;" => &["Landroid/database/sqlite/SQLiteCursorDriver;"],
+            "Landroid/database/sqlite/SQLiteClosable;" => &["Ljava/io/Closeable;", "Ljava/lang/AutoCloseable;"],
             "Landroid/database/CursorWrapper;"
             | "Landroid/database/AbstractCursor;"
             | "Landroid/database/MatrixCursor;"
-            | "Landroid/database/sqlite/SQLiteCursor;" => &["Landroid/database/Cursor;"],
+            | "Landroid/database/sqlite/SQLiteCursor;" => &["Landroid/database/Cursor;", "Ljava/io/Closeable;", "Ljava/lang/AutoCloseable;"],
             "Ljava/lang/String;" => &[
                 "Ljava/lang/CharSequence;",
                 "Ljava/lang/Comparable;",
@@ -4363,7 +4431,19 @@ impl Vm {
             "Ljava/util/HashMap$Values;" | "Ljava/util/IdentityHashMap$Values;" => {
                 &["Ljava/util/Collection;", "Ljava/lang/Iterable;"]
             }
+            "Ljava/util/concurrent/ConcurrentSkipListMap;" => &[
+                "Ljava/util/concurrent/ConcurrentNavigableMap;",
+                "Ljava/util/concurrent/ConcurrentMap;",
+                "Ljava/util/NavigableMap;",
+                "Ljava/util/SortedMap;",
+                "Ljava/util/Map;",
+            ],
+            "Ljava/util/concurrent/ConcurrentSkipListSet;" => &[
+                "Ljava/util/NavigableSet;", "Ljava/util/SortedSet;", "Ljava/util/Set;",
+                "Ljava/util/Collection;", "Ljava/lang/Iterable;",
+            ],
             "Ljava/util/TreeMap;" => &[
+                "Ljava/util/NavigableMap;",
                 "Ljava/util/SortedMap;",
                 "Ljava/util/Map;",
                 "Ljava/lang/Cloneable;",
@@ -4380,6 +4460,7 @@ impl Vm {
             ],
             "Ljava/util/SortedSet;" => &["Ljava/util/Set;"],
             "Ljava/util/Collections$ReverseComparator;"
+            | "Ljava/lang/String$CaseInsensitiveComparator;"
             | "Ljava/util/Collections$ReverseComparatorWithComparator;" => {
                 &["Ljava/util/Comparator;", "Ljava/io/Serializable;"]
             }
@@ -4485,6 +4566,11 @@ impl Vm {
             if let Some(ifaces) = self.dex_interfaces.get(&cname) {
                 for iface in ifaces {
                     queue.push(iface.clone());
+                }
+            } else if self.api_profile == ApiProfile::Android17 {
+                if let Some(t) = api37::api_type(&cname) {
+                    queue.push(format!("L{};", t.superclass));
+                    queue.extend(t.interfaces.iter().map(|i| format!("L{i};")));
                 }
             }
         }
@@ -4674,6 +4760,20 @@ impl Vm {
     /// Human-readable form of an exception object: class, detailMessage
     /// and first stack frames when present. Host-side diagnostics only.
     pub fn describe_exception(&self, handle: u32) -> String {
+        let mut out = self.describe_one_exception(handle);
+        let mut at = handle;
+        for _ in 0..4 {
+            let key = ("Ljava/lang/Throwable;".to_string(), "cause".to_string(), "Ljava/lang/Throwable;".to_string());
+            let cause = self.object(at).and_then(|o| o.fields.get(&key)).copied().unwrap_or(0);
+            if cause == 0 || cause == at || cause == handle { break; }
+            out.push_str("\n  causa: ");
+            out.push_str(&self.describe_one_exception(cause));
+            at = cause;
+        }
+        out
+    }
+
+    fn describe_one_exception(&self, handle: u32) -> String {
         let class = self.object_class(handle).unwrap_or("<sin clase>").to_string();
         let field = |obj: u32, class: &str, name: &str, ty: &str| -> u32 {
             self.object(obj)
@@ -4862,7 +4962,7 @@ impl Vm {
         let picked_start = picked.then(std::time::Instant::now);
         if picked {
             let shown: Vec<String> = args.iter().take(6).map(|a| match self.string_value(*a) {
-                Some(v) => format!("{a}:{:?}", v.chars().take(60).collect::<String>()),
+                Some(v) => format!("{a}:{:?}", v.chars().take(400).collect::<String>()),
                 None => a.to_string(),
             }).collect();
             eprintln!("only:{declaring}->{}{} args=[{}] t={:?}", method.name, sig, shown.join(", "), self.boot_instant.elapsed());
@@ -4936,7 +5036,23 @@ impl Vm {
     ) -> Result<Outcome, VmError> {
         let result = match method.kind.clone() {
             MethodKind::Native(NativeFn::AndroidFrameworkFn) => {
-                self.native_android_framework_fn(declaring, args, sig, &method.name, pc)
+                let r = self.native_android_framework_fn(declaring, args, sig, &method.name, pc);
+                // Fluent API (Notification.Builder.setColor returns the
+                // builder): a shared arm that answered "void" for an
+                // instance method declared to return the receiver's own
+                // type hands back the receiver, as the real setter does.
+                match r {
+                    Ok(Outcome::ReturnVoid) if method.access_flags & 0x0008 == 0 && !sig.ends_with(")V") => {
+                        let ret = sig.rsplit(')').next().unwrap_or("");
+                        let recv = args.first().copied().unwrap_or(0);
+                        let own = self.object_class(recv).map(|c| c.to_string());
+                        match own {
+                            Some(c) if ret.starts_with('L') && (c == ret || self.class_is(&c, ret)) => Ok(Outcome::ReturnObject(recv)),
+                            _ => r,
+                        }
+                    }
+                    other => other,
+                }
             }
             MethodKind::Native(NativeFn::EclairFn) => {
                 self.native_eclair_fn(declaring, args, sig, &method.name, pc)
@@ -5155,7 +5271,8 @@ impl Vm {
             }
             MethodKind::Native(NativeFn::ObjectToString) => self.native_object_to_string(args, pc),
             MethodKind::Native(NativeFn::StringBuilderInit) => {
-                self.native_string_builder_init(args, pc)
+                // (I)V es la capacidad, no un objeto.
+                self.native_string_builder_init(if sig == "(I)V" { &args[..1] } else { args }, pc)
             }
             MethodKind::Native(NativeFn::StringBuilderAppend) => {
                 self.native_string_builder_append(args, pc)
@@ -5271,6 +5388,7 @@ impl Vm {
             MethodKind::Native(NativeFn::IdentityHashMapInit) => self.native_identity_hashmap_init(args, sig, pc),
             MethodKind::Native(NativeFn::IdentityHashMapFn) => self.native_identity_hashmap_fn(args, &method.name, pc),
             MethodKind::Native(NativeFn::LinkedHashMapFn) => self.native_linked_hashmap_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::MapConditionalFn) => self.native_map_conditional(args, sig, &method.name, pc),
             MethodKind::Native(NativeFn::HashMapPut) => self.native_hashmap_put(args, pc),
             MethodKind::Native(NativeFn::HashMapGet) => self.native_hashmap_get(args, pc),
             MethodKind::Native(NativeFn::HashMapContainsKey) => {
@@ -5551,6 +5669,7 @@ impl Vm {
             MethodKind::Native(NativeFn::ClassGetSuperclass) => {
                 self.native_class_get_superclass(args, pc)
             }
+            MethodKind::Native(NativeFn::ClassIsInstance) if method.name == "cast" => self.native_class_cast(args, pc),
             MethodKind::Native(NativeFn::ClassIsInstance) => self.native_class_is_instance(args, pc),
             MethodKind::Native(NativeFn::StringValueOf) => {
                 self.native_string_value_of(args, sig, pc)
@@ -5829,7 +5948,7 @@ impl Vm {
                 self.native_abstract_list_add_all(args, sig, pc)
             }
             MethodKind::Native(NativeFn::StringReplaceAll) => {
-                self.native_string_replace_all(args, pc)
+                self.native_string_replace_all(args, &method.name, pc)
             }
             MethodKind::Native(NativeFn::StringMatches) => self.native_string_matches(args, pc),
             MethodKind::Native(NativeFn::StringRegionMatches) => {
@@ -6080,6 +6199,7 @@ impl Vm {
             }
             MethodKind::Native(NativeFn::EnumInit) => self.native_enum_init(args, pc),
             MethodKind::Native(NativeFn::EnumName) => self.native_enum_name(args, pc),
+            MethodKind::Native(NativeFn::EnumOrdinal) if method.name != "ordinal" => self.native_enum_extra(&method.name, args, pc),
             MethodKind::Native(NativeFn::EnumOrdinal) => self.native_enum_ordinal(args, pc),
             MethodKind::Native(NativeFn::EnumToString) => self.native_enum_name(args, pc),
             MethodKind::Native(NativeFn::EnumValueOf) => self.native_enum_value_of(args, pc),
@@ -6089,7 +6209,12 @@ impl Vm {
             MethodKind::Native(NativeFn::ThreadStart) => self.native_thread_fn(args, "start", pc),
             MethodKind::Native(NativeFn::ThreadJoin) => self.native_thread_fn(args, "join", pc),
             MethodKind::Native(NativeFn::LogFn) => self.native_log_fn(args, &method.name, pc),
-            MethodKind::Code { code, dex } => self.execute_code_in_dex(&code, args, dex),
+            MethodKind::Code { code, dex } => {
+                if !traced_methods().is_empty() {
+                    self.trace_method(declaring, &method.name, args);
+                }
+                self.execute_code_in_dex(&code, args, dex)
+            }
             MethodKind::Abstract if method.access_flags & 0x0100 != 0 => {
                 self.jni_call(declaring, &method.name, sig, method.access_flags, args)
             }
@@ -6156,7 +6281,8 @@ impl Vm {
         let (class, msg): (&str, String) = match err {
             VmError::UnsatisfiedLink(m) => ("Ljava/lang/UnsatisfiedLinkError;", m.clone()),
             VmError::Arithmetic(m) => ("Ljava/lang/ArithmeticException;", m.to_string()),
-            VmError::NullPointer { .. } => {
+            // Operar sobre el objeto 0 es usar null.
+            VmError::NullPointer { .. } | VmError::BadHandle { handle: 0, .. } => {
                 ("Ljava/lang/NullPointerException;", String::new())
             }
             VmError::ArrayIndexOutOfBounds { index, len, .. } => (
@@ -7009,6 +7135,29 @@ fn java_str_hash(s: &str) -> i32 {
     h
 }
 
+/// A2_TRACE_METHODS="Lpkg/Clase;.metodo,Lpkg/Otra;." imprime cada
+/// llamada a esos métodos de la app con sus argumentos.
+fn traced_methods() -> &'static [String] {
+    static LIST: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| std::env::var("A2_TRACE_METHODS").ok()
+        .map(|v| v.split(',').filter(|s| !s.is_empty()).map(str::to_string).collect())
+        .unwrap_or_default())
+}
+
+impl Vm {
+    fn trace_method(&self, declaring: &str, name: &str, args: &[u32]) {
+        let full = format!("{declaring}.{name}");
+        if !traced_methods().iter().any(|p| if p.ends_with('.') { full.starts_with(p.as_str()) } else { full == *p }) {
+            return;
+        }
+        let shown: Vec<String> = args.iter().map(|a| match self.string_value(*a) {
+            Some(s) => format!("{:?}", s.chars().take(300).collect::<String>()),
+            None => self.object_class(*a).map(|c| format!("{c}@{a:x}")).unwrap_or_else(|| (*a as i32).to_string()),
+        }).collect();
+        eprintln!("[app] {full}({})", shown.join(", "));
+    }
+}
+
 /// Combine two invoke argument words (lo, hi) into a wide value.
 fn wide_arg(args: &[u32], idx: usize) -> i64 {
     ((args.get(idx + 1).copied().unwrap_or(0) as u64) << 32
@@ -7018,6 +7167,9 @@ fn wide_arg(args: &[u32], idx: usize) -> i64 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RxAssert {
     StartText,
+    /// `^` and `$` under MULTILINE.
+    StartLine,
+    EndLine,
     EndText,
     EndTextOrFinalNl,
     WordBoundary,
@@ -7200,6 +7352,7 @@ pub enum RxInst {
 struct RxFlags {
     i: bool,
     s: bool,
+    m: bool,
 }
 
 struct RxParser {
@@ -7430,6 +7583,7 @@ impl RxParser {
                 '-' => neg = true,
                 'i' => self.flags.i = !neg,
                 's' => self.flags.s = !neg,
+                'm' => self.flags.m = !neg,
                 _ => {}
             }
         }
@@ -7548,6 +7702,8 @@ impl RxParser {
             }
             '[' => self.parse_class(),
             '.' => Ok(RxNode::Any(self.flags.s)),
+            '^' if self.flags.m => Ok(RxNode::Assert(RxAssert::StartLine)),
+            '$' if self.flags.m => Ok(RxNode::Assert(RxAssert::EndLine)),
             '^' => Ok(RxNode::Assert(RxAssert::StartText)),
             '$' => Ok(RxNode::Assert(RxAssert::EndTextOrFinalNl)),
             '*' | '+' | '?' => Err(format!("Dangling meta character '{c}'")),
@@ -7931,10 +8087,21 @@ pub struct RxProg {
 
 impl RxProg {
     fn compile(pattern: &str) -> Result<RxProg, String> {
+        Self::compile_flags(pattern, 0)
+    }
+
+    /// `Pattern.compile(regex, flags)`: CASE_INSENSITIVE, MULTILINE, DOTALL
+    /// and LITERAL.
+    fn compile_flags(pattern: &str, flags: i32) -> Result<RxProg, String> {
+        let chars = if flags & 0x10 != 0 {
+            format!("\\Q{}\\E", pattern.replace("\\E", "\\E\\\\E\\Q")).chars().collect()
+        } else {
+            pattern.chars().collect()
+        };
         let mut parser = RxParser {
-            chars: pattern.chars().collect(),
+            chars,
             pos: 0,
-            flags: RxFlags { i: false, s: false },
+            flags: RxFlags { i: flags & 0x02 != 0, s: flags & 0x20 != 0, m: flags & 0x08 != 0 },
             groups: 0,
             group_names: Vec::new(),
         };
@@ -7949,6 +8116,10 @@ impl RxProg {
     }
 }
 
+fn rx_is_newline(c: char) -> bool {
+    matches!(c, '\n' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}')
+}
+
 fn rx_is_word(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
@@ -7956,6 +8127,17 @@ fn rx_is_word(c: char) -> bool {
 fn rx_assert_holds(kind: RxAssert, pos: usize, text: &[char]) -> bool {
     match kind {
         RxAssert::StartText => pos == 0,
+        // As in Java, `^` does not match after a terminator that ends the input.
+        RxAssert::StartLine => {
+            pos == 0
+                || (pos < text.len()
+                    && rx_is_newline(text[pos - 1])
+                    && !(text[pos - 1] == '\r' && text[pos] == '\n'))
+        }
+        RxAssert::EndLine => {
+            pos == text.len()
+                || (rx_is_newline(text[pos]) && !(pos > 0 && text[pos - 1] == '\r' && text[pos] == '\n'))
+        }
         RxAssert::EndText => pos == text.len(),
         RxAssert::EndTextOrFinalNl => {
             pos == text.len()
@@ -8147,60 +8329,107 @@ fn rx_find_from(text: &[char], prog: &[RxInst], from: usize) -> Option<(usize, u
 }
 
 enum RxReplaceErr {
-    IndexOutOfBounds,
-    IllegalArgument,
+    NoGroup(usize),
+    IllegalArgument(String),
 }
 
-/// Expand a `replaceAll` replacement against one match: `$$` is a
-/// literal `$`, `$0` is the whole match; there are no capturing
-/// groups in this engine.
+/// Expand a replacement against the match that starts at `start`, as
+/// `Matcher.appendReplacement` does: `\\x` is a literal `x`, `$n` takes as
+/// many digits as still name an existing group, `${name}` a named one, and
+/// a group that took no part in the match contributes nothing.
 fn rx_expand_repl(
     out: &mut String,
     repl: &str,
-    matched: &[char],
+    prog: &RxProg,
+    text: &[char],
+    start: usize,
+    end: usize,
 ) -> Result<(), RxReplaceErr> {
-    let mut it = repl.chars().peekable();
-    while let Some(c) = it.next() {
+    let bad = |m: &str| RxReplaceErr::IllegalArgument(m.to_string());
+    let r: Vec<char> = repl.chars().collect();
+    let mut caps: Option<Vec<Option<usize>>> = None;
+    let mut i = 0;
+    while i < r.len() {
+        let c = r[i];
+        i += 1;
+        if c == '\\' {
+            out.push(*r.get(i).ok_or_else(|| bad("character to be escaped is missing"))?);
+            i += 1;
+            continue;
+        }
         if c != '$' {
             out.push(c);
             continue;
         }
-        match it.next() {
-            Some('$') => out.push('$'),
-            Some('0') => out.extend(matched.iter()),
-            Some(ch) if ch.is_ascii_digit() => {
-                return Err(RxReplaceErr::IndexOutOfBounds);
+        let group = match r.get(i) {
+            None => return Err(bad("Illegal group reference: group index is missing")),
+            Some('{') => {
+                let close = r[i..]
+                    .iter()
+                    .position(|c| *c == '}')
+                    .ok_or_else(|| bad("named capturing group is missing trailing '}'"))?;
+                let name: String = r[i + 1..i + close].iter().collect();
+                i += close + 1;
+                prog.group_names
+                    .iter()
+                    .find(|(n, _)| *n == name)
+                    .map(|(_, g)| *g)
+                    .ok_or_else(|| bad(&format!("No group with name {{{name}}}")))?
             }
-            Some(_) => return Err(RxReplaceErr::IllegalArgument),
-            None => return Err(RxReplaceErr::IllegalArgument),
+            Some(d) if d.is_ascii_digit() => {
+                let mut g = d.to_digit(10).unwrap() as usize;
+                i += 1;
+                if g > prog.groups {
+                    return Err(RxReplaceErr::NoGroup(g));
+                }
+                while let Some(d) = r.get(i).and_then(|c| c.to_digit(10)) {
+                    let wider = g * 10 + d as usize;
+                    if wider > prog.groups {
+                        break;
+                    }
+                    g = wider;
+                    i += 1;
+                }
+                g
+            }
+            Some(_) => return Err(bad("Illegal group reference")),
+        };
+        if group == 0 {
+            out.extend(text[start..end].iter());
+            continue;
+        }
+        let caps = caps
+            .get_or_insert_with(|| rx_captures(&prog.prog, prog.groups, text, start).unwrap_or_default());
+        if let (Some(Some(a)), Some(Some(b))) = (caps.get(2 * group), caps.get(2 * group + 1)) {
+            if a <= b {
+                out.extend(text[*a..*b].iter());
+            }
         }
     }
     Ok(())
 }
 
-fn rx_replace_all(
+/// `replaceAll`, or `replaceFirst` when `first_only`.
+fn rx_replace(
     text: &[char],
-    prog: &[RxInst],
+    prog: &RxProg,
     repl: &str,
+    first_only: bool,
 ) -> Result<String, RxReplaceErr> {
     let mut out = String::new();
     let mut last = 0usize;
     let mut search = 0usize;
     while search <= text.len() {
-        let Some((s, e)) = rx_find_from(text, prog, search) else {
+        let Some((s, e)) = rx_find_from(text, &prog.prog, search) else {
             break;
         };
         out.extend(text[last..s].iter());
-        rx_expand_repl(&mut out, repl, &text[s..e])?;
+        rx_expand_repl(&mut out, repl, prog, text, s, e)?;
         last = e;
-        if e == s {
-            if s >= text.len() {
-                break;
-            }
-            search = s + 1;
-        } else {
-            search = e;
+        if first_only {
+            break;
         }
+        search = if e == s { s + 1 } else { e };
     }
     out.extend(text[last..].iter());
     Ok(out)
@@ -9061,6 +9290,15 @@ thread_local! {
     static JAVA_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// Pila nativa de los hilos que ejecutan Java y profundidad que admite. La
+/// memoria solo se ocupa al usarse; en 32 bits el espacio de direcciones manda.
+#[cfg(target_pointer_width = "64")]
+pub const JAVA_STACK_BYTES: usize = 256 * 1024 * 1024;
+#[cfg(not(target_pointer_width = "64"))]
+pub const JAVA_STACK_BYTES: usize = 64 * 1024 * 1024;
+/// Misma reserva por nivel que con 64 MB y 384 niveles.
+pub const JAVA_CALL_DEPTH: usize = JAVA_STACK_BYTES / (64 * 1024 * 1024) * 384;
+
 pub(crate) fn java_depth() -> usize {
     JAVA_DEPTH.with(|d| d.get())
 }
@@ -9084,7 +9322,7 @@ impl Vm {
         step_limit: u64,
         dex_id: usize,
     ) -> Result<Outcome, VmError> {
-        const MAX_CALL_DEPTH: usize = 384;
+        const MAX_CALL_DEPTH: usize = JAVA_CALL_DEPTH;
         if java_depth() >= MAX_CALL_DEPTH {
             if std::env::var_os("A2_TRACE_EXC").is_some() {
                 let names: Vec<String> = self.trace_frames.iter().rev().take(24)
@@ -10246,6 +10484,42 @@ mod rx_capture_tests {
         let p = RxProg::compile(pat).unwrap();
         let t: Vec<char> = text.chars().collect();
         rx_find_from(&t, &p.prog, 0)
+    }
+
+    #[test]
+    fn compile_flags() {
+        let all = |pat: &str, flags: i32, text: &str| {
+            let p = RxProg::compile_flags(pat, flags).unwrap();
+            let t: Vec<char> = text.chars().collect();
+            rx_replace(&t, &p, "_", false).ok().unwrap()
+        };
+        assert_eq!(all("ab", 0, "AB ab"), "AB _");
+        assert_eq!(all("ab", 2, "AB ab"), "_ _");
+        assert_eq!(all("^a$", 0, "a\na"), "a\na");
+        assert_eq!(all("^a$", 8, "a\na\r\na"), "_\n_\r\n_");
+        assert_eq!(all("a.b", 0x20, "a\nb"), "_");
+        assert_eq!(all("a.b", 0x10, "a.b axb"), "_ axb");
+        assert_eq!(all("(?m)^", 0, "a\nb\n"), "_a\n_b\n");
+    }
+
+    #[test]
+    fn replacement_groups() {
+        let rep = |pat: &str, text: &str, repl: &str, first: bool| {
+            let p = RxProg::compile(pat).unwrap();
+            let t: Vec<char> = text.chars().collect();
+            rx_replace(&t, &p, repl, first).ok()
+        };
+        let ok = |s: &str| Some(s.to_string());
+        assert_eq!(rep("(\\w+)@(\\w+)", "a@b c@d", "$2.$1", false), ok("b.a d.c"));
+        assert_eq!(rep("(\\w+)@(\\w+)", "a@b c@d", "$2.$1", true), ok("b.a c@d"));
+        // Only as many digits as there are groups.
+        assert_eq!(rep("(x)", "x", "$12", false), ok("x2"));
+        assert_eq!(rep("(?<n>x)", "x", "<${n}>", false), ok("<x>"));
+        assert_eq!(rep("a(b)?", "a", "[$1]", false), ok("[]"));
+        assert_eq!(rep("a", "a", "\\$1\\\\", false), ok("$1\\"));
+        assert_eq!(rep("", "ab", "-", false), ok("-a-b-"));
+        assert_eq!(rep("a", "a", "$1", false), None);
+        assert_eq!(rep("a", "a", "$", false), None);
     }
 
     #[test]

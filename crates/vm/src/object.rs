@@ -73,6 +73,8 @@ impl PartialEq for TcpSocketHandle {
 pub enum ObjectKind {
     /// Live TCP connection (Socket + its streams share the handle).
     TcpSocket(TcpSocketHandle),
+    /// java.util.zip.Deflater / Inflater.
+    Zlib(crate::zlib::ZHandle),
     Ordinary,
     RustString(String),
     PrintStream,
@@ -117,6 +119,10 @@ pub enum ObjectKind {
     /// Wrapped comparator handle (0 = natural) backing the
     /// `Collections$ReverseComparator[WithComparator]` stubs.
     RustReverseComparator(u32),
+    /// org.json: valores Java en orden de inserción.
+    RustJsonObject(Vec<(String, u32)>),
+    RustJsonArray(Vec<u32>),
+    RustJsonTokener(crate::json::Tokens),
     /// Ordinal-sorted entries plus the enum key type descriptor
     /// backing `java.util.EnumMap` stubs.
     RustEnumMap { key_type: String, entries: Vec<(u32, u32)> },
@@ -308,6 +314,8 @@ pub enum ObjectKind {
     RustPattern { source: String, prog: RxProg },
     /// Match state backing `java.util.regex.Matcher` stubs.
     RustMatcher {
+        /// Where `appendReplacement` resumes copying the input.
+        append_pos: usize,
         prog: RxProg,
         text: Vec<char>,
         matched: Option<(usize, usize)>,
@@ -768,6 +776,7 @@ pub enum NativeFn {
     BitSetFn,
     TreeMapInit,
     TreeMapFn,
+    MapConditionalFn,
     TreeSetInit,
     TreeSetFn,
     ReverseComparatorFn,

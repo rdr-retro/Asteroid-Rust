@@ -876,6 +876,14 @@ fn method_id(clazz: usize, name: *const c_char, sig: *const c_char, is_static: b
             return 0;
         }
     }
+    // Una interfaz o clase del framework hereda los métodos de sus
+    // superinterfaces (ScheduledFuture.cancel viene de Future). La llamada
+    // es virtual sobre la clase real del objeto, que decide si existe.
+    let framework = !is_static && crate::api37::api_type(&desc).is_some();
+    if framework && vm.find_method_declaring(&desc, &n, &s).is_none() {
+        vm.log_framework(format!("JNI GetMethodID {desc}->{n}{s}: se resuelve en la clase del objeto"));
+        return intern_method(&desc, &n, &s);
+    }
     if vm.find_method_declaring(&desc, &n, &s).is_none() {
         throw_class("Ljava/lang/NoSuchMethodError;", &format!("no {} method \"{}{}\" in class {}", if is_static { "static" } else { "non-static" }, n, s, desc));
         return 0;

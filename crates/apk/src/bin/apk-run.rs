@@ -28,7 +28,7 @@ fn main() {
     // Big stack like the M11 init: deep Java call chains recurse
     // on the native stack (VM depth guard is the real protection).
     let child = std::thread::Builder::new()
-        .stack_size(64 * 1024 * 1024)
+        .stack_size(asteroid_vm::JAVA_STACK_BYTES)
         .spawn(real_main)
         .expect("hilo principal");
     std::process::exit(child.join().unwrap_or(1));
@@ -90,6 +90,13 @@ fn bench_drawer(vm: &mut Vm, width: usize, height: usize, cycles: usize, window:
     println!("bench-drawer: {n} frames {width}x{height} media={mean:.2} ms p50={:.2} ms p95={:.2} ms max={:.2} ms fuera_de_16.67ms={misses}",
         samples[n/2-1], samples[n*95/100-1], samples[n-1]);
     Ok(())
+}
+
+fn describe_error(vm: &Vm, e: &asteroid_vm::VmError) -> String {
+    match e {
+        asteroid_vm::VmError::UncaughtException(h) => vm.describe_exception(*h),
+        other => format!("{other:?}"),
+    }
 }
 
 fn real_main() -> i32 {
@@ -1011,10 +1018,10 @@ impl BridgeHost {
             vm.poll_system_services();
             let _ = vm.render_gui(width, height);
         };
-        let outcome = |r: Result<Option<String>, asteroid_vm::VmError>| match r {
+        let outcome = |r: Result<Option<String>, String>| match r {
             Ok(Some(what)) => Response::text(what),
             Ok(None) => Response::text("nada clicable ahí"),
-            Err(e) => Response::Err(format!("{e:?}")),
+            Err(e) => Response::Err(e),
         };
         match request {
             Request::Screenshot => match vm.render_gui(width, height) {
@@ -1046,7 +1053,7 @@ impl BridgeHost {
             Request::Tap(x, y) => {
                 let r = if vm.nav_touch_down(*x, *y) { vm.nav_touch_up() } else { vm.click_at(*x, *y) };
                 settle(vm);
-                outcome(r)
+                outcome(r.map_err(|e| describe_error(vm, &e)))
             }
             Request::LongPress(x, y, ms) => {
                 if !vm.nav_touch_down(*x, *y) {
@@ -1064,7 +1071,7 @@ impl BridgeHost {
                 settle(vm);
                 match (held, up) {
                     (Some(what), _) => Response::text(what),
-                    (None, r) => outcome(r),
+                    (None, r) => outcome(r.map_err(|e| describe_error(vm, &e))),
                 }
             }
             Request::Swipe(x1, y1, x2, y2, ms) => {
@@ -1110,7 +1117,7 @@ impl BridgeHost {
                     }
                 };
                 settle(vm);
-                outcome(r.map(Some))
+                outcome(r.map(Some).map_err(|e| describe_error(vm, &e)))
             }
             Request::Text(text) => {
                 let r = vm.type_text(text);

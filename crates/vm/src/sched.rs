@@ -212,7 +212,7 @@ impl Vm {
         let s2 = sched.clone();
         let spawned = std::thread::Builder::new()
             .name(format!("java-{name}"))
-            .stack_size(64 * 1024 * 1024)
+            .stack_size(crate::JAVA_STACK_BYTES)
             .spawn(move || worker_main(s2, id));
         if spawned.is_err() {
             self.parked.remove(&id);
@@ -509,6 +509,11 @@ impl Vm {
         // Cooperative mode (threads off): nobody else can unpark us;
         // return like a spurious wakeup (allowed by LockSupport).
         self.park_permits.remove(&me);
+    }
+
+    /// Duerme el hilo de trabajo hasta un aviso sobre `handle`.
+    pub(crate) fn wait_on_handle(&mut self, handle: u32, until: Option<Instant>) {
+        self.worker_yield(WState::Wait { handle, until, notified: false });
     }
 
     /// `notify`/`notifyAll` on `handle`: wake waiting workers (and the

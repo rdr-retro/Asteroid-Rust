@@ -1251,7 +1251,7 @@ fn arrays_hash_code_primitives() {
     vm.array_set_at(d, 0, 1.5f64.to_bits()).unwrap();
     let hcd = |vm: &mut Vm, h: u32| -> i32 {
         match vm
-            .call_static_sig("Ljava/util/Arrays;", "hashCode", "([D)D", &[h])
+            .call_static_sig("Ljava/util/Arrays;", "hashCode", "([D)I", &[h])
             .unwrap()
         {
             Outcome::ReturnInt(v) => v,

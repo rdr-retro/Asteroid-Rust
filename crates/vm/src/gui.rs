@@ -32,6 +32,44 @@ pub fn set_density(d: f32) {
         DENSITY.with(|c| c.set(d));
     }
 }
+/// Perfil Android 17 activo: Roboto, textSize = em real y widgets
+/// Material (material.rs). Los perfiles antiguos no cambian.
+static MODERN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn set_modern(on: bool) { MODERN.store(on, std::sync::atomic::Ordering::Relaxed); }
+pub fn modern() -> bool { MODERN.load(std::sync::atomic::Ordering::Relaxed) }
+/// Bits de clave de caché: el mismo tamaño mide distinto en cada perfil.
+fn size_key(size: f32) -> u32 { size.to_bits() ^ ((modern() as u32) << 31) ^ FAMILY.with(|f| f.get()) as u32 }
+
+thread_local! {
+    /// Familia del texto que se mide o dibuja: 0 sans, 1 serif, 2 monospace,
+    /// 3 serif cursiva.
+    static FAMILY: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) struct FamilyScope(u8);
+impl FamilyScope {
+    pub(crate) fn new(family: u8) -> Self { FamilyScope(FAMILY.with(|f| f.replace(family))) }
+}
+impl Drop for FamilyScope {
+    fn drop(&mut self) { FAMILY.with(|f| f.set(self.0)); }
+}
+
+/// Tramo con estilo dentro del texto (índices de carácter).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TextRun {
+    pub start: usize,
+    pub end: usize,
+    pub color: Option<u32>,
+    pub back: Option<u32>,
+    pub bold: bool,
+    pub underline: bool,
+    pub strike: bool,
+    /// Tamaño en px si el span lo cambia.
+    pub size: Option<f32>,
+    /// Imagen que sustituye al tramo entero (ReplacementSpan).
+    pub image: Option<std::sync::Arc<GuiImage>>,
+}
+
 pub fn density() -> f32 {
     DENSITY.with(|c| c.get())
 }
@@ -877,6 +915,14 @@ pub struct ViewNode {
     pub current_tab: i32,
     /// TextView shadow layer (android:shadow* attrs), if declared.
     pub text_shadow: Option<TextShadow>,
+    pub text_runs: Vec<TextRun>,
+    pub family: u8,
+    /// Sombra de elevación (px) y contorno relativo con su radio.
+    pub elevation: f32,
+    pub outline: Option<[i32; 4]>,
+    pub outline_radius: f32,
+    /// clipToOutline: rectángulo relativo y radio del recorte.
+    pub clip_outline: Option<([i32; 4], f32)>,
     /// Running view animation transform, synced from the Java
     /// Animation object before render (alpha/translate/scale/
     /// rotate about pivot offset from bounds origin).
@@ -912,6 +958,9 @@ pub struct ViewNode {
     /// Size the view's own Java onMeasure gave (modern profile):
     /// the tree layout uses it instead of estimating.
     pub java_measured: Option<(i32, i32)>,
+    /// Widget del framework con aspecto Material (perfil Android 17).
+    pub widget: Option<Box<crate::material::Widget>>,
+    pub all_caps: bool,
 }
 
 impl ViewNode {
@@ -1022,6 +1071,12 @@ impl ViewNode {
             tabs: Vec::new(),
             current_tab: 0,
             text_shadow: None,
+            text_runs: Vec::new(),
+            family: 0,
+            elevation: 0.0,
+            outline: None,
+            outline_radius: 0.0,
+            clip_outline: None,
             anim_alpha: 1.0,
             anim_dx: 0.0,
             anim_dy: 0.0,
@@ -1038,6 +1093,8 @@ impl ViewNode {
             java_src_size: (0, 0),
             is_merge: false,
             java_measured: None,
+            widget: None,
+            all_caps: false,
             adapter_view: false,
             expandable_list: false,
         }
@@ -1046,6 +1103,12 @@ impl ViewNode {
     pub fn simple_name(&self) -> &str {
         let inner = self.class.trim_start_matches('L').trim_end_matches(';');
         inner.rsplit('/').next().unwrap_or(inner)
+    }
+
+    /// Texto tal como se ve (textAllCaps).
+    pub fn shown_text(&self) -> std::borrow::Cow<'_, str> {
+        let t = if self.text.is_empty() { &self.hint } else { &self.text };
+        if self.all_caps && !self.text.is_empty() { t.to_uppercase().into() } else { t.as_str().into() }
     }
 
     pub fn state_matches(&self, states: &[(String,bool)]) -> bool {
@@ -1206,6 +1269,8 @@ pub trait ResourceProvider: Send {
     /// Value a style (or, with style_id 0, the app theme) assigns to
     /// attr_id, walking style parents: (data_type, data, string).
     /// ?attr references inside the style are resolved via the theme.
+    /// El estilo (o un padre) define el atributo, aunque no se pueda resolver.
+    fn style_has(&self, _style_id: u32, _attr_id: u32) -> bool { false }
     fn style_value(&self, _style_id: u32, _attr_id: u32) -> Option<(u8, u32, Option<String>)> {
         None
     }
@@ -1416,6 +1481,24 @@ use ab_glyph::{point, Font, FontArc, Glyph, PxScale, ScaleFont};
 use std::sync::OnceLock;
 
 fn font(bold: bool) -> &'static FontArc {
+    if modern() {
+        static SERIF: OnceLock<FontArc> = OnceLock::new();
+        static ITALIC: OnceLock<FontArc> = OnceLock::new();
+        static MONO: OnceLock<FontArc> = OnceLock::new();
+        match FAMILY.with(|f| f.get()) {
+            1 => return SERIF.get_or_init(|| FontArc::try_from_slice(include_bytes!("../assets/fonts/NotoSerif-Regular-Subset.ttf")).expect("serif")),
+            2 => return MONO.get_or_init(|| FontArc::try_from_slice(include_bytes!("../assets/fonts/DroidSansMono.ttf")).expect("mono")),
+            3 => return ITALIC.get_or_init(|| FontArc::try_from_slice(include_bytes!("../assets/fonts/NotoSerif-Italic-Subset.ttf")).expect("cursiva")),
+            _ => {}
+        }
+        static R: OnceLock<FontArc> = OnceLock::new();
+        static B: OnceLock<FontArc> = OnceLock::new();
+        return if bold {
+            B.get_or_init(|| FontArc::try_from_slice(include_bytes!("../assets/fonts/Roboto-Bold.ttf")).expect("Roboto Bold"))
+        } else {
+            R.get_or_init(|| FontArc::try_from_slice(include_bytes!("../assets/fonts/Roboto-Regular.ttf")).expect("Roboto"))
+        };
+    }
     static REGULAR: OnceLock<FontArc> = OnceLock::new();
     static BOLD: OnceLock<FontArc> = OnceLock::new();
     let cell = if bold { &BOLD } else { &REGULAR };
@@ -1440,6 +1523,29 @@ fn font_mono() -> &'static FontArc {
     })
 }
 
+/// Fuente que tiene el carácter: la principal o la de símbolos.
+fn font_for(ch: char, bold: bool) -> &'static FontArc {
+    let main = font(bold);
+    if !modern() || ch.is_ascii() || main.glyph_id(ch).0 != 0 { return main; }
+    static SYMBOLS: OnceLock<FontArc> = OnceLock::new();
+    let sym = SYMBOLS.get_or_init(|| FontArc::try_from_slice(include_bytes!("../assets/fonts/NotoSansSymbols-Subset.ttf")).expect("símbolos"));
+    if sym.glyph_id(ch).0 != 0 { sym } else { main }
+}
+
+/// PxScale de ab_glyph es ascent-descent; textSize es el em.
+fn em_scale(f: &FontArc, size: f32) -> PxScale {
+    let s = px_scale(size);
+    if !modern() { return s; }
+    PxScale::from(s.y * f.height_unscaled() / f.units_per_em().unwrap_or(2048.0))
+}
+
+/// includeFontPadding: aire sobre la primera línea y bajo la última
+/// (top/bottom frente a ascent/descent de Roboto).
+pub fn font_padding(size: f32) -> (i32, i32) {
+    if !modern() { return (0, 0); }
+    ((size * 0.1284).round() as i32, (size * 0.0269).round() as i32)
+}
+
 fn px_scale(text_size_sp: f32) -> PxScale {
     // Android textSize is the em size in px at density 1. Guard
     // against unset/zero sizes from layouts without textSize.
@@ -1452,7 +1558,8 @@ pub fn measure_text(text: &str, text_size_sp: f32, bold: bool) -> i32 {
 }
 
 pub fn line_height(text_size_sp: f32) -> i32 {
-    let scaled = font(false).as_scaled(px_scale(text_size_sp));
+    let scaled = font(false).as_scaled(em_scale(font(false), text_size_sp));
+    if modern() { return (scaled.ascent().round() - scaled.descent().round()) as i32; }
     (scaled.ascent() - scaled.descent() + scaled.line_gap()).ceil() as i32
 }
 
@@ -1482,7 +1589,10 @@ pub fn wrap_text(text: &str, max_width: i32, text_size_sp: f32, bold: bool) -> V
                 && current.chars().count() > 1
             {
                 let mut cut = current.len();
-                while cut > 1 && measure_text(&current[..cut], text_size_sp, bold) > max_width {
+                // Siempre avanza al menos un carácter, aunque ocupe varios
+                // bytes: cortar en 0 repetía la palabra sin fin.
+                let first = current.chars().next().map_or(1, char::len_utf8);
+                while cut > first && measure_text(&current[..cut], text_size_sp, bold) > max_width {
                     cut -= 1;
                     while !current.is_char_boundary(cut) {
                         cut -= 1;
@@ -1522,7 +1632,7 @@ fn text_coverage(text: &str, size: f32, bold: bool) -> std::rc::Rc<LabelMask> {
         static CACHE: std::cell::RefCell<(Labels, usize)> = Default::default();
     }
     CACHE.with(|cache| {
-        let key = (text.to_owned(), size.to_bits(), bold);
+        let key = (text.to_owned(), size_key(size), bold);
         if let Some(hit) = cache.borrow().0.get(&key) { return hit.clone(); }
         let mask = std::rc::Rc::new(LabelMask {
             pixels: text_coverage_uncached(0, 0, text, size, bold),
@@ -1543,14 +1653,17 @@ fn text_coverage(text: &str, size: f32, bold: bool) -> std::rc::Rc<LabelMask> {
 }
 
 fn text_coverage_uncached(x: i32, y: i32, text: &str, text_size_sp: f32, bold: bool) -> Vec<(i32, i32, f32)> {
-    let f = font(bold);
-    let scale = px_scale(text_size_sp);
-    let scaled = f.as_scaled(scale);
-    let baseline = y as f32 + scaled.ascent();
+    let main = font(bold);
+    let baseline = y as f32 + main.as_scaled(em_scale(main, text_size_sp)).ascent();
     let mut caret = x as f32;
     let mut prev: Option<ab_glyph::GlyphId> = None;
     let mut out = Vec::new();
-    for ch in text.chars() {
+    // Los caracteres de ancho cero (ZWNJ, marcas de dirección) no se pintan.
+    let hidden = |c: &char| modern() && matches!(c, '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}');
+    for ch in text.chars().filter(|c| !hidden(c)) {
+        let f = font_for(ch, bold);
+        let scale = em_scale(f, text_size_sp);
+        let scaled = f.as_scaled(scale);
         let id = scaled.glyph_id(ch);
         if let Some(p) = prev {
             caret += scaled.kern(p, id);
@@ -1595,6 +1708,112 @@ fn draw_text(
                 fb.blend_pixel(px, py, (a.min(255) << 24) | (color & 0x00ff_ffff));
             }
         }
+    }
+}
+
+/// Trozo de una línea con un solo estilo (índices de carácter del texto).
+struct RunPiece {
+    from: usize,
+    to: usize,
+    style: TextRun,
+}
+
+/// Parte `first..last` en trozos de estilo uniforme.
+fn run_pieces(node: &ViewNode, first: usize, last: usize) -> Vec<RunPiece> {
+    let style = |i: usize| {
+        let mut s = TextRun { bold: node.bold, ..Default::default() };
+        for r in node.text_runs.iter().filter(|r| r.start <= i && i < r.end) {
+            s.color = r.color.or(s.color);
+            s.back = r.back.or(s.back);
+            s.bold |= r.bold;
+            s.underline |= r.underline;
+            s.strike |= r.strike;
+            s.size = r.size.or(s.size);
+            if r.image.is_some() { (s.image, s.start, s.end) = (r.image.clone(), r.start, r.end); }
+        }
+        s
+    };
+    let mut out: Vec<RunPiece> = Vec::new();
+    for i in first..last {
+        let s = style(i);
+        match out.last_mut() {
+            Some(p) if p.style == s => p.to = i + 1,
+            _ => out.push(RunPiece { from: i, to: i + 1, style: s }),
+        }
+    }
+    out
+}
+
+fn piece_width(chars: &[char], p: &RunPiece, size: f32) -> f32 {
+    if let Some(img) = &p.style.image { return img.width as f32; }
+    let part: String = chars[p.from.min(chars.len())..p.to.min(chars.len())].iter().collect();
+    measure_text_width(&part, p.style.size.unwrap_or(size), p.style.bold)
+}
+
+fn runs_width(node: &ViewNode, chars: &[char], first: usize, last: usize) -> f32 {
+    let size = sp(node.text_size_sp);
+    run_pieces(node, first, last).iter().map(|p| piece_width(chars, p, size)).sum()
+}
+
+/// wrap_text teniendo en cuenta negritas, tamaños e imágenes. Devuelve los
+/// rangos de carácter de cada línea.
+fn wrap_runs(node: &ViewNode, chars: &[char], max_width: i32) -> Vec<(usize, usize)> {
+    let fits = |a: usize, b: usize| runs_width(node, chars, a, b).ceil() as i32 <= max_width;
+    let mut lines = Vec::new();
+    let mut start = 0;
+    loop {
+        let end = chars[start..].iter().position(|c| *c == '\n').map_or(chars.len(), |p| start + p);
+        while max_width > 0 && !fits(start, end) {
+            // Última palabra que cabe; si ni una cabe, se corta por letras.
+            let mut cut = 0;
+            for i in (start + 1..end).filter(|&i| chars[i] == ' ') {
+                if !fits(start, i) { break; }
+                cut = i;
+            }
+            if cut > start {
+                lines.push((start, cut));
+                start = cut + 1;
+            } else {
+                let mut c = start + 1;
+                while c < end && fits(start, c + 1) { c += 1; }
+                if c >= end { break; }
+                lines.push((start, c));
+                start = c;
+            }
+        }
+        lines.push((start, end));
+        if end >= chars.len() { return lines; }
+        start = end + 1;
+    }
+}
+
+/// Línea con spans: un trazo por cambio de estilo.
+#[allow(clippy::too_many_arguments)]
+fn draw_text_runs(fb: &mut Framebuffer, clip: (i32, i32, i32, i32), x: i32, y: i32, line: &str, first: usize, node: &ViewNode, color: u32) {
+    let base = sp(node.text_size_sp);
+    let h = line_height(base);
+    let mut chars: Vec<char> = vec![' '; first];
+    chars.extend(line.chars());
+    let mut px = x as f32;
+    for p in run_pieces(node, first, chars.len()) {
+        let (s, size) = (&p.style, p.style.size.unwrap_or(base));
+        let w = piece_width(&chars, &p, base);
+        let (l, wide) = (px.round() as i32, w.ceil() as i32);
+        px += w;
+        if let Some(img) = &s.image {
+            img.blit(fb, clip, l, y, img.width as i32, img.height as i32);
+            continue;
+        }
+        let part: String = chars[p.from..p.to].iter().collect();
+        let color = s.color.unwrap_or(color);
+        // Todos los tamaños comparten la línea base.
+        let ascent = |size: f32| font(false).as_scaled(em_scale(font(false), size)).ascent();
+        let top = y + if s.size.is_some() { (ascent(base) - ascent(size)).round() as i32 } else { 0 };
+        if let Some(b) = s.back { fill_clipped(fb, clip, l, y, wide, h, b); }
+        draw_text(fb, clip, l, top, &part, size, s.bold, color);
+        let thick = (size / 18.0).round().max(1.0) as i32;
+        if s.underline { fill_clipped(fb, clip, l, top + (size * 1.04) as i32, wide, thick, color); }
+        if s.strike { fill_clipped(fb, clip, l, top + (size * 0.68) as i32, wide, thick, color); }
     }
 }
 
@@ -1704,7 +1923,8 @@ pub fn draw_text_on_image_shadowed(img: &mut GuiImage, x: i32, baseline_y: i32, 
     let mut fb = Framebuffer { width: img.width, height: img.height, pixels: std::mem::take(&mut img.pixels) };
     let clip = (0, 0, img.width as i32, img.height as i32);
     // draw_text positions by line-box top; convert baseline -> top.
-    let top = baseline_y - (line_height(size) as f32 * 0.8) as i32;
+    let top = baseline_y - if modern() { font(bold).as_scaled(em_scale(font(bold), size)).ascent().round() as i32 }
+        else { (line_height(size) as f32 * 0.8) as i32 };
     match shadow {
         Some(sh) => draw_text_shadowed(&mut fb, clip, x, top, text, size, bold, color, sh),
         None => draw_text(&mut fb, clip, x, top, text, size, bold, color),
@@ -3649,7 +3869,7 @@ pub fn measure_text_width(text: &str, text_size_sp: f32, bold: bool) -> f32 {
         static MEASURE_CACHE: std::cell::RefCell<std::collections::HashMap<(String, u32, bool), f32>> =
             std::cell::RefCell::new(std::collections::HashMap::new());
     }
-    let key = (text.to_string(), text_size_sp.to_bits(), bold);
+    let key = (text.to_string(), size_key(text_size_sp), bold);
     if let Some(hit) = MEASURE_CACHE.with(|c| c.borrow().get(&key).copied()) {
         return hit;
     }
@@ -3663,10 +3883,11 @@ pub fn measure_text_width(text: &str, text_size_sp: f32, bold: bool) -> f32 {
 }
 
 fn measure_text_width_uncached(text: &str, text_size_sp: f32, bold: bool) -> f32 {
-    let scaled = font(bold).as_scaled(px_scale(text_size_sp));
     let mut width = 0.0f32;
     let mut prev: Option<ab_glyph::GlyphId> = None;
     for ch in text.chars() {
+        let f = font_for(ch, bold);
+        let scaled = f.as_scaled(em_scale(f, text_size_sp));
         let id = scaled.glyph_id(ch);
         if let Some(p) = prev {
             width += scaled.kern(p, id);
@@ -3708,7 +3929,7 @@ pub fn break_text_width(
 pub fn text_outline_path(text: &str, x: f32, y: f32, size: f32, bold: bool) -> PathData {
     use ab_glyph::OutlineCurve;
     let f = font(bold);
-    let scale = px_scale(size);
+    let scale = em_scale(f, size);
     let scaled = f.as_scaled(scale);
     let factor = scaled.scale_factor();
     let mut path = PathData::new();
@@ -3790,10 +4011,16 @@ pub(crate) fn measure(node: &ViewNode, avail_w: i32, avail_h: i32) -> (i32, i32)
     if let Some(m) = node.java_measured {
         return m;
     }
+    let _family = FamilyScope::new(node.family);
     let pad_w = node.padding[0] + node.padding[2];
     let pad_h = node.padding[1] + node.padding[3];
     let inner_w = (avail_w - pad_w).max(0);
-    let name = if node.linear_layout && node.simple_name() != "TableRow" {
+    let name = if let Some(m) = crate::material::intrinsic(node, inner_w) {
+        return (if node.layout_width >= 0 { node.layout_width } else { m.0.max(node.min_width) },
+                if node.layout_height >= 0 { node.layout_height } else { m.1.max(node.min_height) });
+    } else if node.widget.is_some() {
+        "TextView"
+    } else if node.linear_layout && node.simple_name() != "TableRow" {
         "LinearLayout"
     } else {
         match node.widget_base {
@@ -3804,14 +4031,21 @@ pub(crate) fn measure(node: &ViewNode, avail_w: i32, avail_h: i32) -> (i32, i32)
     };
     let (mut w, mut h) = match name {
         "TextView" | "Button" | "CheckBox" | "RadioButton" | "ToggleButton" | "BubbleTextView" => {
-            let text = if node.text.is_empty() { &node.hint } else { &node.text };
-            let lines = wrap_text(text, inner_w.max(1), sp(node.text_size_sp), node.bold);
-            let tw = lines
-                .iter()
-                .map(|l| measure_text(l, sp(node.text_size_sp), node.bold))
-                .max()
-                .unwrap_or(0);
-            let th = lines.len() as i32 * line_height(sp(node.text_size_sp));
+            let text = &*node.shown_text();
+            let rich = modern() && !node.text_runs.is_empty() && !node.text.is_empty();
+            let (count, tw) = if rich {
+                let chars: Vec<char> = text.chars().collect();
+                let mut lines = if node.single_line { vec![(0, chars.len())] } else { wrap_runs(node, &chars, inner_w.max(1)) };
+                if node.max_lines > 0 { lines.truncate(node.max_lines as usize); }
+                (lines.len(), lines.iter().map(|l| runs_width(node, &chars, l.0, l.1).ceil() as i32).max().unwrap_or(0))
+            } else {
+                let mut lines = if modern() && node.single_line { vec![text.to_string()] }
+                    else { wrap_text(text, inner_w.max(1), sp(node.text_size_sp), node.bold) };
+                if modern() && node.max_lines > 0 { lines.truncate(node.max_lines as usize); }
+                (lines.len(), lines.iter().map(|l| measure_text(l, sp(node.text_size_sp), node.bold)).max().unwrap_or(0))
+            };
+            let (pt, pb) = font_padding(sp(node.text_size_sp));
+            let th = count as i32 * line_height(sp(node.text_size_sp)) + pt + pb;
             let min_h = if name == "TextView" { 0 } else { dp(40.0) };
             // Compound drawables are part of the intrinsic size
             // (ES bottom toolbar: icon-only buttons, empty text,
@@ -3826,7 +4060,7 @@ pub(crate) fn measure(node: &ViewNode, avail_w: i32, avail_h: i32) -> (i32, i32)
             let top_bottom_w = [1usize, 3].iter()
                 .filter_map(|&i| cd[i].as_ref().map(|img| img.width as i32))
                 .max().unwrap_or(0);
-            let text_h = if node.text.is_empty() && node.hint.is_empty() { 0 } else { th };
+            let text_h = if node.text.is_empty() && node.hint.is_empty() && !modern() { 0 } else { th };
             ((tw + side_w).max(top_bottom_w) + pad_w,
              (text_h + top_bottom_h + pad_h).max(min_h))
         }
@@ -4031,7 +4265,11 @@ fn grid_layout_cells(node: &ViewNode, iw: i32, ih: i32) -> (Vec<(usize, i32, i32
     }
     let total_w: i32 = col_w.iter().sum();
     let fills_width = node.layout_width == MATCH_PARENT || node.layout_width > 0;
-    if fills_width && total_w < iw && ncols > 0 {
+    let weighted = placed.iter().any(|p| rule_value(&node.children[p.0], "layout_columnWeight").is_some());
+    if weighted && fills_width && total_w < iw && ncols > 0 {
+        let extra = iw - total_w;
+        for (c, w) in col_w.iter_mut().enumerate() { *w += extra * (c as i32 + 1) / ncols as i32 - extra * c as i32 / ncols as i32; }
+    } else if fills_width && total_w < iw && ncols > 0 {
         let flexible = |c: usize| {
             let cells: Vec<_> = placed.iter().filter(|p| p.2 <= c && c < p.2 + p.4).collect();
             !cells.is_empty() && cells.iter().all(|p| {
@@ -4068,10 +4306,23 @@ fn child_size(node: &ViewNode, avail_w: i32, avail_h: i32) -> (i32, i32) {
         WRAP_CONTENT => mh.min(avail_h),
         px => px,
     };
+    // EXACTLY ignora el mínimo, como View.getDefaultSize / TextView.onMeasure.
+    if modern() && node.widget.is_some() {
+        return (if node.layout_width == WRAP_CONTENT { w.max(node.min_width) } else { w.max(0) },
+                if node.layout_height == WRAP_CONTENT { h.max(node.min_height) } else { h.max(0) });
+    }
     (
         w.max(node.min_width).max(0),
         h.max(node.min_height).max(0),
     )
+}
+
+fn shift_subtree(node: &mut ViewNode, dx: i32, dy: i32) {
+    node.bounds.0 += dx;
+    node.bounds.1 += dy;
+    for child in &mut node.children {
+        shift_subtree(child, dx, dy);
+    }
 }
 
 /// Lay out `node` into rect (x, y, w, h), recursing into children.
@@ -4124,6 +4375,17 @@ pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
         node.bounds = bounds;
         return;
     }
+    if modern() {
+        // Positions are relative to the parent in Android: what this
+        // view's own code placed with View.layout() moves along with it
+        // (a custom card inside a ScrollView).
+        let (dx, dy) = (x - node.bounds.0, y - node.bounds.1);
+        if (dx, dy) != (0, 0) && node.bounds.2 > 0 && node.bounds.3 > 0 {
+            for child in node.children.iter_mut().filter(|c| c.manual_bounds) {
+                shift_subtree(child, dx, dy);
+            }
+        }
+    }
     node.bounds = (x, y, w, h);
     if node.children.is_empty() {
         return;
@@ -4133,7 +4395,7 @@ pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
     let iw = (w - node.padding[0] - node.padding[2]).max(0);
     let ih = (h - node.padding[1] - node.padding[3]).max(0);
     let raw_name = node.simple_name().to_string();
-    let name = if node.linear_layout && raw_name != "TableRow" && raw_name != "TabWidget" {
+    let name = if node.linear_layout && raw_name != "TableRow" && raw_name != "TabWidget" && !(modern() && raw_name == "TableLayout") {
         "LinearLayout".to_string()
     } else if raw_name == "TabWidget" {
         "LinearLayout".to_string()
@@ -4280,8 +4542,11 @@ pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
             let hg = child.layout_gravity & 0x07;
             let vg = child.layout_gravity & 0x70;
             let lg = child.layout_gravity;
-            let fill_h = lg != -1 && hg == 0x07;
-            let fill_v = lg != -1 && vg == 0x70;
+            // Con peso y sin alineación la celda se rellena (AOSP
+            // GridLayout.Spec.getAbsoluteAlignment).
+            let free = |k: &str, g: i32| (lg == -1 || g == 0) && rule_value(child, k).is_some();
+            let fill_h = (lg != -1 && hg == 0x07) || free("layout_columnWeight", hg);
+            let fill_v = (lg != -1 && vg == 0x70) || free("layout_rowWeight", vg);
             let w = if fill_h { cw - child.margin[0] - child.margin[2] } else { mw.min(cw) };
             let h = if fill_v { ch - child.margin[1] - child.margin[3] } else { mh.min(ch) };
             let x = if lg != -1 && hg == 0x05 { cx + cw - w - child.margin[2] }
@@ -4527,6 +4792,8 @@ pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
         // Gravity of the container itself (e.g. center_vertical).
         if total_weight == 0.0 && node.gravity & 0x70 == 0x10 && fixed < ih {
             cy += (ih - fixed) / 2;
+        } else if modern() && total_weight == 0.0 && match_count == 0 && node.gravity & 0x70 == 0x50 && fixed < ih {
+            cy += ih - fixed;
         }
         for child in &mut node.children {
             if child.visibility == 8 {
@@ -4659,7 +4926,7 @@ pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
     } else if name == "RelativeLayout" || node.relative_layout {
         // Parent rules + sibling anchors by id (two passes so
         // forward references resolve once anchors are placed).
-        let sizes: Vec<(i32, i32)> = node.children.iter().map(|c| {
+        let mut sizes: Vec<(i32, i32)> = node.children.iter().map(|c| {
             if c.visibility == 8 { (0, 0) } else { child_size(c, iw, ih) }
         }).collect();
         let mut placed: Vec<Option<(i32, i32)>> = vec![None; node.children.len()];
@@ -4721,6 +4988,25 @@ pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
                             None => ready = false,
                         },
                         _ => {}
+                    }
+                }
+                // Anclado por los dos lados: ocupa el hueco (AOSP
+                // RelativeLayout.applyHorizontalSizeRules).
+                if ready && modern() {
+                    let edge = |keys: [&str; 3], end: bool| child.relative_rules.iter().find_map(|(k, a)| {
+                        if *a == 0 { return None; }
+                        if k == keys[0] { return Some(if end { ix + iw } else { ix }); }
+                        let at = |k: &str| k == keys[1] || k == keys[2];
+                        if !at(k) { return None; }
+                        let j = node.children.iter().position(|c| c.id == *a)?;
+                        let (ax, _) = placed[j]?;
+                        Some(if (k == keys[1]) == end { ax } else { ax + sizes[j].0 })
+                    });
+                    let left = edge(["layout_alignParentLeft", "layout_toRightOf", "layout_alignLeft"], false);
+                    let right = edge(["layout_alignParentRight", "layout_toLeftOf", "layout_alignRight"], true);
+                    if let (Some(l), Some(r)) = (left, right) {
+                        cx = l + child.margin[0];
+                        sizes[i].0 = (r - child.margin[2] - cx).max(0);
                     }
                 }
                 if ready {
@@ -5062,6 +5348,36 @@ fn draw_node_inner(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, 
     if node.visibility != 0 {
         return;
     }
+    let Some(([l, t, r, b], rad)) = node.clip_outline.filter(|_| modern()) else {
+        return draw_node_body(fb, node, clip, off);
+    };
+    let (l, t, r, b) = (node.bounds.0 + off.0 + l, node.bounds.1 + off.1 + t, node.bounds.0 + off.0 + r, node.bounds.1 + off.1 + b);
+    let (cl, ct) = (clip.0.max(l), clip.1.max(t));
+    let inner = (cl, ct, (clip.0 + clip.2).min(r) - cl, (clip.1 + clip.3).min(b) - ct);
+    if inner.2 <= 0 || inner.3 <= 0 { return; }
+    // Fuera del arco de cada esquina se repone lo que había debajo.
+    let n = (rad.ceil() as i32).min((r - l + 1) / 2).min((b - t + 1) / 2);
+    let mut saved = Vec::new();
+    for (x0, y0) in [(l, t), (r - n, t), (l, b - n), (r - n, b - n)] {
+        for y in y0..y0 + n { for x in x0..x0 + n {
+            if x < 0 || y < 0 || x as usize >= fb.width || y as usize >= fb.height { continue; }
+            let d = crate::material::sd_round(x as f32 + 0.5, y as f32 + 0.5, (l as f32, t as f32, r as f32, b as f32), rad);
+            let cover = (0.5 - d).clamp(0.0, 1.0);
+            if cover < 1.0 { let i = y as usize * fb.width + x as usize; saved.push((i, fb.pixels[i], cover)); }
+        } }
+    }
+    draw_node_body(fb, node, inner, off);
+    for (i, old, cover) in saved {
+        let new = fb.pixels[i];
+        let mix = |s: u32| {
+            let (o, n) = (((old >> s) & 0xff) as f32, ((new >> s) & 0xff) as f32);
+            ((o + (n - o) * cover).round() as u32) << s
+        };
+        fb.pixels[i] = mix(24) | mix(16) | mix(8) | mix(0);
+    }
+}
+
+fn draw_node_body(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i32), off: (i32, i32)) {
     let (x, y, w, h) = (node.bounds.0 + off.0, node.bounds.1 + off.1, node.bounds.2, node.bounds.3);
     if w <= 0 || h <= 0 {
         // A container whose own bounds collapsed (custom pager
@@ -5078,14 +5394,23 @@ fn draw_node_inner(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, 
     if clip.2 <= 0 || clip.3 <= 0 || x >= clip.0.saturating_add(clip.2)
         || y >= clip.1.saturating_add(clip.3) || x.saturating_add(w) <= clip.0
         || y.saturating_add(h) <= clip.1 { return; }
-    let name = match node.widget_base {
+    let name = if node.widget.is_some() { "TextView" } else { match node.widget_base {
         1 => "TextView",
         2 => "Button",
         _ => node.simple_name(),
-    };
+    } };
+    let name = if node.widget.as_ref().is_some_and(|w| w.kind == crate::material::Kind::ImageButton) { "ImageButton" } else { name };
+    let _family = FamilyScope::new(node.family);
+    if modern() && node.elevation > 0.5 {
+        if let Some([l, t, r, b]) = node.outline {
+            crate::material::shadow(fb, clip, ((x + l) as f32, (y + t) as f32, (x + r) as f32, (y + b) as f32), node.outline_radius, node.elevation);
+        }
+    }
     let (resolved_bg, resolved_bg_img) = node.resolved_background();
     let has_state_bg = !node.background_states.is_empty();
-    if (node.pressed || node.selected) && !has_state_bg {
+    if modern() {
+        crate::material::draw(fb, node, clip, x, y, w, h);
+    } else if (node.pressed || node.selected) && !has_state_bg {
         fill_clipped(fb, clip, x, y, w, h, if node.pressed { 0xffff_8800 } else { 0xccff_8800 });
     }
     if let Some(bg) = resolved_bg {
@@ -5094,7 +5419,9 @@ fn draw_node_inner(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, 
     if let Some(img) = resolved_bg_img {
         draw_image(fb, clip, img, x, y, w, h, true);
     }
-    if (node.pressed || node.selected) && has_state_bg && resolved_bg.is_none() && resolved_bg_img.is_none() {
+    if modern() {
+        if node.pressed && node.widget.is_none() { fill_clipped(fb, clip, x, y, w, h, 0x1f00_0000); }
+    } else if (node.pressed || node.selected) && has_state_bg && resolved_bg.is_none() && resolved_bg_img.is_none() {
         fill_clipped(fb, clip, x, y, w, h, 0x66ff_8800);
     }
     if name != "ImageView" && name != "ImageButton" && name != "BubbleTextView" && name != "TextView" {
@@ -5139,11 +5466,22 @@ fn draw_node_inner(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, 
             let empty = String::new();
             let text = if node.widget_base == 2 && node.custom_on_draw { &empty }
                 else if showing_hint { &node.hint } else { &node.text };
-            let color = if showing_hint { COLOR_HINT } else { node.resolved_text_color().unwrap_or(COLOR_TEXT) };
+            let caps;
+            let text = if modern() && node.all_caps { caps = text.to_uppercase(); &caps } else { text };
+            let color = if modern() && node.widget.is_some() { crate::material::text_color(node, showing_hint) }
+                else if showing_hint { COLOR_HINT } else { node.resolved_text_color().unwrap_or(if modern() { crate::material::theme_text() } else { COLOR_TEXT }) };
             let compound_left_w = node.compound_drawables[0].as_ref().map(|i| i.width as i32 + node.compound_padding).unwrap_or(0);
             let compound_right_w = node.compound_drawables[2].as_ref().map(|i| i.width as i32 + node.compound_padding).unwrap_or(0);
             let avail_w = (w - node.padding[0] - node.padding[2] - compound_left_w - compound_right_w).max(1);
-            let mut lines = if node.single_line || node.ellipsize != 0 {
+            let rich = modern() && !node.text_runs.is_empty() && !showing_hint;
+            let chars: Vec<char> = if rich { text.chars().collect() } else { Vec::new() };
+            let mut firsts: Vec<usize> = Vec::new();
+            let mut lines = if rich && !node.single_line {
+                wrap_runs(node, &chars, avail_w).into_iter().map(|(a, b)| {
+                    firsts.push(a);
+                    chars[a..b].iter().collect()
+                }).collect()
+            } else if node.single_line || node.ellipsize != 0 {
                 vec![ellipsize_text(text, avail_w, sp(node.text_size_sp), node.bold, node.ellipsize)]
             } else {
                 wrap_text(text, avail_w, sp(node.text_size_sp), node.bold)
@@ -5165,6 +5503,8 @@ fn draw_node_inner(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, 
                 draw_image(fb, inner_clip, img, x, y + h - img.height as i32, w, img.height as i32, false);
             }
             let total_h = lines.len() as i32 * line_height(sp(node.text_size_sp));
+            let (pt, pb) = font_padding(sp(node.text_size_sp));
+            let total_h = total_h + pt + pb;
             let mut ty = y + node.padding[1];
             if node.src_image.is_some() {
                 // Label sits right under the icon, like the
@@ -5173,16 +5513,24 @@ fn draw_node_inner(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, 
             } else if node.gravity & 0x70 == 0x50 {
                 ty = y + h - node.padding[3] - total_h;
             } else if node.gravity & 0x70 == 0x10 || (name != "TextView" && name != "CheckBox" && name != "RadioButton") {
-                ty = y + ((h - total_h) / 2).max(0);
+                ty = if modern() { y + node.padding[1] + ((h - node.padding[1] - node.padding[3] - total_h) / 2).max(0) }
+                    else { y + ((h - total_h) / 2).max(0) };
             }
-            for line in &lines {
-                let tw = measure_text(line, sp(node.text_size_sp), node.bold);
+            ty += pt;
+            for (li, line) in lines.iter().enumerate() {
+                let first = firsts.get(li).copied().unwrap_or(0);
+                let tw = if rich {
+                    let n = line.chars().count();
+                    runs_width(node, &chars, first, (first + n).min(chars.len())).ceil() as i32
+                } else {
+                    measure_text(line, sp(node.text_size_sp), node.bold)
+                };
                 let mut tx = x + node.padding[0] + compound_left_w;
                 if name == "CheckBox" || name == "RadioButton" {
                     tx = x + dp(30.0);
                 } else if node.gravity & 0x07 == 0x01 || (name != "TextView" && node.gravity == 0) {
-                    tx = x + compound_left_w + ((avail_w - tw) / 2).max(0);
-                } else if node.gravity & 0x07 == 0x05 {
+                    tx = x + compound_left_w + if modern() { node.padding[0] } else { 0 } + ((avail_w - tw) / 2).max(0);
+                } else if node.gravity & 0x07 == 0x05 && (!modern() || node.gravity & 0x07 != 0x07) {
                     tx = x + w - node.padding[2] - compound_right_w - tw;
                 }
                 // Declared android:shadow* wins; BubbleTextView
@@ -5193,10 +5541,12 @@ fn draw_node_inner(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, 
                 } else {
                     None
                 });
-                match shadow {
+                if rich {
+                    draw_text_runs(fb, inner_clip, tx, ty, line, first, node, color);
+                } else { match shadow {
                     Some(sh) => draw_text_shadowed(fb, inner_clip, tx, ty, line, sp(node.text_size_sp), node.bold, color, sh),
                     None => draw_text(fb, inner_clip, tx, ty, line, sp(node.text_size_sp), node.bold, color),
-                }
+                } }
                 ty += line_height(sp(node.text_size_sp));
             }
         }
@@ -5292,7 +5642,7 @@ fn draw_node_inner(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, 
             }
         }
         "ImageView" | "ImageButton" => {
-            if name == "ImageButton" && node.background.is_none() {
+            if name == "ImageButton" && !modern() && node.background.is_none() {
                 fill_clipped(fb, clip, x, y, w, h, COLOR_BUTTON_BG);
                 border_clipped(fb, clip, x, y, w, h, COLOR_BUTTON_BORDER);
             }
@@ -5325,11 +5675,11 @@ fn draw_node_inner(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, 
         }
         _ if name.contains("ListView") || name.contains("GridView") => {
             // Empty adapter: background only, plus top divider.
-            fill_clipped(fb, clip, x, y, w, 1, COLOR_DIVIDER);
+            if !modern() { fill_clipped(fb, clip, x, y, w, 1, COLOR_DIVIDER); }
         }
         _ if node.children.is_empty() && !node.text.is_empty() => {
             // Custom TextView/Button subclass (ColorButton etc.).
-            if node.background.is_none() && node.background_image.is_none() {
+            if !modern() && node.background.is_none() && node.background_image.is_none() {
                 fill_clipped(fb, clip, x, y, w, h, COLOR_BUTTON_BG);
                 border_clipped(fb, clip, x, y, w, h, COLOR_BUTTON_BORDER);
             }
@@ -5371,7 +5721,7 @@ fn draw_node_inner(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, 
                 if child.visibility == 0 && child.bounds.3 > 0 {
                     let dy = child.bounds.1 + child.bounds.3;
                     if dy >= clip.1 && dy < clip.1 + clip.3 {
-                        fill_clipped(fb, clip, x, dy, w, dh, node.divider_color.unwrap_or(COLOR_DIVIDER));
+                        fill_clipped(fb, clip, x, dy, w, dh, node.divider_color.unwrap_or(if modern() { 0x1f00_0000 } else { COLOR_DIVIDER }));
                     }
                 }
             }
@@ -6509,5 +6859,32 @@ pub fn draw_overlays_inset(
                 draw_text(fb, (x, by, bw, 52), x + (bw - tw) / 2, by + 16, &t, 15.0, true, 0xffff_ffff);
             }
         }
+    }
+}
+
+impl GuiImage {
+    /// Recorte a un rectángulo redondeado con borde suavizado.
+    pub(crate) fn clip_round(&mut self, r: (f32, f32, f32, f32), rad: f32) {
+        let wide = self.width.max(1);
+        for (i, p) in self.pixels.iter_mut().enumerate() {
+            let d = crate::material::sd_round((i % wide) as f32 + 0.5, (i / wide) as f32 + 0.5, r, rad);
+            if d > -0.5 { *p = (((*p >> 24) as f32 * (0.5 - d).clamp(0.0, 1.0)) as u32) << 24 | (*p & 0x00ff_ffff); }
+        }
+    }
+}
+
+impl PathData {
+    /// Radio de la primera esquina curva; 0 si es recto.
+    pub(crate) fn corner_radius(&self) -> f32 {
+        let mut last = (0.0f32, 0.0f32);
+        for c in &self.cmds {
+            match *c {
+                PathCmd::Move(x, y) | PathCmd::Line(x, y) => last = (x, y),
+                PathCmd::Quad(_, _, x, y) | PathCmd::Cubic(_, _, _, _, x, y) => return (x - last.0).abs().max((y - last.1).abs()),
+                PathCmd::Arc { rect, sweep, .. } if sweep != 0.0 => return (rect.2 - rect.0).min(rect.3 - rect.1) / 2.0,
+                _ => {}
+            }
+        }
+        0.0
     }
 }
