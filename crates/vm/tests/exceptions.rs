@@ -270,19 +270,19 @@ fn synthetic_dex() -> DexFile {
             data_size: 0,
             data_off: 0,
         },
-        strings: Vec::new(),
+        strings: Default::default(),
         types: vec![
             "LCaller;".into(),
             "LCallee;".into(),
             "Ljava/lang/Object;".into(),
             "Ljava/lang/ArithmeticException;".into(),
-        ],
+        ].into(),
         protos: vec![Proto {
             shorty: "I".into(),
             return_type: "I".into(),
             parameters: Vec::new(),
-        }],
-        fields: Vec::new(),
+        }].into(),
+        fields: Default::default(),
         methods: vec![
             MethodRef {
                 class_type: "LCallee;".into(),
@@ -294,11 +294,12 @@ fn synthetic_dex() -> DexFile {
                 name: "run".into(),
                 proto_index: 0,
             },
-        ],
+        ].into(),
         classes: vec![
             mk_class("LCaller;", 1, caller_code),
             mk_class("LCallee;", 0, boom_code),
-        ],
+        ].into(),
+        raw: None,
     }
 }
 

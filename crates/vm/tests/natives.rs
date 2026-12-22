@@ -4502,23 +4502,23 @@ fn lru_map_dex() -> DexFile {
             data_size: 0,
             data_off: 0,
         },
-        strings: Vec::new(),
+        strings: Default::default(),
         types: vec![
             "LLruMap;".into(),
             "Ljava/util/LinkedHashMap;".into(),
             "Ljava/util/Map$Entry;".into(),
-        ],
+        ].into(),
         protos: vec![Proto {
             shorty: "Z".into(),
             return_type: "Z".into(),
             parameters: vec!["Ljava/util/Map$Entry;".into()],
-        }],
-        fields: Vec::new(),
+        }].into(),
+        fields: Default::default(),
         methods: vec![MethodRef {
             class_type: "LLruMap;".into(),
             name: "removeEldestEntry".into(),
             proto_index: 0,
-        }],
+        }].into(),
         classes: vec![ClassDef {
             class_descriptor: "LLruMap;".into(),
             access_flags: 0x0001,
@@ -4538,7 +4538,8 @@ fn lru_map_dex() -> DexFile {
             }),
             static_values_off: 0,
                 static_values: Vec::new(),
-        }],
+        }].into(),
+        raw: None,
     }
 }
 #[test]

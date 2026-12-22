@@ -133,6 +133,8 @@ impl Vm {
                     "signal" => { self.jlock(recv).waiting.pop_front(); Ok(Outcome::ReturnVoid) }
                     "signalAll" => { self.jlock(recv).waiting.clear(); Ok(Outcome::ReturnVoid) }
                     _ => {
+                        let quiet = name == "awaitUninterruptibly";
+                        if !quiet { self.check_interrupt()?; }
                         let until = match sig {
                             "(JLjava/util/concurrent/TimeUnit;)Z" => self.jlock_deadline(args, 1)?,
                             "(J)J" => Some(Instant::now() + Duration::from_nanos(wide_arg(args, 1).max(0) as u64)),
@@ -145,9 +147,12 @@ impl Vm {
                         let l = self.jlock(lock);
                         let holds = std::mem::take(&mut l.holds);
                         let capped = if until.is_none() && !self.on_worker() { Some(Instant::now() + Duration::from_secs(5)) } else { until };
-                        let signalled = self.blocking_wait(capped, |vm| !vm.jlock(recv).waiting.contains(&ticket));
+                        let signalled = self.blocking_wait(capped, |vm| {
+                            !vm.jlock(recv).waiting.contains(&ticket) || (!quiet && vm.interrupt_pending())
+                        });
                         self.jlock(recv).waiting.retain(|t| *t != ticket);
                         self.jlock_acquire(lock, None, |l| l.try_write(tid, holds));
+                        if !quiet { self.check_interrupt()?; }
                         Ok(match sig {
                             "(JLjava/util/concurrent/TimeUnit;)Z" => Outcome::ReturnInt(signalled as i32),
                             "(J)J" => {

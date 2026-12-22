@@ -441,10 +441,19 @@ unsafe extern "C" fn b_strerror_r(e: c_int, buf: *mut c_char, n: usize) -> c_int
     unsafe { __xpg_strerror_r(e, buf, n) }
 }
 unsafe extern "C" fn b_gnu_strerror_r(e: c_int, buf: *mut c_char, n: usize) -> *mut c_char {
-    unsafe extern "C" {
-        fn strerror_r(e: c_int, buf: *mut c_char, n: usize) -> *mut c_char;
+    // musl solo tiene la POSIX: el texto queda en `buf`.
+    #[cfg(target_env = "musl")]
+    unsafe {
+        b_strerror_r(e, buf, n);
+        buf
     }
-    unsafe { strerror_r(e, buf, n) }
+    #[cfg(not(target_env = "musl"))]
+    {
+        unsafe extern "C" {
+            fn strerror_r(e: c_int, buf: *mut c_char, n: usize) -> *mut c_char;
+        }
+        unsafe { strerror_r(e, buf, n) }
+    }
 }
 
 thread_local! {

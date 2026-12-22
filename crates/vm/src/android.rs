@@ -222,6 +222,7 @@ impl Vm {
                     nm("setIntent", "(Landroid/content/Intent;)V"),
                     nm("setTitle", "(Ljava/lang/CharSequence;)V"),
                     nm("setTitle", "(I)V"),
+                    nm("getTitle", "()Ljava/lang/CharSequence;"),
                     nm("finish", "()V"),
                     nm("finishActivity", "(I)V"),
                     nm("overridePendingTransition", "(II)V"),
@@ -8300,6 +8301,13 @@ impl Vm {
         changed_any
     }
 
+    pub(crate) fn add_tree_observer(&mut self, kind: &str, listener: u32) {
+        self.services.tree_observers.push((kind.to_string(), listener));
+        if let Some(app) = self.package_name.clone() {
+            self.services.tree_observer_app.insert(listener, app);
+        }
+    }
+
     pub(crate) fn dispatch_tree_observers(&mut self) {
         if self.services.dispatching_tree_observers
             || self.services.tree_observers.is_empty()
@@ -8309,7 +8317,10 @@ impl Vm {
         self.services.dispatching_tree_observers = true;
         let scrolled = std::mem::take(&mut self.services.tree_scrolled);
         let mut listeners = self.services.tree_observers.clone();
-        listeners.retain(|(kind, _)| kind != "scroll" || scrolled);
+        listeners.retain(|(kind, listener)| {
+            let app = self.services.tree_observer_app.get(listener);
+            (kind != "scroll" || scrolled) && app.is_none_or(|a| Some(a) == self.package_name.as_ref())
+        });
         for (kind, listener) in listeners {
             let (method, sig) = match kind.as_str() {
                 "global" => ("onGlobalLayout", "()V"),
@@ -13100,6 +13111,7 @@ impl Vm {
             self.recents_open = false;
             return Ok("atrás: recientes cerrado".into());
         }
+        self.sync_dialogs();
         if self.active_dialog.is_some() {
             let d = self.active_dialog.take().unwrap();
             if d.cancel_listener != 0 {
@@ -13649,7 +13661,7 @@ impl Vm {
         let when_label = if when_sec == 0 {
             String::new()
         } else {
-            let secs = when_sec;
+            let secs = crate::localtime::local_secs(when_sec);
             format!("{:02}:{:02}", (secs / 3600) % 24, (secs / 60) % 60)
         };
         let package = self.package_name.clone().unwrap_or_default();
@@ -14919,8 +14931,22 @@ impl Vm {
         }
         let cancelable = get_i(self, "dialog:cancelable") != 2;
         self.log_framework(format!("Dialog.show: título {:?} mensaje {:?} items {} botones {} (dibujado)", item.title, item.message, item.items.len(), item.buttons.len()));
+        // Dueña: la actividad del contexto del diálogo, o la de delante.
+        let contexts: Vec<u32> = [dialog_handle, source].iter()
+            .filter_map(|h| self.object(*h))
+            .flat_map(|o| o.fields.iter().filter(|((_, n, _), _)| n == "mContext").map(|(_, v)| *v))
+            .collect();
+        let owner = self.activity_stack.iter().chain(&self.parked_tasks).map(|r| r.handle)
+            .find(|h| contexts.contains(h))
+            .or_else(|| self.activity_stack.last().map(|r| r.handle))
+            .unwrap_or(0);
+        self.hidden_dialogs.retain(|d| d.handle != dialog_handle);
+        if self.active_dialog.as_ref().is_some_and(|d| d.handle != dialog_handle) {
+            self.hidden_dialogs.extend(self.active_dialog.take());
+        }
         self.active_dialog = Some(ActiveDialog {
             handle: dialog_handle,
+            owner,
             item,
             button_listeners: listeners,
             item_listener: self.obj_field(source, &class, "dialog:item_listener", "Landroid/content/DialogInterface$OnClickListener;"),
@@ -19913,6 +19939,9 @@ impl Vm {
             let pkg = self.package_name.clone().unwrap_or_default();
             return Ok(Outcome::ReturnObject(self.alloc_string(&pkg)));
         }
+        if declaring == "Landroid/view/Gravity;" {
+            if let Some(r) = self.gravity_call(args, sig, name) { return r; }
+        }
         if let Some(r) = self.modern_dispatch(declaring, recv, args, sig, name) {
             return r;
         }
@@ -23996,6 +24025,12 @@ impl Vm {
                 Ok(Outcome::ReturnVoid)
             }
             ("cancel", "()V") => {
+                if self.active_dialog.as_ref().map(|d| d.handle) != Some(recv) {
+                    if let Some(i) = self.hidden_dialogs.iter().position(|d| d.handle == recv) {
+                        let d = self.hidden_dialogs.remove(i);
+                        self.hidden_dialogs.extend(self.active_dialog.replace(d));
+                    }
+                }
                 if self.active_dialog.as_ref().map(|d| d.handle) == Some(recv) {
                     let d = self.active_dialog.take().unwrap();
                     if d.cancel_listener != 0 {
@@ -24011,6 +24046,12 @@ impl Vm {
                 Ok(Outcome::ReturnVoid)
             }
             ("dismiss", "()V") => {
+                if self.active_dialog.as_ref().map(|d| d.handle) != Some(recv) {
+                    if let Some(i) = self.hidden_dialogs.iter().position(|d| d.handle == recv) {
+                        let d = self.hidden_dialogs.remove(i);
+                        self.hidden_dialogs.extend(self.active_dialog.replace(d));
+                    }
+                }
                 if self.active_dialog.as_ref().map(|d| d.handle) == Some(recv) {
                     let d = self.active_dialog.take().unwrap();
                     if d.dismiss_listener != 0 {
@@ -24022,7 +24063,7 @@ impl Vm {
                 self.toast_text = None;
                 Ok(Outcome::ReturnVoid)
             }
-            ("isShowing", _) => Ok(Outcome::ReturnInt(if self.active_dialog.as_ref().map(|d| d.handle) == Some(recv) { 1 } else { 0 })),
+            ("isShowing", _) => Ok(Outcome::ReturnInt(self.active_dialog.iter().chain(&self.hidden_dialogs).any(|d| d.handle == recv) as i32)),
             ("setMessage", _) => {
                 let class = self.object_class(recv).unwrap_or("Landroid/app/Dialog;").to_string();
                 let t = self.resolve_text_arg(sig, args.get(1).copied().unwrap_or(0));
@@ -25550,7 +25591,7 @@ impl Vm {
                 };
                 let listener = args.get(1).copied().unwrap_or(0);
                 if listener != 0 {
-                    self.services.tree_observers.push((kind.to_string(), listener));
+                    self.add_tree_observer(kind, listener);
                 }
                 Ok(Outcome::ReturnVoid)
             }
@@ -25910,7 +25951,7 @@ impl Vm {
                 };
                 let listener = args.get(1).copied().unwrap_or(0);
                 if listener != 0 {
-                    self.services.tree_observers.push((kind.to_string(), listener));
+                    self.add_tree_observer(kind, listener);
                 }
                 Ok(Outcome::ReturnVoid)
             }
@@ -31655,6 +31696,17 @@ impl Vm {
                 );
                 Ok(Outcome::ReturnVoid)
             }
+            // El de setTitle; si no, el de la ventana (la etiqueta del manifiesto).
+            ("getTitle", "()Ljava/lang/CharSequence;")
+                if self.is_instance(recv, "Landroid/app/Activity;") =>
+            {
+                let mut title = self.obj_field(recv, "Landroid/app/Activity;", "mTitle", "Ljava/lang/CharSequence;");
+                if title == 0 {
+                    let text = self.window_title.clone();
+                    title = self.alloc_string(&text);
+                }
+                Ok(Outcome::ReturnObject(title))
+            }
             ("setTitle", "(Ljava/lang/CharSequence;)V") => {
                 let title = args.get(1).copied().unwrap_or(0);
                 if self.object_class(recv).map(|c| c.contains("Dialog")).unwrap_or(false) {
@@ -31684,6 +31736,8 @@ impl Vm {
                     return Ok(Outcome::ReturnVoid);
                 }
                 if let Some(s) = self.resource_provider.as_ref().and_then(|p| p.string(id)) {
+                    let title = self.alloc_string(&s);
+                    self.set_obj_field(recv, "Landroid/app/Activity;", "mTitle", "Ljava/lang/CharSequence;", title);
                     self.window_title = s.clone();
                     self.log_framework(format!("setTitle(\"{s}\")"));
                 } else {

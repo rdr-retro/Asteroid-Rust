@@ -21,6 +21,8 @@ thread_local! {
 }
 
 fn lock_raw() {
+    // Whatever path takes the lock, the thread's end must free it.
+    let _ = AT_EXIT.try_with(|_| ());
     let mut s = STATE.lock().unwrap_or_else(|e| e.into_inner());
     s.waiters += 1;
     while s.owned {
@@ -110,13 +112,32 @@ pub fn safepoint() {
 
 /// VM thread: sleep without blocking native threads that need the VM.
 pub fn idle_sleep(d: std::time::Duration) {
+    unlocked(|| std::thread::sleep(d));
+}
+
+/// VM thread: run host code that waits (input, network...) without
+/// holding the VM lock.
+pub fn unlocked<R>(f: impl FnOnce() -> R) -> R {
     if !is_vm_thread() {
-        std::thread::sleep(d);
-        return;
+        return f();
     }
     let depth = release_all();
-    std::thread::sleep(d);
+    let r = f();
     reacquire(depth);
+    r
+}
+
+/// A thread that ends (or panics) while holding the lock frees it.
+struct ReleaseAtExit;
+impl Drop for ReleaseAtExit {
+    fn drop(&mut self) {
+        if DEPTH.try_with(|d| d.replace(0)).unwrap_or(0) > 0 {
+            unlock_raw();
+        }
+    }
+}
+thread_local! {
+    static AT_EXIT: ReleaseAtExit = const { ReleaseAtExit };
 }
 
 thread_local! {

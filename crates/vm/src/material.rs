@@ -399,7 +399,7 @@ impl crate::Vm {
             if class == "Landroid/widget/Spinner;" { self.sync_spinner(h, &class); }
             let clock = match class.as_str() {
                 "Landroid/widget/TextClock;" => {
-                    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| crate::localtime::local_secs(d.as_secs())).unwrap_or(0);
                     let (hour, half) = ((t / 3600) % 24, if (t / 3600) % 24 < 12 { "AM" } else { "PM" });
                     let f = self.obj_field(h, &class, "a2:auto:Format12Hour", "Ljava/lang/Object;");
                     let f = self.string_value(f).unwrap_or("h:mm a").to_string();

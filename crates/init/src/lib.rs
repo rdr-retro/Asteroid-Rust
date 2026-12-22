@@ -1163,12 +1163,14 @@ on boot
         let bin = root.join("bin");
         fs::create_dir_all(&bin).unwrap();
         let script = bin.join(name);
-        fs::write(&script, "#!/bin/sh\nsleep 30\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&script, fs::Permissions::from_mode(0o755));
-        }
+        // Lo escribe otro proceso: si lo escribiera este, un `fork` de otra
+        // prueba heredaría el descriptor abierto y `exec` daría ETXTBSY.
+        let ok = std::process::Command::new("/bin/sh")
+            .args(["-c", "printf '#!/bin/sh\\nsleep 30\\n' > \"$0\" && chmod 755 \"$0\""])
+            .arg(&script)
+            .status()
+            .unwrap();
+        assert!(ok.success());
         script
     }
 
@@ -1206,7 +1208,7 @@ on boot
 
     #[test]
     fn executor_restart_spawns_again() {
-        let root = temp_root("restart");
+        let root = temp_root("restartspawn");
         let _script = sleep_script(&root, "tick");
         let rc = InitRc::parse("service tick /bin/tick\n").unwrap();
         let mut init = Init::new(rc, &root);

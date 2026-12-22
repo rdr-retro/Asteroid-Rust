@@ -41,3 +41,8 @@ asteroid-binder = { path = "../binder" }
 
 [target.'cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))'.dependencies]
 libloading = "0.8"
+
+# Programa estático (init del M11): zlib de las librerías nativas de las
+# apps. En el PC se usa la del sistema.
+[target.'cfg(target_env = "musl")'.dependencies]
+libz-rs-sys = "0.6"

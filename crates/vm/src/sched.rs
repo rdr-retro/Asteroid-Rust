@@ -52,6 +52,8 @@ struct Inner {
     deadline: Option<Instant>,
     /// Round-robin cursor.
     next: usize,
+    /// El último turno fue para el hilo que frena al principal.
+    boosted: bool,
 }
 
 pub(crate) struct Sched {
@@ -108,6 +110,8 @@ impl ThreadState {
 const SLICE: Duration = Duration::from_millis(4);
 /// Monitor ids of workers start here (the UI thread is 1).
 const WORKER_TID_BASE: u32 = 1000;
+/// Espera del hilo principal a partir de la cual se registra por qué.
+const STUCK: Duration = Duration::from_secs(10);
 /// Android 2.0 AsyncTask pool: 5 core threads.
 pub(crate) const ASYNC_POOL: usize = 5;
 
@@ -120,7 +124,7 @@ impl Vm {
     pub fn enable_threads(&mut self) {
         if self.sched.is_none() {
             self.sched = Some(Arc::new(Sched {
-                m: Mutex::new(Inner { owner: 0, workers: Vec::new(), vm: 0, deadline: None, next: 0 }),
+                m: Mutex::new(Inner { owner: 0, workers: Vec::new(), vm: 0, deadline: None, next: 0, boosted: false }),
                 cv: Condvar::new(),
                 next_id: Mutex::new(1),
             }));
@@ -233,13 +237,22 @@ impl Vm {
         let start = Instant::now();
         let mut ran = false;
         loop {
+            let blocker = self.ui_blocker();
             let pick = {
                 let mut g = sched.m.lock().unwrap();
                 g.workers.retain(|w| w.state != WState::Done);
                 let now = Instant::now();
                 let n = g.workers.len();
                 let mut pick = None;
-                for k in 0..n {
+                // One slice in two goes to the thread the UI waits for;
+                // the rest keep their turns, so nobody starves.
+                g.boosted = !g.boosted && blocker.is_some();
+                if g.boosted {
+                    if let Some(w) = g.workers.iter().find(|w| Some(w.id) == blocker && w.state == WState::Ready) {
+                        pick = Some((g.next.wrapping_sub(1), w.id));
+                    }
+                }
+                for k in 0..if pick.is_some() { 0 } else { n } {
                     let i = (g.next + k) % n;
                     let w = &mut g.workers[i];
                     let runnable = match w.state {
@@ -255,7 +268,7 @@ impl Vm {
                     }
                 }
                 if let Some((i, _)) = pick {
-                    g.next = i + 1;
+                    g.next = i.wrapping_add(1);
                 }
                 pick.map(|p| p.1)
             };
@@ -283,6 +296,23 @@ impl Vm {
             }
         }
         ran
+    }
+
+    /// Worker that keeps the UI thread waiting on a monitor or a class
+    /// init, following the chain (its owner may wait for another one).
+    fn ui_blocker(&self) -> Option<u32> {
+        let mut tid = 1;
+        for _ in 0..8 {
+            let next = match self.monitor_waits.get(&tid) {
+                Some(h) => self.monitors.owner(*h),
+                None => self.init_waits.get(&tid).and_then(|c| self.initializing.get(c)).copied(),
+            };
+            match next {
+                Some(t) => tid = t,
+                None => break,
+            }
+        }
+        tid.checked_sub(WORKER_TID_BASE)
     }
 
     /// UI thread idle time: run workers, sleep only if none can run.
@@ -389,7 +419,14 @@ impl Vm {
     /// by a worker, `wait()` for a worker's `notify`): run workers
     /// until `done()` or `until`. Returns `done()`.
     pub(crate) fn ui_wait_for(&mut self, until: Option<Instant>, mut done: impl FnMut(&mut Vm) -> bool) -> bool {
+        let mut report_at = Instant::now() + STUCK;
         loop {
+            if Instant::now() >= report_at {
+                report_at += STUCK * 6;
+                let report = self.stuck_report();
+                eprintln!("{report}");
+                self.log_framework(report);
+            }
             if done(self) {
                 return true;
             }
@@ -429,6 +466,53 @@ impl Vm {
             let wake = until.map_or(step, |t| t.min(step));
             self.worker_yield(WState::Sleep(wake));
         }
+    }
+
+    /// `Thread.interrupt()`: mark the thread and wake it if it sleeps or
+    /// waits. Running code only sees the mark, as in Java; throwing from
+    /// any instruction left monitors locked for ever (WhatsApp froze).
+    pub(crate) fn interrupt_thread(&mut self, thread: u32) {
+        let Some(t) = self.thread_registry.get_mut(thread) else { return };
+        t.interrupted = true;
+        let Some(sched) = self.sched.clone() else { return };
+        let mut g = sched.m.lock().unwrap();
+        for w in g.workers.iter_mut() {
+            if self.parked.get(&w.id).is_none_or(|s| s.current_thread != thread) {
+                continue;
+            }
+            match &mut w.state {
+                WState::Sleep(t) => *t = Instant::now(),
+                WState::Wait { notified, .. } => *notified = true,
+                _ => {}
+            }
+        }
+    }
+
+    /// The calling thread has a pending interrupt (not cleared).
+    pub(crate) fn interrupt_pending(&self) -> bool {
+        self.current_thread != 0
+            && self.thread_registry.get(self.current_thread).is_some_and(|t| t.interrupted)
+    }
+
+    /// Read and clear the calling thread's interrupt mark.
+    pub(crate) fn take_interrupt(&mut self) -> bool {
+        self.current_thread != 0
+            && self.thread_registry.get_mut(self.current_thread)
+                .is_some_and(|t| std::mem::take(&mut t.interrupted))
+    }
+
+    /// InterruptedException for the calls that Java allows to throw it.
+    pub(crate) fn check_interrupt(&mut self) -> Result<(), VmError> {
+        if self.take_interrupt() { Err(VmError::Interrupted) } else { Ok(()) }
+    }
+
+    /// `blocking_wait` that `Thread.interrupt()` ends with an exception.
+    pub(crate) fn interruptible_wait(&mut self, until: Option<Instant>, mut done: impl FnMut(&mut Vm) -> bool) -> Result<bool, VmError> {
+        self.check_interrupt()?;
+        let mut ok = false;
+        self.blocking_wait(until, |vm| { ok = done(vm); ok || vm.interrupt_pending() });
+        if !ok { self.check_interrupt()?; }
+        Ok(ok)
     }
 
     /// Deadline for a (long timeout, TimeUnit unit) argument pair.
@@ -495,7 +579,7 @@ impl Vm {
             let _ = self.native_thread_current(&[], 0);
         }
         let me = self.current_thread;
-        if self.park_permits.remove(&me) {
+        if self.park_permits.remove(&me) || self.interrupt_pending() {
             return;
         }
         if self.on_worker() {
@@ -504,7 +588,7 @@ impl Vm {
             // UI thread: let workers run until unparked or the deadline
             // (unbounded park capped like a UI Object.wait).
             let until = until.or_else(|| Some(Instant::now() + Duration::from_secs(5)));
-            self.ui_wait_for(until, |vm| vm.park_permits.contains(&me));
+            self.ui_wait_for(until, |vm| vm.park_permits.contains(&me) || vm.interrupt_pending());
         }
         // Cooperative mode (threads off): nobody else can unpark us;
         // return like a spurious wakeup (allowed by LockSupport).
@@ -556,10 +640,11 @@ impl Vm {
             // A UI wait() nobody can satisfy returns like a spurious
             // wakeup instead of hanging the app (Java allows it).
             let until = until.or_else(|| Some(Instant::now() + Duration::from_secs(5)));
-            self.ui_wait_for(until, |vm| vm.ui_waiting == Some((handle, true)));
+            self.ui_wait_for(until, |vm| vm.ui_waiting == Some((handle, true)) || vm.interrupt_pending());
             self.ui_waiting = None;
         }
         self.monitor_enter_blocking(handle, tid, count);
+        self.check_interrupt()?;
         Ok(Outcome::ReturnVoid)
     }
 
@@ -569,6 +654,7 @@ impl Vm {
         if monitor.try_enter_n(tid, count) {
             return;
         }
+        self.monitor_waits.insert(tid, handle);
         if self.on_worker() {
             while !monitor.try_enter_n(tid, count) {
                 // Not Wait: retried every scheduling round.
@@ -583,6 +669,7 @@ impl Vm {
                 monitor.force_enter(tid, count);
             }
         }
+        self.monitor_waits.remove(&tid);
     }
 
     /// Deliver finished AsyncTasks on the UI thread.
@@ -709,6 +796,22 @@ pub(crate) fn sched_roots(vm: &Vm, out: &mut Vec<u32>) {
 pub(crate) type ParkedMap = HashMap<u32, ThreadState>;
 
 impl Vm {
+    /// Quién espera a quién cuando el hilo principal no avanza.
+    fn stuck_report(&self) -> String {
+        let mut out = String::from("hilo principal esperando más de 10 s\n");
+        for f in self.trace_frames.iter().rev().take(12) {
+            out.push_str(&format!("    en {}.{}\n", f.class_name(), f.method_name()));
+        }
+        for (h, owner, n) in self.monitors.held() {
+            out.push_str(&format!("monitor {h} ({}) de {owner} x{n}\n", self.object_class(h).unwrap_or("?")));
+        }
+        for (tid, h) in &self.monitor_waits { out.push_str(&format!("{tid} espera el monitor {h}\n")); }
+        for (tid, c) in &self.init_waits {
+            out.push_str(&format!("{tid} espera la clase {c}, que inicializa {:?}\n", self.initializing.get(c)));
+        }
+        out + &self.threads_report()
+    }
+
     /// Diagnostics: state and Java stack of every live worker.
     pub fn threads_report(&self) -> String {
         let Some(sched) = &self.sched else { return String::new() };
@@ -723,5 +826,108 @@ impl Vm {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ClassInfo, FieldInfo, MethodInfo, MethodKind};
+
+    /// Una clase a medio inicializar por otro hilo no se usa: hay que
+    /// esperar a su `<clinit>` (antes se leían sus estáticos a null).
+    #[test]
+    fn class_init_waits_for_the_other_thread() {
+        let mut vm = Vm::empty();
+        let mut dex = vm.dexes[0].as_ref().clone();
+        dex.fields.push(asteroid_dex::FieldRef {
+            class_type: "LA;".into(), field_type: "I".into(), name: "x".into(),
+        });
+        let code = |insns: Vec<u16>| asteroid_dex::CodeItem {
+            registers_size: 2, ins_size: 0, outs_size: 0, tries_size: 0, debug_info_off: 0,
+            insns, tries: Vec::new(), handlers: Vec::new(), line_table: Vec::new(), debug_file: None,
+        };
+        // for (v0 = 0; v0 < 0x100000; v0++); A.x = v0;
+        let clinit = code(vec![0x0012, 0x0115, 0x0010, 0x00d8, 0x0100, 0x1034, 0xfffe, 0x0067, 0, 0x000e]);
+        // return A.x
+        let run = asteroid_dex::CodeItem { ins_size: 1, ..code(vec![0x0060, 0, 0x000e]) };
+        vm.dexes[0] = Arc::new(dex);
+        let class = |name: &str, parent: &str, fields: Vec<FieldInfo>, method: &str, code: asteroid_dex::CodeItem| ClassInfo {
+            descriptor: name.into(), superclass: Some(parent.into()), static_fields: fields, instance_fields: Vec::new(),
+            methods: vec![MethodInfo {
+                name: method.into(), signature: "()V".into(), access_flags: 1,
+                kind: MethodKind::Code { code: Arc::new(code), dex: 0 },
+            }],
+        };
+        let x = FieldInfo { name: "x".into(), type_desc: "I".into(), access_flags: 8 };
+        vm.classes.insert("LA;".into(), class("LA;", "Ljava/lang/Object;", vec![x], "<clinit>", clinit));
+        vm.classes.insert("LT;".into(), class("LT;", "Ljava/lang/Thread;", Vec::new(), "run", run));
+        // `empty()` rechaza sget/sput.
+        vm.headless = false;
+        vm.enable_threads();
+        let thread = vm.alloc_object("LT;").unwrap();
+        assert!(vm.spawn_worker(Job::Thread { thread }, "prueba"));
+        let start = Instant::now();
+        while !vm.initializing.contains_key("LA;") {
+            assert!(!vm.initialized.contains("LA;") && start.elapsed() < Duration::from_secs(20), "{:?}", vm.framework_log());
+            vm.run_workers(Duration::from_millis(1));
+        }
+        assert_eq!(vm.get_static("LA;", "x", "I"), 0);
+        vm.ensure_initialized("LA;").unwrap();
+        assert_eq!(vm.get_static("LA;", "x", "I"), 0x100000);
+        assert!(vm.initializing.is_empty() && vm.init_waits.is_empty());
+    }
+
+    /// El hilo que frena al principal recibe la mitad de los turnos.
+    #[test]
+    fn ui_blocker_follows_the_chain() {
+        let mut vm = Vm::empty();
+        vm.enable_threads();
+        assert_eq!(vm.ui_blocker(), None);
+        assert!(vm.monitors.get_or_create(7).try_enter(1003));
+        vm.monitor_waits.insert(1, 7);
+        assert_eq!(vm.ui_blocker(), Some(3));
+        assert!(vm.monitors.get_or_create(9).try_enter(1005));
+        vm.monitor_waits.insert(1003, 9);
+        assert_eq!(vm.ui_blocker(), Some(5));
+        // Un ciclo no puede dejarlo dando vueltas.
+        vm.monitor_waits.insert(1005, 7);
+        assert!(vm.ui_blocker().is_some());
+    }
+
+    /// `interrupt()` a un hilo dentro de `synchronized` no lo aborta: suelta
+    /// el monitor al acabar y la marca queda para `interrupted()`.
+    #[test]
+    fn interrupt_does_not_leave_monitors_locked() {
+        let mut vm = Vm::empty();
+        vm.headless = false;
+        // synchronized (this) { for (v0 = 0; v0 < 0x100000; v0++); }
+        let code = asteroid_dex::CodeItem {
+            registers_size: 3, ins_size: 1, outs_size: 0, tries_size: 0, debug_info_off: 0,
+            insns: vec![0x021d, 0x0012, 0x0115, 0x0010, 0x00d8, 0x0100, 0x1034, 0xfffe, 0x021e, 0x000e],
+            tries: Vec::new(), handlers: Vec::new(), line_table: Vec::new(), debug_file: None,
+        };
+        vm.classes.insert("LT;".into(), ClassInfo {
+            descriptor: "LT;".into(), superclass: Some("Ljava/lang/Thread;".into()),
+            static_fields: Vec::new(), instance_fields: Vec::new(),
+            methods: vec![MethodInfo {
+                name: "run".into(), signature: "()V".into(), access_flags: 1,
+                kind: MethodKind::Code { code: Arc::new(code), dex: 0 },
+            }],
+        });
+        vm.enable_threads();
+        let thread = vm.alloc_object("LT;").unwrap();
+        vm.thread_registry.register("prueba".into(), thread);
+        assert!(vm.spawn_worker(Job::Thread { thread }, "prueba"));
+        while vm.monitors.held().is_empty() {
+            vm.run_workers(Duration::from_millis(1));
+        }
+        vm.interrupt_thread(thread);
+        let start = Instant::now();
+        while vm.worker_count() > 0 && start.elapsed() < Duration::from_secs(20) {
+            vm.run_workers(Duration::from_millis(5));
+        }
+        assert!(vm.monitors.held().is_empty(), "{}", vm.stuck_report());
+        assert!(vm.thread_registry.get(thread).unwrap().interrupted, "{:?}", vm.framework_log());
     }
 }

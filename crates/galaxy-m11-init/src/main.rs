@@ -106,7 +106,8 @@ const DATA_DIR: &str = "/android2rust/data";
 /// rastro y la pantalla negra no decía nada. Ahora se escribe en
 /// todos los sitios montados que puedan existir (cache y SD
 /// externa se montan aunque el sistema no esté), con fsync.
-const LOG_PATHS: [&str; 5] = [
+const LOG_PATHS: [&str; 6] = [
+    "/data/android2rust/init.log",
     "/data/media/0/android2rust-init.log",
     "/cache/android2rust/init.log",
     "/external_sd/android2rust-init.log",
@@ -317,6 +318,7 @@ fn marker(stage: &str) {
     flush_early_log();
     log(&format!("ETAPA {stage}"));
     for (mount, path) in [
+        ("/data", "/data/android2rust/stage.txt"),
         ("/data", "/data/media/0/android2rust-stage.txt"),
         ("/cache", "/cache/android2rust/stage.txt"),
         ("/external_sd", "/external_sd/android2rust-stage.txt"),
@@ -645,6 +647,88 @@ fn system_at(dir: &str) -> bool {
         .exists()
 }
 
+/// ¿Instalación terminada? El instalador escribe `completo` al final,
+/// después de comprobar todos los archivos.
+fn system_complete(dir: &str) -> bool {
+    let root = Path::new(dir).join("android2rust");
+    match std::fs::read_to_string(root.join("completo")) {
+        Ok(build) if system_at(dir) => {
+            log(&format!("sistema completo {} en {}", build.trim(), root.display()));
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Memoria comprimida (zram): con 3 GB, las páginas poco usadas de las
+/// apps grandes se comprimen en vez de agotar la RAM.
+fn enable_zram() {
+    if std::fs::read_to_string("/proc/swaps").is_ok_and(|s| s.lines().count() > 1) {
+        return;
+    }
+    if !Path::new("/sys/class/block/zram0").exists() {
+        log("zram: el kernel no la ofrece; sigo sin ella");
+        return;
+    }
+    let total_kb = meminfo_kb("MemTotal").unwrap_or(0);
+    let size = total_kb * 1024 / 2 / 4096 * 4096;
+    let dev = ensure_block_node("zram0");
+    let _ = std::fs::write("/sys/block/zram0/reset", "1");
+    let _ = std::fs::write("/sys/block/zram0/comp_algorithm", "lz4");
+    if let Err(e) = std::fs::write("/sys/block/zram0/disksize", size.to_string()) {
+        log(&format!("zram: no acepta el tamaño: {e}"));
+        return;
+    }
+    let result = write_swap_header(&dev, size).and_then(|_| {
+        match unsafe { libc::swapon(cstr(&dev).as_ptr(), 0) } {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        }
+    });
+    match result {
+        Ok(()) => {
+            write_sysfs("/proc/sys/vm/swappiness", "100");
+            log(&format!("zram: {} MB de memoria comprimida activos", size >> 20));
+        }
+        Err(e) => log(&format!("zram: no se pudo activar: {e}")),
+    }
+}
+
+/// Cabecera de swap (lo que escribe mkswap), en páginas de 4 KB.
+fn write_swap_header(dev: &str, size: u64) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut page = [0u8; 4096];
+    page[1024..1028].copy_from_slice(&1u32.to_le_bytes());
+    page[1028..1032].copy_from_slice(&((size / 4096 - 1) as u32).to_le_bytes());
+    page[4086..].copy_from_slice(b"SWAPSPACE2");
+    let mut f = std::fs::OpenOptions::new().write(true).open(dev)?;
+    f.write_all(&page)?;
+    f.sync_all()
+}
+
+fn meminfo_kb(key: &str) -> Option<u64> {
+    std::fs::read_to_string("/proc/meminfo").ok()?
+        .lines()
+        .find_map(|l| l.strip_prefix(key)?.strip_prefix(':')?.split_whitespace().next()?.parse().ok())
+}
+
+/// Deja escrito en el log que la memoria se acaba: si el móvil se
+/// reinicia después, el motivo queda guardado.
+fn watch_memory() {
+    std::thread::spawn(|| {
+        let mut warned = false;
+        loop {
+            std::thread::sleep(Duration::from_secs(2));
+            let free = meminfo_kb("MemAvailable").unwrap_or(u64::MAX);
+            if free < 150_000 && !warned {
+                log_sync(&format!("MEMORIA CRÍTICA: {} MB libres, swap libre {} MB",
+                    free / 1024, meminfo_kb("SwapFree").unwrap_or(0) / 1024));
+            }
+            warned = free < 250_000;
+        }
+    });
+}
+
 /// v48: qué se ve de verdad en una ruta montada (hasta 24
 /// nombres). Si userdata va cifrado (FBE), aquí salen nombres
 /// cifrados o nada: el log lo dice en vez de adivinar.
@@ -920,6 +1004,7 @@ fn discover_storage() -> Option<String> {
         flush_early_log();
         marker("userdata-montada");
         log_listing("/data");
+        log_listing("/data/android2rust/apps");
         log_listing("/data/media/0");
         log_listing("/data/media/0/android2rust/apps");
         if system_at("/data/media/0") {
@@ -965,21 +1050,17 @@ fn discover_storage() -> Option<String> {
         flush_early_log();
         marker("sd-montada");
     }
-    // Preferencia v48: cache primero (núcleo sin cifrar, ruta
-    // probada); NAND/SD solo si cache no tiene sistema. Las
-    // apps extra de la NAND (WhatsApp) se buscan aparte en
-    // boot(), sin depender de que userdata monte legible.
-    let found = if system_at("/cache") {
-        Some("/cache".to_string())
-    } else if system_at("/data/media/0") {
-        Some("/data/media/0".to_string())
-    } else if system_at("/data") {
-        Some("/data".to_string())
-    } else if system_at("/external_sd") {
-        Some("/external_sd".to_string())
+    // v49: el sistema completo vive en el almacenamiento interno
+    // (/data/android2rust, fuera de las carpetas que Android cifra).
+    // Solo vale si el instalador lo dejó marcado como completo; si no
+    // se puede leer, arranca el rescate de cache.
+    let found = if system_complete("/data") {
+        Some("/data")
     } else {
-        None
-    };
+        log("sin sistema completo legible en /data: pruebo el rescate de cache");
+        ["/cache", "/data", "/data/media/0", "/external_sd"].into_iter().find(|d| system_at(d))
+    }
+    .map(str::to_string);
     match &found {
         Some(root) => {
             let src = format!("{root}/android2rust");
@@ -1801,45 +1882,18 @@ fn install_metadata(vm: &mut Vm, apk: &Apk) {
     // manifiesto y crea una android.app.Application genérica.
     // Launcher.onCreate hace cast a LauncherApplication y muere
     // con ClassCastException (visto en el M11 con v10).
-fn register_runtime(vm: &mut Vm, apk: &Apk) {
-    let activities: Vec<PackageActivity> = apk
-        .manifest
-        .activities
-        .iter()
-        .map(|a| PackageActivity {
-            descriptor: format!("L{};", apk.manifest.qualified(a).replace('.', "/")),
-            actions: a.intent_actions.clone(),
-            categories: a.intent_categories.clone(),
-            mime_types: a.intent_mime_types.clone(),
-        })
-        .collect();
-    let services: Vec<PackageActivity> = apk
-        .manifest
-        .services
-        .iter()
-        .map(|a| PackageActivity {
-            descriptor: format!("L{};", apk.manifest.qualified(a).replace('.', "/")),
-            actions: a.intent_actions.clone(),
-            categories: a.intent_categories.clone(),
-            mime_types: a.intent_mime_types.clone(),
-        })
-        .collect();
-    let app_descriptor = apk
-        .manifest
-        .qualified_application()
-        .map(|q| format!("L{};", q.replace('.', "/")))
-        .unwrap_or_else(|| "Landroid/app/Application;".to_string());
-    let package = apk.manifest.package.clone();
-    let resources = ApkResources::from_apk(apk);
-    let dex = apk.dex.clone();
-    vm.register_package_runtime_services(
-        &package,
-        Some(dex),
-        &app_descriptor,
-        activities,
-        services,
-        Some(Box::new(resources)),
-    );
+fn register_runtime(vm: &mut Vm, apk: &Apk, path: &Path) {
+    let m = &apk.manifest;
+    // La app lee sus propios archivos y librerías nativas de su APK.
+    vm.set_package_apk(&m.package, path.to_path_buf());
+    let mut meta: Vec<(String, String, asteroid_vm::MetaValue)> =
+        m.application_meta.iter().map(|(n, v)| (String::new(), n.clone(), v.clone())).collect();
+    for c in m.activities.iter().chain(&m.services).chain(&m.receivers) {
+        let q = m.qualified(c);
+        meta.extend(c.meta_values.iter().map(|(n, v)| (q.clone(), n.clone(), v.clone())));
+    }
+    vm.set_component_meta(&m.package, meta);
+    asteroid_apk::install::register_runtime(vm, apk);
 }
 
 /// Arranque interactivo (v31): el Launcher arranca ya; el resto
@@ -1852,16 +1906,12 @@ fn register_runtime(vm: &mut Vm, apk: &Apk) {
 fn boot(
     display_w: usize,
     display_h: usize,
-) -> Result<(Vm, std::sync::mpsc::Receiver<Apk>, usize), String> {
+) -> Result<(Vm, std::sync::mpsc::Receiver<(Apk, PathBuf)>, usize), String> {
     let apps_dir = PathBuf::from(SYSTEM_DIR).join("apps");
     let launcher_path = apps_dir.join("launcher.apk");
-    let launcher_bytes = std::fs::read(&launcher_path).map_err(|e| {
-        format!(
-            "leyendo {}: {e}. El paquete del sistema debe estar en {SYSTEM_DIR}/apps/",
-            launcher_path.display()
-        )
+    let apk = Apk::open_path(&launcher_path).map_err(|e| {
+        format!("abriendo {}: {e}. El paquete del sistema debe estar en {SYSTEM_DIR}/apps/", launcher_path.display())
     })?;
-    let apk = Apk::open(&launcher_bytes).map_err(|e| format!("abriendo Launcher Éclair 2.0: {e}"))?;
     let activity = apk
         .manifest
         .entry_activity()
@@ -1892,6 +1942,11 @@ fn boot(
     // DisplayMetrics/dimens/inflación con la densidad real
     // (M11 720x1560 @2.0). Sin esto la UI saldría diminuta.
     vm.set_display(display_w as i32, display_h as i32, density);
+    // Recursos por tamaño de pantalla (values-h600dp, layout-sw360dp).
+    asteroid_apk::res::set_screen_dp(
+        (display_w as f32 / density) as u16,
+        (display_h as f32 / density) as u16,
+    );
     log(&format!(
         "display nativo {display_w}x{display_h} densidad {density} ({}dpi, {}x{}dp lógicos)",
         (density * 160.0).round() as i32,
@@ -1939,7 +1994,7 @@ fn boot(
             .collect();
         vm.register_package_runtime_services(
             &package,
-            None,
+            Vec::new(),
             &app_descriptor,
             activities,
             services,
@@ -1957,9 +2012,7 @@ fn boot(
                     .map(|n| n != "launcher.apk")
                     .unwrap_or(false)
             {
-                match std::fs::read(&path)
-                    .map_err(|e| e.to_string())
-                    .and_then(|b| Apk::open_metadata(&b).map_err(|e| e.to_string()))
+                match Apk::open_metadata_path(&path)
                 {
                     Ok(other) => {
                         log(&format!(
@@ -2005,9 +2058,7 @@ fn boot(
                 {
                     continue;
                 }
-                match std::fs::read(&path)
-                    .map_err(|e| e.to_string())
-                    .and_then(|b| Apk::open_metadata(&b).map_err(|e| e.to_string()))
+                match Apk::open_metadata_path(&path)
                 {
                     Ok(other) => {
                         log(&format!(
@@ -2026,17 +2077,27 @@ fn boot(
             }
         }
     }
+    // Apps que instaló el usuario (instalador de paquetes, Market).
+    let installer = asteroid_apk::install::HostPackageInstaller::new(PathBuf::from(DATA_DIR).join("app"));
+    for path in installer.installed_apks() {
+        match Apk::open_metadata_path(&path) {
+            Ok(other) => {
+                log(&format!("app del usuario: {} ({})", other.manifest.package, path.display()));
+                install_metadata(&mut vm, &other);
+                pending_paths.push(path);
+            }
+            Err(e) => log(&format!("app del usuario {}: {e}", path.display())),
+        }
+    }
+    vm.set_package_host(Box::new(installer));
     // Parseo completo (DEX + recursos) fuera del hilo principal.
     let pending_total = pending_paths.len();
-    let (tx, rx) = std::sync::mpsc::channel::<Apk>();
+    let (tx, rx) = std::sync::mpsc::channel::<(Apk, PathBuf)>();
     std::thread::spawn(move || {
         for path in pending_paths {
-            match std::fs::read(&path)
-                .map_err(|e| e.to_string())
-                .and_then(|b| Apk::open(&b).map_err(|e| e.to_string()))
-            {
+            match Apk::open_path(&path) {
                 Ok(apk) => {
-                    if tx.send(apk).is_err() {
+                    if tx.send((apk, path)).is_err() {
                         return;
                     }
                 }
@@ -2241,8 +2302,28 @@ fn reap_zombies() {
     }
 }
 
+/// Zona horaria: la que tenía puesta Android (propiedad guardada en
+/// /data/property); si no se puede leer o no se conoce, la peninsular.
+fn set_local_time() {
+    let saved = std::fs::read("/data/property/persistent_properties").ok().and_then(|data| saved_time_zone(&data));
+    let zone = saved.as_deref().filter(|z| asteroid_vm::use_local_time(Some(z)));
+    if zone.is_none() {
+        asteroid_vm::use_local_time(Some("Europe/Madrid"));
+    }
+    log(&format!("zona horaria: {} (guardada por Android: {saved:?})", zone.unwrap_or("Europe/Madrid")));
+}
+
+/// El archivo es un protobuf: nombre de la propiedad, etiqueta 0x12,
+/// longitud y valor.
+fn saved_time_zone(data: &[u8]) -> Option<String> {
+    let key = b"persist.sys.timezone";
+    let at = data.windows(key.len()).position(|w| w == key)? + key.len();
+    let len = *data.get(at + 1)? as usize;
+    (data[at] == 0x12).then(|| String::from_utf8(data.get(at + 2..at + 2 + len)?.to_vec()).ok())?
+}
+
 fn run() {
-    log("asteroid-rust init v48 para Galaxy M11 SM-M115F (PID 1 vivo, nucleo en cache, WhatsApp extra en NAND)");
+    log("asteroid-rust init v49 para Galaxy M11 SM-M115F (PID 1 vivo, sistema completo en /data, rescate en cache)");
     basic_mounts();
     start_firmware_helper();
     refresh_mount_cache();
@@ -2250,6 +2331,9 @@ fn run() {
     // ni vibraciones; el error solo se pinta si algo falla.
     let mut found_root = discover_storage();
     refresh_mount_cache();
+    set_local_time();
+    enable_zram();
+    watch_memory();
     wake_display();
     let mut fb = loop {
         match Framebuffer::open() {
@@ -2268,7 +2352,7 @@ fn run() {
         // sin patrón de colores parpadeando.
         loop {
             let px = error_framebuffer(
-                "Sistema no encontrado en cache ni NAND interna. Log en android2rust-init.log. Reintentando...",
+                "Sistema no encontrado en el almacenamiento interno ni en cache. Log en android2rust-init.log. Reintentando...",
                 fb.width, fb.height,
             );
             fb.blit(&px);
@@ -2408,7 +2492,7 @@ fn boot_animation_loop(
 /// puerto serie "ASTEROID" y `asteroid-ctl` lo detecta y lo maneja.
 /// Se desactiva creando `/cache/android2rust/puente-off`.
 fn start_bridge() -> Option<asteroid_bridge::Bridge> {
-    for off in ["/cache/android2rust/puente-off", "/android2rust/puente-off"] {
+    for off in ["/data/android2rust/puente-off", "/cache/android2rust/puente-off", "/android2rust/puente-off"] {
         if Path::new(off).exists() {
             log(&format!("puente usb desactivado por {off}"));
             return None;
@@ -2694,7 +2778,7 @@ fn run_launcher(fb: &mut Framebuffer) {
     let mut last_pass = std::time::Instant::now();
     let mut power_down_at: Option<std::time::Instant> = None;
     log(&format!(
-        "loop v48: Ajustes y WhatsApp 2.27.1.71 instalados, bootanimation Wake up,  codigo nativo real (enlazador ELF/bionic/JNI, WhatsApp onCreate en host), SystemUI 17, perfil moderno, renombre Asteroid + mountsuper bajo demanda, iconos a densidad nativa, Navegador y Cámara de Android 4.0 (AOSP), pantalla de bloqueo real de Android 2.2 (pestañas), multitarea al cambiar de app, hilos Java reales (AsyncTask fuera de la interfaz), firmware al instante (táctil sin esperar 60 s), dmesg/cat por USB, menú de apagado (power mantenido, recovery), ANR en 8 s en vez de reinicio, red: fallo inmediato sin conexión y DNS con plazo, muestreo de cuelgues por USB, puente USB ASTEROID (asteroid-ctl), botón menú clásico, recientes con inicio mantenido, recursos gráficos vectoriales/nine-patch, arranque interactivo, runtimes en fondo, presupuesto por frame, arrastre tirador cajón, bootanimation fondo negro, estabilidad (sin precarga, multitarea acotada), render nativo {}x{} densidad {}, poll táctil sin sleep fijo, scroll con inercia, barra navegación blanca, batería real",
+        "loop v49: Ajustes y WhatsApp 2.27.1.71 instalados, bootanimation Wake up,  codigo nativo real (enlazador ELF/bionic/JNI, WhatsApp onCreate en host), SystemUI 17, perfil moderno, renombre Asteroid + mountsuper bajo demanda, iconos a densidad nativa, Navegador y Cámara de Android 4.0 (AOSP), pantalla de bloqueo real de Android 2.2 (pestañas), multitarea al cambiar de app, hilos Java reales (AsyncTask fuera de la interfaz), firmware al instante (táctil sin esperar 60 s), dmesg/cat por USB, menú de apagado (power mantenido, recovery), ANR en 8 s en vez de reinicio, red: fallo inmediato sin conexión y DNS con plazo, muestreo de cuelgues por USB, puente USB ASTEROID (asteroid-ctl), botón menú clásico, recientes con inicio mantenido, recursos gráficos vectoriales/nine-patch, arranque interactivo, runtimes en fondo, presupuesto por frame, arrastre tirador cajón, bootanimation fondo negro, estabilidad (sin precarga, multitarea acotada), render nativo {}x{} densidad {}, poll táctil sin sleep fijo, scroll con inercia, barra navegación blanca, batería real",
         fb.width,
         fb.height,
         density_for_width(fb.width)
@@ -2856,8 +2940,9 @@ fn run_launcher(fb: &mut Framebuffer) {
                                 waiting.push((inc, std::time::Instant::now(), seq, BridgeWait::Launch(pkg, desc)));
                             }
                             Ok(Err(e)) => {
-                                log_fast(&format!("puente: abrir {pkg} bloqueado: {e:?}"));
-                                inc.reply(Response::Err(format!("{pkg}: {e:?}")));
+                                let why = vm.describe_error(&e);
+                                log_fast(&format!("puente: abrir {pkg} bloqueado: {why}"));
+                                inc.reply(Response::Err(format!("{pkg}: {why}")));
                             }
                             Err(_) => {
                                 log_sync(&format!("PANIC abriendo {pkg} por el puente: recuperando al Launcher"));
@@ -3138,7 +3223,7 @@ fn run_launcher(fb: &mut Framebuffer) {
                                 Ok(None) => {
                                     log(&format!("click ({cx},{cy}) desde ({px:.0},{py:.0}) hasta ({x:.0},{y:.0}): sin destino"))
                                 }
-                                Err(e) => log(&format!("click ({cx},{cy}) bloqueado: {e:?}")),
+                                Err(e) => log(&format!("click ({cx},{cy}) bloqueado: {}", vm.describe_error(&e))),
                             }
                             let _ = vm.refresh_adapters();
                         }
@@ -3202,8 +3287,12 @@ fn run_launcher(fb: &mut Framebuffer) {
         if screen == Screen::Off {
             // Apagado: no renderizar. Bloqueado sí: la VM pinta la
             // pantalla de bloqueo (reloj, batería, pestañas).
+            // Las apps siguen vivas (mensajes, descargas), sin pintar.
+            vm.poll_system_services();
+            vm.run_workers(Duration::from_millis(12));
             last_pass = std::time::Instant::now();
-            touch.wait(if injected.is_empty() && waiting.is_empty() { 50 } else { 8 });
+            let wait = if injected.is_empty() && waiting.is_empty() { 50 } else { 8 };
+            asteroid_vm::unlocked(|| touch.wait(wait));
             continue;
         }
         let t_render = std::time::Instant::now();
@@ -3290,9 +3379,9 @@ fn run_launcher(fb: &mut Framebuffer) {
         // la VM. Táctil y barra de estado siguen vivos entre
         // registro y registro.
         if press.is_none() && pending_registered < pending_total {
-            if let Ok(apk) = pending_rx.try_recv() {
+            if let Ok((apk, path)) = pending_rx.try_recv() {
                 let t = std::time::Instant::now();
-                register_runtime(&mut vm, &apk);
+                register_runtime(&mut vm, &apk, &path);
                 pending_registered += 1;
                 log(&format!(
                     "runtime registrado en fondo {pending_registered}/{pending_total}: {} ({} ms)",
@@ -3343,9 +3432,9 @@ fn run_launcher(fb: &mut Framebuffer) {
             let start = std::time::Instant::now();
             vm.run_workers(Duration::from_millis(timeout_ms.min(12) as u64));
             let used = start.elapsed().as_millis() as i32;
-            touch.wait((timeout_ms - used).max(0));
+            asteroid_vm::unlocked(|| touch.wait((timeout_ms - used).max(0)));
         } else {
-            touch.wait(timeout_ms);
+            asteroid_vm::unlocked(|| touch.wait(timeout_ms));
         }
     }
 }
@@ -3359,7 +3448,68 @@ fn first_signal() {
     log("asteroid-rust init v26: PID 1 vivo, arranque directo al escritorio con barra de navegación");
 }
 
+/// Prueba en seco fuera del móvil (el mismo binario, sin pantalla ni
+/// montajes): `A2R_PRUEBA="esperar 5;abrir com.x;tocar 10 20;foto f.png"`.
+/// El sistema tiene que estar en /android2rust.
+fn dry_run(script: &str) {
+    let (w, h) = (720, 1560);
+    set_local_time();
+    let start = std::time::Instant::now();
+    let (mut vm, rx, total) = match boot(w, h) {
+        Ok(v) => v,
+        Err(e) => {
+            println!("PRUEBA: arranque fallido: {e}");
+            return;
+        }
+    };
+    vm.enable_threads();
+    let mem = || std::fs::read_to_string("/proc/self/status").ok()
+        .and_then(|s| Some(s.lines().find(|l| l.starts_with("VmRSS"))?.split_whitespace().nth(1)?.parse::<u64>().ok()? / 1024))
+        .unwrap_or(0);
+    println!("PRUEBA: escritorio a los {} ms, {} MB", start.elapsed().as_millis(), mem());
+    let mut registered = 0;
+    let mut spin = |vm: &mut Vm, time: Duration| {
+        let until = std::time::Instant::now() + time;
+        while std::time::Instant::now() < until || registered < total {
+            if let Ok((apk, path)) = rx.try_recv() {
+                register_runtime(vm, &apk, &path);
+                registered += 1;
+            }
+            let _ = vm.render_gui_if_needed(w, h);
+            vm.idle(Duration::from_millis(16));
+        }
+    };
+    for step in script.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+        let words: Vec<&str> = step.split_whitespace().collect();
+        let number = |i: usize| words.get(i).and_then(|v| v.parse::<i32>().ok()).unwrap_or(0);
+        let result = match words[0] {
+            "esperar" => {
+                spin(&mut vm, Duration::from_secs(number(1) as u64));
+                Ok(String::new())
+            }
+            "abrir" => vm.launch_package(words.get(1).unwrap_or(&"")).map_err(|e| vm.describe_error(&e)),
+            "tocar" => vm.click_at(number(1), number(2)).map(|r| format!("{r:?}")).map_err(|e| vm.describe_error(&e)),
+            "foto" => {
+                let saved = vm.render_gui(w, h).map(|f| std::fs::write(words[1], f.to_png()).is_ok());
+                Ok(format!("{saved:?}"))
+            }
+            other => Err(format!("orden desconocida: {other}")),
+        };
+        println!("PRUEBA: {step}: {result:?} ({} s, {} MB)", start.elapsed().as_secs(), mem());
+    }
+    println!("{}", vm.framework_log().iter().rev().take(60).rev().cloned().collect::<Vec<_>>().join("\n"));
+}
+
 fn main() {
+    if std::process::id() != 1 {
+        if let Ok(script) = std::env::var("A2R_PRUEBA") {
+            let _ = std::thread::Builder::new()
+                .stack_size(asteroid_vm::JAVA_STACK_BYTES)
+                .spawn(move || dry_run(&script))
+                .map(|t| t.join());
+            std::process::exit(0);
+        }
+    }
     first_signal();
     std::panic::set_hook(Box::new(|info| {
         log(&format!("PANIC hook: {info}"));
@@ -3403,7 +3553,15 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{dirty_rect, map_axis, read_battery_in};
+    use super::{dirty_rect, map_axis, read_battery_in, saved_time_zone};
+
+    #[test]
+    fn lee_la_zona_horaria_de_android() {
+        let file = b"\n\x24\n\x14persist.sys.timezone\x12\x0dEurope/Madrid\n\x05otra";
+        assert_eq!(saved_time_zone(file).as_deref(), Some("Europe/Madrid"));
+        assert_eq!(saved_time_zone(b"nada"), None);
+        assert_eq!(saved_time_zone(b"persist.sys.timezone"), None);
+    }
 
     #[test]
     fn mapeo_m11_es_1_a_1() {

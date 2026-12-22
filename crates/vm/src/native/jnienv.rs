@@ -463,9 +463,10 @@ pub(crate) fn new_object(clazz: usize, mid: usize, build: impl FnOnce(&[char]) -
 
 // ---- fields ----
 
-fn static_owner(vm: &Vm, class: &str, name: &str, ty: &str) -> String {
+fn static_owner(vm: &mut Vm, class: &str, name: &str, ty: &str) -> String {
     let mut c = Some(class.to_string());
     while let Some(cur) = c {
+        vm.ensure_statics(&cur);
         let key = (cur.clone(), name.to_string(), ty.to_string());
         if vm.statics.contains_key(&key) || vm.statics_wide.contains_key(&key) {
             return cur;

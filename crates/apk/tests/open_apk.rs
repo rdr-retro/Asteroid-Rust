@@ -409,7 +409,7 @@ fn opens_synthetic_android2_apk() {
         apk.dex.classes[0].superclass.as_deref(),
         Some("Landroid/app/Activity;")
     );
-    let res = apk.resources.as_ref().expect("resources.arsc parsed");
+    let res = apk.resource_table().expect("resources.arsc parsed");
     assert_eq!(res.packages[0].name, "es.raul.hola");
     assert_eq!(res.packages[0].id, 0x7f);
     assert_eq!(apk.resolve_string(0x7f04_0000).as_deref(), Some("Hola"));

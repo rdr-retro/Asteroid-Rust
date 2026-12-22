@@ -106,17 +106,23 @@ pub fn register_apk_with_icon_cache(vm: &mut Vm, apk: &Apk, cache_dir: Option<&P
         min_sdk: apk.manifest.min_sdk,
         target_sdk: apk.manifest.target_sdk,
     });
+    register_runtime(vm, apk);
+}
+
+/// DEX, Application, actividades, servicios y recursos de un paquete ya
+/// dado de alta en el registro.
+pub fn register_runtime(vm: &mut Vm, apk: &Apk) {
     let app_descriptor = apk
         .manifest
         .qualified_application()
         .map(|q| format!("L{};", q.replace('.', "/")))
         .unwrap_or_else(|| "Landroid/app/Application;".to_string());
-    for extra in &apk.extra_dexes {
-        vm.load_dex(extra.clone());
-    }
+    // Cargar es barato: las clases se montan cuando la app las usa.
+    let mut dexes = vec![apk.dex.clone()];
+    dexes.extend(apk.extra_dexes.iter().cloned());
     vm.register_package_runtime_services(
         &apk.manifest.package,
-        Some(apk.dex.clone()),
+        dexes,
         &app_descriptor,
         components(apk, &apk.manifest.activities),
         components(apk, &apk.manifest.services),
@@ -195,23 +201,24 @@ impl PackageHost for HostPackageInstaller {
     }
 
     fn install(&mut self, vm: &mut Vm, host_path: &Path) -> Result<String, String> {
-        let data = std::fs::read(host_path).map_err(|e| format!("{}: {e}", host_path.display()))?;
         // Fully parse (DEX included) before touching the app dir, so
         // a broken archive never replaces a working installation.
-        let apk = Apk::open(&data).map_err(|e| format!("{e}"))?;
+        let apk = Apk::open_path(host_path).map_err(|e| format!("{}: {e}", host_path.display()))?;
         let package = apk.manifest.package.clone();
         let name = Self::safe_name(&package).ok_or_else(|| format!("nombre de paquete no válido: {package}"))?;
         std::fs::create_dir_all(&self.app_dir).map_err(|e| e.to_string())?;
         let dest = self.app_dir.join(&name);
         // Atomic replace: write aside, then rename over the old APK.
         let tmp = self.app_dir.join(format!(".{name}.tmp"));
-        std::fs::write(&tmp, &data).map_err(|e| e.to_string())?;
+        std::fs::copy(host_path, &tmp).map_err(|e| e.to_string())?;
         std::fs::rename(&tmp, &dest).map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
             e.to_string()
         })?;
         // New install or update: convert the icon again.
         remove_legacy_icons(&self.icon_dir(), &package);
+        // Desde su sitio definitivo: el original puede desaparecer.
+        let apk = Apk::open_path(&dest).map_err(|e| format!("{e}"))?;
         self.register(vm, &apk, &dest);
         Ok(package)
     }

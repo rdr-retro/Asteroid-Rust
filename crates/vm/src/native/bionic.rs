@@ -392,6 +392,18 @@ pub fn resolve(name: &str) -> Option<usize> {
     host_symbol(name)
 }
 
+#[cfg(target_env = "musl")]
+fn host_symbol(name: &str) -> Option<usize> {
+    static TLS_OK: std::sync::Once = std::sync::Once::new();
+    TLS_OK.call_once(|| {
+        if !super::musl::tls_slots_free() {
+            eprintln!("JNI: las casillas TLS de bionic no están libres en este programa");
+        }
+    });
+    super::musl::symbol(name)
+}
+
+#[cfg(not(target_env = "musl"))]
 fn host_symbol(name: &str) -> Option<usize> {
     // Host libraries whose ABI matches the NDK's (libm, zlib): loaded
     // globally the first time an app library needs them.

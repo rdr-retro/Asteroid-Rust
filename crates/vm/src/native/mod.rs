@@ -14,6 +14,8 @@ pub(crate) mod bionic_abi;
 pub mod gil;
 pub mod call;
 mod jnienv;
+#[cfg(target_env = "musl")]
+mod musl;
 pub(crate) mod linker;
 
 use crate::{Outcome, Vm, VmError};
@@ -440,8 +442,8 @@ mod e2e {
                 field_ids_off: 0, method_ids_size: 0, method_ids_off: 0, class_defs_size: 0,
                 class_defs_off: 0, data_size: 0, data_off: 0,
             },
-            strings: Vec::new(), types: Vec::new(), protos: Vec::new(), fields: Vec::new(),
-            methods: Vec::new(), classes: Vec::new(),
+            strings: Default::default(), types: Default::default(), protos: Default::default(), fields: Default::default(),
+            methods: Default::default(), classes: Default::default(), raw: None,
         }
     }
 
@@ -461,8 +463,8 @@ mod e2e {
         vm.classes.insert("Lasteroid/NativeTest;".into(), ClassInfo {
             descriptor: "Lasteroid/NativeTest;".into(),
             superclass: Some("Ljava/lang/Object;".into()),
-            static_fields: Vec::new(),
-            instance_fields: Vec::new(),
+            static_fields: Default::default(),
+            instance_fields: Default::default(),
             methods: vec![
                 native("add", "(II)I"), native("mul", "(II)I"),
                 native("hello", "(Ljava/lang/String;)Ljava/lang/String;"),

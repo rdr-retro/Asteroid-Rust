@@ -77,14 +77,14 @@ fn synthetic_super_dex() -> DexFile {
             data_size: 0,
             data_off: 0,
         },
-        strings: Vec::new(),
-        types: vec!["Ljava/lang/Object;".into(), "LA;".into(), "LB;".into()],
+        strings: Default::default(),
+        types: vec!["Ljava/lang/Object;".into(), "LA;".into(), "LB;".into()].into(),
         protos: vec![Proto {
             shorty: "I".into(),
             return_type: "I".into(),
             parameters: Vec::new(),
-        }],
-        fields: Vec::new(),
+        }].into(),
+        fields: Default::default(),
         methods: vec![
             MethodRef {
                 class_type: "LA;".into(),
@@ -96,7 +96,7 @@ fn synthetic_super_dex() -> DexFile {
                 name: "foo".into(),
                 proto_index: 0,
             },
-        ],
+        ].into(),
         classes: vec![
             mk_class(
                 "LA;",
@@ -118,7 +118,8 @@ fn synthetic_super_dex() -> DexFile {
                     code: Some(lb_foo),
                 }],
             ),
-        ],
+        ].into(),
+        raw: None,
     }
 }
 

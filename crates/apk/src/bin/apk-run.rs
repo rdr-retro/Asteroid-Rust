@@ -17,6 +17,7 @@ const HEIGHT: usize = 480;
 
 fn main() {
     asteroid_vm::allow_debugger_attach();
+    asteroid_vm::use_local_time(None);
     // A2_METHOD_PROFILE_EVERY=<s>: dump the method profile periodically
     // (diagnosing hangs, where the end-of-run report never comes).
     if let Some(secs) = std::env::var("A2_METHOD_PROFILE_EVERY").ok().and_then(|v| v.parse::<u64>().ok()) {
@@ -326,9 +327,9 @@ fn real_main() -> i32 {
     let extra_dexes = apk.extra_dexes.clone();
     let mut vm = Vm::new(apk.dex);
     vm.set_package_apk(&apk.manifest.package, std::path::PathBuf::from(&path));
-    for extra in extra_dexes {
-        println!("multidex: cargando dex extra ({} clases)", extra.classes.len());
-        vm.load_dex(extra);
+    if !extra_dexes.is_empty() {
+        println!("multidex: {} DEX extra", extra_dexes.len());
+        vm.load_dexes(extra_dexes);
     }
     // Display before install/boot so DisplayMetrics, dimens and
     // layout inflation agree (M11: --size 720x1560 --density 2).
@@ -380,7 +381,7 @@ fn real_main() -> i32 {
                 mime_types: a.intent_mime_types.clone(),
             })
             .collect();
-        vm.register_package_runtime_services(&package, None, &app_descriptor, activities, services, None);
+        vm.register_package_runtime_services(&package, Vec::new(), &app_descriptor, activities, services, None);
     }
     for path in &install_paths {
         match Apk::open_path(std::path::Path::new(path)) {
@@ -1133,7 +1134,7 @@ impl BridgeHost {
                 settle(vm);
                 match r {
                     Ok(desc) => asteroid_bridge::vmq::launch_result(vm, package, &desc),
-                    Err(e) => Response::Err(format!("{package}: {e:?}")),
+                    Err(e) => Response::Err(format!("{package}: {}", vm.describe_error(&e))),
                 }
             }
             other => Response::Err(format!("no soportado aquí: {}", other.to_line())),

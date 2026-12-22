@@ -5552,11 +5552,12 @@ fn draw_node_body(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i
         }
         "AnalogClock" => {
             // Framework AnalogClock: face + hour/minute hands from
-            // the host clock (UTC, declared like the status bar).
+            // the host clock (local time, like the status bar).
             let secs = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
+            let secs = crate::localtime::local_secs(secs);
             let (cx, cy) = (x + w / 2, y + h / 2);
             let r = (w.min(h) / 2 - 2).max(4);
             // Real dial drawable (android:dial) already drawn as
@@ -5764,12 +5765,13 @@ pub fn render(
     render_ex(root, width, height, title, toast, false)
 }
 
-/// Clock/date from the host clock (UTC; declared, not local time).
+/// Clock/date from the host clock (local time).
 fn host_clock() -> (String, String) {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
+    let secs = crate::localtime::local_secs(secs);
     let clock = format!("{:02}:{:02}", (secs / 3600) % 24, (secs / 60) % 60);
     // Civil date from days since epoch (Howard Hinnant's algorithm).
     let days = (secs / 86_400) as i64;

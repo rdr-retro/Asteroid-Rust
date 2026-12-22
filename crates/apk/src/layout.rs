@@ -15,9 +15,9 @@ mod platform_icon;
 
 /// Host resources handed to the VM (owns a copy of the APK bytes).
 pub struct ApkResources {
-    data: Vec<u8>,
-    entries: Vec<ZipEntry>,
-    arsc_bytes: Option<Vec<u8>>,
+    data: asteroid_dex::DexBytes,
+    entries: std::sync::Arc<Vec<ZipEntry>>,
+    arsc_bytes: Option<asteroid_dex::DexBytes>,
     manifest: crate::Manifest,
     /// Display density for dp/sp -> px during inflation and
     /// drawable density scaling. 1.0 mdpi default; VM sets it
@@ -100,7 +100,7 @@ impl ApkResources {
 
     fn entry_bytes(&self, name: &str) -> Option<Vec<u8>> {
         let entry = self.entries.iter().find(|e| e.name == name)?;
-        zip_extract(&self.data, entry).ok()
+        zip_extract((*self.data).as_ref(), entry).ok()
     }
 
     /// Decoded drawable image for a resource id, if it is an image.
@@ -401,7 +401,7 @@ impl ApkResources {
             let data = match res_id & 0xffff { 0x0b => 0xffff_ffff, 0x0c => 0xff00_0000, 0x0d => 0, _ => return None };
             return Some(TypedValue { data_type: 0x1c, data, string: None });
         }
-        let bytes = self.arsc_bytes.as_deref()?;
+        let bytes: &[u8] = (**self.arsc_bytes.as_ref()?).as_ref();
         let cfg = self.value_cfg();
         let mut v = res::resolve_value_cfg(bytes, res_id, &cfg)?;
         // Follow @references (TYPE_REFERENCE) as AssetManager does; apps
@@ -604,14 +604,12 @@ impl ResourceProvider for ApkResources {
     }
 
     fn identifier(&self, name: &str, def_type: &str, def_package: &str) -> Option<u32> {
-        self.arsc_bytes
-            .as_ref()
+        self.arsc_bytes.as_ref().map(|b| -> &[u8] { (**b).as_ref() })
             .and_then(|data| res::identifier_in(data, name, def_type, def_package))
     }
 
     fn resource_name(&self, res_id: u32) -> Option<(String, String, String)> {
-        self.arsc_bytes
-            .as_deref()
+        self.arsc_bytes.as_ref().map(|b| -> &[u8] { (**b).as_ref() })
             .and_then(|data| res::resource_name_in(data, res_id))
     }
 
@@ -620,8 +618,7 @@ impl ResourceProvider for ApkResources {
     }
 
     fn array_values(&self, res_id: u32) -> Vec<(u8, u32, Option<String>)> {
-        self.arsc_bytes
-            .as_deref()
+        self.arsc_bytes.as_ref().map(|b| -> &[u8] { (**b).as_ref() })
             .and_then(|bytes| {
                 if self.modern {
                     res::resolve_bag_entries_cfg(bytes, res_id, &self.value_cfg())
@@ -847,8 +844,7 @@ impl ApkResources {
             return hit;
         }
         let bag = self
-            .arsc_bytes
-            .as_deref()
+            .arsc_bytes.as_ref().map(|b| -> &[u8] { (**b).as_ref() })
             .and_then(|bytes| {
                 if self.modern {
                     res::resolve_bag_entries_cfg(bytes, res_id, &self.value_cfg())

@@ -5041,6 +5041,7 @@ impl Vm {
                 native_method("setName", "(Ljava/lang/String;)V", NativeFn::ThreadFn),
                 native_method("isAlive", "()Z", NativeFn::ThreadFn),
                 native_method("isInterrupted", "()Z", NativeFn::ThreadFn),
+                native_method("interrupted", "()Z", NativeFn::ThreadFn),
                 native_method("getId", "()J", NativeFn::ThreadFn),
                 native_method("setPriority", "(I)V", NativeFn::ThreadFn),
                 native_method("getPriority", "()I", NativeFn::ThreadFn),

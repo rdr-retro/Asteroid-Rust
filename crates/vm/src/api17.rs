@@ -809,7 +809,7 @@ impl Vm {
         if declaring == "Landroid/view/ViewTreeObserver;" {
             if !matches!(name, "addOnScrollChangedListener" | "removeOnScrollChangedListener") { return None; }
             self.services.tree_observers.retain(|(k, l)| k != "scroll" || *l != a(1));
-            if name.starts_with("add") && a(1) != 0 { self.services.tree_observers.push(("scroll".into(), a(1))); }
+            if name.starts_with("add") && a(1) != 0 { self.add_tree_observer("scroll", a(1)); }
             return Some(Ok(Outcome::ReturnVoid));
         }
         if !matches!(name, "setAlpha" | "getAlpha" | "setColor" | "getColor" | "invalidate") { return None; }
@@ -871,7 +871,7 @@ impl Vm {
     }
 
     /// android.view.Gravity (AOSP): cada eje se coloca o se estira según sus bits.
-    fn gravity_call(&mut self, args: &[u32], sig: &str, name: &str) -> Reply {
+    pub(crate) fn gravity_call(&mut self, args: &[u32], sig: &str, name: &str) -> Reply {
         const R: &str = "Landroid/graphics/Rect;";
         let a = |i: usize| args.get(i).copied().unwrap_or(0) as i32;
         let absolute = |g: i32, rtl: bool| {

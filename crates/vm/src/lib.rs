@@ -201,6 +201,8 @@ mod bigdec;
 mod java_math;
 mod nio;
 mod zipfile;
+mod localtime;
+pub use localtime::use_local_time;
 mod jni;
 
 /// Sleep on the VM thread without holding the VM lock, so that native
@@ -220,6 +222,15 @@ pub fn allow_debugger_attach() {
             libc::prctl(libc::PR_SET_PTRACER, libc::PR_SET_PTRACER_ANY as libc::c_ulong, 0, 0, 0);
         }
     }
+}
+
+/// Run host code that waits (touch input...) without holding the VM lock:
+/// native threads of the apps keep calling into Java meanwhile.
+pub fn unlocked<R>(f: impl FnOnce() -> R) -> R {
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    return native::gil::unlocked(f);
+    #[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
+    f()
 }
 
 pub fn idle_sleep(d: std::time::Duration) {
@@ -248,6 +259,7 @@ mod jlocks;
 mod netmon;
 mod sockets;
 mod messages;
+mod classmap;
 mod spans;
 mod zlib;
 mod json;
@@ -394,6 +406,8 @@ pub(crate) struct PostedNotification {
 #[derive(Debug, Clone)]
 pub(crate) struct ActiveDialog {
     pub handle: u32,
+    /// Actividad dueña: el diálogo solo se ve cuando está delante.
+    pub owner: u32,
     pub item: gui::DialogItem,
     /// (which, DialogInterface.OnClickListener handle) per button.
     pub button_listeners: Vec<(i32, u32)>,
@@ -537,6 +551,8 @@ pub(crate) struct SystemServices {
     pub layout_dirty: Vec<u32>,
     /// ViewTreeObserver listeners: (kind, listener handle).
     pub tree_observers: Vec<(String, u32)>,
+    /// App que registró cada observador: solo se avisa a la que se ve.
+    pub tree_observer_app: std::collections::HashMap<u32, String>,
     pub dispatching_tree_observers: bool,
     /// Algo se desplazó: toca avisar a los OnScrollChangedListener.
     pub tree_scrolled: bool,
@@ -628,7 +644,9 @@ pub struct Vm {
     /// exception, move-result values). Keyed by Java thread id. The thread
     /// identified by `current_thread` is the one whose frames are active.
     thread_contexts: object::FxMap<u32, ThreadContext>,
-    classes: object::FxMap<String, ClassInfo>,
+    classes: classmap::ClassMap,
+    /// Clases de app cuyas constantes estáticas ya están puestas.
+    statics_ready: std::collections::HashSet<String, object::FxBuild>,
     statics: object::FxMap<FieldKey, u32>,
     statics_wide: object::FxMap<FieldKey, u64>,
     class_objects: object::FxMap<String, u32>,
@@ -640,7 +658,12 @@ pub struct Vm {
     rng_state: u64,
     runtime: u32,
     initialized: std::collections::HashSet<String, object::FxBuild>,
-    initializing: std::collections::HashSet<String, object::FxBuild>,
+    /// Clase -> hilo (`monitor_tid`) que está ejecutando su `<clinit>`.
+    initializing: std::collections::HashMap<String, u32, object::FxBuild>,
+    /// Hilo -> clase cuya inicialización, en otro hilo, está esperando.
+    init_waits: std::collections::HashMap<u32, String, object::FxBuild>,
+    /// Hilo (monitor_tid) → monitor que espera.
+    monitor_waits: std::collections::HashMap<u32, u32>,
     system_props: HashMap<String, String>,
     default_locale: u32,
     boot_instant: std::time::Instant,
@@ -761,6 +784,8 @@ pub struct Vm {
     /// Recent activities, most recent first (recents panel).
     recent_tasks: Vec<RecentTask>,
     pub(crate) active_dialog: Option<ActiveDialog>,
+    /// Diálogos de actividades que no están delante.
+    pub(crate) hidden_dialogs: Vec<ActiveDialog>,
     pub(crate) active_menu: Option<ActiveMenu>,
     pub(crate) keyboard_open: bool,
     /// System search dialog (Activity.onSearchRequested):
@@ -988,6 +1013,7 @@ impl Vm {
             service_manager: ServiceManager::new(),
             thread_contexts: Default::default(),
             classes: Default::default(),
+            statics_ready: Default::default(),
             statics: Default::default(),
             statics_wide: Default::default(),
             class_objects: Default::default(),
@@ -1004,6 +1030,8 @@ impl Vm {
             runtime: 0,
             initialized: Default::default(),
             initializing: Default::default(),
+            init_waits: Default::default(),
+            monitor_waits: Default::default(),
             system_props: Default::default(),
             default_locale: 0,
             boot_instant: std::time::Instant::now(),
@@ -1051,6 +1079,7 @@ impl Vm {
             silent_mode: false,
             recent_tasks: Vec::new(),
             active_dialog: None,
+            hidden_dialogs: Vec::new(),
             active_menu: None,
             keyboard_open: false,
             search_dialog: None,
@@ -1201,12 +1230,13 @@ impl Vm {
                 data_size: 0,
                 data_off: 0,
             },
-            strings: Vec::new(),
-            types: Vec::new(),
-            protos: Vec::new(),
-            fields: Vec::new(),
-            methods: Vec::new(),
-            classes: Vec::new(),
+            strings: Default::default(),
+            types: Default::default(),
+            protos: Default::default(),
+            fields: Default::default(),
+            methods: Default::default(),
+            classes: Default::default(),
+            raw: None,
         };
         let mut vm = Vm::new(dex);
         vm.headless = true;
@@ -1223,101 +1253,89 @@ impl Vm {
     /// classes from an earlier package are not replaced by a later
     /// package defining the same descriptor (shared-library model).
     fn load_classes_from(&mut self, dex: &Arc<DexFile>, dex_id: usize) {
-        let dex = dex.clone();
-        self.register_collect_helpers(&dex.types);
-        for cdef in &dex.classes {
-            if !cdef.interfaces.is_empty() {
-                self.dex_interfaces.entry(cdef.class_descriptor.clone())
-                    .or_insert_with(|| cdef.interfaces.clone());
-            }
-            let mut info = ClassInfo {
-                descriptor: cdef.class_descriptor.clone(),
-                superclass: cdef.superclass.clone(),
-                static_fields: Vec::new(),
-                instance_fields: Vec::new(),
-                methods: Vec::new(),
-            };
-            if let Some(cd) = &cdef.class_data {
-                for ef in cd.static_fields.iter().chain(cd.instance_fields.iter()) {
-                    let f = &dex.fields[ef.field_index];
-                    let finfo = FieldInfo {
-                        name: f.name.clone(),
-                        type_desc: f.field_type.clone(),
-                        access_flags: ef.access_flags,
-                    };
-                    if ef.access_flags & ACC_STATIC != 0 {
-                        self.statics
-                            .entry((cdef.class_descriptor.clone(), f.name.clone(), f.field_type.clone()))
-                            .or_insert(0);
-                        info.static_fields.push(finfo);
-                    } else {
-                        info.instance_fields.push(finfo);
+        for n in 0..dex.types.len() {
+            if let Some(t) = dex.peek_type(n) { self.register_collect_helper(&t); }
+        }
+        for n in 0..dex.classes.len() {
+            let Some((descriptor, _)) = dex.peek_class_head(n) else { continue };
+            if self.classes.contains_key(&descriptor) {
+                // Ya la pone el framework u otra app: solo cuentan sus
+                // interfaces y constantes.
+                if let Ok(c) = dex.peek_class(n, false) {
+                    if !c.interfaces.is_empty() {
+                        self.dex_interfaces.entry(descriptor).or_insert(c.interfaces);
                     }
                 }
-                for em in cd.direct_methods.iter().chain(cd.virtual_methods.iter()) {
-                    let m = &dex.methods[em.method_index];
-                    let proto = dex.protos.get(m.proto_index);
-                    let sig = match proto {
-                        Some(p) => signature(&p.parameters, &p.return_type),
-                        None => String::new(),
-                    };
-                    info.methods.push(MethodInfo {
-                        name: m.name.clone(),
-                        signature: sig,
-                        access_flags: em.access_flags,
-                        kind: match &em.code {
-                            Some(code) => MethodKind::Code { code: std::sync::Arc::new(code.clone()), dex: dex_id },
-                            None => MethodKind::Abstract,
-                        },
-                    });
-                }
+                self.load_statics(dex, n);
+                continue;
             }
-            // Encoded static_values (R.string/R.id constants in
-            // modern APKs have no <clinit>; without this every
-            // resource id read as 0).
-            if let Some(cd) = &cdef.class_data {
-                for (ef, value) in cd.static_fields.iter().zip(cdef.static_values.iter()) {
-                    let f = &dex.fields[ef.field_index];
-                    let key = (cdef.class_descriptor.clone(), f.name.clone(), f.field_type.clone());
-                    match value {
-                        EncodedValue::Int(v) => {
-                            self.statics.insert(key.clone(), *v as u32);
-                            self.statics_wide.insert(key, *v as u64);
+            // El resto se monta al usarla (como ClassLinker::DefineClass).
+            self.classes.insert_lazy(descriptor.clone(), dex, n, dex_id);
+            if self.initialized.contains(&descriptor) { self.ensure_statics(&descriptor); }
+        }
+    }
+
+    /// Interfaces que declara una clase de app en su DEX.
+    fn interfaces_in_dex(&self, class: &str) -> Option<Vec<String>> {
+        if let Some(v) = self.dex_interfaces.get(class) { return Some(v.clone()); }
+        self.classes.interfaces(class).filter(|v| !v.is_empty()).map(|v| v.to_vec())
+    }
+
+    /// Pone los campos estáticos de una clase de app antes de su primer uso.
+    pub(crate) fn ensure_statics(&mut self, class: &str) {
+        if self.statics_ready.contains(class) { return; }
+        self.statics_ready.insert(class.to_string());
+        if let Some((dex, n)) = self.classes.origin(class).map(|(d, n)| (d.clone(), n)) {
+            self.load_statics(&dex, n);
+        }
+    }
+
+    fn load_statics(&mut self, dex: &Arc<DexFile>, n: usize) {
+        let Ok(cdef) = dex.peek_class(n, false) else { return };
+        let Some(cd) = &cdef.class_data else { return };
+        for ef in &cd.static_fields {
+            if let Some(f) = dex.peek_field(ef.field_index) {
+                self.statics.entry((cdef.class_descriptor.clone(), f.name, f.field_type)).or_insert(0);
+            }
+        }
+        // Encoded static_values (R.string/R.id constants in modern APKs
+        // have no <clinit>).
+        for (ef, value) in cd.static_fields.iter().zip(cdef.static_values.iter()) {
+            let Some(f) = dex.peek_field(ef.field_index) else { continue };
+            let key = (cdef.class_descriptor.clone(), f.name.clone(), f.field_type.clone());
+            match value {
+                EncodedValue::Int(v) => {
+                    self.statics.insert(key.clone(), *v as u32);
+                    self.statics_wide.insert(key, *v as u64);
+                }
+                EncodedValue::Bool(b) => { self.statics.insert(key, *b as u32); }
+                EncodedValue::Float(v) => { self.statics.insert(key, v.to_bits()); }
+                EncodedValue::Double(v) => {
+                    self.statics.insert(key.clone(), v.to_bits() as u32);
+                    self.statics_wide.insert(key, v.to_bits());
+                }
+                EncodedValue::String(text) => {
+                    let h = self.alloc_string(text);
+                    self.statics.insert(key, h);
+                }
+                EncodedValue::Array(items) => {
+                    if let Ok(arr) = self.alloc_array(&f.field_type, items.len()) {
+                        for (i, item) in items.iter().enumerate() {
+                            let v: u64 = match item {
+                                EncodedValue::Int(v) => *v as u64,
+                                EncodedValue::Bool(b) => *b as u64,
+                                EncodedValue::Float(v) => v.to_bits() as u64,
+                                EncodedValue::String(text) => self.alloc_string(text) as u64,
+                                _ => 0,
+                            };
+                            let _ = self.array_set(arr, i as i32, v, 0);
                         }
-                        EncodedValue::Bool(b) => { self.statics.insert(key, *b as u32); }
-                        EncodedValue::Float(v) => { self.statics.insert(key, v.to_bits()); }
-                        EncodedValue::Double(v) => {
-                            self.statics.insert(key.clone(), v.to_bits() as u32);
-                            self.statics_wide.insert(key, v.to_bits());
-                        }
-                        EncodedValue::String(text) => {
-                            let h = self.alloc_string(text);
-                            self.statics.insert(key, h);
-                        }
-                        EncodedValue::Array(items) => {
-                            if let Ok(arr) = self.alloc_array(&f.field_type, items.len()) {
-                                for (i, item) in items.iter().enumerate() {
-                                    let v: u64 = match item {
-                                        EncodedValue::Int(v) => *v as u64,
-                                        EncodedValue::Bool(b) => *b as u64,
-                                        EncodedValue::Float(v) => v.to_bits() as u64,
-                                        EncodedValue::String(text) => self.alloc_string(text) as u64,
-                                        _ => 0,
-                                    };
-                                    let _ = self.array_set(arr, i as i32, v, 0);
-                                }
-                                self.statics.insert(key, arr);
-                            }
-                        }
-                        EncodedValue::Null => { self.statics.insert(key, 0); }
-                        EncodedValue::Type(_) | EncodedValue::Other => {}
+                        self.statics.insert(key, arr);
                     }
                 }
+                EncodedValue::Null => { self.statics.insert(key, 0); }
+                EncodedValue::Type(_) | EncodedValue::Other => {}
             }
-            // Bootstrap stubs must win for PrintStream even if a DEX also
-            // references it (it never defines it); nothing to do: load only
-            // inserts when the class is defined in this DEX.
-            self.classes.entry(info.descriptor.clone()).or_insert(info);
         }
     }
 
@@ -1454,7 +1472,7 @@ impl Vm {
             roots.push(n.content_intent);
             roots.push(n.delete_intent);
         }
-        if let Some(d) = &self.active_dialog {
+        for d in self.active_dialog.iter().chain(&self.hidden_dialogs) {
             roots.push(d.handle);
             roots.push(d.item_listener);
             roots.push(d.dismiss_listener);
@@ -1751,13 +1769,24 @@ impl Vm {
     /// Run the class's own `<clinit>()V` (exact-class methods only, no
     /// superclass walk) the first time the class is actively used, as
     /// the JVM/Dalvik linking model requires. No-op when already
-    /// initialized or currently initializing (recursive request from
-    /// within `<clinit>` itself), when the class is unknown, or when
+    /// initialized or being initialized by this same thread (recursive
+    /// request from within `<clinit>` itself), when the class is unknown, or when
     /// the class declares no `<clinit>` code.
     pub fn ensure_initialized(&mut self, class: &str) -> Result<(), VmError> {
-        if self.initialized.contains(class) || self.initializing.contains(class) {
+        if self.initialized.contains(class) {
             return Ok(());
         }
+        if let Some(&owner) = self.initializing.get(class) {
+            if owner == self.monitor_tid {
+                return Ok(());
+            }
+            self.wait_class_init(class, owner);
+            if self.initialized.contains(class) || self.initializing.contains_key(class) {
+                return Ok(());
+            }
+            // Falló en el otro hilo: se intenta aquí.
+        }
+        self.ensure_statics(class);
         // JVM linking: the superclass initializes first. Without
         // this, inherited static fields set by a superclass
         // <clinit> (e.g. BouncyCastle TlsProtocol's
@@ -1787,7 +1816,7 @@ impl Vm {
             self.initialized.insert(class.to_string());
             return Ok(());
         };
-        self.initializing.insert(class.to_string());
+        self.initializing.insert(class.to_string(), self.monitor_tid);
         self.pending_trace = Some(TraceFrame {
             class: class.to_string(),
             name: "<clinit>".to_string(),
@@ -1799,6 +1828,28 @@ impl Vm {
         result?;
         self.initialized.insert(class.to_string());
         Ok(())
+    }
+
+    /// Otro hilo (`owner`) está a mitad del `<clinit>` de `class`: sus
+    /// campos estáticos aún pueden estar a null, así que se espera a que
+    /// termine (JLS 12.4.2). Si él espera a su vez una clase que inicializa
+    /// este hilo, se sigue sin esperar en vez de bloquear a los dos.
+    fn wait_class_init(&mut self, class: &str, owner: u32) {
+        let me = self.monitor_tid;
+        let mut other = owner;
+        for _ in 0..=self.init_waits.len() {
+            let Some(next) = self.init_waits.get(&other).and_then(|c| self.initializing.get(c)) else { break };
+            if *next == me {
+                return;
+            }
+            other = *next;
+        }
+        self.init_waits.insert(me, class.to_string());
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        if !self.blocking_wait(Some(limit), |vm| vm.initializing.get(class) != Some(&owner)) {
+            self.log_framework(format!("{class}: su inicialización en otro hilo no termina, se sigue sin ella"));
+        }
+        self.init_waits.remove(&me);
     }
 
     /// The class that actually declares a static field, walking
@@ -1839,6 +1890,7 @@ impl Vm {
     }
 
     pub fn set_static(&mut self, class: &str, name: &str, field_type: &str, handle: u32) {
+        self.ensure_statics(class);
         self.statics.insert(
             (class.to_string(), name.to_string(), field_type.to_string()),
             handle,
@@ -2084,27 +2136,31 @@ impl Vm {
         activities: Vec<PackageActivity>,
         resources: Option<Box<dyn gui::ResourceProvider>>,
     ) {
-        self.register_package_runtime_services(package, dex, application_descriptor, activities, Vec::new(), resources);
+        self.register_package_runtime_services(package, dex.into_iter().collect(), application_descriptor, activities, Vec::new(), resources);
     }
 
     pub fn register_package_runtime_services(
         &mut self,
         package: &str,
-        dex: Option<DexFile>,
+        dexes: Vec<DexFile>,
         application_descriptor: &str,
         activities: Vec<PackageActivity>,
         services: Vec<PackageActivity>,
         resources: Option<Box<dyn gui::ResourceProvider>>,
     ) {
-        let dex_id = match dex {
-            Some(d) => self.load_dex(d),
-            None => 0,
-        };
+        let dex_id = if dexes.is_empty() { 0 } else { self.load_dexes(dexes) };
         let mut resources = resources;
         if let Some(provider) = resources.as_mut() {
             provider.set_density(self.density);
         }
-        let profile = self.package_profile(package);
+        // La Toolbar de AppCompat 21+ llama a la API moderna aunque la app
+        // declare un `target` antiguo (ES Explorador: 19).
+        let toolbar = self.dexes.get(dex_id).is_some_and(|dex| {
+            (0..dex.classes.len())
+                .filter_map(|i| dex.peek_class_head(i))
+                .any(|(name, _)| name == "Landroid/support/v7/widget/Toolbar;")
+        });
+        let profile = if toolbar { ApiProfile::Android17 } else { self.package_profile(package) };
         self.package_runtimes.insert(
             package.to_string(),
             PackageRuntime {
@@ -3031,6 +3087,7 @@ impl Vm {
             None
         };
         let status_state = self.status_state;
+        self.sync_dialogs();
         let dialog_item = self.active_dialog.as_ref().map(|d| d.item.clone());
         let menu_panel = self.active_menu.as_ref().map(|m| m.panel.clone());
         let keyboard = self.keyboard_open && (self.focused_view != 0 || self.search_dialog.is_some());
@@ -3523,6 +3580,7 @@ impl Vm {
                 return Ok(Some("búsqueda: barra".into()));
             }
         }
+        self.sync_dialogs();
         if let Some(dialog) = self.active_dialog.clone() {
             match gui::dialog_hit(x, y, width, height, &dialog.item) {
                 gui::DialogHit::Button(i) => {
@@ -3597,6 +3655,25 @@ impl Vm {
             }
         }
         Ok(None)
+    }
+
+    /// Cada diálogo es una ventana de su actividad: se esconde con ella,
+    /// vuelve con ella y desaparece si se destruye.
+    pub(crate) fn sync_dialogs(&mut self) {
+        if self.active_dialog.is_none() && self.hidden_dialogs.is_empty() { return; }
+        let Some(top) = self.activity_stack.last().map(|r| r.handle) else { return };
+        if self.active_dialog.as_ref().is_some_and(|d| d.owner != 0 && d.owner != top) {
+            self.hidden_dialogs.extend(self.active_dialog.take());
+            self.force_render = true;
+        }
+        let alive: Vec<u32> = self.activity_stack.iter().chain(&self.parked_tasks).map(|r| r.handle).collect();
+        self.hidden_dialogs.retain(|d| alive.contains(&d.owner));
+        if self.active_dialog.is_none() {
+            if let Some(i) = self.hidden_dialogs.iter().rposition(|d| d.owner == top) {
+                self.active_dialog = Some(self.hidden_dialogs.remove(i));
+                self.force_render = true;
+            }
+        }
     }
 
     pub fn dialog_open(&self) -> bool { self.active_dialog.is_some() }
@@ -4241,7 +4318,7 @@ impl Vm {
             for iface in Self::declared_interfaces(&cname) {
                 queue.push((*iface).to_string());
             }
-            if let Some(ifaces) = self.dex_interfaces.get(&cname) {
+            if let Some(ifaces) = self.interfaces_in_dex(&cname) {
                 queue.extend(ifaces.iter().cloned());
             }
             cur = self.classes.get(&cname).and_then(|i| i.superclass.clone());
@@ -4266,7 +4343,7 @@ impl Vm {
             for parent in Self::declared_interfaces(&iface) {
                 queue.push((*parent).to_string());
             }
-            if let Some(ifaces) = self.dex_interfaces.get(&iface) {
+            if let Some(ifaces) = self.interfaces_in_dex(&iface) {
                 queue.extend(ifaces.iter().cloned());
             }
         }
@@ -4488,7 +4565,7 @@ impl Vm {
         }
     }
 
-    fn is_instance(&self, handle: u32, target: &str) -> bool {
+    pub(crate) fn is_instance(&self, handle: u32, target: &str) -> bool {
         // A java.lang.reflect.Proxy is an instance of every interface
         // it was created with.
         if let Some(ObjectKind::RustProxy { interfaces, .. }) =
@@ -4563,7 +4640,7 @@ impl Vm {
             };
             queue.extend(extra.iter().map(|s| s.to_string()));
             // Interfaces declared by app classes in the DEX itself.
-            if let Some(ifaces) = self.dex_interfaces.get(&cname) {
+            if let Some(ifaces) = self.interfaces_in_dex(&cname) {
                 for iface in ifaces {
                     queue.push(iface.clone());
                 }
@@ -4759,6 +4836,15 @@ impl Vm {
 
     /// Human-readable form of an exception object: class, detailMessage
     /// and first stack frames when present. Host-side diagnostics only.
+    /// Texto de un error para una persona: la excepción de Java con su
+    /// mensaje y traza, no su número de objeto.
+    pub fn describe_error(&self, e: &VmError) -> String {
+        match e {
+            VmError::UncaughtException(h) => self.describe_exception(*h),
+            other => format!("{other:?}"),
+        }
+    }
+
     pub fn describe_exception(&self, handle: u32) -> String {
         let mut out = self.describe_one_exception(handle);
         let mut at = handle;
@@ -6476,11 +6562,19 @@ impl Vm {
     /// Launcher + the apps it opens share one VM, each with its own
     /// DEX). Returns the DEX index. Classes already registered win.
     pub fn load_dex(&mut self, dex: DexFile) -> usize {
+        self.load_dexes(vec![dex])
+    }
+
+    /// Carga todos los DEX de una app (multidex) y devuelve el índice
+    /// del primero.
+    pub fn load_dexes(&mut self, dexes: Vec<DexFile>) -> usize {
         self.method_cache.borrow_mut().clear();
-        let arc = Arc::new(dex);
         let id = self.dexes.len();
-        self.dexes.push(arc.clone());
-        self.load_classes_from(&arc, id);
+        for dex in dexes {
+            let arc = Arc::new(dex);
+            self.dexes.push(arc.clone());
+            self.load_classes_from(&arc, self.dexes.len() - 1);
+        }
         if self.api_profile == ApiProfile::Android17 {
             self.register_modern_auto_refs();
         }
@@ -9337,7 +9431,13 @@ impl Vm {
         }
         JAVA_DEPTH.with(|d| d.set(d.get() + 1));
         let caller_rust = std::mem::replace(&mut self.rust_context, false);
-        let result = self.execute_code_inner(code, incoming, step_limit, dex_id);
+        let mut held = Vec::new();
+        let result = self.execute_code_inner(code, incoming, step_limit, dex_id, &mut held);
+        // A method that ends by an error its handlers could not see must
+        // not keep its monitors: every other thread would wait forever.
+        for h in held {
+            let _ = self.monitors.get_or_create(h).exit(self.monitor_tid);
+        }
         self.rust_context = caller_rust;
         JAVA_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
         if caller_rust {
@@ -9377,6 +9477,7 @@ impl Vm {
         incoming: &[u32],
         step_limit: u64,
         dex_id: usize,
+        held: &mut Vec<u32>,
     ) -> Result<Outcome, VmError> {
         let dex = self.dexes.get(dex_id).cloned().unwrap_or_else(|| self.dex.clone());
         let predecoded = self.predecoded(code);
@@ -9455,15 +9556,6 @@ impl Vm {
             if hang::aborting() {
                 return Err(VmError::Runtime("ANR: la app no respondía y el sistema la ha parado".into()));
             }
-            // Check for thread interruption
-            if self.current_thread != 0 {
-                if let Some(thread) = self.thread_registry.get_mut(self.current_thread) {
-                    if thread.interrupted {
-                        thread.interrupted = false; // Clear interrupt status per Java spec
-                        return Err(VmError::Interrupted);
-                    }
-                }
-            }
             if let Some(ctx) = self.thread_contexts.get_mut(&frame_ctx) {
                 if let Some(roots) = ctx.frame_roots.get_mut(frame_slot) {
                     // Pending exception is a root too: it lives outside
@@ -9524,13 +9616,17 @@ impl Vm {
                     let monitor = self.monitors.get_or_create(h);
                     if dec.opcode == 0x1d && self.sched.is_some() {
                         self.monitor_enter_blocking(h, thread_id, 1);
+                        held.push(h);
                     } else if dec.opcode == 0x1d {
                         // monitor-enter
                         monitor.enter(thread_id);
+                        held.push(h);
                     } else {
                         // monitor-exit
                         match monitor.exit(thread_id) {
-                            Ok(_released) => {}
+                            Ok(_released) => {
+                                if let Some(i) = held.iter().rposition(|m| *m == h) { held.remove(i); }
+                            }
                             Err(e) => {
                                 if self.raise_at(&dex, code, &mut frame, pc, &e)? {
                                     continue 'exec;

@@ -183,6 +183,21 @@ impl MonitorRegistry {
         self.monitors.lock().unwrap().remove(&handle);
     }
 
+    /// Thread holding the monitor of `handle`, if any.
+    pub fn owner(&self, handle: u32) -> Option<u32> {
+        let monitors = self.monitors.lock().unwrap();
+        let (owner, count) = *monitors.get(&handle)?.state.lock().unwrap();
+        (count > 0).then_some(owner)
+    }
+
+    /// Monitors held right now: (object, owner thread, holds).
+    pub fn held(&self) -> Vec<(u32, u32, u32)> {
+        self.monitors.lock().unwrap().iter().filter_map(|(h, m)| {
+            let (owner, count) = *m.state.lock().unwrap();
+            (count > 0).then_some((*h, owner, count))
+        }).collect()
+    }
+
     /// Get all monitored object handles (for GC roots).
     pub fn keys(&self) -> Vec<u32> {
         self.monitors.lock().unwrap().keys().copied().collect()

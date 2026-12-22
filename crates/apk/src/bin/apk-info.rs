@@ -38,7 +38,7 @@ fn main() {
                     if a.is_launcher { "  [LAUNCHER]" } else { "" }
                 );
             }
-            match &apk.resources {
+            match &apk.resource_table() {
                 Some(r) => {
                     for pkg in &r.packages {
                         println!(

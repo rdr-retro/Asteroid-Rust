@@ -303,8 +303,11 @@ impl Vm {
     /// `Lcom/<vendor>/android/collect/{Maps,Lists,Sets};` that `types`
     /// (an app's dex type_ids) references. Existing classes win.
     pub fn register_collect_helpers(&mut self, types: &[String]) {
-        for desc in types {
-            let Some(kind) = collect_kind(desc) else { continue };
+        for desc in types { self.register_collect_helper(desc); }
+    }
+
+    pub(super) fn register_collect_helper(&mut self, desc: &str) {
+            let Some(kind) = collect_kind(desc) else { return };
             let methods = match kind {
                 MAPS => vec![sm("newHashMap", "()Ljava/util/HashMap;")],
                 LISTS => vec![
@@ -318,16 +321,26 @@ impl Vm {
                     sm("newSortedSet", "([Ljava/lang/Object;)Ljava/util/SortedSet;"),
                 ],
             };
-            self.classes.entry(desc.clone()).or_insert_with(|| class(desc, "Ljava/lang/Object;", vec![], methods));
-        }
+            self.classes.entry(desc.to_string()).or_insert_with(|| class(desc, "Ljava/lang/Object;", vec![], methods));
     }
 
     pub(super) fn register_eclair_compat(&mut self) {
         let mut add = |vm: &mut Vm, info: ClassInfo| {
             vm.classes.entry(info.descriptor.clone()).or_insert(info);
         };
-        let types = self.dex.types.clone();
-        self.register_collect_helpers(&types);
+        let dex = self.dex.clone();
+        for n in 0..dex.types.len() {
+            if let Some(t) = dex.peek_type(n) { self.register_collect_helper(&t); }
+        }
+        // Gravity.apply existe desde API 1; las bibliotecas de soporte
+        // preguntan además por la gravedad absoluta.
+        self.classes.entry("Landroid/view/Gravity;".into()).or_insert_with(|| class("Landroid/view/Gravity;", "Ljava/lang/Object;", vec![], vec![
+            sm("apply", "(IIILandroid/graphics/Rect;Landroid/graphics/Rect;)V"),
+            sm("apply", "(IIILandroid/graphics/Rect;IILandroid/graphics/Rect;)V"),
+            sm("getAbsoluteGravity", "(II)I"),
+            sm("isVertical", "(I)Z"),
+            sm("isHorizontal", "(I)Z"),
+        ].into_iter().map(|m| MethodInfo { kind: MethodKind::Native(NativeFn::AndroidFrameworkFn), ..m }).collect()));
         // Exceptions whose constructors are inherited.
         for (desc, sup) in [
             ("Landroid/util/AndroidException;", "Ljava/lang/Exception;"),

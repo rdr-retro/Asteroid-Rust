@@ -36,12 +36,12 @@ fn empty_dex() -> asteroid_dex::DexFile {
             data_size: 0,
             data_off: 0,
         },
-        strings: Vec::new(),
-        types: Vec::new(),
-        protos: Vec::new(),
-        fields: Vec::new(),
-        methods: Vec::new(),
-        classes: Vec::new(),
+        strings: Default::default(),
+        types: Default::default(),
+        protos: Default::default(),
+        fields: Default::default(),
+        methods: Default::default(),
+        classes: Default::default(), raw: None,
     }
 }
 

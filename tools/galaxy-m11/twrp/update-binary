@@ -117,8 +117,14 @@ fail() { ui "ERROR: $1"; exit 1; }
 # init no lo encontró en crudo (¿FBE?). v48: núcleo (~42 MB) en
 # cache como v11-v44 y WhatsApp en la NAND interna como app
 # extra que el init busca si userdata monta legible.
-BUILD=v48
-ui "ASTEROID para Galaxy M11 SM-M115F ($BUILD, nucleo en cache + WhatsApp en NAND, SIN wipe cache)"
+# v49: TODO el sistema en el almacenamiento interno, en
+# /data/android2rust (raíz de userdata). /sdcard es /data/media/0 y
+# Android lo cifra por carpetas (FBE): por eso el init no vio la v47.
+# Una carpeta nueva en la raíz de /data no hereda ese cifrado. En cache
+# queda un rescate pequeño (escritorio, Ajustes, Market...) por si el
+# init no pudiera leer /data. No se formatea ni se borra nada tuyo.
+BUILD=v49
+ui "ASTEROID para Galaxy M11 SM-M115F ($BUILD, sistema completo en almacenamiento interno, sin borrar datos)"
 BOOT=/dev/block/by-name/boot
 [ -e "$BOOT" ] || BOOT=/dev/block/bootdevice/by-name/boot
 [ -e "$BOOT" ] || fail "no encuentro la partición boot"
@@ -170,15 +176,24 @@ BACKUP_SIZE=$(stat -c %s $BACKUP)
 [ "$BACKUP_SIZE" -gt 1048576 ] || fail "copia del boot sospechosamente pequeña ($BACKUP_SIZE), no sigo"
 ui "Copia verificada: $BACKUP_SIZE bytes en $BACKUP_DIR"
 
-# --- 2) Núcleo a cache + WhatsApp a la NAND interna ---
-# v48: el núcleo (~42 MB, 16 apps + init) va a /cache/android2rust,
-# ruta sin cifrar probada v11-v44. WhatsApp (124 MB) no cabe en
-# cache: va a $BACKUP_DIR/android2rust/apps (NAND interna) y el
-# init lo busca como app extra si userdata monta legible; si va
-# cifrado (FBE), el sistema arranca igual sin WhatsApp y el log
-# dice qué se vio en /data. Extracción en streaming (unzip -p)
-# directo a destino .new, tamaño verificado y renombrado.
-NANDROOT=$BACKUP_DIR/android2rust
+# --- 2) Sistema completo en /data + rescate en cache ---
+grep -q " /data " /proc/mounts || fail "/data no montado: en TWRP usa Mount > Data y reintenta, boot NO tocado"
+SYSROOT=/data/android2rust
+RESCUE=/cache/android2rust
+SUM=""
+for tool in "sha256sum" "busybox sha256sum" "toybox sha256sum"; do
+  [ "$(printf a | $tool 2>/dev/null | cut -c1-8)" = "ca978112" ] && { SUM=$tool; break; }
+done
+hash_file() { [ -n "$SUM" ] && $SUM "$1" 2>/dev/null | cut -d' ' -f1; }
+free_kb() { df -kP "$1" 2>/dev/null | awk 'NR==2 {print $4}' | grep -x '[0-9]*' || echo 0; }
+
+# Lista de archivos del zip: sha256 tamaño grupo ruta
+LIST=/tmp/a2r/files.txt
+unzip -p "$ZIP" system/files.txt > "$LIST" 2>/dev/null
+[ -s "$LIST" ] || fail "zip sin lista de archivos, boot NO tocado"
+NEED=$(awk '{n+=$2} END {printf "%d", n/1024}' "$LIST")
+NEED_RESCUE=$(awk '$3=="rescate" {n+=$2} END {printf "%d", n/1024}' "$LIST")
+
 mkdir -p /cache
 if ! grep -q " /cache " /proc/mounts; then
   for dev in /dev/block/by-name/cache /dev/block/bootdevice/by-name/cache /dev/block/platform/*/by-name/cache /dev/block/platform/soc/*/by-name/cache; do
@@ -187,59 +202,82 @@ if ! grep -q " /cache " /proc/mounts; then
     grep -q " /cache " /proc/mounts && break
   done
 fi
-grep -q " /cache " /proc/mounts || fail "cache no monta: sin nucleo en cache no sigo, boot NO tocado"
-SYSROOT=/cache/android2rust
-# Liberar restos parciales v45/v46/v47 en cache (WhatsApp a medias
-# y .new) antes de medir espacio; logs y datos se quedan.
-rm -f /cache/android2rust/apps/whatsapp.apk /cache/android2rust/apps/*.new /cache/android2rust/*.new 2>/dev/null
-df -k /cache 2>/dev/null | while IFS= read -r line; do ui "df $line"; done
-CACHE_FREE=$(df -k /cache 2>/dev/null | awk 'NR==2 {print $4}')
-case "$CACHE_FREE" in ''|*[!0-9]*) CACHE_FREE=0 ;; esac
-# Pico al extraer: sistema viejo + .new mayor (init 12 MB).
-[ "$CACHE_FREE" -gt 20000 ] || fail "cache con solo ${CACHE_FREE}K libres: no cabe el nucleo, boot NO tocado"
-ui "Instalando nucleo en $SYSROOT (cache) y WhatsApp en $NANDROOT (NAND)"
-for oldlog in "$SYSROOT/init.log" "$SYSROOT/stage.txt" "$BACKUP_DIR/android2rust-init.log" "$BACKUP_DIR/android2rust-stage.txt"; do
+grep -q " /cache " /proc/mounts || fail "cache no monta: sin sistema de rescate no sigo, boot NO tocado"
+
+for oldlog in "$SYSROOT/init.log" "$SYSROOT/stage.txt" "$RESCUE/init.log" "$RESCUE/stage.txt" "$BACKUP_DIR/android2rust-init.log" "$BACKUP_DIR/android2rust-stage.txt"; do
   if [ -e "$oldlog" ]; then
-    cp "$oldlog" "$BACKUP_DIR/android2rust-anterior-$STAMP-$(basename "$oldlog")" 2>/dev/null && \
-      ui "log anterior guardado: android2rust-anterior-$STAMP-$(basename "$oldlog")"
+    name=$(echo "$oldlog" | sed 's#^/##; s#/#_#g')
+    cp "$oldlog" "$BACKUP_DIR/android2rust-anterior-$STAMP-$name" 2>/dev/null && ui "log anterior guardado: $name"
   fi
 done
-for dest in "$SYSROOT" "$SYSROOT/apps" "$SYSROOT/data" "$SYSROOT/storage" "$NANDROOT" "$NANDROOT/apps"; do
+for dest in "$SYSROOT" "$SYSROOT/apps" "$SYSROOT/data" "$SYSROOT/storage" "$RESCUE" "$RESCUE/apps" "$RESCUE/data" "$RESCUE/storage"; do
   [ ! -L "$dest" ] || fail "destino no válido: $dest"
   mkdir -p "$dest" || fail "no pude crear $dest"
+  chmod 755 "$dest"
 done
-rm -rf "$SYSROOT/.install-"* "$NANDROOT/.install-"* 2>/dev/null
-extract() {
-  # $1 ruta en zip, $2 destino; streaming, verifica no vacío
-  unzip -p "$ZIP" "$1" > "$2.new" 2>/dev/null || { rm -f "$2.new"; fail "no pude extraer $1 (¿sin espacio?), boot NO tocado"; }
-  [ -s "$2.new" ] || { rm -f "$2.new"; fail "$1 quedó vacío al extraer (¿sin espacio?), boot NO tocado"; }
-  mv -f "$2.new" "$2" || fail "falló al instalar $1, boot NO tocado"
+# Desde aquí la instalación vieja no cuenta como completa.
+rm -f "$SYSROOT/completo" "$SYSROOT"/*.new "$SYSROOT"/apps/*.new "$RESCUE"/*.new "$RESCUE"/apps/*.new
+
+FREE=$(free_kb /data)
+ui "almacenamiento interno: $((FREE / 1024)) MB libres, el sistema ocupa $((NEED / 1024)) MB"
+# Margen de 300 MB para los datos de las apps.
+[ "$FREE" -gt $((NEED + 307200)) ] || fail "faltan $(((NEED + 307200 - FREE) / 1024)) MB libres en el almacenamiento interno, boot NO tocado"
+
+# install_file RAÍZ SHA256 TAMAÑO RUTA
+install_file() {
+  f="$1/$4"
+  if [ -n "$SUM" ] && [ -f "$f" ] && [ "$(hash_file "$f")" = "$2" ]; then return 0; fi
+  unzip -p "$ZIP" "system/$4" > "$f.new" 2>/dev/null
+  size=$(stat -c %s "$f.new" 2>/dev/null)
+  [ "$size" = "$3" ] || { rm -f "$f.new"; fail "$4: $size bytes de $3 (¿sin espacio o zip dañado?), boot NO tocado"; }
+  if [ -n "$SUM" ]; then
+    [ "$(hash_file "$f.new")" = "$2" ] || { rm -f "$f.new"; fail "$4 dañado al copiar, boot NO tocado"; }
+  fi
+  mv -f "$f.new" "$f" || fail "no pude instalar $4, boot NO tocado"
 }
-for app in browser calculator2 camera contacts deskclock email esfileexplorer gallery launcher market2 mms music notpipe phone settings torch; do
-  extract "system/apps/$app.apk" "$SYSROOT/apps/$app.apk"
+# Las apps del sistema que ya no están en esta versión se quitan; las que
+# instaló el usuario viven en data/app y no se tocan.
+prune_apps() {
+  for f in "$1"/apps/*.apk; do
+    [ -e "$f" ] || continue
+    awk -v p="apps/$(basename "$f")" -v g="$2" '$4==p && (g=="todo" || $3==g) {ok=1} END {exit !ok}' "$LIST" || rm -f "$f"
+  done
+}
+[ -n "$SUM" ] || ui "TWRP sin sha256sum: compruebo solo tamaños"
+prune_apps "$SYSROOT" todo
+ui "Instalando el sistema en $SYSROOT"
+while read -r sha size group path; do
+  ui "  $path"
+  install_file "$SYSROOT" "$sha" "$size" "$path"
+done < "$LIST"
+chmod 755 "$SYSROOT/android2rust-init" "$SYSROOT/restore-boot.sh"
+
+ui "Instalando el rescate en $RESCUE"
+prune_apps "$RESCUE" rescate
+rm -f "$RESCUE/android2rust-init"
+[ "$(free_kb /cache)" -gt $((NEED_RESCUE + 4096)) ] || fail "cache con solo $(free_kb /cache)K libres: no cabe el rescate, boot NO tocado"
+while read -r sha size group path; do
+  [ "$group" = rescate ] && install_file "$RESCUE" "$sha" "$size" "$path"
+done < "$LIST"
+for req in apps/launcher.apk apps/market2.apk apps/settings.apk; do
+  [ -s "$SYSROOT/$req" ] && [ -s "$RESCUE/$req" ] || fail "sistema incompleto: falta $req, boot NO tocado"
 done
-for app in browser camera; do
-  rm -f "$SYSROOT/apps/$app-4.0.2.apk"
-done
-extract "system/android2rust-init" "$SYSROOT/android2rust-init"
-extract "system/restore-boot.sh" "$SYSROOT/restore-boot.sh"
-extract "system/manifest.json" "$SYSROOT/manifest.json"
-extract "system/apps/whatsapp.apk" "$NANDROOT/apps/whatsapp.apk"
-chmod 755 "$SYSROOT/android2rust-init" 2>/dev/null
-for req in apps/launcher.apk apps/market2.apk apps/settings.apk android2rust-init manifest.json; do
-  [ -e "$SYSROOT/$req" ] || fail "sistema incompleto: falta $req en $SYSROOT, boot NO tocado"
-done
-[ -e "$NANDROOT/apps/whatsapp.apk" ] || fail "sistema incompleto: falta whatsapp.apk en $NANDROOT, boot NO tocado"
-ui "sistema completo: nucleo en cache (Launcher Eclair, Market 2, Ajustes), WhatsApp en NAND, init y manifest"
+
+# Escritorio, ajustes y sesiones de la versión anterior (vivían en cache).
+if [ -z "$(ls -A "$SYSROOT/data" 2>/dev/null)" ] && [ -n "$(ls -A "$RESCUE/data" 2>/dev/null)" ]; then
+  cp -a "$RESCUE/data/." "$SYSROOT/data/" 2>/dev/null && ui "datos de la versión anterior conservados"
+  cp -a "$RESCUE/storage/." "$SYSROOT/storage/" 2>/dev/null
+fi
+# WhatsApp que la v47/v48 dejó en /sdcard: ahora está en /data.
+rm -f "$BACKUP_DIR/android2rust/apps/whatsapp.apk"
+
 INIT_SIZE=$(stat -c %s "$SYSROOT/android2rust-init" 2>/dev/null)
-[ -n "$INIT_SIZE" ] && [ "$INIT_SIZE" -gt 1000000 ] || fail "android2rust-init vacío o corto ($INIT_SIZE bytes, ¿sin espacio?), boot NO tocado"
 INIT_MAGIC=$(dd if="$SYSROOT/android2rust-init" bs=4 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n')
-[ "$INIT_MAGIC" = "7f454c46" ] || fail "android2rust-init no es ELF (magic $INIT_MAGIC, $INIT_SIZE bytes), boot NO tocado"
-WA_SIZE=$(stat -c %s "$NANDROOT/apps/whatsapp.apk" 2>/dev/null)
-[ -n "$WA_SIZE" ] && [ "$WA_SIZE" -gt 100000000 ] || fail "whatsapp.apk corto ($WA_SIZE bytes, ¿sin espacio?), boot NO tocado"
-ui "init ELF aarch64 estático: $INIT_SIZE bytes; WhatsApp en NAND: $WA_SIZE bytes"
-echo "$BUILD instalado $STAMP nucleo=$SYSROOT whatsapp=$NANDROOT/apps/whatsapp.apk init=$INIT_SIZE" > "$SYSROOT/install-$BUILD.txt"
+[ "$INIT_MAGIC" = "7f454c46" ] || fail "android2rust-init no es ELF (magic $INIT_MAGIC), boot NO tocado"
 sync
+echo "$BUILD $STAMP" > "$SYSROOT/completo" || fail "no pude marcar la instalación, boot NO tocado"
+sync
+ui "sistema completo: $(ls "$SYSROOT"/apps/*.apk | wc -l) apps, init de $INIT_SIZE bytes"
 
 # --- 3) Parche boot v8: kernel + ramdisk (bootpatch) ---
 ui "Parcheando boot $BUILD (skip_initramfs, Samsung, ramdisk)"
@@ -384,15 +422,6 @@ if [ "$REST_BYTES" -gt 0 ]; then
 fi
 CHECK_SIZE=$(stat -c %s /tmp/a2r/boot-check.img)
 [ "$CHECK_SIZE" -eq "$NEW_BOOT_SIZE" ] || fail "relectura de $CHECK_SIZE bytes, esperaba $NEW_BOOT_SIZE"
-hash_file() {
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" 2>/dev/null | cut -d' ' -f1
-  elif command -v busybox >/dev/null 2>&1; then
-    busybox sha256sum "$1" 2>/dev/null | cut -d' ' -f1
-  elif command -v toybox >/dev/null 2>&1; then
-    toybox sha256sum "$1" 2>/dev/null | cut -d' ' -f1
-  fi
-}
 HASH_NEW=$(hash_file /tmp/a2r/boot-new.img)
 HASH_CHECK=$(hash_file /tmp/a2r/boot-check.img)
 VERIFIED=""
@@ -413,7 +442,7 @@ else
 fi
 {
   echo "ASTEROID $BUILD instalado $STAMP"
-  echo "nucleo en $SYSROOT, whatsapp en $NANDROOT/apps/whatsapp.apk"
+  echo "sistema en $SYSROOT, rescate en $RESCUE"
   echo "boot nuevo $NEW_BOOT_SIZE bytes verificado $VERIFIED"
   echo "sha256 $HASH_NEW"
   echo "copia previa $BACKUP"
@@ -422,7 +451,7 @@ cp "$BACKUP_DIR/android2rust-install-$BUILD.log" "$SYSROOT/install-$BUILD.log" 2
 sync
 ui "Hecho $BUILD. Reinicia y pulsa Power en el aviso."
 ui "Esperado: vibra 3 init, 1 montajes, 2 log, 4 nodo fb0, 5 open/mmap, 6 colores, 2 sistema, 3 Launcher y Eclair. Larga = error, mira stage.txt."
-ui "Nucleo en cache: $SYSROOT; WhatsApp en NAND: $NANDROOT/apps/whatsapp.apk"
+ui "Sistema: $SYSROOT; rescate: $RESCUE"
 ui "Log: $BACKUP_DIR/android2rust-init.log"
 ui "Etapas: $BACKUP_DIR/android2rust-stage.txt"
 ui "Si no arranca: TWRP > Install Image > $BACKUP en boot."

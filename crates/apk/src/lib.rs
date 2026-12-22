@@ -12,7 +12,10 @@ pub mod png;
 pub mod res;
 mod android_attrs;
 
-use asteroid_dex::{DexError, DexFile};
+use asteroid_dex::{DexBytes, DexError, DexFile};
+
+mod mapped;
+pub use mapped::file_bytes;
 use res::{Element, ResourceTable, StringPool};
 
 #[derive(Debug)]
@@ -134,17 +137,29 @@ pub fn zip_entries(data: &[u8]) -> Result<Vec<ZipEntry>, ApkError> {
     Ok(entries)
 }
 
-/// Extract one entry (stored or deflated), verifying the output size.
-pub fn zip_extract(data: &[u8], entry: &ZipEntry) -> Result<Vec<u8>, ApkError> {
+/// Bytes de una entrada: sin comprimir apuntan al propio APK, sin copia.
+pub fn zip_bytes(apk: &DexBytes, entry: &ZipEntry) -> Result<DexBytes, ApkError> {
+    let data: &[u8] = (**apk).as_ref();
+    if entry.method == 0 && entry.compressed_size == entry.size {
+        let body = zip_body(data, entry)?;
+        return asteroid_dex::slice_bytes(apk, body).ok_or(ApkError::ZipTruncated("entry body"));
+    }
+    Ok(std::sync::Arc::new(zip_extract(data, entry)?))
+}
+
+fn zip_body(data: &[u8], entry: &ZipEntry) -> Result<std::ops::Range<usize>, ApkError> {
     let pos = entry.local_header_offset;
     if data.get(pos..pos + 4) != Some(b"PK\x03\x04".as_slice()) {
         return Err(ApkError::ZipTruncated("local file header signature"));
     }
-    let name_len = zu16(data, pos + 26)? as usize;
-    let extra_len = zu16(data, pos + 28)? as usize;
-    let body_start = pos + 30 + name_len + extra_len;
+    let start = pos + 30 + zu16(data, pos + 26)? as usize + zu16(data, pos + 28)? as usize;
+    Ok(start..start + entry.compressed_size)
+}
+
+/// Extract one entry (stored or deflated), verifying the output size.
+pub fn zip_extract(data: &[u8], entry: &ZipEntry) -> Result<Vec<u8>, ApkError> {
     let body = data
-        .get(body_start..body_start + entry.compressed_size)
+        .get(zip_body(data, entry)?)
         .ok_or(ApkError::ZipTruncated("entry body"))?;
     let out = match entry.method {
         0 => body.to_vec(),
@@ -418,23 +433,27 @@ fn parse_manifest(root: &Element, pool: &StringPool) -> Result<Manifest, ApkErro
 }
 
 /// An opened APK: manifest, resources summary, and the parsed DEX.
-#[derive(Debug)]
 pub struct Apk {
     /// Owned copy of the APK bytes (entries are extracted on demand).
-    pub data: Vec<u8>,
-    pub entries: Vec<ZipEntry>,
+    pub data: DexBytes,
+    pub entries: std::sync::Arc<Vec<ZipEntry>>,
     pub manifest: Manifest,
-    pub resources: Option<ResourceTable>,
-    pub arsc_bytes: Option<Vec<u8>>,
+    pub arsc_bytes: Option<DexBytes>,
     pub dex: DexFile,
     /// Multidex: classes2.dex, classes3.dex, ... (modern apps).
     pub extra_dexes: Vec<DexFile>,
     pub dex_bytes_len: usize,
 }
 
+impl std::fmt::Debug for Apk {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Apk({}, {} entradas)", self.manifest.package, self.entries.len())
+    }
+}
+
 impl Apk {
     pub fn open(data: &[u8]) -> Result<Apk, ApkError> {
-        Self::open_inner(data, true)
+        Self::open_inner(std::sync::Arc::new(data.to_vec()), true)
     }
 
     /// Manifest + resources only, without parsing classes.dex.
@@ -444,10 +463,21 @@ impl Apk {
     /// package runtime is registered. `dex` is an empty
     /// placeholder and must not be loaded into a VM.
     pub fn open_metadata(data: &[u8]) -> Result<Apk, ApkError> {
-        Self::open_inner(data, false)
+        Self::open_inner(std::sync::Arc::new(data.to_vec()), false)
     }
 
-    fn open_inner(data: &[u8], parse_dex: bool) -> Result<Apk, ApkError> {
+    /// Como `open_metadata`, sin cargar el fichero entero en memoria.
+    pub fn open_metadata_path(path: &std::path::Path) -> Result<Apk, ApkError> {
+        Self::open_inner(file_bytes(path).map_err(ApkError::Io)?, false)
+    }
+
+    /// Tabla de recursos decodificada (para herramientas).
+    pub fn resource_table(&self) -> Option<ResourceTable> {
+        res::parse_arsc((**self.arsc_bytes.as_ref()?).as_ref()).ok()
+    }
+
+    fn open_inner(bytes: DexBytes, parse_dex: bool) -> Result<Apk, ApkError> {
+        let data: &[u8] = (*bytes).as_ref();
         let entries = zip_entries(data)?;
         let find = |name: &str| entries.iter().find(|e| e.name == name);
 
@@ -457,59 +487,57 @@ impl Apk {
         let (root, pool) = res::parse_axml(&manifest_bytes)?;
         let manifest = parse_manifest(&root, &pool)?;
 
-        let (resources, arsc_bytes) = match find("resources.arsc") {
-            Some(entry) => {
-                let bytes = zip_extract(data, entry)?;
-                let table = res::parse_arsc(&bytes)?;
-                (Some(table), Some(bytes))
-            }
-            None => (None, None),
-        };
+        let arsc_bytes = find("resources.arsc").map(|e| zip_bytes(&bytes, e)).transpose()?;
 
         let dex_entry = find("classes.dex").ok_or(ApkError::MissingEntry("classes.dex"))?;
         let (dex, dex_bytes_len, extra_dexes) = if parse_dex {
-            let dex_bytes = zip_extract(data, dex_entry)?;
-            let len = dex_bytes.len();
-            let mut extra = Vec::new();
-            for n in 2..=16 {
-                match find(&format!("classes{n}.dex")) {
-                    Some(entry) => extra.push(DexFile::parse(&zip_extract(data, entry)?)?),
-                    None => break,
-                }
+            let mut parts = vec![dex_entry];
+            parts.extend((2..=99).map_while(|n| find(&format!("classes{n}.dex"))));
+            // Cada DEX se descomprime en su hilo, de cuatro en cuatro.
+            let mut dexes = Vec::with_capacity(parts.len());
+            for group in parts.chunks(4) {
+                let opened: Vec<Result<DexFile, ApkError>> = std::thread::scope(|scope| {
+                    let jobs: Vec<_> = group.iter()
+                        .map(|e| scope.spawn(|| Ok(DexFile::open(zip_bytes(&bytes, e)?)?)))
+                        .collect();
+                    jobs.into_iter()
+                        .map(|j| j.join().unwrap_or(Err(ApkError::ZipTruncated("DEX dañado"))))
+                        .collect()
+                });
+                for dex in opened { dexes.push(dex?); }
             }
-            (DexFile::parse(&dex_bytes)?, len, extra)
+            let first = dexes.remove(0);
+            (first, dex_entry.size, dexes)
         } else {
             (DexFile::empty(), dex_entry.size, Vec::new())
         };
 
         Ok(Apk {
-            data: data.to_vec(),
-            entries,
+            entries: std::sync::Arc::new(entries),
             manifest,
-            resources,
             arsc_bytes,
             dex_bytes_len,
             dex,
             extra_dexes,
+            data: bytes,
         })
     }
 
     pub fn open_path(path: &std::path::Path) -> Result<Apk, ApkError> {
-        let data = std::fs::read(path).map_err(ApkError::Io)?;
-        Apk::open(&data)
+        Self::open_inner(file_bytes(path).map_err(ApkError::Io)?, true)
     }
 
     /// Extract any entry by name (layout, drawable, asset...).
     pub fn entry_bytes(&self, name: &str) -> Option<Vec<u8>> {
         let entry = self.entries.iter().find(|e| e.name == name)?;
-        zip_extract(&self.data, entry).ok()
+        zip_extract((*self.data).as_ref(), entry).ok()
     }
 
     /// Resolve a string resource id (e.g. an application label reference).
     pub fn resolve_string(&self, res_id: u32) -> Option<String> {
         self.arsc_bytes
-            .as_deref()
-            .and_then(|bytes| res::resolve_string_in(bytes, res_id))
+            .as_ref()
+            .and_then(|bytes| res::resolve_string_in((**bytes).as_ref(), res_id))
     }
 
     /// Real launcher icon pixels: application android:icon (or the
@@ -582,10 +610,8 @@ impl Apk {
         let qualified = self.manifest.qualified(activity);
         let descriptor = format!("L{};", qualified.replace('.', "/"));
         Some(
-            self.dex
-                .classes
-                .iter()
-                .any(|c| c.class_descriptor == descriptor),
+            (0..self.dex.classes.len())
+                .any(|n| self.dex.peek_class_head(n).is_some_and(|(c, _)| c == descriptor)),
         )
     }
 }

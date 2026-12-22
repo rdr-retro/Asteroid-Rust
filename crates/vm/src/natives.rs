@@ -6214,9 +6214,10 @@ impl Vm {
                 } else {
                     None
                 };
+                self.check_interrupt()?;
                 if count(self) > 0 && self.threads_enabled() {
                     if self.on_worker() {
-                        while count(self) > 0 {
+                        while count(self) > 0 && !self.interrupt_pending() {
                             let now = std::time::Instant::now();
                             if until.is_some_and(|t| now >= t) { break; }
                             let step = now + std::time::Duration::from_millis(10);
@@ -6228,8 +6229,9 @@ impl Vm {
                         // app forever on a latch nobody will open.
                         let cap = std::time::Instant::now() + std::time::Duration::from_secs(30);
                         let limit = until.map(|t| t.min(cap)).unwrap_or(cap);
-                        self.ui_wait_for(Some(limit), |vm| count(vm) == 0);
+                        self.ui_wait_for(Some(limit), |vm| count(vm) == 0 || vm.interrupt_pending());
                     }
+                    if count(self) > 0 { self.check_interrupt()?; }
                 }
                 if timed {
                     Ok(Outcome::ReturnInt((count(self) == 0) as i32))
@@ -6276,8 +6278,8 @@ impl Vm {
                 } else {
                     None
                 };
-                self.blocking_wait(until, |vm| matches!(
-                    vm.call_instance(receiver, "isEmpty", "()Z", &[receiver]), Ok(Outcome::ReturnInt(0))));
+                self.interruptible_wait(until, |vm| matches!(
+                    vm.call_instance(receiver, "isEmpty", "()Z", &[receiver]), Ok(Outcome::ReturnInt(0))))?;
                 let poll = if first { "pollFirst" } else { "pollLast" };
                 self.call_instance(receiver, poll, "()Ljava/lang/Object;", &[receiver])
             }
@@ -6319,9 +6321,9 @@ impl Vm {
                     } else {
                         None
                     };
-                    self.blocking_wait(until, |vm| matches!(
+                    self.interruptible_wait(until, |vm| matches!(
                         vm.object(receiver).map(|o| &o.kind),
-                        Some(ObjectKind::RustBlockingQueue(v)) if !v.is_empty()));
+                        Some(ObjectKind::RustBlockingQueue(v)) if !v.is_empty()))?;
                 }
                 let obj = self.heap.get_mut((receiver-1) as usize).ok_or(VmError::BadHandle { handle: receiver, pc })?;
                 let val = if let ObjectKind::RustBlockingQueue(v) = &mut obj.kind {
@@ -8086,7 +8088,7 @@ impl Vm {
                 if let Some(i) = self.unsafe_offsets.iter().position(|k| *k == key) {
                     return Ok(Outcome::ReturnWide(i as i64 + 1));
                 }
-                self.unsafe_offsets.push(key);
+                self.ensure_statics(&key.0); self.unsafe_offsets.push(key);
                 Ok(Outcome::ReturnWide(self.unsafe_offsets.len() as i64))
             }
             "staticFieldBase" => {
@@ -8325,7 +8327,7 @@ impl Vm {
             let key = found.unwrap_or((desc, fname, "Ljava/lang/Object;".to_string()));
             let offset = match self.unsafe_offsets.iter().position(|k| *k == key) {
                 Some(i) => i as u32 + 1,
-                None => { self.unsafe_offsets.push(key); self.unsafe_offsets.len() as u32 }
+                None => { self.ensure_statics(&key.0); self.unsafe_offsets.push(key); self.unsafe_offsets.len() as u32 }
             };
             let updater_class = if sig.ends_with("AtomicLongFieldUpdater;") {
                 "Ljava/util/concurrent/atomic/AtomicLongFieldUpdater;"
@@ -11489,12 +11491,11 @@ impl Vm {
                 Ok(Outcome::ReturnVoid)
             }
             "interrupt" => {
-                // Thread.interrupt() - mark thread as interrupted
-                if let Some(thread) = self.thread_registry.get_mut(receiver) {
-                    thread.interrupted = true;
-                }
+                self.interrupt_thread(receiver);
                 Ok(Outcome::ReturnVoid)
             }
+            // Static: the calling thread's mark, cleared by reading it.
+            "interrupted" => Ok(Outcome::ReturnInt(self.take_interrupt() as i32)),
             "isInterrupted" => {
                 // Thread.isInterrupted() - return whether thread is interrupted
                 let interrupted = self.thread_registry.get(receiver)
@@ -11506,14 +11507,16 @@ impl Vm {
                 let ms = if args.len() >= 2 { args[1] as u64 } else { 0 };
                 let until = (ms > 0).then(|| std::time::Instant::now() + std::time::Duration::from_millis(ms));
                 let alive = |vm: &mut Vm| vm.thread_registry.get(receiver).map(|t| t.alive).unwrap_or(false);
+                self.check_interrupt()?;
                 if self.on_worker() {
-                    while alive(self) && !until.is_some_and(|t| std::time::Instant::now() >= t) {
+                    while alive(self) && !self.interrupt_pending() && !until.is_some_and(|t| std::time::Instant::now() >= t) {
                         let step = std::time::Instant::now() + std::time::Duration::from_millis(20);
                         self.worker_yield(crate::sched::WState::Wait { handle: receiver, until: Some(step), notified: false });
                     }
                 } else {
-                    self.ui_wait_for(until, |vm| !alive(vm));
+                    self.ui_wait_for(until, |vm| !alive(vm) || vm.interrupt_pending());
                 }
+                self.check_interrupt()?;
                 Ok(Outcome::ReturnVoid)
             }
             "join" => {
@@ -11591,7 +11594,9 @@ impl Vm {
             "remove" if self.on_worker() => {
                 let millis = if args.len() >= 3 { wide_arg(args, 1).max(0) as u64 } else { 0 };
                 let until = (millis > 0).then(|| std::time::Instant::now() + std::time::Duration::from_millis(millis));
+                self.check_interrupt()?;
                 self.wait_on_handle(receiver, until);
+                self.check_interrupt()?;
                 Ok(Outcome::ReturnObject(0))
             }
             "poll" | "remove" => Ok(Outcome::ReturnObject(0)),
@@ -11848,7 +11853,7 @@ impl Vm {
                     .copied()
                     .find_map(|h| self.tz_state(h))
                     .map(|(_, off)| off)
-                    .unwrap_or(0);
+                    .unwrap_or_else(default_offset);
                 let int_args: Vec<i32> = if sig.starts_with("(I") {
                     args.iter().skip(1).map(|v| *v as i32).collect()
                 } else {
@@ -11881,7 +11886,7 @@ impl Vm {
                     .copied()
                     .find_map(|h| self.tz_state(h))
                     .map(|(_, off)| off)
-                    .unwrap_or(0);
+                    .unwrap_or_else(default_offset);
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_millis() as i64)
@@ -12127,7 +12132,7 @@ impl Vm {
     pub(super) fn native_timezone_fn(&mut self, args: &[u32], name: &str, pc: usize) -> Result<Outcome, VmError> {
         match name {
             "getDefault" => {
-                let h = self.new_timezone("GMT", 0);
+                let h = self.new_timezone(crate::localtime::zone_id(), default_offset());
                 Ok(Outcome::ReturnObject(h))
             }
             "getTimeZone" => {
@@ -22001,6 +22006,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         if receiver == 0 {
             return Err(VmError::NullPointer { pc });
         }
+        self.check_interrupt()?;
         let timeout_ms = if args.len() >= 2 { Some(args[1] as u64) } else { None };
         let timeout_ns = if args.len() >= 3 { Some(args[2] as u64) } else { None };
 
@@ -22159,6 +22165,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
 
     pub(super) fn native_thread_sleep(&mut self, args: &[u32], _pc: usize) -> Result<Outcome, VmError> {
         // Thread.sleep(millis) or Thread.sleep(millis, nanos)
+        self.check_interrupt()?;
         let millis = args.first().copied().unwrap_or(0) as u64;
         let nanos = args.get(1).copied().unwrap_or(0);
         // Cooperative model: a spawned thread that sleeps long is
@@ -22173,6 +22180,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
             if self.on_worker() {
                 // Real thread: sleep without the baton, as long as asked.
                 self.worker_sleep(d);
+                self.check_interrupt()?;
             } else {
                 // UI thread sleeping: workers use the time.
                 let d = d.min(std::time::Duration::from_millis(1000));
@@ -40762,4 +40770,11 @@ fn unsafe_width(ty: &str) -> usize {
         "C" | "S" => 2,
         _ => 4,
     }
+}
+
+/// Diferencia con UTC (minutos) de la zona por defecto, ahora.
+fn default_offset() -> i32 {
+    crate::localtime::offset_min(
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0),
+    )
 }

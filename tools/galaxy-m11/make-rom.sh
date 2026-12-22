@@ -5,6 +5,7 @@
 #   system/android2rust-init   init (PID 1) aarch64 musl
 #   system/apps/*.apk          launcher.apk (Éclair), market2.apk, resto
 #   system/manifest.json       versión + sha256 de cada archivo
+#   system/files.txt           sha256, tamaño, grupo y ruta (lo lee el instalador)
 #   system/restore-boot.sh, system/data/, system/storage/
 #
 # Uso: make-rom.sh VERSION INIT BOOTPATCH SALIDA.zip launcher.apk market2.apk [otras.apk…]
@@ -43,7 +44,7 @@ cp "$here/restore-boot.sh" "$work/system/restore-boot.sh"
 cp "$launcher" "$work/system/apps/launcher.apk"
 cp "$market" "$work/system/apps/market2.apk"
 for apk in "$@"; do
-    name=$(basename "$apk" | tr 'A-Z' 'a-z')
+    name=$(basename "$apk" | tr 'A-Z ' 'a-z-')
     case "$name" in
         browser-4.0.2.apk) name=browser.apk ;;
         camera-4.0.2.apk) name=camera.apk ;;
@@ -67,6 +68,17 @@ for d, _, names in os.walk(root):
 files.sort(key=lambda f: f["path"])
 json.dump({"name": "asteroid-rust-galaxy-m11", "version": version, "files": files},
           open(os.path.join(root, "manifest.json"), "w"), indent=2)
+# "rescate": lo mínimo que también se copia a cache.
+rescue = {f"apps/{n}.apk" for n in ("launcher", "market2", "settings", "browser", "contacts", "phone")}
+rescue |= {"manifest.json", "restore-boot.sh"}
+data = open(os.path.join(root, "manifest.json"), "rb").read()
+files.append({"path": "manifest.json", "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)})
+with open(os.path.join(root, "files.txt"), "w") as out:
+    for f in files:
+        if any(c.isspace() for c in f["path"]):
+            sys.exit(f"nombre con espacios: {f['path']}")
+        group = "rescate" if f["path"] in rescue else "sistema"
+        print(f["sha256"], f["size"], group, f["path"], file=out)
 EOF
 
 rm -f "$out"
