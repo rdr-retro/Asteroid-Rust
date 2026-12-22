@@ -645,6 +645,28 @@ fn system_at(dir: &str) -> bool {
         .exists()
 }
 
+/// v48: qué se ve de verdad en una ruta montada (hasta 24
+/// nombres). Si userdata va cifrado (FBE), aquí salen nombres
+/// cifrados o nada: el log lo dice en vez de adivinar.
+fn log_listing(dir: &str) {
+    match std::fs::read_dir(dir) {
+        Ok(entries) => {
+            let mut names: Vec<String> = entries
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .collect();
+            names.sort();
+            let total = names.len();
+            names.truncate(24);
+            log(&format!(
+                "contenido de {dir} ({total} entradas): {}",
+                names.join(" ")
+            ));
+        }
+        Err(e) => log(&format!("no pude listar {dir}: {e}")),
+    }
+}
+
 /// Monta `dev` en `target` probando fstypes con timeout y DEJA
 /// el montaje puesto aunque ahí no esté el sistema: en v8 se
 /// desmontaba si no había launcher, perdiendo el único sitio
@@ -877,11 +899,13 @@ fn discover_storage() -> Option<String> {
     ));
     log(&format!("particiones SD candidatas: {}", sd_devs.join(" ")));
 
-    // v47: el sistema vive en la NAND interna (userdata,
-    // /data/media/0/android2rust = /sdcard/android2rust en TWRP).
-    // La cache del M11 es pequeña: con WhatsApp (124 MB) el
-    // sistema de 173 MB no cabía (v45/v46 abortaron sin tocar
-    // boot) y Raúl no tiene SD externa. Userdata primero.
+    // v48: núcleo en cache (ruta probada v11-v44, ~42 MB) y
+    // WhatsApp (124 MB) en la NAND interna como app extra. La
+    // v47 puso TODO en userdata y el init no lo encontró
+    // («Sistema no encontrado en NAND interna» en el M11 de
+    // Raúl): userdata en crudo puede ir cifrado (FBE) y TWRP
+    // lo ve descifrado, el init no. Userdata se monta igual y
+    // se lista en el log para saber qué se ve de verdad.
     let _ = std::fs::create_dir_all("/data");
     let mut data_mounted = is_mounted("/data");
     if !data_mounted {
@@ -895,11 +919,16 @@ fn discover_storage() -> Option<String> {
     if data_mounted {
         flush_early_log();
         marker("userdata-montada");
+        log_listing("/data");
+        log_listing("/data/media/0");
+        log_listing("/data/media/0/android2rust/apps");
         if system_at("/data/media/0") {
             log("sistema encontrado en NAND interna /data/media/0");
         } else if system_at("/data") {
             log("sistema encontrado en NAND interna /data");
         }
+    } else {
+        log("userdata NO montó en crudo (¿cifrado FBE o fstype?)");
     }
     // Cache después: solo log y compatibilidad con instalaciones
     // viejas sin WhatsApp.
@@ -915,9 +944,12 @@ fn discover_storage() -> Option<String> {
     if cache_mounted {
         flush_early_log();
         marker("cache-montada");
+        log_listing("/cache/android2rust/apps");
         if system_at("/cache") {
             log("sistema encontrado en /cache");
         }
+    } else {
+        log("cache NO montó");
     }
     // SD después, también para log aunque el sistema esté en cache.
     let mut sd_mounted = is_mounted("/external_sd");
@@ -933,16 +965,18 @@ fn discover_storage() -> Option<String> {
         flush_early_log();
         marker("sd-montada");
     }
-    // Preferencia v47: NAND interna antes que cache, para que un
-    // sistema parcial viejo en cache (v45/v46) nunca tape al nuevo.
-    let found = if system_at("/data/media/0") {
+    // Preferencia v48: cache primero (núcleo sin cifrar, ruta
+    // probada); NAND/SD solo si cache no tiene sistema. Las
+    // apps extra de la NAND (WhatsApp) se buscan aparte en
+    // boot(), sin depender de que userdata monte legible.
+    let found = if system_at("/cache") {
+        Some("/cache".to_string())
+    } else if system_at("/data/media/0") {
         Some("/data/media/0".to_string())
     } else if system_at("/data") {
         Some("/data".to_string())
     } else if system_at("/external_sd") {
         Some("/external_sd".to_string())
-    } else if system_at("/cache") {
-        Some("/cache".to_string())
     } else {
         None
     };
@@ -970,7 +1004,7 @@ fn discover_storage() -> Option<String> {
             marker(&format!("02-sistema-encontrado-en-{root}"));
         }
         None => {
-            log("sistema no encontrado ni en NAND interna, cache ni SD externa");
+            log("sistema no encontrado ni en cache, NAND interna ni SD externa");
             marker("02-sin-sistema");
         }
     }
@@ -1941,6 +1975,57 @@ fn boot(
             }
         }
     }
+    // v48: apps extra fuera del núcleo en cache (WhatsApp en la
+    // NAND interna). Si userdata monta legible, se instalan
+    // igual que las del núcleo; si va cifrado, no aparecen y el
+    // log de discover_storage dice qué se vio en /data.
+    {
+        let mut seen: Vec<String> = pending_paths
+            .iter()
+            .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+            .collect();
+        seen.push("launcher.apk".to_string());
+        for extra_dir in [
+            "/data/media/0/android2rust/apps",
+            "/data/android2rust/apps",
+            "/external_sd/android2rust/apps",
+        ] {
+            let Ok(entries) = std::fs::read_dir(extra_dir) else {
+                continue;
+            };
+            let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+            paths.sort();
+            for path in paths {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                if path.extension().map(|e| e != "apk").unwrap_or(true)
+                    || seen.contains(&name)
+                {
+                    continue;
+                }
+                match std::fs::read(&path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|b| Apk::open_metadata(&b).map_err(|e| e.to_string()))
+                {
+                    Ok(other) => {
+                        log(&format!(
+                            "metadatos extra instalados: {} ({name} en {extra_dir})",
+                            other.manifest.package
+                        ));
+                        install_metadata(&mut vm, &other);
+                        seen.push(name);
+                        pending_paths.push(path);
+                    }
+                    Err(e) => log(&format!(
+                        "no se pudo instalar extra {}: {e}",
+                        path.display()
+                    )),
+                }
+            }
+        }
+    }
     // Parseo completo (DEX + recursos) fuera del hilo principal.
     let pending_total = pending_paths.len();
     let (tx, rx) = std::sync::mpsc::channel::<Apk>();
@@ -2157,7 +2242,7 @@ fn reap_zombies() {
 }
 
 fn run() {
-    log("asteroid-rust init v47 para Galaxy M11 SM-M115F (PID 1 vivo, sistema en NAND interna)");
+    log("asteroid-rust init v48 para Galaxy M11 SM-M115F (PID 1 vivo, nucleo en cache, WhatsApp extra en NAND)");
     basic_mounts();
     start_firmware_helper();
     refresh_mount_cache();
@@ -2183,7 +2268,7 @@ fn run() {
         // sin patrón de colores parpadeando.
         loop {
             let px = error_framebuffer(
-                "Sistema no encontrado en NAND interna. Log en android2rust-init.log. Reintentando...",
+                "Sistema no encontrado en cache ni NAND interna. Log en android2rust-init.log. Reintentando...",
                 fb.width, fb.height,
             );
             fb.blit(&px);
@@ -2609,7 +2694,7 @@ fn run_launcher(fb: &mut Framebuffer) {
     let mut last_pass = std::time::Instant::now();
     let mut power_down_at: Option<std::time::Instant> = None;
     log(&format!(
-        "loop v45: Ajustes y WhatsApp 2.27.1.71 instalados, bootanimation Wake up,  codigo nativo real (enlazador ELF/bionic/JNI, WhatsApp onCreate en host), SystemUI 17, perfil moderno, renombre Asteroid + mountsuper bajo demanda, iconos a densidad nativa, Navegador y Cámara de Android 4.0 (AOSP), pantalla de bloqueo real de Android 2.2 (pestañas), multitarea al cambiar de app, hilos Java reales (AsyncTask fuera de la interfaz), firmware al instante (táctil sin esperar 60 s), dmesg/cat por USB, menú de apagado (power mantenido, recovery), ANR en 8 s en vez de reinicio, red: fallo inmediato sin conexión y DNS con plazo, muestreo de cuelgues por USB, puente USB ASTEROID (asteroid-ctl), botón menú clásico, recientes con inicio mantenido, recursos gráficos vectoriales/nine-patch, arranque interactivo, runtimes en fondo, presupuesto por frame, arrastre tirador cajón, bootanimation fondo negro, estabilidad (sin precarga, multitarea acotada), render nativo {}x{} densidad {}, poll táctil sin sleep fijo, scroll con inercia, barra navegación blanca, batería real",
+        "loop v48: Ajustes y WhatsApp 2.27.1.71 instalados, bootanimation Wake up,  codigo nativo real (enlazador ELF/bionic/JNI, WhatsApp onCreate en host), SystemUI 17, perfil moderno, renombre Asteroid + mountsuper bajo demanda, iconos a densidad nativa, Navegador y Cámara de Android 4.0 (AOSP), pantalla de bloqueo real de Android 2.2 (pestañas), multitarea al cambiar de app, hilos Java reales (AsyncTask fuera de la interfaz), firmware al instante (táctil sin esperar 60 s), dmesg/cat por USB, menú de apagado (power mantenido, recovery), ANR en 8 s en vez de reinicio, red: fallo inmediato sin conexión y DNS con plazo, muestreo de cuelgues por USB, puente USB ASTEROID (asteroid-ctl), botón menú clásico, recientes con inicio mantenido, recursos gráficos vectoriales/nine-patch, arranque interactivo, runtimes en fondo, presupuesto por frame, arrastre tirador cajón, bootanimation fondo negro, estabilidad (sin precarga, multitarea acotada), render nativo {}x{} densidad {}, poll táctil sin sleep fijo, scroll con inercia, barra navegación blanca, batería real",
         fb.width,
         fb.height,
         density_for_width(fb.width)

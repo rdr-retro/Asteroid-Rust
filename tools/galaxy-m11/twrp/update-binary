@@ -112,8 +112,13 @@ fail() { ui "ERROR: $1"; exit 1; }
 # la interfaz): Market 2 ya no congela el sistema al pulsar Continuar.
 # v38: pantalla de bloqueo real de Android 2.2 (pestañas desbloquear
 # y sonido), multitarea al reabrir apps, modo de timbre normal.
-BUILD=v47
-ui "ASTEROID para Galaxy M11 SM-M115F ($BUILD, NAND interna, SIN wipe cache)"
+# v45/v46: WhatsApp (124 MB) no cabía en cache con el sistema de
+# 173 MB; abortaban sin tocar boot. v47: todo a userdata y el
+# init no lo encontró en crudo (¿FBE?). v48: núcleo (~42 MB) en
+# cache como v11-v44 y WhatsApp en la NAND interna como app
+# extra que el init busca si userdata monta legible.
+BUILD=v48
+ui "ASTEROID para Galaxy M11 SM-M115F ($BUILD, nucleo en cache + WhatsApp en NAND, SIN wipe cache)"
 BOOT=/dev/block/by-name/boot
 [ -e "$BOOT" ] || BOOT=/dev/block/bootdevice/by-name/boot
 [ -e "$BOOT" ] || fail "no encuentro la partición boot"
@@ -165,16 +170,15 @@ BACKUP_SIZE=$(stat -c %s $BACKUP)
 [ "$BACKUP_SIZE" -gt 1048576 ] || fail "copia del boot sospechosamente pequeña ($BACKUP_SIZE), no sigo"
 ui "Copia verificada: $BACKUP_SIZE bytes en $BACKUP_DIR"
 
-# --- 2) Sistema a la NAND interna ($BACKUP_DIR/android2rust) ---
-# v45/v46: el sistema de 173 MB (WhatsApp 124 MB) no cabía en la
-# cache pequeña del M11 y la extracción abortaba sin tocar boot.
-# v47: sistema completo en userdata interna; cache solo conserva
-# logs. Cada archivo se extrae en streaming (unzip -p) directo a
-# su destino .new, se verifica tamaño y se renombra.
-SYSROOT=$BACKUP_DIR/android2rust
-# Limpiar el sistema parcial viejo de cache (v45/v46) para liberar
-# espacio y que nunca tape al nuevo: apps e init fuera, logs y
-# datos se quedan.
+# --- 2) Núcleo a cache + WhatsApp a la NAND interna ---
+# v48: el núcleo (~42 MB, 16 apps + init) va a /cache/android2rust,
+# ruta sin cifrar probada v11-v44. WhatsApp (124 MB) no cabe en
+# cache: va a $BACKUP_DIR/android2rust/apps (NAND interna) y el
+# init lo busca como app extra si userdata monta legible; si va
+# cifrado (FBE), el sistema arranca igual sin WhatsApp y el log
+# dice qué se vio en /data. Extracción en streaming (unzip -p)
+# directo a destino .new, tamaño verificado y renombrado.
+NANDROOT=$BACKUP_DIR/android2rust
 mkdir -p /cache
 if ! grep -q " /cache " /proc/mounts; then
   for dev in /dev/block/by-name/cache /dev/block/bootdevice/by-name/cache /dev/block/platform/*/by-name/cache /dev/block/platform/soc/*/by-name/cache; do
@@ -183,33 +187,35 @@ if ! grep -q " /cache " /proc/mounts; then
     grep -q " /cache " /proc/mounts && break
   done
 fi
-if grep -q " /cache " /proc/mounts && [ -d /cache/android2rust ]; then
-  rm -f /cache/android2rust/apps/*.apk /cache/android2rust/apps/*.new /cache/android2rust/*.new /cache/android2rust/android2rust-init /cache/android2rust/manifest.json
-  ui "cache limpiada: sistema parcial viejo fuera (logs/datos quedan)"
-  df -k /cache 2>/dev/null | while IFS= read -r line; do ui "df $line"; done
-fi
-ui "Instalando sistema en $SYSROOT"
-# Apartar los logs del intento anterior: son la
-# pista de por qué dio pantalla negra. Con fecha, sin pisar los
-# de intentos previos.
+grep -q " /cache " /proc/mounts || fail "cache no monta: sin nucleo en cache no sigo, boot NO tocado"
+SYSROOT=/cache/android2rust
+# Liberar restos parciales v45/v46/v47 en cache (WhatsApp a medias
+# y .new) antes de medir espacio; logs y datos se quedan.
+rm -f /cache/android2rust/apps/whatsapp.apk /cache/android2rust/apps/*.new /cache/android2rust/*.new 2>/dev/null
+df -k /cache 2>/dev/null | while IFS= read -r line; do ui "df $line"; done
+CACHE_FREE=$(df -k /cache 2>/dev/null | awk 'NR==2 {print $4}')
+case "$CACHE_FREE" in ''|*[!0-9]*) CACHE_FREE=0 ;; esac
+# Pico al extraer: sistema viejo + .new mayor (init 12 MB).
+[ "$CACHE_FREE" -gt 20000 ] || fail "cache con solo ${CACHE_FREE}K libres: no cabe el nucleo, boot NO tocado"
+ui "Instalando nucleo en $SYSROOT (cache) y WhatsApp en $NANDROOT (NAND)"
 for oldlog in "$SYSROOT/init.log" "$SYSROOT/stage.txt" "$BACKUP_DIR/android2rust-init.log" "$BACKUP_DIR/android2rust-stage.txt"; do
   if [ -e "$oldlog" ]; then
     cp "$oldlog" "$BACKUP_DIR/android2rust-anterior-$STAMP-$(basename "$oldlog")" 2>/dev/null && \
       ui "log anterior guardado: android2rust-anterior-$STAMP-$(basename "$oldlog")"
   fi
 done
-for dest in "$SYSROOT" "$SYSROOT/apps" "$SYSROOT/data" "$SYSROOT/storage"; do
+for dest in "$SYSROOT" "$SYSROOT/apps" "$SYSROOT/data" "$SYSROOT/storage" "$NANDROOT" "$NANDROOT/apps"; do
   [ ! -L "$dest" ] || fail "destino no válido: $dest"
   mkdir -p "$dest" || fail "no pude crear $dest"
 done
-rm -rf "$SYSROOT/.install-"* 2>/dev/null
+rm -rf "$SYSROOT/.install-"* "$NANDROOT/.install-"* 2>/dev/null
 extract() {
   # $1 ruta en zip, $2 destino; streaming, verifica no vacío
   unzip -p "$ZIP" "$1" > "$2.new" 2>/dev/null || { rm -f "$2.new"; fail "no pude extraer $1 (¿sin espacio?), boot NO tocado"; }
-  [ -s "$2.new" ] || { rm -f "$2.new"; fail "$1 quedó vacío al extraer (¿sin espacio en NAND?), boot NO tocado"; }
+  [ -s "$2.new" ] || { rm -f "$2.new"; fail "$1 quedó vacío al extraer (¿sin espacio?), boot NO tocado"; }
   mv -f "$2.new" "$2" || fail "falló al instalar $1, boot NO tocado"
 }
-for app in browser calculator2 camera contacts deskclock email esfileexplorer gallery launcher market2 mms music notpipe phone settings torch whatsapp; do
+for app in browser calculator2 camera contacts deskclock email esfileexplorer gallery launcher market2 mms music notpipe phone settings torch; do
   extract "system/apps/$app.apk" "$SYSROOT/apps/$app.apk"
 done
 for app in browser camera; do
@@ -218,19 +224,21 @@ done
 extract "system/android2rust-init" "$SYSROOT/android2rust-init"
 extract "system/restore-boot.sh" "$SYSROOT/restore-boot.sh"
 extract "system/manifest.json" "$SYSROOT/manifest.json"
+extract "system/apps/whatsapp.apk" "$NANDROOT/apps/whatsapp.apk"
 chmod 755 "$SYSROOT/android2rust-init" 2>/dev/null
-for req in apps/launcher.apk apps/market2.apk apps/settings.apk apps/whatsapp.apk android2rust-init manifest.json; do
+for req in apps/launcher.apk apps/market2.apk apps/settings.apk android2rust-init manifest.json; do
   [ -e "$SYSROOT/$req" ] || fail "sistema incompleto: falta $req en $SYSROOT, boot NO tocado"
 done
-ui "sistema completo: launcher.apk Eclair, Market 2, Ajustes, WhatsApp, init y manifest"
+[ -e "$NANDROOT/apps/whatsapp.apk" ] || fail "sistema incompleto: falta whatsapp.apk en $NANDROOT, boot NO tocado"
+ui "sistema completo: nucleo en cache (Launcher Eclair, Market 2, Ajustes), WhatsApp en NAND, init y manifest"
 INIT_SIZE=$(stat -c %s "$SYSROOT/android2rust-init" 2>/dev/null)
 [ -n "$INIT_SIZE" ] && [ "$INIT_SIZE" -gt 1000000 ] || fail "android2rust-init vacío o corto ($INIT_SIZE bytes, ¿sin espacio?), boot NO tocado"
 INIT_MAGIC=$(dd if="$SYSROOT/android2rust-init" bs=4 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n')
 [ "$INIT_MAGIC" = "7f454c46" ] || fail "android2rust-init no es ELF (magic $INIT_MAGIC, $INIT_SIZE bytes), boot NO tocado"
-WA_SIZE=$(stat -c %s "$SYSROOT/apps/whatsapp.apk" 2>/dev/null)
+WA_SIZE=$(stat -c %s "$NANDROOT/apps/whatsapp.apk" 2>/dev/null)
 [ -n "$WA_SIZE" ] && [ "$WA_SIZE" -gt 100000000 ] || fail "whatsapp.apk corto ($WA_SIZE bytes, ¿sin espacio?), boot NO tocado"
-ui "init ELF aarch64 estático: $INIT_SIZE bytes"
-echo "$BUILD instalado $STAMP en $SYSROOT init=$INIT_SIZE" > "$SYSROOT/install-$BUILD.txt"
+ui "init ELF aarch64 estático: $INIT_SIZE bytes; WhatsApp en NAND: $WA_SIZE bytes"
+echo "$BUILD instalado $STAMP nucleo=$SYSROOT whatsapp=$NANDROOT/apps/whatsapp.apk init=$INIT_SIZE" > "$SYSROOT/install-$BUILD.txt"
 sync
 
 # --- 3) Parche boot v8: kernel + ramdisk (bootpatch) ---
@@ -405,7 +413,7 @@ else
 fi
 {
   echo "ASTEROID $BUILD instalado $STAMP"
-  echo "sistema en $SYSROOT"
+  echo "nucleo en $SYSROOT, whatsapp en $NANDROOT/apps/whatsapp.apk"
   echo "boot nuevo $NEW_BOOT_SIZE bytes verificado $VERIFIED"
   echo "sha256 $HASH_NEW"
   echo "copia previa $BACKUP"
@@ -414,7 +422,7 @@ cp "$BACKUP_DIR/android2rust-install-$BUILD.log" "$SYSROOT/install-$BUILD.log" 2
 sync
 ui "Hecho $BUILD. Reinicia y pulsa Power en el aviso."
 ui "Esperado: vibra 3 init, 1 montajes, 2 log, 4 nodo fb0, 5 open/mmap, 6 colores, 2 sistema, 3 Launcher y Eclair. Larga = error, mira stage.txt."
-ui "Sistema en NAND interna: $SYSROOT"
+ui "Nucleo en cache: $SYSROOT; WhatsApp en NAND: $NANDROOT/apps/whatsapp.apk"
 ui "Log: $BACKUP_DIR/android2rust-init.log"
 ui "Etapas: $BACKUP_DIR/android2rust-stage.txt"
 ui "Si no arranca: TWRP > Install Image > $BACKUP en boot."
