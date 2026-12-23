@@ -40,6 +40,7 @@ pub(crate) const SYSTEM_LIBRARIES: &[&str] = &[
     "c", "m", "dl", "log", "z", "android", "jnigraphics", "EGL", "GLESv1_CM", "GLESv2", "GLESv3",
     "OpenSLES", "OpenMAXAL", "mediandk", "camera2ndk", "vulkan", "aaudio", "amidi", "nativewindow",
     "stdc++", "sync", "neuralnetworks", "binder_ndk", "icu", "c++", "atomic",
+    "webviewchromium_plat_support",
 ];
 
 /// A valid, empty ELF64 shared object (AArch64): a PT_LOAD covering
@@ -205,6 +206,7 @@ impl Vm {
             return r;
         }
         let _ = flags;
+        if let Some(r) = self.web_native(class, name, args) { return r; }
         if let Some(r) = self.jni_hle(class, name, sig, args) {
             return r;
         }
@@ -322,6 +324,14 @@ impl Vm {
         std::fs::read(self.host_path_for(path)).ok()
     }
 
+    /// La biblioteca del motor web, tal como está en su APK: es demasiado
+    /// grande para tenerla dos veces en memoria.
+    pub(crate) fn engine_library(&mut self, file: &str) -> Option<std::sync::Arc<crate::zipfile::ZipArchive>> {
+        let host = self.host_path_for(&self.package_code_path(self.web_engine()?));
+        let zip = self.zip_archive(&host).ok()?;
+        zip.stored(&format!("lib/arm64-v8a/{file}")).is_some().then_some(zip)
+    }
+
     /// Los assets de un paquete son los de su APK base y los de sus splits.
     pub(crate) fn asset_apks(&self) -> Vec<String> {
         let Some(pkg) = self.package_name.clone() else { return Vec::new() };
@@ -329,6 +339,7 @@ impl Vm {
         for s in self.package_splits(&pkg) {
             if let Some(f) = s.file_name().and_then(|n| n.to_str()) { out.push(format!("/data/app/{pkg}/{f}")); }
         }
+        if let Some(p) = self.web_engine() { out.push(self.package_code_path(p)); }
         out
     }
 

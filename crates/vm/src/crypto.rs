@@ -321,6 +321,7 @@ impl Vm {
                 ("containsAlias", format!("({STR})Z")), ("isKeyEntry", format!("({STR})Z")),
                 ("getKey", format!("({STR}[C){key}")), ("deleteEntry", format!("({STR})V")),
                 ("getEntry", format!("({STR}Ljava/security/KeyStore$ProtectionParameter;)Ljava/security/KeyStore$Entry;")),
+                ("setCertificateEntry", format!("({STR}Ljava/security/cert/Certificate;)V")), ("getCertificate", format!("({STR})Ljava/security/cert/Certificate;")),
                 ("aliases", "()Ljava/util/Enumeration;".into()), ("size", "()I".into()),
             ]),
             (STORE_ENTRY, vec![("getSecretKey", format!("(){secret}"))]),
@@ -585,6 +586,7 @@ impl Vm {
                     Ok(Outcome::ReturnObject(h))
                 }
                 (STORE, "load") => void,
+                (STORE, "setCertificateEntry" | "getCertificate") => match self.trust_dispatch(STORE, name, sig, args) { Some(r) => r, None => void },
                 (STORE, _) if { let t = self.obj_field(recv, STORE, "type", STR); text(self, t) != "AndroidKeyStore" } => match name {
                     "size" | "containsAlias" | "isKeyEntry" => Ok(Outcome::ReturnInt(0)),
                     "getKey" | "getEntry" => Ok(Outcome::ReturnObject(0)),

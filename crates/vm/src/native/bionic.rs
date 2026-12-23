@@ -454,6 +454,9 @@ pub fn resolve(name: &str) -> Option<usize> {
     if system_api(name) {
         return system_stub(name);
     }
+    if let Some(k) = name.strip_prefix("AMEDIAFORMAT_KEY_") {
+        return Some(media_key(k));
+    }
     // OpenSL ES interface IDs: `const SLInterfaceID SL_IID_X` (a pointer
     // to a 16-byte GUID), one per name.
     if name.starts_with("SL_IID_") {
@@ -1121,10 +1124,11 @@ fn system_api(name: &str) -> bool {
         "AndroidBitmap", "ASensor", "AChoreographer", "ALooper", "AConfiguration", "AInput",
         "AThermal", "ASurface", "ATrace", "APerformance", "AFont", "ASystemFont", "AStorage",
         "AWorkDuration", "ANeuralNetworks", "AImageDecoder", "AImage", "ANativeActivity",
+        "AIBinder", "AParcel", "AStatus", "ANativeService", "ACodec",
         "AMidi", "ASharedMemory", "AFileDescriptor", "AImageReader",
     ]
     .iter()
-    .any(|p| name.strip_prefix(p).is_some_and(|rest| p.chars().next().is_some_and(|c| c.is_ascii_uppercase()) || up(rest)))
+    .any(|p| name.starts_with("android_res_") || name.strip_prefix(p).is_some_and(|rest| p.chars().next().is_some_and(|c| c.is_ascii_uppercase()) || up(rest)))
 }
 
 /// Value a not-implemented system API call returns.
@@ -1140,6 +1144,12 @@ fn unavailable_value(name: &str) -> u64 {
         "ANativeWindow_lock" | "ANativeWindow_setBuffersGeometry" | "ANativeWindow_unlockAndPost" => (-38i64) as u64,
         // vkCreate*/vkEnumerate*: VK_ERROR_INITIALIZATION_FAILED.
         n if n.starts_with("vk") => (-3i64) as u64,
+        // Binder del NDK: STATUS_INVALID_OPERATION; medios: AMEDIA_ERROR_UNSUPPORTED.
+        "AIBinder_transact" | "AIBinder_prepareTransaction" | "AIBinder_linkToDeath" | "AIBinder_unlinkToDeath" => (-38i64) as u64,
+        "AMediaCodec_configure" | "AMediaCodec_start" | "AImageReader_new" | "AImageReader_newWithUsage" => (-10002i64) as u64,
+        // Sin este servicio de nombres, la app usa el suyo: -ENOSYS.
+        n if n.starts_with("AHardwareBuffer_allocate") || n.starts_with("AHardwareBuffer_lock") => (-38i64) as u64,
+        n if n.starts_with("android_res_") => (-38i64) as u64,
         // EGL_NO_DISPLAY / EGL_FALSE / null handles, GL zero.
         _ => 0,
     }
@@ -1238,6 +1248,25 @@ fn system_stub(name: &str) -> Option<usize> {
 }
 
 static SL_IIDS: Mutex<Vec<(String, usize)>> = Mutex::new(Vec::new());
+
+/// `const char* AMEDIAFORMAT_KEY_X`: el nombre con el que MediaFormat guarda
+/// ese dato (NdkMediaFormat.cpp).
+fn media_key(key: &str) -> usize {
+    static KEYS: Mutex<Vec<(String, usize)>> = Mutex::new(Vec::new());
+    let mut g = KEYS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, a)) = g.iter().find(|(n, _)| n == key) { return *a; }
+    let text = match key {
+        "BIT_RATE" => "bitrate".to_string(),
+        "TEMPORAL_LAYERING" => "ts-schema".to_string(),
+        "CAPTURE_RATE" => "capture-rate".to_string(),
+        "DURATION" => "durationUs".to_string(),
+        k => k.to_ascii_lowercase().replace('_', "-"),
+    };
+    let text = std::ffi::CString::new(text).unwrap_or_default().into_raw() as usize;
+    let a = Box::leak(Box::new(text)) as *const usize as usize;
+    g.push((key.to_string(), a));
+    a
+}
 
 fn sl_interface_id(name: &str) -> usize {
     let mut g = SL_IIDS.lock().unwrap_or_else(|e| e.into_inner());

@@ -347,7 +347,13 @@ fn real_main() -> i32 {
     let extra_dexes = apk.extra_dexes.clone();
     // No se destruye al salir: los hilos nativos de la app siguen usándola
     // hasta que el proceso termina.
+    let web = install_paths.iter().any(|p| asteroid_apk::install::has_web_engine(std::path::Path::new(p)));
+    if web && ApiProfile::for_app(apk.manifest.min_sdk, apk.manifest.target_sdk) == ApiProfile::Android17 {
+        asteroid_vm::web17::attach(std::slice::from_ref(&apk.dex));
+        asteroid_vm::web17::attach(&extra_dexes);
+    }
     let mut vm = std::mem::ManuallyDrop::new(Box::new(Vm::new(apk.dex.clone())));
+    if web { vm.enable_web_layer(); }
     vm.set_package_apk(&apk.manifest.package, std::path::PathBuf::from(&path));
     asteroid_apk::install::register_version(&mut vm, &apk, &apk.manifest.package);
     if !extra_dexes.is_empty() {
@@ -1430,6 +1436,10 @@ fn run_window(vm: &mut Vm, width: usize, height: usize, mut bridge: Option<&mut 
         // Host keyboard -> focused EditText.
         for key in win.get_keys_pressed(minifb::KeyRepeat::Yes) {
             last_activity = Instant::now();
+            if matches!(key, Key::Enter | Key::NumPadEnter) {
+                if let Err(e) = vm.enter_text() { println!("intro bloqueado: {e:?}"); }
+                continue;
+            }
             let ch = key_char(key, win.is_key_down(Key::LeftShift) || win.is_key_down(Key::RightShift));
             if let Some(s) = ch {
                 match vm.type_text(&s) {

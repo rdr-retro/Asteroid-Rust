@@ -23,6 +23,9 @@ pub(crate) mod linker;
 pub(crate) mod ndk;
 mod egl_java;
 pub(crate) mod vulkan;
+mod system_files;
+pub(crate) use jnienv::mutf8_encode as mutf8;
+mod shared;
 #[cfg(target_arch = "x86_64")]
 mod prof;
 
@@ -277,8 +280,11 @@ impl Vm {
             return Ok(true);
         }
         let bytes = if arg.contains('/') { self.android_file_bytes(arg) } else { None };
-        let Some(bytes) = bytes.or_else(|| self.android_file_bytes(&file)) else { return Ok(false) };
-        match linker::Library::machine_of(&bytes) {
+        let bytes = bytes.or_else(|| self.android_file_bytes(&file));
+        let engine = if bytes.is_none() { self.engine_library(&file) } else { None };
+        let stored = format!("lib/arm64-v8a/{file}");
+        let Some(bytes) = bytes.as_deref().or_else(|| engine.as_ref()?.stored(&stored)) else { return Ok(false) };
+        match linker::Library::machine_of(bytes) {
             Some(m) if linker::runs(m) => {}
             Some(m) => {
                 self.log_framework(format!(
@@ -288,7 +294,7 @@ impl Vm {
             }
             None => return Ok(false),
         }
-        let mut lib = linker::Library::map(&file, &bytes).map_err(|e| e.to_string())?;
+        let mut lib = linker::Library::map(&file, bytes).map_err(|e| e.to_string())?;
         for dep in lib.needed.clone() {
             let dshort = dep.trim_start_matches("lib").trim_end_matches(".so");
             if crate::jni::SYSTEM_LIBRARIES.contains(&dshort) || registry::index_of(&dep).is_some() {
@@ -454,6 +460,9 @@ impl Vm {
             apks: self.package_apks.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
             cpuinfo: self.arm_cpuinfo_file(),
         });
+        if self.api_profile == crate::profile::ApiProfile::Android17 {
+            if let Err(e) = system_files::install(&self.data_root().join("system")) { eprintln!("framework: /system/fonts: {e}"); }
+        }
         let sdk = self.api_profile.sdk_int().to_string();
         if let Some(pkg) = &self.package_name {
             let mut g = bionic_abi::PROGNAME.lock().unwrap_or_else(|e| e.into_inner());

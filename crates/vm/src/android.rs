@@ -755,6 +755,8 @@ impl Vm {
                 vec![
                     nm("<init>", "(Ljavax/net/ssl/X509TrustManager;)V"),
                     nm("checkServerTrusted", "([Ljava/security/cert/X509Certificate;Ljava/lang/String;Ljava/lang/String;)Ljava/util/List;"),
+                    // API 36: con las respuestas OCSP y SCT del servidor.
+                    nm("checkServerTrusted", "([Ljava/security/cert/X509Certificate;[B[BLjava/lang/String;Ljava/lang/String;)Ljava/util/List;"),
                     nm("isUserAddedCertificate", "(Ljava/security/cert/X509Certificate;)Z"),
                     nm("isSameTrustConfiguration", "(Ljava/lang/String;Ljava/lang/String;)Z"),
                 ],
@@ -1606,13 +1608,16 @@ impl Vm {
             self.classes
                 .insert(iface.into(), cls(iface, Some("Ljava/lang/Object;"), vec![], vec![]));
         }
+        for desc in ["Landroid/util/LongSparseArray;", "Landroid/util/SparseLongArray;", "Landroid/util/LongSparseLongArray;"] {
+            let methods = crate::sparse::methods(desc).iter().map(|(n, s)| nm(n, s)).collect();
+            self.classes.insert(desc.into(), cls(desc, Some("Ljava/lang/Object;"), vec![], methods));
+        }
         // android.util.SparseArray / SparseBooleanArray / SparseIntArray:
         // real int-keyed storage in the object field map.
         for desc in [
             "Landroid/util/SparseArray;",
             "Landroid/util/SparseBooleanArray;",
             "Landroid/util/SparseIntArray;",
-            "Landroid/util/LongSparseArray;",
         ] {
             self.classes.insert(
                 desc.into(),
@@ -8891,7 +8896,15 @@ impl Vm {
         self.canvas_targets.insert(canvas, bitmap);
         let mut args = vec![handle, canvas];
         args.extend_from_slice(rest);
-        let result = self.call_instance(handle, draw_method, sig, &args);
+        // La vista dibuja en coordenadas de su contenido, ya desplazado.
+        let moved = if self.api_profile == crate::profile::ApiProfile::Android17 {
+            self.find_view_node_mut(handle).map(|n| (n.scroll_x, n.scroll_y)).filter(|s| *s != (0, 0) && draw_method != "dispatchDraw")
+        } else { None };
+        let moved = match moved {
+            Some((x, y)) => self.call_instance(canvas, "translate", "(FF)V", &[canvas, (-x as f32).to_bits(), (-y as f32).to_bits()]).map(|_| ()),
+            None => Ok(()),
+        };
+        let result = moved.and_then(|_| self.call_instance(handle, draw_method, sig, &args));
         self.canvas_targets.remove(&canvas);
         self.canvas_states.remove(&canvas);
         let image = self.bitmaps.remove(&bitmap);
@@ -9003,7 +9016,9 @@ impl Vm {
                             && matches!(m.kind, crate::object::MethodKind::Code { .. }))
                         .unwrap_or(false)
                 };
-                if has_code(self, "dispatchDraw") { Some("dispatchDraw") }
+                let modern = self.api_profile == crate::profile::ApiProfile::Android17;
+                if modern && (has_code(self, "draw") || has_code(self, "onDraw") && has_code(self, "dispatchDraw")) { Some("draw") }
+                else if has_code(self, "dispatchDraw") { Some("dispatchDraw") }
                 else if has_code(self, "draw") { Some("draw") }
                 else if has_code(self, "onDraw") { Some("onDraw") }
                 else { None }
@@ -9048,6 +9063,7 @@ impl Vm {
         let h = self.alloc_object("Landroid/graphics/Bitmap;")?;
         self.set_obj_field(h, "Landroid/graphics/Bitmap;", "mWidth", "I", image.width as u32);
         self.set_obj_field(h, "Landroid/graphics/Bitmap;", "mHeight", "I", image.height as u32);
+        self.bytes_since_gc += image.pixels.len() * 4;
         self.bitmaps.insert(h, image);
         Ok(h)
     }
@@ -15613,7 +15629,7 @@ impl Vm {
             self.set_obj_field(handle, "Landroid/graphics/RectF;", name, "F", v.to_bits());
         }
     }
-    fn set_rect_i(&mut self, handle: u32, rect: (i32, i32, i32, i32)) {
+    pub(crate) fn set_rect_i(&mut self, handle: u32, rect: (i32, i32, i32, i32)) {
         for (name, v) in [("left", rect.0), ("top", rect.1), ("right", rect.2), ("bottom", rect.3)] {
             self.set_obj_field(handle, "Landroid/graphics/Rect;", name, "I", v as u32);
         }
@@ -20290,12 +20306,15 @@ impl Vm {
             let pkg = self.package_name.clone().unwrap_or_default();
             return Ok(Outcome::ReturnObject(self.alloc_string(&pkg)));
         }
+        if let Some(r) = self.sparse_dispatch(declaring, args, sig, name) { return r; }
+        if let Some(r) = self.rects_dispatch(declaring, args, sig, name) { return r; }
         if declaring == "Landroid/view/Gravity;" {
             if let Some(r) = self.gravity_call(args, sig, name) { return r; }
         }
         if self.api_profile == crate::profile::ApiProfile::Android17 {
             if let Some(r) = self.uri17_dispatch(declaring, args, sig, name) { return r; }
             if let Some(r) = self.fd17_dispatch(declaring, args, sig, name) { return r; }
+            if let Some(r) = self.platform17_dispatch(declaring, args, sig, name) { return r; }
             match (declaring, name) {
                 ("Landroid/app/ActivityManager;", "isUserAMonkey" | "isRunningInTestHarness" | "isRunningInUserTestHarness") =>
                     return Ok(Outcome::ReturnInt(0)),
@@ -26490,6 +26509,15 @@ impl Vm {
                         {
                             node.layout_width = crate::gui::MATCH_PARENT;
                             node.layout_height = crate::gui::MATCH_PARENT;
+                        }
+                        // LinearLayout vertical: MATCH_PARENT x WRAP_CONTENT.
+                        if sig == "(Landroid/view/View;)V"
+                            && self.api_profile == crate::profile::ApiProfile::Android17
+                            && self.class_is(&parent_class, "Landroid/widget/LinearLayout;")
+                            && self.find_view_node_mut(recv).is_some_and(|n| n.orientation_vertical)
+                        {
+                            node.layout_width = crate::gui::MATCH_PARENT;
+                            node.layout_height = crate::gui::WRAP_CONTENT;
                         }
                         let snapshot = node.clone();
                         self.materialize_layout_params(&parent_class, &snapshot);
@@ -36210,6 +36238,7 @@ impl Vm {
                 _ => Outcome::ReturnObject(self.alloc_string(&out)),
             }));
         }
+        if let Some(r) = self.trust_dispatch(declaring, name, sig, args) { return Some(r); }
         let r = match (declaring, name) {
             ("Ljavax/net/ssl/TrustManagerFactory;", "getDefaultAlgorithm") => {
                 Outcome::ReturnObject(self.alloc_string("PKIX"))
@@ -36228,6 +36257,8 @@ impl Vm {
                 let tm = match self.alloc_object("Lcom/android/org/conscrypt/TrustManagerImpl;") { Ok(h) => h, Err(e) => return Some(Err(e)) };
                 let arr = match self.alloc_array("[Ljavax/net/ssl/TrustManager;", 1) { Ok(h) => h, Err(e) => return Some(Err(e)) };
                 let _ = self.array_set_at(arr, 0, tm as u64);
+                let store = self.obj_field(recv, "Ljavax/net/ssl/TrustManagerFactory;", "a2:store", "Ljava/security/KeyStore;");
+                self.set_obj_field(tm, "Lcom/android/org/conscrypt/TrustManagerImpl;", "a2:store", "Ljava/security/KeyStore;", store);
                 Outcome::ReturnObject(arr)
             }
             ("Lcom/android/org/conscrypt/TrustManagerImpl;", "getAcceptedIssuers") => {
@@ -36238,8 +36269,7 @@ impl Vm {
             | ("Landroid/net/http/X509TrustManagerExtensions;", "checkServerTrusted")
                 if sig.ends_with(")Ljava/util/List;") =>
             {
-                // The verified chain is the presented chain (rustls has
-                // already checked it against the system roots).
+                // Comprobada ya en trust.rs; se devuelve la presentada.
                 let chain = args.get(1).copied().unwrap_or(0);
                 let list = match self.alloc_object("Ljava/util/ArrayList;") { Ok(h) => h, Err(e) => return Some(Err(e)) };
                 if let Err(e) = self.call_instance(list, "<init>", "()V", &[list]) { return Some(Err(e)) }

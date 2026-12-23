@@ -18,7 +18,7 @@ pub const ABI: &str = "arm64-v8a";
 const DATA: &[&str] = &[
     "__sF", "stdin", "stdout", "stderr", "environ", "__environ", "_ctype_", "__stack_chk_guard", "timezone", "daylight", "tzname",
     "optarg", "optind", "opterr", "optopt", "signgam", "__progname", "in6addr_any", "in6addr_loopback",
-    "sys_siglist", "sys_signame", "_tolower_tab_", "_toupper_tab_",
+    "__fe_dfl_env", "sys_siglist", "sys_signame", "_tolower_tab_", "_toupper_tab_",
 ];
 
 /// Funciones con punteros a función entre sus argumentos (bit = posición).
@@ -47,8 +47,13 @@ pub fn resolve(name: &str) -> Option<usize> {
     if name == "__cxa_thread_atexit" {
         return registry::lookup_global(name).or_else(|| resolve("__cxa_thread_atexit_impl"));
     }
+    if name == "__fe_dfl_env" {
+        // fenv_t de ARM64: FPCR y FPSR a cero.
+        static DEFAULT: u64 = 0;
+        return Some(&DEFAULT as *const u64 as usize);
+    }
     let a = bionic::resolve(name)?;
-    if DATA.contains(&name) || name.starts_with("SL_IID_") || registry::lib_for_addr(a).is_some() {
+    if DATA.contains(&name) || name.starts_with("AMEDIAFORMAT_KEY_") || name.starts_with("SL_IID_") || registry::lib_for_addr(a).is_some() {
         return Some(a);
     }
     Some(wrap(name, a))
@@ -75,9 +80,11 @@ fn special(name: &str) -> Option<run::Special> {
         "pthread_getattr_np" => pthread_getattr,
         "sigaction" | "sigaction64" => sigaction,
         "dlsym" => dlsym,
+        "__tls_get_addr" => run::tls_get_addr,
         "getauxval" => getauxval,
         "syscall" => syscall,
         "mprotect" => mprotect,
+        "mremap" => mremap,
         "open" | "open64" => open,
         "__open_2" => open2,
         "openat" | "openat64" => openat,
@@ -90,6 +97,9 @@ fn special(name: &str) -> Option<run::Special> {
         "epoll_ctl" => epoll_ctl,
         "epoll_wait" => epoll_wait,
         "epoll_pwait" => epoll_wait,
+        "fesetenv" => fesetenv,
+        "fegetenv" => fegetenv,
+        "mallinfo" => mallinfo,
         "strtold" => strtold,
         "eglGetProcAddress" => get_proc_address,
         "vkGetInstanceProcAddr" => vk_instance_proc,
@@ -199,8 +209,20 @@ unsafe fn getauxval(c: &mut Cpu) {
     }
 }
 
+/// MREMAP_DONTUNMAP cuenta con que el original se vuelva a leer del fichero,
+/// y aquí el código de las librerías es una copia en memoria: se rechaza,
+/// como en los núcleos que no lo tienen.
+unsafe fn mremap(c: &mut Cpu) {
+    if c.x[3] & libc::MREMAP_DONTUNMAP as u64 != 0 {
+        *libc::__errno_location() = libc::EINVAL;
+        c.x[0] = u64::MAX;
+        return;
+    }
+    bionic_call(c, "mremap");
+}
+
 unsafe fn mprotect(c: &mut Cpu) {
-    if c.x[2] & libc::PROT_EXEC as u64 != 0 { run::invalidate(); }
+    if c.x[2] & libc::PROT_EXEC as u64 != 0 { run::invalidate_range(c.x[0], c.x[1]); }
     bionic_call(c, "mprotect");
 }
 
@@ -303,6 +325,22 @@ unsafe fn epoll_wait(c: &mut Cpu) {
     c.x[0] = r as u64;
 }
 
+/// `fenv_t` de ARM64: FPCR y FPSR.
+unsafe fn fesetenv(c: &mut Cpu) {
+    let p = c.x[0] as *const [u32; 2];
+    (c.fpcr, c.fpsr) = ((*p)[0] as u64, (*p)[1] as u64);
+    c.x[0] = 0;
+}
+unsafe fn fegetenv(c: &mut Cpu) {
+    *(c.x[0] as *mut [u32; 2]) = [c.fpcr as u32, c.fpsr as u32];
+    c.x[0] = 0;
+}
+
+/// Diez contadores que vuelven por la dirección de x8.
+unsafe fn mallinfo(c: &mut Cpu) {
+    *(c.x[8] as *mut [u64; 10]) = [0; 10];
+}
+
 /// `long double` es de 128 bits en ARM64: se pasa por f64.
 unsafe fn strtold(c: &mut Cpu) {
     let d = libc::strtod(c.x[0] as *const c_char, c.x[1] as *mut *mut c_char);
@@ -372,7 +410,7 @@ unsafe fn kernel(nr: u64, a: [u64; 6]) -> i64 {
         }
         _ => match SYSCALLS.iter().find(|(n, _)| *n == nr) {
             Some((_, h)) => {
-                if matches!(nr, 222 | 226) && a[2] & 4 != 0 { run::invalidate(); }
+                if matches!(nr, 222 | 226) && a[2] & 4 != 0 { run::invalidate_range(a[0], a[1]); }
                 libc::syscall(*h, a[0], a[1], a[2], a[3], a[4], a[5])
             }
             None => {
@@ -402,13 +440,66 @@ unsafe fn fault(c: &mut Cpu, i: u32) -> bool {
         c.pc += 4;
         return true;
     }
-    let at = |p: u64| match registry::lib_for_addr(p as usize) {
-        Some((n, base)) => format!("{}+{:#x}", CStr::from_ptr(n).to_string_lossy(), p as usize - base),
-        None => format!("{p:#x}"),
-    };
     let why = if i >> 21 == 0x6a1 { "BRK" } else { "instrucción sin traducir" };
     eprintln!("ASTEROID ARM64: {why} {i:#010x} en {} (lr {})", at(c.pc), at(c.x[30]));
+    callers(c);
     false
+}
+
+/// Dirección como `biblioteca+desplazamiento`.
+unsafe fn at(p: u64) -> String {
+    match registry::lib_for_addr(p as usize) {
+        Some((n, base)) => format!("{}+{:#x}", CStr::from_ptr(n).to_string_lossy(), p as usize - base),
+        None => format!("{p:#x}"),
+    }
+}
+
+/// Quién llamó: la cadena de marcos de pila de ARM64 (x29).
+unsafe fn callers(c: &Cpu) {
+    let (base, len) = run::stack();
+    let mut fp = c.x[29] as usize;
+    for _ in 0..24 {
+        if fp < base || fp + 16 > base + len || fp % 8 != 0 { break; }
+        let [next, lr] = *(fp as *const [u64; 2]);
+        eprintln!("  desde {}", at(lr));
+        if next as usize <= fp { break; }
+        fp = next as usize;
+    }
+}
+
+/// Diagnóstico: con `ASTEROID_TRAZA_JAVA=método` se ve qué código ARM llama a
+/// ese método de Java.
+pub(crate) fn trace_java_call(name: &str, args: &[u32]) {
+    static WHICH: OnceLock<Option<String>> = OnceLock::new();
+    if WHICH.get_or_init(|| std::env::var("ASTEROID_TRAZA_JAVA").ok()).as_deref() != Some(name) { return; }
+    let Some(c) = run::current() else { return };
+    eprintln!("Java {name} {args:?}");
+    // SAFETY: estamos dentro de una llamada de este hilo.
+    unsafe { eprintln!("  desde {}", at(c.x[30])); callers(c); }
+}
+
+/// Diagnóstico: con `ASTEROID_PILAS=n`, a los n segundos cada hilo de código
+/// ARM escribe dónde está. Sirve para ver en qué se queda parada una app.
+fn watch_stacks() {
+    unsafe extern "C" fn dump(_: c_int) {
+        let Some(c) = run::current() else { return };
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut name = [0u8; 16];
+        libc::prctl(libc::PR_GET_NAME, name.as_mut_ptr());
+        eprintln!("PILA de {} ({}): {} lr {}", CStr::from_ptr(name.as_ptr().cast()).to_string_lossy(), libc::gettid(), at(c.pc), at(c.x[30]));
+        callers(c);
+    }
+    let Some(secs) = std::env::var("ASTEROID_PILAS").ok().and_then(|v| v.parse().ok()) else { return };
+    std::thread::spawn(move || unsafe {
+        std::thread::sleep(std::time::Duration::from_secs(secs));
+        libc::signal(libc::SIGUSR2, dump as *const () as usize);
+        for t in std::fs::read_dir("/proc/self/task").into_iter().flatten().flatten() {
+            let Some(id) = t.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) else { continue };
+            libc::syscall(libc::SYS_tgkill, libc::getpid(), id, libc::SIGUSR2);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    });
 }
 
 // ---- JNI ----
@@ -425,6 +516,7 @@ fn tables() -> &'static Tables {
     static T: OnceLock<Tables> = OnceLock::new();
     T.get_or_init(|| {
         run::on_fault(fault);
+        watch_stacks();
         let host = unsafe { std::slice::from_raw_parts((*jnienv::env_ptr()).functions, 233) };
         let names = &jnienv::NAMES;
         let mut env = Box::new([0usize; 233]);

@@ -354,7 +354,7 @@ pub enum ObjectKind {
     /// Bytes plus cursor backing `java.nio.ByteBuffer` and its typed
     /// views; `pos`/`limit` are in element units (`scale` bytes each).
     RustByteBuffer {
-        data: Vec<u8>,
+        data: crate::bytes::SharedBytes,
         pos: usize,
         limit: usize,
         le: bool,

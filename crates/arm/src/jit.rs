@@ -63,27 +63,28 @@ struct Tr<'a> {
     env: &'a Env<'a>,
 }
 
-/// Traduce el bloque que empieza en `pc`. Devuelve el final del código.
+/// Traduce el bloque que empieza en `pc`. Devuelve el final del código y el
+/// de las instrucciones ARM que contiene.
 ///
 /// # Safety
 /// `pc` debe ser código ARM legible y `at` tener sitio de sobra.
-pub unsafe fn translate(pc: u64, at: *mut u8, env: &Env) -> *mut u8 {
+pub unsafe fn translate(pc: u64, at: *mut u8, env: &Env) -> (*mut u8, u64) {
     let mut t = Tr { a: Asm { at }, s: Default::default(), tick: 1, live: Live::None, pc, env };
     for _ in 0..MAX {
         let i = (t.pc as *const u32).read_unaligned();
         t.tick += 1;
         match t.one(i) {
             Out::Next => {}
-            Out::End => return t.a.at,
+            Out::End => return (t.a.at, t.pc + 4),
             Out::Helper => {
                 t.helper(i);
                 // UDF, SVC y BRK siempre paran aquí.
-                if i >> 16 == 0 || i >> 24 == 0xd4 { return t.a.at; }
+                if i >> 16 == 0 || i >> 24 == 0xd4 { return (t.a.at, t.pc + 4); }
                 // Saltos y sistema: el `pc` lo decide la instrucción.
                 if matches!(bits(i, 28, 25), 10 | 11) && !(i >> 22 == 0x354) {
                     t.a.load(true, RAX, M(RBP, PC));
                     t.indirect();
-                    return t.a.at;
+                    return (t.a.at, t.pc + 4);
                 }
             }
         }
@@ -91,7 +92,7 @@ pub unsafe fn translate(pc: u64, at: *mut u8, env: &Env) -> *mut u8 {
     }
     let next = t.pc;
     t.goto(next);
-    t.a.at
+    (t.a.at, next)
 }
 
 impl Tr<'_> {

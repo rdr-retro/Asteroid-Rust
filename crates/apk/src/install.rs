@@ -318,3 +318,11 @@ impl PackageHost for HostPackageInstaller {
         Ok(())
     }
 }
+
+/// ¿Trae este APK el motor web del sistema? Mira solo su manifiesto.
+pub fn has_web_engine(path: &Path) -> bool {
+    let Ok(file) = std::fs::File::open(path) else { return false };
+    // El motor pesa cientos de MB: los APK pequeños no hace falta abrirlos.
+    if file.metadata().map_or(true, |m| m.len() < 40 << 20) { return false; }
+    Apk::open_path(path).is_ok_and(|a| a.manifest.application_meta.iter().any(|(n, _)| n == asteroid_vm::web17::ENGINE_META))
+}

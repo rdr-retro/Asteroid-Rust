@@ -36,8 +36,9 @@ impl Vm {
     /// Dedo sobre el launcher: 0 baja, 1 se mueve, 2 se levanta. Si al bajar
     /// devuelve `false`, el gesto entero sigue el camino de las demás apps.
     pub fn home_touch(&mut self, phase: u8, x: i32, y: i32) -> bool {
-        if self.native_touch(phase, x, y) { return true; }
+        if self.native_touch(phase, x, y) || self.web_touch(phase, x, y) { return true; }
         if phase == 0 {
+            self.touch_down_at = self.uptime_ns();
             self.launch_when_ready = None;
             self.home_target = if self.home_takes(x, y) { self.touch_down_target(x, y) } else { 0 };
         } else if self.home_target != 0 {

@@ -456,6 +456,15 @@ fn hash_for_oid(oid: &str, data: &[u8]) -> Option<(Vec<u8>, &'static [u8])> {
     }
 }
 
+impl X509Cert {
+    /// Para qué sirve el certificado (OID de extKeyUsage), si lo dice.
+    pub fn extended_key_usage(&self) -> Option<Vec<String>> {
+        let (_, _, value) = self.extensions.iter().find(|(oid, ..)| oid == "2.5.29.37")?;
+        let (seq, _) = read_tlv(value)?;
+        Some(children(seq.content)?.iter().map(|o| oid_string(o.content)).collect())
+    }
+}
+
 /// Verify this certificate's signature with the issuer's public key.
 pub fn verify_signature(cert: &X509Cert, key: &PublicKeyData) -> bool {
     let Some((hash, prefix)) = hash_for_oid(&cert.sig_alg_oid, &cert.tbs_der) else {

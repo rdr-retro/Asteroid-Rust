@@ -115,12 +115,13 @@ impl Vm {
     pub(crate) fn isolate_dexes(&self, dexes: &[DexFile], group: usize) {
         let (classes, groups) = (&self.classes, &self.dex_groups);
         let other = |id: usize| groups.get(id).copied().unwrap_or(id) != group;
-        let names: HashMap<String, String> = crate::each_dex(dexes, |_, dex| {
+        let mut names: HashMap<String, String> = crate::each_dex(dexes, |_, dex| {
             (0..dex.types.len()).filter_map(|n| dex.peek_type(n))
                 .filter(|t| t.starts_with('L') && classes.dex_id(t).is_some_and(other))
                 .map(|t| { let own = tagged(&t, group); (t, own) })
                 .collect::<Vec<_>>()
         }).into_iter().flatten().collect();
+        if self.web_apps { names.extend(crate::web17::renames()); }
         if !names.is_empty() {
             for dex in dexes { dex.rename_types(names.clone()); }
         }
@@ -136,25 +137,37 @@ impl Vm {
             let own = tagged(desc, rt.dex_id);
             if self.classes.contains_key(own.trim_start_matches('[')) { return own; }
         }
+        if let Some(own) = self.web_class(package, desc) { return own; }
         desc.to_string()
     }
 
     /// Clase `desc` tal como la ve la app en marcha.
     pub(crate) fn class_here(&self, desc: &str) -> String {
-        match self.package_name.as_deref() {
+        self.class_seen(desc, self.called_by_web_engine())
+    }
+
+    /// `engine`: la busca el motor web, que mira antes en sus clases que en
+    /// las de la app que lo usa (las dos pueden traer `org.chromium...`).
+    fn class_seen(&self, desc: &str, engine: bool) -> String {
+        let who = if engine { self.web_engine() } else { None }.or(self.package_name.as_deref());
+        match who {
             Some(p) if !desc.contains('~') => self.class_in_app(p, desc),
             _ => desc.to_string(),
         }
     }
 
     /// Lo mismo con los tipos de una firma de método.
-    pub(crate) fn signature_here(&self, sig: &str) -> String {
+    pub(crate) fn signature_here(&self, sig: &str) -> String { self.signature_in("", sig) }
+
+    /// Los de un miembro de `class`: los ve como los ve su clase.
+    pub(crate) fn signature_in(&self, class: &str, sig: &str) -> String {
+        let engine = self.is_web_engine_class(class) || self.called_by_web_engine();
         let mut out = String::with_capacity(sig.len());
         let mut rest = sig;
         while let Some(i) = rest.find('L') {
             let Some(len) = rest[i..].find(';') else { break };
             out.push_str(&rest[..i]);
-            out.push_str(&self.class_here(&rest[i..=i + len]));
+            out.push_str(&self.class_seen(&rest[i..=i + len], engine));
             rest = &rest[i + len + 1..];
         }
         out + rest
@@ -192,7 +205,7 @@ impl Vm {
     /// framework, la que los creó.
     pub(crate) fn owner_of(&self, handles: &[u32]) -> Option<String> {
         let Some(id) = handles.iter().filter(|h| **h != 0)
-            .find_map(|h| self.classes.dex_id(self.object_class(*h)?)) else { return self.stamped_owner(handles) };
+            .find_map(|h| self.classes.dex_id(self.object_class(*h)?).filter(|id| !self.is_web_group(self.dex_group(*id)))) else { return self.stamped_owner(handles) };
         let group = self.dex_group(id);
         if let Some(cur) = &self.package_name {
             if self.package_runtimes.get(cur).is_some_and(|r| r.dex_id == group) { return Some(cur.clone()); }
@@ -269,7 +282,7 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// Nombre interno de una clase repetida: `Lcom/a/B;` -> `Lcom/a/B~7;`.
-fn tagged(desc: &str, group: usize) -> String {
+pub(crate) fn tagged(desc: &str, group: usize) -> String {
     match desc.strip_suffix(';') {
         Some(core) => format!("{core}~{group};"),
         None => desc.to_string(),
@@ -278,6 +291,7 @@ fn tagged(desc: &str, group: usize) -> String {
 
 /// Descriptor que escribió la app, sin nombre interno.
 pub fn plain_class(desc: &str) -> String {
+    if let Some(i) = desc.find("L~") { return format!("{}{}", &desc[..=i], &desc[i + 2..]); }
     match desc.split_once('~') {
         Some((core, _)) => format!("{core};"),
         None => desc.to_string(),
@@ -286,7 +300,7 @@ pub fn plain_class(desc: &str) -> String {
 
 /// Nombre Java de un descriptor (`Lcom/a/B~7;` -> `com.a.B`).
 pub fn java_name(desc: &str) -> String {
-    let core = desc.trim_start_matches('L').trim_end_matches(';');
+    let core = desc.trim_start_matches('L').trim_start_matches('~').trim_end_matches(';');
     core.split('~').next().unwrap_or(core).replace('/', ".")
 }
 
@@ -348,5 +362,7 @@ mod tests {
         assert_eq!(tagged("[Lcom/a/B$C;", 7), "[Lcom/a/B$C~7;");
         assert_eq!(plain_class("Lcom/a/B$C~7;"), "Lcom/a/B$C;");
         assert_eq!(java_name("Lcom/a/B$C~7;"), "com.a.B$C");
+        assert_eq!(plain_class("[L~android/webkit/WebView;"), "[Landroid/webkit/WebView;");
+        assert_eq!(java_name("L~android/webkit/WebView;"), "android.webkit.WebView");
     }
 }

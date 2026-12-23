@@ -12435,83 +12435,12 @@ impl Vm {
         }
     }
 
-    /// byte[] shared with a ByteBuffer (wrap(byte[]) / array()):
-    /// Java aliases them, so writes through either side are visible to
-    /// the other. 0 when the buffer has no Java-visible array.
-    fn bb_backing(&self, handle: u32) -> u32 {
-        self.object(handle)
-            .and_then(|o| o.fields.get(&("Ljava/nio/ByteBuffer;".to_string(), "a2:backing".to_string(), "[B".to_string())))
-            .copied()
-            .unwrap_or(0)
-    }
-
-    pub(crate) fn bb_take(
-        &self,
-        handle: u32,
-        pc: usize,
-    ) -> Result<(Vec<u8>, usize, usize, bool, usize), VmError> {
-        let backing = self.bb_backing(handle);
-        if backing != 0 {
-            if let (Some(ObjectKind::RustByteBuffer { pos, limit, le, scale, .. }), Some(ObjectKind::Array { elems, .. })) =
-                (self.object(handle).map(|o| &o.kind), self.object(backing).map(|o| &o.kind))
-            {
-                let data = elems.iter().map(|v| *v as u8).collect();
-                return Ok((data, *pos, *limit, *le, *scale));
-            }
-        }
-        match self.object(handle).map(|o| &o.kind) {
-            Some(ObjectKind::RustByteBuffer {
-                data,
-                pos,
-                limit,
-                le,
-                scale,
-            }) => Ok((data.clone(), *pos, *limit, *le, *scale)),
-            _ => Err(VmError::BadHandle { handle, pc }),
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn bb_store(
-        &mut self,
-        handle: u32,
-        data: Vec<u8>,
-        pos: usize,
-        limit: usize,
-        le: bool,
-        scale: usize,
-        pc: usize,
-    ) -> Result<(), VmError> {
-        let backing = self.bb_backing(handle);
-        if backing != 0 {
-            if let Some(Object { kind: ObjectKind::Array { elems, .. }, .. }) = self.heap.get_mut(backing.wrapping_sub(1) as usize) {
-                if elems.len() == data.len() {
-                    for (e, b) in elems.iter_mut().zip(data.iter()) {
-                        *e = *b as u64;
-                    }
-                }
-            }
-        }
-        let obj = self
-            .heap
-            .get_mut(handle.wrapping_sub(1) as usize)
-            .ok_or(VmError::BadHandle { handle, pc })?;
-        obj.kind = ObjectKind::RustByteBuffer {
-            data,
-            pos,
-            limit,
-            le,
-            scale,
-        };
-        Ok(())
-    }
-
-    pub(crate) fn new_byte_buffer(&mut self, class: &str, data: Vec<u8>, pos: usize, limit: usize, le: bool, scale: usize) -> u32 {
+    pub(crate) fn new_byte_buffer(&mut self, class: &str, data: impl Into<crate::bytes::SharedBytes>, pos: usize, limit: usize, le: bool, scale: usize) -> u32 {
         self.push_object(Object {
             class: class.into(),
             fields: Default::default(),
             kind: ObjectKind::RustByteBuffer {
-                data,
+                data: data.into(),
                 pos,
                 limit,
                 le,
@@ -12558,388 +12487,6 @@ impl Vm {
             }
             "hashCode" => Ok(Outcome::ReturnInt(if le { 1 } else { 0 })),
             _ => Err(VmError::NoSuchMethod(format!("ByteOrder.{name}"))),
-        }
-    }
-
-    pub(super) fn native_byte_buffer_fn(
-        &mut self,
-        args: &[u32],
-        name: &str,
-        sig: &str,
-        pc: usize,
-    ) -> Result<Outcome, VmError> {
-        match name {
-            "allocate" | "allocateDirect" => {
-                let n = args.first().copied().unwrap_or(0) as i32;
-                if n < 0 {
-                    return Err(VmError::NegativeArraySize(n));
-                }
-                let h = self.new_byte_buffer(
-                    "Ljava/nio/ByteBuffer;",
-                    vec![0; n as usize],
-                    0,
-                    n as usize,
-                    false,
-                    1,
-                );
-                return Ok(Outcome::ReturnObject(h));
-            }
-            "wrap" => {
-                let arr = args.first().copied().unwrap_or(0);
-                let len = self.array_len_checked(arr, pc)?;
-                let mut data: Vec<u8> = Vec::with_capacity(len);
-                for i in 0..len {
-                    data.push(self.array_get(arr, i as i32, pc)? as u8);
-                }
-                let (pos, limit) = if sig == "([BII)Ljava/nio/ByteBuffer;" {
-                    let off = args.get(1).copied().unwrap_or(0) as i32;
-                    let count = args.get(2).copied().unwrap_or(0) as i32;
-                    if off < 0 || count < 0 || off as usize + count as usize > len {
-                        return Err(VmError::IndexOutOfBounds(format!(
-                            "off={off} len={count} array={len}"
-                        )));
-                    }
-                    (off as usize, off as usize + count as usize)
-                } else {
-                    (0, len)
-                };
-                let h = self.new_byte_buffer("Ljava/nio/ByteBuffer;", data, pos, limit, false, 1);
-                self.set_obj_field(h, "Ljava/nio/ByteBuffer;", "a2:backing", "[B", arr);
-                return Ok(Outcome::ReturnObject(h));
-            }
-            _ => {}
-        }
-        let receiver = args.first().copied().unwrap_or(0);
-        let (mut data, mut pos, mut limit, mut le, scale) = self.bb_take(receiver, pc)?;
-        let cap_elems = data.len().checked_div(scale).unwrap_or(0);
-        let typed_size = |n: &str| -> usize {
-            match n {
-                "getInt" | "putInt" | "getFloat" | "putFloat" => 4,
-                "getShort" | "putShort" | "getChar" | "putChar" => 2,
-                "getLong" | "putLong" | "getDouble" | "putDouble" => 8,
-                _ => 1,
-            }
-        };
-        let is_get_typed = name.starts_with("get") && typed_size(name) > 1 || name == "getInt" || name == "getShort" || name == "getLong" || name == "getFloat" || name == "getDouble" || name == "getChar";
-        let is_put_typed = name.starts_with("put") && typed_size(name) > 1;
-        // java.nio.ByteBuffer value semantics over the remaining
-        // bytes (pinning sets hold ByteBuffer.wrap(sha256)).
-        if scale == 1 && matches!((name, sig), ("hashCode", "()I") | ("equals", "(Ljava/lang/Object;)Z") | ("compareTo", _)) {
-            let rem = |d: &[u8], p: usize, l: usize| d[p.min(d.len())..l.min(d.len())].to_vec();
-            let mine = rem(&data, pos, limit);
-            return match name {
-                "hashCode" => {
-                    // AOSP ByteBuffer.hashCode: h = 1; for i from limit-1
-                    // down to position: h = 31*h + get(i).
-                    let mut h: i32 = 1;
-                    for b in mine.iter().rev() {
-                        h = h.wrapping_mul(31).wrapping_add(*b as i8 as i32);
-                    }
-                    Ok(Outcome::ReturnInt(h))
-                }
-                _ => {
-                    let other = args.get(1).copied().unwrap_or(0);
-                    let theirs = match self.object(other).map(|o| &o.kind) {
-                        Some(ObjectKind::RustByteBuffer { .. }) => self.bb_take(other, pc).ok().map(|(d, p, l, _, _)| rem(&d, p, l)),
-                        _ => None,
-                    };
-                    if name == "equals" {
-                        Ok(Outcome::ReturnInt(theirs.is_some_and(|t| t == mine) as i32))
-                    } else {
-                        let t = theirs.unwrap_or_default();
-                        let ord = mine.iter().map(|b| *b as i8).cmp(t.iter().map(|b| *b as i8));
-                        Ok(Outcome::ReturnInt(ord as i32))
-                    }
-                }
-            };
-        }
-        match name {
-            "position" => {
-                if sig == "(I)Ljava/nio/ByteBuffer;" || sig.starts_with("(I)L") {
-                    let idx = args.get(1).copied().unwrap_or(0) as i32;
-                    if idx < 0 || idx as usize > limit {
-                        return Err(VmError::IllegalArgument(format!(
-                            "position {idx} > limit {limit}"
-                        )));
-                    }
-                    pos = idx as usize;
-                    self.bb_store(receiver, data, pos, limit, le, scale, pc)?;
-                    Ok(Outcome::ReturnObject(receiver))
-                } else {
-                    Ok(Outcome::ReturnInt(pos as i32))
-                }
-            }
-            "limit" => {
-                if sig.starts_with("(I)") {
-                    let idx = args.get(1).copied().unwrap_or(0) as i32;
-                    if idx < 0 || idx as usize > cap_elems {
-                        return Err(VmError::IllegalArgument(format!(
-                            "limit {idx} > capacity {cap_elems}"
-                        )));
-                    }
-                    limit = idx as usize;
-                    if pos > limit {
-                        pos = limit;
-                    }
-                    self.bb_store(receiver, data, pos, limit, le, scale, pc)?;
-                    Ok(Outcome::ReturnObject(receiver))
-                } else {
-                    Ok(Outcome::ReturnInt(limit as i32))
-                }
-            }
-            "capacity" => Ok(Outcome::ReturnInt(cap_elems as i32)),
-            "remaining" => Ok(Outcome::ReturnInt(limit.saturating_sub(pos) as i32)),
-            "hasRemaining" => Ok(Outcome::ReturnInt((pos < limit) as i32)),
-            "hasArray" => Ok(Outcome::ReturnInt(1)),
-            "isReadOnly" | "isDirect" => Ok(Outcome::ReturnInt(0)),
-            "flip" => {
-                limit = pos;
-                pos = 0;
-                self.bb_store(receiver, data, pos, limit, le, scale, pc)?;
-                Ok(Outcome::ReturnObject(receiver))
-            }
-            "clear" => {
-                pos = 0;
-                limit = cap_elems;
-                self.bb_store(receiver, data, pos, limit, le, scale, pc)?;
-                Ok(Outcome::ReturnObject(receiver))
-            }
-            "rewind" => {
-                pos = 0;
-                self.bb_store(receiver, data, pos, limit, le, scale, pc)?;
-                Ok(Outcome::ReturnObject(receiver))
-            }
-            "mark" | "reset" => Ok(Outcome::ReturnVoid),
-            "array" => {
-                let linked = self.bb_backing(receiver);
-                if linked != 0 {
-                    return Ok(Outcome::ReturnObject(linked));
-                }
-                let h = self.alloc_array("[B", data.len())?;
-                for (i, b) in data.iter().enumerate() {
-                    self.array_set(h, i as i32, *b as u64, pc)?;
-                }
-                self.set_obj_field(receiver, "Ljava/nio/ByteBuffer;", "a2:backing", "[B", h);
-                Ok(Outcome::ReturnObject(h))
-            }
-            "order" => {
-                if sig.starts_with("(Ljava/nio/ByteOrder;)") {
-                    let other = args.get(1).copied().unwrap_or(0);
-                    le = matches!(
-                        self.object(other).map(|o| &o.kind),
-                        Some(ObjectKind::RustByteOrder(true))
-                    );
-                    self.bb_store(receiver, data, pos, limit, le, scale, pc)?;
-                    Ok(Outcome::ReturnObject(receiver))
-                } else {
-                    let h = self.push_object(Object {
-                        class: "Ljava/nio/ByteOrder;".into(),
-                        fields: Default::default(),
-                        kind: ObjectKind::RustByteOrder(le),
-                                            marked: false,
-                    });
-                    Ok(Outcome::ReturnObject(h))
-                }
-            }
-            "duplicate" => {
-                let cls = self
-                    .object(receiver)
-                    .map(|o| o.class.clone())
-                    .unwrap_or_else(|| "Ljava/nio/ByteBuffer;".into());
-                let h = self.new_byte_buffer(&cls, data, pos, limit, le, scale);
-                Ok(Outcome::ReturnObject(h))
-            }
-            "slice" => {
-                let start = pos * scale;
-                let end = limit * scale;
-                let sub: Vec<u8> = data.get(start..end).map(|s| s.to_vec()).unwrap_or_default();
-                let h = self.new_byte_buffer(
-                    "Ljava/nio/ByteBuffer;",
-                    sub.clone(),
-                    0,
-                    sub.len() / scale.max(1),
-                    le,
-                    scale,
-                );
-                Ok(Outcome::ReturnObject(h))
-            }
-            "asIntBuffer" | "asShortBuffer" | "asLongBuffer" | "asFloatBuffer" | "asDoubleBuffer" | "asCharBuffer" => {
-                let (cls, sc): (&str, usize) = match name {
-                    "asIntBuffer" => ("Ljava/nio/IntBuffer;", 4),
-                    "asShortBuffer" => ("Ljava/nio/ShortBuffer;", 2),
-                    "asLongBuffer" => ("Ljava/nio/LongBuffer;", 8),
-                    "asFloatBuffer" => ("Ljava/nio/FloatBuffer;", 4),
-                    "asDoubleBuffer" => ("Ljava/nio/DoubleBuffer;", 8),
-                    _ => ("Ljava/nio/CharBuffer;", 2),
-                };
-                let lim = data.len() / sc;
-                let h = self.new_byte_buffer(cls, data, 0, lim, le, sc);
-                Ok(Outcome::ReturnObject(h))
-            }
-            "get" if sig == "()B" => {
-                if pos >= limit {
-                    return Err(VmError::BufferUnderflow);
-                }
-                let at = pos * scale;
-                let b = data.get(at).copied().unwrap_or(0);
-                pos += 1;
-                self.bb_store(receiver, data, pos, limit, le, scale, pc)?;
-                Ok(Outcome::ReturnInt(b as i8 as i32))
-            }
-            "get" => {
-                let dst = args.get(1).copied().unwrap_or(0);
-                let dst_len = self.array_len_checked(dst, pc)?;
-                let (off, count) = if sig == "([BII)I" {
-                    (
-                        args.get(2).copied().unwrap_or(0) as i32,
-                        args.get(3).copied().unwrap_or(0) as i32,
-                    )
-                } else {
-                    (0, dst_len as i32)
-                };
-                if count < 0 || pos + count as usize > limit {
-                    return Err(VmError::BufferUnderflow);
-                }
-                if off < 0 || off as usize + count as usize > dst_len {
-                    return Err(VmError::IndexOutOfBounds(format!(
-                        "off={off} len={count} array={dst_len}"
-                    )));
-                }
-                for k in 0..count as usize {
-                    let b = data.get((pos + k) * scale).copied().unwrap_or(0);
-                    self.array_set(dst, off + k as i32, b as u64, pc)?;
-                }
-                pos += count as usize;
-                self.bb_store(receiver, data, pos, limit, le, scale, pc)?;
-                if sig == "([BII)I" {
-                    Ok(Outcome::ReturnInt(count))
-                } else {
-                    Ok(Outcome::ReturnVoid)
-                }
-            }
-            "put" if sig == "(B)Ljava/nio/ByteBuffer;" || sig.starts_with("(B)L") => {
-                if pos >= limit {
-                    return Err(VmError::BufferOverflow);
-                }
-                let at = pos * scale;
-                if at >= data.len() {
-                    return Err(VmError::BufferOverflow);
-                }
-                data[at] = args.get(1).copied().unwrap_or(0) as u8;
-                pos += 1;
-                self.bb_store(receiver, data, pos, limit, le, scale, pc)?;
-                Ok(Outcome::ReturnObject(receiver))
-            }
-            "put" => {
-                let src = args.get(1).copied().unwrap_or(0);
-                let src_len = self.array_len_checked(src, pc)?;
-                let (off, count) = if sig.starts_with("([BII)") {
-                    (
-                        args.get(2).copied().unwrap_or(0) as i32,
-                        args.get(3).copied().unwrap_or(0) as i32,
-                    )
-                } else {
-                    (0, src_len as i32)
-                };
-                if count < 0 || pos + count as usize > limit {
-                    return Err(VmError::BufferOverflow);
-                }
-                if off < 0 || off as usize + count as usize > src_len {
-                    return Err(VmError::IndexOutOfBounds(format!(
-                        "off={off} len={count} array={src_len}"
-                    )));
-                }
-                for k in 0..count as usize {
-                    let b = self.array_get(src, off + k as i32, pc)? as u8;
-                    let at = (pos + k) * scale;
-                    if at < data.len() {
-                        data[at] = b;
-                    }
-                }
-                pos += count as usize;
-                self.bb_store(receiver, data, pos, limit, le, scale, pc)?;
-                Ok(Outcome::ReturnObject(receiver))
-            }
-            _ if is_get_typed => {
-                let n = typed_size(name);
-                let absolute = sig.starts_with("(I)");
-                let elem = if absolute {
-                    args.get(1).copied().unwrap_or(0) as i32
-                } else {
-                    pos as i32
-                };
-                let at = elem as usize * scale;
-                if elem < 0 || at + n > limit * scale {
-                    if absolute {
-                        return Err(VmError::IndexOutOfBounds(format!(
-                            "index {elem} out of bounds"
-                        )));
-                    }
-                    return Err(VmError::BufferUnderflow);
-                }
-                let v = read_u(&data, at, n, le);
-                if !absolute {
-                    pos += n / scale.max(1);
-                    self.bb_store(receiver, data, pos, limit, le, scale, pc)?;
-                }
-                Ok(match name {
-                    "getLong" => Outcome::ReturnWide(v as i64),
-                    "getDouble" => Outcome::ReturnWide(v as i64),
-                    "getFloat" => Outcome::ReturnInt(v as u32 as i32),
-                    "getShort" => Outcome::ReturnInt(v as u16 as i16 as i32),
-                    _ => Outcome::ReturnInt(v as u32 as i32),
-                })
-            }
-            _ if is_put_typed => {
-                let n = typed_size(name);
-                let absolute = sig.starts_with("(I") && !sig.starts_with("(I)");
-                let (elem, value): (usize, u64) = if absolute {
-                    let idx = args.get(1).copied().unwrap_or(0) as i32;
-                    if idx < 0 {
-                        return Err(VmError::IndexOutOfBounds(format!("index {idx}")));
-                    }
-                    let v: u64 = match name {
-                        "putLong" => wide_arg(args, 2) as u64,
-                        "putDouble" => wide_arg(args, 2) as u64,
-                        _ => args.get(2).copied().unwrap_or(0) as u64,
-                    };
-                    (idx as usize, v)
-                } else {
-                    let v: u64 = match name {
-                        "putLong" => wide_arg(args, 1) as u64,
-                        "putDouble" => wide_arg(args, 1) as u64,
-                        _ => args.get(1).copied().unwrap_or(0) as u64,
-                    };
-                    (pos, v)
-                };
-                let at = elem * scale;
-                if at + n > limit * scale || at + n > data.len() {
-                    if absolute {
-                        return Err(VmError::IndexOutOfBounds(format!(
-                            "index {elem} out of bounds"
-                        )));
-                    }
-                    return Err(VmError::BufferOverflow);
-                }
-                write_u(&mut data, at, n, le, value);
-                if !absolute {
-                    pos += n / scale.max(1);
-                }
-                self.bb_store(receiver, data, pos, limit, le, scale, pc)?;
-                Ok(Outcome::ReturnObject(receiver))
-            }
-            "toString" => {
-                let cls = self
-                    .object(receiver)
-                    .map(|o| o.class.clone())
-                    .unwrap_or_else(|| "Ljava/nio/ByteBuffer;".into());
-                let name_part = crate::spaces::java_name(&cls);
-                let h = self.alloc_string(&format!(
-                    "{name_part}[pos={pos} lim={limit} cap={cap_elems}]"
-                ));
-                Ok(Outcome::ReturnObject(h))
-            }
-            _ => Err(VmError::NoSuchMethod(format!("ByteBuffer.{name}"))),
         }
     }
 
@@ -23905,13 +23452,9 @@ fn format_unsigned(u: u64, radix: i32) -> String {
                             crate::now_millis()
                         };
                         if now < cert.not_before_ms {
-                            Err(VmError::Runtime(
-                                "CertificateNotYetValidException: certificado aun no valido".into(),
-                            ))
+                            Err(VmError::Throw("Ljava/security/cert/CertificateNotYetValidException;".into(), "Certificate not yet valid".into()))
                         } else if now > cert.not_after_ms {
-                            Err(VmError::Runtime(
-                                "CertificateExpiredException: certificado caducado".into(),
-                            ))
+                            Err(VmError::Throw("Ljava/security/cert/CertificateExpiredException;".into(), "Certificate expired".into()))
                         } else {
                             Ok(Outcome::ReturnVoid)
                         }
@@ -23937,6 +23480,13 @@ fn format_unsigned(u: u64, radix: i32) -> String {
                     "getBasicConstraints" => {
                         Ok(Outcome::ReturnInt(cert.basic_constraints_ca.unwrap_or(-1)))
                     }
+                    "getExtendedKeyUsage" => match cert.extended_key_usage() {
+                        Some(uses) => {
+                            let items: Vec<u32> = uses.iter().map(|u| self.alloc_string(u)).collect();
+                            self.string_list_outcome(&items)
+                        }
+                        None => Ok(Outcome::ReturnObject(0)),
+                    },
                     "getKeyUsage" => match &cert.key_usage {
                         Some(usage) => {
                             let arr = self.alloc_array("[Z", usage.len())?;
@@ -32683,7 +32233,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
                     ObjectKind::RustByteBuffer { data, pos, scale, .. } => {
                         let start = *pos * *scale;
                         if data.len() < start + bytes.len() {
-                            data.resize(start + bytes.len(), 0);
+                            return Err(VmError::Throw("Ljava/lang/RuntimeException;".into(), "Buffer not large enough for pixels".into()));
                         }
                         data[start..start + bytes.len()].copy_from_slice(&bytes);
                         Ok(Outcome::ReturnVoid)

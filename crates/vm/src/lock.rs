@@ -156,6 +156,7 @@ impl Vm {
         self.set_obj_field(event, MOTION, "mAction", "I", action);
         self.set_obj_field(event, MOTION, "mX", "F", ((x - left) as f32).to_bits());
         self.set_obj_field(event, MOTION, "mY", "F", ((y - top) as f32).to_bits());
+        self.stamp_motion(event, (x, y), self.touch_down_at);
         match self.call_instance(view, method, SIG, &[view, event]) {
             Ok(Outcome::ReturnInt(v)) => v != 0,
             Ok(_) => false,

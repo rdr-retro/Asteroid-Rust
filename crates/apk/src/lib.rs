@@ -21,8 +21,7 @@ mod android_attrs;
 
 use asteroid_dex::{DexBytes, DexError, DexFile};
 
-mod mapped;
-pub use mapped::file_bytes;
+pub use asteroid_vm::mapped::file_bytes;
 use res::{Element, ResourceTable, StringPool};
 
 #[derive(Debug)]

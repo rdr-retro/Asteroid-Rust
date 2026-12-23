@@ -1026,8 +1026,9 @@ impl Vm {
                     // RenderNode + drawRenderNode when accelerated, as on
                     // every API 29+ device; RenderNode is software-backed
                     // here. Older profiles keep the software path.
+                    // El motor web, en cambio, dibuja en memoria: ver web17.rs.
                     "isHardwareAccelerated" => Outcome::ReturnInt(
-                        (self.api_profile == crate::profile::ApiProfile::Android17) as i32),
+                        (self.api_profile == crate::profile::ApiProfile::Android17 && !self.called_by_web_engine()) as i32),
                     "getMaximumBitmapWidth" | "getMaximumBitmapHeight" => Outcome::ReturnInt(16384),
                     "clipOutPath" | "clipOutRect" => Outcome::ReturnInt(1),
                     "disableZ" | "enableZ" | "setDrawFilter" => Outcome::ReturnVoid,
@@ -1070,6 +1071,9 @@ impl Vm {
         self.register_reflect_types();
         self.register_executor17();
         self.register_java17();
+        self.register_motion17();
+        self.register_keys17();
+        self.register_display17();
         self.register_dom();
         self.register_message_format();
         self.register_nio17();
@@ -1601,6 +1605,20 @@ impl Vm {
                         other => format!("{other:?}"),
                     };
                     self.log_framework(format!("onAttachedToWindow de {class} falló: {detail}"));
+                }
+            }
+            // La ventana ya se ve, y con ella la vista.
+            let visibility = self.find_view_node_mut(handle).map_or(0, |n| n.visibility) as u32;
+            for (name, sig, args) in [("onWindowVisibilityChanged", "(I)V", vec![handle, 0]), ("onVisibilityChanged", "(Landroid/view/View;I)V", vec![handle, handle, visibility])] {
+                let own = self.api_profile == crate::profile::ApiProfile::Android17
+                    && self.find_method_declaring(&class, name, sig).is_some_and(|(d, _)| !d.starts_with("Landroid/"));
+                if !own { continue; }
+                if let Err(e) = self.call_instance(handle, name, sig, &args) {
+                    let detail = match &e {
+                        VmError::UncaughtException(h) => self.describe_exception(*h),
+                        other => format!("{other:?}"),
+                    };
+                    self.log_framework(format!("{name} de {class} falló: {detail}"));
                 }
             }
             let listeners = self.obj_field(handle, "Landroid/view/View;",

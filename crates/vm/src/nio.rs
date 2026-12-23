@@ -511,9 +511,6 @@ impl Vm {
                     consumed += n;
                 }
                 let start = bpos * bscale;
-                if bdata.len() < start + out.len() {
-                    bdata.resize(start + out.len(), 0);
-                }
                 bdata[start..start + out.len()].copy_from_slice(&out);
                 self.bb_store(outb, bdata, bpos + out.len() / bscale.max(1), blimit, ble, bscale, 0)?;
                 self.bb_store(inb, cdata, cpos + consumed, climit, cle, cscale, 0)?;
@@ -560,9 +557,6 @@ impl Vm {
                 }
                 for (i, u) in units.iter().enumerate() {
                     let at = (cpos + i) * 2;
-                    if cdata.len() < at + 2 {
-                        cdata.resize(at + 2, 0);
-                    }
                     let b = if cle { u.to_le_bytes() } else { u.to_be_bytes() };
                     cdata[at..at + 2].copy_from_slice(&b);
                 }
@@ -638,12 +632,9 @@ impl Vm {
                     let b = [data.get(i * 2).copied().unwrap_or(0), data.get(i * 2 + 1).copied().unwrap_or(0)];
                     if le { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) }
                 };
-                let set_at = |data: &mut Vec<u8>, i: usize, u: u16| {
-                    if data.len() < i * 2 + 2 {
-                        data.resize(i * 2 + 2, 0);
-                    }
+                let set_at = |data: &mut [u8], i: usize, u: u16| {
                     let b = if le { u.to_le_bytes() } else { u.to_be_bytes() };
-                    data[i * 2..i * 2 + 2].copy_from_slice(&b);
+                    if let Some(d) = data.get_mut(i * 2..i * 2 + 2) { d.copy_from_slice(&b); }
                 };
                 match (name, sig) {
                     ("get", "()C") => {
@@ -764,8 +755,7 @@ impl Vm {
             self.local_roots.truncate(mark);
             let got = Self::int_of(r)?;
             if got <= 0 { break; }
-            let mut data = self.bb_take(bb, 0)?.0;
-            data.truncate(got as usize);
+            let data = self.bb_take(bb, 0)?.0[..got as usize].to_vec();
             let out = self.buffer_of(data);
             let mark = self.local_roots.len();
             self.local_roots.push(out);
@@ -996,9 +986,6 @@ impl Vm {
                     return Ok(Outcome::ReturnInt(-1));
                 }
                 let start = pos * scale;
-                if data.len() < start + chunk.len() {
-                    data.resize(start + chunk.len(), 0);
-                }
                 data[start..start + chunk.len()].copy_from_slice(&chunk);
                 self.bb_store(bb, data, pos + chunk.len() / scale.max(1), limit, le, scale, 0)?;
                 Ok(Outcome::ReturnInt(chunk.len() as i32))

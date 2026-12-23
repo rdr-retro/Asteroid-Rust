@@ -111,6 +111,8 @@ pub struct Library {
     pub phnum: u16,
     init: Vec<usize>,
     pub fini: Vec<usize>,
+    #[cfg(target_arch = "x86_64")]
+    tls: Option<asteroid_arm::run::TlsPlace>,
 }
 
 unsafe impl Send for Library {}
@@ -154,6 +156,7 @@ impl Library {
             vaddr: u64,
             filesz: u64,
             memsz: u64,
+            align: u64,
         }
         let mut phs = Vec::new();
         for i in 0..phnum as usize {
@@ -165,9 +168,11 @@ impl Library {
                 vaddr: rd(data, o + 16).ok_or_else(not_elf)?,
                 filesz: rd(data, o + 32).ok_or_else(not_elf)?,
                 memsz: rd(data, o + 40).ok_or_else(not_elf)?,
+                align: rd(data, o + 48).ok_or_else(not_elf)?,
             });
         }
-        if phs.iter().any(|p| p.ty == PT_TLS && p.memsz > 0) {
+        let tls = phs.iter().find(|p| p.ty == PT_TLS && p.memsz > 0);
+        if tls.is_some() && machine == HOST_MACHINE {
             return Err(LinkError::Unsupported(format!("{name}: ELF TLS (PT_TLS)")));
         }
         let page = 4096usize;
@@ -218,7 +223,14 @@ impl Library {
             phnum,
             init: Vec::new(),
             fini: Vec::new(),
+            #[cfg(target_arch = "x86_64")]
+            tls: None,
         };
+        #[cfg(target_arch = "x86_64")]
+        if let Some(t) = tls {
+            let at = asteroid_arm::run::reserve_tls(bias + t.vaddr as usize, t.filesz as usize, t.memsz as usize, t.align as usize);
+            lib.tls = Some(at.ok_or_else(|| LinkError::Unsupported(format!("{name}: {} bytes de memoria por hilo", t.memsz)))?);
+        }
         // Program headers as mapped (for dl_iterate_phdr / unwinding).
         if let Some(first) = loads.iter().find(|p| p.offset == 0) {
             lib.phdr = bias + first.vaddr as usize + phoff as usize;
@@ -515,6 +527,22 @@ impl Library {
                         let resolver: extern "C" fn() -> usize = std::mem::transmute(b as i64 + addend);
                         *(target as *mut u64) = resolver() as u64;
                     }
+                    // TPREL64, DTPMOD64 (aquí, la distancia del módulo), DTPREL64 y TLSDESC.
+                    #[cfg(target_arch = "x86_64")]
+                    (EM_AARCH64, 1028..=1031) => {
+                        let module = self.tls.as_ref().map(|t| t.offset()).ok_or_else(|| LinkError::Unsupported(format!("{}: memoria por hilo de otra librería", self.name)))?;
+                        let var = (if si == 0 { 0 } else { self.sym(si).value }).wrapping_add(addend as u64);
+                        let slot = target as *mut u64;
+                        match ty {
+                            1028 => *slot = module,
+                            1029 => *slot = var,
+                            1030 => *slot = module + var,
+                            _ => {
+                                *slot = asteroid_arm::run::tls_resolver();
+                                *slot.add(1) = module + var;
+                            }
+                        }
+                    }
                     (EM_X86_64, 2) => {
                         // R_X86_64_PC32
                         let v = sym_addr(self)? as i64 + addend - target as i64;
@@ -526,6 +554,9 @@ impl Library {
                 }
             }
         }
+        // SAFETY: los datos están en la librería, que no se descarga.
+        #[cfg(target_arch = "x86_64")]
+        if let Some(t) = &self.tls { unsafe { t.start() }; }
         // Init array entries are final now.
         self.init = self
             .init

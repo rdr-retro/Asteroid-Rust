@@ -376,10 +376,17 @@ impl Vm {
         if !self.class_is(&class, "Landroid/view/View;") { return None; }
         match name {
             "draw" if sig == "(Landroid/graphics/Canvas;)V" => {
-                // View.draw: el fondo y los hijos salen del árbol; aquí, onDraw.
-                let own = self.find_method_declaring(&class, "onDraw", sig)
-                    .is_some_and(|(d, m)| !d.starts_with("Landroid/") && matches!(m.kind, crate::object::MethodKind::Code { .. }));
-                return if own { Some(self.call_instance(recv, "onDraw", sig, &[recv, a(1)]).map(|_| Outcome::ReturnVoid)) } else { None };
+                // View.draw: el fondo y los hijos salen del árbol; aquí,
+                // onDraw y después dispatchDraw, si la vista los tiene.
+                let mut drawn = false;
+                for step in ["onDraw", "dispatchDraw"] {
+                    let own = self.find_method_declaring(&class, step, sig)
+                        .is_some_and(|(d, m)| !d.starts_with("Landroid/") && matches!(m.kind, crate::object::MethodKind::Code { .. }));
+                    if !own { continue; }
+                    if let Err(e) = self.call_instance(recv, step, sig, &[recv, a(1)]) { return Some(Err(e)); }
+                    drawn = true;
+                }
+                return drawn.then_some(Ok(Outcome::ReturnVoid));
             }
             "check" | "clearCheck" if self.class_is(&class, "Landroid/widget/RadioGroup;") => {
                 let want = if name == "check" { a(1) as i32 } else { -1 };

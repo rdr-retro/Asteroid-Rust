@@ -143,3 +143,27 @@ fn una_a_una() { compare(0x1234_5678_9abc_def1, 150_000, 1); }
 fn bloques_cortos() { compare(77, 40_000, 5); }
 #[test]
 fn bloques_largos() { compare(99, 8_000, 40); }
+
+/// Código que se cambia mientras funciona, como el que genera JavaScript: el
+/// que salta a él de forma directa tiene que ver siempre lo último.
+#[test]
+fn codigo_cambiado() {
+    unsafe {
+        let p = libc::mmap(std::ptr::null_mut(), 8192, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0) as *mut u32;
+        let (caller, code) = (p, p.add(1024));
+        // caller: nop; b code. En la página siguiente, code: mov w0, #n; ret.
+        caller.write(0xd503_201f);
+        caller.add(1).write(0x1400_0000 | 1023);
+        code.add(1).write(0xd65f_03c0);
+        for n in 1..200u32 {
+            code.write(0x5280_0000 | n << 5);
+            crate::run::invalidate_range(code as u64, 4);
+            for _ in 0..3 { assert_eq!(crate::run::call_with(caller as u64, |_| {}).0, n as u64); }
+            assert_eq!(crate::run::call_with(code as u64, |_| {}).0, n as u64);
+        }
+        // Lo de al lado no se olvida.
+        let before = crate::run::blocks().len();
+        crate::run::invalidate_range(code as u64 + 64, 64);
+        assert!(crate::run::blocks().len() >= before);
+    }
+}

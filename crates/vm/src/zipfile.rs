@@ -24,7 +24,7 @@ pub(crate) struct ZipIndexEntry {
 
 /// Parsed archive: the bytes plus the central directory.
 pub(crate) struct ZipArchive {
-    pub data: Vec<u8>,
+    data: asteroid_dex::DexBytes,
     pub entries: Vec<ZipIndexEntry>,
     pub by_name: HashMap<String, usize>,
 }
@@ -38,7 +38,8 @@ fn le32(d: &[u8], o: usize) -> Option<usize> {
 }
 
 impl ZipArchive {
-    pub(crate) fn parse(data: Vec<u8>) -> Option<ZipArchive> {
+    pub(crate) fn parse(bytes: asteroid_dex::DexBytes) -> Option<ZipArchive> {
+        let data: &[u8] = (*bytes).as_ref();
         let n = data.len();
         if n < 22 {
             return None;
@@ -47,7 +48,7 @@ impl ZipArchive {
         let mut eocd = None;
         let mut i = n - 22;
         loop {
-            if le32(&data, i) == Some(0x0605_4b50) {
+            if le32(data, i) == Some(0x0605_4b50) {
                 eocd = Some(i);
                 break;
             }
@@ -57,26 +58,26 @@ impl ZipArchive {
             i -= 1;
         }
         let eocd = eocd?;
-        let total = le16(&data, eocd + 10)?;
-        let mut off = le32(&data, eocd + 16)?;
+        let total = le16(data, eocd + 10)?;
+        let mut off = le32(data, eocd + 16)?;
         let mut entries = Vec::with_capacity(total);
         let mut by_name = HashMap::with_capacity(total);
         for _ in 0..total {
-            if le32(&data, off)? != 0x0201_4b50 {
+            if le32(data, off)? != 0x0201_4b50 {
                 return None;
             }
-            let method = le16(&data, off + 10)? as u16;
-            let time = le32(&data, off + 12)? as u32;
-            let crc = le32(&data, off + 16)? as u32;
-            let comp_size = le32(&data, off + 20)?;
-            let size = le32(&data, off + 24)?;
-            let name_len = le16(&data, off + 28)?;
-            let extra_len = le16(&data, off + 30)?;
-            let comment_len = le16(&data, off + 32)?;
-            let local = le32(&data, off + 42)?;
+            let method = le16(data, off + 10)? as u16;
+            let time = le32(data, off + 12)? as u32;
+            let crc = le32(data, off + 16)? as u32;
+            let comp_size = le32(data, off + 20)?;
+            let size = le32(data, off + 24)?;
+            let name_len = le16(data, off + 28)?;
+            let extra_len = le16(data, off + 30)?;
+            let comment_len = le16(data, off + 32)?;
+            let local = le32(data, off + 42)?;
             let name = String::from_utf8_lossy(data.get(off + 46..off + 46 + name_len)?).into_owned();
-            let data_start = if le32(&data, local)? == 0x0403_4b50 {
-                local + 30 + le16(&data, local + 26)? + le16(&data, local + 28)?
+            let data_start = if le32(data, local)? == 0x0403_4b50 {
+                local + 30 + le16(data, local + 26)? + le16(data, local + 28)?
             } else {
                 return None;
             };
@@ -84,12 +85,19 @@ impl ZipArchive {
             entries.push(ZipIndexEntry { name, method, crc, comp_size, size, data_start, time });
             off += 46 + name_len + extra_len + comment_len;
         }
-        Some(ZipArchive { data, entries, by_name })
+        Some(ZipArchive { data: bytes, entries, by_name })
+    }
+
+    /// Los bytes de una entrada sin comprimir, sin copiarlos.
+    pub(crate) fn stored(&self, name: &str) -> Option<&[u8]> {
+        let e = self.entries.get(*self.by_name.get(name)?)?;
+        if e.method != 0 { return None; }
+        (*self.data).as_ref().get(e.data_start..e.data_start.checked_add(e.size)?)
     }
 
     pub(crate) fn bytes(&self, e: &ZipIndexEntry) -> Result<Vec<u8>, VmError> {
-        let comp = self
-            .data
+        let comp = (*self.data)
+            .as_ref()
             .get(e.data_start..e.data_start + e.comp_size)
             .ok_or_else(|| VmError::Io(format!("zip: entrada truncada {}", e.name)))?;
         match e.method {
@@ -155,7 +163,7 @@ impl Vm {
         if let Some(a) = self.zip_archives.get(host) {
             return Ok(a.clone());
         }
-        let data = std::fs::read(host).map_err(|_| VmError::FileNotFound(host.display().to_string()))?;
+        let data = crate::mapped::file_bytes(host).map_err(|_| VmError::FileNotFound(host.display().to_string()))?;
         let a = Arc::new(ZipArchive::parse(data).ok_or_else(|| VmError::Io(format!("zip inválido: {}", host.display())))?);
         self.zip_archives.insert(host.to_path_buf(), a.clone());
         Ok(a)

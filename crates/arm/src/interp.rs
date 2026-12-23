@@ -334,7 +334,8 @@ fn system(c: &mut Cpu, i: u32) -> Step {
             if bits(i, 7, 5) == 2 { c.ex_addr = 0 }          // CLREX
             else { std::sync::atomic::fence(SeqCst) }        // DSB, DMB, ISB
         }
-        0x5ba9 | 0x43a8 | 0x43a9 | 0x03a8 => crate::run::invalidate(), // IC IVAU, IALLU
+        0x5ba9 => crate::run::invalidate_range(c.r(rt) & !63, 64), // IC IVAU
+        0x43a8 | 0x43a9 | 0x03a8 => crate::run::invalidate(),      // IC IALLU
         _ if bits(i, 20, 19) == 1 && bits(i, 15, 12) == 7 => {} // DC
         _ => return Err(Undefined),
     }

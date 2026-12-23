@@ -4,6 +4,8 @@ use super::*;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd};
 
 const PFD: &str = "Landroid/os/ParcelFileDescriptor;";
+const AFD: &str = "Landroid/content/res/AssetFileDescriptor;";
+const ASSETS: &str = "Landroid/content/res/AssetManager;";
 const FD: &str = "Ljava/io/FileDescriptor;";
 
 const WRITE_ONLY: u32 = 0x2000_0000;
@@ -42,8 +44,74 @@ impl Vm {
             PFD => self.fd17_call(args, sig, name).transpose(),
             "Landroid/os/ParcelFileDescriptor$AutoCloseInputStream;" | "Landroid/os/ParcelFileDescriptor$AutoCloseOutputStream;"
                 if name == "<init>" => Some(self.fd17_stream(args, declaring.contains("Output"))),
+            ASSETS if matches!(name, "openFd" | "openNonAssetFd") => Some(self.asset17_open(args, sig, name == "openFd")),
+            AFD => self.asset17_call(args, name).transpose(),
             _ => None,
         }
+    }
+
+    /// Un fichero de dentro del APK, sin copiarlo: el APK abierto y dónde
+    /// está. Solo vale para los que van sin comprimir, como en Android.
+    fn asset17_open(&mut self, args: &[u32], sig: &str, asset: bool) -> Result<Outcome, VmError> {
+        let k = if sig.starts_with("(I") { 2 } else { 1 };
+        let name = self.string_value(args.get(k).copied().unwrap_or(0)).ok_or(VmError::NullPointer { pc: 0 })?.to_string();
+        let entry = if asset { format!("assets/{name}") } else { name.clone() };
+        for apk in self.asset_apks() {
+            let host = self.host_path_for(&apk);
+            let Ok(zip) = self.zip_archive(&host) else { continue };
+            let Some(e) = zip.by_name.get(&entry).and_then(|i| zip.entries.get(*i)) else { continue };
+            if e.method != 0 { return Err(VmError::FileNotFound(format!("This file can not be opened as a file descriptor; it is probably compressed: {name}"))); }
+            let pfd = self.fd17_object(std::fs::File::open(&host).map_err(io)?)?;
+            self.local_roots.push(pfd);
+            let h = self.alloc_object(AFD);
+            self.local_roots.pop();
+            let h = h?;
+            self.asset17_set(h, pfd, e.data_start as u64, e.size as u64);
+            return Ok(Outcome::ReturnObject(h));
+        }
+        Err(VmError::FileNotFound(name))
+    }
+
+    fn asset17_set(&mut self, h: u32, pfd: u32, start: u64, len: u64) {
+        self.set_obj_field(h, AFD, "a2:pfd", PFD, pfd);
+        for (n, v) in [("start", start), ("len", len)] {
+            self.set_obj_field(h, AFD, &format!("a2:{n}"), "I", v as u32);
+            self.set_obj_field(h, AFD, &format!("a2:{n}:hi"), "I", (v >> 32) as u32);
+        }
+    }
+
+    fn asset17_call(&mut self, args: &[u32], name: &str) -> Result<Option<Outcome>, VmError> {
+        let a = |i: usize| args.get(i).copied().unwrap_or(0);
+        let me = a(0);
+        let wide = |vm: &Self, n: &str| (vm.obj_field(me, AFD, &format!("a2:{n}:hi"), "I") as u64) << 32 | vm.obj_field(me, AFD, &format!("a2:{n}"), "I") as u64;
+        let pfd = self.obj_field(me, AFD, "a2:pfd", PFD);
+        Ok(Some(match name {
+            "<init>" => {
+                let pair = |k: usize| (a(k + 1) as u64) << 32 | a(k) as u64;
+                self.asset17_set(me, a(1), pair(2), pair(4));
+                Outcome::ReturnVoid
+            }
+            "getParcelFileDescriptor" => Outcome::ReturnObject(pfd),
+            "getFileDescriptor" => return self.fd17_call(&[pfd], "()Ljava/io/FileDescriptor;", "getFileDescriptor"),
+            "getStartOffset" => Outcome::ReturnWide(wide(self, "start") as i64),
+            "getDeclaredLength" => Outcome::ReturnWide(wide(self, "len") as i64),
+            "getLength" => match wide(self, "len") as i64 {
+                -1 => return self.fd17_call(&[pfd], "()J", "getStatSize"),
+                n => Outcome::ReturnWide(n),
+            },
+            "createInputStream" => {
+                let (start, len) = (wide(self, "start"), wide(self, "len"));
+                let mut data = Vec::new();
+                let mut f = self.fd17_file(pfd)?;
+                std::io::Seek::seek(&mut f, std::io::SeekFrom::Start(start)).map_err(io)?;
+                std::io::Read::read_to_end(&mut std::io::Read::take(f, len), &mut data).map_err(io)?;
+                let h = self.alloc_object("Ljava/io/FileInputStream;")?;
+                if let Some(o) = self.heap.get_mut(h.wrapping_sub(1) as usize) { o.kind = ObjectKind::InputStream { data, pos: 0 }; }
+                Outcome::ReturnObject(h)
+            }
+            "close" => { self.raf_files.remove(&pfd); Outcome::ReturnVoid }
+            _ => return Ok(None),
+        }))
     }
 
     /// El flujo lee y escribe por `/proc/self/fd`: vale igual para una tubería.

@@ -24,20 +24,7 @@ const IDLE_TIME: Duration = Duration::from_secs(30);
 fn tls_config() -> std::sync::Arc<rustls::ClientConfig> {
     static CONFIG: std::sync::OnceLock<std::sync::Arc<rustls::ClientConfig>> = std::sync::OnceLock::new();
     CONFIG.get_or_init(|| {
-        let mut roots = rustls::RootCertStore::empty();
-        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        // System CA bundle too (SSL_CERT_FILE): hosts behind a
-        // TLS-intercepting egress proxy present certs signed by a local
-        // CA installed there, exactly like curl/openssl.
-        if let Some(pem) = std::env::var("SSL_CERT_FILE").ok().and_then(|p| std::fs::read_to_string(p).ok()) {
-            for block in pem.split("-----BEGIN CERTIFICATE-----").skip(1) {
-                let b64: String = block.split("-----END CERTIFICATE-----").next().unwrap_or("").chars().filter(|c| !c.is_whitespace()).collect();
-                if let Some(der) = base64_decode(b64.as_bytes()) {
-                    let _ = roots.add(rustls::pki_types::CertificateDer::from(der));
-                }
-            }
-        }
-        std::sync::Arc::new(rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth())
+        std::sync::Arc::new(rustls::ClientConfig::builder().with_root_certificates(crate::trust::system_roots()).with_no_client_auth())
     }).clone()
 }
 

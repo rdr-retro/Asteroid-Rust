@@ -21,7 +21,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// La VM en la que corre el código nativo, con el GIL cogido por quien llama.
-unsafe fn vm() -> Option<&'static mut Vm> {
+pub(super) unsafe fn vm() -> Option<&'static mut Vm> {
     registry::CURRENT.load(Ordering::Acquire).as_mut()
 }
 
@@ -984,6 +984,7 @@ impl Vm {
 // ---- tabla ----
 
 pub(crate) fn shim(name: &str) -> Option<usize> {
+    if let Some(f) = super::shared::shim(name) { return Some(f); }
     Some(match name {
         "ANativeWindow_fromSurface" => window_from_surface as usize,
         "ANativeWindow_acquire" | "ANativeWindow_release" => window_ref as usize,
@@ -1042,6 +1043,11 @@ pub(crate) fn shim(name: &str) -> Option<usize> {
         "AMotionEvent_getAxisValue" => ev_axis as usize,
         // Sin muestras intermedias (getHistorySize = 0): la posición actual.
         "AMotionEvent_getHistoricalAxisValue" => ev_historical_axis as usize,
+        "AMotionEvent_getHistoricalX" | "AMotionEvent_getHistoricalRawX" => ev_x as usize,
+        "AMotionEvent_getHistoricalY" | "AMotionEvent_getHistoricalRawY" => ev_y as usize,
+        "AMotionEvent_getHistoricalEventTime" => ev_time as usize,
+        "AMotionEvent_getHistoricalTouchMajor" => ev_f1 as usize,
+        "AMotionEvent_getClassification" => ev_zero as usize,
 
         "AConfiguration_new" => conf_new as usize,
         "AConfiguration_delete" => conf_delete as usize,

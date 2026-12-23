@@ -11,7 +11,7 @@ use crate::{interp, jit};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::mem::offset_of;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 const CODE: usize = 1 << 30;
@@ -46,8 +46,31 @@ struct Gate {
 }
 
 struct Cache {
-    map: HashMap<u64, usize>,
+    map: HashMap<u64, Block>,
+    /// Bloques que empiezan en cada página ARM de 4 KB.
+    pages: HashMap<u64, Vec<u64>>,
+    /// Código x86 que quedó viejo, por la dirección ARM que traducía.
+    stale: HashMap<u64, Vec<usize>>,
     at: *mut u8,
+}
+#[derive(Clone, Copy)]
+struct Block {
+    code: usize,
+    /// Fin de las instrucciones ARM traducidas.
+    end: u64,
+}
+/// Un bloque nunca pasa de aquí (`MAX` instrucciones de jit.rs).
+const LONGEST: u64 = 96 * 4;
+/// Cada bloque empieza por un NOP de 8 bytes alineado, que se puede cambiar de
+/// una vez por un salto aunque otro hilo lo esté ejecutando.
+const ENTRY: u64 = 0x0000_0000_0084_1f0f;
+/// En `Cpu::link`: se ha llegado a un bloque viejo.
+const STALE: u64 = 1;
+
+/// Convierte la entrada del bloque `code` en un salto a `to`.
+unsafe fn redirect(code: usize, to: usize) {
+    let rel = (to as i64 - code as i64 - 5) as i32 as u32 as u64;
+    (*(code as *const AtomicU64)).store(0xe9 | rel << 8, Ordering::Release);
 }
 unsafe impl Send for Cache {}
 
@@ -68,9 +91,6 @@ struct Engine {
     /// Diagnóstico: sin JIT, instrucción a instrucción.
     interpret: bool,
 }
-
-/// Generación de la caché: al cambiar, cada hilo vacía su tabla.
-static EPOCH: AtomicU32 = AtomicU32::new(1);
 
 unsafe fn map(len: usize, prot: i32) -> *mut u8 {
     let p = libc::mmap(std::ptr::null_mut(), len, prot, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE, -1, 0);
@@ -148,7 +168,7 @@ impl Engine {
         let gates = map(GATES * 16, libc::PROT_READ | libc::PROT_WRITE) as usize;
         let thunks = map(GATES * 16, libc::PROT_READ | libc::PROT_WRITE) as usize;
         Engine {
-            cache: Mutex::new(Cache { map: HashMap::new(), at: a.at }),
+            cache: Mutex::new(Cache { map: HashMap::new(), pages: HashMap::new(), stale: HashMap::new(), at: a.at.add(a.at.align_offset(16)) }),
             gates,
             thunks,
             next_gate: AtomicUsize::new(1),
@@ -169,16 +189,20 @@ impl Engine {
         // gestor de señales de la app puede ser código ARM y necesitarlo.
         std::ptr::read_volatile(pc as *const u32);
         let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(h) = c.map.get(&pc) { return *h; }
+        if let Some(b) = c.map.get(&pc) { return b.code; }
         let at = c.at;
         assert!((at as usize) < self.exit + CODE - (1 << 20), "caché de código ARM llena");
-        let end = {
-            let find = |p: u64| if p == pc { Some(at as usize) } else { c.map.get(&p).copied() };
+        (at as *mut u64).write(ENTRY);
+        let (end, arm_end) = {
+            let find = |p: u64| if p == pc { Some(at as usize) } else { c.map.get(&p).map(|b| b.code) };
             let env = jit::Env { exit: self.exit, step: step as *const () as usize, lookup: &find, mask: (1 << TABLE_BITS) - 1, fma: self.fma };
-            jit::translate(pc, at, &env)
+            jit::translate(pc, at.add(8), &env)
         };
         c.at = ((end as usize + 15) & !15) as *mut u8;
-        c.map.insert(pc, at as usize);
+        c.map.insert(pc, Block { code: at as usize, end: arm_end });
+        c.pages.entry(pc >> 12).or_default().push(pc);
+        // Quien saltaba directamente a la traducción vieja, a la nueva.
+        for old in c.stale.get(&pc).into_iter().flatten() { redirect(*old, at as usize); }
         at as usize
     }
 }
@@ -194,7 +218,7 @@ pub fn crash_state(at: usize) -> Option<(u64, [u64; 32])> {
     if t.is_null() { return None; }
     let e = engine();
     let block = if (e.exit..e.exit + CODE).contains(&at) {
-        e.cache.try_lock().ok().and_then(|c| c.map.iter().filter(|(_, h)| **h <= at).max_by_key(|(_, h)| **h).map(|(pc, _)| *pc))
+        e.cache.try_lock().ok().and_then(|c| c.map.iter().filter(|(_, b)| b.code <= at).max_by_key(|(_, b)| b.code).map(|(pc, _)| *pc))
     } else { None };
     Some((block.unwrap_or(0), unsafe { (*t).cpu.x }))
 }
@@ -212,17 +236,55 @@ pub fn is_code(at: usize) -> bool {
 /// Bloques traducidos, por dirección: (código x86, `pc` ARM).
 pub fn blocks() -> Vec<(usize, u64)> {
     let c = engine().cache.lock().unwrap_or_else(|e| e.into_inner());
-    let mut v: Vec<_> = c.map.iter().map(|(pc, h)| (*h, *pc)).collect();
+    let mut v: Vec<_> = c.map.iter().map(|(pc, b)| (b.code, *pc)).collect();
     v.sort_unstable();
     v
 }
 
 /// Olvida el código traducido: el programa ha cambiado el suyo.
 pub fn invalidate() {
-    let mut c = engine().cache.lock().unwrap_or_else(|e| e.into_inner());
-    if c.map.is_empty() { return; }
-    c.map.clear();
-    EPOCH.fetch_add(1, Ordering::SeqCst);
+    invalidate_range(0, u64::MAX);
+}
+
+/// Olvida solo lo traducido de las direcciones ARM `at..at+len`. Los motores
+/// que generan código mientras funcionan (JavaScript) lo piden sin parar.
+pub fn invalidate_range(at: u64, len: u64) {
+    let e = engine();
+    let mut c = e.cache.lock().unwrap_or_else(|e| e.into_inner());
+    let to = at.saturating_add(len);
+    let (first, last) = (at.saturating_sub(LONGEST) >> 12, to.saturating_sub(1) >> 12);
+    let pages: Vec<u64> = if last - first > c.pages.len() as u64 {
+        c.pages.keys().copied().filter(|p| (first..=last).contains(p)).collect()
+    } else {
+        (first..=last).filter(|p| c.pages.contains_key(p)).collect()
+    };
+    let c = &mut *c;
+    for page in pages {
+        let Some(list) = c.pages.get_mut(&page) else { continue };
+        let mut gone = Vec::new();
+        list.retain(|pc| {
+            let hit = *pc < to && c.map.get(pc).is_some_and(|b| b.end > at);
+            if hit { gone.push(*pc); }
+            !hit
+        });
+        if list.is_empty() { c.pages.remove(&page); }
+        for pc in gone {
+            let Some(b) = c.map.remove(&pc) else { continue };
+            // Su entrada vuelve al despachador, que traducirá lo nuevo.
+            let stub = c.at;
+            assert!((stub as usize) < e.exit + CODE - (1 << 20), "caché de código ARM llena");
+            let mut a = Asm { at: stub };
+            a.imm(RAX, pc);
+            a.store(true, M(RBP, offset_of!(Cpu, pc) as i32), RAX);
+            a.imm(RAX, STALE);
+            a.store(true, M(RBP, offset_of!(Cpu, link) as i32), RAX);
+            a.jmp_to(e.exit as *const u8);
+            c.at = ((a.at as usize + 15) & !15) as *mut u8;
+            c.stale.entry(pc).or_default().push(b.code);
+            // SAFETY: la entrada de un bloque son 8 bytes alineados.
+            unsafe { redirect(b.code, stub as usize) };
+        }
+    }
 }
 
 // ---- hilos ----
@@ -231,13 +293,94 @@ struct Thread {
     cpu: Cpu,
     table: *mut [u64; 2],
     stack: *mut u8,
-    epoch: u32,
-    tls: Box<[u64; 64]>,
+    tls: Box<Tls>,
     ending: u32,
+}
+
+/// Zona a la que apunta TPIDR_EL0: los huecos de bionic y, detrás, la
+/// memoria por hilo (`thread_local`) de cada librería.
+#[repr(C, align(64))]
+struct Tls {
+    slots: [u64; TLS_SLOTS],
+    data: [u8; TLS_DATA],
+}
+const TLS_SLOTS: usize = 64;
+/// TPIDR queda en medio: bionic usa huecos a los dos lados.
+const TLS_AT: usize = 16;
+const TLS_DATA: usize = 64 << 10;
+
+/// Memoria por hilo de una librería: dónde va y con qué empieza.
+#[derive(Clone, Copy)]
+struct TlsModule {
+    at: usize,
+    image: usize,
+    filled: usize,
+}
+struct TlsAll {
+    modules: Vec<TlsModule>,
+    used: usize,
+    /// Zonas de los hilos vivos, para las librerías que llegan después.
+    threads: Vec<usize>,
+}
+static TLS: Mutex<TlsAll> = Mutex::new(TlsAll { modules: Vec::new(), used: 0, threads: Vec::new() });
+
+impl TlsModule {
+    unsafe fn fill(&self, data: usize) {
+        std::ptr::copy_nonoverlapping(self.image as *const u8, (data + self.at) as *mut u8, self.filled);
+    }
+}
+
+/// Memoria por hilo reservada para una librería.
+pub struct TlsPlace(TlsModule);
+
+impl TlsPlace {
+    /// Distancia a TPIDR_EL0, igual en todos los hilos.
+    pub fn offset(&self) -> u64 {
+        (offset_of!(Tls, data) - TLS_AT * 8 + self.0.at) as u64
+    }
+
+    /// Pone los datos iniciales, ya reubicados, en todos los hilos.
+    ///
+    /// # Safety
+    /// Los datos de `reserve_tls` siguen ahí mientras viva el proceso.
+    pub unsafe fn start(&self) {
+        let mut t = TLS.lock().unwrap_or_else(|e| e.into_inner());
+        for d in &t.threads { self.0.fill(*d); }
+        t.modules.push(self.0);
+    }
+}
+
+/// Reserva la memoria por hilo de una librería (`PT_TLS`: datos iniciales,
+/// cuántos, tamaño y alineación).
+pub fn reserve_tls(image: usize, filled: usize, size: usize, align: usize) -> Option<TlsPlace> {
+    let align = align.max(1);
+    if align > 64 || filled > size { return None; }
+    let mut t = TLS.lock().unwrap_or_else(|e| e.into_inner());
+    let at = t.used.next_multiple_of(align);
+    if at.checked_add(size)? > TLS_DATA { return None; }
+    t.used = at + size;
+    Some(TlsPlace(TlsModule { at, image, filled }))
+}
+
+/// Función ARM que resuelve un TLSDESC: la distancia ya va en el descriptor.
+pub fn tls_resolver() -> u64 {
+    static CODE: [u32; 2] = [0xf940_0400, 0xd65f_03c0]; // ldr x0, [x0, #8]; ret
+    CODE.as_ptr() as u64
+}
+
+/// `__tls_get_addr`: x0 apunta a la distancia del módulo y la de la variable.
+///
+/// # Safety
+/// x0 debe apuntar a los dos valores que dejó el enlazador.
+pub unsafe fn tls_get_addr(c: &mut Cpu) {
+    let p = c.x[0] as *const u64;
+    c.x[0] = c.tpidr.wrapping_add(*p).wrapping_add(*p.add(1));
 }
 
 impl Drop for Thread {
     fn drop(&mut self) {
+        let data = self.tls.data.as_ptr() as usize;
+        TLS.lock().unwrap_or_else(|e| e.into_inner()).threads.retain(|d| *d != data);
         unsafe {
             libc::munmap(self.stack as *mut _, STACK);
             libc::munmap(self.table as *mut _, 16 << TABLE_BITS);
@@ -278,16 +421,29 @@ unsafe fn thread() -> *mut Thread {
     let rw = libc::PROT_READ | libc::PROT_WRITE;
     let stack = map(STACK, rw);
     libc::mprotect(stack as *mut _, 4096, libc::PROT_NONE);
-    let mut th = Box::new(Thread { cpu: Cpu::default(), table: map(16 << TABLE_BITS, rw) as *mut _, stack, epoch: 0, tls: Box::new([0; 64]), ending: 0 });
+    let mut th = Box::new(Thread { cpu: Cpu::default(), table: map(16 << TABLE_BITS, rw) as *mut _, stack, tls: Box::new(Tls { slots: [0; TLS_SLOTS], data: [0; TLS_DATA] }), ending: 0 });
     th.cpu.x[31] = stack as u64 + STACK as u64 - 1024;
     th.cpu.table = th.table as u64;
     // Bionic guarda el canario de pila en TPIDR + 0x28.
-    th.tls[16 + 5] = 0x5bd1_e995_9e37_7900;
-    th.cpu.tpidr = &th.tls[16] as *const u64 as u64;
+    th.tls.slots[TLS_AT + 5] = 0x5bd1_e995_9e37_7900;
+    th.cpu.tpidr = th.tls.as_ref() as *const Tls as u64 + TLS_AT as u64 * 8;
+    {
+        let data = th.tls.data.as_ptr() as usize;
+        let mut all = TLS.lock().unwrap_or_else(|e| e.into_inner());
+        for m in &all.modules { m.fill(data); }
+        all.threads.push(data);
+    }
     let t = Box::into_raw(th);
     THREAD.set(t);
     libc::pthread_setspecific(key(), t as *const libc::c_void);
     t
+}
+
+/// Registros del hilo actual, si ha ejecutado código ARM.
+pub fn current() -> Option<&'static Cpu> {
+    let t = THREAD.get();
+    // SAFETY: el hilo vive mientras su puntero esté puesto.
+    (!t.is_null()).then(|| unsafe { &*std::ptr::addr_of!((*t).cpu) })
 }
 
 /// Pila ARM del hilo actual: principio y tamaño.
@@ -337,16 +493,19 @@ unsafe fn run(t: *mut Thread) {
             if interp::step(c, i).is_err() { fault(c, i); }
             continue;
         }
-        let epoch = EPOCH.load(Ordering::Acquire);
-        if (*t).epoch != epoch {
-            std::ptr::write_bytes((*t).table, 0, 1 << TABLE_BITS);
-            (*t).epoch = epoch;
-            c.link = 0;
-        }
         // Lo normal al volver del sistema: el bloque ya está en la tabla del
         // hilo y no hace falta el cerrojo de la caché.
         let entry = (*t).table.add((pc >> 2) as usize & ((1 << TABLE_BITS) - 1));
-        if (*entry)[0] != pc || pc == 0 { *entry = [pc, e.code(pc) as u64]; }
+        if c.link == STALE {
+            c.link = 0;
+            (*entry)[0] = 0;
+        }
+        if (*entry)[0] != pc || pc == 0 {
+            // Traducir puede pedir memoria: el `errno` de la app no cambia.
+            let errno = *libc::__errno_location();
+            *entry = [pc, e.code(pc) as u64];
+            *libc::__errno_location() = errno;
+        }
         let code = (*entry)[1] as usize;
         let link = std::mem::take(&mut c.link);
         if link != 0 {

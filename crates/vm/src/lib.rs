@@ -257,6 +257,17 @@ mod home;
 pub use home::{follows_system_theme, HOME_PACKAGE};
 mod sysapps;
 pub mod spaces;
+pub mod web17;
+mod sparse;
+mod trust;
+mod buffers;
+mod bytes;
+mod platform17;
+mod rects;
+mod display17;
+mod keys17;
+mod touch17;
+pub mod mapped;
 mod api37;
 pub mod material;
 mod modern;
@@ -806,6 +817,10 @@ pub struct Vm {
     app_abi: &'static str,
     /// package -> (component class, "" = <application>) -> meta-data.
     pub(crate) component_meta: HashMap<String, Vec<(String, String, MetaValue)>>,
+    /// Hay motor web y su capa de Android 17 está cargada.
+    pub(crate) web_layer: bool,
+    /// Los DEX que se están cargando usan esa capa.
+    pub(crate) web_apps: bool,
     screen: screen::Screen,
     /// (class, name, type) of an instance-field reference -> declaring
     /// app class (see app_field_owner).
@@ -864,6 +879,12 @@ pub struct Vm {
     lock_app_broken: bool,
     /// Vista del launcher que tiene el dedo, y si le falta saber el tema.
     home_target: u32,
+    /// Vista web que tiene el dedo encima, dónde estaba y cuándo bajó.
+    web_target: u32,
+    /// Vista que recibe el texto con su propia conexión.
+    text_served: u32,
+    web_last: (i32, i32),
+    touch_down_at: i64,
     home_theme_changed: bool,
     /// App tocada en el launcher cuyo código aún se está cargando.
     launch_when_ready: Option<String>,
@@ -957,6 +978,10 @@ pub struct Vm {
     /// Heap length at the last collection: GC runs on growth,
     /// not on every allocation past the threshold.
     last_gc_heap_len: usize,
+    /// Bytes de imágenes y matrices pedidos desde la última recogida, y los
+    /// que quedaron vivos en ella: pocas imágenes grandes no se ven al contar objetos.
+    pub(crate) bytes_since_gc: usize,
+    last_gc_bytes: usize,
     /// JNI-style local references: handles that Rust code (natives
     /// and host entry points) holds in locals. Each native call
     /// truncates back to its mark on return, so the collector can
@@ -1003,7 +1028,7 @@ pub struct Vm {
     /// Real bitmap pixels behind Bitmap handles (Canvas raster).
     #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
     gl_surfaces: HashMap<u32, gpu::Surface>,
-    bitmaps: HashMap<u32, gui::GuiImage>,
+    pub(crate) bitmaps: HashMap<u32, gui::GuiImage>,
     /// Reusable Java handles only. Pixel storage and Canvas state are
     /// detached after every custom draw, including failed callbacks.
     draw_handles: Option<(u32, u32)>,
@@ -1214,6 +1239,8 @@ impl Vm {
             package_abis: HashMap::new(),
             app_abi: if cfg!(target_arch = "x86_64") { "x86_64" } else { "arm64-v8a" },
             component_meta: HashMap::new(),
+            web_layer: false,
+            web_apps: false,
             screen: Default::default(),
             field_owner_cache: Default::default(),
             field_key_cache: Default::default(),
@@ -1239,6 +1266,10 @@ impl Vm {
             lock_app: None,
             lock_app_broken: false,
             home_target: 0,
+            web_target: 0,
+            text_served: 0,
+            web_last: (0, 0),
+            touch_down_at: 0,
             home_theme_changed: false,
             launch_when_ready: None,
             labels_es: HashMap::new(),
@@ -1282,6 +1313,8 @@ impl Vm {
             extra_gc_roots: Vec::new(),
             view_handle_roots: Vec::new(),
             last_gc_heap_len: 0,
+            bytes_since_gc: 0,
+            last_gc_bytes: 0,
             local_roots: Vec::new(),
             class_meta: HashMap::new(),
             raf_files: HashMap::new(),
@@ -1380,6 +1413,8 @@ impl Vm {
         vm.register_bootstraps();
         vm.register_android_framework();
         vm.register_nio();
+        vm.register_buffers();
+        vm.register_rects();
         vm.register_zipfile();
         vm.register_jni();
         vm.register_java_math();
@@ -1539,6 +1574,7 @@ impl Vm {
 
     fn push_object(&mut self, mut obj: Object) -> u32 {
         obj.marked = false;
+        if let ObjectKind::Array { elems, .. } = &obj.kind { self.bytes_since_gc += elems.len() * 8; }
         let h = match self.free_slots.pop() {
             Some(h) => {
                 self.heap[(h - 1) as usize] = obj;
@@ -1578,9 +1614,14 @@ impl Vm {
         // collection; reused slots count as growth too.
         let live = self.heap.len() - self.free_slots.len();
         let growth = (self.last_gc_heap_len / 2).max(2_000);
-        if live > GC_THRESHOLD && live >= self.last_gc_heap_len + growth {
+        const GC_BYTES: usize = 96 << 20;
+        let heavy = self.bytes_since_gc >= GC_BYTES.max(self.last_gc_bytes / 2);
+        if heavy || live > GC_THRESHOLD && live >= self.last_gc_heap_len + growth {
             self.gc();
             self.last_gc_heap_len = self.heap.len() - self.free_slots.len();
+            self.bytes_since_gc = 0;
+            self.last_gc_bytes = self.bitmaps.values().map(|b| b.pixels.len() * 4).sum::<usize>()
+                + self.heap.iter().map(|o| if let ObjectKind::Array { elems, .. } = &o.kind { elems.len() * 8 } else { 0 }).sum::<usize>();
         }
     }
 
@@ -2380,7 +2421,9 @@ impl Vm {
         services: Vec<PackageActivity>,
         resources: Option<Box<dyn gui::ResourceProvider>>,
     ) {
+        self.web_apps = self.web_layer && self.package_profile(package) == ApiProfile::Android17;
         let dex_id = if dexes.is_empty() { 0 } else { self.load_dexes(dexes) };
+        self.web_apps = false;
         let mut resources = resources;
         if let Some(provider) = resources.as_mut() {
             provider.set_density(self.density);
@@ -3927,7 +3970,7 @@ impl Vm {
                         if self.search_dialog.is_some() {
                             self.submit_search()
                         } else {
-                            Ok(Some("teclado: Enter".into()))
+                            self.enter_text().map(|_| Some("teclado: Enter".into()))
                         }
                     }
                     gui::KeyHit::Hide => { self.keyboard_open = false; Ok(Some("teclado oculto".into())) }
@@ -4402,6 +4445,7 @@ impl Vm {
             }
             return Ok(Some(query.clone()));
         }
+        if let Some(t) = self.web_text(text) { return Ok(Some(t)); }
         if self.focused_view == 0 {
             // Focus the first EditText in the tree, like tapping it.
             fn first_edit(node: &gui::ViewNode) -> Option<u32> {
@@ -6664,6 +6708,8 @@ impl Vm {
             MethodKind::Abstract if method.access_flags & 0x0100 != 0 => {
                 self.jni_call(declaring, &method.name, sig, method.access_flags, args)
             }
+            // Llamar a una interfaz con null es un NullPointerException.
+            MethodKind::Abstract if method.access_flags & 0x0008 == 0 && args.first() == Some(&0) => Err(VmError::NullPointer { pc }),
             MethodKind::Abstract => Err(VmError::NoSuchMethod(format!(
                 "abstract/no-code method {declaring}->{}{} (receptor {})",
                 method.name, sig, args.first().and_then(|h| self.object_class(*h)).unwrap_or("?")

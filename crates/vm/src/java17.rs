@@ -791,6 +791,13 @@ impl Vm {
                 f.write_all(&b).map_err(io)?;
                 Outcome::ReturnVoid
             }
+            "writeUTF" => {
+                let units: Vec<u16> = self.string_value(a(1)).unwrap_or("").encode_utf16().collect();
+                let b = crate::native::mutf8(&units);
+                let n = u16::try_from(b.len()).map_err(|_| VmError::Throw("Ljava/io/UTFDataFormatException;".into(), "encoded string too long".into()))?;
+                f.write_all(&n.to_be_bytes()).and_then(|_| f.write_all(&b)).map_err(io)?;
+                Outcome::ReturnVoid
+            }
             _ if size > 0 && name.starts_with("read") => {
                 let mut b = [0u8; 8];
                 f.read_exact(&mut b[8 - size..]).map_err(|_| eof())?;

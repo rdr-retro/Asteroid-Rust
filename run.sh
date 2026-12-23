@@ -16,6 +16,7 @@ usage() {
     echo "ASTEROID · Android 2.x Compatibility Layer"
     echo 'Uso: ./run.sh                Escritorio de Android 17'
     echo '     ./run.sh eclair         Escritorio antiguo, con las apps de Android 2.0'
+    echo '     ./run.sh Minecraft      Minecraft 1.26.62.1 (Android 17)'
     echo '     ./run.sh Calculator     APK individual de Android 2.0'
     echo '     ./run.sh --lista        APK disponibles de Android 2.0'
     echo 'Apps de Android 3/4: copia el APK en android-3-4-local/instaladas/'
@@ -28,6 +29,8 @@ case "${1:-}" in
     --help|-h) usage; exit 0 ;;
     --lista) for f in android-2.0-local/apps/*.apk; do basename "$f" .apk; done; exit 0 ;;
     ''|eclair) ;;
+    Minecraft) [[ -r android-17-local/instaladas/Minecraft.apk ]] || {
+        echo 'Falta android-17-local/instaladas/Minecraft.apk' >&2; exit 1; } ;;
     *) if [[ ! $1 =~ ^[A-Za-z0-9_]+$ || ! -r android-2.0-local/apps/$1.apk ]]; then
            echo "APK desconocido. Consulta ./run.sh --lista" >&2; exit 2
        fi ;;
@@ -57,6 +60,7 @@ prepare_market() {
     printf '%s  %s\n' "$market_sha" "$market" | sha256sum --check --status
 }
 args=()
+size=720x1280
 if [[ -z ${1:-} || $1 == eclair ]]; then
     # Los dos escritorios comparten tarjeta SD y datos; cada app guarda los
     # suyos en el espacio de su versión de Android.
@@ -87,11 +91,24 @@ if [[ -z ${1:-} || $1 == eclair ]]; then
     for file in "$base"/android-17-local/instaladas/*.apk "$base"/android-17-local/instaladas/*/base.apk; do
         [[ -r $file ]] && args+=(--install "$file")
     done
+    # Motor web del sistema (WebView de Android 17) y nuestro navegador.
+    engine="$base/android-17-local/webview-xperia/base.apk"
+    if [[ -r $engine ]]; then
+        args+=(--install "$engine" --install "$repo/crates/apk/assets/navegador.apk")
+    else
+        echo "Sin motor web: falta $engine" >&2
+    fi
     if prepare_market; then
         args+=(--install "$market")
     else
         echo 'Market 2 no se pudo descargar o verificar. Se abrirá el escritorio sin la tienda.' >&2
     fi
+elif [[ ${1:-} == Minecraft ]]; then
+    state="$base/android-17-local/ventana/Minecraft"
+    apk="$base/android-17-local/instaladas/Minecraft.apk"
+    storage="$state/sdcard"
+    args+=(--profile Android17)
+    size=1280x720
 else
     state="$base/android-2.0-local/ventana/$1"
     apk="$base/android-2.0-local/apps/$1.apk"
@@ -114,7 +131,7 @@ log="$state/ventana.log"
 echo "ASTEROID · Abriendo $(basename "$apk") · Esc para salir · F2 bloquea · Registro en $log"
 # Tamaño inicial. La ventana se puede redimensionar: la pantalla toma su forma
 # en vivo (crates/apk/src/window.rs) y todo se escala con ella.
-if "$bin" "$apk" "${args[@]}" --nav --size 720x1280 --density 2.0 --data-dir "$state/data" --storage-dir "$storage" --window --bridge >"$log" 2>&1; then
+if "$bin" "$apk" "${args[@]}" --nav --size "$size" --density 2.0 --data-dir "$state/data" --storage-dir "$storage" --window --bridge >"$log" 2>&1; then
     exit 0
 else
     code=$?

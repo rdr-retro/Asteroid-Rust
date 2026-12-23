@@ -394,6 +394,7 @@ pub(crate) fn call_method(kind: Kind, obj: usize, clazz: usize, mid: usize, buil
     // SAFETY: method IDs are leaked JMethod boxes handed out by GetMethodID.
     let m = unsafe { &*(mid as *const JMethod) };
     let words = to_words(&build(&m.params));
+    super::arm::trace_java_call(&m.name, &words);
     let vm = vm();
     // A native thread (not a Java one) runs on its own stack: its
     // Java depth starts at zero, not at whatever depth the Java
@@ -870,7 +871,7 @@ fn method_id(clazz: usize, name: *const c_char, sig: *const c_char, is_static: b
         return 0;
     };
     let vm = vm();
-    let (n, s) = (cstr(name), vm.signature_here(&cstr(sig)));
+    let (n, s) = (cstr(name), vm.signature_in(&desc, &cstr(sig)));
     if is_static {
         if let Err(e) = vm.ensure_initialized(&desc) {
             throw(e);
@@ -912,7 +913,7 @@ fn field_id(clazz: usize, name: *const c_char, sig: *const c_char, is_static: bo
             return 0;
         }
     }
-    intern_field(&desc, &cstr(name), &vm().signature_here(&cstr(sig)))
+    intern_field(&desc, &cstr(name), &vm().signature_in(&desc, &cstr(sig)))
 }
 
 unsafe extern "C" fn j_GetFieldID(_env: *mut JniEnv, clazz: usize, name: *const c_char, sig: *const c_char) -> usize {
@@ -1080,16 +1081,19 @@ unsafe extern "C" fn j_GetJavaVM(_env: *mut JniEnv, out: *mut *mut JavaVm) -> i3
 
 unsafe extern "C" fn j_NewDirectByteBuffer(_env: *mut JniEnv, addr: *mut u8, cap: i64) -> usize {
     let _gil = crate::native::gil::Guard::enter();
-    // Copy semantics for now: the VM's buffers own their bytes.
-    let data = if addr.is_null() || cap <= 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(addr, cap as usize) }.to_vec() };
+    // La misma memoria: lo que escriba Java lo ve el código nativo.
+    let data = if addr.is_null() || cap <= 0 { Vec::new().into() } else { unsafe { crate::bytes::SharedBytes::foreign(addr, cap as usize) } };
     let n = data.len();
     local(vm().new_byte_buffer("Ljava/nio/ByteBuffer;", data, 0, n, false, 1))
 }
 unsafe extern "C" fn j_GetDirectBufferAddress(_env: *mut JniEnv, buf: usize) -> *mut u8 {
     let _gil = crate::native::gil::Guard::enter();
-    // The buffer's own bytes: a Vec's allocation stays put while its
-    // length does not change, so native code reads/writes the Java
+    // The buffer's own bytes never move, so native code reads/writes the Java
     // buffer in place, as with a real direct buffer.
+    // Un buffer hecho con wrap(tabla) no es directo.
+    if vm().obj_field(buf as u32, "Ljava/nio/ByteBuffer;", "a2:backing", "[B") != 0 && !matches!(vm().object(buf as u32).map(|o| &o.kind), Some(ObjectKind::RustByteBuffer { data, .. }) if data.direct) {
+        return std::ptr::null_mut();
+    }
     match vm().heap.get_mut((buf as u32).wrapping_sub(1) as usize).map(|o| &mut o.kind) {
         Some(ObjectKind::RustByteBuffer { data, .. }) if !data.is_empty() => data.as_mut_ptr(),
         _ => std::ptr::null_mut(),
