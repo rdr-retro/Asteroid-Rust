@@ -140,10 +140,34 @@ pub fn register_label(vm: &mut Vm, apk: &Apk) {
     }
 }
 
+/// Los `<meta-data>` del manifiesto, para PackageManager.GET_META_DATA.
+pub fn register_meta(vm: &mut Vm, apk: &Apk) {
+    let m = &apk.manifest;
+    let mut meta: Vec<(String, String, asteroid_vm::MetaValue)> =
+        m.application_meta.iter().map(|(n, v)| (String::new(), n.clone(), v.clone())).collect();
+    for c in m.activities.iter().chain(&m.services).chain(&m.receivers) {
+        let q = m.qualified(c);
+        meta.extend(c.meta_values.iter().map(|(n, v)| (q.clone(), n.clone(), v.clone())));
+    }
+    vm.set_component_meta(m.id(), meta);
+}
+
+/// La versión del manifiesto (`versionName` puede ser un recurso).
+pub fn register_version(vm: &mut Vm, apk: &Apk, package: &str) {
+    let name = apk.manifest.version_name.clone().unwrap_or_default();
+    let name = name.strip_prefix("@0x")
+        .and_then(|h| u32::from_str_radix(h, 16).ok())
+        .and_then(|id| apk.resolve_string(id))
+        .unwrap_or(name);
+    vm.set_package_version(package, apk.manifest.version_code.unwrap_or(0), &name);
+}
+
 /// DEX, Application, actividades, servicios y recursos de un paquete ya
 /// dado de alta en el registro.
 pub fn register_runtime(vm: &mut Vm, apk: &Apk) {
     register_label(vm, apk);
+    register_version(vm, apk, apk.manifest.id());
+    register_meta(vm, apk);
     let app_descriptor = apk
         .manifest
         .qualified_application()

@@ -144,8 +144,70 @@ unsafe extern "C" fn system_property_get(name: *const c_char, value: *mut c_char
     n as c_int
 }
 
-extern "C" fn system_property_find(_name: *const c_char) -> *const c_void {
-    std::ptr::null()
+/// `prop_info`: opaco para las apps. Uno por nombre, para siempre.
+struct PropInfo {
+    name: std::ffi::CString,
+}
+
+fn prop_info(name: &str) -> *const PropInfo {
+    static KNOWN: Mutex<Vec<&'static PropInfo>> = Mutex::new(Vec::new());
+    let mut k = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(p) = k.iter().find(|p| p.name.to_bytes() == name.as_bytes()) {
+        return *p;
+    }
+    let p: &'static PropInfo = Box::leak(Box::new(PropInfo { name: std::ffi::CString::new(name).unwrap_or_default() }));
+    k.push(p);
+    p
+}
+
+unsafe extern "C" fn system_property_find(name: *const c_char) -> *const PropInfo {
+    let n = cstr(name);
+    if prop(&n).is_some() { prop_info(&n) } else { std::ptr::null() }
+}
+
+unsafe extern "C" fn system_property_read(p: *const PropInfo, name: *mut c_char, value: *mut c_char) -> c_int {
+    let p = unsafe { &*p };
+    if !name.is_null() {
+        let b = p.name.as_bytes_with_nul();
+        let n = b.len().min(32);
+        unsafe {
+            std::ptr::copy_nonoverlapping(b.as_ptr(), name as *mut u8, n);
+            *name.add(n - 1) = 0;
+        }
+    }
+    unsafe { system_property_get(p.name.as_ptr(), value) }
+}
+
+type PropCallback = unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char, u32);
+unsafe extern "C" fn system_property_read_callback(p: *const PropInfo, f: PropCallback, cookie: *mut c_void) {
+    let p = unsafe { &*p };
+    let v = std::ffi::CString::new(prop(&p.name.to_string_lossy()).unwrap_or_default()).unwrap_or_default();
+    unsafe { f(cookie, p.name.as_ptr(), v.as_ptr(), 0) }
+}
+
+unsafe extern "C" fn system_property_foreach(f: unsafe extern "C" fn(*const PropInfo, *mut c_void), cookie: *mut c_void) -> c_int {
+    let names: Vec<String> = PROPERTIES.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(k, _)| k.clone()).collect();
+    for n in names {
+        unsafe { f(prop_info(&n), cookie) };
+    }
+    0
+}
+
+/// `__pthread_cleanup_t` de bionic: anterior, función, argumento.
+#[repr(C)]
+struct Cleanup {
+    prev: *mut Cleanup,
+    routine: Option<unsafe extern "C" fn(*mut c_void)>,
+    arg: *mut c_void,
+}
+unsafe extern "C" fn cleanup_push(c: *mut Cleanup, f: Option<unsafe extern "C" fn(*mut c_void)>, arg: *mut c_void) {
+    unsafe { *c = Cleanup { prev: std::ptr::null_mut(), routine: f, arg } };
+}
+unsafe extern "C" fn cleanup_pop(c: *mut Cleanup, execute: c_int) {
+    let c = unsafe { &*c };
+    if let (true, Some(f)) = (execute != 0, c.routine) {
+        unsafe { f(c.arg) };
+    }
 }
 
 extern "C" fn device_api_level() -> c_int {
@@ -343,6 +405,11 @@ fn shim(name: &str) -> Option<usize> {
         "__assert2" => assert2 as usize,
         "__system_property_get" => system_property_get as usize,
         "__system_property_find" => system_property_find as usize,
+        "__system_property_read" => system_property_read as usize,
+        "__system_property_read_callback" => system_property_read_callback as usize,
+        "__system_property_foreach" => system_property_foreach as usize,
+        "__pthread_cleanup_push" => cleanup_push as usize,
+        "__pthread_cleanup_pop" => cleanup_pop as usize,
         "android_get_device_api_level" => device_api_level as usize,
         "__strlen_chk" => strlen_chk as usize,
         "__strchr_chk" => strchr_chk as usize,
@@ -377,6 +444,9 @@ pub fn resolve(name: &str) -> Option<usize> {
         return Some(a);
     }
     if let Some(a) = registry::lookup_global(name) {
+        return Some(a);
+    }
+    if let Some(a) = super::ndk::shim(name) {
         return Some(a);
     }
     // Graphics/audio/... of the NDK must never bind to a host library
@@ -615,6 +685,10 @@ pub struct AAsset {
     pos: usize,
 }
 
+pub(crate) fn asset_manager() -> usize {
+    &ASSET_MANAGER as *const u8 as usize
+}
+
 unsafe extern "C" fn a_manager_from_java(_env: *mut c_void, _obj: usize) -> *const u8 {
     &ASSET_MANAGER
 }
@@ -631,6 +705,35 @@ unsafe extern "C" fn a_open(_mgr: *const u8, name: *const c_char, _mode: c_int) 
     match vm.asset_bytes(name.trim_start_matches('/')) {
         Some(data) => Box::into_raw(Box::new(AAsset { data, pos: 0 })),
         None => std::ptr::null_mut(),
+    }
+}
+
+pub struct AAssetDir {
+    names: Vec<std::ffi::CString>,
+    next: usize,
+}
+
+/// Solo los ficheros de la carpeta, sin subcarpetas, como en Android.
+unsafe extern "C" fn a_open_dir(_mgr: *const u8, name: *const c_char) -> *mut AAssetDir {
+    let name = cstr(name);
+    let _gil = super::gil::Guard::enter();
+    let p = registry::CURRENT.load(std::sync::atomic::Ordering::Acquire);
+    // SAFETY: la VM está parada en esta llamada nativa.
+    let names = if p.is_null() { Vec::new() } else { unsafe { &mut *p }.asset_files(name.trim_matches('/')) };
+    let names = names.into_iter().filter_map(|n| std::ffi::CString::new(n).ok()).collect();
+    Box::into_raw(Box::new(AAssetDir { names, next: 0 }))
+}
+unsafe extern "C" fn a_next_file(d: *mut AAssetDir) -> *const c_char {
+    let d = unsafe { &mut *d };
+    d.next += 1;
+    d.names.get(d.next - 1).map_or(std::ptr::null(), |n| n.as_ptr())
+}
+unsafe extern "C" fn a_rewind_dir(d: *mut AAssetDir) {
+    unsafe { (*d).next = 0 };
+}
+unsafe extern "C" fn a_close_dir(d: *mut AAssetDir) {
+    if !d.is_null() {
+        drop(unsafe { Box::from_raw(d) });
     }
 }
 
@@ -717,6 +820,10 @@ fn android_shim(name: &str) -> Option<usize> {
     Some(match name {
         "AAssetManager_fromJava" => a_manager_from_java as usize,
         "AAssetManager_open" => a_open as usize,
+        "AAssetManager_openDir" => a_open_dir as usize,
+        "AAssetDir_getNextFileName" => a_next_file as usize,
+        "AAssetDir_rewind" => a_rewind_dir as usize,
+        "AAssetDir_close" => a_close_dir as usize,
         "AAsset_close" => a_close as usize,
         "AAsset_read" => a_read as usize,
         "AAsset_seek" => a_seek as usize,
@@ -742,6 +849,8 @@ pub struct PathMap {
     pub app_data: std::path::PathBuf,
     pub storage: std::path::PathBuf,
     pub apks: Vec<(String, std::path::PathBuf)>,
+    /// `/proc/cpuinfo` de una app ARM traducida (ver cpu_abi.rs).
+    pub cpuinfo: Option<std::path::PathBuf>,
 }
 
 pub static PATHS: Mutex<Option<PathMap>> = Mutex::new(None);
@@ -769,6 +878,9 @@ pub fn map_android_path(path: &str) -> Option<std::path::PathBuf> {
                 }
             }
         }
+    }
+    if path == "/proc/cpuinfo" {
+        return m.cpuinfo.clone();
     }
     if path == "/data" {
         return Some(m.app_data.clone());

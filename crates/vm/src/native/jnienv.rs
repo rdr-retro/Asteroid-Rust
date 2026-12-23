@@ -69,7 +69,7 @@ unsafe extern "C" fn jvm_attach(_vm: *mut JavaVm, env: *mut *mut JniEnv, _args: 
     0
 }
 unsafe extern "C" fn jvm_detach(_vm: *mut JavaVm) -> i32 {
-    let me = std::thread::current().id();
+    let me = crate::native::thread_id();
     registry::THREAD_LOCALS.lock().unwrap_or_else(|e| e.into_inner()).retain(|(t, _)| *t != me);
     0
 }
@@ -96,7 +96,7 @@ fn local(h: u32) -> usize {
             vm().local_roots.push(h);
         } else {
             // Native threads: kept until DetachCurrentThread.
-            registry::THREAD_LOCALS.lock().unwrap_or_else(|e| e.into_inner()).push((std::thread::current().id(), h));
+            registry::THREAD_LOCALS.lock().unwrap_or_else(|e| e.into_inner()).push((crate::native::thread_id(), h));
         }
     }
     h as usize

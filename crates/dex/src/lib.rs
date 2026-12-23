@@ -8,7 +8,9 @@
 use std::fmt;
 use std::sync::Arc;
 
+mod annotations;
 mod lazy;
+pub use annotations::{Annotation, AnnotationValue, ClassAnnotations};
 pub use lazy::{slice_bytes, DexBytes, RawDex, Table};
 
 pub mod opcode;

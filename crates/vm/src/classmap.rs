@@ -88,6 +88,11 @@ impl ClassMap {
     }
     pub(crate) fn contains_key<Q: Hash + Eq + ?Sized>(&self, k: &Q) -> bool where String: Borrow<Q> { self.map.contains_key(k) }
     pub(crate) fn insert(&mut self, k: String, v: ClassInfo) -> Option<()> { self.generation += 1; self.map.insert(k, Slot::built(v)).map(|_| ()) }
+    /// Quita las clases de app que cumplen `f`.
+    pub(crate) fn drop_app(&mut self, f: impl Fn(&str) -> bool) {
+        self.generation += 1;
+        self.map.retain(|k, s| s.lazy.is_none() || !f(k));
+    }
     pub(crate) fn reserve(&mut self, n: usize) { self.map.reserve(n); }
     pub(crate) fn insert_lazy(&mut self, k: String, dex: &Arc<DexFile>, n: usize, id: usize) {
         self.generation += 1;

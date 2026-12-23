@@ -19,7 +19,7 @@ pub struct RawDex {
 
 impl RawDex {
     pub(crate) fn new(header: Header, bytes: DexBytes) -> Arc<RawDex> { Arc::new(RawDex { header, bytes, renames: OnceLock::new() }) }
-    fn data(&self) -> &[u8] { (*self.bytes).as_ref() }
+    pub(crate) fn data(&self) -> &[u8] { (*self.bytes).as_ref() }
 
     pub fn string(&self, n: usize) -> Result<String, DexError> {
         let (h, data) = (&self.header, self.data());
@@ -30,6 +30,11 @@ impl RawDex {
         let text = std::ffi::CStr::from_bytes_until_nul(rest)
             .map_err(|_| DexError::Truncated { what: "string_data", offset: start, needed: 1 })?;
         decode_modified_utf8(text.to_bytes())
+    }
+
+    /// Nombre con el que este DEX conoce aquí a un tipo.
+    pub fn renamed(&self, desc: &str) -> String {
+        self.renames.get().and_then(|m| m.get(desc)).cloned().unwrap_or_else(|| desc.to_string())
     }
 
     pub fn ty(&self, n: usize) -> Result<String, DexError> {
@@ -95,7 +100,7 @@ impl RawDex {
         Ok((self.ty(self.class_word(n, 0)? as usize)?, if sup == NO_INDEX { None } else { Some(self.ty(sup as usize)?) }))
     }
 
-    fn class_word(&self, n: usize, k: usize) -> Result<u32, DexError> {
+    pub(crate) fn class_word(&self, n: usize, k: usize) -> Result<u32, DexError> {
         u32le(self.data(), self.header.class_defs_off as usize + n * 32 + k * 4, "class_defs")
     }
 

@@ -18,6 +18,12 @@ const ERROR_ACTION: &str = "Ljava/nio/charset/CodingErrorAction;";
 const CHAR_BUFFER: &str = "Ljava/nio/CharBuffer;";
 const BYTE_BUFFER: &str = "Ljava/nio/ByteBuffer;";
 const FILE_CHANNEL: &str = "Ljava/nio/channels/FileChannel;";
+const CHANNELS: &str = "Ljava/nio/channels/Channels;";
+/// Canal hecho con `Channels.newChannel` y flujos hechos con un canal.
+const STREAM_CHANNEL: &str = "Ljava/nio/channels/Channels$StreamChannel;";
+const CHANNEL_INPUT: &str = "Ljava/nio/channels/Channels$ChannelInput;";
+const CHANNEL_OUTPUT: &str = "Ljava/nio/channels/Channels$ChannelOutput;";
+const TRANSFER: usize = 64 * 1024;
 const STR: &str = "Ljava/lang/String;";
 const MAP_MODE: &str = "Ljava/nio/channels/FileChannel$MapMode;";
 const MAPPED: &str = "Ljava/nio/MappedByteBuffer;";
@@ -197,6 +203,24 @@ impl Vm {
             nm("tryLock", "()Ljava/nio/channels/FileLock;"),
             nm("lock", "()Ljava/nio/channels/FileLock;"),
         ]);
+        put(self, CHANNELS, "Ljava/lang/Object;", vec![
+            sm("newChannel", "(Ljava/io/InputStream;)Ljava/nio/channels/ReadableByteChannel;"),
+            sm("newChannel", "(Ljava/io/OutputStream;)Ljava/nio/channels/WritableByteChannel;"),
+            sm("newInputStream", "(Ljava/nio/channels/ReadableByteChannel;)Ljava/io/InputStream;"),
+            sm("newOutputStream", "(Ljava/nio/channels/WritableByteChannel;)Ljava/io/OutputStream;"),
+        ]);
+        put(self, STREAM_CHANNEL, "Ljava/lang/Object;", vec![
+            nm("read", "(Ljava/nio/ByteBuffer;)I"),
+            nm("write", "(Ljava/nio/ByteBuffer;)I"),
+            nm("close", "()V"),
+            nm("isOpen", "()Z"),
+        ]);
+        put(self, CHANNEL_INPUT, "Ljava/io/InputStream;", vec![
+            nm("read", "()I"), nm("read", "([B)I"), nm("read", "([BII)I"), nm("close", "()V"),
+        ]);
+        put(self, CHANNEL_OUTPUT, "Ljava/io/OutputStream;", vec![
+            nm("write", "(I)V"), nm("write", "([B)V"), nm("write", "([BII)V"), nm("flush", "()V"), nm("close", "()V"),
+        ]);
         put(self, MAP_MODE, "Ljava/lang/Object;", vec![
             sm("<clinit>", "()V"),
             nm("toString", "()Ljava/lang/String;"),
@@ -276,6 +300,8 @@ impl Vm {
             }),
             "Ljava/io/InputStream;" if name == "skip" => self.input_stream_skip(args),
             CHAR_BUFFER => self.nio_char_buffer(name, sig, args),
+            CHANNELS | STREAM_CHANNEL | CHANNEL_INPUT | CHANNEL_OUTPUT => self.nio_channels(declaring, name, sig, args),
+            FILE_CHANNEL if name.starts_with("transfer") => self.nio_transfer(name, args),
             FILE_CHANNEL => self.nio_file_channel(name, sig, args),
             "Ljava/nio/channels/FileLock;" => Ok(match name {
                 "isValid" => Outcome::ReturnInt(1),
@@ -571,7 +597,7 @@ impl Vm {
         (0..len).map(|i| self.array_get_at(arr, i).unwrap_or(0) as u16).collect()
     }
 
-    fn charseq_units(&mut self, h: u32) -> Vec<u16> {
+    pub(crate) fn charseq_units(&mut self, h: u32) -> Vec<u16> {
         if let Some(s) = self.string_value(h) {
             return s.encode_utf16().collect();
         }
@@ -700,6 +726,142 @@ impl Vm {
         }
     }
 
+    fn buffer_of(&mut self, data: Vec<u8>) -> u32 {
+        let n = data.len();
+        self.new_byte_buffer(BYTE_BUFFER, data, 0, n, false, 1)
+    }
+
+    fn int_of(r: Result<Outcome, VmError>) -> Result<i32, VmError> {
+        r.map(|o| if let Outcome::ReturnInt(n) = o { n } else { 0 })
+    }
+
+    /// `transferTo(pos, n, destino)` y `transferFrom(origen, pos, n)`: no
+    /// mueven la posición de este canal, sí la del otro.
+    fn nio_transfer(&mut self, name: &str, args: &[u32]) -> Result<Outcome, VmError> {
+        let a = |i: usize| args.get(i).copied().unwrap_or(0);
+        let wide = |i: usize| (a(i) as u64 | ((a(i + 1) as u64) << 32)) as i64;
+        let to = name == "transferTo";
+        let ch = a(0);
+        let (other, start, count) = if to { (a(5), wide(1), wide(3)) } else { (a(1), wide(2), wide(4)) };
+        if other == 0 { return Err(VmError::NullPointer { pc: 0 }); }
+        if start < 0 || count < 0 { return Err(VmError::IllegalArgument(String::new())); }
+        if self.obj_field(other, FILE_CHANNEL, "a2:closed", "Z") != 0 {
+            return Err(VmError::Throw("Ljava/nio/channels/ClosedChannelException;".into(), String::new()));
+        }
+        let size = match self.nio_file_channel("size", "()J", &[ch])? { Outcome::ReturnWide(n) => n, _ => 0 };
+        if start > size { return Ok(Outcome::ReturnWide(0)); }
+        const RW: &str = "(Ljava/nio/ByteBuffer;)I";
+        const AT: &str = "(Ljava/nio/ByteBuffer;J)I";
+        let mut done = 0i64;
+        while done < count {
+            let want = (count - done).min(TRANSFER as i64) as usize;
+            let at = start + done;
+            let (lo, hi) = (at as u32, (at >> 32) as u32);
+            let bb = self.buffer_of(vec![0; want]);
+            let mark = self.local_roots.len();
+            self.local_roots.push(bb);
+            let r = if to { self.nio_file_channel("read", AT, &[ch, bb, lo, hi]) } else { self.call_instance(other, "read", RW, &[other, bb]) };
+            self.local_roots.truncate(mark);
+            let got = Self::int_of(r)?;
+            if got <= 0 { break; }
+            let mut data = self.bb_take(bb, 0)?.0;
+            data.truncate(got as usize);
+            let out = self.buffer_of(data);
+            let mark = self.local_roots.len();
+            self.local_roots.push(out);
+            let r = if to { self.call_instance(other, "write", RW, &[other, out]) } else { self.nio_file_channel("write", AT, &[ch, out, lo, hi]) };
+            self.local_roots.truncate(mark);
+            let put = Self::int_of(r)?;
+            done += put as i64;
+            if put < got { break; }
+        }
+        Ok(Outcome::ReturnWide(done))
+    }
+
+    /// `Channels`: un canal sobre un flujo, o un flujo sobre un canal.
+    fn nio_channels(&mut self, declaring: &str, name: &str, sig: &str, args: &[u32]) -> Result<Outcome, VmError> {
+        let a = |i: usize| args.get(i).copied().unwrap_or(0);
+        const INNER: &str = "a2:inner";
+        const OBJ: &str = "Ljava/lang/Object;";
+        const RW: &str = "(Ljava/nio/ByteBuffer;)I";
+        if declaring == CHANNELS {
+            if a(0) == 0 { return Err(VmError::NullPointer { pc: 0 }); }
+            // Un FileInputStream da su propio canal de fichero.
+            if name == "newChannel" && matches!(self.object_class(a(0)), Some("Ljava/io/FileInputStream;" | "Ljava/io/FileOutputStream;")) {
+                return self.call_instance(a(0), "getChannel", "()Ljava/nio/channels/FileChannel;", &[a(0)]);
+            }
+            let class = match name { "newChannel" => STREAM_CHANNEL, "newInputStream" => CHANNEL_INPUT, _ => CHANNEL_OUTPUT };
+            let h = self.alloc_object(class)?;
+            self.set_obj_field(h, class, INNER, OBJ, a(0));
+            return Ok(Outcome::ReturnObject(h));
+        }
+        let me = a(0);
+        let inner = self.obj_field(me, declaring, INNER, OBJ);
+        let closed = self.obj_field(me, declaring, "a2:closed", "Z") != 0;
+        match name {
+            "isOpen" => return Ok(Outcome::ReturnInt(!closed as i32)),
+            "close" => {
+                if closed { return Ok(Outcome::ReturnVoid); }
+                self.set_obj_field(me, declaring, "a2:closed", "Z", 1);
+                return self.call_instance(inner, "close", "()V", &[inner]);
+            }
+            "flush" => return Ok(Outcome::ReturnVoid),
+            _ if closed => return Err(VmError::Throw("Ljava/nio/channels/ClosedChannelException;".into(), String::new())),
+            _ => {}
+        }
+        if declaring == STREAM_CHANNEL {
+            let bb = a(1);
+            let (mut data, pos, limit, le, scale) = self.bb_take(bb, 0)?;
+            let n = limit.saturating_sub(pos);
+            if n == 0 { return Ok(Outcome::ReturnInt(0)); }
+            if name == "write" {
+                let arr = self.alloc_byte_array(&data[pos..limit]);
+                self.call_instance(inner, "write", "([BII)V", &[inner, arr, 0, n as u32])?;
+                self.bb_store(bb, data, limit, limit, le, scale, 0)?;
+                return Ok(Outcome::ReturnInt(n as i32));
+            }
+            let arr = self.alloc_byte_array(&vec![0; n]);
+            let mark = self.local_roots.len();
+            self.local_roots.push(arr);
+            let r = self.call_instance(inner, "read", "([BII)I", &[inner, arr, 0, n as u32]);
+            self.local_roots.truncate(mark);
+            let got = Self::int_of(r)?;
+            if got > 0 {
+                let got = got as usize;
+                data[pos..pos + got].copy_from_slice(&self.read_byte_array(arr)[..got]);
+                self.bb_store(bb, data, pos + got, limit, le, scale, 0)?;
+            }
+            return Ok(Outcome::ReturnInt(got));
+        }
+        let (off, len) = match sig { "([BII)I" | "([BII)V" => (a(2) as usize, a(3) as usize), "()I" | "(I)V" => (0, 1), _ => (0, self.read_byte_array(a(1)).len()) };
+        if declaring == CHANNEL_INPUT {
+            if len == 0 { return Ok(Outcome::ReturnInt(0)); }
+            let bb = self.buffer_of(vec![0; len]);
+            let mark = self.local_roots.len();
+            self.local_roots.push(bb);
+            let r = self.call_instance(inner, "read", RW, &[inner, bb]);
+            self.local_roots.truncate(mark);
+            let got = Self::int_of(r)?;
+            if got <= 0 { return Ok(Outcome::ReturnInt(-1)); }
+            let data = self.bb_take(bb, 0)?.0;
+            if sig == "()I" { return Ok(Outcome::ReturnInt(data[0] as i32)); }
+            for (i, b) in data[..got as usize].iter().enumerate() { self.array_set_at(a(1), off + i, *b as i8 as i64 as u64)?; }
+            return Ok(Outcome::ReturnInt(got));
+        }
+        let data = if sig == "(I)V" { vec![a(1) as u8] } else {
+            let all = self.read_byte_array(a(1));
+            all.get(off..off + len).ok_or_else(|| VmError::Throw("Ljava/lang/IndexOutOfBoundsException;".into(), String::new()))?.to_vec()
+        };
+        let mut left = data;
+        while !left.is_empty() {
+            let bb = self.buffer_of(left.clone());
+            let n = Self::int_of(self.call_instance(inner, "write", RW, &[inner, bb]))?;
+            if n <= 0 { return Err(VmError::Io("el canal no acepta datos".into())); }
+            left.drain(..(n as usize).min(left.len()));
+        }
+        Ok(Outcome::ReturnVoid)
+    }
+
     fn nio_file_channel(&mut self, name: &str, sig: &str, args: &[u32]) -> Result<Outcome, VmError> {
         let ch = args.first().copied().unwrap_or(0);
         let owner = self.obj_field(ch, FILE_CHANNEL, "a2:owner", "Ljava/lang/Object;");
@@ -728,9 +890,18 @@ impl Vm {
         let backing = match self.object(owner).map(|o| &o.kind) {
             Some(ObjectKind::HostFileOutput(p)) => Backing::Host(p.clone()),
             Some(ObjectKind::InputStream { .. }) => Backing::Mem,
+            Some(ObjectKind::RustRandomAccessFile { path, .. }) if self.raf_files.contains_key(&owner) => Backing::Host(path.into()),
             Some(ObjectKind::RustRandomAccessFile { .. }) => Backing::Raf,
             _ => return Err(VmError::Io("FileChannel sin archivo".into())),
         };
+        // El canal de un RandomAccessFile empieza donde está el fichero.
+        if self.obj_field(ch, FILE_CHANNEL, "a2:posSet", "Z") == 0 {
+            if let Some(at) = self.raf_files.get(&owner).and_then(|mut f| f.stream_position().ok()) {
+                self.set_obj_field(ch, FILE_CHANNEL, "a2:posSet", "Z", 1);
+                self.set_obj_field(ch, FILE_CHANNEL, "a2:posLo", "I", at as u32);
+                self.set_obj_field(ch, FILE_CHANNEL, "a2:posHi", "I", (at >> 32) as u32);
+            }
+        }
         // Channel position for host-file outputs (append streams start
         // at the end of the file, as on Android).
         let host_pos = |vm: &Vm, p: &std::path::Path| -> u64 {
@@ -925,7 +1096,6 @@ impl Vm {
                 }
                 Ok(Outcome::ReturnObject(h))
             }
-            ("transferTo", _) | ("transferFrom", _) => Err(VmError::NoSuchMethod(format!("FileChannel.{name} (no implementado)"))),
             _ => Err(VmError::NoSuchMethod(format!("FileChannel.{name}{sig}"))),
         }
     }

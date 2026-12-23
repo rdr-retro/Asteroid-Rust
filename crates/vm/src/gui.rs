@@ -2664,6 +2664,14 @@ impl PathData {
         !self.cmds.iter().any(|c| !matches!(c, PathCmd::Move(..)))
     }
     pub fn move_to(&mut self, x: f32, y: f32) { self.cmds.push(PathCmd::Move(x, y)); }
+    /// Dónde está el lápiz. Un `moveTo` cuenta aunque aún no haya trazo.
+    pub fn current(&self) -> (f32, f32) {
+        match self.cmds.last() {
+            Some(PathCmd::Move(x, y) | PathCmd::Line(x, y) | PathCmd::Quad(_, _, x, y) | PathCmd::Cubic(_, _, _, _, x, y)) => (*x, *y),
+            None => (0.0, 0.0),
+            _ => self.flatten().last().and_then(|(pts, _)| pts.last().copied()).unwrap_or((0.0, 0.0)),
+        }
+    }
     pub fn line_to(&mut self, x: f32, y: f32) { self.cmds.push(PathCmd::Line(x, y)); }
     pub fn quad_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32) {
         self.cmds.push(PathCmd::Quad(x1, y1, x2, y2));
@@ -5074,6 +5082,14 @@ pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
         let leftover = (iw - fixed).max(0);
         let mut match_seen = 0i32;
         let mut cx = ix;
+        // Una fila que no llena el ancho se coloca según su gravedad.
+        if total_weight == 0.0 && match_count == 0 && node.gravity > 0 {
+            match node.gravity & 0x07 {
+                0x01 => cx += leftover / 2,
+                0x05 => cx += leftover,
+                _ => {}
+            }
+        }
         for child in &mut node.children {
             if child.visibility == 8 {
                 child.bounds = (cx, iy, 0, 0);
@@ -7190,5 +7206,21 @@ mod blend_tests {
             blend_row_color(&mut row, src[0]);
             assert_eq!(row, dst.iter().map(|&d| reference(src[0], d)).collect::<Vec<_>>());
         }
+    }
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+
+    #[test]
+    fn move_sets_the_current_point() {
+        let mut p = PathData::new();
+        assert_eq!(p.current(), (0.0, 0.0));
+        p.line_to(5.0, 6.0);
+        p.move_to(-18.0, 10.0);
+        assert_eq!(p.current(), (-18.0, 10.0));
+        p.cubic_to(1.0, 1.0, 2.0, 2.0, 3.0, 4.0);
+        assert_eq!(p.current(), (3.0, 4.0));
     }
 }

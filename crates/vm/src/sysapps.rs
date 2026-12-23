@@ -514,7 +514,7 @@ impl Vm {
                 obj(m)
             }
             _ if name == "onCreatePanelView" && sig == "(I)Landroid/view/View;" => obj(0),
-            "Landroid/app/Activity;" if name == "onPostResume" => void(),
+            "Landroid/app/Activity;" if matches!(name, "onPostResume" | "onPostCreate") => void(),
             "Landroid/app/NotificationManager;" if name == "areNotificationsEnabled" => Some(Ok(Outcome::ReturnInt(1))),
             "Landroid/app/NotificationManager;" => self.notification_channels(args, sig, name),
             _ => None,

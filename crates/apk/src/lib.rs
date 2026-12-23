@@ -224,7 +224,7 @@ fn parse_meta(el: &Element, pool: &StringPool) -> Vec<(String, asteroid_vm::Meta
                 .or_else(|| a.as_int().map(MetaValue::Int))
                 .or_else(|| a.as_float().map(MetaValue::Float))
                 .or_else(|| a.as_color().map(|c| MetaValue::Int(c as i32)))
-                .or_else(|| a.as_reference().map(MetaValue::Res))
+                .or_else(|| a.as_reference().map(MetaValue::Ref))
                 .or_else(|| a.as_string(pool).map(MetaValue::Str))
         } else {
             None
@@ -547,8 +547,14 @@ impl Apk {
 
         let arsc_bytes = find("resources.arsc").map(|e| zip_bytes(&bytes, e)).transpose()?;
 
-        let dex_entry = find("classes.dex").ok_or(ApkError::MissingEntry("classes.dex"))?;
-        let (dex, dex_bytes_len, extra_dexes) = if parse_dex {
+        // Una app solo nativa (hasCode="false") no lleva DEX.
+        let native_only = entries.iter().any(|e| e.name.starts_with("lib/") && e.name.ends_with(".so"));
+        let dex_entry = match find("classes.dex") {
+            None if !native_only => return Err(ApkError::MissingEntry("classes.dex")),
+            e => e,
+        };
+        let dex_size = dex_entry.map_or(0, |e| e.size);
+        let (dex, dex_bytes_len, extra_dexes) = if let (true, Some(dex_entry)) = (parse_dex, dex_entry) {
             let mut parts = vec![dex_entry];
             parts.extend((2..=99).map_while(|n| find(&format!("classes{n}.dex"))));
             let kept = |e: &ZipEntry| cache.as_ref().filter(|_| e.method != 0).and_then(|c| c.get(&e.name, e.size));
@@ -577,9 +583,9 @@ impl Apk {
             }
             if let Some(c) = cache.filter(|_| !fresh.is_empty()) { c.put(fresh); }
             let first = dexes.remove(0);
-            (first, dex_entry.size, dexes)
+            (first, dex_size, dexes)
         } else {
-            (DexFile::empty(), dex_entry.size, Vec::new())
+            (DexFile::empty(), dex_size, Vec::new())
         };
 
         Ok(Apk {

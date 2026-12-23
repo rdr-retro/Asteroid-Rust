@@ -1067,6 +1067,14 @@ impl Vm {
 
 impl Vm {
     pub(super) fn register_modern_platform(&mut self) {
+        self.register_reflect_types();
+        self.register_executor17();
+        self.register_java17();
+        self.register_dom();
+        self.register_message_format();
+        self.register_nio17();
+        #[cfg(feature = "tls")]
+        self.register_tls17();
         for (desc, sup, methods) in [
             ("Landroid/util/Size;", "Ljava/lang/Object;", vec![
                 nm("<init>", "(II)V"), nm("getWidth", "()I"), nm("getHeight", "()I"),
@@ -1487,12 +1495,13 @@ impl Vm {
         if context != 0 {
             self.set_obj_field(decor, "Landroid/view/View;", "mContext", "Landroid/content/Context;", context);
         }
+        // A la vista del recolector antes de crear nada más.
+        self.decor_view = decor;
         let frame = self.alloc_object("Landroid/widget/FrameLayout;")?;
         if context != 0 {
             self.set_obj_field(frame, "Landroid/view/View;", "mContext", "Landroid/content/Context;", context);
         }
         self.set_obj_field(frame, "Landroid/view/View;", "mID", "I", 16908290);
-        self.decor_view = decor;
         self.content_frame = frame;
         Ok(decor)
     }
@@ -2073,6 +2082,19 @@ impl Vm {
 }
 
 impl Vm {
+    /// Da de alta una clase de la API pública que este VM aún no tenía
+    /// (la app solo la nombra), con su superclase real.
+    pub(crate) fn adopt_platform_class(&mut self, desc: &str) -> bool {
+        if self.api_profile != crate::profile::ApiProfile::Android17 || !desc.starts_with('L') || crate::api37::api_type(desc).is_none() { return false; }
+        // Primero sus superclases, para no saltarse ninguna.
+        if let Some(sup) = crate::api37::api_type(desc).map(|t| format!("L{};", t.superclass)) {
+            if !self.classes.contains_key(&sup) && sup != desc { self.adopt_platform_class(&sup); }
+        }
+        let sup = self.modern_guess_superclass(desc);
+        self.classes.insert(desc.into(), cls(desc, Some(sup.as_str()), vec![], vec![]));
+        true
+    }
+
     fn modern_guess_superclass(&self, desc: &str) -> String {
         // The public API says it; only follow it to classes this VM has.
         let mut cur = desc.to_string();
@@ -2126,6 +2148,9 @@ impl Vm {
     /// Compose app reach its first frame while specific APIs are
     /// ported properly behind it.
     pub(super) fn register_modern_auto_refs(&mut self) {
+        // La clase del sistema manda sobre la copia que traiga la app: suele
+        // ser un relleno del compilador que solo lanza NoClassDefFoundError.
+        self.classes.drop_app(|d| (d.starts_with("Landroid/") || d.starts_with("Ljava/")) && crate::api37::api_type(d).is_some());
         // Lo que nombra cada DEX no cambia: se mira una vez, en paralelo.
         let from = self.auto_refs.len();
         let apps = AppClasses { classes: &self.classes, shadowed: &self.shadowed, dexes: &self.dexes };
@@ -2282,6 +2307,12 @@ impl Vm {
                 return None;
             }
         }
+        // A2_TRACE_AUTO: métodos solo declarados que la app llega a usar.
+        static TRACE: std::sync::OnceLock<Option<std::sync::Mutex<HashSet<String>>>> = std::sync::OnceLock::new();
+        if let Some(seen) = TRACE.get_or_init(|| std::env::var_os("A2_TRACE_AUTO").map(|_| Default::default())) {
+            let line = format!("{declaring}->{name}{sig}");
+            if seen.lock().is_ok_and(|mut s| s.insert(line.clone())) { eprintln!("auto:{line}"); }
+        }
         Some((|| -> Result<Outcome, VmError> {
             let ret = sig.rsplit(')').next().unwrap_or("V");
             // Stateful setter/getter pairs.
@@ -2362,6 +2393,18 @@ impl Vm {
                 let h = self.obj_field(recv, "Ljava/lang/Enum;", "name", "Ljava/lang/String;");
                 return Ok(Outcome::ReturnObject(if h != 0 { h } else { self.alloc_string("") }));
             }
+            // La configuración de No molestar siempre trae su regla manual.
+            if name == "getZenModeConfig" {
+                const CONFIG: &str = "Landroid/service/notification/ZenModeConfig;";
+                const RULE: &str = "Landroid/service/notification/ZenModeConfig$ZenRule;";
+                let config = self.alloc_object(CONFIG)?;
+                let mark = self.local_roots.len();
+                self.local_roots.push(config);
+                let rule = self.alloc_object(RULE);
+                self.local_roots.truncate(mark);
+                self.set_obj_field(config, CONFIG, "manualRule", RULE, rule?);
+                return Ok(Outcome::ReturnObject(config));
+            }
             // Getter returning what the matching setter stored.
             for prefix in ["get", "is", "has"] {
                 if let Some(prop) = name.strip_prefix(prefix) {
@@ -2389,7 +2432,7 @@ impl Vm {
                         | "isCancelled" | "isCanceled" | "isClosed" | "isShutdown" | "isTerminated"
                         | "isAnonymousClass" | "isLocalClass" | "isSynthetic" | "isPrimitive"
                         | "isArray" | "isInterface" | "isEnum" | "isAnnotation" | "isHidden"
-                        | "isRecord" | "isSealed" | "isMemberClass"
+                        | "isRecord" | "isSealed" | "isMemberClass" | "isManualActive"
                         // View state that is off unless set.
                         | "isAllCaps" | "isSelected" | "isPressed" | "isActivated" | "isHovered"
                         | "isTextSelectable" | "isAccessibilityFocused" | "isInEditMode"
@@ -2675,13 +2718,13 @@ impl AppClasses<'_> {
         ["Landroid/", "Ljava/", "Ljavax/", "Lorg/json/", "Lorg/apache/", "Lcom/android/"].iter().any(|p| desc.starts_with(p))
             && self.origin(desc).is_none()
     }
-    /// Primer ancestro que no es de la app, si es una vista o widget.
-    fn widget_ancestor(&self, desc: &str) -> Option<String> {
+    /// Primer ancestro que no es de la app, si es de Android.
+    fn system_ancestor(&self, desc: &str) -> Option<String> {
         let mut cur = desc.to_string();
         for _ in 0..40 {
             match self.superclass(&cur) {
                 Some(sup) => cur = sup?,
-                None => return (self.is_framework(&cur) && (cur.contains("/view/") || cur.contains("/widget/"))).then_some(cur),
+                None => return (self.is_framework(&cur) && cur.starts_with("Landroid/")).then_some(cur),
             }
         }
         None
@@ -2695,9 +2738,10 @@ fn framework_refs(apps: &AppClasses, dex: &asteroid_dex::DexFile) -> FrameworkRe
     let mut fields: Vec<Ref> = Vec::new();
     // Métodos que define cada clase de app consultada.
     let mut own_methods: HashMap<String, HashSet<(String, String)>> = HashMap::new();
+    let mut above: HashMap<String, Vec<String>> = HashMap::new();
     let owners: Vec<Owner> = (0..dex.types.len()).map(|n| match dex.peek_type(n) {
         Some(t) if apps.is_framework(&t) => Owner::Framework(t),
-        Some(t) if apps.origin(&t).is_some() => apps.widget_ancestor(&t).map_or(Owner::Other, |a| Owner::App(t, a)),
+        Some(t) if apps.origin(&t).is_some() => apps.system_ancestor(&t).map_or(Owner::Other, |a| Owner::App(t, a)),
         _ => Owner::Other,
     }).collect();
     let signature = |p: asteroid_dex::Proto| format!("({}){}", p.parameters.join(""), p.return_type);
@@ -2732,10 +2776,19 @@ fn framework_refs(apps: &AppClasses, dex: &asteroid_dex::DexFile) -> FrameworkRe
             // the first framework ancestor.
             Owner::App(class, ancestor) if name != "<init>" && name != "<clinit>" => {
                 let key = (name, sig.clone());
-                let mut cur = Some(class.clone());
+                // Superclases e interfaces de la app: un método por
+                // defecto de una interfaz suya tampoco es del sistema.
+                let mut pending = vec![class.clone()];
+                let mut seen: HashSet<String> = HashSet::new();
                 let mut own = false;
-                while let Some((c, (dex, ci))) = cur.and_then(|c| { let o = apps.origin(&c)?; Some((c, o)) }) {
-                    let sup = dex.peek_class_head(ci).and_then(|h| h.1);
+                while let Some(c) = pending.pop() {
+                    let Some((dex, ci)) = apps.origin(&c) else { continue };
+                    if !seen.insert(c.clone()) { continue; }
+                    let above = above.entry(c.clone()).or_insert_with(|| {
+                        let mut v = dex.peek_class(ci, false).map(|k| k.interfaces).unwrap_or_default();
+                        v.extend(dex.peek_class_head(ci).and_then(|h| h.1));
+                        v
+                    });
                     own = own_methods.entry(c).or_insert_with(|| {
                         dex.class_methods(ci).into_iter().filter_map(|m| {
                             let m = dex.peek_method(m)?;
@@ -2743,7 +2796,7 @@ fn framework_refs(apps: &AppClasses, dex: &asteroid_dex::DexFile) -> FrameworkRe
                         }).collect()
                     }).contains(&key);
                     if own { break; }
-                    cur = sup;
+                    pending.extend(above.iter().cloned());
                 }
                 if !own { refs.push((ancestor.clone(), key.0, key.1)); }
             }

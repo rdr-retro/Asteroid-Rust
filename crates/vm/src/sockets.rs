@@ -435,7 +435,7 @@ impl Vm {
     }
 
     /// Pasa al socket real las opciones puestas antes o después de conectar.
-    fn sock_apply(&mut self, recv: u32) {
+    pub(crate) fn sock_apply(&mut self, recv: u32) {
         let Some(tcp) = self.tcp_of(recv) else { return };
         let ms = self.obj_field(recv, SOCK, "mSoTimeout", "I") as u64;
         let _ = tcp.set_read_timeout((ms > 0).then(|| Duration::from_millis(ms)));
@@ -449,7 +449,7 @@ impl Vm {
         }
     }
 
-    fn sock_call(&mut self, args: &[u32], sig: &str, name: &str) -> Result<Option<Outcome>, VmError> {
+    pub(crate) fn sock_call(&mut self, args: &[u32], sig: &str, name: &str) -> Result<Option<Outcome>, VmError> {
         let a = |i: usize| args.get(i).copied().unwrap_or(0);
         let recv = a(0);
         let int = |v: i32| Ok(Some(Outcome::ReturnInt(v)));
@@ -556,6 +556,8 @@ impl Vm {
     }
 
     pub(crate) fn sockets_call(&mut self, declaring: &str, args: &[u32], sig: &str, name: &str) -> Option<Result<Outcome, VmError>> {
+        #[cfg(feature = "tls")]
+        if let Some(r) = self.tls17_call(declaring, args, sig, name) { return Some(r); }
         match declaring {
             INET => Some(self.inet_call(args, sig, name)),
             ISA => Some(self.isa_call(args, sig, name)),

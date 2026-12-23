@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/dex", "crates/vm", "crates/binder", "crates/init", "crates/init/cli", "crates/framework", "crates/apk", "crates/android-app", "crates/galaxy-m11-init", "crates/bridge"]
+members = ["crates/dex", "crates/vm", "crates/binder", "crates/init", "crates/init/cli", "crates/framework", "crates/apk", "crates/android-app", "crates/galaxy-m11-init", "crates/bridge", "crates/arm"]
 resolver = "2"
 exclude = ["vendor"]
 
@@ -30,3 +30,6 @@ opt-level = 3
 
 [profile.release.package.galaxy-m11-init]
 opt-level = 3
+
+[profile.dev.package.asteroid-arm]
+opt-level = 2

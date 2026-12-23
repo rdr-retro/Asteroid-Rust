@@ -302,6 +302,18 @@ pub mod png;
 mod bootstrap;
 mod natives;
 mod thread;
+mod executor17;
+mod cpu_abi;
+mod dom;
+mod message_format;
+mod http;
+mod java17;
+mod velocity;
+mod json17;
+mod nio17;
+#[cfg(feature = "tls")]
+mod tls17;
+mod reflect;
 mod timefmt;
 mod unicode_data;
 pub use thread::{MonitorRegistry, MonitorState, ThreadRegistry, JavaThread};
@@ -395,7 +407,10 @@ pub enum MetaValue {
     Int(i32),
     Float(f32),
     Str(String),
+    /// `android:resource`: el identificador tal cual.
     Res(u32),
+    /// `android:value="@…"`: Android entrega el valor del recurso.
+    Ref(u32),
 }
 
 #[derive(Debug, Clone)]
@@ -775,6 +790,9 @@ pub struct Vm {
     /// ("/data/app/<pkg>/base.apk") resolves here, and split APKs
     /// (split_*.apk) beside it become splitSourceDirs.
     package_apks: HashMap<String, std::path::PathBuf>,
+    /// ABI de cada paquete ya mirado y la de la app en primer plano.
+    package_abis: HashMap<String, &'static str>,
+    app_abi: &'static str,
     /// package -> (component class, "" = <application>) -> meta-data.
     pub(crate) component_meta: HashMap<String, Vec<(String, String, MetaValue)>>,
     /// (class, name, type) of an instance-field reference -> declaring
@@ -882,6 +900,8 @@ pub struct Vm {
     channels: HashMap<(String, &'static str, String), u32>,
     /// android:label de cada paquete cuando es un recurso.
     label_resources: HashMap<String, u32>,
+    /// versionCode y versionName del manifiesto de cada paquete.
+    package_versions: HashMap<String, (i32, String)>,
     /// Foreground descriptor at last frame; a change starts the
     /// Android 2 activity transition (slide/fade, 220ms).
     last_foreground: String,
@@ -930,6 +950,17 @@ pub struct Vm {
     /// truncates back to its mark on return, so the collector can
     /// free unreachable arrays and collections safely.
     local_roots: Vec<u32>,
+    /// Modificadores y anotaciones de clases de app ya consultadas.
+    /// Ficheros abiertos por `RandomAccessFile`.
+    raf_files: HashMap<u32, std::fs::File>,
+    /// Movimientos seguidos por cada `VelocityTracker`.
+    velocity: HashMap<u32, velocity::Tracker>,
+    /// Sesiones TLS por SSLSocket.
+    #[cfg(feature = "tls")]
+    tls_sessions: HashMap<u32, tls17::TlsInfo>,
+    /// Propiedades del sistema que la app ha cambiado.
+    changed_props: HashSet<String>,
+    class_meta: HashMap<String, (usize, Arc<reflect::ClassMeta>)>,
     /// True while the innermost activation is Rust (a native or the
     /// host), false while bytecode runs (its registers are rooted).
     rust_context: bool,
@@ -1003,6 +1034,16 @@ pub struct Vm {
     async_running: usize,
     /// publishProgress from workers (task, values) for the UI thread.
     async_progress: Vec<(u32, u32)>,
+    /// IntentService con trabajo: intents por atender de cada uno.
+    intent_queue: HashMap<u32, std::collections::VecDeque<u32>>,
+    /// IntentService que ya acabaron, pendientes de onDestroy.
+    intent_finished: Vec<u32>,
+    /// Actividades dentro de onCreate/onStart/onResume ahora mismo.
+    starting_depth: u32,
+    /// startActivity y finish() pedidos entretanto (perfil Android 17):
+    /// paquete, clase, intent, contexto y código; y actividades a cerrar.
+    later_starts: Vec<(String, String, [u32; 2], i32)>,
+    later_finishes: Vec<u32>,
     /// 0 on the UI thread, else the worker running (per thread).
     worker_id: u32,
     slice_deadline: Option<std::time::Instant>,
@@ -1158,6 +1199,8 @@ impl Vm {
             package_name: None,
             installed_packages: Vec::new(),
             package_apks: HashMap::new(),
+            package_abis: HashMap::new(),
+            app_abi: if cfg!(target_arch = "x86_64") { "x86_64" } else { "arm64-v8a" },
             component_meta: HashMap::new(),
             field_owner_cache: Default::default(),
             field_key_cache: Default::default(),
@@ -1210,6 +1253,7 @@ impl Vm {
             canvas_pool: Vec::new(),
             channels: HashMap::new(),
             label_resources: HashMap::new(),
+            package_versions: HashMap::new(),
             last_foreground: String::new(),
             pending_launch: None,
             launch_records: std::collections::VecDeque::new(),
@@ -1226,6 +1270,12 @@ impl Vm {
             view_handle_roots: Vec::new(),
             last_gc_heap_len: 0,
             local_roots: Vec::new(),
+            class_meta: HashMap::new(),
+            raf_files: HashMap::new(),
+            velocity: HashMap::new(),
+            #[cfg(feature = "tls")]
+            tls_sessions: HashMap::new(),
+            changed_props: HashSet::new(),
             rust_context: true,
             free_slots: Vec::new(),
             native_depth: 0,
@@ -1267,6 +1317,11 @@ impl Vm {
             async_queue: std::collections::VecDeque::new(),
             async_running: 0,
             async_progress: Vec::new(),
+            intent_queue: HashMap::new(),
+            intent_finished: Vec::new(),
+            starting_depth: 0,
+            later_starts: Vec::new(),
+            later_finishes: Vec::new(),
             worker_id: 0,
             slice_deadline: None,
             monitor_tid: 1,
@@ -1568,6 +1623,10 @@ impl Vm {
         roots.extend(native::gc_roots());
         sched::sched_roots(self, &mut roots);
         for (t, v) in &self.async_progress { roots.push(*t); roots.push(*v); }
+        for (s, q) in &self.intent_queue { roots.push(*s); roots.extend(q.iter().copied()); }
+        roots.extend(self.intent_finished.iter().copied());
+        for (_, _, h, _) in &self.later_starts { roots.extend(h); }
+        roots.extend(self.later_finishes.iter().copied());
         // GUI tree handles are live roots (children may only be
         // reachable through the host view tree, not Java fields).
         fn view_roots(node: &gui::ViewNode, roots: &mut Vec<u32>) {
@@ -1660,7 +1719,7 @@ impl Vm {
         #[cfg(feature = "sqlite")]
         roots.extend(self.sql_programs.values().map(|p| p.root()));
         for h in [self.resources_object, self.focused_view, self.main_looper,
-                  self.window_object, self.layout_inflater_object] {
+                  self.window_object, self.decor_view, self.content_frame, self.layout_inflater_object] {
             if h != 0 { roots.push(h); }
         }
         // Conservative container roots: arrays/collections/iterators
@@ -1726,6 +1785,11 @@ impl Vm {
                 ObjectKind::RustReverseComparator(inner) => {
                     if *inner != 0 { stack.push(*inner); }
                 }
+                ObjectKind::RustProxy { handler, interfaces } => {
+                    stack.push(*handler);
+                    stack.extend(interfaces);
+                }
+                ObjectKind::RustCollectionView(v) => stack.extend(v),
                 ObjectKind::RustEnumMap { entries, .. } => {
                     for (k, v) in entries {
                         if *k != 0 { stack.push(*k); }
@@ -1796,6 +1860,10 @@ impl Vm {
             let heap = &self.heap;
             let live = |h: &u32| *h != 0 && heap.get((*h - 1) as usize).is_some_and(|o| o.marked);
             self.uri_parts.retain(|h, _| live(h));
+            self.raf_files.retain(|h, _| live(h));
+            self.velocity.retain(|h, _| live(h));
+            #[cfg(feature = "tls")]
+            self.tls_sessions.retain(|h, _| live(h));
             if !conservative {
                 self.cursors.retain(|h, _| live(h));
                 self.jlocks.retain(|h, _| live(h));
@@ -1886,7 +1954,7 @@ impl Vm {
         if descriptor.starts_with('[') {
             return self.class_object_for(descriptor);
         }
-        if !self.classes.contains_key(descriptor) {
+        if !self.classes.contains_key(descriptor) && !self.adopt_platform_class(descriptor) {
             return Err(VmError::UnknownClass(descriptor.to_string()));
         }
         let h = self.push_object(Object {
@@ -1996,6 +2064,18 @@ impl Vm {
             {
                 return cname;
             }
+            // Constantes heredadas de una interfaz (JLS 8.3).
+            let mut queue = self.interfaces_in_dex(&cname).unwrap_or_default();
+            let mut at = 0;
+            while let Some(iface) = queue.get(at).cloned() {
+                at += 1;
+                if self.classes.get(&iface).is_some_and(|i| i.static_fields.iter().any(|f| f.name == name && f.type_desc == field_type)) {
+                    return iface;
+                }
+                for i in self.interfaces_in_dex(&iface).unwrap_or_default() {
+                    if !queue.contains(&i) { queue.push(i); }
+                }
+            }
             cur = info.superclass.clone();
         }
         class.to_string()
@@ -2026,7 +2106,7 @@ impl Vm {
     }
 
     pub fn alloc_object(&mut self, class: &str) -> Result<u32, VmError> {
-        if !self.classes.contains_key(class) {
+        if !self.classes.contains_key(class) && !self.adopt_platform_class(class) {
             return Err(VmError::UnknownClass(class.to_string()));
         }
         self.ensure_initialized(class)?;
@@ -2250,6 +2330,7 @@ impl Vm {
                 profile.sdk_int()
             ));
         }
+        self.apply_package_abi(package);
     }
 
     /// Register the runtime of an installed package so the system
@@ -4572,10 +4653,25 @@ impl Vm {
                 "Ljava/util/Collection;",
                 "Ljava/lang/Iterable;",
             ],
+            "Ljava/nio/channels/FileChannel;" | "Ljava/nio/channels/Channels$StreamChannel;" => &[
+                "Ljava/nio/channels/SeekableByteChannel;",
+                "Ljava/nio/channels/ByteChannel;",
+                "Ljava/nio/channels/ReadableByteChannel;",
+                "Ljava/nio/channels/WritableByteChannel;",
+                "Ljava/nio/channels/Channel;",
+                "Ljava/io/Closeable;",
+                "Ljava/lang/AutoCloseable;",
+            ],
             "Ljava/util/concurrent/FutureTask;" => &[
                 "Ljava/util/concurrent/RunnableFuture;",
                 "Ljava/util/concurrent/Future;",
                 "Ljava/lang/Runnable;",
+            ],
+            "Ljava/util/concurrent/ScheduledThreadPoolExecutor$ScheduledFutureTask;" => &[
+                "Ljava/util/concurrent/RunnableScheduledFuture;",
+                "Ljava/util/concurrent/ScheduledFuture;",
+                "Ljava/util/concurrent/Delayed;",
+                "Ljava/lang/Comparable;",
             ],
             "Ljava/util/concurrent/ScheduledExecutorService;" => {
                 &["Ljava/util/concurrent/ExecutorService;", "Ljava/util/concurrent/Executor;"]
@@ -4770,7 +4866,7 @@ impl Vm {
                 if let Some(ObjectKind::ClassObject(desc)) =
                     self.object(*iface_handle).map(|o| &o.kind)
                 {
-                    if desc == target {
+                    if desc == target || self.class_assignable(desc, target) {
                         return true;
                     }
                 }
@@ -4858,8 +4954,8 @@ impl Vm {
         false
     }
 
-    fn check_class_registered(&self, class: &str) -> Result<(), VmError> {
-        if self.classes.contains_key(class) {
+    fn check_class_registered(&mut self, class: &str) -> Result<(), VmError> {
+        if self.classes.contains_key(class) || self.adopt_platform_class(class) {
             Ok(())
         } else {
             Err(VmError::UnknownClass(class.to_string()))
@@ -5179,7 +5275,9 @@ impl Vm {
                     _ => None,
                 };
                 if let Some(handler) = handler {
-                    if !matches!(mref.name.as_str(), "hashCode" | "equals" | "toString") {
+                    if self.api_profile == crate::profile::ApiProfile::Android17 {
+                        if let Some(r) = self.proxy_call(receiver, handler, &mref.class_type, &mref.name, &sig, args) { return r; }
+                    } else if !matches!(mref.name.as_str(), "hashCode" | "equals" | "toString") {
                         let method_obj =
                             self.alloc_reflect_method(&mref.class_type, &mref.name, &sig, false);
                         let params = &proto.parameters;
@@ -5224,6 +5322,21 @@ impl Vm {
         self.call_resolved(site, method_idx, args, pc, opcode, declaring, method, sig)
     }
 
+    /// Un valor para la traza A2_TRACE_ONLY: texto, constante de enum o clase.
+    fn trace_shown(&mut self, h: u32) -> String {
+        if let Some(v) = self.string_value(h) {
+            return format!("{h}:{:?}", v.chars().take(400).collect::<String>());
+        }
+        let Some(class) = self.object_class(h).filter(|_| h > 4096).map(str::to_string) else { return h.to_string() };
+        let short = class.rsplit('/').next().unwrap_or(&class).trim_end_matches(';').to_string();
+        if self.class_is(&class, "Ljava/lang/Enum;") {
+            if let Ok(Outcome::ReturnObject(n)) = self.call_instance(h, "name", "()Ljava/lang/String;", &[h]) {
+                return format!("{h}:{short}.{}", self.string_value(n).unwrap_or("?"));
+            }
+        }
+        format!("{h}:{short}")
+    }
+
     /// Execute a resolved method: DEX code or a Rust native stub.
     fn exec_method(
         &mut self,
@@ -5245,10 +5358,7 @@ impl Vm {
         };
         let picked_start = picked.then(std::time::Instant::now);
         if picked {
-            let shown: Vec<String> = args.iter().take(6).map(|a| match self.string_value(*a) {
-                Some(v) => format!("{a}:{:?}", v.chars().take(400).collect::<String>()),
-                None => a.to_string(),
-            }).collect();
+            let shown: Vec<String> = args.iter().take(6).map(|a| self.trace_shown(*a)).collect();
             eprintln!("only:{declaring}->{}{} args=[{}] t={:?}", method.name, sig, shown.join(", "), self.boot_instant.elapsed());
             // A2_TRACE_CALLERS=N: also the N calling frames.
             static CALLERS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
@@ -5293,7 +5403,7 @@ impl Vm {
         if let Some(t0) = picked_start {
             let r = match &result {
                 Ok(Outcome::ReturnInt(v)) => format!("int {v}"),
-                Ok(Outcome::ReturnObject(h)) => format!("obj {h} {}", self.object_class(*h).unwrap_or("null")),
+                Ok(Outcome::ReturnObject(h)) => format!("obj {}", self.trace_shown(*h)),
                 Ok(Outcome::ReturnWide(v)) => format!("wide {v}"),
                 Ok(_) => "void/otro".into(),
                 Err(VmError::UncaughtException(h)) => format!("EXCEPCIÓN {}", self.describe_exception(*h)),
@@ -5367,6 +5477,7 @@ impl Vm {
             MethodKind::Native(NativeFn::AtomicBooleanFn) => self.native_atomic_bool_fn(args, sig, &method.name, pc),
             MethodKind::Native(NativeFn::UnsafeFn) => self.native_unsafe_fn(args, sig, &method.name, pc),
             MethodKind::Native(NativeFn::AtomicRefFn) => self.native_atomic_ref_fn(args, &method.name, pc),
+            MethodKind::Native(NativeFn::AtomicPairFn) => self.native_atomic_pair_fn(args, &method.name),
             MethodKind::Native(NativeFn::AtomicArrayFn) => self.native_atomic_array_fn(args, sig, &method.name, pc),
             MethodKind::Native(NativeFn::AtomicUpdaterFn) => self.native_atomic_updater_fn(args, sig, &method.name, pc),
             MethodKind::Native(NativeFn::CountDownLatchInit) => self.native_cdl_init(args, pc),
@@ -5374,7 +5485,10 @@ impl Vm {
             MethodKind::Native(NativeFn::BlockingQueueInit) => self.native_bq_init(args, pc),
             MethodKind::Native(NativeFn::BlockingQueueFn) => self.native_bq_fn(args, &method.name, pc),
             MethodKind::Native(NativeFn::BlockingDequeFn) => self.native_blocking_deque_fn(args, &method.name, sig, pc),
-            MethodKind::Native(NativeFn::ExecutorFn) => self.native_executor_fn(args, &method.name, sig, pc),
+            MethodKind::Native(NativeFn::ExecutorFn) => {
+                if let Some(r) = self.executor17_call(args, sig, &method.name) { return r; }
+                self.native_executor_fn(args, &method.name, sig, pc)
+            }
             MethodKind::Native(NativeFn::TimeUnitFn) => self.native_timeunit_fn(args, &method.name, pc),
             MethodKind::Native(NativeFn::LocalDateFn) => self.native_time_fn("Ljava/time/LocalDate;", args, sig, &method.name, pc),
             MethodKind::Native(NativeFn::LocalTimeFn) => self.native_time_fn("Ljava/time/LocalTime;", args, sig, &method.name, pc),
@@ -5821,7 +5935,14 @@ impl Vm {
                 self.native_boxed_static_to_string(args, sig, pc)
             }
             MethodKind::Native(NativeFn::StringGetBytes) => self.native_string_get_bytes(args, pc),
-            MethodKind::Native(NativeFn::StringInitBytes) => self.native_string_init_bytes(args, pc),
+            MethodKind::Native(NativeFn::StringInitBytes) => {
+                // (byte[], int hibyte, int offset, int count): el byte alto va el tercero.
+                if method.signature == "([BIII)V" {
+                    self.native_string_init_hibyte(args, pc)
+                } else {
+                    self.native_string_init_bytes(args, pc)
+                }
+            },
             MethodKind::Native(NativeFn::StringInitString) => {
                 let receiver = args.first().copied().unwrap_or(0);
                 let text = self.receiver_string(args.get(1).copied().unwrap_or(0), pc)?;
@@ -5951,6 +6072,7 @@ impl Vm {
                 Ok(Outcome::ReturnVoid)
             }
             MethodKind::Native(NativeFn::ClassGetSuperclass) => {
+                if let Some(r) = self.reflect_call(args, sig, &method.name) { return r; }
                 self.native_class_get_superclass(args, pc)
             }
             MethodKind::Native(NativeFn::ClassIsInstance) if method.name == "cast" => self.native_class_cast(args, pc),
@@ -6470,15 +6592,18 @@ impl Vm {
                 self.native_byte_order_fn(args, &method.name, pc)
             }
             MethodKind::Native(NativeFn::ClassReflectFn) => {
+                if let Some(r) = self.reflect_call(args, sig, &method.name) { return r; }
                 self.native_class_reflect_fn(args, &method.name, pc)
             }
             MethodKind::Native(NativeFn::ReflectArrayFn) => {
                 self.native_reflect_array_fn(args, sig, &method.name, pc)
             }
             MethodKind::Native(NativeFn::ReflectInvokeFn) => {
+                if let Some(r) = self.reflect_call(args, sig, &method.name) { return r; }
                 self.native_reflect_invoke_fn(args, &method.name, pc)
             }
             MethodKind::Native(NativeFn::ReflectFieldFn) => {
+                if let Some(r) = self.reflect_call(args, sig, &method.name) { return r; }
                 self.native_reflect_field_fn(args, &method.name, pc)
             }
             MethodKind::Native(NativeFn::EnumInit) => self.native_enum_init(args, pc),
@@ -6593,6 +6718,7 @@ impl Vm {
             // NoClassDefFoundError, which apps catch when probing
             // optional APIs (androidx.window sidecar/extensions).
             VmError::UnknownClass(n) => {
+                self.log_framework(format!("falta la clase {n}"));
                 ("Ljava/lang/NoClassDefFoundError;", crate::spaces::java_name(n))
             }
             VmError::IllegalArgument(s) => {

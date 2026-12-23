@@ -1487,7 +1487,16 @@ impl ApkResources {
                         .or_else(|| attr.as_bool().map(|b| b as i32))
                         .or_else(|| attr.as_int());
                     match value {
-                        Some(v) => node.relative_rules.push((name.to_string(), v)),
+                        // Inicio y fin, con escritura de izquierda a derecha.
+                        Some(v) => node.relative_rules.push((match name {
+                            "layout_toStartOf" => "layout_toLeftOf",
+                            "layout_toEndOf" => "layout_toRightOf",
+                            "layout_alignStart" => "layout_alignLeft",
+                            "layout_alignEnd" => "layout_alignRight",
+                            "layout_alignParentStart" => "layout_alignParentLeft",
+                            "layout_alignParentEnd" => "layout_alignParentRight",
+                            n => n,
+                        }.to_string(), v)),
                         None => node.warnings.push(format!(
                             "{name}= regla de layout no aplicada todavía"
                         )),

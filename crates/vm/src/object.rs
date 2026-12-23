@@ -750,6 +750,8 @@ pub enum NativeFn {
     AtomicBooleanFn,
     UnsafeFn,
     AtomicRefFn,
+    /// AtomicMarkableReference y AtomicStampedReference.
+    AtomicPairFn,
     AtomicArrayFn,
     AtomicUpdaterFn,
     CountDownLatchInit,

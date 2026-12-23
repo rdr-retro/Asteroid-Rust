@@ -1,6 +1,6 @@
 # Apps de ASTEROID
 
-Las apps propias del sistema: escritas por nosotros, en Java, para Android 17.
+Las apps propias del sistema: escritas por nosotros para Android 17, en Java salvo el cubo.
 Cada una tiene su carpeta con el código (`src`), los recursos (`res`), el
 manifiesto y su `build.sh`.
 
@@ -8,6 +8,7 @@ manifiesto y su `build.sh`.
 |---|---|---|---|
 | `bloqueo` | Pantalla de bloqueo | `es.raul.asteroid.bloqueo` | `crates/apk/assets/bloqueo.apk` |
 | `inicio` | Launcher: escritorio y cajón de apps | `es.raul.asteroid.inicio` | `crates/apk/assets/inicio.apk` |
+| `cubo` | Cubo 3D de prueba, en C (NDK, solo arm64-v8a) | `es.raul.asteroid.cubo` | `crates/apk/assets/cubo.apk` |
 
 Para recompilar una hacen falta el SDK de Android (plataforma 37) y un JDK:
 

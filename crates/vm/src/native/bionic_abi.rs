@@ -117,16 +117,58 @@ unsafe extern "C" fn b_sigwait(set: *const BSet, sig: *mut c_int) -> c_int {
     unsafe { libc::sigwait(&h, sig) }
 }
 
-/// bionic LP64 `struct sigaction` (the kernel's layout).
+/// bionic LP64 `struct sigaction` (bits/signal_types.h; not the kernel's).
 #[repr(C)]
 pub struct BSigaction {
+    flags: u32,
     handler: usize,
-    flags: u64,
-    restorer: usize,
     mask: BSet,
+    restorer: usize,
 }
 
-const SA_RESTORER: u64 = 0x0400_0000;
+const SA_RESTORER: u32 = 0x0400_0000;
+const FATAL: [c_int; 5] = [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGFPE, libc::SIGABRT];
+/// Manejador que puso la app para cada señal de `FATAL`.
+static APP_HANDLER: [std::sync::atomic::AtomicUsize; 32] = [const { std::sync::atomic::AtomicUsize::new(0) }; 32];
+
+/// Como `debuggerd` en Android: el fallo queda en el registro aunque la app
+/// tenga su propio informador, que recibe la señal después.
+unsafe extern "C" fn crash_shim(sig: c_int, info: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static TOLD: AtomicU32 = AtomicU32::new(0);
+    unsafe {
+        if TOLD.fetch_add(1, Ordering::Relaxed) < 3 {
+            let at = |p: usize| match super::registry::lib_for_addr(p) {
+                Some((n, base)) => format!("{}+{:#x}", std::ffi::CStr::from_ptr(n).to_string_lossy(), p - base),
+                None => format!("{p:#x}"),
+            };
+            #[cfg(target_arch = "x86_64")]
+            let ip = (*(ctx as *const libc::ucontext_t)).uc_mcontext.gregs[libc::REG_RIP as usize] as usize;
+            #[cfg(target_arch = "aarch64")]
+            let ip = (*(ctx as *const libc::ucontext_t)).uc_mcontext.pc as usize;
+            #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+            let ip = 0usize;
+            let addr = if sig == libc::SIGABRT { 0 } else { (*info).si_addr() as usize };
+            eprintln!("ASTEROID: fallo nativo, señal {sig} (código {}), dirección {addr:#x}, en {}", (*info).si_code, at(ip));
+            #[cfg(target_arch = "x86_64")]
+            if let Some((block, x)) = asteroid_arm::run::crash_state(ip) {
+                eprintln!("  bloque ARM {}  lr {}", at(block as usize), at(x[30] as usize));
+                for (k, r) in x.chunks(4).enumerate() { eprintln!("  x{:<2} {:016x} {:016x} {:016x} {:016x}", k * 4, r[0], r[1], r[2], r[3]); }
+                let mut fp = x[29] as usize;
+                let (low, len) = asteroid_arm::run::stack();
+                for _ in 0..24 {
+                    if fp % 8 != 0 || fp < low || fp + 16 > low + len { break; }
+                    let f = fp as *const usize;
+                    eprintln!("  de {}", at(*f.add(1)));
+                    if *f <= fp { break; }
+                    fp = *f;
+                }
+            }
+        }
+        let h = APP_HANDLER[sig as usize & 31].load(Ordering::Acquire);
+        if h > 1 { std::mem::transmute::<usize, unsafe extern "C" fn(c_int, *mut libc::siginfo_t, *mut libc::c_void)>(h)(sig, info, ctx); }
+    }
+}
 
 unsafe extern "C" fn b_sigaction(sig: c_int, act: *const BSigaction, old: *mut BSigaction) -> c_int {
     let mut h: libc::sigaction = unsafe { std::mem::zeroed() };
@@ -136,13 +178,24 @@ unsafe extern "C" fn b_sigaction(sig: c_int, act: *const BSigaction, old: *mut B
         h.sa_flags = (a.flags & !SA_RESTORER) as c_int;
         h.sa_mask = to_host_set(&a.mask);
     }
+    let fatal = FATAL.contains(&sig);
+    let mut before = 0;
+    if fatal {
+        use std::sync::atomic::Ordering;
+        before = APP_HANDLER[sig as usize].load(Ordering::Acquire);
+        if !act.is_null() && h.sa_sigaction > 1 {
+            APP_HANDLER[sig as usize].store(h.sa_sigaction, Ordering::Release);
+            h.sa_sigaction = crash_shim as *const () as usize;
+            h.sa_flags |= libc::SA_SIGINFO;
+        }
+    }
     let mut o: libc::sigaction = unsafe { std::mem::zeroed() };
     let r = unsafe { libc::sigaction(sig, if act.is_null() { std::ptr::null() } else { &h }, &mut o) };
     if r == 0 && !old.is_null() {
         unsafe {
             *old = BSigaction {
-                handler: o.sa_sigaction,
-                flags: (o.sa_flags as u32 as u64) & !SA_RESTORER,
+                handler: if fatal && o.sa_sigaction == crash_shim as *const () as usize { before } else { o.sa_sigaction },
+                flags: o.sa_flags as u32 & !SA_RESTORER,
                 restorer: 0,
                 mask: from_host_set(&o.sa_mask),
             }
@@ -548,6 +601,21 @@ const fn ctype_table() -> [u8; 257] {
 pub static PROGNAME: std::sync::Mutex<Option<std::ffi::CString>> = std::sync::Mutex::new(None);
 static DEFAULT_PROGNAME: &CStr = c"app_process64";
 
+/// Canario de pila que leen las librerías compiladas con el NDK antiguo.
+static STACK_CHK_GUARD: usize = 0x00a5_7e01_d3c1_9b00;
+
+// Los valores FP_* de bionic no son los de glibc ni musl.
+fn fp_class(c: std::num::FpCategory) -> c_int {
+    use std::num::FpCategory::*;
+    match c { Infinite => 1, Nan => 2, Normal => 4, Subnormal => 8, Zero => 16 }
+}
+extern "C" fn b_fpclassifyd(x: f64) -> c_int { fp_class(x.classify()) }
+extern "C" fn b_fpclassifyf(x: f32) -> c_int { fp_class(x.classify()) }
+extern "C" fn b_isfinite(x: f64) -> c_int { x.is_finite() as c_int }
+extern "C" fn b_isfinitef(x: f32) -> c_int { x.is_finite() as c_int }
+extern "C" fn b_isnormal(x: f64) -> c_int { x.is_normal() as c_int }
+extern "C" fn b_isnormalf(x: f32) -> c_int { x.is_normal() as c_int }
+
 unsafe extern "C" fn b_getprogname() -> *const c_char {
     let g = PROGNAME.lock().unwrap_or_else(|e| e.into_inner());
     // The CString is never dropped once set (only replaced at startup).
@@ -569,8 +637,40 @@ unsafe extern "C" fn b_mallinfo(out: *mut [usize; 10]) -> *mut [usize; 10] {
     out
 }
 
+/// `flock` tomados por código nativo: (descriptor, dispositivo, inodo).
+static FLOCKS: std::sync::Mutex<Vec<(i32, u64, u64)>> = std::sync::Mutex::new(Vec::new());
+
+fn inode(fd: i32) -> Option<(u64, u64)> {
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    (unsafe { libc::fstat(fd, &mut st) } == 0).then_some((st.st_dev as u64, st.st_ino as u64))
+}
+
+unsafe extern "C" fn b_flock(fd: i32, op: i32) -> i32 {
+    let r = libc::flock(fd, op);
+    if r == 0 {
+        let e = *libc::__errno_location();
+        let mut held = FLOCKS.lock().unwrap_or_else(|e| e.into_inner());
+        held.retain(|h| h.0 != fd);
+        if op & libc::LOCK_UN == 0 {
+            if let Some((d, i)) = inode(fd) { held.push((fd, d, i)); }
+        }
+        *libc::__errno_location() = e;
+    }
+    r
+}
+
+/// La app mata su proceso (`System.exit`) con otras pantallas suyas vivas:
+/// era un proceso aparte (`android:process`). Aquí comparten el nuestro, así
+/// que se suelta a mano lo que el núcleo soltaría al morir.
+pub(crate) fn release_flocks() -> usize {
+    let held = std::mem::take(&mut *FLOCKS.lock().unwrap_or_else(|e| e.into_inner()));
+    // El descriptor pudo cerrarse y reutilizarse: solo si es el mismo fichero.
+    held.into_iter().filter(|&(fd, d, i)| inode(fd) == Some((d, i)) && unsafe { libc::flock(fd, libc::LOCK_UN) } == 0).count()
+}
+
 pub(crate) fn abi_shim(name: &str) -> Option<usize> {
     Some(match name {
+        "flock" => b_flock as usize,
         "sigemptyset" => b_sigemptyset as usize,
         "sigfillset" => b_sigfillset as usize,
         "sigaddset" => b_sigaddset as usize,
@@ -601,6 +701,13 @@ pub(crate) fn abi_shim(name: &str) -> Option<usize> {
         "basename" => b_basename as usize,
         "_ctype_" => &BIONIC_CTYPE_PTR as *const CtypePtr as usize,
         "getprogname" => b_getprogname as usize,
+        "__stack_chk_guard" => &STACK_CHK_GUARD as *const usize as usize,
+        "__fpclassify" | "__fpclassifyd" => b_fpclassifyd as usize,
+        "__fpclassifyf" => b_fpclassifyf as usize,
+        "__isfinite" => b_isfinite as usize,
+        "__isfinitef" => b_isfinitef as usize,
+        "__isnormal" => b_isnormal as usize,
+        "__isnormalf" => b_isnormalf as usize,
         "mallinfo" => b_mallinfo as usize,
         _ => return None,
     })
@@ -785,4 +892,22 @@ fn pc_to_host(b: c_int) -> Option<c_int> {
         19 => 9, // _PC_SYNC_IO
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod flock_tests {
+    use super::*;
+    use std::os::fd::AsRawFd;
+
+    #[test]
+    fn exit_releases_native_flocks() {
+        let path = std::env::temp_dir().join(format!("a2-flock-{}", std::process::id()));
+        let (a, b) = (std::fs::File::create(&path).unwrap(), std::fs::File::open(&path).unwrap());
+        let try_lock = |f: &std::fs::File| unsafe { b_flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        assert_eq!(try_lock(&a), 0);
+        assert_eq!(try_lock(&b), -1);
+        assert!(release_flocks() >= 1);
+        assert_eq!(try_lock(&b), 0);
+        let _ = std::fs::remove_file(path);
+    }
 }

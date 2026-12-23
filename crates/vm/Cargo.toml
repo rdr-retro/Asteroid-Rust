@@ -36,6 +36,10 @@ ghash = "0.5"
 # Deflate en flujo para java.util.zip.
 miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
 
+# Traductor de código ARM64 para las librerías nativas de las apps.
+[target.'cfg(target_arch = "x86_64")'.dependencies]
+asteroid-arm = { path = "../arm" }
+
 [dev-dependencies]
 asteroid-binder = { path = "../binder" }
 

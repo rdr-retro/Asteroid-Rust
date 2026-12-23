@@ -69,6 +69,10 @@ pub(crate) enum Job {
     /// `AsyncTask.execute()`: `doInBackground` on the worker, the
     /// result goes back to the UI thread (`onPostExecute`).
     Async { task: u32, params: u32, thread: u32 },
+    /// `IntentService`: `onHandleIntent` con cada intent, en orden.
+    Service { service: u32, thread: u32 },
+    /// Hilo de dibujo de un `GLSurfaceView`.
+    Gl { view: u32, thread: u32 },
 }
 
 impl Job {
@@ -76,6 +80,8 @@ impl Job {
         match self {
             Job::Thread { thread } => vec![*thread],
             Job::Async { task, params, thread } => vec![*task, *params, *thread],
+            Job::Service { service, thread } => vec![*service, *thread],
+            Job::Gl { view, thread } => vec![*view, *thread],
         }
     }
 }
@@ -251,7 +257,7 @@ impl Vm {
             id
         };
         let thread = match &job {
-            Job::Thread { thread } | Job::Async { thread, .. } => *thread,
+            Job::Thread { thread } | Job::Async { thread, .. } | Job::Service { thread, .. } | Job::Gl { thread, .. } => *thread,
         };
         let target = self.obj_field(thread, "Ljava/lang/Thread;", "target", "Ljava/lang/Runnable;");
         let owner = self.owner_of(&[thread, target]).or_else(|| self.package_name.clone());
@@ -765,6 +771,41 @@ impl Vm {
         }
     }
 
+    fn handle_service_intent(&mut self, service: u32, intent: u32) {
+        if let Err(e) = self.call_instance(service, "onHandleIntent", "(Landroid/content/Intent;)V", &[service, intent]) {
+            let detail = self.describe_vm_error(&e);
+            self.log_framework(format!("IntentService.onHandleIntent falló: {detail}"));
+        }
+    }
+
+    /// `IntentService.onStart`: encola el intent; el hilo del servicio los
+    /// atiende de uno en uno y el servicio acaba al vaciarse la cola.
+    pub(crate) fn queue_service_intent(&mut self, service: u32, intent: u32) -> Result<(), VmError> {
+        if let Some(q) = self.intent_queue.get_mut(&service) {
+            q.push_back(intent);
+            return Ok(());
+        }
+        self.intent_queue.insert(service, std::collections::VecDeque::from([intent]));
+        let thread = self.alloc_object("Ljava/lang/Thread;")?;
+        self.thread_registry.register("IntentService".to_string(), thread);
+        if !self.spawn_worker(Job::Service { service, thread }, "servicio") {
+            // Sin hilos (A2_THREADS=0) se atiende en el acto.
+            self.handle_service_intent(service, intent);
+            self.intent_queue.remove(&service);
+            self.intent_finished.push(service);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish_intent_services(&mut self) {
+        for service in std::mem::take(&mut self.intent_finished) {
+            // Llegó otro intent entretanto: el servicio sigue vivo.
+            if self.intent_queue.contains_key(&service) { continue; }
+            self.services.running_services.retain(|_, (s, _)| *s != service);
+            let _ = self.call_instance(service, "onDestroy", "()V", &[service]);
+        }
+    }
+
     pub(crate) fn describe_vm_error(&self, e: &VmError) -> String {
         match e {
             VmError::UncaughtException(h) => self.describe_exception(*h),
@@ -812,6 +853,21 @@ impl Vm {
                 self.async_running = self.async_running.saturating_sub(1);
                 let cls = self.object_class(task).unwrap_or("?").to_string();
                 self.log_framework(format!("AsyncTask {cls}: doInBackground terminado"));
+            }
+            Job::Gl { view, thread } => {
+                self.local_roots.push(view);
+                #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+                self.gl_thread(view);
+                self.sched_notify(thread, true);
+            }
+            Job::Service { service, .. } => {
+                while let Some(intent) = self.intent_queue.get(&service).and_then(|q| q.front().copied()) {
+                    self.handle_service_intent(service, intent);
+                    if let Some(q) = self.intent_queue.get_mut(&service) { q.pop_front(); }
+                }
+                self.intent_queue.remove(&service);
+                // stopSelf(startId): onDestroy va en el hilo principal.
+                self.intent_finished.push(service);
             }
         }
     }

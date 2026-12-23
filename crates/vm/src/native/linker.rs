@@ -15,6 +15,11 @@ pub const EM_AARCH64: u16 = 183;
 
 #[cfg(target_arch = "x86_64")]
 pub const HOST_MACHINE: u16 = EM_X86_64;
+/// ¿Puede ejecutar este sistema el código de esa máquina (traducido o no)?
+pub fn runs(machine: u16) -> bool {
+    machine == HOST_MACHINE || (cfg!(target_arch = "x86_64") && machine == EM_AARCH64)
+}
+
 #[cfg(target_arch = "aarch64")]
 pub const HOST_MACHINE: u16 = EM_AARCH64;
 
@@ -91,6 +96,7 @@ struct Sym {
 /// A loaded shared object.
 pub struct Library {
     pub name: String,
+    machine: u16,
     pub soname: Option<String>,
     pub base: usize,
     pub size: usize,
@@ -135,7 +141,7 @@ impl Library {
             return Err(not_elf());
         }
         let machine: u16 = rd(data, 18).ok_or_else(not_elf)?;
-        if machine != HOST_MACHINE {
+        if !runs(machine) {
             return Err(LinkError::WrongMachine { lib: name.to_string(), machine });
         }
         let phoff: u64 = rd(data, 32).ok_or_else(not_elf)?;
@@ -197,6 +203,7 @@ impl Library {
         }
         let mut lib = Library {
             name: name.to_string(),
+            machine,
             soname: None,
             base,
             size,
@@ -231,7 +238,7 @@ impl Library {
                 if p.flags & 2 != 0 {
                     prot |= libc::PROT_WRITE;
                 }
-                if p.flags & 1 != 0 {
+                if p.flags & 1 != 0 && machine == HOST_MACHINE {
                     prot |= libc::PROT_EXEC;
                 }
                 (start, end - start, prot)
@@ -461,7 +468,7 @@ impl Library {
             };
             // SAFETY: target lies in the writable mapping (before mprotect).
             unsafe {
-                match (HOST_MACHINE, ty) {
+                match (self.machine, ty) {
                     (_, 0) => {}
                     (EM_X86_64, 8) | (EM_AARCH64, 1027) => *(target as *mut u64) = (b as i64 + addend) as u64,
                     (EM_X86_64, 1) | (EM_AARCH64, 257) => {
@@ -472,6 +479,11 @@ impl Library {
                         *(target as *mut u64) = (sym_addr(self)? as i64 + addend) as u64
                     }
                     (EM_X86_64, 37) | (EM_AARCH64, 1032) => {
+                        #[cfg(target_arch = "x86_64")]
+                        if self.guest() {
+                            *(target as *mut u64) = super::arm::call((b as i64 + addend) as usize, &[super::arm::hwcap()]);
+                            continue;
+                        }
                         let resolver: extern "C" fn() -> usize = std::mem::transmute(b as i64 + addend);
                         *(target as *mut u64) = resolver() as u64;
                     }
@@ -561,6 +573,11 @@ impl Library {
     /// Run DT_INIT and DT_INIT_ARRAY (argc, argv, envp like bionic).
     pub fn run_init(&self) {
         for f in &self.init {
+            #[cfg(target_arch = "x86_64")]
+            if self.guest() {
+                unsafe { super::arm::call(*f, &[0, 0, 0]) };
+                continue;
+            }
             let func: extern "C" fn(i32, *const *const u8, *const *const u8) = unsafe { std::mem::transmute(*f) };
             func(0, std::ptr::null(), std::ptr::null());
         }
@@ -568,6 +585,11 @@ impl Library {
 
     pub fn contains(&self, addr: usize) -> bool {
         addr >= self.base && addr < self.base + self.size
+    }
+
+    /// Código de otra arquitectura, que se ejecuta traducido.
+    pub fn guest(&self) -> bool {
+        self.machine != HOST_MACHINE
     }
 
     pub fn load_bias(&self) -> usize {

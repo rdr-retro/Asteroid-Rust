@@ -10,6 +10,7 @@ const DEF: &str = "Ljava/util/zip/Deflater;";
 const INF: &str = "Ljava/util/zip/Inflater;";
 const DOS: &str = "Ljava/util/zip/DeflaterOutputStream;";
 const IIS: &str = "Ljava/util/zip/InflaterInputStream;";
+const IOS: &str = "Ljava/util/zip/InflaterOutputStream;";
 const FOS: &str = "Ljava/io/FilterOutputStream;";
 const FIS: &str = "Ljava/io/FilterInputStream;";
 const OS: &str = "Ljava/io/OutputStream;";
@@ -158,6 +159,9 @@ impl Vm {
             (INF, OBJ, bytes.iter().chain(&inf).copied().collect()),
             (DOS, FOS, dos.to_vec()),
             (IIS, FIS, iis.to_vec()),
+            (IOS, FOS, vec![("<init>", "(Ljava/io/OutputStream;)V"), ("<init>", "(Ljava/io/OutputStream;Ljava/util/zip/Inflater;)V"),
+                ("<init>", "(Ljava/io/OutputStream;Ljava/util/zip/Inflater;I)V"),
+                ("write", "(I)V"), ("write", "([B)V"), ("write", "([BII)V"), ("finish", "()V"), ("flush", "()V"), ("close", "()V")]),
             ("Ljava/util/zip/DataFormatException;", "Ljava/lang/Exception;", vec![]),
         ];
         for (desc, sup, methods) in sets {
@@ -206,6 +210,7 @@ impl Vm {
             DEF | INF => Some(self.z_codec(declaring == INF, args, sig, name)),
             DOS => Some(self.z_output(args, sig, name)),
             IIS => Some(self.z_input(args, sig, name)),
+            IOS => Some(self.z_inflate_output(args, sig, name)),
             _ => None,
         }
     }
@@ -300,6 +305,54 @@ impl Vm {
         let r = self.call_instance(inner, "write", "([BII)V", &[inner, arr, 0, out.len() as u32]);
         self.extra_gc_roots.pop();
         r.map(|_| ())
+    }
+
+    /// `InflaterOutputStream`: descomprime lo que se le escribe.
+    fn z_inflate_output(&mut self, args: &[u32], sig: &str, name: &str) -> Result<Outcome, VmError> {
+        let a = |i: usize| args.get(i).copied().unwrap_or(0);
+        let recv = a(0);
+        if name == "<init>" {
+            let given = sig.contains(INF);
+            if a(1) == 0 || given && a(2) == 0 { return Err(VmError::NullPointer { pc: 0 }); }
+            self.set_obj_field(recv, FOS, "out", OS, a(1));
+            let codec = if given { a(2) } else {
+                let c = self.alloc_object(INF)?;
+                self.z_new(c, ZState::new(true, false, -1));
+                c
+            };
+            self.set_obj_field(recv, IOS, "inf", INF, codec);
+            return Ok(Outcome::ReturnVoid);
+        }
+        let inner = self.obj_field(recv, FOS, "out", OS);
+        let closed = self.obj_field(recv, IOS, "a2:closed", "Z") != 0;
+        match name {
+            _ if closed => return if name == "close" { Ok(Outcome::ReturnVoid) } else { Err(VmError::Io("Stream closed".into())) },
+            "write" => {
+                let data = match sig {
+                    "(I)V" => vec![a(1) as u8],
+                    "([B)V" => { let n = self.array_len_checked(a(1), 0)?; self.z_slice(a(1), 0, n as u32)? }
+                    _ => self.z_slice(a(1), a(2), a(3))?,
+                };
+                let codec = self.z_of(self.obj_field(recv, IOS, "inf", INF))?;
+                let out = {
+                    let mut z = codec.0.lock().unwrap();
+                    let mut left = z.input[z.pos..].to_vec();
+                    left.extend(data);
+                    z.set_input(left);
+                    z.drain(MZFlush::None).map_err(|m| VmError::Throw("Ljava/util/zip/ZipException;".into(), m))?
+                };
+                if !out.is_empty() {
+                    let arr = self.alloc_byte_array(&out);
+                    self.call_instance(inner, "write", "([BII)V", &[inner, arr, 0, out.len() as u32])?;
+                }
+            }
+            "close" => {
+                self.set_obj_field(recv, IOS, "a2:closed", "Z", 1);
+                self.call_instance(inner, "close", "()V", &[inner])?;
+            }
+            _ => { self.call_instance(inner, "flush", "()V", &[inner])?; }
+        }
+        Ok(Outcome::ReturnVoid)
     }
 
     fn z_output(&mut self, args: &[u32], sig: &str, name: &str) -> Result<Outcome, VmError> {

@@ -322,10 +322,34 @@ impl Vm {
         std::fs::read(self.host_path_for(path)).ok()
     }
 
+    /// Los assets de un paquete son los de su APK base y los de sus splits.
+    pub(crate) fn asset_apks(&self) -> Vec<String> {
+        let Some(pkg) = self.package_name.clone() else { return Vec::new() };
+        let mut out = vec![self.package_code_path(&pkg)];
+        for s in self.package_splits(&pkg) {
+            if let Some(f) = s.file_name().and_then(|n| n.to_str()) { out.push(format!("/data/app/{pkg}/{f}")); }
+        }
+        out
+    }
+
     pub(crate) fn asset_bytes(&mut self, asset: &str) -> Option<Vec<u8>> {
-        let pkg = self.package_name.clone()?;
-        let apk = format!("{}!/assets/{asset}", self.package_code_path(&pkg));
-        self.android_file_bytes(&apk)
+        self.asset_apks().into_iter().find_map(|apk| self.android_file_bytes(&format!("{apk}!/assets/{asset}")))
+    }
+
+    /// Nombres de los ficheros que hay directamente en una carpeta de assets.
+    pub(crate) fn asset_files(&mut self, dir: &str) -> Vec<String> {
+        let prefix = if dir.is_empty() { "assets/".to_string() } else { format!("assets/{dir}/") };
+        let mut out = std::collections::BTreeSet::new();
+        for apk in self.asset_apks() {
+            let host = self.host_path_for(&apk);
+            let Ok(zip) = self.zip_archive(&host) else { continue };
+            for n in zip.by_name.keys() {
+                if let Some(r) = n.strip_prefix(prefix.as_str()) {
+                    if !r.is_empty() && !r.contains('/') { out.insert(r.to_string()); }
+                }
+            }
+        }
+        out.into_iter().collect()
     }
 }
 

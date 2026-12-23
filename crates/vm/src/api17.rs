@@ -50,13 +50,63 @@ fn boundaries(text: &[u16], mode: u32) -> Vec<usize> {
 }
 
 impl Vm {
+    /// `android.util.Property` y sus variantes numéricas.
+    fn property_call(&mut self, declaring: &str, recv: u32, args: &[u32], sig: &str, name: &str) -> Result<Option<Outcome>, VmError> {
+        const P: &str = "Landroid/util/Property;";
+        const S: &str = "Ljava/lang/String;";
+        const C: &str = "Ljava/lang/Class;";
+        let a = |i: usize| args.get(i).copied().unwrap_or(0);
+        Ok(Some(match (name, sig) {
+            ("<init>", "(Ljava/lang/Class;Ljava/lang/String;)V") => {
+                self.set_obj_field(recv, P, "mType", C, a(1));
+                self.set_obj_field(recv, P, "mName", S, a(2));
+                Outcome::ReturnVoid
+            }
+            ("<init>", "(Ljava/lang/String;)V") => {
+                let ty = self.alloc_class_object(if declaring.contains("Float") { "Ljava/lang/Float;" } else { "Ljava/lang/Integer;" })?;
+                self.set_obj_field(recv, P, "mType", C, ty);
+                self.set_obj_field(recv, P, "mName", S, a(1));
+                Outcome::ReturnVoid
+            }
+            ("getName", _) => Outcome::ReturnObject(self.obj_field(recv, P, "mName", S)),
+            ("getType", _) => Outcome::ReturnObject(self.obj_field(recv, P, "mType", C)),
+            ("isReadOnly", _) => Outcome::ReturnInt(0),
+            // set(T, Float) desempaqueta y llama a setValue(T, float).
+            ("set", _) if declaring != P => {
+                let (get, prim) = if declaring.contains("Float") { ("floatValue", "F") } else { ("intValue", "I") };
+                if a(2) == 0 { return Err(VmError::NullPointer { pc: 0 }); }
+                let v = match self.call_instance(a(2), get, &format!("(){prim}"), &[a(2)])? { Outcome::ReturnInt(v) => v as u32, _ => 0 };
+                self.call_instance(recv, "setValue", &format!("(Ljava/lang/Object;{prim})V"), &[recv, a(1), v])?
+            }
+            ("set", _) => return Err(VmError::Throw("Ljava/lang/UnsupportedOperationException;".into(), "Property is read-only".into())),
+            _ => return Ok(None),
+        }))
+    }
+
     pub(crate) fn api17_call(&mut self, declaring: &str, recv: u32, args: &[u32], sig: &str, name: &str) -> Reply {
         let a = |i: usize| args.get(i).copied().unwrap_or(0);
         if let Some(r) = self.theme_call(declaring, recv, args, sig, name) { return r; }
-        // Las anotaciones del dex no se leen: «no tiene» y no un objeto vacío.
-        if declaring == "Ljava/lang/Class;" && name == "getAnnotation" { return obj(0); }
+        if declaring == "Ljava/lang/Class;" || declaring.starts_with("Ljava/lang/reflect/") {
+            if let Some(r) = self.reflect_call(args, sig, name) { return Some(r); }
+        }
         if declaring == "Landroid/text/format/DateFormat;" {
             if let Some(r) = self.date_format_call(args, sig, name) { return Some(r); }
+        }
+        if matches!(declaring, "Landroid/util/Property;" | "Landroid/util/FloatProperty;" | "Landroid/util/IntProperty;") {
+            return self.property_call(declaring, recv, args, sig, name).transpose();
+        }
+        // Menú de opciones: `Activity` lo reparte a los métodos de la app.
+        if recv != 0 && matches!(name, "onCreatePanelMenu" | "onPreparePanel" | "onPanelClosed") && declaring == "Landroid/app/Activity;" {
+            const M: &str = "(Landroid/view/Menu;)";
+            let options = a(1) == 0; // FEATURE_OPTIONS_PANEL
+            return Some(match name {
+                "onCreatePanelMenu" if options => self.call_instance(recv, "onCreateOptionsMenu", &format!("{M}Z"), &[recv, a(2)]),
+                "onCreatePanelMenu" => Ok(Outcome::ReturnInt(0)),
+                "onPreparePanel" if options => self.call_instance(recv, "onPrepareOptionsMenu", &format!("{M}Z"), &[recv, a(3)]),
+                "onPreparePanel" => Ok(Outcome::ReturnInt(1)),
+                _ if options => self.call_instance(recv, "onOptionsMenuClosed", &format!("{M}V"), &[recv, a(2)]),
+                _ => Ok(Outcome::ReturnVoid),
+            });
         }
         if declaring == "Landroid/database/Observable;" && name == "<init>" {
             const L: &str = "Ljava/util/ArrayList;";
@@ -712,8 +762,13 @@ impl Vm {
                 let base = self.obj_field(recv, CTW, "a2:base", OBJ);
                 let base = if base != 0 { base } else { self.obj_field(recv, "Landroid/content/ContextWrapper;", "mBase", "Landroid/content/Context;") };
                 let mut chain = if base != 0 && base != recv { self.context_chain(base) } else { self.base_chain() };
-                let own = self.obj_field(recv, CTW, "a2:themeRes", "I");
-                if own != 0 { chain.push(own); }
+                let mut own = self.obj_field(recv, CTW, "a2:themeRes", "I");
+                // ActivityThread llama a setTheme() con el tema del manifiesto
+                // antes de onCreate, aunque la aplicación no declare ninguno.
+                if own == 0 && self.class_is(&class, "Landroid/app/Activity;") {
+                    own = self.resource_provider.as_ref().and_then(|p| p.activity_theme(&class)).unwrap_or(0);
+                }
+                if own != 0 && chain.last() != Some(&own) { chain.push(own); }
                 self.store_theme_chain(h, &chain);
             }
             return Some(obj(h));

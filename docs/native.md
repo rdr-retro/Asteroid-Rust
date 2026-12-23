@@ -1,9 +1,10 @@
 # Código nativo de las apps (JNI real en Rust)
 
 ASTEROID ejecuta las bibliotecas nativas (`lib*.so`) de las apps **tal
-cual vienen en el APK**, como hace Android, sin modificarlas y sin
-emular la CPU: la ABI es la del dispositivo (x86_64 en un PC con Ubuntu,
-arm64-v8a en el Galaxy M11).
+cual vienen en el APK**, como hace Android, sin modificarlas. Si son de la
+ABI del dispositivo (x86_64 en un PC, arm64-v8a en el Galaxy M11) corren
+directamente en la CPU. En un PC, las que solo vienen para arm64-v8a se
+traducen a x86-64 mientras se ejecutan. ARM de 32 bits aún no.
 
 Código: `crates/vm/src/native/`.
 
@@ -18,6 +19,37 @@ Código: `crates/vm/src/native/`.
 Si una app no trae bibliotecas de la ABI del dispositivo, se mantiene el
 comportamiento de Android (`UnsatisfiedLinkError`) y, cuando existe, la
 implementación en Rust de esa biblioteca (p. ej. superpack).
+
+## Traducción de ARM64 (solo en x86-64)
+
+| Pieza | Archivo | Qué hace |
+|---|---|---|
+| Traductor | `crates/arm/src/jit.rs`, `x86.rs` | Bloques de ARM64 a x86-64, enlazados entre sí. |
+| Intérprete | `crates/arm/src/interp.rs`, `simd.rs` | Semántica de referencia y lo que el traductor no cubre. |
+| Motor | `crates/arm/src/run.rs` | Hilos, pilas, caché de código y paso entre código ARM y del sistema. |
+| Puente con la VM | `native/arm.rs` | JNI, bionic, llamadas al sistema y estructuras que cambian entre ABI. |
+
+Las dos partes comparten memoria, así que los punteros valen en ambas.
+`ASTEROID_ARM_INTERP=1` usa solo el intérprete, para buscar fallos. Las
+pruebas de `asteroid-arm` comparan traductor e intérprete con
+instrucciones al azar, y `cputest.cpp` compara el mismo C++ traducido y
+nativo.
+
+## 3D, ventanas y entrada
+
+`native/ndk.rs` ofrece EGL, OpenGL ES, `ANativeWindow`, `ALooper`,
+`AInputQueue`, `AConfiguration` y `NativeActivity`. OpenGL ES va directo al
+controlador del sistema (`libGLESv2.so.2`). Una superficie de ventana es un
+pbuffer: al presentar, el fotograma se copia a la `SurfaceView`. Sin
+controlador (M11), la app recibe `EGL_NO_DISPLAY`.
+
+Vulkan está en una primera versión (`native/vulkan.rs`): la app encuentra
+el controlador del sistema y sus capacidades, pero aún no se ha comprobado
+que dibuje.
+
+`asteroid-apps/cubo` es la app de prueba, solo arm64-v8a. 3DMark (OpenGL ES,
+Sling Shot Extreme) se completa entero en un PC. Faltan el sonido nativo
+(AAudio, OpenSL ES), varios dedos y el teclado nativo.
 
 ## Prueba
 

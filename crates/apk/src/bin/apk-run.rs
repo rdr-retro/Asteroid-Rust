@@ -349,6 +349,7 @@ fn real_main() -> i32 {
     // hasta que el proceso termina.
     let mut vm = std::mem::ManuallyDrop::new(Box::new(Vm::new(apk.dex.clone())));
     vm.set_package_apk(&apk.manifest.package, std::path::PathBuf::from(&path));
+    asteroid_apk::install::register_version(&mut vm, &apk, &apk.manifest.package);
     if !extra_dexes.is_empty() {
         println!("multidex: {} DEX extra", extra_dexes.len());
         vm.load_main_dexes(extra_dexes);
@@ -370,17 +371,7 @@ fn real_main() -> i32 {
     // Installed-package registry for PackageManager: the running app
     // plus every --install APK (real manifests, real labels).
     vm.install_package_with_display_icon(self_installed);
-    {
-        // Manifest <meta-data> for PackageManager.GET_META_DATA.
-        let m = &apk.manifest;
-        let mut meta: Vec<(String, String, asteroid_vm::MetaValue)> =
-            m.application_meta.iter().map(|(n, v)| (String::new(), n.clone(), v.clone())).collect();
-        for c in m.activities.iter().chain(&m.services).chain(&m.receivers) {
-            let q = m.qualified(c);
-            meta.extend(c.meta_values.iter().map(|(n, v)| (q.clone(), n.clone(), v.clone())));
-        }
-        vm.set_component_meta(&package, meta);
-    }
+    asteroid_apk::install::register_meta(&mut vm, &apk);
     {
         let activities: Vec<PackageActivity> = apk
             .manifest

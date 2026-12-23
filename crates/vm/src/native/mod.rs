@@ -4,7 +4,8 @@
 //! the host libc, and talk to the VM through a Rust JNI.
 //!
 //! The ABI is the device's, as on Android: x86_64 libraries on a PC,
-//! arm64-v8a on ARM devices (Galaxy M11). No CPU emulation.
+//! arm64-v8a on ARM devices (Galaxy M11). On a PC, arm64-v8a libraries
+//! also run: `asteroid-arm` translates their code to x86-64 (see `arm`).
 //!
 //! Reference implementations: AOSP bionic/linker, libnativehelper and
 //! ART runtime/jni (Apache-2.0).
@@ -13,10 +14,15 @@ pub(crate) mod bionic;
 pub(crate) mod bionic_abi;
 pub mod gil;
 pub mod call;
+#[cfg(target_arch = "x86_64")]
+pub(crate) mod arm;
 mod jnienv;
 #[cfg(target_env = "musl")]
 mod musl;
 pub(crate) mod linker;
+pub(crate) mod ndk;
+mod egl_java;
+pub(crate) mod vulkan;
 
 use crate::{Outcome, Vm, VmError};
 use std::sync::atomic::Ordering;
@@ -26,6 +32,13 @@ use std::sync::atomic::Ordering;
 pub const HOST_ABI: &str = "x86_64";
 #[cfg(target_arch = "aarch64")]
 pub const HOST_ABI: &str = "arm64-v8a";
+
+/// El hilo del sistema que llama. `std::thread::current()` no vale aquí:
+/// SDL y otros llaman a DetachCurrentThread desde el destructor de una clave
+/// de pthread, cuando Rust ya ha soltado los datos del hilo.
+pub(crate) fn thread_id() -> i32 {
+    unsafe { libc::syscall(libc::SYS_gettid) as i32 }
+}
 
 pub(crate) mod registry {
     use super::linker::Library;
@@ -47,7 +60,7 @@ pub(crate) mod registry {
     /// the thread loading each. Like bionic's dlopen lock, another
     /// thread asking for one waits until it is fully loaded (its
     /// RegisterNatives done) instead of seeing it half-initialised.
-    pub static LOADING: Mutex<Vec<(String, std::thread::ThreadId)>> = Mutex::new(Vec::new());
+    pub static LOADING: Mutex<Vec<(String, i32)>> = Mutex::new(Vec::new());
     pub static BINDINGS: Mutex<Option<HashMap<(String, String, String), usize>>> = Mutex::new(None);
     pub static GLOBALS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
     /// Exception raised through JNI, pending until native code returns
@@ -69,7 +82,7 @@ pub(crate) mod registry {
     }
     pub static PENDING: Pending = Pending;
     /// Local references created by native threads other than the VM's.
-    pub static THREAD_LOCALS: Mutex<Vec<(std::thread::ThreadId, u32)>> = Mutex::new(Vec::new());
+    pub static THREAD_LOCALS: Mutex<Vec<(i32, u32)>> = Mutex::new(Vec::new());
     /// The VM whose thread is running native code.
     pub static CURRENT: AtomicPtr<Vm> = AtomicPtr::new(std::ptr::null_mut());
 
@@ -100,6 +113,32 @@ pub(crate) mod registry {
         libs.get(idx)?.lib.lookup(name)
     }
 
+    /// Como `lookup_global`, pero algo que la VM puede llamar.
+    pub fn callable_global(name: &str) -> Option<usize> {
+        let libs = LIBS.lock().unwrap_or_else(|e| e.into_inner());
+        libs.iter().find_map(|l| l.lib.lookup(name).map(|f| callable(&l.lib, f)))
+    }
+
+    pub fn callable_in(idx: usize, name: &str) -> Option<usize> {
+        let libs = LIBS.lock().unwrap_or_else(|e| e.into_inner());
+        let l = libs.get(idx)?;
+        l.lib.lookup(name).map(|f| callable(&l.lib, f))
+    }
+
+    /// ¿Es de otra arquitectura (se ejecuta traducida)?
+    pub fn is_guest(idx: usize) -> bool {
+        LIBS.lock().unwrap_or_else(|e| e.into_inner()).get(idx).is_some_and(|l| l.lib.guest())
+    }
+
+    pub fn callable(lib: &Library, f: usize) -> usize {
+        #[cfg(target_arch = "x86_64")]
+        if lib.guest() {
+            return super::arm::callable(f);
+        }
+        let _ = lib;
+        f
+    }
+
     pub fn index_of(file: &str) -> Option<usize> {
         LIBS.lock().unwrap_or_else(|e| e.into_inner()).iter().position(|l| l.file == file)
     }
@@ -122,6 +161,10 @@ pub(crate) mod registry {
             return Ok(Some(i));
         }
         let lib = file.trim_start_matches("lib").trim_end_matches(".so");
+        // Sin controlador, como en un móvil sin Vulkan: no está.
+        if lib == "vulkan" && !super::vulkan::available() {
+            return Err(format!("dlopen failed: library \"{name}\" not found"));
+        }
         if crate::jni::SYSTEM_LIBRARIES.contains(&lib) {
             return Ok(None);
         }
@@ -190,7 +233,7 @@ impl Vm {
         } else {
             format!("lib{arg}.so")
         };
-        let me = std::thread::current().id();
+        let me = crate::native::thread_id();
         let loading_elsewhere = |f: &str| {
             registry::LOADING.lock().unwrap_or_else(|e| e.into_inner())
                 .iter().any(|(n, t)| n == f && *t != me)
@@ -234,7 +277,7 @@ impl Vm {
         let bytes = if arg.contains('/') { self.android_file_bytes(arg) } else { None };
         let Some(bytes) = bytes.or_else(|| self.android_file_bytes(&file)) else { return Ok(false) };
         match linker::Library::machine_of(&bytes) {
-            Some(m) if m == linker::HOST_MACHINE => {}
+            Some(m) if linker::runs(m) => {}
             Some(m) => {
                 self.log_framework(format!(
                     "JNI: {file} es para otra ABI (e_machine {m}); este sistema ejecuta {HOST_ABI}"
@@ -253,8 +296,18 @@ impl Vm {
                 return Err(format!("dlopen failed: library \"{dep}\" needed by \"{file}\" not found"));
             }
         }
-        lib.relocate(&mut |name| bionic::resolve(name)).map_err(|e| e.to_string())?;
-        let has_onload = lib.lookup("JNI_OnLoad");
+        #[cfg(target_arch = "x86_64")]
+        let resolve: fn(&str) -> Option<usize> = if lib.guest() {
+            arm::init();
+            arm::resolve
+        } else {
+            bionic::resolve
+        };
+        #[cfg(not(target_arch = "x86_64"))]
+        let resolve = bionic::resolve;
+        lib.relocate(&mut |name| resolve(name)).map_err(|e| e.to_string())?;
+        let has_onload = lib.lookup("JNI_OnLoad").map(|f| registry::callable(&lib, f));
+        let how = if lib.guest() { "arm64-v8a, traducida" } else { HOST_ABI };
         let cname = std::ffi::CString::new(file.clone()).unwrap_or_default();
         let idx = {
             let mut libs = registry::LIBS.lock().unwrap_or_else(|e| e.into_inner());
@@ -268,7 +321,7 @@ impl Vm {
         };
         // SAFETY: boxed entries of LIBS are never removed or moved.
         self.with_native(|_| unsafe { (*lib_ptr).run_init() });
-        self.log_framework(format!("JNI: {file} cargada con el enlazador de Rust ({HOST_ABI}, código nativo real)"));
+        self.log_framework(format!("JNI: {file} cargada con el enlazador de Rust ({how}, código nativo real)"));
         if let Some(onload) = has_onload {
             let vm_ptr = jnienv::java_vm_ptr() as u64;
             let mut a = call::Args::default();
@@ -302,7 +355,7 @@ impl Vm {
             // which takes the VM lock.
             let r = self.blocking(|| f(unsafe { &mut *me }));
             gil::set_detached(false);
-            let tid = std::thread::current().id();
+            let tid = crate::native::thread_id();
             registry::THREAD_LOCALS.lock().unwrap_or_else(|e| e.into_inner()).retain(|(t, _)| *t != tid);
             r
         } else {
@@ -328,7 +381,7 @@ impl Vm {
     ) -> Option<Result<Outcome, VmError>> {
         let f = registry::binding(class, name, sig).or_else(|| {
             let [short, long] = jni_symbols(class, name, sig);
-            let f = registry::lookup_global(&long).or_else(|| registry::lookup_global(&short))?;
+            let f = registry::callable_global(&long).or_else(|| registry::callable_global(&short))?;
             registry::bind(class, name, sig, f);
             Some(f)
         })?;
@@ -397,6 +450,7 @@ impl Vm {
             app_data: self.app_data_root(),
             storage: self.storage_root(),
             apks: self.package_apks.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+            cpuinfo: self.arm_cpuinfo_file(),
         });
         let sdk = self.api_profile.sdk_int().to_string();
         if let Some(pkg) = &self.package_name {
@@ -407,7 +461,7 @@ impl Vm {
         }
         bionic::set_property("ro.build.version.sdk", &sdk);
         bionic::set_property("ro.build.version.release", self.api_profile.release());
-        bionic::set_property("ro.product.cpu.abi", HOST_ABI);
+        bionic::set_property("ro.product.cpu.abi", self.app_abi);
         bionic::set_property("ro.product.model", "asteroid-rust");
         bionic::set_property("ro.product.manufacturer", "rdr-retro");
         bionic::set_property("ro.product.brand", "asteroid-rust");
@@ -453,14 +507,26 @@ mod e2e {
         MethodInfo { name: name.into(), signature: sig.into(), access_flags: 0x0109, kind: MethodKind::Abstract }
     }
 
-    fn fixture() -> Option<std::path::PathBuf> {
-        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/native").join(super::HOST_ABI).join("libnativetest.so");
+    fn fixture(abi: &str) -> Option<std::path::PathBuf> {
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/native").join(abi).join("libnativetest.so");
         p.exists().then_some(p)
+    }
+
+    /// Las librerías son globales y se llaman igual: un proceso por ABI.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn arm64_library_runs_translated() {
+        if std::env::var_os("ASTEROID_ARM_E2E").is_some() { return; }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "native::e2e::ndk_library_runs_through_rust_linker_and_jni", "--nocapture"])
+            .env("ASTEROID_ARM_E2E", "1").output().unwrap();
+        assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     }
 
     #[test]
     fn ndk_library_runs_through_rust_linker_and_jni() {
-        let Some(lib) = fixture() else { return };
+        let abi = if std::env::var_os("ASTEROID_ARM_E2E").is_some() { "arm64-v8a" } else { super::HOST_ABI };
+        let Some(lib) = fixture(abi) else { return };
         let mut vm = Vm::new(empty_dex());
         vm.classes.insert("Lasteroid/NativeTest;".into(), ClassInfo {
             descriptor: "Lasteroid/NativeTest;".into(),
@@ -507,6 +573,45 @@ mod e2e {
                 assert!(d.contains("IllegalStateException") && d.contains("de C a Java"), "{d}");
             }
             o => panic!("{o:?}"),
+        }
+    }
+
+    /// El mismo C++ en x86-64 y en ARM64 traducido: mismo resultado.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn translated_code_matches_native() {
+        let run = |abi: &str| {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "native::e2e::cputest_child", "--nocapture"])
+                .env("ASTEROID_CPUTEST", abi).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            assert!(out.status.success(), "{abi}: {text}{}", String::from_utf8_lossy(&out.stderr));
+            if std::env::var_os("ASTEROID_BENCH").is_some() { eprintln!("{text}"); }
+            text.split("<<<").nth(1).and_then(|t| t.split(">>>").next()).expect("resultado").to_string()
+        };
+        assert_eq!(run("arm64-v8a"), run("x86_64"));
+    }
+
+    #[test]
+    fn cputest_child() {
+        let Ok(abi) = std::env::var("ASTEROID_CPUTEST") else { return };
+        let lib = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/native").join(abi).join("libcputest.so");
+        let mut vm = Vm::new(empty_dex());
+        let c = "Lasteroid/CpuTest;";
+        vm.classes.insert(c.into(), ClassInfo {
+            descriptor: c.into(),
+            superclass: Some("Ljava/lang/Object;".into()),
+            static_fields: Default::default(),
+            instance_fields: Default::default(),
+            methods: vec![native("run", "()Ljava/lang/String;"), native("bench", "(I)I")],
+        });
+        assert!(vm.native_load(lib.to_str().unwrap()).expect("load"));
+        let Outcome::ReturnObject(s) = vm.call_static_sig(c, "run", "()Ljava/lang/String;", &[]).unwrap() else { panic!() };
+        println!("<<<{}>>>", vm.string_value(s).unwrap());
+        for k in 0..3 {
+            let t = std::time::Instant::now();
+            let r = vm.call_static_sig(c, "bench", "(I)I", &[k]).unwrap();
+            println!("bench {k}: {r:?} {:?}", t.elapsed());
         }
     }
 }
