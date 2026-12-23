@@ -27,7 +27,7 @@ pub struct ApkResources {
     preferred_dpi: u16,
     /// Parsed style bags (parent, items) by resource id: theme lookups
     /// walk 10+ parents per attribute and must not rescan the arsc.
-    bag_cache: std::sync::Mutex<std::collections::HashMap<(u32, bool), Option<BagEntry>>>,
+    bag_cache: std::sync::Mutex<std::collections::HashMap<(u32, bool, (u16, u16)), Option<BagEntry>>>,
     /// Valores ya resueltos: cada consulta recorría la tabla entera.
     value_cache: std::sync::Mutex<std::collections::HashMap<(u32, u16, u16, u16, bool), Option<TypedValue>>>,
     /// Theme of the context resolving attributes right now: the base
@@ -870,7 +870,7 @@ impl ApkResources {
     }
 
     fn bag(&self, res_id: u32) -> Option<BagEntry> {
-        let key = (res_id, self.value_cfg().night);
+        let key = (res_id, self.value_cfg().night, res::screen_dp());
         if let Some(hit) = self.bag_cache.lock().ok().and_then(|c| c.get(&key).cloned()) {
             return hit;
         }

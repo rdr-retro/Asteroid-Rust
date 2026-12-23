@@ -580,6 +580,8 @@ pub(crate) struct SystemServices {
     /// A view called requestLayout(): next render runs a layout
     /// pass (onLayout) even if bounds did not change.
     pub layout_requested: bool,
+    /// Pasadas de disposición pendientes tras cambiar el tamaño de la pantalla.
+    pub resize_passes: u8,
     /// Handles that called requestLayout()/addView/removeView:
     /// only these get a forced onLayout pass, not every custom
     /// view in the tree (global forcing made ES rebind forever).
@@ -2489,6 +2491,20 @@ impl Vm {
             }
         }
         self.force_render = true;
+    }
+
+    /// La ventana del host ha cambiado de tamaño: misma densidad, más o menos
+    /// sitio. Las vistas vivas se vuelven a colocar en el próximo fotograma.
+    pub fn resize_display(&mut self, width: i32, height: i32) {
+        if (width, height) == (self.display_width, self.display_height) { return; }
+        self.set_display(width, height, self.density);
+        // Restos del tamaño anterior.
+        self.drawer_canvas = None;
+        self.drawer_drag = None;
+        self.transition = None;
+        self.last_frame = None;
+        self.services.layout_requested = true;
+        self.services.resize_passes = if self.api_profile == ApiProfile::Android17 { 3 } else { 0 };
     }
 
     pub fn display_size(&self) -> (i32, i32) {

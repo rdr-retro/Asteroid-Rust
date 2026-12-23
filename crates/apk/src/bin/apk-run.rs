@@ -115,7 +115,7 @@ fn real_main() -> i32 {
     let mut screenshot: Option<String> = None;
     let mut window = false;
     #[derive(Clone)]
-    enum Action { LongPress(i32, i32), Swipe(i32, i32, i32, i32, bool), DragIcon(i32, i32, i32, i32), Click(i32, i32), Back, Home, Recents, Menu, Scroll(i32, i32, i32), Wait(u64), Type(String), SwitchProfile(ApiProfile), Open(String), Snap(String), Lock }
+    enum Action { LongPress(i32, i32), Swipe(i32, i32, i32, i32, bool), DragIcon(i32, i32, i32, i32), Resize(usize, usize), Click(i32, i32), Back, Home, Recents, Menu, Scroll(i32, i32, i32), Wait(u64), Type(String), SwitchProfile(ApiProfile), Open(String), Snap(String), Lock }
     let mut actions: Vec<Action> = Vec::new();
     let mut bridge_socket: Option<std::path::PathBuf> = None;
     let mut shade = false;
@@ -203,6 +203,13 @@ fn real_main() -> i32 {
                 if let Some(spec) = args.get(i + 1) {
                     let v: Vec<i32> = spec.split(',').filter_map(|t| t.trim().parse().ok()).collect();
                     if v.len() == 3 { actions.push(Action::Scroll(v[0], v[1], v[2])); }
+                }
+                i += 2;
+            }
+            // --resize ANCHOxALTO: como si la ventana pasara a medir eso.
+            "--resize" => {
+                if let Some((w, h)) = args.get(i + 1).and_then(|s| s.split_once('x')).and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))) {
+                    actions.push(Action::Resize(w, h));
                 }
                 i += 2;
             }
@@ -626,6 +633,13 @@ fn real_main() -> i32 {
                     home_drag(&mut vm, (*end_x, *end_y), (*end_x, *end_y), 900, true, (width, height));
                 }
             }
+            Action::Resize(w, h) => {
+                (width, height) = asteroid_apk::window::screen_for_window(*w, *h);
+                let t = std::time::Instant::now();
+                resize_screen(&mut vm, width, height);
+                let _ = vm.render_gui(width, height);
+                println!("ventana {w}x{h}: pantalla {width}x{height}, {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
+            }
             Action::Type(text) => {
                 match vm.type_text(text) {
                     Ok(Some(new)) => println!("type {text:?}: ahora {new:?}"),
@@ -921,6 +935,13 @@ fn swipe_gallery(vm: &mut Vm, x: i32, y: i32, end_x: i32, end_y: i32) {
     }
 }
 
+/// Cambia el tamaño de la pantalla con el sistema en marcha.
+fn resize_screen(vm: &mut Vm, width: usize, height: usize) {
+    let density = vm.density();
+    asteroid_apk::res::set_screen_dp((width as f32 / density) as u16, (height as f32 / density) as u16);
+    vm.resize_display(width as i32, height as i32);
+}
+
 /// Sigue un gesto que ya ha empezado sobre el launcher, como un dedo.
 fn home_drag(vm: &mut Vm, from: (i32, i32), to: (i32, i32), ms: u64, release: bool, size: (usize, usize)) {
     let start = std::time::Instant::now();
@@ -1021,6 +1042,7 @@ fn open_window(width: usize, height: usize) -> Result<(minifb::Window, usize, us
         win_h,
         WindowOptions {
             scale: Scale::X1,
+            resize: true,
             ..WindowOptions::default()
         },
     )
@@ -1245,24 +1267,41 @@ fn run_headless(vm: &mut Vm, width: usize, height: usize, host: &mut BridgeHost)
 fn run_window(vm: &mut Vm, width: usize, height: usize, mut bridge: Option<&mut BridgeHost>) -> Result<(), String> {
     use minifb::{Key, MouseButton, MouseMode};
     use std::time::{Duration, Instant};
-    let (mut win, win_w, win_h, scale_div) = open_window(width, height)?;
+    let (mut win, mut win_w, mut win_h, _) = open_window(width, height)?;
+    // La ventana manda: la pantalla toma su proporción y se escala a su tamaño.
+    let (mut width, mut height) = asteroid_apk::window::screen_for_window(win_w, win_h);
+    resize_screen(vm, width, height);
+    let mut scaler = asteroid_apk::window::Scaler::default();
     let mut was_down = false;
     let mut nav_held = false;
     let mut home_held = false;
     let mut press: Option<Press> = None;
     let fb = vm.render_gui(width, height).ok_or("sin content view que mostrar")?;
     let mut display = Vec::new();
-    set_window_frame(&mut display, fb.into(), win_w, win_h);
+    scaler.scale(&fb, &mut display, win_w, win_h);
     let mut deadline = Instant::now();
     let mut last_activity = deadline;
     while win.is_open() && !win.is_key_down(Key::Escape) {
+        let size = win.get_size();
+        if size != (win_w, win_h) && size.0 > 0 && size.1 > 0 {
+            (win_w, win_h) = size;
+            (width, height) = asteroid_apk::window::screen_for_window(win_w, win_h);
+            resize_screen(vm, width, height);
+            press = None;
+            last_activity = Instant::now();
+            if let Some(fb) = vm.render_gui(width, height) {
+                scaler.scale(&fb, &mut display, win_w, win_h);
+            }
+        }
         // minifb 0.26 requires a single update API per window. Present the
         // cached buffer even when idle to pump mouse and keyboard events.
         win.update_with_buffer(&display, win_w, win_h)
             .map_err(|e| format!("update_with_buffer: {e}"))?;
         let down = win.get_mouse_down(MouseButton::Left);
         if down || was_down { last_activity = Instant::now(); }
-        let pos = win.get_mouse_pos(if press.is_some() { MouseMode::Clamp } else { MouseMode::Discard }).map(|(x, y)| ((x as i32) * scale_div as i32, (y as i32) * scale_div as i32));
+        let pos = win.get_mouse_pos(if press.is_some() { MouseMode::Clamp } else { MouseMode::Discard }).map(|(x, y)| {
+            ((x as f64 * width as f64 / win_w as f64) as i32, (y as f64 * height as f64 / win_h as f64) as i32)
+        });
         // F2: botón de encendido del móvil (bloquear).
         if win.is_key_pressed(Key::F2, minifb::KeyRepeat::No) && !vm.is_locked() {
             vm.lock_screen();
@@ -1279,7 +1318,7 @@ fn run_window(vm: &mut Vm, width: usize, height: usize, mut bridge: Option<&mut 
             press = None;
             was_down = down;
             if let asteroid_vm::FrameState::Drawn(next) = vm.render_gui_if_needed(width, height) {
-                set_window_frame(&mut display, next, win_w, win_h);
+                scaler.scale(&next, &mut display, win_w, win_h);
             }
             pace_frame_vm(vm, &mut deadline, 60);
             continue;
@@ -1309,7 +1348,7 @@ fn run_window(vm: &mut Vm, width: usize, height: usize, mut bridge: Option<&mut 
             press = None;
             was_down = down;
             if let asteroid_vm::FrameState::Drawn(next) = vm.render_gui_if_needed(width, height) {
-                set_window_frame(&mut display, next, win_w, win_h);
+                scaler.scale(&next, &mut display, win_w, win_h);
             }
             pace_frame_vm(vm, &mut deadline, 60);
             continue;
@@ -1378,7 +1417,7 @@ fn run_window(vm: &mut Vm, width: usize, height: usize, mut bridge: Option<&mut 
         // Continue pumping events even when the previous pixels are reusable.
         match vm.render_gui_if_needed(width, height) {
             asteroid_vm::FrameState::Drawn(next) => {
-                set_window_frame(&mut display, next, win_w, win_h);
+                scaler.scale(&next, &mut display, win_w, win_h);
                 last_activity = Instant::now();
             }
             asteroid_vm::FrameState::Unchanged => {}

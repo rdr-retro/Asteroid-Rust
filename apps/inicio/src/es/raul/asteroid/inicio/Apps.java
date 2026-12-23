@@ -20,6 +20,7 @@ import java.util.List;
 class Apps {
     static final int DOCK = -1;
     static final int COLUMNS = 4;
+    private static final int PROBE = 112;
     static final int MAX_PAGES = 5;
     private static final String LOCK = "es.raul.asteroid.bloqueo";
 
@@ -54,14 +55,13 @@ class Apps {
     }
 
     /** Relee las apps instaladas. Dice si algo ha cambiado. */
-    boolean load(int rows, int iconSize) {
+    boolean load(int rows) {
         final Intent main = new Intent(Intent.ACTION_MAIN);
         main.addCategory(Intent.CATEGORY_LAUNCHER);
         final List<ResolveInfo> found = mPackages.queryIntentActivities(main, 0);
         final StringBuilder seen = new StringBuilder();
-        seen.append(rows).append(' ').append(iconSize);
         for (int i = 0; i < found.size(); i++) {
-            seen.append('\n').append(found.get(i).activityInfo.packageName).append('/').append(found.get(i).activityInfo.name);
+            seen.append(found.get(i).activityInfo.packageName).append('/').append(found.get(i).activityInfo.name).append('\n');
         }
         final String now = seen.toString();
         if (now.equals(mSeen)) return false;
@@ -171,6 +171,12 @@ class Apps {
         return null;
     }
 
+    int rowsUsed() {
+        int last = -1;
+        for (int i = 0; i < items.size(); i++) if (items.get(i).page != DOCK) last = Math.max(last, items.get(i).cell);
+        return last / COLUMNS + 1;
+    }
+
     int pages() {
         int last = 0;
         for (int i = 0; i < items.size(); i++) last = Math.max(last, items.get(i).page);
@@ -220,10 +226,10 @@ class Apps {
      * recortan; los antiguos, con transparencias, van sobre un plato.
      */
     Bitmap icon(App app, int size, int plate, int plateAccent) {
-        if (app.icon != null) return app.icon;
+        if (app.icon != null && app.icon.getWidth() == size) return app.icon;
         final String key = app.component.flattenToString();
         Bitmap out = mIcons.get(key);
-        if (out == null) {
+        if (out == null || out.getWidth() != size) {
             out = draw(app.info.loadIcon(mPackages), size, plate, plateAccent);
             mIcons.put(key, out);
         }
@@ -232,13 +238,15 @@ class Apps {
     }
 
     private static Bitmap draw(Drawable icon, int size, int plate, int plateAccent) {
-        final Bitmap raw = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
-        icon.setBounds(0, 0, size, size);
+        // La forma se decide siempre a la misma medida: no cambia al escalar.
+        final Bitmap raw = Bitmap.createBitmap(PROBE, PROBE, Bitmap.Config.ARGB_8888);
+        icon.setBounds(0, 0, PROBE, PROBE);
         icon.draw(new Canvas(raw));
-        final int edge = size / 16;
+        final int edge = PROBE / 16;
+        final int half = PROBE / 2;
+        final boolean full = solid(raw, edge, half) && solid(raw, PROBE - 1 - edge, half)
+                && solid(raw, half, edge) && solid(raw, half, PROBE - 1 - edge);
         final int mid = size / 2;
-        final boolean full = solid(raw, edge, mid) && solid(raw, size - 1 - edge, mid)
-                && solid(raw, mid, edge) && solid(raw, mid, size - 1 - edge);
         final Bitmap out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
         final Canvas canvas = new Canvas(out);
         final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
@@ -253,7 +261,7 @@ class Apps {
             icon.draw(canvas);
             canvas.restore();
         } else {
-            paint.setColor(pale(raw, size) ? plateAccent : plate);
+            paint.setColor(pale(raw, PROBE) ? plateAccent : plate);
             canvas.drawCircle(mid, mid, mid, paint);
             final int in = size * 19 / 100;
             icon.setBounds(in, in, size - in, size - in);

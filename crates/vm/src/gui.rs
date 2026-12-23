@@ -6455,19 +6455,34 @@ fn wallpaper_frame(width: usize, height: usize, out: &mut Vec<u32>) -> bool {
                 return true;
             }
         }
-        let Ok(img) = crate::png::decode_png(include_bytes!("../assets/wallpaper/default_wallpaper.png")) else { return false };
-        let wp = GuiImage { width: img.width, height: img.height, pixels: img.pixels, nine_patch: false, shape: None };
+        static SOURCE: std::sync::OnceLock<Option<GuiImage>> = std::sync::OnceLock::new();
+        let source = SOURCE.get_or_init(|| {
+            let img = crate::png::decode_png(include_bytes!("../assets/wallpaper/default_wallpaper.png")).ok()?;
+            Some(GuiImage { width: img.width, height: img.height, pixels: img.pixels, nine_patch: false, shape: None })
+        });
+        let Some(wp) = source else { return false };
         let scale = (width as f32 / wp.width as f32).max(height as f32 / wp.height as f32);
         let dw = ((wp.width as f32 * scale).ceil() as usize).max(width);
         let dh = ((wp.height as f32 * scale).ceil() as usize).max(height);
-        let scaled = wp.resized(dw, dh);
         let ox = (dw - width) / 2;
         let oy = (dh - height) / 2;
         let mut pixels = vec![0u32; width * height];
-        for y in 0..height {
-            let src = (oy + y) * dw + ox;
-            pixels[y * width..(y + 1) * width].copy_from_slice(&scaled.pixels[src..src + width]);
-        }
+        // Como `resized`, pero solo lo que se ve y repartido entre núcleos.
+        let (foot_w, foot_h) = (wp.width as f32 / dw as f32, wp.height as f32 / dh as f32);
+        let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
+        let band = height.div_ceil(workers).max(1);
+        std::thread::scope(|scope| {
+            for (n, rows) in pixels.chunks_mut((band * width).max(1)).enumerate() {
+                scope.spawn(move || {
+                    for (y, row) in rows.chunks_exact_mut(width).enumerate() {
+                        let cy = ((oy + n * band + y) as f32 + 0.5) * foot_h - 0.5;
+                        for (x, out) in row.iter_mut().enumerate() {
+                            *out = wp.sample_area(((ox + x) as f32 + 0.5) * foot_w - 0.5, cy, foot_w, foot_h);
+                        }
+                    }
+                });
+            }
+        });
         let frame = GuiImage { width, height, pixels, nine_patch: false, shape: None };
         out.extend_from_slice(&frame.pixels);
         *cache.borrow_mut() = Some((width, height, frame));

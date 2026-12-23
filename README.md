@@ -8,7 +8,7 @@ ASTEROID ejecuta APK originales en un entorno gráfico propio. La primera fase c
 - [Pruebas, aplicaciones y pendientes](docs/ASTEROID_PROGRESS.md)
 - [Historial técnico](PORTING.md)
 
-En Ubuntu con los recursos locales preparados, usa `./run.sh` desde tu cuenta de escritorio. La opción `--help` muestra los modos de arranque. Los APK del sistema, fuentes y recursos originales quedan fuera del repositorio. El primer arranque del escritorio intenta descargar Market 2 y verifica su SHA-256. Ejecuta solo APK de confianza. El aislamiento de datos está pendiente.
+En Ubuntu con los recursos locales preparados, usa `./run.sh` desde tu cuenta de escritorio. La ventana se puede redimensionar: la pantalla se recoloca y los iconos se escalan en vivo. La opción `--help` muestra los modos de arranque. Los APK del sistema, fuentes y recursos originales quedan fuera del repositorio. El primer arranque del escritorio intenta descargar Market 2 y verifica su SHA-256. Ejecuta solo APK de confianza. El aislamiento de datos está pendiente.
 
 ## Mapa histórico del port
 

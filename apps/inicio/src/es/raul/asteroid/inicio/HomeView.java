@@ -40,14 +40,18 @@ class HomeView extends View {
     private final Paint mText = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF mRect = new RectF();
     private final HashMap<String, String> mShort = new HashMap<String, String>();
+    private final HashMap<String, String> mDrawerShort = new HashMap<String, String>();
     private final Typeface mMedium = Typeface.create("sans-serif-medium", Typeface.NORMAL);
 
     private int mSurface, mSurfaceHigh, mOnSurface, mOnVariant, mPill, mMenuColor, mAccent, mPlate, mPlateAccent, mHandle;
     private int mTop, mBottom;
 
     // Medidas en píxeles.
-    private float mIcon, mCellW, mGridTop, mRowH, mDotsY, mDockY, mPillY, mDrawerTop, mDrawerRow;
+    private float mIcon, mCellW, mGridLeft, mGridTop, mRowH, mDotsY, mDockY, mPillY, mPillSide;
     private int mRows;
+    // El cajón tiene sus propias columnas: en una pantalla ancha caben más.
+    private float mDrawerIcon, mDrawerCellW, mDrawerTop, mDrawerRow;
+    private int mDrawerColumns = Apps.COLUMNS;
 
     // Animaciones: valor actual, de dónde a dónde y desde cuándo.
     private float mSheet, mSheetFrom, mSheetTo;
@@ -99,8 +103,11 @@ class HomeView extends View {
         public void run() {
             for (int i = 0; i < mApps.all.size(); i++) {
                 final Apps.App app = mApps.all.get(i);
-                if (app.icon != null) continue;
-                if (mSheet == mSheetTo && mPage == mPageTo && mMode == NONE) mApps.icon(app, (int) mIcon, mPlate, mPlateAccent);
+                if (app.icon != null && app.icon.getWidth() == iconSize()) continue;
+                if (mSheet == mSheetTo && mPage == mPageTo && mMode == NONE) {
+                    mApps.icon(app, iconSize(), mPlate, mPlateAccent);
+                    invalidate();
+                }
                 postDelayed(this, 30);
                 return;
             }
@@ -143,30 +150,48 @@ class HomeView extends View {
     @Override
     protected void onSizeChanged(int w, int h, int oldW, int oldH) {
         super.onSizeChanged(w, h, oldW, oldH);
+        if (oldW != 0) {
+            cancelTouch();
+            closePopup();
+        }
         measureParts(w, h);
+        mScroll = Math.min(maxScroll(), mScroll);
     }
 
+    private static float clamp(float v, float min, float max) {
+        return Math.max(min, Math.min(max, v));
+    }
+
+    /** Reparte la pantalla. Los iconos crecen con el sitio que tienen. */
     private void measureParts(int w, int h) {
         if (w == 0 || h == 0) return;
-        mIcon = 56 * mDp;
-        final float side = 12 * mDp;
-        mCellW = (w - 2 * side) / Apps.COLUMNS;
+        final float grid = Math.min(w - 24 * mDp, Apps.COLUMNS * 150 * mDp);
+        mGridLeft = (w - grid) / 2;
+        mCellW = grid / Apps.COLUMNS;
+        mPillSide = Math.max(24 * mDp, (w - 600 * mDp) / 2);
         mPillY = h - mBottom - (12 + 52) * mDp;
+        mGridTop = mTop + 84 * mDp;
+        final float wide = clamp(mCellW * 2 / 3, 40 * mDp, 84 * mDp);
+        float space = mPillY - 56 * mDp - wide - mGridTop;
+        final int natural = Math.max(2, Math.min(5, (int) (space / (84 * mDp))));
+        final boolean changed = mApps.load(natural);
+        // Si la pantalla mengua, las filas ocupadas se aprietan: no se pierde ninguna.
+        mRows = Math.max(natural, mApps.rowsUsed());
+        mIcon = Math.round(clamp(space / mRows - 28 * mDp, 28 * mDp, wide));
         mDockY = mPillY - 20 * mDp - mIcon;
         mDotsY = mDockY - 22 * mDp;
-        mGridTop = mTop + 84 * mDp;
-        final float space = mDotsY - 14 * mDp - mGridTop;
-        mRows = Math.max(2, Math.min(5, (int) (space / (84 * mDp))));
+        space = mDotsY - 14 * mDp - mGridTop;
         mRowH = space / mRows;
-        mDrawerTop = mTop + (SEARCH_TOP + 52 + 16) * mDp;
-        mDrawerRow = 104 * mDp;
-        reload();
-    }
 
-    void reload() {
-        if (mRows == 0) return;
-        if (mApps.load(mRows, (int) mIcon)) {
-            mShort.clear();
+        mDrawerColumns = (int) clamp((w - 24 * mDp) / (96 * mDp), Apps.COLUMNS, 10);
+        mDrawerCellW = (w - 24 * mDp) / mDrawerColumns;
+        mDrawerIcon = Math.round(clamp(mDrawerCellW * 2 / 3, 40 * mDp, 72 * mDp));
+        mDrawerTop = mTop + (SEARCH_TOP + 52 + 16) * mDp;
+        mDrawerRow = mDrawerIcon + 48 * mDp;
+
+        mShort.clear();
+        mDrawerShort.clear();
+        if (changed) {
             filter();
             mPageTo = Math.min(mPageTo, mApps.pages() - 1);
             mPage = Math.min(mPage, mApps.pages() - 1);
@@ -174,6 +199,20 @@ class HomeView extends View {
         removeCallbacks(mWarmUp);
         postDelayed(mWarmUp, 300);
         invalidate();
+    }
+
+    /** Un solo dibujo por icono, al mayor de los dos tamaños. */
+    private int iconSize() {
+        return (int) Math.max(mIcon, mDrawerIcon);
+    }
+
+    /** Margen del buscador del cajón: lo comparte el campo de texto. */
+    static float searchSide(float width, float dp) {
+        return Math.max(16 * dp, (width - 600 * dp) / 2);
+    }
+
+    void reload() {
+        measureParts(getWidth(), getHeight());
     }
 
     void setQuery(String query) {
@@ -292,7 +331,7 @@ class HomeView extends View {
     }
 
     private float maxScroll() {
-        final int rows = (mShown.size() + Apps.COLUMNS - 1) / Apps.COLUMNS;
+        final int rows = (mShown.size() + mDrawerColumns - 1) / mDrawerColumns;
         return Math.max(0, rows * mDrawerRow + 24 * mDp - (getHeight() - mBottom - mDrawerTop));
     }
 
@@ -326,7 +365,7 @@ class HomeView extends View {
         if (mDragApp != null) {
             drawRemove(canvas);
         } else {
-            canvas.drawText(date(), 24 * mDp, mTop + 48 * mDp + up, mText);
+            canvas.drawText(date(), mGridLeft + 12 * mDp, mTop + 48 * mDp + up, mText);
         }
         mText.setTypeface(mMedium);
         mText.setTextAlign(Paint.Align.CENTER);
@@ -339,7 +378,7 @@ class HomeView extends View {
             drawIcon(canvas, item.app, cx, cy, item == mPressedItem ? mIcon * 0.9f : mIcon, alpha);
             if (item.page != Apps.DOCK) {
                 mText.setColor(shade(0xFFFFFFFF, alpha));
-                canvas.drawText(shorten(item.app.label), cx, cy + mIcon / 2 + 17 * mDp, mText);
+                canvas.drawText(shorten(mShort, item.app.label, mCellW), cx, cy + mIcon / 2 + 17 * mDp, mText);
             }
         }
         mText.clearShadowLayer();
@@ -358,8 +397,8 @@ class HomeView extends View {
                 canvas.drawCircle(w / 2f + (p - (pages - 1) / 2f) * 14 * mDp, mDotsY + up, (2.5f + near) * mDp, mPaint);
             }
         }
-        drawPill(canvas, 24 * mDp, mPillY + up, w - 24 * mDp, mPressedPill ? mSurfaceHigh : mPill, alpha);
-        canvas.drawText(getContext().getString(R.string.search), 76 * mDp, mPillY + up + 32 * mDp, mText);
+        drawPill(canvas, mPillSide, mPillY + up, w - mPillSide, mPressedPill ? mSurfaceHigh : mPill, alpha);
+        canvas.drawText(getContext().getString(R.string.search), mPillSide + 52 * mDp, mPillY + up + 32 * mDp, mText);
     }
 
     private void drawRemove(Canvas canvas) {
@@ -411,18 +450,18 @@ class HomeView extends View {
         final float clip = y + mDrawerTop - 8 * mDp;
         canvas.save();
         canvas.clipRect(0, clip, w, h);
-        final int first = Math.max(0, (int) (mScroll / mDrawerRow)) * Apps.COLUMNS;
+        final int first = Math.max(0, (int) (mScroll / mDrawerRow)) * mDrawerColumns;
         mText.setTypeface(Typeface.DEFAULT);
         mText.setTextAlign(Paint.Align.CENTER);
         mText.setTextSize(13 * mDp);
         mText.setColor(mOnSurface);
         for (int i = first; i < mShown.size(); i++) {
             final float cy = y + drawerY(i);
-            if (cy - mIcon > h) break;
+            if (cy - mDrawerIcon > h) break;
             final Apps.App app = mShown.get(i);
-            final float cx = columnX(i % Apps.COLUMNS);
-            drawIcon(canvas, app, cx, cy, app == mPressed && mPressedItem == null ? mIcon * 0.9f : mIcon, 255);
-            canvas.drawText(shorten(app.label), cx, cy + mIcon / 2 + 19 * mDp, mText);
+            final float cx = 12 * mDp + mDrawerCellW * (i % mDrawerColumns + 0.5f);
+            drawIcon(canvas, app, cx, cy, app == mPressed && mPressedItem == null ? mDrawerIcon * 0.9f : mDrawerIcon, 255);
+            canvas.drawText(shorten(mDrawerShort, app.label, mDrawerCellW), cx, cy + mDrawerIcon / 2 + 19 * mDp, mText);
         }
         if (mShown.isEmpty()) {
             mText.setColor(mOnVariant);
@@ -435,15 +474,17 @@ class HomeView extends View {
         mPaint.setColor(mSurface);
         canvas.drawRect(0, h - 1, w, h, mPaint);
         final float pill = y + mTop + SEARCH_TOP * mDp;
-        drawPill(canvas, 16 * mDp, pill, w - 16 * mDp, mSurfaceHigh, 255);
+        final float side = searchSide(w, mDp);
+        drawPill(canvas, side, pill, w - side, mSurfaceHigh, 255);
         // Lo que se escribe lo pinta el campo de verdad, que va encima.
-        if (mHost.searchEmpty()) canvas.drawText(getContext().getString(R.string.search), 68 * mDp, pill + 32 * mDp, mText);
+        if (mHost.searchEmpty()) canvas.drawText(getContext().getString(R.string.search), side + 52 * mDp, pill + 32 * mDp, mText);
     }
 
     private void drawIcon(Canvas canvas, Apps.App app, float cx, float cy, float size, int alpha) {
-        final Bitmap icon = mApps.icon(app, (int) mIcon, mPlate, mPlateAccent);
+        // Mientras cambia el tamaño vale el dibujo que haya; luego se rehace nítido.
+        final Bitmap icon = app.icon != null ? app.icon : mApps.icon(app, iconSize(), mPlate, mPlateAccent);
         mBitmap.setAlpha(alpha);
-        if (size == mIcon) {
+        if (size == icon.getWidth()) {
             canvas.drawBitmap(icon, Math.round(cx - size / 2), Math.round(cy - size / 2), mBitmap);
         } else {
             mRect.set(cx - size / 2, cy - size / 2, cx + size / 2, cy + size / 2);
@@ -485,24 +526,24 @@ class HomeView extends View {
     }
 
     /** Nombre recortado al ancho de su celda; se calcula una vez. */
-    private String shorten(String label) {
-        String out = mShort.get(label);
+    private String shorten(HashMap<String, String> done, String label, float cell) {
+        String out = done.get(label);
         if (out != null) return out;
-        final float max = mCellW - 8 * mDp;
+        final float max = cell - 8 * mDp;
         out = label;
         if (mText.measureText(label) > max) {
             int n = label.length() - 1;
             while (n > 1 && mText.measureText(label.substring(0, n).trim() + "…") > max) n--;
             out = label.substring(0, n).trim() + "…";
         }
-        mShort.put(label, out);
+        done.put(label, out);
         return out;
     }
 
     // ---- dónde está cada cosa ----
 
     private float columnX(int column) {
-        return 12 * mDp + mCellW * (column + 0.5f);
+        return mGridLeft + mCellW * (column + 0.5f);
     }
 
     private float cellX(int page, int cell) {
@@ -516,7 +557,7 @@ class HomeView extends View {
     }
 
     private float drawerY(int index) {
-        return mDrawerTop + index / Apps.COLUMNS * mDrawerRow + mDrawerRow / 2 - 10 * mDp - mScroll;
+        return mDrawerTop + index / mDrawerColumns * mDrawerRow + mDrawerRow / 2 - 10 * mDp - mScroll;
     }
 
     private int pageCount() {
@@ -536,8 +577,8 @@ class HomeView extends View {
     private Apps.App drawerAt(float x, float y) {
         if (y < mDrawerTop - 8 * mDp) return null;
         final int row = (int) ((y - mDrawerTop + mScroll) / mDrawerRow);
-        final int column = Math.min(Apps.COLUMNS - 1, Math.max(0, (int) ((x - 12 * mDp) / mCellW)));
-        final int i = row * Apps.COLUMNS + column;
+        final int column = Math.min(mDrawerColumns - 1, Math.max(0, (int) ((x - 12 * mDp) / mDrawerCellW)));
+        final int i = row * mDrawerColumns + column;
         return i >= 0 && i < mShown.size() ? mShown.get(i) : null;
     }
 
@@ -602,7 +643,7 @@ class HomeView extends View {
         } else {
             mPressedItem = itemAt(x, y);
             mPressed = mPressedItem == null ? null : mPressedItem.app;
-            mPressedPill = y >= mPillY && y < mPillY + 52 * mDp;
+            mPressedPill = y >= mPillY && y < mPillY + 52 * mDp && x >= mPillSide && x < getWidth() - mPillSide;
             mPressedDate = y > mTop && y < mTop + 68 * mDp;
         }
         if (mPressed != null) postDelayed(mLongPress, LONG_PRESS);
@@ -823,7 +864,7 @@ class HomeView extends View {
     private void dragTarget() {
         mDragPage = Math.round(mPageTo);
         mDragCell = -1;
-        final int column = Math.min(Apps.COLUMNS - 1, Math.max(0, (int) ((mX - 12 * mDp) / mCellW)));
+        final int column = Math.min(Apps.COLUMNS - 1, Math.max(0, (int) ((mX - mGridLeft) / mCellW)));
         if (overRemove()) return;
         if (mY > mDotsY) {
             mDragPage = Apps.DOCK;

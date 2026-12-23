@@ -601,7 +601,7 @@ fn config_key_modern(data: &[u8], pos: usize, cfg: &ResConfig) -> Option<[i64; 1
         _ => return None,
     };
     let orientation = b(12);
-    if orientation != 0 && orientation != 1 {
+    if orientation != 0 && orientation != if scr_w > scr_h { 2 } else { 1 } {
         return None;
     }
     let touch = b(13);
@@ -622,8 +622,14 @@ fn config_key_modern(data: &[u8], pos: usize, cfg: &ResConfig) -> Option<[i64; 1
     }
     let layout = b(28);
     let layout_size = layout & 0x0f;
-    if layout_size > 2 {
-        return None; // large/xlarge
+    // DisplayContent.reduceConfigLayout: normal, large o xlarge.
+    let dev_size = match (dev_sw, scr_w.max(scr_h)) {
+        (720.., 960..) => 4,
+        (480.., 640..) => 3,
+        _ => 2,
+    };
+    if layout_size > dev_size {
+        return None;
     }
     let layout_long = (layout & 0x30) >> 4; // 0 any, 1 notlong, 2 long
     if (layout & 0xc0) == 0x80 {

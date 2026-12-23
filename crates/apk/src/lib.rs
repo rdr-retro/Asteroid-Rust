@@ -16,6 +16,7 @@ pub mod install;
 pub mod layout;
 pub mod png;
 pub mod res;
+pub mod window;
 mod android_attrs;
 
 use asteroid_dex::{DexBytes, DexError, DexFile};

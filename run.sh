@@ -109,7 +109,8 @@ if [[ ! -x $bin ]]; then
 fi
 log="$state/ventana.log"
 echo "ASTEROID · Abriendo $(basename "$apk") · Esc para salir · F2 bloquea · Registro en $log"
-# 720x1280 (se muestra 1:1 o reducido por el host): estable en minifb/XWayland.
+# Tamaño inicial. La ventana se puede redimensionar: la pantalla toma su forma
+# en vivo (crates/apk/src/window.rs) y todo se escala con ella.
 if "$bin" "$apk" "${args[@]}" --nav --size 720x1280 --density 2.0 --data-dir "$state/data" --storage-dir "$storage" --window --bridge >"$log" 2>&1; then
     exit 0
 else

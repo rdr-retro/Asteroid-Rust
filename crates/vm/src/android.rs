@@ -8121,6 +8121,8 @@ impl Vm {
         // bounds. Global forcing re-ran every custom view each
         // pass; ES RecyclerView re-added its rows, re-requested
         // layout, and never idled.
+        let passes = self.services.resize_passes;
+        self.services.resize_passes = passes.saturating_sub(1);
         let dirty = std::mem::take(&mut self.services.layout_dirty);
         let dispatched: Vec<u32> = views.iter().map(|(h, _, _, _)| *h).collect();
         self.services.layout_requested = false;
@@ -8137,8 +8139,9 @@ impl Vm {
                 match find(root, handle, (0, 0)) {
                     // Laid out by its Java parent through layout(),
                     // which already ran onLayout (modern profile).
-                    Some((_, _, true)) => continue,
-                    Some((b, p, false)) => (b, p),
+                    // Salvo al asentar un cambio de tamaño.
+                    Some((_, _, true)) if !matches!(passes, 1 | 2) => continue,
+                    Some((b, p, _)) => (b, p),
                     None => continue,
                 }
             } else {
@@ -8325,6 +8328,12 @@ impl Vm {
         self.services.layout_dirty.retain(|h| !dispatched.contains(h));
         if self.services.layout_dirty.is_empty() {
             self.services.layout_requested = false;
+        }
+        // Un padre recibe onLayout antes que sus hijos; quien lea ahí la
+        // posición de un nieto (la raya de unas pestañas) vio la anterior.
+        if passes > 1 {
+            self.services.layout_dirty.extend(dispatched);
+            self.services.layout_requested = true;
         }
         changed_any
     }
@@ -31677,7 +31686,8 @@ impl Vm {
             }
             ("getConfiguration", _) => {
                 let h = self.alloc_object("Landroid/content/res/Configuration;")?;
-                self.set_obj_field(h, "Landroid/content/res/Configuration;", "orientation", "I", 1);
+                self.set_obj_field(h, "Landroid/content/res/Configuration;", "orientation", "I",
+                    if self.api_profile == ApiProfile::Android17 && self.display_width > self.display_height { 2 } else { 1 });
                 self.set_obj_field(h, "Landroid/content/res/Configuration;", "fontScale", "F", 1.0f32.to_bits());
                 self.set_obj_field(h, "Landroid/content/res/Configuration;", "touchscreen", "I", 3);
                 self.set_obj_field(h, "Landroid/content/res/Configuration;", "screenLayout", "I", 0x02);

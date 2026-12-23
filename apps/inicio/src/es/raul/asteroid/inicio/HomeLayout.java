@@ -70,14 +70,26 @@ class HomeLayout extends FrameLayout {
         mSearch.setContentDescription(getContext().getString(R.string.search));
     }
 
+    @Override
+    protected void onSizeChanged(int w, int h, int oldW, int oldH) {
+        super.onSizeChanged(w, h, oldW, oldH);
+        placeSearch(w);
+    }
+
     void setBars(int top, int bottom) {
         mTop = top;
+        placeSearch(getWidth());
+        mHome.setBars(top, bottom);
+    }
+
+    /** El campo va dentro del buscador que dibuja HomeView. */
+    private void placeSearch(int width) {
+        final float side = HomeView.searchSide(width, mDp);
         final LayoutParams p = new LayoutParams(LayoutParams.MATCH_PARENT, (int) (52 * mDp));
-        p.leftMargin = (int) (68 * mDp);
-        p.rightMargin = (int) (32 * mDp);
+        p.leftMargin = (int) (side + 52 * mDp);
+        p.rightMargin = (int) (side + 16 * mDp);
         p.topMargin = mTop + (int) (HomeView.SEARCH_TOP * mDp);
         mSearch.setLayoutParams(p);
-        mHome.setBars(top, bottom);
     }
 
     /** El campo solo existe con el cajón abierto del todo. */
