@@ -19,7 +19,7 @@ usage() {
     echo '     ./run.sh --lista        APK disponibles de Android 2.0'
     echo 'Apps de Android 3/4: copia el APK en android-3-4-local/instaladas/'
     echo 'Apps de Android 17: copia el APK en android-17-local/instaladas/'
-    echo 'Esc cierra la ventana. Registro en la carpeta de datos de cada sesión.'
+    echo 'Esc cierra la ventana; F2 bloquea la pantalla. Registro en la carpeta de datos de cada sesión.'
 }
 if (( $# > 1 )); then usage >&2; exit 2; fi
 case "${1:-}" in
@@ -102,7 +102,7 @@ if [[ ! -x $bin ]]; then
     CARGO_PROFILE_RELEASE_PANIC=unwind cargo build --release -p asteroid-apk --bin apk-run
 fi
 log="$state/ventana.log"
-echo "ASTEROID · Abriendo $(basename "$apk") · Esc para salir · Registro en $log"
+echo "ASTEROID · Abriendo $(basename "$apk") · Esc para salir · F2 bloquea · Registro en $log"
 # 720x1280 (se muestra 1:1 o reducido por el host): estable en minifb/XWayland.
 if "$bin" "$apk" "${args[@]}" --nav --size 720x1280 --density 2.0 --data-dir "$state/data" --storage-dir "$storage" --window --bridge >"$log" 2>&1; then
     exit 0

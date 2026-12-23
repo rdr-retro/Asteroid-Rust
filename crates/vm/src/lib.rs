@@ -824,7 +824,6 @@ pub struct Vm {
     keyguard: Option<gui::Keyguard>,
     keyguard_key: u64,
     /// Ringer silent (lock screen sound tab / AudioManager).
-    silent_mode: bool,
     /// Recent activities, most recent first (recents panel).
     recent_tasks: Vec<RecentTask>,
     pub(crate) active_dialog: Option<ActiveDialog>,
@@ -1162,7 +1161,6 @@ impl Vm {
             power_action: None,
             keyguard: None,
             keyguard_key: 0,
-            silent_mode: false,
             recent_tasks: Vec::new(),
             active_dialog: None,
             hidden_dialogs: Vec::new(),
@@ -2375,6 +2373,9 @@ impl Vm {
 
     pub fn set_data_dir(&mut self, dir: std::path::PathBuf) {
         self.data_dir = Some(dir);
+        if let Some(theme) = self.lock_theme_file().and_then(|f| std::fs::read_to_string(f).ok()) {
+            gui::set_lock_dark(theme.trim() == "oscuro");
+        }
     }
 
     /// Declared external-storage root (the port's SD card): a real
@@ -2743,16 +2744,16 @@ impl Vm {
         self.framework_log[len.saturating_sub(n)..].to_vec()
     }
 
-    /// Show the Android 2.2 lock screen (Power on a sleeping phone).
+    /// Muestra la pantalla de bloqueo, con el aspecto de Android 17
+    /// (botón de encendido con el móvil dormido).
     pub fn lock_screen(&mut self) {
         if self.keyguard.is_none() {
-            self.silent_mode = self.services.ringer_mode != 2;
-            self.keyguard = Some(gui::Keyguard::new(self.silent_mode));
+            self.keyguard = Some(gui::Keyguard::new());
             self.keyguard_key = 0;
             self.power_menu = false;
             self.recents_open = false;
             self.shade_open = false;
-            self.log_framework("pantalla de bloqueo de Android 2.2".into());
+            self.log_framework(format!("pantalla de bloqueo ({})", if gui::lock_dark() { "oscura" } else { "clara" }));
         }
     }
 
@@ -2761,33 +2762,50 @@ impl Vm {
     }
 
     pub fn silent_mode(&self) -> bool {
-        self.silent_mode
+        self.services.ringer_mode != 2
     }
 
     /// Touch on the lock screen (phase 0 down, 1 move, 2 up). Returns
-    /// what happened ("desbloqueado", sound) or None; unlocking
+    /// what happened ("desbloqueado"...) or None; unlocking
     /// brings back the app that was in front.
     pub fn keyguard_touch(&mut self, phase: u8, x: i32, y: i32) -> Option<String> {
         let (w, h) = (self.last_render_width.max(1), self.services.last_render_height.max(1));
         gui::set_density(self.density);
         let kg = self.keyguard.as_mut()?;
-        match kg.touch(phase, x, y, w, h) {
-            gui::KeyguardEvent::Unlock => {
-                self.keyguard = None;
-                self.force_render = true;
-                self.last_frame_fingerprint = None;
-                self.log_framework("pantalla de bloqueo: desbloqueado".into());
-                Some("desbloqueado".into())
+        let event = kg.touch(phase, x, y, w, h, self.notifications.len());
+        if event == gui::KeyguardEvent::None { return None; }
+        self.keyguard = None;
+        self.force_render = true;
+        self.last_frame_fingerprint = None;
+        self.log_framework("pantalla de bloqueo: desbloqueado".into());
+        let gui::KeyguardEvent::Open(i) = event else { return Some("desbloqueado".into()) };
+        match self.open_notification(i) {
+            Ok(what) => Some(format!("desbloqueado; {}", what.unwrap_or_default())),
+            Err(e) => Some(format!("desbloqueado; la notificación falló: {}", self.describe_error(&e))),
+        }
+    }
+
+    /// Lo que enseña el bloqueo de cada notificación.
+    fn lock_cards(&self) -> Vec<gui::LockCard> {
+        self.notifications.iter().map(|n| gui::LockCard {
+            item: n.item.clone(),
+            icon: self.installed_packages.iter().find(|p| p.package == n.package).and_then(|p| p.icon.clone()),
+        }).collect()
+    }
+
+    /// Tema del bloqueo: del equipo entero, no de una versión de Android.
+    fn lock_theme_file(&self) -> Option<std::path::PathBuf> {
+        Some(self.data_dir.as_ref()?.join("system").join("tema-bloqueo"))
+    }
+
+    pub fn set_lock_dark(&mut self, dark: bool) {
+        gui::set_lock_dark(dark);
+        self.force_render = true;
+        if let Some(file) = self.lock_theme_file() {
+            let _ = file.parent().map(std::fs::create_dir_all);
+            if let Err(e) = std::fs::write(&file, if dark { "oscuro" } else { "claro" }) {
+                self.log_framework(format!("tema del bloqueo sin guardar: {e}"));
             }
-            gui::KeyguardEvent::Silent(on) => {
-                self.silent_mode = on;
-                // AudioManager: RINGER_MODE_VIBRATE (1) o NORMAL (2), como
-                // LockScreen.onTrigger con VIBRATE_IN_SILENT por defecto.
-                self.services.ringer_mode = if on { 1 } else { 2 };
-                self.log_framework(format!("pantalla de bloqueo: sonido {}", if on { "desactivado" } else { "activado" }));
-                Some(format!("sonido {}", if on { "desactivado" } else { "activado" }))
-            }
-            gui::KeyguardEvent::None => None,
         }
     }
 
@@ -3110,11 +3128,12 @@ impl Vm {
             self.last_render_width = width as i32;
             self.services.last_render_height = height as i32;
             let kg = self.keyguard.as_ref().unwrap();
-            let key = kg.frame_key(&self.status_state, width, height) ^ (self.power_menu as u64);
+            let (cards, dark) = (self.lock_cards(), gui::lock_dark());
+            let key = kg.frame_key(&self.status_state, &cards, dark, width, height) ^ (self.power_menu as u64);
             if !force && !self.force_render && key == self.keyguard_key {
                 return FrameState::Unchanged;
             }
-            let mut fb = gui::render_keyguard(width, height, kg, &self.status_state);
+            let mut fb = gui::render_keyguard(width, height, kg, &self.status_state, &cards, dark);
             if self.power_menu {
                 gui::draw_power_menu(&mut fb);
             }
@@ -3462,6 +3481,37 @@ impl Vm {
         false
     }
 
+    /// Toque en una notificación, en la cortina o en el bloqueo.
+    fn open_notification(&mut self, i: usize) -> Result<Option<String>, VmError> {
+        let Some(n) = self.notifications.get(i).cloned() else {
+            return Ok(None);
+        };
+        self.set_shade_open(false);
+        let mut what = format!("notificación {:?} pulsada", n.item.title);
+        if n.content_intent != 0 {
+            match self.send_pending_intent(n.content_intent) {
+                Ok(desc) => what = format!("{what} -> PendingIntent {desc}"),
+                Err(e) => {
+                    self.log_framework(format!(
+                        "PendingIntent de la notificación falló: {e:?}"
+                    ));
+                    return Err(e);
+                }
+            }
+        } else {
+            self.log_framework(
+                "notificación pulsada sin contentIntent (nada que lanzar)".into(),
+            );
+        }
+        // FLAG_AUTO_CANCEL: tapping removes it.
+        if n.flags & 0x10 != 0 {
+            self.notifications
+                .retain(|m| !(m.tag == n.tag && m.id == n.id && m.package == n.package));
+            self.log_framework("notificación auto-cancelada tras el clic".into());
+        }
+        Ok(Some(what))
+    }
+
     /// SystemUI click handling: status bar toggles the shade; with
     /// the shade open, row clicks fire the notification's
     /// PendingIntent, Clear removes clearable notifications, and
@@ -3544,35 +3594,12 @@ impl Vm {
                 let _ = before;
                 Ok(Some(format!("Clear: {} notificaciones borradas", deleted.len())))
             }
-            Some(gui::ShadeHit::Row(i)) => {
-                let Some(n) = self.notifications.get(i).cloned() else {
-                    return Ok(None);
-                };
-                self.set_shade_open(false);
-                let mut what = format!("notificación {:?} pulsada", n.item.title);
-                if n.content_intent != 0 {
-                    match self.send_pending_intent(n.content_intent) {
-                        Ok(desc) => what = format!("{what} -> PendingIntent {desc}"),
-                        Err(e) => {
-                            self.log_framework(format!(
-                                "PendingIntent de la notificación falló: {e:?}"
-                            ));
-                            return Err(e);
-                        }
-                    }
-                } else {
-                    self.log_framework(
-                        "notificación pulsada sin contentIntent (nada que lanzar)".into(),
-                    );
-                }
-                // FLAG_AUTO_CANCEL: tapping removes it.
-                if n.flags & 0x10 != 0 {
-                    self.notifications
-                        .retain(|m| !(m.tag == n.tag && m.id == n.id && m.package == n.package));
-                    self.log_framework("notificación auto-cancelada tras el clic".into());
-                }
-                Ok(Some(what))
+            Some(gui::ShadeHit::Theme) => {
+                let dark = !gui::lock_dark();
+                self.set_lock_dark(dark);
+                Ok(Some(format!("pantalla de bloqueo {}", if dark { "oscura" } else { "clara" })))
             }
+            Some(gui::ShadeHit::Row(i)) => self.open_notification(i),
             None => Ok(Some("cortina: zona no clicable".into())),
         }
     }

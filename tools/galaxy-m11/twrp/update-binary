@@ -123,7 +123,7 @@ fail() { ui "ERROR: $1"; exit 1; }
 # Una carpeta nueva en la raíz de /data no hereda ese cifrado. En cache
 # queda un rescate pequeño (escritorio, Ajustes, Market...) por si el
 # init no pudiera leer /data. No se formatea ni se borra nada tuyo.
-BUILD=v52
+BUILD=v53
 ui "ASTEROID para Galaxy M11 SM-M115F ($BUILD, sistema completo en almacenamiento interno, sin borrar datos)"
 BOOT=/dev/block/by-name/boot
 [ -e "$BOOT" ] || BOOT=/dev/block/bootdevice/by-name/boot

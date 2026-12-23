@@ -1,9 +1,0 @@
-Pantalla de bloqueo de Android 2.2 (Froyo): imágenes originales de
-framework-res (drawable-hdpi) del Android Open Source Project, etiqueta
-android-2.2_r1, platform/frameworks/base/core/res/res/drawable-hdpi.
-Disposición según keyguard_screen_tab_unlock.xml, SlidingTab.java y
-LockScreen.java de la misma versión.
-
-Copyright (C) 2008-2010 The Android Open Source Project
-Licensed under the Apache License, Version 2.0
-http://www.apache.org/licenses/LICENSE-2.0

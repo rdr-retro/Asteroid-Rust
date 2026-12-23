@@ -115,10 +115,11 @@ fn real_main() -> i32 {
     let mut screenshot: Option<String> = None;
     let mut window = false;
     #[derive(Clone)]
-    enum Action { LongPress(i32, i32), Swipe(i32, i32, i32, i32, bool), Click(i32, i32), Back, Home, Recents, Menu, Scroll(i32, i32, i32), Wait(u64), Type(String), SwitchProfile(ApiProfile), Open(String), Snap(String) }
+    enum Action { LongPress(i32, i32), Swipe(i32, i32, i32, i32, bool), Click(i32, i32), Back, Home, Recents, Menu, Scroll(i32, i32, i32), Wait(u64), Type(String), SwitchProfile(ApiProfile), Open(String), Snap(String), Lock }
     let mut actions: Vec<Action> = Vec::new();
     let mut bridge_socket: Option<std::path::PathBuf> = None;
     let mut shade = false;
+    let mut lock_dark: Option<bool> = None;
     let mut nav = false;
     let mut install_paths: Vec<String> = Vec::new();
     let mut media_dir: Option<String> = None;
@@ -230,6 +231,8 @@ fn real_main() -> i32 {
             "--open" => { actions.push(Action::Open(args.get(i + 1).cloned().unwrap_or_default())); i += 2; }
             "--snap" => { actions.push(Action::Snap(args.get(i + 1).cloned().unwrap_or_default())); i += 2; }
             "--nav" => { nav = true; i += 1; }
+            "--lock" => { actions.push(Action::Lock); i += 1; }
+            "--lock-dark" | "--lock-light" => { lock_dark = Some(args[i] == "--lock-dark"); i += 1; }
             "--recents" => { actions.push(Action::Recents); i += 1; }
             "--shade" => {
                 shade = true;
@@ -566,6 +569,11 @@ fn real_main() -> i32 {
     for action in &actions {
         let _ = vm.render_gui(width, height);
         match action {
+            Action::Swipe(x, y, end_x, end_y, release) if vm.is_locked() => {
+                vm.keyguard_touch(0, *x, *y);
+                let what = vm.keyguard_touch(if *release { 2 } else { 1 }, *end_x, *end_y);
+                println!("bloqueo: {}", what.unwrap_or_else(|| "sigue bloqueado".into()));
+            }
             Action::Swipe(x, y, end_x, end_y, release) => {
                 // SystemUI first, like the window and the M11 touch
                 // paths: pull down from the status bar opens the shade.
@@ -582,6 +590,10 @@ fn real_main() -> i32 {
                     Ok(false) => {}
                     Err(e) => println!("arrastre bloqueado: {e:?}"),
                 }
+            }
+            Action::Click(cx, cy) if vm.is_locked() => {
+                vm.keyguard_touch(0, *cx, *cy);
+                println!("bloqueo: {}", vm.keyguard_touch(2, *cx, *cy).unwrap_or_else(|| "sigue bloqueado".into()));
             }
             Action::Click(cx, cy) => {
                 match vm.click_at(*cx, *cy) {
@@ -639,6 +651,10 @@ fn real_main() -> i32 {
             Action::Snap(file) => {
                 let png = vm.render_gui(width, height).map(|fb| fb.to_png());
                 if let Err(e) = std::fs::write(file, png.unwrap_or_default()) { println!("{file}: {e}"); }
+            }
+            Action::Lock => {
+                if let Some(dark) = lock_dark { vm.set_lock_dark(dark); }
+                vm.lock_screen();
             }
             Action::Recents => {
                 println!("recents: {}", vm.press_recents());
@@ -1052,7 +1068,7 @@ impl BridgeHost {
                 vm.keyguard_touch(0, *x, *y);
                 let r = vm.keyguard_touch(2, *x, *y);
                 settle(vm);
-                Response::text(r.unwrap_or_else(|| "pantalla bloqueada: desliza la pestaña".into()))
+                Response::text(r.unwrap_or_else(|| "pantalla bloqueada: desliza hacia arriba".into()))
             }
             Request::Swipe(x1, y1, x2, y2, ms) if vm.is_locked() => {
                 let steps = (*ms / 16).max(1) as i32;
@@ -1068,7 +1084,7 @@ impl BridgeHost {
                     asteroid_vm::idle_sleep(std::time::Duration::from_millis(16));
                 }
                 settle(vm);
-                Response::text(what.unwrap_or_else(|| "pestaña soltada antes del objetivo".into()))
+                Response::text(what.unwrap_or_else(|| "soltado antes de tiempo: sigue bloqueada".into()))
             }
             Request::Tap(x, y) => {
                 let r = if vm.nav_touch_down(*x, *y) { vm.nav_touch_up() } else { vm.click_at(*x, *y) };
@@ -1124,8 +1140,8 @@ impl BridgeHost {
                     Key::Back => vm.press_back(),
                     Key::Home => vm.press_home(),
                     Key::Menu => vm.press_menu(),
-                    // Desktop Power: short press locks (Android 2.2 lock
-                    // screen); pressed again while locked, the power
+                    // Desktop Power: short press locks the
+                    // screen; pressed again while locked, the power
                     // menu, as a long press would on the phone.
                     Key::Power if vm.is_locked() => {
                         vm.open_power_menu();
@@ -1194,6 +1210,10 @@ fn run_window(vm: &mut Vm, width: usize, height: usize, mut bridge: Option<&mut 
         let down = win.get_mouse_down(MouseButton::Left);
         if down || was_down { last_activity = Instant::now(); }
         let pos = win.get_mouse_pos(if press.is_some() { MouseMode::Clamp } else { MouseMode::Discard }).map(|(x, y)| ((x as i32) * scale_div as i32, (y as i32) * scale_div as i32));
+        // F2: botón de encendido del móvil (bloquear).
+        if win.is_key_pressed(Key::F2, minifb::KeyRepeat::No) && !vm.is_locked() {
+            vm.lock_screen();
+        }
         if vm.is_locked() {
             if let Some((x, y)) = pos {
                 let phase = if down && !was_down { Some(0) } else if down { Some(1) } else if was_down { Some(2) } else { None };

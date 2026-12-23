@@ -539,6 +539,8 @@ pub enum ShadeHit {
     Brightness(u8),
     Settings,
     Power,
+    /// Tema claro u oscuro de la pantalla de bloqueo.
+    Theme,
     /// Tap on the dimmed area below the panel: close the shade.
     Close,
 }
@@ -695,8 +697,8 @@ pub fn power_menu_hit(x: i32, y: i32, width: i32, height: i32) -> Option<PowerMe
 /// with divider, one row per action with the power glyph.
 mod keyguard;
 mod systemui17;
-pub use systemui17::{apply_brightness, draw_nav_bar_17, draw_shade_17, draw_status_bar_17, parse_path_data, qs_state, set_qs_state, shade_layout, QsState, QS_TILES, QS_TILE_LABELS};
-pub use keyguard::{render_keyguard, Keyguard, KeyguardEvent, KeyguardSide};
+pub use systemui17::{apply_brightness, draw_nav_bar_17, draw_shade_17, draw_status_bar_17, parse_path_data, qs_state, set_lock_dark, lock_dark, set_qs_state, shade_layout, QsState, QS_TILES, QS_TILE_LABELS};
+pub use keyguard::{render_keyguard, Keyguard, KeyguardEvent, LockCard};
 
 pub fn draw_power_menu(fb: &mut Framebuffer) {
     let (width, height) = (fb.width as i32, fb.height as i32);

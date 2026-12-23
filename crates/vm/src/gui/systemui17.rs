@@ -35,7 +35,7 @@ const WIFI_LEVEL: [&str; 5] = [
 ];
 
 /// ic_mobile_4_4_bar: four bars, 16x12 viewport (drawn 17x12dp).
-const MOBILE_BARS: [&str; 4] = [
+pub(super) const MOBILE_BARS: [&str; 4] = [
     "M1.249,7C1.939,7 2.499,7.56 2.499,8.25L2.499,10.75C2.499,11.44 1.939,12 1.249,12C0.559,12 -0.001,11.44 -0.001,10.75L-0.001,8.25C-0.001,7.56 0.559,7 1.249,7Z",
     "M5.749,4.5C6.439,4.5 6.999,5.06 6.999,5.75L6.999,10.75C6.999,11.44 6.439,12 5.749,12C5.059,12 4.499,11.44 4.499,10.75L4.499,5.75C4.499,5.06 5.059,4.5 5.749,4.5Z",
     "M10.249,2C10.939,2 11.499,2.56 11.499,3.25L11.499,10.75C11.499,11.44 10.939,12 10.249,12C9.559,12 8.999,11.44 8.999,10.75L8.999,3.25C8.999,2.56 9.559,2 10.249,2Z",
@@ -557,7 +557,7 @@ const QS_FLASHLIGHT: [&str; 2] = [
     "M12,14m-1.5,0a1.5,1.5 0,1 1,3 0a1.5,1.5 0,1 1,-3 0",
 ];
 const QS_AUTO_ROTATE: &str = "M7.4,10.94H2.45V5.99l2,0.01v1.53l4.61,-4.61c0.64,-0.64 1.67,-0.66 2.29,-0.04l8.18,8.18h-2.83l-6.48,-6.48L5.86,8.95H7.4V10.94zM16.6,13.06l0.01,2h1.53l-4.36,4.36l-6.48,-6.48H4.46l8.19,8.19c0.62,0.62 1.65,0.6 2.29,-0.04l4.61,-4.61l0.01,0.01v1.530h1.99v-4.95H16.6z";
-const QS_AIRPLANE: &str = "M21,16v-2l-8-5V3.5C13,2.67,12.33,2,11.5,2S10,2.67,10,3.5V9l-8,5v2l8-2.5V19l-2,1.5V22l3.5-1l3.5,1v-1.5L13,19v-5.5L21,16z";
+pub(super) const QS_AIRPLANE: &str = "M21,16v-2l-8-5V3.5C13,2.67,12.33,2,11.5,2S10,2.67,10,3.5V9l-8,5v2l8-2.5V19l-2,1.5V22l3.5-1l3.5,1v-1.5L13,19v-5.5L21,16z";
 const QS_BATTERY_SAVER: [&str; 2] = [
     "M16.67,4H14.5V2h-5v2H7.33C6.6,4 6,4.6 6,5.33V15v5.67C6,21.4 6.6,22 7.33,22h9.33C17.4,22 18,21.4 18,20.67V15V5.33C18,4.6 17.4,4 16.67,4zM16,15v5H8v-5V6h8V15z",
     "M15,12l-2,0l0,-2l-2,0l0,2l-2,0l0,2l2,0l0,2l2,0l0,-2l2,0z",
@@ -622,6 +622,11 @@ pub fn set_qs_state(s: QsState) {
     }
 }
 
+static LOCK_DARK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Tema de la pantalla de bloqueo.
+pub fn lock_dark() -> bool { LOCK_DARK.load(std::sync::atomic::Ordering::Relaxed) }
+pub fn set_lock_dark(on: bool) { LOCK_DARK.store(on, std::sync::atomic::Ordering::Relaxed) }
+
 pub const QS_TILES: usize = 8;
 /// Tile order of the default AOSP QS (`quick_settings_tiles_default`
 /// minus tiles without hardware here).
@@ -654,6 +659,7 @@ type R = (i32, i32, i32, i32);
 /// Geometry of the open shade, shared by drawing and hit-testing.
 pub struct ShadeLayout {
     pub clock: (i32, i32),
+    pub theme: R,
     pub settings: R,
     pub power: R,
     pub brightness: R,
@@ -671,6 +677,7 @@ pub fn shade_layout(width: i32, count: usize) -> ShadeLayout {
     let btn = dp(40.0);
     let power = (width - pad - btn, head_y + dp(8.0), btn, btn);
     let settings = (power.0 - dp(8.0) - btn, power.1, btn, btn);
+    let theme = (settings.0 - dp(8.0) - btn, power.1, btn, btn);
     let bright_y = head_y + dp(64.0);
     let brightness = (pad, bright_y, width - 2 * pad, dp(48.0));
     let ty = bright_y + dp(48.0) + dp(16.0);
@@ -697,7 +704,7 @@ pub fn shade_layout(width: i32, count: usize) -> ShadeLayout {
         clear = Some((width - pad - label_w, y + dp(8.0), label_w, dp(36.0)));
         y += dp(52.0);
     }
-    ShadeLayout { clock: (pad + dp(4.0), head_y), settings, power, brightness, tiles, rows, clear, empty, bottom: y + dp(16.0) }
+    ShadeLayout { clock: (pad + dp(4.0), head_y), theme, settings, power, brightness, tiles, rows, clear, empty, bottom: y + dp(16.0) }
 }
 
 fn inside(r: R, x: i32, y: i32) -> bool {
@@ -712,6 +719,9 @@ pub fn shade_hit_17(x: i32, y: i32, width: i32, count: usize) -> Option<ShadeHit
     let l = shade_layout(width, count);
     if y >= l.bottom {
         return Some(ShadeHit::Close);
+    }
+    if inside(l.theme, x, y) {
+        return Some(ShadeHit::Theme);
     }
     if inside(l.settings, x, y) {
         return Some(ShadeHit::Settings);
@@ -781,11 +791,12 @@ fn tile_icon(fb: &mut Framebuffer, i: usize, on: bool, rect: (f32, f32, f32, f32
     }
 }
 
-fn spanish_date() -> String {
+pub(super) fn spanish_date() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
+    let secs = crate::localtime::local_secs(secs);
     let days = (secs / 86_400) as i64;
     let weekday = ["jue", "vie", "sáb", "dom", "lun", "mar", "mié"][(days.rem_euclid(7)) as usize];
     let z = days + 719_468;
@@ -814,6 +825,12 @@ pub fn draw_shade_17(fb: &mut Framebuffer, width: i32, height: i32, notification
     draw_text(fb, (0, l.clock.1, width, dp(64.0)), l.clock.0, l.clock.1, &clock, sp(34.0), false, TEXT_PRIMARY);
     let date = spanish_date();
     draw_text(fb, (0, l.clock.1, width, dp(64.0)), l.clock.0 + dp(2.0), l.clock.1 + line_height(sp(34.0)), &date, sp(14.0), false, TEXT_SECONDARY);
+    // Luna: encendida cuando el bloqueo va en oscuro.
+    let (bg, fg) = if lock_dark() { (TILE_ON, ON_TILE_ON) } else { (TILE_OFF, TEXT_PRIMARY) };
+    fill_round(fb, l.theme, l.theme.2 / 2, bg);
+    let s = dp(20.0) as f32;
+    let at = (l.theme.0 as f32 + (l.theme.2 as f32 - s) / 2.0, l.theme.1 as f32 + (l.theme.3 as f32 - s) / 2.0, s, s);
+    draw_vector(fb, &[("M12,3A9,9 0 1 0 21,12C21,11.5 21,11.1 20.9,10.6A5.4,5.4 0 0 1 13.4,3.1C12.9,3 12.5,3 12,3Z", fg)], 24.0, 24.0, at, false);
     for (r, d) in [(l.settings, QS_SETTINGS), (l.power, QS_POWER)] {
         fill_round(fb, r, r.2 / 2, TILE_OFF);
         let s = dp(20.0) as f32;
