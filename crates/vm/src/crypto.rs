@@ -624,8 +624,7 @@ impl Vm {
                     let k = self.key_bytes(a(1))?;
                     let h = self.alloc_byte_array(&k);
                     self.set_obj_field(recv, MAC, "key", "[B", h);
-                    let e = self.alloc_byte_array(&[]);
-                    self.set_obj_field(recv, MAC, "buffer", "[B", e);
+                    self.digest_take(recv);
                     void
                 }
                 (MAC, "doFinal") if sig == "([BI)V" => {

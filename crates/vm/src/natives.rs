@@ -8024,7 +8024,7 @@ impl Vm {
 
 
     /// sun.misc.Unsafe over the real object model: field offsets are
-    /// registry indices (+1) into `unsafe_offsets` holding the actual
+    /// registry indices (+1, times UNSAFE_STEP) into `unsafe_offsets` holding the actual
     /// (declaring, name, type) key, so CAS/volatile reads and writes hit
     /// the same slot iget/iput use. Array offsets use base 16 + index*scale.
     /// Reads (or writes) `width` bytes at byte offset `at` of an array
@@ -8064,7 +8064,7 @@ impl Vm {
                 let idx = ((offset - 16) / scale).max(0) as usize;
                 return Ok(vm.array_get_at(target, idx).unwrap_or(0) as u32);
             }
-            let key = vm.unsafe_offsets.get((offset - 1).max(0) as usize).cloned()
+            let key = vm.unsafe_field(offset)
                 .ok_or(VmError::BadHandle { handle: target, pc })?;
             vm.field_read_word(&key.0, &key.1, &key.2, target, pc)
         }
@@ -8074,7 +8074,7 @@ impl Vm {
                 let idx = ((offset - 16) / scale).max(0) as usize;
                 return vm.array_set_at(target, idx, word as u64);
             }
-            let key = vm.unsafe_offsets.get((offset - 1).max(0) as usize).cloned()
+            let key = vm.unsafe_field(offset)
                 .ok_or(VmError::BadHandle { handle: target, pc })?;
             vm.field_write_word(&key.0, &key.1, &key.2, target, word, pc)
         }
@@ -8101,7 +8101,7 @@ impl Vm {
             let raw = if let Some(unit) = array {
                 self.unsafe_array(t, off - 16, unit, unsafe_width(ty), put.then_some(value))?
             } else {
-                let key = self.unsafe_offsets.get((off - 1).max(0) as usize).cloned()
+                let key = self.unsafe_field(off)
                     .ok_or(VmError::BadHandle { handle: t, pc })?;
                 match (put, wide) {
                     (false, false) => self.field_read_word(&key.0, &key.1, &key.2, t, pc)? as u64,
@@ -8133,10 +8133,10 @@ impl Vm {
                     _ => return Err(VmError::BadHandle { handle: field, pc }),
                 };
                 if let Some(i) = self.unsafe_offsets.iter().position(|k| *k == key) {
-                    return Ok(Outcome::ReturnWide(i as i64 + 1));
+                    return Ok(Outcome::ReturnWide((i as i64 + 1) * UNSAFE_STEP));
                 }
                 self.ensure_statics(&key.0); self.unsafe_offsets.push(key);
-                Ok(Outcome::ReturnWide(self.unsafe_offsets.len() as i64))
+                Ok(Outcome::ReturnWide(self.unsafe_offsets.len() as i64 * UNSAFE_STEP))
             }
             "staticFieldBase" => {
                 let field = args.get(1).copied().unwrap_or(0);
@@ -8185,7 +8185,7 @@ impl Vm {
             }
             "getAndSetLong" | "getAndAddLong" => {
                 let (t, off, v) = (args.get(1).copied().unwrap_or(0), wide_arg(args, 2), wide_arg(args, 4));
-                let key = self.unsafe_offsets.get((off - 1).max(0) as usize).cloned()
+                let key = self.unsafe_field(off)
                     .ok_or(VmError::BadHandle { handle: t, pc })?;
                 let old = self.field_read_wide(&key.0, &key.1, &key.2, t, pc)?;
                 let new = if name == "getAndAddLong" { old.wrapping_add(v) } else { v };
@@ -8203,7 +8203,7 @@ impl Vm {
             }
             "getLong" | "putLong" | "putOrderedLong" => {
                 let (t, off) = (args.get(1).copied().unwrap_or(0), wide_arg(args, 2));
-                let key = self.unsafe_offsets.get((off - 1).max(0) as usize).cloned()
+                let key = self.unsafe_field(off)
                     .ok_or(VmError::BadHandle { handle: t, pc })?;
                 if name == "getLong" {
                     Ok(Outcome::ReturnWide(self.field_read_wide(&key.0, &key.1, &key.2, t, pc)?))
@@ -8223,13 +8223,13 @@ impl Vm {
             }
             "getLongVolatile" => {
                 let (t, off) = (args.get(1).copied().unwrap_or(0), wide_arg(args, 2));
-                let key = self.unsafe_offsets.get((off - 1).max(0) as usize).cloned()
+                let key = self.unsafe_field(off)
                     .ok_or(VmError::BadHandle { handle: t, pc })?;
                 Ok(Outcome::ReturnWide(self.field_read_wide(&key.0, &key.1, &key.2, t, pc)?))
             }
             "putLongVolatile" => {
                 let (t, off, v) = (args.get(1).copied().unwrap_or(0), wide_arg(args, 2), wide_arg(args, 4));
-                let key = self.unsafe_offsets.get((off - 1).max(0) as usize).cloned()
+                let key = self.unsafe_field(off)
                     .ok_or(VmError::BadHandle { handle: t, pc })?;
                 self.field_write_wide(&key.0, &key.1, &key.2, t, v, pc)?;
                 Ok(Outcome::ReturnVoid)
@@ -8247,7 +8247,7 @@ impl Vm {
             "compareAndSwapLong" => {
                 let (t, off) = (args.get(1).copied().unwrap_or(0), wide_arg(args, 2));
                 let (expect, update) = (wide_arg(args, 4), wide_arg(args, 6));
-                let key = self.unsafe_offsets.get((off - 1).max(0) as usize).cloned()
+                let key = self.unsafe_field(off)
                     .ok_or(VmError::BadHandle { handle: t, pc })?;
                 if self.field_read_wide(&key.0, &key.1, &key.2, t, pc)? == expect {
                     self.field_write_wide(&key.0, &key.1, &key.2, t, update, pc)?;
@@ -12001,10 +12001,7 @@ impl Vm {
         if source == 0 {
             return Err(VmError::NullPointer { pc });
         }
-        let entries: Vec<(u32, u32)> = match self.object(source).map(|o| &o.kind) {
-            Some(ObjectKind::RustHashMap(v)) => v.clone(),
-            _ => Vec::new(),
-        };
+        let entries = self.any_map_entries(source)?;
         if self.is_instance(receiver, "Ljava/util/LinkedHashMap;") {
             for (k, v) in entries {
                 self.native_hashmap_put(&[receiver, k, v], pc)?;
@@ -13620,7 +13617,7 @@ impl Vm {
                 let list = args.first().copied().unwrap_or(0);
                 let key = args.get(1).copied().unwrap_or(0);
                 if list == 0 { return Err(VmError::NullPointer { pc }); }
-                let n = self.collection_len(list).unwrap_or(0);
+                let n = self.any_len(list)?;
                 if n == 0 { return Ok(Outcome::ReturnInt(-1)); }
                 let random_access = self.is_instance(list, "Ljava/util/RandomAccess;");
                 if random_access {
@@ -13675,7 +13672,7 @@ impl Vm {
             "shuffle" => {
                 let list = args.first().copied().unwrap_or(0);
                 if list == 0 { return Err(VmError::NullPointer { pc }); }
-                let n = self.collection_len(list).unwrap_or(0);
+                let n = self.any_len(list)?;
                 let mut arr: Vec<u32> = (0..n).filter_map(|i| self.call_instance(list, "get", "(I)Ljava/lang/Object;", &[list, i as u32]).ok().and_then(|o| match o { Outcome::ReturnObject(h)=>Some(h), _=>None })).collect();
                 for i in (1..n).rev() {
                     let r = self.next_rng_u64();
@@ -13690,7 +13687,7 @@ impl Vm {
             "sort" => {
                 let list = args.first().copied().unwrap_or(0);
                 if list == 0 { return Err(VmError::NullPointer { pc }); }
-                let n = self.collection_len(list).unwrap_or(0);
+                let n = self.any_len(list)?;
                 let arr = self.alloc_array("[Ljava/lang/Object;", n)?;
                 for i in 0..n {
                     let v = self.call_instance(list, "get", "(I)Ljava/lang/Object;", &[list, i as u32]).ok().and_then(|o| match o { Outcome::ReturnObject(h)=>Some(h), _=>None }).unwrap_or(0);
@@ -13830,8 +13827,8 @@ impl Vm {
                 if dest == 0 || src == 0 {
                     return Err(VmError::NullPointer { pc });
                 }
-                let n = self.collection_len(src).unwrap_or(0);
-                let dn = self.collection_len(dest).unwrap_or(0);
+                let n = self.any_len(src)?;
+                let dn = self.any_len(dest)?;
                 if dn < n {
                     return Err(VmError::IndexOutOfBounds(
                         "copy destination too small".into(),
@@ -13861,7 +13858,7 @@ impl Vm {
                 if list == 0 {
                     return Err(VmError::NullPointer { pc });
                 }
-                let n = self.collection_len(list).unwrap_or(0);
+                let n = self.any_len(list)?;
                 for i in 0..n {
                     let _ = self.call_instance(
                         list,
@@ -13909,7 +13906,7 @@ impl Vm {
                 if list == 0 {
                     return Err(VmError::NullPointer { pc });
                 }
-                let n = self.collection_len(list).unwrap_or(0);
+                let n = self.any_len(list)?;
                 let mut items: Vec<u32> = (0..n)
                     .filter_map(|i| {
                         self.call_instance(list, "get", "(I)Ljava/lang/Object;", &[list, i as u32])
@@ -13948,7 +13945,7 @@ impl Vm {
                 if list == 0 {
                     return Err(VmError::NullPointer { pc });
                 }
-                let n = self.collection_len(list).unwrap_or(0);
+                let n = self.any_len(list)?;
                 let mut changed = false;
                 for i in 0..n {
                     let v = self
@@ -13977,8 +13974,8 @@ impl Vm {
                 if src == 0 || target == 0 {
                     return Err(VmError::NullPointer { pc });
                 }
-                let sn = self.collection_len(src).unwrap_or(0);
-                let tn = self.collection_len(target).unwrap_or(0);
+                let sn = self.any_len(src)?;
+                let tn = self.any_len(target)?;
                 let s: Vec<u32> = (0..sn)
                     .filter_map(|i| {
                         self.call_instance(src, "get", "(I)Ljava/lang/Object;", &[src, i as u32])
@@ -16266,6 +16263,7 @@ impl Vm {
     /// (lists, sets, maps as key sets, entry sets as key sets, and
     /// array-backed lists); `None` for other objects.
     fn collection_elems_snapshot(&self, handle: u32) -> Option<Vec<u32>> {
+        if let Some(v) = self.live_view(handle) { return Some(v); }
         match self.object(handle).map(|o| &o.kind) {
             Some(ObjectKind::RustArrayList(v)) => Some(v.clone()),
             Some(ObjectKind::RustVector { elems, .. }) => Some(elems.clone()),
@@ -17726,13 +17724,15 @@ impl Vm {
                 Ok(Outcome::ReturnVoid)
             }
             "setWritable" => {
+                // El segundo argumento, ownerOnly, es true si no se da.
+                let bits = if args.len() > 2 && args[2] == 0 { 0o222 } else { 0o200 };
                 let writable = args.get(1).copied().unwrap_or(0) != 0;
                 let ok = match std::fs::metadata(p) {
                     Ok(m) => {
                         use std::os::unix::fs::PermissionsExt;
                         let mut perms = m.permissions();
                         let mode = perms.mode();
-                        let new_mode = if writable { mode | 0o200 } else { mode & !0o200 };
+                        let new_mode = if writable { mode | bits } else { mode & !bits };
                         perms.set_mode(new_mode);
                         std::fs::set_permissions(p, perms).is_ok()
                     }
@@ -17741,13 +17741,15 @@ impl Vm {
                 bool_out(ok)
             }
             "setReadable" => {
+                // El segundo argumento, ownerOnly, es true si no se da.
+                let bits = if args.len() > 2 && args[2] == 0 { 0o444 } else { 0o400 };
                 let readable = args.get(1).copied().unwrap_or(0) != 0;
                 let ok = match std::fs::metadata(p) {
                     Ok(m) => {
                         use std::os::unix::fs::PermissionsExt;
                         let mut perms = m.permissions();
                         let mode = perms.mode();
-                        let new_mode = if readable { mode | 0o400 } else { mode & !0o400 };
+                        let new_mode = if readable { mode | bits } else { mode & !bits };
                         perms.set_mode(new_mode);
                         std::fs::set_permissions(p, perms).is_ok()
                     }
@@ -17756,13 +17758,15 @@ impl Vm {
                 bool_out(ok)
             }
             "setExecutable" => {
+                // El segundo argumento, ownerOnly, es true si no se da.
+                let bits = if args.len() > 2 && args[2] == 0 { 0o111 } else { 0o100 };
                 let executable = args.get(1).copied().unwrap_or(0) != 0;
                 let ok = match std::fs::metadata(p) {
                     Ok(m) => {
                         use std::os::unix::fs::PermissionsExt;
                         let mut perms = m.permissions();
                         let mode = perms.mode();
-                        let new_mode = if executable { mode | 0o100 } else { mode & !0o100 };
+                        let new_mode = if executable { mode | bits } else { mode & !bits };
                         perms.set_mode(new_mode);
                         std::fs::set_permissions(p, perms).is_ok()
                     }
@@ -17936,7 +17940,7 @@ impl Vm {
 
     /// key_equals plus the app's own equals() for ordinary DEX
     /// objects (arity Symbol keys in Calculator depend on it).
-    fn key_equals_mut(&mut self, a: u32, b: u32, pc: usize) -> bool {
+    pub(crate) fn key_equals_mut(&mut self, a: u32, b: u32, pc: usize) -> bool {
         if self.key_equals(a, b) {
             return true;
         }
@@ -18157,7 +18161,7 @@ impl Vm {
         receiver != 0 && self.is_instance(receiver, "Ljava/util/Hashtable;")
     }
 
-    pub(super) fn native_hashmap_init(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
+    pub(super) fn native_hashmap_init(&mut self, args: &[u32], sig: &str, pc: usize) -> Result<Outcome, VmError> {
         let receiver = args.first().copied().unwrap_or(0);
         self.map_index.remove(&receiver);
         let obj = self
@@ -18165,6 +18169,7 @@ impl Vm {
             .get_mut(receiver.wrapping_sub(1) as usize)
             .ok_or(VmError::BadHandle { handle: receiver, pc })?;
         obj.kind = ObjectKind::RustHashMap(Vec::new());
+        if sig == "(Ljava/util/Map;)V" { return self.native_hashmap_put_all(args, pc); }
         Ok(Outcome::ReturnVoid)
     }
 
@@ -18210,13 +18215,7 @@ impl Vm {
                 if source == 0 {
                     return Err(VmError::NullPointer { pc });
                 }
-                let entries = match self.object(source).map(|o| &o.kind) {
-                    Some(ObjectKind::RustHashMap(v)) => v.clone(),
-                    Some(ObjectKind::RustTreeMap { entries, .. }) => entries.clone(),
-                    Some(ObjectKind::RustEnumMap { entries, .. }) => entries.clone(),
-                    _ => Vec::new(),
-                };
-                (entries, false)
+                (self.any_map_entries(source)?, false)
             }
             _ => (Vec::new(), false),
         };
@@ -18368,16 +18367,6 @@ impl Vm {
         }
     }
 
-    fn idhm_source_entries(&self, source: u32) -> Vec<(u32, u32)> {
-        match self.object(source).map(|o| &o.kind) {
-            Some(ObjectKind::RustHashMap(v)) => v.clone(),
-            Some(ObjectKind::RustIdentityHashMap(v)) => v.clone(),
-            Some(ObjectKind::RustTreeMap { entries, .. }) => entries.clone(),
-            Some(ObjectKind::RustEnumMap { entries, .. }) => entries.clone(),
-            _ => Vec::new(),
-        }
-    }
-
     pub(super) fn native_identity_hashmap_init(
         &mut self,
         args: &[u32],
@@ -18400,7 +18389,7 @@ impl Vm {
                 if source == 0 {
                     return Err(VmError::NullPointer { pc });
                 }
-                self.idhm_source_entries(source)
+                self.any_map_entries(source)?
             }
             _ => Vec::new(),
         };
@@ -18492,7 +18481,7 @@ impl Vm {
                 if source == 0 {
                     return Err(VmError::NullPointer { pc });
                 }
-                for (k, v) in self.idhm_source_entries(source) {
+                for (k, v) in self.any_map_entries(source)? {
                     self.idhm_put(receiver, k, v, pc)?;
                 }
                 Ok(Outcome::ReturnVoid)
@@ -18617,15 +18606,6 @@ impl Vm {
         Ok(())
     }
 
-    fn map_source_entries(&self, h: u32) -> Vec<(u32, u32)> {
-        match self.object(h).map(|o| &o.kind) {
-            Some(ObjectKind::RustHashMap(v)) => v.clone(),
-            Some(ObjectKind::RustTreeMap { entries, .. }) => entries.clone(),
-            Some(ObjectKind::RustEntrySet(v)) => v.clone(),
-            _ => Vec::new(),
-        }
-    }
-
     fn tm_insert(&mut self, entries: &mut Vec<(u32, u32)>, comparator: u32, key: u32, value: u32, pc: usize) -> Result<u32, VmError> {
         if entries.is_empty() {
             entries.push((key, value));
@@ -18676,7 +18656,7 @@ impl Vm {
                         comparator = *c;
                     }
                 }
-                let src_entries = self.map_source_entries(src);
+                let src_entries = self.any_map_entries(src)?;
                 for (k, v) in src_entries {
                     self.tm_insert(&mut entries, comparator, k, v, pc)?;
                 }
@@ -18744,7 +18724,7 @@ impl Vm {
             "putAll" => {
                 let src = args.get(1).copied().unwrap_or(0);
                 if src == 0 { return Err(VmError::NullPointer { pc }); }
-                let src_entries = self.map_source_entries(src);
+                let src_entries = self.any_map_entries(src)?;
                 let (mut entries, comparator) = self.tm_entries(receiver, pc)?;
                 for (k, v) in src_entries {
                     self.tm_insert(&mut entries, comparator, k, v, pc)?;
@@ -19250,7 +19230,7 @@ impl Vm {
                     self.em_store(receiver, key_type, entries, pc)?;
                     return Ok(Outcome::ReturnVoid);
                 }
-                let src_entries = self.map_source_entries(src);
+                let src_entries = self.any_map_entries(src)?;
                 if src_entries.is_empty() {
                     return Err(VmError::IllegalArgument(String::new()));
                 }
@@ -19287,7 +19267,7 @@ impl Vm {
             "putAll" => {
                 let src = args.get(1).copied().unwrap_or(0);
                 if src == 0 { return Err(VmError::NullPointer { pc }); }
-                let src_entries = self.map_source_entries(src);
+                let src_entries = self.any_map_entries(src)?;
                 let (kt, mut entries) = self.em_entries(receiver, pc)?;
                 for (k, v) in src_entries {
                     self.em_validate(&kt, k, pc)?;
@@ -20160,6 +20140,27 @@ impl Vm {
         let class = self.object_class(view)?;
         let map = self.obj_field(view, class, "__map", "Ljava/lang/Object;");
         (map != 0).then(|| (map, class.ends_with("$KeySet;")))
+    }
+
+    /// Elementos que tiene ahora un keySet() o values(): en Java son vistas
+    /// del mapa y ven lo que se añade después de pedirlas.
+    fn live_view(&self, view: u32) -> Option<Vec<u32>> {
+        let o = self.object(view)?;
+        if !matches!(o.kind, ObjectKind::RustCollectionView(_)) { return None; }
+        let map = self.obj_field(view, &o.class, "__map", "Ljava/lang/Object;");
+        let pairs = match self.object(map).map(|m| &m.kind)? {
+            ObjectKind::RustHashMap(v) | ObjectKind::RustIdentityHashMap(v) => v,
+            ObjectKind::RustTreeMap { entries, .. } | ObjectKind::RustEnumMap { entries, .. } => entries,
+            _ => return None,
+        };
+        let keys = o.class.ends_with("$KeySet;");
+        Some(pairs.iter().map(|(k, v)| if keys { *k } else { *v }).collect())
+    }
+
+    /// Pone al día una vista antes de usarla.
+    pub(crate) fn refresh_view(&mut self, view: u32) {
+        let Some(now) = self.live_view(view) else { return };
+        if let Some(ObjectKind::RustCollectionView(v)) = self.heap.get_mut(view as usize - 1).map(|o| &mut o.kind) { *v = now; }
     }
 
     fn map_pairs(&self, map: u32) -> Option<Vec<(u32, u32)>> {
@@ -21798,10 +21799,16 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         ["Ljava/util/List;", "Ljava/util/Set;", "Ljava/util/Map;"].into_iter().find(|f| self.class_assignable(at, f))
     }
 
+    /// Tamaño de cualquier colección, también una de la app.
+    fn any_len(&mut self, coll: u32) -> Result<usize, VmError> {
+        if let Some(n) = self.collection_len(coll) { return Ok(n); }
+        Ok(match self.call_instance(coll, "size", "()I", &[coll])? { Outcome::ReturnInt(n) => n.max(0) as usize, _ => 0 })
+    }
+
     /// Parejas clave-valor de cualquier `Map`, también uno de la app.
-    fn any_map_entries(&mut self, map: u32) -> Result<Vec<(u32, u32)>, VmError> {
+    pub(crate) fn any_map_entries(&mut self, map: u32) -> Result<Vec<(u32, u32)>, VmError> {
         match self.object(map).map(|o| &o.kind) {
-            Some(ObjectKind::RustHashMap(v) | ObjectKind::RustEntrySet(v)) => return Ok(v.clone()),
+            Some(ObjectKind::RustHashMap(v) | ObjectKind::RustEntrySet(v) | ObjectKind::RustIdentityHashMap(v)) => return Ok(v.clone()),
             Some(ObjectKind::RustTreeMap { entries, .. } | ObjectKind::RustEnumMap { entries, .. }) => return Ok(entries.clone()),
             Some(ObjectKind::RustWrappedCollection { target, .. }) => { let t = *target; return self.any_map_entries(t); }
             _ => {}
@@ -40676,6 +40683,19 @@ mod charset_tests {
 }
 
 /// Bytes that a value of this type takes for sun.misc.Unsafe.
+/// Separación entre dos campos en sun.misc.Unsafe. Los campos van alineados
+/// como en Android: protobuf escribe un booleano leyendo y escribiendo el int
+/// de la posición múltiplo de 4 en la que cae.
+const UNSAFE_STEP: i64 = 8;
+
+impl Vm {
+    /// Campo de una posición dada por objectFieldOffset.
+    fn unsafe_field(&self, offset: i64) -> Option<(String, String, String)> {
+        let i = usize::try_from(offset / UNSAFE_STEP - 1).ok()?;
+        self.unsafe_offsets.get(i).cloned()
+    }
+}
+
 fn unsafe_width(ty: &str) -> usize {
     match ty {
         "J" | "D" => 8,

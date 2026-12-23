@@ -432,6 +432,30 @@ impl Vm {
         Ok(list)
     }
 
+    /// Lo que java.util.AbstractMap hace por un mapa de la app a partir de
+    /// su entrySet() y su put().
+    fn abstract_map_call(&mut self, recv: u32, args: &[u32], name: &str) -> Result<Option<Outcome>, VmError> {
+        let a = args.get(1).copied().unwrap_or(0);
+        if name == "putAll" {
+            if a == 0 { return Err(VmError::NullPointer { pc: 0 }); }
+            for (k, v) in self.any_map_entries(a)? {
+                self.call_instance(recv, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", &[recv, k, v])?;
+            }
+            return Ok(Some(Outcome::ReturnVoid));
+        }
+        if !matches!(name, "size" | "isEmpty" | "get" | "containsKey" | "containsValue") { return Ok(None); }
+        let entries = self.any_map_entries(recv)?;
+        Ok(Some(match name {
+            "size" => Outcome::ReturnInt(entries.len() as i32),
+            "isEmpty" => Outcome::ReturnInt(entries.is_empty() as i32),
+            _ => {
+                let value = name == "containsValue";
+                let hit = entries.into_iter().find(|(k, v)| self.key_equals_mut(if value { *v } else { *k }, a, 0));
+                if name == "get" { Outcome::ReturnObject(hit.map_or(0, |e| e.1)) } else { Outcome::ReturnInt(hit.is_some() as i32) }
+            }
+        }))
+    }
+
     /// Elementos de cualquier Iterable de Java.
     pub(crate) fn iterable_elements(&mut self, coll: u32) -> Result<Vec<u32>, VmError> {
         let mut out = Vec::new();
@@ -458,6 +482,7 @@ impl Vm {
                 "addOnAccountsUpdatedListener" | "removeOnAccountsUpdatedListener" => void(),
                 _ => None,
             },
+            "Ljava/util/AbstractMap;" if recv != 0 => self.abstract_map_call(recv, args, name).transpose(),
             ARRAY_MAP | ARRAY_SET => self.array_map_call(declaring, recv, args, sig, name).transpose(),
             MAP if recv == 0 || matches!(name, "of" | "ofEntries" | "copyOf" | "entry") => self.map_factory(args, sig, name).transpose(),
             "Landroid/webkit/WebView;" if matches!(name, "restoreState" | "saveState") => obj(0),
@@ -588,5 +613,29 @@ mod tests {
         assert_eq!(get(&mut vm), channel);
         vm.package_name = Some("b".into());
         assert_eq!(get(&mut vm), 0);
+    }
+}
+
+#[cfg(test)]
+mod map_tests {
+    use crate::{Outcome, Vm};
+
+    #[test]
+    fn las_vistas_de_un_mapa_ven_lo_que_se_anade_despues() {
+        let mut vm = Vm::empty();
+        for class in ["Ljava/util/TreeMap;", "Ljava/util/HashMap;"] {
+            let m = vm.alloc_object(class).unwrap();
+            vm.call_instance(m, "<init>", "()V", &[m]).unwrap();
+            let Outcome::ReturnObject(keys) = vm.call_instance(m, "keySet", "()Ljava/util/Set;", &[m]).unwrap() else { panic!() };
+            let k = vm.alloc_string("uno");
+            vm.call_instance(m, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", &[m, k, k]).unwrap();
+            assert!(matches!(vm.call_instance(keys, "size", "()I", &[keys]).unwrap(), Outcome::ReturnInt(1)), "{class}");
+            assert_eq!(vm.iterable_elements(keys).unwrap(), vec![k], "{class}");
+            // Un mapa creado a partir de otro no sale vacío.
+            let n = vm.alloc_object("Ljava/util/HashMap;").unwrap();
+            vm.call_instance(n, "<init>", "()V", &[n]).unwrap();
+            vm.call_instance(n, "putAll", "(Ljava/util/Map;)V", &[n, m]).unwrap();
+            assert!(matches!(vm.call_instance(n, "size", "()I", &[n]).unwrap(), Outcome::ReturnInt(1)), "{class}");
+        }
     }
 }

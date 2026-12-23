@@ -200,6 +200,8 @@ pub struct ActivityInfo {
     /// android:screenOrientation (ActivityInfo.SCREEN_ORIENTATION_*).
     pub orientation: Option<i32>,
     pub is_launcher: bool,
+    /// Solo en servicios: android:enabled, exported y directBootAware.
+    pub service_state: Option<asteroid_vm::ServiceState>,
     pub intent_actions: Vec<String>,
     pub intent_categories: Vec<String>,
     pub intent_mime_types: Vec<String>,
@@ -450,6 +452,13 @@ fn parse_manifest(root: &Element, pool: &StringPool) -> Result<Manifest, ApkErro
                         }
                     }
                     info.meta_values = parse_meta(svc, pool);
+                    let flag = |n: &str| svc.attr(n).and_then(|a| a.as_bool());
+                    info.service_state = Some(asteroid_vm::ServiceState {
+                        enabled: flag("enabled").unwrap_or(true),
+                        // Sin decirlo, solo es público si atiende a alguna acción.
+                        exported: flag("exported").unwrap_or(!info.intent_actions.is_empty()),
+                        direct_boot: flag("directBootAware").unwrap_or(false),
+                    });
                     m.services.push(info);
                 }
                 for recv in child.children_named("receiver") {
@@ -678,6 +687,37 @@ impl Apk {
                 }
             }
             out.push(provider);
+        }
+        out
+    }
+
+    /// Servicios que gestionan cuentas, según su XML `account-authenticator`.
+    pub fn authenticators(&self) -> Vec<asteroid_vm::accounts17::Authenticator> {
+        use asteroid_vm::{accounts17::AUTHENTICATOR, gui::ResourceProvider, MetaValue};
+        let mut out = Vec::new();
+        for s in &self.manifest.services {
+            let Some(xml) = s.meta_values.iter().find_map(|(n, v)| match v {
+                MetaValue::Res(id) if n == AUTHENTICATOR => Some(*id),
+                _ => None,
+            }) else { continue };
+            let mut a = asteroid_vm::accounts17::Authenticator { service: self.manifest.qualified(s), ..Default::default() };
+            a.custom_tokens = s.meta_values.iter().any(|(n, v)| n == "android.accounts.AccountAuthenticator.customTokens"
+                && matches!(v, MetaValue::Int(1) | MetaValue::Bool(true)));
+            for ev in crate::layout::ApkResources::from_apk(self).xml_events(xml) {
+                if ev.event_type != 2 { continue; }
+                for (_, name, value, ty, data, _res) in &ev.attributes {
+                    match name.as_str() {
+                        "accountType" => a.account_type = if *ty == 1 { self.resolve_string(*data).unwrap_or_default() } else { value.clone() },
+                        "label" => a.label = *data,
+                        "icon" => a.icon = *data,
+                        "smallIcon" => a.small_icon = *data,
+                        "accountPreferences" => a.preferences = *data,
+                        "customTokens" => a.custom_tokens |= *data != 0,
+                        _ => {}
+                    }
+                }
+            }
+            if !a.account_type.is_empty() { out.push(a); }
         }
         out
     }

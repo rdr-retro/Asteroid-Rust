@@ -204,6 +204,17 @@ fn decode_string_value(tag: u8, content: &[u8]) -> String {
     }
 }
 
+/// Clave pública de un certificado: la estructura entera y solo sus bits.
+#[cfg_attr(not(feature = "tls"), allow(dead_code))]
+pub(crate) fn spki(der: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    let cert = children(read_tlv(der)?.0.content)?;
+    let tbs = children(cert.first()?.content)?;
+    let skip = tbs.first().is_some_and(|t| t.class == 2 && t.tag == 0) as usize;
+    let key = tbs.get(skip + 5)?;
+    let bits = children(key.content)?.get(1)?.content.get(1..)?.to_vec();
+    Some((key.full.to_vec(), bits))
+}
+
 pub fn parse_certificate(der: &[u8]) -> Option<X509Cert> {
     let (cert, used) = read_tlv(der)?;
     if cert.tag != 16 || used == 0 {

@@ -260,6 +260,11 @@ pub mod spaces;
 pub mod web17;
 mod sparse;
 mod trust;
+mod apksig;
+mod digest;
+mod services17;
+pub use services17::ServiceState;
+pub mod accounts17;
 mod buffers;
 mod bytes;
 mod platform17;
@@ -816,11 +821,19 @@ pub struct Vm {
     package_abis: HashMap<String, &'static str>,
     app_abi: &'static str,
     /// package -> (component class, "" = <application>) -> meta-data.
+    /// Estado que cada servicio declara en su manifiesto.
+    pub(crate) service_states: HashMap<String, HashMap<String, ServiceState>>,
     pub(crate) component_meta: HashMap<String, Vec<(String, String, MetaValue)>>,
     /// Hay motor web y su capa de Android 17 está cargada.
     pub(crate) web_layer: bool,
     /// Los DEX que se están cargando usan esa capa.
     pub(crate) web_apps: bool,
+    /// Lo mismo con las cuentas (`accounts17`).
+    pub(crate) account_layer: bool,
+    pub(crate) account_apps: bool,
+    pub(crate) authenticators: HashMap<String, Vec<accounts17::Authenticator>>,
+    /// Certificados que firman cada app, ya comprobados.
+    pub(crate) package_signers: HashMap<String, Vec<Vec<u8>>>,
     screen: screen::Screen,
     /// (class, name, type) of an instance-field reference -> declaring
     /// app class (see app_field_owner).
@@ -1238,9 +1251,14 @@ impl Vm {
             package_apks: HashMap::new(),
             package_abis: HashMap::new(),
             app_abi: if cfg!(target_arch = "x86_64") { "x86_64" } else { "arm64-v8a" },
+            service_states: HashMap::new(),
             component_meta: HashMap::new(),
             web_layer: false,
             web_apps: false,
+            account_layer: false,
+            account_apps: false,
+            authenticators: HashMap::new(),
+            package_signers: HashMap::new(),
             screen: Default::default(),
             field_owner_cache: Default::default(),
             field_key_cache: Default::default(),
@@ -1574,7 +1592,11 @@ impl Vm {
 
     fn push_object(&mut self, mut obj: Object) -> u32 {
         obj.marked = false;
-        if let ObjectKind::Array { elems, .. } = &obj.kind { self.bytes_since_gc += elems.len() * 8; }
+        match &obj.kind {
+            ObjectKind::Array { elems, .. } => self.bytes_since_gc += elems.len() * 8,
+            ObjectKind::InputStream { data, .. } => self.bytes_since_gc += data.len(),
+            _ => {}
+        }
         let h = match self.free_slots.pop() {
             Some(h) => {
                 self.heap[(h - 1) as usize] = obj;
@@ -2422,8 +2444,11 @@ impl Vm {
         resources: Option<Box<dyn gui::ResourceProvider>>,
     ) {
         self.web_apps = self.web_layer && self.package_profile(package) == ApiProfile::Android17;
+        self.account_apps = self.account_layer && self.package_profile(package) == ApiProfile::Android17;
+        self.package_signers.remove(package);
         let dex_id = if dexes.is_empty() { 0 } else { self.load_dexes(dexes) };
         self.web_apps = false;
+        self.account_apps = false;
         let mut resources = resources;
         if let Some(provider) = resources.as_mut() {
             provider.set_density(self.density);
@@ -5509,6 +5534,9 @@ impl Vm {
         args: &[u32],
         pc: usize,
     ) -> Result<Outcome, VmError> {
+        if matches!(method.kind, MethodKind::Native(_)) {
+            if let Some(&recv) = args.first() { self.refresh_view(recv); }
+        }
         let result = match method.kind.clone() {
             MethodKind::Native(NativeFn::AndroidFrameworkFn) => {
                 let r = self.native_android_framework_fn(declaring, args, sig, &method.name, pc);
@@ -5862,7 +5890,7 @@ impl Vm {
                 self.native_collection_is_empty(args, pc)
             }
             MethodKind::Native(NativeFn::CollectionClear) => self.native_collection_clear(args, pc),
-            MethodKind::Native(NativeFn::HashMapInit) => self.native_hashmap_init(args, pc),
+            MethodKind::Native(NativeFn::HashMapInit) => self.native_hashmap_init(args, sig, pc),
             MethodKind::Native(NativeFn::LinkedHashMapInit) => self.native_linked_hashmap_init(args, sig, pc),
             MethodKind::Native(NativeFn::IdentityHashMapInit) => self.native_identity_hashmap_init(args, sig, pc),
             MethodKind::Native(NativeFn::IdentityHashMapFn) => self.native_identity_hashmap_fn(args, &method.name, pc),

@@ -393,14 +393,14 @@ impl crate::Vm {
             if (n.widget.is_some() || n.class.ends_with("Clock;")) && n.handle != 0 { out.push(n.handle); }
             n.children.iter().for_each(|c| collect(c, out));
         }
-        if let Some(bg) = self.resource_provider.as_ref().and_then(|p| p.window_background_color()) {
+        if let Some(bg) = self.own_resources().and_then(|p| p.window_background_color()) {
             let lum = ((bg >> 16) & 0xff) * 3 + ((bg >> 8) & 0xff) * 6 + (bg & 0xff);
             THEME_TEXT.store(if bg >> 24 > 0x80 && lum < 1000 { 0xffff_ffff } else { PRIMARY }, std::sync::atomic::Ordering::Relaxed);
         }
         let mut handles = Vec::new();
         if let Some(root) = self.content_view.as_ref() { collect(root, &mut handles); }
         if handles.is_empty() { return; }
-        let accent = self.resource_provider.as_ref()
+        let accent = self.own_resources()
             .and_then(|p| p.style_value(0, 0x0101_0435))
             .filter(|v| (0x1c..=0x1f).contains(&v.0)).map(|v| v.1);
         for h in handles {

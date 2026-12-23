@@ -150,6 +150,10 @@ pub fn register_meta(vm: &mut Vm, apk: &Apk) {
         meta.extend(c.meta_values.iter().map(|(n, v)| (q.clone(), n.clone(), v.clone())));
     }
     vm.set_component_meta(m.id(), meta);
+    vm.set_service_states(m.id(), m.services.iter()
+        .filter_map(|s| Some((format!("L{};", m.qualified(s).replace('.', "/")), s.service_state?)))
+        .collect());
+    vm.set_authenticators(m.id(), apk.authenticators());
     for a in &m.activities {
         let Some(v) = a.orientation else { continue };
         vm.set_activity_orientation(m.id(), &format!("L{};", m.qualified(a).replace('.', "/")), v);

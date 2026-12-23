@@ -5565,7 +5565,7 @@ impl Vm {
             ]),
             ("Landroid/content/pm/ComponentInfo;", "Landroid/content/pm/PackageItemInfo;", vec![
                 field("applicationInfo", "Landroid/content/pm/ApplicationInfo;"),
-                field("processName", "Ljava/lang/String;"), field("enabled", "Z"), field("exported", "Z"),
+                field("processName", "Ljava/lang/String;"), field("enabled", "Z"), field("exported", "Z"), field("directBootAware", "Z"),
             ]),
             ("Landroid/content/pm/ActivityInfo;", "Landroid/content/pm/ComponentInfo;", vec![
                 field("theme", "I"), field("launchMode", "I"), field("screenOrientation", "I"),
@@ -8076,7 +8076,7 @@ impl Vm {
     /// Valor de un recurso citado en `<meta-data android:value="@…">`.
     fn meta_reference(&self, id: u32) -> crate::MetaValue {
         use crate::MetaValue::*;
-        let Some(p) = self.resource_provider.as_ref() else { return Res(id) };
+        let Some(p) = self.own_resources() else { return Res(id) };
         match p.typed_value(id) {
             Some((0x03, _)) => p.string(id).map_or(Res(id), Str),
             Some((0x04, v)) => Float(f32::from_bits(v)),
@@ -9156,7 +9156,7 @@ impl Vm {
                 vm.package_runtimes.get(&package)
                     .and_then(|r| r.resources.as_ref())
                     .and_then(|p| p.drawable_image(res))
-                    .or_else(|| vm.resource_provider.as_ref().and_then(|p| p.drawable_image(res)))
+                    .or_else(|| vm.own_resources().and_then(|p| p.drawable_image(res)))
             };
             let act = match name {
                 "setImageViewResource" => Act::Image(res_image(self, a(self, 2))),
@@ -11071,7 +11071,7 @@ impl Vm {
         out
     }
 
-    fn make_declared_resolve_info(&mut self, package: &str, descriptor: &str) -> Result<u32, VmError> {
+    pub(crate) fn make_declared_resolve_info(&mut self, package: &str, descriptor: &str) -> Result<u32, VmError> {
         let class_name = crate::spaces::java_name(&descriptor);
         let pkg = self.installed_packages.iter().find(|p| p.package == package).cloned()
             .unwrap_or_else(|| crate::InstalledPackage {
@@ -11265,7 +11265,7 @@ impl Vm {
     /// resources, nested screens/intents clickable. Preference
     /// objects are created and findable by key.
     pub(crate) fn inflate_preferences(&mut self, activity: u32, res_id: u32) -> Result<(), VmError> {
-        let events = self.resource_provider.as_ref().map(|p| p.xml_events(res_id)).unwrap_or_default();
+        let events = self.own_resources().map(|p| p.xml_events(res_id)).unwrap_or_default();
         let attr = |ev: &crate::gui::XmlEvent, name: &str| -> Option<(String, u8, u32)> {
             ev.attributes.iter().find(|(_, n, _, _, _, _)| n == name)
                 .map(|(_, _, v, t, d, _)| (v.clone(), *t, *d))
@@ -11354,7 +11354,7 @@ impl Vm {
             // their own drawable), drawn left like Froyo.
             let icon = attr(ev, "icon").and_then(|(_, t, d)| {
                 if t == 1 && d != 0 {
-                    self.resource_provider.as_ref().and_then(|p| p.drawable_image(d))
+                    self.own_resources().and_then(|p| p.drawable_image(d))
                 } else {
                     None
                 }
@@ -11876,7 +11876,7 @@ impl Vm {
             0x0105_0001 => return Some(35.0 * self.density), // status_bar_height (v26 wider bar)
             _ => {}
         }
-        let (t, data) = self.resource_provider.as_ref()?.typed_value(res_id)?;
+        let (t, data) = self.own_resources()?.typed_value(res_id)?;
         match t {
             0x05 => Some(complex_to_dimension(data, self.density)),
             0x10 => Some(data as i32 as f32),
@@ -11886,8 +11886,7 @@ impl Vm {
     }
 
     pub(crate) fn resolve_string_id(&self, res_id: u32) -> Option<String> {
-        self.resource_provider
-            .as_ref()
+        self.own_resources()
             .and_then(|p| p.string(res_id))
             .or_else(|| crate::gui::framework_string(res_id).map(|s| s.to_string()))
     }
@@ -12027,9 +12026,7 @@ impl Vm {
             }
         }
         if root.background_image.is_none() {
-            if let Some(color) = self
-                .resource_provider
-                .as_ref()
+            if let Some(color) = self.own_resources()
                 .and_then(|p| p.window_background_color())
             {
                 root.background = Some(color);
@@ -12709,9 +12706,7 @@ impl Vm {
             }
         }
         // Single-app fallback: foreground APK manifest filters.
-        if let Some(desc) = self
-            .resource_provider
-            .as_ref()
+        if let Some(desc) = self.own_resources()
             .and_then(|prov| prov.resolve_activity(&action, &mime))
         {
             return Some((self.package_name.clone().unwrap_or_default(), desc));
@@ -12816,7 +12811,7 @@ impl Vm {
         Ok((service, 0))
     }
 
-    fn bind_service(&mut self, intent: u32, connection: u32) -> Result<bool, VmError> {
+    pub(crate) fn bind_service(&mut self, intent: u32, connection: u32) -> Result<bool, VmError> {
         let Some((package, descriptor)) = self.resolve_service(intent) else {
             self.log_framework("bindService: sin servicio registrado para el intent".into());
             return Ok(false);
@@ -15223,7 +15218,7 @@ impl Vm {
     pub(crate) fn resolve_text_arg(&self, sig: &str, handle_or_id: u32) -> String {
         if sig.contains("(I") && !sig.contains("CharSequence") {
             if let Some(s) = gui::framework_string(handle_or_id) { return s.to_string(); }
-            if let Some(s) = self.resource_provider.as_ref().and_then(|p| p.string(handle_or_id)) { return s; }
+            if let Some(s) = self.own_resources().and_then(|p| p.string(handle_or_id)) { return s; }
             return String::new();
         }
         if let Some(t) = self.string_value(handle_or_id) {
@@ -17616,7 +17611,7 @@ impl Vm {
                 let decoded: Option<(gui::GuiImage, &str)> = match name {
                     "decodeResource" => {
                         let res_id = args.get(1).copied().unwrap_or(0);
-                        self.resource_provider.as_ref()
+                        self.own_resources()
                             .and_then(|p| p.drawable_image(res_id))
                             .map(|img| (img, "image/png"))
                     }
@@ -19026,7 +19021,7 @@ impl Vm {
                 // loadAnimation: parse the anim XML resource when
                 // the provider can supply its events.
                 let res_id = args.get(1).copied().unwrap_or(0);
-                let events = self.resource_provider.as_ref()
+                let events = self.own_resources()
                     .map(|p| p.xml_events(res_id))
                     .unwrap_or_default();
                 if events.is_empty() {
@@ -19990,7 +19985,7 @@ impl Vm {
                     args.first().and_then(|h| self.string_value(*h)).unwrap_or("").to_string()
                 };
                 let bytes = if name == "createFromAsset" {
-                    self.resource_provider.as_ref().and_then(|p| p.asset(&path))
+                    self.own_resources().and_then(|p| p.asset(&path))
                 } else {
                     std::fs::read(self.host_path_for(&path)).ok()
                 };
@@ -20718,7 +20713,7 @@ impl Vm {
                         }
                     }
                     if labels.is_empty() && sig.starts_with("(I") {
-                        if let Some(vals) = self.resource_provider.as_ref().map(|p| p.array_values(arr)) {
+                        if let Some(vals) = self.own_resources().map(|p| p.array_values(arr)) {
                             for (_, _, st) in vals { if let Some(t) = st { labels.push(t); } }
                         }
                     }
@@ -21906,7 +21901,7 @@ impl Vm {
                 }
                 if is_dialog {
                     let layout = args.get(1).copied().unwrap_or(0) as u32;
-                    if let Some(provider) = self.resource_provider.as_ref() {
+                    if let Some(provider) = self.own_resources() {
                         if let Ok(mut tree) = provider.inflate_layout(layout) {
                             self.assign_view_handles(&mut tree, recv);
                             let root_handle = tree.handle;
@@ -21918,7 +21913,7 @@ impl Vm {
                 }
                 let layout = args.get(1).copied().unwrap_or(0) as i32;
                 self.set_obj_field(recv, "Landroid/app/Activity;", "mContentLayoutId", "I", layout as u32);
-                let Some(provider) = self.resource_provider.as_ref() else {
+                let Some(provider) = self.own_resources() else {
                     self.log_framework(format!(
                         "setContentView(layoutId=0x{layout:08x}) sin proveedor de recursos del host"
                     ));
@@ -22255,7 +22250,7 @@ impl Vm {
                     ));
                     return Ok(Outcome::ReturnObject(root_handle));
                 }
-                let Some(provider) = self.resource_provider.as_ref() else {
+                let Some(provider) = self.own_resources() else {
                     return Err(VmError::Runtime(format!(
                         "LayoutInflater.inflate(0x{layout:08x}): el host no dio recursos del APK"
                     )));
@@ -24076,7 +24071,7 @@ impl Vm {
                     .and_then(|h| self.string_value(*h))
                     .unwrap_or("")
                     .to_string();
-                match self.resource_provider.as_ref().and_then(|p| p.asset(&name)) {
+                match self.own_resources().and_then(|p| p.asset(&name)) {
                     Some(bytes) => {
                         self.log_framework(format!("AssetManager.open(\"{name}\") {} bytes", bytes.len()));
                         let stream = self.push_object(Object {
@@ -24096,9 +24091,7 @@ impl Vm {
                     .and_then(|h| self.string_value(*h))
                     .unwrap_or("")
                     .to_string();
-                let names = self
-                    .resource_provider
-                    .as_ref()
+                let names = self.own_resources()
                     .map(|p| p.asset_list(&dir))
                     .unwrap_or_default();
                 let arr = self.alloc_array("[Ljava/lang/String;", names.len())?;
@@ -24148,12 +24141,12 @@ impl Vm {
                     return Ok(Outcome::ReturnObject(v));
                 }
                 let res_id = args.get(1).copied().unwrap_or(0);
-                let values = self.resource_provider.as_ref().map(|p| p.array_values(res_id)).unwrap_or_default();
+                let values = self.own_resources().map(|p| p.array_values(res_id)).unwrap_or_default();
                 let mut strings: Vec<String> = Vec::new();
                 for (dtype, data, string) in &values {
                     if let Some(s) = string { strings.push(s.clone()); }
                     else if *dtype == 0x01 {
-                        strings.push(self.resource_provider.as_ref().and_then(|p| p.string(*data)).unwrap_or_default());
+                        strings.push(self.own_resources().and_then(|p| p.string(*data)).unwrap_or_default());
                     } else { strings.push(String::new()); }
                 }
                 let arr = self.alloc_array("[Ljava/lang/String;", strings.len())?;
@@ -24172,7 +24165,7 @@ impl Vm {
                     return Ok(Outcome::ReturnObject(v));
                 }
                 let res_id = args.get(1).copied().unwrap_or(0);
-                let values = self.resource_provider.as_ref().map(|p| p.array_values(res_id)).unwrap_or_default();
+                let values = self.own_resources().map(|p| p.array_values(res_id)).unwrap_or_default();
                 let arr = self.alloc_array("[I", values.len())?;
                 for (i, (_, data, _)) in values.iter().enumerate() {
                     self.array_set(arr, i as i32, *data as u64, pc)?;
@@ -24181,7 +24174,7 @@ impl Vm {
             }
             ("openRawResource", _) => {
                 let res_id = args.get(1).copied().unwrap_or(0);
-                match self.resource_provider.as_ref().and_then(|p| p.raw_resource(res_id)) {
+                match self.own_resources().and_then(|p| p.raw_resource(res_id)) {
                     Some(bytes) => {
                         self.log_framework(format!("Resources.openRawResource(0x{res_id:08x}): {} bytes del APK", bytes.len()));
                         let stream = self.push_object(Object {
@@ -24206,9 +24199,7 @@ impl Vm {
                 // drawable / getColor(0) black (ES File Explorer
                 // home: black background, invisible dark labels).
                 let res_id = args.get(1).copied().unwrap_or(0);
-                let resolved = self
-                    .resource_provider
-                    .as_ref()
+                let resolved = self.own_resources()
                     .and_then(|p| p.resource_name(res_id));
                 let value = match (name, resolved) {
                     ("getResourceEntryName", Some((_, _, entry))) => entry,
@@ -24414,8 +24405,7 @@ impl Vm {
                 let toast = self.alloc_object("Landroid/widget/Toast;")?;
                 let text = if sig == "(Landroid/content/Context;II)Landroid/widget/Toast;" {
                     let res_id = args.get(1).copied().unwrap_or(0);
-                    self.resource_provider
-                        .as_ref()
+                    self.own_resources()
                         .and_then(|p| p.string(res_id))
                         .unwrap_or_else(|| format!("@0x{res_id:08x}"))
                 } else {
@@ -24657,7 +24647,7 @@ impl Vm {
                     crate::api17::style_list_row(&mut node, resource);
                     if resource >> 24 == 0x7f {
                         // App layout resource: inflate for real.
-                        if let Some(provider) = self.resource_provider.as_ref() {
+                        if let Some(provider) = self.own_resources() {
                             match provider.inflate_layout(resource) {
                                 Ok(mut inflated) => {
                                     if let Some(text_node) =
@@ -25087,10 +25077,10 @@ impl Vm {
             }
             ("setBackgroundResource", _) | ("setImageResource", _) => {
                 let res_id = args.get(1).copied().unwrap_or(0);
-                let image = self.resource_provider.as_ref().and_then(|p| p.drawable_image(res_id));
+                let image = self.own_resources().and_then(|p| p.drawable_image(res_id));
                 // Selectors keep their pressed/focused/disabled states.
                 let states = if name == "setBackgroundResource" {
-                    self.resource_provider.as_ref().map(|p| p.drawable_states(res_id)).unwrap_or_default()
+                    self.own_resources().map(|p| p.drawable_states(res_id)).unwrap_or_default()
                 } else {
                     Vec::new()
                 };
@@ -25938,7 +25928,7 @@ impl Vm {
                 if layout_id == 0 {
                     return Err(VmError::Runtime("ViewStub.inflate sin layout".into()));
                 }
-                let Some(provider) = self.resource_provider.as_ref() else {
+                let Some(provider) = self.own_resources() else {
                     return Err(VmError::Runtime("ViewStub.inflate sin recursos".into()));
                 };
                 let mut tree = provider.inflate_layout(layout_id)
@@ -26301,7 +26291,7 @@ impl Vm {
                 if layout_id == 0 {
                     return Err(VmError::Runtime("ViewStub.inflate sin layout".into()));
                 }
-                let Some(provider) = self.resource_provider.as_ref() else {
+                let Some(provider) = self.own_resources() else {
                     return Err(VmError::Runtime("ViewStub.inflate sin recursos".into()));
                 };
                 let mut tree = provider.inflate_layout(layout_id)
@@ -26758,7 +26748,7 @@ impl Vm {
                 // node's left compound drawable so it draws.
                 let arg = args.get(1).copied().unwrap_or(0);
                 let drawable = if sig == "(I)V" {
-                    match self.resource_provider.as_ref().and_then(|p| p.drawable_image(arg)) {
+                    match self.own_resources().and_then(|p| p.drawable_image(arg)) {
                         Some(img) => self.make_bitmap_drawable(img).unwrap_or(0),
                         None => 0,
                     }
@@ -26972,9 +26962,7 @@ impl Vm {
                 let res_id = args.get(1).copied().unwrap_or(0);
                 let class = self.object_class(recv).unwrap_or("").to_string();
                 if class == "Landroid/widget/Toast;" {
-                    let text = self
-                        .resource_provider
-                        .as_ref()
+                    let text = self.own_resources()
                         .and_then(|p| p.string(res_id))
                         .unwrap_or_else(|| format!("@0x{res_id:08x}"));
                     let th = self.alloc_string(&text);
@@ -28122,7 +28110,7 @@ impl Vm {
                 if set != 0 { return Ok(Outcome::ReturnObject(set)); }
                 let src = self.find_view_node_mut(recv).and_then(|v| v.raw_attrs.iter()
                     .find(|a| a.0 == 0x01010119 && a.2 == 1).map(|a| a.1 as u32));
-                let events = src.and_then(|id| self.resource_provider.as_ref().map(|r| r.xml_events(id))).unwrap_or_default();
+                let events = src.and_then(|id| self.own_resources().map(|r| r.xml_events(id))).unwrap_or_default();
                 if events.first().is_none_or(|e| e.name != "transition") { return Ok(Outcome::ReturnObject(0)); }
                 let h = self.alloc_object(class)?;
                 self.set_obj_field(recv, "Landroid/widget/ImageView;", "transition", class, h);
@@ -28145,7 +28133,7 @@ impl Vm {
                     let reverse = name == "reverseTransition" && self.obj_field(recv, class, "reversed", "Z") == 0;
                     let id = self.obj_field(recv, class, if reverse { "second" } else { "first" }, "I");
                     let owner = self.obj_field(recv, class, "owner", "Landroid/view/View;");
-                    let img = self.resource_provider.as_ref().and_then(|r| r.drawable_image(id))
+                    let img = self.own_resources().and_then(|r| r.drawable_image(id))
                         .ok_or_else(|| VmError::Runtime(format!("TransitionDrawable: capa 0x{id:08x} sin imagen")))?;
                     let view = self.find_view_node_mut(owner)
                         .ok_or_else(|| VmError::Runtime("TransitionDrawable sin ImageView".into()))?;
@@ -28189,7 +28177,7 @@ impl Vm {
                     })
                 } else if name == "decodeResource" {
                     let res_id = args.get(1).copied().unwrap_or(0);
-                    self.resource_provider.as_ref().and_then(|p| p.drawable_image(res_id))
+                    self.own_resources().and_then(|p| p.drawable_image(res_id))
                 } else {
                     None
                 };
@@ -29084,6 +29072,12 @@ impl Vm {
                 self.call_instance(recv, "onStart", "(Landroid/content/Intent;I)V", &[recv, intent, id])?;
                 Ok(Outcome::ReturnInt(2)) // START_NOT_STICKY
             }
+            // El de Service: avisa al onStart() antiguo, como Android.
+            ("onStartCommand", _) if declaring == "Landroid/app/Service;" => {
+                let (intent, id) = (args.get(1).copied().unwrap_or(0), args.get(3).copied().unwrap_or(0));
+                self.call_instance(recv, "onStart", "(Landroid/content/Intent;I)V", &[recv, intent, id])?;
+                Ok(Outcome::ReturnInt(1)) // START_STICKY
+            }
             ("setIntentRedelivery", _) | ("onHandleIntent", _) => Ok(Outcome::ReturnVoid),
             ("stopSelf", _) => {
                 self.log_framework("Service.stopSelf registrado; el servicio sigue para clientes enlazados".into());
@@ -29334,25 +29328,8 @@ impl Vm {
                         return Err(VmError::UncaughtException(ex));
                     }
                 }
-                let h = self.alloc_object("Landroid/content/pm/ServiceInfo;")?;
-                let name_h = self.alloc_string(&class_name);
-                let pkg_s = self.alloc_string(&package);
-                for class in ["Landroid/content/pm/PackageItemInfo;", "Landroid/content/pm/ComponentInfo;"] {
-                    self.set_obj_field(h, class, "name", "Ljava/lang/String;", name_h);
-                    self.set_obj_field(h, class, "packageName", "Ljava/lang/String;", pkg_s);
-                }
-                if self.installed_packages.iter().any(|p| p.package == package) {
-                    let app_info = self.make_application_info(&package)?;
-                    self.set_obj_field(h, "Landroid/content/pm/ComponentInfo;", "applicationInfo", "Landroid/content/pm/ApplicationInfo;", app_info);
-                }
-                self.set_obj_field(h, "Landroid/content/pm/ComponentInfo;", "enabled", "Z", 1);
-                // PackageManager.GET_META_DATA.
-                if args.get(2).copied().unwrap_or(0) & 0x80 != 0 {
-                    if let Some(b) = self.meta_bundle(&package, &class_name)? {
-                        self.set_obj_field(h, "Landroid/content/pm/PackageItemInfo;", "metaData", "Landroid/os/Bundle;", b);
-                    }
-                }
-                Ok(Outcome::ReturnObject(h))
+                let desc = format!("L{};", class_name.replace('.', "/"));
+                Ok(Outcome::ReturnObject(self.make_service_info(&package, &desc, args.get(2).copied().unwrap_or(0))?))
             }
             ("getProviderInfo", _) => {
                 let h = self.alloc_object("Landroid/content/pm/ProviderInfo;")?;
@@ -29434,7 +29411,11 @@ impl Vm {
                 ));
                 Ok(Outcome::ReturnObject(list))
             }
-            ("queryIntentServices", _) | ("queryBroadcastReceivers", _) => {
+            ("queryIntentServices", _) => {
+                let (intent, flags) = (args.get(1).copied().unwrap_or(0), args.get(2).copied().unwrap_or(0));
+                Ok(Outcome::ReturnObject(self.query_intent_services(intent, flags)?))
+            }
+            ("queryBroadcastReceivers", _) => {
                 let list = self.alloc_object("Ljava/util/ArrayList;")?;
                 self.log_framework(format!("PackageManager.{name}: lista vacía (sin servicios/receptores registrados)"));
                 Ok(Outcome::ReturnObject(list))
@@ -30696,7 +30677,7 @@ impl Vm {
             }
             ("getColor", _) => {
                 let res_id = args.get(1).copied().unwrap_or(0);
-                match self.resource_provider.as_ref().and_then(|p| p.typed_value(res_id)) {
+                match self.own_resources().and_then(|p| p.typed_value(res_id)) {
                     Some((t, data)) if (0x1c..=0x1f).contains(&t) => Ok(Outcome::ReturnInt(data as i32)),
                     _ => {
                         self.log_framework(format!("getColor(0x{res_id:08x}) sin resolver; devuelve negro opaco"));
@@ -30724,14 +30705,14 @@ impl Vm {
             }
             ("getInteger", _) => {
                 let res_id = args.get(1).copied().unwrap_or(0);
-                match self.resource_provider.as_ref().and_then(|p| p.typed_value(res_id)) {
+                match self.own_resources().and_then(|p| p.typed_value(res_id)) {
                     Some((0x10, data)) => Ok(Outcome::ReturnInt(data as i32)),
                     _ => Ok(Outcome::ReturnInt(0)),
                 }
             }
             ("getBoolean", "(I)Z") => {
                 let res_id = args.get(1).copied().unwrap_or(0);
-                match self.resource_provider.as_ref().and_then(|p| p.typed_value(res_id)) {
+                match self.own_resources().and_then(|p| p.typed_value(res_id)) {
                     Some((0x12, data)) => Ok(Outcome::ReturnInt((data != 0) as i32)),
                     _ => Ok(Outcome::ReturnInt(0)),
                 }
@@ -30747,8 +30728,8 @@ impl Vm {
                         return Ok(Outcome::ReturnObject(0));
                     }
                 }
-                let image = self.resource_provider.as_ref().and_then(|p| p.drawable_image(res_id));
-                let is_vector = self.resource_provider.as_ref()
+                let image = self.own_resources().and_then(|p| p.drawable_image(res_id));
+                let is_vector = self.own_resources()
                     .and_then(|p| p.xml_root_name(res_id))
                     .map(|n| n == "vector")
                     .unwrap_or(false);
@@ -30764,9 +30745,9 @@ impl Vm {
                     return Ok(Outcome::ReturnObject(h));
                 }
                 if self.api_profile == crate::profile::ApiProfile::Android17 {
-                    let layers = self.resource_provider.as_ref().map(|p| p.drawable_layers(res_id)).unwrap_or_default();
+                    let layers = self.own_resources().map(|p| p.drawable_layers(res_id)).unwrap_or_default();
                     if !layers.is_empty() {
-                        let ripple = self.resource_provider.as_ref().and_then(|p| p.xml_root_name(res_id)).as_deref() == Some("ripple");
+                        let ripple = self.own_resources().and_then(|p| p.xml_root_name(res_id)).as_deref() == Some("ripple");
                         return self.make_layer_drawable(ripple, layers).map(Outcome::ReturnObject);
                     }
                 }
@@ -30802,9 +30783,7 @@ impl Vm {
             }
             ("getLayout", _) | ("getXml", _) | ("getAnimation", _) => {
                 let res_id = args.get(1).copied().unwrap_or(0);
-                let events = self
-                    .resource_provider
-                    .as_ref()
+                let events = self.own_resources()
                     .map(|p| p.xml_events(res_id))
                     .unwrap_or_default();
                 self.log_framework(format!(
@@ -30943,22 +30922,20 @@ impl Vm {
                 if matches!(self.object_class(recv), Some("Ljava/security/MessageDigest;") | Some("Ljavax/crypto/Mac;")) =>
             {
                 let class = self.object_class(recv).unwrap().to_string();
-                let buf_h = self.obj_field(recv, &class, "buffer", "[B");
-                let mut data = self.read_byte_array(buf_h);
-                if sig == "(B)V" {
-                    data.push(args.get(1).copied().unwrap_or(0) as u8);
+                let _ = class;
+                let more = if sig == "(B)V" {
+                    vec![args.get(1).copied().unwrap_or(0) as u8]
                 } else {
                     let src = self.read_byte_array(args.get(1).copied().unwrap_or(0));
                     if sig == "([BII)V" {
                         let off = args.get(2).copied().unwrap_or(0) as usize;
                         let len = args.get(3).copied().unwrap_or(0) as usize;
-                        data.extend_from_slice(&src[off.min(src.len())..(off + len).min(src.len())]);
+                        src[off.min(src.len())..(off + len).min(src.len())].to_vec()
                     } else {
-                        data.extend_from_slice(&src);
+                        src
                     }
-                }
-                let arr = self.alloc_byte_array(&data);
-                self.set_obj_field(recv, &class, "buffer", "[B", arr);
+                };
+                self.digest_push(recv, &more);
                 Ok(Outcome::ReturnVoid)
             }
             ("digest", "()[B") | ("digest", "([B)[B") | ("doFinal", "()[B") | ("doFinal", "([B)[B") => {
@@ -30968,8 +30945,7 @@ impl Vm {
                 }
                 let algo_h = self.obj_field(recv, &class, "algorithm", "Ljava/lang/String;");
                 let algo = self.string_value(algo_h).unwrap_or("MD5").to_string();
-                let buf_h = self.obj_field(recv, &class, "buffer", "[B");
-                let mut data = self.read_byte_array(buf_h);
+                let mut data = self.digest_take(recv);
                 if sig == "([B)[B" {
                     data.extend_from_slice(&self.read_byte_array(args.get(1).copied().unwrap_or(0)));
                 }
@@ -30980,16 +30956,12 @@ impl Vm {
                 } else {
                     digest_for(&algo, &data)
                 };
-                let empty = self.alloc_byte_array(&[]);
-                self.set_obj_field(recv, &class, "buffer", "[B", empty);
                 Ok(Outcome::ReturnObject(self.alloc_byte_array(&out)))
             }
             ("reset", "()V")
                 if matches!(self.object_class(recv), Some("Ljava/security/MessageDigest;") | Some("Ljavax/crypto/Mac;")) =>
             {
-                let class = self.object_class(recv).unwrap().to_string();
-                let empty = self.alloc_byte_array(&[]);
-                self.set_obj_field(recv, &class, "buffer", "[B", empty);
+                self.digest_take(recv);
                 Ok(Outcome::ReturnVoid)
             }
             ("getAlgorithm", "()Ljava/lang/String;")
@@ -31648,7 +31620,7 @@ impl Vm {
             }
             ("obtainTypedArray", "(I)Landroid/content/res/TypedArray;") => {
                 let res_id = args.get(1).copied().unwrap_or(0);
-                let values = self.resource_provider.as_ref().map(|p| p.array_values(res_id)).unwrap_or_default();
+                let values = self.own_resources().map(|p| p.array_values(res_id)).unwrap_or_default();
                 let h = self.alloc_object("Landroid/content/res/TypedArray;")?;
                 for (i, (dtype, data, string)) in values.iter().enumerate() {
                     self.set_obj_field(h, "Landroid/content/res/TypedArray;", &format!("typedarray:value:{i}"), "I", *data);
@@ -31729,7 +31701,7 @@ impl Vm {
                     };
                     let (def_attr, def_res) = (ints[0], ints[1]);
                     let def_style = if def_attr != 0 {
-                        self.resource_provider.as_ref()
+                        self.own_resources()
                             .and_then(|p| p.style_value(0, def_attr))
                             .filter(|(t, _, _)| *t == 0x01)
                             .map(|(_, d, _)| d)
@@ -31745,10 +31717,10 @@ impl Vm {
                         let found = if ty == 0x02 {
                             // ?attr in the layout: resolve in the theme.
                             let target = self.obj_field(h, ta, &format!("typedarray:value:{i}"), "I");
-                            self.resource_provider.as_ref().and_then(|p| p.style_value(0, target))
+                            self.own_resources().and_then(|p| p.style_value(0, target))
                         } else if ty == 0 && attr != 0 {
                             // XML attrs > element style= > default style > theme.
-                            self.resource_provider.as_ref().and_then(|p| {
+                            self.own_resources().and_then(|p| {
                                 (if elem_style != 0 { p.style_value(elem_style, attr) } else { None })
                                     .or_else(|| if def_style != 0 { p.style_value(def_style, attr) } else { None })
                                     .or_else(|| p.style_value(0, attr))
@@ -31909,7 +31881,7 @@ impl Vm {
                 let ty = self.obj_field(recv, ta, &format!("typedarray:type:{index}"), "I");
                 let data = self.obj_field(recv, ta, &format!("typedarray:value:{index}"), "I");
                 let res = if ty == 0x01 { data } else { 0 };
-                let (ty, data) = match self.resource_provider.as_ref().and_then(|p| p.typed_value(res)) {
+                let (ty, data) = match self.own_resources().and_then(|p| p.typed_value(res)) {
                     Some((t, d)) if res != 0 && self.api_profile == crate::profile::ApiProfile::Android17
                         && matches!(t, 0x04..=0x06 | 0x10..=0x1f) => (t as u32, d),
                     _ => (ty, data),
@@ -31957,9 +31929,7 @@ impl Vm {
                     def_package = self.package_name.clone().unwrap_or_default();
                 }
                 let def_package = crate::spaces::plain_package(&def_package).to_string();
-                let id = self
-                    .resource_provider
-                    .as_ref()
+                let id = self.own_resources()
                     .and_then(|p| p.identifier(&name, &def_type, &def_package))
                     .unwrap_or(0);
                 self.log_framework(format!(
@@ -32259,7 +32229,7 @@ impl Vm {
                     self.set_dialog_field_str(recv, "dialog:title", &t);
                     return Ok(Outcome::ReturnVoid);
                 }
-                if let Some(s) = self.resource_provider.as_ref().and_then(|p| p.string(id)) {
+                if let Some(s) = self.own_resources().and_then(|p| p.string(id)) {
                     let title = self.alloc_string(&s);
                     self.set_obj_field(recv, "Landroid/app/Activity;", "mTitle", "Ljava/lang/CharSequence;", title);
                     self.window_title = s.clone();
@@ -32542,7 +32512,7 @@ impl Vm {
                 if tv == 0 {
                     return Err(VmError::NullPointer { pc: 0 });
                 }
-                let typed = self.resource_provider.as_ref().and_then(|p| p.typed_value(id));
+                let typed = self.own_resources().and_then(|p| p.typed_value(id));
                 let string = self.resolve_string_id(id)
                     .or_else(|| (id >> 16 == 0x0108).then(|| "res/drawable/platform.png".to_string()));
                 let (ty, data) = match (typed, &string) {
@@ -32582,7 +32552,7 @@ impl Vm {
             }
             ("getQuantityString" | "getQuantityText", _) => {
                 let (id, quantity) = (args.get(1).copied().unwrap_or(0), args.get(2).copied().unwrap_or(0) as i32);
-                let Some(text) = self.resource_provider.as_ref().and_then(|p| p.quantity_string(id, quantity)) else {
+                let Some(text) = self.own_resources().and_then(|p| p.quantity_string(id, quantity)) else {
                     return Err(VmError::Runtime(format!("{name}(0x{id:08x}, {quantity}): plural no resuelto en resources.arsc")));
                 };
                 let h = self.alloc_string(&text);
@@ -33186,6 +33156,9 @@ impl Vm {
                 } else {
                     args.get(1).and_then(|h| self.string_value(*h)).unwrap_or("?").to_string()
                 };
+                if svc == "account" || svc == "L~android/accounts/AccountManager;" {
+                    if let Some(r) = self.account_service(recv) { return r; }
+                }
                 let class = match svc.as_str() {
                     "layout_inflater" => Some("Landroid/view/LayoutInflater;"),
                     "window" => Some("Landroid/view/WindowManager;"),
@@ -33942,9 +33915,9 @@ impl Vm {
                         Ok(Outcome::ReturnObject(h))
                     }
                     0x01 | 0x03 if v != 0 => {
-                        let entries = self.resource_provider.as_ref().map(|p| p.color_state_list(v)).unwrap_or_default();
+                        let entries = self.own_resources().map(|p| p.color_state_list(v)).unwrap_or_default();
                         if entries.is_empty() {
-                            let color = self.resource_provider.as_ref().and_then(|p| p.typed_value(v))
+                            let color = self.own_resources().and_then(|p| p.typed_value(v))
                                 .filter(|(t, _)| (0x1c..=0x1f).contains(t)).map(|(_, c)| c);
                             return match color {
                                 Some(c) => Ok(Outcome::ReturnObject(self.make_color_state_list(&[(Vec::new(), c)])?)),
@@ -33958,9 +33931,7 @@ impl Vm {
             }
             ("getColorStateList", _) => {
                 let res_id = args.get(1).copied().unwrap_or(0);
-                let entries = self
-                    .resource_provider
-                    .as_ref()
+                let entries = self.own_resources()
                     .map(|p| p.color_state_list(res_id))
                     .unwrap_or_default();
                 if entries.is_empty() {
@@ -35818,7 +35789,7 @@ impl Vm {
     /// added to the top-level panel.
     fn inflate_menu_xml(&mut self, res: u32, _menu: u32) -> Result<(), VmError> {
         const MI: &str = "Landroid/view/MenuItem;";
-        let events = self.resource_provider.as_ref().map(|p| p.xml_events(res)).unwrap_or_default();
+        let events = self.own_resources().map(|p| p.xml_events(res)).unwrap_or_default();
         if events.is_empty() {
             self.log_framework(format!("MenuInflater.inflate(0x{res:x}): XML no encontrado"));
             return Ok(());
@@ -35846,7 +35817,7 @@ impl Vm {
                     item_depth = Some(ev.depth);
                     let id = attr("id").map(|a| a.4).unwrap_or(0) as i32;
                     let title = match attr("title") {
-                        Some(a) if a.3 == 0x01 => self.resource_provider.as_ref().and_then(|p| p.string(a.4)).unwrap_or_default(),
+                        Some(a) if a.3 == 0x01 => self.own_resources().and_then(|p| p.string(a.4)).unwrap_or_default(),
                         Some(a) => a.2.clone(),
                         None => String::new(),
                     };

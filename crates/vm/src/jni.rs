@@ -207,6 +207,7 @@ impl Vm {
         }
         let _ = flags;
         if let Some(r) = self.web_native(class, name, args) { return r; }
+        if let Some(r) = self.accounts_native(class, name, args) { return r; }
         if let Some(r) = self.jni_hle(class, name, sig, args) {
             return r;
         }

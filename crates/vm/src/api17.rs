@@ -773,7 +773,7 @@ impl Vm {
                 // ActivityThread llama a setTheme() con el tema del manifiesto
                 // antes de onCreate, aunque la aplicación no declare ninguno.
                 if own == 0 && self.class_is(&class, "Landroid/app/Activity;") {
-                    own = self.resource_provider.as_ref().and_then(|p| p.activity_theme(&class)).unwrap_or(0);
+                    own = self.own_resources().and_then(|p| p.activity_theme(&class)).unwrap_or(0);
                 }
                 if own != 0 && chain.last() != Some(&own) { chain.push(own); }
                 self.store_theme_chain(h, &chain);
@@ -799,7 +799,7 @@ impl Vm {
         } else {
             self.base_chain()
         };
-        if let Some(p) = self.resource_provider.as_ref() { p.set_theme_chain(&chain); }
+        if let Some(p) = self.own_resources() { p.set_theme_chain(&chain); }
         if std::env::var_os("A2_TRACE_THEME").is_some() { eprintln!("[theme] {class}.{name} {chain:08x?}"); }
         if name == "obtainStyledAttributes" {
             self.theme_busy = true;
@@ -831,7 +831,7 @@ impl Vm {
                     _ => return Some(int(a(2) as i32)),
                 }
             } else { a(1) };
-            let p = self.resource_provider.as_ref()?;
+            let p = self.own_resources()?;
             if let Some((0x1c..=0x1f, c)) = p.typed_value(id) { return Some(int(c as i32)); }
             let states = p.color_state_list(id);
             let c = states.iter().find(|s| s.0.is_empty()).or(states.last())?.1;
@@ -841,7 +841,7 @@ impl Vm {
     }
 
     fn base_chain(&self) -> Vec<u32> {
-        let Some(p) = self.resource_provider.as_ref() else { return Vec::new() };
+        let Some(p) = self.own_resources() else { return Vec::new() };
         p.application_theme().into_iter().collect()
     }
 
@@ -995,7 +995,7 @@ impl Vm {
             return int(if matches!(own, 0x10..=0x1f) { v } else { args.last().copied().unwrap_or(0) } as i32);
         }
         let id = self.obj_field(recv, C, &format!("typedarray:value:{index}"), "I");
-        let (ty, data) = self.resource_provider.as_ref()?.typed_value(id)?;
+        let (ty, data) = self.own_resources()?.typed_value(id)?;
         let px = crate::android::complex_to_dimension(data, crate::gui::density());
         let size = |v: f32| if v == 0.0 { 0 } else if v.abs() < 1.0 { v.signum() as i32 } else { v.round() as i32 };
         int(match (ty, name) {
@@ -1056,7 +1056,7 @@ impl Vm {
 
     /// TextView.setTextAppearance: solo cambia lo que el estilo define.
     fn apply_text_appearance(&mut self, recv: u32, style: u32) {
-        let Some(p) = self.resource_provider.as_ref() else { return };
+        let Some(p) = self.own_resources() else { return };
         let value = |id: u32| -> Option<(u8, u32, u32)> {
             if !p.style_has(style, id) { return None; }
             let (ty, data, _) = p.style_value(style, id)?;
@@ -1089,7 +1089,7 @@ impl Vm {
         if class.starts_with("Landroid/") { return; }
         let base = self.framework_view_class(class);
         let style = {
-            let Some(p) = self.resource_provider.as_ref() else { return };
+            let Some(p) = self.own_resources() else { return };
             let from_attr = if attr >> 24 == 0x7f { p.style_value(0, attr).filter(|v| v.0 == 0x01).map(|v| v.1) } else { None };
             from_attr.or((res >> 24 == 0x7f).then_some(res))
         };
@@ -1101,7 +1101,7 @@ impl Vm {
         }
         let Some(style) = style else { return };
         let explicit: Vec<u32> = node.raw_attrs.iter().map(|r| r.0).collect();
-        let Some(p) = self.resource_provider.as_ref() else { return };
+        let Some(p) = self.own_resources() else { return };
         // Valor final: sigue la referencia a recurso.
         let value = |style: u32, id: u32| -> Option<(u8, u32, u32)> {
             let (mut ty, mut data, _) = p.style_value(style, id)?;
@@ -1209,7 +1209,7 @@ impl Vm {
     /// Theme.resolveAttribute: valor del tema; con resolveRefs sigue la
     /// referencia hasta el recurso final (un estilo se queda en referencia).
     fn resolve_theme_attribute(&mut self, attr: u32, tv: u32, follow: bool) -> Reply {
-        let p = self.resource_provider.as_ref()?;
+        let p = self.own_resources()?;
         let Some((mut ty, mut data, mut text)) = p.style_value(0, attr) else { return int(0) };
         let mut id = 0;
         if ty == 0x01 {

@@ -77,6 +77,8 @@ pub enum ObjectKind {
     Zlib(crate::zlib::ZHandle),
     Ordinary,
     RustString(String),
+    /// Lo que MessageDigest o Mac han recibido hasta ahora.
+    DigestInput(Vec<u8>),
     PrintStream,
     ClassObject(String),
     /// Array object: element class/primitive descriptor (without the
