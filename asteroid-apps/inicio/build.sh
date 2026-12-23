@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Compila el launcher: aapt2 + javac + d8 + zipalign + apksigner.
-# Uso: apps/inicio/build.sh [salida.apk]
+# Uso: asteroid-apps/inicio/build.sh [salida.apk]
 # Sin argumentos deja el APK que ASTEROID lleva dentro.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"

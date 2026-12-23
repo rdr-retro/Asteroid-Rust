@@ -1,4 +1,4 @@
-//! El launcher de Android 17 (apps/inicio) como raíz del sistema.
+//! El launcher de Android 17 (asteroid-apps/inicio) como raíz del sistema.
 use asteroid_apk::{layout::ApkResources, Apk};
 use asteroid_vm::{InstalledPackage, Vm, HOME_PACKAGE};
 use std::time::{Duration, Instant};

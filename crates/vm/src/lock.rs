@@ -1,4 +1,4 @@
-//! La pantalla de bloqueo es una app de Android 17 (apps/bloqueo: el
+//! La pantalla de bloqueo es una app de Android 17 (asteroid-apps/bloqueo: el
 //! `LockScreen` y el `SlidingTab` de Android 2.2 con Material Design).
 //!
 //! Aquí está lo que hace el sistema por ella: abrirla encima de lo que haya,

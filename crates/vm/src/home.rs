@@ -1,4 +1,4 @@
-//! El launcher de Android 17 (apps/inicio) es una app; aquí, lo que hace el
+//! El launcher de Android 17 (asteroid-apps/inicio) es una app; aquí, lo que hace el
 //! sistema por ella: darle el dedo tal cual (gestos, páginas, arrastrar
 //! iconos), abrirle el teclado y avisarla del cambio de tema.
 use crate::{gui, Vm};

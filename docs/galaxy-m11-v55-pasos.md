@@ -5,7 +5,7 @@ Fecha: 2026-12-23. Se instala igual que las anteriores y encima de ellas
 
 ## Qué cambia
 
-**Launcher.** Nuevo, propio, en `apps/inicio`: una app de Android 17
+**Launcher.** Nuevo, propio, en `asteroid-apps/inicio`: una app de Android 17
 (targetSdk 37) que sustituye al Launcher de Android 2.0.
 
 - Fecha, páginas de iconos, fila fija abajo y buscador.
@@ -37,7 +37,7 @@ explorador de archivos. Ajustes 17 (88 MB) no cabe ahí.
 al dibujar pide otro fotograma; antes la animación se paraba.
 
 En el PC, `./run.sh` abre este escritorio y `./run.sh eclair` el antiguo con
-sus apps de Android 2.0. `apps/inicio/build.sh` recompila el launcher.
+sus apps de Android 2.0. `asteroid-apps/inicio/build.sh` recompila el launcher.
 
 ## Comprobado
 

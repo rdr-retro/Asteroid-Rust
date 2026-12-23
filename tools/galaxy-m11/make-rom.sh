@@ -3,7 +3,7 @@
 #   META-INF/…/update-binary   instalador (comprueba todo antes de tocar el boot)
 #   bootpatch                  helper aarch64 que parchea boot.img
 #   system/android2rust-init   init (PID 1) aarch64 musl
-#   system/apps/*.apk          launcher.apk (apps/inicio), market2.apk, resto
+#   system/apps/*.apk          launcher.apk (asteroid-apps/inicio), market2.apk, resto
 #   system/manifest.json       versión + sha256 de cada archivo
 #   system/files.txt           sha256, tamaño, grupo y ruta (lo lee el instalador)
 #   system/restore-boot.sh, system/data/, system/storage/

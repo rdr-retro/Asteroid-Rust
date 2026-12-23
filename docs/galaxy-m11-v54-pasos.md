@@ -7,7 +7,7 @@ Fecha: 2026-12-23. Se instala igual que las anteriores y encima de ellas
 
 **Pantalla de bloqueo.** La de la v53 se retira. Vuelve la de Android 2.2:
 `LockScreen`, `SlidingTab` y `DigitalClock` de AOSP (Apache 2.0) con Material
-Design, en `apps/bloqueo`. Es una app de Android 17 (targetSdk 37) que también
+Design, en `asteroid-apps/bloqueo`. Es una app de Android 17 (targetSdk 37) que también
 se instala en un Android 17 corriente.
 
 - Operador arriba a la derecha, reloj grande, fecha y línea de carga.
@@ -26,7 +26,7 @@ corta si el arranque falla, para enseñar el error.
 Medium; antes salía la normal.
 
 En el PC, F2 bloquea la ventana de `run.sh` (o `asteroid-ctl power`).
-`apps/bloqueo/build.sh` recompila la app.
+`asteroid-apps/bloqueo/build.sh` recompila la app.
 
 ## Comprobado
 

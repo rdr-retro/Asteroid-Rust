@@ -162,7 +162,7 @@ pub fn register_runtime(vm: &mut Vm, apk: &Apk) {
     );
 }
 
-/// La pantalla de bloqueo del sistema (apps/bloqueo), dentro del binario.
+/// La pantalla de bloqueo del sistema (asteroid-apps/bloqueo), dentro del binario.
 static LOCK_APK: &[u8] = include_bytes!("../assets/bloqueo.apk");
 
 /// Registra la pantalla de bloqueo como una app más de Android 17.

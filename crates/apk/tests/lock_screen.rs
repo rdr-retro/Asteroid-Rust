@@ -1,4 +1,4 @@
-//! La app de bloqueo (apps/bloqueo) puesta por el sistema encima de otra.
+//! La app de bloqueo (asteroid-apps/bloqueo) puesta por el sistema encima de otra.
 use asteroid_apk::{install, Apk};
 use asteroid_vm::{gui, Vm, LOCK_PACKAGE};
 use std::time::{Duration, Instant};
