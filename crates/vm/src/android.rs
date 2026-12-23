@@ -13479,7 +13479,7 @@ impl Vm {
             );
             return Ok("atrás: consumido en onKeyDown/onKeyUp".into());
         }
-        let _ = self.call_instance(handle, "onBackPressed", "()V", &[handle]);
+        let handled = self.call_instance(handle, "onBackPressed", "()V", &[handle]).is_ok();
         if self.activity_stack.len() < depth_before
             || self
                 .activity_stack
@@ -13495,6 +13495,12 @@ impl Vm {
             // ES internal navigation): stay in the system.
             self.log_framework("atrás en la raíz: consumido por la actividad".into());
             return Ok("atrás: consumido por la actividad raíz".into());
+        }
+        // El onBackPressed de Android ya la habría cerrado: si sigue abierta es
+        // que la app hizo otra cosa (el navegador, volver a la página anterior).
+        if handled {
+            self.log_framework("atrás: atendido por la actividad".into());
+            return Ok("atrás: consumido por la actividad".into());
         }
         self.finish_top_activity()?;
         Ok(format!("atrás: {descriptor} cerrada, vuelta al anterior"))

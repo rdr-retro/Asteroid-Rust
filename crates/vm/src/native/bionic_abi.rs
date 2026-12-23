@@ -172,7 +172,9 @@ unsafe extern "C" fn crash_shim(sig: c_int, info: *mut libc::siginfo_t, ctx: *mu
             #[cfg(target_arch = "x86_64")]
             if let Some((block, x)) = asteroid_arm::run::crash_state(ip) {
                 eprintln!("  bloque ARM {}  lr {}", at(block as usize), at(x[30] as usize));
-                for (k, r) in x.chunks(4).enumerate() { eprintln!("  x{:<2} {:016x} {:016x} {:016x} {:016x}", k * 4, r[0], r[1], r[2], r[3]); }
+                let mut name = [0u8; 16];
+                libc::prctl(libc::PR_GET_NAME, name.as_mut_ptr());
+                eprintln!("  hilo {} ({})", std::ffi::CStr::from_ptr(name.as_ptr().cast()).to_string_lossy(), libc::gettid());
                 let mut fp = x[29] as usize;
                 let (low, len) = asteroid_arm::run::stack();
                 for _ in 0..24 {
@@ -182,6 +184,7 @@ unsafe extern "C" fn crash_shim(sig: c_int, info: *mut libc::siginfo_t, ctx: *mu
                     if *f <= fp { break; }
                     fp = *f;
                 }
+                for (k, r) in x.chunks(4).enumerate() { eprintln!("  x{:<2} {:016x} {:016x} {:016x} {:016x}", k * 4, r[0], r[1], r[2], r[3]); }
             }
         }
         let h = APP_HANDLER[sig as usize & 31].load(Ordering::Acquire);
