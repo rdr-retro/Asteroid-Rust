@@ -1281,6 +1281,7 @@ fn run_window(vm: &mut Vm, width: usize, height: usize, mut bridge: Option<&mut 
     scaler.scale(&fb, &mut display, win_w, win_h);
     let mut deadline = Instant::now();
     let mut last_activity = deadline;
+    let mut last_resize: Option<Instant> = None;
     while win.is_open() && !win.is_key_down(Key::Escape) {
         let size = win.get_size();
         if size != (win_w, win_h) && size.0 > 0 && size.1 > 0 {
@@ -1289,6 +1290,7 @@ fn run_window(vm: &mut Vm, width: usize, height: usize, mut bridge: Option<&mut 
             resize_screen(vm, width, height);
             press = None;
             last_activity = Instant::now();
+            last_resize = Some(last_activity);
             if let Some(fb) = vm.render_gui(width, height) {
                 scaler.scale(&fb, &mut display, win_w, win_h);
             }
@@ -1297,6 +1299,11 @@ fn run_window(vm: &mut Vm, width: usize, height: usize, mut bridge: Option<&mut 
         // cached buffer even when idle to pump mouse and keyboard events.
         win.update_with_buffer(&display, win_w, win_h)
             .map_err(|e| format!("update_with_buffer: {e}"))?;
+        // Tamaño nuevo: a por él, sin más trabajo por medio.
+        if win.get_size() != (win_w, win_h) {
+            vm.idle(Duration::ZERO);
+            continue;
+        }
         let down = win.get_mouse_down(MouseButton::Left);
         if down || was_down { last_activity = Instant::now(); }
         let pos = win.get_mouse_pos(if press.is_some() { MouseMode::Clamp } else { MouseMode::Discard }).map(|(x, y)| {
@@ -1426,7 +1433,8 @@ fn run_window(vm: &mut Vm, width: usize, height: usize, mut bridge: Option<&mut 
         // At rest preserve the previous 30 Hz input cadence. Use a rolling
         // deadline to avoid adding render time or sleep jitter to every tick.
         let now = Instant::now();
-        let hz = if now.duration_since(last_activity) < Duration::from_millis(250) { 60 } else { 30 };
+        // Mientras se arrastra el borde, atento al siguiente tamaño.
+        let hz = if last_resize.is_some_and(|t| now.duration_since(t) < Duration::from_millis(200)) { 250 } else if now.duration_since(last_activity) < Duration::from_millis(250) { 60 } else { 30 };
         pace_frame_vm(vm, &mut deadline, hz);
     }
     Ok(())

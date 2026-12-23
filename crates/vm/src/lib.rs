@@ -3294,7 +3294,14 @@ impl Vm {
         // move/hide views, so measure again after dispatching.
         let t=std::time::Instant::now();
         self.dispatch_compute_scroll();
-        let custom_layout = self.dispatch_custom_layout();
+        let mut custom_layout = self.dispatch_custom_layout();
+        // Tras cambiar el tamaño, todas las pasadas antes de dibujar: que no
+        // se vea ningún fotograma a medio colocar.
+        while self.services.resize_passes > 0 {
+            self.java_measure_pass();
+            place(self);
+            custom_layout |= self.dispatch_custom_layout();
+        }
         self.profile("render custom_layout",t);
         if custom_layout && self.frame_fingerprint() != fingerprint {
             place(self);

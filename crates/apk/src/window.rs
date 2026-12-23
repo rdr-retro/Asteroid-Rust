@@ -55,42 +55,52 @@ impl Axis {
 pub struct Scaler {
     x: Axis,
     y: Axis,
-    row: Vec<[u32; 3]>,
-    sum: Vec<[u32; 3]>,
 }
 
 impl Scaler {
     pub fn scale(&mut self, frame: &Framebuffer, out: &mut Vec<u32>, win_w: usize, win_h: usize) {
-        let (width, height) = (frame.width, frame.height);
-        if (width, height) == (win_w, win_h) {
+        if (frame.width, frame.height) == (win_w, win_h) {
             out.clone_from(&frame.pixels);
             return;
         }
         out.resize(win_w * win_h, 0);
-        self.x.set(width, win_w);
-        self.y.set(height, win_h);
-        self.row.resize(win_w, [0; 3]);
-        let mut ready = usize::MAX;
-        for (line, &(first, start, count)) in out.chunks_exact_mut(win_w).zip(&self.y.spans) {
-            self.sum.clear();
-            self.sum.resize(win_w, [0; 3]);
-            for k in 0..count as usize {
-                let y = first as usize + k;
-                let weight = self.y.weights[start as usize + k];
-                if weight == 0 { continue; }
-                // La fila del borde la comparten dos filas de la ventana.
-                if ready != y {
-                    squeeze(&frame.pixels[y * width..(y + 1) * width], &self.x, &mut self.row);
-                    ready = y;
-                }
-                for (s, r) in self.sum.iter_mut().zip(&self.row) {
-                    for c in 0..3 { s[c] += r[c] * weight; }
-                }
+        self.x.set(frame.width, win_w);
+        self.y.set(frame.height, win_h);
+        let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
+        let band = win_h.div_ceil(workers).max(1);
+        let x = &self.x;
+        std::thread::scope(|scope| {
+            for (lines, spans) in out.chunks_mut(band * win_w).zip(self.y.spans.chunks(band)) {
+                let weights = &self.y.weights;
+                scope.spawn(move || scale_band(frame, x, spans, weights, lines, win_w));
             }
-            for (dst, s) in line.iter_mut().zip(&self.sum) {
-                let c = |v: u32| (v + 0x8000) >> 16;
-                *dst = 0xff00_0000 | c(s[0]) << 16 | c(s[1]) << 8 | c(s[2]);
+        });
+    }
+}
+
+fn scale_band(frame: &Framebuffer, x: &Axis, spans: &[(u32, u32, u32)], weights: &[u32], out: &mut [u32], win_w: usize) {
+    let width = frame.width;
+    let mut row = vec![[0u32; 3]; win_w];
+    let mut sum = vec![[0u32; 3]; win_w];
+    let mut ready = usize::MAX;
+    for (line, &(first, start, count)) in out.chunks_exact_mut(win_w).zip(spans) {
+        sum.fill([0; 3]);
+        for k in 0..count as usize {
+            let y = first as usize + k;
+            let weight = weights[start as usize + k];
+            if weight == 0 { continue; }
+            // La fila del borde la comparten dos filas de la ventana.
+            if ready != y {
+                squeeze(&frame.pixels[y * width..(y + 1) * width], x, &mut row);
+                ready = y;
             }
+            for (s, r) in sum.iter_mut().zip(&row) {
+                for c in 0..3 { s[c] += r[c] * weight; }
+            }
+        }
+        for (dst, s) in line.iter_mut().zip(&sum) {
+            let c = |v: u32| (v + 0x8000) >> 16;
+            *dst = 0xff00_0000 | c(s[0]) << 16 | c(s[1]) << 8 | c(s[2]);
         }
     }
 }

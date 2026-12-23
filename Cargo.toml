@@ -1,6 +1,12 @@
 [workspace]
 members = ["crates/dex", "crates/vm", "crates/binder", "crates/init", "crates/init/cli", "crates/framework", "crates/apk", "crates/android-app", "crates/galaxy-m11-init", "crates/bridge"]
 resolver = "2"
+exclude = ["vendor"]
+
+# minifb 0.26.0 con un parche en src/os/posix/x11.rs: la ventana no parpadea
+# al cambiar de tamaño (busca «ASTEROID» en ese fichero).
+[patch.crates-io]
+minifb = { path = "vendor/minifb" }
 
 # Todo va a velocidad, no a tamaño: la VM, lo que la rodea (lector DEX,
 # binder…) y las dependencias (tablas hash, fuentes, descompresor).

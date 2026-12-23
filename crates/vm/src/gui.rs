@@ -6439,6 +6439,49 @@ fn draw_shade_android2(fb: &mut Framebuffer, width: i32, height: i32, notificati
     fb.fill_rect(0, status_bar_h() + panel_h - dp(3.0), width, dp(3.0), 0xff99_9999);
 }
 
+/// Amplía una imagen opaca a `size` con filtro bilineal y deja en `out` el
+/// recorte que empieza en `from`. Con enteros y fila a fila: el fondo se
+/// rehace en cada paso al cambiar el tamaño de la ventana.
+fn enlarge_opaque(img: &GuiImage, size: (usize, usize), from: (usize, usize), width: usize, out: &mut [u32]) {
+    // Píxel anterior, siguiente y peso del siguiente (0..=256).
+    let tap = |i: usize, src: usize, dst: usize| {
+        let at = ((i as f32 + 0.5) * (src as f32 / dst as f32) - 0.5).clamp(0.0, (src - 1) as f32);
+        let first = at as usize;
+        (first, (first + 1).min(src - 1), ((at - first as f32) * 256.0).round() as u32)
+    };
+    // Dos canales por palabra: rojo y azul, y verde aparte.
+    let mix = |a: u32, b: u32, t: u32| {
+        let rb = ((a & 0xff_00ff) * (256 - t) + (b & 0xff_00ff) * t + 0x80_0080) >> 8 & 0xff_00ff;
+        let g = ((a & 0xff00) * (256 - t) + (b & 0xff00) * t + 0x8000) >> 8 & 0xff00;
+        rb | g
+    };
+    let columns: Vec<_> = (0..width).map(|x| tap(from.0 + x, img.width, size.0)).collect();
+    let mut row = vec![0u32; img.width];
+    for (y, line) in out.chunks_exact_mut(width).enumerate() {
+        let (a, b, t) = tap(from.1 + y, img.height, size.1);
+        let (a, b) = (&img.pixels[a * img.width..][..img.width], &img.pixels[b * img.width..][..img.width]);
+        for ((r, p), q) in row.iter_mut().zip(a).zip(b) { *r = mix(*p, *q, t); }
+        for (dst, &(a, b, t)) in line.iter_mut().zip(&columns) { *dst = 0xff00_0000 | mix(row[a], row[b], t); }
+    }
+}
+
+#[test]
+fn enlarging_matches_the_reference_filter() {
+    let img = GuiImage {
+        width: 5, height: 4, nine_patch: false, shape: None,
+        pixels: (0..20u32).map(|i| 0xff00_0000 | (i * 12) << 16 | (255 - i * 9) << 8 | (i * 97 & 255)).collect(),
+    };
+    let full = img.resized(23, 17);
+    let mut out = vec![0; 11 * 9];
+    enlarge_opaque(&img, (23, 17), (6, 4), 11, &mut out);
+    for (i, p) in out.iter().enumerate() {
+        let q = full.pixels[(4 + i / 11) * 23 + 6 + i % 11];
+        for s in [0, 8, 16, 24] {
+            assert!((p >> s & 255).abs_diff(q >> s & 255) <= 2, "{i}: {p:08x} {q:08x}");
+        }
+    }
+}
+
 /// Default Froyo wallpaper cover-cropped to exactly (width,
 /// height), cached per size per thread. None if the bundled PNG
 /// fails to decode (then the window background shows, as before).
@@ -6467,6 +6510,12 @@ fn wallpaper_frame(width: usize, height: usize, out: &mut Vec<u32>) -> bool {
         let ox = (dw - width) / 2;
         let oy = (dh - height) / 2;
         let mut pixels = vec![0u32; width * height];
+        if wp.width <= dw && wp.height <= dh {
+            enlarge_opaque(wp, (dw, dh), (ox, oy), width, &mut pixels);
+            out.extend_from_slice(&pixels);
+            *cache.borrow_mut() = Some((width, height, GuiImage { width, height, pixels, nine_patch: false, shape: None }));
+            return true;
+        }
         // Como `resized`, pero solo lo que se ve y repartido entre núcleos.
         let (foot_w, foot_h) = (wp.width as f32 / dw as f32, wp.height as f32 / dh as f32);
         let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);

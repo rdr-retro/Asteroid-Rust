@@ -23,6 +23,8 @@ Lo que no es nuestro conserva su propia licencia, y la de arriba no la limita:
     datos de la API y código de referencia): Apache License 2.0. Los ficheros
     afectados lo indican en su cabecera; el detalle está en PORTING.md.
   - Fuentes de crates/vm/assets/fonts: ver el NOTICE de esa carpeta.
+  - vendor/minifb: minifb 0.26.0, de Daniel Collin, con un parche nuestro en
+    src/os/posix/x11.rs. MIT o Apache-2.0, ver los LICENSE de esa carpeta.
   - Dependencias de Cargo: la licencia que declara cada una.
 
 Las versiones publicadas antes de este cambio declaraban Apache-2.0 en sus
