@@ -8032,6 +8032,13 @@ impl Vm {
         self.set_obj_field(h, "Landroid/content/pm/ApplicationInfo;", "targetSdkVersion", "I", target_sdk as u32);
         self.set_obj_field(h, "Landroid/content/pm/ApplicationInfo;", "enabled", "Z", 1);
         self.set_obj_field(h, "Landroid/content/pm/ApplicationInfo;", "uid", "I", 10000);
+        // El launcher solo ofrece desinstalar lo que instaló el usuario.
+        if self.package_name.as_deref() == Some(crate::HOME_PACKAGE)
+            && !self.package_host.as_ref().is_some_and(|host| host.is_user_app(package))
+        {
+            const FLAG_SYSTEM: u32 = 1;
+            self.set_obj_field(h, "Landroid/content/pm/ApplicationInfo;", "flags", "I", FLAG_SYSTEM);
+        }
         let data_dir = self.alloc_string("/data");
         self.set_obj_field(h, "Landroid/content/pm/ApplicationInfo;", "dataDir", "Ljava/lang/String;", data_dir);
         let app = "Landroid/content/pm/ApplicationInfo;";
@@ -12788,6 +12795,7 @@ impl Vm {
         context: u32,
         request_code: i32,
     ) -> Result<String, VmError> {
+        if let Some(class) = self.home_launch_later(intent) { return Ok(class); }
         let Some((package, descriptor)) = self.resolve_intent_activity(intent) else {
             let action_h = self.obj_field(intent, "Landroid/content/Intent;", "mAction", "Ljava/lang/String;");
             let action = self.string_value(action_h).unwrap_or("").to_string();
@@ -13358,7 +13366,10 @@ impl Vm {
         self.recents_open = false;
         self.shade_open = false;
         let parked = self.park_above(1);
-        if parked > 0 {
+        // El launcher de Android 17 también lo recibe estando delante:
+        // cierra el cajón o vuelve a la primera página.
+        let at_home = self.activity_stack.first().is_some_and(|r| r.package == crate::HOME_PACKAGE);
+        if parked > 0 || at_home {
             // Android delivers HOME as onNewIntent to the root;
             // Launcher closes the all-apps drawer there. Without
             // it the drawer stayed open over the desktop.
@@ -14008,10 +14019,14 @@ impl Vm {
             }
             "Landroid/view/inputmethod/InputMethodManager;" => Some(match name {
                 "showSoftInput" => {
+                    self.home_keyboard(args.get(1).copied().filter(|v| *v != 0));
                     self.log_framework("InputMethodManager.showSoftInput: teclado del host (sin IME dibujado)".into());
                     Ok(Outcome::ReturnInt(1))
                 }
-                "hideSoftInputFromWindow" => Ok(Outcome::ReturnInt(1)),
+                "hideSoftInputFromWindow" => {
+                    self.home_keyboard(None);
+                    Ok(Outcome::ReturnInt(1))
+                }
                 "isActive" => Ok(Outcome::ReturnInt(1)),
                 _ => Ok(Outcome::ReturnVoid),
             }),
@@ -29024,7 +29039,19 @@ impl Vm {
                 // secure launcher checks this before starting one).
                 let declared = self.declared_activity_matches(intent);
                 if !declared.is_empty() {
-                    let n = declared.len();
+                    // Recién arrancado, el código de las apps se carga en
+                    // segundo plano: las que faltan salen del registro.
+                    let mut loading = Vec::new();
+                    if action == "android.intent.action.MAIN" && cats.contains("android.intent.category.LAUNCHER") {
+                        loading.extend(self.installed_packages.iter()
+                            .filter(|p| p.launcher_activity.is_some() && !self.package_runtimes.contains_key(&p.package))
+                            .cloned());
+                    }
+                    let n = declared.len() + loading.len();
+                    for pkg in &loading {
+                        let info = self.make_resolve_info(pkg, pkg.launcher_activity.as_deref().unwrap_or_default())?;
+                        let _ = self.call_instance(list, "add", "(Ljava/lang/Object;)Z", &[list, info]);
+                    }
                     for (pkg, desc) in declared {
                         let info = self.make_declared_resolve_info(&pkg, &desc)?;
                         let _ = self.call_instance(list, "add", "(Ljava/lang/Object;)Z", &[list, info]);
@@ -29140,6 +29167,9 @@ impl Vm {
                 }
             }
             ("loadLabel", _) => {
+                if self.package_name.as_deref() == Some(crate::HOME_PACKAGE) {
+                    if let Some(label) = self.home_label(recv) { return Ok(Outcome::ReturnObject(label)); }
+                }
                 let mut label_h = self.obj_field(recv, "Landroid/content/pm/ResolveInfo;", "nonLocalizedLabel", "Ljava/lang/CharSequence;");
                 if label_h == 0 {
                     label_h = self.obj_field(recv, "Landroid/content/pm/PackageItemInfo;", "nonLocalizedLabel", "Ljava/lang/CharSequence;");
@@ -33687,7 +33717,10 @@ impl Vm {
             ("setLayoutDirection" | "setHasTransientState" | "setImportantForAccessibility" | "announceForAccessibility"
                 | "setLayerType" | "postInvalidateOnAnimation" | "addOnAttachStateChangeListener"
                 | "removeOnAttachStateChangeListener", _) if sig.ends_with(")V") && self.class_is(self.object_class(recv).unwrap_or(""), "Landroid/view/View;") => {
-                if name == "postInvalidateOnAnimation" { self.force_render = true; }
+                if name == "postInvalidateOnAnimation" {
+                    self.force_render = true;
+                    self.next_frame = true;
+                }
                 Ok(Outcome::ReturnVoid)
             }
             ("getSaveCount", _) => Ok(Outcome::ReturnInt(1)),

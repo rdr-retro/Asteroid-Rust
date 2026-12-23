@@ -14,7 +14,8 @@ base=$(dirname "$repo")
 cd "$base"
 usage() {
     echo "ASTEROID · Android 2.x Compatibility Layer"
-    echo 'Uso: ./run.sh                Launcher oficial Android 2.0 Éclair'
+    echo 'Uso: ./run.sh                Escritorio de Android 17'
+    echo '     ./run.sh eclair         Escritorio antiguo, con las apps de Android 2.0'
     echo '     ./run.sh Calculator     APK individual de Android 2.0'
     echo '     ./run.sh --lista        APK disponibles de Android 2.0'
     echo 'Apps de Android 3/4: copia el APK en android-3-4-local/instaladas/'
@@ -25,7 +26,7 @@ if (( $# > 1 )); then usage >&2; exit 2; fi
 case "${1:-}" in
     --help|-h) usage; exit 0 ;;
     --lista) for f in android-2.0-local/apps/*.apk; do basename "$f" .apk; done; exit 0 ;;
-    '') ;;
+    ''|eclair) ;;
     *) if [[ ! $1 =~ ^[A-Za-z0-9_]+$ || ! -r android-2.0-local/apps/$1.apk ]]; then
            echo "APK desconocido. Consulta ./run.sh --lista" >&2; exit 2
        fi ;;
@@ -55,13 +56,18 @@ prepare_market() {
     printf '%s  %s\n' "$market_sha" "$market" | sha256sum --check --status
 }
 args=()
-if (( $# == 0 )); then
-    # Keep the existing SD card, but start with Éclair's own launcher
-    # database so cached icons from the previous APK set cannot reappear.
+if [[ -z ${1:-} || $1 == eclair ]]; then
+    # Los dos escritorios comparten tarjeta SD y datos; cada app guarda los
+    # suyos en el espacio de su versión de Android.
     state="$base/android-2.0-local/escritorio-eclair"
-    apk="$base/android-2.0-local/apps/Launcher.apk"
+    apk="$repo/crates/apk/assets/inicio.apk"
+    classic=()
+    if [[ ${1:-} == eclair ]]; then
+        apk="$base/android-2.0-local/apps/Launcher.apk"
+        classic=(Calculator Settings Music AlarmClock Browser Contacts Camera Mms)
+    fi
     storage="$base/froyo-local/sdcard"
-    for name in Calculator Settings Music AlarmClock Browser Contacts Camera Mms; do
+    for name in "${classic[@]}"; do
         file="$base/android-2.0-local/apps/$name.apk"
         if [[ -r $file ]]; then args+=(--install "$file"); else echo "Falta $file" >&2; fi
     done

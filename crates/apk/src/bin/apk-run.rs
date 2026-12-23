@@ -115,7 +115,7 @@ fn real_main() -> i32 {
     let mut screenshot: Option<String> = None;
     let mut window = false;
     #[derive(Clone)]
-    enum Action { LongPress(i32, i32), Swipe(i32, i32, i32, i32, bool), Click(i32, i32), Back, Home, Recents, Menu, Scroll(i32, i32, i32), Wait(u64), Type(String), SwitchProfile(ApiProfile), Open(String), Snap(String), Lock }
+    enum Action { LongPress(i32, i32), Swipe(i32, i32, i32, i32, bool), DragIcon(i32, i32, i32, i32), Click(i32, i32), Back, Home, Recents, Menu, Scroll(i32, i32, i32), Wait(u64), Type(String), SwitchProfile(ApiProfile), Open(String), Snap(String), Lock }
     let mut actions: Vec<Action> = Vec::new();
     let mut bridge_socket: Option<std::path::PathBuf> = None;
     let mut shade = false;
@@ -187,7 +187,7 @@ fn real_main() -> i32 {
             "--storage-dir" => { storage_dir = args.get(i + 1).cloned(); i += 2; }
             "--intent-action" => { intent_action = args.get(i + 1).cloned(); i += 2; }
             "--intent-data" => { intent_data = args.get(i + 1).cloned(); i += 2; }
-            "--swipe" | "--drag-hold" => {
+            "--swipe" | "--drag-hold" | "--drag-icon" => {
                 let coords = args.get(i + 1).and_then(|spec| {
                     spec.split(',').map(|v| v.trim().parse::<i32>().ok()).collect::<Option<Vec<_>>>()
                 });
@@ -195,7 +195,8 @@ fn real_main() -> i32 {
                     eprintln!("--swipe o --drag-hold requiere x,y,end_x,end_y");
                     std::process::exit(2);
                 };
-                actions.push(Action::Swipe(x, y, end_x, end_y, args[i] == "--swipe"));
+                // --drag-icon: mantener pulsado un icono del launcher y moverlo.
+                actions.push(if args[i] == "--drag-icon" { Action::DragIcon(x, y, end_x, end_y) } else { Action::Swipe(x, y, end_x, end_y, args[i] == "--swipe") });
                 i += 2;
             }
             "--scroll" => {
@@ -339,7 +340,7 @@ fn real_main() -> i32 {
     let extra_dexes = apk.extra_dexes.clone();
     // No se destruye al salir: los hilos nativos de la app siguen usándola
     // hasta que el proceso termina.
-    let mut vm = std::mem::ManuallyDrop::new(Box::new(Vm::new(apk.dex)));
+    let mut vm = std::mem::ManuallyDrop::new(Box::new(Vm::new(apk.dex.clone())));
     vm.set_package_apk(&apk.manifest.package, std::path::PathBuf::from(&path));
     if !extra_dexes.is_empty() {
         println!("multidex: {} DEX extra", extra_dexes.len());
@@ -357,7 +358,7 @@ fn real_main() -> i32 {
     if profile != ApiProfile::Android2 {
         println!("{}", vm.switch_api_profile(profile));
     }
-    asteroid_apk::install::register_label(&mut vm, &apk.manifest);
+    asteroid_apk::install::register_label(&mut vm, &apk);
     vm.set_package_name(&package);
     // Installed-package registry for PackageManager: the running app
     // plus every --install APK (real manifests, real labels).
@@ -429,6 +430,7 @@ fn real_main() -> i32 {
     vm.set_package_host(Box::new(installer));
     if let Some(dir) = &media_dir { vm.set_media_dir(std::path::PathBuf::from(dir)); }
     if let Some(dir) = &data_dir { vm.set_data_dir(std::path::PathBuf::from(dir)); }
+    if let Some(dark) = lock_dark { vm.set_lock_dark(dark); }
     if let Some(dir) = &storage_dir { vm.set_storage_dir(std::path::PathBuf::from(dir)); }
     vm.set_resource_provider(Box::new(resources));
     // Real Java threads (Thread/AsyncTask on OS threads); the Vm stays
@@ -593,6 +595,11 @@ fn real_main() -> i32 {
                 if vm.touch_is_shade_gesture(*y) {
                     continue;
                 }
+                if vm.home_touch(0, *x, *y) {
+                    println!("launcher: dedo ({x},{y})->({end_x},{end_y})");
+                    home_drag(&mut vm, (*x, *y), (*end_x, *end_y), 200, *release, (width, height));
+                    continue;
+                }
                 match vm.drag_drawer(*x, *y, *end_y, *release) {
                     Ok(true) => println!("SlidingDrawer: y={end_y} release={release}"),
                     Ok(false) if *release => swipe_gallery(&mut vm, *x, *y, *end_x, *end_y),
@@ -609,6 +616,14 @@ fn real_main() -> i32 {
                     Ok(Some(what)) => println!("click ({cx},{cy}): {what}"),
                     Ok(None) => println!("click ({cx},{cy}): nada clicable ahí"),
                     Err(e) => println!("click ({cx},{cy}) bloqueado: {}", describe(&vm, &e)),
+                }
+            }
+            Action::DragIcon(x, y, end_x, end_y) => {
+                if vm.home_touch(0, *x, *y) {
+                    home_drag(&mut vm, (*x, *y), (*x, *y), 600, false, (width, height));
+                    home_drag(&mut vm, (*x, *y), (*end_x, *end_y), 300, false, (width, height));
+                    // Parado un poco: en un borde, pasa de página.
+                    home_drag(&mut vm, (*end_x, *end_y), (*end_x, *end_y), 900, true, (width, height));
                 }
             }
             Action::Type(text) => {
@@ -641,6 +656,9 @@ fn real_main() -> i32 {
                         Ok(None) => {}
                         Err(e) => println!("soltar bloqueado: {e:?}"),
                     }
+                } else if vm.home_touch(0, *x, *y) {
+                    home_drag(&mut vm, (*x, *y), (*x, *y), 700, true, (width, height));
+                    println!("launcher: pulsación larga ({x},{y})");
                 } else {
                     println!("pulsación larga ({x},{y}): fuera de la barra de navegación");
                 }
@@ -903,6 +921,21 @@ fn swipe_gallery(vm: &mut Vm, x: i32, y: i32, end_x: i32, end_y: i32) {
     }
 }
 
+/// Sigue un gesto que ya ha empezado sobre el launcher, como un dedo.
+fn home_drag(vm: &mut Vm, from: (i32, i32), to: (i32, i32), ms: u64, release: bool, size: (usize, usize)) {
+    let start = std::time::Instant::now();
+    loop {
+        let t = (start.elapsed().as_millis() as i64 * 1000 / ms.max(1) as i64).min(1000) as i32;
+        let (x, y) = (from.0 + (to.0 - from.0) * t / 1000, from.1 + (to.1 - from.1) * t / 1000);
+        vm.home_touch(1, x, y);
+        vm.poll_system_services();
+        let _ = vm.render_gui_if_needed(size.0, size.1);
+        if t == 1000 { break; }
+        asteroid_vm::idle_sleep(std::time::Duration::from_millis(8));
+    }
+    if release { vm.home_touch(2, to.0, to.1); }
+}
+
 fn scroll_window(vm: &mut Vm, x: i32, y: i32, dy: i32) {
     if dy != 0 && y >= asteroid_vm::gui::status_bar_h()
         && !vm.shade_open() && !vm.recents_open() && !vm.menu_open() && !vm.dialog_open()
@@ -1101,6 +1134,11 @@ impl BridgeHost {
                 outcome(r.map_err(|e| describe_error(vm, &e)))
             }
             Request::LongPress(x, y, ms) => {
+                if vm.home_touch(0, *x, *y) {
+                    home_drag(vm, (*x, *y), (*x, *y), *ms as u64, true, (width, height));
+                    settle(vm);
+                    return Response::text("pulsación larga en el launcher");
+                }
                 if !vm.nav_touch_down(*x, *y) {
                     return Response::Err("pulsación larga: de momento solo en la barra de navegación".into());
                 }
@@ -1118,6 +1156,11 @@ impl BridgeHost {
                     (Some(what), _) => Response::text(what),
                     (None, r) => outcome(r.map_err(|e| describe_error(vm, &e))),
                 }
+            }
+            Request::Swipe(x1, y1, x2, y2, ms) if vm.home_touch(0, *x1, *y1) => {
+                home_drag(vm, (*x1, *y1), (*x2, *y2), *ms as u64, true, (width, height));
+                settle(vm);
+                Response::text("gesto en el launcher")
             }
             Request::Swipe(x1, y1, x2, y2, ms) => {
                 let steps = (*ms / 16).max(1) as i32;
@@ -1205,7 +1248,8 @@ fn run_window(vm: &mut Vm, width: usize, height: usize, mut bridge: Option<&mut 
     let (mut win, win_w, win_h, scale_div) = open_window(width, height)?;
     let mut was_down = false;
     let mut nav_held = false;
-    let mut press = None;
+    let mut home_held = false;
+    let mut press: Option<Press> = None;
     let fb = vm.render_gui(width, height).ok_or("sin content view que mostrar")?;
     let mut display = Vec::new();
     set_window_frame(&mut display, fb.into(), win_w, win_h);
@@ -1270,7 +1314,15 @@ fn run_window(vm: &mut Vm, width: usize, height: usize, mut bridge: Option<&mut 
             pace_frame_vm(vm, &mut deadline, 60);
             continue;
         }
-        if let (Some(p), Some((x, y))) = (press.as_mut(), pos) {
+        // El launcher recibe el dedo tal cual.
+        if down && !was_down && !nav_held {
+            home_held = pos.is_some_and(|(x, y)| vm.home_touch(0, x, y));
+        } else if home_held {
+            if let Some((x, y)) = pos.or(press.as_ref().map(|p| (p.x, p.y))) { vm.home_touch(if down { 1 } else { 2 }, x, y); }
+        }
+        let home_gesture = home_held;
+        home_held &= down;
+        if let (false, Some(p), Some((x, y))) = (home_gesture, press.as_mut(), pos) {
             let dy = p.motion(x, y);
             // Pulling the shade (or dragging on it) does not move the
             // desktop/app underneath: its icons scrolled with the

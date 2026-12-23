@@ -116,20 +116,34 @@ pub fn register_apk_with_icon_cache(vm: &mut Vm, apk: &Apk, cache_dir: Option<&P
     register_runtime(vm, apk);
 }
 
+/// Un texto de la app en español, que es lo que enseña el launcher.
+fn spanish_string(apk: &Apk, mut id: u32) -> Option<String> {
+    let cfg = crate::res::ResConfig { modern: true, dpi: 320, sdk: asteroid_vm::ApiProfile::Android17.sdk_int() as u16, night: false, spanish: true };
+    let table: &[u8] = (**apk.arsc_bytes.as_ref()?).as_ref();
+    for _ in 0..8 {
+        let v = crate::res::resolve_value_cfg(table, id, &cfg)?;
+        if v.string.is_some() || v.data_type != 0x01 || v.data == 0 { return v.string; }
+        id = v.data;
+    }
+    None
+}
+
 /// ApplicationInfo.labelRes, si el nombre de la app es un recurso.
-pub fn register_label(vm: &mut Vm, manifest: &crate::Manifest) {
+pub fn register_label(vm: &mut Vm, apk: &Apk) {
+    let manifest = &apk.manifest;
     let id = manifest.application_label.as_deref()
         .and_then(|l| l.strip_prefix("@0x"))
         .and_then(|hex| u32::from_str_radix(hex, 16).ok());
     if let Some(id) = id {
         vm.set_package_label_resource(manifest.id(), id);
+        if let Some(label) = spanish_string(apk, id) { vm.set_spanish_label(manifest.id(), label); }
     }
 }
 
 /// DEX, Application, actividades, servicios y recursos de un paquete ya
 /// dado de alta en el registro.
 pub fn register_runtime(vm: &mut Vm, apk: &Apk) {
-    register_label(vm, &apk.manifest);
+    register_label(vm, apk);
     let app_descriptor = apk
         .manifest
         .qualified_application()
@@ -256,6 +270,10 @@ impl PackageHost for HostPackageInstaller {
         apk.manifest.space_id = (package != apk.manifest.package).then(|| package.clone());
         self.register(vm, &apk, &dest);
         Ok(package)
+    }
+
+    fn is_user_app(&self, package: &str) -> bool {
+        Self::safe_name(package).is_some_and(|name| self.app_dir.join(name).exists())
     }
 
     fn uninstall(&mut self, vm: &mut Vm, package: &str) -> Result<(), String> {

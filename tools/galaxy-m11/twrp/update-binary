@@ -121,9 +121,9 @@ fail() { ui "ERROR: $1"; exit 1; }
 # /data/android2rust (raíz de userdata). /sdcard es /data/media/0 y
 # Android lo cifra por carpetas (FBE): por eso el init no vio la v47.
 # Una carpeta nueva en la raíz de /data no hereda ese cifrado. En cache
-# queda un rescate pequeño (escritorio, Ajustes, Market...) por si el
+# queda un rescate pequeño (escritorio, Market, instalador...) por si el
 # init no pudiera leer /data. No se formatea ni se borra nada tuyo.
-BUILD=v54
+BUILD=v55
 ui "ASTEROID para Galaxy M11 SM-M115F ($BUILD, sistema completo en almacenamiento interno, sin borrar datos)"
 BOOT=/dev/block/by-name/boot
 [ -e "$BOOT" ] || BOOT=/dev/block/bootdevice/by-name/boot
@@ -259,8 +259,9 @@ rm -f "$RESCUE/android2rust-init"
 while read -r sha size group path; do
   [ "$group" = rescate ] && install_file "$RESCUE" "$sha" "$size" "$path"
 done < "$LIST"
-for req in apps/launcher.apk apps/market2.apk apps/settings.apk; do
-  [ -s "$SYSROOT/$req" ] && [ -s "$RESCUE/$req" ] || fail "sistema incompleto: falta $req, boot NO tocado"
+for req in "$SYSROOT/apps/launcher.apk" "$SYSROOT/apps/market2.apk" "$SYSROOT/apps/z17-settings.apk" \
+           "$RESCUE/apps/launcher.apk" "$RESCUE/apps/market2.apk"; do
+  [ -s "$req" ] || fail "sistema incompleto: falta $req, boot NO tocado"
 done
 
 # Escritorio, ajustes y sesiones de la versión anterior (vivían en cache).
@@ -450,7 +451,7 @@ fi
 cp "$BACKUP_DIR/android2rust-install-$BUILD.log" "$SYSROOT/install-$BUILD.log" 2>/dev/null
 sync
 ui "Hecho $BUILD. Reinicia y pulsa Power en el aviso."
-ui "Esperado: vibra 3 init, 1 montajes, 2 log, 4 nodo fb0, 5 open/mmap, 6 colores, 2 sistema, 3 Launcher y Eclair. Larga = error, mira stage.txt."
+ui "Esperado: vibra 3 init, 1 montajes, 2 log, 4 nodo fb0, 5 open/mmap, 6 colores, 2 sistema, 3 launcher y escritorio. Larga = error, mira stage.txt."
 ui "Sistema: $SYSROOT; rescate: $RESCUE"
 ui "Log: $BACKUP_DIR/android2rust-init.log"
 ui "Etapas: $BACKUP_DIR/android2rust-stage.txt"

@@ -38,6 +38,8 @@ pub trait PackageHost {
     fn install(&mut self, vm: &mut Vm, host_path: &std::path::Path) -> Result<String, String>;
     /// Remove a package installed by [`PackageHost::install`].
     fn uninstall(&mut self, vm: &mut Vm, package: &str) -> Result<(), String>;
+    /// Did the user install it (so it can be uninstalled)?
+    fn is_user_app(&self, _package: &str) -> bool { false }
 }
 
 const PARSER: &str = "Landroid/content/pm/PackageParser;";

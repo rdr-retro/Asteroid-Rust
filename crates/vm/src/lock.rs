@@ -122,7 +122,7 @@ impl Vm {
 
     /// `dispatchTouchEvent` de un ACTION_DOWN: de fuera a dentro, quien lo
     /// intercepta; si nadie, de dentro a fuera, quien lo consume.
-    fn touch_down_target(&mut self, x: i32, y: i32) -> u32 {
+    pub(crate) fn touch_down_target(&mut self, x: i32, y: i32) -> u32 {
         fn walk(n: &gui::ViewNode, x: i32, y: i32, out: &mut Vec<u32>) {
             let b = n.bounds;
             if n.visibility != 0 || x < b.0 || y < b.1 || x >= b.0 + b.2 || y >= b.1 + b.3 { return; }
@@ -145,7 +145,7 @@ impl Vm {
     }
 
     /// Llama al método táctil de la app, si lo tiene, con coordenadas suyas.
-    fn send_touch(&mut self, view: u32, method: &str, action: u32, x: i32, y: i32) -> bool {
+    pub(crate) fn send_touch(&mut self, view: u32, method: &str, action: u32, x: i32, y: i32) -> bool {
         const SIG: &str = "(Landroid/view/MotionEvent;)Z";
         let Some(class) = self.object_class(view).map(str::to_string) else { return false };
         if !self.find_method_declaring(&class, method, SIG).is_some_and(|(_, m)| matches!(m.kind, MethodKind::Code { .. })) {
@@ -228,7 +228,7 @@ impl Vm {
     /// fecha con el patrón pedido.
     pub(crate) fn date_format_call(&mut self, args: &[u32], sig: &str, name: &str) -> Option<Result<Outcome, crate::VmError>> {
         let a = |i: usize| args.get(i).copied().unwrap_or(0);
-        let spanish = self.package_name.as_deref() == Some(LOCK_PACKAGE);
+        let spanish = self.package_name.as_deref().is_some_and(crate::follows_system_theme);
         let text = match name {
             "getBestDateTimePattern" => {
                 let skeleton = self.string_value(a(1)).unwrap_or("").to_string();

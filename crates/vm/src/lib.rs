@@ -252,6 +252,8 @@ mod sqlite;
 mod api17;
 mod lock;
 pub use lock::LOCK_PACKAGE;
+mod home;
+pub use home::{follows_system_theme, HOME_PACKAGE};
 mod sysapps;
 pub mod spaces;
 mod api37;
@@ -828,6 +830,13 @@ pub struct Vm {
     /// La app de bloqueo mientras se ve (ver lock.rs).
     lock_app: Option<lock::LockApp>,
     lock_app_broken: bool,
+    /// Vista del launcher que tiene el dedo, y si le falta saber el tema.
+    home_target: u32,
+    home_theme_changed: bool,
+    /// App tocada en el launcher cuyo código aún se está cargando.
+    launch_when_ready: Option<String>,
+    /// Nombre en español de las apps que lo traen (paquete -> nombre).
+    pub(crate) labels_es: HashMap<String, String>,
     lock_pending: Vec<lock::PendingStart>,
     /// Recent activities, most recent first (recents panel).
     recent_tasks: Vec<RecentTask>,
@@ -858,6 +867,9 @@ pub struct Vm {
     last_frame_fingerprint: Option<u64>,
     last_frame_size: (usize, usize, u32),
     force_render: bool,
+    /// `postInvalidateOnAnimation` dentro de `onDraw`: otro fotograma
+    /// después del que se está dibujando.
+    next_frame: bool,
     /// Last presented frame (system transition snapshot source).
     last_frame: Option<std::sync::Arc<gui::Framebuffer>>,
     /// Píxeles de un fotograma anterior que ya nadie usa.
@@ -1168,6 +1180,10 @@ impl Vm {
             keyguard_key: 0,
             lock_app: None,
             lock_app_broken: false,
+            home_target: 0,
+            home_theme_changed: false,
+            launch_when_ready: None,
+            labels_es: HashMap::new(),
             lock_pending: Vec::new(),
             recent_tasks: Vec::new(),
             active_dialog: None,
@@ -1186,6 +1202,7 @@ impl Vm {
             drawer_drag: None,
             drawer_canvas: None,
             force_render: true,
+            next_frame: false,
             last_frame: None,
             spare_frame: Vec::new(),
             canvas_pool: Vec::new(),
@@ -2813,6 +2830,7 @@ impl Vm {
 
     pub fn set_lock_dark(&mut self, dark: bool) {
         gui::set_lock_dark(dark);
+        self.home_theme_changed = true;
         self.force_render = true;
         if let Some(file) = self.lock_theme_file() {
             let _ = file.parent().map(std::fs::create_dir_all);
@@ -3157,6 +3175,7 @@ impl Vm {
         let t=std::time::Instant::now(); let executed = self.poll_system_services(); self.profile("render poll_services",t);
         self.sync_lock_app();
         self.lock_app_tick();
+        self.home_tick();
         let locked = self.lock_app_shown();
         self.last_render_width = width as i32;
         self.services.last_render_height = height as i32;
@@ -3393,7 +3412,7 @@ impl Vm {
         // correctly triggers one more frame next time.
         self.last_frame_fingerprint = Some(fingerprint);
         self.last_frame_size = size_key;
-        self.force_render = false;
+        self.force_render = std::mem::take(&mut self.next_frame);
         FrameState::Drawn(fb)
     }
 
@@ -3896,6 +3915,10 @@ impl Vm {
         }
         if let Some(what) = self.system_ui_click(x, y)? {
             return Ok(Some(what));
+        }
+        if self.home_touch(0, x, y) {
+            self.home_touch(2, x, y);
+            return Ok(Some("launcher: toque".into()));
         }
         // Listeners live on the View objects; nodes synthesised,
         // cloned or moved between trees can miss the mirror.

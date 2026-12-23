@@ -1345,6 +1345,7 @@ impl Vm {
                 ("startForegroundService", "(Landroid/content/Intent;)Landroid/content/ComponentName;"),
                 ("getDisplay", "()Landroid/view/Display;"),
                 ("getDisplayId", "()I"),
+                ("registerReceiver", "(Landroid/content/BroadcastReceiver;Landroid/content/IntentFilter;I)Landroid/content/Intent;"),
             ]),
             ("Landroid/content/res/Configuration;", &[
                 ("isNightModeActive", "()Z"), ("needNewResources", "(II)Z"),

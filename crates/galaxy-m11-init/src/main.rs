@@ -4,7 +4,7 @@
 //! /proc /sys /dev, abre el framebuffer (/dev/graphics/fb0 o
 //! /dev/fb0, driver MDSS fbdev de Qualcomm) y el táctil evdev
 //! (/dev/input/event* con ABS_MT_POSITION_X/Y), arranca el
-//! Launcher Éclair 2.0 del paquete del sistema
+//! launcher de Android 17 del paquete del sistema
 //! (/android2rust/apps/*.apk) con la VM/framework/GUI Rust del
 //! port y pinta a resolución nativa del panel (720x1560 en el
 //! M11, densidad 2.0/320dpi = 360x780dp lógicos, sin bandas ni
@@ -1968,7 +1968,7 @@ impl Touch {
     }
 }
 
-// ---- Arranque del sistema (Launcher Éclair 2.0 + corpus) ----
+// ---- Arranque del sistema (launcher + corpus) ----
 
 /// Metadatos del paquete (etiqueta, icono, activities): basta
 /// para escritorio/cajón/favoritos y no parsea el DEX.
@@ -2001,6 +2001,7 @@ fn install_metadata(vm: &mut Vm, apk: &Apk) {
         min_sdk: apk.manifest.min_sdk,
         target_sdk: apk.manifest.target_sdk,
     });
+    asteroid_apk::install::register_label(vm, apk);
 }
 
 /// Runtime completo (DEX cargado en la VM), igual que apk-run
@@ -2010,7 +2011,7 @@ fn install_metadata(vm: &mut Vm, apk: &Apk) {
     // Launcher.onCreate hace cast a LauncherApplication y muere
     // con ClassCastException (visto en el M11 con v10).
 fn register_runtime(vm: &mut Vm, apk: &Apk, path: &Path) {
-    asteroid_apk::install::register_label(vm, &apk.manifest);
+    asteroid_apk::install::register_label(vm, apk);
     let m = &apk.manifest;
     // La app lee sus propios archivos y librerías nativas de su APK.
     vm.set_package_apk(m.id(), path.to_path_buf());
@@ -2022,6 +2023,7 @@ fn register_runtime(vm: &mut Vm, apk: &Apk, path: &Path) {
     }
     vm.set_component_meta(m.id(), meta);
     asteroid_apk::install::register_runtime(vm, apk);
+    vm.launch_waiting();
 }
 
 /// Arranque interactivo (v31): el Launcher arranca ya; el resto
@@ -2044,7 +2046,7 @@ fn boot(
     let activity = apk
         .manifest
         .entry_activity()
-        .ok_or("Launcher Éclair sin activity de entrada")?;
+        .ok_or("launcher sin activity de entrada")?;
     let qualified = apk.manifest.qualified(activity);
     let descriptor = format!("L{};", qualified.replace('.', "/"));
     let app_descriptor = apk
@@ -2082,12 +2084,17 @@ fn boot(
         (display_w as f32 / density).round() as i32,
         (display_h as f32 / density).round() as i32
     ));
+    // El launcher corre con su versión de Android desde la primera clase.
+    let profile = asteroid_vm::ApiProfile::for_app(min_sdk, target_sdk);
+    if profile != asteroid_vm::ApiProfile::Android2 {
+        log(&vm.switch_api_profile(profile));
+    }
     vm.set_package_name(&package);
     vm.set_data_dir(PathBuf::from(DATA_DIR));
     vm.set_storage_dir(PathBuf::from(SYSTEM_DIR).join("storage"));
     vm.install_package_with_display_icon(InstalledPackage {
         package: package.clone(),
-        label: "Launcher".to_string(),
+        label: "Inicio".to_string(),
         icon,
         launcher_activity,
         home_activity,
@@ -2344,7 +2351,7 @@ fn boot(
     vm.perform_activity_lifecycle(act, "onResume", 0)
         .map_err(|e| describe(&vm, &e))?;
     let _ = vm.refresh_adapters();
-    log("Launcher Éclair 2.0 arrancado en el Galaxy M11 (interactivo; runtimes en fondo)");
+    log("launcher arrancado en el Galaxy M11 (interactivo; runtimes en fondo)");
     Ok((vm, rx, pending_total))
 }
 
@@ -2456,7 +2463,7 @@ fn saved_time_zone(data: &[u8]) -> Option<String> {
 }
 
 fn run() {
-    log("asteroid-rust init v54 para Galaxy M11 SM-M115F (PID 1 vivo, sistema completo en /data, rescate en cache)");
+    log("asteroid-rust init v55 para Galaxy M11 SM-M115F (PID 1 vivo, sistema completo en /data, rescate en cache)");
     basic_mounts();
     start_firmware_helper();
     refresh_mount_cache();
@@ -2909,7 +2916,8 @@ fn run_launcher(mut fb: Framebuffer) {
     let mut pending_registered = 0usize;
     // Estado del dedo principal.
     let mut press: Option<(f32, f32)> = None; // origen
-    let mut nav_held = false; // dedo sobre la barra de navegación
+    let mut nav_held = false;
+    let mut home_held: Option<(f32, f32)> = None; // dedo sobre la barra de navegación
     let mut last: (f32, f32) = (0.0, 0.0);
     let mut scrolling = false;
     // Arrastre del tirador SlidingDrawer (v30): en el M11 el
@@ -2958,7 +2966,7 @@ fn run_launcher(mut fb: Framebuffer) {
     let mut last_pass = std::time::Instant::now();
     let mut power_down_at: Option<std::time::Instant> = None;
     log(&format!(
-        "loop v54: Ajustes y WhatsApp 2.27.1.71 instalados, bootanimation Wake up,  codigo nativo real (enlazador ELF/bionic/JNI, WhatsApp onCreate en host), SystemUI 17, perfil moderno, renombre Asteroid + mountsuper bajo demanda, iconos a densidad nativa, Navegador y Cámara de Android 4.0 (AOSP), pantalla de bloqueo real de Android 2.2 (pestañas), multitarea al cambiar de app, hilos Java reales (AsyncTask fuera de la interfaz), firmware al instante (táctil sin esperar 60 s), dmesg/cat por USB, menú de apagado (power mantenido, recovery), ANR en 8 s en vez de reinicio, red: fallo inmediato sin conexión y DNS con plazo, muestreo de cuelgues por USB, puente USB ASTEROID (asteroid-ctl), botón menú clásico, recientes con inicio mantenido, recursos gráficos vectoriales/nine-patch, arranque interactivo, runtimes en fondo, presupuesto por frame, arrastre tirador cajón, bootanimation fondo negro, estabilidad (sin precarga, multitarea acotada), render nativo {}x{} densidad {}, poll táctil sin sleep fijo, scroll con inercia, barra navegación blanca, batería real",
+        "loop v55: launcher de Android 17, Ajustes y WhatsApp 2.27.1.71 instalados, bootanimation Wake up,  codigo nativo real (enlazador ELF/bionic/JNI, WhatsApp onCreate en host), SystemUI 17, perfil moderno, renombre Asteroid + mountsuper bajo demanda, iconos a densidad nativa, Navegador y Cámara de Android 4.0 (AOSP), pantalla de bloqueo real de Android 2.2 (pestañas), multitarea al cambiar de app, hilos Java reales (AsyncTask fuera de la interfaz), firmware al instante (táctil sin esperar 60 s), dmesg/cat por USB, menú de apagado (power mantenido, recovery), ANR en 8 s en vez de reinicio, red: fallo inmediato sin conexión y DNS con plazo, muestreo de cuelgues por USB, puente USB ASTEROID (asteroid-ctl), botón menú clásico, recientes con inicio mantenido, recursos gráficos vectoriales/nine-patch, arranque interactivo, runtimes en fondo, presupuesto por frame, arrastre tirador cajón, bootanimation fondo negro, estabilidad (sin precarga, multitarea acotada), render nativo {}x{} densidad {}, poll táctil sin sleep fijo, scroll con inercia, barra navegación blanca, batería real",
         fb.width,
         fb.height,
         density_for_width(fb.width)
@@ -3289,6 +3297,21 @@ fn run_launcher(mut fb: Framebuffer) {
                     }
                 }
                 TouchEvent::Move(..) if nav_held => {}
+                // El launcher recibe el dedo tal cual.
+                TouchEvent::Down(x, y) if vm.home_touch(0, x as i32, y as i32) => {
+                    press = None;
+                    fling_px_frame = 0.0;
+                    home_held = Some((x, y));
+                }
+                TouchEvent::Move(x, y) if home_held.is_some() => {
+                    vm.home_touch(1, x as i32, y as i32);
+                    home_held = Some((x, y));
+                }
+                TouchEvent::Up(..) | TouchEvent::PrimarySwitch(..) if home_held.is_some() => {
+                    // Donde estaba al moverse: el levantar puede venir sin sitio.
+                    let (x, y) = home_held.take().unwrap_or_default();
+                    vm.home_touch(2, x as i32, y as i32);
+                }
                 TouchEvent::Down(x, y) => {
                     press = Some((x, y));
                     last = (x, y);
@@ -3536,7 +3559,7 @@ fn run_launcher(mut fb: Framebuffer) {
         // hecho del hilo de fondo; aquí solo se carga el DEX en
         // la VM. Táctil y barra de estado siguen vivos entre
         // registro y registro.
-        if press.is_none() && pending_registered < pending_total {
+        if press.is_none() && home_held.is_none() && pending_registered < pending_total {
             if let Ok((mut apk, path)) = pending_rx.try_recv() {
                 asteroid_apk::install::enter_space(&vm, &mut apk, &path);
                 let t = std::time::Instant::now();
@@ -3657,19 +3680,25 @@ fn dry_run(script: &str) {
             }
             "abrir" => vm.launch_package(words.get(1).unwrap_or(&"")).map_err(|e| vm.describe_error(&e)),
             "tocar" => vm.click_at(number(1), number(2)).map(|r| format!("{r:?}")).map_err(|e| vm.describe_error(&e)),
+            "inicio" => vm.press_home().map_err(|e| vm.describe_error(&e)),
+            "atras" => vm.press_back().map_err(|e| vm.describe_error(&e)),
             "bloquear" => {
                 vm.lock_screen();
                 Ok(format!("bloqueado={}", vm.is_locked()))
             }
             "arrastrar" => {
-                // Dedo sobre la pantalla de bloqueo; con «quieto» no se levanta.
+                // Dedo sobre el bloqueo o el launcher; con «quieto» no se levanta.
                 let (x0, y0, x1, y1) = (number(1), number(2), number(3), number(4));
-                vm.keyguard_touch(0, x0, y0);
+                let locked = vm.is_locked();
+                if locked { vm.keyguard_touch(0, x0, y0); } else { vm.home_touch(0, x0, y0); }
                 for i in 1..=12 {
-                    vm.keyguard_touch(1, x0 + (x1 - x0) * i / 12, y0 + (y1 - y0) * i / 12);
+                    let (x, y) = (x0 + (x1 - x0) * i / 12, y0 + (y1 - y0) * i / 12);
+                    if locked { vm.keyguard_touch(1, x, y); } else { vm.home_touch(1, x, y); }
                     spin(&mut vm, Duration::from_millis(16));
                 }
-                if words.get(5) != Some(&"quieto") && vm.is_locked() { vm.keyguard_touch(2, x1, y1); }
+                if words.get(5) != Some(&"quieto") {
+                    if !locked { vm.home_touch(2, x1, y1); } else if vm.is_locked() { vm.keyguard_touch(2, x1, y1); }
+                }
                 Ok(format!("bloqueado={}", vm.is_locked()))
             }
             "foto" => {

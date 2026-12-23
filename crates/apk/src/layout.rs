@@ -37,7 +37,7 @@ pub struct ApkResources {
     /// Android 17 profile app: resources are selected with AOSP's
     /// configuration rules (see res::ResConfig).
     modern: bool,
-    /// La pantalla de bloqueo: tema del bloqueo e idioma del sistema.
+    /// Bloqueo y launcher propios: tema del equipo e idioma del sistema.
     lock_app: bool,
 }
 
@@ -55,7 +55,7 @@ impl ApkResources {
             bag_cache: Default::default(),
             value_cache: Default::default(),
             theme_chain: Default::default(),
-            lock_app: apk.manifest.package == asteroid_vm::LOCK_PACKAGE,
+            lock_app: asteroid_vm::follows_system_theme(&apk.manifest.package),
             modern: asteroid_vm::ApiProfile::for_app(apk.manifest.min_sdk, apk.manifest.target_sdk)
                 == asteroid_vm::ApiProfile::Android17,
         }
