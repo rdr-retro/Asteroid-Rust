@@ -199,6 +199,24 @@ pub fn crash_state(at: usize) -> Option<(u64, [u64; 32])> {
     Some((block.unwrap_or(0), unsafe { (*t).cpu.x }))
 }
 
+/// Para el perfil de rendimiento: último `pc` ARM guardado por este hilo.
+pub fn saved_pc() -> u64 {
+    let t = THREAD.get();
+    if t.is_null() { 0 } else { unsafe { (*t).cpu.pc } }
+}
+/// ¿Es `at` código generado por el traductor?
+pub fn is_code(at: usize) -> bool {
+    let e = engine();
+    (e.exit - 4096..e.exit + CODE).contains(&at)
+}
+/// Bloques traducidos, por dirección: (código x86, `pc` ARM).
+pub fn blocks() -> Vec<(usize, u64)> {
+    let c = engine().cache.lock().unwrap_or_else(|e| e.into_inner());
+    let mut v: Vec<_> = c.map.iter().map(|(pc, h)| (*h, *pc)).collect();
+    v.sort_unstable();
+    v
+}
+
 /// Olvida el código traducido: el programa ha cambiado el suyo.
 pub fn invalidate() {
     let mut c = engine().cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -325,8 +343,11 @@ unsafe fn run(t: *mut Thread) {
             (*t).epoch = epoch;
             c.link = 0;
         }
-        let code = e.code(pc);
-        *(*t).table.add((pc >> 2) as usize & ((1 << TABLE_BITS) - 1)) = [pc, code as u64];
+        // Lo normal al volver del sistema: el bloque ya está en la tabla del
+        // hilo y no hace falta el cerrojo de la caché.
+        let entry = (*t).table.add((pc >> 2) as usize & ((1 << TABLE_BITS) - 1));
+        if (*entry)[0] != pc || pc == 0 { *entry = [pc, e.code(pc) as u64]; }
+        let code = (*entry)[1] as usize;
         let link = std::mem::take(&mut c.link);
         if link != 0 {
             (*(link as *const AtomicU32)).store((code as i64 - link as i64 - 4) as u32, Ordering::Release);

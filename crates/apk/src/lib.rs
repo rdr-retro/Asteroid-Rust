@@ -198,6 +198,8 @@ pub struct ActivityInfo {
     pub icon: Option<u32>,
     /// android:theme style resource id, if declared.
     pub theme: Option<u32>,
+    /// android:screenOrientation (ActivityInfo.SCREEN_ORIENTATION_*).
+    pub orientation: Option<i32>,
     pub is_launcher: bool,
     pub intent_actions: Vec<String>,
     pub intent_categories: Vec<String>,
@@ -379,6 +381,7 @@ fn parse_manifest(root: &Element, pool: &StringPool) -> Result<Manifest, ApkErro
                             .intent_categories
                             .iter()
                             .any(|c| c == "android.intent.category.LAUNCHER");
+                    info.orientation = act.attr("screenOrientation").and_then(|a| a.as_int());
                     info.meta_values = parse_meta(act, pool);
                     m.activities.push(info);
                 }

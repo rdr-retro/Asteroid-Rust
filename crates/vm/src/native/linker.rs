@@ -359,11 +359,39 @@ impl Library {
         if let Some(h) = self.gnu_hash {
             return self.gnu_lookup(h, name);
         }
-        for i in 1..self.nsyms {
-            let s = self.sym(i);
-            if s.shndx != SHN_UNDEF && s.info >> 4 != 0 && self.str_at(s.name as usize) == name {
-                return Some(self.load_bias + s.value as usize);
-            }
+        if let Some(h) = self.sysv_hash {
+            return self.sysv_lookup(h, name);
+        }
+        (1..self.nsyms).find_map(|i| self.defines(i, name))
+    }
+
+    /// Dirección del símbolo `i` si es `name` y está definido aquí.
+    fn defines(&self, i: usize, name: &str) -> Option<usize> {
+        let s = self.sym(i);
+        if s.shndx == SHN_UNDEF || s.info >> 4 == 0 || self.strtab == 0 { return None; }
+        // SAFETY: el nombre está en la tabla de textos de la librería. Se
+        // compara sin copiarlo: hay librerías con miles de símbolos.
+        let own = unsafe { CStr::from_ptr((self.strtab + s.name as usize) as *const libc::c_char) };
+        (own.to_bytes() == name.as_bytes()).then(|| self.load_bias + s.value as usize)
+    }
+
+    /// Tabla DT_HASH: nbucket, nchain, cubetas y cadenas.
+    fn sysv_lookup(&self, h: usize, name: &str) -> Option<usize> {
+        let mut hash: u32 = 0;
+        for b in name.bytes() {
+            hash = (hash << 4).wrapping_add(b as u32);
+            let g = hash & 0xf000_0000;
+            hash = (hash ^ g >> 24) & !g;
+        }
+        // SAFETY: la tabla está dentro de la librería cargada.
+        let word = |k: usize| unsafe { *((h + k * 4) as *const u32) as usize };
+        let (buckets, chains) = (word(0), word(1));
+        if buckets == 0 { return None; }
+        let mut i = word(2 + hash as usize % buckets);
+        for _ in 0..chains {
+            if i == 0 || i >= chains { return None; }
+            if let Some(f) = self.defines(i, name) { return Some(f); }
+            i = word(2 + buckets + i);
         }
         None
     }

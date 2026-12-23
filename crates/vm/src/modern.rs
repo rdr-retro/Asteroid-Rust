@@ -1825,6 +1825,10 @@ impl Vm {
             | "Landroid/view/DisplayCutout;" | "Landroid/app/DragAndDropPermissions;"
             | "Landroid/app/PictureInPictureUiState;")
         {
+            if class == "Landroid/view/WindowInsetsController;" && matches!(name, "hide" | "show") {
+                self.insets_bars(args.get(1).copied().unwrap_or(0), name == "hide");
+                return Some(Ok(Outcome::ReturnVoid));
+            }
             return Some((|| -> Result<Outcome, VmError> {
                 Ok(match name {
                     "makeBasic" | "getInstance" => Outcome::ReturnObject(self.alloc_object(&class)?),

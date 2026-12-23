@@ -131,6 +131,25 @@ const FATAL: [c_int; 5] = [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGF
 /// Manejador que puso la app para cada señal de `FATAL`.
 static APP_HANDLER: [std::sync::atomic::AtomicUsize; 32] = [const { std::sync::atomic::AtomicUsize::new(0) }; 32];
 
+/// Nombre legible de una dirección: librería de la app (con el símbolo si lo
+/// exporta), o función del sistema.
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn place(p: usize) -> String {
+    if let Some((n, base)) = super::registry::lib_for_addr(p) {
+        return unsafe { format!("{}+{:#x}", std::ffi::CStr::from_ptr(n).to_string_lossy(), p - base) };
+    }
+    unsafe {
+        let mut i: libc::Dl_info = std::mem::zeroed();
+        if libc::dladdr(p as *const _, &mut i) == 0 { return format!("{p:#x}"); }
+        let text = |s: *const libc::c_char| if s.is_null() { String::new() } else { std::ffi::CStr::from_ptr(s).to_string_lossy().into_owned() };
+        let file = text(i.dli_fname);
+        let name = text(i.dli_sname);
+        // Sin símbolo exportado: desplazamiento, para `nm` o `addr2line`.
+        if name.is_empty() { return format!("{}+{:#x}", file.rsplit('/').next().unwrap_or(""), p - i.dli_fbase as usize); }
+        format!("{} {name}", file.rsplit('/').next().unwrap_or(""))
+    }
+}
+
 /// Como `debuggerd` en Android: el fallo queda en el registro aunque la app
 /// tenga su propio informador, que recibe la señal después.
 unsafe extern "C" fn crash_shim(sig: c_int, info: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
@@ -616,6 +635,55 @@ extern "C" fn b_isfinitef(x: f32) -> c_int { x.is_finite() as c_int }
 extern "C" fn b_isnormal(x: f64) -> c_int { x.is_normal() as c_int }
 extern "C" fn b_isnormalf(x: f32) -> c_int { x.is_normal() as c_int }
 
+/// Las variables de entorno de una app Android. Las del PC no se ven: `LANG`
+/// tumbaba a quien confía en ella y `HOME` o `USER` son cosa del usuario.
+/// Cada valor es «NOMBRE=valor» y nunca se libera (`getenv` da punteros).
+static ENV: std::sync::Mutex<Vec<&'static std::ffi::CStr>> = std::sync::Mutex::new(Vec::new());
+/// Lo que ve quien lee `environ` sin más.
+static ENVIRON: [std::sync::atomic::AtomicPtr<c_char>; 5] = [const { std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()) }; 5];
+static ENVIRON_AT: std::sync::atomic::AtomicPtr<c_char> = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+fn env_list() -> std::sync::MutexGuard<'static, Vec<&'static std::ffi::CStr>> {
+    let mut all = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        *all = vec![c"PATH=/system/bin:/system/xbin", c"ANDROID_ROOT=/system", c"ANDROID_DATA=/data", c"EXTERNAL_STORAGE=/sdcard"];
+        for (slot, v) in ENVIRON.iter().zip(all.iter()) { slot.store(v.as_ptr() as *mut c_char, std::sync::atomic::Ordering::Relaxed); }
+        ENVIRON_AT.store(ENVIRON.as_ptr() as *mut c_char, std::sync::atomic::Ordering::Release);
+    });
+    all
+}
+fn env_at(all: &[&'static std::ffi::CStr], name: &[u8]) -> Option<usize> {
+    all.iter().position(|v| v.to_bytes().strip_prefix(name).is_some_and(|r| r.first() == Some(&b'=')))
+}
+unsafe extern "C" fn b_getenv(name: *const c_char) -> *const c_char {
+    let name = std::ffi::CStr::from_ptr(name).to_bytes();
+    let all = env_list();
+    env_at(&all, name).map_or(std::ptr::null(), |i| all[i].as_ptr().add(name.len() + 1))
+}
+unsafe extern "C" fn b_unsetenv(name: *const c_char) -> c_int {
+    let mut all = env_list();
+    if let Some(i) = env_at(&all, std::ffi::CStr::from_ptr(name).to_bytes()) { all.remove(i); }
+    0
+}
+unsafe extern "C" fn b_setenv(name: *const c_char, value: *const c_char, replace: c_int) -> c_int {
+    let (name, value) = (std::ffi::CStr::from_ptr(name).to_bytes(), std::ffi::CStr::from_ptr(value).to_bytes());
+    let mut all = env_list();
+    let old = env_at(&all, name);
+    if old.is_some() && replace == 0 { return 0; }
+    let Ok(v) = std::ffi::CString::new([name, b"=", value].concat()) else { return -1 };
+    let v: &'static std::ffi::CStr = Box::leak(v.into_boxed_c_str());
+    match old { Some(i) => all[i] = v, None => all.push(v) }
+    0
+}
+unsafe extern "C" fn b_putenv(pair: *const c_char) -> c_int {
+    let pair = std::ffi::CStr::from_ptr(pair);
+    let Some(n) = pair.to_bytes().iter().position(|b| *b == b'=') else { return b_unsetenv(pair.as_ptr()) };
+    let name = std::ffi::CString::new(&pair.to_bytes()[..n]).unwrap_or_default();
+    b_setenv(name.as_ptr(), pair.as_ptr().add(n + 1), 1)
+}
+unsafe extern "C" fn b_clearenv() -> c_int { env_list().clear(); 0 }
+
 unsafe extern "C" fn b_getprogname() -> *const c_char {
     let g = PROGNAME.lock().unwrap_or_else(|e| e.into_inner());
     // The CString is never dropped once set (only replaced at startup).
@@ -701,6 +769,15 @@ pub(crate) fn abi_shim(name: &str) -> Option<usize> {
         "basename" => b_basename as usize,
         "_ctype_" => &BIONIC_CTYPE_PTR as *const CtypePtr as usize,
         "getprogname" => b_getprogname as usize,
+        "getenv" | "secure_getenv" => b_getenv as usize,
+        "setenv" => b_setenv as usize,
+        "unsetenv" => b_unsetenv as usize,
+        "putenv" => b_putenv as usize,
+        "clearenv" => b_clearenv as usize,
+        "environ" | "__environ" => {
+            drop(env_list());
+            &ENVIRON_AT as *const _ as usize
+        }
         "__stack_chk_guard" => &STACK_CHK_GUARD as *const usize as usize,
         "__fpclassify" | "__fpclassifyd" => b_fpclassifyd as usize,
         "__fpclassifyf" => b_fpclassifyf as usize,
@@ -909,5 +986,30 @@ mod flock_tests {
         assert!(release_flocks() >= 1);
         assert_eq!(try_lock(&b), 0);
         let _ = std::fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
+mod env_tests {
+    use super::*;
+
+    #[test]
+    fn apps_do_not_see_the_host_environment() {
+        let get = |n: &std::ffi::CStr| unsafe {
+            let p = b_getenv(n.as_ptr());
+            (!p.is_null()).then(|| std::ffi::CStr::from_ptr(p).to_str().unwrap().to_string())
+        };
+        assert!(std::env::var_os("PATH").is_some());
+        assert_eq!((get(c"LANG"), get(c"HOME"), get(c"ANDROID_ROOT")), (None, None, Some("/system".into())));
+        unsafe {
+            b_setenv(c"A2X".as_ptr(), c"1".as_ptr(), 1);
+            b_setenv(c"A2X".as_ptr(), c"2".as_ptr(), 0);
+            assert_eq!(get(c"A2X").as_deref(), Some("1"));
+            b_putenv(c"A2X=3".as_ptr());
+            assert_eq!(get(c"A2X").as_deref(), Some("3"));
+            b_unsetenv(c"A2X".as_ptr());
+        }
+        assert_eq!(get(c"A2X"), None);
+        assert_eq!(std::env::var_os("A2X"), None);
     }
 }

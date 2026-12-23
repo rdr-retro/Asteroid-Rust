@@ -40,16 +40,33 @@ nativo.
 `native/ndk.rs` ofrece EGL, OpenGL ES, `ANativeWindow`, `ALooper`,
 `AInputQueue`, `AConfiguration` y `NativeActivity`. OpenGL ES va directo al
 controlador del sistema (`libGLESv2.so.2`). Una superficie de ventana es un
-pbuffer: al presentar, el fotograma se copia a la `SurfaceView`. Sin
+pbuffer: al presentar, el fotograma se copia sin parar a la app (tres PBO y
+un hilo propio) y sale a 60 Hz. Con OpenGL ES 2 la copia es directa. Sin
 controlador (M11), la app recibe `EGL_NO_DISPLAY`.
 
-Vulkan está en una primera versión (`native/vulkan.rs`): la app encuentra
-el controlador del sistema y sus capacidades, pero aún no se ha comprobado
-que dibuje.
+`native/vulkan.rs` lleva Vulkan al controlador del sistema y pone su propia
+superficie Android y su cadena de imágenes.
 
-`asteroid-apps/cubo` es la app de prueba, solo arm64-v8a. 3DMark (OpenGL ES,
-Sling Shot Extreme) se completa entero en un PC. Faltan el sonido nativo
-(AAudio, OpenSL ES), varios dedos y el teclado nativo.
+`screen.rs` gira la pantalla si la actividad pide horizontal
+(`screenOrientation`, `setRequestedOrientation`) y esconde las barras a
+pantalla completa. En el escritorio, girar cambia la forma de la ventana.
+
+`asteroid-apps/cubo` es la app de prueba, solo arm64-v8a. 3DMark se completa
+entero en un PC. Medido por la propia app en un i5-1135G7 con Iris Xe:
+
+| Prueba | API | Resultado |
+| --- | --- | --- |
+| Sling Shot (1080p) | OpenGL ES 3.0 | 60,09 y 58,72 FPS; «Maxed Out!» |
+| Wild Life (1440p) | Vulkan | 39,92 FPS; 6 666 puntos |
+
+El tope es 60 FPS. Las partes de física de Sling Shot miden la CPU y dan
+42,7, 22,0 y 11,5 FPS. En Wild Life el límite es la gráfica, ocupada al 100 %.
+Faltan el sonido nativo (AAudio, OpenSL ES), varios dedos y el teclado nativo.
+
+Las apps no ven las variables de entorno del PC, solo las de Android.
+
+`ASTEROID_PERFIL=5` escribe cada cinco segundos en qué funciones se va la CPU
+(solo x86-64).
 
 ## Prueba
 

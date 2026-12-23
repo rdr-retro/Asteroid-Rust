@@ -11,7 +11,7 @@ use crate::{gui, Outcome, Vm, VmError};
 use std::collections::VecDeque;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 type Handle = *mut c_void;
@@ -201,7 +201,11 @@ struct Surface {
     egl: usize,
     window: &'static Window,
     size: (i32, i32),
+    config: usize,
     last: Instant,
+    /// Presentación sin parar la GPU, con el contexto para el que se hizo.
+    /// Sin canal: ese contexto no puede y se lee en el acto.
+    screen: Option<(usize, Option<Arc<Screen>>)>,
 }
 static SURFACES: Mutex<Vec<Surface>> = Mutex::new(Vec::new());
 
@@ -251,27 +255,137 @@ unsafe extern "C" fn egl_window_surface(dpy: usize, config: usize, win: *const W
     let size = window.size();
     let egl = pbuffer(dpy, config, size);
     if egl != 0 {
-        lock(&SURFACES).push(Surface { egl, window, size, last: Instant::now() });
+        lock(&SURFACES).push(Surface { egl, window, size, config, last: Instant::now(), screen: None });
     }
     egl
 }
 
 unsafe extern "C" fn egl_destroy_surface(dpy: usize, s: usize) -> u32 {
-    lock(&SURFACES).retain(|x| x.egl != s);
+    lock(&SURFACES).retain(|x| {
+        if x.egl == s { if let Some((_, Some(screen))) = &x.screen { screen.close(); } }
+        x.egl != s
+    });
     egl!(eglDestroySurface(dpy, s) -> u32).unwrap_or(0)
 }
 
-unsafe extern "C" fn egl_swap_buffers(dpy: usize, s: usize) -> u32 {
-    let found = lock(&SURFACES).iter().find(|x| x.egl == s).map(|x| (x.window, x.size, x.last));
-    let Some((window, (w, h), last)) = found else { return egl!(eglSwapBuffers(dpy, s) -> u32).unwrap_or(0) };
-    window.post(w as usize, h as usize, read_frame(w, h));
-    // Como en Android, presentar va al ritmo de la pantalla.
-    let period = Duration::from_nanos(16_666_667);
-    let next = last + period;
+/// Fotogramas que la app puede llevar por delante de la pantalla, como la
+/// cola de búferes de Android.
+const AHEAD: usize = 3;
+const VSYNC: Duration = Duration::from_nanos(16_666_667);
+
+/// Espera a que toque el siguiente refresco de la pantalla.
+fn pace(last: &mut Instant) {
+    let next = *last + VSYNC;
     let now = Instant::now();
     if next > now { std::thread::sleep(next - now); }
-    let end = if now > next + period { now } else { next };
-    if let Some(x) = lock(&SURFACES).iter_mut().find(|x| x.egl == s) { x.last = end; }
+    *last = if now > next + VSYNC { now } else { next };
+}
+
+/// La copia del fotograma la hace la GPU en un búfer; un hilo con su propio
+/// contexto espera a que acabe y lo enseña. La app sigue con el siguiente.
+struct Screen {
+    buffers: [u32; AHEAD],
+    free: Mutex<Vec<usize>>,
+    changed: Condvar,
+    work: Mutex<Option<mpsc::Sender<(usize, usize)>>>,
+}
+
+impl Screen {
+    /// Con el contexto `ctx` de la app en uso.
+    unsafe fn new(dpy: usize, config: usize, ctx: usize, window: &'static Window, (w, h): (i32, i32)) -> Option<Arc<Screen>> {
+        if !es3() { return None; }
+        let attrs = [0x3098, 3, EGL_NONE];
+        let own = egl!(eglCreateContext(dpy, config, ctx, attrs.as_ptr()) -> usize).filter(|c| *c != 0)?;
+        let surface = pbuffer(dpy, config, (1, 1));
+        let mut buffers = [0u32; AHEAD];
+        let bound = gl_int(0x88ed);
+        let bytes = w as usize * h as usize * 4;
+        gles!(glGenBuffers(AHEAD, buffers.as_mut_ptr()));
+        for b in buffers {
+            gles!(glBindBuffer(0x88eb, b));
+            gles!(glBufferData(0x88eb, bytes, 0, 0x88e1)); // STREAM_READ
+        }
+        gles!(glBindBuffer(0x88eb, bound));
+        let (tx, rx) = mpsc::channel::<(usize, usize)>();
+        let screen = Arc::new(Screen { buffers, free: Mutex::new((0..AHEAD).collect()), changed: Condvar::new(), work: Mutex::new(Some(tx)) });
+        let me = screen.clone();
+        let started = std::thread::Builder::new().name("gl-pantalla".into()).spawn(move || {
+            let null = 0usize;
+            egl!(eglBindAPI(0x30a0usize) -> u32);
+            let ok = egl!(eglMakeCurrent(dpy, surface, surface, own) -> u32).unwrap_or(0) != 0;
+            let mut last = Instant::now();
+            for (slot, sync) in rx {
+                if ok {
+                    // GL_SYNC_FLUSH_COMMANDS_BIT, 5 s como mucho.
+                    gles!(glClientWaitSync(sync, 1, 5_000_000_000u64));
+                    gles!(glDeleteSync(sync));
+                    gles!(glBindBuffer(0x88eb, buffers[slot]));
+                    let p = gles!(glMapBufferRange(0x88eb, 0, bytes, 1)) as *const u32;
+                    if !p.is_null() {
+                        window.post(w as usize, h as usize, flipped(std::slice::from_raw_parts(p, bytes / 4), w as usize));
+                    }
+                    gles!(glUnmapBuffer(0x88eb));
+                }
+                pace(&mut last);
+                lock(&me.free).push(slot);
+                me.changed.notify_all();
+            }
+            if ok {
+                gles!(glDeleteBuffers(AHEAD, buffers.as_ptr()));
+                egl!(eglMakeCurrent(dpy, null, null, null) -> u32);
+            }
+            egl!(eglDestroySurface(dpy, surface) -> u32);
+            egl!(eglDestroyContext(dpy, own) -> u32);
+        });
+        started.ok().map(|_| screen)
+    }
+
+    /// Encarga la copia del fotograma actual; espera si la app va demasiado
+    /// por delante.
+    unsafe fn present(&self, w: i32, h: i32) {
+        let mut free = lock(&self.free);
+        while free.is_empty() { free = self.changed.wait(free).unwrap_or_else(|e| e.into_inner()); }
+        let slot = free.remove(0);
+        drop(free);
+        read_pixels(w, h, true, self.buffers[slot], 0);
+        let sync = gles!(glFenceSync(0x9117, 0));
+        gles!(glFlush());
+        let sent = lock(&self.work).as_ref().is_some_and(|t| t.send((slot, sync)).is_ok());
+        if !sent { lock(&self.free).push(slot); }
+    }
+
+    /// El hilo termina lo que tenga encargado y se va.
+    fn close(&self) { lock(&self.work).take(); }
+}
+
+/// BGRA de abajo arriba → ARGB de arriba abajo; la ventana es opaca.
+fn flipped(px: &[u32], w: usize) -> Vec<u32> {
+    let mut out = Vec::with_capacity(px.len());
+    for row in px.chunks_exact(w.max(1)).rev() { out.extend(row.iter().map(|p| p | 0xff00_0000)); }
+    out
+}
+
+unsafe extern "C" fn egl_swap_buffers(dpy: usize, s: usize) -> u32 {
+    let ctx = egl!(eglGetCurrentContext() -> usize).unwrap_or(0);
+    let found = lock(&SURFACES).iter().find(|x| x.egl == s).map(|x| (x.window, x.size, x.last, x.config, x.screen.clone()));
+    let Some((window, (w, h), mut last, config, screen)) = found else { return egl!(eglSwapBuffers(dpy, s) -> u32).unwrap_or(0) };
+    let screen = match screen {
+        Some((c, screen)) if c == ctx => screen,
+        old => {
+            if let Some((_, Some(old))) = old { old.close(); }
+            let new = Screen::new(dpy, config, ctx, window, (w, h));
+            if let Some(x) = lock(&SURFACES).iter_mut().find(|x| x.egl == s) { x.screen = Some((ctx, new.clone())); }
+            new
+        }
+    };
+    if let Some(screen) = screen {
+        screen.present(w, h);
+        return 1;
+    }
+    window.post(w as usize, h as usize, read_frame(w, h));
+    // Como en Android, presentar va al ritmo de la pantalla.
+    pace(&mut last);
+    if let Some(x) = lock(&SURFACES).iter_mut().find(|x| x.egl == s) { x.last = last; }
     1
 }
 
@@ -310,40 +424,45 @@ pub(crate) fn gles_string(key: u32) -> Option<String> {
     }).join().unwrap_or_default()).iter().find(|(k, _)| *k == key).map(|(_, s)| s.clone())
 }
 
-/// Lee el fotograma del búfer por defecto, sin alterar el estado de la app.
-unsafe fn read_frame(w: i32, h: i32) -> Vec<u32> {
-    let (wu, hu) = (w as usize, h as usize);
-    let mut px = vec![0u32; wu * hu];
-    let get = |k: u32| { let mut v = 0i32; gles!(glGetIntegerv(k, &mut v as *mut i32)); v };
-    // Versión del contexto: "OpenGL ES N.…"
+unsafe fn gl_int(k: u32) -> i32 { let mut v = 0i32; gles!(glGetIntegerv(k, &mut v as *mut i32)); v }
+
+/// ¿Es OpenGL ES 3 el contexto en uso? ("OpenGL ES N.…")
+unsafe fn es3() -> bool {
     let v = gles!(glGetString(0x1f02)) as *const c_char;
-    let es3 = !v.is_null() && CStr::from_ptr(v).to_bytes().get(10).is_some_and(|c| *c >= b'3');
+    !v.is_null() && CStr::from_ptr(v).to_bytes().get(10).is_some_and(|c| *c >= b'3')
+}
+
+/// `glReadPixels` del búfer por defecto en el búfer `to` (o, si es 0, en la
+/// memoria `at`), en BGRA, sin alterar el estado de la app.
+unsafe fn read_pixels(w: i32, h: i32, es3: bool, to: u32, at: usize) {
     let target = if es3 { 0x8ca8usize } else { 0x8d40 };
-    let fb = get(if es3 { 0x8caa } else { 0x8ca6 });
-    let align = get(0x0d05);
-    let (pbo, row, skip_r, skip_p) = if es3 { (get(0x88ed), get(0x0d02), get(0x0d03), get(0x0d04)) } else { (0, 0, 0, 0) };
+    let fb = gl_int(if es3 { 0x8caa } else { 0x8ca6 });
+    let align = gl_int(0x0d05);
+    let (pbo, row, skip_r, skip_p) = if es3 { (gl_int(0x88ed), gl_int(0x0d02), gl_int(0x0d03), gl_int(0x0d04)) } else { (0, 0, 0, 0) };
     if fb != 0 { gles!(glBindFramebuffer(target, 0)); }
+    // glReadBuffer es de cada framebuffer: el de la ventana puede estar en NONE.
+    let from = if es3 { gl_int(0x0c02) } else { 0x0405 };
+    if from != 0x0405 { gles!(glReadBuffer(0x0405)); }
     if align != 4 { gles!(glPixelStorei(0x0d05, 4)); }
-    if pbo != 0 { gles!(glBindBuffer(0x88eb, 0)); }
+    if pbo != to as i32 { gles!(glBindBuffer(0x88eb, to)); }
     for (k, v) in [(0x0d02, row), (0x0d03, skip_r), (0x0d04, skip_p)] {
         if v != 0 { gles!(glPixelStorei(k, 0)); }
     }
-    gles!(glReadPixels(0, 0, w, h, 0x1908, 0x1401, px.as_mut_ptr()));
+    gles!(glReadPixels(0, 0, w, h, 0x80e1, 0x1401, at));
     for (k, v) in [(0x0d02, row), (0x0d03, skip_r), (0x0d04, skip_p)] {
         if v != 0 { gles!(glPixelStorei(k, v)); }
     }
-    if pbo != 0 { gles!(glBindBuffer(0x88eb, pbo)); }
+    if pbo != to as i32 { gles!(glBindBuffer(0x88eb, pbo)); }
     if align != 4 { gles!(glPixelStorei(0x0d05, align)); }
+    if from != 0x0405 { gles!(glReadBuffer(from)); }
     if fb != 0 { gles!(glBindFramebuffer(target, fb)); }
-    // RGBA de abajo arriba → ARGB de arriba abajo; la ventana es opaca.
-    let conv = |p: u32| 0xff00_0000 | (p & 0xff) << 16 | p & 0xff00 | p >> 16 & 0xff;
-    let (top, bottom) = px.split_at_mut(hu / 2 * wu);
-    let odd = hu % 2 * wu;
-    for p in &mut bottom[..odd] { *p = conv(*p); }
-    for (a, b) in top.chunks_exact_mut(wu.max(1)).zip(bottom[odd..].chunks_exact_mut(wu.max(1)).rev()) {
-        for (x, y) in a.iter_mut().zip(b) { (*x, *y) = (conv(*y), conv(*x)); }
-    }
-    px
+}
+
+/// Lee el fotograma del búfer por defecto, esperando a la GPU.
+unsafe fn read_frame(w: i32, h: i32) -> Vec<u32> {
+    let mut px = vec![0u32; w as usize * h as usize];
+    read_pixels(w, h, es3(), 0, px.as_mut_ptr() as usize);
+    flipped(&px, w as usize)
 }
 
 extern "C" fn egl_true() -> u32 { 1 }
@@ -856,6 +975,8 @@ impl Vm {
     pub(crate) fn ndk_main_thread(&self) {
         if MAIN_THREAD.load(Ordering::Relaxed) == 0 {
             MAIN_THREAD.store(unsafe { libc::syscall(libc::SYS_gettid) } as i32, Ordering::Relaxed);
+            #[cfg(target_arch = "x86_64")]
+            super::prof::start();
         }
     }
 }

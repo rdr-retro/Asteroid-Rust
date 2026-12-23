@@ -13160,6 +13160,8 @@ impl Vm {
                 result_data: 0,
                 finishing: false,
             });
+            // Android la crea ya con la pantalla girada.
+            self.sync_screen();
             let bundle = self.first_saved_state()?;
             let t = std::time::Instant::now();
             self.perform_activity_lifecycle(act, "onCreate", bundle)?;
@@ -13222,7 +13224,7 @@ impl Vm {
                     }
                 }
                 self.package_name = previous_package;
-                self.restore_foreground();
+                self.restore_foreground(None);
                 Err(e)
             }
         }
@@ -13236,7 +13238,7 @@ impl Vm {
 
     /// Restore the top-of-stack activity's saved view/title/
     /// resources/package as foreground and resume it.
-    fn restore_foreground(&mut self) {
+    fn restore_foreground(&mut self, result: Option<[u32; 3]>) {
         let Some(top) = self.activity_stack.last_mut() else {
             return;
         };
@@ -13271,6 +13273,18 @@ impl Vm {
         self.detached_views.clear();
         let _ = self.perform_activity_lifecycle(handle, "onRestart", 0);
         let _ = self.perform_activity_lifecycle(handle, "onStart", 0);
+        // El resultado llega antes que onResume, como en ActivityThread.
+        if let Some([request, code, data]) = result {
+            let sent = self.call_instance(handle, "onActivityResult", "(IILandroid/content/Intent;)V", &[handle, request, code, data]);
+            if let Err(e) = sent {
+                let why = match &e {
+                    VmError::UncaughtException(h) => self.describe_exception(*h),
+                    other => format!("{other:?}"),
+                };
+                self.log_framework(format!("Activity.onActivityResult falló: {why}"));
+                eprintln!("Activity.onActivityResult falló: {why}");
+            }
+        }
         let _ = self.perform_activity_lifecycle(handle, "onResume", 0);
     }
 
@@ -13282,6 +13296,9 @@ impl Vm {
             return Ok(false);
         }
         let record = self.activity_stack.pop().unwrap();
+        // Ya fuera de la pila: ni ella ni su resultado pueden recogerse aún.
+        let roots = self.local_roots.len();
+        self.local_roots.extend([record.handle, record.result_data]);
         let _ = self.perform_activity_lifecycle(record.handle, "onPause", 0);
         let _ = self.perform_activity_lifecycle(record.handle, "onStop", 0);
         let _ = self.perform_activity_lifecycle(record.handle, "onDestroy", 0);
@@ -13301,23 +13318,9 @@ impl Vm {
                 .map(|r| r.descriptor.as_str())
                 .unwrap_or("(ninguna)")
         ));
-        self.restore_foreground();
-        if record.request_code >= 0 {
-            if let Some(caller) = self.activity_stack.last() {
-                let caller_handle = caller.handle;
-                let _ = self.call_instance(
-                    caller_handle,
-                    "onActivityResult",
-                    "(IILandroid/content/Intent;)V",
-                    &[
-                        caller_handle,
-                        record.request_code as u32,
-                        record.result_code as u32,
-                        record.result_data,
-                    ],
-                );
-            }
-        }
+        let result = (record.request_code >= 0).then_some([record.request_code as u32, record.result_code as u32, record.result_data]);
+        self.restore_foreground(result);
+        self.local_roots.truncate(roots);
         Ok(true)
     }
 
@@ -13494,7 +13497,7 @@ impl Vm {
         if parked > 0 {
             self.content_view = None;
             self.focused_view = 0;
-            self.restore_foreground();
+            self.restore_foreground(None);
         }
         parked
     }
@@ -23499,13 +23502,17 @@ impl Vm {
                     Ok(Outcome::ReturnInt(value.to_bits() as i32))
                 }
             }
+            ("setSystemUiVisibility", "(I)V") => {
+                self.system_ui_visibility(args.get(1).copied().unwrap_or(0));
+                Ok(Outcome::ReturnVoid)
+            }
             ("setWillNotDraw", _) | ("setWillNotCacheDrawing", _)
             | ("setDrawingCacheEnabled", _) | ("buildDrawingCache", _)
             | ("destroyDrawingCache", _) | ("setSaveEnabled", _)
             | ("setSaveFromParentEnabled", _) | ("setFilterTouchesWhenObscured", _)
             | ("setSoundEffectsEnabled", _) | ("setHapticFeedbackEnabled", _)
             | ("setKeepScreenOn", _) | ("setFitsSystemWindows", _)
-            | ("setSystemUiVisibility", "(I)V") | ("setOnSystemUiVisibilityChangeListener", _)
+            | ("setOnSystemUiVisibilityChangeListener", _)
             | ("onConfigurationChanged", "(Landroid/content/res/Configuration;)V")
             | ("setDuplicateParentStateEnabled", _) => {
                 Ok(Outcome::ReturnVoid)
@@ -23561,9 +23568,13 @@ impl Vm {
                     self.set_obj_field(recv, &cls, "scroller:currX", "I", fx as u32);
                     self.set_obj_field(recv, &cls, "scroller:currY", "I", fy as u32);
                     self.set_obj_field(recv, &cls, "scroller:finished", "I", 1);
-                    Ok(Outcome::ReturnInt(0))
+                    // El último paso también cuenta: sin él, ViewPager y
+                    // compañía se quedan a medio camino (Scroller.java).
+                    Ok(Outcome::ReturnInt(1))
                 } else {
-                    let t = elapsed as f64 / dur as f64;
+                    let mut t = elapsed as f64 / dur as f64;
+                    // Frena al llegar, como el interpolador de ViewPager.
+                    if self.api_profile == crate::profile::ApiProfile::Android17 { t = 1.0 - (1.0 - t).powi(5); }
                     let cx = sx + ((fx - sx) as f64 * t) as i32;
                     let cy = sy + ((fy - sy) as f64 * t) as i32;
                     self.set_obj_field(recv, &cls, "scroller:currX", "I", cx as u32);
@@ -28506,7 +28517,7 @@ impl Vm {
             | ("setStrokeWidth", _) | ("setStrokeCap", _) | ("setStrokeJoin", _)
             | ("setStrokeMiter", _) | ("setTextAlign", _)
             | ("setSubpixelText", _) | ("setLinearText", _) | ("setDither", _)
-            | ("setFilterBitmap", _) | ("setFlags", _) | ("reset", _) | ("set", "(Landroid/graphics/Paint;)V")
+            | ("setFilterBitmap", _) | ("setFlags", "(I)V") | ("reset", _) | ("set", "(Landroid/graphics/Paint;)V")
             | ("scale", "(FF)V") | ("translate", "(FF)V")
             | ("restore", "()V") | ("restoreToCount", _) | ("setAlpha", _)
             | ("setSaturation", _) => Ok(Outcome::ReturnVoid),
@@ -31934,8 +31945,16 @@ impl Vm {
                 }
                 Ok(Outcome::ReturnObject(h))
             }
-            ("setFlags", _) | ("addFlags", _) | ("clearFlags", _)
-            | ("setSoftInputMode", _) => Ok(Outcome::ReturnVoid),
+            ("setFlags", _) | ("addFlags", _) | ("clearFlags", _) => {
+                let v = args.get(1).copied().unwrap_or(0);
+                match name {
+                    "setFlags" => self.window_flags(v, args.get(2).copied().unwrap_or(0)),
+                    "addFlags" => self.window_flags(v, v),
+                    _ => self.window_flags(0, v),
+                }
+                Ok(Outcome::ReturnVoid)
+            }
+            ("setSoftInputMode", _) => Ok(Outcome::ReturnVoid),
             ("getLastNonConfigurationInstance", _)
             | ("onRetainNonConfigurationInstance", _) => Ok(Outcome::ReturnObject(0)),
             ("getApplication", _) => {
@@ -32048,7 +32067,11 @@ impl Vm {
                 }
                 Ok(Outcome::ReturnVoid)
             }
-            ("setVolumeControlStream", _) | ("setRequestedOrientation", _)
+            ("setRequestedOrientation", _) => {
+                self.request_orientation(recv, args.get(1).copied().unwrap_or(0) as i32);
+                Ok(Outcome::ReturnVoid)
+            }
+            ("setVolumeControlStream", _)
             | ("setProgressBarVisibility", _) | ("setProgressBarIndeterminateVisibility", _)
             | ("setProgressBarIndeterminate", _) | ("setSecondaryProgress", _)
             | ("setTitleColor", _) | ("onWindowFocusChanged", _) => {
@@ -32056,7 +32079,7 @@ impl Vm {
                 Ok(Outcome::ReturnVoid)
             }
             ("getVolumeControlStream", _) => Ok(Outcome::ReturnInt(3)),
-            ("getRequestedOrientation", _) => Ok(Outcome::ReturnInt(-1)),
+            ("getRequestedOrientation", _) => Ok(Outcome::ReturnInt(self.requested_orientation(recv))),
             ("hasWindowFocus", _) => Ok(Outcome::ReturnInt(1)),
             ("requestWindowFeature", _) => {
                 let f = args.get(1).copied().unwrap_or(0) as i32;

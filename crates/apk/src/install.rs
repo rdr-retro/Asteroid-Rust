@@ -150,6 +150,10 @@ pub fn register_meta(vm: &mut Vm, apk: &Apk) {
         meta.extend(c.meta_values.iter().map(|(n, v)| (q.clone(), n.clone(), v.clone())));
     }
     vm.set_component_meta(m.id(), meta);
+    for a in &m.activities {
+        let Some(v) = a.orientation else { continue };
+        vm.set_activity_orientation(m.id(), &format!("L{};", m.qualified(a).replace('.', "/")), v);
+    }
 }
 
 /// La versión del manifiesto (`versionName` puede ser un recurso).

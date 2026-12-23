@@ -251,6 +251,7 @@ mod android;
 mod sqlite;
 mod api17;
 mod lock;
+mod screen;
 pub use lock::LOCK_PACKAGE;
 mod home;
 pub use home::{follows_system_theme, HOME_PACKAGE};
@@ -795,6 +796,7 @@ pub struct Vm {
     app_abi: &'static str,
     /// package -> (component class, "" = <application>) -> meta-data.
     pub(crate) component_meta: HashMap<String, Vec<(String, String, MetaValue)>>,
+    screen: screen::Screen,
     /// (class, name, type) of an instance-field reference -> declaring
     /// app class (see app_field_owner).
     field_owner_cache: std::cell::RefCell<object::FxMap<(String, String, String), Option<String>>>,
@@ -1202,6 +1204,7 @@ impl Vm {
             package_abis: HashMap::new(),
             app_abi: if cfg!(target_arch = "x86_64") { "x86_64" } else { "arm64-v8a" },
             component_meta: HashMap::new(),
+            screen: Default::default(),
             field_owner_cache: Default::default(),
             field_key_cache: Default::default(),
             map_index: Default::default(),
@@ -2738,6 +2741,7 @@ impl Vm {
     /// (the host then sends nav_touch_poll / nav_touch_up instead
     /// of a click). The button shows pressed while held.
     pub fn nav_touch_down(&mut self, x: i32, y: i32) -> bool {
+        self.peek_bars(y);
         if !self.nav_bar || self.power_menu {
             return false;
         }
@@ -3273,6 +3277,9 @@ impl Vm {
         self.sync_lock_app();
         self.lock_app_tick();
         self.home_tick();
+        self.sync_screen();
+        // Si la pantalla acaba de girar, el tamaño del anfitrión es el de antes.
+        let (width, height) = if self.screen_rotated() { (self.display_width as usize, self.display_height as usize) } else { (width, height) };
         let locked = self.lock_app_shown();
         self.last_render_width = width as i32;
         self.services.last_render_height = height as i32;
@@ -3282,6 +3289,9 @@ impl Vm {
             // it and restore the previous activity instead of
             // leaving the host on a permanent error screen. Only
             // the root may legitimately report NoContent.
+            // Una actividad viva sin contenido no está muerta: se ve su
+            // ventana vacía (p. ej. mientras otro hilo prepara su resultado).
+            self.show_empty_window();
             while self.content_view.is_none() && self.activity_stack.len() > 1 {
                 let dead = self
                     .activity_stack
@@ -4248,6 +4258,15 @@ impl Vm {
             if consumed {
                 return Ok(Some(format!("{class} onTouch")));
             }
+        }
+        // Un clic es View.performClick(): si la vista lo redefine (las
+        // pestañas de Material), manda ella; su `super` avisa al listener.
+        let own_code = |vm: &Vm, name: &str, sig: &str| vm.find_method_declaring(&class, name, sig)
+            .is_some_and(|(_, m)| matches!(m.kind, MethodKind::Code { .. }));
+        if hit.view != 0 && own_code(self, "performClick", "()Z") && !own_code(self, "onTouchEvent", "(Landroid/view/MotionEvent;)Z") {
+            self.call_instance(hit.view, "performClick", "()Z", &[hit.view])?;
+            self.log_framework(format!("click en {class} -> performClick"));
+            return Ok(Some(format!("{class} performClick")));
         }
         if hit.on_click_listener == 0 && hit.on_touch_listener == 0 {
             // Custom views that handle taps in onTouchEvent

@@ -23,6 +23,8 @@ pub(crate) mod linker;
 pub(crate) mod ndk;
 mod egl_java;
 pub(crate) mod vulkan;
+#[cfg(target_arch = "x86_64")]
+mod prof;
 
 use crate::{Outcome, Vm, VmError};
 use std::sync::atomic::Ordering;

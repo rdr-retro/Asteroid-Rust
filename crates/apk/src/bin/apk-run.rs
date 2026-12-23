@@ -933,6 +933,17 @@ fn resize_screen(vm: &mut Vm, width: usize, height: usize) {
     vm.resize_display(width as i32, height as i32);
 }
 
+/// La pantalla ha girado (o ha vuelto): las medidas del anfitrión la siguen.
+fn follow_rotation(vm: &Vm, width: &mut usize, height: &mut usize) -> bool {
+    let (w, h) = vm.display_size();
+    let turned = (w > h) != (*width > *height) && (w as usize, h as usize) == (*height, *width);
+    if turned {
+        (*width, *height) = (*height, *width);
+        asteroid_apk::res::set_screen_dp((w as f32 / vm.density()) as u16, (h as f32 / vm.density()) as u16);
+    }
+    turned
+}
+
 /// Sigue un gesto que ya ha empezado sobre el launcher, como un dedo.
 fn home_drag(vm: &mut Vm, from: (i32, i32), to: (i32, i32), ms: u64, release: bool, size: (usize, usize)) {
     let start = std::time::Instant::now();
@@ -1247,7 +1258,10 @@ impl BridgeHost {
 /// asteroid-ctl until the process is killed.
 fn run_headless(vm: &mut Vm, width: usize, height: usize, host: &mut BridgeHost) {
     let mut deadline = std::time::Instant::now();
+    vm.allow_rotation();
+    let (mut width, mut height) = (width, height);
     loop {
+        follow_rotation(vm, &mut width, &mut height);
         host.pump(vm, width, height);
         vm.poll_system_services();
         let _ = vm.render_gui_if_needed(width, height);
@@ -1273,7 +1287,21 @@ fn run_window(vm: &mut Vm, width: usize, height: usize, mut bridge: Option<&mut 
     let mut deadline = Instant::now();
     let mut last_activity = deadline;
     let mut last_resize: Option<Instant> = None;
+    vm.allow_rotation();
     while win.is_open() && !win.is_key_down(Key::Escape) {
+        // Girar el móvil es, en el escritorio, una ventana con la otra forma.
+        if follow_rotation(vm, &mut width, &mut height) {
+            let shape = |w: usize, h: usize| minifb::Window::new("ASTEROID", w, h, minifb::WindowOptions { resize: true, ..Default::default() });
+            if let Ok(mut next) = shape(win_h, win_w) {
+                next.set_target_fps(0);
+                win = next;
+                (win_w, win_h) = (win_h, win_w);
+            }
+            press = None;
+            was_down = false;
+            last_activity = Instant::now();
+            if let Some(fb) = vm.render_gui(width, height) { scaler.scale(&fb, &mut display, win_w, win_h); }
+        }
         let size = win.get_size();
         if size != (win_w, win_h) && size.0 > 0 && size.1 > 0 {
             (win_w, win_h) = size;

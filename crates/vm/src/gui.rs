@@ -5151,6 +5151,10 @@ pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
                 let mut cy = iy + child.margin[1];
                 let mut ready = true;
                 for (rule, anchor) in &child.relative_rules {
+                    // Un ancla que no está (o está GONE) no ata a nadie:
+                    // Android pasa por alto la regla (RelativeLayout.java).
+                    let to_sibling = !rule.starts_with("layout_alignParent") && !rule.starts_with("layout_center");
+                    if to_sibling && !node.children.iter().any(|c| c.id == *anchor && c.id != -1 && c.visibility != 8) { continue; }
                     let anchor_bounds = node.children.iter().enumerate()
                         .find(|(_, c)| c.id == *anchor && c.id != -1)
                         .and_then(|(j, _)| placed[j].map(|(ax, ay)| (ax, ay, sizes[j].0, sizes[j].1)));
@@ -7222,5 +7226,28 @@ mod path_tests {
         assert_eq!(p.current(), (-18.0, 10.0));
         p.cubic_to(1.0, 1.0, 2.0, 2.0, 3.0, 4.0);
         assert_eq!(p.current(), (3.0, 4.0));
+    }
+}
+
+#[cfg(test)]
+mod relative_tests {
+    use super::*;
+
+    /// El título apunta a un botón que no está en su grupo: la regla se pasa
+    /// por alto y lo que va debajo del título sigue yendo debajo.
+    #[test]
+    fn missing_anchor_does_not_unplace_the_view() {
+        let text = |id: i32, rules: &[(&str, i32)]| {
+            let mut v = ViewNode::new("View");
+            v.id = id;
+            (v.layout_width, v.layout_height) = (100, 40);
+            v.relative_rules = rules.iter().map(|(r, a)| (r.to_string(), *a)).collect();
+            v
+        };
+        let mut root = ViewNode::new("RelativeLayout");
+        root.children = vec![text(1, &[("layout_toLeftOf", 99)]), text(2, &[("layout_below", 1)])];
+        layout(&mut root, 0, 0, 300, 300);
+        assert_eq!(root.children[0].bounds, (0, 0, 100, 40));
+        assert_eq!(root.children[1].bounds, (0, 40, 100, 40));
     }
 }
