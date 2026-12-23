@@ -107,17 +107,14 @@ impl Vm {
     /// a tener aquí un nombre interno propio. Las del framework mandan
     /// siempre, como en el cargador padre de Android.
     pub(crate) fn isolate_dexes(&self, dexes: &[DexFile], group: usize) {
-        let mut names: HashMap<String, String> = HashMap::new();
-        for dex in dexes {
-            for n in 0..dex.types.len() {
-                let Some(t) = dex.peek_type(n) else { continue };
-                if t.starts_with('L') && !names.contains_key(&t)
-                    && self.classes.dex_id(&t).is_some_and(|id| self.dex_group(id) != group)
-                {
-                    names.insert(t.clone(), tagged(&t, group));
-                }
-            }
-        }
+        let (classes, groups) = (&self.classes, &self.dex_groups);
+        let other = |id: usize| groups.get(id).copied().unwrap_or(id) != group;
+        let names: HashMap<String, String> = crate::each_dex(dexes, |_, dex| {
+            (0..dex.types.len()).filter_map(|n| dex.peek_type(n))
+                .filter(|t| t.starts_with('L') && classes.dex_id(t).is_some_and(other))
+                .map(|t| { let own = tagged(&t, group); (t, own) })
+                .collect::<Vec<_>>()
+        }).into_iter().flatten().collect();
         if !names.is_empty() {
             for dex in dexes { dex.rename_types(names.clone()); }
         }

@@ -2124,103 +2124,26 @@ impl Vm {
     /// Compose app reach its first frame while specific APIs are
     /// ported properly behind it.
     pub(super) fn register_modern_auto_refs(&mut self) {
-        use std::collections::{HashMap, HashSet};
-        // Descriptor → (DEX, clase, superclase).
-        let mut defined: HashMap<String, (usize, usize, Option<String>)> = HashMap::new();
-        for (di, dex) in self.dexes.iter().enumerate() {
-            for ci in 0..dex.classes.len() {
-                if let Some((desc, sup)) = dex.peek_class_head(ci) { defined.entry(desc).or_insert((di, ci, sup)); }
-            }
-        }
-        let framework = |desc: &str| {
-            (desc.starts_with("Landroid/") || desc.starts_with("Ljava/")
-                || desc.starts_with("Ljavax/") || desc.starts_with("Lorg/json/")
-                || desc.starts_with("Lorg/apache/") || desc.starts_with("Lcom/android/"))
-                && !defined.contains_key(desc)
+        // Lo que nombra cada DEX no cambia: se mira una vez, en paralelo.
+        let from = self.auto_refs.len();
+        let apps = AppClasses { classes: &self.classes, shadowed: &self.shadowed, dexes: &self.dexes };
+        let new = crate::each_dex(&self.dexes[from..], |_, dex| Arc::new(framework_refs(&apps, dex)));
+        self.auto_refs.extend(new);
+        let all = self.auto_refs.clone();
+        let framework = |vm: &Vm, desc: &str| {
+            AppClasses { classes: &vm.classes, shadowed: &vm.shadowed, dexes: &vm.dexes }.is_framework(desc)
         };
-        // Primer ancestro que no es de la app, si es una vista o widget.
-        let widget_ancestor = |desc: &str| -> Option<String> {
-            let mut cur = desc;
-            for _ in 0..40 {
-                match defined.get(cur) {
-                    Some((_, _, sup)) => cur = sup.as_deref()?,
-                    None => return (framework(cur) && (cur.contains("/view/") || cur.contains("/widget/"))).then(|| cur.to_string()),
-                }
-            }
-            None
+        let gather = |pick: fn(&FrameworkRefs) -> &Vec<Ref>| {
+            let mut v: Vec<&Ref> = all.iter().flat_map(|r| pick(r)).collect();
+            v.sort_unstable();
+            v.dedup();
+            v
         };
-        enum Owner { Framework(String), App(String, String), Other }
-        let mut refs: Vec<(String, String, String)> = Vec::new();
-        let mut field_refs: Vec<(String, String, String)> = Vec::new();
-        // Métodos que define cada clase de app consultada.
-        let mut own_methods: HashMap<(usize, usize), HashSet<(String, String)>> = HashMap::new();
-        for dex in self.dexes.clone() {
-            let owners: Vec<Owner> = (0..dex.types.len()).map(|n| match dex.peek_type(n) {
-                Some(t) if framework(&t) => Owner::Framework(t),
-                Some(t) if defined.contains_key(&t) => widget_ancestor(&t).map_or(Owner::Other, |a| Owner::App(t, a)),
-                _ => Owner::Other,
-            }).collect();
-            let sigs: Vec<String> = (0..dex.protos.len()).map(|n| dex.peek_proto(n)
-                .map(|p| format!("({}){}", p.parameters.join(""), p.return_type)).unwrap_or_default()).collect();
-            for n in 0..dex.methods.len() {
-                let (owner, name, proto) = match &dex.raw {
-                    Some(raw) => {
-                        let Ok((c, p, name)) = raw.method_ids(n) else { continue };
-                        let Some(owner) = owners.get(c).filter(|o| !matches!(o, Owner::Other)) else { continue };
-                        let Ok(name) = raw.string(name) else { continue };
-                        (owner, name, p)
-                    }
-                    None => {
-                        let m = &dex.methods[n];
-                        let Some(c) = dex.types.iter().position(|t| *t == m.class_type) else {
-                            if framework(&m.class_type) {
-                                if let Some(sig) = sigs.get(m.proto_index) { refs.push((m.class_type.clone(), m.name.clone(), sig.clone())); }
-                            }
-                            continue;
-                        };
-                        (&owners[c], m.name.clone(), m.proto_index)
-                    }
-                };
-                let Some(sig) = sigs.get(proto).filter(|s| !s.is_empty()) else { continue };
-                match owner {
-                    Owner::Framework(class) => refs.push((class.clone(), name, sig.clone())),
-                    // App subclasses calling an inherited framework method
-                    // (WaTextView.isAllCaps → TextView.isAllCaps): the DEX
-                    // ref names the app class, so declare the method on
-                    // the first framework ancestor.
-                    Owner::App(class, ancestor) if name != "<init>" && name != "<clinit>" => {
-                        let key = (name, sig.clone());
-                        let mut cur = Some(class.as_str());
-                        let mut own = false;
-                        while let Some((di, ci, sup)) = cur.and_then(|c| defined.get(c)) {
-                            let dex = &self.dexes[*di];
-                            own = own_methods.entry((*di, *ci)).or_insert_with(|| {
-                                dex.class_methods(*ci).into_iter().filter_map(|m| {
-                                    let m = dex.peek_method(m)?;
-                                    let p = dex.peek_proto(m.proto_index)?;
-                                    Some((m.name, format!("({}){}", p.parameters.join(""), p.return_type)))
-                                }).collect()
-                            }).contains(&key);
-                            if own { break; }
-                            cur = sup.as_deref();
-                        }
-                        if !own { refs.push((ancestor.clone(), key.0, key.1)); }
-                    }
-                    _ => {}
-                }
-            }
-            for n in 0..dex.fields.len() {
-                if let Some(f) = dex.peek_field(n).filter(|f| framework(&f.class_type)) {
-                    field_refs.push((f.class_type, f.name, f.field_type));
-                }
-            }
-        }
-        drop(own_methods);
-        refs.sort(); refs.dedup();
-        field_refs.sort(); field_refs.dedup();
+        let refs = gather(|r| &r.methods).into_iter().cloned();
+        let field_refs = gather(|r| &r.fields).into_iter().cloned();
         let mut added = 0usize;
         for (class, name, sig) in refs {
-            if self.find_method_declaring(&class, &name, &sig).is_some() { continue; }
+            if !framework(self, &class) || self.find_method_declaring(&class, &name, &sig).is_some() { continue; }
             if !self.classes.contains_key(&class) {
                 let sup = self.modern_guess_superclass(&class);
                 let sup = if sup == class { "Ljava/lang/Object;".to_string() } else { sup };
@@ -2235,6 +2158,7 @@ impl Vm {
             }
         }
         for (class, name, ty) in field_refs {
+            if !framework(self, &class) { continue; }
             if !self.classes.contains_key(&class) {
                 let sup = self.modern_guess_superclass(&class);
                 let sup = if sup == class { "Ljava/lang/Object;".to_string() } else { sup };
@@ -2273,7 +2197,7 @@ impl Vm {
                         h
                     }
                     _ if ty.starts_with('L') => {
-                        if !self.classes.contains_key(&ty) && framework(&ty) {
+                        if !self.classes.contains_key(&ty) && framework(self, &ty) {
                             let sup = self.modern_guess_superclass(&ty);
                             self.classes.insert(ty.clone(), cls(&ty, Some(sup.as_str()), vec![], vec![]));
                         }
@@ -2723,6 +2647,118 @@ impl Vm {
         }
         self.bitmaps.insert(bitmap, src);
     }
+}
+
+type Ref = (String, String, String);
+
+/// Métodos y campos del framework que nombra un DEX: (clase, nombre, tipo).
+pub(crate) struct FrameworkRefs { methods: Vec<Ref>, fields: Vec<Ref> }
+
+/// Clases que ponen las apps, vistas desde sus DEX.
+struct AppClasses<'a> {
+    classes: &'a crate::classmap::ClassMap,
+    shadowed: &'a crate::object::FxMap<String, (usize, usize)>,
+    dexes: &'a [Arc<asteroid_dex::DexFile>],
+}
+
+impl AppClasses<'_> {
+    fn origin(&self, desc: &str) -> Option<(&Arc<asteroid_dex::DexFile>, usize)> {
+        self.classes.origin(desc).or_else(|| self.shadowed.get(desc).map(|(d, n)| (&self.dexes[*d], *n)))
+    }
+    fn superclass(&self, desc: &str) -> Option<Option<String>> {
+        let (dex, n) = self.origin(desc)?;
+        Some(dex.peek_class_head(n).and_then(|h| h.1))
+    }
+    fn is_framework(&self, desc: &str) -> bool {
+        ["Landroid/", "Ljava/", "Ljavax/", "Lorg/json/", "Lorg/apache/", "Lcom/android/"].iter().any(|p| desc.starts_with(p))
+            && self.origin(desc).is_none()
+    }
+    /// Primer ancestro que no es de la app, si es una vista o widget.
+    fn widget_ancestor(&self, desc: &str) -> Option<String> {
+        let mut cur = desc.to_string();
+        for _ in 0..40 {
+            match self.superclass(&cur) {
+                Some(sup) => cur = sup?,
+                None => return (self.is_framework(&cur) && (cur.contains("/view/") || cur.contains("/widget/"))).then_some(cur),
+            }
+        }
+        None
+    }
+}
+
+fn framework_refs(apps: &AppClasses, dex: &asteroid_dex::DexFile) -> FrameworkRefs {
+    use std::collections::{HashMap, HashSet};
+    enum Owner { Framework(String), App(String, String), Other }
+    let mut refs: Vec<Ref> = Vec::new();
+    let mut fields: Vec<Ref> = Vec::new();
+    // Métodos que define cada clase de app consultada.
+    let mut own_methods: HashMap<String, HashSet<(String, String)>> = HashMap::new();
+    let owners: Vec<Owner> = (0..dex.types.len()).map(|n| match dex.peek_type(n) {
+        Some(t) if apps.is_framework(&t) => Owner::Framework(t),
+        Some(t) if apps.origin(&t).is_some() => apps.widget_ancestor(&t).map_or(Owner::Other, |a| Owner::App(t, a)),
+        _ => Owner::Other,
+    }).collect();
+    let signature = |p: asteroid_dex::Proto| format!("({}){}", p.parameters.join(""), p.return_type);
+    // Solo se montan las firmas que hacen falta.
+    let sigs: Vec<std::cell::OnceCell<String>> = (0..dex.protos.len()).map(|_| Default::default()).collect();
+    let sig_of = |n: usize| sigs.get(n).map(|s| s.get_or_init(|| dex.peek_proto(n).map(signature).unwrap_or_default()));
+    for n in 0..dex.methods.len() {
+        let (owner, name, proto) = match &dex.raw {
+            Some(raw) => {
+                let Ok((c, p, name)) = raw.method_ids(n) else { continue };
+                let Some(owner) = owners.get(c).filter(|o| !matches!(o, Owner::Other)) else { continue };
+                let Ok(name) = raw.string(name) else { continue };
+                (owner, name, p)
+            }
+            None => {
+                let m = &dex.methods[n];
+                let Some(c) = dex.types.iter().position(|t| *t == m.class_type) else {
+                    if apps.is_framework(&m.class_type) {
+                        if let Some(sig) = sig_of(m.proto_index) { refs.push((m.class_type.clone(), m.name.clone(), sig.clone())); }
+                    }
+                    continue;
+                };
+                (&owners[c], m.name.clone(), m.proto_index)
+            }
+        };
+        let Some(sig) = sig_of(proto).filter(|s| !s.is_empty()) else { continue };
+        match owner {
+            Owner::Framework(class) => refs.push((class.clone(), name, sig.clone())),
+            // App subclasses calling an inherited framework method
+            // (WaTextView.isAllCaps → TextView.isAllCaps): the DEX
+            // ref names the app class, so declare the method on
+            // the first framework ancestor.
+            Owner::App(class, ancestor) if name != "<init>" && name != "<clinit>" => {
+                let key = (name, sig.clone());
+                let mut cur = Some(class.clone());
+                let mut own = false;
+                while let Some((c, (dex, ci))) = cur.and_then(|c| { let o = apps.origin(&c)?; Some((c, o)) }) {
+                    let sup = dex.peek_class_head(ci).and_then(|h| h.1);
+                    own = own_methods.entry(c).or_insert_with(|| {
+                        dex.class_methods(ci).into_iter().filter_map(|m| {
+                            let m = dex.peek_method(m)?;
+                            Some((m.name, signature(dex.peek_proto(m.proto_index)?)))
+                        }).collect()
+                    }).contains(&key);
+                    if own { break; }
+                    cur = sup;
+                }
+                if !own { refs.push((ancestor.clone(), key.0, key.1)); }
+            }
+            _ => {}
+        }
+    }
+    for n in 0..dex.fields.len() {
+        if let Some(raw) = &dex.raw {
+            if raw.field_class(n).is_some_and(|c| !matches!(owners.get(c), Some(Owner::Framework(_)))) { continue; }
+        }
+        if let Some(f) = dex.peek_field(n).filter(|f| apps.is_framework(&f.class_type)) {
+            fields.push((f.class_type, f.name, f.field_type));
+        }
+    }
+    refs.sort_unstable(); refs.dedup();
+    fields.sort_unstable(); fields.dedup();
+    FrameworkRefs { methods: refs, fields }
 }
 
 #[cfg(test)]

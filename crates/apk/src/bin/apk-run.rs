@@ -32,7 +32,12 @@ fn main() {
         .stack_size(asteroid_vm::JAVA_STACK_BYTES)
         .spawn(real_main)
         .expect("hilo principal");
-    std::process::exit(child.join().unwrap_or(1));
+    let code = child.join().unwrap_or(1);
+    // Como Android: el proceso acaba de golpe. `exit` ejecutaría los
+    // destructores de las bibliotecas de la app con sus hilos aún en marcha.
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    unsafe { libc::_exit(code) }
 }
 
 /// Exercise a closed vertical SlidingDrawer, including input and the actual
@@ -267,6 +272,7 @@ fn real_main() -> i32 {
             }
         }
     }
+    if let Some(dir) = &data_dir { asteroid_apk::set_code_cache(std::path::Path::new(dir).join("system/codigo")); }
     let apk = match Apk::open_path(std::path::Path::new(&path)) {
         Ok(a) => a,
         Err(e) => {
@@ -328,7 +334,9 @@ fn real_main() -> i32 {
     };
     let resources = ApkResources::from_apk(&apk);
     let extra_dexes = apk.extra_dexes.clone();
-    let mut vm = Vm::new(apk.dex);
+    // No se destruye al salir: los hilos nativos de la app siguen usándola
+    // hasta que el proceso termina.
+    let mut vm = std::mem::ManuallyDrop::new(Box::new(Vm::new(apk.dex)));
     vm.set_package_apk(&apk.manifest.package, std::path::PathBuf::from(&path));
     if !extra_dexes.is_empty() {
         println!("multidex: {} DEX extra", extra_dexes.len());

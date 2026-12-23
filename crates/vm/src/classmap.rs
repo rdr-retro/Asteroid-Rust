@@ -71,39 +71,47 @@ pub(crate) fn build(dex: &Arc<DexFile>, n: usize, dex_id: usize) -> ClassInfo {
 
 /// Mapa descriptor → clase con la interfaz de un HashMap.
 #[derive(Default)]
-pub(crate) struct ClassMap(FxMap<String, Slot>);
+pub(crate) struct ClassMap {
+    map: FxMap<String, Slot>,
+    /// Cambia con cada alta o cambio de una clase: lo que se dedujo de las
+    /// clases antes ya no vale.
+    pub(crate) generation: u64,
+}
 
 impl ClassMap {
     pub(crate) fn get<Q: Hash + Eq + ?Sized>(&self, k: &Q) -> Option<&ClassInfo> where String: Borrow<Q> {
-        self.0.get(k).map(Slot::get)
+        self.map.get(k).map(Slot::get)
     }
     pub(crate) fn get_mut<Q: Hash + Eq + ?Sized>(&mut self, k: &Q) -> Option<&mut ClassInfo> where String: Borrow<Q> {
-        self.0.get_mut(k).map(Slot::get_mut)
+        self.generation += 1;
+        self.map.get_mut(k).map(Slot::get_mut)
     }
-    pub(crate) fn contains_key<Q: Hash + Eq + ?Sized>(&self, k: &Q) -> bool where String: Borrow<Q> { self.0.contains_key(k) }
-    pub(crate) fn insert(&mut self, k: String, v: ClassInfo) -> Option<()> { self.0.insert(k, Slot::built(v)).map(|_| ()) }
+    pub(crate) fn contains_key<Q: Hash + Eq + ?Sized>(&self, k: &Q) -> bool where String: Borrow<Q> { self.map.contains_key(k) }
+    pub(crate) fn insert(&mut self, k: String, v: ClassInfo) -> Option<()> { self.generation += 1; self.map.insert(k, Slot::built(v)).map(|_| ()) }
+    pub(crate) fn reserve(&mut self, n: usize) { self.map.reserve(n); }
     pub(crate) fn insert_lazy(&mut self, k: String, dex: &Arc<DexFile>, n: usize, id: usize) {
-        self.0.entry(k).or_insert_with(|| Slot { info: OnceLock::new(), interfaces: OnceLock::new(), lazy: Some((dex.clone(), n as u32, id as u32)) });
+        self.generation += 1;
+        self.map.entry(k).or_insert_with(|| Slot { info: OnceLock::new(), interfaces: OnceLock::new(), lazy: Some((dex.clone(), n as u32, id as u32)) });
     }
-    pub(crate) fn entry(&mut self, k: String) -> Entry<'_> { Entry(self.0.entry(k)) }
+    pub(crate) fn entry(&mut self, k: String) -> Entry<'_> { self.generation += 1; Entry(self.map.entry(k)) }
     /// Interfaces declaradas en el DEX.
     pub(crate) fn interfaces(&self, k: &str) -> Option<&[String]> {
-        let slot = self.0.get(k)?;
+        let slot = self.map.get(k)?;
         let (dex, n, _) = slot.lazy.as_ref()?;
         Some(slot.interfaces.get_or_init(|| dex.peek_class(*n as usize, false).map(|c| c.interfaces).unwrap_or_default()))
     }
     /// Número del DEX que define una clase de app; None si es del framework.
     pub(crate) fn dex_id(&self, k: &str) -> Option<usize> {
-        self.0.get(k)?.lazy.as_ref().map(|(_, _, id)| *id as usize)
+        self.map.get(k)?.lazy.as_ref().map(|(_, _, id)| *id as usize)
     }
     /// DEX e índice de una clase de app (no de las del framework).
     pub(crate) fn origin(&self, k: &str) -> Option<(&Arc<DexFile>, usize)> {
-        self.0.get(k)?.lazy.as_ref().map(|(d, n, _)| (d, *n as usize))
+        self.map.get(k)?.lazy.as_ref().map(|(d, n, _)| (d, *n as usize))
     }
-    pub(crate) fn values(&self) -> impl Iterator<Item = &ClassInfo> { self.0.values().map(Slot::get) }
+    pub(crate) fn values(&self) -> impl Iterator<Item = &ClassInfo> { self.map.values().map(Slot::get) }
     /// (registradas, montadas).
     pub(crate) fn counts(&self) -> (usize, usize) {
-        (self.0.len(), self.0.values().filter(|s| s.info.get().is_some()).count())
+        (self.map.len(), self.map.values().filter(|s| s.info.get().is_some()).count())
     }
 }
 

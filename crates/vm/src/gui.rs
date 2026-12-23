@@ -2193,19 +2193,32 @@ impl PorterDuffMode {
 }
 
 fn argb_parts(p: u32) -> [f32; 4] {
-    [((p >> 24) & 0xff) as f32 / 255.0,
-     ((p >> 16) & 0xff) as f32 / 255.0,
-     ((p >> 8) & 0xff) as f32 / 255.0,
-     (p & 0xff) as f32 / 255.0]
+    const UNIT: [f32; 256] = {
+        let mut t = [0.0; 256];
+        let mut i = 0;
+        while i < 256 { t[i] = i as f32 / 255.0; i += 1; }
+        t
+    };
+    p.to_be_bytes().map(|c| UNIT[c as usize])
 }
 fn argb_from(a: f32, r: f32, g: f32, b: f32) -> u32 {
-    let c = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+    // `round()` de un número positivo, sin llamar a la biblioteca de C.
+    let c = |v: f32| {
+        let v = v.clamp(0.0, 1.0) * 255.0;
+        let whole = v as i32;
+        whole as u32 + (v - whole as f32 >= 0.5) as u32
+    };
     (c(a) << 24) | (c(r) << 16) | (c(g) << 8) | c(b)
 }
 
 /// PorterDuff compositing in premultiplied alpha (Skia formulas).
 pub fn porter_duff_composite(src: u32, dst: u32, mode: PorterDuffMode) -> u32 {
     use PorterDuffMode::*;
+    // Los dos casos de casi todos los píxeles: tapar y no tocar.
+    if mode == SrcOver {
+        if src >> 24 == 0xff { return src; }
+        if src >> 24 == 0 { return if dst >> 24 == 0 { 0 } else { dst }; }
+    }
     let [sa, sr, sg, sb] = argb_parts(src);
     let [da, dr, dg, db] = argb_parts(dst);
     let sc = [sr * sa, sg * sa, sb * sa];
@@ -2922,20 +2935,19 @@ fn scan_inside(subs: &[SubPath], y: f32, xs: &[f32], even_odd: bool, out: &mut V
         }
     }
     out.clear();
-    if cross.is_empty() {
-        out.resize(xs.len(), false);
-        return;
-    }
+    out.resize(xs.len(), false);
+    if cross.is_empty() { return; }
     cross.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
     let total: i32 = cross.iter().map(|e| e.1).sum();
-    let (n, mut k, mut below) = (cross.len(), 0usize, 0i32);
-    for &x in xs {
-        // Only crossings strictly right of x count (x < xi).
-        while k < n && cross[k].0 <= x {
-            below += cross[k].1;
-            k += 1;
-        }
-        out.push(if even_odd { (n - k) % 2 == 1 } else { total - below != 0 });
+    // Entre dos cruces todas las muestras son iguales: se rellenan tramos.
+    // Only crossings strictly right of x count (x < xi).
+    let (n, mut below, mut from) = (cross.len(), 0i32, 0usize);
+    for (k, &(at, dir)) in cross.iter().enumerate() {
+        let to = from + xs[from..].partition_point(|x| *x < at);
+        let inside = if even_odd { (n - k) % 2 == 1 } else { total - below != 0 };
+        if inside { out[from..to].fill(true); }
+        below += dir;
+        from = to;
     }
 }
 
@@ -3443,10 +3455,14 @@ fn raster_fill(
                 if !clip_empty {
                     clip.row_contains(fy, &samples, &mut clip_row, &mut scratch);
                 }
-                for (i, &inside) in inside_row.iter().enumerate() {
-                    if (inside != inverse) && (clip_empty || clip_row[i]) {
-                        hits[i / ss as usize] += 1;
+                if inverse { inside_row.iter_mut().for_each(|v| *v = !*v); }
+                if !clip_empty { inside_row.iter_mut().zip(&clip_row).for_each(|(v, c)| *v &= *c); }
+                if ss == 4 {
+                    for (h, c) in hits.iter_mut().zip(inside_row.chunks_exact(4)) {
+                        *h += c[0] as u8 + c[1] as u8 + c[2] as u8 + c[3] as u8;
                     }
+                } else {
+                    for (h, c) in hits.iter_mut().zip(&inside_row) { *h += *c as u8; }
                 }
             }
             let row = (py - y0) as usize * w;
@@ -3483,16 +3499,25 @@ fn raster_fill(
     }
     let mode = paint.mode();
     let mut shade_cache = ShadeCache::default();
+    // Los rellenos repiten la misma mezcla en píxeles seguidos.
+    let flat = paint.shader.is_none().then(|| paint.shade(0.0, 0.0));
+    let mut last = (0u32, 0u32, 0f32, 0u32);
     for py in y0..y1 {
         for px in x0..x1 {
             let cov = coverage[(py - y0) as usize * w + (px - x0) as usize];
             if cov <= 0.0 { continue; }
+            let idx = py as usize * img.width + px as usize;
+            if let Some(src) = flat {
+                let dst = img.pixels[idx];
+                if (last.0, last.1, last.2) != (src, dst, cov) { last = (src, dst, cov, composite_coverage(dst, src, cov, mode)); }
+                img.pixels[idx] = last.3;
+                continue;
+            }
             let (ux, uy) = match inv_matrix {
                 Some(inv) => inv.map(px as f32 + 0.5, py as f32 + 0.5),
                 None => (px as f32 + 0.5, py as f32 + 0.5),
             };
             let src = paint.shade_cached(&mut shade_cache, ux, uy);
-            let idx = py as usize * img.width + px as usize;
             img.pixels[idx] = composite_coverage(img.pixels[idx], src, cov, mode);
         }
     }
@@ -7001,6 +7026,27 @@ impl PathData {
             }
         }
         0.0
+    }
+}
+
+#[cfg(test)]
+mod composite_tests {
+    use super::*;
+
+    #[test]
+    fn shortcuts_match_the_formula() {
+        let whole = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+        for i in 0..=100_000 {
+            let v = i as f32 / 100_000.0;
+            assert_eq!(argb_from(v, 0.0, 0.0, 0.0) >> 24, whole(v), "{v}");
+        }
+        for (src, dst) in [(0xff12_3456, 0x80ff_0011), (0xff00_ff7f, 0), (0x0012_3456, 0xff65_4321), (0x0012_3456, 0x4001_02fe)] {
+            // SrcOver escrito a mano con la fórmula general.
+            let ([sa, sr, sg, sb], [da, dr, dg, db]) = (argb_parts(src), argb_parts(dst));
+            let ao = sa + da * (1.0 - sa);
+            let c = |s: f32, d: f32| (s * sa + d * da * (1.0 - sa)) / ao;
+            assert_eq!(porter_duff_composite(src, dst, PorterDuffMode::SrcOver), argb_from(ao, c(sr, dr), c(sg, dg), c(sb, db)));
+        }
     }
 }
 

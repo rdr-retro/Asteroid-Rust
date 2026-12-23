@@ -17,6 +17,8 @@ const MAPS: &str = "/android/collect/Maps;";
 const LISTS: &str = "/android/collect/Lists;";
 const SETS: &str = "/android/collect/Sets;";
 
+pub(crate) fn is_collect_helper(desc: &str) -> bool { collect_kind(desc).is_some() }
+
 fn collect_kind(desc: &str) -> Option<&'static str> {
     if !desc.starts_with("Lcom/") {
         return None;

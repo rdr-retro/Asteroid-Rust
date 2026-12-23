@@ -196,9 +196,46 @@ impl Vm {
         crate::native::gil::baton_release();
     }
 
+    /// Casilla propia para quien reparte turnos: el hilo principal y un
+    /// hilo nativo que entró por JNI pueden estar repartiendo a la vez.
+    fn turn_key(&mut self) -> u32 {
+        self.turn_keys = self.turn_keys.wrapping_add(1);
+        0x8000_0000 | self.turn_keys
+    }
+
+    /// No hay ningún hilo a medias en los campos de la VM.
+    fn vacant(&self) -> bool {
+        self.worker_id == 0 && self.current_thread == 0 && self.pending_exception == 0
+            && self.trace_frames.is_empty() && self.local_roots.is_empty()
+    }
+
+    /// Un hilo nativo acaba su llamada JNI: vuelve el estado que apartó.
+    pub(crate) fn restore_displaced(&mut self, key: u32) {
+        if let Some(st) = self.parked.remove(&key) {
+            self.put_thread_state(st);
+        }
+    }
+
     fn unpark(&mut self, key: u32) {
         #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
-        crate::native::gil::baton_acquire();
+        {
+            use crate::native::gil;
+            let guest = gil::is_guest();
+            gil::baton_acquire();
+            // El hilo principal pudo seguir mientras este esperaba: su
+            // estado se guarda hasta que termine la llamada JNI.
+            if guest {
+                gil::set_guest();
+                if !self.vacant() {
+                    let away = self.turn_key();
+                    let st = self.take_thread_state();
+                    self.parked.insert(away, st);
+                    // Si ya había uno apartado, el nuevo lo sustituye.
+                    let old = gil::set_displaced(away);
+                    self.parked.remove(&old);
+                }
+            }
+        }
         if let Some(st) = self.parked.remove(&key) {
             self.put_thread_state(st);
         }
@@ -293,9 +330,26 @@ impl Vm {
             };
             let Some(id) = pick else { break };
             ran = true;
-            self.park(0);
+            let me = self.turn_key();
+            self.park(me);
             {
                 let mut g = sched.m.lock().unwrap();
+                // `park` soltó el cerrojo de la VM: un hilo nativo que
+                // entró por JNI pudo repartir turnos entretanto. Darlo a
+                // un hilo ya acabado, o dentro de código nativo, sería
+                // perderlo: nadie lo devolvería.
+                let ready = g.workers.iter().any(|w| w.id == id && w.state == WState::Ready);
+                if g.owner != 0 || !ready {
+                    if std::env::var_os("A2_TURNOS").is_some() {
+                        eprintln!("TURNO-PERDIDO dueño={} elegido={id} listo={ready}", g.owner);
+                    }
+                    drop(g);
+                    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+                    std::thread::sleep(Duration::from_micros(200));
+                    self.unpark(me);
+                    if start.elapsed() >= budget { break; }
+                    continue;
+                }
                 g.vm = self as *mut Vm as usize;
                 g.deadline = Some(Instant::now() + SLICE);
                 g.owner = id;
@@ -304,7 +358,7 @@ impl Vm {
                     g = sched.cv.wait(g).unwrap();
                 }
             }
-            self.unpark(0);
+            self.unpark(me);
             // Results (onPostExecute) are delivered only from the
             // main loop (poll_system_services), like Android's
             // Handler: run_workers may be called from inside a

@@ -12138,7 +12138,7 @@ impl Vm {
                 let cls = self
                     .object(receiver)
                     .map(|o| o.class.clone())
-                    .unwrap_or_else(|| "Ljava/util/Calendar;".to_string());
+                    .unwrap_or_else(|| "Ljava/util/Calendar;".into());
                 let h = self.push_object(Object {
                     class: cls,
                     fields: Default::default(),
@@ -12267,7 +12267,7 @@ impl Vm {
 
     pub(crate) fn new_byte_buffer(&mut self, class: &str, data: Vec<u8>, pos: usize, limit: usize, le: bool, scale: usize) -> u32 {
         self.push_object(Object {
-            class: class.to_string(),
+            class: class.into(),
             fields: Default::default(),
             kind: ObjectKind::RustByteBuffer {
                 data,
@@ -12504,7 +12504,7 @@ impl Vm {
                 let cls = self
                     .object(receiver)
                     .map(|o| o.class.clone())
-                    .unwrap_or_else(|| "Ljava/nio/ByteBuffer;".to_string());
+                    .unwrap_or_else(|| "Ljava/nio/ByteBuffer;".into());
                 let h = self.new_byte_buffer(&cls, data, pos, limit, le, scale);
                 Ok(Outcome::ReturnObject(h))
             }
@@ -12691,7 +12691,7 @@ impl Vm {
                 let cls = self
                     .object(receiver)
                     .map(|o| o.class.clone())
-                    .unwrap_or_else(|| "Ljava/nio/ByteBuffer;".to_string());
+                    .unwrap_or_else(|| "Ljava/nio/ByteBuffer;".into());
                 let name_part = crate::spaces::java_name(&cls);
                 let h = self.alloc_string(&format!(
                     "{name_part}[pos={pos} lim={limit} cap={cap_elems}]"
@@ -13784,7 +13784,7 @@ impl Vm {
 
     fn alloc_wrapper(&mut self, class: &str, target: u32, kind: WrapKind) -> u32 {
         self.push_object(Object {
-            class: class.to_string(),
+            class: class.into(),
             fields: Default::default(),
             kind: ObjectKind::RustWrappedCollection { target, kind },
                     marked: false,
@@ -18261,6 +18261,26 @@ impl Vm {
         self.map_index.insert(receiver, ix);
     }
 
+    /// Posición de una clave. Con el índice al día no copia el mapa.
+    fn map_find(&mut self, receiver: u32, key: u32, pc: usize) -> Result<Option<usize>, VmError> {
+        if let (Some((ptr, len)), Some(h)) = (self.map_vec_id(receiver), self.map_key_hash(key)) {
+            if let Some(by) = self.map_index.get(&receiver).filter(|ix| ix.ptr == ptr && ix.len == len).and_then(|ix| ix.by_hash.as_ref()) {
+                let Some(at) = by.get(&h) else { return Ok(None) };
+                let same = |at: &&u32| self.map_entry(receiver, **at as usize).is_some_and(|(k, _)| k == key || self.key_equals(k, key));
+                if let Some(at) = at.iter().find(same) { return Ok(Some(*at as usize)); }
+            }
+        }
+        let snapshot = self.hm_snapshot(receiver, pc)?;
+        Ok(self.map_pos_in(receiver, &snapshot, key, pc))
+    }
+
+    fn map_entry(&self, receiver: u32, at: usize) -> Option<(u32, u32)> {
+        match self.object(receiver).map(|o| &o.kind) {
+            Some(ObjectKind::RustHashMap(v)) => v.get(at).copied(),
+            _ => None,
+        }
+    }
+
     fn map_pos_in(&mut self, receiver: u32, snapshot: &[(u32, u32)], key: u32, pc: usize) -> Option<usize> {
         if let Some(r) = self.map_pos_indexed(receiver, snapshot, key) {
             return r;
@@ -20176,11 +20196,16 @@ impl Vm {
             return Err(VmError::NullPointer { pc });
         }
         let linked = self.is_instance(receiver, "Ljava/util/LinkedHashMap;");
-        let snapshot: Vec<(u32, u32)> = self.hm_snapshot(receiver, pc)?;
-        let pos = self.map_pos_in(receiver, &snapshot, key, pc);
+        let pos = self.map_find(receiver, key, pc)?;
         match pos {
             Some(i) => {
                 let make_tail = linked && self.lhm_access_order(receiver);
+                if !make_tail {
+                    // Cambiar un valor no mueve las claves: el índice sigue.
+                    if let Some(ObjectKind::RustHashMap(v)) = self.heap.get_mut(receiver as usize - 1).map(|o| &mut o.kind) {
+                        if let Some(e) = v.get_mut(i) { return Ok(Outcome::ReturnObject(std::mem::replace(&mut e.1, value))); }
+                    }
+                }
                 let entries = self.hm_entries_mut(receiver, pc)?;
                 if make_tail {
                     let (k, old) = entries.remove(i);
@@ -20213,11 +20238,10 @@ impl Vm {
         if self.is_hashtable(receiver) && key == 0 {
             return Err(VmError::NullPointer { pc });
         }
-        let snapshot: Vec<(u32, u32)> = self.hm_snapshot(receiver, pc)?;
-        let pos = self.map_pos_in(receiver, &snapshot, key, pc);
+        let pos = self.map_find(receiver, key, pc)?;
         match pos {
             Some(i) => {
-                let value = snapshot[i].1;
+                let value = self.map_entry(receiver, i).map_or(0, |e| e.1);
                 if self.is_instance(receiver, "Ljava/util/LinkedHashMap;")
                     && self.lhm_access_order(receiver)
                 {
@@ -20241,8 +20265,7 @@ impl Vm {
         if self.is_hashtable(receiver) && key == 0 {
             return Err(VmError::NullPointer { pc });
         }
-        let snapshot: Vec<(u32, u32)> = self.hm_snapshot(receiver, pc)?;
-        let found = self.map_pos_in(receiver, &snapshot, key, pc).is_some();
+        let found = self.map_find(receiver, key, pc)?.is_some();
         Ok(Outcome::ReturnInt(found as i32))
     }
 
@@ -22031,8 +22054,8 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         let timeout_ns = if args.len() >= 3 { Some(args[2] as u64) } else { None };
 
         if std::env::var_os("A2_WAIT_TRACE").is_some() {
-            let frames: Vec<String> = self.trace_frames.iter().rev().filter(|f| !f.class.is_empty()).take(14)
-                .map(|f| format!("{}.{}", f.class, f.name)).collect();
+            let frames: Vec<String> = self.trace_frames.iter().rev().filter(|f| !f.class_name().is_empty()).take(14)
+                .map(|f| format!("{}.{}", f.class_name(), f.method_name())).collect();
             eprintln!("WAIT[{}] on {:?} #{receiver}:\n    {}", self.current_thread, self.object_class(receiver), frames.join("\n    "));
         }
         if self.threads_enabled() {

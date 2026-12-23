@@ -185,6 +185,7 @@ use std::sync::Arc;
 /// parse in AsyncTask. ANDROID2_STEP_LIMIT overrides it.
 pub const DEFAULT_STEP_LIMIT: u64 = 100_000_000;
 
+#[inline]
 fn step_limit() -> u64 {
     static LIMIT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *LIMIT.get_or_init(|| {
@@ -291,6 +292,8 @@ pub use profile::ApiProfile;
 mod gpu;
 pub mod gui;
 pub mod inflate;
+mod fast;
+mod fields;
 pub mod png;
 mod bootstrap;
 mod natives;
@@ -307,7 +310,7 @@ pub struct ThreadContext {
     /// Current thread ID (handle to java.lang.Thread object).
     pub current_thread: u32,
     /// Stack frames for this thread, used as GC roots.
-    pub frame_roots: Vec<Vec<u32>>,
+    pub(crate) frame_roots: Vec<FrameRoot>,
     /// Pending exception for this thread.
     pub exception: u32,
     /// Result of last method call (for return value passing).
@@ -328,17 +331,42 @@ impl ThreadContext {
     }
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct TraceFrame {
-    class: String,
-    name: String,
-    signature: String,
-    pc: u32,
+/// Registros vivos de una llamada en curso, para el recolector.
+#[derive(Debug)]
+pub(crate) struct FrameRoot { regs: *const u32, len: usize, exception: u32 }
+// SAFETY: solo se lee con el turno de la VM, y `Unroot` lo quita antes de
+// que el banco de registros se libere.
+unsafe impl Send for FrameRoot {}
+unsafe impl Sync for FrameRoot {}
+
+impl FrameRoot {
+    fn handles(&self) -> impl Iterator<Item = u32> + '_ {
+        // SAFETY: ver arriba; el banco no cambia de sitio durante la llamada.
+        (0..self.len).map(|i| unsafe { self.regs.add(i).read() }).chain(Some(self.exception))
+    }
 }
 
+/// Quita la raíz de una llamada al salir, también si acaba en pánico.
+struct Unroot { vm: *mut Vm, thread: u32, slot: usize }
+impl Drop for Unroot {
+    fn drop(&mut self) {
+        // SAFETY: vive dentro de `execute_code_inner`, que tiene el `&mut Vm`.
+        let vm = unsafe { &mut *self.vm };
+        if let Some(ctx) = vm.thread_contexts.get_mut(&self.thread) {
+            if self.slot < ctx.frame_roots.len() { ctx.frame_roots.swap_remove(self.slot); }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TraceFrame { method: &'static fields::MethodName, pc: u32 }
+
 impl TraceFrame {
-    pub(crate) fn class_name(&self) -> &str { &self.class }
-    pub(crate) fn method_name(&self) -> &str { &self.name }
+    fn new(class: &str, name: &str, signature: &str) -> TraceFrame {
+        TraceFrame { method: fields::MethodName::new(class, name, signature), pc: 0 }
+    }
+    pub(crate) fn class_name(&self) -> &str { &self.method.class }
+    pub(crate) fn method_name(&self) -> &str { &self.method.name }
 }
 
 /// Shared VM state (heap, classes, monitors, thread registry).
@@ -650,8 +678,17 @@ pub struct Vm {
     classes: classmap::ClassMap,
     /// Clases de app cuyas constantes estáticas ya están puestas.
     statics_ready: std::collections::HashSet<String, object::FxBuild>,
-    statics: object::FxMap<FieldKey, u32>,
-    statics_wide: object::FxMap<FieldKey, u64>,
+    statics: fields::StaticMap<u32>,
+    statics_wide: fields::StaticMap<u64>,
+    fast: fast::Caches,
+    /// Clases de los DEX que ya ponía el framework: (DEX, índice).
+    shadowed: object::FxMap<String, (usize, usize)>,
+    /// Lo que cada DEX nombra del framework, por orden de carga.
+    auto_refs: Vec<Arc<modern::FrameworkRefs>>,
+    /// `is_instance` ya resueltos (clase, tipo) y su generación.
+    assignable: std::cell::RefCell<(u64, object::FxMap<(usize, usize), bool>)>,
+    /// Forma de los objetos de cada clase, con la generación en que se hizo.
+    class_shapes: object::FxMap<usize, (u64, &'static fields::Shape)>,
     class_objects: object::FxMap<String, u32>,
     output: String,
     resources: HashMap<String, Vec<u8>>,
@@ -748,7 +785,7 @@ pub struct Vm {
     /// (copy of the insns to validate the address, instruction at each
     /// code unit). Decoding every executed instruction again was a
     /// quarter of the interpreter's time.
-    decoded_code: object::FxMap<(usize, usize), (Arc<[u16]>, Arc<Vec<Option<asteroid_dex::opcode::DecodedInstruction>>>)>,
+    decoded_code: object::FxMap<usize, Arc<fast::Code>>,
     /// java.util.zip.ZipFile archives, read once per host path.
     zip_archives: HashMap<std::path::PathBuf, std::sync::Arc<zipfile::ZipArchive>>,
     /// Host APK resources (layout inflation, strings) for the GUI.
@@ -939,6 +976,7 @@ pub struct Vm {
     /// Per-thread fields of threads not holding the baton (key 0 =
     /// UI thread, else worker id). GC roots.
     parked: sched::ParkedMap,
+    turn_keys: u32,
     worker_jobs: HashMap<u32, sched::Job>,
     /// Finished AsyncTasks (task, result, ok) for the UI thread.
     async_done: Vec<(u32, u32, bool)>,
@@ -1004,6 +1042,32 @@ impl std::fmt::Debug for Vm {
     }
 }
 
+/// Clases cuyos campos de instancia se nombran con holgura.
+pub(crate) fn is_framework_name(c: &str) -> bool {
+    ["Landroid/", "Ljava/", "Ljavax/", "Ldalvik/", "Lcom/android/", "Lorg/apache/", "Lorg/json/", "Lorg/xml/", "Lorg/w3c/", "Llibcore/", "Lsun/"]
+        .iter()
+        .any(|p| c.starts_with(p))
+}
+
+/// `f` sobre cada DEX, repartidos entre los núcleos.
+pub(crate) fn each_dex<D: Sync, T: Send>(dexes: &[D], f: impl Fn(usize, &D) -> T + Sync) -> Vec<T> {
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(dexes.len());
+    if workers < 2 { return dexes.iter().enumerate().map(|(i, d)| f(i, d)).collect(); }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let done: Vec<std::sync::Mutex<Option<T>>> = dexes.iter().map(|_| Default::default()).collect();
+    std::thread::scope(|scope| {
+        let (f, next, done) = (&f, &next, &done);
+        for _ in 0..workers {
+            scope.spawn(move || loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(d) = dexes.get(i) else { break };
+                *done[i].lock().unwrap() = Some(f(i, d));
+            });
+        }
+    });
+    done.into_iter().map(|v| v.into_inner().unwrap().expect("DEX sin procesar")).collect()
+}
+
 fn signature(params: &[String], ret: &str) -> String {
     format!("({}){}", params.join(""), ret)
 }
@@ -1030,6 +1094,11 @@ impl Vm {
             classes: Default::default(),
             statics_ready: Default::default(),
             statics: Default::default(),
+            fast: Default::default(),
+            shadowed: Default::default(),
+            auto_refs: Vec::new(),
+            assignable: Default::default(),
+            class_shapes: Default::default(),
             statics_wide: Default::default(),
             class_objects: Default::default(),
             output: String::new(),
@@ -1167,6 +1236,7 @@ impl Vm {
             broadcast_result_code: 0,
             sched: None,
             parked: HashMap::new(),
+            turn_keys: 0,
             worker_jobs: HashMap::new(),
             async_done: Vec::new(),
             async_queue: std::collections::VecDeque::new(),
@@ -1274,25 +1344,39 @@ impl Vm {
     /// classes from an earlier package are not replaced by a later
     /// package defining the same descriptor (shared-library model).
     fn load_classes_from(&mut self, dex: &Arc<DexFile>, dex_id: usize) {
-        for n in 0..dex.types.len() {
-            if let Some(t) = dex.peek_type(n) { self.register_collect_helper(&t); }
-        }
-        for n in 0..dex.classes.len() {
-            let Some((descriptor, _)) = dex.peek_class_head(n) else { continue };
-            if self.classes.contains_key(&descriptor) {
-                // Ya la pone el framework u otra app: solo cuentan sus
-                // interfaces y constantes.
-                if let Ok(c) = dex.peek_class(n, false) {
-                    if !c.interfaces.is_empty() {
-                        self.dex_interfaces.entry(descriptor).or_insert(c.interfaces);
+        self.load_all_classes(std::slice::from_ref(dex), dex_id);
+    }
+
+    /// Registra las clases de varios DEX (el primero es el `first`). Los
+    /// nombres se decodifican en paralelo; el alta es en orden.
+    fn load_all_classes(&mut self, dexes: &[Arc<DexFile>], first: usize) {
+        let names = each_dex(dexes, |_, dex| {
+            let helpers: Vec<String> = (0..dex.types.len()).filter_map(|n| dex.peek_type(n)).filter(|t| eclair::is_collect_helper(t)).collect();
+            let classes: Vec<Option<String>> = (0..dex.classes.len()).map(|n| dex.peek_class_name(n)).collect();
+            (helpers, classes)
+        });
+        self.classes.reserve(names.iter().map(|n| n.1.len()).sum());
+        for (i, (dex, (helpers, classes))) in dexes.iter().zip(names).enumerate() {
+            for t in &helpers { self.register_collect_helper(t); }
+            for (n, descriptor) in classes.into_iter().enumerate() {
+                let Some(descriptor) = descriptor else { continue };
+                if self.classes.contains_key(&descriptor) {
+                    // Ya la pone el framework u otra app: solo cuentan sus
+                    // interfaces y constantes.
+                    if self.classes.origin(&descriptor).is_none() { self.shadowed.entry(descriptor.clone()).or_insert((first + i, n)); }
+                    if let Ok(c) = dex.peek_class(n, false) {
+                        if !c.interfaces.is_empty() {
+                            self.dex_interfaces.entry(descriptor).or_insert(c.interfaces);
+                        }
                     }
+                    self.load_statics(dex, n);
+                    continue;
                 }
-                self.load_statics(dex, n);
-                continue;
+                // El resto se monta al usarla (como ClassLinker::DefineClass).
+                let ready = self.initialized.contains(&descriptor).then(|| descriptor.clone());
+                self.classes.insert_lazy(descriptor, dex, n, first + i);
+                if let Some(d) = ready { self.ensure_statics(&d); }
             }
-            // El resto se monta al usarla (como ClassLinker::DefineClass).
-            self.classes.insert_lazy(descriptor.clone(), dex, n, dex_id);
-            if self.initialized.contains(&descriptor) { self.ensure_statics(&descriptor); }
         }
     }
 
@@ -1432,7 +1516,7 @@ impl Vm {
         roots.extend(self.monitors.keys());
         for ctx in self.thread_contexts.values() {
             for frame in &ctx.frame_roots {
-                roots.extend(frame.iter().copied());
+                roots.extend(frame.handles());
             }
         }
         roots.push(self.runtime);
@@ -1453,6 +1537,7 @@ impl Vm {
         if self.pending_exception != 0 { roots.push(self.pending_exception); }
         if self.last_alloc != 0 { roots.push(self.last_alloc); }
         roots.extend(self.recent_allocs.iter().copied());
+        roots.extend(self.fast.roots());
         roots.extend(self.local_roots.iter().copied());
         #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
         roots.extend(native::gc_roots());
@@ -1839,13 +1924,8 @@ impl Vm {
             return Ok(());
         };
         self.initializing.insert(class.to_string(), self.monitor_tid);
-        self.pending_trace = Some(TraceFrame {
-            class: class.to_string(),
-            name: "<clinit>".to_string(),
-            signature: "()V".to_string(),
-            pc: 0,
-        });
-        let result = self.execute_code_in_dex(&code, &[], dex_id);
+        self.pending_trace = Some(TraceFrame::new(&class, &"<clinit>", &"()V"));
+        let result = self.run_item(&code, &[], dex_id);
         self.initializing.remove(class);
         result?;
         self.initialized.insert(class.to_string());
@@ -1928,9 +2008,11 @@ impl Vm {
         // is exactly the Java default. Pre-populating every field
         // of the hierarchy cloned three Strings per field per
         // allocation and dominated large parses (Peek Brand.json).
+        let class = ClassName::new(class);
+        let shape = self.class_shape(class);
         Ok(self.push_object(Object {
-            class: class.to_string(),
-            fields: Default::default(),
+            class,
+            fields: FieldMap::with_shape(shape),
             kind: ObjectKind::Ordinary,
             marked: false,
         }))
@@ -1941,7 +2023,7 @@ impl Vm {
             .strip_prefix('[')
             .ok_or_else(|| VmError::BadArrayDescriptor(array_descriptor.to_string()))?;
         Ok(self.push_object(Object {
-            class: array_descriptor.to_string(),
+            class: array_descriptor.into(),
             fields: Default::default(),
             kind: ObjectKind::Array {
                 elem_type: elem_type.to_string(),
@@ -4603,7 +4685,16 @@ impl Vm {
             }
         }
         match self.object_class(handle) {
-            Some(c) => self.class_assignable(c, target),
+            Some(_) => {
+                let class = self.object(handle).unwrap().class;
+                let key = (class.id(), ClassName::new(target).id());
+                let mut known = self.assignable.borrow_mut();
+                if known.0 != self.classes.generation {
+                    known.0 = self.classes.generation;
+                    known.1.clear();
+                }
+                *known.1.entry(key).or_insert_with(|| self.class_assignable(class.as_str(), target))
+            }
             None => false,
         }
     }
@@ -4692,17 +4783,12 @@ impl Vm {
         if let Some(v) = self.field_owner_cache.borrow().get(&key) {
             return v.clone();
         }
-        let framework = |c: &str| {
-            ["Landroid/", "Ljava/", "Ljavax/", "Ldalvik/", "Lcom/android/", "Lorg/apache/", "Lorg/json/", "Lorg/xml/", "Lorg/w3c/", "Llibcore/", "Lsun/"]
-                .iter()
-                .any(|p| c.starts_with(p))
-        };
         let mut owner = None;
         let mut cur = Some(field.class_type.clone());
         let mut depth = 0;
         while let Some(c) = cur {
             depth += 1;
-            if depth > 64 || framework(&c) {
+            if depth > 64 || is_framework_name(&c) {
                 break;
             }
             let Some(class) = self.classes.get(&c) else {
@@ -4957,17 +5043,17 @@ impl Vm {
 
     fn invoke(
         &mut self,
-        dex: &DexFile,
+        site: &fast::Code,
         method_idx: u32,
         args: &[u32],
         pc: usize,
         opcode: u8,
     ) -> Result<Outcome, VmError> {
+        let dex = &*site.dex;
         let mref = dex
             .methods
             .get(method_idx as usize)
-            .ok_or(DexError::IndexOutOfBounds { what: "method", index: method_idx })?
-            .clone();
+            .ok_or(DexError::IndexOutOfBounds { what: "method", index: method_idx })?;
         let proto = dex
             .protos
             .get(mref.proto_index)
@@ -5043,15 +5129,7 @@ impl Vm {
                 })
             }
         };
-        if matches!(method.kind, MethodKind::Code { .. }) {
-            self.pending_trace = Some(TraceFrame {
-                class: declaring.clone(),
-                name: mref.name.clone(),
-                signature: sig.clone(),
-                pc: 0,
-            });
-        }
-        self.exec_method(&declaring, &method, &sig, args, pc)
+        self.call_resolved(site, method_idx, args, pc, opcode, declaring, method, sig)
     }
 
     /// Execute a resolved method: DEX code or a Rust native stub.
@@ -6327,7 +6405,7 @@ impl Vm {
                 if !traced_methods().is_empty() {
                     self.trace_method(declaring, &method.name, args);
                 }
-                self.execute_code_in_dex(&code, args, dex)
+                self.run_item(&code, args, dex)
             }
             MethodKind::Abstract if method.access_flags & 0x0100 != 0 => {
                 self.jni_call(declaring, &method.name, sig, method.access_flags, args)
@@ -6370,12 +6448,7 @@ impl Vm {
             })
             .ok_or_else(|| VmError::NoSuchMethod(format!("{class}->{name}{sig}")))?;
         if matches!(method.kind, MethodKind::Code { .. }) {
-            self.pending_trace = Some(TraceFrame {
-                class: declaring.clone(),
-                name: name.to_string(),
-                signature: sig.to_string(),
-                pc: 0,
-            });
+            self.pending_trace = Some(TraceFrame::new(&declaring, &name, &sig));
         }
         self.exec_method(&declaring, &method, sig, args, 0)
     }
@@ -6553,13 +6626,8 @@ impl Vm {
         }
         match method.kind {
             MethodKind::Code { code, dex } => {
-                self.pending_trace = Some(TraceFrame {
-                    class: class.to_string(),
-                    name: method.name.clone(),
-                    signature: method.signature.clone(),
-                    pc: 0,
-                });
-                self.execute_code_in_dex(&code, args, dex)
+                self.pending_trace = Some(TraceFrame::new(&class, &method.name, &method.signature));
+                self.run_item(&code, args, dex)
             }
             MethodKind::Native(_) => self.exec_method(class, &method, &method.signature, args, 0),
             MethodKind::Abstract if method.access_flags & 0x0100 != 0 => {
@@ -6584,6 +6652,13 @@ impl Vm {
         dex_id: usize,
     ) -> Result<Outcome, VmError> {
         self.execute_code_with_limit_in_dex(code, incoming, step_limit(), dex_id)
+    }
+
+    /// Código de un método registrado, ya decodificado de otras veces.
+    fn run_item(&mut self, item: &Arc<CodeItem>, incoming: &[u32], dex_id: usize) -> Result<Outcome, VmError> {
+        let code = self.predecoded(item.clone(), dex_id);
+        let name = self.pending_trace.take().map(|t| t.method);
+        self.run_code(&code, incoming, step_limit(), name)
     }
 
     /// Load another package's DEX into this VM (multi-app system:
@@ -6611,11 +6686,8 @@ impl Vm {
         self.isolate_dexes(&dexes, group);
         self.dex_groups.resize(id, 0);
         self.dex_groups.resize(id + dexes.len(), group);
-        for dex in dexes {
-            let arc = Arc::new(dex);
-            self.dexes.push(arc.clone());
-            self.load_classes_from(&arc, self.dexes.len() - 1);
-        }
+        self.dexes.extend(dexes.into_iter().map(Arc::new));
+        self.load_all_classes(&self.dexes[id..].to_vec(), id);
         if self.api_profile == ApiProfile::Android17 {
             self.register_modern_auto_refs();
         }
@@ -6657,13 +6729,13 @@ impl Vm {
     }
 
     fn trace_line_for(&self, f: &TraceFrame) -> i32 {
-        let Some(info) = self.classes.get(&f.class) else {
+        let Some(info) = self.classes.get(f.class_name()) else {
             return -1;
         };
         let Some(m) = info
             .methods
             .iter()
-            .find(|m| m.name == f.name && m.signature == f.signature)
+            .find(|m| m.name == f.method.name && m.signature == f.method.signature)
         else {
             return -1;
         };
@@ -6708,33 +6780,28 @@ impl Vm {
         let mut frames: Vec<TraceFrame> = self
             .trace_frames
             .iter()
-            .filter(|f| !f.class.is_empty())
-            .cloned()
+            .filter(|f| !f.class_name().is_empty())
+            .copied()
             .collect();
-        while matches!(frames.last(), Some(f) if self.class_is_throwable(&f.class)) {
+        while matches!(frames.last(), Some(f) if self.class_is_throwable(f.class_name())) {
             frames.pop();
         }
         frames.reverse();
         let mut elems: Vec<u32> = Vec::with_capacity(frames.len());
         for f in &frames {
             let line = self.trace_line_for(f);
-            let dot = f
-                .class
+            let class = f.class_name();
+            let dot = class
                 .strip_prefix('L')
                 .and_then(|s| s.strip_suffix(';'))
                 .map(crate::spaces::java_name)
-                .unwrap_or_else(|| f.class.clone());
-            let file_str = self
-                .dex
-                .classes
-                .iter()
-                .find(|c| c.class_descriptor == f.class)
-                .and_then(|c| c.source_file.clone());
+                .unwrap_or_else(|| class.to_string());
+            let file_str = self.classes.origin(class).and_then(|(dex, n)| dex.peek_source_file(n));
             let Ok(ste) = self.alloc_object("Ljava/lang/StackTraceElement;") else {
                 continue;
             };
             let cn = self.alloc_string(&dot);
-            let mn = self.alloc_string(&f.name);
+            let mn = self.alloc_string(f.method_name());
             let fh = match &file_str {
                 Some(s) => self.alloc_string(s),
                 None => 0,
@@ -9494,11 +9561,24 @@ impl Vm {
         step_limit: u64,
         dex_id: usize,
     ) -> Result<Outcome, VmError> {
+        let dex = self.dexes.get(dex_id).cloned().unwrap_or_else(|| self.dex.clone());
+        let code = fast::Code::new(Arc::new(code.clone()), dex, dex_id);
+        let name = self.pending_trace.take().map(|t| t.method);
+        self.run_code(&code, incoming, step_limit, name)
+    }
+
+    pub(crate) fn run_code(
+        &mut self,
+        code: &fast::Code,
+        incoming: &[u32],
+        step_limit: u64,
+        name: Option<&'static fields::MethodName>,
+    ) -> Result<Outcome, VmError> {
         const MAX_CALL_DEPTH: usize = JAVA_CALL_DEPTH;
         if java_depth() >= MAX_CALL_DEPTH {
             if std::env::var_os("A2_TRACE_EXC").is_some() {
                 let names: Vec<String> = self.trace_frames.iter().rev().take(24)
-                    .map(|f| format!("{}.{}", f.class, f.name)).collect();
+                    .map(|f| format!("{}.{}", f.class_name(), f.method_name())).collect();
                 let frames = self.thread_contexts.get(&self.current_thread).map(|c| c.frame_roots.len()).unwrap_or(0);
                 eprintln!("[overflow] hilo {} nativo={} marcos reales={} últimos: {}", self.current_thread,
                     !crate::native::gil::is_vm_thread(), frames, names.join(" <- "));
@@ -9510,7 +9590,7 @@ impl Vm {
         JAVA_DEPTH.with(|d| d.set(d.get() + 1));
         let caller_rust = std::mem::replace(&mut self.rust_context, false);
         let mut held = Vec::new();
-        let result = self.execute_code_inner(code, incoming, step_limit, dex_id, &mut held);
+        let result = self.execute_code_inner(code, incoming, step_limit, name, &mut held);
         // A method that ends by an error its handlers could not see must
         // not keep its monitors: every other thread would wait forever.
         for h in held {
@@ -9527,43 +9607,19 @@ impl Vm {
         result
     }
 
-    fn predecoded(&mut self, code: &CodeItem) -> Arc<Vec<Option<asteroid_dex::opcode::DecodedInstruction>>> {
-        let key = (code.insns.as_ptr() as usize, code.insns.len());
-        if let Some((copy, dec)) = self.decoded_code.get(&key) {
-            if copy[..] == code.insns[..] {
-                return dec.clone();
-            }
-        }
-        let mut out = vec![None; code.insns.len()];
-        if let Ok(entries) = asteroid_dex::opcode::disassemble(&code.insns) {
-            for e in entries {
-                if let asteroid_dex::opcode::DisasmEntry::Instruction { offset, decoded } = e {
-                    if offset < out.len() {
-                        out[offset] = Some(decoded);
-                    }
-                }
-            }
-        }
-        let dec = Arc::new(out);
-        self.decoded_code.insert(key, (Arc::from(&code.insns[..]), dec.clone()));
-        dec
-    }
-
     fn execute_code_inner(
         &mut self,
-        code: &CodeItem,
+        ready: &fast::Code,
         incoming: &[u32],
         step_limit: u64,
-        dex_id: usize,
+        name: Option<&'static fields::MethodName>,
         held: &mut Vec<u32>,
     ) -> Result<Outcome, VmError> {
-        let dex = self.dexes.get(dex_id).cloned().unwrap_or_else(|| self.dex.clone());
-        let predecoded = self.predecoded(code);
-        let mut frame = Frame::new(code, incoming)?;
-    frame.code_len = code.insns.len();
+    let dex = &ready.dex;
+    let code: &CodeItem = &ready.item;
+    let mut frame = self.fast.frame(code, incoming)?;
     let len = code.insns.len();
     let mut steps: u64 = 0;
-    let mut branch_ticks: u32 = 0;
     // Capture the context key at entry: Thread.currentThread()
     // may re-key current_thread mid-frame, and updating roots
     // under the new key orphaned every caller frame (GC then
@@ -9571,18 +9627,16 @@ impl Vm {
     let frame_ctx = self.current_thread;
     let frame_slot = {
         let ctx = self.thread_contexts.entry(frame_ctx).or_insert_with(|| ThreadContext::new(frame_ctx));
-        ctx.frame_roots.push(frame.regs.clone());
+        // El recolector lee los registros en su sitio: siempre al día.
+        ctx.frame_roots.push(FrameRoot { regs: frame.regs.as_ptr(), len: frame.regs.len(), exception: 0 });
         ctx.frame_roots.len() - 1
     };
-    let traced = if let Some(mut tf) = self.pending_trace.take() {
-        tf.pc = 0;
-        self.trace_frames.push(tf);
-        true
-    } else {
-        false
-    };
+    let unroot = Unroot { vm: self, thread: frame_ctx, slot: frame_slot };
+    let traced = name.is_some();
+    if let Some(method) = name { self.trace_frames.push(TraceFrame { method, pc: 0 }); }
     let exec_result = (|| -> Result<Outcome, VmError> {
     'exec: loop {
+        if !self.headless { self.run_fast(ready, &mut frame, &mut steps, step_limit); }
         if steps >= step_limit {
             return Err(VmError::StepLimitExceeded { limit: step_limit });
         }
@@ -9595,59 +9649,58 @@ impl Vm {
                 top.pc = pc as u32;
             }
         }
-        let mut dec = match predecoded.get(pc) {
-            Some(Some(d)) => d.clone(),
-            _ => decode(&code.insns[pc..]).map_err(VmError::Decode)?,
-        };
-        // Map dexopt/odex "quickened" opcodes to their non-quick equivalents so
-        // the existing match arms handle them. Quickened instructions use the
-        // same format as their non-quick counterparts; they only assume the
-        // field/method reference has already been resolved.
-        match dec.opcode {
-            0xF1 => dec.opcode = 0x52, // iget-quick -> iget
-            0xF2 => dec.opcode = 0x53, // iget-wide-quick -> iget-wide
-            0xF3 => dec.opcode = 0x52, // iget-object-quick -> iget
-            0xF4 => dec.opcode = 0x59, // iput-quick -> iput
-            0xF5 => dec.opcode = 0x5a, // iput-wide-quick -> iput-wide
-            0xF6 => dec.opcode = 0x59, // iput-object-quick -> iput
-            0xF7 => dec.opcode = 0x6E, // invoke-virtual-quick -> invoke-virtual
-            0xF8 => dec.opcode = 0x74, // invoke-virtual-quick/range -> invoke-virtual/range
-            0xF9 => dec.opcode = 0x6F, // invoke-super-quick -> invoke-super
-            0xFA => dec.opcode = 0x75, // invoke-super-quick/range -> invoke-super/range
-            _ => {}
+        if hang::aborting() {
+            return Err(VmError::Runtime("ANR: la app no respondía y el sistema la ha parado".into()));
         }
-        frame.pc += dec.width();
+        if frame.exception != 0 {
+            // Pending exception is a root too: it lives outside
+            // regs until move-exception, and GC during unwind
+            // freed it, hiding the real error as "<freed>".
+            if let Some(root) = self.thread_contexts.get_mut(&frame_ctx).and_then(|c| c.frame_roots.get_mut(frame_slot)) {
+                root.exception = frame.exception;
+            }
+        }
+        // Worker slice over: let the UI thread (and other workers) run.
+        self.maybe_preempt();
         steps += 1;
-        // Register-only opcodes cannot allocate, throw or block, so
-        // GC roots and the interrupt flag are refreshed only before
-        // the others. Copying every register set into a fresh Vec
-        // after each instruction cost an allocation per bytecode.
-        // Branches (goto, if-*) neither allocate nor change registers:
-        // the roots refreshed at the last heavy opcode are still exact.
-        // Check for abort/interrupt/preemption on every 64th branch
-        // only, so tight loops still yield.
-        let light_branch = branch_opcode(dec.opcode) && {
-            branch_ticks = branch_ticks.wrapping_add(1);
-            branch_ticks & 63 != 0
+        let insn = ready.any(pc);
+        let invoked = match insn.op {
+            0x6e..=0x72 | 0xf0 if insn.w != 0 && insn.a <= 5 => {
+                let mut args = [0u32; 5];
+                let args = &mut args[..insn.a as usize];
+                for (n, v) in args.iter_mut().enumerate() { *v = frame.get(insn.arg(n), pc)?; }
+                Some(self.invoke_site(ready, insn.b, args, pc, insn.op))
+            }
+            0x74..=0x78 if insn.w != 0 => {
+                // invoke-*/range (3rc): arguments are a contiguous register range
+                let (first, count) = (insn.c as usize, insn.a as usize);
+                let mut few = [0u32; 16];
+                let many: Vec<u32>;
+                let from = frame.regs.get(first..first + count)
+                    .ok_or(VmError::RegisterOutOfBounds { reg: first + count, pc, regs: frame.regs.len() })?;
+                let args = if count <= 16 { few[..count].copy_from_slice(from); &few[..count] } else { many = from.to_vec(); &many[..] };
+                Some(self.invoke_site(ready, insn.b, args, pc, insn.op))
+            }
+            _ => None,
         };
-        if !register_only_opcode(dec.opcode) && !light_branch {
-            if hang::aborting() {
-                return Err(VmError::Runtime("ANR: la app no respondía y el sistema la ha parado".into()));
-            }
-            if let Some(ctx) = self.thread_contexts.get_mut(&frame_ctx) {
-                if let Some(roots) = ctx.frame_roots.get_mut(frame_slot) {
-                    // Pending exception is a root too: it lives outside
-                    // regs until move-exception, and GC during unwind
-                    // freed it, hiding the real error as "<freed>".
-                    roots.clear();
-                    roots.extend_from_slice(&frame.regs);
-                    if frame.exception != 0 { roots.push(frame.exception); }
+        if let Some(result) = invoked {
+            frame.pc += insn.w as usize;
+            match result {
+                Ok(o) => store_outcome(&mut frame, &o),
+                Err(VmError::UncaughtException(h)) => {
+                    frame.exception = h;
+                    self.pending_exception = h;
+                    match self.find_handler(dex, code, pc, h) {
+                        Some(addr) => frame.pc = addr,
+                        None => return Err(VmError::UncaughtException(h)),
+                    }
                 }
+                Err(e) => { self.raise_at(dex, code, &mut frame, pc, &e)?; }
             }
-            // Worker slice over: let the UI thread (and other workers)
-            // run. Roots of this frame were just refreshed.
-            self.maybe_preempt();
+            continue 'exec;
         }
+        let dec = ready.full(pc)?;
+        frame.pc += dec.width();
         if self.headless
             && matches!(
                 dec.opcode,
@@ -9679,7 +9732,7 @@ impl Vm {
                 let h = frame.get(a, pc)?;
                 if h == 0 {
                     let e = VmError::NullPointer { pc };
-                    if self.raise_at(&dex, code, &mut frame, pc, &e)? {
+                    if self.raise_at(dex, code, &mut frame, pc, &e)? {
                         continue 'exec;
                     }
                 } else {
@@ -9706,7 +9759,7 @@ impl Vm {
                                 if let Some(i) = held.iter().rposition(|m| *m == h) { held.remove(i); }
                             }
                             Err(e) => {
-                                if self.raise_at(&dex, code, &mut frame, pc, &e)? {
+                                if self.raise_at(dex, code, &mut frame, pc, &e)? {
                                     continue 'exec;
                                 }
                             }
@@ -9857,13 +9910,13 @@ impl Vm {
             0x8e => frame.set_int(a, frame.get_int(b, pc)? as u16 as i32, pc)?,
             0x8f => frame.set_int(a, frame.get_int(b, pc)? as i16 as i32, pc)?,
             0x90..=0x9a => {
-                let v = match eval_int_binop(dec.opcode, frame.get_int(b, pc)?, frame.get_int(c, pc)?) { Ok(v) => v, Err(e) => { if self.raise_at(&dex, code, &mut frame, pc, &e)? { continue 'exec; } unreachable!() } };
+                let v = match eval_int_binop(dec.opcode, frame.get_int(b, pc)?, frame.get_int(c, pc)?) { Ok(v) => v, Err(e) => { if self.raise_at(dex, code, &mut frame, pc, &e)? { continue 'exec; } unreachable!() } };
                 frame.set_int(a, v, pc)?;
             }
             0xb0..=0xba => {
                 let lhs = frame.get_int(a, pc)?;
                 let rhs = frame.get_int(b, pc)?;
-                let v = match eval_int_binop(dec.opcode - 0x20, lhs, rhs) { Ok(v) => v, Err(e) => { if self.raise_at(&dex, code, &mut frame, pc, &e)? { continue 'exec; } unreachable!() } };
+                let v = match eval_int_binop(dec.opcode - 0x20, lhs, rhs) { Ok(v) => v, Err(e) => { if self.raise_at(dex, code, &mut frame, pc, &e)? { continue 'exec; } unreachable!() } };
                 frame.set_int(a, v, pc)?;
             }
             0xd0..=0xd7 => {
@@ -9872,7 +9925,7 @@ impl Vm {
                 let v = if dec.opcode == 0xd1 {
                     lit.wrapping_sub(src) // rsub-int: literal - register
                 } else {
-                    match eval_int_binop(lit16_base(dec.opcode), src, lit) { Ok(v) => v, Err(e) => { if self.raise_at(&dex, code, &mut frame, pc, &e)? { continue 'exec; } unreachable!() } }
+                    match eval_int_binop(lit16_base(dec.opcode), src, lit) { Ok(v) => v, Err(e) => { if self.raise_at(dex, code, &mut frame, pc, &e)? { continue 'exec; } unreachable!() } }
                 };
                 frame.set_int(a, v, pc)?;
             }
@@ -9882,7 +9935,7 @@ impl Vm {
                 let v = if dec.opcode == 0xd9 {
                     lit.wrapping_sub(src)
                 } else {
-                    match eval_int_binop(lit8_base(dec.opcode), src, lit) { Ok(v) => v, Err(e) => { if self.raise_at(&dex, code, &mut frame, pc, &e)? { continue 'exec; } unreachable!() } }
+                    match eval_int_binop(lit8_base(dec.opcode), src, lit) { Ok(v) => v, Err(e) => { if self.raise_at(dex, code, &mut frame, pc, &e)? { continue 'exec; } unreachable!() } }
                 };
                 frame.set_int(a, v, pc)?;
             }
@@ -9893,7 +9946,7 @@ impl Vm {
                 } else {
                     frame.get_wide(c, pc)?
                 };
-                let v = match eval_long_binop(dec.opcode, lhs, rhs) { Ok(v) => v, Err(e) => { if self.raise_at(&dex, code, &mut frame, pc, &e)? { continue 'exec; } unreachable!() } };
+                let v = match eval_long_binop(dec.opcode, lhs, rhs) { Ok(v) => v, Err(e) => { if self.raise_at(dex, code, &mut frame, pc, &e)? { continue 'exec; } unreachable!() } };
                 frame.set_wide(a, v, pc)?;
             }
             0xa6..=0xaa => {
@@ -9920,7 +9973,7 @@ impl Vm {
                 } else {
                     frame.get_wide(b, pc)?
                 };
-                let v = match eval_long_binop(base, lhs, rhs) { Ok(v) => v, Err(e) => { if self.raise_at(&dex, code, &mut frame, pc, &e)? { continue 'exec; } unreachable!() } };
+                let v = match eval_long_binop(base, lhs, rhs) { Ok(v) => v, Err(e) => { if self.raise_at(dex, code, &mut frame, pc, &e)? { continue 'exec; } unreachable!() } };
                 frame.set_wide(a, v, pc)?;
             }
             0xc6..=0xca => {
@@ -9940,35 +9993,25 @@ impl Vm {
                 frame.set_double(a, v, pc)?;
             }
             0x1a | 0x1b => {
-                let s = dex
-                    .strings
-                    .get(b)
-                    .cloned()
-                    .ok_or(DexError::StringIndexOutOfBounds(dec.v_b))?;
-                let h = self.alloc_string(&s);
+                let h = self.literal(ready, dec.v_b)?;
                 frame.set(a, h, pc)?;
             }
             0x1c => {
                 let desc = dex
                     .types
                     .get(b)
-                    .cloned()
                     .ok_or(DexError::IndexOutOfBounds { what: "type", index: dec.v_b })?;
-                let h = self.alloc_class_object(&desc)?;
+                let h = self.alloc_class_object(desc)?;
                 frame.set(a, h, pc)?;
             }
             0x1f => {
                 let h = frame.get(a, pc)?;
                 if h != 0 {
-                    let target = dex
-                        .types
-                        .get(b)
-                        .cloned()
-                        .ok_or(DexError::IndexOutOfBounds { what: "type", index: dec.v_b })?;
-                    if !self.is_instance(h, &target) {
+                    if !self.is_type(ready, dec.v_b, h)? {
+                        let target = &dex.types[b];
                         let actual = self.object_class(h).unwrap_or("?").to_string();
                         let e = VmError::ClassCast(format!("{actual}#{h} no es {target}"));
-                        if self.raise_at(&dex, code, &mut frame, pc, &e)? {
+                        if self.raise_at(dex, code, &mut frame, pc, &e)? {
                             continue 'exec;
                         }
                     }
@@ -9976,21 +10019,11 @@ impl Vm {
             }
             0x20 => {
                 let h = frame.get(b, pc)?;
-                let target = dex
-                    .types
-                    .get(c)
-                    .cloned()
-                    .ok_or(DexError::IndexOutOfBounds { what: "type", index: dec.v_c })?;
-                let v = (h != 0 && self.is_instance(h, &target)) as i32;
+                let v = (h != 0 && self.is_type(ready, dec.v_c, h)?) as i32;
                 frame.set_int(a, v, pc)?;
             }
             0x22 => {
-                let desc = dex
-                    .types
-                    .get(b)
-                    .cloned()
-                    .ok_or(DexError::IndexOutOfBounds { what: "type", index: dec.v_b })?;
-                let h = self.alloc_object(&desc)?;
+                let h = self.new_instance(ready, dec.v_b)?;
                 frame.set(a, h, pc)?;
             }
             0x60..=0x66 => {
@@ -10008,6 +10041,7 @@ impl Vm {
                 );
                 self.ensure_initialized(&declaring)?;
                 let key: FieldKey = (declaring, field.name.clone(), field.field_type.clone());
+                self.learn_static(ready, dec.v_b, &key);
                 if dec.opcode == 0x61 {
                     let v = self.statics_wide.get(&key).copied().unwrap_or_else(|| {
                         self.statics.get(&key).copied().unwrap_or(0) as u64
@@ -10033,6 +10067,7 @@ impl Vm {
                 );
                 self.ensure_initialized(&declaring)?;
                 let key: FieldKey = (declaring, field.name.clone(), field.field_type.clone());
+                self.learn_static(ready, dec.v_b, &key);
                 if dec.opcode == 0x68 {
                     let v = frame.get_wide(a, pc)? as u64;
                     self.statics_wide.insert(key.clone(), v);
@@ -10045,19 +10080,19 @@ impl Vm {
             0x52..=0x58 => {
                 // iget*
                 let keys = self
-                    .field_keys(&dex, c, false)
+                    .field_keys(dex, c, false)
                     .ok_or(DexError::IndexOutOfBounds { what: "field", index: dec.v_c })?;
                 let h = frame.get(b, pc)?;
                 if h == 0 {
                     let e = VmError::NullPointer { pc };
-                    if self.raise_at(&dex, code, &mut frame, pc, &e)? {
+                    if self.raise_at(dex, code, &mut frame, pc, &e)? {
                         continue 'exec;
                     }
                 }
                 if dec.opcode == 0x53 {
                     // iget-wide
                     let hi_keys = self
-                        .field_keys(&dex, c, true)
+                        .field_keys(dex, c, true)
                         .ok_or(DexError::IndexOutOfBounds { what: "field", index: dec.v_c })?;
                     let lo = self.get_field_by_keys(h, &keys, pc)? as u64;
                     let hi = self.get_field_by_keys(h, &hi_keys, pc)? as u64;
@@ -10070,19 +10105,19 @@ impl Vm {
             0x59..=0x5f => {
                 // iput*
                 let keys = self
-                    .field_keys(&dex, c, false)
+                    .field_keys(dex, c, false)
                     .ok_or(DexError::IndexOutOfBounds { what: "field", index: dec.v_c })?;
                 let h = frame.get(b, pc)?;
                 if h == 0 {
                     let e = VmError::NullPointer { pc };
-                    if self.raise_at(&dex, code, &mut frame, pc, &e)? {
+                    if self.raise_at(dex, code, &mut frame, pc, &e)? {
                         continue 'exec;
                     }
                 }
                 if dec.opcode == 0x5a {
                     // iput-wide
                     let hi_keys = self
-                        .field_keys(&dex, c, true)
+                        .field_keys(dex, c, true)
                         .ok_or(DexError::IndexOutOfBounds { what: "field", index: dec.v_c })?;
                     let v = frame.get_wide(a, pc)?;
                     self.set_field_by_keys(h, &keys, v as u32, pc)?;
@@ -10095,7 +10130,7 @@ impl Vm {
             0x21 => {
                 // array-length vA, vB
                 let h = frame.get(b, pc)?;
-                let len = match self.array_len_checked(h, pc) { Ok(v) => v, Err(e) => { if self.raise_at(&dex, code, &mut frame, pc, &e)? { continue 'exec; } unreachable!() } };
+                let len = match self.array_len_checked(h, pc) { Ok(v) => v, Err(e) => { if self.raise_at(dex, code, &mut frame, pc, &e)? { continue 'exec; } unreachable!() } };
                 frame.set_int(a, len as i32, pc)?;
             }
             0x23 => {
@@ -10103,7 +10138,7 @@ impl Vm {
                 let size = frame.get_int(b, pc)?;
                 if size < 0 {
                     let e = VmError::NegativeArraySize(size);
-                    if self.raise_at(&dex, code, &mut frame, pc, &e)? {
+                    if self.raise_at(dex, code, &mut frame, pc, &e)? {
                         continue 'exec;
                     }
                 }
@@ -10161,7 +10196,7 @@ impl Vm {
             0x26 => {
                 // fill-array-data vA, payload@+BBBB (31t)
                 let h = frame.get(a, pc)?;
-                let len = match self.array_len_checked(h, pc) { Ok(v) => v, Err(e) => { if self.raise_at(&dex, code, &mut frame, pc, &e)? { continue 'exec; } unreachable!() } };
+                let len = match self.array_len_checked(h, pc) { Ok(v) => v, Err(e) => { if self.raise_at(dex, code, &mut frame, pc, &e)? { continue 'exec; } unreachable!() } };
                 let payload_addr = pc as i64 + dec.v_b as i32 as i64;
                 if payload_addr < 0 || payload_addr as usize >= code.insns.len() {
                     return Err(VmError::PcOutOfBounds { pc: payload_addr.max(0) as usize, len: code.insns.len() });
@@ -10187,7 +10222,7 @@ impl Vm {
                 // first write, including the optional last padding byte.
                 if size as usize > len {
                     let err = VmError::ArrayIndexOutOfBounds { index: len as i32, len, pc };
-                    self.raise_at(&dex, code, &mut frame, pc, &err)?;
+                    self.raise_at(dex, code, &mut frame, pc, &err)?;
                     continue 'exec;
                 }
                 let payload = &code.insns[p + 4..];
@@ -10218,7 +10253,7 @@ impl Vm {
                 let h = frame.get(a, pc)?;
                 if h == 0 {
                     let e = VmError::NullPointer { pc };
-                    if self.raise_at(&dex, code, &mut frame, pc, &e)? {
+                    if self.raise_at(dex, code, &mut frame, pc, &e)? {
                         continue 'exec;
                     }
                     unreachable!()
@@ -10228,7 +10263,7 @@ impl Vm {
                 if std::env::var_os("A2_TRACE_EXC").is_some() {
                     eprintln!("[throw] {}", self.describe_exception(h));
                 }
-                match self.find_handler(&dex, code, pc, h) {
+                match self.find_handler(dex, code, pc, h) {
                     Some(addr) => frame.pc = addr,
                     None => return Err(VmError::UncaughtException(h)),
                 }
@@ -10237,7 +10272,7 @@ impl Vm {
                 // aget* vAA, vBB(array), vCC(index)   (23x)
                 let h = frame.get(b, pc)?;
                 let idx = frame.get_int(c, pc)?;
-                let v = match self.array_get(h, idx, pc) { Ok(v) => v, Err(e) => { if self.raise_at(&dex, code, &mut frame, pc, &e)? { continue 'exec; } unreachable!() } };
+                let v = match self.array_get(h, idx, pc) { Ok(v) => v, Err(e) => { if self.raise_at(dex, code, &mut frame, pc, &e)? { continue 'exec; } unreachable!() } };
                 match dec.opcode {
                     0x45 => frame.set_wide(a, v as i64, pc)?, // aget-wide
                     0x48 => frame.set_int(a, v as u8 as i8 as i32, pc)?,
@@ -10257,80 +10292,14 @@ impl Vm {
                     0x50 | 0x51 => (frame.get(a, pc)? as u16) as u64,
                     _ => frame.get(a, pc)? as u64,
                 };
-                match self.array_set(h, idx, v, pc) { Ok(()) => {}, Err(e) => { if self.raise_at(&dex, code, &mut frame, pc, &e)? { continue 'exec; } } }
-            }
-            0x6e..=0x72 | 0xf0 => {
-                // invoke-* (35c): argument registers are in dec.arg
-                let count = dec.v_a as usize;
-                if count > 5 {
-                    return Err(VmError::UnsupportedOpcode { opcode: dec.opcode, pc });
-                }
-                let mut args = Vec::with_capacity(count);
-                for i in 0..count {
-                    args.push(frame.get(dec.arg[i] as usize, pc)?);
-                }
-                let outcome = match self.invoke(&dex, dec.v_b, &args, pc, dec.opcode) {
-                    Ok(o) => o,
-                    Err(VmError::UncaughtException(h)) => {
-                        frame.exception = h;
-                        self.pending_exception = h;
-                        match self.find_handler(&dex, code, pc, h) {
-                            Some(addr) => {
-                                frame.pc = addr;
-                                continue 'exec;
-                            }
-                            None => return Err(VmError::UncaughtException(h)),
-                        }
-                    }
-                    Err(e) => {
-                        if self.raise_at(&dex, code, &mut frame, pc, &e)? {
-                            continue 'exec;
-                        }
-                        unreachable!()
-                    }
-                };
-                store_outcome(&mut frame, &outcome);
-            }
-            0x74..=0x78 => {
-                // invoke-*/range (3rc): arguments are a contiguous register range
-                let count = dec.v_a as usize;
-                let mut args = Vec::with_capacity(count);
-                for i in 0..count {
-                    args.push(frame.get(c + i, pc)?);
-                }
-                let outcome = match self.invoke(&dex, dec.v_b, &args, pc, dec.opcode) {
-                    Ok(o) => o,
-                    Err(VmError::UncaughtException(h)) => {
-                        frame.exception = h;
-                        self.pending_exception = h;
-                        match self.find_handler(&dex, code, pc, h) {
-                            Some(addr) => {
-                                frame.pc = addr;
-                                continue 'exec;
-                            }
-                            None => return Err(VmError::UncaughtException(h)),
-                        }
-                    }
-                    Err(e) => {
-                        if self.raise_at(&dex, code, &mut frame, pc, &e)? {
-                            continue 'exec;
-                        }
-                        unreachable!()
-                    }
-                };
-                store_outcome(&mut frame, &outcome);
+                match self.array_set(h, idx, v, pc) { Ok(()) => {}, Err(e) => { if self.raise_at(dex, code, &mut frame, pc, &e)? { continue 'exec; } } }
             }
             _ => return Err(VmError::UnsupportedOpcode { opcode: dec.opcode, pc }),
         }
     }
     })();
-    {
-        if let Some(ctx) = self.thread_contexts.get_mut(&frame_ctx) {
-            if frame_slot < ctx.frame_roots.len() {
-                ctx.frame_roots.swap_remove(frame_slot);
-            }
-        }
-    }
+    drop(unroot);
+    self.fast.recycle(std::mem::take(&mut frame.regs));
     if traced {
         self.trace_frames.pop();
     }

@@ -5,7 +5,13 @@
 //! to open the package and know what is inside. Nothing here fakes a
 //! result: malformed packages are errors with the exact cause.
 
-mod inflate;
+#[cfg(feature = "fastalloc")]
+#[global_allocator]
+static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+mod codecache;
+pub use codecache::set_code_cache;
+use asteroid_vm::inflate;
 pub mod install;
 pub mod layout;
 pub mod png;
@@ -504,7 +510,7 @@ impl std::fmt::Debug for Apk {
 
 impl Apk {
     pub fn open(data: &[u8]) -> Result<Apk, ApkError> {
-        Self::open_inner(std::sync::Arc::new(data.to_vec()), true)
+        Self::open_inner(std::sync::Arc::new(data.to_vec()), true, None)
     }
 
     /// Manifest + resources only, without parsing classes.dex.
@@ -514,12 +520,12 @@ impl Apk {
     /// package runtime is registered. `dex` is an empty
     /// placeholder and must not be loaded into a VM.
     pub fn open_metadata(data: &[u8]) -> Result<Apk, ApkError> {
-        Self::open_inner(std::sync::Arc::new(data.to_vec()), false)
+        Self::open_inner(std::sync::Arc::new(data.to_vec()), false, None)
     }
 
     /// Como `open_metadata`, sin cargar el fichero entero en memoria.
     pub fn open_metadata_path(path: &std::path::Path) -> Result<Apk, ApkError> {
-        Self::open_inner(file_bytes(path).map_err(ApkError::Io)?, false)
+        Self::open_inner(file_bytes(path).map_err(ApkError::Io)?, false, None)
     }
 
     /// Tabla de recursos decodificada (para herramientas).
@@ -527,7 +533,7 @@ impl Apk {
         res::parse_arsc((**self.arsc_bytes.as_ref()?).as_ref()).ok()
     }
 
-    fn open_inner(bytes: DexBytes, parse_dex: bool) -> Result<Apk, ApkError> {
+    fn open_inner(bytes: DexBytes, parse_dex: bool, cache: Option<codecache::CodeCache>) -> Result<Apk, ApkError> {
         let data: &[u8] = (*bytes).as_ref();
         let entries = zip_entries(data)?;
         let find = |name: &str| entries.iter().find(|e| e.name == name);
@@ -544,19 +550,31 @@ impl Apk {
         let (dex, dex_bytes_len, extra_dexes) = if parse_dex {
             let mut parts = vec![dex_entry];
             parts.extend((2..=99).map_while(|n| find(&format!("classes{n}.dex"))));
+            let kept = |e: &ZipEntry| cache.as_ref().filter(|_| e.method != 0).and_then(|c| c.get(&e.name, e.size));
             // Cada DEX se descomprime en su hilo, de cuatro en cuatro.
             let mut dexes = Vec::with_capacity(parts.len());
+            let mut fresh = Vec::new();
             for group in parts.chunks(4) {
-                let opened: Vec<Result<DexFile, ApkError>> = std::thread::scope(|scope| {
+                let opened: Vec<Result<(DexFile, Option<(String, DexBytes)>), ApkError>> = std::thread::scope(|scope| {
                     let jobs: Vec<_> = group.iter()
-                        .map(|e| scope.spawn(|| Ok(DexFile::open(zip_bytes(&bytes, e)?)?)))
+                        .map(|e| scope.spawn(|| {
+                            if let Some(dex) = kept(e).and_then(|b| DexFile::open(b).ok()) { return Ok((dex, None)); }
+                            let code = zip_bytes(&bytes, e)?;
+                            let new = (e.method != 0).then(|| (e.name.clone(), code.clone()));
+                            Ok((DexFile::open(code)?, new))
+                        }))
                         .collect();
                     jobs.into_iter()
                         .map(|j| j.join().unwrap_or(Err(ApkError::ZipTruncated("DEX dañado"))))
                         .collect()
                 });
-                for dex in opened { dexes.push(dex?); }
+                for one in opened {
+                    let (dex, new) = one?;
+                    dexes.push(dex);
+                    fresh.extend(new);
+                }
             }
+            if let Some(c) = cache.filter(|_| !fresh.is_empty()) { c.put(fresh); }
             let first = dexes.remove(0);
             (first, dex_entry.size, dexes)
         } else {
@@ -575,7 +593,7 @@ impl Apk {
     }
 
     pub fn open_path(path: &std::path::Path) -> Result<Apk, ApkError> {
-        Self::open_inner(file_bytes(path).map_err(ApkError::Io)?, true)
+        Self::open_inner(file_bytes(path).map_err(ApkError::Io)?, true, codecache::CodeCache::for_apk(path))
     }
 
     /// Extract any entry by name (layout, drawable, asset...).

@@ -25,7 +25,8 @@ libc = "0.2"
 # HTTPS (rustls + ring): necesita compilador C para aarch64 al
 # compilar ring. Sin ella (--no-default-features) el init compila
 # solo con Rust, pero Market 2 no puede descargar por HTTPS.
-default = ["tls", "sqlite"]
+default = ["tls", "sqlite", "fastalloc"]
+fastalloc = ["asteroid-apk/fastalloc"]
 tls = ["asteroid-vm/tls"]
 # SQLite real para las apps (WhatsApp guarda todo en bases de datos).
 sqlite = ["asteroid-vm/sqlite"]

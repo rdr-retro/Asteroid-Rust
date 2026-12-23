@@ -18,6 +18,8 @@ static FREED: Condvar = Condvar::new();
 thread_local! {
     static DEPTH: Cell<usize> = const { Cell::new(0) };
     static VM_THREAD: Cell<bool> = const { Cell::new(false) };
+    /// Dentro de una llamada JNI de un hilo que no tenía el cerrojo.
+    static IN_JNI: Cell<bool> = const { Cell::new(false) };
 }
 
 fn lock_raw() {
@@ -47,6 +49,7 @@ impl Guard {
         let d = DEPTH.with(|d| d.get());
         if d == 0 {
             lock_raw();
+            IN_JNI.with(|j| j.set(true));
         }
         DEPTH.with(|c| c.set(d + 1));
         Guard
@@ -58,8 +61,36 @@ impl Drop for Guard {
         let d = DEPTH.with(|d| d.get()) - 1;
         DEPTH.with(|c| c.set(d));
         if d == 0 {
+            IN_JNI.with(|j| j.set(false));
+            let away = DISPLACED.with(|k| k.replace(0));
+            let vm = super::registry::CURRENT.load(std::sync::atomic::Ordering::Acquire);
+            if away != 0 && !vm.is_null() {
+                // SAFETY: the VM lock is still held here.
+                unsafe { (*vm).restore_displaced(away) };
+            }
             unlock_raw();
         }
+    }
+}
+
+thread_local! {
+    /// Casilla con el estado del hilo que esta llamada JNI interrumpió.
+    static DISPLACED: Cell<u32> = const { Cell::new(0) };
+}
+
+pub fn set_displaced(key: u32) -> u32 {
+    DISPLACED.with(|k| k.replace(key))
+}
+
+/// Hilo que entró en la VM por JNI, no uno de los suyos.
+pub fn is_guest() -> bool {
+    !is_vm_thread() && IN_JNI.with(|d| d.get())
+}
+
+/// `baton_acquire` marca el hilo como de la VM; un invitado no lo es.
+pub fn set_guest() {
+    if !DETACHED.with(|d| d.get()) {
+        VM_THREAD.with(|v| v.set(false));
     }
 }
 

@@ -2,13 +2,25 @@
 members = ["crates/dex", "crates/vm", "crates/binder", "crates/init", "crates/init/cli", "crates/framework", "crates/apk", "crates/android-app", "crates/galaxy-m11-init", "crates/bridge"]
 resolver = "2"
 
-# El init del Galaxy M11 y la VM que pinta en él van a velocidad,
-# no a tamaño: opt-z dejaba el render del escritorio lento.
-[profile.release.package.galaxy-m11-init]
+# Todo va a velocidad, no a tamaño: la VM, lo que la rodea (lector DEX,
+# binder…) y las dependencias (tablas hash, fuentes, descompresor).
+[profile.release.package."*"]
+opt-level = 3
+
+[profile.release.package.asteroid-dex]
 opt-level = 3
 
 [profile.release.package.asteroid-vm]
 opt-level = 3
 
+[profile.release.package.asteroid-binder]
+opt-level = 3
+
+[profile.release.package.asteroid-bridge]
+opt-level = 3
+
 [profile.release.package.asteroid-apk]
+opt-level = 3
+
+[profile.release.package.galaxy-m11-init]
 opt-level = 3

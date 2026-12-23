@@ -238,6 +238,7 @@ impl PartialEq for DexFile {
     }
 }
 
+#[inline]
 fn u16le(data: &[u8], off: usize, what: &'static str) -> Result<u16, DexError> {
     let end = off.checked_add(2).ok_or(DexError::TooShort)?;
     let bytes = data
@@ -246,6 +247,7 @@ fn u16le(data: &[u8], off: usize, what: &'static str) -> Result<u16, DexError> {
     Ok(u16::from_le_bytes([bytes[0], bytes[1]]))
 }
 
+#[inline]
 fn u32le(data: &[u8], off: usize, what: &'static str) -> Result<u32, DexError> {
     let end = off.checked_add(4).ok_or(DexError::TooShort)?;
     let bytes = data
@@ -254,6 +256,7 @@ fn u32le(data: &[u8], off: usize, what: &'static str) -> Result<u32, DexError> {
     Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
 }
 
+#[inline]
 fn uleb128(data: &[u8], mut pos: usize) -> Result<(u32, usize), DexError> {
     let mut result: u32 = 0;
     let mut shift = 0;
@@ -303,6 +306,9 @@ fn sleb128(data: &[u8], mut pos: usize) -> Result<(i32, usize), DexError> {
 /// supplementary characters appear as CESU-8 surrogate pairs, so we decode
 /// into UTF-16 code units first.
 fn decode_modified_utf8(bytes: &[u8]) -> Result<String, DexError> {
+    if bytes.is_ascii() {
+        return String::from_utf8(bytes.to_vec()).map_err(|_| DexError::InvalidModifiedUtf8);
+    }
     let mut units: Vec<u16> = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {

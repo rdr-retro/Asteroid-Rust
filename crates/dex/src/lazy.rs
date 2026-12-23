@@ -27,9 +27,9 @@ impl RawDex {
         let str_off = u32le(data, h.string_ids_off as usize + n * 4, "string_ids")? as usize;
         let (_, start) = uleb128(data, str_off)?;
         let rest = data.get(start..).unwrap_or(&[]);
-        let len = rest.iter().position(|b| *b == 0)
-            .ok_or(DexError::Truncated { what: "string_data", offset: start, needed: 1 })?;
-        decode_modified_utf8(&rest[..len])
+        let text = std::ffi::CStr::from_bytes_until_nul(rest)
+            .map_err(|_| DexError::Truncated { what: "string_data", offset: start, needed: 1 })?;
+        decode_modified_utf8(text.to_bytes())
     }
 
     pub fn ty(&self, n: usize) -> Result<String, DexError> {
@@ -85,6 +85,11 @@ impl RawDex {
     }
 
     /// Descriptor y superclase de una clase.
+    /// Índice del tipo que declara un campo, sin decodificar textos.
+    pub fn field_class(&self, n: usize) -> Option<usize> {
+        u16le(self.data(), self.header.field_ids_off as usize + n * 8, "field_ids").ok().map(usize::from)
+    }
+
     pub fn class_head(&self, n: usize) -> Result<(String, Option<String>), DexError> {
         let sup = self.class_word(n, 2)?;
         Ok((self.ty(self.class_word(n, 0)? as usize)?, if sup == NO_INDEX { None } else { Some(self.ty(sup as usize)?) }))
@@ -147,10 +152,23 @@ impl DexFile {
             None => self.classes.get(n).cloned().ok_or(DexError::IndexOutOfBounds { what: "class", index: n as u32 }),
         }
     }
+    pub fn peek_class_name(&self, n: usize) -> Option<String> {
+        match &self.raw {
+            Some(r) => r.ty(r.class_word(n, 0).ok()? as usize).ok(),
+            None => self.classes.get(n).map(|c| c.class_descriptor.clone()),
+        }
+    }
     pub fn peek_class_head(&self, n: usize) -> Option<(String, Option<String>)> {
         match &self.raw {
             Some(r) => r.class_head(n).ok(),
             None => self.classes.get(n).map(|c| (c.class_descriptor.clone(), c.superclass.clone())),
+        }
+    }
+    /// Fichero fuente de la clase, para las trazas.
+    pub fn peek_source_file(&self, n: usize) -> Option<String> {
+        match &self.raw {
+            Some(r) => match r.class_word(n, 4).ok()? { NO_INDEX => None, i => r.string(i as usize).ok() },
+            None => self.classes.get(n)?.source_file.clone(),
         }
     }
     /// Índices de método que define la clase.

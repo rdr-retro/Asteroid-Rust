@@ -726,7 +726,7 @@ impl MovieBits {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Object {
-    pub class: String,
+    pub class: ClassName,
     pub fields: FieldMap,
     pub kind: ObjectKind,
     pub marked: bool,
@@ -1637,6 +1637,6 @@ impl std::hash::Hasher for FxHasher {
 
 pub type FxBuild = std::hash::BuildHasherDefault<FxHasher>;
 pub type FxMap<K, V> = HashMap<K, V, FxBuild>;
-pub type FieldMap = FxMap<FieldKey, u32>;
+pub use crate::fields::{ClassName, FieldMap};
 
 

@@ -357,41 +357,47 @@ pub fn disassemble(insns: &[u16]) -> Result<Vec<DisasmEntry>, DecodeError> {
     let mut out = Vec::new();
     let mut pc = 0usize;
     while pc < insns.len() {
-        let first = insns[pc];
-        let entry = match first {
-            PACKED_SWITCH_SIGNATURE => {
-                let size = *insns
-                    .get(pc + 1)
-                    .ok_or(DecodeError::Truncated { width: 2, available: insns.len() - pc })?;
-                DisasmEntry::PackedSwitch { offset: pc, size }
-            }
-            SPARSE_SWITCH_SIGNATURE => {
-                let size = *insns
-                    .get(pc + 1)
-                    .ok_or(DecodeError::Truncated { width: 2, available: insns.len() - pc })?;
-                DisasmEntry::SparseSwitch { offset: pc, size }
-            }
-            ARRAY_DATA_SIGNATURE => {
-                let element_width = *insns
-                    .get(pc + 1)
-                    .ok_or(DecodeError::Truncated { width: 4, available: insns.len() - pc })?;
-                let lo = *insns
-                    .get(pc + 2)
-                    .ok_or(DecodeError::Truncated { width: 4, available: insns.len() - pc })?
-                    as u32;
-                let hi = *insns
-                    .get(pc + 3)
-                    .ok_or(DecodeError::Truncated { width: 4, available: insns.len() - pc })?
-                    as u32;
-                DisasmEntry::ArrayData { offset: pc, element_width, size: lo | (hi << 16) }
-            }
-            _ => DisasmEntry::Instruction { offset: pc, decoded: decode(&insns[pc..])? },
-        };
-        let width = entry.width(&insns[pc..])?;
+        let (entry, width) = entry_at(insns, pc)?;
         out.push(entry);
         pc += width;
     }
     Ok(out)
+}
+
+/// The entry that starts at `pc`, with its width in code units.
+pub fn entry_at(insns: &[u16], pc: usize) -> Result<(DisasmEntry, usize), DecodeError> {
+    let first = *insns.get(pc).ok_or(DecodeError::Truncated { width: 1, available: 0 })?;
+    let entry = match first {
+        PACKED_SWITCH_SIGNATURE => {
+            let size = *insns
+                .get(pc + 1)
+                .ok_or(DecodeError::Truncated { width: 2, available: insns.len() - pc })?;
+            DisasmEntry::PackedSwitch { offset: pc, size }
+        }
+        SPARSE_SWITCH_SIGNATURE => {
+            let size = *insns
+                .get(pc + 1)
+                .ok_or(DecodeError::Truncated { width: 2, available: insns.len() - pc })?;
+            DisasmEntry::SparseSwitch { offset: pc, size }
+        }
+        ARRAY_DATA_SIGNATURE => {
+            let element_width = *insns
+                .get(pc + 1)
+                .ok_or(DecodeError::Truncated { width: 4, available: insns.len() - pc })?;
+            let lo = *insns
+                .get(pc + 2)
+                .ok_or(DecodeError::Truncated { width: 4, available: insns.len() - pc })?
+                as u32;
+            let hi = *insns
+                .get(pc + 3)
+                .ok_or(DecodeError::Truncated { width: 4, available: insns.len() - pc })?
+                as u32;
+            DisasmEntry::ArrayData { offset: pc, element_width, size: lo | (hi << 16) }
+        }
+        _ => DisasmEntry::Instruction { offset: pc, decoded: decode(&insns[pc..])? },
+    };
+    let width = entry.width(&insns[pc..])?;
+    Ok((entry, width))
 }
 
 impl CodeItem {
