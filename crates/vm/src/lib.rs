@@ -250,6 +250,8 @@ mod android;
 #[cfg(feature = "sqlite")]
 mod sqlite;
 mod api17;
+mod lock;
+pub use lock::LOCK_PACKAGE;
 mod sysapps;
 pub mod spaces;
 mod api37;
@@ -823,7 +825,10 @@ pub struct Vm {
     /// Android 2.2 lock screen while shown, and its last frame key.
     keyguard: Option<gui::Keyguard>,
     keyguard_key: u64,
-    /// Ringer silent (lock screen sound tab / AudioManager).
+    /// La app de bloqueo mientras se ve (ver lock.rs).
+    lock_app: Option<lock::LockApp>,
+    lock_app_broken: bool,
+    lock_pending: Vec<lock::PendingStart>,
     /// Recent activities, most recent first (recents panel).
     recent_tasks: Vec<RecentTask>,
     pub(crate) active_dialog: Option<ActiveDialog>,
@@ -1161,6 +1166,9 @@ impl Vm {
             power_action: None,
             keyguard: None,
             keyguard_key: 0,
+            lock_app: None,
+            lock_app_broken: false,
+            lock_pending: Vec::new(),
             recent_tasks: Vec::new(),
             active_dialog: None,
             hidden_dialogs: Vec::new(),
@@ -1554,6 +1562,7 @@ impl Vm {
         }
         if let Some(root) = &self.content_view { view_roots(root, &mut roots); }
         for node in &self.detached_views { view_roots(node, &mut roots); }
+        for (intent, context, _) in &self.lock_pending { roots.extend([*intent, *context]); }
         // Handles held only by Rust-side system state are roots too.
         for record in &self.activity_stack {
             roots.push(record.handle);
@@ -2744,12 +2753,15 @@ impl Vm {
         self.framework_log[len.saturating_sub(n)..].to_vec()
     }
 
-    /// Muestra la pantalla de bloqueo, con el aspecto de Android 17
-    /// (botón de encendido con el móvil dormido).
+    /// Bloquea la pantalla (botón de encendido): la app de bloqueo o, si
+    /// no se puede abrir, la que dibuja el sistema.
     pub fn lock_screen(&mut self) {
-        if self.keyguard.is_none() {
-            self.keyguard = Some(gui::Keyguard::new());
-            self.keyguard_key = 0;
+        if !self.is_locked() {
+            if !self.open_lock_app() {
+                self.keyguard = Some(gui::Keyguard::new());
+                self.keyguard_key = 0;
+            }
+            self.force_render = true;
             self.power_menu = false;
             self.recents_open = false;
             self.shade_open = false;
@@ -2758,7 +2770,7 @@ impl Vm {
     }
 
     pub fn is_locked(&self) -> bool {
-        self.keyguard.is_some()
+        self.keyguard.is_some() || self.lock_app_shown()
     }
 
     pub fn silent_mode(&self) -> bool {
@@ -2771,6 +2783,7 @@ impl Vm {
     pub fn keyguard_touch(&mut self, phase: u8, x: i32, y: i32) -> Option<String> {
         let (w, h) = (self.last_render_width.max(1), self.services.last_render_height.max(1));
         gui::set_density(self.density);
+        if self.lock_app.is_some() { return self.lock_app_touch(phase, x, y); }
         let kg = self.keyguard.as_mut()?;
         let event = kg.touch(phase, x, y, w, h, self.notifications.len());
         if event == gui::KeyguardEvent::None { return None; }
@@ -3142,6 +3155,9 @@ impl Vm {
             return FrameState::Drawn(std::sync::Arc::new(fb));
         }
         let t=std::time::Instant::now(); let executed = self.poll_system_services(); self.profile("render poll_services",t);
+        self.sync_lock_app();
+        self.lock_app_tick();
+        let locked = self.lock_app_shown();
         self.last_render_width = width as i32;
         self.services.last_render_height = height as i32;
         if self.content_view.is_none() {
@@ -3203,7 +3219,7 @@ impl Vm {
             self.notifications.iter().map(|n| n.item.clone()).collect();
         let shade = self.shade_open;
         let status_bar = self.status_bar;
-        let nav_bar = self.nav_bar;
+        let nav_bar = self.nav_bar && !locked;
         let recents_items = if self.recents_open {
             Some(self.recent_items())
         } else {
@@ -3300,6 +3316,9 @@ impl Vm {
         }
         if nav_bar {
             gui::draw_nav_bar(&mut fb, self.nav_press.map(|(b, _, _)| b));
+        }
+        if locked {
+            gui::draw_lock_bar(&mut fb, &status_state, gui::lock_dark());
         }
         if self.power_menu {
             gui::draw_power_menu(&mut fb);

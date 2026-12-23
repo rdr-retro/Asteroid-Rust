@@ -1298,7 +1298,7 @@ impl Vm {
         // Extend existing classes with modern methods.
         let extensions: &[(&str, &[(&str, &str)])] = &[
             ("Landroid/app/Activity;", &[
-                ("finishAndRemoveTask", "()V"), ("getOnBackInvokedDispatcher", "()Landroid/window/OnBackInvokedDispatcher;"),
+                ("finishAndRemoveTask", "()V"), ("setShowWhenLocked", "(Z)V"), ("setTurnScreenOn", "(Z)V"), ("getOnBackInvokedDispatcher", "()Landroid/window/OnBackInvokedDispatcher;"),
                 ("isChangingConfigurations", "()Z"), ("isInMultiWindowMode", "()Z"), ("isTaskRoot", "()Z"),
                 ("onMultiWindowModeChanged", "(ZLandroid/content/res/Configuration;)V"),
                 ("onPictureInPictureModeChanged", "(ZLandroid/content/res/Configuration;)V"),
@@ -1892,6 +1892,7 @@ impl Vm {
                 | "registerComponentCallbacks" | "unregisterComponentCallbacks"
                 | "finishAndRemoveTask" => Outcome::ReturnVoid,
                 "isChangingConfigurations" | "isInMultiWindowMode" => Outcome::ReturnInt(0),
+                "setShowWhenLocked" | "setTurnScreenOn" if self.class_is(&class, "Landroid/app/Activity;") => Outcome::ReturnVoid,
                 "isTaskRoot" => Outcome::ReturnInt(1),
                 "shouldShowRequestPermissionRationale" => Outcome::ReturnInt(0),
                 "requestDragAndDropPermissions" =>

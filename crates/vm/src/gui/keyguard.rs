@@ -6,7 +6,7 @@
 //! densidad 2; el dibujo es propio. Sin notificaciones, reloj grande en dos
 //! líneas; con ellas, reloj pequeño arriba y tarjetas debajo.
 
-use super::systemui17::{draw_vector, spanish_date, MOBILE_BARS, QS_AIRPLANE};
+use super::systemui17::{draw_vector, spanish_date, MOBILE_BARS, QS_AIRPLANE, QS_BLUETOOTH};
 use super::*;
 use std::time::{Duration, Instant};
 
@@ -282,12 +282,18 @@ fn draw_wifi(fb: &mut Framebuffer, x: f32, y: f32, width: f32, level: u8, ink: u
 /// grande) y señal, Wi-Fi y batería a la derecha, sobre el propio fondo.
 fn draw_lock_status(fb: &mut Framebuffer, state: &StatusBarState, ink: u32) {
     let (w, bar_h) = (fb.width as i32, status_bar_h());
+    let size = sp(14.0);
+    // El port no tiene radio: ni operador ni barras encendidas.
+    draw_text(fb, (0, 0, w, bar_h), dp(16.0), (bar_h - line_height(size)) / 2, "Sin servicio", size, false, ink);
+    draw_status_icons(fb, state, ink);
+}
+
+/// Bluetooth, señal, Wi-Fi y batería de Android 17, de derecha a izquierda.
+fn draw_status_icons(fb: &mut Framebuffer, state: &StatusBarState, ink: u32) {
+    let (w, bar_h) = (fb.width as i32, status_bar_h());
     let dim = (ink & 0x00ff_ffff) | 0x5900_0000;
     let clip = (0, 0, w, bar_h);
     let mid = bar_h as f32 / 2.0;
-    let size = sp(14.0);
-    // El port no tiene radio: ni operador ni barras encendidas.
-    draw_text(fb, clip, dp(16.0), (bar_h - line_height(size)) / 2, "Sin servicio", size, false, ink);
     let mut right = w - dp(16.0);
     // Batería: cuerpo tenue, nivel encima; cargando, verde con la cifra y el rayo.
     if !state.battery_unknown {
@@ -327,10 +333,16 @@ fn draw_lock_status(fb: &mut Framebuffer, state: &StatusBarState, ink: u32) {
     if qs_state().airplane {
         let s = dp(15.0) as f32;
         draw_vector(fb, &[(QS_AIRPLANE, ink)], 24.0, 24.0, (right as f32 - s, mid - s / 2.0, s, s), false);
+        right -= dp(15.0) + dp(6.0);
     } else {
         let (mw, mh) = (dp(16.0) as f32, dp(12.0) as f32);
         let bars = MOBILE_BARS.map(|d| (d, dim));
         draw_vector(fb, &bars, 16.0, 12.0, (right as f32 - mw, mid - mh / 2.0, mw, mh), false);
+        right -= dp(16.0) + dp(6.0);
+    }
+    if qs_state().bluetooth {
+        let s = dp(15.0) as f32;
+        draw_vector(fb, &[(QS_BLUETOOTH, ink)], 24.0, 24.0, (right as f32 - s, mid - s / 2.0, s, s), false);
     }
 }
 
@@ -456,6 +468,24 @@ impl ModernText {
     }
 }
 impl Drop for ModernText { fn drop(&mut self) { set_modern(self.0); } }
+
+/// Barra de estado encima de la app de bloqueo: el fondo de pantalla sigue
+/// por detrás, con los iconos de Android 17.
+pub fn draw_lock_bar(fb: &mut Framebuffer, state: &StatusBarState, dark: bool) {
+    let _text = ModernText::on();
+    let (w, bar_h) = (fb.width as i32, status_bar_h());
+    let mut wall = Vec::new();
+    if wallpaper_frame(fb.width, fb.height, &mut wall) {
+        let n = (bar_h.max(0) as usize * fb.width).min(fb.pixels.len());
+        fb.pixels[..n].copy_from_slice(&wall[..n]);
+    }
+    // El mismo velo que pone la app (res/values*/colors.xml, scrim).
+    fb.fill_rect(0, 0, w, bar_h, if dark { 0x8000_0000 } else { 0x8cff_ffff });
+    let ink = if dark { DARK.text } else { LIGHT.text };
+    let size = sp(14.0);
+    draw_text(fb, (0, 0, w, bar_h), dp(16.0), (bar_h - line_height(size)) / 2, &host_clock().0, size, true, ink);
+    draw_status_icons(fb, state, ink);
+}
 
 /// Pinta la pantalla de bloqueo completa.
 pub fn render_keyguard(width: usize, height: usize, kg: &Keyguard, state: &StatusBarState, cards: &[LockCard], dark: bool) -> Framebuffer {

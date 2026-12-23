@@ -1,5 +1,7 @@
 # Galaxy M11 v53 — pantalla de bloqueo con el aspecto de Android 17
 
+> Sustituida por la v54, que recupera las pestañas de Android 2.2.
+
 Fecha: 2026-12-23. Se instala igual que las anteriores y encima de ellas
 (ver `galaxy-m11-v49-pasos.md`). Los datos se conservan.
 

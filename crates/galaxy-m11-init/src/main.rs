@@ -2208,6 +2208,7 @@ fn boot(
             }
         }
     }
+    asteroid_apk::install::register_lock_screen(&mut vm);
     // Apps que instaló el usuario (instalador de paquetes, Market).
     let installer = asteroid_apk::install::HostPackageInstaller::new(PathBuf::from(DATA_DIR).join("app"));
     for path in installer.installed_apks() {
@@ -2455,7 +2456,7 @@ fn saved_time_zone(data: &[u8]) -> Option<String> {
 }
 
 fn run() {
-    log("asteroid-rust init v53 para Galaxy M11 SM-M115F (PID 1 vivo, sistema completo en /data, rescate en cache)");
+    log("asteroid-rust init v54 para Galaxy M11 SM-M115F (PID 1 vivo, sistema completo en /data, rescate en cache)");
     basic_mounts();
     start_firmware_helper();
     refresh_mount_cache();
@@ -2511,18 +2512,19 @@ fn run() {
 /// Bootanimation de Raúl (v23, sustituye a la Froyo de v18):
 /// su secuencia Blender de 60 PNG en un hilo,
 /// mientras boot() registra apps y arranca el Launcher en el
-/// hilo principal. Se detiene en cuanto el Launcher está listo:
-/// sin duración mínima, no alarga el arranque. Hilo con su
+/// hilo principal. Siempre se ve entera (Raúl, v54): con el
+/// Launcher listo, acaba la entrada y el ciclo del aura en curso.
+/// Solo se corta si el arranque falla. Hilo con su
 /// propio fd/mmap del fb; al parar se hace join antes de pintar
 /// el escritorio, así nunca hay dos escritores a la vez.
 struct BootAnimation {
-    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicU8>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
 
 impl BootAnimation {
     fn start(width: usize, height: usize) -> BootAnimation {
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(BOOT_ANIM_RUN));
         let flag = stop.clone();
         let handle = std::thread::spawn(move || {
             if let Err(e) = boot_animation_loop(width, height, &flag) {
@@ -2535,9 +2537,11 @@ impl BootAnimation {
         }
     }
 
-    fn stop(&mut self) {
+    /// `BOOT_ANIM_FINISH` espera al final de la animación;
+    /// `BOOT_ANIM_ABORT` la corta.
+    fn stop(&mut self, how: u8) {
         self.stop
-            .store(true, std::sync::atomic::Ordering::Relaxed);
+            .store(how, std::sync::atomic::Ordering::Relaxed);
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
@@ -2554,11 +2558,26 @@ impl BootAnimation {
 /// Vacío si el build no encontró los PNG (ver build.rs).
 const BOOT_FRAMES: &[&[u8]] = include!(concat!(env!("OUT_DIR"), "/boot_frames.rs"));
 const BOOT_INTRO_FRAMES: usize = 86;
+const BOOT_ANIM_RUN: u8 = 0;
+const BOOT_ANIM_FINISH: u8 = 1;
+const BOOT_ANIM_ABORT: u8 = 2;
+
+/// Fotograma del instante `tick`: la entrada una vez y el aura en bucle.
+fn boot_frame(tick: usize, intro: usize, total: usize) -> usize {
+    if tick < intro || total <= intro { tick % total } else { intro + (tick - intro) % (total - intro) }
+}
+
+/// Primer instante, desde `tick`, en que la animación ha acabado: tras la
+/// entrada y al menos un ciclo de aura, al cerrar el ciclo en curso.
+fn boot_end(tick: usize, intro: usize, total: usize) -> usize {
+    let (base, cycle) = if total > intro { (intro, total - intro) } else { (0, total) };
+    if tick <= total { total } else { base + (tick - base).div_ceil(cycle) * cycle }
+}
 
 fn boot_animation_loop(
     width: usize,
     height: usize,
-    stop: &std::sync::atomic::AtomicBool,
+    stop: &std::sync::atomic::AtomicU8,
 ) -> Result<(), String> {
     use std::sync::atomic::Ordering;
     if BOOT_FRAMES.is_empty() {
@@ -2586,14 +2605,21 @@ fn boot_animation_loop(
     ));
     let start = std::time::Instant::now();
     let mut last_idx = usize::MAX;
-    while !stop.load(Ordering::Relaxed) {
+    let mut end = None;
+    loop {
         let tick = (start.elapsed().as_millis() / 50) as usize;
         let intro = BOOT_INTRO_FRAMES.min(BOOT_FRAMES.len());
-        let idx = if tick < intro || BOOT_FRAMES.len() <= intro {
-            tick % BOOT_FRAMES.len()
-        } else {
-            intro + (tick - intro) % (BOOT_FRAMES.len() - intro)
-        };
+        match stop.load(Ordering::Relaxed) {
+            BOOT_ANIM_RUN => {}
+            BOOT_ANIM_ABORT => break,
+            _ => {
+                if tick >= *end.get_or_insert_with(|| boot_end(tick, intro, BOOT_FRAMES.len())) {
+                    log(&format!("bootanimation completa: {} fotogramas de tiempo", tick));
+                    break;
+                }
+            }
+        }
+        let idx = boot_frame(tick, intro, BOOT_FRAMES.len());
         if idx != last_idx {
             last_idx = idx;
             let img = asteroid_vm::png::decode_png(BOOT_FRAMES[idx])?;
@@ -2833,11 +2859,11 @@ fn run_launcher(mut fb: Framebuffer) {
     let mut touch = Touch::open();
     let bridge = start_bridge();
     // Bootanimation Froyo mientras boot() termina de arrancar;
-    // se para y se espera (join) antes de pintar escritorio o
-    // error, sin alargar el arranque.
+    // acaba entera y se espera (join) antes de pintar escritorio;
+    // si boot() falla se corta y sale el error.
     let mut bootanim = BootAnimation::start(fb.width, fb.height);
     let boot_result = boot(fb.width, fb.height);
-    bootanim.stop();
+    bootanim.stop(if boot_result.is_ok() { BOOT_ANIM_FINISH } else { BOOT_ANIM_ABORT });
     let (mut vm, pending_rx, pending_total) = match boot_result {
         Ok(triple) => triple,
         Err(e) => {
@@ -2932,7 +2958,7 @@ fn run_launcher(mut fb: Framebuffer) {
     let mut last_pass = std::time::Instant::now();
     let mut power_down_at: Option<std::time::Instant> = None;
     log(&format!(
-        "loop v53: Ajustes y WhatsApp 2.27.1.71 instalados, bootanimation Wake up,  codigo nativo real (enlazador ELF/bionic/JNI, WhatsApp onCreate en host), SystemUI 17, perfil moderno, renombre Asteroid + mountsuper bajo demanda, iconos a densidad nativa, Navegador y Cámara de Android 4.0 (AOSP), pantalla de bloqueo real de Android 2.2 (pestañas), multitarea al cambiar de app, hilos Java reales (AsyncTask fuera de la interfaz), firmware al instante (táctil sin esperar 60 s), dmesg/cat por USB, menú de apagado (power mantenido, recovery), ANR en 8 s en vez de reinicio, red: fallo inmediato sin conexión y DNS con plazo, muestreo de cuelgues por USB, puente USB ASTEROID (asteroid-ctl), botón menú clásico, recientes con inicio mantenido, recursos gráficos vectoriales/nine-patch, arranque interactivo, runtimes en fondo, presupuesto por frame, arrastre tirador cajón, bootanimation fondo negro, estabilidad (sin precarga, multitarea acotada), render nativo {}x{} densidad {}, poll táctil sin sleep fijo, scroll con inercia, barra navegación blanca, batería real",
+        "loop v54: Ajustes y WhatsApp 2.27.1.71 instalados, bootanimation Wake up,  codigo nativo real (enlazador ELF/bionic/JNI, WhatsApp onCreate en host), SystemUI 17, perfil moderno, renombre Asteroid + mountsuper bajo demanda, iconos a densidad nativa, Navegador y Cámara de Android 4.0 (AOSP), pantalla de bloqueo real de Android 2.2 (pestañas), multitarea al cambiar de app, hilos Java reales (AsyncTask fuera de la interfaz), firmware al instante (táctil sin esperar 60 s), dmesg/cat por USB, menú de apagado (power mantenido, recovery), ANR en 8 s en vez de reinicio, red: fallo inmediato sin conexión y DNS con plazo, muestreo de cuelgues por USB, puente USB ASTEROID (asteroid-ctl), botón menú clásico, recientes con inicio mantenido, recursos gráficos vectoriales/nine-patch, arranque interactivo, runtimes en fondo, presupuesto por frame, arrastre tirador cajón, bootanimation fondo negro, estabilidad (sin precarga, multitarea acotada), render nativo {}x{} densidad {}, poll táctil sin sleep fijo, scroll con inercia, barra navegación blanca, batería real",
         fb.width,
         fb.height,
         density_for_width(fb.width)
@@ -3166,6 +3192,16 @@ fn run_launcher(mut fb: Framebuffer) {
                 log("power mantenido: menú de apagado");
             }
         }
+        // La app de bloqueo se cierra sola al acabar su animación, y también
+        // se puede abrir desde el cajón de apps.
+        if screen == Screen::Locked && !vm.is_locked() {
+            screen = Screen::On;
+            press = None;
+            log("pantalla de bloqueo: desbloqueado");
+        } else if screen == Screen::On && vm.is_locked() {
+            screen = Screen::Locked;
+            press = None;
+        }
         for ev in events {
             stat_touches += 1;
             idle_streak = 0;
@@ -3188,11 +3224,13 @@ fn run_launcher(mut fb: Framebuffer) {
                             fb.show_now(vec![0xff00_0000u32; fb.width * fb.height]);
                             sleep_display();
                             screen = Screen::Off;
+                            // Se abre ya, a oscuras: al encender está lista.
+                            vm.lock_screen();
                             log("power: pantalla bloqueada y apagada");
                         }
                         Screen::Off => {
                             wake_display();
-                            // La dibuja la VM: aspecto de Android 17.
+                            // Ya estaba abierta: solo falta pintarla.
                             vm.lock_screen();
                             if let Some(frame) = vm.render_gui(fb.width, fb.height) {
                                 fb.show_now(frame.pixels);
@@ -3619,6 +3657,21 @@ fn dry_run(script: &str) {
             }
             "abrir" => vm.launch_package(words.get(1).unwrap_or(&"")).map_err(|e| vm.describe_error(&e)),
             "tocar" => vm.click_at(number(1), number(2)).map(|r| format!("{r:?}")).map_err(|e| vm.describe_error(&e)),
+            "bloquear" => {
+                vm.lock_screen();
+                Ok(format!("bloqueado={}", vm.is_locked()))
+            }
+            "arrastrar" => {
+                // Dedo sobre la pantalla de bloqueo; con «quieto» no se levanta.
+                let (x0, y0, x1, y1) = (number(1), number(2), number(3), number(4));
+                vm.keyguard_touch(0, x0, y0);
+                for i in 1..=12 {
+                    vm.keyguard_touch(1, x0 + (x1 - x0) * i / 12, y0 + (y1 - y0) * i / 12);
+                    spin(&mut vm, Duration::from_millis(16));
+                }
+                if words.get(5) != Some(&"quieto") && vm.is_locked() { vm.keyguard_touch(2, x1, y1); }
+                Ok(format!("bloqueado={}", vm.is_locked()))
+            }
             "foto" => {
                 let saved = vm.render_gui(w, h).map(|f| std::fs::write(words[1], f.to_png()).is_ok());
                 Ok(format!("{saved:?}"))
@@ -3683,7 +3736,20 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{dirty_rect, map_axis, read_battery_in, saved_time_zone};
+    use super::{boot_end, boot_frame, dirty_rect, map_axis, read_battery_in, saved_time_zone};
+
+    #[test]
+    fn la_animacion_de_arranque_acaba_entera() {
+        // Escritorio listo al principio o a mitad: se ve hasta el final.
+        assert_eq!((boot_end(0, 86, 139), boot_end(100, 86, 139), boot_end(139, 86, 139)), (139, 139, 139));
+        // Con el aura ya en bucle, hasta cerrar esa vuelta.
+        assert_eq!((boot_end(140, 86, 139), boot_end(192, 86, 139), boot_end(193, 86, 139)), (192, 192, 245));
+        for tick in 0..600 {
+            let end = boot_end(tick, 86, 139);
+            assert!(end >= tick && boot_frame(end - 1, 86, 139) == 138, "{tick} -> {end}");
+        }
+        assert_eq!((boot_end(3, 86, 10), boot_end(12, 86, 10)), (10, 20));
+    }
 
     #[test]
     fn lee_la_zona_horaria_de_android() {

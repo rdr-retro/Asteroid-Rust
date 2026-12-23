@@ -55,6 +55,9 @@ impl Vm {
         if let Some(r) = self.theme_call(declaring, recv, args, sig, name) { return r; }
         // Las anotaciones del dex no se leen: «no tiene» y no un objeto vacío.
         if declaring == "Ljava/lang/Class;" && name == "getAnnotation" { return obj(0); }
+        if declaring == "Landroid/text/format/DateFormat;" {
+            if let Some(r) = self.date_format_call(args, sig, name) { return Some(r); }
+        }
         if declaring == "Landroid/database/Observable;" && name == "<init>" {
             const L: &str = "Ljava/util/ArrayList;";
             let list = match self.alloc_object(L) { Ok(h) => h, Err(e) => return Some(Err(e)) };
@@ -1002,10 +1005,12 @@ impl Vm {
         let size = value(0x0101_0095).filter(|v| v.0 == 0x05).map(|v| crate::android::complex_to_dimension(v.1, density) / density);
         let bold = value(0x0101_0097).map(|v| v.1 & 1 != 0);
         let caps = value(0x0101_038c).map(|v| v.1 != 0);
+        let family = p.style_value(style, 0x0101_03ac).and_then(|v| v.2).map(|f| crate::gui::font_family(&f));
         let states = value(0x0101_0098).map(|v| if (0x1c..=0x1f).contains(&v.0) { vec![(Vec::new(), v.1)] } else { p.color_state_list(v.2) });
         let Some(node) = self.ensure_view_node(recv) else { return };
         if let Some(v) = size { node.text_size_sp = v; }
         if let Some(v) = bold { node.bold = v; }
+        if let Some(v) = family { node.family = v; }
         if let Some(v) = caps { node.all_caps = v; }
         if let Some(states) = states.filter(|s| !s.is_empty()) {
             if let Ok(list) = self.make_color_state_list(&states) {

@@ -1301,7 +1301,8 @@ tiempo libre del bucle (hasta 12 ms por vuelta) es para ellos.
 ## v38: pantalla de bloqueo de Android 2.2 y multitarea (2026-12-20)
 
 > La v53 sustituye esta pantalla de bloqueo por una con el aspecto de
-> Android 17 (ver `galaxy-m11-v53-pasos.md`).
+> Android 17 (ver `galaxy-m11-v53-pasos.md`). La v54 la devuelve, con Material
+> Design y como app de Android 17 (ver `galaxy-m11-v54-pasos.md`).
 
 - Pantalla de bloqueo real de Froyo como componente de la VM
   (`gui/keyguard.rs`), con las imágenes originales de framework-res

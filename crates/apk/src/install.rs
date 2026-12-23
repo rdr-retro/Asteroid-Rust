@@ -148,6 +148,21 @@ pub fn register_runtime(vm: &mut Vm, apk: &Apk) {
     );
 }
 
+/// La pantalla de bloqueo del sistema (apps/bloqueo), dentro del binario.
+static LOCK_APK: &[u8] = include_bytes!("../assets/bloqueo.apk");
+
+/// Registra la pantalla de bloqueo como una app más de Android 17.
+pub fn register_lock_screen(vm: &mut Vm) {
+    match Apk::open(LOCK_APK) {
+        Ok(mut apk) => {
+            // Los lanzadores antiguos no eligen idioma: el nombre va resuelto.
+            apk.manifest.application_label = Some("Pantalla de bloqueo".into());
+            register_apk(vm, &apk);
+        }
+        Err(e) => eprintln!("pantalla de bloqueo: {e}"),
+    }
+}
+
 /// Persistent installer: APKs live in `app_dir`, one per package.
 pub struct HostPackageInstaller {
     pub app_dir: PathBuf,

@@ -398,6 +398,9 @@ fn real_main() -> i32 {
             .collect();
         vm.register_package_runtime_services(&package, Vec::new(), &app_descriptor, activities, services, None);
     }
+    if package != asteroid_vm::LOCK_PACKAGE {
+        asteroid_apk::install::register_lock_screen(&mut vm);
+    }
     for path in &install_paths {
         match Apk::open_path(std::path::Path::new(path)) {
             Ok(mut other) => {
@@ -571,7 +574,13 @@ fn real_main() -> i32 {
         match action {
             Action::Swipe(x, y, end_x, end_y, release) if vm.is_locked() => {
                 vm.keyguard_touch(0, *x, *y);
-                let what = vm.keyguard_touch(if *release { 2 } else { 1 }, *end_x, *end_y);
+                // Como un dedo: varios pasos, con un fotograma entre ellos.
+                let mut what = None;
+                for i in 1..=12 {
+                    what = what.or(vm.keyguard_touch(1, x + (end_x - x) * i / 12, y + (end_y - y) * i / 12));
+                    let _ = vm.render_gui_if_needed(width, height);
+                }
+                if *release && vm.is_locked() { what = what.or(vm.keyguard_touch(2, *end_x, *end_y)); }
                 println!("bloqueo: {}", what.unwrap_or_else(|| "sigue bloqueado".into()));
             }
             Action::Swipe(x, y, end_x, end_y, release) => {

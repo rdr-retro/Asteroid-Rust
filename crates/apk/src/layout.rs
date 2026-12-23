@@ -27,9 +27,9 @@ pub struct ApkResources {
     preferred_dpi: u16,
     /// Parsed style bags (parent, items) by resource id: theme lookups
     /// walk 10+ parents per attribute and must not rescan the arsc.
-    bag_cache: std::sync::Mutex<std::collections::HashMap<u32, Option<BagEntry>>>,
+    bag_cache: std::sync::Mutex<std::collections::HashMap<(u32, bool), Option<BagEntry>>>,
     /// Valores ya resueltos: cada consulta recorría la tabla entera.
-    value_cache: std::sync::Mutex<std::collections::HashMap<(u32, u16, u16, u16), Option<TypedValue>>>,
+    value_cache: std::sync::Mutex<std::collections::HashMap<(u32, u16, u16, u16, bool), Option<TypedValue>>>,
     /// Theme of the context resolving attributes right now: the base
     /// theme then the styles applied with Theme.applyStyle (later wins),
     /// as a Resources.Theme holds them. Empty: the manifest theme.
@@ -37,6 +37,8 @@ pub struct ApkResources {
     /// Android 17 profile app: resources are selected with AOSP's
     /// configuration rules (see res::ResConfig).
     modern: bool,
+    /// La pantalla de bloqueo: tema del bloqueo e idioma del sistema.
+    lock_app: bool,
 }
 
 type BagEntry = std::sync::Arc<(u32, Vec<(u32, res::TypedValue)>)>;
@@ -53,6 +55,7 @@ impl ApkResources {
             bag_cache: Default::default(),
             value_cache: Default::default(),
             theme_chain: Default::default(),
+            lock_app: apk.manifest.package == asteroid_vm::LOCK_PACKAGE,
             modern: asteroid_vm::ApiProfile::for_app(apk.manifest.min_sdk, apk.manifest.target_sdk)
                 == asteroid_vm::ApiProfile::Android17,
         }
@@ -65,6 +68,8 @@ impl ApkResources {
                 modern: true,
                 dpi: (self.density * 160.0).round() as u16,
                 sdk: asteroid_vm::ApiProfile::Android17.sdk_int() as u16,
+                night: self.lock_app && asteroid_vm::gui::lock_dark(),
+                spanish: self.lock_app,
             }
         } else {
             res::ResConfig::legacy(self.preferred_dpi)
@@ -384,7 +389,7 @@ impl ApkResources {
         // La configuración elegida forma parte de la clave.
         let cfg = self.value_cfg();
         let screen = res::screen_dp();
-        let key = (res_id, cfg.dpi, screen.0, screen.1);
+        let key = (res_id, cfg.dpi, screen.0, screen.1, cfg.night);
         if let Some(hit) = self.value_cache.lock().ok().and_then(|c| c.get(&key).cloned()) {
             return hit;
         }
@@ -865,7 +870,8 @@ impl ApkResources {
     }
 
     fn bag(&self, res_id: u32) -> Option<BagEntry> {
-        if let Some(hit) = self.bag_cache.lock().ok().and_then(|c| c.get(&res_id).cloned()) {
+        let key = (res_id, self.value_cfg().night);
+        if let Some(hit) = self.bag_cache.lock().ok().and_then(|c| c.get(&key).cloned()) {
             return hit;
         }
         let bag = self
@@ -879,7 +885,7 @@ impl ApkResources {
             })
             .map(std::sync::Arc::new);
         if let Ok(mut c) = self.bag_cache.lock() {
-            c.insert(res_id, bag.clone());
+            c.insert(key, bag.clone());
         }
         bag
     }
@@ -1508,8 +1514,10 @@ impl ApkResources {
                 node.padding = pad;
             }
         }
-        let family = self.string_attr(el, "fontFamily", pool).unwrap_or_default();
-        node.family = match family.as_str() { "monospace" => 2, "serif" => 1, _ => node.family };
+        // La del elemento; si no, la del estilo o textAppearance (el último gana).
+        let family = self.string_attr(el, "fontFamily", pool)
+            .or_else(|| effective.iter().rev().find(|a| a.name == "fontFamily").and_then(|a| a.raw_value.clone()));
+        if let Some(family) = family { node.family = asteroid_vm::gui::font_family(&family); }
         // android:tint (SRC_ATOP) de ImageView.
         if asteroid_vm::gui::modern() && el.name.starts_with("Image") {
             if let (Some(t), Some(img)) = (self.attr_color(el, "tint"), node.src_image.as_mut()) {
@@ -1592,6 +1600,7 @@ fn android_attr_name(id: u32) -> Option<&'static str> {
         0x0101_0097 => "textStyle",
         0x0101_0098 => "textColor",
         0x0101_00ab => "ellipsize",
+        0x0101_03ac => "fontFamily",
         0x0101_00af => "gravity",
         0x0101_00b3 => "layout_gravity",
         0x0101_00c4 => "orientation",

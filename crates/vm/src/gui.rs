@@ -42,8 +42,18 @@ fn size_key(size: f32) -> u32 { size.to_bits() ^ ((modern() as u32) << 31) ^ FAM
 
 thread_local! {
     /// Familia del texto que se mide o dibuja: 0 sans, 1 serif, 2 monospace,
-    /// 3 serif cursiva.
+    /// 3 serif cursiva, 4 sans media (Roboto Medium).
     static FAMILY: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+/// Número de familia de un `android:fontFamily` (0: la de por defecto).
+pub fn font_family(name: &str) -> u8 {
+    match name {
+        "serif" => 1,
+        "monospace" | "sans-serif-monospace" => 2,
+        "sans-serif-medium" => 4,
+        _ => 0,
+    }
 }
 
 pub(crate) struct FamilyScope(u8);
@@ -698,7 +708,7 @@ pub fn power_menu_hit(x: i32, y: i32, width: i32, height: i32) -> Option<PowerMe
 mod keyguard;
 mod systemui17;
 pub use systemui17::{apply_brightness, draw_nav_bar_17, draw_shade_17, draw_status_bar_17, parse_path_data, qs_state, set_lock_dark, lock_dark, set_qs_state, shade_layout, QsState, QS_TILES, QS_TILE_LABELS};
-pub use keyguard::{render_keyguard, Keyguard, KeyguardEvent, LockCard};
+pub use keyguard::{draw_lock_bar, render_keyguard, Keyguard, KeyguardEvent, LockCard};
 
 pub fn draw_power_menu(fb: &mut Framebuffer) {
     let (width, height) = (fb.width as i32, fb.height as i32);
@@ -1576,10 +1586,12 @@ fn font(bold: bool) -> &'static FontArc {
         static SERIF: OnceLock<FontArc> = OnceLock::new();
         static ITALIC: OnceLock<FontArc> = OnceLock::new();
         static MONO: OnceLock<FontArc> = OnceLock::new();
+        static MEDIUM: OnceLock<FontArc> = OnceLock::new();
         match FAMILY.with(|f| f.get()) {
             1 => return SERIF.get_or_init(|| FontArc::try_from_slice(include_bytes!("../assets/fonts/NotoSerif-Regular-Subset.ttf")).expect("serif")),
             2 => return MONO.get_or_init(|| FontArc::try_from_slice(include_bytes!("../assets/fonts/DroidSansMono.ttf")).expect("mono")),
             3 => return ITALIC.get_or_init(|| FontArc::try_from_slice(include_bytes!("../assets/fonts/NotoSerif-Italic-Subset.ttf")).expect("cursiva")),
+            4 if !bold => return MEDIUM.get_or_init(|| FontArc::try_from_slice(include_bytes!("../assets/fonts/Roboto-Medium.ttf")).expect("Roboto Medium")),
             _ => {}
         }
         static R: OnceLock<FontArc> = OnceLock::new();
@@ -5547,11 +5559,13 @@ fn draw_node_body(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i
     if let Some(bg) = resolved_bg {
         fill_clipped(fb, clip, x, y, w, h, bg);
     }
+    let has_bg_img = resolved_bg_img.is_some();
     if let Some(img) = resolved_bg_img {
         draw_image(fb, clip, img, x, y, w, h, true);
     }
     if modern() {
-        if node.pressed && node.widget.is_none() { fill_clipped(fb, clip, x, y, w, h, 0x1f00_0000); }
+        // Un fondo con forma no se vela: el rectángulo asomaría por las esquinas.
+        if node.pressed && node.widget.is_none() && !has_bg_img { fill_clipped(fb, clip, x, y, w, h, 0x1f00_0000); }
     } else if (node.pressed || node.selected) && has_state_bg && resolved_bg.is_none() && resolved_bg_img.is_none() {
         fill_clipped(fb, clip, x, y, w, h, 0x66ff_8800);
     }

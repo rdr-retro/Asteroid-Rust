@@ -190,7 +190,8 @@
 
 
 ------------------------------------------------------------------------
-Roboto-Regular.ttf, Roboto-Bold.ttf (instancias wght=400/700 de Roboto) y
+Roboto-Regular.ttf, Roboto-Medium.ttf, Roboto-Bold.ttf (instancias
+wght=400/500/700 de Roboto) y
 NotoSansSymbols-Subset.ttf (subconjunto de Noto Sans Symbols) y
 NotoSerif-{Regular,Italic}-Subset.ttf (subconjuntos de Noto Serif): perfil
 Android 17. SIL Open Font License 1.1, https://openfontlicense.org.

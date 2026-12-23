@@ -548,11 +548,15 @@ pub struct ResConfig {
     pub modern: bool,
     pub dpi: u16,
     pub sdk: u16,
+    /// Modo oscuro (recursos -night).
+    pub night: bool,
+    /// Idioma español; si no, inglés.
+    pub spanish: bool,
 }
 
 impl ResConfig {
     pub const fn legacy(dpi: u16) -> ResConfig {
-        ResConfig { modern: false, dpi, sdk: 8 }
+        ResConfig { modern: false, dpi, sdk: 8, night: false, spanish: false }
     }
 }
 
@@ -591,8 +595,9 @@ fn config_key_modern(data: &[u8], pos: usize, cfg: &ResConfig) -> Option<[i64; 1
     // no sustituye al texto por defecto.
     let locale = match (&lang, &[b(10), b(11)]) {
         ([0, 0], _) => 1,
-        (b"en", [0, 0]) => 2,
-        (b"en", b"US") => 3,
+        (b"es", [0, 0]) if cfg.spanish => 2,
+        (b"en", [0, 0]) if !cfg.spanish => 2,
+        (b"en", b"US") if !cfg.spanish => 3,
         _ => return None,
     };
     let orientation = b(12);
@@ -630,8 +635,8 @@ fn config_key_modern(data: &[u8], pos: usize, cfg: &ResConfig) -> Option<[i64; 1
         return None; // desk/car/tv/appliance/watch/vr
     }
     let night = (ui & 0x30) >> 4;
-    if night == 2 {
-        return None; // night yes: the device is in light mode
+    if night == if cfg.night { 1 } else { 2 } {
+        return None;
     }
     let sw = w(30);
     if sw > dev_sw {

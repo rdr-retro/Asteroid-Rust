@@ -17,6 +17,67 @@ const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday",
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 struct Civil { year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64 }
 
+/// `DateFormat.getBestDateTimePattern`: ordena los campos como el idioma.
+pub(crate) fn best_pattern(skeleton: &str, spanish: bool) -> String {
+    let run = |set: &str| skeleton.chars().filter(|c| set.contains(*c)).collect::<String>();
+    let (week, day, month, year) = (run("Ec"), run("d"), run("ML"), run("y"));
+    let (hour, minute, second) = (run("HhKkj"), run("m"), run("s"));
+    let hour = hour.replace('j', "H");
+    let named = month.len() >= 3;
+    let mut date = if spanish {
+        let sep = if named { " 'de' " } else { "/" };
+        [day, month, year].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(sep)
+    } else if named {
+        let md = [month, day].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ");
+        [md, year].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(", ")
+    } else {
+        [month, day, year].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("/")
+    };
+    if !week.is_empty() {
+        date = if date.is_empty() { week } else { format!("{week}, {date}") };
+    }
+    let mut time = [hour.clone(), minute, second].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(":");
+    if hour.contains(['h', 'K']) { time.push_str(" a"); }
+    [date, time].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// `DateFormat.format`: patrón de fecha en hora local.
+pub(crate) fn format_pattern(pattern: &str, ms: i64, spanish: bool) -> String {
+    const MESES: [&str; 12] = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
+    const DIAS: [&str; 7] = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"];
+    let secs = ms.div_euclid(1000);
+    let c = Civil::from_secs(secs + offset("", secs));
+    let (months, days) = if spanish { (&MESES, &DIAS) } else { (&MONTHS, &DAYS) };
+    let short = |s: &str| s.chars().take(3).collect::<String>();
+    let mut out = String::new();
+    let mut it = pattern.chars().peekable();
+    while let Some(ch) = it.next() {
+        if ch == '\'' {
+            // '' es una comilla; si no, texto literal hasta la siguiente.
+            if it.next_if_eq(&'\'').is_some() { out.push('\''); continue; }
+            while let Some(q) = it.next() {
+                if q == '\'' && it.next_if_eq(&'\'').is_none() { break; }
+                out.push(q);
+            }
+            continue;
+        }
+        let mut n = 1;
+        while it.next_if_eq(&ch).is_some() { n += 1; }
+        let num = |v: i64| if n >= 2 { format!("{v:02}") } else { v.to_string() };
+        let h12 = (c.hour + 11) % 12 + 1;
+        out.push_str(&match ch {
+            'd' => num(c.day),
+            'E' | 'c' => { let d = days[c.week_day() as usize]; if n >= 4 { d.into() } else { short(d) } }
+            'M' | 'L' => { let m = months[c.month as usize]; match n { 1 | 2 => num(c.month + 1), 3 => short(m), _ => m.into() } }
+            'y' => if n == 2 { format!("{:02}", c.year.rem_euclid(100)) } else { c.year.to_string() },
+            'k' | 'H' => num(c.hour), 'h' | 'K' => num(h12), 'm' => num(c.minute), 's' => num(c.second),
+            'a' | 'A' => match (spanish, c.hour < 12) { (true, true) => "a. m.", (true, false) => "p. m.", (_, true) => "AM", _ => "PM" }.into(),
+            other => other.to_string().repeat(n),
+        });
+    }
+    out
+}
+
 fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let (year, month) = (year + month.div_euclid(12), month.rem_euclid(12) + 1);
     let y = if month <= 2 { year - 1 } else { year };
@@ -316,6 +377,19 @@ impl Vm {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn patterns_follow_the_language() {
+        let p = super::best_pattern("EEEEdMMMM", true);
+        assert_eq!(p, "EEEE, d 'de' MMMM");
+        assert_eq!(super::best_pattern("EEEEdMMMM", false), "EEEE, MMMM d");
+        assert_eq!(super::best_pattern("EHmm", true), "E HH:mm".replace("HH", "H"));
+        assert_eq!(super::best_pattern("yMd", false), "M/d/y");
+        // 2026-12-23 12:00 UTC: el mismo día en cualquier zona habitual.
+        let ms = 1_798_027_200_000;
+        assert_eq!(super::format_pattern(&p, ms, true), "miércoles, 23 de diciembre");
+        assert_eq!(super::format_pattern("EEE, MMM d yyyy 'o''clock'", ms, false), "Wed, Dec 23 2026 o'clock");
+    }
 
     #[test]
     fn calendar_arithmetic() {

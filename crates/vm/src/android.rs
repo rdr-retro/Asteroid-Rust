@@ -7074,6 +7074,7 @@ impl Vm {
                 nm("format", "(Ljava/lang/CharSequence;J)Ljava/lang/CharSequence;"),
                 nm("format", "(Ljava/lang/CharSequence;Ljava/util/Date;)Ljava/lang/CharSequence;"),
                 nm("format", "(Ljava/lang/String;J)Ljava/lang/String;"),
+                nm("format", "(Ljava/lang/CharSequence;Ljava/util/Calendar;)Ljava/lang/CharSequence;"),
                 nm("getDateFormat", "(Landroid/content/Context;)Ljava/text/DateFormat;"),
                 nm("getTimeFormat", "(Landroid/content/Context;)Ljava/text/DateFormat;"),
                 nm("getLongDateFormat", "(Landroid/content/Context;)Ljava/text/DateFormat;"),
@@ -12802,6 +12803,16 @@ impl Vm {
                 "startActivity anidado demasiado profundo (guardia)".into(),
             ));
         }
+        if package == crate::LOCK_PACKAGE {
+            // Abierta desde un lanzador es lo mismo que bloquear.
+            self.lock_screen();
+            return Ok(descriptor);
+        }
+        if self.lock_app_shown() {
+            self.log_framework(format!("startActivity -> {descriptor}: espera al desbloqueo"));
+            self.lock_pending.push((intent, context, request_code));
+            return Ok(descriptor);
+        }
         // FLAG_ACTIVITY_CLEAR_TOP / singleTop-ish: if the target is
         // already in the stack and flags ask for it, pop back to it.
         let flags = self.obj_field(intent, "Landroid/content/Intent;", "mFlags", "I") as i32;
@@ -12832,7 +12843,7 @@ impl Vm {
 
     /// Launch with load-time measurement: onCreate..onResume here,
     /// first frame in render (see `finish_launch_timing`).
-    fn launch_activity(
+    pub(crate) fn launch_activity(
         &mut self,
         package: &str,
         descriptor: &str,
@@ -19867,10 +19878,9 @@ impl Vm {
                     self.obj_field(a(1), "Landroid/graphics/Typeface;", "tfStyle", "I")
                 } else { 0 };
                 let family = self.obj_field(a(1), "Landroid/graphics/Typeface;", "tfFamily", "Ljava/lang/String;");
-                let family = match self.string_value(family).unwrap_or("") {
-                    "serif" => if style & 2 != 0 { 3 } else { 1 },
-                    "monospace" | "sans-serif-monospace" => 2,
-                    _ => 0,
+                let family = match crate::gui::font_family(self.string_value(family).unwrap_or("")) {
+                    1 if style & 2 != 0 => 3,
+                    f => f,
                 };
                 if let Some(n) = self.ensure_view_node(recv) { n.family = family; }
                 self.set_obj_field(recv, TV, "view:bold", "I", style & 1);
@@ -24965,7 +24975,18 @@ impl Vm {
             }
             ("getDrawingRect", _) | ("getHitRect", _) => {
                 let rect = args.get(1).copied().unwrap_or(0);
-                let b = self.content_view.as_mut().and_then(|r| r.find_by_handle(recv)).map(|n| n.bounds).unwrap_or((0,0,0,0));
+                let mut b = self.content_view.as_mut().and_then(|r| r.find_by_handle(recv)).map(|n| n.bounds).unwrap_or((0,0,0,0));
+                // getHitRect va en coordenadas del padre.
+                if name == "getHitRect" && self.api_profile == crate::profile::ApiProfile::Android17 {
+                    fn parent_of(n: &gui::ViewNode, h: u32) -> Option<(i32, i32)> {
+                        if n.children.iter().any(|c| c.handle == h) { return Some((n.bounds.0, n.bounds.1)); }
+                        n.children.iter().find_map(|c| parent_of(c, h))
+                    }
+                    if let Some(p) = self.content_view.as_ref().and_then(|r| parent_of(r, recv)) {
+                        b.0 -= p.0;
+                        b.1 -= p.1;
+                    }
+                }
                 if rect != 0 {
                     let (l, t2, r2, bt) = if name == "getDrawingRect" { (0, 0, b.2, b.3) } else { (b.0, b.1, b.0 + b.2, b.1 + b.3) };
                     self.set_obj_field(rect, "Landroid/graphics/Rect;", "left", "I", l as u32);
@@ -29255,6 +29276,12 @@ impl Vm {
                     self.services.receivers.push((receiver, actions.clone()));
                 }
                 self.log_framework(format!("registerReceiver: {} acciones", actions.len()));
+                // La batería es un aviso pegajoso: llega ya con el registro.
+                if self.api_profile == crate::profile::ApiProfile::Android17
+                    && actions.iter().any(|a| a == "android.intent.action.BATTERY_CHANGED")
+                {
+                    return Ok(Outcome::ReturnObject(self.battery_intent()?));
+                }
                 Ok(Outcome::ReturnObject(0))
             }
             ("unregisterReceiver", _) => {
