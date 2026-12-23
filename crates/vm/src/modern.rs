@@ -1226,6 +1226,17 @@ impl Vm {
                 nm("addOnControllableInsetsChangedListener", "(Landroid/view/WindowInsetsController$OnControllableInsetsChangedListener;)V"),
                 nm("removeOnControllableInsetsChangedListener", "(Landroid/view/WindowInsetsController$OnControllableInsetsChangedListener;)V"),
             ]),
+            ("Landroid/app/ActivityThread;", "Ljava/lang/Object;", vec![
+                sm("currentProcessName", "()Ljava/lang/String;"), sm("currentPackageName", "()Ljava/lang/String;"),
+            ]),
+            // Interna: las apps solo preguntan por estos métodos para saber que
+            // el aparato es de 64 bits; las direcciones no salen de los búferes.
+            ("Llibcore/io/Memory;", "Ljava/lang/Object;", vec![
+                sm("peekByte", "(J)B"), sm("pokeByte", "(JB)V"),
+                sm("peekInt", "(JZ)I"), sm("pokeInt", "(JIZ)V"),
+                sm("peekLong", "(JZ)J"), sm("pokeLong", "(JJZ)V"),
+                sm("peekByteArray", "(J[BII)V"), sm("pokeByteArray", "(J[BII)V"),
+            ]),
             ("Landroid/window/OnBackInvokedDispatcher;", "Ljava/lang/Object;", vec![
                 nm("<init>", "()V"),
                 nm("registerOnBackInvokedCallback", "(ILandroid/window/OnBackInvokedCallback;)V"),
@@ -1325,6 +1336,27 @@ impl Vm {
                 ("onAttachedToWindow", "()V"), ("onDetachedFromWindow", "()V"),
                 ("onPostCreate", "(Landroid/os/Bundle;)V"),
                 ("getWindowManager", "()Landroid/view/WindowManager;"),
+            ]),
+            ("Landroid/hardware/display/DisplayManager;", &[("getStableDisplaySize", "()Landroid/graphics/Point;")]),
+            ("Landroid/os/ParcelFileDescriptor;", &[
+                ("open", "(Ljava/io/File;I)Landroid/os/ParcelFileDescriptor;"), ("parseMode", "(Ljava/lang/String;)I"),
+                ("adoptFd", "(I)Landroid/os/ParcelFileDescriptor;"), ("fromFd", "(I)Landroid/os/ParcelFileDescriptor;"),
+                ("dup", "()Landroid/os/ParcelFileDescriptor;"), ("dup", "(Ljava/io/FileDescriptor;)Landroid/os/ParcelFileDescriptor;"),
+                ("createPipe", "()[Landroid/os/ParcelFileDescriptor;"), ("createReliablePipe", "()[Landroid/os/ParcelFileDescriptor;"),
+                ("getFd", "()I"), ("detachFd", "()I"), ("getStatSize", "()J"),
+                ("getFileDescriptor", "()Ljava/io/FileDescriptor;"), ("closeWithError", "(Ljava/lang/String;)V"),
+            ]),
+            ("Landroid/net/Uri;", &[
+                ("getEncodedAuthority", "()Ljava/lang/String;"), ("getEncodedPath", "()Ljava/lang/String;"),
+                ("getEncodedUserInfo", "()Ljava/lang/String;"),
+                ("getQueryParameters", "(Ljava/lang/String;)Ljava/util/List;"),
+                ("getBooleanQueryParameter", "(Ljava/lang/String;Z)Z"),
+                ("equals", "(Ljava/lang/Object;)Z"), ("hashCode", "()I"),
+                ("compareTo", "(Landroid/net/Uri;)I"), ("compareTo", "(Ljava/lang/Object;)I"),
+            ]),
+            ("Landroid/content/ContentUris;", &[
+                ("appendId", "(Landroid/net/Uri$Builder;J)Landroid/net/Uri$Builder;"),
+                ("parseId", "(Landroid/net/Uri;)J"), ("removeId", "(Landroid/net/Uri;)Landroid/net/Uri;"),
             ]),
             ("Landroid/app/Application;", &[
                 ("getProcessName", "()Ljava/lang/String;"),
@@ -2179,6 +2211,9 @@ impl Vm {
                 let sup = self.modern_guess_superclass(&class);
                 let sup = if sup == class { "Ljava/lang/Object;".to_string() } else { sup };
                 self.classes.insert(class.clone(), cls(&class, Some(sup.as_str()), vec![], vec![]));
+                // Recién declarada ya hereda: lo que hace su superclase vale.
+                self.method_cache.borrow_mut().clear();
+                if self.find_method_declaring(&class, &name, &sig).is_some() { continue; }
             }
             if let Some(info) = self.classes.get_mut(&class) {
                 if !info.methods.iter().any(|m| m.name == name && m.signature == sig) {
@@ -2281,6 +2316,10 @@ impl Vm {
                     self.statics.insert(key, value);
                 }
             }
+        }
+        let dpi = self.density_dpi() as u32;
+        for name in ["DENSITY_DEVICE", "DENSITY_DEVICE_STABLE"] {
+            self.statics.insert(("Landroid/util/DisplayMetrics;".into(), name.into(), "I".into()), dpi);
         }
         if added > 0 {
             self.log_framework(format!(
@@ -2830,6 +2869,7 @@ mod tests {
     /// ganaba un getPaint() vacío a la segunda y Peek no abría tras ES).
     #[test]
     fn switching_profile_twice_changes_nothing() {
+        let _turn = crate::profile_turn();
         let snapshot = |vm: &Vm| {
             let classes: BTreeMap<String, Vec<String>> = vm.classes.values().map(|c| {
                 let mut v: Vec<String> = c.methods.iter().map(|m| format!("{}{}", m.name, m.signature)).collect();

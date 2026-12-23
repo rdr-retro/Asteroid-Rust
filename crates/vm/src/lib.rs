@@ -304,6 +304,16 @@ mod bootstrap;
 mod natives;
 mod thread;
 mod executor17;
+mod fd17;
+mod uri17;
+
+/// Las pruebas que cambian el perfil, global en el proceso, van por turnos.
+#[cfg(test)]
+pub(crate) fn profile_turn() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    TURN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 mod cpu_abi;
 mod dom;
 mod message_format;
@@ -1617,6 +1627,14 @@ impl Vm {
             roots.push(*cb); roots.push(*holder);
         }
         roots.extend(self.services.expandable_expanded.keys().copied());
+        for m in self.services.media_players.values() {
+            roots.extend([m.completion_listener, m.prepared_listener, m.error_listener]);
+        }
+        for (owner, cb) in &self.activity_callbacks { roots.extend([*owner, *cb]); }
+        roots.extend(self.frame_callbacks.iter().map(|(_, cb)| *cb));
+        roots.extend(self.pending_view_animators.iter().copied());
+        roots.extend(self.widget_hosts.values().map(|(h, _)| *h));
+        if let Some((h, _)) = &self.search_dialog { roots.push(*h); }
         if self.pending_exception != 0 { roots.push(self.pending_exception); }
         if self.last_alloc != 0 { roots.push(self.last_alloc); }
         roots.extend(self.recent_allocs.iter().copied());
@@ -6817,6 +6835,7 @@ impl Vm {
         err: &VmError,
     ) -> Result<bool, VmError> {
         let h = self.error_to_throwable(err, pc)?;
+        if std::env::var_os("A2_TRACE_EXC").is_some() { eprintln!("  en pc {pc:04x}"); }
         frame.exception = h;
         match self.find_handler(dex, code, pc, h) {
             Some(addr) => {

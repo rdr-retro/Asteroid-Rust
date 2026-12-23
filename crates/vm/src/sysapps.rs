@@ -478,7 +478,9 @@ impl Vm {
             }
             "Landroid/text/format/Time;" | "Landroid/text/format/DateUtils;" => self.time_call(declaring, recv, args, sig, name),
             // Nadie administra este dispositivo.
-            "Landroid/os/UserManager;" if name.starts_with("hasUserRestriction") => Some(Ok(Outcome::ReturnInt(0))),
+            // Un solo usuario, el principal, con la sesión abierta.
+            "Landroid/os/UserManager;" if sig.ends_with(")Z") => Some(Ok(Outcome::ReturnInt(matches!(name,
+                "isUserUnlocked" | "isUserUnlockingOrUnlocked" | "isUserRunning" | "isUserForeground" | "isSystemUser" | "isAdminUser" | "isMainUser" | "isPrimaryUser") as i32))),
             // Sin animar: las transiciones se configuran y el cambio es directo.
             _ if declaring.starts_with("Landroid/transition/") && recv != 0
                 && (sig.ends_with(")Landroid/transition/Transition;") || sig.ends_with(")Landroid/transition/TransitionSet;")) =>

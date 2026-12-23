@@ -600,6 +600,7 @@ mod tests {
 
     #[test]
     fn both_themes_paint_and_keep_the_app_font() {
+        let _turn = crate::profile_turn();
         set_density(2.0);
         let was = modern();
         let state = StatusBarState { battery_percent: 64, ..StatusBarState::default() };

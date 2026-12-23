@@ -8,6 +8,8 @@ const OBJ: &str = "Ljava/lang/Object;";
 const SYMBOLS: &str = "Ljava/text/DecimalFormatSymbols;";
 const RAF: &str = "Ljava/io/RandomAccessFile;";
 const SCANNER: &str = "Ljava/util/Scanner;";
+const PBQ: &str = "Ljava/util/concurrent/PriorityBlockingQueue;";
+const ZONE: &str = "Ljava/util/TimeZone;";
 const LIST: &str = "Ljava/util/ArrayList;";
 
 fn int(v: i32) -> Reply { Some(Ok(Outcome::ReturnInt(v))) }
@@ -521,6 +523,49 @@ impl Vm {
                 }
                 int(n)
             }
+            PBQ => match name {
+                "put" => Some(self.native_pq_fn(args, "add", 0).map(|_| Outcome::ReturnVoid)),
+                "offer" => Some(self.native_pq_fn(args.get(..2)?, "offer", 0)),
+                "remainingCapacity" => int(i32::MAX),
+                "take" | "poll" => {
+                    let until = if name == "poll" { self.timeout_deadline(a(1), a(2), a(3)) } else { None };
+                    if let Err(e) = self.interruptible_wait(until, |vm| matches!(
+                        vm.object(recv).map(|o| &o.kind), Some(ObjectKind::RustPriorityQueue(v)) if !v.is_empty())) { return Some(Err(e)); }
+                    Some(self.native_pq_fn(args.get(..1)?, "poll", 0))
+                }
+                _ => None,
+            },
+            ZONE => {
+                if name == "getAvailableIDs" {
+                    let only = (!sig.starts_with("()")).then(|| a(0) as i32);
+                    let ids = crate::localtime::zone_names(only);
+                    return Some((|| {
+                        let arr = self.alloc_array("[Ljava/lang/String;", ids.len())?;
+                        for (i, id) in ids.iter().enumerate() { let h = self.alloc_string(id); self.array_set_at(arr, i, h as u64)?; }
+                        Ok(Outcome::ReturnObject(arr))
+                    })());
+                }
+                let Some(ObjectKind::RustTimeZone { id, offset_min }) = self.object(recv).map(|o| &o.kind) else { return None };
+                let (fixed, zone) = (*offset_min * 60, crate::localtime::zone(id));
+                // Segundos: diferencia total y parte de verano en ese instante.
+                let at = |ms: i64| zone.as_ref().map_or((fixed, 0), |z| z.at(ms.div_euclid(1000)));
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+                match name {
+                    "getOffset" if sig == "(J)I" => int(at((a(1) as u64 | (a(2) as u64) << 32) as i64).0 * 1000),
+                    "getRawOffset" => { let (o, d) = at(now); int((o - d) * 1000) }
+                    "inDaylightTime" => match self.object(a(1)).map(|o| &o.kind) {
+                        Some(ObjectKind::RustDate(ms)) => int((at(*ms).1 != 0) as i32),
+                        _ => throw("Ljava/lang/NullPointerException;", "date"),
+                    },
+                    "useDaylightTime" | "observesDaylightTime" => int(zone.as_ref().is_some_and(|z| z.saves(now / 1000) != 0) as i32),
+                    "getDSTSavings" => int(zone.as_ref().map_or(0, |z| z.saves(now / 1000)) * 1000),
+                    "hasSameRules" => {
+                        let other = match self.object(a(1)).map(|o| &o.kind) { Some(ObjectKind::RustTimeZone { id, offset_min }) => Some((crate::localtime::zone(id), *offset_min * 60)), _ => None };
+                        int(other.is_some_and(|(z, f)| z == zone && (zone.is_some() || f == fixed)) as i32)
+                    }
+                    _ => self.erased_call(declaring, args, sig, name),
+                }
+            }
             _ => self.erased_call(declaring, args, sig, name),
         }
     }
@@ -588,6 +633,11 @@ impl Vm {
     /// Clases que en el catálogo moderno se declaran enteras aquí.
     pub(super) fn register_java17(&mut self) {
         let nm = |name: &str, sig: &str| MethodInfo { name: name.into(), access_flags: 1, signature: sig.into(), kind: MethodKind::Native(NativeFn::AndroidFrameworkFn) };
+        let stat = |name: &str, sig: &str| MethodInfo { access_flags: 9, ..nm(name, sig) };
+        // La cola con prioridad que espera guarda y ordena como la normal.
+        if let Some(queue) = self.classes.get("Ljava/util/PriorityQueue;").map(|q| q.methods.clone()) {
+            self.classes.insert(PBQ.into(), ClassInfo { descriptor: PBQ.into(), superclass: Some(OBJ.into()), static_fields: vec![], instance_fields: vec![], methods: queue });
+        }
         const S: &str = "()Ljava/lang/String;";
         for (desc, methods) in [
             (RAF, vec![
@@ -608,11 +658,21 @@ impl Vm {
                 nm("hasNextLong", "()Z"), nm("nextLong", "()J"), nm("hasNextDouble", "()Z"), nm("nextDouble", "()D"),
                 nm("findInLine", "(Ljava/lang/String;)Ljava/lang/String;"), nm("useDelimiter", "(Ljava/lang/String;)Ljava/util/Scanner;"), nm("close", "()V"),
             ]),
+            (PBQ, vec![
+                nm("put", "(Ljava/lang/Object;)V"), nm("offer", "(Ljava/lang/Object;JLjava/util/concurrent/TimeUnit;)Z"), nm("take", "()Ljava/lang/Object;"),
+                nm("poll", "(JLjava/util/concurrent/TimeUnit;)Ljava/lang/Object;"), nm("remainingCapacity", "()I"),
+                nm("drainTo", "(Ljava/util/Collection;)I"), nm("drainTo", "(Ljava/util/Collection;I)I"),
+            ]),
+            (ZONE, vec![
+                stat("getAvailableIDs", "()[Ljava/lang/String;"), stat("getAvailableIDs", "(I)[Ljava/lang/String;"),
+                nm("getOffset", "(J)I"), nm("getRawOffset", "()I"), nm("inDaylightTime", "(Ljava/util/Date;)Z"), nm("useDaylightTime", "()Z"),
+                nm("observesDaylightTime", "()Z"), nm("getDSTSavings", "()I"), nm("hasSameRules", "(Ljava/util/TimeZone;)Z"),
+            ]),
         ] {
             // Los métodos ya declarados que no se rehacen aquí (getChannel) se quedan.
             let old = self.classes.get(desc).map(|i| i.methods.clone()).unwrap_or_default();
             let mut methods = methods;
-            for m in old { if !methods.iter().any(|x| x.name == m.name && x.signature == m.signature) && m.name != "<init>" { methods.push(m); } }
+            for m in old { if !methods.iter().any(|x| x.name == m.name && x.signature == m.signature) && (m.name != "<init>" || desc == PBQ) { methods.push(m); } }
             self.classes.insert(desc.into(), ClassInfo { descriptor: desc.into(), superclass: Some(OBJ.into()), static_fields: vec![], instance_fields: vec![], methods });
         }
     }
@@ -857,5 +917,139 @@ mod tests {
         use super::decode;
         assert_eq!([decode("12"), decode("-0x10"), decode("#ff"), decode("010"), decode("0")], [Some(12), Some(-16), Some(255), Some(8), Some(0)]);
         assert_eq!([decode(""), decode("0x-1"), decode("a"), decode("99999999999999999999")], [None; 4]);
+    }
+}
+
+#[cfg(test)]
+mod content_tests {
+    use super::*;
+
+    const OBJ_BOOL: &str = "(Ljava/lang/Object;)Z";
+
+    fn vm17() -> Vm {
+        let mut vm = Vm::empty();
+        vm.register_android_framework();
+        vm.switch_api_profile(crate::profile::ApiProfile::Android17);
+        vm
+    }
+
+    fn new(vm: &mut Vm, class: &str) -> u32 {
+        let h = vm.alloc_object(class).unwrap();
+        vm.call_instance(h, "<init>", "()V", &[h]).unwrap();
+        h
+    }
+
+    fn int(r: Result<Outcome, VmError>) -> i32 {
+        match r { Ok(Outcome::ReturnInt(v)) => v, other => panic!("{other:?}") }
+    }
+
+    #[test]
+    fn collections_compare_by_content() {
+        let _turn = crate::profile_turn();
+        let mut vm = vm17();
+        let (a, b) = (new(&mut vm, LIST), new(&mut vm, LIST));
+        let arr = vm.alloc_array("[Ljava/lang/String;", 2).unwrap();
+        for (i, s) in ["uno", "dos"].iter().enumerate() {
+            for l in [a, b] { let h = vm.alloc_string(s); vm.call_instance(l, "add", OBJ_BOOL, &[l, h]).unwrap(); }
+            let h = vm.alloc_string(s);
+            vm.array_set_at(arr, i, h as u64).unwrap();
+        }
+        let Ok(Outcome::ReturnObject(fixed)) = vm.call_static_sig("Ljava/util/Arrays;", "asList", "([Ljava/lang/Object;)Ljava/util/List;", &[arr]) else { panic!() };
+        for (x, y) in [(a, b), (a, fixed), (fixed, a)] {
+            assert_eq!(int(vm.call_instance(x, "equals", OBJ_BOOL, &[x, y])), 1);
+            assert_eq!(int(vm.call_instance(x, "hashCode", "()I", &[x])), int(vm.call_instance(y, "hashCode", "()I", &[y])));
+        }
+        // Una lista sirve de clave, y un mapa se compara por sus parejas.
+        let (m, n) = (new(&mut vm, "Ljava/util/HashMap;"), new(&mut vm, "Ljava/util/HashMap;"));
+        for (map, key) in [(m, a), (n, b)] {
+            vm.call_instance(map, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", &[map, key, key]).unwrap();
+        }
+        assert_eq!(int(vm.call_instance(m, "containsKey", OBJ_BOOL, &[m, fixed])), 1);
+        assert_eq!(int(vm.call_instance(m, "equals", OBJ_BOOL, &[m, n])), 1);
+        let extra = vm.alloc_string("tres");
+        vm.call_instance(b, "add", OBJ_BOOL, &[b, extra]).unwrap();
+        assert_eq!(int(vm.call_instance(a, "equals", OBJ_BOOL, &[a, b])), 0);
+        assert_eq!(int(vm.call_instance(a, "equals", OBJ_BOOL, &[a, m])), 0);
+        // Dos objetos corrientes siguen siendo distintos.
+        let (o, p) = (new(&mut vm, OBJ), new(&mut vm, OBJ));
+        assert_eq!(int(vm.call_instance(o, "equals", OBJ_BOOL, &[o, p])), 0);
+    }
+
+    #[test]
+    fn priority_blocking_queue_orders() {
+        let _turn = crate::profile_turn();
+        let mut vm = vm17();
+        let q = new(&mut vm, PBQ);
+        for s in ["c", "a", "b"] {
+            let h = vm.alloc_string(s);
+            vm.call_instance(q, "put", "(Ljava/lang/Object;)V", &[q, h]).unwrap();
+        }
+        for s in ["a", "b", "c"] {
+            let Ok(Outcome::ReturnObject(h)) = vm.call_instance(q, "take", "()Ljava/lang/Object;", &[q]) else { panic!() };
+            assert_eq!(vm.string_value(h), Some(s));
+        }
+    }
+
+    #[test]
+    fn standard_charsets_encode() {
+        let _turn = crate::profile_turn();
+        let mut vm = vm17();
+        // La constante, como la crea la primera lectura: aún sin nombre.
+        const CHARSET: &str = "Ljava/nio/charset/Charset;";
+        let cs = vm.alloc_object(CHARSET).unwrap();
+        vm.statics.insert(("Ljava/nio/charset/StandardCharsets;".into(), "ISO_8859_1".into(), CHARSET.into()), cs);
+        let s = vm.alloc_string("\u{82}é");
+        let Ok(Outcome::ReturnObject(b)) = vm.call_instance(s, "getBytes", "(Ljava/nio/charset/Charset;)[B", &[s, cs]) else { panic!() };
+        assert_eq!(vm.array_len(b), Some(2));
+    }
+
+    #[test]
+    fn atomic_updater_counts_down() {
+        let _turn = crate::profile_turn();
+        let mut vm = vm17();
+        let n = new(&mut vm, "Ljava/util/concurrent/atomic/AtomicInteger;");
+        assert_eq!(int(vm.call_instance(n, "decrementAndGet", "()I", &[n])), -1);
+        assert_eq!(int(vm.call_instance(n, "addAndGet", "(I)I", &[n, 5])), 4);
+    }
+
+    #[test]
+    fn registered_callbacks_survive_the_collector() {
+        let _turn = crate::profile_turn();
+        let mut vm = vm17();
+        let cb = vm.alloc_object(OBJ).unwrap();
+        vm.activity_callbacks.push((0, cb));
+        // Fuera de las últimas reservas, que también son raíces.
+        for i in 0..4096 { vm.alloc_string(&i.to_string()); }
+        vm.local_roots.clear();
+        vm.gc();
+        assert_eq!(vm.object_class(cb), Some(OBJ));
+    }
+
+    #[test]
+    fn services_answer_no_by_default() {
+        let _turn = crate::profile_turn();
+        let mut vm = vm17();
+        const AM: &str = "Landroid/app/ActivityManager;";
+        // Declarado como cuando el DEX de una app lo nombra.
+        vm.classes.get_mut(AM).unwrap().methods.push(MethodInfo {
+            name: "isLowRamDevice".into(), access_flags: 1, signature: "()Z".into(), kind: MethodKind::Native(NativeFn::AndroidFrameworkFn) });
+        let am = vm.alloc_object(AM).unwrap();
+        assert_eq!(int(vm.call_instance(am, "isLowRamDevice", "()Z", &[am])), 0);
+    }
+
+    #[test]
+    fn descriptors_are_real() {
+        let _turn = crate::profile_turn();
+        let mut vm = vm17();
+        let path = std::env::temp_dir().join(format!("a2-fd17-{}", std::process::id()));
+        std::fs::write(&path, b"hola").unwrap();
+        let (file, text) = (vm.alloc_object(FILE).unwrap(), vm.alloc_string(path.to_str().unwrap()));
+        vm.call_instance(file, "<init>", "(Ljava/lang/String;)V", &[file, text]).unwrap();
+        const PFD: &str = "Landroid/os/ParcelFileDescriptor;";
+        let r = vm.call_static_sig(PFD, "open", "(Ljava/io/File;I)Landroid/os/ParcelFileDescriptor;", &[file, 0x1000_0000]);
+        std::fs::remove_file(&path).unwrap();
+        let Ok(Outcome::ReturnObject(fd)) = r else { panic!("{r:?}") };
+        assert!(int(vm.call_instance(fd, "getFd", "()I", &[fd])) > 2);
+        let Ok(Outcome::ReturnWide(4)) = vm.call_instance(fd, "getStatSize", "()J", &[fd]) else { panic!() };
     }
 }

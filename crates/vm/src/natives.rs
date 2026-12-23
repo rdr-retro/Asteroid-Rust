@@ -8373,7 +8373,7 @@ impl Vm {
             "getAndIncrement" | "incrementAndGet" | "getAndAdd" | "addAndGet" => {
                 let idx = args.get(1).copied().unwrap_or(0) as usize;
                 let old = self.array_get_at(receiver, idx).unwrap_or(0) as i32;
-                let d = if name.contains("Add") { args.get(2).copied().unwrap_or(0) as i32 } else { 1 };
+                let d = if name.to_lowercase().contains("add") { args.get(2).copied().unwrap_or(0) as i32 } else { 1 };
                 self.array_set_at(receiver, idx, (old + d) as u32 as u64)?;
                 Ok(Outcome::ReturnInt(if name.starts_with("get") { old } else { old + d }))
             }
@@ -8470,14 +8470,14 @@ impl Vm {
             }
             "getAndIncrement" | "incrementAndGet" | "getAndDecrement" | "decrementAndGet" | "getAndAdd" | "addAndGet" => {
                 if wide {
-                    let d: i64 = if name.contains("Add") { wide_arg(args, 2) }
-                        else if name.contains("Decrement") { -1 } else { 1 };
+                    let d: i64 = if name.to_lowercase().contains("add") { wide_arg(args, 2) }
+                        else if name.contains("ecrement") { -1 } else { 1 };
                     let new = cur_wide.wrapping_add(d);
                     self.field_write_wide(&key.0, &key.1, &key.2, target, new, pc)?;
                     Ok(Outcome::ReturnWide(if name.starts_with("get") { cur_wide } else { new }))
                 } else {
-                    let d: i32 = if name.contains("Add") { args.get(2).copied().unwrap_or(0) as i32 }
-                        else if name.contains("Decrement") { -1 } else { 1 };
+                    let d: i32 = if name.to_lowercase().contains("add") { args.get(2).copied().unwrap_or(0) as i32 }
+                        else if name.contains("ecrement") { -1 } else { 1 };
                     let new = (cur as i32).wrapping_add(d);
                     self.field_write_word(&key.0, &key.1, &key.2, target, new as u32, pc)?;
                     Ok(ret(if name.starts_with("get") { cur } else { new as u32 }))
@@ -16418,6 +16418,10 @@ impl Vm {
         {
             return Ok(path);
         }
+        if self.object_class(handle) == Some("Ljava/io/FileDescriptor;") {
+            let fd = self.obj_field(handle, "Ljava/io/FileDescriptor;", "descriptor", "I");
+            return Ok(format!("/proc/self/fd/{fd}"));
+        }
         self.receiver_string(handle, pc)
     }
 
@@ -16463,6 +16467,8 @@ impl Vm {
         // carries the flag. Truncating on append lost Context data
         // written with MODE_APPEND.
         let append = args.len() >= 3 && args[2] != 0;
+        // Un descriptor ya abierto no se vacía al envolverlo.
+        let append = append || path.starts_with("/proc/self/fd/");
         let opened = if append {
             std::fs::OpenOptions::new().create(true).append(true).open(&host)
         } else {
@@ -17201,10 +17207,7 @@ impl Vm {
         if receiver == other {
             return Ok(Outcome::ReturnInt(1));
         }
-        let is_set = matches!(
-            self.object(other).map(|o| &o.kind),
-            Some(ObjectKind::RustHashSet(_))
-        );
+        let is_set = self.is_instance(other, "Ljava/util/Set;");
         if !is_set {
             return Ok(Outcome::ReturnInt(0));
         }
@@ -18395,7 +18398,7 @@ impl Vm {
         }
         let ordinary = matches!(self.object(a).map(|o| &o.kind), Some(ObjectKind::Ordinary))
             || matches!(self.object(b).map(|o| &o.kind), Some(ObjectKind::Ordinary));
-        if !ordinary {
+        if !ordinary && self.collection_family(a).is_none() && self.collection_family(b).is_none() {
             return false;
         }
         // HashMap semantics: lookup key's equals(stored) is not
@@ -18449,7 +18452,7 @@ impl Vm {
                 Ok(Outcome::ReturnInt(v)) => Some(tagged(9, v as u32 as u64)),
                 _ => None,
             }
-        } else if !equals {
+        } else if !equals && self.collection_family(k).is_none() {
             Some(tagged(8, k as u64))
         } else {
             None
@@ -22230,7 +22233,73 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         if receiver == 0 {
             return Err(VmError::NullPointer { pc });
         }
+        if let Some(family) = self.collection_family(receiver) { return self.collection_hash(receiver, family, pc).map(Outcome::ReturnInt); }
         Ok(Outcome::ReturnInt(receiver as i32))
+    }
+
+    /// Qué contrato de igualdad por contenido hereda este objeto
+    /// (`AbstractList`, `AbstractSet` o `AbstractMap`), si hereda alguno.
+    fn collection_family(&self, h: u32) -> Option<&'static str> {
+        let o = self.object(h)?;
+        if !matches!(o.kind, ObjectKind::Ordinary | ObjectKind::RustArrayList(_) | ObjectKind::RustVector { .. } | ObjectKind::RustAsListArray(_)
+            | ObjectKind::RustHashMap(_) | ObjectKind::RustHashSet(_) | ObjectKind::RustCollectionView(_) | ObjectKind::RustEntrySet(_)
+            | ObjectKind::RustTreeMap { .. } | ObjectKind::RustTreeSet { .. }) { return None; }
+        // La clase del sistema de la que viene: la propia o una superior.
+        let mut at = o.class.as_str();
+        while !at.starts_with("Ljava/") { at = self.classes.get(at)?.superclass.as_deref()?; }
+        if at == "Ljava/lang/Object;" { return None; }
+        ["Ljava/util/List;", "Ljava/util/Set;", "Ljava/util/Map;"].into_iter().find(|f| self.class_assignable(at, f))
+    }
+
+    /// Parejas clave-valor de cualquier `Map`, también uno de la app.
+    fn any_map_entries(&mut self, map: u32) -> Result<Vec<(u32, u32)>, VmError> {
+        match self.object(map).map(|o| &o.kind) {
+            Some(ObjectKind::RustHashMap(v) | ObjectKind::RustEntrySet(v)) => return Ok(v.clone()),
+            Some(ObjectKind::RustTreeMap { entries, .. } | ObjectKind::RustEnumMap { entries, .. }) => return Ok(entries.clone()),
+            Some(ObjectKind::RustWrappedCollection { target, .. }) => { let t = *target; return self.any_map_entries(t); }
+            _ => {}
+        }
+        let Outcome::ReturnObject(set) = self.call_instance(map, "entrySet", "()Ljava/util/Set;", &[map])? else { return Ok(Vec::new()) };
+        if let Some(ObjectKind::RustEntrySet(v)) = self.object(set).map(|o| &o.kind) { return Ok(v.clone()); }
+        let mut out = Vec::new();
+        for e in self.collection_elems_snapshot_mut(set).unwrap_or_default() {
+            let mut part = |name: &str| self.call_instance(e, name, "()Ljava/lang/Object;", &[e]);
+            if let (Outcome::ReturnObject(k), Outcome::ReturnObject(v)) = (part("getKey")?, part("getValue")?) { out.push((k, v)); }
+        }
+        Ok(out)
+    }
+
+    fn collection_hash(&mut self, h: u32, family: &str, pc: usize) -> Result<i32, VmError> {
+        if family == "Ljava/util/Map;" {
+            let entries = self.any_map_entries(h)?;
+            return Ok(entries.into_iter().fold(0i32, |sum, (k, v)| sum.wrapping_add(self.java_hash_code_of(k, pc) ^ self.java_hash_code_of(v, pc))));
+        }
+        let list = family == "Ljava/util/List;";
+        let elems = self.collection_elems_snapshot_mut(h).unwrap_or_default();
+        Ok(elems.into_iter().fold(list as i32, |sum, e| {
+            let v = self.java_hash_code_of(e, pc);
+            if list { sum.wrapping_mul(31).wrapping_add(v) } else { sum.wrapping_add(v) }
+        }))
+    }
+
+    fn collection_equals(&mut self, a: u32, b: u32, family: &str, pc: usize) -> Result<bool, VmError> {
+        if !self.is_instance(b, family) { return Ok(false); }
+        if family == "Ljava/util/Map;" {
+            let (mine, theirs) = (self.any_map_entries(a)?, self.any_map_entries(b)?);
+            if mine.len() != theirs.len() { return Ok(false); }
+            for (k, v) in mine {
+                let Some((_, w)) = theirs.iter().find(|(o, _)| self.key_equals_mut(k, *o, pc)).copied() else { return Ok(false) };
+                if v != w && !self.java_equals_of(v, w, pc) { return Ok(false); }
+            }
+            return Ok(true);
+        }
+        let mine = self.collection_elems_snapshot_mut(a).unwrap_or_default();
+        let theirs = self.collection_elems_snapshot_mut(b).unwrap_or_default();
+        if mine.len() != theirs.len() { return Ok(false); }
+        if family == "Ljava/util/List;" {
+            return Ok(mine.iter().zip(&theirs).all(|(x, y)| x == y || self.java_equals_of(*x, *y, pc)));
+        }
+        Ok(mine.iter().all(|x| theirs.iter().any(|y| self.key_equals_mut(*x, *y, pc))))
     }
 
     pub(super) fn native_object_equals(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
@@ -22239,6 +22308,11 @@ fn format_unsigned(u: u64, radix: i32) -> String {
             return Err(VmError::NullPointer { pc });
         }
         let other = args.get(1).copied().unwrap_or(0);
+        if receiver != other && other != 0 {
+            if let Some(family) = self.collection_family(receiver) {
+                return self.collection_equals(receiver, other, family, pc).map(|same| Outcome::ReturnInt(same as i32));
+            }
+        }
         Ok(Outcome::ReturnInt((receiver == other) as i32))
     }
 
@@ -24729,7 +24803,15 @@ fn format_unsigned(u: u64, radix: i32) -> String {
             return s.to_string();
         }
         let n = self.obj_field(h, "Ljava/nio/charset/Charset;", "mName", "Ljava/lang/String;");
-        self.string_value(n).unwrap_or("UTF-8").to_string()
+        self.string_value(n).unwrap_or_else(|| self.standard_charset(h)).to_string()
+    }
+
+    /// Nombre de una constante de `StandardCharsets`.
+    pub(crate) fn standard_charset(&self, h: u32) -> &'static str {
+        [("ISO_8859_1", "ISO-8859-1"), ("US_ASCII", "US-ASCII"), ("UTF_16", "UTF-16"), ("UTF_16BE", "UTF-16BE"), ("UTF_16LE", "UTF-16LE")]
+            .into_iter()
+            .find(|(f, _)| self.get_static("Ljava/nio/charset/StandardCharsets;", f, "Ljava/nio/charset/Charset;") == h)
+            .map_or("UTF-8", |(_, n)| n)
     }
 
     pub(super) fn native_string_get_bytes(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {

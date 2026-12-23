@@ -666,8 +666,14 @@ impl Vm {
         } else if self.threads_enabled() {
             // UI thread: let workers run until unparked or the deadline
             // (unbounded park capped like a UI Object.wait).
+            let forever = until.is_none();
             let until = until.or_else(|| Some(Instant::now() + Duration::from_secs(5)));
-            self.ui_wait_for(until, |vm| vm.park_permits.contains(&me) || vm.interrupt_pending());
+            let woken = self.ui_wait_for(until, |vm| vm.park_permits.contains(&me) || vm.interrupt_pending());
+            if forever && !woken {
+                let report = self.stuck_report();
+                eprintln!("{report}");
+                self.log_framework(report);
+            }
         }
         // Cooperative mode (threads off): nobody else can unpark us;
         // return like a spurious wakeup (allowed by LockSupport).
@@ -757,6 +763,9 @@ impl Vm {
             return;
         }
         let done = std::mem::take(&mut self.async_done);
+        // Ya no están en la lista: que el recolector no se los lleve.
+        let mark = self.local_roots.len();
+        self.local_roots.extend(done.iter().flat_map(|(task, result, _)| [*task, *result]));
         for (task, result, ok) in done {
             if !ok {
                 continue;
@@ -769,6 +778,7 @@ impl Vm {
                 self.log_framework(format!("AsyncTask {callback} falló: {detail}"));
             }
         }
+        self.local_roots.truncate(mark);
     }
 
     fn handle_service_intent(&mut self, service: u32, intent: u32) {
@@ -927,7 +937,7 @@ pub(crate) type ParkedMap = HashMap<u32, ThreadState>;
 impl Vm {
     /// Quién espera a quién cuando el hilo principal no avanza.
     fn stuck_report(&self) -> String {
-        let mut out = String::from("hilo principal esperando más de 10 s\n");
+        let mut out = String::from("hilo principal esperando demasiado\n");
         for f in self.trace_frames.iter().rev().take(12) {
             out.push_str(&format!("    en {}.{}\n", f.class_name(), f.method_name()));
         }

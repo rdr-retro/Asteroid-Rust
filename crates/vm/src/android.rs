@@ -72,6 +72,50 @@ fn media_duration_ms(path: &str) -> Option<i32> {
     None
 }
 
+/// Servicios que todo Android 17 tiene aunque la app no los espere vacíos
+/// (nombres públicos de Context). Los que dependen de un hardware ausente
+/// no están: ahí Android también da null.
+const PLATFORM_SERVICES: &[(&str, &str)] = &[
+    ("restrictions", "Landroid/content/RestrictionsManager;"),
+    ("appops", "Landroid/app/AppOpsManager;"),
+    ("telecom", "Landroid/telecom/TelecomManager;"),
+    ("telephony_subscription_service", "Landroid/telephony/SubscriptionManager;"),
+    ("carrier_config", "Landroid/telephony/CarrierConfigManager;"),
+    ("telephony_ims", "Landroid/telephony/ims/ImsManager;"),
+    ("euicc", "Landroid/telephony/euicc/EuiccManager;"),
+    ("netstats", "Landroid/app/usage/NetworkStatsManager;"),
+    ("storagestats", "Landroid/app/usage/StorageStatsManager;"),
+    ("captioning", "Landroid/view/accessibility/CaptioningManager;"),
+    ("crossprofileapps", "Landroid/content/pm/CrossProfileApps;"),
+    ("domain_verification", "Landroid/content/pm/verify/domain/DomainVerificationManager;"),
+    ("hardware_properties", "Landroid/os/HardwarePropertiesManager;"),
+    ("performance_hint", "Landroid/os/PerformanceHintManager;"),
+    ("systemhealth", "Landroid/os/health/SystemHealthManager;"),
+    ("profiling", "Landroid/os/ProfilingManager;"),
+    ("media_router", "Landroid/media/MediaRouter;"),
+    ("media_metrics", "Landroid/media/metrics/MediaMetricsManager;"),
+    ("media_communication", "Landroid/media/MediaCommunicationManager;"),
+    ("midi", "Landroid/media/midi/MidiManager;"),
+    ("print", "Landroid/print/PrintManager;"),
+    ("servicediscovery", "Landroid/net/nsd/NsdManager;"),
+    ("vpn_management", "Landroid/net/VpnManager;"),
+    ("ipsec", "Landroid/net/IpSecManager;"),
+    ("textservices", "Landroid/view/textservice/TextServicesManager;"),
+    ("usb", "Landroid/hardware/usb/UsbManager;"),
+    ("keystore", "Landroid/security/keystore/KeyStoreManager;"),
+    ("file_integrity", "Landroid/security/FileIntegrityManager;"),
+    ("people", "Landroid/app/people/PeopleManager;"),
+    ("blob_store", "Landroid/app/blob/BlobStoreManager;"),
+    ("app_search", "Landroid/app/appsearch/AppSearchManager;"),
+    ("app_function", "Landroid/app/appfunctions/AppFunctionManager;"),
+    ("game", "Landroid/app/GameManager;"),
+    ("grammatical_inflection", "Landroid/app/GrammaticalInflectionManager;"),
+    ("bugreport", "Landroid/os/BugreportManager;"),
+    ("security_state", "Landroid/os/SecurityStateManager;"),
+    ("contact_keys", "Landroid/provider/E2eeContactKeysManager;"),
+    ("companiondevice", "Landroid/companion/CompanionDeviceManager;"),
+];
+
 impl Vm {
     pub(super) fn register_android_framework(&mut self) {
         // android.content.Context: abstract base. Only the constructor
@@ -20241,12 +20285,29 @@ impl Vm {
         }
         // Application.getProcessName() (static, API 28): the main
         // process is named after the package.
-        if name == "getProcessName" && sig == "()Ljava/lang/String;" && declaring == "Landroid/app/Application;" {
+        if sig == "()Ljava/lang/String;" && matches!((declaring, name), ("Landroid/app/Application;", "getProcessName")
+            | ("Landroid/app/ActivityThread;", "currentProcessName" | "currentPackageName")) {
             let pkg = self.package_name.clone().unwrap_or_default();
             return Ok(Outcome::ReturnObject(self.alloc_string(&pkg)));
         }
         if declaring == "Landroid/view/Gravity;" {
             if let Some(r) = self.gravity_call(args, sig, name) { return r; }
+        }
+        if self.api_profile == crate::profile::ApiProfile::Android17 {
+            if let Some(r) = self.uri17_dispatch(declaring, args, sig, name) { return r; }
+            if let Some(r) = self.fd17_dispatch(declaring, args, sig, name) { return r; }
+            match (declaring, name) {
+                ("Landroid/app/ActivityManager;", "isUserAMonkey" | "isRunningInTestHarness" | "isRunningInUserTestHarness") =>
+                    return Ok(Outcome::ReturnInt(0)),
+                ("Landroid/hardware/display/DisplayManager;", "getStableDisplaySize") => {
+                    const POINT: &str = "Landroid/graphics/Point;";
+                    let p = self.alloc_object(POINT)?;
+                    self.set_obj_field(p, POINT, "x", "I", self.display_width as u32);
+                    self.set_obj_field(p, POINT, "y", "I", self.display_height as u32);
+                    return Ok(Outcome::ReturnObject(p));
+                }
+                _ => {}
+            }
         }
         if let Some(r) = self.modern_dispatch(declaring, recv, args, sig, name) {
             return r;
@@ -20580,7 +20641,15 @@ impl Vm {
                 };
             }
         }
-        if let Some(result) = self.system_service_dispatch(recv, args, sig, name) {
+        if let Some(mut result) = self.system_service_dispatch(recv, args, sig, name) {
+            // Un gestor que no conoce el método no devuelve null: listas
+            // vacías y valores de su tipo, como el resto de la API.
+            if matches!(result, Ok(Outcome::ReturnVoid)) && !sig.ends_with(")V")
+                && self.api_profile == crate::profile::ApiProfile::Android17 {
+                // Una pregunta que nadie contesta es «no» (isLowRamDevice).
+                if sig.ends_with(")Z") { result = Ok(Outcome::ReturnInt(0)); }
+                else if let Some(typed) = self.modern_auto_dispatch(declaring, recv, args, sig, name) { result = typed; }
+            }
             return result;
         }
         if let Some(result) = self.graphics_dispatch(recv, args, sig, name) {
@@ -29030,7 +29099,8 @@ impl Vm {
                             "moveToPrevious" => c.pos - 1,
                             _ => args.get(1).copied().unwrap_or(0) as i32,
                         };
-                        c.pos = target;
+                        // AbstractCursor: la posición no pasa de los extremos.
+                        c.pos = target.clamp(-1, c.rows.len() as i32);
                         target >= 0 && (target as usize) < c.rows.len()
                     }
                     None => false,
@@ -29042,10 +29112,10 @@ impl Vm {
                 self.cursors.get(&recv).map(|c| c.pos).unwrap_or(-1),
             )),
             ("isAfterLast", _) => Ok(Outcome::ReturnInt(
-                if self.cursors.get(&recv).map(|c| c.pos >= c.rows.len() as i32).unwrap_or(true) { 1 } else { 0 },
+                if self.cursors.get(&recv).map(|c| c.rows.is_empty() || c.pos >= c.rows.len() as i32).unwrap_or(true) { 1 } else { 0 },
             )),
             ("isBeforeFirst", _) => Ok(Outcome::ReturnInt(
-                if self.cursors.get(&recv).map(|c| c.pos < 0).unwrap_or(true) { 1 } else { 0 },
+                if self.cursors.get(&recv).map(|c| c.rows.is_empty() || c.pos < 0).unwrap_or(true) { 1 } else { 0 },
             )),
             ("isFirst", _) => Ok(Outcome::ReturnInt(
                 if self.cursors.get(&recv).map(|c| c.pos == 0 && !c.rows.is_empty()).unwrap_or(false) { 1 } else { 0 },
@@ -33077,7 +33147,7 @@ impl Vm {
                         "Landroid/content/pm/LauncherApps;" => "launcherapps".to_string(),
                         "Landroid/hardware/biometrics/BiometricManager;" => "biometric".to_string(),
                         "Landroid/credentials/CredentialManager;" => "credential".to_string(),
-                        _ => desc,
+                        _ => PLATFORM_SERVICES.iter().find(|(_, c)| *c == desc).map_or(desc, |(n, _)| n.to_string()),
                     }
                 } else {
                     args.get(1).and_then(|h| self.string_value(*h)).unwrap_or("?").to_string()
@@ -33132,6 +33202,8 @@ impl Vm {
                     "launcherapps" => Some("Landroid/content/pm/LauncherApps;"),
                     "biometric" => Some("Landroid/hardware/biometrics/BiometricManager;"),
                     "credential" => Some("Landroid/credentials/CredentialManager;"),
+                    _ if self.api_profile == crate::profile::ApiProfile::Android17 =>
+                        PLATFORM_SERVICES.iter().find(|(n, _)| *n == svc).map(|(_, c)| *c),
                     _ => None,
                 };
                 match class {
@@ -33927,14 +33999,7 @@ impl Vm {
                     }
                     return Ok(Outcome::ReturnObject(h));
                 }
-                // java.nio.charset.StandardCharsets constants.
-                const SC: &str = "Ljava/nio/charset/StandardCharsets;";
-                let name = [("UTF_8", "UTF-8"), ("ISO_8859_1", "ISO-8859-1"), ("US_ASCII", "US-ASCII"),
-                    ("UTF_16", "UTF-16"), ("UTF_16BE", "UTF-16BE"), ("UTF_16LE", "UTF-16LE")]
-                    .into_iter()
-                    .find(|(f, _)| self.get_static(SC, f, "Ljava/nio/charset/Charset;") == recv)
-                    .map(|(_, n)| n)
-                    .unwrap_or("UTF-8");
+                let name = self.standard_charset(recv);
                 let s = self.alloc_string(name);
                 self.set_obj_field(recv, "Ljava/nio/charset/Charset;", "mName", "Ljava/lang/String;", s);
                 Ok(Outcome::ReturnObject(s))

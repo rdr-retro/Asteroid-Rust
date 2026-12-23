@@ -82,6 +82,12 @@ impl Vm {
         if !own.exists() && root.exists() {
             seed_space(&root, &own);
         }
+        // Una app con carpeta propia (`apps/<paquete>`) no comparte nada: así
+        // se puede quitar entera, con sus cuentas, sin tocar a las demás.
+        if let Some(p) = &self.package_name {
+            let alone = own.join("apps").join(plain_package(p));
+            if alone.is_dir() { return alone; }
+        }
         own
     }
 
