@@ -73,6 +73,8 @@ impl Vm {
 
     /// ¿Va despacio? El inicio, el bloqueo y lo que no es de nadie, nunca.
     pub(crate) fn in_background(&self, package: Option<&str>, now: Instant) -> bool {
+        // Al abrir una app aún manda la anterior, y suele necesitar a otras.
+        if crate::hang::launching() { return false; }
         let Some(p) = package else { return false };
         let top = self.activity_stack.last().map(|r| r.package.as_str());
         top.is_some() && top != Some(p) && p != crate::HOME_PACKAGE && !p.starts_with("es.raul.asteroid.")
