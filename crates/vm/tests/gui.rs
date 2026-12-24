@@ -282,6 +282,11 @@ fn dialog_menu_keyboard_overlays_hit_test() {
     assert_eq!(keyboard_hit(16, 330, 320, 480), Some(KeyHit::Char('1')));
     assert_eq!(keyboard_hit(304, 430, 320, 480), Some(KeyHit::Backspace));
     assert_eq!(keyboard_hit(160, 465, 320, 480), Some(KeyHit::Space));
+    // Lo que hace falta para un correo.
+    assert_eq!(keyboard_hit(92, 465, 320, 480), Some(KeyHit::Char('@')));
+    assert_eq!(keyboard_hit(240, 465, 320, 480), Some(KeyHit::Char('.')));
+    assert_eq!(keyboard_hit(50, 465, 320, 480), Some(KeyHit::Symbols));
+    assert_eq!(keyboard_hit(5, 430, 320, 480), Some(KeyHit::Shift));
 }
 
 #[test]

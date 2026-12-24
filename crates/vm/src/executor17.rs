@@ -23,7 +23,7 @@ type Reply = Option<Result<Outcome, VmError>>;
 fn thrown(class: &str, msg: &str) -> VmError { VmError::Throw(format!("Ljava/util/concurrent/{class};"), msg.into()) }
 
 /// Palabra donde empieza el argumento de tipo `ty`; args[0] es el receptor.
-fn arg_at(sig: &str, ty: &str, first: usize) -> Option<usize> {
+pub(crate) fn arg_at(sig: &str, ty: &str, first: usize) -> Option<usize> {
     let mut at = first;
     for p in sig_param_descs(sig) {
         if p == ty { return Some(at); }
@@ -34,6 +34,12 @@ fn arg_at(sig: &str, ty: &str, first: usize) -> Option<usize> {
 
 impl Vm {
     pub(super) fn register_executor17(&mut self) {
+        // Base de las colas de las apps: ellas ponen offer(), poll() y peek().
+        self.classes.entry("Ljava/util/AbstractQueue;".into()).or_insert_with(|| ClassInfo {
+            descriptor: "Ljava/util/AbstractQueue;".into(), superclass: Some("Ljava/util/AbstractCollection;".into()), static_fields: vec![], instance_fields: vec![],
+            methods: [("add", "(Ljava/lang/Object;)Z"), ("remove", "()Ljava/lang/Object;"), ("element", "()Ljava/lang/Object;"), ("clear", "()V")]
+                .map(|(n, s)| MethodInfo { name: n.into(), access_flags: 1, signature: s.into(), kind: MethodKind::Native(NativeFn::AndroidFrameworkFn) }).into(),
+        });
         self.classes.insert(SFT.into(), ClassInfo {
             descriptor: SFT.into(), superclass: Some(FT.into()), static_fields: vec![], instance_fields: vec![],
             methods: [("getDelay", "(Ljava/util/concurrent/TimeUnit;)J"), ("compareTo", "(Ljava/lang/Object;)I"), ("isPeriodic", "()Z")]
@@ -327,6 +333,26 @@ impl Vm {
         Ok(Outcome::ReturnObject(pool))
     }
 
+    fn task_done(&mut self, f: u32) -> bool {
+        if self.object_class(f).is_some_and(|c| c.starts_with("Ljava/")) { return self.state(f) >= DONE; }
+        matches!(self.call_instance(f, "isDone", "()Z", &[f]), Ok(Outcome::ReturnInt(v)) if v != 0)
+    }
+
+    /// La tarea de un submit(): la que fabrique la subclase con newTaskFor()
+    /// o un FutureTask.
+    fn pool_task(&mut self, exec: u32, task: u32, callable: bool, result: u32) -> Result<u32, VmError> {
+        if task == 0 { return Err(VmError::NullPointer { pc: 0 }); }
+        let class = self.object_class(exec).unwrap_or("").to_string();
+        let make = if callable { "(Ljava/util/concurrent/Callable;)Ljava/util/concurrent/RunnableFuture;" }
+            else { "(Ljava/lang/Runnable;Ljava/lang/Object;)Ljava/util/concurrent/RunnableFuture;" };
+        if self.find_method_declaring(&class, "newTaskFor", make).is_some_and(|(_, m)| matches!(m.kind, MethodKind::Code { .. })) {
+            let mut call = vec![exec, task];
+            if !callable { call.push(result); }
+            if let Outcome::ReturnObject(ft) = self.call_instance(exec, "newTaskFor", make, &call)? { return Ok(ft); }
+        }
+        self.new_future(FT, task, callable, result)
+    }
+
     fn pool_call(&mut self, exec: u32, args: &[u32], sig: &str, name: &str) -> Reply {
         let a = |i: usize| args.get(i).copied().unwrap_or(0);
         let ok = |v: Outcome| Some(Ok(v));
@@ -339,7 +365,7 @@ impl Vm {
             }
             "execute" => Some(self.pool_push(exec, a(1)).map(|_| Outcome::ReturnVoid)),
             "submit" => Some((|| {
-                let ft = self.new_future(FT, a(1), sig.contains("Callable"), a(2))?;
+                let ft = self.pool_task(exec, a(1), sig.contains("Callable"), a(2))?;
                 self.call_instance(exec, "execute", "(Ljava/lang/Runnable;)V", &[exec, ft])?;
                 Ok(Outcome::ReturnObject(ft))
             })()),
@@ -364,14 +390,14 @@ impl Vm {
                 self.call_instance(list, "<init>", "()V", &[list])?;
                 for i in 0..self.array_len(arr).unwrap_or(0) {
                     let t = self.array_get_at(arr, i)? as u32;
-                    let ft = self.new_future(FT, t, true, 0)?;
+                    let ft = self.pool_task(exec, t, true, 0)?;
                     self.call_instance(exec, "execute", "(Ljava/lang/Runnable;)V", &[exec, ft])?;
                     self.call_instance(list, "add", "(Ljava/lang/Object;)Z", &[list, ft])?;
                 }
                 let until = if sig.contains(";J") { self.timeout_deadline(a(2), a(3), a(4)) } else { None };
                 let all = self.items(list).to_vec();
-                if !self.interruptible_wait(until, |vm| all.iter().all(|f| vm.state(*f) >= DONE))? {
-                    for f in all { if self.state(f) < DONE { self.finish_future(f, CANCELLED)?; } }
+                if !self.interruptible_wait(until, |vm| all.iter().all(|f| vm.task_done(*f)))? {
+                    for f in all { if !self.task_done(f) { self.call_instance(f, "cancel", "(Z)Z", &[f, 1])?; } }
                 }
                 Ok(Outcome::ReturnObject(list))
             })()),

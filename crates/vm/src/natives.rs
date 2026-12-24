@@ -4811,6 +4811,7 @@ impl Vm {
         };
         let obj = self.heap.get_mut(receiver.wrapping_sub(1) as usize).ok_or(VmError::BadHandle { handle: receiver, pc })?;
         obj.kind = ObjectKind::RustInputStreamReader(inner);
+        self.text_start(receiver, args.get(2).copied().unwrap_or(0));
         Ok(Outcome::ReturnVoid)
     }
 
@@ -4822,6 +4823,10 @@ impl Vm {
         let receiver = args.first().copied().unwrap_or(0);
         if receiver == 0 { return Err(VmError::NullPointer { pc }); }
         let inner = self.isr_inner(receiver);
+        if self.api_profile == ApiProfile::Android17 {
+            if name == "close" { return self.text_close(receiver, inner); }
+            return self.text_reader_call(args, sig, name, inner, true);
+        }
         match name {
             "read" => {
                 if sig == "()I" {
@@ -4866,20 +4871,23 @@ impl Vm {
             first
         } else if first != 0 && self.object(first).map(|o| o.class == "Ljava/lang/String;").unwrap_or(false) {
             let fos = self.alloc_object("Ljava/io/FileOutputStream;").unwrap();
-            self.call_instance(fos, "<init>", "(Ljava/lang/String;)V", &[fos, first]).unwrap();
+            let append = u32::from(args.get(2) == Some(&1));
+            self.call_instance(fos, "<init>", "(Ljava/lang/String;Z)V", &[fos, first, append])?;
             fos
         } else if let Some(ObjectKind::RustFilePath(path)) =
             self.object(first).map(|o| o.kind.clone())
         {
             let fos = self.alloc_object("Ljava/io/FileOutputStream;").unwrap();
             let ph = self.alloc_string(&path);
-            self.call_instance(fos, "<init>", "(Ljava/lang/String;)V", &[fos, ph]).unwrap();
+            let append = u32::from(args.get(2) == Some(&1));
+            self.call_instance(fos, "<init>", "(Ljava/lang/String;Z)V", &[fos, ph, append])?;
             fos
         } else {
             first
         };
         let obj = self.heap.get_mut(receiver.wrapping_sub(1) as usize).ok_or(VmError::BadHandle { handle: receiver, pc })?;
         obj.kind = ObjectKind::RustOutputStreamWriter(inner);
+        self.text_start(receiver, args.get(2).copied().unwrap_or(0));
         Ok(Outcome::ReturnVoid)
     }
 
@@ -4891,6 +4899,11 @@ impl Vm {
         let receiver = args.first().copied().unwrap_or(0);
         if receiver == 0 { return Err(VmError::NullPointer { pc }); }
         let inner = self.osw_inner(receiver);
+        if self.api_profile == ApiProfile::Android17 {
+            let r = self.text_writer_call(args, sig, name, inner, true);
+            if name == "close" { self.text_detach(receiver); }
+            return r;
+        }
         if inner == 0 && name != "close" && name != "flush" { /* allow */ }
         match name {
             "write" => {
@@ -5129,6 +5142,7 @@ impl Vm {
         let inner = args.get(1).copied().unwrap_or(0);
         let obj = self.heap.get_mut(receiver.wrapping_sub(1) as usize).ok_or(VmError::BadHandle { handle: receiver, pc })?;
         obj.kind = ObjectKind::RustBufferedReader { inner, buf: Vec::new(), pos: 0 };
+        self.text_start(receiver, 0);
         Ok(Outcome::ReturnVoid)
     }
 
@@ -5141,6 +5155,10 @@ impl Vm {
             Some(ObjectKind::RustBufferedReader { inner, .. }) => *inner,
             _ => 0,
         };
+        if self.api_profile == ApiProfile::Android17 {
+            if name == "close" { return self.text_close(receiver, inner); }
+            return self.text_reader_call(args, sig, name, inner, false);
+        }
         if inner == 0 && name != "close" { /* may be 0 */ }
         match name {
             "read" => {
@@ -5196,6 +5214,7 @@ impl Vm {
         let inner = args.get(1).copied().unwrap_or(0);
         let obj = self.heap.get_mut(receiver.wrapping_sub(1) as usize).ok_or(VmError::BadHandle { handle: receiver, pc })?;
         obj.kind = ObjectKind::RustBufferedWriter { inner, buf: Vec::new() };
+        self.text_start(receiver, 0);
         Ok(Outcome::ReturnVoid)
     }
 
@@ -5203,6 +5222,11 @@ impl Vm {
         let receiver = args.first().copied().unwrap_or(0);
         if receiver == 0 { return Err(VmError::NullPointer { pc }); }
         let inner = match self.object(receiver).map(|o| &o.kind) { Some(ObjectKind::RustBufferedWriter { inner, .. }) => *inner, _ => 0 };
+        if self.api_profile == ApiProfile::Android17 {
+            let r = self.text_writer_call(args, sig, name, inner, false);
+            if name == "close" { self.text_detach(receiver); }
+            return r;
+        }
         match name {
             "write" => {
                 let mut bytes: Vec<u8> = Vec::new();
@@ -6329,11 +6353,26 @@ impl Vm {
                 if let ObjectKind::RustBlockingQueue(v) = &mut obj.kind { v.clear(); }
                 Ok(Outcome::ReturnVoid)
             }
-            "put" | "offer" => {
+            "contains" | "remove" if args.len() > 1 => {
+                let items = match self.object(receiver).map(|o| &o.kind) { Some(ObjectKind::RustBlockingQueue(v)) => v.clone(), _ => vec![] };
+                let hit = items.into_iter().find(|e| self.key_equals_mut(*e, args[1], pc));
+                if let (Some(e), "remove", Some(obj)) = (hit, name, self.heap.get_mut((receiver-1) as usize)) {
+                    if let ObjectKind::RustBlockingQueue(v) = &mut obj.kind {
+                        if let Some(i) = v.iter().position(|x| *x == e) { v.remove(i); }
+                    }
+                }
+                Ok(Outcome::ReturnInt(hit.is_some() as i32))
+            }
+            "remove" | "element" => match self.native_bq_fn(args, if name == "remove" { "poll" } else { "peek" }, pc)? {
+                Outcome::ReturnObject(0) => Err(VmError::NoSuchElement),
+                head => Ok(head),
+            },
+            "put" | "offer" | "add" => {
                 let x = args.get(1).copied().unwrap_or(0);
+                if x == 0 { return Err(VmError::NullPointer { pc }); }
                 let obj = self.heap.get_mut((receiver-1) as usize).ok_or(VmError::BadHandle { handle: receiver, pc })?;
                 if let ObjectKind::RustBlockingQueue(v) = &mut obj.kind { v.push(x); }
-                if name == "offer" { Ok(Outcome::ReturnInt(1)) } else { Ok(Outcome::ReturnVoid) }
+                if name != "put" { Ok(Outcome::ReturnInt(1)) } else { Ok(Outcome::ReturnVoid) }
             }
             "take" | "poll" => {
                 // take() and poll(timeout, unit) block until an element
@@ -8811,6 +8850,12 @@ impl Vm {
         if want == 0 {
             return Ok(Outcome::ReturnInt(0));
         }
+        // Una clase de la app que solo define read().
+        if self.api_profile == ApiProfile::Android17
+            && !matches!(self.object(receiver).map(|o| &o.kind), Some(ObjectKind::InputStream { .. } | ObjectKind::TcpSocket(_)) | None)
+        {
+            return self.read_by_bytes(receiver, buf, offset as usize, want as usize);
+        }
         let chunk: Vec<u8> = {
             let obj = self
                 .heap
@@ -10332,6 +10377,19 @@ impl Vm {
     pub(super) fn native_binder_fn(&mut self, args: &[u32], name: &str, pc: usize) -> Result<Outcome, VmError> {
         match name {
             "getCallingPid" => Ok(Outcome::ReturnInt(std::process::id() as i32)),
+            "getCallingUid" | "clearCallingIdentity" if self.binder_caller.is_some() => {
+                let who = self.binder_caller.clone().unwrap_or_default();
+                let uid = self.app_uid(&who);
+                if name == "getCallingUid" { return Ok(Outcome::ReturnInt(uid as i32)); }
+                self.binder_caller = None;
+                Ok(Outcome::ReturnWide(uid as i64))
+            }
+            "restoreCallingIdentity" if self.api_profile == ApiProfile::Android17 => {
+                let uid = args.first().copied().unwrap_or(0);
+                self.binder_caller = if uid == 0 { None } else { self.package_for_uid(uid) };
+                Ok(Outcome::ReturnVoid)
+            }
+            "getCallingUid" if self.api_profile == ApiProfile::Android17 => Ok(Outcome::ReturnInt(self.my_uid() as i32)),
             "getCallingUid" => Ok(Outcome::ReturnInt(0)),
             "clearCallingIdentity" => Ok(Outcome::ReturnWide(0)),
             "init" | "destroy" | "restoreCallingIdentity" | "flushPendingCommands"
@@ -11526,7 +11584,7 @@ impl Vm {
         ))
     }
 
-    pub(super) fn native_thread_init(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
+    pub(crate) fn native_thread_init(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
         // Lo que sigue al nombre es el tamaño de pila, no una referencia.
         let args = &args[..args.len().min(4)];
         let receiver = args.first().copied().unwrap_or(0);
@@ -11627,14 +11685,15 @@ impl Vm {
                 let arr = self.capture_stack_trace_array();
                 Ok(Outcome::ReturnObject(arr))
             }
+            // La constante de verdad: las apps la comparan con `==`.
             "getState" => {
-                let alive = self.thread_registry.get(receiver).map(|t| t.alive).unwrap_or(false);
-                let h = self.alloc_object("Ljava/lang/Thread$State;").unwrap_or(0);
-                let n = self.alloc_string(if alive { "RUNNABLE" } else { "NEW" });
-                if let Some(obj) = self.heap.get_mut(h.wrapping_sub(1) as usize) {
-                    obj.fields.insert(("Ljava/lang/Enum;".into(), "name".into(), "Ljava/lang/String;".into()), n);
-                }
-                Ok(Outcome::ReturnObject(h))
+                let state = match self.thread_registry.get(receiver) {
+                    Some(t) if t.alive => "RUNNABLE",
+                    Some(t) if t.started => "TERMINATED",
+                    _ => "NEW",
+                };
+                const STATE: &str = "Ljava/lang/Thread$State;";
+                Ok(Outcome::ReturnObject(self.statics.get(&(STATE.into(), state.into(), STATE.into())).copied().unwrap_or(0)))
             }
             "getThreadGroup" => Ok(Outcome::ReturnObject(self.alloc_object("Ljava/lang/ThreadGroup;").unwrap_or(0))),
             "getDefaultUncaughtExceptionHandler" => Ok(Outcome::ReturnObject(
@@ -11687,6 +11746,7 @@ impl Vm {
                 }
                 if let Some(thread) = self.thread_registry.get_mut(receiver) {
                     thread.alive = true;
+                    thread.started = true;
                 }
                 if !self.spawn_worker(crate::sched::Job::Thread { thread: receiver }, &format!("t{receiver}")) {
                     return Err(VmError::Throw("java.lang.OutOfMemoryError".into(), "no se pudo crear el hilo".into()));
@@ -11705,6 +11765,7 @@ impl Vm {
                 // model. isAlive is false afterwards.
                 if let Some(thread) = self.thread_registry.get_mut(receiver) {
                     thread.alive = true;
+                    thread.started = true;
                 }
                 self.log_framework(
                     "Thread.start: modelo cooperativo, run() inline hasta Looper.loop()/retorno".into(),
@@ -12672,6 +12733,19 @@ impl Vm {
         out
     }
 
+    /// Constructores de una clase. Las excepciones del sistema los tienen todos
+    /// en Throwable, pero cada una declara los suyos.
+    pub(crate) fn public_ctors(&self, desc: &str) -> Vec<MethodInfo> {
+        let mut at = desc.to_string();
+        while let Some(info) = self.classes.get(&at) {
+            let own: Vec<MethodInfo> = info.methods.iter().filter(|m| m.name == "<init>").cloned().collect();
+            let Some(up) = info.superclass.clone().filter(|_| own.is_empty() && self.classes.dex_id(&at).is_none()) else { return own };
+            if up == "Ljava/lang/Object;" { return own; }
+            at = up;
+        }
+        Vec::new()
+    }
+
     pub(crate) fn box_for_type(&mut self, word: u32, ty: &str) -> u32 {
         let (class, kind): (&str, ObjectKind) = match ty {
             "B" => ("Ljava/lang/Byte;", ObjectKind::BoxedByte(word as i8)),
@@ -12849,7 +12923,8 @@ impl Vm {
             "getClassLoader" => {
                 let elem = desc.trim_start_matches('[');
                 if elem.len() == 1 { return Ok(Outcome::ReturnObject(0)); }
-                Ok(Outcome::ReturnObject(self.app_class_loader()?))
+                let engine = self.is_web_engine_class(elem);
+                Ok(Outcome::ReturnObject(self.class_loader(engine)?))
             }
             "getResource" => {
                 let n = self.receiver_string(args.get(1).copied().unwrap_or(0), pc)?;
@@ -12949,17 +13024,7 @@ impl Vm {
                 }
             }
             "getConstructors" | "getDeclaredConstructors" => {
-                let ctors: Vec<MethodInfo> = self
-                    .classes
-                    .get(&desc)
-                    .map(|info| {
-                        info.methods
-                            .iter()
-                            .filter(|m| m.name == "<init>")
-                            .cloned()
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let ctors = self.public_ctors(&desc);
                 let arr = self.alloc_array("[Ljava/lang/reflect/Constructor;", ctors.len())?;
                 for (i, m) in ctors.iter().enumerate() {
                     let h = self.alloc_reflect_method(&desc, "<init>", &m.signature, true);
@@ -16321,7 +16386,7 @@ impl Vm {
 
     /// Snapshot of any Collection, including app/Kotlin collections
     /// (EmptyList, persistent lists) via size()/get() or iterator().
-    fn collection_elems_snapshot_mut(&mut self, handle: u32) -> Option<Vec<u32>> {
+    pub(crate) fn collection_elems_snapshot_mut(&mut self, handle: u32) -> Option<Vec<u32>> {
         if let Some(v) = self.collection_elems_snapshot(handle) {
             return Some(v);
         }
@@ -19740,7 +19805,7 @@ impl Vm {
         Ok(Outcome::ReturnVoid)
     }
 
-    fn fmt_default_locale(&mut self) -> u32 {
+    pub(crate) fn fmt_default_locale(&mut self) -> u32 {
         match self.native_locale_fn(&[], "getDefault", 0) {
             Ok(Outcome::ReturnObject(h)) => h,
             _ => 0,
@@ -22097,6 +22162,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
             // Mark main thread as alive since it's already running
             if let Some(thread) = self.thread_registry.get_mut(thread_obj) {
                 thread.alive = true;
+                    thread.started = true;
             }
             self.current_thread = thread_obj;
         }
@@ -22123,6 +22189,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         self.thread_registry.register("main".to_string(), h);
         if let Some(t) = self.thread_registry.get_mut(h) {
             t.alive = true;
+            t.started = true;
         }
         self.statics.insert(MAIN_THREAD_KEY(), h);
         Ok(h)
@@ -22624,7 +22691,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
             _ => format!("L{};", name.replace('.', "/")),
         };
         let h = self
-            .class_object_for(&self.class_here(&desc))
+            .class_object_for(&self.class_from(args.get(2).copied().unwrap_or(0), &desc))
             .map_err(|_| VmError::ClassNotFound(name.clone()))?;
         Ok(Outcome::ReturnObject(h))
     }
@@ -39632,9 +39699,24 @@ impl Vm {
     /// Real class loading is handled by the VM's bootstrap/class registration.
     /// El cargador de clases de la app: uno solo, el mismo para Class,
     /// Context y Thread. Vive en un campo estático para que el GC lo conserve.
-    pub(super) fn app_class_loader(&mut self) -> Result<u32, VmError> {
+    pub(super) fn app_class_loader(&mut self) -> Result<u32, VmError> { self.class_loader(false) }
+
+    /// Clase `desc` buscada con el cargador `loader`.
+    fn class_from(&self, loader: u32, desc: &str) -> String {
+        let engine = loader != 0 && self.statics.get(&Self::class_loader_key(true)) == Some(&loader);
+        self.class_seen(desc, engine || self.called_by_web_engine())
+    }
+
+    fn class_loader_key(engine: bool) -> (String, String, String) {
         const CL: &str = "Ljava/lang/ClassLoader;";
-        let key = (CL.to_string(), "a2:app".to_string(), CL.to_string());
+        (CL.to_string(), if engine { "a2:web" } else { "a2:app" }.to_string(), CL.to_string())
+    }
+
+    /// El del motor web es otro: su código nativo le pide clases que la app
+    /// que lo usa puede traer también, con el mismo nombre.
+    fn class_loader(&mut self, engine: bool) -> Result<u32, VmError> {
+        const CL: &str = "Ljava/lang/ClassLoader;";
+        let key = Self::class_loader_key(engine);
         if let Some(h) = self.statics.get(&key).copied().filter(|h| *h != 0) { return Ok(h); }
         let h = self.alloc_object(CL)?;
         self.statics.insert(key, h);
@@ -39658,7 +39740,7 @@ impl Vm {
                     format!("L{};", dotted.replace('.', "/"))
                 };
                 self.log_framework(format!("ClassLoader.loadClass({dotted}) -> {desc}"));
-                match self.class_object_for(&self.class_here(&desc)) {
+                match self.class_object_for(&self.class_from(args.first().copied().unwrap_or(0), &desc)) {
                     Ok(h) => Ok(Outcome::ReturnObject(h)),
                     Err(e) => {
                         self.log_framework(format!("ClassLoader.loadClass({dotted}) falló: {e:?}"));

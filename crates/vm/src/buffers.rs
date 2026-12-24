@@ -73,7 +73,7 @@ impl Vm {
                 ("put", format!("({desc}){desc}")), ("put", format!("(I{desc}II){desc}")),
                 ("get", format!("([{e}){desc}")), ("get", format!("([{e}II){desc}")), ("put", format!("([{e}){desc}")), ("put", format!("([{e}II){desc}")),
                 ("get", format!("(I[{e}){desc}")), ("get", format!("(I[{e}II){desc}")), ("put", format!("(I[{e}){desc}")), ("put", format!("(I[{e}II){desc}")),
-                ("compareTo", format!("({desc})I")), ("mismatch", format!("({desc})I")), ("array", format!("()[{e}")),
+                ("compareTo", format!("({desc})I")), ("compareTo", "(Ljava/lang/Object;)I".into()), ("mismatch", format!("({desc})I")), ("array", format!("()[{e}")),
                 ("slice", format!("(II){desc}")), ("position", format!("(I){desc}")), ("limit", format!("(I){desc}")),
                 ("position", "()I".into()), ("limit", "()I".into()), ("capacity", "()I".into()), ("remaining", "()I".into()),
                 ("arrayOffset", "()I".into()), ("hashCode", "()I".into()), ("hasRemaining", "()Z".into()), ("hasArray", "()Z".into()),

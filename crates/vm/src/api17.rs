@@ -442,7 +442,7 @@ impl Vm {
                 self.force_render = true;
                 return void();
             }
-            "generateDefaultLayoutParams" | "generateLayoutParams" if sig == "()Landroid/view/ViewGroup$LayoutParams;" => {
+            "generateDefaultLayoutParams" if sig.starts_with("()") && sig.ends_with("LayoutParams;") => {
                 let lp = self.layout_params_class(&class);
                 let base = self.framework_view_class(&class);
                 let (w, h): (i32, i32) = match base.as_str() {

@@ -249,7 +249,7 @@ impl Vm {
         self.set_obj_field(e, EVENT, "callback", CB, w.callback);
         self.set_obj_field(e, EVENT, "network", NET, network);
         self.set_obj_field(e, EVENT, "kind", "I", kind);
-        self.services.message_queue.push((Instant::now(), w.handler, 0, e));
+        self.post_message((Instant::now(), w.handler, 0, e));
     }
 
     fn net_deliver(&mut self, event: u32) -> Result<Outcome, VmError> {

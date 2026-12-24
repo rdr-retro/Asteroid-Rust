@@ -1070,6 +1070,14 @@ impl Vm {
     pub(super) fn register_modern_platform(&mut self) {
         self.register_reflect_types();
         self.register_executor17();
+        self.register_signatures17();
+        self.register_broadcasts17();
+        self.register_providers17();
+        self.register_lrucache();
+        self.register_values17();
+        self.register_loopers17();
+        self.register_textio17();
+        self.register_users17();
         self.register_java17();
         self.register_motion17();
         self.register_keys17();
@@ -1374,6 +1382,7 @@ impl Vm {
                 ("checkSelfPermission", "(Ljava/lang/String;)I"),
                 ("createConfigurationContext", "(Landroid/content/res/Configuration;)Landroid/content/Context;"),
                 ("createDeviceProtectedStorageContext", "()Landroid/content/Context;"),
+                ("createCredentialProtectedStorageContext", "()Landroid/content/Context;"),
                 ("createDisplayContext", "(Landroid/view/Display;)Landroid/content/Context;"),
                 ("createWindowContext", "(ILandroid/os/Bundle;)Landroid/content/Context;"),
                 ("getCodeCacheDir", "()Ljava/io/File;"),
@@ -1933,6 +1942,7 @@ impl Vm {
                     if name.starts_with("register") {
                         if cb != 0 && !self.activity_callbacks.contains(&(owner, cb)) {
                             self.activity_callbacks.push((owner, cb));
+                            self.stamp_owner(cb);
                         }
                     } else {
                         self.activity_callbacks.retain(|e| *e != (owner, cb));
@@ -1968,9 +1978,13 @@ impl Vm {
                 "checkSelfPermission" => Outcome::ReturnInt(0), // PERMISSION_GRANTED (declared model)
                 // As in ContextImpl: a new base Context (not the wrapper
                 // itself: apps re-wrap the result, which would recurse).
-                "createConfigurationContext" | "createDeviceProtectedStorageContext"
+                "createConfigurationContext" | "createDeviceProtectedStorageContext" | "createCredentialProtectedStorageContext"
                 | "createDisplayContext" | "createWindowContext" => {
-                    Outcome::ReturnObject(self.alloc_object("Landroid/app/ContextImpl;")?)
+                    let h = self.alloc_object("Landroid/app/ContextImpl;")?;
+                    // Las dos zonas de datos son la misma carpeta (la sesión está
+                    // siempre abierta), pero el contexto sabe cuál le han pedido.
+                    if name == "createDeviceProtectedStorageContext" { self.set_obj_field(h, "Landroid/app/ContextImpl;", "a2:deviceStorage", "Z", 1); }
+                    Outcome::ReturnObject(h)
                 }
                 "getMainExecutor" => {
                     let h = self.alloc_object("Ljava/util/concurrent/Executors;")
@@ -1981,7 +1995,15 @@ impl Vm {
                     let pkg = self.package_name.clone().unwrap_or_default();
                     Outcome::ReturnObject(self.alloc_string(&pkg))
                 }
-                "isDeviceProtectedStorage" => Outcome::ReturnInt(0),
+                "isDeviceProtectedStorage" => {
+                    let mut c = recv;
+                    for _ in 0..32 {
+                        let base = self.obj_field(c, "Landroid/content/ContextWrapper;", "mBase", "Landroid/content/Context;");
+                        if base == 0 { break; }
+                        c = base;
+                    }
+                    Outcome::ReturnInt(self.obj_field(c, "Landroid/app/ContextImpl;", "a2:deviceStorage", "Z") as i32)
+                }
                 "isUiContext" => Outcome::ReturnInt(1),
                 "getDisplay" => Outcome::ReturnObject(self.alloc_object("Landroid/view/Display;")?),
                 "getDisplayId" => Outcome::ReturnInt(0),
@@ -2397,7 +2419,7 @@ impl Vm {
                     if delay == 0 && name == "execute" {
                         let _ = self.call_instance(runnable, "run", "()V", &[runnable]);
                     } else {
-                        self.services.message_queue.push((
+                        self.post_message((
                             std::time::Instant::now() + std::time::Duration::from_millis(delay.min(3_600_000)),
                             recv, 0, runnable));
                     }

@@ -245,7 +245,7 @@ impl Vm {
             "\n" => self.text_input("enter", "()Z", &[]),
             _ => { let s = self.alloc_string(text); self.text_input("commit", "(Ljava/lang/String;)Z", &[s]) }
         };
-        ok.then(|| text.to_string())
+        ok.then(|| "(en la página)".to_string())
     }
 
     /// Intro: a la página, o a quien escuche la acción del campo de texto.

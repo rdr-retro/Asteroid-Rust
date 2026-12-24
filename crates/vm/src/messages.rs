@@ -110,6 +110,10 @@ impl Vm {
                 "setTarget" => { self.set_obj_field(recv, MSG, "target", HANDLER, a(1)); void }
                 "getTarget" => Ok(Some(Outcome::ReturnObject(self.obj_field(recv, MSG, "target", HANDLER)))),
                 "getCallback" => Ok(Some(Outcome::ReturnObject(self.obj_field(recv, MSG, "callback", RUN)))),
+                "getWhen" => {
+                    let half = |f: &str| u64::from(self.obj_field(recv, MSG, f, "J"));
+                    Ok(Some(Outcome::ReturnWide((half("when#hi") << 32 | half("when")) as i64)))
+                }
                 "isAsynchronous" => Ok(Some(Outcome::ReturnInt(self.obj_field(recv, MSG, "a2:async", "Z") as i32))),
                 "setAsynchronous" => { self.set_obj_field(recv, MSG, "a2:async", "Z", a(1)); void }
                 "sendToTarget" => {
@@ -118,7 +122,7 @@ impl Vm {
                         return Err(VmError::NullPointer { pc: 0 });
                     }
                     let run = self.obj_field(recv, MSG, "callback", RUN);
-                    self.services.message_queue.push((Instant::now(), h, recv, run));
+                    self.post_message((Instant::now(), h, recv, run));
                     void
                 }
                 _ => Ok(None),
@@ -138,8 +142,11 @@ impl Vm {
                     "sendMessageAtFrontOfQueue" => self.boot_instant,
                     _ => Instant::now(),
                 };
+                let when = due.saturating_duration_since(self.boot_instant).as_millis() as u64;
+                self.set_obj_field(m, MSG, "when", "J", when as u32);
+                self.set_obj_field(m, MSG, "when#hi", "J", (when >> 32) as u32);
                 let run = self.obj_field(m, MSG, "callback", RUN);
-                self.services.message_queue.push((due, recv, m, run));
+                self.post_message((due, recv, m, run));
                 yes
             }
             "sendEmptyMessageAtTime" => {
@@ -147,7 +154,7 @@ impl Vm {
                 self.set_obj_field(m, MSG, "what", "I", a(1));
                 self.set_obj_field(m, MSG, "target", HANDLER, recv);
                 let due = self.at_uptime(wide(2));
-                self.services.message_queue.push((due, recv, m, 0));
+                self.post_message((due, recv, m, 0));
                 yes
             }
             "postAtTime" | "postDelayed" => {
@@ -160,7 +167,7 @@ impl Vm {
                     self.set_obj_field(m, MSG, "obj", OBJ, a(2));
                     self.set_obj_field(m, MSG, "callback", RUN, a(1));
                 }
-                self.services.message_queue.push((due, recv, m, a(1)));
+                self.post_message((due, recv, m, a(1)));
                 yes
             }
             "dispatchMessage" => { self.dispatch_message(recv, a(1))?; void }
@@ -210,11 +217,53 @@ impl Vm {
 
     /// Saca de la cola el siguiente mensaje vencido: por hora y, a igual
     /// hora, por orden de llegada.
-    pub(crate) fn next_due_message(&mut self, now: Instant) -> Option<(Instant, u32, u32, u32)> {
+    /// `looper`: el hilo que los atiende; 0 es el principal.
+    pub(crate) fn next_due_message(&mut self, now: Instant, looper: u32) -> Option<(Instant, u32, u32, u32)> {
         let i = self.services.message_queue.iter().enumerate()
-            .filter(|(_, m)| m.0 <= now)
+            .filter(|(_, m)| m.0 <= now && self.handler_looper(m.1) == looper)
             .min_by_key(|(i, m)| (m.0, *i))
             .map(|(i, _)| i)?;
         Some(self.services.message_queue.remove(i))
+    }
+
+    /// Cuándo vence el primer mensaje de un Looper.
+    pub(crate) fn next_message_time(&self, looper: u32) -> Option<Instant> {
+        self.services.message_queue.iter().filter(|m| self.handler_looper(m.1) == looper).map(|m| m.0).min()
+    }
+
+    /// Entrega un mensaje como la app dueña de su Handler. Mientras corre
+    /// es raíz del GC: ya no está en la cola.
+    pub(crate) fn deliver_message(&mut self, handler: u32, msg: u32, runnable: u32) {
+        let worker = self.on_worker();
+        let saved = if worker { self.local_roots.len() } else { self.extra_gc_roots.len() };
+        let roots = if worker { &mut self.local_roots } else { &mut self.extra_gc_roots };
+        roots.extend([handler, msg, runnable].into_iter().filter(|h| *h != 0));
+        let (what, result) = if runnable != 0 {
+            ("Runnable", self.run_as_owner(&[runnable, handler], |vm| vm.call_instance(runnable, "run", "()V", &[runnable])).map(|_| ()))
+        } else if msg != 0 {
+            if std::env::var_os("A2_TRACE").is_some() {
+                eprintln!("[msg] handler={} what={} arg1={} arg2={} obj={}",
+                    self.object_class(handler).unwrap_or("?"),
+                    self.obj_field(msg, MSG, "what", "I") as i32,
+                    self.obj_field(msg, MSG, "arg1", "I") as i32,
+                    self.obj_field(msg, MSG, "arg2", "I") as i32,
+                    self.obj_field(msg, MSG, "obj", OBJ));
+            }
+            let task = self.obj_field(msg, MSG, "callback", RUN);
+            ("handleMessage de", self.run_as_owner(&[handler, task], |vm| vm.dispatch_message(handler, msg)))
+        } else {
+            ("", Ok(()))
+        };
+        self.report_message(what, if runnable != 0 { runnable } else { handler }, result);
+        if worker { self.local_roots.truncate(saved) } else { self.extra_gc_roots.truncate(saved) }
+    }
+
+    pub(crate) fn report_message(&mut self, what: &str, who: u32, result: Result<(), VmError>) {
+        let Err(e) = result else { return };
+        let detail = match &e {
+            VmError::UncaughtException(h) => self.describe_exception(*h),
+            other => format!("{other:?}"),
+        };
+        self.log_framework(format!("{what} {} falló: {detail}", self.object_class(who).unwrap_or("?")));
     }
 }

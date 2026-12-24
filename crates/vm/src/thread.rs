@@ -211,6 +211,8 @@ pub struct JavaThread {
     pub name: String,
     pub handle: u32, // Handle to the java.lang.Thread object
     pub alive: bool,
+    /// Ya se llamó a start().
+    pub started: bool,
     pub daemon: bool,
     /// Whether the thread has been interrupted
     pub interrupted: bool,
@@ -229,6 +231,7 @@ impl Clone for JavaThread {
             name: self.name.clone(),
             handle: self.handle,
             alive: self.alive,
+            started: self.started,
             daemon: self.daemon,
             interrupted: self.interrupted,
             join_handle: None, // Don't clone the join handle
@@ -244,6 +247,7 @@ impl JavaThread {
             id,
             name,
             handle,
+            started: false,
             alive: false, // Thread is not alive until start() is called
             daemon: false,
             interrupted: false,

@@ -12,7 +12,7 @@ const INTENT: &str = "Landroid/content/Intent;";
 const MATCH_DISABLED: u32 = 0x200;
 
 /// Lo que el manifiesto dice de un servicio.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ServiceState {
     pub enabled: bool,
     pub exported: bool,

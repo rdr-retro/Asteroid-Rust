@@ -4083,13 +4083,18 @@ impl Vm {
         });
         self.classes.insert("Ljava/util/concurrent/LinkedBlockingQueue;".into(), ClassInfo {
             descriptor: "Ljava/util/concurrent/LinkedBlockingQueue;".into(),
-            superclass: Some("Ljava/lang/Object;".into()),
+            superclass: Some("Ljava/util/AbstractCollection;".into()),
             static_fields: Vec::new(), instance_fields: Vec::new(),
             methods: vec![
                 native_method("<init>", "()V", NativeFn::BlockingQueueInit),
                 native_method("<init>", "(I)V", NativeFn::BlockingQueueInit),
                 native_method("put", "(Ljava/lang/Object;)V", NativeFn::BlockingQueueFn),
                 native_method("offer", "(Ljava/lang/Object;)Z", NativeFn::BlockingQueueFn),
+                native_method("add", "(Ljava/lang/Object;)Z", NativeFn::BlockingQueueFn),
+                native_method("contains", "(Ljava/lang/Object;)Z", NativeFn::BlockingQueueFn),
+                native_method("remove", "(Ljava/lang/Object;)Z", NativeFn::BlockingQueueFn),
+                native_method("remove", "()Ljava/lang/Object;", NativeFn::BlockingQueueFn),
+                native_method("element", "()Ljava/lang/Object;", NativeFn::BlockingQueueFn),
                 native_method("offer", "(Ljava/lang/Object;JLjava/util/concurrent/TimeUnit;)Z", NativeFn::BlockingQueueFn),
                 native_method("take", "()Ljava/lang/Object;", NativeFn::BlockingQueueFn),
                 native_method("poll", "()Ljava/lang/Object;", NativeFn::BlockingQueueFn),
@@ -4109,7 +4114,7 @@ impl Vm {
         for desc in ["Ljava/util/concurrent/SynchronousQueue;", "Ljava/util/concurrent/ArrayBlockingQueue;"] {
             self.classes.insert(desc.into(), ClassInfo {
                 descriptor: desc.into(),
-                superclass: Some("Ljava/lang/Object;".into()),
+                superclass: Some("Ljava/util/AbstractCollection;".into()),
                 static_fields: Vec::new(), instance_fields: Vec::new(),
                 methods: vec![
                     native_method("<init>", "()V", NativeFn::BlockingQueueInit),
@@ -4118,6 +4123,11 @@ impl Vm {
                     native_method("<init>", "(IZ)V", NativeFn::BlockingQueueInit),
                     native_method("put", "(Ljava/lang/Object;)V", NativeFn::BlockingQueueFn),
                     native_method("offer", "(Ljava/lang/Object;)Z", NativeFn::BlockingQueueFn),
+                native_method("add", "(Ljava/lang/Object;)Z", NativeFn::BlockingQueueFn),
+                native_method("contains", "(Ljava/lang/Object;)Z", NativeFn::BlockingQueueFn),
+                native_method("remove", "(Ljava/lang/Object;)Z", NativeFn::BlockingQueueFn),
+                native_method("remove", "()Ljava/lang/Object;", NativeFn::BlockingQueueFn),
+                native_method("element", "()Ljava/lang/Object;", NativeFn::BlockingQueueFn),
                     native_method("offer", "(Ljava/lang/Object;JLjava/util/concurrent/TimeUnit;)Z", NativeFn::BlockingQueueFn),
                     native_method("take", "()Ljava/lang/Object;", NativeFn::BlockingQueueFn),
                     native_method("poll", "()Ljava/lang/Object;", NativeFn::BlockingQueueFn),
@@ -5463,13 +5473,25 @@ impl Vm {
         });
         self.classes.insert("Ljava/lang/Thread$State;".into(), ClassInfo {
             descriptor: "Ljava/lang/Thread$State;".into(),
-            superclass: None,
-            static_fields: Vec::new(),
+            superclass: Some("Ljava/lang/Enum;".into()),
+            static_fields: THREAD_STATES
+                .iter().map(|n| FieldInfo { name: n.to_string(), type_desc: "Ljava/lang/Thread$State;".into(), access_flags: 0x4019 }).collect(),
             instance_fields: Vec::new(),
             methods: vec![
                 MethodInfo { name: "values".into(), access_flags: 0x0009, signature: "()[Ljava/lang/Thread$State;".into(), kind: MethodKind::Abstract },
                 MethodInfo { name: "valueOf".into(), access_flags: 0x0009, signature: "(Ljava/lang/String;)Ljava/lang/Thread$State;".into(), kind: MethodKind::Abstract },
             ],
         });
+        for (ordinal, name) in THREAD_STATES.iter().enumerate() {
+            const STATE: &str = "Ljava/lang/Thread$State;";
+            let name_h = self.alloc_string(name);
+            let mut fields = crate::object::FieldMap::default();
+            fields.insert(("Ljava/lang/Enum;".into(), "name".into(), "Ljava/lang/String;".into()), name_h);
+            fields.insert(("Ljava/lang/Enum;".into(), "ordinal".into(), "I".into()), ordinal as u32);
+            let h = self.push_object(Object { class: STATE.into(), fields, kind: ObjectKind::Ordinary, marked: false });
+            self.statics.insert((STATE.into(), name.to_string(), STATE.into()), h);
+        }
     }
 }
+
+const THREAD_STATES: [&str; 6] = ["NEW", "RUNNABLE", "BLOCKED", "WAITING", "TIMED_WAITING", "TERMINATED"];

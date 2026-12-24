@@ -4,7 +4,7 @@
 //! JNI entry point takes it, so native threads (pthreads of the app)
 //! can call into Java safely.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::{Condvar, Mutex};
 
 struct State {
@@ -50,6 +50,7 @@ impl Guard {
         if d == 0 {
             lock_raw();
             IN_JNI.with(|j| j.set(true));
+            take_identity();
         }
         DEPTH.with(|c| c.set(d + 1));
         Guard
@@ -62,12 +63,7 @@ impl Drop for Guard {
         DEPTH.with(|c| c.set(d));
         if d == 0 {
             IN_JNI.with(|j| j.set(false));
-            let away = DISPLACED.with(|k| k.replace(0));
-            let vm = super::registry::CURRENT.load(std::sync::atomic::Ordering::Acquire);
-            if away != 0 && !vm.is_null() {
-                // SAFETY: the VM lock is still held here.
-                unsafe { (*vm).restore_displaced(away) };
-            }
+            leave_identity();
             unlock_raw();
         }
     }
@@ -78,6 +74,59 @@ thread_local! {
     static DISPLACED: Cell<u32> = const { Cell::new(0) };
 }
 
+/// App y versión de Android con las que corre un hilo.
+pub type Identity = (Option<String>, crate::profile::ApiProfile);
+
+/// La del último código nativo lanzado desde Java: los hilos que cree
+/// trabajan para esa app.
+static LAST: Mutex<Option<Identity>> = Mutex::new(None);
+
+thread_local! {
+    /// La de este hilo mientras está en código nativo.
+    static MINE: RefCell<Option<Identity>> = const { RefCell::new(None) };
+    /// La que había en la VM al entrar por JNI, si era otra, y la actividad
+    /// que estaba delante.
+    static FOUND: RefCell<Option<(Identity, u32)>> = const { RefCell::new(None) };
+}
+
+/// Va a ejecutar código nativo de `id`. Devuelve la anterior del hilo.
+pub fn set_identity(id: Option<Identity>) -> Option<Identity> {
+    if id.is_some() { *LAST.lock().unwrap_or_else(|e| e.into_inner()) = id.clone(); }
+    MINE.with(|m| m.replace(id))
+}
+
+/// Con el cerrojo recién tomado: los demás hilos pudieron dejar la VM con
+/// la identidad de otra app.
+fn take_identity() {
+    let vm = super::registry::CURRENT.load(std::sync::atomic::Ordering::Acquire);
+    if vm.is_null() { return; }
+    // SAFETY: el cerrojo de la VM es de este hilo.
+    let vm = unsafe { &mut *vm };
+    // Un hilo que no es de la VM no puede correr sobre el estado de otro.
+    if !is_vm_thread() { vm.set_aside(); }
+    MINE.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.is_none() { *m = LAST.lock().unwrap_or_else(|e| e.into_inner()).clone(); }
+        let Some((package, profile)) = &*m else { return };
+        if vm.package_name == *package && vm.api_profile == *profile { return; }
+        let found = (vm.package_name.clone(), vm.api_profile);
+        FOUND.with(|f| f.replace(Some((found, vm.top_activity()))));
+        vm.adopt(package.clone(), *profile);
+    });
+}
+
+/// A punto de soltar el cerrojo: la VM queda como estaba.
+fn leave_identity() {
+    let found = FOUND.with(|f| f.take());
+    let vm = super::registry::CURRENT.load(std::sync::atomic::Ordering::Acquire);
+    if vm.is_null() { return; }
+    // SAFETY: el cerrojo sigue siendo de este hilo.
+    let vm = unsafe { &mut *vm };
+    if !is_vm_thread() && vm.give_back() { return; }
+    // Si abrió otra pantalla, manda ella.
+    if let Some(((package, profile), top)) = found { if vm.top_activity() == top { vm.adopt(package, profile); } }
+}
+
 pub fn set_displaced(key: u32) -> u32 {
     DISPLACED.with(|k| k.replace(key))
 }
@@ -86,6 +135,9 @@ pub fn set_displaced(key: u32) -> u32 {
 pub fn is_guest() -> bool {
     !is_vm_thread() && IN_JNI.with(|d| d.get())
 }
+
+/// Vuelve de código nativo a la llamada JNI en que estaba.
+pub fn back_in_jni() { IN_JNI.with(|j| j.set(true)); }
 
 /// `baton_acquire` marca el hilo como de la VM; un invitado no lo es.
 pub fn set_guest() {

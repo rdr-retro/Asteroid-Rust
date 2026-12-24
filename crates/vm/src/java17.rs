@@ -178,6 +178,16 @@ impl Vm {
         if declaring.starts_with("Ljava/util/concurrent/") {
             if let Some(r) = self.executor17_call(args, sig, name) { return Some(r); }
         }
+        // Format.format(Object) de un número: el mismo camino que con long y double.
+        if name == "format" && sig == "(Ljava/lang/Object;)Ljava/lang/String;" && self.object_class(recv).is_some_and(|c| c.ends_with("DecimalFormat;") || c.ends_with("NumberFormat;")) {
+            let split = |v: u64| [recv, v as u32, (v >> 32) as u32];
+            return Some(match self.cell_of(a(1)) {
+                CursorCell::Int(v) => self.call_instance(recv, "format", "(J)Ljava/lang/String;", &split(v as u64)),
+                CursorCell::Real(v) => self.call_instance(recv, "format", "(D)Ljava/lang/String;", &split(v.to_bits())),
+                _ => Err(VmError::IllegalArgument("Cannot format given Object as a Number".into())),
+            });
+        }
+        if declaring == "Ljava/io/Writer;" { return self.writer_base(recv, args, sig, name); }
         if declaring.starts_with("Ljava/nio/file/") {
             if let Some(r) = self.nio17_call(declaring, args, sig, name) { return Some(r); }
         }

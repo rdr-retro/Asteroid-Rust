@@ -215,7 +215,7 @@ impl Vm {
             "onForceLoad" if declaring != LOADER => {
                 let task = self.alloc_object(LOADER_TASK)?;
                 self.set_obj_field(task, LOADER_TASK, "loader", LOADER, recv);
-                self.services.message_queue.push((std::time::Instant::now(), 0, 0, task));
+                self.post_message((std::time::Instant::now(), 0, 0, task));
                 Outcome::ReturnVoid
             }
             "onLoadInBackground" => self.call_instance(recv, "loadInBackground", "()Ljava/lang/Object;", &[recv])?,
@@ -456,6 +456,25 @@ impl Vm {
         }))
     }
 
+    /// java.util.AbstractQueue sobre el offer(), poll() y peek() de la app.
+    fn abstract_queue_call(&mut self, recv: u32, args: &[u32], name: &str) -> Result<Outcome, VmError> {
+        let poll = |vm: &mut Vm, m: &str| vm.call_instance(recv, m, "()Ljava/lang/Object;", &[recv]);
+        match name {
+            "add" => match self.call_instance(recv, "offer", "(Ljava/lang/Object;)Z", args)? {
+                Outcome::ReturnInt(0) => Err(VmError::Throw("Ljava/lang/IllegalStateException;".into(), "Queue full".into())),
+                _ => Ok(Outcome::ReturnInt(1)),
+            },
+            "clear" => {
+                while !matches!(poll(self, "poll")?, Outcome::ReturnObject(0)) {}
+                Ok(Outcome::ReturnVoid)
+            }
+            _ => match poll(self, if name == "remove" { "poll" } else { "peek" })? {
+                Outcome::ReturnObject(0) => Err(VmError::Throw("Ljava/util/NoSuchElementException;".into(), String::new())),
+                head => Ok(head),
+            },
+        }
+    }
+
     /// Elementos de cualquier Iterable de Java.
     pub(crate) fn iterable_elements(&mut self, coll: u32) -> Result<Vec<u32>, VmError> {
         let mut out = Vec::new();
@@ -474,6 +493,32 @@ impl Vm {
 
     pub(crate) fn sysapp_call(&mut self, declaring: &str, recv: u32, args: &[u32], sig: &str, name: &str) -> Reply {
         let a = |i: usize| args.get(i).copied().unwrap_or(0);
+        if matches!(name, "startIntentSender" | "startIntentSenderForResult" | "getCallingPackage" | "getCreatorPackage" | "getCreatorUid" | "getTargetPackage") {
+            if let Some(r) = self.intents17_call(declaring, recv, args, sig, name) { return Some(r); }
+        }
+        if matches!(declaring, "Landroid/os/UserHandle;" | "Landroid/os/UserManager;" | "Landroid/os/Process;") {
+            if let Some(r) = self.users17_call(declaring, recv, args, sig, name) { return Some(r); }
+        }
+        if name == "getSerial" && declaring == "Landroid/os/Build;" { return Some(self.get_serial()); }
+        if name == "getLocales" && sig == "()[Ljava/lang/String;" {
+            if let Some(r) = self.users17_call(declaring, recv, args, sig, name) { return Some(r); }
+        }
+        if declaring.starts_with("Landroid/content/Content") || declaring.starts_with("Landroid/database/ContentObserver") {
+            if let Some(r) = self.providers17_call(declaring, recv, args, sig, name) { return Some(r); }
+        }
+        if matches!(declaring, crate::values17::VALUES | crate::values17::BUILDER) {
+            if let Some(r) = self.values17_call(declaring, recv, args, sig, name) { return Some(r); }
+        }
+        if matches!(declaring, "Landroid/os/HandlerThread;" | "Landroid/os/Looper;" | "Landroid/os/Handler;") {
+            if let Some(r) = self.loopers17_call(declaring, recv, args, sig, name) { return Some(r); }
+        }
+        if declaring == "Landroid/util/LruCache;" { return self.lrucache_call(recv, args, name); }
+        if declaring == "Landroid/app/PendingIntent;" {
+            if let Some(r) = self.pending17_call(args, sig, name) { return Some(r); }
+        }
+        if name.starts_with("send") || declaring.starts_with("Landroid/content/BroadcastReceiver") {
+            if let Some(r) = self.broadcasts17_call(declaring, recv, args, sig, name) { return Some(r); }
+        }
         match declaring {
             "Landroid/accounts/AccountManager;" => match name {
                 "get" => Some(self.alloc_object(declaring).map(Outcome::ReturnObject)),
@@ -482,6 +527,29 @@ impl Vm {
                 "addOnAccountsUpdatedListener" | "removeOnAccountsUpdatedListener" => void(),
                 _ => None,
             },
+            _ if name == "of" && declaring.starts_with("Landroid/content/pm/PackageManager$") && declaring.ends_with("Flags;") => self.signatures_call(declaring, recv, args, sig, name),
+            "Landroid/app/PendingIntent;" if matches!(name, "getCreatorUid" | "getCreatorPackage" | "getTargetPackage") => {
+                let owner = self.owner_of(&[recv]).unwrap_or_default();
+                Some(Ok(if name == "getCreatorUid" { Outcome::ReturnInt(self.app_uid(&owner) as i32) } else { Outcome::ReturnObject(self.alloc_string(&owner)) }))
+            }
+            "Landroid/content/pm/Signature;" | "Landroid/content/pm/SigningInfo;" => self.signatures_call(declaring, recv, args, sig, name),
+            "Landroid/database/sqlite/SQLiteDatabase$OpenParams$Builder;" => {
+                let flags = self.obj_field(recv, declaring, "mOpenFlags", "I");
+                match name {
+                    "addOpenFlags" | "removeOpenFlags" | "setOpenFlags" => {
+                        let v = match name { "addOpenFlags" => flags | a(1), "removeOpenFlags" => flags & !a(1), _ => a(1) };
+                        self.set_obj_field(recv, declaring, "mOpenFlags", "I", v);
+                        obj(recv)
+                    }
+                    "build" => Some(self.alloc_object("Landroid/database/sqlite/SQLiteDatabase$OpenParams;").map(|h| {
+                        self.set_obj_field(h, "Landroid/database/sqlite/SQLiteDatabase$OpenParams;", "mOpenFlags", "I", flags);
+                        Outcome::ReturnObject(h)
+                    })),
+                    _ => None,
+                }
+            }
+            "Landroid/database/sqlite/SQLiteDatabase$OpenParams;" if name == "getOpenFlags" => Some(Ok(Outcome::ReturnInt(self.obj_field(recv, declaring, "mOpenFlags", "I") as i32))),
+            "Ljava/util/AbstractQueue;" if recv != 0 && matches!(name, "add" | "clear" | "remove" | "element") => Some(self.abstract_queue_call(recv, args, name)),
             "Ljava/util/AbstractMap;" if recv != 0 => self.abstract_map_call(recv, args, name).transpose(),
             ARRAY_MAP | ARRAY_SET => self.array_map_call(declaring, recv, args, sig, name).transpose(),
             MAP if recv == 0 || matches!(name, "of" | "ofEntries" | "copyOf" | "entry") => self.map_factory(args, sig, name).transpose(),
@@ -619,6 +687,19 @@ mod tests {
 #[cfg(test)]
 mod map_tests {
     use crate::{Outcome, Vm};
+
+    #[test]
+    fn lo_anadido_a_una_cola_bloqueante_se_recoge() {
+        let mut vm = Vm::empty();
+        for class in ["Ljava/util/concurrent/LinkedBlockingQueue;", "Ljava/util/concurrent/ArrayBlockingQueue;"] {
+            let q = vm.alloc_object(class).unwrap();
+            vm.call_instance(q, "<init>", "(I)V", &[q, 4]).unwrap();
+            let x = vm.alloc_string("x");
+            assert!(matches!(vm.call_instance(q, "add", "(Ljava/lang/Object;)Z", &[q, x]).unwrap(), Outcome::ReturnInt(1)), "{class}");
+            assert!(matches!(vm.call_instance(q, "contains", "(Ljava/lang/Object;)Z", &[q, x]).unwrap(), Outcome::ReturnInt(1)), "{class}");
+            assert!(matches!(vm.call_instance(q, "take", "()Ljava/lang/Object;", &[q]).unwrap(), Outcome::ReturnObject(h) if h == x), "{class}");
+        }
+    }
 
     #[test]
     fn las_vistas_de_un_mapa_ven_lo_que_se_anade_despues() {

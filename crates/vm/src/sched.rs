@@ -73,12 +73,15 @@ pub(crate) enum Job {
     Service { service: u32, thread: u32 },
     /// Hilo de dibujo de un `GLSurfaceView`.
     Gl { view: u32, thread: u32 },
+    /// `HandlerThread` con cola propia (loopers17.rs).
+    Looper { thread: u32, looper: u32 },
 }
 
 impl Job {
     pub(crate) fn handles(&self) -> Vec<u32> {
         match self {
             Job::Thread { thread } => vec![*thread],
+            Job::Looper { thread, looper } => vec![*thread, *looper],
             Job::Async { task, params, thread } => vec![*task, *params, *thread],
             Job::Service { service, thread } => vec![*service, *thread],
             Job::Gl { view, thread } => vec![*view, *thread],
@@ -104,6 +107,7 @@ pub(crate) struct ThreadState {
     /// App y versión de Android del hilo, y actividad que había delante.
     pub app: Option<(Option<String>, crate::profile::ApiProfile)>,
     pub top: u32,
+    pub caller: Option<String>,
 }
 
 impl ThreadState {
@@ -165,6 +169,7 @@ impl Vm {
             worker_id: std::mem::take(&mut self.worker_id),
             slice_deadline: self.slice_deadline.take(),
             app: Some((self.package_name.clone(), self.api_profile)),
+            caller: self.binder_caller.take(),
             top: self.activity_stack.last().map_or(0, |r| r.handle),
         }
     }
@@ -182,6 +187,7 @@ impl Vm {
         self.monitor_tid = s.monitor_tid;
         self.worker_id = s.worker_id;
         self.slice_deadline = s.slice_deadline;
+        self.binder_caller = s.caller;
         // El hilo principal sigue a la actividad que otro haya puesto delante.
         let top = self.activity_stack.last().map_or(0, |r| r.handle);
         if self.worker_id == 0 && s.top != top {
@@ -194,17 +200,20 @@ impl Vm {
         }
     }
 
-    fn park(&mut self, key: u32) {
+    pub(crate) fn park(&mut self, key: u32) {
         let st = self.take_thread_state();
         self.parked.insert(key, st);
         // The VM lock (for app native threads) travels with the baton.
         #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
-        crate::native::gil::baton_release();
+        {
+            self.give_back();
+            crate::native::gil::baton_release();
+        }
     }
 
     /// Casilla propia para quien reparte turnos: el hilo principal y un
     /// hilo nativo que entró por JNI pueden estar repartiendo a la vez.
-    fn turn_key(&mut self) -> u32 {
+    pub(crate) fn turn_key(&mut self) -> u32 {
         self.turn_keys = self.turn_keys.wrapping_add(1);
         0x8000_0000 | self.turn_keys
     }
@@ -215,32 +224,36 @@ impl Vm {
             && self.trace_frames.is_empty() && self.local_roots.is_empty()
     }
 
-    /// Un hilo nativo acaba su llamada JNI: vuelve el estado que apartó.
-    pub(crate) fn restore_displaced(&mut self, key: u32) {
-        if let Some(st) = self.parked.remove(&key) {
-            self.put_thread_state(st);
-        }
+    /// Con el cerrojo recién tomado: aparta el estado del hilo que lo soltó
+    /// a medias (el principal, dentro de código nativo), que no es de este.
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    pub(crate) fn set_aside(&mut self) {
+        if self.vacant() { return; }
+        let away = self.turn_key();
+        let st = self.take_thread_state();
+        self.parked.insert(away, st);
+        // Si ya había uno apartado, el nuevo lo sustituye.
+        let old = crate::native::gil::set_displaced(away);
+        self.parked.remove(&old);
     }
 
-    fn unpark(&mut self, key: u32) {
+    /// Antes de soltar el cerrojo: devuelve el estado apartado, si lo hay.
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    pub(crate) fn give_back(&mut self) -> bool {
+        let Some(st) = self.parked.remove(&crate::native::gil::set_displaced(0)) else { return false };
+        self.put_thread_state(st);
+        true
+    }
+
+    pub(crate) fn unpark(&mut self, key: u32) {
         #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
         {
             use crate::native::gil;
             let guest = gil::is_guest();
             gil::baton_acquire();
-            // El hilo principal pudo seguir mientras este esperaba: su
-            // estado se guarda hasta que termine la llamada JNI.
-            if guest {
-                gil::set_guest();
-                if !self.vacant() {
-                    let away = self.turn_key();
-                    let st = self.take_thread_state();
-                    self.parked.insert(away, st);
-                    // Si ya había uno apartado, el nuevo lo sustituye.
-                    let old = gil::set_displaced(away);
-                    self.parked.remove(&old);
-                }
-            }
+            if guest { gil::set_guest(); }
+            // El hilo principal pudo seguir mientras este esperaba.
+            self.set_aside();
         }
         if let Some(st) = self.parked.remove(&key) {
             self.put_thread_state(st);
@@ -257,10 +270,11 @@ impl Vm {
             id
         };
         let thread = match &job {
-            Job::Thread { thread } | Job::Async { thread, .. } | Job::Service { thread, .. } | Job::Gl { thread, .. } => *thread,
+            Job::Thread { thread } | Job::Async { thread, .. } | Job::Service { thread, .. } | Job::Gl { thread, .. } | Job::Looper { thread, .. } => *thread,
         };
+        let code = match &job { Job::Async { task, .. } => *task, Job::Service { service, .. } => *service, _ => 0 };
         let target = self.obj_field(thread, "Ljava/lang/Thread;", "target", "Ljava/lang/Runnable;");
-        let owner = self.owner_of(&[thread, target]).or_else(|| self.package_name.clone());
+        let owner = self.owner_of(&[code, thread, target]).or_else(|| self.package_name.clone());
         let profile = owner.as_deref().map_or(self.api_profile, |p| self.package_profile(p));
         self.parked.insert(
             id,
@@ -773,7 +787,7 @@ impl Vm {
             let cancelled = self.obj_field(task, "Landroid/os/AsyncTask;", "mCancelled", "Z") != 0;
             let callback = if cancelled { "onCancelled" } else { "onPostExecute" };
             self.set_obj_field(task, "Landroid/os/AsyncTask;", "asteroid:finished", "Z", 1);
-            if let Err(e) = self.call_instance(task, callback, "(Ljava/lang/Object;)V", &[task, result]) {
+            if let Err(e) = self.run_as_owner(&[task], |vm| vm.call_instance(task, callback, "(Ljava/lang/Object;)V", &[task, result])) {
                 let detail = self.describe_vm_error(&e);
                 self.log_framework(format!("AsyncTask {callback} falló: {detail}"));
             }
@@ -845,6 +859,8 @@ impl Vm {
                 self.sched_notify(thread, true);
             }
             Job::Async { task, params, .. } => {
+                // El código de la tarea puede soltar su propio `this`.
+                self.local_roots.extend([task, params]);
                 let r = self.call_instance(task, "doInBackground", "([Ljava/lang/Object;)Ljava/lang/Object;", &[task, params]);
                 match r {
                     Ok(out) => {
@@ -870,7 +886,9 @@ impl Vm {
                 self.gl_thread(view);
                 self.sched_notify(thread, true);
             }
+            Job::Looper { thread, looper } => self.run_looper(thread, looper),
             Job::Service { service, .. } => {
+                self.local_roots.push(service);
                 while let Some(intent) = self.intent_queue.get(&service).and_then(|q| q.front().copied()) {
                     self.handle_service_intent(service, intent);
                     if let Some(q) = self.intent_queue.get_mut(&service) { q.pop_front(); }
@@ -908,7 +926,10 @@ fn worker_main(sched: Arc<Sched>, id: u32) {
     // Done: drop our per-thread state and give the baton back.
     let _ = vm.take_thread_state();
     #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
-    crate::native::gil::baton_release();
+    {
+        vm.give_back();
+        crate::native::gil::baton_release();
+    }
     let mut g = sched.m.lock().unwrap();
     if let Some(w) = g.workers.iter_mut().find(|w| w.id == id) {
         w.state = WState::Done;

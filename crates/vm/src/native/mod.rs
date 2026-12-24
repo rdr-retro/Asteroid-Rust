@@ -22,6 +22,7 @@ mod musl;
 pub(crate) mod linker;
 pub(crate) mod ndk;
 mod egl_java;
+mod waits;
 pub(crate) mod vulkan;
 mod system_files;
 pub(crate) use jnienv::mutf8_encode as mutf8;
@@ -228,6 +229,13 @@ pub fn jni_symbols(class: &str, name: &str, sig: &str) -> [String; 2] {
     [short.clone(), format!("{short}__{}", mangle(params))]
 }
 
+/// Los hilos nativos no deben encontrar una VM que ya no existe.
+impl Drop for Vm {
+    fn drop(&mut self) {
+        let _ = registry::CURRENT.compare_exchange(self, std::ptr::null_mut(), Ordering::AcqRel, Ordering::Relaxed);
+    }
+}
+
 impl Vm {
     /// Load an app library and its dependencies with the Rust linker,
     /// then run its initializers and JNI_OnLoad. Ok(false): no library
@@ -353,6 +361,8 @@ impl Vm {
         registry::CURRENT.store(self as *mut Vm, Ordering::Release);
         let prev_pending = registry::PENDING.swap(0, Ordering::AcqRel);
         let roots = self.local_roots.len();
+        let (id, top) = ((self.package_name.clone(), self.api_profile), self.top_activity());
+        let outer = gil::set_identity(Some(id.clone()));
         let r = if self.on_worker() {
             // A Java worker thread: native code may block for long (event
             // loops, waits on other native threads), so it runs without
@@ -366,12 +376,30 @@ impl Vm {
             let tid = crate::native::thread_id();
             registry::THREAD_LOCALS.lock().unwrap_or_else(|e| e.into_inner()).retain(|(t, _)| *t != tid);
             r
+        } else if gil::is_guest() {
+            // Un hilo nativo que llamó a Java y vuelve a código nativo: el
+            // estado que apartó al entrar tiene que volver a su dueño.
+            let me = self.turn_key();
+            let vm = self as *mut Vm;
+            self.park(me);
+            // SAFETY: como arriba.
+            let r = f(unsafe { &mut *vm });
+            gil::back_in_jni();
+            self.unpark(me);
+            r
         } else {
             let depth = gil::release_all();
             let r = f(self);
             gil::reacquire(depth);
+            // Mientras, otros hilos corrieron como otras apps.
+            match self.activity_stack.last().filter(|t| t.handle != top).map(|t| t.package.clone()) {
+                Some(p) => { let profile = self.package_profile(&p); self.adopt(Some(p), profile) }
+                None => self.adopt(id.0, id.1),
+            }
             r
         };
+        gil::set_identity(None);
+        if outer.is_some() { gil::set_identity(outer); }
         self.local_roots.truncate(roots);
         let pending = registry::PENDING.swap(prev_pending, Ordering::AcqRel);
         (r, (pending != 0).then_some(pending))

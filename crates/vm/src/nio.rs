@@ -42,8 +42,9 @@ fn sm(name: &str, sig: &str) -> MethodInfo {
 }
 
 /// Supported charsets by canonical name.
-#[derive(Clone, Copy, PartialEq)]
-enum Cs {
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum Cs {
+    #[default]
     Utf8,
     Latin1,
     Ascii,
@@ -52,7 +53,7 @@ enum Cs {
 }
 
 impl Cs {
-    fn of(name: &str) -> Cs {
+    pub(crate) fn of(name: &str) -> Cs {
         match name.to_ascii_uppercase().replace('_', "-").as_str() {
             "ISO-8859-1" | "LATIN1" | "ISO8859-1" => Cs::Latin1,
             "US-ASCII" | "ASCII" => Cs::Ascii,
@@ -346,7 +347,7 @@ impl Vm {
         Ok(Outcome::ReturnWide(n - left))
     }
 
-    fn charset_of(&mut self, cs: u32) -> Cs {
+    pub(crate) fn charset_of(&mut self, cs: u32) -> Cs {
         let h = self.obj_field(cs, CHARSET, "mName", STR);
         let name = if h != 0 {
             self.string_value(h).unwrap_or("UTF-8").to_string()
@@ -1102,7 +1103,7 @@ fn units_of(data: &[u8], pos: usize, limit: usize, le: bool, scale: usize) -> Ve
 }
 
 /// Encode UTF-16 units; returns (bytes, units consumed).
-fn encode_units(cs: Cs, units: &[u16], eoi: bool) -> (Vec<u8>, usize) {
+pub(crate) fn encode_units(cs: Cs, units: &[u16], eoi: bool) -> (Vec<u8>, usize) {
     let mut out = Vec::with_capacity(units.len());
     let mut i = 0;
     while i < units.len() {
@@ -1137,6 +1138,17 @@ fn decode_bytes(cs: Cs, bytes: &[u8]) -> Vec<u16> {
             .map(|c| if cs == Cs::Utf16Be { u16::from_be_bytes([c[0], c[1]]) } else { u16::from_le_bytes([c[0], c[1]]) })
             .collect(),
     }
+}
+
+/// Descodifica lo que esté completo: letras y bytes gastados.
+pub(crate) fn decode_some(cs: Cs, bytes: &[u8], end: bool) -> (Vec<u16>, usize) {
+    let n = match cs {
+        _ if end => bytes.len(),
+        Cs::Utf8 => complete_utf8_prefix(bytes),
+        Cs::Utf16Be | Cs::Utf16Le => bytes.len() & !1,
+        _ => bytes.len(),
+    };
+    (decode_bytes(cs, &bytes[..n]), n)
 }
 
 /// Length of the longest prefix that does not end inside a UTF-8 sequence.

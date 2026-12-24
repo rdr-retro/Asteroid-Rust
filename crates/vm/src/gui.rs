@@ -500,25 +500,61 @@ pub fn menu_hit(x: i32, y: i32, width: i32, height: i32, m: &MenuPanel) -> Optio
 /// Keyboard height in dp.
 pub const KEYBOARD_H: i32 = 168;
 pub fn keyboard_h() -> i32 { dp(KEYBOARD_H as f32) }
-pub const KEY_ROWS: [&str; 4] = ["1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"];
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum KeyHit { Char(char), Backspace, Enter, Space, Hide }
+pub enum KeyHit { Char(char), Backspace, Enter, Space, Hide, Shift, Symbols }
+
+/// Letras, mayúsculas y dos páginas de símbolos.
+const KEY_PAGES: [[&str; 4]; 4] = [
+    ["1234567890", "qwertyuiop", "asdfghjklñ", "zxcvbnm"],
+    ["1234567890", "QWERTYUIOP", "ASDFGHJKLÑ", "ZXCVBNM"],
+    ["1234567890", "@#€_&-+()/", "*\"':;!?=%$", ",.<>~^|"],
+    ["1234567890", "[]{}\\`´¨·°", "áéíóúüçàè¿", "¡£¥§«»ª"],
+];
+static KEY_PAGE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Cambia de página tras pulsar `key`. La mayúscula vale para una letra.
+pub(crate) fn turn_key_page(key: KeyHit) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let page = KEY_PAGE.load(Relaxed);
+    KEY_PAGE.store(match key {
+        KeyHit::Shift => page ^ 1,
+        KeyHit::Symbols => if page < 2 { 2 } else { 0 },
+        KeyHit::Char(c) if page == 1 && c.is_alphabetic() => 0,
+        KeyHit::Hide | KeyHit::Enter => 0,
+        _ => page,
+    }, Relaxed);
+}
+
+/// Las teclas con su sitio, en una pantalla que acaba en `height`.
+fn keys(width: i32, height: i32) -> Vec<(KeyHit, String, (i32, i32, i32, i32))> {
+    let page = KEY_PAGE.load(std::sync::atomic::Ordering::Relaxed);
+    let (top, row_h) = (height - keyboard_h(), keyboard_h() / 5);
+    let mut out = Vec::new();
+    let mut row = |r: i32, keys: Vec<(KeyHit, String, i32)>| {
+        let total: i32 = keys.iter().map(|k| k.2).sum();
+        let mut at = 0;
+        for (key, label, w) in keys {
+            let x = width * at / total;
+            at += w;
+            out.push((key, label, (x, top + r * row_h, width * at / total - x, row_h)));
+        }
+    };
+    let chars = |s: &str| s.chars().map(|c| (KeyHit::Char(c), c.to_string(), 2)).collect::<Vec<_>>();
+    for (r, k) in KEY_PAGES[page][..3].iter().enumerate() { row(r as i32, chars(k)); }
+    let shift = ["Aa", "AA", "1/2", "2/2"][page];
+    let mut third = vec![(KeyHit::Shift, shift.to_string(), 3)];
+    third.extend(chars(KEY_PAGES[page][3]));
+    third.push((KeyHit::Backspace, "<x".into(), 3));
+    row(3, third);
+    row(4, vec![(KeyHit::Hide, "v".into(), 2), (KeyHit::Symbols, if page < 2 { "?123" } else { "abc" }.into(), 3), (KeyHit::Char('@'), "@".into(), 2),
+        (KeyHit::Space, String::new(), 7), (KeyHit::Char('.'), ".".into(), 2), (KeyHit::Enter, "Enter".into(), 4)]);
+    out
+}
+
 pub fn keyboard_hit(x: i32, y: i32, width: i32, height: i32) -> Option<KeyHit> {
-    let top = height - keyboard_h();
-    if y < top { return None; }
-    let row_h = keyboard_h() / 5;
-    let row = ((y - top) / row_h).min(4);
-    if row == 4 {
-        // bottom row: hide | space | enter
-        if x < width / 5 { return Some(KeyHit::Hide); }
-        if x > width * 4 / 5 { return Some(KeyHit::Enter); }
-        return Some(KeyHit::Space);
-    }
-    let keys = KEY_ROWS[row as usize];
-    let n = keys.chars().count() as i32 + if row == 3 { 1 } else { 0 };
-    let idx = (x * n / width.max(1)).min(n - 1);
-    if row == 3 && idx == n - 1 { return Some(KeyHit::Backspace); }
-    keys.chars().nth(idx as usize).map(KeyHit::Char)
+    if y < height - keyboard_h() { return None; }
+    let y = y.min(height - keyboard_h() + keyboard_h() / 5 * 5 - 1);
+    keys(width, height).into_iter().find(|(_, _, (kx, ky, kw, kh))| x >= *kx && x < kx + kw && y >= *ky && y < ky + kh).map(|k| k.0)
 }
 
 /// Status bar height in dp. Classic Android 2 is 25dp; Raúl
@@ -6982,39 +7018,14 @@ pub fn draw_overlays_inset(
     if keyboard {
         let top = height - keyboard_h();
         fb.fill_rect(0, top, width, keyboard_h(), 0xff1c_1c1c);
-        let row_h = keyboard_h() / 5;
-        for (r, keys) in KEY_ROWS.iter().enumerate() {
-            let extra = if r == 3 { 1 } else { 0 };
-            let n = keys.chars().count() as i32 + extra;
-            let kw = width / n;
-            for (i, ch) in keys.chars().enumerate() {
-                let x = i as i32 * kw;
-                let y = top + r as i32 * row_h;
-                fb.fill_rect(x + dp(2.0), y + dp(3.0), kw - dp(4.0), row_h - dp(6.0), 0xff3a_3a3a);
-                border(fb, x + dp(2.0), y + dp(3.0), kw - dp(4.0), row_h - dp(6.0), 0xff11_1111);
-                let s = ch.to_string();
-                let tw = measure_text(&s, sp(16.0), false);
-                draw_text(fb, (x, y, kw, row_h), x + (kw - tw) / 2, y + dp(7.0), &s, sp(16.0), false, 0xffff_ffff);
-            }
-            if r == 3 {
-                let x = (n - 1) * kw;
-                let y = top + r as i32 * row_h;
-                fb.fill_rect(x + dp(2.0), y + dp(3.0), kw - dp(4.0), row_h - dp(6.0), 0xff55_5555);
-                border(fb, x + dp(2.0), y + dp(3.0), kw - dp(4.0), row_h - dp(6.0), 0xff11_1111);
-                let tw = measure_text("<x", sp(14.0), true);
-                draw_text(fb, (x, y, kw, row_h), x + (kw - tw) / 2, y + dp(8.0), "<x", sp(14.0), true, 0xffff_ffff);
-            }
+        for (key, label, (x, y, kw, kh)) in keys(width, height) {
+            let plain = matches!(key, KeyHit::Char(_) | KeyHit::Space);
+            fb.fill_rect(x + dp(2.0), y + dp(3.0), kw - dp(4.0), kh - dp(6.0), if plain { 0xff3a_3a3a } else { 0xff55_5555 });
+            border(fb, x + dp(2.0), y + dp(3.0), kw - dp(4.0), kh - dp(6.0), 0xff11_1111);
+            let size = sp(if plain { 16.0 } else { 13.0 });
+            let tw = measure_text(&label, size, !plain);
+            draw_text(fb, (x, y, kw, kh), x + (kw - tw) / 2, y + dp(if plain { 7.0 } else { 9.0 }), &label, size, !plain, 0xffff_ffff);
         }
-        let y = top + 4 * row_h;
-        fb.fill_rect(dp(2.0), y + dp(3.0), width / 5 - dp(4.0), row_h - dp(6.0), 0xff55_5555);
-        border(fb, dp(2.0), y + dp(3.0), width / 5 - dp(4.0), row_h - dp(6.0), 0xff11_1111);
-        draw_text(fb, (0, y, width / 5, row_h), dp(8.0), y + dp(8.0), "v", sp(16.0), true, 0xffff_ffff);
-        fb.fill_rect(width / 5 + dp(2.0), y + dp(3.0), width * 3 / 5 - dp(4.0), row_h - dp(6.0), 0xff3a_3a3a);
-        border(fb, width / 5 + dp(2.0), y + dp(3.0), width * 3 / 5 - dp(4.0), row_h - dp(6.0), 0xff11_1111);
-        fb.fill_rect(width * 4 / 5 + dp(2.0), y + dp(3.0), width / 5 - dp(4.0), row_h - dp(6.0), 0xff55_5555);
-        border(fb, width * 4 / 5 + dp(2.0), y + dp(3.0), width / 5 - dp(4.0), row_h - dp(6.0), 0xff11_1111);
-        let tw = measure_text("Enter", sp(13.0), true);
-        draw_text(fb, (width * 4 / 5, y, width / 5, row_h), width * 4 / 5 + (width / 5 - tw) / 2, y + dp(8.0), "Enter", sp(13.0), true, 0xffff_ffff);
     }
     if let Some(m) = menu {
         let mh = menu_height(m);

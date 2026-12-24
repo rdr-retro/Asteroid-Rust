@@ -31,7 +31,7 @@ pub fn label_mark(id: &str) -> &'static str {
 }
 
 impl Vm {
-    fn package_known(&self, id: &str) -> bool {
+    pub(crate) fn package_known(&self, id: &str) -> bool {
         self.installed_packages.iter().any(|p| p.package == id)
     }
 
@@ -150,7 +150,7 @@ impl Vm {
 
     /// `engine`: la busca el motor web, que mira antes en sus clases que en
     /// las de la app que lo usa (las dos pueden traer `org.chromium...`).
-    fn class_seen(&self, desc: &str, engine: bool) -> String {
+    pub(crate) fn class_seen(&self, desc: &str, engine: bool) -> String {
         let who = if engine { self.web_engine() } else { None }.or(self.package_name.as_deref());
         match who {
             Some(p) if !desc.contains('~') => self.class_in_app(p, desc),
@@ -196,7 +196,7 @@ impl Vm {
         self.set_obj_field(h, "Ljava/lang/Object;", "a2:owner", "I", i as u32 + 1);
     }
 
-    fn stamped_owner(&self, handles: &[u32]) -> Option<String> {
+    pub(crate) fn stamped_owner(&self, handles: &[u32]) -> Option<String> {
         handles.iter().filter(|h| **h != 0).find_map(|h| {
             let i = self.obj_field(*h, "Ljava/lang/Object;", "a2:owner", "I") as usize;
             self.owner_ids.get(i.checked_sub(1)?).cloned()
@@ -214,6 +214,8 @@ impl Vm {
         }
         self.package_runtimes.iter().find(|(_, r)| r.dex_id == group).map(|(p, _)| p.clone())
     }
+
+    pub(crate) fn top_activity(&self) -> u32 { self.activity_stack.last().map_or(0, |r| r.handle) }
 
     /// Pone la identidad de una app en este hilo, sin tocar la pantalla.
     pub(crate) fn adopt(&mut self, package: Option<String>, profile: ApiProfile) {

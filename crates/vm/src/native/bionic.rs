@@ -440,7 +440,7 @@ fn shim(name: &str) -> Option<usize> {
 /// Address for an undefined symbol of an app library: bionic shims,
 /// then the libraries this linker loaded, then the host C library.
 pub fn resolve(name: &str) -> Option<usize> {
-    if let Some(a) = shim(name).or_else(|| stdio_shim(name)).or_else(|| android_shim(name)).or_else(|| fs_shim(name)).or_else(|| chk_shim(name)).or_else(|| super::bionic_abi::abi_shim(name)) {
+    if let Some(a) = shim(name).or_else(|| super::waits::shim(name)).or_else(|| stdio_shim(name)).or_else(|| android_shim(name)).or_else(|| fs_shim(name)).or_else(|| chk_shim(name)).or_else(|| super::bionic_abi::abi_shim(name)) {
         return Some(a);
     }
     if let Some(a) = registry::lookup_global(name) {

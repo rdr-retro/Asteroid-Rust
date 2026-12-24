@@ -1063,6 +1063,7 @@ fn open_window(width: usize, height: usize) -> Result<(minifb::Window, usize, us
     // Pace *after* processing input. minifb's limiter sleeps after polling
     // events but before returning them to us, delaying the first drag.
     win.set_target_fps(0);
+    win.set_input_callback(Box::new(TypedChars));
     Ok((win, win_w, win_h, scale_div))
 }
 
@@ -1305,6 +1306,7 @@ fn run_window(vm: &mut Vm, width: usize, height: usize, mut bridge: Option<&mut 
             let shape = |w: usize, h: usize| minifb::Window::new("ASTEROID", w, h, minifb::WindowOptions { resize: true, ..Default::default() });
             if let Ok(mut next) = shape(win_h, win_w) {
                 next.set_target_fps(0);
+                next.set_input_callback(Box::new(TypedChars));
                 win = next;
                 (win_w, win_h) = (win_h, win_w);
             }
@@ -1445,15 +1447,16 @@ fn run_window(vm: &mut Vm, width: usize, height: usize, mut bridge: Option<&mut 
                 if let Err(e) = vm.enter_text() { println!("intro bloqueado: {e:?}"); }
                 continue;
             }
-            let ch = key_char(key, win.is_key_down(Key::LeftShift) || win.is_key_down(Key::RightShift));
-            if let Some(s) = ch {
-                match vm.type_text(&s) {
-                    Ok(_) => {
-                        let _ = vm.refresh_adapters();
-                    }
-                    Err(e) => println!("teclear bloqueado: {e:?}"),
-                }
+            if key == Key::Backspace {
+                if let Err(e) = vm.type_text("\u{8}") { println!("borrar bloqueado: {e:?}"); }
+                let _ = vm.refresh_adapters();
             }
+        }
+        let typed = TYPED.with(|t| t.take());
+        if !typed.is_empty() {
+            last_activity = Instant::now();
+            if let Err(e) = vm.type_text(&typed) { println!("teclear bloqueado: {e:?}"); }
+            let _ = vm.refresh_adapters();
         }
         // Continue pumping events even when the previous pixels are reusable.
         match vm.render_gui_if_needed(width, height) {
@@ -1474,19 +1477,15 @@ fn run_window(vm: &mut Vm, width: usize, height: usize, mut bridge: Option<&mut 
     Ok(())
 }
 
-fn key_char(key: minifb::Key, shift: bool) -> Option<String> {
-    use minifb::Key::*;
-    let c = match key {
-        A => 'a', B => 'b', C => 'c', D => 'd', E => 'e', F => 'f',
-        G => 'g', H => 'h', I => 'i', J => 'j', K => 'k', L => 'l',
-        M => 'm', N => 'n', O => 'o', P => 'p', Q => 'q', R => 'r',
-        S => 's', T => 't', U => 'u', V => 'v', W => 'w', X => 'x',
-        Y => 'y', Z => 'z',
-        Key0 => '0', Key1 => '1', Key2 => '2', Key3 => '3', Key4 => '4',
-        Key5 => '5', Key6 => '6', Key7 => '7', Key8 => '8', Key9 => '9',
-        Space => ' ',
-        Backspace => return Some("\u{8}".to_string()),
-        _ => return None,
-    };
-    Some(if shift { c.to_uppercase().collect() } else { c.to_string() })
+thread_local! {
+    /// Lo tecleado en la ventana, ya con la distribución del teclado: `@`,
+    /// eñes, mayúsculas y símbolos.
+    static TYPED: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+struct TypedChars;
+impl minifb::InputCallback for TypedChars {
+    fn add_char(&mut self, c: u32) {
+        if let Some(c) = char::from_u32(c).filter(|c| !c.is_control()) { TYPED.with(|t| t.borrow_mut().push(c)); }
+    }
 }

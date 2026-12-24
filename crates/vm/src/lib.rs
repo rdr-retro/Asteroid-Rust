@@ -262,7 +262,20 @@ mod sparse;
 mod trust;
 mod apksig;
 mod digest;
+mod broadcasts17;
+mod values17;
+mod loopers17;
+mod textio17;
+mod lrucache;
+mod providers17;
+pub use providers17::ProviderDecl;
+mod extras;
+mod pending17;
+mod serial17;
+mod users17;
+mod intents17;
 mod services17;
+mod signatures17;
 pub use services17::ServiceState;
 pub mod accounts17;
 mod buffers;
@@ -834,6 +847,7 @@ pub struct Vm {
     pub(crate) authenticators: HashMap<String, Vec<accounts17::Authenticator>>,
     /// Certificados que firman cada app, ya comprobados.
     pub(crate) package_signers: HashMap<String, Vec<Vec<u8>>>,
+    pub(crate) app_uids: Vec<(String, u32)>,
     screen: screen::Screen,
     /// (class, name, type) of an instance-field reference -> declaring
     /// app class (see app_field_owner).
@@ -1077,6 +1091,8 @@ pub struct Vm {
     parked: sched::ParkedMap,
     turn_keys: u32,
     worker_jobs: HashMap<u32, sched::Job>,
+    /// Hilos con cola de mensajes propia.
+    loopers: Vec<loopers17::LooperThread>,
     /// Finished AsyncTasks (task, result, ok) for the UI thread.
     async_done: Vec<(u32, u32, bool)>,
     /// AsyncTasks waiting for a pool thread (task, params).
@@ -1093,6 +1109,22 @@ pub struct Vm {
     /// startActivity y finish() pedidos entretanto (perfil Android 17):
     /// paquete, clase, intent, contexto y código; y actividades a cerrar.
     later_starts: Vec<(String, String, [u32; 2], i32)>,
+    serial_readers: std::collections::HashSet<String>,
+    pending_intents: Vec<u32>,
+    /// Último startId de cada servicio.
+    start_ids: HashMap<String, u32>,
+    text_io: HashMap<u32, textio17::TextIo>,
+    /// Proveedores del manifiesto de cada paquete y los que ya están creados.
+    provider_decls: HashMap<String, Vec<ProviderDecl>>,
+    providers: HashMap<(String, String), providers17::Running>,
+    observers: Vec<providers17::Observing>,
+    /// Permisos que pide y que define cada paquete, estos con su nivel.
+    package_permissions: HashMap<String, (std::collections::HashSet<String>, Vec<(String, u32)>)>,
+    /// Quién llama al código que corre en este hilo, si es otra app.
+    binder_caller: Option<String>,
+    broadcasts: std::collections::VecDeque<broadcasts17::Broadcast>,
+    /// Receptores del manifiesto de cada paquete, con su estado.
+    manifest_receivers: HashMap<String, Vec<(PackageActivity, ServiceState)>>,
     later_finishes: Vec<u32>,
     /// 0 on the UI thread, else the worker running (per thread).
     worker_id: u32,
@@ -1259,6 +1291,7 @@ impl Vm {
             account_apps: false,
             authenticators: HashMap::new(),
             package_signers: HashMap::new(),
+            app_uids: Vec::new(),
             screen: Default::default(),
             field_owner_cache: Default::default(),
             field_key_cache: Default::default(),
@@ -1377,6 +1410,7 @@ impl Vm {
             parked: HashMap::new(),
             turn_keys: 0,
             worker_jobs: HashMap::new(),
+            loopers: Vec::new(),
             async_done: Vec::new(),
             async_queue: std::collections::VecDeque::new(),
             async_running: 0,
@@ -1385,6 +1419,17 @@ impl Vm {
             intent_finished: Vec::new(),
             starting_depth: 0,
             later_starts: Vec::new(),
+            serial_readers: Default::default(),
+            pending_intents: Vec::new(),
+            start_ids: HashMap::new(),
+            text_io: HashMap::new(),
+            provider_decls: HashMap::new(),
+            providers: HashMap::new(),
+            observers: Vec::new(),
+            package_permissions: HashMap::new(),
+            binder_caller: None,
+            broadcasts: Default::default(),
+            manifest_receivers: HashMap::new(),
             later_finishes: Vec::new(),
             worker_id: 0,
             slice_deadline: None,
@@ -1710,6 +1755,10 @@ impl Vm {
         for (s, q) in &self.intent_queue { roots.push(*s); roots.extend(q.iter().copied()); }
         roots.extend(self.intent_finished.iter().copied());
         for (_, _, h, _) in &self.later_starts { roots.extend(h); }
+        roots.extend(&self.pending_intents);
+        for b in &self.broadcasts { roots.extend(b.roots()); }
+        roots.extend(self.providers.values().map(|p| p.handle));
+        roots.extend(self.observers.iter().map(|o| o.observer));
         roots.extend(self.later_finishes.iter().copied());
         // GUI tree handles are live roots (children may only be
         // reachable through the host view tree, not Java fields).
@@ -1764,6 +1813,7 @@ impl Vm {
         let conservative = gc_flags().conservative;
         if conservative { roots.extend(self.cursors.keys().copied()); }
         roots.extend(self.services.net.roots());
+        for l in &self.loopers { roots.extend([l.looper, l.thread]); }
         for (_, handler, msg, runnable) in &self.services.message_queue {
             roots.push(*handler); roots.push(*msg); roots.push(*runnable);
         }
@@ -1955,6 +2005,7 @@ impl Vm {
                 #[cfg(feature = "sqlite")]
                 self.sql_programs.retain(|h, _| live(h));
                 self.content_values.retain(|h, _| live(h));
+                self.text_io.retain(|h, _| live(h));
                 self.bitmaps.retain(|h, _| live(h));
                 self.canvas_targets.retain(|h, _| live(h));
                 self.canvas_states.retain(|h, _| live(h));
@@ -3987,10 +4038,14 @@ impl Vm {
         }
         if self.keyboard_open && (self.focused_view != 0 || self.search_dialog.is_some()) {
             if let Some(key) = gui::keyboard_hit(x, y, width, height) {
+                gui::turn_key_page(key);
+                self.force_render = true;
+                // Lo que se escribe puede ser una contraseña: no se cuenta.
                 return match key {
-                    gui::KeyHit::Char(c) => Ok(self.type_text(&c.to_string())?.map(|t| format!("teclado: {c:?} -> {t:?}"))),
-                    gui::KeyHit::Space => Ok(self.type_text(" ")?.map(|t| format!("teclado: espacio -> {t:?}"))),
-                    gui::KeyHit::Backspace => Ok(self.backspace_text()?.map(|t| format!("teclado: borrar -> {t:?}"))),
+                    gui::KeyHit::Shift | gui::KeyHit::Symbols => Ok(Some("teclado: otra página".into())),
+                    gui::KeyHit::Char(c) => Ok(self.type_text(&c.to_string())?.map(|_| "teclado: tecla".into())),
+                    gui::KeyHit::Space => Ok(self.type_text(" ")?.map(|_| "teclado: espacio".into())),
+                    gui::KeyHit::Backspace => Ok(self.backspace_text()?.map(|_| "teclado: borrar".into())),
                     gui::KeyHit::Enter => {
                         if self.search_dialog.is_some() {
                             self.submit_search()
@@ -4515,7 +4570,7 @@ impl Vm {
             "Ljava/lang/CharSequence;",
             th,
         );
-        self.log_framework(format!("teclear en EditText: {old:?} -> {new:?}"));
+        self.log_framework(format!("teclear en EditText: {} -> {} letras", old.chars().count(), new.chars().count()));
         // TextWatcher callbacks registered via addTextChangedListener.
         let watchers: Vec<u32> = self
             .object(handle)
@@ -5039,6 +5094,7 @@ impl Vm {
                 "Ljava/util/AbstractSequentialList;" => &["Ljava/util/AbstractList;"],
                 "Ljava/util/concurrent/CopyOnWriteArrayList;" => &["Ljava/util/List;", "Ljava/util/RandomAccess;"],
                 "Ljava/util/AbstractList;" => &["Ljava/util/AbstractCollection;", "Ljava/util/List;"],
+                "Ljava/util/AbstractQueue;" => &["Ljava/util/Queue;"],
                 "Ljava/util/ArrayDeque;" | "Ljava/util/PriorityQueue;" => &["Ljava/util/AbstractCollection;"],
                 "Ljava/util/concurrent/ConcurrentHashMap;" | "Ljava/util/WeakHashMap;" | "Ljava/util/IdentityHashMap;" => &["Ljava/util/AbstractMap;"],
                 "Ljava/util/HashMap;" | "Ljava/util/TreeMap;" | "Ljava/util/LinkedHashMap;" => &["Ljava/util/AbstractMap;"],
@@ -5504,6 +5560,10 @@ impl Vm {
                     if *h != 0 { self.local_roots.push(*h); }
                 }
             }
+        }
+        if let Err(e @ VmError::BadHandle { .. }) = &result {
+            // Fallo nuestro, no de la app: por dónde pasa.
+            self.log_framework(format!("{e:?} en {declaring}->{}", method.name));
         }
         if prof { method_profile_exit(declaring, &method.name, is_native); }
         if let Some(t0) = picked_start {

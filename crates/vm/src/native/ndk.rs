@@ -525,6 +525,21 @@ extern "C" fn looper_for_thread() -> *const Looper {
 }
 static MAIN_THREAD: AtomicI32 = AtomicI32::new(0);
 
+/// Looper nativo de este hilo; lo crea si hace falta y nunca se libera.
+pub(crate) fn thread_looper() -> usize { looper_prepare(0) as usize }
+/// Despierta al hilo de un Looper que dio `thread_looper`.
+pub(crate) fn wake_thread_looper(l: usize) { unsafe { looper_wake(l as *const Looper) } }
+
+impl Vm {
+    /// Atiende el Looper nativo de este hilo, esperando hasta `wait`.
+    /// Devuelve la excepción que dejara su código.
+    pub(crate) fn poll_thread_looper(&mut self, wait: Duration) -> Option<u32> {
+        let l = LOOPER.get()?;
+        if wait.is_zero() && lock(&l.watches).is_empty() { return None; }
+        self.with_native(|_| unsafe { poll_once(l, wait.as_millis() as c_int, [std::ptr::null_mut(); 2], std::ptr::null_mut()) }).1
+    }
+}
+
 extern "C" fn looper_ref(_l: *const Looper) {}
 unsafe extern "C" fn looper_wake(l: *const Looper) { signal((*l).wake) }
 unsafe extern "C" fn looper_add(l: *const Looper, fd: c_int, ident: c_int, events: c_int, callback: Option<unsafe extern "C" fn(c_int, c_int, *mut c_void) -> c_int>, data: *mut c_void) -> c_int {

@@ -5576,7 +5576,8 @@ impl Vm {
             ]),
             ("Landroid/content/pm/ProviderInfo;", "Landroid/content/pm/ComponentInfo;", vec![
                 field("authority", "Ljava/lang/String;"), field("readPermission", "Ljava/lang/String;"),
-                field("writePermission", "Ljava/lang/String;"),
+                field("writePermission", "Ljava/lang/String;"), field("grantUriPermissions", "Z"),
+                field("multiprocess", "Z"), field("initOrder", "I"),
             ]),
             ("Landroid/content/pm/PackageInfo;", "Ljava/lang/Object;", vec![
                 field("packageName", "Ljava/lang/String;"), field("versionCode", "I"),
@@ -5588,7 +5589,7 @@ impl Vm {
                 field("providers", "[Landroid/content/pm/ProviderInfo;"),
                 field("permissions", "[Landroid/content/pm/PermissionInfo;"),
                 field("requestedPermissions", "[Ljava/lang/String;"),
-                field("signatures", "[Landroid/content/pm/Signature;"),
+                field("signatures", "[Landroid/content/pm/Signature;"), field("signingInfo", "Landroid/content/pm/SigningInfo;"),
                 field("firstInstallTime", "J"), field("lastUpdateTime", "J"),
             ]),
             ("Landroid/content/pm/ResolveInfo;", "Ljava/lang/Object;", vec![
@@ -5824,6 +5825,9 @@ impl Vm {
             ("Lorg/apache/http/conn/scheme/SchemeRegistry;", "Ljava/lang/Object;"),
             ("Lorg/apache/http/conn/scheme/Scheme;", "Ljava/lang/Object;"),
             ("Lorg/apache/http/conn/scheme/PlainSocketFactory;", "Ljava/lang/Object;"),
+            // Sale en los métodos de Scheme: sin ella, dos apps que la traen
+            // la ven con nombres distintos.
+            ("Lorg/apache/http/conn/scheme/SocketFactory;", "Ljava/lang/Object;"),
             ("Lorg/apache/http/conn/ssl/SSLSocketFactory;", "Ljava/lang/Object;"),
             ("Lorg/apache/http/impl/conn/tsccm/ThreadSafeClientConnManager;", "Ljava/lang/Object;"),
             ("Landroid/net/http/AndroidHttpClient;", "Lorg/apache/http/impl/client/DefaultHttpClient;"),
@@ -5857,6 +5861,8 @@ impl Vm {
                         nm("copy", "()Lorg/apache/http/params/HttpParams;"),
                         sm("setConnectionTimeout", "(Lorg/apache/http/params/HttpParams;I)V"),
                         sm("setSoTimeout", "(Lorg/apache/http/params/HttpParams;I)V"),
+                        sm("setStaleCheckingEnabled", "(Lorg/apache/http/params/HttpParams;Z)V"),
+                        sm("setLinger", "(Lorg/apache/http/params/HttpParams;I)V"),
                         sm("setTcpNoDelay", "(Lorg/apache/http/params/HttpParams;Z)V"),
                         sm("setSocketBufferSize", "(Lorg/apache/http/params/HttpParams;I)V"),
                         sm("setUserAgent", "(Lorg/apache/http/params/HttpParams;Ljava/lang/String;)V"),
@@ -7860,7 +7866,7 @@ impl Vm {
         }
     }
 
-    fn bundle_key(&self, handle: u32) -> Option<String> {
+    pub(crate) fn bundle_key(&self, handle: u32) -> Option<String> {
         self.string_value(handle).map(|s| s.to_string())
     }
 
@@ -8160,7 +8166,8 @@ impl Vm {
             .unwrap_or(10);
         self.set_obj_field(h, "Landroid/content/pm/ApplicationInfo;", "targetSdkVersion", "I", target_sdk as u32);
         self.set_obj_field(h, "Landroid/content/pm/ApplicationInfo;", "enabled", "Z", 1);
-        self.set_obj_field(h, "Landroid/content/pm/ApplicationInfo;", "uid", "I", 10000);
+        let uid = self.app_uid(package);
+        self.set_obj_field(h, "Landroid/content/pm/ApplicationInfo;", "uid", "I", uid);
         // El launcher solo ofrece desinstalar lo que instaló el usuario.
         if self.package_name.as_deref() == Some(crate::HOME_PACKAGE)
             && !self.package_host.as_ref().is_some_and(|host| host.is_user_app(package))
@@ -9513,6 +9520,7 @@ impl Vm {
                 "f" => value.parse::<f32>().unwrap_or(0.0).to_bits(),
                 _ => value.parse::<i64>().unwrap_or(0) as u32,
             };
+            if ty == "l" { self.set_extra_wide(handle, "Landroid/content/SharedPreferences;", &key, value.parse().unwrap_or(0)); }
             self.set_obj_field(
                 handle,
                 "Landroid/content/SharedPreferences;",
@@ -9593,7 +9601,7 @@ impl Vm {
             .unwrap_or_default();
         let mut lines: Vec<String> = Vec::new();
         for ((_, field, _), value) in &fields {
-            let Some(key) = field.strip_prefix("extra:") else { continue };
+            let Some(key) = field.strip_prefix("extra:").filter(|k| !k.ends_with("#hi")) else { continue };
             let ty_handle = self.obj_field(
                 handle,
                 "Landroid/content/SharedPreferences;",
@@ -9607,6 +9615,7 @@ impl Vm {
                     .iter().map(|s| s.replace('%', "%25").replace('\u{1f}', "%1F")).collect::<Vec<_>>().join("\u{1f}"),
                 "b" => if *value != 0 { "1".into() } else { "0".into() },
                 "f" => f32::from_bits(*value).to_string(),
+                "l" => self.extra_wide(handle, "Landroid/content/SharedPreferences;", key).unwrap_or(0).to_string(),
                 _ => (*value as i32).to_string(),
             };
             lines.push(format!("{ty}\t{}\t{}", esc(key), esc(&rendered)));
@@ -12661,6 +12670,8 @@ impl Vm {
                 component,
             ));
         }
+        // Sin componente ni acción no encaja ninguna pantalla.
+        if action.is_empty() && mime.is_empty() && self.api_profile == crate::ApiProfile::Android17 { return None; }
         // Implicit: search registered runtimes' intent filters.
         let packages = self.packages_by_space();
         for pkg in packages {
@@ -12755,7 +12766,7 @@ impl Vm {
         None
     }
 
-    fn make_component_name(&mut self, package: &str, descriptor: &str) -> Result<u32, VmError> {
+    pub(crate) fn make_component_name(&mut self, package: &str, descriptor: &str) -> Result<u32, VmError> {
         let cn = self.alloc_object("Landroid/content/ComponentName;")?;
         let class = crate::spaces::java_name(&descriptor);
         let ph = self.alloc_string(package);
@@ -12790,6 +12801,10 @@ impl Vm {
         if let Some(pair) = self.services.running_services.get(&key) {
             return Ok(*pair);
         }
+        self.as_package(package, |vm| vm.create_service(package, descriptor, key))
+    }
+
+    fn create_service(&mut self, package: &str, descriptor: &str, key: String) -> Result<(u32, u32), VmError> {
         let app = self.ensure_application(package)?;
         let service = self.alloc_object(&self.class_in_app(package, descriptor))?;
         self.call_instance(service, "<init>", "()V", &[service])?;
@@ -12799,10 +12814,7 @@ impl Vm {
         // itself, not recurse creating copies until the native
         // stack dies (Email via Launcher).
         self.services.running_services.insert(key.clone(), (service, 0));
-        let saved_package = self.package_name.clone();
-        self.package_name = Some(package.to_string());
         let result = self.call_instance(service, "onCreate", "()V", &[service]);
-        self.package_name = saved_package;
         if result.is_err() {
             self.services.running_services.remove(&key);
         }
@@ -12817,10 +12829,7 @@ impl Vm {
             return Ok(false);
         };
         let (service, _) = self.ensure_service(&package, &descriptor)?;
-        let saved_package = self.package_name.clone();
-        self.package_name = Some(package.clone());
-        let outcome = self.call_instance(service, "onBind", "(Landroid/content/Intent;)Landroid/os/IBinder;", &[service, intent]);
-        self.package_name = saved_package;
+        let outcome = self.as_package(&package, |vm| vm.call_instance(service, "onBind", "(Landroid/content/Intent;)Landroid/os/IBinder;", &[service, intent]));
         let binder = match outcome? {
             Outcome::ReturnObject(h) => h,
             _ => 0,
@@ -12829,12 +12838,12 @@ impl Vm {
         self.services.running_services.insert(key, (service, binder));
         if connection != 0 {
             let component = self.make_component_name(&package, &descriptor)?;
-            self.call_instance(
+            self.run_as_owner(&[connection], |vm| vm.call_instance(
                 connection,
                 "onServiceConnected",
                 "(Landroid/content/ComponentName;Landroid/os/IBinder;)V",
                 &[connection, component, binder],
-            )?;
+            ))?;
         }
         self.log_framework(format!("bindService -> {descriptor} conectado (binder {binder})"));
         Ok(true)
@@ -12846,10 +12855,13 @@ impl Vm {
             return Ok(0);
         };
         let (service, _) = self.ensure_service(&package, &descriptor)?;
-        let saved_package = self.package_name.clone();
-        self.package_name = Some(package.clone());
-        let _ = self.call_instance(service, "onStartCommand", "(Landroid/content/Intent;II)I", &[service, intent, 0, 1]);
-        self.package_name = saved_package;
+        let id = self.start_ids.entry(format!("{package}/{descriptor}")).or_insert(0);
+        *id += 1;
+        let id = *id;
+        if let Err(e) = self.as_package(&package, |vm| vm.call_instance(service, "onStartCommand", "(Landroid/content/Intent;II)I", &[service, intent, 0, id])) {
+            let why = self.describe_vm_error(&e);
+            self.log_framework(format!("onStartCommand de {descriptor} falló: {why}"));
+        }
         self.log_framework(format!("startService -> {descriptor} (onStartCommand real)"));
         self.make_component_name(&package, &descriptor)
     }
@@ -12860,7 +12872,7 @@ impl Vm {
         };
         let key = format!("{package}/{descriptor}");
         if let Some((service, _)) = self.services.running_services.remove(&key) {
-            let _ = self.call_instance(service, "onDestroy", "()V", &[service]);
+            let _ = self.as_package(&package, |vm| vm.call_instance(service, "onDestroy", "()V", &[service]));
             self.log_framework(format!("stopService -> {descriptor} destruido"));
             Ok(true)
         } else {
@@ -12868,12 +12880,16 @@ impl Vm {
         }
     }
 
-    fn ensure_application(&mut self, package: &str) -> Result<u32, VmError> {
+    pub(crate) fn ensure_application(&mut self, package: &str) -> Result<u32, VmError> {
         if let Some(runtime) = self.package_runtimes.get(package) {
             if runtime.app_handle != 0 {
                 return Ok(runtime.app_handle);
             }
         }
+        self.as_package(package, |vm| vm.create_application(package))
+    }
+
+    fn create_application(&mut self, package: &str) -> Result<u32, VmError> {
         let descriptor = self
             .package_runtimes
             .get(package)
@@ -12881,9 +12897,18 @@ impl Vm {
             .unwrap_or_else(|| "Landroid/app/Application;".to_string());
         let app = self.alloc_object(&self.class_in_app(package, &descriptor))?;
         self.call_instance(app, "<init>", "()V", &[app])?;
+        // Ya es la aplicación del proceso: lo que arranque desde
+        // attachBaseContext la encuentra en vez de crear otra.
+        if self.api_profile == crate::ApiProfile::Android17 {
+            if let Some(runtime) = self.package_runtimes.get_mut(package) { runtime.app_handle = app; }
+        }
         // As on Android: the Application wraps a ContextImpl.
         let base = self.alloc_object("Landroid/app/ContextImpl;")?;
-        self.call_instance(app, "attachBaseContext", "(Landroid/content/Context;)V", &[app, base])?;
+        let attached = self.call_instance(app, "attachBaseContext", "(Landroid/content/Context;)V", &[app, base]);
+        if attached.is_err() {
+            if let Some(runtime) = self.package_runtimes.get_mut(package) { runtime.app_handle = 0; }
+        }
+        attached?;
         // Register BEFORE onCreate (same as host/root path):
         // Application.onCreate binding/starting a service
         // re-enters ensure_application via ensure_service;
@@ -12894,10 +12919,7 @@ impl Vm {
         }
         // Application.onCreate runs with its own package/resources
         // foreground so getResources/getPackageName answer for it.
-        let saved_package = self.package_name.clone();
-        self.package_name = Some(package.to_string());
         let result = self.call_instance(app, "onCreate", "()V", &[app]);
-        self.package_name = saved_package;
         if result.is_err() {
             if let Some(runtime) = self.package_runtimes.get_mut(package) {
                 if runtime.app_handle == app { runtime.app_handle = 0; }
@@ -12951,6 +12973,7 @@ impl Vm {
         context: u32,
         request_code: i32,
     ) -> Result<String, VmError> {
+        if intent == 0 && self.api_profile == crate::ApiProfile::Android17 { return Err(VmError::NullPointer { pc: 0 }); }
         if let Some(class) = self.home_launch_later(intent) { return Ok(class); }
         let Some((package, descriptor)) = self.resolve_intent_activity(intent) else {
             let action_h = self.obj_field(intent, "Landroid/content/Intent;", "mAction", "Ljava/lang/String;");
@@ -13200,6 +13223,7 @@ impl Vm {
                 "Landroid/content/Intent;",
                 intent,
             );
+            let request_code = self.link_result(act, intent, context, request_code);
             // Push before onCreate so the activity is foreground
             // while its lifecycle runs (setContentView etc.).
             self.activity_stack.push(ActivityStackRecord {
@@ -13662,6 +13686,7 @@ impl Vm {
         self.profile("poll frame_callbacks", poll_t);
         if !self.intent_finished.is_empty() && !self.on_worker() { self.finish_intent_services(); }
         if !self.on_worker() && self.run_later_activity_calls() { executed = true; }
+        if self.run_broadcasts() { executed = true; }
         if !self.pending_view_animators.is_empty() && !self.on_worker() {
             executed = true;
             for anim in std::mem::take(&mut self.pending_view_animators) {
@@ -13768,35 +13793,9 @@ impl Vm {
         // One at a time: a message may cancel the ones after it, and
         // what waits in the queue is a GC root.
         let msg_deadline = now + std::time::Duration::from_millis(6);
-        while let Some((_, handler, msg, runnable)) = self.next_due_message(now) {
+        while let Some((_, handler, msg, runnable)) = self.next_due_message(now, 0) {
             executed = true;
-            let saved = self.extra_gc_roots.len();
-            self.extra_gc_roots.extend([handler, msg, runnable].into_iter().filter(|h| *h != 0));
-            let (what, result) = if runnable != 0 {
-                ("Runnable", self.run_as_owner(&[runnable, handler], |vm| vm.call_instance(runnable, "run", "()V", &[runnable])).map(|_| ()))
-            } else if msg != 0 {
-                if std::env::var_os("A2_TRACE").is_some() {
-                    eprintln!("[msg] handler={} what={} arg1={} arg2={} obj={}",
-                        self.object_class(handler).unwrap_or("?"),
-                        self.obj_field(msg, "Landroid/os/Message;", "what", "I") as i32,
-                        self.obj_field(msg, "Landroid/os/Message;", "arg1", "I") as i32,
-                        self.obj_field(msg, "Landroid/os/Message;", "arg2", "I") as i32,
-                        self.obj_field(msg, "Landroid/os/Message;", "obj", "Ljava/lang/Object;"));
-                }
-                let task = self.obj_field(msg, "Landroid/os/Message;", "callback", "Ljava/lang/Runnable;");
-                ("handleMessage de", self.run_as_owner(&[handler, task], |vm| vm.dispatch_message(handler, msg)))
-            } else {
-                ("", Ok(()))
-            };
-            if let Err(e) = result {
-                let detail = match &e {
-                    VmError::UncaughtException(h) => self.describe_exception(*h),
-                    other => format!("{other:?}"),
-                };
-                let who = if runnable != 0 { runnable } else { handler };
-                self.log_framework(format!("{what} {} falló: {detail}", self.object_class(who).unwrap_or("?")));
-            }
-            self.extra_gc_roots.truncate(saved);
+            self.deliver_message(handler, msg, runnable);
             if std::time::Instant::now() >= msg_deadline {
                 break;
             }
@@ -13860,6 +13859,9 @@ impl Vm {
     /// filter matches its action. Shared by Context.sendBroadcast
     /// and PendingIntent.getBroadcast(...).send() (AlarmManager).
     pub(crate) fn deliver_broadcast(&mut self, intent: u32, context: u32) -> usize {
+        if self.api_profile == crate::ApiProfile::Android17 {
+            return self.queue_broadcast(intent, context, false, 0, [u32::MAX, 0, 0]).unwrap_or(0);
+        }
         let action_h = self.obj_field(intent, "Landroid/content/Intent;", "mAction", "Ljava/lang/String;");
         let action = self.string_value(action_h).unwrap_or("").to_string();
         // Explicit component: the manifest receiver of its package
@@ -13887,7 +13889,7 @@ impl Vm {
         self.log_framework(format!("sendBroadcast({action}): {} receptores", targets.len()));
         let n = targets.len();
         for receiver in targets {
-            let _ = self.call_instance(receiver, "onReceive", "(Landroid/content/Context;Landroid/content/Intent;)V", &[receiver, context, intent]);
+            let _ = self.run_as_owner(&[receiver], |vm| vm.call_instance(receiver, "onReceive", "(Landroid/content/Context;Landroid/content/Intent;)V", &[receiver, context, intent]));
         }
         n
     }
@@ -13927,6 +13929,11 @@ impl Vm {
             "mIntent",
             "Landroid/content/Intent;",
         );
+        // Se ejecuta en nombre de la app que lo creó, no de la que lo envía.
+        self.run_as_owner(&[handle], |vm| vm.send_pending_as_creator(handle, intent, kind))
+    }
+
+    pub(crate) fn send_pending_as_creator(&mut self, handle: u32, intent: u32, kind: i32) -> Result<String, VmError> {
         match kind {
             0 => {
                 let desc = self.start_activity_intent(intent, handle)?;
@@ -20202,6 +20209,9 @@ impl Vm {
                 if let Some(r) = self.crypto_call(declaring, args, sig, name) { return r; }
             }
         }
+        if declaring.starts_with("Landroid/") {
+            if let Some(r) = self.extras_call(declaring, recv, args, sig, name) { return r; }
+        }
         if declaring.starts_with("Ljava/util/concurrent/") && recv != 0 {
             if let Some(r) = self.jlock_call(recv, args, sig, name) { return r; }
         }
@@ -21488,6 +21498,14 @@ impl Vm {
             ("address", "()Ljava/net/SocketAddress;") => Ok(Outcome::ReturnObject(
                 self.obj_field(recv, "Ljava/net/Proxy;", "address", "Ljava/net/SocketAddress;"))),
             // SQLiteOpenHelper tiene su propio constructor más abajo.
+            ("<init>", "(Landroid/os/Bundle;)V") | ("<init>", "(Landroid/os/PersistableBundle;)V")
+                if matches!(self.object_class(recv), Some("Landroid/os/Bundle;" | "Landroid/os/PersistableBundle;")) =>
+            {
+                let from = args.get(1).copied().unwrap_or(0);
+                if from == 0 { return Err(VmError::NullPointer { pc }); }
+                self.copy_extras(from, recv);
+                Ok(Outcome::ReturnVoid)
+            }
             ("<init>", _) if declaring == "Landroid/os/Handler;" => {
                 self.stamp_owner(recv);
                 let with_looper = sig.starts_with("(Landroid/os/Looper;");
@@ -22414,7 +22432,7 @@ impl Vm {
                 if name == "postDelayed" || name == "postAtTime" {
                     let delay = args.get(2).copied().unwrap_or(0) as u64;
                     let due = std::time::Instant::now() + std::time::Duration::from_millis(delay.min(3_600_000));
-                    self.services.message_queue.push((due, recv, 0, runnable));
+                    self.post_message((due, recv, 0, runnable));
                     return Ok(Outcome::ReturnInt(1));
                 }
                 // Handler.post queues on the looper, main or
@@ -22425,7 +22443,7 @@ impl Vm {
                 // measured the pager with one page and it never
                 // scrolled to the home page added afterwards.
                 if runnable != 0 {
-                    self.services.message_queue.push((std::time::Instant::now(), recv, 0, runnable));
+                    self.post_message((std::time::Instant::now(), recv, 0, runnable));
                 }
                 Ok(Outcome::ReturnInt(1))
             }
@@ -22434,11 +22452,11 @@ impl Vm {
                 if name == "sendMessageDelayed" {
                     let delay = args.get(2).copied().unwrap_or(0) as u64;
                     let due = std::time::Instant::now() + std::time::Duration::from_millis(delay.min(3_600_000));
-                    self.services.message_queue.push((due, recv, msg, 0));
+                    self.post_message((due, recv, msg, 0));
                     return Ok(Outcome::ReturnInt(1));
                 }
                 if msg != 0 {
-                    self.services.message_queue.push((std::time::Instant::now(), recv, msg, 0));
+                    self.post_message((std::time::Instant::now(), recv, msg, 0));
                 }
                 Ok(Outcome::ReturnInt(1))
             }
@@ -22449,10 +22467,10 @@ impl Vm {
                 if name == "sendEmptyMessageDelayed" {
                     let delay = args.get(2).copied().unwrap_or(0) as u64;
                     let due = std::time::Instant::now() + std::time::Duration::from_millis(delay.min(3_600_000));
-                    self.services.message_queue.push((due, recv, msg, 0));
+                    self.post_message((due, recv, msg, 0));
                     return Ok(Outcome::ReturnInt(1));
                 }
-                self.services.message_queue.push((std::time::Instant::now(), recv, msg, 0));
+                self.post_message((std::time::Instant::now(), recv, msg, 0));
                 Ok(Outcome::ReturnInt(1))
             }
             ("handleMessage", _) => Ok(Outcome::ReturnVoid),
@@ -22612,7 +22630,7 @@ impl Vm {
             ("sendToTarget", _) => {
                 let handler = self.obj_field(recv, "Landroid/os/Message;", "target", "Landroid/os/Handler;");
                 if handler == 0 { return Err(VmError::NullPointer { pc: 0 }); }
-                self.services.message_queue.push((std::time::Instant::now(), handler, recv, 0));
+                self.post_message((std::time::Instant::now(), handler, recv, 0));
                 Ok(Outcome::ReturnVoid)
             }
             // The Bundle belongs to the message: what is put in it must be
@@ -23502,12 +23520,14 @@ impl Vm {
                         o.fields
                             .iter()
                             .filter_map(|(k, v)| {
-                                k.1.strip_prefix("extra:").map(|key| (key.to_string(), *v as u32))
+                                k.1.strip_prefix("extra:").filter(|k| !k.ends_with("#hi")).map(|key| (key.to_string(), *v as u32))
                             })
                             .collect()
                     })
                     .unwrap_or_default();
-                for (key, value) in entries {
+                for (key, _) in entries {
+                    let value = self.pref_boxed(recv, &key);
+                    self.extra_gc_roots.push(value);
                     let kh = self.alloc_string(&key);
                     let _ = self.call_instance(
                         map,
@@ -23793,7 +23813,8 @@ impl Vm {
             ("setPersistent", _) | ("setDefaultValue", _) | ("setOrder", _)
             | ("setLayoutResource", _) | ("setWidgetLayoutResource", _)
             | ("setSelectable", _) | ("setDependency", _) | ("setFragment", _)
-            | ("setEntries", _) | ("setEntryValues", _) | ("setIcon", _) => {
+            | ("setEntries", _) | ("setEntryValues", _) | ("setIcon", _)
+                if !(name == "setLayoutResource" && self.class_is(self.object_class(recv).unwrap_or(""), "Landroid/view/ViewStub;")) => {
                 let class = self.object_class(recv).unwrap_or("Landroid/preference/Preference;").to_string();
                 self.set_obj_field(recv, &class, &format!("pref:{name}"), "Ljava/lang/Object;", args.get(1).copied().unwrap_or(0));
                 Ok(Outcome::ReturnVoid)
@@ -24200,7 +24221,11 @@ impl Vm {
                 // home: black background, invisible dark labels).
                 let res_id = args.get(1).copied().unwrap_or(0);
                 let resolved = self.own_resources()
-                    .and_then(|p| p.resource_name(res_id));
+                    .and_then(|p| p.resource_name(res_id))
+                    .or_else(|| crate::api37::public_name(res_id).map(|(ty, n)| ("android".to_string(), ty.to_string(), n.to_string())));
+                if resolved.is_none() && self.api_profile == crate::ApiProfile::Android17 {
+                    return Err(VmError::Throw("Landroid/content/res/Resources$NotFoundException;".into(), format!("Unable to find resource ID #0x{res_id:x}")));
+                }
                 let value = match (name, resolved) {
                     ("getResourceEntryName", Some((_, _, entry))) => entry,
                     ("getResourceTypeName", Some((_, ty, _))) => ty,
@@ -24336,6 +24361,7 @@ impl Vm {
                 let intent = args.get(2).copied().unwrap_or(0);
                 let flags = args.get(3).copied().unwrap_or(0);
                 let h = self.alloc_object("Landroid/app/PendingIntent;")?;
+                self.stamp_owner(h);
                 self.set_obj_field(h, "Landroid/app/PendingIntent;", "mIntent", "Landroid/content/Intent;", intent);
                 self.set_obj_field(h, "Landroid/app/PendingIntent;", "mKind", "I", kind);
                 self.set_obj_field(h, "Landroid/app/PendingIntent;", "mRequestCode", "I", request_code);
@@ -24957,7 +24983,9 @@ impl Vm {
             | ("registerContentObserver", _) | ("unregisterContentObserver", _)
             | ("setExtras", _) => Ok(Outcome::ReturnVoid),
             ("getWantsAllOnMoveCalls", _) => Ok(Outcome::ReturnInt(0)),
-            ("getExtras", _) => Ok(Outcome::ReturnObject(0)),
+            // Cursor.getExtras nunca es null; el de Intent va más abajo.
+            ("getExtras", _) if !matches!(self.object_class(recv), Some("Landroid/content/Intent;" | "Landroid/os/Bundle;")) && declaring != "Landroid/content/Intent;" =>
+                Ok(Outcome::ReturnObject(self.alloc_object("Landroid/os/Bundle;")?)),
             ("respond", _) => Ok(Outcome::ReturnObject(args.get(1).copied().unwrap_or(0))),
             ("getX", _) | ("getRawX", _) if self.object_class(recv) == Some("Landroid/view/MotionEvent;") => {
                 Ok(Outcome::ReturnInt(self.obj_field(recv, "Landroid/view/MotionEvent;", "mX", "F") as i32))
@@ -26078,7 +26106,7 @@ impl Vm {
                 let delay = if name == "postDelayed" { args.get(2).copied().unwrap_or(0) as u64 } else { 0 };
                 if runnable != 0 {
                     let due = std::time::Instant::now() + std::time::Duration::from_millis(delay.min(3_600_000));
-                    self.services.message_queue.push((due, 0, 0, runnable));
+                    self.post_message((due, 0, 0, runnable));
                 }
                 Ok(Outcome::ReturnInt(1))
             }
@@ -29244,7 +29272,18 @@ impl Vm {
                 let _ = std::fs::remove_file(path.with_extension("db-journal"));
                 Ok(Outcome::ReturnInt(ok as i32))
             }
+            ("enforceCallingPermission", _) | ("enforceCallingOrSelfPermission", _) if self.binder_caller.is_some() => {
+                let who = self.binder_caller.clone().unwrap_or_default();
+                let permission = args.get(1).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                if self.holds_permission(&who, &permission) { return Ok(Outcome::ReturnVoid); }
+                Err(VmError::Throw("Ljava/lang/SecurityException;".into(), format!("{who} does not have {permission}")))
+            }
             ("enforceCallingPermission", _) => Ok(Outcome::ReturnVoid),
+            ("checkCallingPermission", _) | ("checkCallingOrSelfPermission", _) if self.binder_caller.is_some() => {
+                let who = self.binder_caller.clone().unwrap_or_default();
+                let permission = args.get(1).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                Ok(Outcome::ReturnInt(if self.holds_permission(&who, &permission) { 0 } else { -1 }))
+            }
             ("checkCallingPermission", _) | ("checkCallingOrSelfPermission", _) => {
                 Ok(Outcome::ReturnInt(0))
             }
@@ -29264,6 +29303,10 @@ impl Vm {
                     .or_else(|| self.package_name.clone())
                     .unwrap_or_default();
                 let h = self.make_package_info(&package)?;
+                if name == "getPackageInfo" {
+                    let flags = self.pm_flags(args, sig);
+                    self.add_signatures(h, &package, flags)?;
+                }
                 Ok(Outcome::ReturnObject(h))
             }
             ("getApplicationInfo", _) => {
@@ -29411,8 +29454,16 @@ impl Vm {
                 ));
                 Ok(Outcome::ReturnObject(list))
             }
+            ("resolveService", _) if self.api_profile == crate::ApiProfile::Android17 => {
+                let (intent, flags) = (args.get(1).copied().unwrap_or(0), self.pm_flags(args, sig));
+                let list = self.query_intent_services(intent, flags)?;
+                match self.collection_elems_snapshot_mut(list).unwrap_or_default().first() {
+                    Some(h) => Ok(Outcome::ReturnObject(*h)),
+                    None => Ok(Outcome::ReturnObject(0)),
+                }
+            }
             ("queryIntentServices", _) => {
-                let (intent, flags) = (args.get(1).copied().unwrap_or(0), args.get(2).copied().unwrap_or(0));
+                let (intent, flags) = (args.get(1).copied().unwrap_or(0), self.pm_flags(args, sig));
                 Ok(Outcome::ReturnObject(self.query_intent_services(intent, flags)?))
             }
             ("queryBroadcastReceivers", _) => {
@@ -29522,12 +29573,30 @@ impl Vm {
             ("currentToCanonicalPackageNames", _) | ("canonicalToCurrentPackageNames", _) => {
                 Ok(Outcome::ReturnObject(args.get(1).copied().unwrap_or(0)))
             }
-            ("resolveContentProvider", _) => Ok(Outcome::ReturnObject(0)),
+            ("resolveContentProvider", _) => {
+                let authority = args.get(1).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                let Some((package, d)) = self.find_provider(&authority).filter(|_| self.api_profile == crate::ApiProfile::Android17) else { return Ok(Outcome::ReturnObject(0)) };
+                let flags = self.pm_flags(args, sig);
+                Ok(Outcome::ReturnObject(self.provider_info(&package, &d, flags)?))
+            }
             ("checkPermission", _) => {
                 self.log_framework("PackageManager.checkPermission: concedido (sin sistema de permisos todavía)".into());
                 Ok(Outcome::ReturnInt(0))
             }
+            ("checkSignatures", "(Ljava/lang/String;Ljava/lang/String;)I") if self.api_profile == crate::ApiProfile::Android17 => {
+                let text = |i: usize| args.get(i).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                let (x, y) = (text(1), text(2));
+                Ok(Outcome::ReturnInt(self.check_signatures(&x, &y)))
+            }
             ("checkSignatures", _) => Ok(Outcome::ReturnInt(0)),
+            ("getPackagesForUid", _) | ("getNameForUid", _) if self.api_profile == crate::ApiProfile::Android17 => {
+                let Some(package) = self.package_for_uid(args.get(1).copied().unwrap_or(0)) else { return Ok(Outcome::ReturnObject(0)) };
+                let h = self.alloc_string(&package);
+                if name == "getNameForUid" { return Ok(Outcome::ReturnObject(h)); }
+                let list = self.alloc_array("[Ljava/lang/String;", 1)?;
+                self.array_set_at(list, 0, h as u64)?;
+                Ok(Outcome::ReturnObject(list))
+            }
             ("getNameForUid", _) | ("getInstallerPackageName", _) => {
                 let package = self.package_name.clone().unwrap_or_default();
                 let h = self.alloc_string(&package);
@@ -29635,6 +29704,12 @@ impl Vm {
                 if receiver != 0 {
                     self.services.receivers.retain(|(r, _)| *r != receiver);
                     self.services.receivers.push((receiver, actions.clone()));
+                    if self.api_profile == crate::ApiProfile::Android17 {
+                        // (…, permiso, Handler, flags) o (…, flags).
+                        let flags = if sig.contains(";I)") { args.last().copied().unwrap_or(0) } else { 0 };
+                        self.set_obj_field(receiver, "Landroid/content/BroadcastReceiver;", "a2:flags", "I", flags);
+                        self.set_obj_field(receiver, "Landroid/content/BroadcastReceiver;", "a2:context", "Landroid/content/Context;", recv);
+                    }
                 }
                 self.log_framework(format!("registerReceiver: {} acciones", actions.len()));
                 // La batería es un aviso pegajoso: llega ya con el registro.
@@ -29665,7 +29740,9 @@ impl Vm {
             }
             ("bindService", _) => {
                 let intent = args.get(1).copied().unwrap_or(0);
-                let connection = args.get(2).copied().unwrap_or(0);
+                // Desde Android 10 también (Intent, flags, Executor, ServiceConnection).
+                let at = crate::executor17::arg_at(sig, "Landroid/content/ServiceConnection;", 1).unwrap_or(2);
+                let connection = args.get(at).copied().unwrap_or(0);
                 match self.bind_service(intent, connection) {
                     Ok(bound) => Ok(Outcome::ReturnInt(if bound { 1 } else { 0 })),
                     Err(e) => {
@@ -30511,6 +30588,7 @@ impl Vm {
             ("myPid", _) => Ok(Outcome::ReturnInt(std::process::id() as i32)),
             ("setThreadPriority", _) | ("killProcess", _) => Ok(Outcome::ReturnVoid),
             ("getThreadPriority", _) => Ok(Outcome::ReturnInt(0)),
+            ("myUid", _) if self.api_profile == crate::ApiProfile::Android17 => Ok(Outcome::ReturnInt(self.my_uid() as i32)),
             ("myUid", _) | ("myTid", _) => Ok(Outcome::ReturnInt(1000)),
             ("isIsolated", "()Z") => Ok(Outcome::ReturnInt(0)),
             ("is64Bit", "()Z") => Ok(Outcome::ReturnInt(1)),
@@ -31197,6 +31275,7 @@ impl Vm {
             ("copy", "()Lorg/apache/http/params/HttpParams;") => Ok(Outcome::ReturnObject(recv)),
             ("setConnectionTimeout", _) | ("setSoTimeout", _)
             | ("setTcpNoDelay", _) | ("setSocketBufferSize", _)
+            | ("setStaleCheckingEnabled", _) | ("setLinger", _)
             | ("setUserAgent", _) | ("setVersion", _) => {
                 self.log_framework(format!("HttpParams.{name} registrado"));
                 Ok(Outcome::ReturnVoid)
@@ -31316,15 +31395,17 @@ impl Vm {
                             }
                         }
                     };
+                    let flags = if sig.contains("$OpenParams;") {
+                        self.obj_field(args.get(1).copied().unwrap_or(0), "Landroid/database/sqlite/SQLiteDatabase$OpenParams;", "mOpenFlags", "I")
+                    } else { args.get(2).copied().unwrap_or(0) };
                     // openDatabase sin CREATE_IF_NECESSARY no crea el fichero.
-                    if name == "openDatabase" && args.get(2).copied().unwrap_or(0) & 0x1000_0000 == 0
+                    if name == "openDatabase" && flags & 0x1000_0000 == 0
                         && db_name.starts_with('/') && !self.host_path_for(&db_name).exists() {
                         return Err(VmError::Throw("Landroid/database/sqlite/SQLiteCantOpenDatabaseException;".into(),
                             format!("Cannot open database '{db_name}': File {db_name} doesn't exist")));
                     }
                     let h = self.open_database(&db_name)?;
                     if name == "openDatabase" {
-                        let flags = args.get(2).copied().unwrap_or(0);
                         if let Some(d) = self.databases.get_mut(&h) { d.read_only = flags & 1 != 0; }
                         if flags & 0x2000_0000 != 0 {
                             self.sqlite_call(h, &[h], "()Z", "enableWriteAheadLogging", "Landroid/database/sqlite/SQLiteDatabase;").transpose()?;
@@ -31931,6 +32012,7 @@ impl Vm {
                 let def_package = crate::spaces::plain_package(&def_package).to_string();
                 let id = self.own_resources()
                     .and_then(|p| p.identifier(&name, &def_type, &def_package))
+                    .or_else(|| if def_package == "android" { crate::api37::public_id(&def_type, &name) } else { None })
                     .unwrap_or(0);
                 self.log_framework(format!(
                     "Resources.getIdentifier(\"{raw_name}\", \"{def_type}\", \"{def_package}\") -> 0x{id:08x}"
@@ -32048,7 +32130,7 @@ impl Vm {
             ("runOnUiThread", _) if self.on_worker() => {
                 let runnable = args.get(1).copied().unwrap_or(0);
                 if runnable != 0 {
-                    self.services.message_queue.push((std::time::Instant::now(), 0, 0, runnable));
+                    self.post_message((std::time::Instant::now(), 0, 0, runnable));
                 }
                 Ok(Outcome::ReturnVoid)
             }
@@ -32102,6 +32184,8 @@ impl Vm {
                 }
                 Ok(Outcome::ReturnVoid)
             }
+            ("getCallingActivity", _) | ("getComponentName", _) if self.api_profile == crate::ApiProfile::Android17 =>
+                self.intents17_call(declaring, recv, args, sig, name).unwrap_or(Ok(Outcome::ReturnObject(0))),
             ("getCallingActivity", _) | ("getComponentName", _) => Ok(Outcome::ReturnObject(0)),
             ("getPreferences", _) => {
                 let h = self.alloc_object("Landroid/content/SharedPreferences;")?;
@@ -32672,7 +32756,7 @@ impl Vm {
                     .map(|o| {
                         o.fields
                             .keys()
-                            .filter(|k| k.1.starts_with("extra:") || k.1.starts_with("sparse:"))
+                            .filter(|k| k.1.starts_with("extra:") && !k.1.ends_with("#hi") || k.1.starts_with("sparse:"))
                             .count()
                     })
                     .unwrap_or(0);
@@ -32698,7 +32782,7 @@ impl Vm {
             ("clear", _) => {
                 if let Some(o) = self.heap.get_mut((recv - 1) as usize) {
                     o.fields
-                        .retain(|k, _| !k.1.starts_with("extra:") && !k.1.starts_with("sparse:"));
+                        .retain(|k, _| !k.1.starts_with("extra") && !k.1.starts_with("sparse:"));
                 }
                 Ok(Outcome::ReturnVoid)
             }
@@ -35423,7 +35507,7 @@ impl Vm {
                 let delay = if name == "postOnAnimationDelayed" { args.get(2).copied().unwrap_or(0) as u64 } else { 16 };
                 if a1 != 0 {
                     let due = std::time::Instant::now() + std::time::Duration::from_millis(delay.min(3_600_000));
-                    self.services.message_queue.push((due, 0, 0, a1));
+                    self.post_message((due, 0, 0, a1));
                 }
                 Outcome::ReturnVoid
             }
@@ -36300,6 +36384,15 @@ impl Vm {
     /// no callbacks registered this is exactly the plain call, so
     /// Android 2 apps see no change; AndroidX (API 29+) drives
     /// Lifecycle ON_CREATE/ON_START/ON_RESUME from the Post callbacks.
+    /// Avisos de ciclo de vida de una actividad. Los registrados en una
+    /// Application son de su app: en Android es otro proceso.
+    fn lifecycle_callbacks(&self, act: u32) -> Vec<u32> {
+        let package = self.activity_stack.iter().find(|r| r.handle == act).map(|r| &r.package);
+        let ours = |cb: u32| self.api_profile != crate::ApiProfile::Android17 || package.is_none_or(|p| self.stamped_owner(&[cb]).is_none_or(|o| o == *p));
+        let global = self.activity_callbacks.iter().filter(|(o, cb)| *o == 0 && ours(*cb));
+        global.chain(self.activity_callbacks.iter().filter(|(o, _)| *o == act)).map(|(_, c)| *c).collect()
+    }
+
     pub fn perform_activity_lifecycle(&mut self, act: u32, method: &str, bundle: u32) -> Result<Outcome, VmError> {
         let sig = if method == "onCreate" { "(Landroid/os/Bundle;)V" } else { "()V" };
         let event = match method {
@@ -36311,13 +36404,7 @@ impl Vm {
             "onDestroy" => Some("Destroyed"),
             _ => None,
         };
-        let mut cbs: Vec<u32> = self
-            .activity_callbacks
-            .iter()
-            .filter(|(o, _)| *o == 0)
-            .chain(self.activity_callbacks.iter().filter(|(o, _)| *o == act))
-            .map(|(_, c)| *c)
-            .collect();
+        let mut cbs = self.lifecycle_callbacks(act);
         let down = matches!(method, "onPause" | "onStop" | "onDestroy");
         if down {
             cbs.reverse();
@@ -36369,13 +36456,7 @@ impl Vm {
         if let Some(ev) = event {
             // Callbacks registered during onCreate (ReportFragment) see
             // the Post event, as on Android.
-            let mut cbs: Vec<u32> = self
-                .activity_callbacks
-                .iter()
-                .filter(|(o, _)| *o == 0)
-                .chain(self.activity_callbacks.iter().filter(|(o, _)| *o == act))
-                .map(|(_, c)| *c)
-                .collect();
+            let mut cbs = self.lifecycle_callbacks(act);
             if down {
                 cbs.reverse();
             }

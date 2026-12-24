@@ -145,7 +145,7 @@ pub fn register_meta(vm: &mut Vm, apk: &Apk) {
     let m = &apk.manifest;
     let mut meta: Vec<(String, String, asteroid_vm::MetaValue)> =
         m.application_meta.iter().map(|(n, v)| (String::new(), n.clone(), v.clone())).collect();
-    for c in m.activities.iter().chain(&m.services).chain(&m.receivers) {
+    for c in m.activities.iter().chain(&m.services).chain(&m.receivers).chain(&m.providers) {
         let q = m.qualified(c);
         meta.extend(c.meta_values.iter().map(|(n, v)| (q.clone(), n.clone(), v.clone())));
     }
@@ -154,6 +154,18 @@ pub fn register_meta(vm: &mut Vm, apk: &Apk) {
         .filter_map(|s| Some((format!("L{};", m.qualified(s).replace('.', "/")), s.service_state?)))
         .collect());
     vm.set_authenticators(m.id(), apk.authenticators());
+    vm.set_serial_reader(m.id(), &m.permissions);
+    vm.set_providers(m.id(), m.providers.iter()
+        .filter_map(|p| Some(asteroid_vm::ProviderDecl { descriptor: format!("L{};", m.qualified(p).replace('.', "/")), ..p.provider.clone()? }))
+        .collect(), &m.permissions, m.defined_permissions.clone());
+    vm.set_manifest_receivers(m.id(), m.receivers.iter()
+        .filter_map(|r| Some((asteroid_vm::PackageActivity {
+            descriptor: format!("L{};", m.qualified(r).replace('.', "/")),
+            actions: r.intent_actions.clone(),
+            categories: r.intent_categories.clone(),
+            mime_types: r.intent_mime_types.clone(),
+        }, r.service_state?)))
+        .collect());
     for a in &m.activities {
         let Some(v) = a.orientation else { continue };
         vm.set_activity_orientation(m.id(), &format!("L{};", m.qualified(a).replace('.', "/")), v);

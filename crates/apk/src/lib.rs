@@ -200,8 +200,10 @@ pub struct ActivityInfo {
     /// android:screenOrientation (ActivityInfo.SCREEN_ORIENTATION_*).
     pub orientation: Option<i32>,
     pub is_launcher: bool,
-    /// Solo en servicios: android:enabled, exported y directBootAware.
+    /// En servicios y receptores: android:enabled, exported y directBootAware.
     pub service_state: Option<asteroid_vm::ServiceState>,
+    /// Lo propio de un `<provider>`.
+    pub provider: Option<asteroid_vm::ProviderDecl>,
     pub intent_actions: Vec<String>,
     pub intent_categories: Vec<String>,
     pub intent_mime_types: Vec<String>,
@@ -260,6 +262,9 @@ pub struct Manifest {
     pub activities: Vec<ActivityInfo>,
     pub services: Vec<ActivityInfo>,
     pub receivers: Vec<ActivityInfo>,
+    pub providers: Vec<ActivityInfo>,
+    /// `<permission>`: nombre y nivel de protección.
+    pub defined_permissions: Vec<(String, u32)>,
 }
 
 impl Manifest {
@@ -317,6 +322,21 @@ fn attr_string(el: &Element, pool: &StringPool, name: &str) -> Option<String> {
     })
 }
 
+/// Resuelve los atributos de los componentes que el manifiesto deja en un
+/// recurso (`android:enabled="@bool/..."`), como hace Android al instalar.
+fn resolve_component_refs(root: &mut Element, arsc: &[u8]) {
+    let cfg = res::ResConfig { modern: true, dpi: 160, sdk: 37, night: false, spanish: false };
+    for app in root.children.iter_mut().filter(|c| c.name == "application") {
+        for part in app.children.iter_mut().filter(|c| matches!(c.name.as_str(), "service" | "receiver" | "provider")) {
+            for a in &mut part.attributes {
+                if !matches!(a.name.as_str(), "enabled" | "exported" | "directBootAware" | "authorities" | "grantUriPermissions" | "multiprocess" | "initOrder") { continue; }
+                let Some(v) = a.as_reference().and_then(|id| res::resolve_value_cfg(arsc, id, &cfg)) else { continue };
+                (a.data_type, a.data, a.raw_value) = (v.data_type, v.data, v.string);
+            }
+        }
+    }
+}
+
 fn parse_manifest(root: &Element, pool: &StringPool) -> Result<Manifest, ApkError> {
     if root.name != "manifest" {
         return Err(ApkError::BadManifest("root element is not <manifest>"));
@@ -338,6 +358,11 @@ fn parse_manifest(root: &Element, pool: &StringPool) -> Result<Manifest, ApkErro
             "uses-permission" => {
                 if let Some(p) = attr_string(child, pool, "name") {
                     m.permissions.push(p);
+                }
+            }
+            "permission" => {
+                if let Some(p) = attr_string(child, pool, "name") {
+                    m.defined_permissions.push((p, child.attr("protectionLevel").map_or(0, |a| a.data)));
                 }
             }
             "application" => {
@@ -461,6 +486,33 @@ fn parse_manifest(root: &Element, pool: &StringPool) -> Result<Manifest, ApkErro
                     });
                     m.services.push(info);
                 }
+                for prov in child.children_named("provider") {
+                    let Some(name) = attr_string(prov, pool, "name") else { continue };
+                    let flag = |n: &str| prov.attr(n).and_then(|a| a.as_bool());
+                    let state = asteroid_vm::ServiceState {
+                        enabled: flag("enabled").unwrap_or(true),
+                        // Desde Android 4.2 es privado si no dice otra cosa.
+                        exported: flag("exported").unwrap_or(m.target_sdk.is_some_and(|v| v < 17)),
+                        direct_boot: flag("directBootAware").unwrap_or(false),
+                    };
+                    let all = attr_string(prov, pool, "permission");
+                    m.providers.push(ActivityInfo {
+                        name,
+                        meta_values: parse_meta(prov, pool),
+                        service_state: Some(state),
+                        provider: Some(asteroid_vm::ProviderDecl {
+                            descriptor: String::new(),
+                            authorities: attr_string(prov, pool, "authorities").unwrap_or_default().split(';').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
+                            state,
+                            read: attr_string(prov, pool, "readPermission").or_else(|| all.clone()),
+                            write: attr_string(prov, pool, "writePermission").or(all),
+                            grants: flag("grantUriPermissions").unwrap_or(false),
+                            multiprocess: flag("multiprocess").unwrap_or(false),
+                            init_order: prov.attr("initOrder").and_then(|a| a.as_int()).unwrap_or(0),
+                        }),
+                        ..Default::default()
+                    });
+                }
                 for recv in child.children_named("receiver") {
                     let Some(name) = attr_string(recv, pool, "name") else {
                         continue;
@@ -492,6 +544,12 @@ fn parse_manifest(root: &Element, pool: &StringPool) -> Result<Manifest, ApkErro
                         }
                     }
                     info.meta_values = parse_meta(recv, pool);
+                    let flag = |n: &str| recv.attr(n).and_then(|a| a.as_bool());
+                    info.service_state = Some(asteroid_vm::ServiceState {
+                        enabled: flag("enabled").unwrap_or(true),
+                        exported: flag("exported").unwrap_or(!info.intent_actions.is_empty()),
+                        direct_boot: flag("directBootAware").unwrap_or(false),
+                    });
                     m.receivers.push(info);
                 }
             }
@@ -553,10 +611,13 @@ impl Apk {
         let manifest_entry =
             find("AndroidManifest.xml").ok_or(ApkError::MissingEntry("AndroidManifest.xml"))?;
         let manifest_bytes = zip_extract(data, manifest_entry)?;
-        let (root, pool) = res::parse_axml(&manifest_bytes)?;
+        let (mut root, pool) = res::parse_axml(&manifest_bytes)?;
+        let arsc_bytes = find("resources.arsc").map(|e| zip_bytes(&bytes, e)).transpose()?;
+        // Los APK de Android 2 siguen como siempre.
+        let target = root.children_named("uses-sdk").next().and_then(|s| s.attr("targetSdkVersion")).and_then(|a| a.as_int());
+        if let (Some(arsc), true) = (&arsc_bytes, target.is_some_and(|v| v >= 23)) { resolve_component_refs(&mut root, (**arsc).as_ref()); }
         let manifest = parse_manifest(&root, &pool)?;
 
-        let arsc_bytes = find("resources.arsc").map(|e| zip_bytes(&bytes, e)).transpose()?;
 
         // Una app solo nativa (hasCode="false") no lleva DEX.
         let native_only = entries.iter().any(|e| e.name.starts_with("lib/") && e.name.ends_with(".so"));

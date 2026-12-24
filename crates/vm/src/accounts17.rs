@@ -83,13 +83,9 @@ impl Vm {
 
     /// ¿Firmó el mismo autor las dos apps? Con la firma comprobada: decir que
     /// se tiene un certificado no basta.
-    fn same_signer(&mut self, a: &str, b: &str) -> bool {
+    pub(crate) fn same_signer(&mut self, a: &str, b: &str) -> bool {
         if a == b { return true; }
-        for p in [a, b] {
-            if self.package_signers.contains_key(p) { continue; }
-            let certs = self.package_apks.get(p).map(|apk| crate::apksig::signers(apk)).unwrap_or_default();
-            self.package_signers.insert(p.to_string(), certs);
-        }
+        for p in [a, b] { self.package_certs(p); }
         let (a, b) = (&self.package_signers[a], &self.package_signers[b]);
         !a.is_empty() && a == b
     }
@@ -143,7 +139,7 @@ impl Vm {
     }
 
     /// Ejecuta `f` con la identidad de una app. Si abre otra pantalla, manda ella.
-    fn as_package<R>(&mut self, package: &str, f: impl FnOnce(&mut Vm) -> R) -> R {
+    pub(crate) fn as_package<R>(&mut self, package: &str, f: impl FnOnce(&mut Vm) -> R) -> R {
         let saved = (self.package_name.clone(), self.api_profile);
         let top = self.activity_stack.last().map(|r| r.handle);
         self.adopt(Some(package.to_string()), self.package_profile(package));
@@ -154,7 +150,7 @@ impl Vm {
 }
 
 /// Guarda claves: solo las puede leer el usuario y nunca quedan a medias.
-fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     if let Some(d) = path.parent() { std::fs::create_dir_all(d)?; }
