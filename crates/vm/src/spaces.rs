@@ -158,6 +158,20 @@ impl Vm {
         }
     }
 
+    /// ¿Es de otra app esta clase? Buscada por su nombre no existe: Android
+    /// diría ClassNotFoundException, y muchas bibliotecas prueban nombres
+    /// opcionales contando con ello.
+    pub(crate) fn foreign_class(&self, desc: &str, engine: bool) -> bool {
+        let core = desc.trim_start_matches('[');
+        if self.api_profile != ApiProfile::Android17 || core.starts_with("L~") { return false; }
+        let Some(rt) = self.package_name.as_ref().and_then(|p| self.package_runtimes.get(p)) else { return false };
+        let Some(group) = self.classes.dex_id(core).map(|id| self.dex_group(id)) else { return false };
+        if group == rt.dex_id || (engine && self.is_web_engine_class(core)) { return false; }
+        // Código de una app que corre a petición de otra: manda el suyo.
+        !self.trace_frames.iter().rev().filter(|f| !f.class_name().starts_with("L~"))
+            .find_map(|f| self.classes.dex_id(f.class_name())).is_some_and(|id| self.dex_group(id) == group)
+    }
+
     /// Lo mismo con los tipos de una firma de método.
     pub(crate) fn signature_here(&self, sig: &str) -> String { self.signature_in("", sig) }
 
@@ -365,6 +379,29 @@ mod tests {
         vm.package_name = Some("com.viejo".into());
         assert_eq!(std::fs::read_to_string(vm.host_path_for("/data/databases/a.db")).unwrap(), "antes");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Una clase que la app no tiene no se le da de otra app.
+    #[test]
+    fn classes_of_other_apps_are_not_found() {
+        let mut vm = Vm::empty();
+        vm.switch_api_profile(ApiProfile::Android17);
+        for (package, dex_id) in [("com.a", 1), ("com.b", 2)] {
+            vm.package_runtimes.insert(package.into(), crate::PackageRuntime {
+                profile: ApiProfile::Android17, dex_id, application: String::new(), activities: Vec::new(),
+                services: Vec::new(), resources: None, app_handle: 0,
+            });
+        }
+        vm.dex_groups = vec![0, 1, 2];
+        let dex = vm.dex.clone();
+        vm.classes.insert_lazy("Lorg/x/Net;".into(), &dex, 0, 2);
+        vm.package_name = Some("com.b".into());
+        assert!(!vm.foreign_class("Lorg/x/Net;", false));
+        vm.package_name = Some("com.a".into());
+        assert!(vm.foreign_class("Lorg/x/Net;", false));
+        assert!(vm.foreign_class("[Lorg/x/Net;", false));
+        assert!(!vm.foreign_class("Ljava/lang/String;", false));
+        assert!(!vm.foreign_class("Lorg/x/Nada;", false));
     }
 
     #[test]

@@ -37,12 +37,18 @@ impl Vm {
         if declaring == HTHREAD {
             // Solo el nombre: lo que sigue es la prioridad.
             if name == "<init>" { return Some(self.native_thread_init(&args[..args.len().min(2)], 0)); }
-            if name == "start" && self.threads_enabled() && self.called_by_web_engine() {
+            if name == "start" && self.threads_enabled() {
                 return Some(self.start_looper_thread(recv).map(|_| Outcome::ReturnVoid));
             }
             let Some(looper) = self.loopers.iter().find(|l| l.thread == recv).map(|l| l.looper) else {
+                // Sin arrancar todavía: hay quien lo pregunta para arrancarlo.
+                if self.threads_enabled() {
+                    if name == "isAlive" { return int(false); }
+                    if name == "getLooper" { return object(0); }
+                }
                 // Sus mensajes van en el hilo principal: no hay a quién esperar.
                 return match name {
+                    "isAlive" => int(self.obj_field(recv, HTHREAD, "a2:started", "Z") != 0),
                     "quitSafely" => int(true),
                     "join" => Some(Ok(Outcome::ReturnVoid)),
                     _ => None,
@@ -213,6 +219,18 @@ impl Vm {
 mod tests {
     use super::*;
     use crate::profile::ApiProfile;
+
+    /// Hay bibliotecas que lo arrancan solo si contesta que no está vivo.
+    #[test]
+    fn unstarted_thread_is_not_alive() {
+        let mut vm = Vm::empty();
+        vm.switch_api_profile(ApiProfile::Android17);
+        let thread = vm.alloc_object(HTHREAD).unwrap();
+        assert!(matches!(vm.loopers17_call(HTHREAD, thread, &[thread], "()Z", "isAlive"), Some(Ok(Outcome::ReturnInt(0)))));
+        let looper = vm.alloc_object(LOOPER).unwrap();
+        vm.loopers.push(LooperThread { looper, thread, quit: None, native: 0 });
+        assert!(matches!(vm.loopers17_call(HTHREAD, thread, &[thread], "()Z", "isAlive"), Some(Ok(Outcome::ReturnInt(1)))));
+    }
 
     #[test]
     fn cada_looper_atiende_su_cola() {

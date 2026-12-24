@@ -350,7 +350,9 @@ impl Vm {
                 let arr = self.buf_field(me, "a2:backing");
                 let foreign = b.data.is_foreign() || arr != 0 && self.buf_field(me, "a2:arrayWidth").max(1) as usize != scale || arr == 0 && b.data.direct && kind != 'B';
                 let read_only = self.buf_field(me, "a2:readOnly") != 0;
-                if name == "hasArray" { return Ok(Outcome::ReturnInt((!foreign && !read_only) as i32)); }
+                // La tabla de la memoria directa es una copia: lo que se escribe
+                // en ella no llega al buffer. Quien pregunta usa otro camino.
+                if name == "hasArray" { return Ok(Outcome::ReturnInt((!foreign && !read_only && !b.data.direct) as i32)); }
                 if read_only { return Err(throw("ReadOnlyBufferException")); }
                 if foreign { return Err(VmError::Throw("Ljava/lang/UnsupportedOperationException;".into(), String::new())); }
                 if name == "arrayOffset" { return Ok(Outcome::ReturnInt(self.buf_field(me, "a2:arrayOffset") as i32)); }
@@ -448,6 +450,7 @@ mod tests {
         assert_eq!(call(&mut vm, "get", "()I", &[i]), 0x0102_0304);
         assert_eq!(call(&mut vm, "remaining", "()I", &[i]), 1);
         assert_eq!(call(&mut vm, "isDirect", "()Z", &[i]), 1);
+        assert_eq!(call(&mut vm, "hasArray", "()Z", &[b]), 0);
     }
 
     #[test]

@@ -448,7 +448,7 @@ unsafe fn fault(c: &mut Cpu, i: u32) -> bool {
         return true;
     }
     let why = if i >> 21 == 0x6a1 { "BRK" } else { "instrucción sin traducir" };
-    eprintln!("ASTEROID ARM64: {why} {i:#010x} en {} (lr {})", at(c.pc), at(c.x[30]));
+    eprintln!("ASTEROID ARM64: {why} {i:#010x} en {} (lr {}), hilo {:?}", at(c.pc), at(c.x[30]), std::thread::current().name().unwrap_or("nativo"));
     callers(c);
     false
 }

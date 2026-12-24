@@ -22691,7 +22691,8 @@ fn format_unsigned(u: u64, radix: i32) -> String {
             _ => format!("L{};", name.replace('.', "/")),
         };
         let h = self
-            .class_object_for(&self.class_from(args.get(2).copied().unwrap_or(0), &desc))
+            .class_from(args.get(2).copied().unwrap_or(0), &desc)
+            .and_then(|d| self.class_object_for(&d))
             .map_err(|_| VmError::ClassNotFound(name.clone()))?;
         Ok(Outcome::ReturnObject(h))
     }
@@ -39697,9 +39698,10 @@ impl Vm {
     pub(super) fn app_class_loader(&mut self) -> Result<u32, VmError> { self.class_loader(false) }
 
     /// Clase `desc` buscada con el cargador `loader`.
-    fn class_from(&self, loader: u32, desc: &str) -> String {
-        let engine = loader != 0 && self.statics.get(&Self::class_loader_key(true)) == Some(&loader);
-        self.class_seen(desc, engine || self.called_by_web_engine())
+    fn class_from(&self, loader: u32, desc: &str) -> Result<String, VmError> {
+        let engine = (loader != 0 && self.statics.get(&Self::class_loader_key(true)) == Some(&loader)) || self.called_by_web_engine();
+        let own = self.class_seen(desc, engine);
+        if self.foreign_class(&own, engine) { Err(VmError::ClassNotFound(desc.to_string())) } else { Ok(own) }
     }
 
     fn class_loader_key(engine: bool) -> (String, String, String) {
@@ -39735,7 +39737,7 @@ impl Vm {
                     format!("L{};", dotted.replace('.', "/"))
                 };
                 self.log_framework(format!("ClassLoader.loadClass({dotted}) -> {desc}"));
-                match self.class_object_for(&self.class_from(args.first().copied().unwrap_or(0), &desc)) {
+                match self.class_from(args.first().copied().unwrap_or(0), &desc).and_then(|d| self.class_object_for(&d)) {
                     Ok(h) => Ok(Outcome::ReturnObject(h)),
                     Err(e) => {
                         self.log_framework(format!("ClassLoader.loadClass({dotted}) falló: {e:?}"));
