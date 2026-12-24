@@ -31312,6 +31312,8 @@ impl Vm {
                 let date = args.get(1).copied().unwrap_or(0);
                 let millis = if date == 0 {
                     0
+                } else if let Some(ms) = self.boxed_int64(date) {
+                    ms
                 } else {
                     match self.call_instance(date, "getTime", "()J", &[date]) {
                         Ok(Outcome::ReturnWide(v)) => v,
@@ -34884,6 +34886,8 @@ fn format_date_pattern(pattern: &str, millis: i64, shift: i64) -> String {
                 }
                 'd' => out.push_str(&if n >= 2 { format!("{day:02}") } else { day.to_string() }),
                 'H' => out.push_str(&if n >= 2 { format!("{hour:02}") } else { hour.to_string() }),
+                'k' => { let h = if hour == 0 { 24 } else { hour }; out.push_str(&if n >= 2 { format!("{h:02}") } else { h.to_string() }) }
+                'K' => out.push_str(&if n >= 2 { format!("{:02}", hour % 12) } else { (hour % 12).to_string() }),
                 'h' => {
                     let h12 = match hour % 12 { 0 => 12, v => v };
                     out.push_str(&if n >= 2 { format!("{h12:02}") } else { h12.to_string() });

@@ -154,4 +154,37 @@ mod tests {
         let Ok(Outcome::ReturnObject(got)) = vm.call_instance(b, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", &[b, k]) else { panic!() };
         assert_eq!(vm.string_value(got), Some("v"));
     }
+
+    #[test]
+    fn el_orden_de_los_bytes_es_la_constante() {
+        let mut vm = Vm::empty();
+        let data = vm.alloc_byte_array(&[0; 4]);
+        let Ok(Outcome::ReturnObject(b)) = vm.call_static_sig("Ljava/nio/ByteBuffer;", "wrap", "([B)Ljava/nio/ByteBuffer;", &[data]) else { panic!() };
+        let class = "Ljava/nio/ByteOrder;".to_string();
+        for name in ["BIG_ENDIAN", "LITTLE_ENDIAN"] {
+            let want = vm.statics.get(&(class.clone(), name.to_string(), class.clone())).copied().unwrap();
+            vm.call_instance(b, "order", "(Ljava/nio/ByteOrder;)Ljava/nio/ByteBuffer;", &[b, want]).unwrap();
+            let Ok(Outcome::ReturnObject(got)) = vm.call_instance(b, "order", "()Ljava/nio/ByteOrder;", &[b]) else { panic!() };
+            assert_eq!(got, want);
+        }
+    }
+
+    #[test]
+    fn leer_por_la_capa_de_fuera_no_salta_lo_guardado() {
+        // Una capa con datos adelantados los da antes que los de dentro.
+        let mut vm = Vm::empty();
+        let make = |vm: &mut Vm, class: &str, sig: &str, a: &[u32]| {
+            let h = vm.alloc_object(class).unwrap();
+            vm.call_instance(h, "<init>", sig, &[&[h], a].concat()).unwrap();
+            h
+        };
+        let data = vm.alloc_byte_array(b"abcdef");
+        let bytes = make(&mut vm, "Ljava/io/ByteArrayInputStream;", "([B)V", &[data]);
+        let filter = make(&mut vm, "Ljava/io/FilterInputStream;", "(Ljava/io/InputStream;)V", &[bytes]);
+        let out = vm.alloc_byte_array(&[0; 4]);
+        assert!(matches!(vm.call_instance(filter, "read", "([B)I", &[filter, out]), Ok(Outcome::ReturnInt(4))));
+        assert_eq!(vm.read_byte_array(out), b"abcd");
+        assert!(matches!(vm.call_instance(filter, "read", "([BII)I", &[filter, out, 1, 3]), Ok(Outcome::ReturnInt(2))));
+        assert_eq!(vm.read_byte_array(out), b"aefd");
+    }
 }

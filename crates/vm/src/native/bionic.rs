@@ -1186,6 +1186,10 @@ const STUB_PAGE: usize = 64 * 1024;
 
 /// Emit `name`'s stub: load (name, ret) as the first two arguments and
 /// tail-jump to `unavailable_called`.
+/// ARM64: `ldr x{reg}, …` puesto en `at` que lee los 8 bytes de `data`.
+#[cfg(any(target_arch = "aarch64", test))]
+fn ldr_literal(reg: u32, at: u32, data: u32) -> u32 { 0x5800_0000 | ((data - at) / 4) << 5 | reg }
+
 fn system_stub(name: &str) -> Option<usize> {
     let cname: &'static CStr = Box::leak(std::ffi::CString::new(name).ok()?.into_boxed_c_str());
     let ret = unavailable_value(name);
@@ -1204,8 +1208,8 @@ fn system_stub(name: &str) -> Option<usize> {
     }
     #[cfg(target_arch = "aarch64")]
     {
-        // ldr x0, #12; ldr x1, #16; ldr x16, #20; br x16; .quad name, ret, target
-        for w in [0x5800_0060u32, 0x5800_0081, 0x5800_00b0, 0xd61f_0200] {
+        // Tres `ldr` de lo que sigue y `br x16`; .quad name, ret, target
+        for w in [ldr_literal(0, 0, 16), ldr_literal(1, 4, 24), ldr_literal(16, 8, 32), 0xd61f_0200] {
             code.extend_from_slice(&w.to_le_bytes());
         }
         code.extend_from_slice(&(cname.as_ptr() as u64).to_le_bytes());
@@ -1292,4 +1296,22 @@ fn sl_interface_id(name: &str) -> usize {
     let a = slot as *const usize as usize;
     g.push((name.to_string(), a));
     a
+}
+
+#[cfg(test)]
+mod stub_tests {
+    use super::*;
+
+    #[test]
+    fn cada_carga_lee_su_dato() {
+        // Comprobado con un ensamblador: ldr x0, +16; ldr x1, +20; ldr x16, +24.
+        assert_eq!([ldr_literal(0, 0, 16), ldr_literal(1, 4, 24), ldr_literal(16, 8, 32)], [0x5800_0080, 0x5800_00a1, 0x5800_00d0]);
+    }
+
+    #[test]
+    fn lo_que_no_hay_contesta_sin_caerse() {
+        let f = system_stub("eglInitialize").unwrap();
+        let f: extern "C" fn(usize, usize, usize) -> u64 = unsafe { std::mem::transmute(f) };
+        assert_eq!(f(1, 2, 3), unavailable_value("eglInitialize"));
+    }
 }

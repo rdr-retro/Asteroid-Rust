@@ -366,9 +366,12 @@ impl Vm {
                 self.set_buf_field(me, "a2:arrayWidth", scale as u32);
                 Ok(Outcome::ReturnObject(h))
             }
-            "order" if params.is_empty() => Ok(Outcome::ReturnObject(self.push_object(Object {
-                class: "Ljava/nio/ByteOrder;".into(), fields: Default::default(), kind: ObjectKind::RustByteOrder(b.le), marked: false,
-            }))),
+            // La constante: las apps la comparan con `==`.
+            "order" if params.is_empty() => {
+                let class = "Ljava/nio/ByteOrder;".to_string();
+                let key = (class.clone(), if b.le { "LITTLE_ENDIAN" } else { "BIG_ENDIAN" }.to_string(), class);
+                Ok(Outcome::ReturnObject(self.statics.get(&key).copied().unwrap_or(0)))
+            }
             "order" => {
                 let new = matches!(self.object(a(1)).map(|o| &o.kind), Some(ObjectKind::RustByteOrder(true)));
                 if let Some(ObjectKind::RustByteBuffer { le, .. }) = self.heap.get_mut(me.wrapping_sub(1) as usize).map(|o| &mut o.kind) { *le = new; }

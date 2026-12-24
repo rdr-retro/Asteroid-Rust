@@ -30,3 +30,8 @@
 - **Memory is limited** on the phone and on the development PC. Set a cap and run
   one heavy job at a time.
 - **Keep the last two ROMs.** One to use and one to go back to.
+
+- **Run the ARM build, not only the native one, before a release.** v66 passed every
+  native test and still crashed on ARM: the stub for missing system functions had its
+  three `ldr` offsets wrong by 4 bytes. Only code for ARM showed it.
+- **Check saved files with an independent reader** (size, pixels, EXIF), not by eye.

@@ -10,7 +10,8 @@ Updates** (hace falta la [v65](galaxy-m11-v65-pasos.md)).
 - Animadores (`ValueAnimator`, `ObjectAnimator`, `AnimatorSet`) con su tiempo.
 - Diálogos con `setContentView` y `addOnLayoutChangeListener`.
 - Fallos generales: `HashMap(Map)` salía vacío y `FilterOutputStream.flush()`
-  no vaciaba lo que envolvía.
+  no vaciaba lo que envolvía; `FilterInputStream.read(byte[])` se saltaba la
+  capa de fuera; en ARM, una función del sistema que falta tumbaba el proceso.
 
 Probado en el PC con una cámara simulada; el motor, en el teléfono por USB.
 Pendiente de ver en el teléfono: la vista previa por la GPU dentro de la app, el

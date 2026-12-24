@@ -4995,26 +4995,14 @@ impl Vm {
                         let arr = args.get(1).copied().unwrap_or(0);
                         if arr == 0 { return Err(VmError::NullPointer { pc }); }
                         let len = self.array_len(arr).unwrap_or(0);
-                        let n = if inner == 0 { -1 } else {
-                            self.call_instance(inner, "read", "([BII)I", &[inner, arr, 0, len as u32]).ok()
-                                .and_then(|o| match o { Outcome::ReturnInt(v) => Some(v), _ => None })
-                                .unwrap_or(-1)
-                        };
-                        Ok(Outcome::ReturnInt(n))
+                        // Por la propia clase: puede tener datos guardados.
+                        self.call_instance(receiver, "read", "([BII)I", &[receiver, arr, 0, len as u32])
                     }
                     "([BII)I" => {
                         let arr = args.get(1).copied().unwrap_or(0);
-                        let off = args.get(2).copied().unwrap_or(0) as usize;
-                        let len = args.get(3).copied().unwrap_or(0) as usize;
                         if arr == 0 { return Err(VmError::NullPointer { pc }); }
-                        let mut n = 0usize;
-                        for _ in 0..len {
-                            let r = self.read_input_one(inner);
-                            if r == -1 { if n == 0 { return Ok(Outcome::ReturnInt(-1)); } break; }
-                            self.array_set(arr, (off + n) as i32, r as u64, pc)?;
-                            n += 1;
-                        }
-                        Ok(Outcome::ReturnInt(n as i32))
+                        if inner == 0 { return Ok(Outcome::ReturnInt(-1)); }
+                        self.call_instance(inner, "read", "([BII)I", &[inner, arr, args.get(2).copied().unwrap_or(0), args.get(3).copied().unwrap_or(0)])
                     }
                     _ => Err(VmError::NoSuchMethod(format!("InputStream.{}", name))),
                 }
@@ -5095,9 +5083,7 @@ impl Vm {
                         let arr = args.get(1).copied().unwrap_or(0);
                         if arr == 0 { return Err(VmError::NullPointer { pc }); }
                         let len = self.array_len(arr).unwrap_or(0);
-                        if inner != 0 {
-                            self.call_instance(inner, "write", "([BII)V", &[inner, arr, 0, len as u32])?;
-                        }
+                        self.call_instance(receiver, "write", "([BII)V", &[receiver, arr, 0, len as u32])?;
                         Ok(Outcome::ReturnVoid)
                     }
                     "([BII)V" => {
@@ -12423,7 +12409,10 @@ impl Vm {
                 Ok(Outcome::ReturnVoid)
             }
             "getTimeZone" => {
-                let h = self.new_timezone("GMT", offset);
+                let id = if offset == default_offset() { crate::localtime::zone_id().to_string() }
+                    else if offset == 0 { "GMT".to_string() }
+                    else { format!("GMT{}{:02}:{:02}", if offset < 0 { '-' } else { '+' }, offset.abs() / 60, offset.abs() % 60) };
+                let h = self.new_timezone(&id, offset);
                 Ok(Outcome::ReturnObject(h))
             }
             "compareTo" => {
