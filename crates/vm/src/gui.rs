@@ -745,8 +745,10 @@ pub fn power_menu_hit(x: i32, y: i32, width: i32, height: i32) -> Option<PowerMe
 
 /// Froyo global-actions dialog: dim, dark rounded box, white title
 /// with divider, one row per action with the power glyph.
+mod charging;
 mod keyguard;
 mod systemui17;
+pub use charging::ChargeAnim;
 pub use systemui17::{apply_brightness, draw_nav_bar_17, draw_shade_17, draw_status_bar_17, parse_path_data, qs_state, set_lock_dark, lock_dark, set_qs_state, shade_layout, QsState, QS_TILES, QS_TILE_LABELS};
 pub use keyguard::{draw_lock_bar, render_keyguard, Keyguard, KeyguardEvent, LockCard};
 

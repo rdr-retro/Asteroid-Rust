@@ -6,7 +6,6 @@
 //! (Apache License 2.0, The Android Open Source Project):
 //! - packages/SystemUI/res/drawable/ic_sysbar_back.xml / ic_sysbar_home.xml
 //! - core/res/res/drawable/ic_menu_moreoverflow_material.xml (MENU key)
-//! - core/res/res/drawable/ic_wifi_signal_0..4.xml
 //! - packages/SettingsLib/res/drawable/ic_mobile_4_4_bar.xml
 //! - packages/SystemUI/res/drawable/battery_unified_frame.xml
 //!   (+ values battery_unified_frame_path_string)
@@ -23,16 +22,6 @@ use super::*;
 const SYSBAR_BACK: &str = "M15.5417 1.66669C15.1833 1.66669 14.8417 1.76669 14.5333 1.94169L3.21667 8.74169C2.775 9.00002 2.5 9.48335 2.5 10C2.5 10.5167 2.775 11 3.21667 11.2584L14.5333 18.05C14.8417 18.2334 15.1833 18.325 15.5417 18.325C16.625 18.325 17.5 17.45 17.5 16.3667V3.62502C17.5 2.54169 16.625 1.66669 15.5417 1.66669Z";
 const SYSBAR_HOME: &str = "M10.0001 18.3334C5.40008 18.3334 1.66675 14.6 1.66675 10C1.66675 5.40002 5.40008 1.66669 10.0001 1.66669C14.6001 1.66669 18.3334 5.40002 18.3334 10C18.3334 14.6 14.6001 18.3334 10.0001 18.3334Z";
 const MENU_OVERFLOW: &str = "M12,8c1.1,0 2,-0.9 2,-2s-0.9,-2 -2,-2c-1.1,0 -2,0.9 -2,2S10.9,8 12,8zM12,10c-1.1,0 -2,0.9 -2,2s0.9,2 2,2c1.1,0 2,-0.9 2,-2S13.1,10 12,10zM12,16c-1.1,0 -2,0.9 -2,2s0.9,2 2,2c1.1,0 2,-0.9 2,-2S13.1,16 12,16z";
-
-/// ic_wifi_signal_N: (outline, filled level) in a 24x24 viewport.
-const WIFI_OUTLINE: &str = "M12,2C7.25,2,2.97,4.08,0,7.39L12,22L24,7.39C21.03,4.08,16.75,2,12,2z M12,18.85L2.7,7.53C5.27,5.27,8.58,4,12,4 s6.73,1.27,9.3,3.53L12,18.85z";
-const WIFI_LEVEL: [&str; 5] = [
-    "",
-    "M16.42,16.63L12,22l-4.42-5.37c0.15-0.74,0.48-1.43,0.95-1.99C9.35,13.64,10.6,13,12,13s2.65,0.64,3.47,1.64 C15.94,15.2,16.27,15.89,16.42,16.63z",
-    "M18.61,13.95L12,22l-6.61-8.05c0.33-0.61,0.74-1.17,1.22-1.66c1.36-1.42,3.27-2.3,5.39-2.3s4.03,0.88,5.39,2.3 C17.87,12.78,18.28,13.34,18.61,13.95z",
-    "M20.7,11.41L12,22L3.3,11.41c0.38-0.52,0.8-0.99,1.26-1.43C6.49,8.13,9.1,6.99,12,6.99s5.51,1.13,7.44,2.99 C19.9,10.41,20.33,10.89,20.7,11.41z",
-    "M24,7.39L12,22L0,7.39C2.97,4.08,7.25,2,12,2S21.03,4.08,24,7.39z",
-];
 
 /// ic_mobile_4_4_bar: four bars, 16x12 viewport (drawn 17x12dp).
 pub(super) const MOBILE_BARS: [&str; 4] = [
@@ -390,7 +379,6 @@ pub fn draw_status_bar_17(fb: &mut Framebuffer, width: i32, notifications: &[Not
     let (bg, light) = content_tone(fb, bar_h);
     fb.fill_rect(0, 0, width, bar_h, bg);
     let ink = if light { 0xff1f_1f1f } else { 0xffff_ffff };
-    let dim = with_alpha(ink, 0x4d); // AOSP 30% for empty levels
     // Clock, left (status_bar_padding_start + rounded-corner inset).
     let (clock, _) = host_clock();
     let size = sp(14.0);
@@ -402,42 +390,8 @@ pub fn draw_status_bar_17(fb: &mut Framebuffer, width: i32, notifications: &[Not
         draw_notification_icon(fb, x, (bar_h - dp(16.0)) / 2, dp(16.0), &n.app_label);
         x += dp(20.0);
     }
-    // Right cluster, laid out right to left.
-    let cy = bar_h as f32 / 2.0;
-    let mut right = width as f32 - dp(18.0) as f32;
-    // La misma batería que en la pantalla de bloqueo.
-    if !state.battery_unknown {
-        right = super::keyguard::draw_battery(fb, state, ink, right as i32) as f32 - dp(6.0) as f32;
-    }
-    let qs = qs_state();
-    if qs.airplane {
-        // stat_sys_airplane_mode in place of the mobile signal.
-        let s = dp(15.0) as f32;
-        let ax = right - s;
-        draw_vector(fb, &[(QS_AIRPLANE, ink)], 24.0, 24.0, (ax, cy - s / 2.0, s, s), false);
-        right = ax - dp(6.0) as f32;
-        if let Some(level) = state.wifi_level {
-            let wx = right - s;
-            draw_vector(fb, &[(WIFI_OUTLINE, dim), (WIFI_LEVEL[level.min(4) as usize], ink)], 24.0, 24.0, (wx, cy - s / 2.0 + dp(0.5) as f32, s, s), false);
-        }
-        return;
-    }
-    // Mobile signal 17x12dp, levels 0..4 (unused bars at 30%).
-    let (mw, mh) = (dp(15.0) as f32, dp(10.6) as f32);
-    let mx = right - mw;
-    let bars: Vec<(&str, u32)> = MOBILE_BARS
-        .iter()
-        .enumerate()
-        .map(|(k, d)| (*d, if (k as u8) < state.signal_level.min(4) { ink } else { dim }))
-        .collect();
-    draw_vector(fb, &bars, 16.0, 12.0, (mx, cy - mh / 2.0, mw, mh), false);
-    right = mx - dp(6.0) as f32;
-    // Wifi (hidden when off, as SystemUI does).
-    if let Some(level) = state.wifi_level {
-        let s = dp(15.0) as f32;
-        let wx = right - s;
-        draw_vector(fb, &[(WIFI_OUTLINE, dim), (WIFI_LEVEL[level.min(4) as usize], ink)], 24.0, 24.0, (wx, cy - s / 2.0 + dp(0.5) as f32, s, s), false);
-    }
+    // Los mismos iconos que en la pantalla de bloqueo.
+    super::keyguard::draw_status_icons(fb, state, ink);
 }
 
 /// Android 17 three-button navigation bar: Back, Home and the
@@ -754,11 +708,8 @@ pub fn fill_round(fb: &mut Framebuffer, r: R, radius: i32, color: u32) {
 fn tile_icon(fb: &mut Framebuffer, i: usize, on: bool, rect: (f32, f32, f32, f32), color: u32) {
     match i {
         0 => {
-            if on {
-                draw_vector(fb, &[(WIFI_LEVEL[4], color)], 24.0, 24.0, rect, false)
-            } else {
-                draw_vector(fb, &[(WIFI_OUTLINE, color)], 24.0, 24.0, rect, false)
-            }
+            let (x, y, w, h) = rect;
+            super::keyguard::draw_wifi(fb, x, y + h * 0.125, w, 4, if on { color } else { with_alpha(color, 0x59) }, color)
         }
         1 => draw_vector(fb, &[(QS_BLUETOOTH, color)], 24.0, 24.0, rect, false),
         2 => draw_vector(fb, &[(QS_FLASHLIGHT[0], color), (QS_FLASHLIGHT[1], color)], 24.0, 24.0, rect, false),

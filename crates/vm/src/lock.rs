@@ -216,8 +216,8 @@ impl Vm {
         let intent = self.intent_with_action(BATTERY)?;
         let level = if unknown { 100 } else { u32::from(percent.min(100)) };
         let full = charging && level == 100;
-        let status = if full { 5 } else if charging { 2 } else { 3 };
-        for (key, value) in [("level", level), ("scale", 100), ("plugged", u32::from(charging && !unknown)), ("status", status), ("present", 1)] {
+        let status = if unknown { 1 } else if full { 5 } else if charging { 2 } else { 3 };
+        for (key, value) in [("level", level), ("scale", 100), ("plugged", u32::from(charging && !unknown)), ("status", status), ("present", u32::from(!unknown))] {
             let key_h = self.alloc_string(key);
             let sig = if key == "present" { "(Ljava/lang/String;Z)Landroid/content/Intent;" } else { "(Ljava/lang/String;I)Landroid/content/Intent;" };
             self.call_instance(intent, "putExtra", sig, &[intent, key_h, value])?;

@@ -22,6 +22,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 webpki-roots = { version = "0.26", optional = true }
 rusqlite = { version = "0.32", features = ["bundled", "collation"], optional = true }
 asteroid-dex = { path = "../dex" }
+asteroid-power = { path = "../power" }
 asteroid-binder = { path = "../binder" }
 # Unicode property tables for java.util.regex \p{...} (only the
 # tables are used: matching is the VM's own engine).

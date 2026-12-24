@@ -251,6 +251,7 @@ mod android;
 mod sqlite;
 mod api17;
 mod lock;
+pub mod power;
 mod screen;
 pub use lock::LOCK_PACKAGE;
 mod home;
@@ -892,6 +893,9 @@ pub struct Vm {
     /// Declared battery/signal/wifi levels for the original Froyo
     /// status icons (no radio/battery hardware behind them yet).
     status_state: gui::StatusBarState,
+    /// Ya se sabe si el cargador está puesto (ver power.rs).
+    power_known: bool,
+    charge_anim: Option<gui::ChargeAnim>,
     /// Notifications posted by apps (NotificationManager), in
     /// posting order; drawn in the classic white status bar/shade.
     notifications: Vec<PostedNotification>,
@@ -1317,6 +1321,8 @@ impl Vm {
             api_profile: ApiProfile::Android2,
             owner_ids: Vec::new(),
             status_state: gui::StatusBarState::default(),
+            power_known: false,
+            charge_anim: None,
             notifications: Vec::new(),
             shade_open: false,
             nav_bar: false,
@@ -3188,7 +3194,8 @@ impl Vm {
     /// Declared battery/signal/wifi state shown by the original
     /// Froyo status icons; changing it changes the icon drawn.
     pub fn set_status_bar_state(&mut self, state: gui::StatusBarState) {
-        self.status_state = state;
+        let old = std::mem::replace(&mut self.status_state, state);
+        self.note_power(old);
         self.force_render = true;
     }
 
@@ -3323,7 +3330,7 @@ impl Vm {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        mix(&mut h, if self.status_state.charging { secs } else { secs / 60 });
+        mix(&mut h, secs / 60);
         mix(&mut h, self.notifications.len() as u64);
         for n in &self.notifications {
             mix_str(&mut h, &n.item.app_label);
@@ -3388,6 +3395,7 @@ impl Vm {
     fn render_gui_inner(&mut self, width: usize, height: usize, force: bool) -> FrameState {
         let render_started = std::time::Instant::now();
         let out = self.render_gui_inner_timed(width, height, force);
+        let out = self.overlay_charging(out);
         self.profile("render_gui", render_started);
         // Frame times for the bridge's perf report (drawn frames
         // only: an unchanged screen costs almost nothing).

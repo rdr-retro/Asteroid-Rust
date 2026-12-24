@@ -241,10 +241,10 @@ fn draw_padlock(fb: &mut Framebuffer, x: f32, y: f32, size: f32, color: u32) {
     fb.pixels = img.pixels;
 }
 
-const BOLT: &str = "M9.5,0L1,11.5H7L5.5,20L14,8.5H8Z";
+pub(super) const BOLT: &str = "M9.5,0L1,11.5H7L5.5,20L14,8.5H8Z";
 
 /// Wi-Fi de Android 17: un punto y dos arcos sueltos (16x12).
-fn draw_wifi(fb: &mut Framebuffer, x: f32, y: f32, width: f32, level: u8, ink: u32, dim: u32) {
+pub(super) fn draw_wifi(fb: &mut Framebuffer, x: f32, y: f32, width: f32, level: u8, ink: u32, dim: u32) {
     let mut img = GuiImage { width: fb.width, height: fb.height, pixels: std::mem::take(&mut fb.pixels), nine_patch: false, shape: None };
     let mut canvas = Canvas2D::new();
     canvas.translate(x, y);
@@ -271,9 +271,9 @@ fn draw_lock_status(fb: &mut Framebuffer, state: &StatusBarState, ink: u32) {
     draw_status_icons(fb, state, ink);
 }
 
-/// Batería de todo el sistema (bloqueo y barra de estado), pegada a `right`.
+/// Batería, pegada a `right`.
 /// Devuelve su borde izquierdo.
-pub(super) fn draw_battery(fb: &mut Framebuffer, state: &StatusBarState, ink: u32, right: i32) -> i32 {
+fn draw_battery(fb: &mut Framebuffer, state: &StatusBarState, ink: u32, right: i32) -> i32 {
     let (w, bar_h) = (fb.width as i32, status_bar_h());
     let dim = (ink & 0x00ff_ffff) | 0x5900_0000;
     let clip = (0, 0, w, bar_h);
@@ -309,8 +309,9 @@ pub(super) fn draw_battery(fb: &mut Framebuffer, state: &StatusBarState, ink: u3
     bx
 }
 
-/// Bluetooth, señal, Wi-Fi y batería de Android 17, de derecha a izquierda.
-fn draw_status_icons(fb: &mut Framebuffer, state: &StatusBarState, ink: u32) {
+/// Iconos de todo el sistema (bloqueo y barra de estado), de derecha a
+/// izquierda: batería, Wi-Fi, señal o modo avión y Bluetooth.
+pub(super) fn draw_status_icons(fb: &mut Framebuffer, state: &StatusBarState, ink: u32) {
     let (w, bar_h) = (fb.width as i32, status_bar_h());
     let dim = (ink & 0x00ff_ffff) | 0x5900_0000;
     let mid = bar_h as f32 / 2.0;
@@ -452,9 +453,9 @@ fn draw_content(fb: &mut Framebuffer, state: &StatusBarState, cards: &[LockCard]
 
 /// El bloqueo escribe siempre con la letra de Android 17, aunque la app de
 /// debajo sea de Android 2.0; al acabar deja la que hubiera.
-struct ModernText(bool);
+pub(super) struct ModernText(bool);
 impl ModernText {
-    fn on() -> ModernText {
+    pub(super) fn on() -> ModernText {
         let was = modern();
         set_modern(true);
         ModernText(was)
@@ -625,10 +626,10 @@ mod tests {
         set_density(2.0);
     }
 
-    /// La batería es la misma en el bloqueo y en la barra de estado, también
+    /// Los iconos son los mismos en el bloqueo y en la barra de estado, también
     /// cargando y casi vacía.
     #[test]
-    fn same_battery_everywhere() {
+    fn same_icons_everywhere() {
         let _turn = crate::profile_turn();
         set_density(2.0);
         let _text = ModernText::on();
@@ -641,12 +642,12 @@ mod tests {
             draw_status_icons(&mut lock, &state, 0xffff_ffff);
             let mut bar = Framebuffer::new(w, h, bg);
             draw_status_bar_17(&mut bar, w as i32, &[], &state);
-            let battery = |fb: &Framebuffer, right: i32| -> Vec<u32> {
-                let (left, right) = ((right - dp(31.0)) as usize, right as usize);
+            let icons = |fb: &Framebuffer, right: i32| -> Vec<u32> {
+                let (left, right) = ((right - dp(90.0)) as usize, right as usize);
                 (0..h).flat_map(|y| fb.pixels[y * w + left..y * w + right].to_vec()).collect()
             };
-            let one = battery(&lock, w as i32 - dp(16.0));
-            assert_eq!(one, battery(&bar, w as i32 - dp(18.0)), "{battery_percent} % cargando={charging}");
+            let one = icons(&lock, w as i32 - dp(16.0));
+            assert_eq!(one, icons(&bar, w as i32 - dp(16.0)), "{battery_percent} % cargando={charging}");
             assert!(one.contains(&fill), "{battery_percent} %: falta su color");
             sheet.extend(bar.pixels);
         }

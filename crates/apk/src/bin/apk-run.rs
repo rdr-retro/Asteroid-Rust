@@ -1067,9 +1067,20 @@ fn open_window(width: usize, height: usize) -> Result<(minifb::Window, usize, us
     Ok((win, win_w, win_h, scale_div))
 }
 
+/// Una vez por segundo, la batería y el cargador del ordenador.
+fn follow_power(vm: &mut Vm) {
+    thread_local!(static NEXT: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) });
+    let now = std::time::Instant::now();
+    if NEXT.get().is_none_or(|at| now >= at) {
+        NEXT.set(Some(now + std::time::Duration::from_secs(1)));
+        vm.follow_host_power();
+    }
+}
+
 /// Like `pace_frame`, but the wait between frames runs background
 /// Java threads instead of sleeping.
 fn pace_frame_vm(vm: &mut Vm, deadline: &mut std::time::Instant, hz: u64) {
+    follow_power(vm);
     *deadline += std::time::Duration::from_nanos(1_000_000_000 / hz);
     let now = std::time::Instant::now();
     if *deadline > now {
@@ -1271,6 +1282,7 @@ impl BridgeHost {
 fn run_headless(vm: &mut Vm, width: usize, height: usize, host: &mut BridgeHost) {
     let mut deadline = std::time::Instant::now();
     vm.allow_rotation();
+    follow_power(vm);
     let (mut width, mut height) = (width, height);
     loop {
         follow_rotation(vm, &mut width, &mut height);
@@ -1288,6 +1300,7 @@ fn run_window(vm: &mut Vm, width: usize, height: usize, mut bridge: Option<&mut 
     // La ventana manda: la pantalla toma su proporción y se escala a su tamaño.
     let (mut width, mut height) = asteroid_apk::window::screen_for_window(win_w, win_h);
     resize_screen(vm, width, height);
+    follow_power(vm);
     let mut scaler = asteroid_apk::window::Scaler::default();
     let mut was_down = false;
     let mut nav_held = false;
