@@ -463,7 +463,13 @@ impl ApkResources {
         if let Some(hit) = self.value_cache.lock().ok().and_then(|c| c.get(&key).cloned()) {
             return hit;
         }
-        let value = self.resolve_value_uncached(res_id);
+        let mut value = self.resolve_value_uncached(res_id);
+        // Los Ajustes de AOSP son los del emulador; esto no lo es.
+        if self.manifest.package == "com.android.settings" {
+            if let Some(text) = value.as_mut().and_then(|v| v.string.as_mut()).filter(|t| *t == "About emulated device") {
+                *text = "About device".into();
+            }
+        }
         if let Ok(mut c) = self.value_cache.lock() {
             c.insert(key, value.clone());
         }
