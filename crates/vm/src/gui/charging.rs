@@ -32,7 +32,7 @@ pub struct ChargeAnim {
     shapes: Option<Battery>,
 }
 
-fn ease(t: f32) -> f32 { 1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3) }
+pub(super) fn ease(t: f32) -> f32 { 1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3) }
 
 impl ChargeAnim {
     pub fn new(level: u8) -> ChargeAnim {
@@ -65,7 +65,7 @@ impl ChargeAnim {
 
     fn prepare(&mut self) {
         let Some(base) = self.base.as_ref().filter(|b| !b.recorded()) else { return };
-        if self.blurred.len() != base.pixels.len() { self.blurred = gaussian_blur(base, SIGMA_DP * density()); }
+        if self.blurred.len() != base.pixels.len() { self.blurred = gaussian_blur(base, SIGMA_DP * density(), LIGHT); }
     }
 
     fn frame_at(&mut self, t: f32) -> Option<Framebuffer> {
@@ -105,8 +105,8 @@ impl ChargeAnim {
 }
 
 /// Desenfoque gaussiano separable de la imagen entera (sigma en píxeles), y
-/// oscurecido con `LIGHT`.
-fn gaussian_blur(fb: &Framebuffer, sigma: f32) -> Vec<u32> {
+/// con `light` de luz.
+pub(super) fn gaussian_blur(fb: &Framebuffer, sigma: f32, light: f32) -> Vec<u32> {
     let (w, h) = (fb.width, fb.height);
     if w == 0 || h == 0 { return Vec::new(); }
     let (sw, sh) = (w.div_ceil(SHRINK), h.div_ceil(SHRINK));
@@ -161,7 +161,7 @@ fn gaussian_blur(fb: &Framebuffer, sigma: f32) -> Vec<u32> {
             let (a, b, f) = spot(y0 + i, sh);
             for (x, l) in line.iter_mut().enumerate() {
                 let (p, q) = (small[a * sw + x], small[b * sw + x]);
-                *l = std::array::from_fn(|j| (p[j] + (q[j] - p[j]) * f) * LIGHT);
+                *l = std::array::from_fn(|j| (p[j] + (q[j] - p[j]) * f) * light);
             }
             for (d, &(a, b, f)) in row.iter_mut().zip(&columns) {
                 let c: [u32; 3] = std::array::from_fn(|j| (line[a][j] + (line[b][j] - line[a][j]) * f + 0.5) as u32);
@@ -349,8 +349,8 @@ mod tests {
     #[test]
     fn blur_keeps_flat_colour_and_size() {
         let flat = Framebuffer { width: 101, height: 67, pixels: vec![0xff64_c800; 101 * 67], rec: None };
-        assert_eq!(gaussian_blur(&flat, 20.0), vec![0xff40_8000; 101 * 67], "mismo color, con menos luz");
-        let soft = gaussian_blur(&board(200, 200), 26.0);
+        assert_eq!(gaussian_blur(&flat, 20.0, LIGHT), vec![0xff40_8000; 101 * 67], "mismo color, con menos luz");
+        let soft = gaussian_blur(&board(200, 200), 26.0, LIGHT);
         let mut inner = (60..140).flat_map(|y| &soft[y * 200 + 60..y * 200 + 140]);
         assert!(inner.all(|p| (57..107).contains(&(p & 255))), "el tablero queda gris");
     }

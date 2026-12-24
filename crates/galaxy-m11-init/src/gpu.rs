@@ -16,9 +16,6 @@ use std::time::Duration;
 use asteroid_vm::record::{Scene, Wire};
 
 static PROGRAM: &[u8] = include_bytes!("../assets/gpu-motor");
-/// Está hasta que el motor lleva un rato dibujando: si cuelga el teléfono, el
-/// siguiente arranque se lo salta.
-const TRYING: &str = "/data/android2rust/gpu-probando";
 /// Tiempo sin fallos para darlo por seguro.
 const TRUSTED: Duration = Duration::from_secs(20);
 
@@ -35,14 +32,12 @@ pub(super) fn take() -> Option<Motor> { if ready() { NEW.lock().unwrap().take() 
 
 /// Con `/vendor` y `/system` montados y los nodos creados.
 pub(super) fn start() {
-    if Path::new(TRYING).exists() {
-        say("el intento anterior no terminó: esta vez pinta la CPU");
-        let _ = fs::remove_file(TRYING);
-        return;
-    }
-    if fs::write(TRYING, "1").and_then(|_| fs::File::open(TRYING)?.sync_all()).is_err() {
-        return say("sin sitio para la marca de seguridad: pinta la CPU");
-    }
+    // Una sola oportunidad: con la pantalla colgada no se puede hacer nada.
+    let trial = match crate::trial::begin("gpu", 1) {
+        Ok(Some(t)) => t,
+        Ok(None) => return say("el intento anterior no terminó: esta vez pinta la CPU"),
+        Err(e) => return say(&format!("sin sitio para la marca de seguridad ({e}): pinta la CPU")),
+    };
     let path = Path::new("/tmp/gpu-motor");
     let (w, h) = (720, 1560);
     let made = fs::write(path, PROGRAM)
@@ -55,13 +50,13 @@ pub(super) fn start() {
             say("motor en marcha: desde ahora dibuja la GPU");
             std::thread::sleep(TRUSTED);
             if ready() {
-                let _ = fs::remove_file(TRYING);
+                trial.passed();
                 say("sin fallos: se queda");
             }
         }
         Err(e) => {
             say(&format!("el motor no arranca: {e}"));
-            let _ = fs::remove_file(TRYING);
+            trial.passed();
         }
     }
 }
@@ -145,7 +140,7 @@ impl Motor {
         say(&format!("motor fuera ({why}): vuelve a pintar la CPU"));
         unsafe { libc::kill(-(self.child.id() as i32), libc::SIGKILL) };
         std::thread::spawn(move || crate::bench::wait(&mut self.child, Duration::from_secs(5)));
-        let _ = fs::remove_file(TRYING);
+        crate::trial::clear("gpu");
     }
 }
 

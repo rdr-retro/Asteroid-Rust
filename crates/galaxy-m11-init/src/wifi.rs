@@ -11,8 +11,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const DRIVER: &str = "/vendor/lib/modules/pronto_wlan.ko";
-/// Está mientras dura el intento.
-const TRYING: &str = "/data/android2rust/wifi-probando";
 
 fn say(msg: &str) { crate::log_sync(&format!("wifi: {msg}")); }
 
@@ -63,21 +61,22 @@ fn load_driver() -> io::Result<()> {
 /// Enciende el chip. Tarda unos segundos: va en su propio hilo, con
 /// `/vendor` ya montado.
 pub(super) fn start() {
-    if Path::new(TRYING).exists() {
-        say("el intento anterior no terminó: esta vez no se enciende");
-        let _ = fs::remove_file(TRYING);
-        return;
-    }
-    if fs::write(TRYING, "1").and_then(|_| fs::File::open(TRYING)?.sync_all()).is_err() {
-        return say("sin sitio para la marca de seguridad: no se enciende");
-    }
-    let ready = bring_up();
+    let trial = match crate::trial::begin("wifi", 2) {
+        Ok(Some(t)) => t,
+        Ok(None) => {
+            say("dos intentos seguidos no terminaron: espera a que se encienda en Ajustes");
+            crate::station::wait_for_switch();
+            match crate::trial::begin("wifi", 2) { Ok(Some(t)) => t, _ => return say("no se enciende") }
+        }
+        Err(e) => return say(&format!("sin sitio para la marca de seguridad ({e}): no se enciende")),
+    };
+    if !bring_up() { return trial.passed(); }
     // Buscar redes también es parte de la prueba.
     std::thread::spawn(move || {
-        if ready { std::thread::sleep(Duration::from_secs(25)); }
-        let _ = fs::remove_file(TRYING);
+        std::thread::sleep(Duration::from_secs(8));
+        trial.passed();
     });
-    if ready { crate::station::run(); }
+    crate::station::run();
 }
 
 fn no(msg: &str) -> bool { say(msg); false }

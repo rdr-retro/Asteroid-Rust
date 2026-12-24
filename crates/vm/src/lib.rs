@@ -906,6 +906,8 @@ pub struct Vm {
     /// Ya se sabe si el cargador está puesto (ver power.rs).
     power_known: bool,
     charge_anim: Option<gui::ChargeAnim>,
+    /// El menú de apagado en pantalla; sigue un momento al cerrarse.
+    power_panel: Option<gui::PowerPanel>,
     /// Notifications posted by apps (NotificationManager), in
     /// posting order; drawn in the classic white status bar/shade.
     notifications: Vec<PostedNotification>,
@@ -1340,6 +1342,7 @@ impl Vm {
             status_state: gui::StatusBarState::default(),
             power_known: false,
             charge_anim: None,
+            power_panel: None,
             notifications: Vec::new(),
             shade_open: false,
             nav_bar: false,
@@ -3057,6 +3060,7 @@ impl Vm {
             }
             self.force_render = true;
             self.power_menu = false;
+            self.power_panel = None;
             self.recents_open = false;
             self.shade_open = false;
             self.log_framework(format!("pantalla de bloqueo ({})", if gui::lock_dark() { "oscura" } else { "clara" }));
@@ -3117,10 +3121,10 @@ impl Vm {
         }
     }
 
-    /// Android 2 global actions ("Opciones del teléfono"): the
-    /// host opens it on a long press of Power.
+    /// Menú de apagado: el anfitrión lo abre al mantener el botón.
     pub fn open_power_menu(&mut self) {
         self.power_menu = true;
+        self.power_panel = Some(gui::PowerPanel::default());
         self.recents_open = false;
         self.force_render = true;
         self.log_framework("menú de apagado abierto".into());
@@ -3418,9 +3422,10 @@ impl Vm {
 
     fn render_gui_inner(&mut self, width: usize, height: usize, force: bool) -> FrameState {
         let render_started = std::time::Instant::now();
-        let out = if !force && self.charging_covers(width, height) { FrameState::Unchanged }
+        let out = if !force && (self.power_covers(width, height) || self.charging_covers(width, height)) { FrameState::Unchanged }
             else { self.render_gui_inner_timed(width, height, force) };
         let out = self.overlay_charging(out);
+        let out = self.overlay_power(out);
         self.profile("render_gui", render_started);
         // Frame times for the bridge's perf report (drawn frames
         // only: an unchanged screen costs almost nothing).
@@ -3444,14 +3449,11 @@ impl Vm {
             self.services.last_render_height = height as i32;
             let kg = self.keyguard.as_ref().unwrap();
             let (cards, dark) = (self.lock_cards(), gui::lock_dark());
-            let key = kg.frame_key(&self.status_state, &cards, dark, width, height) ^ (self.power_menu as u64);
+            let key = kg.frame_key(&self.status_state, &cards, dark, width, height);
             if !force && !self.force_render && key == self.keyguard_key {
                 return FrameState::Unchanged;
             }
             let mut fb = gui::render_keyguard(width, height, kg, &self.status_state, &cards, dark);
-            if self.power_menu {
-                gui::draw_power_menu(&mut fb);
-            }
             fb.seal();
             self.keyguard_key = key;
             self.force_render = false;
@@ -3637,9 +3639,6 @@ impl Vm {
         }
         if locked {
             gui::draw_lock_bar(&mut fb, &status_state, gui::lock_dark());
-        }
-        if self.power_menu {
-            gui::draw_power_menu(&mut fb);
         }
         gui::apply_brightness(&mut fb);
         // ---- System animations (Android 2) ----

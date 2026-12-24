@@ -7,8 +7,6 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 const MODULES: &str = "/vendor/lib/modules";
-/// Está mientras dura el intento: si cuelga el arranque, el siguiente se lo salta.
-const TRYING: &str = "/data/android2rust/audio-probando";
 
 fn say(msg: &str) { crate::log_sync(&format!("audio: {msg}")); }
 
@@ -53,16 +51,11 @@ fn nodes() -> Vec<String> {
 
 /// Va en su propio hilo, con `/vendor` y su firmware ya montados.
 pub(super) fn start() {
-    if Path::new(TRYING).exists() {
-        say("el intento anterior no terminó: esta vez no se enciende");
-        let _ = fs::remove_file(TRYING);
-        return;
+    match crate::trial::begin("audio", 2) {
+        Ok(Some(trial)) => { bring_up(); trial.passed(); }
+        Ok(None) => say("dos intentos seguidos no terminaron: esta vez no se enciende"),
+        Err(e) => say(&format!("sin sitio para la marca de seguridad ({e}): no se enciende")),
     }
-    if fs::write(TRYING, "1").and_then(|_| fs::File::open(TRYING)?.sync_all()).is_err() {
-        return say("sin sitio para la marca de seguridad: no se enciende");
-    }
-    bring_up();
-    let _ = fs::remove_file(TRYING);
 }
 
 fn bring_up() {

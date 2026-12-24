@@ -180,6 +180,11 @@ fn value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
 }
 
+/// Con la tarjeta sin encender: hasta que alguien toca «Usar Wi-Fi».
+pub(super) fn wait_for_switch() {
+    for order in wifi::offer() { if matches!(order, Order::Enable(true)) { return; } }
+}
+
 /// Atiende las órdenes mientras viva el sistema.
 pub(super) fn run() {
     let orders = wifi::offer();

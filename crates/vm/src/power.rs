@@ -52,7 +52,33 @@ impl Vm {
         self.force_render = true;
     }
 
-    pub fn charging_shown(&self) -> bool { self.charge_anim.is_some() }
+    /// ¿Hay un aviso del sistema moviéndose?
+    pub fn overlay_moving(&self) -> bool {
+        self.charge_anim.is_some() || self.power_panel.as_ref().is_some_and(|p| p.moving())
+    }
+
+    /// El menú de apagado tapa la pantalla: lo de debajo se queda quieto.
+    pub(crate) fn power_covers(&mut self, width: usize, height: usize) -> bool {
+        if !self.power_menu || self.force_render || !self.power_panel.as_ref().is_some_and(|p| p.covers(width, height)) { return false; }
+        let _ = self.poll_system_services();
+        self.power_menu && !self.force_render
+    }
+
+    /// Pone el menú de apagado encima de lo que se acaba de dibujar.
+    pub(crate) fn overlay_power(&mut self, out: FrameState) -> FrameState {
+        let Some(panel) = self.power_panel.as_mut() else { return out };
+        if !self.power_menu { panel.leave(); }
+        match out {
+            FrameState::Drawn(fb) => panel.set_base(fb),
+            FrameState::Unchanged if panel.base.is_none() || !panel.moving() => return out,
+            FrameState::Unchanged => {}
+            FrameState::NoContent => return out,
+        }
+        if let Some(fb) = panel.frame() { return FrameState::Drawn(std::sync::Arc::new(fb)); }
+        self.force_render = true;
+        let base = self.power_panel.take().and_then(|p| p.base);
+        base.map_or(FrameState::Unchanged, FrameState::Drawn)
+    }
 
     /// Un toque quita el aviso.
     pub fn dismiss_charging(&mut self) {

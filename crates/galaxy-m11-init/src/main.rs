@@ -46,6 +46,7 @@ mod bench;
 mod dhcp;
 mod gpu;
 mod station;
+mod trial;
 mod wifi;
 mod lp;
 mod super_camera;
@@ -2535,7 +2536,7 @@ fn saved_time_zone(data: &[u8]) -> Option<String> {
 }
 
 fn run() {
-    log("asteroid-rust init v63 para Galaxy M11 SM-M115F (PID 1 vivo, sistema completo en /data, rescate en cache)");
+    log("asteroid-rust init v64 para Galaxy M11 SM-M115F (PID 1 vivo, sistema completo en /data, rescate en cache)");
     basic_mounts();
     start_firmware_helper();
     refresh_mount_cache();
@@ -2755,6 +2756,7 @@ fn start_bridge() -> Option<asteroid_bridge::Bridge> {
 /// `asteroid-ctl reboot`). Vuelca discos antes: el sistema vive en
 /// /cache y el log también.
 fn system_reboot(mode: &str) {
+    trial::forgive();
     log_sync(&format!("reinicio pedido: {mode}"));
     unsafe {
         libc::sync();
@@ -3051,7 +3053,7 @@ fn run_launcher(mut fb: Framebuffer) {
     let mut last_pass = std::time::Instant::now();
     let mut power_down_at: Option<std::time::Instant> = None;
     log(&format!(
-        "loop v63: la GPU dibuja toda la interfaz, banco de pruebas por USB, dibujo repartido entre los núcleos, Wi-Fi con su pantalla, controladores de sonido, pantalla con doble búfer, carga de apps en calma, launcher de Android 17, Ajustes y WhatsApp 2.27.1.71 instalados, bootanimation Wake up,  codigo nativo real (enlazador ELF/bionic/JNI, WhatsApp onCreate en host), SystemUI 17, perfil moderno, renombre Asteroid + mountsuper bajo demanda, iconos a densidad nativa, Navegador y Cámara de Android 4.0 (AOSP), pantalla de bloqueo real de Android 2.2 (pestañas), multitarea al cambiar de app, hilos Java reales (AsyncTask fuera de la interfaz), firmware al instante (táctil sin esperar 60 s), dmesg/cat por USB, menú de apagado (power mantenido, recovery), ANR en 8 s en vez de reinicio, red: fallo inmediato sin conexión y DNS con plazo, muestreo de cuelgues por USB, puente USB ASTEROID (asteroid-ctl), botón menú clásico, recientes con inicio mantenido, recursos gráficos vectoriales/nine-patch, arranque interactivo, runtimes en fondo, presupuesto por frame, arrastre tirador cajón, bootanimation fondo negro, estabilidad (sin precarga, multitarea acotada), render nativo {}x{} densidad {}, poll táctil sin sleep fijo, scroll con inercia, barra navegación blanca, batería real",
+        "loop v64: la GPU dibuja toda la interfaz, banco de pruebas por USB, dibujo repartido entre los núcleos, Wi-Fi con su pantalla, controladores de sonido, pantalla con doble búfer, carga de apps en calma, launcher de Android 17, Ajustes y WhatsApp 2.27.1.71 instalados, bootanimation Wake up,  codigo nativo real (enlazador ELF/bionic/JNI, WhatsApp onCreate en host), SystemUI 17, perfil moderno, renombre Asteroid + mountsuper bajo demanda, iconos a densidad nativa, Navegador y Cámara de Android 4.0 (AOSP), pantalla de bloqueo real de Android 2.2 (pestañas), multitarea al cambiar de app, hilos Java reales (AsyncTask fuera de la interfaz), firmware al instante (táctil sin esperar 60 s), dmesg/cat por USB, menú de apagado (power mantenido, recovery), ANR en 8 s en vez de reinicio, red: fallo inmediato sin conexión y DNS con plazo, muestreo de cuelgues por USB, puente USB ASTEROID (asteroid-ctl), botón menú clásico, recientes con inicio mantenido, recursos gráficos vectoriales/nine-patch, arranque interactivo, runtimes en fondo, presupuesto por frame, arrastre tirador cajón, bootanimation fondo negro, estabilidad (sin precarga, multitarea acotada), render nativo {}x{} densidad {}, poll táctil sin sleep fijo, scroll con inercia, barra navegación blanca, batería real",
         fb.width,
         fb.height,
         density_for_width(fb.width)
@@ -3658,7 +3660,7 @@ fn run_launcher(mut fb: Framebuffer) {
         // demás, solo con la pantalla quieta y sin nadie tocándola.
         pending_apps.extend(pending_rx.try_iter());
         let quiet = press.is_none() && home_held.is_none() && fling_px_frame == 0.0
-            && !vm.charging_shown() && injected.is_empty() && waiting.is_empty();
+            && !vm.overlay_moving() && injected.is_empty() && waiting.is_empty();
         let wanted = pending_apps.iter().position(|(apk, _)| vm.waiting_app() == Some(apk.manifest.id()));
         let calm = quiet && !presented && last_touch.elapsed() > Duration::from_millis(1500);
         // De menor a mayor: las que más tardan, al final.
@@ -3781,6 +3783,11 @@ fn dry_run(script: &str) {
             "tocar" => vm.click_at(number(1), number(2)).map(|r| format!("{r:?}")).map_err(|e| vm.describe_error(&e)),
             "inicio" => vm.press_home().map_err(|e| vm.describe_error(&e)),
             "atras" => vm.press_back().map_err(|e| vm.describe_error(&e)),
+            "apagado" => {
+                vm.open_power_menu();
+                spin(&mut vm, Duration::from_millis(400));
+                Ok(String::new())
+            }
             "bloquear" => {
                 vm.lock_screen();
                 Ok(format!("bloqueado={}", vm.is_locked()))
