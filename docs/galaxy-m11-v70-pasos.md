@@ -26,3 +26,9 @@ Fecha: 2026-12-25. Llega por **Ajustes > About device > Updates**.
 
 - `WeakHashMap(int)` y `Hashtable(int)` tomaban el tamaño por un objeto. El
   Calendario no abría por eso.
+
+## Prueba con el sensor
+
+`caida.h` con `-DSENSOR` abre y cierra la cámara de verdad con los motores nuevos.
+En el teléfono: 14 aperturas, 1.877 fotogramas con imagen, sin caídas. El sensor es de
+un solo programa: antes hay que cerrar `camara-motor`.

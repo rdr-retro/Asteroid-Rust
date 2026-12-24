@@ -75,5 +75,5 @@ static int caida(void *egl, EGLDisplay d, int s, pid_t hija) {
         if (++cuadros % 500 == 0) fprintf(stderr, "libre %d MB; %d fotogramas, %d con cámara, %d ficheros (al empezar %d)\n", libre(), cuadros, vistos, abiertos(), antes);
     }
     for (int k = 0; k < 200; k++) { camara_mira(); dibuja(fb, o, 1, 1); p_glFinish(); camara_devuelve(); }
-    fprintf(stderr, "%s: %d fotogramas, %d con cámara, %d ficheros (al empezar %d)\n", st ? "PRUEBA MAL" : "PRUEBA BIEN", cuadros, vistos, abiertos(), antes); return st != 0;
+    fprintf(stderr, "%s (%x): %d fotogramas, %d con cámara, %d ficheros (al empezar %d)\n", st ? "PRUEBA MAL" : "PRUEBA BIEN", st, cuadros, vistos, abiertos(), antes); return st != 0;
 }
