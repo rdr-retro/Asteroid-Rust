@@ -305,6 +305,7 @@ fn session(orders: &std::sync::mpsc::Receiver<Order>) -> io::Result<()> {
                     let _ = control.ask("SAVE_CONFIG");
                     renew = Some(Instant::now() + Duration::from_secs((l.seconds as u64 / 2).clamp(60, 43_200)));
                     say(&format!("conectado, dirección {}", l.address));
+                    std::thread::spawn(crate::clock::sync);
                     wifi::update(|s| s.link = Link::Up { ssid: ssid.clone(), address: l.address.octets(), signal: -60 });
                 }
                 Err(e) => { say(&format!("sin dirección: {e}")); continue; }

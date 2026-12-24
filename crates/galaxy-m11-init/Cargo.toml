@@ -17,6 +17,7 @@ asteroid-vm = { path = "../vm", default-features = false }
 # Puente ASTEROID: el móvil se ve por USB como puerto serie y
 # asteroid-ctl (Ubuntu) lo maneja: capturas, toques, tiempos de
 # carga, logs, memoria.
+asteroid-ota = { path = "../ota" }
 asteroid-bridge = { path = "../bridge", features = ["vm"] }
 ab_glyph = "0.2"
 libc = "0.2"

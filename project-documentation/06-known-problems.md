@@ -4,7 +4,8 @@
 
 | Problem | What is known |
 |---|---|
-| Pause after booting | Registering big apps blocks the interface: WhatsApp 8.5 s, the store's services 2.6 s. See `register_runtime` in the phone's `main.rs`. |
+| Pause after booting | Registering big apps blocks the interface: WhatsApp 8.5 s, the store's services 2.6 s in v64. v65 fixes a weak hash (WhatsApp 700 to 145 ms on a PC) and waits until nobody touches the phone; to be measured. |
+| Empty "Device name" dialog | Settings > About device > Device name opens a box without content. |
 | The app store hangs when opened | About 3 minutes in the emulator, then the system closes it. Sign-in also needs the web engine, which the ROM does not include. |
 | No sound | The sound card is detected and has its nodes. Playback is not connected to `AudioTrack` or `MediaPlayer`. |
 | No camera | The vendor camera service does not start. |
@@ -22,6 +23,8 @@
 - **Test with the real contents.** The first v62 dry run passed because the script
   had left out the new apps.
 - **"0 networks" may be the router.** The M11 only sees 2.4 GHz Wi-Fi.
+- **A hash map can be the slow part.** The unmixed low bits of `FxHasher` made
+  thousands of short class names collide. Measure before restructuring.
 - **Heavy work goes after the first frame**, and never on the interface thread if
   it can be avoided.
 - **Memory is limited** on the phone and on the development PC. Set a cap and run

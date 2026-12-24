@@ -1636,7 +1636,9 @@ impl std::hash::Hasher for FxHasher {
     #[inline]
     fn write_usize(&mut self, i: usize) { self.add(i as u64); }
     #[inline]
-    fn finish(&self) -> u64 { self.hash }
+    // Los bits bajos eligen el hueco y tras multiplicar solo dependen de las
+    // primeras letras: con miles de nombres cortos («LX/0aB;») chocarían todos.
+    fn finish(&self) -> u64 { self.hash ^ self.hash >> 32 }
 }
 
 pub type FxBuild = std::hash::BuildHasherDefault<FxHasher>;

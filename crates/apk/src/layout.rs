@@ -901,6 +901,9 @@ impl ResourceProvider for ApkResources {
         }
         let mut out = Vec::new();
         walk(&root, &pool, 1, &mut out);
+        if self.manifest.package == "com.android.settings" && path.ends_with("/my_device_info.xml") && asteroid_vm::update::offered() {
+            add_updates_entry(&mut out);
+        }
         out
     }
 
@@ -921,6 +924,25 @@ impl ResourceProvider for ApkResources {
         names.dedup();
         names
     }
+}
+
+/// Ajustes > About device > Updates: la entrada que AOSP pone en «Sistema»,
+/// al final del primer grupo.
+fn add_updates_entry(events: &mut Vec<XmlEvent>) {
+    let Some(at) = events.iter().position(|e| e.event_type == 3 && e.name == "PreferenceCategory") else { return };
+    let depth = events[at].depth + 1;
+    let text = |name: &str, id: u32, value: &str| ("http://schemas.android.com/apk/res/android".to_string(), name.to_string(), value.to_string(), 3u8, 0u32, id);
+    let event = |event_type, name: &str, depth, attributes| XmlEvent { event_type, name: name.into(), depth, attributes };
+    events.splice(at..at, [
+        event(2, "Preference", depth, vec![
+            text("key", 0x0101_01e8, "asteroid_updates"),
+            text("title", 0x0101_01e1, "Updates"),
+            text("summary", 0x0101_01e9, "ASTEROID"),
+        ]),
+        event(2, "intent", depth + 1, vec![text("action", 0x0101_002d, "android.settings.SYSTEM_UPDATE_SETTINGS")]),
+        event(3, "intent", depth + 1, Vec::new()),
+        event(3, "Preference", depth, Vec::new()),
+    ]);
 }
 
 fn class_descriptor(element_name: &str) -> (String, Option<String>) {

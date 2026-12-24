@@ -49,10 +49,16 @@ mod station;
 mod trial;
 mod wifi;
 mod lp;
+mod ota;
+mod clock;
 mod super_camera;
 
 /// Densidad para un ancho de panel: lógico ~360dp de ancho
 /// (720px -> 2.0 exacto en el M11), acotada 1.0..=3.0.
+/// Número de esta versión: el de la ROM y el de la actualización.
+macro_rules! version { () => { "65" } }
+pub(crate) use version;
+
 fn density_for_width(width: usize) -> f32 {
     (width as f32 / 360.0).clamp(1.0, 3.0)
 }
@@ -883,6 +889,8 @@ fn start_firmware_helper() {
             ];
             let start = std::time::Instant::now();
             loop {
+                // El relevo de versión espera a que no haya ninguna a medias.
+                let turn = ota::FIRMWARE.lock().unwrap_or_else(|e| e.into_inner());
                 if let Ok(dir) = std::fs::read_dir("/sys/class/firmware") {
                     for e in dir.flatten() {
                         let entry = e.path();
@@ -914,6 +922,7 @@ fn start_firmware_helper() {
                         }
                     }
                 }
+                drop(turn);
                 // Atento al arranque; después, de vez en cuando
                 // (al despertar la pantalla el táctil puede pedirlo).
                 let pause = if start.elapsed() < Duration::from_secs(60) { 20 } else { 250 };
@@ -2108,7 +2117,7 @@ fn boot(
 ) -> Result<(Vm, std::sync::mpsc::Receiver<(Apk, PathBuf)>, usize), String> {
     asteroid_apk::set_code_cache(PathBuf::from(DATA_DIR).join("system/codigo"));
     let apps_dir = PathBuf::from(SYSTEM_DIR).join("apps");
-    let launcher_path = apps_dir.join("launcher.apk");
+    let launcher_path = ota::apps(&apps_dir).into_iter().find(|p| apk_name(p) == "launcher.apk").unwrap_or_else(|| apps_dir.join("launcher.apk"));
     let apk = Apk::open_path(&launcher_path).map_err(|e| {
         format!("abriendo {}: {e}. El paquete del sistema debe estar en {SYSTEM_DIR}/apps/", launcher_path.display())
     })?;
@@ -2208,7 +2217,7 @@ fn boot(
     }
     let mut pending_paths: Vec<PathBuf> = Vec::new();
     {
-        for path in apks_in(&apps_dir) {
+        for path in ota::apps(&apps_dir) {
             if path != launcher_path {
                 match Apk::open_metadata_path(&path)
                 {
@@ -2536,7 +2545,7 @@ fn saved_time_zone(data: &[u8]) -> Option<String> {
 }
 
 fn run() {
-    log("asteroid-rust init v64 para Galaxy M11 SM-M115F (PID 1 vivo, sistema completo en /data, rescate en cache)");
+    log(concat!("asteroid-rust init v", version!(), " para Galaxy M11 SM-M115F (PID 1 vivo, sistema completo en /data, rescate en cache)"));
     basic_mounts();
     start_firmware_helper();
     refresh_mount_cache();
@@ -2544,6 +2553,8 @@ fn run() {
     // ni vibraciones; el error solo se pinta si algo falla.
     let mut found_root = discover_storage();
     refresh_mount_cache();
+    // Si hay una versión descargada más nueva, sigue ella.
+    if found_root.as_deref() == Some("/data") { ota::relay(); }
     set_local_time();
     enable_zram();
     watch_memory();
@@ -2757,6 +2768,7 @@ fn start_bridge() -> Option<asteroid_bridge::Bridge> {
 /// /cache y el log también.
 fn system_reboot(mode: &str) {
     trial::forgive();
+    ota::closing();
     log_sync(&format!("reinicio pedido: {mode}"));
     unsafe {
         libc::sync();
@@ -2991,6 +3003,7 @@ fn run_launcher(mut fb: Framebuffer) {
         camera_hal::start();
     });
     marker("06-launcher-arrancado");
+    ota::start();
     // Desde aquí la pantalla es del hilo que presenta.
     unsafe impl Send for Framebuffer {}
     let fb = {
@@ -3053,7 +3066,8 @@ fn run_launcher(mut fb: Framebuffer) {
     let mut last_pass = std::time::Instant::now();
     let mut power_down_at: Option<std::time::Instant> = None;
     log(&format!(
-        "loop v64: la GPU dibuja toda la interfaz, banco de pruebas por USB, dibujo repartido entre los núcleos, Wi-Fi con su pantalla, controladores de sonido, pantalla con doble búfer, carga de apps en calma, launcher de Android 17, Ajustes y WhatsApp 2.27.1.71 instalados, bootanimation Wake up,  codigo nativo real (enlazador ELF/bionic/JNI, WhatsApp onCreate en host), SystemUI 17, perfil moderno, renombre Asteroid + mountsuper bajo demanda, iconos a densidad nativa, Navegador y Cámara de Android 4.0 (AOSP), pantalla de bloqueo real de Android 2.2 (pestañas), multitarea al cambiar de app, hilos Java reales (AsyncTask fuera de la interfaz), firmware al instante (táctil sin esperar 60 s), dmesg/cat por USB, menú de apagado (power mantenido, recovery), ANR en 8 s en vez de reinicio, red: fallo inmediato sin conexión y DNS con plazo, muestreo de cuelgues por USB, puente USB ASTEROID (asteroid-ctl), botón menú clásico, recientes con inicio mantenido, recursos gráficos vectoriales/nine-patch, arranque interactivo, runtimes en fondo, presupuesto por frame, arrastre tirador cajón, bootanimation fondo negro, estabilidad (sin precarga, multitarea acotada), render nativo {}x{} densidad {}, poll táctil sin sleep fijo, scroll con inercia, barra navegación blanca, batería real",
+        "loop v{}: la GPU dibuja toda la interfaz, banco de pruebas por USB, dibujo repartido entre los núcleos, Wi-Fi con su pantalla, controladores de sonido, pantalla con doble búfer, carga de apps en calma, launcher de Android 17, Ajustes y WhatsApp 2.27.1.71 instalados, bootanimation Wake up,  codigo nativo real (enlazador ELF/bionic/JNI, WhatsApp onCreate en host), SystemUI 17, perfil moderno, renombre Asteroid + mountsuper bajo demanda, iconos a densidad nativa, Navegador y Cámara de Android 4.0 (AOSP), pantalla de bloqueo real de Android 2.2 (pestañas), multitarea al cambiar de app, hilos Java reales (AsyncTask fuera de la interfaz), firmware al instante (táctil sin esperar 60 s), dmesg/cat por USB, menú de apagado (power mantenido, recovery), ANR en 8 s en vez de reinicio, red: fallo inmediato sin conexión y DNS con plazo, muestreo de cuelgues por USB, puente USB ASTEROID (asteroid-ctl), botón menú clásico, recientes con inicio mantenido, recursos gráficos vectoriales/nine-patch, arranque interactivo, runtimes en fondo, presupuesto por frame, arrastre tirador cajón, bootanimation fondo negro, estabilidad (sin precarga, multitarea acotada), render nativo {}x{} densidad {}, poll táctil sin sleep fijo, scroll con inercia, barra navegación blanca, batería real",
+        version!(),
         fb.width,
         fb.height,
         density_for_width(fb.width)
@@ -3064,6 +3078,7 @@ fn run_launcher(mut fb: Framebuffer) {
         reap_zombies();
         if std::time::Instant::now() >= battery_next {
             battery_next = std::time::Instant::now() + Duration::from_secs(2);
+            ota::beat();
             let now_battery = read_battery();
             let wifi_level = asteroid_vm::wifi::level();
             if vm.status_bar_state().wifi_level != wifi_level {
@@ -3665,7 +3680,11 @@ fn run_launcher(mut fb: Framebuffer) {
         let calm = quiet && !presented && last_touch.elapsed() > Duration::from_millis(1500);
         // De menor a mayor: las que más tardan, al final.
         let next = wanted.or_else(|| calm.then(|| {
-            (0..pending_apps.len()).min_by_key(|&i| std::fs::metadata(&pending_apps[i].1).map_or(0, |m| m.len()))
+            let size = |i: usize| std::fs::metadata(&pending_apps[i].1).map_or(0, |m| m.len());
+            let i = (0..pending_apps.len()).min_by_key(|&i| size(i))?;
+            // Las enormes, mientras nadie usa el teléfono.
+            let unused = screen != Screen::On || last_touch.elapsed() > Duration::from_secs(8);
+            (unused || size(i) < 50 << 20).then_some(i)
         })?);
         if let Some(i) = next {
             let (mut apk, path) = pending_apps.swap_remove(i);
@@ -3746,6 +3765,7 @@ fn dry_run(script: &str) {
         }
     };
     vm.enable_threads();
+    ota::start();
     let mem = || std::fs::read_to_string("/proc/self/status").ok()
         .and_then(|s| Some(s.lines().find(|l| l.starts_with("VmRSS"))?.split_whitespace().nth(1)?.parse::<u64>().ok()? / 1024))
         .unwrap_or(0);
@@ -3762,6 +3782,7 @@ fn dry_run(script: &str) {
                 registered += 1;
             }
             heartbeat();
+            ota::beat();
             recover_anr(vm);
             let content = !matches!(vm.render_gui_if_needed(w, h), asteroid_vm::FrameState::NoContent);
             if !content && had_content {
@@ -3781,6 +3802,8 @@ fn dry_run(script: &str) {
             }
             "abrir" => vm.launch_package(words.get(1).unwrap_or(&"")).map_err(|e| vm.describe_error(&e)),
             "tocar" => vm.click_at(number(1), number(2)).map(|r| format!("{r:?}")).map_err(|e| vm.describe_error(&e)),
+            // Mueve la lista que haya en X Y.
+            "rodar" => Ok(format!("{:?}", vm.scroll_at(number(1), number(2), number(3)))),
             "inicio" => vm.press_home().map_err(|e| vm.describe_error(&e)),
             "atras" => vm.press_back().map_err(|e| vm.describe_error(&e)),
             "apagado" => {
@@ -3844,7 +3867,8 @@ fn dry_run(script: &str) {
 }
 
 fn main() {
-    if std::process::id() != 1 {
+    if std::process::id() != 1 || std::env::var_os("A2R_PRUEBA").is_some() {
+        if std::env::var_os("A2R_PRUEBA").is_some() { ota::relay(); }
         if let Ok(script) = std::env::var("A2R_PRUEBA") {
             let _ = std::thread::Builder::new()
                 .stack_size(asteroid_vm::JAVA_STACK_BYTES)

@@ -4,7 +4,7 @@
 
 This folder explains how ASTEROID works and how to keep building it. It is
 written for whoever continues the project, human or AI, with no earlier context.
-Everything here was checked against the code on **2026-12-24 (ROM v64)**. The
+Everything here was checked against the code on **2026-12-24 (ROM v64, and v65 in progress)**. The
 code wins if they disagree: fix the document in the same commit.
 
 ## What ASTEROID is
@@ -23,7 +23,7 @@ framework, so there is no Android underneath. It runs as:
 2. [Building and installing the M11 ROM](02-m11-rom.md).
 3. [GPU renderer](03-gpu-renderer.md): how the screen is drawn at 60 fps.
 4. [Testing and measuring](04-testing.md).
-5. [Over-the-air updates](05-ota-updates.md): **design only, not built yet**.
+5. [Over-the-air updates](05-ota-updates.md): built for v65, not yet proven on a phone.
 6. [Known problems and lessons](06-known-problems.md).
 
 Older material, in Spanish: `docs/` (one `galaxy-m11-vNN-pasos.md` per ROM,

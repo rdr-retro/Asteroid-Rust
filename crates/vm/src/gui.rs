@@ -4994,7 +4994,7 @@ fn measure_as(node: &ViewNode, layout_width: i32, layout_height: i32, avail_w: i
                     // Un hijo "0dp + peso" mide lo suyo si la caja se ajusta a él.
                     let grows = modern() && child.weight > 0.0 && child.layout_height == 0 && !holds_list(child);
                     let lh = if grows { WRAP_CONTENT } else { child.layout_height };
-                    let (mw, mh) = measure_as(child, child.layout_width, lh, inner_w, avail_h - pad_h);
+                    let (mw, mh) = measure_as(child, child.layout_width, lh, (inner_w - child.margin[0] - child.margin[2]).max(0), avail_h - pad_h);
                     let cw = if child.layout_width >= 0 { child.layout_width } else { mw };
                     let ch = if !grows && child.layout_height >= 0 { child.java_measured.map_or(child.layout_height, |m| m.1.max(child.layout_height)) } else { mh };
                     tw = tw.max(cw + child.margin[0] + child.margin[2]);
@@ -5009,7 +5009,7 @@ fn measure_as(node: &ViewNode, layout_width: i32, layout_height: i32, avail_w: i
                     if child.visibility == 8 {
                         (0, 0)
                     } else {
-                        let (mw, mh) = measure(child, inner_w, avail_h - pad_h);
+                        let (mw, mh) = measure(child, (inner_w - child.margin[0] - child.margin[2]).max(0), avail_h - pad_h);
                         (
                             if child.layout_width >= 0 { child.layout_width } else { mw },
                             if child.layout_height >= 0 { child.java_measured.map_or(child.layout_height, |m| m.1.max(child.layout_height)) } else { mh },
@@ -5219,7 +5219,8 @@ fn child_size(node: &ViewNode, avail_w: i32, avail_h: i32) -> (i32, i32) {
     if node.visibility == 8 {
         return (0, 0);
     }
-    let (mw, mh) = measure(node, avail_w, avail_h);
+    // Los márgenes no son sitio para el texto.
+    let (mw, mh) = measure(node, (avail_w - node.margin[0] - node.margin[2]).max(0), avail_h);
     let w = match node.layout_width {
         MATCH_PARENT => (avail_w - node.margin[0] - node.margin[2]).max(0),
         WRAP_CONTENT => mw.min(avail_w),

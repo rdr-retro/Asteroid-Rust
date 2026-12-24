@@ -13051,7 +13051,7 @@ impl Vm {
                 "startActivity sin resolver: action={action} (ActivityNotFound)"
             )));
         };
-        let (package, descriptor) = self.wifi_page(intent).unwrap_or((package, descriptor));
+        let (package, descriptor) = self.wifi_page(intent).or_else(|| self.updates_page(intent)).unwrap_or((package, descriptor));
         if self.activity_depth >= 8 {
             return Err(VmError::Runtime(
                 "startActivity anidado demasiado profundo (guardia)".into(),
@@ -20322,6 +20322,8 @@ impl Vm {
         if self.api_profile == crate::profile::ApiProfile::Android17 {
             if let Some(r) = self.net_call(declaring, args, sig, name) { return r; }
             if let Some(r) = self.wifi_call(declaring, args, sig, name) { return r; }
+            if let Some(r) = self.updates_call(declaring, name) { return r; }
+            if let Some(r) = self.intent_xml_call(declaring, args, name) { return r; }
             if let Some(r) = self.sockets_call(declaring, args, sig, name) { return r; }
             if let Some(r) = self.message_call(declaring, args, sig, name) { return r; }
             if let Some(r) = self.span_call(declaring, args, sig, name) { return r; }
@@ -35371,6 +35373,7 @@ impl Vm {
         self.register_modern_auto_refs();
         self.register_netmon();
         self.register_wifi17();
+        self.register_updates();
         self.register_sockets();
         self.register_messages();
         self.register_spans();

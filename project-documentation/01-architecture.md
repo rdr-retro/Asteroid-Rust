@@ -9,10 +9,11 @@
 | `crates/apk` | Opens APKs (zip, manifest, resources, layouts) and installs them. Contains the desktop program `apk-run`. |
 | `crates/galaxy-m11-init` | PID 1 of the phone: mounts, display, touch, Wi-Fi, audio, GPU, USB. |
 | `crates/bridge` | USB/desktop test protocol and its client, `asteroid-ctl`. |
+| `crates/ota` | Updates: release format, signature, download folder, going back. |
 | `crates/arm` | Runs ARM64 native code inside an x86-64 process (desktop). |
 | `crates/power` | Battery and charger on Linux, Windows and macOS. |
 | `crates/binder`, `init`, `framework` | Early phases of the port: Binder, `init.rc`, services. |
-| `asteroid-apps/` | Our own apps: launcher, lock screen, Wi-Fi, browser, test cube. Each has a `build.sh`. |
+| `asteroid-apps/` | Our own apps: launcher, lock screen, Wi-Fi, updates, browser, test cube. Each has a `build.sh`. |
 
 ## Useful files in `crates/vm/src`
 

@@ -1,8 +1,19 @@
 # Over-the-air updates
 
-> **Status: DESIGN. Nothing here is implemented as of v64.** The owner chose the
-> screen, the GitHub releases, the restart and the strict naming. The technical
-> details are a proposal. Update this page as the code appears.
+> **Status: implemented for v65, not yet proven on a phone.** The rules, the
+> boot relay and the screen were tested on a PC. No update has been published or
+> installed from GitHub yet: that will be v66.
+
+| Part | Code |
+|---|---|
+| Format, signature, acceptance, download folder, going back | `crates/ota` |
+| Boot relay, GitHub, worker thread | `crates/galaxy-m11-init/src/ota.rs` |
+| Network time | `crates/galaxy-m11-init/src/clock.rs` |
+| State shared with the screen (`asteroid.os.Updates`) | `crates/vm/src/update.rs` |
+| Streaming download with resume | `http::download` in `crates/vm/src/http.rs` |
+| Screen | `asteroid-apps/actualizaciones` |
+| Entry in About device | `add_updates_entry` in `crates/apk/src/layout.rs` |
+| Building a release | `tools/galaxy-m11/make-ota.sh` |
 
 ## Goal
 
@@ -20,7 +31,7 @@ The repository also has other kinds of releases, so the name is strict:
 tag:     asteroid-ota-galaxy-m11-vNN        regex ^asteroid-ota-galaxy-m11-v([1-9][0-9]*)$
 assets:  asteroid-ota-galaxy-m11-vNN.json       manifest
          asteroid-ota-galaxy-m11-vNN.json.sig   Ed25519 signature of its exact bytes
-         <sha256>.gz                            one per file
+         <sha256>.z                             one per file, zlib
 ```
 
 ```json
@@ -72,7 +83,8 @@ tried. The name finds the update; the **signature** is what makes it trustworthy
   vNN/         complete and checked: init, apps/, manifest and signature
   current      number of the active version
   previous     number to go back to
-  attempts     unfinished boots of the active version
+  attempts     version and number of its unfinished boots
+  failed       last version that had to be withdrawn; it is not offered again
 ```
 
 Files of an active version take priority over those with the same path in
@@ -81,9 +93,8 @@ simple.
 
 ## Downloading
 
-1. Check free space: twice the size, plus a margin.
-2. Fetch each file over HTTPS straight to disk, resuming with `Range`. `http.rs`
-   currently keeps the whole body in memory, so it needs a streaming version.
+1. Check free space: what is downloaded, unpacked, plus 200 MB.
+2. Fetch each file over HTTPS straight to disk, resuming with `Range`.
 3. Decompress with the size limit of the manifest; check size and SHA-256.
 4. `fsync` files and folder, then rename `vNN.new` to `vNN`.
 5. Write `current` and `previous` with a temporary file and a rename.
@@ -97,29 +108,29 @@ Nothing is downloaded, activated or restarted without a tap.
 
 ## Booting
 
-The boot program becomes a small relay, as early as possible after mounting
-`/data`, before opening the display, USB or hardware:
+`ota::relay` runs right after mounting `/data`, before opening the display, USB or
+hardware:
 
 1. Read `current`. Continue as usual if there is none, or if it is not higher
    than the version of the boot program itself.
 2. Verify the manifest signature and the hash of `init`.
 3. If `attempts` is 2, go back to `previous`, or to the boot program.
-4. Add 1 to `attempts`, `fsync`, and `execve` the new `init`, still PID 1. Set an
-   environment variable so that it does not relay again.
-5. After the home screen is drawn and one minute without failures, the new
-   version deletes `attempts`.
+4. Add 1 to `attempts`, `fsync`, and `execve` the new `init`, still PID 1. The
+   variable `A2R_ARRANQUE` carries the boot version and prevents a second relay.
+5. After one minute with the main loop alive, the new version deletes `attempts`.
+   Restarting from the menu once the home screen is shown also counts as good.
 
-Notes for the implementation:
+Things to keep in mind:
 
-- `execve` ends every thread. The firmware helper must not be busy then.
+- `execve` ends every thread. `ota::FIRMWARE` waits for the firmware helper.
 - Mounts survive: the new program must accept that they already exist.
 - The boot program is always the last resort, so it must keep working on its own.
-- The TWRP installer must delete `ota/`, or an older update could take over.
+- The TWRP installer deletes `ota/`; otherwise an older update could take over.
 - If `/data` cannot be read, the rescue system in `/cache` starts without updates.
 
 ## Publishing
 
-A script should do everything except the final confirmation:
+`make-ota.sh` does steps 2 to 4:
 
 1. Build and test the ROM as in [the ROM guide](02-m11-rom.md).
 2. Collect files from an **allow list**: our program, our apps, and free apps
@@ -136,15 +147,17 @@ published. They stay on the phone and updates do not touch them.
 
 Settings is the original AOSP app. The label "About emulated device" in its
 resources is changed to "About device" when it is read (`layout.rs`,
-`resolve_value`). Its AOSP resources already include a system update entry
-(`config_show_system_update_settings`), which is the natural place to connect.
-Follow the Wi-Fi example: our own app without a launcher icon, opened from
-Settings by a redirect like `wifi_page` in `wifi17.rs`.
+`resolve_value`), and an "Updates" entry is added to its menu. The entry sends
+`android.settings.SYSTEM_UPDATE_SETTINGS`. Other installed apps also answer that
+action, so `updates_page` always gives it to our screen, which has no launcher
+icon. Only that app can check, download or restart.
 
 The page shows the installed version, the motto, a check button, the notes and
 size of the new version, progress, and "Restart now".
 
-## Tests to write
+## Tests
+
+`cargo test -p asteroid-ota` and `--test updates_screen`:
 
 - Accepts a good release among unrelated, draft and badly named ones.
 - Rejects: wrong signature, changed manifest, other device, same or older version,
@@ -153,11 +166,4 @@ size of the new version, progress, and "Restart now".
 - Power cut at each step: the phone starts with the old or the new version, never
   with a mixture.
 - Two failed boots go back; one interrupted boot does not.
-- Final proof: publish a small v66 and update a real v65 phone from Settings.
-
-## Order of work
-
-1. Format, signature and acceptance, with tests.
-2. Boot relay and going back, tested in the emulator.
-3. Download and Settings screen.
-4. ROM v65 through TWRP, then the real update to v66.
+- **Pending**, final proof: publish a small v66 and update a real v65 phone from Settings.

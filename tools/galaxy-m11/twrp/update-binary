@@ -276,6 +276,9 @@ rm -f "$BACKUP_DIR/android2rust/apps/whatsapp.apk"
 INIT_SIZE=$(stat -c %s "$SYSROOT/android2rust-init" 2>/dev/null)
 INIT_MAGIC=$(dd if="$SYSROOT/android2rust-init" bs=4 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n')
 [ "$INIT_MAGIC" = "7f454c46" ] || fail "android2rust-init no es ELF (magic $INIT_MAGIC), boot NO tocado"
+# Lo que se bajó desde Ajustes no debe mandar sobre lo que se instala ahora.
+rm -rf "$SYSROOT/ota"
+[ ! -e "$SYSROOT/ota" ] || fail "no pude quitar las actualizaciones descargadas, boot NO tocado"
 sync
 echo "$BUILD $STAMP" > "$SYSROOT/completo" || fail "no pude marcar la instalación, boot NO tocado"
 sync

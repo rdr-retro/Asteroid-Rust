@@ -255,6 +255,8 @@ pub mod pool;
 pub mod record;
 pub mod wifi;
 mod wifi17;
+pub mod update;
+mod intent_xml;
 pub mod profiler;
 pub mod power;
 mod screen;
@@ -362,7 +364,7 @@ pub(crate) fn profile_turn() -> std::sync::MutexGuard<'static, ()> {
 mod cpu_abi;
 mod dom;
 mod message_format;
-mod http;
+pub mod http;
 mod java17;
 mod velocity;
 mod json17;

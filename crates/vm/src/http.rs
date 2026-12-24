@@ -1,7 +1,7 @@
 //! Conexiones HTTP/1.1 de `URLConnection`: apertura (con proxy y TLS), lectura
 //! de una respuesta por sus propios límites y reutilización, como en Android.
 use super::android::{base64_decode, proxy_for_url, tcp_connect};
-use std::io::{ErrorKind, Read, Write};
+use std::io::{BufRead, ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -189,6 +189,85 @@ pub(crate) fn exchange(url: &str, https: bool, host: &str, port: u16, method: &s
     }
 }
 
+/// Descarga por trozos, sin guardar el cuerpo en memoria: sigue redirecciones y
+/// entrega cada trozo con su posición. Con `from` pide continuar; si el servidor
+/// no sabe, empieza en 0.
+pub fn download(url: &str, from: u64, sink: &mut dyn FnMut(u64, &[u8]) -> std::io::Result<()>) -> Result<(), String> {
+    let mut url = url.to_string();
+    for _ in 0..6 {
+        let (https, rest) = match url.split_once("://") { Some(("https", r)) => (true, r), Some(("http", r)) => (false, r), _ => return Err("dirección no válida".into()) };
+        let (host, path) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
+        let (name, port) = match host.rsplit_once(':') { Some((h, p)) => (h, p.parse().map_err(|_| "puerto no válido")?), None => (host, if https { 443 } else { 80 }) };
+        let proxy = proxy_for_url(&url);
+        let mut conn = open(https, name, port, &proxy, 0, Duration::from_secs(20))?;
+        let slash = if path.starts_with('/') { "" } else { "/" };
+        let target = if proxy.is_some() && !https { url.clone() } else { format!("{slash}{path}") };
+        let range = if from > 0 { format!("Range: bytes={from}-\r\n") } else { String::new() };
+        let request = format!("GET {target} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: asteroid\r\nAccept: */*\r\n{range}Connection: close\r\n\r\n");
+        conn.stream.write_all(request.as_bytes())
+            .and_then(|_| conn.stream.flush()).map_err(|e| format!("write: {e}"))?;
+        let mut r = std::io::BufReader::with_capacity(64 << 10, conn.stream);
+        let mut head = String::new();
+        loop {
+            let mut line = Vec::new();
+            (&mut r).take(16 << 10).read_until(b'\n', &mut line).map_err(|e| format!("read: {e}"))?;
+            if line.is_empty() || head.len() > 64 << 10 { return Err("respuesta HTTP sin cabeceras".into()); }
+            let line = String::from_utf8_lossy(&line);
+            if line.trim_end().is_empty() { break; }
+            head.push_str(&line);
+        }
+        let header = |n: &str| head.lines().skip(1).filter_map(|l| l.split_once(':')).find(|(k, _)| k.trim().eq_ignore_ascii_case(n)).map(|(_, v)| v.trim().to_string());
+        let at = match status(&head) {
+            200 => 0,
+            // Tiene que ser justo el trozo pedido.
+            206 if header("content-range").is_some_and(|v| v.starts_with(&format!("bytes {from}-"))) => from,
+            301 | 302 | 303 | 307 | 308 => {
+                let to = header("location").ok_or("redirección sin destino")?;
+                let next = if to.starts_with('/') { format!("{}://{host}{to}", if https { "https" } else { "http" }) } else { to };
+                if https && !next.starts_with("https://") { return Err("redirección insegura".into()); }
+                url = next;
+                continue;
+            }
+            403 | 429 => return Err("el servidor pide esperar un rato".into()),
+            code => return Err(format!("el servidor responde {code}")),
+        };
+        let mut at = at;
+        let mut copy = |r: &mut dyn Read, left: Option<u64>| -> Result<(), String> {
+            let mut buf = vec![0u8; 64 << 10];
+            let mut left = left;
+            while left != Some(0) {
+                let want = left.map_or(buf.len(), |l| l.min(buf.len() as u64) as usize);
+                match r.read(&mut buf[..want]) {
+                    Ok(0) if left.is_none() => break,
+                    Ok(0) => return Err("la conexión se ha cortado".into()),
+                    Ok(n) => {
+                        sink(at, &buf[..n]).map_err(|e| e.to_string())?;
+                        at += n as u64;
+                        left = left.map(|l| l - n as u64);
+                    }
+                    Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                    // Without a declared length, a missing TLS close is the end.
+                    Err(e) if e.kind() == ErrorKind::UnexpectedEof && left.is_none() => break,
+                    Err(e) => return Err(format!("read: {e}")),
+                }
+            }
+            Ok(())
+        };
+        if !header("transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked")) {
+            return copy(&mut r, header("content-length").and_then(|v| v.parse().ok()));
+        }
+        loop {
+            let mut line = String::new();
+            (&mut r).take(1024).read_line(&mut line).map_err(|e| format!("read: {e}"))?;
+            let size = u64::from_str_radix(line.split(';').next().unwrap_or("").trim(), 16).map_err(|_| "trozo no válido")?;
+            if size == 0 { return Ok(()); }
+            copy(&mut r, Some(size))?;
+            (&mut r).take(2).read_until(b'\n', &mut Vec::new()).map_err(|e| format!("read: {e}"))?;
+        }
+    }
+    Err("demasiadas redirecciones".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -248,6 +327,29 @@ mod tests {
         let (port, t) = server(vec![vec![b"HTTP/1.0 200 OK\r\n\r\nhasta el final"], vec![b"HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\ncorto"]]);
         assert_eq!(get(port, "GET").unwrap().body, b"hasta el final");
         assert!(get(port, "GET").is_err());
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn a_download_resumes_and_follows_redirects() {
+        let (port, t) = server(vec![
+            vec![b"HTTP/1.1 302 Found\r\nLocation: /otro\r\nContent-Length: 0\r\n\r\n"],
+            vec![b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 3-9/10\r\nContent-Length: 7\r\n\r\ndefghij"],
+            vec![b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n4;x\r\ndefg\r\n0\r\n\r\n"],
+            vec![b"HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\ncorto"],
+            vec![b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-4/5\r\nContent-Length: 5\r\n\r\nabcde"],
+            vec![b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"],
+        ]);
+        let get = |from| {
+            let (mut out, mut first) = (Vec::new(), None);
+            download(&format!("http://127.0.0.1:{port}/a?b=c"), from, &mut |at, b| { first.get_or_insert(at); out.extend_from_slice(b); Ok(()) })
+                .map(|_| (first.unwrap(), out))
+        };
+        assert_eq!(get(3), Ok((3, b"defghij".to_vec())));
+        assert_eq!(get(3), Ok((0, b"abcdefg".to_vec())), "sin continuar, desde el principio");
+        assert!(get(0).is_err(), "cortada");
+        assert!(get(3).is_err(), "otro trozo del pedido");
+        assert!(get(0).unwrap_err().contains("404"));
         t.join().unwrap();
     }
 }
