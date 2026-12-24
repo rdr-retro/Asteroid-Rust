@@ -30,6 +30,16 @@ class Apps {
         ComponentName component;
         ResolveInfo info;
         Bitmap icon;
+        private Bitmap mSmall, mSmallOf;
+
+        /** El icono a otra medida; se rehace solo si cambia. */
+        Bitmap scaled(Bitmap from, int size) {
+            if (mSmallOf != from || mSmall.getWidth() != size) {
+                mSmall = Bitmap.createScaledBitmap(from, size, size, true);
+                mSmallOf = from;
+            }
+            return mSmall;
+        }
     }
 
     static class Item {

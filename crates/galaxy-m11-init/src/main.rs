@@ -40,6 +40,7 @@ use asteroid_apk::Apk;
 use asteroid_vm::{InstalledPackage, PackageActivity, Vm};
 
 mod camera_hal;
+mod cpu;
 mod lp;
 mod super_camera;
 
@@ -2463,7 +2464,7 @@ fn saved_time_zone(data: &[u8]) -> Option<String> {
 }
 
 fn run() {
-    log("asteroid-rust init v55 para Galaxy M11 SM-M115F (PID 1 vivo, sistema completo en /data, rescate en cache)");
+    log("asteroid-rust init v56 para Galaxy M11 SM-M115F (PID 1 vivo, sistema completo en /data, rescate en cache)");
     basic_mounts();
     start_firmware_helper();
     refresh_mount_cache();
@@ -2863,6 +2864,9 @@ fn run_launcher(mut fb: Framebuffer) {
     let boot_instant = std::time::Instant::now();
     let heartbeat = supervise(open_watchdog());
     marker("04-cargando-launcher");
+    let mut cpu = cpu::Cpu::start(Path::new("/sys/devices/system/cpu"), &log);
+    // Arrancar también merece ir a tope.
+    cpu.boost();
     let mut touch = Touch::open();
     let bridge = start_bridge();
     // Bootanimation Froyo mientras boot() termina de arrancar;
@@ -2966,7 +2970,7 @@ fn run_launcher(mut fb: Framebuffer) {
     let mut last_pass = std::time::Instant::now();
     let mut power_down_at: Option<std::time::Instant> = None;
     log(&format!(
-        "loop v55: launcher de Android 17, Ajustes y WhatsApp 2.27.1.71 instalados, bootanimation Wake up,  codigo nativo real (enlazador ELF/bionic/JNI, WhatsApp onCreate en host), SystemUI 17, perfil moderno, renombre Asteroid + mountsuper bajo demanda, iconos a densidad nativa, Navegador y Cámara de Android 4.0 (AOSP), pantalla de bloqueo real de Android 2.2 (pestañas), multitarea al cambiar de app, hilos Java reales (AsyncTask fuera de la interfaz), firmware al instante (táctil sin esperar 60 s), dmesg/cat por USB, menú de apagado (power mantenido, recovery), ANR en 8 s en vez de reinicio, red: fallo inmediato sin conexión y DNS con plazo, muestreo de cuelgues por USB, puente USB ASTEROID (asteroid-ctl), botón menú clásico, recientes con inicio mantenido, recursos gráficos vectoriales/nine-patch, arranque interactivo, runtimes en fondo, presupuesto por frame, arrastre tirador cajón, bootanimation fondo negro, estabilidad (sin precarga, multitarea acotada), render nativo {}x{} densidad {}, poll táctil sin sleep fijo, scroll con inercia, barra navegación blanca, batería real",
+        "loop v56: dibujo por tramos, velocidad del procesador, launcher de Android 17, Ajustes y WhatsApp 2.27.1.71 instalados, bootanimation Wake up,  codigo nativo real (enlazador ELF/bionic/JNI, WhatsApp onCreate en host), SystemUI 17, perfil moderno, renombre Asteroid + mountsuper bajo demanda, iconos a densidad nativa, Navegador y Cámara de Android 4.0 (AOSP), pantalla de bloqueo real de Android 2.2 (pestañas), multitarea al cambiar de app, hilos Java reales (AsyncTask fuera de la interfaz), firmware al instante (táctil sin esperar 60 s), dmesg/cat por USB, menú de apagado (power mantenido, recovery), ANR en 8 s en vez de reinicio, red: fallo inmediato sin conexión y DNS con plazo, muestreo de cuelgues por USB, puente USB ASTEROID (asteroid-ctl), botón menú clásico, recientes con inicio mantenido, recursos gráficos vectoriales/nine-patch, arranque interactivo, runtimes en fondo, presupuesto por frame, arrastre tirador cajón, bootanimation fondo negro, estabilidad (sin precarga, multitarea acotada), render nativo {}x{} densidad {}, poll táctil sin sleep fijo, scroll con inercia, barra navegación blanca, batería real",
         fb.width,
         fb.height,
         density_for_width(fb.width)
@@ -3210,6 +3214,8 @@ fn run_launcher(mut fb: Framebuffer) {
             screen = Screen::Locked;
             press = None;
         }
+        if !events.is_empty() { cpu.boost(); }
+        cpu.tick();
         for ev in events {
             stat_touches += 1;
             idle_streak = 0;

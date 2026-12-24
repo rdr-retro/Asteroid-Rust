@@ -394,6 +394,7 @@ pub(crate) fn call_method(kind: Kind, obj: usize, clazz: usize, mid: usize, buil
     // SAFETY: method IDs are leaked JMethod boxes handed out by GetMethodID.
     let m = unsafe { &*(mid as *const JMethod) };
     let words = to_words(&build(&m.params));
+    #[cfg(target_arch = "x86_64")]
     super::arm::trace_java_call(&m.name, &words);
     let vm = vm();
     // A native thread (not a Java one) runs on its own stack: its

@@ -482,7 +482,9 @@ class HomeView extends View {
 
     private void drawIcon(Canvas canvas, Apps.App app, float cx, float cy, float size, int alpha) {
         // Mientras cambia el tamaño vale el dibujo que haya; luego se rehace nítido.
-        final Bitmap icon = app.icon != null ? app.icon : mApps.icon(app, iconSize(), mPlate, mPlateAccent);
+        Bitmap icon = app.icon != null ? app.icon : mApps.icon(app, iconSize(), mPlate, mPlateAccent);
+        // Las dos medidas en reposo, hechas una vez: escalar en cada imagen es caro.
+        if (size != icon.getWidth() && (size == mIcon || size == mDrawerIcon)) icon = app.scaled(icon, (int) size);
         mBitmap.setAlpha(alpha);
         if (size == icon.getWidth()) {
             canvas.drawBitmap(icon, Math.round(cx - size / 2), Math.round(cy - size / 2), mBitmap);

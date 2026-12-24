@@ -24,7 +24,7 @@ pub struct ChargeAnim {
     pub level: u8,
     /// Lo que hay debajo, sin desenfocar.
     pub base: Option<Arc<Framebuffer>>,
-    /// Desenfoque completo de ese mismo fotograma.
+    /// Ese mismo fotograma, ya desenfocado y oscurecido del todo.
     blurred: Option<(Arc<Framebuffer>, Vec<u32>)>,
 }
 
@@ -48,22 +48,28 @@ impl ChargeAnim {
         if t >= self.leave + OUT { return None; }
         let shown = ease(t / IN).min(1.0 - ease((t - self.leave) / OUT));
         let sigma = SIGMA_DP * density();
-        let soft = if shown >= 1.0 {
-            if !self.blurred.as_ref().is_some_and(|(of, _)| Arc::ptr_eq(of, base)) {
-                self.blurred = Some((base.clone(), gaussian_blur(base, sigma)));
-            }
-            None
-        } else {
-            Some(gaussian_blur(base, (sigma * shown).max(1.0)))
-        };
-        let soft = soft.as_deref().or(self.blurred.as_ref().map(|b| b.1.as_slice()))?;
         // Casi sin desenfoque se mezcla con el original: reducirlo ya ablanda.
         let mix = ((shown * 6.0).min(1.0) * 256.0) as u32;
         let light = 256 - (shown * 92.0) as u32;
-        let pixels = base.pixels.iter().zip(soft).map(|(&a, &b)| {
-            let ch = |s: u32| (((a >> s & 255) * (256 - mix) + (b >> s & 255) * mix) * light >> 16) << s;
-            0xff00_0000 | ch(16) | ch(8) | ch(0)
-        }).collect();
+        let backdrop = |sigma: f32| -> Vec<u32> {
+            base.pixels.iter().zip(gaussian_blur(base, sigma)).map(|(&a, b)| {
+                let ch = |s: u32| (((a >> s & 255) * (256 - mix) + (b >> s & 255) * mix) * light >> 16) << s;
+                0xff00_0000 | ch(16) | ch(8) | ch(0)
+            }).collect()
+        };
+        let pixels = if shown < 1.0 {
+            backdrop((sigma * shown).max(1.0))
+        } else {
+            // Mientras no cambie lo de debajo, el fondo ya está hecho.
+            match &self.blurred {
+                Some((of, done)) if Arc::ptr_eq(of, base) => done.clone(),
+                _ => {
+                    let done = backdrop(sigma);
+                    self.blurred = Some((base.clone(), done.clone()));
+                    done
+                }
+            }
+        };
         let mut fb = Framebuffer { width: base.width, height: base.height, pixels };
         draw_big_battery(&mut fb, self.level, t, shown);
         Some(fb)

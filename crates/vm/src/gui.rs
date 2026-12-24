@@ -154,28 +154,11 @@ impl GuiImage {
     /// centres: (0,0) is the centre of the first pixel.
     pub fn sample_bilinear(&self, sx: f32, sy: f32) -> u32 {
         if self.width == 0 || self.height == 0 { return 0; }
-        let x0 = sx.floor();
-        let y0 = sy.floor();
-        let fx = sx - x0;
-        let fy = sy - y0;
-        let mut acc = [0f32; 4]; // premultiplied r,g,b,a
-        for (dx, wx) in [(0i32, 1.0 - fx), (1, fx)] {
-            for (dy, wy) in [(0i32, 1.0 - fy), (1, fy)] {
-                let px = (x0 as i32 + dx).clamp(0, self.width as i32 - 1) as usize;
-                let py = (y0 as i32 + dy).clamp(0, self.height as i32 - 1) as usize;
-                let p = self.pixel(px, py);
-                let a = (p >> 24) & 0xff;
-                let weight = wx * wy;
-                acc[0] += ((p >> 16) & 0xff) as f32 * a as f32 / 255.0 * weight;
-                acc[1] += ((p >> 8) & 0xff) as f32 * a as f32 / 255.0 * weight;
-                acc[2] += (p & 0xff) as f32 * a as f32 / 255.0 * weight;
-                acc[3] += a as f32 * weight;
-            }
-        }
-        if acc[3] <= 0.5 { return 0; }
-        let un = |v: f32| ((v * 255.0 / acc[3]).round().clamp(0.0, 255.0)) as u32;
-        ((acc[3].round().clamp(0.0, 255.0) as u32) << 24)
-            | (un(acc[0]) << 16) | (un(acc[1]) << 8) | un(acc[2])
+        let (x0, y0) = (sx.floor(), sy.floor());
+        let at = |v: f32, step: i32, max: usize| (v as i32 + step).clamp(0, max as i32 - 1) as usize;
+        let (l, r) = (at(x0, 0, self.width), at(x0, 1, self.width));
+        let (t, b) = (at(y0, 0, self.height), at(y0, 1, self.height));
+        bilinear([self.pixel(l, t), self.pixel(l, b), self.pixel(r, t), self.pixel(r, b)], sx - x0, sy - y0)
     }
     /// Area-averaged sample over a source footprint (for downscaling,
     /// where a single bilinear tap aliases): supersamples the
@@ -1395,6 +1378,34 @@ pub struct Framebuffer {
     pub pixels: Vec<u32>,
 }
 
+/// Mezcla de cuatro vecinos (arriba/abajo a la izquierda, arriba/abajo a la
+/// derecha) en alfa premultiplicado.
+#[inline]
+fn bilinear(p: [u32; 4], fx: f32, fy: f32) -> u32 {
+    // Zonas lisas y transparentes: la mayoría de un icono.
+    if p[0] == p[1] && p[0] == p[2] && p[0] == p[3] { return if p[0] >> 24 == 0 { 0 } else { p[0] }; }
+    let weight = [(1.0 - fx) * (1.0 - fy), (1.0 - fx) * fy, fx * (1.0 - fy), fx * fy];
+    let mut acc = [0f32; 4];
+    if p[0] & p[1] & p[2] & p[3] >= 0xff00_0000 {
+        for (p, w) in p.iter().zip(weight) {
+            acc[0] += (p >> 16 & 255) as f32 * w;
+            acc[1] += (p >> 8 & 255) as f32 * w;
+            acc[2] += (p & 255) as f32 * w;
+        }
+        return 0xff00_0000 | ((acc[0] + 0.5) as u32).min(255) << 16 | ((acc[1] + 0.5) as u32).min(255) << 8 | ((acc[2] + 0.5) as u32).min(255);
+    }
+    for (p, w) in p.iter().zip(weight) {
+        let a = (p >> 24) as f32 * w;
+        acc[0] += (p >> 16 & 255) as f32 * a;
+        acc[1] += (p >> 8 & 255) as f32 * a;
+        acc[2] += (p & 255) as f32 * a;
+        acc[3] += a;
+    }
+    if acc[3] <= 0.5 { return 0; }
+    let un = |v: f32| ((v / acc[3] + 0.5) as u32).min(255);
+    ((acc[3] + 0.5) as u32).min(255) << 24 | un(acc[0]) << 16 | un(acc[1]) << 8 | un(acc[2])
+}
+
 /// `src` sobre `dst` con alfa sin premultiplicar.
 fn blend_over(src: u32, dst: u32) -> u32 {
     let a = src >> 24;
@@ -1783,11 +1794,12 @@ struct LabelMask {
 
 struct ShadowMask {
     radius: u32,
-    alpha: u8,
     left: i32,
     top: i32,
     width: usize,
-    pixels: Vec<u8>,
+    /// Cobertura de 0 a 1: el alfa se aplica al pintar, para que un texto que
+    /// se desvanece no la recalcule en cada fotograma.
+    pixels: Vec<f32>,
 }
 
 fn text_coverage(text: &str, size: f32, bold: bool) -> std::rc::Rc<LabelMask> {
@@ -2043,7 +2055,7 @@ fn draw_text_shadowed(
     if !coverage.is_empty() && alpha != 0 {
         let radius = shadow.radius.to_bits();
         let mut cached = label.shadow.borrow_mut();
-        if !cached.as_ref().is_some_and(|s| s.radius == radius && s.alpha == alpha) {
+        if !cached.as_ref().is_some_and(|s| s.radius == radius) {
             let pad = (shadow.radius.ceil() as i32 + 3).max(3);
             let left = coverage.iter().map(|c| c.0).min().unwrap() - pad;
             let top = coverage.iter().map(|c| c.1).min().unwrap() - pad;
@@ -2056,22 +2068,24 @@ fn draw_text_shadowed(
                 grid[idx] = (grid[idx] + cov).min(1.0);
             }
             gaussian_blur_alpha(&mut grid, width, height, shadow.radius);
-            let pixels = grid.into_iter().map(|a| (a * alpha as f32).round() as u8).collect();
-            *cached = Some(ShadowMask { radius, alpha, left, top, width, pixels });
+            *cached = Some(ShadowMask { radius, left, top, width, pixels: grid });
         }
         let mask = cached.as_ref().unwrap();
         let ox = x + mask.left + shadow.dx.round() as i32;
         let oy = y + mask.top + shadow.dy.round() as i32;
         for (gy, row) in mask.pixels.chunks_exact(mask.width).enumerate() {
+            let py = oy + gy as i32;
+            if py < clip.1 || py >= clip.1 + clip.3 { continue; }
             for (gx, &a) in row.iter().enumerate() {
-                let (px, py) = (ox + gx as i32, oy + gy as i32);
+                let px = ox + gx as i32;
+                let a = (a * alpha as f32 + 0.5) as u8;
                 if a != 0 && in_clip(clip, px, py) {
                     fb.blend_pixel(px, py, ((a as u32) << 24) | (shadow.color & 0x00ff_ffff));
                 }
             }
         }
-        // At most 16 KiB per cached shadow.
-        if mask.pixels.len() > 16384 { *cached = None; }
+        // At most 256 KiB per cached shadow.
+        if mask.pixels.len() > 65536 { *cached = None; }
     }
     draw_text(fb, clip, x, y, text, text_size_sp, bold, color);
 }
@@ -3437,7 +3451,360 @@ fn composite_coverage(dst: u32, src: u32, coverage: f32, mode: PorterDuffMode) -
 
 /// Fill device-space polygons into the image. `inv_matrix` maps
 /// device pixels back to user space for shader sampling.
+///
+/// Cada fila se resuelve por tramos: las muestras entre dos cruces son todas
+/// iguales, así que el interior de una forma se pinta de una vez.
 fn raster_fill(
+    img: &mut GuiImage,
+    clip: &ClipRegion,
+    polys: &[Vec<Pt>],
+    fill_type: FillType,
+    paint: &PaintData,
+    inv_matrix: Option<Matrix2D>,
+) {
+    if img.width == 0 || img.height == 0 { return; }
+    let subs: Vec<SubPath> = polys.iter().map(|p| (p.clone(), true)).collect();
+    let inverse = fill_type.is_inverse();
+    let even_odd = matches!(fill_type, FillType::EvenOdd | FillType::InverseEvenOdd);
+    // Bounding box in device space.
+    let (mut bl, mut bt, mut br, mut bb) = if inverse {
+        (0.0, 0.0, img.width as f32, img.height as f32)
+    } else {
+        let mut b = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for (x, y) in polys.iter().flatten() {
+            b = (b.0.min(*x), b.1.min(*y), b.2.max(*x), b.3.max(*y));
+        }
+        if b.0 == f32::MAX { return; }
+        b
+    };
+    if let Some((cl, ct, cr, cb)) = clip.bounds() {
+        bl = bl.max(cl); bt = bt.max(ct); br = br.min(cr); bb = bb.min(cb);
+    }
+    let blur = paint.mask_filter.filter(|m| m.radius > 0.05);
+    let pad = match paint.mask_filter { Some(m) if m.radius > 0.0 => m.radius.ceil() as i32 + 2, _ => 1 };
+    let x0 = ((bl.floor() as i32) - pad).max(0);
+    let y0 = ((bt.floor() as i32) - pad).max(0);
+    let x1 = ((br.ceil() as i32) + pad).min(img.width as i32);
+    let y1 = ((bb.ceil() as i32) + pad).min(img.height as i32);
+    if x1 <= x0 || y1 <= y0 { return; }
+    let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
+    // A single axis-aligned rect gets analytic coverage
+    // (drawColor/drawRect/drawPaint are the hot calls).
+    let rect = match polys {
+        [p] if p.len() == 4 => {
+            let (l, t, r, b) = p.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |b, q| {
+                (b.0.min(q.0), b.1.min(q.1), b.2.max(q.0), b.3.max(q.1))
+            });
+            p.iter().all(|q| (q.0 == l || q.0 == r) && (q.1 == t || q.1 == b)).then_some((l, t, r, b))
+        }
+        _ => None,
+    };
+    let ss = if paint.anti_alias && rect.is_none() { 4u32 } else { 1 };
+    let mut rows = RowCover::new(x0, w, ss);
+    let mut runs: Vec<Run> = Vec::new();
+    // El desenfoque necesita la cobertura entera antes de pintar.
+    let mut grid = if blur.is_some() { vec![0f32; w * h] } else { Vec::new() };
+    let mut ink = Ink::new(paint, inv_matrix);
+    for py in y0..y1 {
+        runs.clear();
+        if let Some((l, t, r, b)) = rect {
+            let fy = py as f32 + 0.5;
+            let oy = if paint.anti_alias { ((py as f32 + 1.0).min(b) - (py as f32).max(t)).clamp(0.0, 1.0) } else { (fy >= t && fy < b) as u8 as f32 };
+            if oy == 0.0 && !inverse { continue; }
+            rows.clip_spans(clip, fy);
+            for &(from, to) in &rows.clip {
+                for i in from..to {
+                    let px = (x0 + i as i32) as f32;
+                    let ox = if paint.anti_alias { ((px + 1.0).min(r) - px.max(l)).clamp(0.0, 1.0) } else { (px + 0.5 >= l && px + 0.5 < r) as u8 as f32 };
+                    push_run(&mut runs, i, i + 1, if inverse { 1.0 - ox * oy } else { ox * oy });
+                }
+            }
+        } else {
+            rows.begin();
+            for sy in 0..ss {
+                let fy = py as f32 + (sy as f32 + 0.5) / ss as f32;
+                rows.shape_spans(&subs, fy, even_odd, inverse);
+                rows.add(clip, fy);
+            }
+            rows.finish(&mut runs);
+        }
+        if blur.is_some() {
+            let row = (py - y0) as usize * w;
+            for &(from, to, cov) in &runs { grid[row + from as usize..row + to as usize].fill(cov); }
+        } else {
+            ink.row(img, x0, py, &runs);
+        }
+    }
+    let Some(mask) = blur else { return };
+    let original = grid.clone();
+    gaussian_blur_alpha(&mut grid, w, h, mask.radius);
+    for (c, &o) in grid.iter_mut().zip(&original) {
+        *c = match mask.style {
+            BlurStyle::Normal => *c,
+            BlurStyle::Solid => o.max(*c),
+            BlurStyle::Outer => *c * (1.0 - o),
+            BlurStyle::Inner => *c * o,
+        };
+    }
+    // Re-apply the clip after blurring (blur must not bleed outside it).
+    let mut rows = RowCover::new(x0, w, 1);
+    for py in y0..y1 {
+        rows.clip_spans(clip, py as f32 + 0.5);
+        runs.clear();
+        for &(from, to) in &rows.clip {
+            for i in from..to { push_run(&mut runs, i, i + 1, grid[(py - y0) as usize * w + i as usize]); }
+        }
+        ink.row(img, x0, py, &runs);
+    }
+}
+
+/// Muestras seguidas [desde, hasta) de una fila.
+type Span = (u32, u32);
+/// Píxeles seguidos con la misma cobertura.
+type Run = (u32, u32, f32);
+
+fn push_run(runs: &mut Vec<Run>, from: u32, to: u32, cov: f32) {
+    if cov <= 0.0 || from >= to { return; }
+    match runs.last_mut() {
+        Some(r) if r.1 == from && r.2 == cov => r.1 = to,
+        _ => runs.push((from, to, cov)),
+    }
+}
+
+/// Une dos listas de tramos con cualquier operación entre «dentro» y «dentro».
+fn combine_spans(a: &[Span], b: &[Span], n: u32, op: impl Fn(bool, bool) -> bool, out: &mut Vec<Span>) {
+    out.clear();
+    let (mut i, mut j, mut at) = (0, 0, 0);
+    let step = |s: &[Span], k: &mut usize, at: u32| -> (bool, u32) {
+        while *k < s.len() && s[*k].1 <= at { *k += 1; }
+        match s.get(*k) {
+            Some(&(from, to)) if from <= at => (true, to),
+            Some(&(from, _)) => (false, from),
+            None => (false, n),
+        }
+    };
+    while at < n {
+        let ((ina, enda), (inb, endb)) = (step(a, &mut i, at), step(b, &mut j, at));
+        let end = enda.min(endb).min(n);
+        if op(ina, inb) {
+            match out.last_mut() {
+                Some(l) if l.1 == at => l.1 = end,
+                _ => out.push((at, end)),
+            }
+        }
+        at = end;
+    }
+}
+
+/// Muestras de una fila dentro de los contornos, con las reglas de
+/// `winding_contains`. La muestra k está en x0 + (k + 0,5) / ss.
+fn scan_spans(subs: &[SubPath], y: f32, x0: i32, n: u32, ss: u32, even_odd: bool, cross: &mut Vec<(f32, i32)>, out: &mut Vec<Span>) {
+    out.clear();
+    cross.clear();
+    for (pts, _) in subs {
+        let Some(&(mut ax, mut ay)) = pts.last().filter(|_| pts.len() >= 2) else { continue };
+        for &(bx, by) in pts {
+            if (ay <= y) != (by <= y) {
+                cross.push((ax + (y - ay) / (by - ay) * (bx - ax), if ay <= y { 1 } else { -1 }));
+            }
+            (ax, ay) = (bx, by);
+        }
+    }
+    if cross.len() < 2 { return; }
+    cross.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let total: i32 = cross.iter().map(|e| e.1).sum();
+    let (count, mut below, mut from) = (cross.len(), 0, 0u32);
+    for (k, &(at, dir)) in cross.iter().enumerate() {
+        // Primera muestra que no queda a la izquierda del cruce.
+        let to = (((at as f64 - x0 as f64) * ss as f64 - 0.5).ceil().max(0.0) as u32).min(n).max(from);
+        let inside = if even_odd { (count - k) % 2 == 1 } else { total - below != 0 };
+        if inside && to > from {
+            match out.last_mut() {
+                Some(l) if l.1 == from => l.1 = to,
+                _ => out.push((from, to)),
+            }
+        }
+        below += dir;
+        from = to;
+    }
+}
+
+/// Cobertura de una fila de píxeles con ss x ss muestras por píxel.
+struct RowCover {
+    x0: i32,
+    w: usize,
+    ss: u32,
+    shape: Vec<Span>,
+    clip: Vec<Span>,
+    part: Vec<Span>,
+    joined: Vec<Span>,
+    cross: Vec<(f32, i32)>,
+    /// Muestras sueltas por píxel, y píxeles enteros como diferencias.
+    hits: Vec<i32>,
+    whole: Vec<i32>,
+}
+
+impl RowCover {
+    fn new(x0: i32, w: usize, ss: u32) -> RowCover {
+        RowCover { x0, w, ss, shape: Vec::new(), clip: Vec::new(), part: Vec::new(), joined: Vec::new(), cross: Vec::new(), hits: vec![0; w + 1], whole: vec![0; w + 1] }
+    }
+    fn samples(&self) -> u32 { self.w as u32 * self.ss }
+    fn begin(&mut self) {
+        self.hits.fill(0);
+        self.whole.fill(0);
+    }
+    fn shape_spans(&mut self, subs: &[SubPath], y: f32, even_odd: bool, inverse: bool) {
+        let n = self.samples();
+        scan_spans(subs, y, self.x0, n, self.ss, even_odd, &mut self.cross, &mut self.shape);
+        if inverse {
+            combine_spans(&self.shape, &[], n, |a, _| !a, &mut self.joined);
+            std::mem::swap(&mut self.shape, &mut self.joined);
+        }
+    }
+    /// Deja en `clip` lo que el recorte permite en esa fila.
+    fn clip_spans(&mut self, clip: &ClipRegion, y: f32) {
+        let n = self.samples();
+        self.clip.clear();
+        self.clip.push((0, n));
+        for (subs, fill, op) in &clip.parts {
+            scan_spans(subs, y, self.x0, n, self.ss, matches!(fill, FillType::EvenOdd | FillType::InverseEvenOdd), &mut self.cross, &mut self.part);
+            let inv = fill.is_inverse();
+            combine_spans(&self.clip, &self.part, n, |acc, p| {
+                let inside = p != inv;
+                match op {
+                    RegionOp::Intersect => acc && inside,
+                    RegionOp::Difference => acc && !inside,
+                    RegionOp::Union => acc || inside,
+                    RegionOp::Xor => acc ^ inside,
+                    RegionOp::ReverseDifference => !acc && inside,
+                    RegionOp::Replace => inside,
+                }
+            }, &mut self.joined);
+            std::mem::swap(&mut self.clip, &mut self.joined);
+        }
+    }
+    /// Suma los tramos de `shape` que deja el recorte.
+    fn add(&mut self, clip: &ClipRegion, y: f32) {
+        if self.shape.is_empty() { return; }
+        if !clip.parts.is_empty() {
+            self.clip_spans(clip, y);
+            combine_spans(&self.shape, &self.clip, self.samples(), |a, b| a && b, &mut self.joined);
+            std::mem::swap(&mut self.shape, &mut self.joined);
+        }
+        let ss = self.ss;
+        for &(a, b) in &self.shape {
+            let (p, q) = ((a / ss) as usize, (b / ss) as usize);
+            if p == q {
+                self.hits[p] += (b - a) as i32;
+            } else {
+                self.hits[p] += (ss - a % ss) as i32;
+                self.hits[q] += (b % ss) as i32;
+                self.whole[p + 1] += ss as i32;
+                self.whole[q] -= ss as i32;
+            }
+        }
+    }
+    fn finish(&self, runs: &mut Vec<Run>) {
+        let (mut whole, all) = (0, (self.ss * self.ss) as f32);
+        let (mut from, mut cover) = (0, 0);
+        for (i, (&step, &loose)) in self.whole[..self.w].iter().zip(&self.hits).enumerate() {
+            // Casi todos los píxeles son como el anterior.
+            if step | loose == 0 && cover == whole { continue; }
+            whole += step;
+            if whole + loose != cover {
+                push_run(runs, from, i as u32, cover as f32 / all);
+                (from, cover) = (i as u32, whole + loose);
+            }
+        }
+        push_run(runs, from, self.w as u32, cover as f32 / all);
+    }
+}
+
+/// `porter_duff_composite` SRC_OVER con destino opaco, en enteros: mismo
+/// redondeo, sin saltos, para que se vectorice.
+#[inline(always)]
+fn over_opaque(src: u32, dst: u32) -> u32 {
+    let a = src >> 24;
+    let b = 255 - a;
+    let div = |v: u32| {
+        let v = v + 0x007f_007f;
+        ((v + 0x0001_0001 + ((v >> 8) & 0x00ff_00ff)) >> 8) & 0x00ff_00ff
+    };
+    let rb = div((src & 0x00ff_00ff) * a + (dst & 0x00ff_00ff) * b);
+    let g = div(((src >> 8) & 0xff) * a + ((dst >> 8) & 0xff) * b) & 0xff;
+    0xff00_0000 | rb | (g << 8)
+}
+
+#[inline]
+fn src_over(src: u32, dst: u32) -> u32 {
+    match src >> 24 {
+        0xff => src,
+        _ if dst >> 24 == 0xff => over_opaque(src, dst),
+        _ => porter_duff_composite(src, dst, PorterDuffMode::SrcOver),
+    }
+}
+
+/// Color de un pincel aplicado a una fila de coberturas.
+struct Ink<'a> {
+    paint: &'a PaintData,
+    inv: Option<Matrix2D>,
+    mode: PorterDuffMode,
+    flat: Option<u32>,
+    cache: ShadeCache,
+}
+
+impl<'a> Ink<'a> {
+    fn new(paint: &'a PaintData, inv: Option<Matrix2D>) -> Ink<'a> {
+        let flat = paint.shader.is_none().then(|| paint.shade(0.0, 0.0));
+        Ink { paint, inv, mode: paint.mode(), flat, cache: ShadeCache::default() }
+    }
+    fn row(&mut self, img: &mut GuiImage, x0: i32, py: i32, runs: &[Run]) {
+        let start = py as usize * img.width + x0 as usize;
+        for &(from, to, cov) in runs {
+            let row = &mut img.pixels[start + from as usize..start + to as usize];
+            if let Some(src) = self.flat {
+                if self.mode != PorterDuffMode::SrcOver {
+                    // Los rellenos repiten la misma mezcla en píxeles seguidos.
+                    let mut last = (0u32, composite_coverage(0, src, cov, self.mode));
+                    for d in row {
+                        if last.0 != *d { last = (*d, composite_coverage(*d, src, cov, self.mode)); }
+                        *d = last.1;
+                    }
+                    continue;
+                }
+                let a = if cov >= 1.0 { src >> 24 } else { (((src >> 24) as f32 * cov).round() as u32).min(255) };
+                let src = a << 24 | src & 0x00ff_ffff;
+                if a == 0xff {
+                    row.fill(src);
+                } else {
+                    for d in row.chunks_mut(32) {
+                        if d.iter().fold(u32::MAX, |all, p| all & p) >> 24 == 0xff {
+                            d.iter_mut().for_each(|d| *d = over_opaque(src, *d));
+                        } else {
+                            d.iter_mut().for_each(|d| *d = porter_duff_composite(src, *d, PorterDuffMode::SrcOver));
+                        }
+                    }
+                }
+                continue;
+            }
+            for (px, d) in (x0 + from as i32..).zip(row) {
+                let (x, y) = (px as f32 + 0.5, py as f32 + 0.5);
+                let (ux, uy) = self.inv.map_or((x, y), |inv| inv.map(x, y));
+                let src = self.paint.shade_cached(&mut self.cache, ux, uy);
+                *d = composite_coverage(*d, src, cov, self.mode);
+            }
+        }
+    }
+}
+
+/// Los rellenos como eran, muestra a muestra: referencia de las pruebas.
+#[cfg(test)]
+mod slow_raster {
+    use super::*;
+
+/// Fill device-space polygons into the image. `inv_matrix` maps
+/// device pixels back to user space for shader sampling.
+pub(super) fn raster_fill(
     img: &mut GuiImage,
     clip: &ClipRegion,
     polys: &[Vec<Pt>],
@@ -3603,6 +3970,117 @@ fn raster_fill(
             let src = paint.shade_cached(&mut shade_cache, ux, uy);
             img.pixels[idx] = composite_coverage(img.pixels[idx], src, cov, mode);
         }
+    }
+}
+
+    impl Canvas2D {
+    /// Bitmap through an explicit total matrix (bitmap pixel
+    /// coordinates are the source space), honouring clip, paint
+    /// alpha / colour filter / xfermode and filter flag.
+    pub(super) fn raster_bitmap_slow(&self, img: &mut GuiImage, src: &GuiImage, total: Matrix2D, paint: &PaintData) {
+        if src.width == 0 || src.height == 0 || img.width == 0 || img.height == 0 {
+            return;
+        }
+        // Integer translations cover whole pixels, including with AA. The
+        // launcher tiles its drawer texture this way on every draw.
+        if self.clip.parts.is_empty()
+            && total == Matrix2D::translate(total.e, total.f)
+            && total.e.fract() == 0.0 && total.f.fract() == 0.0
+            && !paint.filter_bitmap && paint.color_filter.is_none()
+            && paint.color >> 24 == 255 && paint.mode() == PorterDuffMode::SrcOver
+        {
+            // Float to usize saturates at zero for the clipped side.
+            let (dx, dy) = (total.e as usize, total.f as usize);
+            let (sx, sy) = ((-total.e) as usize, (-total.f) as usize);
+            let w = img.width.saturating_sub(dx).min(src.width.saturating_sub(sx));
+            let h = img.height.saturating_sub(dy).min(src.height.saturating_sub(sy));
+            if w == 0 || h == 0 { return; }
+            for row in 0..h {
+                let i = (sy + row) * src.width + sx;
+                let j = (dy + row) * img.width + dx;
+                let from = &src.pixels[i..i + w];
+                let to = &mut img.pixels[j..j + w];
+                if from.iter().all(|p| p >> 24 == 255) {
+                    to.copy_from_slice(from);
+                } else {
+                    for (&p, dst) in from.iter().zip(to) {
+                        *dst = porter_duff_composite(p, *dst, PorterDuffMode::SrcOver);
+                    }
+                }
+            }
+            return;
+        }
+        let Some(inv) = total.invert() else { return };
+        let (bl, bt, br, bb) = total.map_rect_bounds(0.0, 0.0, src.width as f32, src.height as f32);
+        let (mut x0, mut y0, mut x1, mut y1) = (
+            bl.floor() as i32 - 1, bt.floor() as i32 - 1,
+            br.ceil() as i32 + 1, bb.ceil() as i32 + 1,
+        );
+        if let Some((cl, ct, cr, cb)) = self.clip.bounds() {
+            x0 = x0.max(cl.floor() as i32);
+            y0 = y0.max(ct.floor() as i32);
+            x1 = x1.min(cr.ceil() as i32);
+            y1 = y1.min(cb.ceil() as i32);
+        }
+        x0 = x0.max(0); y0 = y0.max(0);
+        x1 = x1.min(img.width as i32); y1 = y1.min(img.height as i32);
+        let ss: i32 = if paint.anti_alias { 4 } else { 1 };
+        let mode = paint.mode();
+        let paint_alpha = (paint.color >> 24) & 0xff;
+        let clip_rect = self.clip.as_rect();
+        // Fuera de la imagen no hay nada que mezclar: en una capa de texto
+        // casi todo está vacío.
+        let skip_empty = mode == PorterDuffMode::SrcOver && !paint.filter_bitmap && paint.color_filter.is_none();
+        for py in y0..y1 {
+            for px in x0..x1 {
+                if skip_empty {
+                    let (ux, uy) = inv.map(px as f32 + 0.5, py as f32 + 0.5);
+                    let at = src.pixel(
+                        (ux.floor() as i32).clamp(0, src.width as i32 - 1) as usize,
+                        (uy.floor() as i32).clamp(0, src.height as i32 - 1) as usize,
+                    );
+                    if at >> 24 == 0 { continue; }
+                }
+                let mut hit = 0i32;
+                for sy in 0..ss {
+                    for sx in 0..ss {
+                        let fx = px as f32 + (sx as f32 + 0.5) / ss as f32;
+                        let fy = py as f32 + (sy as f32 + 0.5) / ss as f32;
+                        let (ux, uy) = inv.map(fx, fy);
+                        if ux >= 0.0 && uy >= 0.0
+                            && ux < src.width as f32 && uy < src.height as f32
+                            && match clip_rect {
+                                Some((l, t, r, b)) => fx >= l && fx < r && fy >= t && fy < b,
+                                None => self.clip.contains(fx, fy),
+                            }
+                        {
+                            hit += 1;
+                        }
+                    }
+                }
+                if hit == 0 { continue; }
+                let coverage = hit as f32 / (ss * ss) as f32;
+                let (ux, uy) = inv.map(px as f32 + 0.5, py as f32 + 0.5);
+                let mut color = if paint.filter_bitmap {
+                    src.sample_bilinear(ux - 0.5, uy - 0.5)
+                } else {
+                    src.pixel(
+                        (ux.floor() as i32).clamp(0, src.width as i32 - 1) as usize,
+                        (uy.floor() as i32).clamp(0, src.height as i32 - 1) as usize,
+                    )
+                };
+                if paint_alpha != 0xff {
+                    let a = ((color >> 24) & 0xff) * paint_alpha / 255;
+                    color = (a << 24) | (color & 0x00ff_ffff);
+                }
+                if let Some(filter) = &paint.color_filter {
+                    color = filter.apply(color);
+                }
+                let idx = py as usize * img.width + px as usize;
+                img.pixels[idx] = composite_coverage(img.pixels[idx], color, coverage, mode);
+            }
+        }
+    }
     }
 }
 
@@ -3832,6 +4310,9 @@ impl Canvas2D {
             return;
         }
         let Some(inv) = total.invert() else { return };
+        if inv.b == 0.0 && inv.c == 0.0 {
+            return self.raster_bitmap_rows(img, src, total, inv, paint);
+        }
         let (bl, bt, br, bb) = total.map_rect_bounds(0.0, 0.0, src.width as f32, src.height as f32);
         let (mut x0, mut y0, mut x1, mut y1) = (
             bl.floor() as i32 - 1, bt.floor() as i32 - 1,
@@ -3899,6 +4380,70 @@ impl Canvas2D {
                 }
                 let idx = py as usize * img.width + px as usize;
                 img.pixels[idx] = composite_coverage(img.pixels[idx], color, coverage, mode);
+            }
+        }
+    }
+
+    /// Bitmap sin girar: filas y columnas se resuelven por separado. Mismo
+    /// resultado que muestra a muestra.
+    fn raster_bitmap_rows(&self, img: &mut GuiImage, src: &GuiImage, total: Matrix2D, inv: Matrix2D, paint: &PaintData) {
+        let (bl, bt, br, bb) = total.map_rect_bounds(0.0, 0.0, src.width as f32, src.height as f32);
+        let mut b = (bl.floor() as i32 - 1, bt.floor() as i32 - 1, br.ceil() as i32 + 1, bb.ceil() as i32 + 1);
+        if let Some((l, t, r, bottom)) = self.clip.bounds() {
+            b = (b.0.max(l.floor() as i32), b.1.max(t.floor() as i32), b.2.min(r.ceil() as i32), b.3.min(bottom.ceil() as i32));
+        }
+        let (x0, y0, x1, y1) = (b.0.max(0), b.1.max(0), b.2.min(img.width as i32), b.3.min(img.height as i32));
+        if x0 >= x1 || y0 >= y1 { return; }
+        let ss = if paint.anti_alias { 4u32 } else { 1 };
+        let (sw, sh) = (src.width as i32, src.height as i32);
+        let w = (x1 - x0) as usize;
+        let mut rows = RowCover::new(x0, w, ss);
+        let sample = |k: u32, from: i32| from as f32 + (k as f32 + 0.5) / ss as f32;
+        // Muestras de la fila que caen en la imagen: un solo tramo.
+        let n = rows.samples();
+        let held = |k: &u32| { let u = inv.map(sample(*k, x0), 0.0).0; u >= 0.0 && u < sw as f32 };
+        let Some(first) = (0..n).find(held) else { return };
+        let last = (first..n).rev().find(held).unwrap_or(first);
+        // Por columna: píxel de origen, su vecino y el peso del vecino.
+        // A su tamaño y en píxeles enteros no hay vecinos que mezclar.
+        let filter = paint.filter_bitmap && !(inv.a == 1.0 && inv.d == 1.0 && inv.e.fract() == 0.0 && inv.f.fract() == 0.0);
+        let split = |u: f32, max: i32| {
+            let (u, at) = if filter { (u - 0.5, (u - 0.5).floor()) } else { (u, u.floor()) };
+            ((at as i32).clamp(0, max - 1) as usize, (at as i32 + 1).clamp(0, max - 1) as usize, u - at)
+        };
+        let columns: Vec<_> = (x0..x1).map(|px| split(inv.map(px as f32 + 0.5, 0.0).0, sw)).collect();
+        let mode = paint.mode();
+        let paint_alpha = paint.color >> 24;
+        let mut runs: Vec<Run> = Vec::new();
+        for py in y0..y1 {
+            rows.begin();
+            for sy in 0..ss {
+                let fy = sample(sy, py);
+                let v = inv.map(0.0, fy).1;
+                if v < 0.0 || v >= sh as f32 { continue; }
+                rows.shape.clear();
+                rows.shape.push((first, last + 1));
+                rows.add(&self.clip, fy);
+            }
+            runs.clear();
+            rows.finish(&mut runs);
+            if runs.is_empty() { continue; }
+            let (r0, r1, fy) = split(inv.map(0.0, py as f32 + 0.5).1, sh);
+            let (top, low) = (&src.pixels[r0 * src.width..][..src.width], &src.pixels[r1 * src.width..][..src.width]);
+            let out = &mut img.pixels[py as usize * img.width + x0 as usize..][..w];
+            for &(from, to, cov) in &runs {
+                let span = from as usize..to as usize;
+                for (d, &(c0, c1, fx)) in out[span.clone()].iter_mut().zip(&columns[span]) {
+                    let mut color = if filter { bilinear([top[c0], low[c0], top[c1], low[c1]], fx, fy) } else { top[c0] };
+                    if paint_alpha != 0xff { color = ((color >> 24) * paint_alpha / 255) << 24 | color & 0x00ff_ffff; }
+                    if let Some(filter) = &paint.color_filter { color = filter.apply(color); }
+                    if mode != PorterDuffMode::SrcOver {
+                        *d = composite_coverage(*d, color, cov, mode);
+                        continue;
+                    }
+                    if cov < 1.0 { color = (((color >> 24) as f32 * cov).round() as u32) << 24 | color & 0x00ff_ffff; }
+                    if color >> 24 != 0 { *d = src_over(color, *d); }
+                }
             }
         }
     }
@@ -7335,5 +7880,112 @@ mod relative_tests {
         layout(&mut root, 0, 0, 300, 300);
         assert_eq!(root.children[0].bounds, (0, 0, 100, 40));
         assert_eq!(root.children[1].bounds, (0, 40, 100, 40));
+    }
+}
+
+#[cfg(test)]
+mod fast_raster_tests {
+    use super::*;
+
+    /// Números repetibles, sin dependencias.
+    struct Dice(u64);
+    impl Dice {
+        fn next(&mut self) -> u32 { self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (self.0 >> 33) as u32 }
+        fn below(&mut self, n: u32) -> u32 { self.next() % n }
+        /// Coordenada; la mitad de las veces cae justo en un borde.
+        fn at(&mut self, max: i32) -> f32 {
+            let v = (self.below(max as u32 * 8 + 64) as i32 - 32) as f32 / 8.0;
+            if self.below(2) == 0 { v.floor() } else { v + self.below(1000) as f32 / 9000.0 }
+        }
+        fn colour(&mut self) -> u32 {
+            let c = self.next() & 0x00ff_ffff;
+            c | [0xff00_0000, 0xff00_0000, 0x8000_0000, self.below(256) << 24][self.below(4) as usize]
+        }
+        fn image(&mut self, w: usize, h: usize) -> GuiImage {
+            let clear = self.below(3) == 0;
+            let base = self.colour();
+            let pixels = (0..w * h).map(|_| if self.below(3) == 0 { base } else if clear { self.colour() } else { self.colour() | 0xff00_0000 }).collect();
+            GuiImage { width: w, height: h, pixels, nine_patch: false, shape: None }
+        }
+        fn fill(&mut self) -> FillType {
+            [FillType::Winding, FillType::Winding, FillType::EvenOdd, FillType::InverseWinding, FillType::InverseEvenOdd][self.below(5) as usize]
+        }
+        fn poly(&mut self) -> Vec<Pt> {
+            if self.below(3) == 0 {
+                let (l, t, r, b) = (self.at(40), self.at(40), self.at(40), self.at(40));
+                return vec![(l, t), (r, t), (r, b), (l, b)];
+            }
+            (0..3 + self.below(6)).map(|_| (self.at(40), self.at(40))).collect()
+        }
+        fn clip(&mut self) -> ClipRegion {
+            let ops = [RegionOp::Intersect, RegionOp::Intersect, RegionOp::Intersect, RegionOp::Difference, RegionOp::Union, RegionOp::Xor, RegionOp::ReverseDifference, RegionOp::Replace];
+            ClipRegion { parts: (0..self.below(4)).map(|_| {
+                let subs = (0..1 + self.below(2)).map(|_| (self.poly(), true)).collect();
+                (subs, self.fill(), ops[self.below(8) as usize])
+            }).collect() }
+        }
+        fn paint(&mut self) -> PaintData {
+            let xfermode = (self.below(4) == 0).then(|| [PorterDuffMode::Src, PorterDuffMode::DstOut, PorterDuffMode::Multiply][self.below(3) as usize]);
+            PaintData { color: self.colour(), anti_alias: self.below(3) != 0, filter_bitmap: self.below(2) == 0, xfermode, ..Default::default() }
+        }
+    }
+
+    fn same(a: &GuiImage, b: &GuiImage, slack: u32, what: &str) {
+        for (i, (p, q)) in a.pixels.iter().zip(&b.pixels).enumerate() {
+            let far = (0..4).any(|c| (p >> (c * 8) & 255).abs_diff(q >> (c * 8) & 255) > slack);
+            assert!(!far, "{what}: píxel {},{}: {p:08x} y era {q:08x}", i % a.width, i / a.width);
+        }
+    }
+
+    #[test]
+    fn fills_match_sample_by_sample() {
+        let mut d = Dice(7);
+        for round in 0..6000 {
+            let mut fast = d.image(40, 40);
+            let mut slow = fast.clone();
+            let polys: Vec<_> = (0..1 + d.below(3)).map(|_| d.poly()).collect();
+            let (clip, fill, mut paint) = (d.clip(), d.fill(), d.paint());
+            if d.below(12) == 0 { paint.mask_filter = Some(MaskFilterKind { radius: 2.5, style: BlurStyle::from_ordinal(d.below(4) as i32) }); }
+            raster_fill(&mut fast, &clip, &polys, fill, &paint, None);
+            slow_raster::raster_fill(&mut slow, &clip, &polys, fill, &paint, None);
+            same(&fast, &slow, 0, &format!("relleno {round}"));
+        }
+    }
+
+    #[test]
+    fn bitmaps_match_sample_by_sample() {
+        let mut d = Dice(11);
+        for round in 0..6000 {
+            let mut fast = d.image(40, 40);
+            let mut slow = fast.clone();
+            let src = { let (w, h) = (1 + d.below(30) as usize, 1 + d.below(30) as usize); d.image(w, h) };
+            let mut canvas = Canvas2D::new();
+            canvas.clip = d.clip();
+            let scale = |d: &mut Dice| [1.0, 1.0, -1.0, 0.37, 2.5][d.below(5) as usize];
+            let total = Matrix2D::translate(d.at(40), d.at(40)).multiply(Matrix2D::scale(scale(&mut d), scale(&mut d)));
+            let paint = d.paint();
+            canvas.raster_bitmap(&mut fast, &src, total, &paint);
+            canvas.raster_bitmap_slow(&mut slow, &src, total, &paint);
+            same(&fast, &slow, 0, &format!("imagen {round}"));
+        }
+    }
+
+    /// La mezcla de cuatro vecinos, con la fórmula de siempre.
+    #[test]
+    fn bilinear_matches_the_plain_formula() {
+        let mut d = Dice(3);
+        for _ in 0..200_000 {
+            let mut p = [d.colour(), d.colour(), d.colour(), d.colour()];
+            if d.below(4) == 0 { p = [p[0]; 4]; }
+            let (fx, fy) = (d.below(1000) as f32 / 1000.0, d.below(1000) as f32 / 1000.0);
+            let weight = [(1.0 - fx) * (1.0 - fy), (1.0 - fx) * fy, fx * (1.0 - fy), fx * fy];
+            let sum = |f: &dyn Fn(u32) -> f32| p.iter().zip(weight).map(|(p, w)| f(*p) * w).sum::<f32>();
+            let a = sum(&|p| (p >> 24) as f32);
+            let c = |s: u32| (sum(&|p| (p >> s & 255) as f32 * (p >> 24) as f32 / 255.0) * 255.0 / a).round().clamp(0.0, 255.0) as u32;
+            let old = if a <= 0.5 { 0 } else { (a.round() as u32) << 24 | c(16) << 16 | c(8) << 8 | c(0) };
+            let new = bilinear(p, fx, fy);
+            // Un empate exacto puede caer al otro lado.
+            assert!((0..4).all(|i| (old >> (i * 8) & 255).abs_diff(new >> (i * 8) & 255) <= 1), "{p:08x?} {fx} {fy}: {new:08x} y era {old:08x}");
+        }
     }
 }
