@@ -1,0 +1,29 @@
+# Known problems and lessons
+
+## Open on 2026-12-24 (v64)
+
+| Problem | What is known |
+|---|---|
+| Pause after booting | Registering big apps blocks the interface: WhatsApp 8.5 s, the store's services 2.6 s. See `register_runtime` in the phone's `main.rs`. |
+| The app store hangs when opened | About 3 minutes in the emulator, then the system closes it. Sign-in also needs the web engine, which the ROM does not include. |
+| No sound | The sound card is detected and has its nodes. Playback is not connected to `AudioTrack` or `MediaPlayer`. |
+| No camera | The vendor camera service does not start. |
+| No 3D in 64-bit apps | Only 32-bit drivers. See [GPU renderer](03-gpu-renderer.md). |
+| Settings is in English | `Locale.getDefault` returns en-US; only our own apps use Spanish. |
+| Settings is near the frame limit | 12-18 ms to prepare each frame. |
+| Test program over USB | Any computer connected by cable can run programs. Remove `bench.rs`, `put` and `run` when the GPU work ends. |
+
+## Lessons
+
+- **Test the thing you ship.** The v62 engine passed with a test program that
+  threw its replies away. The real one failed at the first reply.
+- **A safety net can be the bug.** One boot cut short turned Wi-Fi off in v63.
+  Count consecutive failures and let the owner turn it on by hand.
+- **Test with the real contents.** The first v62 dry run passed because the script
+  had left out the new apps.
+- **"0 networks" may be the router.** The M11 only sees 2.4 GHz Wi-Fi.
+- **Heavy work goes after the first frame**, and never on the interface thread if
+  it can be avoided.
+- **Memory is limited** on the phone and on the development PC. Set a cap and run
+  one heavy job at a time.
+- **Keep the last two ROMs.** One to use and one to go back to.
