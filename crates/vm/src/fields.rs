@@ -234,6 +234,10 @@ impl std::fmt::Debug for FieldMap {
 /// intérprete recuerde el de cada instrucción.
 pub(crate) struct StaticMap<V> { index: FxMap<FieldKey, u32>, slots: Vec<Option<V>> }
 
+impl<V> StaticMap<V> {
+    pub(crate) fn len(&self) -> usize { self.index.len() }
+}
+
 impl<V> Default for StaticMap<V> { fn default() -> Self { StaticMap { index: Default::default(), slots: Vec::new() } } }
 
 impl<V: Copy> StaticMap<V> {

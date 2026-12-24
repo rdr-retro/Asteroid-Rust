@@ -2638,9 +2638,18 @@ impl Vm {
                         self.classes.insert(ret.to_string(), cls(ret, Some(sup.as_str()), vec![], vec![]));
                     }
                     // Enum-like: first static constant of that type.
-                    let constant = self.statics.iter()
-                        .find(|((c, _, t), _)| c == ret && t == ret)
-                        .map(|(_, v)| *v).unwrap_or(0);
+                    // Recorrerlos todos es caro: se apunta mientras no haya más.
+                    let count = self.statics.len();
+                    let known = self.first_constants.get(ret).filter(|(n, key)| *n == count || key.is_some());
+                    let key = match known {
+                        Some((_, key)) => key.clone(),
+                        None => {
+                            let key = self.statics.iter().find(|((c, _, t), v)| c == ret && t == ret && **v != 0).map(|(k, _)| k.clone());
+                            self.first_constants.insert(ret.to_string(), (count, key.clone()));
+                            key
+                        }
+                    };
+                    let constant = key.and_then(|k| self.statics.get(&k).copied()).unwrap_or(0);
                     if constant != 0 {
                         return Ok(Outcome::ReturnObject(constant));
                     }

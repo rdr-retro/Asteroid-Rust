@@ -762,6 +762,8 @@ pub struct Vm {
     /// Lo que cada DEX nombra del framework, por orden de carga.
     /// DEX ya mirados en `register_modern_auto_refs`.
     auto_refs_seen: usize,
+    /// Primera constante de cada tipo y cuántas había al buscarla.
+    first_constants: HashMap<String, (usize, Option<(String, String, String)>)>,
     /// Lo que nombran las apps y aún no es del framework.
     auto_refs_left: modern::FrameworkRefs,
     /// `is_instance` ya resueltos (clase, tipo) y su generación.
@@ -1263,6 +1265,7 @@ impl Vm {
             fast: Default::default(),
             shadowed: Default::default(),
             auto_refs_seen: 0,
+            first_constants: HashMap::new(),
             auto_refs_left: Default::default(),
             assignable: Default::default(),
             class_shapes: Default::default(),

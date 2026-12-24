@@ -42,10 +42,25 @@ fn start_program() -> io::Result<std::process::Child> {
         .spawn()?;
     if let Some(out) = child.stdout.take() {
         // Sin `-K` nunca escribe claves.
-        std::thread::spawn(move || for line in io::BufReader::new(out).lines().map_while(Result::ok).take(400) { say(&line); });
+        std::thread::spawn(move || {
+            // Se lee siempre hasta el final: con el tubo cerrado se moriría.
+            let lines = io::BufReader::new(out).split(b'\n').map_while(Result::ok);
+            let mut told = 0;
+            for line in lines.map(|l| String::from_utf8_lossy(&l).into_owned()).filter(|l| worth(l)) {
+                told += 1;
+                if told < 400 { say(&line); }
+            }
+        });
     }
     Ok(child)
 }
+
+/// En modo detallado solo interesa lo que cuenta de la búsqueda.
+fn worth(line: &str) -> bool {
+    !line.contains("BSS") && (!DETAIL.load(std::sync::atomic::Ordering::Relaxed)
+        || ["scan", "Scan", "SCAN", "ountry", "requenc"].iter().any(|w| line.contains(w)))
+}
+static DETAIL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Un extremo del control de wpa_supplicant.
 struct Control(UnixDatagram);
@@ -216,7 +231,11 @@ fn session(orders: &std::sync::mpsc::Receiver<Order>) -> io::Result<()> {
     wifi::update(|s| s.link = Link::Idle);
     say("listo para conectarse");
     let mac = mac().ok_or_else(|| io::Error::other("la tarjeta no tiene dirección"))?;
+    // Sin país el controlador apenas deja buscar.
+    if let Err(e) = control.done("SET country ES") { say(&format!("país: {e}")); }
     let _ = control.ask("SCAN");
+    // Cuántas búsquedas seguidas no han encontrado nada.
+    let mut empty = 0u32;
     // Hasta cuándo vale la dirección; `None` sin conectar.
     let mut renew: Option<Instant> = None;
     let mut wanted = String::new();
@@ -248,7 +267,13 @@ fn session(orders: &std::sync::mpsc::Receiver<Order>) -> io::Result<()> {
             if text.contains("CTRL-EVENT-SCAN-RESULTS") {
                 let found = networks(&control.ask("SCAN_RESULTS")?, &saved(&control));
                 say(&format!("{} redes a la vista, la mejor a {} dBm", found.len(), found.first().map_or(0, |n| n.signal)));
+                empty = if found.is_empty() { empty + 1 } else { 0 };
                 wifi::update(|s| s.networks = found);
+                let detail = empty == 1;
+                if DETAIL.swap(detail, std::sync::atomic::Ordering::Relaxed) != detail {
+                    let _ = control.ask(if detail { "LOG_LEVEL DEBUG" } else { "LOG_LEVEL INFO" });
+                }
+                if empty == 1 { let _ = control.ask("SCAN"); }
             } else if text.contains("CTRL-EVENT-DISCONNECTED") {
                 if renew.take().is_some() { crate::dhcp::clear(CARD); }
                 wifi::update(|s| if matches!(s.link, Link::Up { .. }) { s.link = Link::Idle });

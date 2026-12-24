@@ -95,6 +95,10 @@ pub enum Request {
     Cat(String),
     /// M11 only. Inspect the camera stack on temporary read-only mounts.
     MountSuper,
+    /// M11 only. Write a piece of a test program (name, offset, bytes).
+    Put(String, u64, Vec<u8>),
+    /// M11 only. Run a test program sent before (name, seconds, arguments).
+    Run(String, u32, Vec<String>),
 }
 
 impl Request {
@@ -181,6 +185,19 @@ impl Request {
                     _ => return Err("uso: reboot [normal|recovery|off]".into()),
                 }
             }
+            "put" => {
+                let v: Vec<&str> = rest.split_whitespace().collect();
+                let [name, offset, hex] = v[..] else { return Err("uso: put NOMBRE POSICIÓN HEX".into()) };
+                let offset = offset.parse().map_err(|_| format!("número no válido: {offset}"))?;
+                Request::Put(name.into(), offset, unhex(hex).ok_or("hexadecimal no válido")?)
+            }
+            "run" => {
+                let mut v = rest.split_whitespace();
+                let (Some(name), Some(secs)) = (v.next(), v.next().and_then(|s| s.parse::<u32>().ok())) else {
+                    return Err("uso: run NOMBRE SEGUNDOS [ARGUMENTOS]".into());
+                };
+                Request::Run(name.into(), secs.clamp(1, 600), v.map(String::from).collect())
+            }
             "" => return Err("petición vacía".into()),
             other => return Err(format!("orden desconocida: {other}")),
         })
@@ -212,6 +229,11 @@ impl Request {
             Request::Dmesg(n) => format!("dmesg {n}"),
             Request::Cat(p) => format!("cat {p}"),
             Request::MountSuper => "mountsuper".into(),
+            Request::Put(name, offset, data) => {
+                let hex: String = data.iter().map(|b| format!("{b:02x}")).collect();
+                format!("put {name} {offset} {hex}")
+            }
+            Request::Run(name, secs, args) => format!("run {name} {secs} {}", args.join(" ")).trim_end().into(),
         }
     }
 
@@ -221,12 +243,19 @@ impl Request {
         use std::time::Duration;
         match self {
             Request::Launch(_) => Duration::from_secs(90),
+            Request::Run(_, secs, _) => Duration::from_secs(*secs as u64 + 20),
             Request::LongPress(_, _, ms) | Request::Swipe(_, _, _, _, ms) => {
                 Duration::from_millis(*ms as u64) + Duration::from_secs(20)
             }
             _ => Duration::from_secs(20),
         }
     }
+}
+
+fn unhex(hex: &str) -> Option<Vec<u8>> {
+    let digit = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+    if hex.len() % 2 != 0 { return None; }
+    hex.as_bytes().chunks_exact(2).map(|p| Some(digit(p[0])? << 4 | digit(p[1])?)).collect()
 }
 
 /// Split `@id rest` into (id, rest); id 0 when absent.
@@ -355,12 +384,16 @@ mod tests {
         assert!(Request::parse("mountsuper /dev/test").is_err());
         assert!(Request::parse("mountsuper rw").is_err());
         assert!(Request::parse("tap 1").is_err());
+        assert!(Request::parse("put gpu 0 0g").is_err());
+        assert!(Request::parse("run gpu").is_err());
         for r in [
             Request::Swipe(1, 2, 3, 4, 5),
             Request::Text("a\\b\nc".into()),
             Request::Launch("de.x.y".into()),
             Request::Errors(7),
             Request::MountSuper,
+            Request::Put("gpu".into(), 4000, vec![0, 127, 255]),
+            Request::Run("gpu".into(), 30, vec!["a".into(), "b".into()]),
         ] {
             assert_eq!(Request::parse(&r.to_line()), Ok(r));
         }

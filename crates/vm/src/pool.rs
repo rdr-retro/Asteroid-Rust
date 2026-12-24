@@ -23,6 +23,12 @@ struct Pool { jobs: Mutex<VecDeque<Arc<Job>>>, wake: Condvar, finished: Condvar 
 impl Job {
     /// Hace trozos hasta que no quedan por coger.
     fn help(&self, pool: &Pool) {
+        BUSY.set(true);
+        self.pieces(pool);
+        BUSY.set(false);
+    }
+
+    fn pieces(&self, pool: &Pool) {
         loop {
             let i = self.next.fetch_add(1, Ordering::Relaxed);
             if i >= self.total { return; }
@@ -37,6 +43,11 @@ impl Job {
             }
         }
     }
+}
+
+thread_local! {
+    /// Este hilo ya está haciendo un trozo: lo que reparta dentro lo hace él.
+    static BUSY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Núcleos que se usan, contando el que llama.
@@ -71,7 +82,7 @@ fn pool() -> &'static Pool {
 
 /// Llama a `work` con 0..total entre todos los núcleos y vuelve al acabar.
 pub fn run(total: usize, work: &(dyn Fn(usize) + Sync)) {
-    if total < 2 || cores() < 2 { return (0..total).for_each(work); }
+    if total < 2 || cores() < 2 || BUSY.get() { return (0..total).for_each(work); }
     let pool = pool();
     // SAFETY: solo se alarga la vida: `run` espera a que acaben todos.
     let work: *const (dyn Fn(usize) + Sync) = unsafe { std::mem::transmute(work as *const (dyn Fn(usize) + Sync)) };
@@ -90,6 +101,7 @@ pub fn run(total: usize, work: &(dyn Fn(usize) + Sync)) {
 /// compensan y se hacen aquí mismo.
 pub fn in_bands(pixels: &mut [u32], width: usize, f: impl Fn(usize, &mut [u32]) + Sync) {
     let width = width.max(1);
+    if BUSY.get() { return f(0, pixels); }
     let height = pixels.len() / width;
     let parts = cores().min(pixels.len() / 16_000).min(height);
     if parts < 2 { return f(0, pixels); }

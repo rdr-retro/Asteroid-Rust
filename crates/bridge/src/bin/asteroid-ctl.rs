@@ -40,6 +40,7 @@ fn usage() -> ExitCode {
          \x20        key back|home|menu|power | text TEXTO | launch PAQUETE | bench PAQUETE [N]\n\
          \x20        log [N] | errors [N] | watch [seg] | sample [ms] | profile [ms] | charging | reboot [normal|recovery|off]\n\
          \x20        dmesg [N] | cat RUTA | mountsuper (M11, inventario de cámara en solo lectura)\n\
+         \x20        run PROGRAMA [seg] [argumentos] (M11: envía un programa de prueba y lo ejecuta)\n\
          \x20        udev | raw LÍNEA"
     );
     ExitCode::from(2)
@@ -183,6 +184,15 @@ fn device_command(c: &mut Client, cmd: &str, rest: &[String]) -> Result<(), Stri
         "threads" => simple(c, Request::Threads),
         "dmesg" => simple(c, Request::Dmesg(num(rest.first(), 300)?)),
         "mountsuper" if rest.is_empty() => simple(c, Request::MountSuper),
+        "run" => {
+            let path = PathBuf::from(rest.first().ok_or("uso: run PROGRAMA [seg] [argumentos]")?);
+            let name = path.file_name().and_then(|n| n.to_str()).ok_or("nombre no válido")?.to_string();
+            let data = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            for (n, piece) in data.chunks(3500).enumerate() {
+                call(c, &Request::Put(name.clone(), n as u64 * 3500, piece.to_vec()))?;
+            }
+            simple(c, Request::Run(name, num(rest.get(1), 30)?, rest.iter().skip(2).cloned().collect()))
+        }
         "mountsuper" => Err("uso: mountsuper (sin argumentos)".into()),
         "cat" | "ls" => {
             let path = rest.first().ok_or("uso: cat RUTA")?;

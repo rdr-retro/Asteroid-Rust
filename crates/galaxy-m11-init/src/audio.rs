@@ -17,6 +17,16 @@ fn wanted(list: &str) -> Vec<&str> {
     list.lines().map(str::trim).filter(|l| l.starts_with("audio_") && l.ends_with(".ko")).collect()
 }
 
+/// Lo que hay que cargar antes que `name`, según `modules.dep` (lo último
+/// de la línea es lo primero que hace falta), y él al final.
+fn chain<'a>(deps: &'a str, name: &'a str) -> Vec<&'a str> {
+    let file = |p: &'a str| p.rsplit('/').next().unwrap_or(p);
+    let line = deps.lines().filter_map(|l| l.split_once(':')).find(|(m, _)| file(m.trim()) == name);
+    let mut all: Vec<&str> = line.map_or(Vec::new(), |(_, d)| d.split_whitespace().rev().map(file).collect());
+    all.push(name);
+    all
+}
+
 fn load(name: &str) -> std::io::Result<()> {
     let file = fs::File::open(format!("{MODULES}/{name}"))?;
     if unsafe { libc::syscall(libc::SYS_finit_module, file.as_raw_fd(), c"".as_ptr(), 0) } == 0 { return Ok(()); }
@@ -60,8 +70,11 @@ fn bring_up() {
         Ok(l) => l,
         Err(e) => return say(&format!("sin lista de controladores: {e}")),
     };
+    let deps = fs::read_to_string(format!("{MODULES}/modules.dep")).unwrap_or_default();
     let (mut good, mut bad) = (0, Vec::new());
-    for name in wanted(&list) {
+    let mut done = std::collections::HashSet::new();
+    for name in wanted(&list).into_iter().flat_map(|n| chain(&deps, n)) {
+        if !done.insert(name) { continue; }
         match load(name) { Ok(()) => good += 1, Err(e) => bad.push(format!("{name}: {e}")) }
     }
     say(&format!("{good} controladores cargados{}", if bad.is_empty() { String::new() } else { format!("; no cargan {}", bad.join(", ")) }));
@@ -77,6 +90,14 @@ fn bring_up() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn primero_lo_que_hace_falta() {
+        let deps = "/v/audio_adsp.ko: /v/audio_apr.ko /v/audio_aviso.ko\n/v/audio_aviso.ko:\n";
+        assert_eq!(super::chain(deps, "audio_adsp.ko"), ["audio_aviso.ko", "audio_apr.ko", "audio_adsp.ko"]);
+        assert_eq!(super::chain(deps, "audio_aviso.ko"), ["audio_aviso.ko"]);
+        assert_eq!(super::chain(deps, "otro.ko"), ["otro.ko"]);
+    }
+
     #[test]
     fn solo_los_de_audio_y_en_su_orden() {
         assert_eq!(super::wanted("audio_apr.ko\npronto_wlan.ko\naudio_q6.ko\n"), ["audio_apr.ko", "audio_q6.ko"]);

@@ -6565,7 +6565,7 @@ fn draw_node_body(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i
         if dh > 0 {
             for child in &node.children {
                 if child.visibility == 0 && child.bounds.3 > 0 {
-                    let dy = child.bounds.1 + child.bounds.3;
+                    let dy = child.bounds.1 + child.bounds.3 + off.1 - node.scroll_y;
                     if dy >= clip.1 && dy < clip.1 + clip.3 {
                         fill_clipped(fb, clip, x, dy, w, dh, node.divider_color.unwrap_or(if modern() { 0x1f00_0000 } else { COLOR_DIVIDER }));
                     }
@@ -7292,8 +7292,62 @@ pub fn render_system_full(
 
 thread_local! {
     /// onDraw de cada vista propia durante `draw_system`.
-    static OWN_CANVAS: std::cell::RefCell<std::collections::HashMap<u32, GuiImage>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
+    static OWN_CANVAS: std::cell::RefCell<Canvases> = Default::default();
+}
+type Canvases = std::sync::Arc<std::collections::HashMap<u32, GuiImage>>;
+
+/// ¿Hay algo girado o a otra escala? Una franja no tendría lo que le llega de
+/// las vecinas.
+fn has_transform(node: &ViewNode) -> bool {
+    node.visibility == 0 && (node.anim_dx.abs() > 0.01 || node.anim_dy.abs() > 0.01 || node.anim_rotate_deg.abs() > 0.01
+        || (node.anim_sx - 1.0).abs() > 0.001 || (node.anim_sy - 1.0).abs() > 0.001
+        || node.children.iter().any(has_transform))
+}
+
+/// Dibuja el árbol en franjas horizontales, una por núcleo. Cada franja es
+/// una pantalla más baja con el árbol subido: el resultado es el mismo.
+fn draw_tree(fb: &mut Framebuffer, root: &ViewNode, (top, height): (i32, i32), canvases: &mut std::collections::HashMap<u32, GuiImage>, parts: usize) {
+    let shared: Canvases = std::sync::Arc::new(std::mem::take(canvases));
+    let width = fb.width;
+    if parts < 2 || height < 2 || has_transform(root) {
+        OWN_CANVAS.set(shared.clone());
+        draw_node(fb, root, (0, top, width as i32, height));
+        OWN_CANVAS.take();
+    } else {
+        #[cfg(test)]
+        let whole = {
+            let mut one = Framebuffer { width, height: fb.height, pixels: fb.pixels.clone() };
+            OWN_CANVAS.set(shared.clone());
+            draw_node(&mut one, root, (0, top, width as i32, height));
+            OWN_CANVAS.take();
+            one.pixels
+        };
+        let density = DENSITY.get();
+        let band = (height as usize).div_ceil(parts);
+        let area = &mut fb.pixels[top as usize * width..(top + height) as usize * width];
+        let bands: Vec<_> = area.chunks_mut(band * width).map(std::sync::Mutex::new).collect();
+        crate::pool::run(bands.len(), &|n| {
+            thread_local! { static ROWS: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) }; }
+            let before = DENSITY.replace(density);
+            OWN_CANVAS.set(shared.clone());
+            let mut rows = bands[n].lock().unwrap();
+            let mut pixels = ROWS.take();
+            pixels.clear();
+            pixels.extend_from_slice(&rows);
+            let mut part = Framebuffer { width, height: rows.len() / width, pixels };
+            let _family = FamilyScope::new(0);
+            let clip = (0, 0, width as i32, part.height as i32);
+            draw_node_off(&mut part, root, clip, (0, -(top + (n * band) as i32)));
+            rows.copy_from_slice(&part.pixels);
+            ROWS.set(part.pixels);
+            OWN_CANVAS.take();
+            DENSITY.set(before);
+        });
+        // En las pruebas se comprueba siempre contra el dibujo de una pieza.
+        #[cfg(test)]
+        assert!(whole == fb.pixels, "las franjas no dan la misma imagen");
+    }
+    *canvases = std::sync::Arc::into_inner(shared).unwrap_or_default();
 }
 
 /// Alto de las barras superiores y de la de navegación.
@@ -7353,9 +7407,7 @@ pub(crate) fn draw_system(
             COLOR_TEXT,
         );
     }
-    OWN_CANVAS.with(|c| std::mem::swap(&mut *c.borrow_mut(), canvases));
-    draw_node(&mut fb, root, (0, top, width as i32, height as i32 - top - nav_h));
-    OWN_CANVAS.with(|c| std::mem::swap(&mut *c.borrow_mut(), canvases));
+    draw_tree(&mut fb, root, (top, height as i32 - top - nav_h), canvases, crate::pool::cores());
     if let Some(text) = toast {
         let bw = (width as i32 - dp(32.0)).min(measure_text(text, sp(14.0), false) + dp(32.0));
         let lines = wrap_text(text, bw - dp(24.0), sp(14.0), false);
