@@ -42,7 +42,11 @@ pub(super) fn start() {
     let (w, h) = (720, 1560);
     let made = fs::write(path, PROGRAM)
         .and_then(|_| fs::set_permissions(path, fs::Permissions::from_mode(0o700)))
-        .and_then(|_| Motor::launch(crate::bench::android(path), w, h));
+        .and_then(|_| {
+            let mut program = crate::bench::android(path);
+            crate::camera::for_gpu(&mut program);
+            Motor::launch(program, w, h)
+        });
     match made {
         Ok(m) => {
             *NEW.lock().unwrap() = Some(m);

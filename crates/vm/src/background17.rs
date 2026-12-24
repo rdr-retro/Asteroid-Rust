@@ -28,7 +28,12 @@ impl Vm {
                 let node = self.find_view_node_mut(recv)?;
                 if node.java_bg_size != (0, 0) { return None; }
                 let (states, image, color) = (node.background_states.clone(), node.background_image.clone(), node.background);
+                let res = node.background_res;
                 if self.obj_field(recv, VIEW, "a2:noBg", "I") != 0 { return None; }
+                // Con capas o forma propia: el mismo objeto que da Resources.
+                if res != 0 && matches!(self.own_resources()?.xml_root_name(res).as_deref(), Some("ripple" | "layer-list" | "shape")) {
+                    return Some(self.resource_background(recv, &class, res).map(Outcome::ReturnObject));
+                }
                 Some(self.keep_xml_background(recv, states, image, color).map(Outcome::ReturnObject))
             }
             ("setBackground" | "setBackgroundDrawable" | "setBackgroundColor", _) => {
@@ -94,6 +99,66 @@ impl Vm {
         let class = self.object_class(view).unwrap_or(VIEW).to_string();
         self.set_obj_field(view, &class, "mBackground", D, h);
         Ok(h)
+    }
+
+    fn resource_background(&mut self, view: u32, class: &str, res: u32) -> Result<u32, VmError> {
+        let r = self.alloc_object("Landroid/content/res/Resources;")?;
+        let h = match self.call_instance(r, "getDrawable", "(I)Landroid/graphics/drawable/Drawable;", &[r, res])? {
+            Outcome::ReturnObject(h) => h,
+            _ => 0,
+        };
+        self.set_obj_field(view, class, "mBackground", D, h);
+        Ok(h)
+    }
+
+    /// GradientDrawable de un `<shape>`; None si su forma no cabe en él.
+    pub(crate) fn gradient_drawable(&mut self, spec: &crate::shape::ShapeSpec) -> Result<Option<u32>, VmError> {
+        use crate::shape::{GradientKind, ShapeKind};
+        const G: &str = "Landroid/graphics/drawable/GradientDrawable;";
+        let kind = match spec.kind { ShapeKind::Rect => 0, ShapeKind::Oval => 1, ShapeKind::Line => 2, _ => return Ok(None) };
+        if !spec.layers.is_empty() { return Ok(None); }
+        let h = self.alloc_object(G)?;
+        self.extra_gc_roots.push(h);
+        let made = (|| -> Result<(), VmError> {
+            let set = |vm: &mut Vm, n: &str, v: u32| vm.set_obj_field(h, G, n, "I", v);
+            set(self, "a2:shape", kind);
+            if let Some(c) = spec.solid { set(self, "a2:hasSolid", 1); set(self, "mColor", c); }
+            if let Some((w, t)) = spec.size { set(self, "a2:sizeW", w as u32); set(self, "a2:sizeH", t as u32); }
+            if let Some(s) = &spec.stroke {
+                set(self, "a2:strokeWidth", s.width.round() as i32 as u32);
+                set(self, "a2:strokeColor", s.color);
+                self.set_obj_field(h, G, "a2:dashWidth", "F", s.dash_width.to_bits());
+                self.set_obj_field(h, G, "a2:dashGap", "F", s.dash_gap.to_bits());
+            }
+            if spec.radii != [0.0; 4] {
+                let arr = self.alloc_array("[F", 8)?;
+                for i in 0..8 { self.array_set_at(arr, i, spec.radii[i / 2].to_bits() as u64)?; }
+                self.set_obj_field(h, G, "a2:radii", "[F", arr);
+            }
+            if let (Some(g), None) = (&spec.gradient, spec.solid) {
+                let arr = self.alloc_array("[I", g.colors.len())?;
+                for (i, c) in g.colors.iter().enumerate() { self.array_set_at(arr, i, *c as u64)?; }
+                self.set_obj_field(h, G, "mColors", "[I", arr);
+                let turn = [270, 225, 180, 135, 90, 45, 0, 315].iter().position(|a| *a == g.angle).unwrap_or(0);
+                for (n, v) in [("a2:orient", turn as u32), ("a2:hasCenter", 1),
+                    ("a2:gradType", match g.kind { GradientKind::Radial => 1, GradientKind::Sweep => 2, _ => 0 })] { self.set_obj_field(h, G, n, "I", v); }
+                for (n, v) in [("a2:cx", g.center_x), ("a2:cy", g.center_y), ("a2:gradRadius", g.radius)] { self.set_obj_field(h, G, n, "F", v.to_bits()); }
+            }
+            Ok(())
+        })();
+        self.extra_gc_roots.pop();
+        made.map(|_| Some(h))
+    }
+
+    /// Dibujo de una capa: un color liso es un ColorDrawable y una forma,
+    /// un GradientDrawable, como al leerlos de los recursos.
+    pub(crate) fn layer_child(&mut self, image: gui::GuiImage) -> Result<u32, VmError> {
+        if let Some(s) = image.shape.clone() {
+            let plain = matches!(s.kind, crate::shape::ShapeKind::Rect) && s.layers.is_empty() && s.gradient.is_none() && s.stroke.is_none() && s.radii == [0.0; 4] && s.size.is_none();
+            if let (true, Some(c)) = (plain, s.solid) { return self.color_drawable(c); }
+            if let Some(h) = self.gradient_drawable(&s)? { return Ok(h); }
+        }
+        self.make_bitmap_drawable(image)
     }
 
     fn color_drawable(&mut self, color: u32) -> Result<u32, VmError> {

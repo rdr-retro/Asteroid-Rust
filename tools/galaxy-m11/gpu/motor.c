@@ -35,7 +35,7 @@ FUNCIONES(DECLARA)
 
 // Un programa por clase de orden: en esta GPU, uno que sirva para todo tarda
 // diez veces más. El caro (formas) solo se usa donde hay curvas.
-enum { P_COLOR, P_IMAGEN, P_MASCARA, P_FORMA, P_CAPA, PROGRAMAS };
+enum { P_COLOR, P_IMAGEN, P_MASCARA, P_FORMA, P_CAPA, P_CAMARA, PROGRAMAS };
 #define CABEZA "#version 300 es\nprecision highp float; precision highp int;\n" \
 "layout(location=0) in uvec4 a; layout(location=1) in vec4 dst; layout(location=2) in vec4 clip; layout(location=3) in vec4 src;" \
 "layout(location=4) in vec4 dato; layout(location=5) in vec4 red; layout(location=6) in vec4 radio; uniform vec2 pantalla;" \
@@ -67,6 +67,13 @@ static const char *FUENTES[PROGRAMAS][2] = {
       " if(tipo==7u) o=c*a; else { a*=c.a; o=vec4(c.rgb*a,a); } }" },
     { CABEZA "uniform sampler2D t; out highp vec2 u; flat out mediump float k; void main(){ vec2 p=punto(); k=dato.z; u=(mat2(src.xy,src.zw)*p+dato.xy)/vec2(textureSize(t,0)); }",
       "#version 300 es\nprecision mediump float; uniform sampler2D t; in highp vec2 u; flat in float k; out vec4 o; void main(){ o=texture(t,u)*k; }" },
+    // La matriz lleva de la esquina de `dst` a la imagen, de 0 a 1.
+    { CABEZA "out highp vec2 u; flat out mediump float k; void main(){ vec2 p=punto(); k=dato.z; u=mat2(src.xy,src.zw)*(p-dst.xy)+dato.xy; }",
+#ifdef __ANDROID__
+      "#version 300 es\n#extension GL_OES_EGL_image_external_essl3 : require\nprecision mediump float; uniform samplerExternalOES t; in highp vec2 u; flat in float k; out vec4 o; void main(){ o=vec4(texture(t,u).rgb*k,k); }" },
+#else
+      "#version 300 es\nprecision mediump float; in highp vec2 u; flat in float k; out vec4 o; void main(){ o=vec4(vec3(u,.5)*k,k); }" },
+#endif
 };
 static GLuint programa[PROGRAMAS];
 
@@ -112,7 +119,10 @@ static void crea_textura(GLuint t, int filtro) {
 
 #ifdef __ANDROID__
 #include "panel.h"
+#include "camara_gpu.h"
 #else
+static void camara_mira(void) {}
+static void camara_devuelve(void) {}
 static void abre_panel(void) {
     for (int i = 0; i < BUFFERS; i++) { crea_textura(tex_lienzo[i], GL_LINEAR); p_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE, 0); }
 }
@@ -170,7 +180,7 @@ static void reparte(const struct orden *o) {
 static struct capa_hecha { uint64_t clave; GLuint tex, fb; uint32_t uso; } capas[CAPAS];
 static uint32_t cuadro_n; static GLuint capa_tex[256]; static uint32_t pintadas;
 
-static int clase(const struct orden *o) { return o->radio[0] > 0 ? P_FORMA : o->tipo <= MASCARA ? (int)o->tipo : o->tipo == CAPA ? P_CAPA : P_FORMA; }
+static int clase(const struct orden *o) { return o->tipo == CAMARA ? P_CAMARA : o->radio[0] > 0 ? P_FORMA : o->tipo <= MASCARA ? (int)o->tipo : o->tipo == CAPA ? P_CAPA : o->tipo == CAMARA ? P_CAMARA : P_FORMA; }
 static int tapa_todo(const struct orden *o, int usa) { return (usa == P_IMAGEN || usa == P_CAPA) && o->opaca && o->dato[2] >= 1; }
 
 static void cruza(const float *a, const float *b, float *r) {
@@ -224,6 +234,10 @@ static void dibuja(GLuint donde, const struct orden *o, uint32_t n, float fondo)
             if (quiere && g != quiere) break;
             quiere = g;
         }
+#ifdef __ANDROID__
+        // Sin imagen todavía se ve el fondo.
+        if (usa == P_CAMARA) { GLuint t = camara_textura(); if (!t) { i = j; continue; } p_glBindTexture(GL_TEXTURE_EXTERNAL_OES, t); }
+#endif
         if (usa != prog) p_glUseProgram(programa[prog = usa]);
         if (tapa == mezcla || mezcla < 0) { if ((mezcla = !tapa)) p_glEnable(GL_BLEND); else p_glDisable(GL_BLEND); }
         if (quiere && quiere != puesta) { p_glBindTexture(GL_TEXTURE_2D, quiere); puesta = quiere; }
@@ -350,7 +364,7 @@ int main(int argc, char **argv) {
     p_glEnable(GL_BLEND); p_glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA); p_glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     p_glGenTextures(BUFFERS, tex_lienzo); p_glGenFramebuffers(BUFFERS, lienzo);
 #ifdef __ANDROID__
-    abre_panel(d, egl);
+    abre_panel(d, egl); camara_abre(egl, d);
 #else
     abre_panel();
 #endif
@@ -375,7 +389,7 @@ int main(int argc, char **argv) {
         } else if (m[0] == M_BORRA && m[1] == 4) {
             struct tex *e = busca(u[0]); if (e && e->gl) { p_glDeleteTextures(1, &e->gl); e->gl = 0; }
         } else if (m[0] == M_CUADRO && m[1] >= 12) {
-            double a = us(); if (!cuadro(b, m[1])) fin("fotograma mal formado"); p_glFinish(); double g = us();
+            double a = us(); camara_mira(); if (!cuadro(b, m[1])) fin("fotograma mal formado"); p_glFinish(); camara_devuelve(); double g = us();
             int mal = entrega_lienzo(turno); ultimo = turno; turno = (turno + 1) % BUFFERS;
             uint32_t r[4] = { u[0], g - a, us() - a, mal }; manda(R_CUADRO, r, sizeof r);
 #ifdef DEMO

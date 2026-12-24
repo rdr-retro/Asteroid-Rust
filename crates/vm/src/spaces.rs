@@ -122,6 +122,7 @@ impl Vm {
                 .collect::<Vec<_>>()
         }).into_iter().flatten().collect();
         if self.web_apps { names.extend(crate::web17::renames()); }
+        if self.camera_apps { names.extend(crate::camera::renames()); }
         if self.account_apps { names.extend(crate::accounts17::renames()); }
         if !names.is_empty() {
             for dex in dexes { dex.rename_types(names.clone()); }
@@ -138,6 +139,7 @@ impl Vm {
             let own = tagged(desc, rt.dex_id);
             if self.classes.contains_key(own.trim_start_matches('[')) { return own; }
         }
+        if let Some(own) = self.camera_class(package, desc) { return own; }
         if let Some(own) = self.account_class(package, desc) { return own; }
         if let Some(own) = self.web_class(package, desc) { return own; }
         desc.to_string()

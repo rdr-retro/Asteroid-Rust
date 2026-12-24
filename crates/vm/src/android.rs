@@ -4857,6 +4857,8 @@ impl Vm {
                     sm("fromFile", "(Ljava/io/File;)Landroid/net/Uri;"),
                     sm("withAppendedPath", "(Landroid/net/Uri;Ljava/lang/String;)Landroid/net/Uri;"),
                     nm("toString", "()Ljava/lang/String;"),
+                    nm("equals", "(Ljava/lang/Object;)Z"),
+                    nm("hashCode", "()I"),
                     nm("getScheme", "()Ljava/lang/String;"),
                     nm("getAuthority", "()Ljava/lang/String;"),
                     nm("getPath", "()Ljava/lang/String;"),
@@ -5151,13 +5153,14 @@ impl Vm {
                 field("TITLE", "Ljava/lang/String;"),
             ];
             self.classes.insert(desc.into(), info);
+            let kind = if desc.contains("$Images") { "images" } else if desc.contains("$Video") { "video" } else { "audio" };
             for (name, uri) in [
-                ("EXTERNAL_CONTENT_URI", "content://media/external/audio/media"),
-                ("INTERNAL_CONTENT_URI", "content://media/internal/audio/media"),
-                ("CONTENT_URI", "content://media/external/audio/media"),
+                ("EXTERNAL_CONTENT_URI", format!("content://media/external/{kind}/media")),
+                ("INTERNAL_CONTENT_URI", format!("content://media/internal/{kind}/media")),
+                ("CONTENT_URI", format!("content://media/external/{kind}/media")),
             ] {
                 let uri_obj = self.alloc_object("Landroid/net/Uri;").unwrap_or(0);
-                let s = self.alloc_string(uri);
+                let s = self.alloc_string(&uri);
                 self.set_obj_field(uri_obj, "Landroid/net/Uri;", "mUri", "Ljava/lang/String;", s);
                 self.statics.insert((desc.into(), name.into(), "Landroid/net/Uri;".into()), uri_obj);
             }
@@ -10483,6 +10486,7 @@ impl Vm {
     /// of the declared media dir). Unknown authorities get a real
     /// empty cursor, logged.
     fn provider_query(&mut self, uri: &str, projection: &[String], selection: &str, sel_args: &[String], sort: &str) -> Result<u32, VmError> {
+        if let Some(r) = self.photos_query(uri, projection, selection, sel_args, sort) { return r; }
         if uri.starts_with("content://settings") {
             let table = if uri.contains("/secure") {
                 "secure"
@@ -10610,7 +10614,7 @@ impl Vm {
     /// Unknown columns/clauses are ignored with the row kept only
     /// when the clause cannot be evaluated (declared in log by
     /// callers through row counts).
-    fn filter_sort_rows(columns: &[String], rows: Vec<Vec<CursorCell>>, selection: &str, sel_args: &[String], sort: &str) -> Vec<Vec<CursorCell>> {
+    pub(crate) fn filter_sort_rows(columns: &[String], rows: Vec<Vec<CursorCell>>, selection: &str, sel_args: &[String], sort: &str) -> Vec<Vec<CursorCell>> {
         let cell_text = |c: &CursorCell| -> String {
             match c {
                 CursorCell::Text(s) => s.clone(),
@@ -10702,7 +10706,7 @@ impl Vm {
         out
     }
 
-    fn project_cursor(&mut self, columns: Vec<String>, rows: Vec<Vec<CursorCell>>, projection: &[String]) -> Result<u32, VmError> {
+    pub(crate) fn project_cursor(&mut self, columns: Vec<String>, rows: Vec<Vec<CursorCell>>, projection: &[String]) -> Result<u32, VmError> {
         if projection.is_empty() {
             return self.make_cursor(columns, rows);
         }
@@ -12026,7 +12030,7 @@ impl Vm {
         self.find_view_node_mut(handle)
     }
 
-    fn take_detached_tree(&mut self, handle: u32) -> Option<crate::gui::ViewNode> {
+    pub(crate) fn take_detached_tree(&mut self, handle: u32) -> Option<crate::gui::ViewNode> {
         let idx = self.detached_views.iter().position(|t| t.handle == handle)?;
         Some(self.detached_views.remove(idx))
     }
@@ -13497,6 +13501,9 @@ impl Vm {
             self.eclair_dialog_message(d.handle, "dismiss");
             return Ok("atrás: diálogo cerrado".into());
         }
+        if self.active_menu.is_none() && self.search_dialog.is_none() && !self.keyboard_open {
+            if let Some(r) = self.window_back() { return r; }
+        }
         if self.active_menu.is_some() {
             self.active_menu = None;
             return Ok("atrás: menú cerrado".into());
@@ -13755,6 +13762,7 @@ impl Vm {
             if self.ndk_tick() { executed = true; }
         }
         if self.pump_frame_callbacks() { executed = true; }
+        if !self.on_worker() && self.poll_camera() { executed = true; }
         self.profile("poll frame_callbacks", poll_t);
         if !self.intent_finished.is_empty() && !self.on_worker() { self.finish_intent_services(); }
         if !self.on_worker() && self.run_later_activity_calls() { executed = true; }
@@ -14481,6 +14489,18 @@ impl Vm {
                         self.set_obj_field(info, "Landroid/app/ActivityManager$MemoryInfo;", "lowMemory", "Z", 0);
                     }
                     Ok(Outcome::ReturnVoid)
+                }
+                "getProcessMemoryInfo" => {
+                    const C: &str = "Landroid/os/Debug$MemoryInfo;";
+                    let n = self.array_len(args.get(1).copied().unwrap_or(0)).unwrap_or(0) as usize;
+                    (|| {
+                        let array = self.alloc_array(&format!("[{C}"), n)?;
+                        for i in 0..n {
+                            let info = self.alloc_object(C)?;
+                            self.array_set_at(array, i, info as u64)?;
+                        }
+                        Ok(Outcome::ReturnObject(array))
+                    })()
                 }
                 "getMemoryClass" | "getLargeMemoryClass" if self.api_profile == crate::profile::ApiProfile::Android17 =>
                     Ok(Outcome::ReturnInt(if name == "getMemoryClass" { 256 } else { 512 })),
@@ -17614,6 +17634,7 @@ impl Vm {
         image: gui::GuiImage,
         options: u32,
         mime: &str,
+        orig: Option<(usize, usize)>,
     ) -> Option<(gui::GuiImage, i32, i32)> {
         if options == 0 {
             return Some((image, 3, 160));
@@ -17638,15 +17659,16 @@ impl Vm {
         } else {
             self.enum_ordinal(config_handle)
         };
-        let (orig_w, orig_h) = (image.width, image.height);
+        // Con `orig`, la imagen ya viene reducida (o vacía, si solo se mide).
+        let (orig_w, orig_h) = orig.unwrap_or((image.width, image.height));
         let mut img = image;
-        if sample > 1 {
+        if sample > 1 && orig.is_none() {
             let w = ((orig_w as i32 + sample - 1) / sample).max(1) as usize;
             let h = ((orig_h as i32 + sample - 1) / sample).max(1) as usize;
             img = img.resized(w, h);
         }
         let mut density = 160;
-        if in_scaled && in_density > 0 && in_target > 0 && in_density != in_target {
+        if in_scaled && !just_bounds && in_density > 0 && in_target > 0 && in_density != in_target {
             let scale = in_target as f32 / in_density as f32;
             let w = ((img.width as f32 * scale).round() as usize).max(1);
             let h = ((img.height as f32 * scale).round() as usize).max(1);
@@ -17693,62 +17715,46 @@ impl Vm {
                 } else {
                     0
                 };
-                let decoded: Option<(gui::GuiImage, &str)> = match name {
-                    "decodeResource" => {
-                        let res_id = args.get(1).copied().unwrap_or(0);
-                        self.own_resources()
-                            .and_then(|p| p.drawable_image(res_id))
-                            .map(|img| (img, "image/png"))
-                    }
+                let class = "Landroid/graphics/BitmapFactory$Options;";
+                let (bounds, sample) = if options == 0 { (false, 1) } else {
+                    let n = self.obj_field(options, class, "inSampleSize", "I") as i32;
+                    (self.obj_field(options, class, "inJustDecodeBounds", "Z") != 0, if n > 1 { 1usize << n.ilog2() } else { 1 })
+                };
+                let bytes = match name {
+                    "decodeResource" => None,
                     "decodeByteArray" => {
-                        let arr = args.get(0).copied().unwrap_or(0);
-                        let offset = args.get(1).copied().unwrap_or(0) as usize;
-                        let len = args.get(2).copied().unwrap_or(0) as usize;
-                        let bytes: Vec<u8> = (0..len)
-                            .map(|i| self.array_get_at(arr, offset + i).unwrap_or(0) as u8)
-                            .collect();
-                        crate::png::decode_png(&bytes).ok().map(|img| {
-                            (gui::GuiImage {
-                                width: img.width, height: img.height,
-                                pixels: img.pixels, nine_patch: false, shape: None
-                            }, "image/png")
-                        })
+                        let (offset, len) = (args.get(1).copied().unwrap_or(0) as usize, args.get(2).copied().unwrap_or(0) as usize);
+                        let all = self.read_byte_array(args.first().copied().unwrap_or(0));
+                        all.get(offset..offset.saturating_add(len)).map(<[u8]>::to_vec)
                     }
                     "decodeFile" => {
-                        let path = args.get(0)
-                            .and_then(|h| self.string_value(*h))
-                            .unwrap_or("").to_string();
-                        let host = self.host_path_for(&path);
-                        let bytes = std::fs::read(&host)
-                            .or_else(|_| std::fs::read(&path))
-                            .unwrap_or_default();
-                        crate::png::decode_png(&bytes).ok().map(|img| {
-                            (gui::GuiImage {
-                                width: img.width, height: img.height,
-                                pixels: img.pixels, nine_patch: false, shape: None
-                            }, "image/png")
-                        })
+                        let path = args.first().and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                        std::fs::read(self.host_path_for(&path)).or_else(|_| std::fs::read(&path)).ok()
                     }
-                    "decodeStream" => {
-                        let stream = args.get(0).copied().unwrap_or(0);
-                        let bytes = match self.object(stream).map(|o| &o.kind) {
-                            Some(ObjectKind::InputStream { data, pos }) => {
-                                data[*pos..].to_vec()
-                            }
-                            _ => Vec::new(),
-                        };
-                        crate::png::decode_png(&bytes).ok().map(|img| {
-                            (gui::GuiImage {
-                                width: img.width, height: img.height,
-                                pixels: img.pixels, nine_patch: false, shape: None
-                            }, "image/png")
-                        })
-                    }
-                    _ => None,
+                    "decodeStream" => match self.drain_stream(args.first().copied().unwrap_or(0)) {
+                        Ok(b) => Some(b),
+                        Err(e) => return Some(Err(e)),
+                    },
+                    // Desde el principio, sin mover la posición del archivo.
+                    _ => {
+                        let fd = args.first().copied().unwrap_or(0);
+                        let owner = self.obj_field(fd, "Ljava/io/FileDescriptor;", "a2:pfd", "Landroid/os/ParcelFileDescriptor;");
+                        self.raf_files.get(if owner != 0 { &owner } else { &fd })
+                    }.and_then(|f| {
+                        use std::os::unix::fs::FileExt;
+                        let mut b = vec![0; f.metadata().ok()?.len().min(64 << 20) as usize];
+                        f.read_exact_at(&mut b, 0).ok().map(|_| b)
+                    }),
+                };
+                let decoded: Option<(gui::GuiImage, &str, Option<(usize, usize)>)> = if name == "decodeResource" {
+                    let res_id = args.get(1).copied().unwrap_or(0);
+                    self.own_resources().and_then(|p| p.drawable_image(res_id)).map(|img| (img, "image/png", None))
+                } else {
+                    bytes.and_then(|b| crate::pictures17::decode(&b, sample, bounds)).map(|p| (p.image, p.mime, Some(p.size)))
                 };
                 match decoded {
-                    Some((image, mime)) => {
-                        match self.apply_decode_options(image, options, mime) {
+                    Some((image, mime, orig)) => {
+                        match self.apply_decode_options(image, options, mime, orig) {
                             Some((img, config, density)) => {
                                 match self.make_bitmap_full(img, config, false, density) {
                                     Ok(h) => ok(Outcome::ReturnObject(h)),
@@ -17761,7 +17767,7 @@ impl Vm {
                     }
                     None => {
                         self.log_framework(format!(
-                            "BitmapFactory.{name}: sin píxeles decodificables (solo PNG; JPEG declarado sin decodificador), null como Android"
+                            "BitmapFactory.{name}: ni PNG ni JPEG, null como Android"
                         ));
                         if options != 0 {
                             let class = "Landroid/graphics/BitmapFactory$Options;";
@@ -18093,36 +18099,8 @@ impl Vm {
                     }
                     "compress" => {
                         let format = self.enum_ordinal(args.get(1).copied().unwrap_or(0));
-                        let stream = args.get(3).copied().unwrap_or(0);
-                        if format != 1 {
-                            self.log_framework(
-                                "Bitmap.compress JPEG: sin codificador JPEG (declarado), false".into(),
-                            );
-                            return ok(Outcome::ReturnInt(0));
-                        }
-                        match self.bitmaps.get(&recv).cloned() {
-                            Some(img) => {
-                                let fb = gui::Framebuffer {
-                                    width: img.width, height: img.height,
-                                    pixels: img.pixels, rec: None,
-                                };
-                                let png = fb.to_png();
-                                if stream != 0 {
-                                    if let Some(obj) = self.heap.get_mut((stream - 1) as usize) {
-                                        match &mut obj.kind {
-                                            ObjectKind::ByteArrayOutputStream(data) => {
-                                                data.extend_from_slice(&png)
-                                            }
-                                            other => {
-                                                *other = ObjectKind::ByteArrayOutputStream(png)
-                                            }
-                                        }
-                                    }
-                                }
-                                ok(Outcome::ReturnInt(1))
-                            }
-                            None => ok(Outcome::ReturnInt(0)),
-                        }
+                        let (quality, stream) = (args.get(2).copied().unwrap_or(0) as i32, args.get(3).copied().unwrap_or(0));
+                        Some(self.compress_bitmap(recv, format, quality, stream).map(|ok| Outcome::ReturnInt(ok as i32)))
                     }
                     "extractAlpha" => {
                         let paint_handle = args.get(1).copied().unwrap_or(0);
@@ -20307,7 +20285,7 @@ impl Vm {
             if let Some(r) = self.zlib_call(declaring, args, sig, name) { return r; }
         }
         #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
-        if declaring.starts_with("Ljavax/microedition/khronos/egl/") || declaring.starts_with("Landroid/opengl/EGL") {
+        if declaring.starts_with("Ljavax/microedition/khronos/egl/") || declaring.starts_with("Landroid/opengl/EGL") || (name == "glGetIntegerv" && declaring.starts_with("Landroid/opengl/GLES")) {
             if let Some(r) = self.egl_java_call(declaring, args, name) { return r; }
         }
         if declaring.starts_with("Lorg/w3c/dom/") || declaring.starts_with("Ljavax/xml/") || declaring == "Lorg/xml/sax/InputSource;" {
@@ -20416,7 +20394,10 @@ impl Vm {
             if let Some(r) = self.gravity_call(args, sig, name) { return r; }
         }
         if self.api_profile == crate::profile::ApiProfile::Android17 {
-            if let Some(r) = self.uri17_dispatch(declaring, args, sig, name) { return r; }
+            // Las llamadas internas (claves de un mapa) no dicen la clase.
+            let named = if declaring.is_empty() && self.object_class(recv) == Some("Landroid/net/Uri;") { "Landroid/net/Uri;" } else { declaring };
+            if let Some(r) = self.uri17_dispatch(named, args, sig, name) { return r; }
+            if let Some(r) = self.animator17_new(args, sig, name) { return r; }
             if let Some(r) = self.fd17_dispatch(declaring, args, sig, name) { return r; }
             if let Some(r) = self.platform17_dispatch(declaring, args, sig, name) { return r; }
             match (declaring, name) {
@@ -20490,6 +20471,9 @@ impl Vm {
                 }
                 self.set_obj_field(recv, "Landroid/app/Activity;", name, cls, obj);
                 return Ok(Outcome::ReturnObject(obj));
+            }
+            if honey && rc.starts_with("Landroid/animation/") && self.api_profile == crate::profile::ApiProfile::Android17 {
+                if let Some(result) = self.animator17_call(args, sig, name) { return result; }
             }
             if honey {
                 return match (rc.as_str(), name) {
@@ -20970,6 +20954,9 @@ impl Vm {
                     _ => Ok(Outcome::ReturnVoid),
                 };
             }
+            if recv_class == "Landroid/view/Surface;" {
+                if let Some(r) = self.camera_surface(args, sig, name) { return r; }
+            }
             if recv_class == "Landroid/view/Surface;" && name == "isValid" {
                 return Ok(Outcome::ReturnInt(0));
             }
@@ -20989,15 +20976,6 @@ impl Vm {
                         let msg = self.alloc_string("Fail to connect to camera service");
                         self.set_obj_field(ex, "Ljava/lang/Throwable;", "detailMessage", "Ljava/lang/String;", msg);
                         Err(VmError::UncaughtException(ex))
-                    }
-                    "getNumberOfCameras" => Ok(Outcome::ReturnInt(0)),
-                    "getCameraInfo" => {
-                        let info = args.get(2).copied().unwrap_or(0);
-                        if info != 0 {
-                            self.set_obj_field(info, "Landroid/hardware/Camera$CameraInfo;", "facing", "I", 0);
-                            self.set_obj_field(info, "Landroid/hardware/Camera$CameraInfo;", "orientation", "I", 90);
-                        }
-                        Ok(Outcome::ReturnVoid)
                     }
                     "getParameters" => Ok(Outcome::ReturnObject(self.alloc_object("Landroid/hardware/Camera$Parameters;")?)),
                     "getMaxNumFocusAreas" | "getMaxNumMeteringAreas" => Ok(Outcome::ReturnInt(0)),
@@ -25235,6 +25213,7 @@ impl Vm {
                                 }
                                 node.background_image = Some(img);
                                 node.background_states = states;
+                                node.background_res = res_id;
                             }
                             else { node.src_image = Some(img); }
                         }
@@ -29167,6 +29146,8 @@ impl Vm {
                 let mut path: Option<String> = None;
                 if let Some(rest) = uri_s.strip_prefix("file://") {
                     path = Some(rest.to_string());
+                } else if let Some(p) = self.photo_path(&uri_s, name == "openOutputStream") {
+                    path = Some(p?.to_string_lossy().into_owned());
                 } else if uri_s.starts_with("content://media") {
                     if let Some(id) = uri_s.rsplit('/').next().and_then(|v| v.parse::<i64>().ok()) {
                         for row in self.media_rows() {
@@ -29776,7 +29757,10 @@ impl Vm {
                 }
                 Ok(Outcome::ReturnObject(label_h))
             }
-            ("hasSystemFeature", _) => Ok(Outcome::ReturnInt(0)),
+            ("hasSystemFeature", _) => {
+                let feature = args.get(1).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                Ok(Outcome::ReturnInt(self.camera_feature(&feature).unwrap_or(false) as i32))
+            }
             ("getSystemAvailableFeatures", _) => {
                 let arr = self.alloc_array("[Landroid/content/pm/FeatureInfo;", 0)?;
                 Ok(Outcome::ReturnObject(arr))
@@ -30988,6 +30972,14 @@ impl Vm {
                         if let Some(p) = pad { self.store_padding(h, p); }
                         return Ok(Outcome::ReturnObject(h));
                     }
+                    if let Some(spec) = image.as_ref().and_then(|i| i.shape.clone()) {
+                        if self.own_resources().and_then(|p| p.xml_root_name(res_id)).as_deref() == Some("shape") {
+                            if let Some(h) = self.gradient_drawable(&spec)? {
+                                if let Some(p) = spec.padding { self.store_padding(h, p); }
+                                return Ok(Outcome::ReturnObject(h));
+                            }
+                        }
+                    }
                 }
                 // Framework progress_indeterminate (0x01080279) and
                 // friends are AnimationDrawables in Android 2.
@@ -31326,7 +31318,8 @@ impl Vm {
                         _ => 0,
                     }
                 };
-                let text = format_date_pattern(&pattern, millis);
+                let shift = self.date_format_shift(recv, &class, millis);
+                let text = format_date_pattern(&pattern, millis + shift, shift);
                 let h = self.alloc_string(&text);
                 Ok(Outcome::ReturnObject(h))
             }
@@ -31397,12 +31390,23 @@ impl Vm {
                 let pattern_h = self.obj_field(recv, &class, "pattern", "Ljava/lang/String;");
                 let pattern = self.string_value(pattern_h).unwrap_or("yyyy-MM-dd HH:mm:ss").to_string();
                 let input = args.get(1).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
-                let millis = parse_date_pattern(&pattern, &input).unwrap_or(0);
+                let class = self.object_class(recv).unwrap_or("").to_string();
+                let millis = parse_date_pattern(&pattern, &input).map_or(0, |local| {
+                    let near = local - self.date_format_shift(recv, &class, local);
+                    local - self.date_format_shift(recv, &class, near)
+                });
                 let date = self.alloc_object("Ljava/util/Date;")?;
                 let _ = self.call_instance(date, "<init>", "(J)V", &[date, millis as u32, (millis >> 32) as u32]);
                 Ok(Outcome::ReturnObject(date))
             }
-            ("setTimeZone", _) | ("setLenient", _) => Ok(Outcome::ReturnVoid),
+            ("setTimeZone", _) => {
+                let class = self.object_class(recv).unwrap_or("").to_string();
+                if class.contains("DateFormat") {
+                    self.set_obj_field(recv, &class, "a2:zone", "Ljava/util/TimeZone;", args.get(1).copied().unwrap_or(0));
+                }
+                Ok(Outcome::ReturnVoid)
+            }
+            ("setLenient", _) => Ok(Outcome::ReturnVoid),
             ("isLenient", _) => Ok(Outcome::ReturnInt(1)),
             ("setParameter", _) | ("setIntParameter", _) | ("setLongParameter", _)
             | ("setBooleanParameter", _) | ("setDoubleParameter", _) => {
@@ -33400,6 +33404,9 @@ impl Vm {
                 } else {
                     args.get(1).and_then(|h| self.string_value(*h)).unwrap_or("?").to_string()
                 };
+                if svc == "camera" || svc == "L~android/hardware/camera2/CameraManager;" {
+                    if let Some(r) = self.camera_service(recv) { return r; }
+                }
                 if svc == "account" || svc == "L~android/accounts/AccountManager;" {
                     if let Some(r) = self.account_service(recv) { return r; }
                 }
@@ -33995,19 +34002,13 @@ impl Vm {
                 };
                 Ok(Outcome::ReturnInt(i32::from(self.settings_put(table, &key, &value))))
             }
-            ("getNumberOfCameras", _) => Ok(Outcome::ReturnInt(0)),
+            ("getNumberOfCameras", _) => Ok(Outcome::ReturnInt(self.camera_info(None).map_or(0, |i| i.0))),
             ("getCameraInfo", _) => {
-                let info = args.first().copied().unwrap_or(0);
-                // Static call: args are (cameraId, info) with no receiver
-                // slot in this dispatch; tolerate both shapes.
-                let info = if self.object_class(info) == Some("Landroid/hardware/Camera$CameraInfo;") {
-                    info
-                } else {
-                    args.get(1).copied().unwrap_or(0)
-                };
+                let lens = args.first().and_then(|id| self.camera_info(Some(*id as i32)));
+                let info = if lens.is_some() { args.get(1) } else { args.last() }.copied().unwrap_or(0);
                 if info != 0 {
-                    self.set_obj_field(info, "Landroid/hardware/Camera$CameraInfo;", "facing", "I", 0);
-                    self.set_obj_field(info, "Landroid/hardware/Camera$CameraInfo;", "orientation", "I", 90);
+                    self.set_obj_field(info, "Landroid/hardware/Camera$CameraInfo;", "facing", "I", lens.is_some_and(|l| l.1) as u32);
+                    self.set_obj_field(info, "Landroid/hardware/Camera$CameraInfo;", "orientation", "I", lens.map_or(90, |l| l.2 as u32));
                 }
                 Ok(Outcome::ReturnVoid)
             }
@@ -34846,7 +34847,8 @@ fn millis_from_civil(year: i64, month: u32, day: u32, hour: u32, min: u32, sec: 
     days * 86_400_000 + hour as i64 * 3_600_000 + min as i64 * 60_000 + sec as i64 * 1_000
 }
 
-fn format_date_pattern(pattern: &str, millis: i64) -> String {
+/// `millis` ya en hora local; `shift`, su diferencia con UTC.
+fn format_date_pattern(pattern: &str, millis: i64, shift: i64) -> String {
     let (year, month, day, hour, min, sec, ms) = civil_from_millis(millis);
     let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     let mut out = String::new();
@@ -34890,6 +34892,15 @@ fn format_date_pattern(pattern: &str, millis: i64) -> String {
                 's' => out.push_str(&if n >= 2 { format!("{sec:02}") } else { sec.to_string() }),
                 'S' => out.push_str(&format!("{ms:03}")),
                 'a' => out.push_str(if hour < 12 { "AM" } else { "PM" }),
+                'X' if shift == 0 => out.push('Z'),
+                'z' if shift == 0 => out.push_str("GMT"),
+                'Z' | 'z' | 'X' => {
+                    let (sign, m) = (if shift < 0 { '-' } else { '+' }, shift.abs() / 60_000);
+                    let colon = if c == 'z' || (c == 'X' && n >= 3) { ":" } else { "" };
+                    if c == 'z' { out.push_str("GMT"); }
+                    out.push_str(&format!("{sign}{:02}", m / 60));
+                    if c != 'X' || n > 1 { out.push_str(&format!("{colon}{:02}", m % 60)); }
+                }
                 'E' => {
                     let days = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
                     let idx = millis.div_euclid(86_400_000).rem_euclid(7) as usize;
@@ -35520,12 +35531,14 @@ impl Vm {
                  nm("removeAllListeners", "()V"),
                  nm("setInterpolator", "(Landroid/animation/TimeInterpolator;)V"),
                  nm("setStartDelay", "(J)V"), nm("getStartDelay", "()J"),
-                 nm("setTarget", "(Ljava/lang/Object;)V"), nm("isStarted", "()Z")]);
+                 nm("setTarget", "(Ljava/lang/Object;)V"), nm("isStarted", "()Z"), nm("run", "()V")]);
         reg(self, "Landroid/animation/ValueAnimator;", "Landroid/animation/Animator;",
             vec![field("mDuration", "J"), field("mRunning", "Z")],
             vec![nm("<init>", "()V"), nm("ofInt", "([I)Landroid/animation/ValueAnimator;"), nm("ofFloat", "([F)Landroid/animation/ValueAnimator;"),
                  nm("setDuration", "(J)Landroid/animation/ValueAnimator;"), nm("getAnimatedValue", "()Ljava/lang/Object;"),
-                 nm("getAnimatedFraction", "()F"), nm("addUpdateListener", "(Landroid/animation/ValueAnimator$AnimatorUpdateListener;)V")]);
+                 nm("getAnimatedFraction", "()F"), nm("addUpdateListener", "(Landroid/animation/ValueAnimator$AnimatorUpdateListener;)V"),
+                 nm("removeUpdateListener", "(Landroid/animation/ValueAnimator$AnimatorUpdateListener;)V"), nm("removeAllUpdateListeners", "()V"),
+                 nm("setFloatValues", "([F)V"), nm("setIntValues", "([I)V"), nm("setEvaluator", "(Landroid/animation/TypeEvaluator;)V")]);
         reg(self, "Landroid/animation/ObjectAnimator;", "Landroid/animation/ValueAnimator;", vec![],
             vec![nm("ofFloat", "(Ljava/lang/Object;Ljava/lang/String;[F)Landroid/animation/ObjectAnimator;"),
                  nm("ofInt", "(Ljava/lang/Object;Ljava/lang/String;[I)Landroid/animation/ObjectAnimator;")]);
@@ -35689,7 +35702,7 @@ impl Vm {
         match p { "alpha" | "scaleX" | "scaleY" => 1.0, _ => 0.0 }
     }
 
-    fn set_view_prop(&mut self, view: u32, p: &str, v: f32) {
+    pub(crate) fn set_view_prop(&mut self, view: u32, p: &str, v: f32) {
         const V: &str = "Landroid/view/View;";
         self.set_obj_field(view, V, &format!("a2:{p}"), "F", v.to_bits());
         self.set_obj_field(view, V, &format!("a2:has:{p}"), "Z", 1);

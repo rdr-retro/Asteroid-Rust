@@ -8,12 +8,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/syscall.h>
+#include <time.h>
 #include <unistd.h>
 
 // Callado salvo con RASTRO puesto, y nunca por la salida: por ahí contesta el motor.
 static int rastro = -1;
 static void di(const char *f, ...) {
-    rastro = 1;
+    rastro = getenv("RASTRO") != NULL;
     if (!rastro) return;
     char b[600]; va_list a; va_start(a, f); int n = vsnprintf(b, sizeof b, f, a); va_end(a);
     if (n > (int)sizeof b - 1) n = sizeof b - 1;
@@ -47,7 +48,14 @@ int __open_2(const char *p, int fl) { return open(p, fl, 0); }
 int access(const char *p, int m) { int r = syscall(__NR_faccessat, AT_FDCWD, p, m); di("  access %s = %d\n", p, r); return r; }
 int ioctl(int fd, int req, ...) {
     va_list a; va_start(a, req); void *p = va_arg(a, void *); va_end(a);
+#ifdef LENTO
+    struct timespec x, y; clock_gettime(CLOCK_MONOTONIC, &x);
+#endif
     int r = syscall(__NR_ioctl, fd, req, p);
+#ifdef LENTO
+    clock_gettime(CLOCK_MONOTONIC, &y); int ms = (y.tv_sec - x.tv_sec) * 1000 + (y.tv_nsec - x.tv_nsec) / 1000000;
+    if (ms >= 40) dprintf(2, "  LENTO ioctl %c 0x%02x %d ms, acaba en %d, hilo %d\n", (req >> 8) & 255, req & 255, ms, (int)(y.tv_sec % 1000 * 1000 + y.tv_nsec / 1000000), gettid());
+#endif
     if (r < 0) di("  ioctl fd %d %c 0x%02x tam %d = %s\n", fd, (req >> 8) & 255, req & 255, (req >> 16) & 0x3fff, strerror(errno));
     return r;
 }
@@ -63,3 +71,11 @@ int property_get(const char *k, char *v, const char *d) {
 int gyro_thread_start(void *t) { di("  gyro: sin servicio\n"); return 1; }
 int gyro_thread_stop(void *t) { return 0; }
 int gyro_thread_en_q_msg(void *t, void *m) { return 0; }
+// El cliente de temperatura busca su servicio cada 5 s y cerrar la cámara
+// espera a que despierte: mientras se cierra, no se duerme.
+#include <time.h>
+volatile int despierta;
+unsigned sleep(unsigned s) {
+    for (unsigned i = 0; i < s * 50; i++) { struct timespec t = { 0, 20000000 }; nanosleep(&t, 0); if (despierta) break; }
+    return 0;
+}

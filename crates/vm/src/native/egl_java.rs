@@ -144,6 +144,17 @@ impl Vm {
                 _ => return None,
             });
         }
+        // `GLES20.glGetIntegerv(int, int[], int)`, también en sus herederas.
+        if name == "glGetIntegerv" && declaring.starts_with("Landroid/opengl/GLES") {
+            let mut v = [0i32; 64];
+            call(name, &[a(0) as usize, v.as_mut_ptr() as usize]);
+            // Sin contexto (o sin GPU para las apps) no hay respuesta: lo que
+            // admite cualquier aparato, porque se usa para medir imágenes.
+            if a(0) == 0x0d33 && v[0] == 0 { v[0] = 2048; }
+            let n = self.array_len(a(1)).unwrap_or(0).saturating_sub(a(2) as usize).min(64);
+            for (i, x) in v[..n].iter().enumerate() { if let Err(e) = self.put_int(a(1), a(2) as usize + i, *x) { return Some(Err(e)); } }
+            return Some(Ok(Outcome::ReturnVoid));
+        }
         let st = declaring == EGL14;
         if !st && !matches!(declaring, EGL10 | "Ljavax/microedition/khronos/egl/EGL11;") { return None; }
         // Sin el objeto en EGL10, los argumentos quedan igual en las dos.

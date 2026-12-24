@@ -42,7 +42,7 @@ impl Vm {
         let arr = self.alloc_array(DRAWABLES, layers.len())?;
         self.set_obj_field(h, LAYERS, "a2:layers", DRAWABLES, arr);
         for (k, (id, insets, image)) in layers.into_iter().enumerate() {
-            let d = self.make_bitmap_drawable(image)?;
+            let d = self.layer_child(image)?;
             self.array_set(arr, k as i32, d as u64, 0)?;
             if ripple && k == 0 { self.set_obj_field(h, RIPPLE, "a2:content", "Landroid/graphics/drawable/Drawable;", d); }
             self.set_obj_field(h, LAYERS, &format!("a2:layerid{k}"), "I", id);
@@ -511,6 +511,9 @@ impl Vm {
         }
         if matches!(declaring, "Landroid/os/HandlerThread;" | "Landroid/os/Looper;" | "Landroid/os/Handler;") {
             if let Some(r) = self.loopers17_call(declaring, recv, args, sig, name) { return Some(r); }
+        }
+        if matches!(name, "<init>" | "show" | "cancel" | "dismiss" | "isShowing") && recv != 0 && self.object_class(recv).map(str::to_string).is_some_and(|c| self.class_is(&c, "Landroid/app/Dialog;")) {
+            if let Some(r) = self.dialog17_call(recv, args, sig, name) { return Some(r); }
         }
         if declaring == "Landroid/util/LruCache;" { return self.lrucache_call(recv, args, name); }
         if declaring == "Landroid/app/PendingIntent;" {

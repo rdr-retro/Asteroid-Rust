@@ -8,7 +8,7 @@
 | Empty "Device name" dialog | Settings > About device > Device name opens a box without content. |
 | The app store hangs when opened | About 3 minutes in the emulator, then the system closes it. Sign-in also needs the web engine, which the ROM does not include. |
 | No sound | The sound card is detected and has its nodes. Playback is not connected to `AudioTrack` or `MediaPlayer`. |
-| No camera | The vendor camera service does not start. |
+| Camera, unproven parts | The app works with a simulated engine; its GPU preview still has to be seen on a phone. No video or torch. See [07-camera](07-camera.md). |
 | No 3D in 64-bit apps | Only 32-bit drivers. See [GPU renderer](03-gpu-renderer.md). |
 | Settings is in English | `Locale.getDefault` returns en-US; only our own apps use Spanish. |
 | Settings is near the frame limit | 12-18 ms to prepare each frame. |

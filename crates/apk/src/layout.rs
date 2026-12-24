@@ -1546,6 +1546,7 @@ impl ApkResources {
                     if let Some(c) = attr.as_color() {
                         node.background = Some(c);
                     } else if let Some(reference) = attr.as_reference() {
+                        node.background_res = reference;
                         match self.drawable(reference) {
                             Ok(Drawable::Color(c)) => node.background = Some(c),
                             Ok(Drawable::Image(img)) => node.background_image = Some(img),

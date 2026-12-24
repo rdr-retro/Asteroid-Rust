@@ -2433,6 +2433,8 @@ impl Vm {
                 native_method("computeIfAbsent", "(Ljava/lang/Object;Ljava/util/function/Function;)Ljava/lang/Object;", NativeFn::MapConditionalFn),
                 native_method("<init>", "()V", NativeFn::HashMapInit),
                 native_method("<init>", "(I)V", NativeFn::HashMapInit),
+                native_method("<init>", "(IF)V", NativeFn::HashMapInit),
+                native_method("<init>", "(Ljava/util/Map;)V", NativeFn::HashMapInit),
                 native_method("put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", NativeFn::HashMapPut),
                 native_method("get", "(Ljava/lang/Object;)Ljava/lang/Object;", NativeFn::HashMapGet),
                 native_method("containsKey", "(Ljava/lang/Object;)Z", NativeFn::HashMapContainsKey),

@@ -39,6 +39,7 @@ use asteroid_apk::layout::ApkResources;
 use asteroid_apk::Apk;
 use asteroid_vm::{InstalledPackage, PackageActivity, Vm};
 
+mod camera;
 mod camera_hal;
 mod cpu;
 mod audio;
@@ -56,7 +57,7 @@ mod super_camera;
 /// Densidad para un ancho de panel: lógico ~360dp de ancho
 /// (720px -> 2.0 exacto en el M11), acotada 1.0..=3.0.
 /// Número de esta versión: el de la ROM y el de la actualización.
-macro_rules! version { () => { "65" } }
+macro_rules! version { () => { "66" } }
 pub(crate) use version;
 
 fn density_for_width(width: usize) -> f32 {
@@ -2147,6 +2148,7 @@ fn boot(
     let widget_providers = apk.widget_providers();
     let (min_sdk, target_sdk) = (apk.manifest.min_sdk, apk.manifest.target_sdk);
     let mut vm = Vm::new(apk.dex);
+    vm.enable_camera();
     // Pantalla completa nativa ANTES de instalar/arrancar apps:
     // DisplayMetrics/dimens/inflación con la densidad real
     // (M11 720x1560 @2.0). Sin esto la UI saldría diminuta.
@@ -3830,6 +3832,11 @@ fn dry_run(script: &str) {
                 }
                 Ok(format!("bloqueado={}", vm.is_locked()))
             }
+            // Qué vistas hay, dónde y cuáles se pueden tocar.
+            "arbol" => {
+                println!("{}", vm.view_tree());
+                Ok(String::new())
+            }
             "foto" => {
                 let saved = vm.render_gui(w, h).map(|f| std::fs::write(words[1], f.to_png()).is_ok());
                 Ok(format!("{saved:?}"))
@@ -3868,7 +3875,7 @@ fn dry_run(script: &str) {
 
 fn main() {
     if std::process::id() != 1 || std::env::var_os("A2R_PRUEBA").is_some() {
-        if std::env::var_os("A2R_PRUEBA").is_some() { ota::relay(); }
+        if std::env::var_os("A2R_PRUEBA").is_some() { ota::relay(); camera::rehearse(); }
         if let Ok(script) = std::env::var("A2R_PRUEBA") {
             let _ = std::thread::Builder::new()
                 .stack_size(asteroid_vm::JAVA_STACK_BYTES)

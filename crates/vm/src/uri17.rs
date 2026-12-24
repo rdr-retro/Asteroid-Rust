@@ -239,6 +239,14 @@ impl Vm {
             _ => {
                 let out = match name {
                     "getPort" => Outcome::ReturnInt(p.host_port().1),
+                    // Dos Uri son iguales si se escriben igual.
+                    "equals" => {
+                        let o = args.get(1).copied().unwrap_or(0);
+                        let same = o != 0 && self.object_class(o).is_some_and(|c| self.class_is(c, URI))
+                            && self.uri17_parts(o).text() == self.uri17_parts(recv).text();
+                        Outcome::ReturnInt(i32::from(same))
+                    }
+                    "hashCode" => Outcome::ReturnInt(self.uri17_parts(recv).text().encode_utf16().fold(0i32, |h, c| h.wrapping_mul(31).wrapping_add(c as i32))),
                     "isHierarchical" => Outcome::ReturnInt(i32::from(p.opaque.is_none())),
                     "isOpaque" => Outcome::ReturnInt(i32::from(p.opaque.is_some())),
                     "isRelative" => Outcome::ReturnInt(i32::from(p.scheme.is_none())),

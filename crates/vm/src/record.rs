@@ -21,6 +21,7 @@ pub const SHADOW: u32 = 4;
 pub const RING: u32 = 5;
 pub const LINE: u32 = 6;
 pub const LAYER: u32 = 7;
+pub const CAMERA: u32 = 8;
 
 /// Una orden, tal como viaja (`struct orden`).
 #[repr(C)]
@@ -263,6 +264,8 @@ impl Scene {
                 (d[1] * 0.5 + 0.5 - (x - s[0] - ex * k).hypot(y - s[1] - ey * k)).clamp(0.0, 1.0)
             }
             LAYER => d[2],
+            // Sin GPU no hay imagen de la cámara: negro.
+            CAMERA => { c = [0.0, 0.0, 0.0, 1.0]; d[2] }
             _ => 1.0,
         };
         if op.radius[0] > 0.0 { a *= (0.5 - sd(op.round, op.radius[0])).clamp(0.0, 1.0); }
@@ -601,6 +604,15 @@ impl Framebuffer {
     }
 
     pub(crate) fn rec_mask_at(&mut self, tex: &Arc<Texture>, clip: Box4, dst: Box4, color: u32) { self.rec_quad(MASK, tex, clip, dst, color, 1.0) }
+
+    /// Lo que ve la cámara, en `dst`. `m` lleva de su esquina a la imagen
+    /// (0 a 1); `frame` cambia con cada imagen nueva.
+    pub(crate) fn camera(&mut self, frame: u32, m: [f32; 6], dst: Rect, clip: Rect) {
+        match &mut self.rec {
+            Some(rec) => rec.emit(Op { kind: CAMERA, tex: frame, dst: corners(dst), clip: corners(clip), src: [m[0], m[1], m[2], m[3]], data: [m[4], m[5], 1.0, 0.0], ..Default::default() }),
+            None => crate::gui::fill_clipped(self, clip, dst.0, dst.1, dst.2, dst.3, 0xff00_0000),
+        }
+    }
 
     /// Lo que anotó el lienzo de una vista, con su esquina en (x, y).
     pub(crate) fn embed(&mut self, canvas: &Framebuffer, clip: Rect, x: i32, y: i32) {

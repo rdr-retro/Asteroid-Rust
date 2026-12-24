@@ -5096,7 +5096,7 @@ impl Vm {
                         if arr == 0 { return Err(VmError::NullPointer { pc }); }
                         let len = self.array_len(arr).unwrap_or(0);
                         if inner != 0 {
-                            let _ = self.call_instance(inner, "write", "([BII)V", &[inner, arr, 0, len as u32]);
+                            self.call_instance(inner, "write", "([BII)V", &[inner, arr, 0, len as u32])?;
                         }
                         Ok(Outcome::ReturnVoid)
                     }
@@ -5106,7 +5106,7 @@ impl Vm {
                         let len = args.get(3).copied().unwrap_or(0) as usize;
                         if arr == 0 { return Err(VmError::NullPointer { pc }); }
                         if inner != 0 {
-                            let _ = self.call_instance(inner, "write", "([BII)V", &[inner, arr, off as u32, len as u32]);
+                            self.call_instance(inner, "write", "([BII)V", &[inner, arr, off as u32, len as u32])?;
                         }
                         Ok(Outcome::ReturnVoid)
                     }
@@ -5115,7 +5115,7 @@ impl Vm {
                         if inner != 0 {
                             let buf = self.alloc_array("[B", 1).unwrap();
                             self.array_set(buf, 0, c as u64, pc)?;
-                            let _ = self.call_instance(inner, "write", "([BII)V", &[inner, buf, 0, 1]);
+                            self.call_instance(inner, "write", "([BII)V", &[inner, buf, 0, 1])?;
                         }
                         Ok(Outcome::ReturnVoid)
                     }
@@ -5123,12 +5123,17 @@ impl Vm {
                 }
             }
             "flush" => {
-                if sig == "()V" { Ok(Outcome::ReturnVoid) }
-                else { Err(VmError::NoSuchMethod(format!("OutputStream.{}", name))) }
+                if sig == "()V" {
+                    if inner != 0 { self.call_instance(inner, "flush", "()V", &[inner])?; }
+                    Ok(Outcome::ReturnVoid)
+                } else { Err(VmError::NoSuchMethod(format!("OutputStream.{}", name))) }
             }
             "close" => {
                 if sig == "()V" {
-                    if inner != 0 { let _ = self.call_instance(inner, "close", "()V", &[inner]); }
+                    // Primero lo pendiente; se cierra aunque eso falle.
+                    let flushed = self.call_instance(receiver, "flush", "()V", &[receiver]);
+                    if inner != 0 { self.call_instance(inner, "close", "()V", &[inner])?; }
+                    flushed?;
                     Ok(Outcome::ReturnVoid)
                 } else { Err(VmError::NoSuchMethod(format!("OutputStream.{}", name))) }
             }
@@ -12127,6 +12132,16 @@ impl Vm {
         })
     }
 
+    /// Milisegundos que un `DateFormat` suma a UTC: su zona o la del aparato.
+    pub(super) fn date_format_shift(&self, format: u32, class: &str, millis: i64) -> i64 {
+        let secs = millis.div_euclid(1000);
+        let own = self.tz_state(self.obj_field(format, class, "a2:zone", "Ljava/util/TimeZone;"));
+        1000 * match own {
+            Some((id, min)) => crate::localtime::zone(&id).map_or(min as i64 * 60, |z| z.at(secs).0 as i64),
+            None => crate::localtime::offset_min(secs) as i64 * 60,
+        }
+    }
+
     fn tz_state(&self, handle: u32) -> Option<(String, i32)> {
         match self.object(handle).map(|o| &o.kind) {
             Some(ObjectKind::RustTimeZone { id, offset_min }) => Some((id.clone(), *offset_min)),
@@ -14352,10 +14367,7 @@ impl Vm {
     pub(super) fn native_map_init_from(&mut self, args: &[u32], pc: usize) -> Result<Outcome, VmError> {
         let receiver = args.first().copied().unwrap_or(0);
         let entries: Vec<(u32, u32)> = if args.len() > 1 && args[1] != 0 {
-            match self.object(args[1]).map(|o| &o.kind) {
-                Some(ObjectKind::RustHashMap(v)) => v.clone(),
-                _ => Vec::new(),
-            }
+            self.any_map_entries(args[1])?
         } else {
             Vec::new()
         };

@@ -37,7 +37,7 @@ const SQL_ARGS: [&str; 3] = ["android:query-arg-sql-selection", "android:query-a
 const BUILT_IN: [&str; 4] = ["settings", "media", "com.android.contacts", "com.android.launcher"];
 /// Permisos del sistema que una app consigue con solo pedirlos o que concede
 /// el usuario. Los demás son de la plataforma: aquí nadie los tiene.
-const APP_PERMISSIONS: [&str; 14] = ["READ_CONTACTS", "WRITE_CONTACTS", "READ_CALENDAR", "WRITE_CALENDAR", "READ_CALL_LOG", "WRITE_CALL_LOG", "READ_SMS",
+const APP_PERMISSIONS: [&str; 15] = ["CAMERA", "READ_CONTACTS", "WRITE_CONTACTS", "READ_CALENDAR", "WRITE_CALENDAR", "READ_CALL_LOG", "WRITE_CALL_LOG", "READ_SMS",
     "SEND_SMS", "INTERNET", "READ_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE", "READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO", "READ_MEDIA_AUDIO"];
 
 /// Un `<provider>` del manifiesto.
@@ -297,6 +297,10 @@ impl Vm {
             else if declaring == CLIENT { self.string_value(self.obj_field(recv, CLIENT, "a2:authority", STR)).map(str::to_string) }
             else { None };
         let Some(authority) = authority else { return Ok(None) };
+        if by_uri && authority == "media" && matches!(name, "insert" | "update" | "delete") {
+            let (values, sel, given) = match name { "insert" => (a(2), 0, 0), "update" if sig == UPDATE_X => (a(2), 0, 0), "update" => (a(2), a(3), a(4)), _ if sig == DELETE_X => (0, 0, 0), _ => (0, a(2), a(3)) };
+            if let Some(r) = self.photos_change(name, a(1), values, sel, given) { return r.map(Some); }
+        }
         let Some((package, d)) = self.find_provider(&authority) else {
             // La app de emergencias, que todo Android trae, aquí no está: su gesto está apagado.
             if name == "call" && authority == "com.android.emergency.gesture" {

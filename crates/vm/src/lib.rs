@@ -203,7 +203,7 @@ mod java_math;
 mod nio;
 mod zipfile;
 mod localtime;
-pub use localtime::use_local_time;
+pub use localtime::{tz_value, use_local_time};
 mod jni;
 
 /// Sleep on the VM thread without holding the VM lock, so that native
@@ -256,6 +256,12 @@ pub mod record;
 pub mod wifi;
 mod wifi17;
 pub mod update;
+pub mod camera;
+mod dialogs17;
+mod layoutwatch17;
+mod photos17;
+pub(crate) mod pictures17;
+mod animators17;
 mod intent_xml;
 pub mod profiler;
 pub mod power;
@@ -867,6 +873,11 @@ pub struct Vm {
     /// Lo mismo con las cuentas (`accounts17`).
     pub(crate) account_layer: bool,
     pub(crate) account_apps: bool,
+    /// Y con la cámara (`camera`).
+    pub(crate) camera_layer: bool,
+    pub(crate) camera_apps: bool,
+    /// App que tiene la cámara y desde cuándo no se la ve.
+    pub(crate) camera_owner: Option<(String, Option<std::time::Instant>)>,
     pub(crate) authenticators: HashMap<String, Vec<accounts17::Authenticator>>,
     /// Certificados que firman cada app, ya comprobados.
     pub(crate) package_signers: HashMap<String, Vec<Vec<u8>>>,
@@ -951,6 +962,12 @@ pub struct Vm {
     pub(crate) active_dialog: Option<ActiveDialog>,
     /// Diálogos de actividades que no están delante.
     pub(crate) hidden_dialogs: Vec<ActiveDialog>,
+    /// Diálogos con contenido propio (`dialogs17`).
+    pub(crate) windows: Vec<dialogs17::Window>,
+    /// Vistas con `OnLayoutChangeListener`.
+    pub(crate) layout_watch: Vec<u32>,
+    /// Animadores en marcha: cuándo empezaron y cuánto duran (ms).
+    pub(crate) animators17: std::collections::HashMap<u32, (std::time::Instant, u64)>,
     pub(crate) active_menu: Option<ActiveMenu>,
     pub(crate) keyboard_open: bool,
     /// System search dialog (Activity.onSearchRequested):
@@ -1326,6 +1343,9 @@ impl Vm {
             web_apps: false,
             account_layer: false,
             account_apps: false,
+            camera_layer: false,
+            camera_apps: false,
+            camera_owner: None,
             authenticators: HashMap::new(),
             package_signers: HashMap::new(),
             app_uids: Vec::new(),
@@ -1368,6 +1388,9 @@ impl Vm {
             recent_tasks: Vec::new(),
             active_dialog: None,
             hidden_dialogs: Vec::new(),
+            windows: Vec::new(),
+            layout_watch: Vec::new(),
+            animators17: Default::default(),
             active_menu: None,
             keyboard_open: false,
             search_dialog: None,
@@ -1847,6 +1870,7 @@ impl Vm {
             roots.push(d.cancel_listener);
             roots.extend(d.button_listeners.iter().map(|(_, h)| *h));
         }
+        roots.extend(self.windows.iter().map(|w| w.dialog));
         if let Some(m) = &self.active_menu {
             roots.push(m.activity);
             roots.extend(m.item_handles.iter().copied());
@@ -2540,10 +2564,12 @@ impl Vm {
     ) {
         self.web_apps = self.web_layer && self.package_profile(package) == ApiProfile::Android17;
         self.account_apps = self.account_layer && self.package_profile(package) == ApiProfile::Android17;
+        self.camera_apps = self.camera_layer && self.package_profile(package) == ApiProfile::Android17;
         self.package_signers.remove(package);
         let dex_id = if dexes.is_empty() { 0 } else { self.load_dexes(dexes) };
         self.web_apps = false;
         self.account_apps = false;
+        self.camera_apps = false;
         let mut resources = resources;
         if let Some(provider) = resources.as_mut() {
             provider.set_density(self.density);
@@ -3331,6 +3357,10 @@ impl Vm {
             mix_img(h, &node.background_image);
             mix_img(h, &node.src_image);
             mix_img(h, &node.surface_image);
+            if let Some(l) = &node.live {
+                mix(h, l.frame as u64 + 1);
+                for v in l.matrix { mix(h, v.to_bits() as u64); }
+            }
             for img in &node.compound_drawables { mix_img(h, img); }
             mix(h, node.children.len() as u64);
             for child in &node.children { walk(h, child); }
@@ -3497,6 +3527,7 @@ impl Vm {
                 return FrameState::NoContent;
             }
         }
+        self.sync_windows();
         self.sync_view_visibility();
         let t=std::time::Instant::now(); let fingerprint = self.frame_fingerprint(); self.profile("render fingerprint",t);
         let size_key = (width, height, self.density.to_bits());
@@ -3584,6 +3615,13 @@ impl Vm {
         self.profile("render custom_layout",t);
         if custom_layout && self.frame_fingerprint() != fingerprint {
             place(self);
+        }
+        // Quien esperaba su tamaño puede recolocar otras vistas: antes de dibujar.
+        for _ in 0..2 {
+            if !self.dispatch_layout_changes() { break; }
+            self.java_measure_pass();
+            place(self);
+            if self.dispatch_custom_layout() { place(self); }
         }
         self.dispatch_tree_observers();
         // La primera disposición da las medidas que faltaban a los contornos.
@@ -4231,6 +4269,7 @@ impl Vm {
         if let Some(what) = self.system_ui_click(x, y)? {
             return Ok(Some(what));
         }
+        if let Some(r) = self.window_click(x, y) { return r.map(Some); }
         if self.home_touch(0, x, y) {
             self.home_touch(2, x, y);
             return Ok(Some("launcher: toque".into()));

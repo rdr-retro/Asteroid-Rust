@@ -35,6 +35,9 @@ libc = "0.2"
 aes = "0.8"
 ghash = "0.5"
 # Deflate en flujo para java.util.zip.
+# Fotos: leer y grabar JPEG.
+zune-jpeg = "0.5"
+jpeg-encoder = "0.7"
 miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
 
 # Traductor de código ARM64 para las librerías nativas de las apps.

@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 const DIR: &str = "/data/android2rust";
-const PARTS: [&str; 3] = ["wifi", "audio", "gpu"];
+const PARTS: [&str; 4] = ["wifi", "audio", "gpu", "camara"];
 
 pub(super) struct Trial(PathBuf);
 

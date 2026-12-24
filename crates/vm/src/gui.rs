@@ -875,6 +875,8 @@ pub struct ViewNode {
     pub divider_height: i32,
     pub scale_type: i32,
     pub background_states: Vec<(Vec<(String,bool)>, Option<u32>, Option<GuiImage>)>,
+    /// Recurso del que salió el fondo (0: ninguno).
+    pub background_res: u32,
     pub text_color_states: Vec<(Vec<(String,bool)>, u32)>,
     /// TabHost/TabWidget indicator labels + current tab.
     pub tabs: Vec<String>,
@@ -906,6 +908,8 @@ pub struct ViewNode {
     /// SurfaceView/GLSurfaceView posted frame, drawn stretched
     /// into bounds (software surface bitmap).
     pub surface_image: Option<GuiImage>,
+    /// La cámara en directo (TextureView).
+    pub live: Option<crate::camera::Live>,
     /// App class overrides onDraw/draw in its DEX (set by the VM):
     /// it paints itself, so the tree renderer must not also draw
     /// the node's text underneath (double glyph, offset).
@@ -1037,6 +1041,7 @@ impl ViewNode {
             divider_height: 1,
             scale_type: 3,
             background_states: Vec::new(),
+            background_res: 0,
             text_color_states: Vec::new(),
             tabs: Vec::new(),
             current_tab: 0,
@@ -1057,6 +1062,7 @@ impl ViewNode {
             anim_pivot_y: 0.0,
             dirty_rect: None,
             surface_image: None,
+            live: None,
             custom_on_draw: false,
             widget_base: 0,
             java_bg_size: (0, 0),
@@ -6161,7 +6167,7 @@ fn border(fb: &mut Framebuffer, x: i32, y: i32, w: i32, h: i32, color: u32) {
 /// Fill clipped to the parent viewport. Scrolled rows (Market 2
 /// catalogue) had clipped text but unclipped backgrounds, so row
 /// backgrounds painted over the fixed header and status bar.
-fn fill_clipped(fb: &mut Framebuffer, clip: (i32, i32, i32, i32), x: i32, y: i32, w: i32, h: i32, color: u32) {
+pub(crate) fn fill_clipped(fb: &mut Framebuffer, clip: (i32, i32, i32, i32), x: i32, y: i32, w: i32, h: i32, color: u32) {
     let x0 = x.max(clip.0);
     let y0 = y.max(clip.1);
     let x1 = (x + w).min(clip.0 + clip.2);
@@ -6192,6 +6198,14 @@ fn draw_node(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i32)) 
 /// siblings in order, so following siblings must paint over an
 /// earlier custom view (Market 2's CurvedTopBar covered the
 /// title/search drawn by its following siblings).
+/// Una línea por vista, para las pruebas.
+pub(crate) fn tree_text(node: &ViewNode, depth: usize, out: &mut String) {
+    use std::fmt::Write;
+    let _ = writeln!(out, "{:w$}{} #{:x} {:?} vis={}{}{}{}", "", node.simple_name(), node.id, node.bounds, node.visibility,
+        if node.clickable { " toca" } else { "" }, if node.on_click_listener != 0 { " clic" } else { "" }, if node.on_touch_listener != 0 { " dedo" } else { "" }, w = depth * 2);
+    for c in &node.children { tree_text(c, depth + 1, out); }
+}
+
 pub fn draw_subtree(fb: &mut Framebuffer, node: &ViewNode) {
     let clip = (0, 0, fb.width as i32, fb.height as i32);
     draw_node(fb, node, clip);
@@ -6352,6 +6366,7 @@ fn draw_node_body(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i
         (clip.0 + clip.2).min(x + w) - clip.0.max(x),
         (clip.1 + clip.3).min(y + h) - clip.1.max(y),
     );
+    if let Some(l) = &node.live { fb.camera(l.frame, l.matrix, (x, y, w, h), inner_clip); }
     if let Some(img) = &node.surface_image {
         // SurfaceView/GLSurfaceView posted software frame.
         draw_image(fb, clip, img, x, y, w, h, true);

@@ -62,6 +62,19 @@ pub(crate) fn offset_min(utc: i64) -> i32 {
     if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() { 0 } else { (tm.tm_gmtoff / 60) as i32 }
 }
 
+/// La diferencia de ahora mismo como valor de `TZ` (POSIX, signo al revés),
+/// para programas que no pueden leer las reglas de las zonas.
+pub fn tz_value() -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    posix(offset_min(now))
+}
+
+fn posix(min: i32) -> String {
+    let (sign, turn) = if min < 0 { ('-', '+') } else { ('+', '-') };
+    let (h, m) = (min.abs() / 60, min.abs() % 60);
+    format!("<{sign}{h:02}{m:02}>{turn}{h:02}:{m:02}")
+}
+
 /// Segundos Unix desplazados a la hora local, para sacar hora y fecha.
 pub(crate) fn local_secs(utc: u64) -> u64 {
     utc.saturating_add_signed(offset_min(utc as i64) as i64 * 60)
@@ -242,6 +255,11 @@ mod zone_tests {
         let sydney = Rule::parse("AEST-10AEDT,M10.1.0,M4.1.0/3").unwrap();
         assert_eq!(sydney.at(1_768_435_200), (39_600, 3600));
         assert_eq!(sydney.at(1_784_073_600), (36_000, 0));
+    }
+
+    #[test]
+    fn posix_value() {
+        assert_eq!((posix(60), posix(-210), posix(0)), ("<+0100>-01:00".into(), "<-0330>+03:30".into(), "<+0000>-00:00".into()));
     }
 
     #[test]

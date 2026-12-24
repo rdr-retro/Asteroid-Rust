@@ -2125,8 +2125,11 @@ impl Vm {
                 "requestRectangleOnScreen" => Outcome::ReturnInt(1),
                 "getImportantForAccessibility" => Outcome::ReturnInt(0),
                 "getWindowSystemUiVisibility" => Outcome::ReturnInt(0),
-                "addOnLayoutChangeListener" | "removeOnLayoutChangeListener"
-                | "addOnUnhandledKeyEventListener" | "removeOnUnhandledKeyEventListener"
+                "addOnLayoutChangeListener" | "removeOnLayoutChangeListener" => {
+                    self.watch_layout(args[0], args.get(1).copied().unwrap_or(0), name.starts_with("add"));
+                    Outcome::ReturnVoid
+                }
+                "addOnUnhandledKeyEventListener" | "removeOnUnhandledKeyEventListener"
                 | "cancelPendingInputEvents" | "clearViewTranslationCallback"
                 | "onWindowVisibilityChanged" | "restoreHierarchyState" | "saveHierarchyState"
                 | "setAccessibilityDelegate" | "setContentSensitivity"

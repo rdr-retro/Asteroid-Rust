@@ -355,10 +355,13 @@ fn real_main() -> i32 {
     if ApiProfile::for_app(apk.manifest.min_sdk, apk.manifest.target_sdk) == ApiProfile::Android17 {
         asteroid_vm::accounts17::attach(std::slice::from_ref(&apk.dex));
         asteroid_vm::accounts17::attach(&extra_dexes);
+        asteroid_vm::camera::attach(std::slice::from_ref(&apk.dex));
+        asteroid_vm::camera::attach(&extra_dexes);
     }
     let mut vm = std::mem::ManuallyDrop::new(Box::new(Vm::new(apk.dex.clone())));
     if web { vm.enable_web_layer(); }
     vm.enable_accounts();
+    vm.enable_camera();
     vm.set_package_apk(&apk.manifest.package, std::path::PathBuf::from(&path));
     asteroid_apk::install::register_version(&mut vm, &apk, &apk.manifest.package);
     if !extra_dexes.is_empty() {
