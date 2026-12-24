@@ -399,7 +399,14 @@ unsafe fn kernel(nr: u64, a: [u64; 6]) -> i64 {
             c.x[0] as i32 as i64
         }
         // clone como fork: con pila propia o memoria compartida sería un hilo.
-        220 if a[0] & 0x100 == 0 && a[1] == 0 => libc::syscall(libc::SYS_clone, a[0], 0, a[2], a[4], a[3]),
+        220 if a[0] & 0x100 == 0 && a[1] == 0 => {
+            let r = libc::syscall(libc::SYS_clone, a[0], 0, a[2], a[4], a[3]);
+            // La copia no sobrevive a quien la creó: quedaban colgadas para
+            // siempre, con toda la memoria del programa.
+            if r == 0 { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL); }
+            else { eprintln!("ASTEROID: copia del proceso {r}, clone({:#x})", a[0]); }
+            r
+        }
         79 | 80 => {
             let mut s: libc::stat = std::mem::zeroed();
             let (r, out) = if nr == 80 { (libc::fstat(a[0] as c_int, &mut s), a[1]) } else {

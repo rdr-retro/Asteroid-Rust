@@ -278,6 +278,9 @@ mod services17;
 mod signatures17;
 pub use services17::ServiceState;
 pub mod accounts17;
+mod asynctask;
+mod forms;
+mod sync17;
 mod buffers;
 mod bytes;
 mod platform17;
@@ -1095,6 +1098,8 @@ pub struct Vm {
     loopers: Vec<loopers17::LooperThread>,
     /// Finished AsyncTasks (task, result, ok) for the UI thread.
     async_done: Vec<(u32, u32, bool)>,
+    /// Preferencias de sincronización de cada cuenta (Android 17).
+    sync_choices: sync17::Choices,
     /// AsyncTasks waiting for a pool thread (task, params).
     async_queue: std::collections::VecDeque<(u32, u32)>,
     async_running: usize,
@@ -1259,7 +1264,7 @@ impl Vm {
             monitor_waits: Default::default(),
             system_props: Default::default(),
             default_locale: 0,
-            boot_instant: std::time::Instant::now(),
+            boot_instant: kernel_boot(),
             headless: false,
             event_log: Vec::new(),
             trace_frames: Vec::new(),
@@ -1412,6 +1417,7 @@ impl Vm {
             worker_jobs: HashMap::new(),
             loopers: Vec::new(),
             async_done: Vec::new(),
+            sync_choices: Default::default(),
             async_queue: std::collections::VecDeque::new(),
             async_running: 0,
             async_progress: Vec::new(),
@@ -4792,6 +4798,7 @@ impl Vm {
         // themselves) declare, for check-cast/instance-of: ClassInfo
         // tracks superclasses only, so this table supplies the rest.
         match class {
+            forms::PAIR => &[forms::NAME_VALUE],
             "Ljava/util/concurrent/ExecutorService;" => &["Ljava/util/concurrent/Executor;"],
             "Ljava/util/concurrent/AbstractExecutorService;" | "Ljava/util/concurrent/ThreadPoolExecutor;" => {
                 &["Ljava/util/concurrent/ExecutorService;", "Ljava/util/concurrent/Executor;"]
@@ -11153,4 +11160,21 @@ fn write_torch(on: bool) -> bool {
         }
     }
     false
+}
+
+/// Origen de `uptimeMillis`, `nanoTime` y compañía: el reloj monótono del
+/// núcleo, como en Android. El código nativo de las apps lo lee directamente
+/// y compara sus horas con las de Java; con un origen propio, una pulsación
+/// parecía anterior a la página en la que se hizo.
+fn kernel_boot() -> std::time::Instant {
+    let now = std::time::Instant::now();
+    #[cfg(unix)]
+    {
+        let mut t: libc::timespec = unsafe { std::mem::zeroed() };
+        // SAFETY: `t` es memoria nuestra.
+        if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) } == 0 {
+            return now.checked_sub(std::time::Duration::new(t.tv_sec as u64, t.tv_nsec as u32)).unwrap_or(now);
+        }
+    }
+    now
 }

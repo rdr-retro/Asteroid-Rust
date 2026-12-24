@@ -1191,6 +1191,7 @@ impl Vm {
                     nm("isCancelled", "()Z"),
                     nm("getStatus", "()Landroid/os/AsyncTask$Status;"),
                     nm("get", "()Ljava/lang/Object;"),
+                    nm("get", "(JLjava/util/concurrent/TimeUnit;)Ljava/lang/Object;"),
                 ],
             ),
         );
@@ -1203,6 +1204,7 @@ impl Vm {
                 vec![nm("<init>", "()V")],
             ),
         );
+        self.register_async_status();
         for (desc, super_desc) in [
             ("Landroid/app/Dialog;", "Ljava/lang/Object;"),
             ("Landroid/app/AlertDialog;", "Landroid/app/Dialog;"),
@@ -13747,12 +13749,9 @@ impl Vm {
         if async_due && !self.services.async_tasks.is_empty() {
             let (task, params) = self.services.async_tasks.remove(0);
             executed = true;
-            match self.call_instance(
-                task,
-                "doInBackground",
-                "([Ljava/lang/Object;)Ljava/lang/Object;",
-                &[task, params],
-            ) {
+            let r = self.call_instance(task, "doInBackground", "([Ljava/lang/Object;)Ljava/lang/Object;", &[task, params]);
+            self.async_result(task, &r);
+            match r {
                 Ok(result) => {
                     let result_handle = match result {
                         Outcome::ReturnObject(h) => h,
@@ -22712,6 +22711,7 @@ impl Vm {
             }
             ("execute", "([Ljava/lang/Object;)Landroid/os/AsyncTask;") => {
                 let params = args.get(1).copied().unwrap_or(0);
+                self.async_started(recv);
                 self.call_instance(recv, "onPreExecute", "()V", &[recv])?;
                 if self.threads_enabled() {
                     // Real AsyncTask: doInBackground on a pool thread.
@@ -22743,7 +22743,10 @@ impl Vm {
                 let c = self.obj_field(recv, "Landroid/os/AsyncTask;", "mCancelled", "Z");
                 Ok(Outcome::ReturnInt(if c != 0 { 1 } else { 0 }))
             }
+            ("getStatus", "()Landroid/os/AsyncTask$Status;") => Ok(Outcome::ReturnObject(self.async_status(recv))),
             ("getStatus", _) => Ok(Outcome::ReturnObject(0)),
+            ("get", "()Ljava/lang/Object;") | ("get", "(JLjava/util/concurrent/TimeUnit;)Ljava/lang/Object;")
+                if self.class_is(self.object_class(recv).unwrap_or(""), "Landroid/os/AsyncTask;") => self.async_get(recv, sig, args),
             ("get", "()Ljava/lang/Object;") => Ok(Outcome::ReturnObject(0)),
             // ---- java.net ----
             ("openConnection", _) => {

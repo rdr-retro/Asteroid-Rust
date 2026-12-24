@@ -229,7 +229,9 @@ impl Vm {
     /// `showSoftInput` de una vista así.
     fn show_keyboard(&mut self, view: u32) -> bool {
         if !self.has_own_editor(view) { return false; }
-        if self.text_served == 0 { self.serve_text(view); }
+        // Pasó por un momento sin campo de texto (cambio de página) y cerró
+        // su conexión: el teclado que pide ahora necesita una nueva.
+        if self.text_served != view || !self.text_input("active", "()Z", &[]) { self.serve_text(view); }
         self.focused_view = view;
         self.keyboard_open = true;
         self.force_render = true;
@@ -245,7 +247,9 @@ impl Vm {
             "\n" => self.text_input("enter", "()Z", &[]),
             _ => { let s = self.alloc_string(text); self.text_input("commit", "(Ljava/lang/String;)Z", &[s]) }
         };
-        ok.then(|| "(en la página)".to_string())
+        // Sin conexión no hay dónde escribir: nunca en el texto de la vista,
+        // que podría ser una contraseña a la vista de todos.
+        Some(if ok { "(en la página)" } else { "(la página no tiene un campo de texto abierto)" }.to_string())
     }
 
     /// Intro: a la página, o a quien escuche la acción del campo de texto.

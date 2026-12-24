@@ -1076,6 +1076,8 @@ impl Vm {
         self.register_lrucache();
         self.register_values17();
         self.register_loopers17();
+        self.register_forms();
+        self.register_sync17();
         self.register_textio17();
         self.register_users17();
         self.register_java17();

@@ -206,6 +206,8 @@ impl Library {
             // SAFETY: destination lies inside the mapping (vaddr+filesz <= max).
             unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), (bias + p.vaddr as usize) as *mut u8, n) };
         }
+        // SAFETY: la imagen recién copiada, aún escribible.
+        unsafe { super::engine_fix::apply(name, bias, base, size) };
         let mut lib = Library {
             name: name.to_string(),
             machine,

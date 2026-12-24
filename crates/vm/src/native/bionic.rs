@@ -650,8 +650,18 @@ unsafe extern "C" fn b_funopen(
     f
 }
 
+/// `fork` de una biblioteca de app: no se puede. El hijo se queda sin los
+/// demás hilos, espera para siempre al que tenía el turno y retiene una copia
+/// de toda la memoria (el informador de fallos del motor web dejaba 1 GB por
+/// sesión, incluso después de cerrar). EAGAIN es la respuesta prevista.
+unsafe extern "C" fn no_fork() -> c_int {
+    *libc::__errno_location() = libc::EAGAIN;
+    -1
+}
+
 fn stdio_shim(name: &str) -> Option<usize> {
     Some(match name {
+        "fork" | "vfork" => no_fork as *const () as usize,
         "__sF" => std::ptr::addr_of!(BIONIC_SF) as usize,
         "fclose" => b_fclose as usize,
         "fflush" => b_fflush as usize,

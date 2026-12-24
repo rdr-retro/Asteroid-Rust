@@ -22742,12 +22742,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         _args: &[u32],
         _pc: usize,
     ) -> Result<Outcome, VmError> {
-        // Epoch-based approximation of the monotonic clock (stub).
-        let ns = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos() as i64)
-            .unwrap_or(0);
-        Ok(Outcome::ReturnWide(ns))
+        Ok(Outcome::ReturnWide(self.boot_instant.elapsed().as_nanos() as i64))
     }
 
     pub(super) fn native_system_identity_hash_code(

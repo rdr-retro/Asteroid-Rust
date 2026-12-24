@@ -20,6 +20,11 @@ impl Vm {
         if declaring.starts_with("Landroid/view/MotionEvent") { return self.motion17_dispatch(declaring, args, sig, name); }
         if declaring == "Landroid/view/KeyEvent;" { return self.keys17_dispatch(args, sig, name); }
         if let Some(r) = self.display17_dispatch(declaring, args, sig, name) { return Some(r); }
+        if declaring.starts_with("Lorg/apache/http/") { return self.forms_dispatch(declaring, args, sig, name); }
+        if matches!(declaring, "Landroid/accounts/Account;" | crate::sync17::MAKER) { return self.account17_dispatch(declaring, args, sig, name); }
+        if declaring == "Landroid/content/ContentResolver;" {
+            if let Some(r) = self.sync17_dispatch(args, name) { return Some(r); }
+        }
         if let Some(r) = self.input17_dispatch(declaring, args, name) { return Some(r); }
         if matches!(name, "scrollTo" | "overScrollBy") { return self.scroll17_dispatch(args, sig, name); }
         if matches!(name, "getGlobalVisibleRect" | "getLocalVisibleRect") {

@@ -39,6 +39,9 @@ pub(crate) enum WState {
 struct Worker {
     id: u32,
     state: WState,
+    /// Le toca. Cada hilo tiene el suyo: con uno común, cada cambio de turno
+    /// despertaba a todos (80 hilos parados gastaban varios núcleos).
+    turn: Arc<Condvar>,
 }
 
 struct Inner {
@@ -58,6 +61,7 @@ struct Inner {
 
 pub(crate) struct Sched {
     m: Mutex<Inner>,
+    /// Aviso a quien reparte: el turno ha vuelto (`owner == 0`).
     cv: Condvar,
     next_id: Mutex<u32>,
 }
@@ -288,12 +292,13 @@ impl Vm {
             },
         );
         self.worker_jobs.insert(id, job);
-        sched.m.lock().unwrap().workers.push(Worker { id, state: WState::Ready });
+        let turn = Arc::new(Condvar::new());
+        sched.m.lock().unwrap().workers.push(Worker { id, state: WState::Ready, turn: turn.clone() });
         let s2 = sched.clone();
         let spawned = std::thread::Builder::new()
             .name(format!("java-{name}"))
             .stack_size(crate::JAVA_STACK_BYTES)
-            .spawn(move || worker_main(s2, id));
+            .spawn(move || worker_main(s2, id, turn));
         if spawned.is_err() {
             self.parked.remove(&id);
             self.worker_jobs.remove(&id);
@@ -373,7 +378,7 @@ impl Vm {
                 g.vm = self as *mut Vm as usize;
                 g.deadline = Some(Instant::now() + SLICE);
                 g.owner = id;
-                sched.cv.notify_all();
+                if let Some(w) = g.workers.iter().find(|w| w.id == id) { w.turn.notify_one(); }
                 while g.owner != 0 {
                     g = sched.cv.wait(g).unwrap();
                 }
@@ -446,8 +451,8 @@ impl Vm {
             }
             g.owner = 0;
             sched.cv.notify_all();
-            while g.owner != id {
-                g = sched.cv.wait(g).unwrap();
+            if let Some(turn) = g.workers.iter().find(|w| w.id == id).map(|w| w.turn.clone()) {
+                while g.owner != id { g = turn.wait(g).unwrap(); }
             }
             g.deadline
         };
@@ -493,8 +498,8 @@ impl Vm {
             if let Some(w) = g.workers.iter_mut().find(|w| w.id == id) {
                 w.state = WState::Ready;
             }
-            while g.owner != id {
-                g = sched.cv.wait(g).unwrap();
+            if let Some(turn) = g.workers.iter().find(|w| w.id == id).map(|w| w.turn.clone()) {
+                while g.owner != id { g = turn.wait(g).unwrap(); }
             }
             g.deadline
         };
@@ -862,6 +867,7 @@ impl Vm {
                 // El código de la tarea puede soltar su propio `this`.
                 self.local_roots.extend([task, params]);
                 let r = self.call_instance(task, "doInBackground", "([Ljava/lang/Object;)Ljava/lang/Object;", &[task, params]);
+                self.async_result(task, &r);
                 match r {
                     Ok(out) => {
                         let h = match out {
@@ -908,11 +914,11 @@ fn set_state(sched: &Sched, id: u32, state: WState) {
     }
 }
 
-fn worker_main(sched: Arc<Sched>, id: u32) {
+fn worker_main(sched: Arc<Sched>, id: u32, turn: Arc<Condvar>) {
     let (ptr, deadline) = {
         let mut g = sched.m.lock().unwrap();
         while g.owner != id {
-            g = sched.cv.wait(g).unwrap();
+            g = turn.wait(g).unwrap();
         }
         (VmPtr(g.vm), g.deadline)
     };
