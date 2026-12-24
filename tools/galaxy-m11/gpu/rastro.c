@@ -5,16 +5,19 @@
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
-static int rastro = 1;
+// Callado salvo con RASTRO puesto, y nunca por la salida: por ahí contesta el motor.
+static int rastro = -1;
 static void di(const char *f, ...) {
+    if (rastro < 0) rastro = getenv("RASTRO") != NULL;
     if (!rastro) return;
     char b[600]; va_list a; va_start(a, f); int n = vsnprintf(b, sizeof b, f, a); va_end(a);
     if (n > (int)sizeof b - 1) n = sizeof b - 1;
-    int e = errno; write(1, b, n); errno = e;
+    int e = errno; write(2, b, n); errno = e;
 }
 #define RET(r) if ((r) < 0 && (r) > -4096) { errno = -(r); r = -1; }
 int open(const char *p, int fl, ...) {
