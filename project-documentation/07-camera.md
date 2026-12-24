@@ -1,8 +1,9 @@
 # Camera (Galaxy M11)
 
-> **Status, 2026-12-24 (v68):** the app opens on a real phone and shows the live
-> image of the rear camera (seen in v67, misplaced; placement fixed in v68).
-> Not yet confirmed on a phone: focus, and a photo taken through the app.
+> **Status, 2026-12-24 (v69):** proven on a real phone with v68: the live image
+> of the rear camera is upright, centred and sharp, and a 4208x3120 photo taken
+> in the app was saved. v69 removes stretched edges around the live image.
+> Not yet confirmed on a phone: front camera in the app, tap to focus.
 
 ## Pieces
 

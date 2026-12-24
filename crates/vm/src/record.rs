@@ -608,6 +608,8 @@ impl Framebuffer {
     /// Lo que ve la cámara, en `dst`. `m` lleva de su esquina a la imagen
     /// (0 a 1); `frame` cambia con cada imagen nueva.
     pub(crate) fn camera(&mut self, frame: u32, m: [f32; 6], dst: Rect, clip: Rect) {
+        let clip = live_area(m, dst, clip);
+        if clip.2 <= 0 || clip.3 <= 0 { return; }
         match &mut self.rec {
             Some(rec) => rec.emit(Op { kind: CAMERA, tex: frame, dst: corners(dst), clip: corners(clip), src: [m[0], m[1], m[2], m[3]], data: [m[4], m[5], 1.0, 0.0], ..Default::default() }),
             None => crate::gui::fill_clipped(self, clip, dst.0, dst.1, dst.2, dst.3, 0xff00_0000),
@@ -943,8 +945,33 @@ impl Wire {
     }
 }
 
+/// La parte de `clip` con imagen en directo. La app la coloca dentro de la
+/// vista; donde no llega se ve lo de detrás, no su borde estirado.
+fn live_area(m: [f32; 6], dst: Rect, clip: Rect) -> Rect {
+    let m = crate::gui::Matrix2D { a: m[0], b: m[1], c: m[2], d: m[3], e: m[4], f: m[5] };
+    let Some(back) = m.invert() else { return (0, 0, 0, 0) };
+    let (l, t, r, b) = back.map_rect_bounds(0.0, 0.0, 1.0, 1.0);
+    let edge = |v: f32| v.round().clamp(-1e6, 1e6) as i32;
+    let (l, t) = (clip.0.max(dst.0 + edge(l)), clip.1.max(dst.1 + edge(t)));
+    let r = clip.0.saturating_add(clip.2).min(dst.0 + edge(r));
+    let b = clip.1.saturating_add(clip.3).min(dst.1 + edge(b));
+    (l, t, (r - l).max(0), (b - t).max(0))
+}
+
 #[cfg(test)]
 mod tests {
+    /// La cámara trasera del M11: 4:3 girada en una vista de 720x1408.
+    #[test]
+    fn la_imagen_en_directo_no_estira_sus_bordes() {
+        // Imagen en (0, 197, 720, 971), girada 90 grados.
+        let m = [0.0, -1.0 / 720.0, 1.0 / 971.0, 0.0, -197.0 / 971.0, 1.0];
+        let view = (0, 56, 720, 1408);
+        assert_eq!(super::live_area(m, view, (0, 0, 720, 1560)), (0, 253, 720, 971));
+        assert_eq!(super::live_area(m, view, (100, 300, 50, 50)), (100, 300, 50, 50));
+        assert_eq!(super::live_area(m, view, (0, 56, 720, 100)).3, 0);
+        assert_eq!(super::live_area([0.0; 6], view, view), (0, 0, 0, 0));
+    }
+
     use super::*;
     use crate::gui::*;
 
