@@ -287,6 +287,13 @@ mod platform17;
 mod rects;
 mod display17;
 mod keys17;
+mod streams17;
+mod tint17;
+mod background17;
+mod toolbar17;
+mod storage17;
+mod helpers17;
+mod media17;
 mod touch17;
 pub mod mapped;
 mod api37;
@@ -3904,6 +3911,7 @@ impl Vm {
     /// like dragging up / wheel down). Clamped to content height.
     pub fn scroll_at(&mut self, x: i32, y: i32, dy: i32) -> Option<String> {
         gui::set_density(self.density);
+        if self.scroll_app_view(x, y, dy) { return Some("lista de la app".into()); }
         fn max_scroll(node: &gui::ViewNode) -> i32 {
             if node.simple_name() == "HorizontalScrollView" {
                 (node.content_width - node.bounds.2).max(0)
@@ -6121,7 +6129,7 @@ impl Vm {
             },
             MethodKind::Native(NativeFn::StringInitString) => {
                 let receiver = args.first().copied().unwrap_or(0);
-                let text = self.receiver_string(args.get(1).copied().unwrap_or(0), pc)?;
+                let text = match args.get(1) { Some(&h) => self.receiver_string(h, pc)?, None => String::new().into() };
                 let obj = self
                     .heap
                     .get_mut(receiver.wrapping_sub(1) as usize)
@@ -7892,7 +7900,19 @@ fn rx_unicode_property(name: &str) -> Result<Vec<(char, char)>, String> {
             return Ok(r);
         }
         n if n.starts_with("In") && n.len() > 2 => {
-            return Err(format!("Unicode blocks not supported yet: {{{n}}}"));
+            // Bloques que usan las apps, por nombre sin espacios ni guiones.
+            let key: String = n[2..].chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_lowercase();
+            let block = match key.as_str() {
+                "basiclatin" => ('\0', '\u{7f}'), "latin1supplement" => ('\u{80}', '\u{ff}'),
+                "latinextendeda" => ('\u{100}', '\u{17f}'), "latinextendedb" => ('\u{180}', '\u{24f}'),
+                "combiningdiacriticalmarks" => ('\u{300}', '\u{36f}'), "greek" | "greekandcoptic" => ('\u{370}', '\u{3ff}'),
+                "cyrillic" => ('\u{400}', '\u{4ff}'), "hebrew" => ('\u{590}', '\u{5ff}'), "arabic" => ('\u{600}', '\u{6ff}'),
+                "thai" => ('\u{e00}', '\u{e7f}'), "generalpunctuation" => ('\u{2000}', '\u{206f}'),
+                "hiragana" => ('\u{3040}', '\u{309f}'), "katakana" => ('\u{30a0}', '\u{30ff}'),
+                "cjkunifiedideographs" => ('\u{4e00}', '\u{9fff}'), "hangulsyllables" => ('\u{ac00}', '\u{d7af}'),
+                _ => return Err(format!("Unicode block not supported: {{{n}}}")),
+            };
+            return Ok(vec![block]);
         }
         n => n.strip_prefix("Is").filter(|s| !s.is_empty()).unwrap_or(n),
     };

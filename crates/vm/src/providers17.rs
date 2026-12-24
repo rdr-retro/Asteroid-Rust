@@ -298,6 +298,17 @@ impl Vm {
             else { None };
         let Some(authority) = authority else { return Ok(None) };
         let Some((package, d)) = self.find_provider(&authority) else {
+            // La app de emergencias, que todo Android trae, aquí no está: su gesto está apagado.
+            if name == "call" && authority == "com.android.emergency.gesture" {
+                let b = self.alloc_object("Landroid/os/Bundle;")?;
+                self.local_roots.push(b);
+                let r = self.call_instance(b, "<init>", "()V", &[b]).and_then(|_| {
+                    let key = self.alloc_string("emergency_setting_value");
+                    self.call_instance(b, "putInt", "(Ljava/lang/String;I)V", &[b, key, 0])
+                });
+                self.local_roots.pop();
+                return r.map(|_| Some(Outcome::ReturnObject(b)));
+            }
             // Nadie lo ofrece: lo que dice Android a quien escribe o llama.
             if matches!(name, "insert" | "delete" | "update" | "bulkInsert" | "call") && !BUILT_IN.iter().any(|b| authority.starts_with(b)) {
                 let what = if name == "call" { "authority" } else { "URI" };

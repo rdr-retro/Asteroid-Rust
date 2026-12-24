@@ -163,6 +163,16 @@ fn database_utils_and_merge_cursor_on_sqlite() {
         let q = s(&mut vm, sql);
         vm.call_instance(db, "execSQL", "(Ljava/lang/String;)V", &[db, q]).unwrap();
     }
+    // La sentencia sin cursor de Android 15.
+    let q = s(&mut vm, "select _id, name from t where name = ?");
+    let raw = obj(vm.call_instance(db, "createRawStatement", "(Ljava/lang/String;)Landroid/database/sqlite/SQLiteRawStatement;", &[db, q]).unwrap());
+    let who = s(&mut vm, "b");
+    vm.call_instance(raw, "bindText", "(ILjava/lang/String;)V", &[raw, 1, who]).unwrap();
+    assert_eq!(vm.call_instance(raw, "step", "()Z", &[raw]).unwrap(), asteroid_vm::Outcome::ReturnInt(1));
+    assert_eq!(wide(vm.call_instance(raw, "getColumnLong", "(I)J", &[raw, 0]).unwrap()), 2);
+    let n = obj(vm.call_instance(raw, "getColumnText", "(I)Ljava/lang/String;", &[raw, 1]).unwrap());
+    assert_eq!(text(&vm, n).as_deref(), Some("b"));
+    assert_eq!(vm.call_instance(raw, "step", "()Z", &[raw]).unwrap(), asteroid_vm::Outcome::ReturnInt(0));
     let du = "Landroid/database/DatabaseUtils;";
     let q = s(&mut vm, "select count(*) from t");
     assert_eq!(wide(vm.call_static_sig(du, "longForQuery", "(Landroid/database/sqlite/SQLiteDatabase;Ljava/lang/String;[Ljava/lang/String;)J", &[db, q, 0]).unwrap()), 2);

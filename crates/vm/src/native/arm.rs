@@ -121,15 +121,18 @@ unsafe fn bionic_call(c: &mut Cpu, name: &str) {
 struct Start {
     f: u64,
     arg: u64,
+    /// App para la que trabaja: la del hilo que lo crea.
+    owner: Option<super::gil::Identity>,
 }
 
 extern "C" fn thread_main(p: *mut c_void) -> *mut c_void {
     let s = unsafe { Box::from_raw(p as *mut Start) };
+    super::gil::inherit(s.owner);
     unsafe { run::call(s.f, &[s.arg]) as *mut c_void }
 }
 
 unsafe fn pthread_create(c: &mut Cpu) {
-    let s = Box::into_raw(Box::new(Start { f: c.x[2], arg: c.x[3] }));
+    let s = Box::into_raw(Box::new(Start { f: c.x[2], arg: c.x[3], owner: super::gil::identity() }));
     c.x[2] = thread_main as *const () as u64;
     c.x[3] = s as u64;
     bionic_call(c, "pthread_create");

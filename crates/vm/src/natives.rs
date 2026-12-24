@@ -7529,6 +7529,10 @@ impl Vm {
                 };
                 Ok(Outcome::ReturnObject(mk(&mut *self, s, n)))
             }
+            "ofMinutes" | "ofHours" | "ofDays" => {
+                let unit = match name { "ofMinutes" => 60, "ofHours" => 3600, _ => 86_400 };
+                Ok(Outcome::ReturnObject(mk(&mut *self, wide_arg(args, 1).saturating_mul(unit), 0)))
+            }
             "ofMillis" => {
                 let m = wide_arg(args, 1);
                 Ok(Outcome::ReturnObject(mk(&mut *self, m.div_euclid(1000), (m.rem_euclid(1000) * 1_000_000) as i32)))
@@ -7938,7 +7942,7 @@ impl Vm {
             "Ljava/time/LocalTime;" => matches!(name, "of" | "ofNanoOfDay" | "parse"),
             "Ljava/time/LocalDateTime;" => name == "of" || name == "parse",
             "Ljava/time/Instant;" => matches!(name, "ofEpochSecond" | "ofEpochMilli" | "parse"),
-            "Ljava/time/Duration;" => matches!(name, "ofSeconds" | "ofMillis" | "ofNanos" | "parse"),
+            "Ljava/time/Duration;" => matches!(name, "ofSeconds" | "ofMillis" | "ofMinutes" | "ofHours" | "ofDays" | "ofNanos" | "parse"),
             "Ljava/time/Period;" => name == "of" || name == "parse",
             _ => false,
         }
@@ -16387,6 +16391,10 @@ impl Vm {
     /// Snapshot of any Collection, including app/Kotlin collections
     /// (EmptyList, persistent lists) via size()/get() or iterator().
     pub(crate) fn collection_elems_snapshot_mut(&mut self, handle: u32) -> Option<Vec<u32>> {
+        // entrySet(): sus elementos son las entradas, no las claves.
+        if matches!(self.object(handle).map(|o| &o.kind), Some(ObjectKind::RustEntrySet(_))) {
+            return self.iterable_elements(handle).ok();
+        }
         if let Some(v) = self.collection_elems_snapshot(handle) {
             return Some(v);
         }

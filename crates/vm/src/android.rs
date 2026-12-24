@@ -3761,7 +3761,9 @@ impl Vm {
                 desc.into(),
                 cls(
                     desc,
-                    Some("Ljava/lang/Object;"),
+                    Some(if desc.starts_with("Landroid/graphics/drawable/") && !matches!(desc, "Landroid/graphics/drawable/Drawable;" | "Landroid/graphics/drawable/Animatable;") {
+                        "Landroid/graphics/drawable/Drawable;"
+                    } else { "Ljava/lang/Object;" }),
                     vec![],
                     vec![
                         nm("<init>", "()V"),
@@ -6519,7 +6521,7 @@ impl Vm {
         );
         self.classes.entry("Landroid/graphics/PorterDuff$Mode;".into()).or_insert_with(|| cls("Landroid/graphics/PorterDuff$Mode;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("<init>", "(I)V")]));
         self.classes.entry("Landroid/graphics/Shader$TileMode;".into()).or_insert_with(|| cls("Landroid/graphics/Shader$TileMode;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("<init>", "(I)V")]));
-        self.classes.entry("Landroid/graphics/drawable/ColorDrawable;".into()).or_insert_with(|| cls("Landroid/graphics/drawable/ColorDrawable;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("<init>", "(I)V")]));
+        self.classes.entry("Landroid/graphics/drawable/ColorDrawable;".into()).or_insert_with(|| cls("Landroid/graphics/drawable/ColorDrawable;", Some("Landroid/graphics/drawable/Drawable;"), vec![], vec![nm("<init>", "()V"), nm("<init>", "(I)V")]));
         {
             // android.graphics.drawable.Icon (API 23): a resource,
             // bitmap or URI reference that loadDrawable() turns into
@@ -6541,9 +6543,9 @@ impl Vm {
                     nm("loadDrawable", "(Landroid/content/Context;)Landroid/graphics/drawable/Drawable;"),
                 ]));
         }
-        self.classes.entry("Landroid/graphics/drawable/StateListDrawable;".into()).or_insert_with(|| cls("Landroid/graphics/drawable/StateListDrawable;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("<init>", "(I)V")]));
-        self.classes.entry("Landroid/graphics/drawable/LayerDrawable;".into()).or_insert_with(|| cls("Landroid/graphics/drawable/LayerDrawable;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("<init>", "(I)V")]));
-        self.classes.entry("Landroid/graphics/drawable/NinePatchDrawable;".into()).or_insert_with(|| cls("Landroid/graphics/drawable/NinePatchDrawable;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("<init>", "(I)V")]));
+        self.classes.entry("Landroid/graphics/drawable/StateListDrawable;".into()).or_insert_with(|| cls("Landroid/graphics/drawable/StateListDrawable;", Some("Landroid/graphics/drawable/Drawable;"), vec![], vec![nm("<init>", "()V"), nm("<init>", "(I)V")]));
+        self.classes.entry("Landroid/graphics/drawable/LayerDrawable;".into()).or_insert_with(|| cls("Landroid/graphics/drawable/LayerDrawable;", Some("Landroid/graphics/drawable/Drawable;"), vec![], vec![nm("<init>", "()V"), nm("<init>", "(I)V")]));
+        self.classes.entry("Landroid/graphics/drawable/NinePatchDrawable;".into()).or_insert_with(|| cls("Landroid/graphics/drawable/NinePatchDrawable;", Some("Landroid/graphics/drawable/Drawable;"), vec![], vec![nm("<init>", "()V"), nm("<init>", "(I)V")]));
         self.classes.entry("Landroid/graphics/drawable/GradientDrawable;".into()).or_insert_with(|| cls("Landroid/graphics/drawable/GradientDrawable;", Some("Landroid/graphics/drawable/Drawable;"), vec![field("mColor", "I")], vec![
             nm("<init>", "()V"),
             nm("<init>", "(Landroid/graphics/drawable/GradientDrawable$Orientation;[I)V"),
@@ -8327,7 +8329,9 @@ impl Vm {
             );
             // Relative coords, as Android passes them.
             let rel = (bounds.0 - parent.0, bounds.1 - parent.1, bounds.2, bounds.3);
-            let forced = dirty.contains(&handle);
+            let measured = modern && has_layout && self.obj_field(handle, "Landroid/view/View;", "a2:needLayout", "Z") != 0;
+            if measured { self.set_obj_field(handle, "Landroid/view/View;", "a2:needLayout", "Z", 0); }
+            let forced = dirty.contains(&handle) || measured;
             if last == rel && !forced {
                 continue;
             }
@@ -8346,7 +8350,13 @@ impl Vm {
                 // current page there; without it the width stays
                 // 0 and every page selection scrolls to 0.
                 const EXACTLY: u32 = 0x4000_0000;
-                if let Err(e) = self.call_instance(
+                // super.onMeasure() borra la medida guardada para volver a
+                // estimarla. Una vista que se dibuja sola no da nada que
+                // estimar; con texto o hijos vale más la cuenta nueva.
+                let kept = self.find_view_node_mut(handle)
+                    .filter(|n| n.text.is_empty() && n.hint.is_empty() && n.children.is_empty())
+                    .and_then(|n| n.java_measured);
+                let measured = self.call_instance(
                     handle,
                     "onMeasure",
                     "(II)V",
@@ -8355,7 +8365,9 @@ impl Vm {
                         EXACTLY | (rel.2.max(0) as u32 & 0x3fff_ffff),
                         EXACTLY | (rel.3.max(0) as u32 & 0x3fff_ffff),
                     ],
-                ) {
+                );
+                if let (true, Some(m), Some(n)) = (modern, kept, self.find_view_node_mut(handle)) { n.java_measured.get_or_insert(m); }
+                if let Err(e) = measured {
                     let detail = match e {
                         crate::VmError::UncaughtException(h) => self.describe_exception(h),
                         other => other.to_string(),
@@ -9068,7 +9080,7 @@ impl Vm {
 
     // ---- Bitmap / Drawable / Cursor / SQLite helpers ----
 
-    fn make_bitmap(&mut self, image: gui::GuiImage) -> Result<u32, VmError> {
+    pub(crate) fn make_bitmap(&mut self, image: gui::GuiImage) -> Result<u32, VmError> {
         let h = self.alloc_object("Landroid/graphics/Bitmap;")?;
         self.set_obj_field(h, "Landroid/graphics/Bitmap;", "mWidth", "I", image.width as u32);
         self.set_obj_field(h, "Landroid/graphics/Bitmap;", "mHeight", "I", image.height as u32);
@@ -9303,7 +9315,7 @@ impl Vm {
     }
 
     /// StateListDrawable.addState items: (state ids, drawable).
-    fn state_list_items(&self, handle: u32) -> Vec<(Vec<i32>, u32)> {
+    pub(crate) fn state_list_items(&self, handle: u32) -> Vec<(Vec<i32>, u32)> {
         const C: &str = "Landroid/graphics/drawable/StateListDrawable;";
         let n = self.obj_field(handle, C, "a2:stn", "I") as usize;
         (0..n.min(64))
@@ -9316,7 +9328,7 @@ impl Vm {
     }
 
     /// android.R.attr state id -> selector state name.
-    fn state_attr_name(id: i32) -> Option<&'static str> {
+    pub(crate) fn state_attr_name(id: i32) -> Option<&'static str> {
         Some(match id.unsigned_abs() {
             0x0101_00a7 => "state_pressed",
             0x0101_009c => "state_focused",
@@ -11502,6 +11514,20 @@ impl Vm {
                         raw.push((id, v, 0x10));
                     }
                 }
+                // `?attr/…`: el valor que ya ha resuelto el tema del elemento.
+                for a in raw.iter_mut().filter(|a| a.2 == 0x02) {
+                    let m = child_snapshot.margin;
+                    let px = match a.0 {
+                        0x0101_00f4 => child_snapshot.layout_width,
+                        0x0101_00f5 => child_snapshot.layout_height,
+                        0x0101_00f6 | 0x0101_00f7 | 0x0101_03b5 | 0x0101_053b => m[0],
+                        0x0101_00f8 | 0x0101_053c => m[1],
+                        0x0101_00f9 | 0x0101_03b6 => m[2],
+                        0x0101_00fa => m[3],
+                        _ => continue,
+                    };
+                    (a.1, a.2) = (px, 0x10);
+                }
                 let attrs = self.make_attribute_set_full(&raw, &child_snapshot.raw_strings, child_snapshot.style_res);
                 let r = self.call_instance(parent_handle, "generateLayoutParams", gsig, &[parent_handle, attrs]);
                 if let Err(e) = &r {
@@ -11526,6 +11552,7 @@ impl Vm {
     }
 
     fn assign_view_handles_inner(&mut self, node: &mut crate::gui::ViewNode, context: u32, is_root: bool) {
+        let context = self.themed_context(context, node.theme_res);
         node.class = self.class_here(&node.class);
         node.custom_on_draw = self.classes.get(&node.class).is_some_and(|info| {
             info.methods.iter().any(|m| {
@@ -11689,6 +11716,11 @@ impl Vm {
                 } else {
                     vec![handle]
                 };
+                // View(Context, AttributeSet) deja puesto el fondo antes de que
+                // siga el constructor de la app.
+                if self.api_profile == crate::profile::ApiProfile::Android17 {
+                    let _ = self.keep_xml_background(handle, node.background_states.clone(), node.background_image.clone(), node.background);
+                }
                 match self.call_instance(handle, "<init>", sig, &args) {
                     Ok(_) => {
                         self.log_framework(format!(
@@ -14186,7 +14218,11 @@ impl Vm {
             "Landroid/telephony/TelephonyManager;" => Some(match name {
                 // No SIM/telephony hardware in the port: declared.
                 "getSimState" => Ok(Outcome::ReturnInt(1)), // SIM_STATE_ABSENT
+                "createForSubscriptionId" | "createForPhoneAccountHandle" => Ok(Outcome::ReturnObject(recv)),
                 "getPhoneType" => Ok(Outcome::ReturnInt(0)), // PHONE_TYPE_NONE
+                // Lo que lanza Android en un aparato sin telefonía.
+                "getImei" | "getMeid" | "getPrimaryImei" | "getDeviceSoftwareVersion" if self.api_profile == crate::profile::ApiProfile::Android17 =>
+                    Err(VmError::Throw("Ljava/lang/UnsupportedOperationException;".into(), "FEATURE_TELEPHONY".into())),
                 "listen" => {
                     self.log_framework("TelephonyManager.listen registrado; sin telefonía (sin eventos)".into());
                     Ok(Outcome::ReturnVoid)
@@ -20266,6 +20302,12 @@ impl Vm {
             if let Some(r) = self.message_call(declaring, args, sig, name) { return r; }
             if let Some(r) = self.span_call(declaring, args, sig, name) { return r; }
             if let Some(r) = self.scroll_and_alpha_call(declaring, args, name) { return r; }
+            if let Some(r) = self.tint17_call(args, name) { return r; }
+            if let Some(r) = self.background17_call(args, sig, name) { return r; }
+            if let Some(r) = self.toolbar17_call(args, sig, name) { return r; }
+            if let Some(r) = self.storage17_call(args, sig, name) { return r; }
+            if let Some(r) = self.helpers17_call(declaring, args, sig, name) { return r; }
+            if let Some(r) = self.media17_call(declaring, sig, name) { return r; }
             if let Some(r) = self.sysapp_call(declaring, recv, args, sig, name) { return r; }
             if let Some(r) = self.api17_call(declaring, recv, args, sig, name) { return r; }
             if declaring.starts_with("Landroid/util/Json") {
@@ -22325,9 +22367,7 @@ impl Vm {
                     // contenedor provisional de <merge>.
                     let pclass = self.object_class(parent).unwrap_or("").to_string();
                     for k in &kids {
-                        let vclass = self.object_class(k.handle).unwrap_or("Landroid/view/View;").to_string();
-                        self.set_obj_field(k.handle, &vclass, "mLayoutParams", "Landroid/view/ViewGroup$LayoutParams;", 0);
-                        self.materialize_layout_params(&pclass, k);
+                        self.params_from_parent(parent, &pclass, k);
                     }
                     let handles: Vec<u32> = kids.iter().map(|k| k.handle).collect();
                     let parent_class = self.object_class(parent).unwrap_or("").to_string();
@@ -22346,9 +22386,19 @@ impl Vm {
                     }
                 }
                 if parent != 0 && attach {
+                    let modern = self.api_profile == crate::profile::ApiProfile::Android17;
+                    if modern && self.find_view_node_mut(parent).is_some() {
+                        // root.addView(temp, root.generateLayoutParams(attrs)).
+                        let pclass = self.object_class(parent).unwrap_or("").to_string();
+                        self.params_from_parent(parent, &pclass, &tree);
+                    }
                     if let Some(parent_node) = self.find_view_node_mut(parent) {
                         let inflated = tree.clone();
                         parent_node.children.push(tree);
+                        if modern {
+                            let pclass = self.object_class(parent).unwrap_or("").to_string();
+                            self.dispatch_view_added(parent, &pclass, inflated.handle);
+                        }
                         self.log_framework(format!(
                             "LayoutInflater.inflate(0x{layout:08x}) adjuntado al padre"
                         ));
@@ -22708,6 +22758,14 @@ impl Vm {
                 // Same pool as execute (SERIAL/THREAD_POOL executors).
                 let params = args.get(2).copied().unwrap_or(0);
                 return self.call_instance(recv, "execute", "([Ljava/lang/Object;)Landroid/os/AsyncTask;", &[recv, params]);
+            }
+            // AsyncTask.execute(Runnable), estático: al ejecutor por defecto.
+            ("execute", "(Ljava/lang/Runnable;)V") if self.api_profile == crate::profile::ApiProfile::Android17 && declaring == "Landroid/os/AsyncTask;" => {
+                const E: &str = "Ljava/util/concurrent/Executor;";
+                let pool = self.statics.get(&("Landroid/os/AsyncTask;".into(), "SERIAL_EXECUTOR".into(), E.into())).copied().unwrap_or(0);
+                let task = args.first().copied().unwrap_or(0);
+                if pool == 0 { return self.call_instance(task, "run", "()V", &[task]); }
+                self.call_instance(pool, "execute", "(Ljava/lang/Runnable;)V", &[pool, task])
             }
             ("execute", "([Ljava/lang/Object;)Landroid/os/AsyncTask;") => {
                 let params = args.get(1).copied().unwrap_or(0);
@@ -25251,6 +25309,14 @@ impl Vm {
                             let _ = self.call_instance(drawable, "setCallback", "(Landroid/graphics/drawable/Drawable$Callback;)V", &[drawable, recv]);
                             self.log_framework(format!("View.{name}: drawable {dc} de la app; se dibuja con su draw(Canvas)"));
                         } else {
+                            if name == "setBackgroundDrawable" && !crate::spaces::system_class(&dc) && self.api_profile == crate::profile::ApiProfile::Android17 {
+                                // Lo pintará rasterize_java_backgrounds; el fondo anterior ya no vale.
+                                if let Some(node) = self.ensure_view_node(recv) {
+                                    node.background = None;
+                                    node.background_image = None;
+                                    node.background_states.clear();
+                                }
+                            }
                             self.log_framework(format!("View.{name}: drawable {dc} sin píxeles (no dibujado)"))
                         }
                     }
@@ -25404,6 +25470,13 @@ impl Vm {
                 let key = if name == "getScrollX" { "mScrollX" } else { "mScrollY" };
                 Ok(Outcome::ReturnInt(self.obj_field(recv, &class, key, "I") as i32))
             }
+            // View.scrollBy: pasa por scrollTo, que la vista puede limitar.
+            ("scrollBy", "(II)V") if self.api_profile == crate::profile::ApiProfile::Android17 => {
+                let class = self.object_class(recv).unwrap_or("Landroid/view/View;").to_string();
+                let to = ["mScrollX", "mScrollY"].map(|k| self.obj_field(recv, &class, k, "I"));
+                let by = |i: usize| args.get(i).copied().unwrap_or(0);
+                self.call_instance(recv, "scrollTo", "(II)V", &[recv, to[0].wrapping_add(by(1)), to[1].wrapping_add(by(2))])
+            }
             ("scrollTo", _) | ("scrollBy", _) => {
                 let class = self.object_class(recv).unwrap_or("Landroid/view/View;").to_string();
                 let (dx, dy) = (
@@ -25518,6 +25591,11 @@ impl Vm {
                     let real = self.find_method_declaring(&class, "onLayout", "(ZIIII)V")
                         .is_some_and(|(d, m)| !crate::spaces::system_class(&d) && matches!(m.kind, crate::object::MethodKind::Code { .. }))
                         || self.class_is(&class, "Landroid/widget/FrameLayout;");
+                    self.set_obj_field(recv, "Landroid/view/View;", "a2:needLayout", "Z", 0);
+                    if !real && self.class_is(&class, "Landroid/widget/Toolbar;") {
+                        // Quien la coloca lee enseguida dónde quedan sus hijos.
+                        if let Some(n) = self.find_view_node_mut(recv) { let b = n.bounds; gui::layout(n, b.0, b.1, b.2, b.3); }
+                    }
                     if real {
                         let last = (
                             self.obj_field(recv, &class, "view:lastL", "I") as i32 - 1,
@@ -25684,11 +25762,21 @@ impl Vm {
                 if overrides || modern {
                     let _ = self.call_instance(recv, "onMeasure", "(II)V", &[recv, w_spec, h_spec]);
                 }
+                // PFLAG_LAYOUT_REQUIRED: tras medirse toca onLayout, aunque no cambie de sitio.
+                if overrides && modern { self.set_obj_field(recv, "Landroid/view/View;", "a2:needLayout", "Z", 1); }
                 // Modern apps: whatever onMeasure passed to
                 // setMeasuredDimension is the measured size, as in AOSP.
                 if modern
                     && self.obj_field(recv, &class, "view:measSet", "Z") != 0
                 {
+                    // Una vista de la app dentro de contenedores del sistema:
+                    // el árbol usa su medida en vez de volver a estimarla.
+                    let own = self.find_method_declaring(&class, "onMeasure", "(II)V")
+                        .is_some_and(|(d, m)| !crate::spaces::system_class(&d) && matches!(m.kind, crate::object::MethodKind::Code { .. }));
+                    if own {
+                        let size = ["view:measuredW", "view:measuredH"].map(|k| (self.obj_field(recv, &class, k, "I") as i32).max(0));
+                        if let Some(n) = self.find_view_node_mut(recv) { n.java_measured = Some((size[0], size[1])); }
+                    }
                     return Ok(Outcome::ReturnVoid);
                 }
                 // View.onMeasure default: measured size is the
@@ -25867,7 +25955,8 @@ impl Vm {
                         // Intrinsic size: the spec already carries the
                         // parent's decision about layout_width/height.
                         let saved = (n.layout_width, n.layout_height);
-                        n.layout_width = -2;
+                        // Con ancho exacto, los hijos con peso parten sus líneas a su parte.
+                        n.layout_width = if w_spec & 0xc000_0000 == 0x4000_0000 { -1 } else { -2 };
                         n.layout_height = -2;
                         // La medida guardada es de la pasada anterior.
                         n.java_measured = None;
@@ -28491,7 +28580,7 @@ impl Vm {
                 }
                 Ok(Outcome::ReturnVoid)
             }
-            ("isEmpty", "()Z") => {
+            ("isEmpty", "()Z") if !self.object_class(recv).is_some_and(|c| c.starts_with("Landroid/os/") && c.ends_with("Bundle;")) => {
                 let class = self.object_class(recv).unwrap_or("").to_string();
                 if class.contains("Adapter") || self.class_is(&class, "Landroid/widget/ArrayAdapter;") {
                     let count = self.call_instance(recv, "getCount", "()I", &[recv])?;
@@ -29426,6 +29515,9 @@ impl Vm {
                 self.log_framework(format!("PackageManager.{name}: {n} paquetes del registro instalado"));
                 Ok(Outcome::ReturnObject(list))
             }
+            ("queryIntentActivitiesAsUser", "(Landroid/content/Intent;II)Ljava/util/List;") => {
+                self.call_instance(recv, "queryIntentActivities", "(Landroid/content/Intent;I)Ljava/util/List;", &args[..3])
+            }
             ("queryIntentActivities", _) => {
                 let intent = args.get(1).copied().unwrap_or(0);
                 let action_h = self.obj_field(intent, "Landroid/content/Intent;", "mAction", "Ljava/lang/String;");
@@ -29460,7 +29552,14 @@ impl Vm {
                     ));
                     return Ok(Outcome::ReturnObject(list));
                 }
-                let pkgs = self.installed_packages.clone();
+                let mut pkgs = self.installed_packages.clone();
+                // Intent.setPackage: solo valen las actividades de ese paquete.
+                if self.api_profile == crate::profile::ApiProfile::Android17 {
+                    let only = self.obj_field(intent, "Landroid/content/Intent;", "mPackage", "Ljava/lang/String;");
+                    if let Some(only) = self.string_value(only).filter(|p| !p.is_empty()).map(str::to_string) {
+                        pkgs.retain(|p| p.package == only);
+                    }
+                }
                 let mut n = 0;
                 for pkg in &pkgs {
                     let activity = if cats.contains("android.intent.category.HOME") {
@@ -30855,7 +30954,10 @@ impl Vm {
                     let layers = self.own_resources().map(|p| p.drawable_layers(res_id)).unwrap_or_default();
                     if !layers.is_empty() {
                         let ripple = self.own_resources().and_then(|p| p.xml_root_name(res_id)).as_deref() == Some("ripple");
-                        return self.make_layer_drawable(ripple, layers).map(Outcome::ReturnObject);
+                        let pad = image.as_ref().and_then(|i| i.shape_padding());
+                        let h = self.make_layer_drawable(ripple, layers)?;
+                        if let Some(p) = pad { self.store_padding(h, p); }
+                        return Ok(Outcome::ReturnObject(h));
                     }
                 }
                 // Framework progress_indeterminate (0x01080279) and
@@ -31248,7 +31350,7 @@ impl Vm {
                 Ok(Outcome::ReturnVoid)
             }
             ("getInstance" | "getNumberInstance" | "getIntegerInstance" | "getPercentInstance" | "getCurrencyInstance", _)
-                if sig.ends_with(")Ljava/text/NumberFormat;") =>
+                if sig.ends_with("/text/NumberFormat;") =>
             {
                 let pattern = match name {
                     "getIntegerInstance" => "#,##0",
@@ -32659,7 +32761,7 @@ impl Vm {
                         Ok(Outcome::ReturnObject(h))
                     }
                     None => Err(VmError::Runtime(format!(
-                        "getString(0x{id:08x}): string no resuelto en resources.arsc"
+                        "getString(0x{id:08x}): string no resuelto en resources.arsc ({}, {:x?})", self.package_name.as_deref().unwrap_or("?"), self.own_resources().and_then(|p| p.typed_value(id))
                     ))),
                 }
             }
@@ -33323,7 +33425,9 @@ impl Vm {
                     "biometric" => Some("Landroid/hardware/biometrics/BiometricManager;"),
                     "credential" => Some("Landroid/credentials/CredentialManager;"),
                     _ if self.api_profile == crate::profile::ApiProfile::Android17 =>
-                        PLATFORM_SERVICES.iter().find(|(n, _)| *n == svc).map(|(_, c)| *c),
+                        PLATFORM_SERVICES.iter().find(|(n, _)| *n == svc).map(|(_, c)| *c)
+                            // Pedido por su clase: todo gestor del sistema existe.
+                            .or(Some(svc.as_str()).filter(|s| s.starts_with("Landroid/") && s.ends_with("Manager;"))),
                     _ => None,
                 };
                 match class {
@@ -35220,6 +35324,8 @@ impl Vm {
         }
         for (k, v) in [
             ("ro.build.version.sdk", profile.sdk_int().to_string()),
+            // Interruptor de AOSP para el fabricante: diseño Material 3 Expressive en Ajustes.
+            ("is_expressive_design_enabled", (profile == crate::profile::ApiProfile::Android17).to_string()),
             ("ro.build.version.release", profile.release().to_string()),
             ("ro.build.version.codename", "REL".to_string()),
             ("ro.asteroid.profile", profile.label().to_string()),

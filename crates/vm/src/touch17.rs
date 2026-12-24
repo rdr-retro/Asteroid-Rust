@@ -327,6 +327,73 @@ impl Vm {
         }
     }
 
+    /// Arrastra `dy` px la lista de la app que hay bajo el dedo (RecyclerView,
+    /// NestedScrollView…). Las reglas de AndroidX deciden el reparto: primero
+    /// el padre (la barra que se pliega), luego la lista, y el resto al padre.
+    pub(crate) fn scroll_app_view(&mut self, x: i32, y: i32, dy: i32) -> bool {
+        const RANGE: &str = "computeVerticalScrollRange";
+        if self.api_profile != ApiProfile::Android17 || dy == 0 { return false; }
+        fn under(n: &gui::ViewNode, x: i32, y: i32, out: &mut Vec<u32>) {
+            let (l, t, w, h) = n.bounds;
+            if n.visibility != 0 || x < l || y < t || x >= l + w || y >= t + h { return; }
+            if n.handle != 0 { out.push(n.handle); }
+            // Solo la rama de delante, como el reparto de toques de Android.
+            let (x, y) = (x + n.scroll_x, y + n.scroll_y);
+            for c in n.children.iter().rev() {
+                let before = out.len();
+                under(c, x, y, out);
+                if out.len() > before { break; }
+            }
+        }
+        let mut views = Vec::new();
+        if let Some(root) = self.content_view.as_ref() { under(root, x, y, &mut views); }
+        views.retain(|h| {
+            let class = self.object_class(*h).unwrap_or("").to_string();
+            self.find_method_declaring(&class, RANGE, "()I").is_some_and(|(d, _)| !crate::spaces::system_class(&d))
+        });
+        let mark = self.extra_gc_roots.len();
+        self.extra_gc_roots.extend(&views);
+        let moved = views.iter().rev().any(|v| self.scroll_view_by(*v, dy).unwrap_or(false));
+        self.extra_gc_roots.truncate(mark);
+        if moved {
+            self.services.tree_scrolled = true;
+            self.force_render = true;
+        }
+        moved
+    }
+
+    fn scroll_view_by(&mut self, view: u32, dy: i32) -> Result<bool, VmError> {
+        let class = self.object_class(view).unwrap_or("").to_string();
+        let has = |vm: &Vm, n: &str, s: &str| vm.find_method_declaring(&class, n, s).is_some_and(|(d, _)| !crate::spaces::system_class(&d));
+        let int = |vm: &mut Vm, n: &str| match vm.call_instance(view, n, "()I", &[view]) { Ok(Outcome::ReturnInt(v)) => v, _ => 0 };
+        let nested = has(self, "startNestedScroll", "(II)Z") && has(self, "dispatchNestedPreScroll", "(II[I[II)Z") && has(self, "dispatchNestedScroll", "(IIII[II)Z")
+            && matches!(self.call_instance(view, "startNestedScroll", "(II)Z", &[view, 2, 0])?, Outcome::ReturnInt(1));
+        let mut left = dy;
+        if nested {
+            let used = self.alloc_array("[I", 2)?;
+            self.extra_gc_roots.push(used);
+            self.call_instance(view, "dispatchNestedPreScroll", "(II[I[II)Z", &[view, 0, dy as u32, used, 0, 0])?;
+            left -= self.array_get_at(used, 1).unwrap_or(0) as i32;
+        }
+        let (range, extent, offset) = (int(self, "computeVerticalScrollRange"), int(self, "computeVerticalScrollExtent"), int(self, "computeVerticalScrollOffset"));
+        let step = left.clamp(-offset.max(0), (range - extent - offset).max(0));
+        if step != 0 {
+            let before = int(self, "getScrollY");
+            self.call_instance(view, "scrollBy", "(II)V", &[view, 0, step as u32])?;
+            let after = int(self, "getScrollY");
+            if after != before {
+                let sx = int(self, "getScrollX") as u32;
+                let _ = self.call_instance(view, "onScrollChanged", "(IIII)V", &[view, sx, after as u32, sx, before as u32]);
+            }
+            left -= step;
+        }
+        if nested {
+            if left != 0 { self.call_instance(view, "dispatchNestedScroll", "(IIII[II)Z", &[view, 0, step as u32, 0, left as u32, 0, 0])?; }
+            if has(self, "stopNestedScroll", "(I)V") { self.call_instance(view, "stopNestedScroll", "(I)V", &[view, 0])?; }
+        }
+        Ok(nested || step != 0)
+    }
+
     /// Vista web bajo el dedo, si no hay nada del sistema delante.
     fn web_view_at(&self, x: i32, y: i32) -> u32 {
         if !self.web_layer || self.is_locked() || self.power_menu || self.recents_open || self.shade_open

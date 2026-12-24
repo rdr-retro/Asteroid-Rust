@@ -828,6 +828,8 @@ pub struct ViewNode {
     pub layout_height: i32,
     pub weight: f32,
     pub gravity: i32,
+    /// View.setTextAlignment (0 = según gravity).
+    pub text_alignment: i32,
     pub layout_gravity: i32,
     pub padding: [i32; 4], // left, top, right, bottom (px, density 1)
     pub margin: [i32; 4],
@@ -897,6 +899,10 @@ pub struct ViewNode {
     pub stub_inflated_id: i32,
     /// Raw layout attributes: (resource id, typed data, data type).
     pub raw_attrs: Vec<(u32, i32, u8)>,
+    /// `android:theme` del elemento, ya resuelto: su contexto lleva ese tema.
+    pub theme_res: u32,
+    /// Estados que añade la propia vista (onCreateDrawableState).
+    pub extra_states: Vec<&'static str>,
     /// String values of raw attributes (literal strings in the XML).
     pub raw_strings: Vec<(u32, String)>,
     /// The element's style="@style/..." (0 when absent).
@@ -1031,6 +1037,7 @@ impl ViewNode {
             layout_height: WRAP_CONTENT,
             weight: 0.0,
             gravity: 0,
+            text_alignment: 0,
             layout_gravity: -1,
             padding: [0; 4],
             margin: [0; 4],
@@ -1072,6 +1079,8 @@ impl ViewNode {
             stub_layout: 0,
             stub_inflated_id: -1,
             raw_attrs: Vec::new(),
+            theme_res: 0,
+            extra_states: Vec::new(),
             raw_strings: Vec::new(),
             style_res: 0,
             relative_rules: Vec::new(),
@@ -1135,6 +1144,12 @@ impl ViewNode {
         inner.rsplit('/').next().unwrap_or(inner)
     }
 
+    /// TextView.getLayoutAlignment: textAlignment manda sobre gravity.
+    fn text_gravity(&self) -> i32 {
+        let side = match self.text_alignment { 2 | 5 => 0x03, 3 | 6 => 0x05, 4 => 0x01, _ => return self.gravity };
+        (self.gravity & !0x07) | side
+    }
+
     /// Texto tal como se ve (textAllCaps).
     pub fn shown_text(&self) -> std::borrow::Cow<'_, str> {
         let t = if self.text.is_empty() { &self.hint } else { &self.text };
@@ -1152,7 +1167,7 @@ impl ViewNode {
                 "state_window_focused" => true,
                 "state_active" => self.selected,
                 "state_checkable" => true,
-                _ => false,
+                other => self.extra_states.iter().any(|s| *s == other),
             };
             have == *want
         })
@@ -1163,7 +1178,7 @@ impl ViewNode {
             // drawer handle. A state_window_focused item alone
             // must not paint the focused background on every cell.
             if !self.pressed && !self.focused && !self.selected
-                && states.iter().any(|(name, _)| name != "state_enabled") {
+                && states.iter().any(|(name, _)| name != "state_enabled" && !self.extra_states.iter().any(|s| s == name)) {
                 continue;
             }
             if self.state_matches(states) {
@@ -4225,6 +4240,7 @@ fn is_container(node: &ViewNode) -> bool {
 /// ¿Hay dentro una lista que se rellena según el sitio que le den? Lo que
 /// lleva puesto no dice cuánto ocuparía.
 fn holds_list(node: &ViewNode) -> bool {
+    if node.java_measured.is_some() { return false; }
     let name = node.simple_name();
     ["RecyclerView", "ListView", "GridView", "ViewPager"].iter().any(|l| name.contains(l))
         || node.children.iter().any(|c| c.visibility != 8 && holds_list(c))
@@ -4321,12 +4337,20 @@ fn measure_as(node: &ViewNode, layout_width: i32, layout_height: i32, avail_w: i
             if (name == "LinearLayout" && !node.orientation_vertical) || name == "TabWidget" {
                 let mut tw = pad_w;
                 let mut th = 0;
+                // Lo que dejan libre los hijos sin peso: a ese ancho parte sus líneas uno con peso.
+                let (rest, weights) = if !modern() || layout_width == WRAP_CONTENT { (inner_w, 0.0) } else {
+                    node.children.iter().filter(|c| c.visibility != 8).fold((inner_w, 0.0f32), |(r, t), c| {
+                        let w = if c.weight > 0.0 { 0 } else { child_size(c, inner_w, avail_h).0 };
+                        (r - w - c.margin[0] - c.margin[2], t + c.weight.max(0.0))
+                    })
+                };
                 for child in node.children.iter().filter(|c| c.visibility != 8) {
                     let grows = modern() && child.weight > 0.0 && child.layout_width == 0 && !holds_list(child);
+                    let share = if grows && weights > 0.0 { (rest.max(0) as f32 * child.weight / weights) as i32 } else { inner_w };
                     let lw = if grows { WRAP_CONTENT } else { child.layout_width };
-                    let (mw, mh) = measure_as(child, lw, child.layout_height, inner_w, avail_h - pad_h);
+                    let (mw, mh) = measure_as(child, lw, child.layout_height, share, avail_h - pad_h);
                     let cw = if !grows && child.layout_width >= 0 { child.layout_width } else { mw };
-                    let ch = if child.layout_height >= 0 { child.layout_height } else { mh };
+                    let ch = if child.layout_height >= 0 { child.java_measured.map_or(child.layout_height, |m| m.1.max(child.layout_height)) } else { mh };
                     tw += cw + child.margin[0] + child.margin[2];
                     th = th.max(ch + child.margin[1] + child.margin[3]);
                 }
@@ -4340,7 +4364,7 @@ fn measure_as(node: &ViewNode, layout_width: i32, layout_height: i32, avail_w: i
                     let lh = if grows { WRAP_CONTENT } else { child.layout_height };
                     let (mw, mh) = measure_as(child, child.layout_width, lh, inner_w, avail_h - pad_h);
                     let cw = if child.layout_width >= 0 { child.layout_width } else { mw };
-                    let ch = if !grows && child.layout_height >= 0 { child.layout_height } else { mh };
+                    let ch = if !grows && child.layout_height >= 0 { child.java_measured.map_or(child.layout_height, |m| m.1.max(child.layout_height)) } else { mh };
                     tw = tw.max(cw + child.margin[0] + child.margin[2]);
                     th += ch + child.margin[1] + child.margin[3];
                 }
@@ -4356,15 +4380,36 @@ fn measure_as(node: &ViewNode, layout_width: i32, layout_height: i32, avail_w: i
                         let (mw, mh) = measure(child, inner_w, avail_h - pad_h);
                         (
                             if child.layout_width >= 0 { child.layout_width } else { mw },
-                            if child.layout_height >= 0 { child.layout_height } else { mh },
+                            if child.layout_height >= 0 { child.java_measured.map_or(child.layout_height, |m| m.1.max(child.layout_height)) } else { mh },
                         )
                     }
                 }).collect();
                 let mut tw = 0;
                 let mut th = 0;
+                // Android 17: cada uno baja lo que baja su ancla, y las suyas.
+                let tops = if modern() && (name == "RelativeLayout" || node.relative_layout) {
+                    let mut tops: Vec<i32> = node.children.iter().map(|c| c.margin[1]).collect();
+                    for _ in 0..node.children.len().min(16) {
+                        let mut moved = false;
+                        for (i, child) in node.children.iter().enumerate().filter(|(_, c)| c.visibility != 8) {
+                            for (_, anchor) in child.relative_rules.iter().filter(|r| r.0 == "layout_below") {
+                                let Some(j) = related_view(&node.children, "layout_below", *anchor) else { continue };
+                                let top = tops[j] + sizes[j].1 + node.children[j].margin[3] + child.margin[1];
+                                if j != i && top > tops[i] { tops[i] = top; moved = true; }
+                            }
+                        }
+                        if !moved { break; }
+                    }
+                    Some(tops)
+                } else { None };
                 for (i, child) in node.children.iter().enumerate() {
                     if child.visibility == 8 { continue; }
                     let (cw, ch) = sizes[i];
+                    if let Some(tops) = &tops {
+                        tw = tw.max(cw + child.margin[0] + child.margin[2]);
+                        th = th.max(tops[i] + ch + child.margin[3]);
+                        continue;
+                    }
                     let mut top = child.margin[1];
                     for (rule, anchor) in &child.relative_rules {
                         if rule == "layout_below" {
@@ -4525,6 +4570,19 @@ fn grid_layout_cells(node: &ViewNode, iw: i32, ih: i32) -> (Vec<(usize, i32, i32
     (cells, col_x[ncols], row_y[nrows])
 }
 
+/// RelativeLayout.getRelatedView: el hermano al que ata la regla; si está
+/// GONE, el que diga la misma regla de ese hermano.
+fn related_view(children: &[ViewNode], rule: &str, anchor: i32) -> Option<usize> {
+    let mut anchor = anchor;
+    for _ in 0..=children.len() {
+        let j = children.iter().position(|c| c.id == anchor && c.id != -1)?;
+        if children[j].visibility != 8 { return Some(j); }
+        if !modern() { return None; }
+        anchor = children[j].relative_rules.iter().find(|r| r.0 == rule)?.1;
+    }
+    None
+}
+
 fn child_size(node: &ViewNode, avail_w: i32, avail_h: i32) -> (i32, i32) {
     if node.visibility == 8 {
         return (0, 0);
@@ -4533,12 +4591,13 @@ fn child_size(node: &ViewNode, avail_w: i32, avail_h: i32) -> (i32, i32) {
     let w = match node.layout_width {
         MATCH_PARENT => (avail_w - node.margin[0] - node.margin[2]).max(0),
         WRAP_CONTENT => mw.min(avail_w),
-        px => px,
+        // Una vista de la app puede medirse más que lo que pide su XML.
+        px => node.java_measured.map_or(px, |m| m.0.max(px)),
     };
     let h = match node.layout_height {
         MATCH_PARENT => (avail_h - node.margin[1] - node.margin[3]).max(0),
         WRAP_CONTENT => mh.min(avail_h),
-        px => px,
+        px => node.java_measured.map_or(px, |m| m.1.max(px)),
     };
     // EXACTLY ignora el mínimo, como View.getDefaultSize / TextView.onMeasure.
     if modern() && node.widget.is_some() {
@@ -5082,7 +5141,8 @@ pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
     } else if name == "LinearLayout" {
         // Wrap-height row: match_parent children get the height of
         // the tallest non-match child, not the whole window.
-        let ih = if node.layout_height == WRAP_CONTENT {
+        // Colocada por su padre con View.layout(), su alto ya es el definitivo.
+        let ih = if node.layout_height == WRAP_CONTENT && !own_layout {
             node.children
                 .iter()
                 .filter(|c| c.visibility != 8 && c.layout_height != MATCH_PARENT)
@@ -5092,6 +5152,8 @@ pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
                 })
                 .max()
                 .unwrap_or(ih)
+                // minHeight también agranda la fila donde se centran.
+                .max(if modern() { node.min_height - node.padding[1] - node.padding[3] } else { 0 })
                 .min(ih)
         } else {
             ih
@@ -5133,7 +5195,7 @@ pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
                 child.bounds = (cx, iy, 0, 0);
                 continue;
             }
-            let (mut cw, ch) = child_size(child, iw, ih);
+            let (mut cw, mut ch) = child_size(child, iw, ih);
             if child.weight == 0.0
                 && child.layout_width == MATCH_PARENT
                 && total_weight > 0.0
@@ -5156,6 +5218,9 @@ pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
                 cw = (((leftover - child.margin[0] - child.margin[2]) as f32)
                     * child.weight
                     / total_weight) as i32;
+                if modern() && child.layout_height == WRAP_CONTENT && !holds_list(child) {
+                    ch = child_size(child, cw, ih).1;
+                }
             }
             let mut cy = iy + child.margin[1];
             let grav = if child.layout_gravity >= 0 {
@@ -5192,10 +5257,10 @@ pub fn layout(node: &mut ViewNode, x: i32, y: i32, w: i32, h: i32) {
                     // Un ancla que no está (o está GONE) no ata a nadie:
                     // Android pasa por alto la regla (RelativeLayout.java).
                     let to_sibling = !rule.starts_with("layout_alignParent") && !rule.starts_with("layout_center");
-                    if to_sibling && !node.children.iter().any(|c| c.id == *anchor && c.id != -1 && c.visibility != 8) { continue; }
-                    let anchor_bounds = node.children.iter().enumerate()
-                        .find(|(_, c)| c.id == *anchor && c.id != -1)
-                        .and_then(|(j, _)| placed[j].map(|(ax, ay)| (ax, ay, sizes[j].0, sizes[j].1)));
+                    let sibling = related_view(&node.children, rule, *anchor);
+                    if to_sibling && sibling.is_none() { continue; }
+                    let anchor_bounds = sibling
+                        .and_then(|j| placed[j].map(|(ax, ay)| (ax, ay, sizes[j].0, sizes[j].1)));
                     match rule.as_str() {
                         "layout_alignParentBottom" if *anchor != 0 => cy = iy + ih - ch - child.margin[3],
                         "layout_alignParentTop" if *anchor != 0 => cy = iy + child.margin[1],
@@ -5684,7 +5749,7 @@ fn draw_node_body(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i
                     firsts.push(a);
                     chars[a..b].iter().collect()
                 }).collect()
-            } else if node.single_line || node.ellipsize != 0 {
+            } else if node.single_line || node.ellipsize != 0 && !(modern() && node.max_lines != 1) {
                 vec![ellipsize_text(text, avail_w, sp(node.text_size_sp), node.bold, node.ellipsize)]
             } else {
                 wrap_text(text, avail_w, sp(node.text_size_sp), node.bold)
@@ -5713,9 +5778,9 @@ fn draw_node_body(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i
                 // Label sits right under the icon, like the
                 // original BubbleTextView, not at the cell bottom.
                 ty = y + dp(4.0) + dp(48.0).min(w).min((h - dp(26.0)).max(dp(24.0))) + dp(2.0);
-            } else if node.gravity & 0x70 == 0x50 {
+            } else if node.text_gravity() & 0x70 == 0x50 {
                 ty = y + h - node.padding[3] - total_h;
-            } else if node.gravity & 0x70 == 0x10 || (name != "TextView" && name != "CheckBox" && name != "RadioButton") {
+            } else if node.text_gravity() & 0x70 == 0x10 || (name != "TextView" && name != "CheckBox" && name != "RadioButton") {
                 ty = if modern() { y + node.padding[1] + ((h - node.padding[1] - node.padding[3] - total_h) / 2).max(0) }
                     else { y + ((h - total_h) / 2).max(0) };
             }
@@ -5731,9 +5796,9 @@ fn draw_node_body(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i
                 let mut tx = x + node.padding[0] + compound_left_w;
                 if name == "CheckBox" || name == "RadioButton" {
                     tx = x + dp(30.0);
-                } else if node.gravity & 0x07 == 0x01 || (name != "TextView" && node.gravity == 0) {
+                } else if node.text_gravity() & 0x07 == 0x01 || (name != "TextView" && node.text_gravity() == 0) {
                     tx = x + compound_left_w + if modern() { node.padding[0] } else { 0 } + ((avail_w - tw) / 2).max(0);
-                } else if node.gravity & 0x07 == 0x05 && (!modern() || node.gravity & 0x07 != 0x07) {
+                } else if node.text_gravity() & 0x07 == 0x05 && (!modern() || node.text_gravity() & 0x07 != 0x07) {
                     tx = x + w - node.padding[2] - compound_right_w - tw;
                 }
                 // Declared android:shadow* wins; BubbleTextView
@@ -5821,18 +5886,18 @@ fn draw_node_body(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i
             } else {
                 node.text_color.unwrap_or(COLOR_EDIT_TEXT)
             };
-            let ty = if node.gravity & 0x70 == 0x50 {
+            let ty = if node.text_gravity() & 0x70 == 0x50 {
                 y + h - node.padding[3] - line_height(sp(node.text_size_sp))
-            } else if node.gravity & 0x70 == 0x30 && h > line_height(sp(node.text_size_sp)) * 2 {
+            } else if node.text_gravity() & 0x70 == 0x30 && h > line_height(sp(node.text_size_sp)) * 2 {
                 y + node.padding[1]
             } else {
                 // EditText framework style: center_vertical.
                 y + ((h - line_height(sp(node.text_size_sp))) / 2).max(0)
             };
             let tw = measure_text(text, sp(node.text_size_sp), node.bold);
-            let tx = if node.gravity & 0x07 == 0x05 {
+            let tx = if node.text_gravity() & 0x07 == 0x05 {
                 x + w - node.padding[2] - tw
-            } else if node.gravity & 0x07 == 0x01 {
+            } else if node.text_gravity() & 0x07 == 0x01 {
                 x + ((w - tw) / 2).max(0)
             } else {
                 x + node.padding[0] + dp(6.0)

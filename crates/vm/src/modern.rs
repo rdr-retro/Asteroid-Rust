@@ -1072,6 +1072,7 @@ impl Vm {
         self.register_executor17();
         self.register_signatures17();
         self.register_broadcasts17();
+        self.register_streams17();
         self.register_providers17();
         self.register_lrucache();
         self.register_values17();
@@ -1080,6 +1081,7 @@ impl Vm {
         self.register_sync17();
         self.register_textio17();
         self.register_users17();
+        self.register_toolbar17();
         self.register_java17();
         self.register_motion17();
         self.register_keys17();
@@ -1592,6 +1594,15 @@ impl Vm {
         }
     }
 
+    fn has_attached_parent(&self, view: u32) -> bool {
+        fn find(n: &crate::gui::ViewNode, view: u32, up: bool, seen: &std::collections::HashSet<u32>) -> Option<bool> {
+            if n.handle == view { return Some(up); }
+            let up = up || seen.contains(&n.handle);
+            n.children.iter().find_map(|c| find(c, view, up, seen))
+        }
+        view != 0 && self.content_view.as_ref().and_then(|r| find(r, view, false, &self.attached_views)).unwrap_or(false)
+    }
+
     fn dispatch_attach_once(&mut self) {
         let Some(root) = self.content_view.clone() else { return };
         fn collect(node: &crate::gui::ViewNode, out: &mut Vec<u32>) {
@@ -2069,8 +2080,9 @@ impl Vm {
                     Outcome::ReturnVoid
                 }
                 "requestApplyInsets" => Outcome::ReturnVoid,
+                // Puesta en un padre que ya está en la ventana, también lo está.
                 "isAttachedToWindow" => Outcome::ReturnInt(
-                    i32::from(self.attached_views.contains(&recv))),
+                    i32::from(self.attached_views.contains(&recv) || self.has_attached_parent(recv))),
                 "isLaidOut" => Outcome::ReturnInt(1),
                 "hasOverlappingRendering" => Outcome::ReturnInt(0),
                 "getWindowToken" | "getApplicationWindowToken" => {
@@ -2388,7 +2400,10 @@ impl Vm {
                 || ((name.starts_with("get") || name.starts_with("is") || name.starts_with("has")) && sig.starts_with("()"));
             let is_view = recv != 0 && crate::spaces::system_class(&declaring)
                 && self.class_is(&own, "Landroid/view/View;");
-            if !(simple && is_view) {
+            // Un aviso o registro que falta no debe cerrar la app: no hace nada
+            // y A2_TRACE_AUTO lo apunta.
+            let notice = recv != 0 && sig.ends_with(")V") && !name.starts_with('<') && crate::spaces::system_class(&declaring);
+            if !(simple && is_view) && !notice {
                 return None;
             }
         }
@@ -2396,7 +2411,7 @@ impl Vm {
         static TRACE: std::sync::OnceLock<Option<std::sync::Mutex<HashSet<String>>>> = std::sync::OnceLock::new();
         if let Some(seen) = TRACE.get_or_init(|| std::env::var_os("A2_TRACE_AUTO").map(|_| Default::default())) {
             let line = format!("{declaring}->{name}{sig}");
-            if seen.lock().is_ok_and(|mut s| s.insert(line.clone())) { eprintln!("auto:{line}"); }
+            if seen.lock().is_ok_and(|mut s| s.insert(line.clone())) { eprintln!("auto:{line}"); if declaring.starts_with("Ljava/util/Map$") { eprintln!("  receptor {own}"); } }
         }
         Some((|| -> Result<Outcome, VmError> {
             let ret = sig.rsplit(')').next().unwrap_or("V");
@@ -2489,6 +2504,19 @@ impl Vm {
                 self.local_roots.truncate(mark);
                 self.set_obj_field(config, CONFIG, "manualRule", RULE, rule?);
                 return Ok(Outcome::ReturnObject(config));
+            }
+            // Estados que nadie ha encendido: «sí» sería mentira.
+            if ret == "Z" && (name.ends_with("Activated") || matches!(name, "isSafetyCenterEnabled" | "getRestrictBackground")) {
+                return Ok(Outcome::ReturnInt(0));
+            }
+            if name == "isValidSubscriptionId" { return Ok(Outcome::ReturnInt((args.last().copied().unwrap_or(0) as i32 >= 0) as i32)); }
+            // Sin respuesta, un Optional va vacío.
+            if ret == "Ljava/util/Optional;" && !name.starts_with("get") {
+                return self.call_static_sig("Ljava/util/Optional;", "empty", "()Ljava/util/Optional;", &[]);
+            }
+            // Sin SIM: INVALID_SUBSCRIPTION_ID.
+            if declaring == "Landroid/telephony/SubscriptionManager;" && name.ends_with("SubscriptionId") && ret == "I" {
+                return Ok(Outcome::ReturnInt(-1));
             }
             // Getter returning what the matching setter stored.
             for prefix in ["get", "is", "has"] {

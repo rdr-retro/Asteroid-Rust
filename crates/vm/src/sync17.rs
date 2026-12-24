@@ -13,6 +13,7 @@ const ACCOUNT: &str = "Landroid/accounts/Account;";
 const STR: &str = "Ljava/lang/String;";
 const CREATOR: &str = "Landroid/os/Parcelable$Creator;";
 pub(crate) const MAKER: &str = "Landroid/accounts/Account$1;";
+pub(crate) const TRAFFIC: &str = "Landroid/net/TrafficStats;";
 const ADAPTER: &str = "Landroid/content/SyncAdapterType;";
 
 #[derive(Clone, Copy)]
@@ -45,6 +46,15 @@ impl Vm {
                 if let Ok(h) = self.alloc_object(MAKER) { self.statics.insert((ACCOUNT.into(), "CREATOR".into(), CREATOR.into()), h); }
             }
         }
+        // Lo que se marca es de cada hilo; varias bibliotecas lo buscan por reflexión.
+        let c = self.classes.entry(TRAFFIC.into()).or_insert_with(|| ClassInfo {
+            descriptor: TRAFFIC.into(), superclass: Some("Ljava/lang/Object;".into()), static_fields: vec![], instance_fields: vec![], methods: vec![],
+        });
+        for (n, s) in [("setThreadStatsUid", "(I)V"), ("getThreadStatsUid", "()I"), ("clearThreadStatsUid", "()V"),
+            ("setThreadStatsTag", "(I)V"), ("getThreadStatsTag", "()I"), ("getAndSetThreadStatsTag", "(I)I"), ("clearThreadStatsTag", "()V")] {
+            c.methods.retain(|m| !(m.name == n && m.signature == s));
+            c.methods.push(m(n, s, 9));
+        }
         let Some(c) = self.classes.get_mut(CR) else { return };
         const A: &str = "Landroid/accounts/Account;Ljava/lang/String;";
         for (n, s) in [("getSyncAdapterTypes", "()[Landroid/content/SyncAdapterType;".to_string()), ("getCurrentSyncs", "()Ljava/util/List;".into()),
@@ -53,6 +63,17 @@ impl Vm {
             ("requestSync", format!("({A}Landroid/os/Bundle;)V")), ("requestSync", "(Landroid/content/SyncRequest;)V".into())] {
             if !c.methods.iter().any(|m| m.name == n && m.signature == s) { c.methods.push(m(n, &s, 9)); }
         }
+    }
+
+    /// Etiqueta y uid con que el hilo marca su tráfico; -1 si ninguno.
+    pub(crate) fn traffic17_dispatch(&mut self, args: &[u32], name: &str) -> Option<Result<Outcome, VmError>> {
+        let what = if name.ends_with("ThreadStatsTag") { "tag" } else if name.ends_with("ThreadStatsUid") { "uid" } else { return None };
+        let key = (TRAFFIC.to_string(), format!("a2:{what}:{}", self.monitor_tid), "I".to_string());
+        let old = self.statics.get(&key).copied().unwrap_or(u32::MAX) as i32;
+        if name.starts_with("clear") { self.statics.insert(key, u32::MAX); } else if !name.starts_with("getThread") {
+            self.statics.insert(key, args.first().copied().unwrap_or(0));
+        }
+        Some(Ok(if name.starts_with("get") { Outcome::ReturnInt(old) } else { Outcome::ReturnVoid }))
     }
 
     fn account_parts(&self, h: u32) -> (String, String) {

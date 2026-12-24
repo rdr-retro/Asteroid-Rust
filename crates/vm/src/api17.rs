@@ -49,6 +49,12 @@ fn boundaries(text: &[u16], mode: u32) -> Vec<usize> {
     out
 }
 
+/// Primer texto no vacío de una fila.
+fn first_text(n: &crate::gui::ViewNode) -> Option<String> {
+    if !n.text.is_empty() { return Some(n.text.clone()); }
+    n.children.iter().find_map(first_text)
+}
+
 impl Vm {
     /// `android.util.Property` y sus variantes numéricas.
     fn property_call(&mut self, declaring: &str, recv: u32, args: &[u32], sig: &str, name: &str) -> Result<Option<Outcome>, VmError> {
@@ -246,6 +252,10 @@ impl Vm {
             let g = |k: &str| self.obj_field(recv, declaring, k, "I") as i32;
             return int((g("left") >= g("right") || g("top") >= g("bottom")) as i32);
         }
+        if declaring == "Landroid/graphics/RectF;" && name == "isEmpty" {
+            let g = |k: &str| f32::from_bits(self.obj_field(recv, declaring, k, "F"));
+            return int((g("left") >= g("right") || g("top") >= g("bottom")) as i32);
+        }
         // ViewGroup.checkLayoutParams: cualquiera que no sea null.
         if name == "checkLayoutParams" && declaring == "Landroid/view/ViewGroup;" { return int((a(1) != 0) as i32); }
         if declaring == "Landroid/util/StateSet;" {
@@ -438,6 +448,7 @@ impl Vm {
             }
             "drawableStateChanged" => {
                 self.sync_text_color(recv);
+                self.sync_extra_states(recv);
                 if let Some(n) = self.find_view_node_mut(recv) { if n.java_bg_size != (0, 0) { n.java_bg_size = (-1, -1); } }
                 self.force_render = true;
                 return void();
@@ -531,6 +542,14 @@ impl Vm {
             }
             "setProgress" | "setSecondaryProgress" | "setMax" => {
                 self.set_obj_field(recv, &class, name, "I", a(1));
+                // ProgressBar.doRefreshProgress: el dibujo recibe el nivel (0..10000).
+                let bar = self.obj_field(recv, &class, "progress:drawable", "Landroid/graphics/drawable/Drawable;");
+                if bar != 0 && name != "setSecondaryProgress" {
+                    let max = match self.obj_field(recv, &class, "setMax", "I") as i32 { m if m > 0 => m, _ => 100 };
+                    let at = self.obj_field(recv, &class, "setProgress", "I") as i32;
+                    let level = (at.clamp(0, max) as i64 * 10_000 / max as i64) as u32;
+                    if let Err(e) = self.call_instance(bar, "setLevel", "(I)Z", &[bar, level]) { return Some(Err(e)); }
+                }
                 if name == "setProgress" {
                     let l = self.obj_field(recv, &class, "a2:seekListener", OBJ);
                     if l != 0 {
@@ -724,7 +743,7 @@ impl Vm {
             if base != 0 { return Some(obj(base)); }
         }
         let themed = matches!(name, "obtainStyledAttributes" | "resolveAttribute" | "getColorStateList" | "getColor" | "getDrawable"
-            | "loadDrawable" | "inflate" | "getTheme" | "applyStyle" | "setTo" | "newTheme" | "setTheme")
+            | "loadDrawable" | "inflate" | "setContentView" | "getTheme" | "applyStyle" | "setTo" | "newTheme" | "setTheme")
             || name == "<init>" && sig.starts_with("(Landroid/content/Context;");
         if !themed || self.theme_busy { return None; }
         if declaring == T {
@@ -732,7 +751,7 @@ impl Vm {
                 "applyStyle" => {
                     let mut c = self.theme_chain_of(recv);
                     // force=false: no pisa lo que el tema ya define.
-                    if a(2) != 0 || c.is_empty() { c.push(a(1)); } else { c.insert(0, a(1)); }
+                    if a(2) != 0 || c.is_empty() { c.retain(|t| *t != a(1)); c.push(a(1)); } else if !c.contains(&a(1)) { c.insert(0, a(1)); }
                     self.store_theme_chain(recv, &c);
                     return Some(void());
                 }
@@ -800,6 +819,7 @@ impl Vm {
             self.base_chain()
         };
         if let Some(p) = self.own_resources() { p.set_theme_chain(&chain); }
+        if name == "inflate" && std::env::var_os("A2_TRACE_THEME").is_some() { eprintln!("tema de 0x{:x}: {chain:x?}", a(1)); }
         if std::env::var_os("A2_TRACE_THEME").is_some() { eprintln!("[theme] {class}.{name} {chain:08x?}"); }
         if name == "obtainStyledAttributes" {
             self.theme_busy = true;
@@ -840,6 +860,32 @@ impl Vm {
         None
     }
 
+    /// Estados propios de la vista (primera, última… de un grupo) para
+    /// elegir el fondo de un selector.
+    fn sync_extra_states(&mut self, view: u32) {
+        const SIG: &str = "(I)[I";
+        let Some(class) = self.object_class(view).map(str::to_string) else { return };
+        let own = self.find_method_declaring(&class, "onCreateDrawableState", SIG)
+            .is_some_and(|(_, m)| matches!(m.kind, crate::object::MethodKind::Code { .. }));
+        if !own { return; }
+        let Ok(Outcome::ReturnObject(arr)) = self.call_instance(view, "onCreateDrawableState", SIG, &[view, 0]) else { return };
+        let ids: Vec<i32> = (0..self.array_len(arr).unwrap_or(0) as i32).filter_map(|i| self.array_get(arr, i, 0).ok()).map(|v| v as i32).collect();
+        let states: Vec<_> = ids.into_iter().filter(|v| *v > 0).filter_map(Self::state_attr_name)
+            .filter(|s| matches!(*s, "state_first" | "state_middle" | "state_last" | "state_single" | "state_expanded")).collect();
+        if let Some(n) = self.find_view_node_mut(view) { n.extra_states = states; }
+    }
+
+    /// Contexto con el `android:theme` del elemento (ContextThemeWrapper).
+    pub(crate) fn themed_context(&mut self, context: u32, theme: u32) -> u32 {
+        if theme == 0 || context == 0 || self.api_profile != crate::profile::ApiProfile::Android17 { return context; }
+        let Ok(h) = self.alloc_object("Landroid/view/ContextThemeWrapper;") else { return context };
+        let roots = self.extra_gc_roots.len();
+        self.extra_gc_roots.push(h);
+        let ok = self.call_instance(h, "<init>", "(Landroid/content/Context;I)V", &[h, context, theme]).is_ok();
+        self.extra_gc_roots.truncate(roots);
+        if ok { h } else { context }
+    }
+
     fn base_chain(&self) -> Vec<u32> {
         let Some(p) = self.own_resources() else { return Vec::new() };
         p.application_theme().into_iter().collect()
@@ -876,6 +922,12 @@ impl Vm {
             self.services.tree_observers.retain(|(k, l)| k != "scroll" || *l != a(1));
             if name.starts_with("add") && a(1) != 0 { self.add_tree_observer("scroll", a(1)); }
             return Some(Ok(Outcome::ReturnVoid));
+        }
+        // Barras de una View: cuánto hay, cuánto se ve y cuánto se ha pasado.
+        if let Some(rest) = name.strip_prefix("computeVerticalScroll").map(|r| (true, r)).or_else(|| name.strip_prefix("computeHorizontalScroll").map(|r| (false, r))) {
+            if args.len() != 1 || !self.object_class(recv).map(str::to_string).is_some_and(|c| self.class_is(&c, "Landroid/view/View;")) { return None; }
+            let getter = match rest { (true, "Offset") => "getScrollY", (false, "Offset") => "getScrollX", (true, "Range" | "Extent") => "getHeight", (false, "Range" | "Extent") => "getWidth", _ => return None };
+            return Some(self.call_instance(recv, getter, "()I", &[recv]));
         }
         if !matches!(name, "setAlpha" | "getAlpha" | "setColor" | "getColor" | "invalidate") { return None; }
         let class = self.object_class(recv).unwrap_or("").to_string();
@@ -1167,7 +1219,9 @@ impl Vm {
         // android:background del estilo: solo color; lo demás lo pone la app.
         let plain = node.widget.is_none();
         if let Some(r) = src { let _ = self.call_instance(recv, "setImageResource", "(I)V", &[recv, r]); }
-        if let (Some(c), true) = (fill, plain) {
+        // El fondo del propio elemento gana al del estilo por defecto.
+        let own = { let c = self.object_class(recv).unwrap_or("").to_string(); self.obj_field(recv, &c, "mBackground", "Landroid/graphics/drawable/Drawable;") != 0 };
+        if let (Some(c), true, false) = (fill, plain, own) {
             const D: &str = "Landroid/graphics/drawable/ColorDrawable;";
             if let Ok(d) = self.alloc_object(D) {
                 let _ = self.call_instance(d, "<init>", "(I)V", &[d, c]);
@@ -1253,7 +1307,17 @@ impl Vm {
             Ok(Outcome::ReturnObject(i)) if i != 0 => i,
             _ => return,
         };
-        let text = match self.string_value(item).map(str::to_string) {
+        // Una app con su propio getView decide qué se lee, no el toString().
+        const VIEW: &str = "(ILandroid/view/View;Landroid/view/ViewGroup;)Landroid/view/View;";
+        let own = self.object_class(adapter).map(str::to_string).is_some_and(|c|
+            self.find_method_declaring(&c, "getView", VIEW).is_some_and(|(_, m)| matches!(m.kind, crate::object::MethodKind::Code { .. })));
+        let shown = if own {
+            match self.call_instance(adapter, "getView", VIEW, &[adapter, at, 0, h]) {
+                Ok(Outcome::ReturnObject(v)) if v != 0 => self.find_view_node_mut(v).and_then(|n| first_text(n)),
+                _ => None,
+            }
+        } else { None };
+        let text = match shown.or_else(|| self.string_value(item).map(str::to_string)) {
             Some(s) => s,
             None => match self.call_instance(item, "toString", "()Ljava/lang/String;", &[item]) {
                 Ok(Outcome::ReturnObject(s)) => self.string_value(s).unwrap_or("").to_string(),

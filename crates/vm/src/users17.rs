@@ -26,6 +26,23 @@ impl Vm {
         if let Some(build) = self.classes.get_mut("Landroid/os/Build;").filter(|b| !b.methods.iter().any(|m| m.name == "getSerial")) { build.methods.push(sm("getSerial", "()Ljava/lang/String;")); }
     }
 
+    /// UserInfo del único usuario: el del sistema, completo y administrador.
+    fn user_info(&mut self) -> Result<u32, VmError> {
+        const INFO: &str = "Landroid/content/pm/UserInfo;";
+        const STRING: &str = "Ljava/lang/String;";
+        // PRIMARY | ADMIN | INITIALIZED | FULL | SYSTEM | MAIN.
+        const FLAGS: u32 = 0x1 | 0x2 | 0x10 | 0x400 | 0x800 | 0x4000;
+        let h = self.alloc_object(INFO)?;
+        self.local_roots.push(h);
+        self.set_obj_field(h, INFO, "flags", "I", FLAGS);
+        for (field, text) in [("name", "Owner"), ("userType", "android.os.usertype.full.SYSTEM")] {
+            let t = self.alloc_string(text);
+            self.set_obj_field(h, INFO, field, STRING, t);
+        }
+        self.local_roots.pop();
+        Ok(h)
+    }
+
     pub(crate) fn user_handle(&mut self, id: u32) -> Result<u32, VmError> {
         if id == 0 {
             if let Some(h) = self.statics.get(&(HANDLE.to_string(), "SYSTEM".to_string(), HANDLE.to_string())) { return Ok(*h); }
@@ -58,6 +75,14 @@ impl Vm {
                 "getSerialNumberForUser" => Some(Ok(Outcome::ReturnWide(if a(1) != 0 && id(self, a(1)) == 0 { 0 } else { -1 }))),
                 "getUserProfiles" => Some(self.user_handle(0).and_then(|h| self.new_list(&[h])).map(Outcome::ReturnObject)),
                 "getUserCount" => Some(Ok(int(1))),
+                "getUserInfo" if a(1) == 0 => Some(self.user_info().map(Outcome::ReturnObject)),
+                "getUserInfo" => Some(Ok(Outcome::ReturnObject(0))),
+                "getUsers" | "getAliveUsers" | "getProfiles" => Some(self.user_info().and_then(|h| {
+                    self.local_roots.push(h);
+                    let list = self.new_list(&[h]);
+                    self.local_roots.pop();
+                    list
+                }).map(Outcome::ReturnObject)),
                 _ => None,
             };
         }

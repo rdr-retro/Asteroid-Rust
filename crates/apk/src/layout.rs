@@ -127,6 +127,7 @@ impl ApkResources {
         el.attr(name).and_then(|a| {
             a.as_color()
                 .or_else(|| a.as_reference().and_then(|r| self.resolve_value(r)).and_then(|v| typed_color(&v)))
+                .or_else(|| a.as_attribute().filter(|_| self.modern).and_then(|t| self.theme_color(t).or_else(|| platform_theme_color(t))))
         })
     }
 
@@ -141,6 +142,15 @@ impl ApkResources {
             if v.data_type == 0x05 {
                 return Some(res::complex_dimension_px(v.data, self.density));
             }
+        }
+        if let Some(t) = a.as_attribute().filter(|_| self.modern) {
+            let v = self.theme_attribute(t).and_then(|v| if v.data_type == 0x01 { self.resolve_value(v.data) } else { Some(v) });
+            return match v {
+                Some(v) if v.data_type == 0x05 => Some(res::complex_dimension_px(v.data, self.density)),
+                // listPreferredItemPadding{Left,Right,Start,End} de Material.
+                None if matches!(t, 0x0101_03a3 | 0x0101_03a4 | 0x0101_03bd | 0x0101_03be) => Some(16.0 * self.density),
+                _ => None,
+            };
         }
         match a.data_type {
             0x10 | 0x11 => Some(a.data as i32 as f32),
@@ -264,6 +274,54 @@ impl ApkResources {
             .find_map(|child| self.drawable_xml(child, pool, path).ok().and_then(|d| self.drawable_as_image(d)))
     }
 
+    /// Capas de un layer-list o ripple: id, márgenes (izquierda, arriba,
+    /// derecha, abajo) y dibujo. Una capa con tamaño propio y sin gravedad
+    /// se queda arriba al inicio, como en LayerDrawable.
+    fn layer_items(&self, root: &Element, pool: &StringPool, path: &str) -> Vec<(u32, [f32; 4], Option<GuiImage>)> {
+        let mut out: Vec<(u32, [f32; 4], Option<GuiImage>)> = Vec::new();
+        let mut sizes = Vec::new();
+        for item in root.children.iter().filter(|i| i.name == "item") {
+            let d = |n: &str| self.attr_dim(item, n);
+            let ins = [d("start").or(d("left")).unwrap_or(0.0), d("top").unwrap_or(0.0), d("end").or(d("right")).unwrap_or(0.0), d("bottom").unwrap_or(0.0)];
+            let img = self.item_drawable(item, pool, path);
+            let own = if self.modern { [d("width"), d("height")] } else { [None, None] };
+            let gravity = item.attr("gravity").map_or(0, |a| a.data);
+            let id = item.attr("id").and_then(|a| a.as_reference()).unwrap_or(0);
+            sizes.push((own, gravity, img.as_ref().map_or([0.0; 2], |i| [i.width as f32, i.height as f32])));
+            out.push((id, ins, img));
+        }
+        for axis in 0..2 {
+            let total = out.iter().zip(&sizes).map(|((_, ins, _), (own, _, img))| ins[axis] + ins[axis + 2] + own[axis].unwrap_or(img[axis])).fold(0.0, f32::max);
+            for ((_, ins, _), (own, gravity, _)) in out.iter_mut().zip(&sizes) {
+                let Some(v) = own[axis] else { continue };
+                let free = (total - ins[axis] - ins[axis + 2] - v).max(0.0);
+                // LayerDrawable: lo que sobra va según la gravedad de la capa.
+                let before = match if axis == 0 { gravity & 7 } else { gravity >> 4 & 7 } { 1 => free / 2.0, 5 => free, _ => 0.0 };
+                ins[axis] += before;
+                ins[axis + 2] += free - before;
+            }
+        }
+        out
+    }
+
+    /// Dibujos definidos por una clase de la app: un envoltorio que tiñe otro
+    /// dibujo, o la forma de los iconos del sistema (un círculo) en un color.
+    fn class_drawable(&self, root: &Element, pool: &StringPool, path: &str) -> Option<Drawable> {
+        if root.attr("drawable").is_some() {
+            let mut img = self.item_drawable(root, pool, path)?;
+            if let (Some(t), None) = (self.attr_color(root, "tint"), &img.shape) {
+                for p in &mut img.pixels { *p = ((*p >> 24) * (t >> 24) / 255) << 24 | (t & 0x00ff_ffff); }
+            }
+            return Some(Drawable::Image(img));
+        }
+        if !root.name.ends_with("ShapeDrawable") { return None; }
+        let (w, h) = (self.attr_dim(root, "width")?, self.attr_dim(root, "height")?);
+        Some(Drawable::Image(asteroid_vm::shape::ShapeSpec {
+            solid: Some(self.attr_color(root, "color")?), radii: [w.max(h) / 2.0; 4],
+            size: Some((w.round() as i32, h.round() as i32)), ..Default::default()
+        }.into_image()))
+    }
+
     fn drawable_xml(&self, root: &Element, pool: &StringPool, path: &str) -> Result<Drawable, String> {
         match root.name.as_str() {
             "selector" => {
@@ -302,18 +360,27 @@ impl ApkResources {
                 // shape) and are drawn at the view size, inset by
                 // their left/top/right/bottom.
                 let mut spec = asteroid_vm::shape::ShapeSpec::default();
-                for item in root.children.iter().filter(|i| i.name == "item") {
-                    let d = |n: &str| self.attr_dim(item, n).unwrap_or(0.0);
-                    if let Some(img) = self.item_drawable(item, pool, path) {
-                        spec.layers.push(([d("left"), d("top"), d("right"), d("bottom")], img));
-                    }
-                }
+                spec.layers = self.layer_items(root, pool, path).into_iter().filter_map(|(_, ins, img)| Some((ins, img?))).collect();
                 if spec.layers.is_empty() { return Err(format!("layer-list {path} sin capas")); }
                 let (w, h) = spec.layers.iter().fold((0usize, 0usize), |(w, h), (ins, img)| {
                     (w.max(img.width + (ins[0] + ins[2]) as usize), h.max(img.height + (ins[1] + ins[3]) as usize))
                 });
                 spec.size = Some((w as i32, h as i32));
                 Ok(Drawable::Image(spec.into_image()))
+            }
+            // En reposo se ve su contenido; la capa máscara solo recorta la onda.
+            "ripple" => {
+                const MASK: u32 = 0x0102_002e;
+                let layers: Vec<_> = self.layer_items(root, pool, path).into_iter()
+                    .filter(|l| l.0 != MASK).filter_map(|(_, ins, img)| Some((ins, img?))).collect();
+                if layers.is_empty() { return Err(format!("ripple {path} sin contenido")); }
+                let size = layers.iter().fold((0, 0), |(w, h), (i, img)| {
+                    (w.max(img.width as i32 + (i[0] + i[2]) as i32), h.max(img.height as i32 + (i[1] + i[3]) as i32))
+                });
+                let p = |n: &str, rel: &str| self.attr_dim(root, rel).or_else(|| self.attr_dim(root, n)).map(|v| v.round() as i32);
+                let pad = [p("paddingLeft", "paddingStart"), p("paddingTop", "paddingTop"), p("paddingRight", "paddingEnd"), p("paddingBottom", "paddingBottom")];
+                let padding = pad.iter().any(Option::is_some).then(|| pad.map(|v| v.unwrap_or(0)));
+                Ok(Drawable::Image(asteroid_vm::shape::ShapeSpec { layers, padding, size: Some(size), ..Default::default() }.into_image()))
             }
             "inset" => {
                 let d = |n: &str| self.attr_dim(root, n).unwrap_or(0.0);
@@ -346,8 +413,11 @@ impl ApkResources {
                 .ok_or_else(|| format!("vector {path} sin tamaño/viewport")),
             "adaptive-icon" => self.adaptive_icon(root, pool, path).map(Drawable::Image)
                 .ok_or_else(|| format!("adaptive-icon {path} sin capas")),
-            "color" => root.attr("color").and_then(|a| a.as_color()).map(Drawable::Color)
+            "color" => self.attr_color(root, "color").map(Drawable::Color)
                 .ok_or_else(|| format!("color {path} sin valor")),
+            // DrawableInflater: la etiqueta es una clase de la app.
+            class if self.modern && class.contains('.') => self.class_drawable(root, pool, path)
+                .ok_or_else(|| format!("drawable xml {path} (<{class}>) no soportado")),
             _ => Err(format!("drawable xml {path} (<{}>) no soportado", root.name)),
         }
     }
@@ -749,14 +819,9 @@ impl ResourceProvider for ApkResources {
         let Some(path) = self.resolve_value(res_id).and_then(|v| v.string).filter(|p| p.ends_with(".xml")) else { return Vec::new() };
         let Some((root, pool)) = self.entry_bytes(&path).and_then(|b| res::parse_axml(&b).ok()) else { return Vec::new() };
         if root.name != "layer-list" && root.name != "ripple" { return Vec::new(); }
-        root.children.iter().filter(|i| i.name == "item").map(|item| {
-            let d = |n: &str| self.attr_dim(item, n).unwrap_or(0.0);
-            // Una capa sin dibujo conserva su sitio: la app la rellena luego.
-            let image = self.item_drawable(item, &pool, &path)
-                .unwrap_or_else(|| asteroid_vm::shape::ShapeSpec { solid: Some(0), ..Default::default() }.into_image());
-            let id = item.attr("id").and_then(|a| a.as_reference()).unwrap_or(0);
-            (id, [d("left"), d("top"), d("right"), d("bottom")], image)
-        }).collect()
+        // Una capa sin dibujo conserva su sitio: la app la rellena luego.
+        let empty = || asteroid_vm::shape::ShapeSpec { solid: Some(0), ..Default::default() }.into_image();
+        self.layer_items(&root, &pool, &path).into_iter().map(|(id, ins, img)| (id, ins, img.unwrap_or_else(empty))).collect()
     }
 
     fn xml_root_name(&self, res_id: u32) -> Option<String> {
@@ -1150,7 +1215,29 @@ impl ApkResources {
         out
     }
 
+    /// `android:theme` (estilo o `?attr`) vale para el elemento y todo lo que
+    /// lleva dentro, también lo que incluye (LayoutInflater.createViewFromTag).
     fn convert(&self, el: &Element, pool: &StringPool) -> ViewNode {
+        let overlay = el.attr("theme").filter(|_| self.modern)
+            .and_then(|a| self.deref_attr(a).as_reference()).filter(|t| *t != 0);
+        let Some(overlay) = overlay else { return self.convert_themed(el, pool) };
+        let before = self.theme_chain.lock().map(|c| c.clone()).unwrap_or_default();
+        let mut chain = before.clone();
+        if chain.is_empty() { chain.extend(self.theme_id()); }
+        chain.push(overlay);
+        self.set_theme_chain(&chain);
+        let mut node = self.convert_themed(el, pool);
+        node.theme_res = overlay;
+        self.set_theme_chain(&before);
+        node
+    }
+
+    /// Estilo del elemento: `@style/…` o `?attr/…` del tema.
+    fn style_of(&self, el: &Element) -> Option<u32> {
+        el.attr("style").and_then(|a| self.deref_attr(a).as_reference()).filter(|s| *s != 0)
+    }
+
+    fn convert_themed(&self, el: &Element, pool: &StringPool) -> ViewNode {
         if el.name == "include" {
             // <include layout="@layout/..."/>: inflate the referenced
             // layout for real; id/visibility overrides honored.
@@ -1189,6 +1276,25 @@ impl ApkResources {
                             if let Some(v) = self.dimension(attr) {
                                 included.margin = [v; 4];
                             }
+                        }
+                        // LayoutInflater.parseInclude: con ancho y alto propios, todos
+                        // los LayoutParams (márgenes, reglas) salen del <include>.
+                        if self.modern && el.attr("layout_width").is_some() && el.attr("layout_height").is_some() {
+                            let own = Element {
+                                name: "View".into(),
+                                attributes: el.attributes.iter().filter(|a| a.name.starts_with("layout_")).cloned().collect(),
+                                children: Vec::new(),
+                                text: None,
+                            };
+                            let params = self.convert_themed(&own, pool);
+                            included.margin = params.margin;
+                            included.weight = params.weight;
+                            included.layout_gravity = params.layout_gravity;
+                            included.relative_rules.retain(|r| !r.0.starts_with("layout_"));
+                            included.relative_rules.extend(params.relative_rules);
+                            included.raw_attrs.retain(|a| !android_attr_name(a.0).is_some_and(|n| n.starts_with("layout_"))
+                                && !params.raw_attrs.iter().any(|b| b.0 == a.0));
+                            included.raw_attrs.extend(params.raw_attrs);
                         }
                         return included;
                     }
@@ -1233,7 +1339,7 @@ impl ApkResources {
             .filter(|a| a.data_type == 0x03)
             .filter_map(|a| Some((a.resource_id?, a.as_string(pool)?)))
             .collect();
-        node.style_res = el.attr("style").and_then(|a| a.as_reference()).unwrap_or(0);
+        node.style_res = self.style_of(el).unwrap_or(0);
         // Android 2 defaults: buttons/edit texts are clickable.
         if matches!(
             el.name.as_str(),
@@ -1256,7 +1362,7 @@ impl ApkResources {
         if let Some(a) = el.attr("textAllCaps") { node.all_caps = a.as_int().unwrap_or(0) != 0; }
         // Style first, explicit layout attributes override it.
         let mut effective: Vec<Attribute> = Vec::new();
-        if let Some(style_id) = el.attr("style").and_then(|a| a.as_reference()) {
+        if let Some(style_id) = self.style_of(el) {
             effective.extend(self.style_attributes(style_id, 0));
         }
         // textAppearance is a style applied to text attributes.
@@ -1297,6 +1403,7 @@ impl ApkResources {
                     node.orientation_vertical = attr.as_int().unwrap_or(1) == 1;
                 }
                 "gravity" => node.gravity = attr.as_int().unwrap_or(0),
+                "textAlignment" => node.text_alignment = attr.as_int().unwrap_or(0),
                 "layout_gravity" => node.layout_gravity = attr.as_int().unwrap_or(-1),
                 "padding" => {
                     if let Some(v) = self.dimension(attr) {
@@ -1530,7 +1637,8 @@ impl ApkResources {
         // drawable's content padding when the layout does not set
         // padding explicitly (View.setBackgroundDrawable).
         let explicit_padding = effective.iter().any(|a| {
-            matches!(a.name.as_str(), "padding" | "paddingLeft" | "paddingTop" | "paddingRight" | "paddingBottom")
+            matches!(a.name.as_str(), "padding" | "paddingLeft" | "paddingTop" | "paddingRight" | "paddingBottom"
+                | "paddingStart" | "paddingEnd" | "paddingHorizontal" | "paddingVertical")
         });
         if !explicit_padding {
             let density = self.density;
@@ -1632,6 +1740,7 @@ fn android_attr_name(id: u32) -> Option<&'static str> {
         0x0101_00ab => "ellipsize",
         0x0101_03ac => "fontFamily",
         0x0101_00af => "gravity",
+        0x0101_03b1 => "textAlignment",
         0x0101_00b3 => "layout_gravity",
         0x0101_00c4 => "orientation",
         0x0101_00d0 => "id",
@@ -1701,6 +1810,22 @@ fn android_attr_name(id: u32) -> Option<&'static str> {
         0x0101_0170 => "drawableRight",
         0x0101_016e => "drawableBottom",
         0x0101_0171 => "drawablePadding",
+        0x0101_000e => "enabled",
+        0x0101_0154 => "lines",
+        0x0101_03b3 => "paddingStart",
+        0x0101_03b4 => "paddingEnd",
+        0x0101_03b5 => "layout_marginStart",
+        0x0101_03b6 => "layout_marginEnd",
+        0x0101_03b7 => "layout_toStartOf",
+        0x0101_03b8 => "layout_toEndOf",
+        0x0101_03b9 => "layout_alignStart",
+        0x0101_03ba => "layout_alignEnd",
+        0x0101_03bb => "layout_alignParentStart",
+        0x0101_03bc => "layout_alignParentEnd",
+        0x0101_053b => "layout_marginHorizontal",
+        0x0101_053c => "layout_marginVertical",
+        0x0101_053d => "paddingHorizontal",
+        0x0101_053e => "paddingVertical",
         _ => return None,
     })
 }
@@ -1720,6 +1845,17 @@ fn parse_column_list(attr: &Attribute, pool: &StringPool) -> Vec<i32> {
 }
 
 /// Valores públicos de android.R que las apps modernas piden por referencia.
+/// Colores de Theme.DeviceDefault.Light, el padre de los temas de las apps.
+fn platform_theme_color(attr: u32) -> Option<u32> {
+    let id = match attr {
+        0x0101_0429 | 0x0101_0038 => 0x0106_0076, // system_on_surface_variant_light
+        0x0101_0435 => 0x0106_00ed, // accent_device_default_light
+        0x0101_042c => return Some(0x1f00_0000),
+        _ => return None,
+    };
+    framework_value(id).as_ref().and_then(typed_color)
+}
+
 fn framework_value(res_id: u32) -> Option<TypedValue> {
     static TABLE: std::sync::OnceLock<std::collections::HashMap<u32, TypedValue>> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| {

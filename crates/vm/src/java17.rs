@@ -86,6 +86,71 @@ fn http_date(s: &str) -> Option<i64> {
 
 impl Vm {
     /// Lo que `URLConnection` deduce de las cabeceras de la respuesta.
+    /// Conexión que trae la propia app (hereda de HttpURLConnection): lo que
+    /// no redefine es el estado de java.net, que ella lee en sus campos.
+    fn own_connection_call(&mut self, me: u32, args: &[u32], sig: &str, name: &str) -> Reply {
+        const BASE: &str = "Ljava/net/URLConnection;";
+        const HTTP: &str = "Ljava/net/HttpURLConnection;";
+        const URL: &str = "Ljava/net/URL;";
+        const TEXT: &str = "Ljava/lang/String;";
+        if self.object_class(me).is_none_or(crate::spaces::system_class) { return None; }
+        let a = |i: usize| args.get(i).copied().unwrap_or(0);
+        let set = |vm: &mut Vm, class: &str, f: &str, ty: &str, v: u32| { vm.set_obj_field(me, class, f, ty, v); Some(Ok(Outcome::ReturnVoid)) };
+        let flag = |vm: &Vm, f: &str| Some(Ok(Outcome::ReturnInt((vm.obj_field_loose(me, BASE, f, "Z") != 0) as i32)));
+        let throw = |class: &str, why: &str| Some(Err(VmError::Throw(class.into(), why.into())));
+        let started = self.obj_field_loose(me, BASE, "connected", "Z") != 0;
+        match name {
+            "<init>" => {
+                let get = self.alloc_string("GET");
+                for (class, f, ty, v) in [(BASE, "url", URL, a(1)), (BASE, "doInput", "Z", 1), (BASE, "doOutput", "Z", 0), (BASE, "useCaches", "Z", 1),
+                    (BASE, "connected", "Z", 0), (HTTP, "method", TEXT, get), (HTTP, "instanceFollowRedirects", "Z", 1), (HTTP, "responseCode", "I", u32::MAX),
+                    (HTTP, "chunkLength", "I", u32::MAX), (HTTP, "fixedContentLength", "I", u32::MAX),
+                    (HTTP, "fixedContentLengthLong", "J", u32::MAX), (HTTP, "fixedContentLengthLong#hi", "J", u32::MAX)] {
+                    self.set_obj_field(me, class, f, ty, v);
+                }
+                Some(Ok(Outcome::ReturnVoid))
+            }
+            "getURL" => Some(Ok(Outcome::ReturnObject(self.obj_field_loose(me, BASE, "url", URL)))),
+            "getRequestMethod" => Some(Ok(Outcome::ReturnObject(self.obj_field_loose(me, HTTP, "method", TEXT)))),
+            "getDoInput" => flag(self, "doInput"),
+            "getDoOutput" => flag(self, "doOutput"),
+            "getUseCaches" => flag(self, "useCaches"),
+            "getInstanceFollowRedirects" => flag(self, "instanceFollowRedirects"),
+            "getConnectTimeout" | "getReadTimeout" => Some(Ok(Outcome::ReturnInt(self.obj_field(me, BASE, &format!("a2:{}", &name[3..]), "I") as i32))),
+            "setConnectTimeout" | "setReadTimeout" if (a(1) as i32) < 0 => throw("Ljava/lang/IllegalArgumentException;", "timeouts can't be negative"),
+            "setConnectTimeout" | "setReadTimeout" => set(self, BASE, &format!("a2:{}", &name[3..]), "I", a(1)),
+            "setInstanceFollowRedirects" => set(self, HTTP, "instanceFollowRedirects", "Z", a(1)),
+            "setRequestMethod" | "setDoInput" | "setDoOutput" | "setUseCaches" | "setFixedLengthStreamingMode" | "setChunkedStreamingMode" if started => throw(
+                if name == "setRequestMethod" { "Ljava/net/ProtocolException;" } else { "Ljava/lang/IllegalStateException;" }, "Already connected"),
+            "setDoInput" => set(self, BASE, "doInput", "Z", a(1)),
+            "setDoOutput" => set(self, BASE, "doOutput", "Z", a(1)),
+            "setUseCaches" => set(self, BASE, "useCaches", "Z", a(1)),
+            "setRequestMethod" => {
+                let m = self.string_value(a(1)).unwrap_or("").to_string();
+                if !["GET", "POST", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE", "PATCH"].contains(&m.as_str()) {
+                    return throw("Ljava/net/ProtocolException;", &format!("Invalid HTTP method: {m}"));
+                }
+                set(self, HTTP, "method", TEXT, a(1))
+            }
+            "setChunkedStreamingMode" => set(self, HTTP, "chunkLength", "I", if a(1) as i32 <= 0 { 4096 } else { a(1) }),
+            "setFixedLengthStreamingMode" => {
+                let n = if sig == "(J)V" { wide_arg(args, 1) } else { a(1) as i32 as i64 };
+                if n < 0 { return throw("Ljava/lang/IllegalArgumentException;", "invalid content length"); }
+                if let Ok(n) = i32::try_from(n) { self.set_obj_field(me, HTTP, "fixedContentLength", "I", n as u32); }
+                self.set_obj_field(me, HTTP, "fixedContentLengthLong", "J", n as u32);
+                set(self, HTTP, "fixedContentLengthLong#hi", "J", (n >> 32) as u32)
+            }
+            "getContentLength" | "getContentType" => {
+                let k = self.alloc_string(if name == "getContentType" { "content-type" } else { "content-length" });
+                let r = self.call_instance(me, "getHeaderField", "(Ljava/lang/String;)Ljava/lang/String;", &[me, k]).unwrap_or(Outcome::ReturnObject(0));
+                if name == "getContentType" { return Some(Ok(r)); }
+                let n = match r { Outcome::ReturnObject(h) => self.string_value(h).and_then(|v| v.trim().parse().ok()), _ => None };
+                Some(Ok(Outcome::ReturnInt(n.unwrap_or(-1))))
+            }
+            _ => None,
+        }
+    }
+
     fn connection_call(&mut self, args: &[u32], name: &str) -> Reply {
         let a = |i: usize| args.get(i).copied().unwrap_or(0);
         let me = a(0);
@@ -172,9 +237,92 @@ impl Vm {
         }
     }
 
+    /// Métodos con cuerpo de las interfaces de java.util.
+    fn defaults17_call(&mut self, declaring: &str, args: &[u32], sig: &str, name: &str) -> Reply {
+        const CALL: &str = "Ljava/util/concurrent/Callable;";
+        let a = |i: usize| args.get(i).copied().unwrap_or(0);
+        let recv = a(0);
+        Some((|| {
+            Ok(match (name, sig) {
+                ("forEach", "(Ljava/util/function/Consumer;)V") => {
+                    for x in self.iterable_elements(recv)? { self.call_instance(a(1), "accept", "(Ljava/lang/Object;)V", &[a(1), x])?; }
+                    Outcome::ReturnVoid
+                }
+                ("forEach", "(Ljava/util/function/BiConsumer;)V") => {
+                    for (k, v) in self.any_map_entries(recv)? { self.call_instance(a(1), "accept", "(Ljava/lang/Object;Ljava/lang/Object;)V", &[a(1), k, v])?; }
+                    Outcome::ReturnVoid
+                }
+                ("removeAll" | "retainAll", "(Ljava/util/Collection;)Z") => {
+                    let all = self.iterable_elements(recv)?;
+                    let mut kept = Vec::new();
+                    for &x in &all {
+                        let hit = !matches!(self.call_instance(a(1), "contains", "(Ljava/lang/Object;)Z", &[a(1), x])?, Outcome::ReturnInt(0));
+                        if hit == (name == "retainAll") { kept.push(x); }
+                    }
+                    if kept.len() != all.len() {
+                        self.call_instance(recv, "clear", "()V", &[recv])?;
+                        for &x in &kept { self.call_instance(recv, "add", "(Ljava/lang/Object;)Z", &[recv, x])?; }
+                    }
+                    Outcome::ReturnInt((kept.len() != all.len()) as i32)
+                }
+                ("removeIf", "(Ljava/util/function/Predicate;)Z") => {
+                    let all = self.iterable_elements(recv)?;
+                    let mut kept = Vec::new();
+                    for &x in &all {
+                        if matches!(self.call_instance(a(1), "test", "(Ljava/lang/Object;)Z", &[a(1), x])?, Outcome::ReturnInt(0)) { kept.push(x); }
+                    }
+                    if kept.len() != all.len() {
+                        self.call_instance(recv, "clear", "()V", &[recv])?;
+                        for &x in &kept { self.call_instance(recv, "add", "(Ljava/lang/Object;)Z", &[recv, x])?; }
+                    }
+                    Outcome::ReturnInt((kept.len() != all.len()) as i32)
+                }
+                ("replaceAll", "(Ljava/util/function/UnaryOperator;)V") => {
+                    for (i, x) in self.iterable_elements(recv)?.into_iter().enumerate() {
+                        let Outcome::ReturnObject(y) = self.call_instance(a(1), "apply", "(Ljava/lang/Object;)Ljava/lang/Object;", &[a(1), x])? else { continue };
+                        self.call_instance(recv, "set", "(ILjava/lang/Object;)Ljava/lang/Object;", &[recv, i as u32, y])?;
+                    }
+                    Outcome::ReturnVoid
+                }
+                ("of" | "copyOf", _) if declaring == "Ljava/util/List;" => {
+                    let items: Vec<u32> = if name == "copyOf" { self.iterable_elements(recv)? } else if sig.starts_with("([") {
+                        (0..self.array_len(recv).unwrap_or(0)).map(|i| self.array_get_at(recv, i).unwrap_or(0) as u32).collect()
+                    } else { args.to_vec() };
+                    Outcome::ReturnObject(self.new_list(&items)?)
+                }
+                ("copyOf", "(Ljava/util/Collection;)Ljava/util/Set;") => {
+                    let set = self.alloc_object("Ljava/util/HashSet;")?;
+                    self.call_instance(set, "<init>", "(Ljava/util/Collection;)V", &[set, recv])?;
+                    Outcome::ReturnObject(set)
+                }
+                ("of", _) if declaring == "Ljava/util/Set;" => {
+                    let items: Vec<u32> = if sig.starts_with("([") { (0..self.array_len(recv).unwrap_or(0)).map(|i| self.array_get_at(recv, i).unwrap_or(0) as u32).collect() } else { args.to_vec() };
+                    let set = self.alloc_object("Ljava/util/HashSet;")?;
+                    self.call_instance(set, "<init>", "()V", &[set])?;
+                    for x in items { self.call_instance(set, "add", "(Ljava/lang/Object;)Z", &[set, x])?; }
+                    Outcome::ReturnObject(set)
+                }
+                ("callable", _) if declaring == "Ljava/util/concurrent/Executors;" => {
+                    let c = self.alloc_object(CALL)?;
+                    self.set_obj_field(c, CALL, "a2:run", OBJ, recv);
+                    self.set_obj_field(c, CALL, "a2:result", OBJ, a(1));
+                    Outcome::ReturnObject(c)
+                }
+                ("call", "()Ljava/lang/Object;") if self.object_class(recv) == Some(CALL) => {
+                    let task = self.obj_field(recv, CALL, "a2:run", OBJ);
+                    self.call_instance(task, "run", "()V", &[task])?;
+                    Outcome::ReturnObject(self.obj_field(recv, CALL, "a2:result", OBJ))
+                }
+                _ => return Ok(None),
+            }).map(Some)
+        })().transpose()?)
+    }
+
     pub(crate) fn java17_call(&mut self, declaring: &str, args: &[u32], sig: &str, name: &str) -> Reply {
         let a = |i: usize| args.get(i).copied().unwrap_or(0);
         let recv = a(0);
+        if let Some(r) = self.streams17_call(declaring, args, sig, name) { return Some(r); }
+        if let Some(r) = self.defaults17_call(declaring, args, sig, name) { return Some(r); }
         if declaring.starts_with("Ljava/util/concurrent/") {
             if let Some(r) = self.executor17_call(args, sig, name) { return Some(r); }
         }
@@ -344,7 +492,10 @@ impl Vm {
                 }
                 _ => None,
             },
-            "Ljava/net/URLConnection;" | "Ljava/net/HttpURLConnection;" | "Ljavax/net/ssl/HttpsURLConnection;" => self.connection_call(args, name),
+            "Ljava/net/URLConnection;" | "Ljava/net/HttpURLConnection;" | "Ljavax/net/ssl/HttpsURLConnection;" => match self.own_connection_call(recv, args, sig, name) {
+                Some(r) => Some(r),
+                None => self.connection_call(args, name),
+            },
             "Ljava/net/URL;" if name == "toURI" => {
                 let s = self.text_of(recv, "toString");
                 let s = self.alloc_string(&s);
@@ -929,6 +1080,25 @@ impl Vm {
 
 #[cfg(test)]
 mod tests {
+    /// Una conexión de la app: lo heredado vive en los campos de java.net.
+    #[test]
+    fn app_connections_inherit_the_state_of_java_net() {
+        use crate::object::ClassInfo;
+        use crate::{Outcome, Vm};
+        let mut vm = Vm::empty();
+        vm.switch_api_profile(crate::ApiProfile::Android17);
+        vm.classes.insert("Lapp/Conn;".into(), ClassInfo { descriptor: "Lapp/Conn;".into(), superclass: Some("Ljava/net/HttpURLConnection;".into()),
+            static_fields: vec![], instance_fields: vec![], methods: vec![] });
+        let (c, url) = (vm.alloc_object("Lapp/Conn;").unwrap(), vm.alloc_object("Ljava/net/URL;").unwrap());
+        vm.call_instance(c, "<init>", "(Ljava/net/URL;)V", &[c, url]).unwrap();
+        assert_eq!(vm.call_instance(c, "getURL", "()Ljava/net/URL;", &[c]).unwrap(), Outcome::ReturnObject(url));
+        assert_eq!(vm.own_connection_call(c, &[c], "()Z", "getUseCaches").unwrap().unwrap(), Outcome::ReturnInt(1));
+        vm.own_connection_call(c, &[c, 1], "(Z)V", "setDoOutput").unwrap().unwrap();
+        assert_eq!(vm.obj_field_loose(c, "Lapp/Conn;", "doOutput", "Z"), 1);
+        let bad = vm.alloc_string("get");
+        assert!(vm.own_connection_call(c, &[c, bad], "(Ljava/lang/String;)V", "setRequestMethod").unwrap().is_err());
+    }
+
     #[test]
     fn decode_numbers() {
         use super::decode;
@@ -1068,5 +1238,32 @@ mod content_tests {
         let Ok(Outcome::ReturnObject(fd)) = r else { panic!("{r:?}") };
         assert!(int(vm.call_instance(fd, "getFd", "()I", &[fd])) > 2);
         let Ok(Outcome::ReturnWide(4)) = vm.call_instance(fd, "getStatSize", "()J", &[fd]) else { panic!() };
+    }
+
+    #[test]
+    fn remove_all_y_replace_all_cambian_la_lista() {
+        let mut vm = Vm::empty();
+        vm.switch_api_profile(ApiProfile::Android17);
+        let [a, b, c] = ["a", "b", "c"].map(|t| vm.alloc_string(t));
+        let (list, other) = (vm.new_list(&[a, b, c, b]).unwrap(), vm.new_list(&[b]).unwrap());
+        assert!(matches!(vm.defaults17_call("Ljava/util/ArrayList;", &[list, other], "(Ljava/util/Collection;)Z", "removeAll"), Some(Ok(Outcome::ReturnInt(1)))));
+        assert_eq!(vm.iterable_elements(list).unwrap(), [a, c]);
+        assert!(matches!(vm.defaults17_call("Ljava/util/ArrayList;", &[list, other], "(Ljava/util/Collection;)Z", "retainAll"), Some(Ok(Outcome::ReturnInt(1)))));
+        assert!(vm.iterable_elements(list).unwrap().is_empty());
+    }
+
+    #[test]
+    fn entry_set_a_lista_guarda_entradas() {
+        const COL: &str = "(Ljava/util/Collection;)V";
+        let mut vm = Vm::empty();
+        let (k, v) = (vm.alloc_string("k"), vm.alloc_string("v"));
+        let map = vm.alloc_object("Ljava/util/HashMap;").unwrap();
+        vm.call_instance(map, "<init>", "()V", &[map]).unwrap();
+        vm.call_instance(map, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", &[map, k, v]).unwrap();
+        let Outcome::ReturnObject(set) = vm.call_instance(map, "entrySet", "()Ljava/util/Set;", &[map]).unwrap() else { panic!() };
+        let list = vm.alloc_object("Ljava/util/ArrayList;").unwrap();
+        vm.call_instance(list, "<init>", COL, &[list, set]).unwrap();
+        let entry = vm.iterable_elements(list).unwrap()[0];
+        assert!(matches!(vm.call_instance(entry, "getValue", "()Ljava/lang/Object;", &[entry]).unwrap(), Outcome::ReturnObject(x) if x == v));
     }
 }

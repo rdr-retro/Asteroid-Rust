@@ -11,6 +11,7 @@ const PROGRAM: &str = "Landroid/database/sqlite/SQLiteProgram;";
 const STATEMENT: &str = "Landroid/database/sqlite/SQLiteStatement;";
 const QUERY: &str = "Landroid/database/sqlite/SQLiteQuery;";
 const CURSOR: &str = "Landroid/database/sqlite/SQLiteCursor;";
+const RAW: &str = "Landroid/database/sqlite/SQLiteRawStatement;";
 const DRIVER: &str = "Landroid/database/sqlite/SQLiteDirectCursorDriver;";
 const WRAPPER: &str = "Landroid/database/CursorWrapper;";
 const ABSTRACT: &str = "Landroid/database/AbstractCursor;";
@@ -35,12 +36,15 @@ pub(crate) struct Program {
     db: u32,
     sql: String,
     binds: Vec<CursorCell>,
+    /// SQLiteRawStatement en marcha: sus filas y las ya recorridas.
+    ran: Option<(Ran, usize)>,
 }
 
 impl Program {
     pub(crate) fn root(&self) -> u32 { self.db }
 }
 
+#[derive(Debug, Clone)]
 struct Ran {
     columns: Vec<String>,
     rows: Vec<Vec<CursorCell>>,
@@ -131,6 +135,15 @@ impl Vm {
                 ("simpleQueryForLong", "()J".into()), ("simpleQueryForString", format!("(){STR}")),
             ]),
             (QUERY, PROGRAM, vec![]),
+            (RAW, "Ljava/lang/Object;", vec![
+                ("step", "()Z".into()), ("reset", "()V".into()), ("clearBindings", "()V".into()), ("close", "()V".into()), ("isOpen", "()Z".into()),
+                ("bindNull", "(I)V".into()), ("bindLong", "(IJ)V".into()), ("bindInt", "(II)V".into()), ("bindDouble", "(ID)V".into()),
+                ("bindText", format!("(I{STR})V")), ("bindBlob", "(I[B)V".into()), ("bindBlob", "(I[BII)V".into()),
+                ("getParameterCount", "()I".into()), ("getParameterIndex", format!("({STR})I")), ("getParameterName", format!("(I){STR}")),
+                ("getResultColumnCount", "()I".into()), ("getColumnType", "(I)I".into()), ("getColumnName", format!("(I){STR}")),
+                ("getColumnLength", "(I)I".into()), ("getColumnBlob", "(I)[B".into()), ("getColumnText", format!("(I){STR}")),
+                ("getColumnDouble", "(I)D".into()), ("getColumnInt", "(I)I".into()), ("getColumnLong", "(I)J".into()),
+            ]),
             (DRIVER, "Ljava/lang/Object;", vec![]),
             (CURSOR, ABSTRACT, vec![
                 ("<init>", format!("(Landroid/database/sqlite/SQLiteCursorDriver;{STR}{QUERY})V")),
@@ -160,6 +173,8 @@ impl Vm {
                 ("setForeignKeyConstraintsEnabled", "(Z)V".into()), ("getAttachedDbs", "()Ljava/util/List;".into()),
                 ("isDatabaseIntegrityOk", "()Z".into()), ("setLocale", "(Ljava/util/Locale;)V".into()),
                 ("setMaxSqlCacheSize", "(I)V".into()), ("setLockingEnabled", "(Z)V".into()),
+                ("createRawStatement", format!("({STR}){RAW}")), ("getLastInsertRowId", "()J".into()),
+                ("getLastChangedRowCount", "()J".into()), ("getTotalChangedRowCount", "()J".into()),
                 ("getPageSize", "()J".into()), ("setPageSize", "(J)V".into()),
                 ("getMaximumSize", "()J".into()), ("setMaximumSize", "(J)J".into()),
             ]),
@@ -412,7 +427,7 @@ impl Vm {
         }
         let driver = self.alloc_object(DRIVER)?;
         let query = self.alloc_object(QUERY)?;
-        self.sql_programs.insert(query, Program { db, sql: sql.to_string(), binds });
+        self.sql_programs.insert(query, Program { db, sql: sql.to_string(), binds, ran: None });
         self.call_instance(factory, "newCursor",
             &format!("({DB}Landroid/database/sqlite/SQLiteCursorDriver;{STR}{QUERY})Landroid/database/Cursor;"),
             &[factory, db, driver, table, query])
@@ -475,6 +490,7 @@ impl Vm {
                 _ => Err(illegal_state("attempt to re-open an already-closed object: SQLiteDatabase")),
             }),
             STATEMENT | QUERY => return self.sqlite_program_call(recv, args, name),
+            RAW => return Some(self.raw_statement_call(recv, args, sig, name)),
             _ => {}
         }
         if name == "close" && self.class_is(&class, HELPER) {
@@ -496,6 +512,89 @@ impl Vm {
             }));
         }
         self.sqlite_cursor_call(recv, &class, args, sig, name)
+    }
+
+    /// SQLiteRawStatement (Android 15): la sentencia sin cursor, fila a fila.
+    fn raw_statement_call(&mut self, recv: u32, args: &[u32], sig: &str, name: &str) -> Result<Outcome, VmError> {
+        let a = |i: usize| args.get(i).copied().unwrap_or(0);
+        let range = |i: usize| throw("Landroid/database/sqlite/SQLiteBindOrColumnIndexOutOfRangeException;", format!("column index out of range: {i} (code 25)"));
+        match name {
+            "isOpen" => return Ok(Outcome::ReturnInt(self.sql_programs.contains_key(&recv) as i32)),
+            "close" => { self.sql_programs.remove(&recv); return Ok(Outcome::ReturnVoid); }
+            _ => {}
+        }
+        let Some(p) = self.sql_programs.get_mut(&recv) else { return Err(illegal_state("statement is closed")) };
+        match name {
+            "reset" => { p.ran = None; Ok(Outcome::ReturnVoid) }
+            "bindInt" => { let n = a(2) as i32 as i64; self.sqlite_program_call(recv, &[recv, a(1), n as u32, (n >> 32) as u32], "bindLong").unwrap_or(Ok(Outcome::ReturnVoid)) }
+            "bindText" | "bindBlob" if a(2) == 0 => self.sqlite_program_call(recv, args, "bindNull").unwrap_or(Ok(Outcome::ReturnVoid)),
+            "bindBlob" if sig == "(I[BII)V" => {
+                let all = self.read_byte_array(a(2));
+                let Some(part) = all.get(a(3) as usize..(a(3) as usize).saturating_add(a(4) as usize)) else {
+                    return Err(throw("Ljava/lang/ArrayIndexOutOfBoundsException;", format!("offset={} length={}", a(3), a(4))));
+                };
+                let part = self.alloc_byte_array(part);
+                self.sqlite_program_call(recv, &[recv, a(1), part], name).unwrap_or(Ok(Outcome::ReturnVoid))
+            }
+            _ if name.starts_with("bind") || name == "clearBindings" => self.sqlite_program_call(recv, args, name).unwrap_or(Ok(Outcome::ReturnVoid)),
+            "step" => {
+                if p.ran.is_none() {
+                    let q = p.clone();
+                    let reads = q.sql.trim_start().get(..6).is_some_and(|h| h.eq_ignore_ascii_case("select"));
+                    let r = if reads { self.db_run(q.db, &q.sql, &q.binds)? } else { self.db_write(q.db, &q.sql, &q.binds)? };
+                    if let Some(p) = self.sql_programs.get_mut(&recv) { p.ran = Some((r, 0)); }
+                }
+                let Some((r, at)) = self.sql_programs.get_mut(&recv).and_then(|p| p.ran.as_mut()) else { return Ok(Outcome::ReturnInt(0)) };
+                *at += 1;
+                let row = *at <= r.rows.len();
+                // Tras la última fila, otro paso la empieza de nuevo.
+                if !row { if let Some(p) = self.sql_programs.get_mut(&recv) { p.ran = None; } }
+                Ok(Outcome::ReturnInt(row as i32))
+            }
+            "getParameterCount" | "getParameterIndex" | "getParameterName" | "getResultColumnCount" | "getColumnName" => {
+                let (db, sql) = (p.db, p.sql.clone());
+                let text = self.opt_str(a(1)).unwrap_or_default();
+                let Some(d) = self.databases.get(&db) else { return Err(illegal_state("database is closed")) };
+                let st = d.conn.prepare(&sql).map_err(|e| sqlite_error(&e, &sql))?;
+                let i = a(1) as usize;
+                let s = match name {
+                    "getParameterCount" => return Ok(Outcome::ReturnInt(st.parameter_count() as i32)),
+                    "getResultColumnCount" => return Ok(Outcome::ReturnInt(st.column_count() as i32)),
+                    "getParameterIndex" => return Ok(Outcome::ReturnInt(st.parameter_index(&text).ok().flatten().unwrap_or(0) as i32)),
+                    "getParameterName" => st.parameter_name(i).map(str::to_string),
+                    _ => Some(st.column_name(i).map_err(|_| range(i))?.to_string()),
+                };
+                drop(st);
+                Ok(Outcome::ReturnObject(s.map_or(0, |s| self.alloc_string(&s))))
+            }
+            _ if name.starts_with("getColumn") => {
+                let row = p.ran.as_ref().and_then(|(r, at)| r.rows.get(at.checked_sub(1)?));
+                let Some(row) = row else { return Err(throw("Landroid/database/sqlite/SQLiteMisuseException;", "no row (code 21)")) };
+                let cell = row.get(a(1) as usize).cloned().ok_or_else(|| range(a(1) as usize))?;
+                let text = match &cell {
+                    CursorCell::Null => None,
+                    CursorCell::Int(n) => Some(n.to_string()),
+                    CursorCell::Real(f) => Some(f.to_string()),
+                    CursorCell::Text(t) => Some(t.clone()),
+                    CursorCell::Blob(b) => Some(String::from_utf8_lossy(b).into_owned()),
+                };
+                let bytes = match &cell { CursorCell::Blob(b) => Some(b.clone()), _ => text.clone().map(String::into_bytes) };
+                Ok(match name {
+                    "getColumnType" => Outcome::ReturnInt(match cell { CursorCell::Int(_) => 1, CursorCell::Real(_) => 2, CursorCell::Text(_) => 3, CursorCell::Blob(_) => 4, CursorCell::Null => 5 }),
+                    "getColumnLong" => Outcome::ReturnWide(cell_long(&cell)),
+                    "getColumnInt" => Outcome::ReturnInt(cell_long(&cell) as i32),
+                    "getColumnDouble" => Outcome::ReturnWide(match cell {
+                        CursorCell::Real(f) => f,
+                        CursorCell::Text(t) => t.trim().parse().unwrap_or(0.0),
+                        c => cell_long(&c) as f64,
+                    }.to_bits() as i64),
+                    "getColumnLength" => Outcome::ReturnInt(bytes.map_or(0, |b| b.len()) as i32),
+                    "getColumnBlob" => Outcome::ReturnObject(match bytes { Some(b) => self.alloc_byte_array(&b), None => 0 }),
+                    _ => Outcome::ReturnObject(match text { Some(t) => self.alloc_string(&t), None => 0 }),
+                })
+            }
+            _ => Ok(Outcome::ReturnVoid),
+        }
     }
 
     fn sqlite_program_call(&mut self, recv: u32, args: &[u32], name: &str) -> Option<Result<Outcome, VmError>> {
@@ -608,6 +707,9 @@ impl Vm {
                 if let Some(d) = self.databases.get_mut(&db) { d.wal = false; }
                 Outcome::ReturnVoid
             }),
+            "getLastInsertRowId" => Ok(Outcome::ReturnWide(self.databases[&db].conn.last_insert_rowid())),
+            "getLastChangedRowCount" => Ok(Outcome::ReturnWide(self.databases[&db].conn.changes() as i64)),
+            "getTotalChangedRowCount" => pragma(self, "SELECT total_changes()").map(Outcome::ReturnWide),
             "isWriteAheadLoggingEnabled" => Ok(Outcome::ReturnInt(self.databases[&db].wal as i32)),
             "isDatabaseIntegrityOk" => self.db_run(db, "PRAGMA quick_check(1)", &[]).map(|r| {
                 let ok = matches!(r.rows.first().and_then(|r| r.first()), Some(CursorCell::Text(t)) if t.eq_ignore_ascii_case("ok"));
@@ -627,13 +729,13 @@ impl Vm {
                 Ok(Outcome::ReturnObject(list))
             })(),
             "setLocale" | "setMaxSqlCacheSize" | "setLockingEnabled" | "setPageSize" => Ok(Outcome::ReturnVoid),
-            "compileStatement" => {
+            "compileStatement" | "createRawStatement" => {
                 let sql = self.opt_str(a(1)).unwrap_or_default();
                 // Se prepara ya para que el error salga aquí.
                 let checked = self.databases[&db].conn.prepare(&sql).map(|_| ()).map_err(|e| sqlite_error(&e, &sql));
                 if let Err(e) = checked { return Some(Err(e)); }
-                self.alloc_object(STATEMENT).map(|h| {
-                    self.sql_programs.insert(h, Program { db, sql, binds: vec![] });
+                self.alloc_object(if name == "createRawStatement" { RAW } else { STATEMENT }).map(|h| {
+                    self.sql_programs.insert(h, Program { db, sql, binds: vec![], ran: None });
                     Outcome::ReturnObject(h)
                 })
             }

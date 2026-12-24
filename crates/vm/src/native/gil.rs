@@ -95,6 +95,15 @@ pub fn set_identity(id: Option<Identity>) -> Option<Identity> {
     MINE.with(|m| m.replace(id))
 }
 
+/// La app para la que trabaja este hilo.
+pub fn identity() -> Option<Identity> {
+    MINE.with(|m| m.borrow().clone()).or_else(|| LAST.lock().unwrap_or_else(|e| e.into_inner()).clone())
+}
+
+/// Hilo nativo recién creado: trabaja para la misma app que quien lo creó,
+/// aunque después otra lance código nativo.
+pub fn inherit(id: Option<Identity>) { MINE.with(|m| m.replace(id)); }
+
 /// Con el cerrojo recién tomado: los demás hilos pudieron dejar la VM con
 /// la identidad de otra app.
 fn take_identity() {
@@ -245,5 +254,24 @@ pub fn baton_acquire() {
         lock_raw();
         let d = SAVED.with(|s| s.replace(0)).max(1);
         DEPTH.with(|c| c.set(d));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profile::ApiProfile;
+
+    #[test]
+    fn native_threads_keep_the_app_that_made_them() {
+        let id = |p: &str| Some((Some(p.to_string()), ApiProfile::Android17));
+        let before = set_identity(id("com.a"));
+        let owner = identity();
+        std::thread::spawn(move || {
+            inherit(owner);
+            std::thread::spawn(move || { set_identity(id("com.b")); }).join().unwrap();
+            assert_eq!(identity(), id("com.a"));
+        }).join().unwrap();
+        inherit(before);
     }
 }
