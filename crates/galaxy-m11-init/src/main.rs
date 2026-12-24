@@ -57,7 +57,7 @@ mod super_camera;
 /// Densidad para un ancho de panel: lógico ~360dp de ancho
 /// (720px -> 2.0 exacto en el M11), acotada 1.0..=3.0.
 /// Número de esta versión: el de la ROM y el de la actualización.
-macro_rules! version { () => { "66" } }
+macro_rules! version { () => { "67" } }
 pub(crate) use version;
 
 fn density_for_width(width: usize) -> f32 {

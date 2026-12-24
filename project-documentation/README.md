@@ -23,7 +23,7 @@ framework, so there is no Android underneath. It runs as:
 2. [Building and installing the M11 ROM](02-m11-rom.md).
 3. [GPU renderer](03-gpu-renderer.md): how the screen is drawn at 60 fps.
 4. [Testing and measuring](04-testing.md).
-5. [Over-the-air updates](05-ota-updates.md): built for v65, not yet proven on a phone.
+5. [Over-the-air updates](05-ota-updates.md): proven on a phone (v65 to v66).
 6. [Known problems and lessons](06-known-problems.md).
 7. [Camera](07-camera.md): engine, camera2 layer, photos.
 

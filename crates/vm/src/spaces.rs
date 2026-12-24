@@ -390,6 +390,40 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// Cada app con sus ajustes; la primera vez, los que antes compartían.
+    #[test]
+    fn los_ajustes_de_una_app_no_los_ve_otra() {
+        const P: &str = "Landroid/content/SharedPreferences;";
+        let dir = std::env::temp_dir().join(format!("a2-ajustes-{}", std::process::id()));
+        let mut vm = Vm::empty();
+        vm.data_dir = Some(dir.clone());
+        vm.switch_api_profile(ApiProfile::Android17);
+        for package in ["com.a", "com.b"] {
+            vm.package_runtimes.insert(package.into(), crate::PackageRuntime {
+                profile: ApiProfile::Android17, dex_id: 0, application: String::new(), activities: Vec::new(),
+                services: Vec::new(), resources: None, app_handle: 0,
+            });
+        }
+        vm.package_name = Some("com.a".into());
+        let old = vm.app_data_root().join("shared_prefs");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("default.txt"), "s\ttema\tazul\ns\tpref_camera_recordlocation_key\tnone").unwrap();
+        let read = |vm: &Vm, h: u32, key: &str| vm.string_value(vm.obj_field(h, P, &format!("extra:{key}"), "Ljava/lang/Object;")).map(str::to_string);
+        let a = vm.prefs_default().unwrap();
+        assert_eq!(read(&vm, a, "tema").as_deref(), Some("azul"));
+        assert_eq!(read(&vm, a, "pref_camera_recordlocation_key"), None);
+        let red = vm.alloc_string("rojo");
+        vm.set_obj_field(a, P, "extra:tema", "Ljava/lang/Object;", red);
+        vm.package_name = Some("com.b".into());
+        // Se guarda en lo suyo aunque ahora mande otra app.
+        vm.prefs_save(a);
+        let b = vm.prefs_default().unwrap();
+        assert_ne!(a, b);
+        assert_eq!(read(&vm, b, "tema").as_deref(), Some("azul"));
+        assert!(std::fs::read_to_string(old.join("com_a/default.txt")).unwrap().contains("rojo"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Una clase que la app no tiene no se le da de otra app.
     #[test]
     fn classes_of_other_apps_are_not_found() {

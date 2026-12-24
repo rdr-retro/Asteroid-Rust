@@ -9509,22 +9509,35 @@ impl Vm {
     fn prefs_key(&self, name: &str) -> String {
         match self.package_name.as_deref().map_or(self.api_profile, |p| self.package_profile(p)) {
             crate::profile::ApiProfile::Android2 => format!("prefs:{name}"),
-            other => format!("prefs:{}:{name}", other.sdk_int()),
+            other => format!("prefs:{}:{}:{name}", other.sdk_int(), self.prefs_owner()),
         }
     }
 
-    fn prefs_path(&self, name: &str) -> std::path::PathBuf {
-        let safe: String = name
-            .chars()
-            .map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
-            .collect();
-        self.app_data_root().join("shared_prefs").join(format!("{safe}.txt"))
+    /// De quién son las preferencias que se abren ahora. Desde Android 17 cada
+    /// app tiene las suyas; vacío, las de todos (perfil 2.0 y sin app).
+    fn prefs_owner(&self) -> String {
+        self.package_name.clone().filter(|p| self.package_profile(p) == crate::profile::ApiProfile::Android17).unwrap_or_default()
+    }
+
+    fn prefs_path(&self, owner: &str, name: &str) -> std::path::PathBuf {
+        let safe = |s: &str| s.chars().map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect::<String>();
+        let mut dir = self.app_data_root().join("shared_prefs");
+        if !owner.is_empty() { dir = dir.join(safe(owner)); }
+        dir.join(format!("{}.txt", safe(name)))
     }
 
     fn prefs_load(&mut self, handle: u32, name: &str) {
-        let Ok(text) = std::fs::read_to_string(self.prefs_path(name)) else {
-            return;
-        };
+        let owner = self.prefs_owner();
+        let h = self.alloc_string(&owner);
+        self.set_obj_field(handle, "Landroid/content/SharedPreferences;", "a2:owner", "Ljava/lang/String;", h);
+        let text = std::fs::read_to_string(self.prefs_path(&owner, name)).or_else(|e| {
+            if owner.is_empty() { return Err(e); }
+            // Hasta la v66 se compartían: la primera vez se parte de aquellas.
+            // La Galería y la Cámara usan las mismas claves con otros valores.
+            let old = std::fs::read_to_string(self.prefs_path("", name))?;
+            Ok(old.lines().filter(|l| !l.split('\t').nth(1).is_some_and(|k| k.starts_with("pref_camera_"))).collect::<Vec<_>>().join("\n"))
+        });
+        let Ok(text) = text else { return };
         let unesc = |s: &str| {
             s.replace("%09", "\t").replace("%0A", "\n").replace("%25", "%")
         };
@@ -9650,7 +9663,9 @@ impl Vm {
             lines.push(format!("{ty}\t{}\t{}", esc(key), esc(&rendered)));
         }
         lines.sort();
-        let path = self.prefs_path(&name);
+        let owner = self.obj_field(handle, "Landroid/content/SharedPreferences;", "a2:owner", "Ljava/lang/String;");
+        let owner = self.string_value(owner).unwrap_or("").to_string();
+        let path = self.prefs_path(&owner, &name);
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }

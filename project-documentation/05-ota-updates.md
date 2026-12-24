@@ -1,6 +1,6 @@
 # Over-the-air updates
 
-> **Status: implemented for v65, not yet proven on a phone.** The rules, the
+> **Status: implemented in v65 and proven on a phone: v65 to v66 over Wi-Fi, 2026-12-24.** The rules, the
 > boot relay and the screen were tested on a PC. No update has been published or
 > installed from GitHub yet: that will be v66.
 
@@ -166,4 +166,6 @@ size of the new version, progress, and "Restart now".
 - Power cut at each step: the phone starts with the old or the new version, never
   with a mixture.
 - Two failed boots go back; one interrupted boot does not.
-- **Pending**, final proof: publish a small v66 and update a real v65 phone from Settings.
+- Done on 2026-12-24: a real v65 phone updated itself to v66 from Settings.
+- GitHub allows 60 anonymous list requests per hour and IP address. A phone and a
+  development PC on the same network share them; do not spend them on tests.
