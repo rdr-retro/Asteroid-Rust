@@ -207,6 +207,42 @@ impl ShapeSpec {
         img
     }
 
+    /// Lo mismo en una pantalla anotada: un rectángulo o un óvalo lisos los
+    /// hace la GPU; lo demás se pinta una vez por tamaño y queda de imagen.
+    pub(crate) fn record(self: &std::sync::Arc<Self>, fb: &mut crate::gui::Framebuffer, clip: (i32, i32, i32, i32), at: (i32, i32, i32, i32)) {
+        let (x, y, w, h) = at;
+        let bounds = (x as f32, y as f32, (x + w) as f32, (y + h) as f32);
+        if !self.layers.is_empty() {
+            for (ins, img) in &self.layers {
+                let (l, t) = ((bounds.0 + ins[0]).round() as i32, (bounds.1 + ins[1]).round() as i32);
+                let (r, b) = ((bounds.2 - ins[2]).round() as i32, (bounds.3 - ins[3]).round() as i32);
+                img.blit(fb, clip, l, t, r - l, b - t);
+            }
+            return;
+        }
+        let even = self.radii.iter().all(|r| *r == self.radii[0]);
+        let circle = matches!(self.kind, ShapeKind::Oval) && w == h;
+        if self.gradient.is_none() && self.stroke.is_none() && (circle || matches!(self.kind, ShapeKind::Rect) && even) {
+            let rad = if circle { w as f32 / 2.0 } else { self.radii[0] };
+            fb.rec_round(clip, bounds, rad, self.solid.unwrap_or(0));
+            return;
+        }
+        // Algo enorme (contenido desplazable) se pinta solo por donde se ve.
+        const BIG: i64 = 4 << 20;
+        let whole = (0, 0, fb.width as i32, fb.height as i32);
+        let seen = (x.max(clip.0).max(0), y.max(clip.1).max(0), (x + w).min(clip.0 + clip.2).min(whole.2), (y + h).min(clip.1 + clip.3).min(whole.3));
+        if seen.0 >= seen.2 || seen.1 >= seen.3 { return; }
+        let ptr = std::sync::Arc::as_ptr(self) as usize;
+        if w as i64 * h as i64 > BIG {
+            let part = (seen.0, seen.1, seen.2 - seen.0, seen.3 - seen.1);
+            return fb.picture_alive(crate::record::key(&(ptr, w, h, x - part.0, y - part.1)), part, Some(self), |img, dx, dy| {
+                self.draw(img, (0, 0, part.2, part.3), (bounds.0 + dx, bounds.1 + dy, bounds.2 + dx, bounds.3 + dy));
+            });
+        }
+        let tex = fb.shape_texture(crate::record::key(&(ptr, w, h)), self, (w, h));
+        fb.rec_image(tex, clip, at);
+    }
+
     /// Draw into `target` within `bounds` (px), clipped to `clip`
     /// (x, y, w, h).
     pub fn draw(&self, target: &mut GuiImage, clip: (i32, i32, i32, i32), bounds: (f32, f32, f32, f32)) {
@@ -214,7 +250,7 @@ impl ShapeSpec {
             let mut fb = crate::gui::Framebuffer {
                 width: target.width,
                 height: target.height,
-                pixels: std::mem::take(&mut target.pixels),
+                pixels: std::mem::take(&mut target.pixels), rec: None,
             };
             for (ins, img) in &self.layers {
                 let (l, t) = ((bounds.0 + ins[0]).round() as i32, (bounds.1 + ins[1]).round() as i32);

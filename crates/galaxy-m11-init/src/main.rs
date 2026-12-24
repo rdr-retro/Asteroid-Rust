@@ -1492,6 +1492,8 @@ struct PresentState {
     last: Option<Frame>,
     /// Hay una copia o un envío al panel en curso.
     busy: bool,
+    /// Alguien espera una copia de lo que dibujó la GPU.
+    grab: Option<std::sync::mpsc::Sender<Option<Vec<u32>>>>,
     stats: PresentStats,
 }
 
@@ -1517,21 +1519,53 @@ impl Presenter {
             .name("pantalla".into())
             .spawn(move || {
                 let mut shown: Option<Frame> = None;
+                let mut motor: Option<gpu::Motor> = None;
                 let mut guard = state.0.lock().unwrap();
                 loop {
                     let Some(frame) = guard.next.take() else {
+                        if let Some(ask) = guard.grab.take() {
+                            drop(guard);
+                            let _ = ask.send(motor.as_mut().and_then(|m| m.grab().ok()));
+                            guard = state.0.lock().unwrap();
+                            continue;
+                        }
                         guard = state.1.wait(guard).unwrap();
                         continue;
                     };
                     guard.busy = true;
                     drop(guard);
                     state.1.notify_all();
-                    let rect = match &shown {
-                        Some(old) => dirty_rect(&old.pixels, &frame.pixels, width, height),
-                        None => Some((0, 0, width, height)),
+                    if let Some(new) = gpu::take() { motor = Some(new); shown = None; }
+                    let done = if let Some(m) = &mut motor {
+                        if shown.as_ref().is_some_and(|old| same_frame(old, &frame)) {
+                            None
+                        } else {
+                            // Lo que pintó la CPU (avisos, arranque) va como una imagen.
+                            let wrapped;
+                            let scene = match frame.scene() {
+                                Some(scene) => scene,
+                                None => { wrapped = asteroid_vm::record::Scene::of(&frame); &wrapped }
+                            };
+                            match m.show(scene) {
+                                Ok(times) => Some(times),
+                                Err(e) => {
+                                    if let Some(m) = motor.take() { m.retire(&e); }
+                                    Some(out(&frame.argb(), (0, 0, width, height)))
+                                }
+                            }
+                        }
+                    } else {
+                        let new = frame.argb();
+                        let rect = match &shown {
+                            Some(old) if old.scene().is_none() => dirty_rect(&old.pixels, &new, width, height),
+                            _ => Some((0, 0, width, height)),
+                        };
+                        rect.map(|rect| out(&new, rect))
                     };
-                    let done = rect.map(|rect| out(&frame.pixels, rect));
                     shown = Some(frame);
+                    if let Some(ask) = state.0.lock().unwrap().grab.take() {
+                        let _ = ask.send(motor.as_mut().and_then(|m| m.grab().ok()));
+                    }
                     guard = state.0.lock().unwrap();
                     guard.busy = false;
                     match done {
@@ -1568,7 +1602,7 @@ impl Presenter {
 
     /// Encola y espera a que esté en el panel.
     fn show_now(&self, pixels: Vec<u32>) {
-        self.show(std::sync::Arc::new(asteroid_vm::gui::Framebuffer { width: self.width, height: self.height, pixels }));
+        self.show(std::sync::Arc::new(asteroid_vm::gui::Framebuffer { width: self.width, height: self.height, pixels, rec: None }));
         self.flush();
     }
 
@@ -1582,8 +1616,28 @@ impl Presenter {
         self.shared.0.lock().unwrap().last.clone()
     }
 
+    /// La pantalla como está: leída de la GPU si es ella la que dibuja.
+    fn capture(&self) -> Vec<u32> {
+        let Some(frame) = self.last() else { return vec![0xff00_0000; self.width * self.height] };
+        if gpu::ready() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.shared.0.lock().unwrap().grab = Some(tx);
+            self.shared.1.notify_all();
+            if let Ok(Some(px)) = rx.recv_timeout(Duration::from_secs(5)) { return px; }
+        }
+        frame.argb().into_owned()
+    }
+
     fn take_stats(&self) -> PresentStats {
         std::mem::take(&mut self.shared.0.lock().unwrap().stats)
+    }
+}
+
+fn same_frame(a: &Frame, b: &Frame) -> bool {
+    match (a.scene(), b.scene()) {
+        (Some(x), Some(y)) => x == y,
+        (None, None) => a.pixels == b.pixels,
+        _ => false,
     }
 }
 
@@ -2152,16 +2206,9 @@ fn boot(
         );
     }
     let mut pending_paths: Vec<PathBuf> = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(&apps_dir) {
-        let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
-        paths.sort();
-        for path in paths {
-            if path.extension().map(|e| e == "apk").unwrap_or(false)
-                && path
-                    .file_name()
-                    .map(|n| n != "launcher.apk")
-                    .unwrap_or(false)
-            {
+    {
+        for path in apks_in(&apps_dir) {
+            if path != launcher_path {
                 match Apk::open_metadata_path(&path)
                 {
                     Ok(mut other) => {
@@ -2169,7 +2216,7 @@ fn boot(
                         log(&format!(
                             "metadatos instalados: {} ({})",
                             other.manifest.id(),
-                            path.file_name().unwrap().to_string_lossy()
+                            apk_name(&path)
                         ));
                         install_metadata(&mut vm, &other);
                         pending_paths.push(path);
@@ -2186,7 +2233,7 @@ fn boot(
     {
         let mut seen: Vec<String> = pending_paths
             .iter()
-            .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+            .map(|p| apk_name(p))
             .collect();
         seen.push("launcher.apk".to_string());
         for extra_dir in [
@@ -2194,19 +2241,9 @@ fn boot(
             "/data/android2rust/apps",
             "/external_sd/android2rust/apps",
         ] {
-            let Ok(entries) = std::fs::read_dir(extra_dir) else {
-                continue;
-            };
-            let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
-            paths.sort();
-            for path in paths {
-                let name = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                if path.extension().map(|e| e != "apk").unwrap_or(true)
-                    || seen.contains(&name)
-                {
+            for path in apks_in(Path::new(extra_dir)) {
+                let name = apk_name(&path);
+                if seen.contains(&name) {
                     continue;
                 }
                 match Apk::open_metadata_path(&path)
@@ -2456,6 +2493,27 @@ fn reap_zombies() {
     }
 }
 
+/// Las apps de una carpeta: archivos sueltos y, si vienen en varias piezas,
+/// CARPETA/base.apk con sus split_*.apk al lado.
+fn apks_in(dir: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten()
+        .map(|e| e.path())
+        .map(|p| if p.is_dir() { p.join("base.apk") } else { p })
+        .filter(|p| p.extension().is_some_and(|e| e == "apk") && p.is_file())
+        .collect();
+    out.sort();
+    out
+}
+
+/// Nombre con el que se distingue una app de `apks_in`.
+fn apk_name(path: &Path) -> String {
+    let name = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    match (name(path), path.parent()) {
+        (n, Some(dir)) if n == "base.apk" => format!("{}/{n}", name(dir)),
+        (n, _) => n,
+    }
+}
+
 /// Zona horaria: la que tenía puesta Android (propiedad guardada en
 /// /data/property); si no se puede leer o no se conoce, la peninsular.
 fn set_local_time() {
@@ -2477,7 +2535,7 @@ fn saved_time_zone(data: &[u8]) -> Option<String> {
 }
 
 fn run() {
-    log("asteroid-rust init v61 para Galaxy M11 SM-M115F (PID 1 vivo, sistema completo en /data, rescate en cache)");
+    log("asteroid-rust init v62 para Galaxy M11 SM-M115F (PID 1 vivo, sistema completo en /data, rescate en cache)");
     basic_mounts();
     start_firmware_helper();
     refresh_mount_cache();
@@ -2993,7 +3051,7 @@ fn run_launcher(mut fb: Framebuffer) {
     let mut last_pass = std::time::Instant::now();
     let mut power_down_at: Option<std::time::Instant> = None;
     log(&format!(
-        "loop v61: banco de pruebas por USB, prueba de la GPU, dibujo repartido entre los núcleos, Wi-Fi con su pantalla, controladores de sonido, pantalla con doble búfer, carga de apps en calma, launcher de Android 17, Ajustes y WhatsApp 2.27.1.71 instalados, bootanimation Wake up,  codigo nativo real (enlazador ELF/bionic/JNI, WhatsApp onCreate en host), SystemUI 17, perfil moderno, renombre Asteroid + mountsuper bajo demanda, iconos a densidad nativa, Navegador y Cámara de Android 4.0 (AOSP), pantalla de bloqueo real de Android 2.2 (pestañas), multitarea al cambiar de app, hilos Java reales (AsyncTask fuera de la interfaz), firmware al instante (táctil sin esperar 60 s), dmesg/cat por USB, menú de apagado (power mantenido, recovery), ANR en 8 s en vez de reinicio, red: fallo inmediato sin conexión y DNS con plazo, muestreo de cuelgues por USB, puente USB ASTEROID (asteroid-ctl), botón menú clásico, recientes con inicio mantenido, recursos gráficos vectoriales/nine-patch, arranque interactivo, runtimes en fondo, presupuesto por frame, arrastre tirador cajón, bootanimation fondo negro, estabilidad (sin precarga, multitarea acotada), render nativo {}x{} densidad {}, poll táctil sin sleep fijo, scroll con inercia, barra navegación blanca, batería real",
+        "loop v62: la GPU dibuja toda la interfaz, banco de pruebas por USB, dibujo repartido entre los núcleos, Wi-Fi con su pantalla, controladores de sonido, pantalla con doble búfer, carga de apps en calma, launcher de Android 17, Ajustes y WhatsApp 2.27.1.71 instalados, bootanimation Wake up,  codigo nativo real (enlazador ELF/bionic/JNI, WhatsApp onCreate en host), SystemUI 17, perfil moderno, renombre Asteroid + mountsuper bajo demanda, iconos a densidad nativa, Navegador y Cámara de Android 4.0 (AOSP), pantalla de bloqueo real de Android 2.2 (pestañas), multitarea al cambiar de app, hilos Java reales (AsyncTask fuera de la interfaz), firmware al instante (táctil sin esperar 60 s), dmesg/cat por USB, menú de apagado (power mantenido, recovery), ANR en 8 s en vez de reinicio, red: fallo inmediato sin conexión y DNS con plazo, muestreo de cuelgues por USB, puente USB ASTEROID (asteroid-ctl), botón menú clásico, recientes con inicio mantenido, recursos gráficos vectoriales/nine-patch, arranque interactivo, runtimes en fondo, presupuesto por frame, arrastre tirador cajón, bootanimation fondo negro, estabilidad (sin precarga, multitarea acotada), render nativo {}x{} densidad {}, poll táctil sin sleep fijo, scroll con inercia, barra navegación blanca, batería real",
         fb.width,
         fb.height,
         density_for_width(fb.width)
@@ -3081,10 +3139,7 @@ fn run_launcher(mut fb: Framebuffer) {
                 let ms = Duration::from_millis;
                 match inc.request.clone() {
                     Request::Screenshot => {
-                        let px = fb.last().map_or_else(
-                            || vec![0xff00_0000u32; fb.width * fb.height],
-                            |f| f.pixels.clone(),
-                        );
+                        let px = asteroid_vm::unlocked(|| fb.capture());
                         inc.reply(Response::png(fb.width, fb.height, px));
                     }
                     Request::Tap(x, y) => {
@@ -3280,7 +3335,8 @@ fn run_launcher(mut fb: Framebuffer) {
                             // Ya estaba abierta: solo falta pintarla.
                             vm.lock_screen();
                             if let Some(frame) = vm.render_gui(fb.width, fb.height) {
-                                fb.show_now(frame.pixels);
+                                fb.show(std::sync::Arc::new(frame));
+                                fb.flush();
                             }
                             screen = Screen::Locked;
                             log("power: pantalla de bloqueo");
@@ -3532,6 +3588,11 @@ fn run_launcher(mut fb: Framebuffer) {
             asteroid_vm::unlocked(|| touch.wait(wait));
             continue;
         }
+        // Con el motor en marcha, la interfaz solo anota órdenes.
+        if gpu::ready() != asteroid_vm::record::recording() {
+            asteroid_vm::record::set_recording(gpu::ready());
+            vm.redraw();
+        }
         let t_render = std::time::Instant::now();
         let rendered = match std::panic::catch_unwind(
             std::panic::AssertUnwindSafe(|| vm.render_gui_if_needed(fb.width, fb.height)),
@@ -3742,6 +3803,31 @@ fn dry_run(script: &str) {
             "foto" => {
                 let saved = vm.render_gui(w, h).map(|f| std::fs::write(words[1], f.to_png()).is_ok());
                 Ok(format!("{saved:?}"))
+            }
+            // Enchufa (1) o desenchufa (0) el cargador.
+            "cargador" => {
+                vm.set_status_bar_state(asteroid_vm::gui::StatusBarState { charging: number(1) != 0, ..Default::default() });
+                Ok(String::new())
+            }
+            // La misma pantalla por los dos caminos: `X.png` con la CPU, `X-r.png`
+            // con las órdenes repasadas y `X.ordenes` para el motor.
+            "comparar" => {
+                use asteroid_vm::record;
+                let cpu = vm.render_gui(w, h);
+                record::set_recording(true);
+                let gpu = vm.render_gui(w, h);
+                record::set_recording(false);
+                match (cpu, gpu) {
+                    (Some(a), Some(b)) => {
+                        let mut wire = Vec::new();
+                        let scene = b.scene().expect("anotado");
+                        let _ = record::Wire::default().frame(scene, &mut wire);
+                        let ok = [("", a.to_png()), ("-r", b.to_png())].iter().all(|(s, png)| std::fs::write(format!("{}{s}.png", words[1]), png).is_ok());
+                        let ok = ok && std::fs::write(format!("{}.ordenes", words[1]), &wire).is_ok();
+                        Ok(format!("{ok}: {} órdenes, {} capas, {} imágenes, {} KB", scene.ops.len(), scene.layers.len(), scene.textures.len(), wire.len() / 1024))
+                    }
+                    _ => Err("sin contenido".into()),
+                }
             }
             other => Err(format!("orden desconocida: {other}")),
         };

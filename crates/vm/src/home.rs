@@ -7,7 +7,7 @@ pub const HOME_PACKAGE: &str = "es.raul.asteroid.inicio";
 
 /// Apps propias que siguen el tema del equipo y hablan español.
 pub fn follows_system_theme(package: &str) -> bool {
-    package == HOME_PACKAGE || package == crate::LOCK_PACKAGE
+    package.starts_with("es.raul.asteroid.")
 }
 
 impl Vm {

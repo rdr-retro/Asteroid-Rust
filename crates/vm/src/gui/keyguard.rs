@@ -161,6 +161,16 @@ fn card_rects(width: i32, height: i32, count: usize) -> Vec<Rect> {
 /// Rectángulo redondeado con radios distintos arriba y abajo, hasta `right`.
 fn round_rect(fb: &mut Framebuffer, r: Rect, top: i32, bottom: i32, right: i32, color: u32) {
     let (x, y, w, h) = r;
+    if fb.recorded() {
+        // Dos mitades, cada una con su radio.
+        let mid = y + top + (h - top - bottom).max(0) / 2;
+        let whole = (x as f32, y as f32, (x + w) as f32, (y + h) as f32);
+        let wide = right.min(fb.width as i32);
+        if top == bottom { fb.rec_round((0, 0, wide, fb.height as i32), whole, top as f32, color); return; }
+        fb.rec_round((0, 0, wide, mid), whole, top as f32, color);
+        fb.rec_round((0, mid, wide, fb.height as i32 - mid), whole, bottom as f32, color);
+        return;
+    }
     for yy in y.max(0)..(y + h).min(fb.height as i32) {
         let (rad, dy) = if yy < y + top {
             (top as f32, (y + top) as f32 - yy as f32 - 0.5)
@@ -209,56 +219,63 @@ fn clock_glyph(ch: char, x: f32, y: f32, size: f32) -> (PathData, f32) {
 /// Cifras del reloj, en Storopia. Devuelve el ancho.
 fn draw_clock(fb: &mut Framebuffer, text: &str, left: f32, baseline: f32, size: f32, color: u32) -> f32 {
     let _family = FamilyScope::new(STOROPIA);
-    let mut img = GuiImage { width: fb.width, height: fb.height, pixels: std::mem::take(&mut fb.pixels), nine_patch: false, shape: None };
-    let canvas = Canvas2D::new();
-    let paint = PaintData { color, anti_alias: true, ..Default::default() };
-    let mut x = left;
-    for ch in text.chars() {
-        let (path, advance) = clock_glyph(ch, x, baseline, size);
-        canvas.draw_path(&mut img, &path, &paint);
-        x += advance;
-    }
-    fb.pixels = img.pixels;
-    x - left
+    let wide: f32 = text.chars().map(|ch| clock_glyph(ch, 0.0, 0.0, size).1).sum();
+    let at = (left.floor() as i32 - 2, (baseline - size).floor() as i32, wide.ceil() as i32 + 5, (size * 1.3) as i32);
+    let id = crate::record::key(&(text, [left - at.0 as f32, baseline - at.1 as f32, size].map(f32::to_bits), color));
+    fb.picture(id, at, |img, dx, dy| {
+        let canvas = Canvas2D::new();
+        let paint = PaintData { color, anti_alias: true, ..Default::default() };
+        let mut x = left + dx;
+        for ch in text.chars() {
+            let (path, advance) = clock_glyph(ch, x, baseline + dy, size);
+            canvas.draw_path(img, &path, &paint);
+            x += advance;
+        }
+    });
+    wide
 }
 
 /// Candado abierto: caja, punto y arco abierto a la derecha (24x24).
 fn draw_padlock(fb: &mut Framebuffer, x: f32, y: f32, size: f32, color: u32) {
-    let mut img = GuiImage { width: fb.width, height: fb.height, pixels: std::mem::take(&mut fb.pixels), nine_patch: false, shape: None };
-    let mut canvas = Canvas2D::new();
-    canvas.translate(x, y);
-    canvas.scale(size / 24.0, size / 24.0);
-    let line = PaintData {
-        color, anti_alias: true, style: PaintStyle::Stroke, stroke_width: 1.7,
-        stroke_cap: StrokeCap::Round, stroke_join: StrokeJoin::Round, ..Default::default()
-    };
-    let body = parse_path_data("M3,9.3H15A1.3,1.3 0 0 1 16.3,10.6V21.4A1.3,1.3 0 0 1 15,22.7H3A1.3,1.3 0 0 1 1.7,21.4V10.6A1.3,1.3 0 0 1 3,9.3Z");
-    let shackle = parse_path_data("M13.2,9.3V5.3A4,4 0 0 1 21.2,5.3V9.1");
-    let dot = parse_path_data("M7.3,16A1.7,1.7 0 0 1 10.7,16A1.7,1.7 0 0 1 7.3,16Z");
-    canvas.draw_path(&mut img, &body, &line);
-    canvas.draw_path(&mut img, &shackle, &line);
-    canvas.draw_path(&mut img, &dot, &PaintData { color, anti_alias: true, ..Default::default() });
-    fb.pixels = img.pixels;
+    let at = (x.floor() as i32 - 2, y.floor() as i32 - 2, size.ceil() as i32 + 5, size.ceil() as i32 + 5);
+    let id = crate::record::key(&("candado", [x - at.0 as f32, y - at.1 as f32, size].map(f32::to_bits), color));
+    fb.picture(id, at, |img, dx, dy| {
+        let mut canvas = Canvas2D::new();
+        canvas.translate(x + dx, y + dy);
+        canvas.scale(size / 24.0, size / 24.0);
+        let line = PaintData {
+            color, anti_alias: true, style: PaintStyle::Stroke, stroke_width: 1.7,
+            stroke_cap: StrokeCap::Round, stroke_join: StrokeJoin::Round, ..Default::default()
+        };
+        let body = parse_path_data("M3,9.3H15A1.3,1.3 0 0 1 16.3,10.6V21.4A1.3,1.3 0 0 1 15,22.7H3A1.3,1.3 0 0 1 1.7,21.4V10.6A1.3,1.3 0 0 1 3,9.3Z");
+        let shackle = parse_path_data("M13.2,9.3V5.3A4,4 0 0 1 21.2,5.3V9.1");
+        let dot = parse_path_data("M7.3,16A1.7,1.7 0 0 1 10.7,16A1.7,1.7 0 0 1 7.3,16Z");
+        canvas.draw_path(img, &body, &line);
+        canvas.draw_path(img, &shackle, &line);
+        canvas.draw_path(img, &dot, &PaintData { color, anti_alias: true, ..Default::default() });
+    });
 }
 
 pub(super) const BOLT: &str = "M9.5,0L1,11.5H7L5.5,20L14,8.5H8Z";
 
 /// Wi-Fi de Android 17: un punto y dos arcos sueltos (16x12).
 pub(super) fn draw_wifi(fb: &mut Framebuffer, x: f32, y: f32, width: f32, level: u8, ink: u32, dim: u32) {
-    let mut img = GuiImage { width: fb.width, height: fb.height, pixels: std::mem::take(&mut fb.pixels), nine_patch: false, shape: None };
-    let mut canvas = Canvas2D::new();
-    canvas.translate(x, y);
-    canvas.scale(width / 16.0, width / 16.0);
-    for (k, d) in ["M1.2,4.5C5,0.6 11,0.6 14.8,4.5", "M4.1,7.4C6.3,5.2 9.7,5.2 11.9,7.4"].iter().enumerate() {
-        let color = if level as usize >= 4 - k { ink } else { dim };
-        let line = PaintData {
-            color, anti_alias: true, style: PaintStyle::Stroke, stroke_width: 1.8, stroke_cap: StrokeCap::Round, ..Default::default()
-        };
-        canvas.draw_path(&mut img, &parse_path_data(d), &line);
-    }
-    let dot = parse_path_data("M6.5,10.4A1.5,1.5 0 0 1 9.5,10.4A1.5,1.5 0 0 1 6.5,10.4Z");
-    canvas.draw_path(&mut img, &dot, &PaintData { color: if level > 0 { ink } else { dim }, anti_alias: true, ..Default::default() });
-    fb.pixels = img.pixels;
+    let at = (x.floor() as i32 - 2, y.floor() as i32 - 2, width.ceil() as i32 + 5, width.ceil() as i32 + 5);
+    let id = crate::record::key(&("wifi", [x - at.0 as f32, y - at.1 as f32, width].map(f32::to_bits), level, ink, dim));
+    fb.picture(id, at, |img, dx, dy| {
+        let mut canvas = Canvas2D::new();
+        canvas.translate(x + dx, y + dy);
+        canvas.scale(width / 16.0, width / 16.0);
+        for (k, d) in ["M1.2,4.5C5,0.6 11,0.6 14.8,4.5", "M4.1,7.4C6.3,5.2 9.7,5.2 11.9,7.4"].iter().enumerate() {
+            let color = if level as usize >= 4 - k { ink } else { dim };
+            let line = PaintData {
+                color, anti_alias: true, style: PaintStyle::Stroke, stroke_width: 1.8, stroke_cap: StrokeCap::Round, ..Default::default()
+            };
+            canvas.draw_path(img, &parse_path_data(d), &line);
+        }
+        let dot = parse_path_data("M6.5,10.4A1.5,1.5 0 0 1 9.5,10.4A1.5,1.5 0 0 1 6.5,10.4Z");
+        canvas.draw_path(img, &dot, &PaintData { color: if level > 0 { ink } else { dim }, anti_alias: true, ..Default::default() });
+    });
 }
 
 /// Barra de estado del bloqueo: operador a la izquierda (el reloj ya está en
@@ -469,7 +486,13 @@ pub fn draw_lock_bar(fb: &mut Framebuffer, state: &StatusBarState, dark: bool) {
     let _text = ModernText::on();
     let (w, bar_h) = (fb.width as i32, status_bar_h());
     let mut wall = Vec::new();
-    if wallpaper_frame(fb.width, fb.height, &mut wall) {
+    if fb.recorded() {
+        let mut wall = wallpaper_screen(fb.width, fb.height, true, 0);
+        wall.settle();
+        fb.begin_layer();
+        fb.place(&wall, (0.0, 0.0), 1.0);
+        fb.end_layer([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], (0, 0, w, bar_h), (0, 0, w, bar_h), 1.0);
+    } else if wallpaper_frame(fb.width, fb.height, &mut wall) {
         let n = (bar_h.max(0) as usize * fb.width).min(fb.pixels.len());
         fb.pixels[..n].copy_from_slice(&wall[..n]);
     }
@@ -485,11 +508,14 @@ pub fn draw_lock_bar(fb: &mut Framebuffer, state: &StatusBarState, dark: bool) {
 pub fn render_keyguard(width: usize, height: usize, kg: &Keyguard, state: &StatusBarState, cards: &[LockCard], dark: bool) -> Framebuffer {
     let _text = ModernText::on();
     let c = if dark { &DARK } else { &LIGHT };
-    let mut pixels = Vec::with_capacity(width * height);
-    if !wallpaper_frame(width, height, &mut pixels) {
-        pixels.resize(width * height, if dark { 0xff00_0000 } else { 0xffff_ffff });
-    }
-    let mut fb = Framebuffer { width, height, pixels };
+    let plain = if dark { 0xff00_0000 } else { 0xffff_ffff };
+    let mut fb = if crate::record::recording() {
+        wallpaper_screen(width, height, true, plain)
+    } else {
+        let mut pixels = Vec::with_capacity(width * height);
+        if !wallpaper_frame(width, height, &mut pixels) { pixels.resize(width * height, plain); }
+        Framebuffer { width, height, pixels, rec: None }
+    };
     let (w, h) = (width as i32, height as i32);
     // El contenido se pinta una vez, transparente; al arrastrar solo se mueve.
     thread_local! {
@@ -502,7 +528,19 @@ pub fn render_keyguard(width: usize, height: usize, kg: &Keyguard, state: &Statu
     fb.fill_rect(0, 0, w, h, faded(c.veil));
     let hint = kg.hint_visible();
     let key = layer_key(state, cards, dark, hint, width, height);
-    LAYER.with(|l| {
+    if fb.recorded() {
+        // Anotado también una vez: el motor se queda con la capa ya dibujada.
+        thread_local! { static CONTENT: std::cell::RefCell<Option<(u64, Framebuffer)>> = const { std::cell::RefCell::new(None) }; }
+        CONTENT.with_borrow_mut(|l| {
+            if l.as_ref().is_none_or(|l| l.0 != key) {
+                let mut layer = Framebuffer::screen(width, height, 0);
+                draw_content(&mut layer, state, cards, hint, c);
+                layer.seal();
+                *l = Some((key, layer));
+            }
+            if let Some((_, layer)) = l { fb.place(layer, (0.0, -(lift / 3.0).floor()), alpha as f32 / 255.0); }
+        });
+    } else { LAYER.with(|l| {
         let mut l = l.borrow_mut();
         if l.0 != key || l.1.len() != width * height {
             let mut layer = Framebuffer::new(width, height, 0);
@@ -520,7 +558,7 @@ pub fn render_keyguard(width: usize, height: usize, kg: &Keyguard, state: &Statu
                 fb.blend_span(0, y, &row);
             }
         }
-    });
+    }); }
     draw_lock_status(&mut fb, state, c.text);
     // Línea del gesto de inicio.
     let (pw, ph) = (dp(108.0), dp(4.0));

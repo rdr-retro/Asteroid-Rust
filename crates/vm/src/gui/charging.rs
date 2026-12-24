@@ -64,7 +64,7 @@ impl ChargeAnim {
     }
 
     fn prepare(&mut self) {
-        let Some(base) = &self.base else { return };
+        let Some(base) = self.base.as_ref().filter(|b| !b.recorded()) else { return };
         if self.blurred.len() != base.pixels.len() { self.blurred = gaussian_blur(base, SIGMA_DP * density()); }
     }
 
@@ -75,6 +75,15 @@ impl ChargeAnim {
         let shown = ease(t / IN).min(1.0 - ease((t - self.leave) / OUT));
         let (width, height) = (base.width, base.height);
         let look = Look::new(width, height, self.level, t, shown);
+        if base.recorded() {
+            let mut fb = Framebuffer::screen(width, height, 0xff00_0000);
+            if shown < 1.0 { fb.place(&base, (0.0, 0.0), 1.0); }
+            fb.rec_blurred(&base, SIGMA_DP * density(), LIGHT, shown);
+            look.record(&mut fb, &base);
+            look.draw_label(&mut fb);
+            fb.seal();
+            return Some(fb);
+        }
         if self.shapes.as_ref().is_none_or(|s| s.whole != look.whole) { self.shapes = Some(Battery::new(&look)); }
         let (shapes, blurred) = (self.shapes.as_ref()?, &self.blurred);
         let mix = (shown * 256.0) as u32;
@@ -89,7 +98,7 @@ impl ChargeAnim {
             }
             for (i, row) in rows.chunks_exact_mut(width).enumerate() { shapes.row(&look, (y0 + i) as i32, row); }
         });
-        let mut fb = Framebuffer { width, height, pixels };
+        let mut fb = Framebuffer { width, height, pixels, rec: None };
         look.draw_label(&mut fb);
         Some(fb)
     }
@@ -194,6 +203,58 @@ impl Look {
 
     fn argb(&self, rgb: u32, a: f32) -> u32 { ((a * self.shown).clamp(0.0, 1.0) * 255.0 + 0.5) as u32 * 0x0100_0000 | rgb }
 
+    /// La batería, para la GPU: halo, cuerpo, nivel con su ola y brillo.
+    fn record(&self, fb: &mut Framebuffer, base: &Framebuffer) {
+        let (u, t) = (self.u, self.t);
+        let (x, y, bw, bh) = (self.x0, self.y0, 24.0 * u, 13.0 * u);
+        let (whole, rad) = ((x, y, x + bw, y + bh), 4.0 * u);
+        let all = (0, 0, fb.width as i32, fb.height as i32);
+        fb.rec_shadow(all, whole, rad, 5.0 * u, self.argb(GREEN, 2.0 * (0.22 + 0.16 * self.pulse)));
+        let Some(saved) = fb.push_round([whole.0, whole.1, whole.2, whole.3], rad) else { return };
+        // El halo es solo de fuera: dentro se vuelve a ver el fondo.
+        fb.rec_blurred(base, SIGMA_DP * density(), LIGHT, 1.0);
+        fb.rec_fill([x, y, x + bw, y + bh], self.argb(0x00ff_ffff, 0.35));
+        let green = self.argb(GREEN, 1.0);
+        let edge = x + bw * self.filled;
+        let (top, tall) = (y.floor() as i32, bh.ceil() as i32 + 1);
+        let swell = 0.35 * u * (self.filled * 8.0).min(1.0);
+        if self.level >= 100 || self.filled >= 1.0 {
+            fb.rec_fill([x, y, edge, y + bh], green);
+        } else if self.filled > 0.0 {
+            // La ola es una imagen de dos vueltas que se desliza hacia arriba.
+            let start = (edge - swell).floor();
+            fb.rec_fill([x, y, start, y + bh], green);
+            let turn = std::f32::consts::TAU / 0.75 * u;
+            let wide = (2.0 * swell).ceil() as usize + 2;
+            let high = tall as usize + turn.ceil() as usize + 1;
+            let mut cover = Vec::with_capacity(wide * high);
+            for row in 0..high {
+                let e = (row as f32 / u * 0.75).sin() * swell + edge - start;
+                cover.extend((0..wide).map(|c| (e - c as f32).clamp(0.0, 1.0)));
+            }
+            let mask = crate::record::mask(wide, high, &cover);
+            let gone = (t * 5.0 / 0.75 * u).rem_euclid(turn);
+            let clip = (start as i32, top, wide as i32, tall);
+            fb.rec_mask(&mask, clip, start as i32, top - gone.round() as i32, green);
+        }
+        // Brillo inclinado que cruza lo lleno.
+        let reach = 2.6 * u;
+        let lean = 0.35 * bh;
+        let (sw, half) = ((2.0 * 2.4 * reach + lean).ceil() as usize, 2.4 * reach);
+        let mut cover = Vec::with_capacity(sw * tall as usize);
+        for row in 0..tall {
+            cover.extend((0..sw).map(|c| {
+                let s = (c as f32 + 0.5 - half - lean + row as f32 * 0.35) / reach;
+                if s.abs() < 2.4 { (-s * s).exp() } else { 0.0 }
+            }));
+        }
+        let mask = crate::record::mask(sw, tall as usize, &cover);
+        let shine = x + bw * ((t * 0.75).fract() * 1.6 - 0.3);
+        let clip = (x as i32, top, (edge - x) as i32, tall);
+        fb.rec_mask(&mask, clip, (shine - half - lean) as i32, top, self.argb(0x00ff_ffff, 0.4));
+        fb.pop_round(saved);
+    }
+
     /// El porcentaje y el rayo, que late despacio.
     fn draw_label(&self, fb: &mut Framebuffer) {
         let _text = ModernText::on();
@@ -282,12 +343,12 @@ mod tests {
     /// Tablero blanco y negro: lo más duro que puede haber debajo.
     fn board(w: usize, h: usize) -> Arc<Framebuffer> {
         let pixels = (0..w * h).map(|i| if (i % w / 40 + i / w / 40) % 2 == 0 { 0xffff_ffff } else { 0xff00_0000 }).collect();
-        Arc::new(Framebuffer { width: w, height: h, pixels })
+        Arc::new(Framebuffer { width: w, height: h, pixels, rec: None })
     }
 
     #[test]
     fn blur_keeps_flat_colour_and_size() {
-        let flat = Framebuffer { width: 101, height: 67, pixels: vec![0xff64_c800; 101 * 67] };
+        let flat = Framebuffer { width: 101, height: 67, pixels: vec![0xff64_c800; 101 * 67], rec: None };
         assert_eq!(gaussian_blur(&flat, 20.0), vec![0xff40_8000; 101 * 67], "mismo color, con menos luz");
         let soft = gaussian_blur(&board(200, 200), 26.0);
         let mut inner = (60..140).flat_map(|y| &soft[y * 200 + 60..y * 200 + 140]);

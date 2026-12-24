@@ -8918,6 +8918,8 @@ impl Vm {
         (blank.width, blank.height) = (w, h);
         self.bitmaps.insert(bitmap, blank);
         self.canvas_targets.insert(canvas, bitmap);
+        let recorded = std::mem::take(&mut self.record_canvas) && w * h > 0;
+        if recorded { crate::record::open_canvas(w, h); }
         let mut args = vec![handle, canvas];
         args.extend_from_slice(rest);
         // La vista dibuja en coordenadas de su contenido, ya desplazado.
@@ -8932,6 +8934,7 @@ impl Vm {
         self.canvas_targets.remove(&canvas);
         self.canvas_states.remove(&canvas);
         let image = self.bitmaps.remove(&bitmap);
+        if recorded { crate::record::close_canvas(handle, image.as_ref().unwrap_or(&gui::GuiImage::new(1, 1, 0))); }
         self.heap[canvas as usize - 1].fields.clear();
         self.heap[bitmap as usize - 1].fields.clear();
         self.draw_handles = Some((canvas, bitmap));
@@ -8983,8 +8986,12 @@ impl Vm {
     pub(crate) fn draw_target(&mut self, canvas: u32) -> u32 {
         let target = self.canvas_targets.get(&canvas).copied().unwrap_or(0);
         if let Some(n) = self.bitmaps.get(&target).filter(|i| i.pixels.is_empty()).map(|i| i.width * i.height) {
-            let pixels = self.blank_pixels(n);
-            if let Some(img) = self.bitmaps.get_mut(&target) { img.pixels = pixels; }
+            let blank = self.blank_pixels(n);
+            if let Some(img) = self.bitmaps.get_mut(&target) {
+                // Quien pide los píxeles los quiere de verdad.
+                crate::record::give_up(img);
+                if img.pixels.is_empty() { img.pixels = blank; }
+            }
         }
         target
     }
@@ -9026,6 +9033,7 @@ impl Vm {
         });
         let mut changed = false;
         let mut canvases = HashMap::new();
+        crate::record::clear_views();
         for (handle, class, bounds) in views {
             // Botones y casillas de biblioteca: ya los pinta material.rs;
             // su onDraw volvería a escribir el texto encima.
@@ -9063,6 +9071,7 @@ impl Vm {
             } else { None };
             let image = cached.or_else(|| {
                 changed = true;
+                self.record_canvas = crate::record::recording();
                 self.draw_on_lazy_canvas(handle, &class, draw_method, "(Landroid/graphics/Canvas;)V", &[], w, h)
             });
             if let (Some(img), true) = (image.as_ref(), std::env::var_os("A2_CANVAS_STATS").is_some()) {
@@ -9937,7 +9946,7 @@ impl Vm {
             let pkgs = self.installed_packages.clone();
             for pkg in pkgs.iter().filter(|p| p.icon.is_some()) {
                 if let Some(img) = &pkg.icon {
-                    let fb = gui::Framebuffer { width: img.width, height: img.height, pixels: img.pixels.clone() };
+                    let fb = gui::Framebuffer { width: img.width, height: img.height, pixels: img.pixels.clone(), rec: None };
                     let _ = self.sql_exec(db, "UPDATE favorites SET iconType=1, icon=? WHERE iconPackage=? AND (icon IS NULL OR iconType=0)",
                         &[CursorCell::Blob(fb.to_png()), CursorCell::Text(pkg.package.clone())]);
                 }
@@ -10037,7 +10046,7 @@ impl Vm {
                     // 50x50 texture, 48x48 icon centred, so the
                     // saved-icon comparison (sameAs) holds and the
                     // row is not rewritten on load.
-                    let mut fb = gui::Framebuffer { width: 50, height: 50, pixels: vec![0; 2500] };
+                    let mut fb = gui::Framebuffer { width: 50, height: 50, pixels: vec![0; 2500], rec: None };
                     img.blit(&mut fb, (0, 0, 50, 50), 1, 1, 48, 48);
                     CursorCell::Blob(fb.to_png())
                 }).unwrap_or(CursorCell::Null);
@@ -10210,7 +10219,7 @@ impl Vm {
             if let Some(img) = pkgs.iter().find(|p| p.package == pkg_name)
                 .and_then(|p| p.icon.clone())
             {
-                let mut fb = gui::Framebuffer { width: 50, height: 50, pixels: vec![0; 2500] };
+                let mut fb = gui::Framebuffer { width: 50, height: 50, pixels: vec![0; 2500], rec: None };
                 img.blit(&mut fb, (0, 0, 50, 50), 1, 1, 48, 48);
                 row[15] = CursorCell::Blob(fb.to_png());
                 if cell(row, 9) == 0 {
@@ -15732,9 +15741,11 @@ impl Vm {
     }
 
     /// Canvas target bitmap + cloned state for one draw call.
-    fn canvas_draw_target(&mut self, canvas: u32) -> (u32, gui::Canvas2D) {
+    pub(crate) fn canvas_draw_target(&mut self, canvas: u32) -> (u32, gui::Canvas2D) {
+        let target = self.canvas_targets.get(&canvas).copied().unwrap_or(0);
+        let recorded = self.bitmaps.get(&target).is_some_and(crate::record::is_canvas);
         (
-            self.draw_target(canvas),
+            if recorded { target } else { self.draw_target(canvas) },
             self.canvas_states.get(&canvas).cloned().unwrap_or_default(),
         )
     }
@@ -18093,7 +18104,7 @@ impl Vm {
                             Some(img) => {
                                 let fb = gui::Framebuffer {
                                     width: img.width, height: img.height,
-                                    pixels: img.pixels,
+                                    pixels: img.pixels, rec: None,
                                 };
                                 let png = fb.to_png();
                                 if stream != 0 {
@@ -28375,7 +28386,7 @@ impl Vm {
                 match self.bitmaps.get(&recv).cloned() {
                     Some(img) => {
                         self.log_framework(format!("Bitmap.compress: PNG real {}x{}", img.width, img.height));
-                        let fb = gui::Framebuffer { width: img.width, height: img.height, pixels: img.pixels };
+                        let fb = gui::Framebuffer { width: img.width, height: img.height, pixels: img.pixels, rec: None };
                         let png = fb.to_png();
                         if stream != 0 {
                             if let Some(obj) = self.heap.get_mut((stream - 1) as usize) {
@@ -28688,7 +28699,7 @@ impl Vm {
                         let y = f32::from_bits(args.get(3).copied().unwrap_or(0)) as i32;
                         (x, y, src_img.width as i32, src_img.height as i32)
                     });
-                    let mut fb = gui::Framebuffer { width: dst.width, height: dst.height, pixels: std::mem::take(&mut dst.pixels) };
+                    let mut fb = gui::Framebuffer { width: dst.width, height: dst.height, pixels: std::mem::take(&mut dst.pixels), rec: None };
                     src_img.blit(&mut fb, (0, 0, dst.width as i32, dst.height as i32), dx, dy, dw, dh);
                     dst.pixels = fb.pixels;
                 }
@@ -30811,7 +30822,7 @@ impl Vm {
             }
             ("draw", "(Landroid/graphics/Canvas;)V") => {
                 let canvas = args.get(1).copied().unwrap_or(0);
-                let target = self.draw_target(canvas);
+                let target = self.canvas_draw_target(canvas).0;
                 let src_img = self.drawable_image_of(recv);
                 let l = self.obj_field(recv, "Landroid/graphics/drawable/Drawable;", "boundsLeft", "I") as i32;
                 let t = self.obj_field(recv, "Landroid/graphics/drawable/Drawable;", "boundsTop", "I") as i32;
@@ -30822,7 +30833,7 @@ impl Vm {
                     .filter(|_| self.api_profile == crate::profile::ApiProfile::Android17);
                 if let (Some(state), Some(src_img), true) = (state, &src_img, r > l && b > t && r - l <= 4096 && b - t <= 4096) {
                     let (dw, dh) = (r - l, b - t);
-                    let mut fb = gui::Framebuffer { width: dw as usize, height: dh as usize, pixels: vec![0; (dw * dh) as usize] };
+                    let mut fb = gui::Framebuffer { width: dw as usize, height: dh as usize, pixels: vec![0; (dw * dh) as usize], rec: None };
                     src_img.blit(&mut fb, (0, 0, dw, dh), 0, 0, dw, dh);
                     let mut piece = gui::GuiImage::new(dw as usize, dh as usize, 0);
                     piece.pixels = fb.pixels;
@@ -30833,9 +30844,8 @@ impl Vm {
                 }
                 if let (Some(src_img), Some(dst)) = (src_img, self.bitmaps.get_mut(&target)) {
                     let (dw, dh) = if r > l && b > t { (r - l, b - t) } else { (src_img.width as i32, src_img.height as i32) };
-                    let mut fb = gui::Framebuffer { width: dst.width, height: dst.height, pixels: std::mem::take(&mut dst.pixels) };
-                    src_img.blit(&mut fb, (0, 0, dst.width as i32, dst.height as i32), l, t, dw, dh);
-                    dst.pixels = fb.pixels;
+                    let all = (0, 0, dst.width as i32, dst.height as i32);
+                    gui::on_image(dst, |fb| src_img.blit(fb, all, l, t, dw, dh));
                 }
                 Ok(Outcome::ReturnVoid)
             }
@@ -36326,7 +36336,7 @@ fn gl10_depth_and_transform() {
         let frame = gui::Framebuffer {
             width: w,
             height: h,
-            pixels: img.pixels.clone(),
+            pixels: img.pixels.clone(), rec: None,
         };
         std::fs::write(path, frame.to_png()).unwrap();
     }

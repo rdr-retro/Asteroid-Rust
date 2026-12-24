@@ -321,44 +321,39 @@ pub fn draw_vector(fb: &mut Framebuffer, paths: &[(&str, u32)], vw: f32, vh: f32
 
 fn raster_vector(fb: &mut Framebuffer, paths: &[(&str, u32)], vw: f32, vh: f32, rect: (f32, f32, f32, f32), mirror: bool) {
     let (x, y, w, h) = rect;
-    let mut img = GuiImage {
-        width: fb.width,
-        height: fb.height,
-        pixels: std::mem::take(&mut fb.pixels),
-        nine_patch: false,
-        shape: None,
-    };
-    let mut canvas = Canvas2D::new();
-    if mirror {
-        canvas.translate(x + w, y);
-        canvas.scale(-w / vw, h / vh);
-    } else {
-        canvas.translate(x, y);
-        canvas.scale(w / vw, h / vh);
-    }
-    for (d, color) in paths {
-        if d.is_empty() || color >> 24 == 0 {
-            continue;
+    let at = ((x - 2.0).floor() as i32, (y - 2.0).floor() as i32, w.ceil() as i32 + 5, h.ceil() as i32 + 5);
+    let id = crate::record::key(&(paths, [vw, vh, x - at.0 as f32, y - at.1 as f32, w, h].map(f32::to_bits), mirror));
+    fb.picture(id, at, |img, dx, dy| {
+        let mut canvas = Canvas2D::new();
+        if mirror {
+            canvas.translate(x + dx + w, y + dy);
+            canvas.scale(-w / vw, h / vh);
+        } else {
+            canvas.translate(x + dx, y + dy);
+            canvas.scale(w / vw, h / vh);
         }
-        let path = parse_path_data(d);
-        let paint = PaintData { color: *color, anti_alias: true, ..Default::default() };
-        canvas.draw_path(&mut img, &path, &paint);
-    }
-    fb.pixels = img.pixels;
+        for (d, color) in paths {
+            if d.is_empty() || color >> 24 == 0 {
+                continue;
+            }
+            let path = parse_path_data(d);
+            let paint = PaintData { color: *color, anti_alias: true, ..Default::default() };
+            canvas.draw_path(img, &path, &paint);
+        }
+    });
 }
 
 /// Average colour of row `y` (the app content next to a bar) and
 /// whether it is light (then the bar uses dark icons).
-fn content_tone(fb: &Framebuffer, y: i32) -> (u32, bool) {
+fn content_tone(fb: &mut Framebuffer, y: i32) -> (u32, bool) {
     let w = fb.width;
     if w == 0 || y < 0 || y as usize >= fb.height {
         return (0xff00_0000, false);
     }
-    let row = &fb.pixels[y as usize * w..(y as usize + 1) * w];
+    let n = w.min(64);
+    let row = fb.probe_row(y as usize, n);
     let (mut r, mut g, mut b) = (0u64, 0u64, 0u64);
-    let n = row.len().min(64);
-    for k in 0..n {
-        let p = row[k * row.len() / n];
+    for p in row {
         r += ((p >> 16) & 0xff) as u64;
         g += ((p >> 8) & 0xff) as u64;
         b += (p & 0xff) as u64;
@@ -683,6 +678,8 @@ pub fn shade_hit_17(x: i32, y: i32, width: i32, count: usize) -> Option<ShadeHit
 pub fn fill_round(fb: &mut Framebuffer, r: R, radius: i32, color: u32) {
     let (x, y, w, h) = r;
     let rad = (radius.min(w / 2).min(h / 2)).max(0) as f32;
+    let all = (0, 0, fb.width as i32, fb.height as i32);
+    if fb.rec_round(all, (x as f32, y as f32, (x + w) as f32, (y + h) as f32), rad, color) { return; }
     let a = color >> 24;
     for yy in y.max(0)..(y + h).min(fb.height as i32) {
         // Straight middle band: plain row fill.
@@ -841,6 +838,9 @@ pub fn apply_brightness(fb: &mut Framebuffer) {
         return;
     }
     let k = 0.3 + 0.7 * qs.brightness as f32 / 255.0;
+    if fb.recorded() {
+        return fb.fill_rect(0, 0, fb.width as i32, fb.height as i32, (((1.0 - k) * 255.0) as u32) << 24);
+    }
     let m = (k * 256.0) as u32;
     for p in fb.pixels.iter_mut() {
         let c = *p;

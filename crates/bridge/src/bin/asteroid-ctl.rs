@@ -185,13 +185,22 @@ fn device_command(c: &mut Client, cmd: &str, rest: &[String]) -> Result<(), Stri
         "dmesg" => simple(c, Request::Dmesg(num(rest.first(), 300)?)),
         "mountsuper" if rest.is_empty() => simple(c, Request::MountSuper),
         "run" => {
-            let path = PathBuf::from(rest.first().ok_or("uso: run PROGRAMA [seg] [argumentos]")?);
-            let name = path.file_name().and_then(|n| n.to_str()).ok_or("nombre no válido")?.to_string();
-            let data = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            for (n, piece) in data.chunks(3500).enumerate() {
-                call(c, &Request::Put(name.clone(), n as u64 * 3500, piece.to_vec()))?;
-            }
-            simple(c, Request::Run(name, num(rest.get(1), 30)?, rest.iter().skip(2).cloned().collect()))
+            let mut send = |path: &str| -> Result<String, String> {
+                let path = PathBuf::from(path);
+                let name = path.file_name().and_then(|n| n.to_str()).ok_or("nombre no válido")?.to_string();
+                let data = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                for (n, piece) in data.chunks(3500).enumerate() {
+                    call(c, &Request::Put(name.clone(), n as u64 * 3500, piece.to_vec()))?;
+                }
+                Ok(name)
+            };
+            let name = send(rest.first().ok_or("uso: run PROGRAMA [seg] [argumentos]")?)?;
+            // Un argumento `@FICHERO` también se envía y llega como su ruta allí.
+            let args = rest.iter().skip(2).map(|a| match a.strip_prefix('@') {
+                Some(file) => send(file).map(|n| format!("/tmp/pruebas/{n}")),
+                None => Ok(a.clone()),
+            }).collect::<Result<Vec<_>, _>>()?;
+            simple(c, Request::Run(name, num(rest.get(1), 30)?, args))
         }
         "mountsuper" => Err("uso: mountsuper (sin argumentos)".into()),
         "cat" | "ls" => {

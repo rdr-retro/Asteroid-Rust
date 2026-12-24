@@ -252,6 +252,7 @@ mod sqlite;
 mod api17;
 mod lock;
 pub mod pool;
+pub mod record;
 pub mod wifi;
 mod wifi17;
 pub mod profiler;
@@ -975,6 +976,7 @@ pub struct Vm {
     next_frame: bool,
     /// Last presented frame (system transition snapshot source).
     last_frame: Option<std::sync::Arc<gui::Framebuffer>>,
+    fade_base: Option<Option<std::sync::Arc<gui::Framebuffer>>>,
     /// Píxeles de un fotograma anterior que ya nadie usa.
     /// Fotogramas ya sustituidos: cuando la pantalla los suelta se reutilizan.
     old_frames: Vec<Arc<gui::Framebuffer>>,
@@ -1087,6 +1089,8 @@ pub struct Vm {
     canvas_targets: HashMap<u32, u32>,
     /// Canvas handle -> matrix/clip/save stack (gui::Canvas2D).
     canvas_states: HashMap<u32, gui::Canvas2D>,
+    /// El próximo lienzo de una vista se anota en vez de pintarse.
+    record_canvas: bool,
     /// Path handle -> path commands/fill type.
     paths: HashMap<u32, gui::PathData>,
     /// Shader handle -> shader definition.
@@ -1375,6 +1379,7 @@ impl Vm {
             force_render: true,
             next_frame: false,
             last_frame: None,
+            fade_base: None,
             old_frames: Vec::new(),
             canvas_pool: Vec::new(),
             channels: HashMap::new(),
@@ -1424,6 +1429,7 @@ impl Vm {
             draw_handles: None,
             canvas_targets: HashMap::new(),
             canvas_states: HashMap::new(),
+            record_canvas: false,
             paths: HashMap::new(),
             shaders: HashMap::new(),
             color_filters: HashMap::new(),
@@ -3407,6 +3413,9 @@ impl Vm {
         self.render_gui_inner(width, height, false)
     }
 
+    /// El siguiente fotograma se dibuja aunque nada haya cambiado.
+    pub fn redraw(&mut self) { self.force_render = true; }
+
     fn render_gui_inner(&mut self, width: usize, height: usize, force: bool) -> FrameState {
         let render_started = std::time::Instant::now();
         let out = if !force && self.charging_covers(width, height) { FrameState::Unchanged }
@@ -3443,6 +3452,7 @@ impl Vm {
             if self.power_menu {
                 gui::draw_power_menu(&mut fb);
             }
+            fb.seal();
             self.keyguard_key = key;
             self.force_render = false;
             return FrameState::Drawn(std::sync::Arc::new(fb));
@@ -3671,16 +3681,21 @@ impl Vm {
         } else if let Some(since) = self.overlay_since {
             let t = (since.elapsed().as_millis() as f32 / 180.0).clamp(0.0, 1.0);
             if t < 1.0 {
-                if let Some(prev) = &self.last_frame {
+                // Anotado, siempre desde el mismo punto: si no, cada fotograma
+                // llevaría dentro todos los anteriores.
+                let from = if fb.recorded() { self.fade_base.get_or_insert_with(|| self.last_frame.clone()) } else { &self.last_frame };
+                if let Some(prev) = from {
                     if prev.width == width && prev.height == height {
                         let e = ease(t);
-                        gui::fade_from(&mut fb, &prev.pixels, e);
+                        gui::fade_from(&mut fb, prev, e);
                     }
                 }
             } else {
                 self.overlay_since = None;
             }
         }
+        if self.overlay_since.is_none() { self.fade_base = None; }
+        fb.seal();
         let fb = std::sync::Arc::new(fb);
         if let Some(old) = self.last_frame.replace(fb.clone()) {
             if self.old_frames.len() == 4 { self.old_frames.remove(0); }

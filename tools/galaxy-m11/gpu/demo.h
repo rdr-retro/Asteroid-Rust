@@ -26,7 +26,17 @@ static void demo(int f) {
             z = pon(REDONDO, 0, 0xe0ffffff, 31, y - 1, 658, 212); z.origen[0] = 32; z.origen[1] = y; z.origen[2] = 688; z.origen[3] = y + 210; z.dato[0] = 40; o[k++] = z;
             for (int i = 0; i < 4; i++) { o[k++] = pon(IMAGEN, 10 + c * 4 + i, 0, 60 + i * 160, y + 20, 112, 112); o[k++] = pon(MASCARA, 50 + c * 4 + i, 0xff202020, 46 + i * 160, y + 150, 140, 34); }
         }
-        uint32_t c[2] = { n, k }; demo_manda(f, M_CUADRO, c, 8, o, k * sizeof *o);
+        uint32_t c[3] = { n, 0, k }; demo_manda(f, M_CUADRO, c, 12, o, k * sizeof *o);
+    }
+    _exit(0);
+}
+/// Un fotograma grabado (`comparar` del init), 240 veces: imágenes una vez.
+static void demo_repite(int f, const char *ruta) {
+    FILE *g = fopen(ruta, "rb"); uint32_t c[2]; char *b = 0;
+    if (!g) _exit(1);
+    while (fread(c, 8, 1, g) == 1) {
+        b = realloc(b, c[1]); if (!b || fread(b, 1, c[1], g) != c[1]) _exit(1);
+        for (int i = 0; i < (c[0] == M_CUADRO ? 240 : 1); i++) demo_manda(f, c[0], b, c[1], 0, 0);
     }
     _exit(0);
 }

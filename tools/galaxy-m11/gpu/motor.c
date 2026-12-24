@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,7 +24,7 @@ static double us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); 
 static void fin(const char *que) { fprintf(stderr, "motor: %s\n", que); _exit(1); }
 
 #define FUNCIONES(F) F(glActiveTexture) F(glAttachShader) F(glBindBuffer) F(glBindFramebuffer) F(glBindTexture) F(glBindVertexArray) F(glBlendFunc) \
-    F(glBlitFramebuffer) F(glBufferData) F(glCheckFramebufferStatus) F(glClear) F(glClearColor) F(glCompileShader) F(glCreateProgram) F(glCreateShader) \
+    F(glBufferData) F(glCheckFramebufferStatus) F(glClear) F(glClearColor) F(glCompileShader) F(glCreateProgram) F(glCreateShader) \
     F(glDeleteTextures) F(glDisable) F(glDrawArraysInstanced) F(glEnable) F(glEnableVertexAttribArray) F(glFinish) F(glFlush) F(glFramebufferTexture2D) F(glGenBuffers) \
     F(glGenFramebuffers) F(glGenTextures) F(glGenVertexArrays) F(glGetError) F(glGetProgramiv) F(glGetShaderInfoLog) F(glGetString) F(glGetUniformLocation) \
     F(glLinkProgram) F(glPixelStorei) F(glReadPixels) F(glShaderSource) F(glTexImage2D) F(glTexParameteri) F(glUniform1i) F(glUniform2f) F(glUseProgram) \
@@ -34,7 +35,7 @@ FUNCIONES(DECLARA)
 
 // Un programa por clase de orden: en esta GPU, uno que sirva para todo tarda
 // diez veces más. El caro (formas) solo se usa donde hay curvas.
-enum { P_COLOR, P_IMAGEN, P_MASCARA, P_FORMA, PROGRAMAS };
+enum { P_COLOR, P_IMAGEN, P_MASCARA, P_FORMA, P_CAPA, PROGRAMAS };
 #define CABEZA "#version 300 es\nprecision highp float; precision highp int;\n" \
 "layout(location=0) in uvec4 a; layout(location=1) in vec4 dst; layout(location=2) in vec4 clip; layout(location=3) in vec4 src;" \
 "layout(location=4) in vec4 dato; layout(location=5) in vec4 red; layout(location=6) in vec4 radio; uniform vec2 pantalla;" \
@@ -61,8 +62,11 @@ static const char *FUENTES[PROGRAMAS][2] = {
       " else if(tipo==4u){ float k=clamp(.5-caja(p,s,d.x)/(2.*d.y),0.,1.); a=k*k*(3.-2.*k); }"
       " else if(tipo==5u) a=clamp(d.y*.5+.5-abs(length(p-s.xy)-d.x),0.,1.);"
       " else if(tipo==6u){ vec2 e=s.zw-s.xy; float k=clamp(dot(p-s.xy,e)/max(dot(e,e),1e-6),0.,1.); a=clamp(d.y*.5+.5-length(p-s.xy-e*k),0.,1.); }"
+      " else if(tipo==7u){ c=texture(t,(mat2(s.xy,s.zw)*p+d.xy)/vec2(textureSize(t,0))); a=d.z; }"
       " if(rr>0.) a*=clamp(.5-caja(p,r,rr),0.,1.);"
-      " a*=c.a; o=vec4(c.rgb*a,a); }" },
+      " if(tipo==7u) o=c*a; else { a*=c.a; o=vec4(c.rgb*a,a); } }" },
+    { CABEZA "uniform sampler2D t; out highp vec2 u; flat out mediump float k; void main(){ vec2 p=punto(); k=dato.z; u=(mat2(src.xy,src.zw)*p+dato.xy)/vec2(textureSize(t,0)); }",
+      "#version 300 es\nprecision mediump float; uniform sampler2D t; in highp vec2 u; flat in float k; out vec4 o; void main(){ o=texture(t,u)*k; }" },
 };
 static GLuint programa[PROGRAMAS];
 
@@ -161,22 +165,62 @@ static void reparte(const struct orden *o) {
     } else anade(o);
 }
 
-static void dibuja(const struct orden *o, uint32_t n) {
+// Capas ya dibujadas, por clave. Se reaprovecha la que lleva más sin usarse.
+#define CAPAS 24
+static struct capa_hecha { uint64_t clave; GLuint tex, fb; uint32_t uso; } capas[CAPAS];
+static uint32_t cuadro_n; static GLuint capa_tex[256]; static uint32_t pintadas;
+
+static int clase(const struct orden *o) { return o->radio[0] > 0 ? P_FORMA : o->tipo <= MASCARA ? (int)o->tipo : o->tipo == CAPA ? P_CAPA : P_FORMA; }
+static int tapa_todo(const struct orden *o, int usa) { return (usa == P_IMAGEN || usa == P_CAPA) && o->opaca && o->dato[2] >= 1; }
+
+static void cruza(const float *a, const float *b, float *r) {
+    for (int i = 0; i < 4; i++) r[i] = i < 2 ? (a[i] > b[i] ? a[i] : b[i]) : (a[i] < b[i] ? a[i] : b[i]);
+}
+
+/// Quita lo que va a quedar tapado del todo por algo opaco posterior.
+static void destapa(void) {
+    enum { TAPAS = 12 };
+    float tapas[TAPAS][4]; int t = 0; uint32_t k = cuantas;
+    for (uint32_t i = cuantas; i--;) {
+        struct orden *o = &lista[i]; float r[4]; int oculta = 0;
+        cruza(o->destino, o->recorte, r);
+        for (int j = 0; j < t && !oculta; j++) oculta = r[0] >= tapas[j][0] && r[1] >= tapas[j][1] && r[2] <= tapas[j][2] && r[3] <= tapas[j][3];
+        if (oculta || r[0] >= r[2] || r[1] >= r[3]) continue;
+        int opaca = o->radio[0] <= 0 && ((o->tipo == COLOR && o->color >> 24 == 255) || (o->tipo == IMAGEN && o->opaca && o->dato[2] >= 1));
+        if (opaca && (r[2] - r[0]) * (r[3] - r[1]) > 4096) {
+            int j = t < TAPAS ? t++ : -1;
+            // Dos franjas seguidas del mismo ancho tapan como una.
+            for (int q = 0; q < t && q != j; q++) if (tapas[q][0] == r[0] && tapas[q][2] == r[2] && tapas[q][1] <= r[3] && tapas[q][3] >= r[1]) {
+                if (r[1] < tapas[q][1]) tapas[q][1] = r[1];
+                if (r[3] > tapas[q][3]) tapas[q][3] = r[3];
+                if (j >= 0) t--;
+                j = -1; break;
+            }
+            if (j >= 0) memcpy(tapas[j], r, sizeof r);
+        }
+        if (--k != i) lista[k] = *o;
+    }
+    cuantas -= k; memmove(lista, lista + k, cuantas * sizeof *lista);
+}
+
+static void dibuja(GLuint donde, const struct orden *o, uint32_t n, float fondo) {
     cuantas = 0; for (uint32_t i = 0; i < n; i++) reparte(&o[i]);
-    o = lista; n = cuantas;
-    p_glBindFramebuffer(GL_FRAMEBUFFER, lienzo[turno]); p_glViewport(0, 0, W, H);
-    p_glClearColor(0, 0, 0, 1); p_glClear(GL_COLOR_BUFFER_BIT);
+    destapa();
+    o = lista; n = cuantas; pintadas += n;
+    p_glBindFramebuffer(GL_FRAMEBUFFER, donde); p_glViewport(0, 0, W, H);
+    p_glClearColor(0, 0, 0, fondo); p_glClear(GL_COLOR_BUFFER_BIT);
+    if (!n) return;
     p_glBufferData(GL_ARRAY_BUFFER, n * sizeof *o, o, GL_STREAM_DRAW);
     GLuint puesta = 0; int prog = -1, mezcla = -1;
     for (uint32_t i = 0; i < n;) {
         // Seguidas mientras no cambie el programa ni la textura.
-        int usa = o[i].radio[0] > 0 ? P_FORMA : o[i].tipo <= MASCARA ? (int)o[i].tipo : P_FORMA;
-        int tapa = usa == P_IMAGEN && o[i].opaca && o[i].dato[2] >= 1; GLuint quiere = 0; uint32_t j = i;
+        int usa = clase(&o[i]), tapa = tapa_todo(&o[i], usa); GLuint quiere = 0; uint32_t j = i;
         for (; j < n; j++) {
-            int otro = o[j].radio[0] > 0 ? P_FORMA : o[j].tipo <= MASCARA ? (int)o[j].tipo : P_FORMA;
-            if (otro != usa || (usa == P_IMAGEN && o[j].opaca && o[j].dato[2] >= 1) != tapa) break;
-            if (o[j].tipo != IMAGEN && o[j].tipo != MASCARA) continue;
-            struct tex *e = busca(o[j].textura); GLuint g = e ? e->gl : 0;
+            if (clase(&o[j]) != usa || tapa_todo(&o[j], usa) != tapa) break;
+            GLuint g = 0;
+            if (o[j].tipo == CAPA) g = capa_tex[o[j].textura & 255];
+            else if (o[j].tipo == IMAGEN || o[j].tipo == MASCARA) { struct tex *e = busca(o[j].textura); g = e ? e->gl : 0; }
+            else continue;
             if (quiere && g != quiere) break;
             quiere = g;
         }
@@ -192,6 +236,66 @@ static void dibuja(const struct orden *o, uint32_t n) {
     }
 }
 
+static int capa(uint64_t clave, uint32_t indice, const struct orden *o, uint32_t n) {
+    struct capa_hecha *c = 0;
+    for (int i = 0; i < CAPAS; i++) if (capas[i].tex && capas[i].clave == clave) { capas[i].uso = cuadro_n; capa_tex[indice] = capas[i].tex; return 1; }
+    for (int i = 0; i < CAPAS; i++) if (!capas[i].tex) { c = &capas[i]; break; }
+    // Antes que gastar más memoria, una que lleve tiempo sin salir.
+    for (int i = 0; i < CAPAS; i++) if (capas[i].tex && cuadro_n - capas[i].uso > 30 && (!c || !c->tex || capas[i].uso < c->uso)) c = &capas[i];
+    if (!c) for (int i = 0; i < CAPAS; i++) if (capas[i].uso != cuadro_n && (!c || capas[i].uso < c->uso)) c = &capas[i];
+    if (!c) return 0;
+    if (!c->tex) {
+        p_glGenTextures(1, &c->tex); p_glGenFramebuffers(1, &c->fb); crea_textura(c->tex, GL_LINEAR);
+        p_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE, 0);
+        p_glBindFramebuffer(GL_FRAMEBUFFER, c->fb); p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, c->tex, 0);
+    }
+    c->clave = clave; c->uso = cuadro_n; capa_tex[indice] = c->tex;
+    dibuja(c->fb, o, n, 0);
+    return 1;
+}
+
+/// Un mensaje M_CUADRO entero; 0 si está mal formado.
+static int cuadro(const char *b, size_t n) {
+    uint32_t k[2], u; if (n < 8) return 0;
+    memcpy(k, b, 8); b += 8; n -= 8; cuadro_n++; pintadas = 0;
+    if (k[1] > 256) return 0;
+    for (uint32_t i = 0; i < k[1]; i++) {
+        uint64_t clave; if (n < 12) return 0;
+        memcpy(&clave, b, 8); memcpy(&u, b + 8, 4); b += 12; n -= 12;
+        if (u > n / sizeof(struct orden) || !capa(clave, i, (const struct orden *)b, u)) return 0;
+        b += u * sizeof(struct orden); n -= u * sizeof(struct orden);
+    }
+    if (n < 4) return 0;
+    memcpy(&u, b, 4); b += 4; n -= 4;
+    if (n != u * sizeof(struct orden)) return 0;
+    dibuja(lienzo[turno], (const struct orden *)b, u, 1);
+    return 1;
+}
+
+// El envío a la pantalla va en su hilo: mientras espera al panel, la GPU ya
+// dibuja el siguiente. Un lienzo se ve, otro espera y otro se dibuja.
+static pthread_mutex_t cerrojo = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t aviso = PTHREAD_COND_INITIALIZER;
+static int pendiente = -1, fallo;
+static void *panel_hilo(void *nada) {
+    (void)nada;
+    pthread_mutex_lock(&cerrojo);
+    for (;;) {
+        while (pendiente < 0) pthread_cond_wait(&aviso, &cerrojo);
+        int i = pendiente; pthread_mutex_unlock(&cerrojo);
+        int mal = ensena(i);
+        pthread_mutex_lock(&cerrojo); fallo = mal; pendiente = -1; pthread_cond_broadcast(&aviso);
+    }
+    return NULL;
+}
+/// Entrega un lienzo; espera a que el anterior haya llegado al panel.
+static int entrega_lienzo(int i) {
+    pthread_mutex_lock(&cerrojo);
+    while (pendiente >= 0) pthread_cond_wait(&aviso, &cerrojo);
+    pendiente = i; int mal = fallo; pthread_cond_broadcast(&aviso); pthread_mutex_unlock(&cerrojo);
+    return mal;
+}
+
 #ifdef DEMO
 #include "demo.h"
 #endif
@@ -199,7 +303,7 @@ static void dibuja(const struct orden *o, uint32_t n) {
 int main(int argc, char **argv) {
     if (argc < 3 || (W = atoi(argv[1])) <= 0 || (H = atoi(argv[2])) <= 0) fin("uso: motor ANCHO ALTO");
 #ifdef DEMO
-    int cano[2]; pipe(cano); if (!fork()) demo(cano[1]);
+    int cano[2]; pipe(cano); if (!fork()) { if (argc > 3) demo_repite(cano[1], argv[3]); demo(cano[1]); }
     dup2(cano[0], 0); close(cano[1]);
     double t_gpu = 0, t_ini = 0, t_ant = 0, peor = 0; int cuantos = 0, lentos = 0;
 #endif
@@ -254,11 +358,7 @@ int main(int argc, char **argv) {
         p_glBindFramebuffer(GL_FRAMEBUFFER, lienzo[i]); p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex_lienzo[i], 0);
         if (p_glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) fin("lienzo incompleto");
     }
-    // Copia del último fotograma, para las transiciones.
-    GLuint copia, fcopia; p_glGenTextures(1, &copia); p_glGenFramebuffers(1, &fcopia); crea_textura(copia, GL_LINEAR);
-    p_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE, 0);
-    p_glBindFramebuffer(GL_FRAMEBUFFER, fcopia); p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, copia, 0);
-    *mete(ANTERIOR) = (struct tex){ ANTERIOR, copia, W, H };
+    pthread_t hilo; if (pthread_create(&hilo, 0, panel_hilo, 0)) fin("sin hilo de pantalla");
     manda(R_LISTO, 0, 0);
 
     uint32_t m[2]; char *b = NULL; size_t hay = 0;
@@ -274,22 +374,19 @@ int main(int argc, char **argv) {
             else p_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, e->w, e->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, b + 16);
         } else if (m[0] == M_BORRA && m[1] == 4) {
             struct tex *e = busca(u[0]); if (e && e->gl) { p_glDeleteTextures(1, &e->gl); e->gl = 0; }
-        } else if (m[0] == M_CUADRO && m[1] >= 8 && m[1] == 8 + u[1] * sizeof(struct orden)) {
-            double a = us(); dibuja((struct orden *)(b + 8), u[1]); p_glFinish(); double g = us();
-            int mal = ensena(turno); ultimo = turno; turno = (turno + 1) % BUFFERS;
+        } else if (m[0] == M_CUADRO && m[1] >= 12) {
+            double a = us(); if (!cuadro(b, m[1])) fin("fotograma mal formado"); p_glFinish(); double g = us();
+            int mal = entrega_lienzo(turno); ultimo = turno; turno = (turno + 1) % BUFFERS;
             uint32_t r[4] = { u[0], g - a, us() - a, mal }; manda(R_CUADRO, r, sizeof r);
 #ifdef DEMO
             double ya = us(); if (!cuantos) t_ini = ya; else { t_gpu += g - a; if (cuantos > 5) { if (ya - t_ant > peor) peor = ya - t_ant; lentos += ya - t_ant > 17500; } }
             t_ant = ya; cuantos++; if (mal) fprintf(stderr, "motor: panel %s\n", strerror(mal));
 #endif
-        } else if (m[0] == M_GUARDA && ultimo >= 0) {
-            p_glBindFramebuffer(GL_READ_FRAMEBUFFER, lienzo[ultimo]); p_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fcopia);
-            p_glBlitFramebuffer(0, 0, W, H, 0, 0, W, H, GL_COLOR_BUFFER_BIT, GL_NEAREST);
         } else if (m[0] == M_LEE) {
             char *z = calloc(W * H, 4); if (!z) fin("sin memoria");
             if (ultimo >= 0) { p_glBindFramebuffer(GL_FRAMEBUFFER, lienzo[ultimo]); p_glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, z); }
             manda(R_PIXELES, z, W * H * 4); free(z);
-        } else if (m[0] != M_GUARDA) fin("orden desconocida");
+        } else fin("orden desconocida");
     }
 #ifdef DEMO
     fprintf(stderr, "motor: %d fotogramas, %.1f fps, GPU %.2f ms, peor %.1f ms, tarde %d\n", cuantos, (cuantos - 1) * 1e6 / (t_ant - t_ini), t_gpu / 1e3 / (cuantos - 1), peor / 1e3, lentos);

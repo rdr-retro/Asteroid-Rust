@@ -75,7 +75,7 @@ pub fn legacy_icon(apk: &Apk, density: f32, cache_dir: Option<&Path>, apk_path: 
         }
     }
     let icon = apk.icon_image_for_density(density)?;
-    let fb = asteroid_vm::gui::Framebuffer { width: icon.width, height: icon.height, pixels: icon.pixels.clone() };
+    let fb = asteroid_vm::gui::Framebuffer { width: icon.width, height: icon.height, pixels: icon.pixels.clone(), rec: None };
     if std::fs::create_dir_all(dir).is_ok() {
         let tmp = dir.join(format!(".{}.tmp", apk.manifest.id()));
         if std::fs::write(&tmp, fb.to_png()).is_ok() && std::fs::rename(&tmp, &file).is_ok() {

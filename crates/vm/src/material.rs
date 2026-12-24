@@ -187,14 +187,17 @@ pub(crate) fn sd_round(x: f32, y: f32, r: (f32, f32, f32, f32), rad: f32) -> f32
 }
 
 fn round_rect(fb: &mut Framebuffer, clip: Rect, r: (f32, f32, f32, f32), rad: f32, color: u32) {
+    if fb.rec_round(clip, r, rad, color) { return; }
     paint(fb, clip, r, color, |x, y| 0.5 - sd_round(x, y, r, rad));
 }
 
 fn disc(fb: &mut Framebuffer, clip: Rect, cx: f32, cy: f32, rad: f32, color: u32) {
+    if fb.rec_round(clip, (cx - rad, cy - rad, cx + rad, cy + rad), rad, color) { return; }
     paint(fb, clip, (cx - rad, cy - rad, cx + rad, cy + rad), color, |x, y| rad + 0.5 - (x - cx).hypot(y - cy));
 }
 
 fn ring(fb: &mut Framebuffer, clip: Rect, cx: f32, cy: f32, rad: f32, width: f32, color: u32) {
+    if fb.rec_ring(clip, cx, cy, rad, width, color) { return; }
     let o = rad + width;
     paint(fb, clip, (cx - o, cy - o, cx + o, cy + o), color, |x, y| width / 2.0 + 0.5 - ((x - cx).hypot(y - cy) - rad).abs());
 }
@@ -203,6 +206,7 @@ fn ring(fb: &mut Framebuffer, clip: Rect, cx: f32, cy: f32, rad: f32, width: f32
 pub(crate) fn shadow(fb: &mut Framebuffer, clip: Rect, r: (f32, f32, f32, f32), rad: f32, elevation: f32) {
     let soft = elevation * 1.5;
     let s = (r.0, r.1 + elevation * 0.6, r.2, r.3 + elevation * 0.6);
+    if fb.rec_shadow(clip, s, rad, soft, 0x4800_0000) { return; }
     let out = (s.0 - soft, s.1 - soft, s.2 + soft, s.3 + soft);
     paint(fb, clip, out, 0x4800_0000, |x, y| {
         let t = (0.5 - sd_round(x, y, s, rad) / (2.0 * soft)).clamp(0.0, 1.0);
@@ -211,6 +215,7 @@ pub(crate) fn shadow(fb: &mut Framebuffer, clip: Rect, r: (f32, f32, f32, f32), 
 }
 
 fn segment(fb: &mut Framebuffer, clip: Rect, a: (f32, f32), b: (f32, f32), width: f32, color: u32) {
+    if fb.rec_line(clip, a, b, width, color) { return; }
     let r = (a.0.min(b.0) - width, a.1.min(b.1) - width, a.0.max(b.0) + width, a.1.max(b.1) + width);
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     paint(fb, clip, r, color, |x, y| {

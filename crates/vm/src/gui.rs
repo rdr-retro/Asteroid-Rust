@@ -213,6 +213,7 @@ impl GuiImage {
             // Vector shape: draw at the destination size (corners,
             // strokes and gradients keep their real dimensions).
             if w <= 0 || h <= 0 || fb.width == 0 || fb.height == 0 { return; }
+            if fb.recorded() { return shape.record(fb, clip, (x, y, w, h)); }
             let mut target = GuiImage {
                 width: fb.width,
                 height: fb.height,
@@ -231,6 +232,7 @@ impl GuiImage {
         let vx1 = x.saturating_add(w).min(clip.0.saturating_add(clip.2)).min(fb.width as i32);
         let vy1 = y.saturating_add(h).min(clip.1.saturating_add(clip.3)).min(fb.height as i32);
         if vx0 >= vx1 || vy0 >= vy1 { return; }
+        if fb.recorded() { return fb.rec_blit(self, clip, (x, y, w, h)); }
         if !self.nine_patch {
             if w as usize == self.width && h as usize == self.height {
                 let (width, len) = (fb.width, (vx1 - vx0) as usize);
@@ -734,6 +736,8 @@ mod keyguard;
 mod systemui17;
 pub use charging::ChargeAnim;
 pub use systemui17::{apply_brightness, draw_nav_bar_17, draw_shade_17, draw_status_bar_17, parse_path_data, qs_state, set_lock_dark, lock_dark, set_qs_state, shade_layout, QsState, QS_TILES, QS_TILE_LABELS};
+#[cfg(test)]
+pub(crate) use systemui17::{draw_vector, fill_round};
 pub use keyguard::{draw_lock_bar, render_keyguard, Keyguard, KeyguardEvent, LockCard};
 
 pub fn draw_power_menu(fb: &mut Framebuffer) {
@@ -1383,8 +1387,9 @@ pub trait ResourceProvider: Send {
 pub struct Framebuffer {
     pub width: usize,
     pub height: usize,
-    /// ARGB pixels, row-major.
+    /// ARGB pixels, row-major. Vacío si solo se anotan órdenes (`rec`).
     pub pixels: Vec<u32>,
+    pub rec: Option<Box<crate::record::Recorder>>,
 }
 
 /// Mezcla de cuatro vecinos (arriba/abajo a la izquierda, arriba/abajo a la
@@ -1488,6 +1493,7 @@ fn mix_opaque(a: u32, b: u32, t: u32) -> u32 {
 pub(crate) fn slide_over(fb: &mut Framebuffer, prev: &Framebuffer, shift: i32, e: f32) {
     let w = fb.width;
     let n = (shift.unsigned_abs() as usize).min(w);
+    if fb.recorded() { return fb.rec_slide(prev, shift, 0.35 * e); }
     let dim = (0.35 * e * 256.0) as u32;
     for (row, old) in fb.pixels.chunks_exact_mut(w.max(1)).zip(prev.pixels.chunks_exact(w.max(1))) {
         let under = if shift >= 0 {
@@ -1504,7 +1510,9 @@ pub(crate) fn slide_over(fb: &mut Framebuffer, prev: &Framebuffer, shift: i32, e
 }
 
 /// Fundido de `prev` a `fb` con avance `e` (0..=1).
-pub(crate) fn fade_from(fb: &mut Framebuffer, prev: &[u32], e: f32) {
+pub(crate) fn fade_from(fb: &mut Framebuffer, prev: &Framebuffer, e: f32) {
+    if fb.recorded() { return fb.rec_fade(prev, e); }
+    let prev = &prev.pixels;
     let t = (e * 256.0) as u32;
     let n = fb.pixels.len().min(prev.len());
     let width = fb.width.max(1);
@@ -1535,7 +1543,7 @@ impl Framebuffer {
         Framebuffer {
             width,
             height,
-            pixels: vec![fill; width * height],
+            pixels: vec![fill; width * height], rec: None,
         }
     }
 
@@ -1547,6 +1555,7 @@ impl Framebuffer {
         if a == 0 {
             return;
         }
+        if let Some(r) = &mut self.rec { return r.pixel(x, y, argb); }
         let idx = y as usize * self.width + x as usize;
         if a == 0xff {
             self.pixels[idx] = argb;
@@ -1557,6 +1566,10 @@ impl Framebuffer {
 
     /// Mezcla una fila ya recortada a partir de (x, y).
     pub(crate) fn blend_span(&mut self, x: usize, y: usize, src: &[u32]) {
+        if let Some(r) = &mut self.rec {
+            for (i, &p) in src.iter().enumerate() { r.pixel((x + i) as i32, y as i32, p); }
+            return;
+        }
         let start = y * self.width + x;
         blend_row(&mut self.pixels[start..start + src.len()], src);
     }
@@ -1568,6 +1581,9 @@ impl Framebuffer {
         let y1 = (y + h).min(self.height as i32);
         if x0 >= x1 || y0 >= y1 || argb >> 24 == 0 {
             return;
+        }
+        if self.rec.is_some() {
+            return self.rec_fill([x0 as f32, y0 as f32, x1 as f32, y1 as f32], argb);
         }
         if argb >> 24 == 0xff {
             // Opaque: slice fill per row (memset), not per-pixel
@@ -1587,11 +1603,12 @@ impl Framebuffer {
 
     /// Encode as PNG (stored zlib blocks; no compression library).
     pub fn to_png(&self) -> Vec<u8> {
+        let pixels = self.argb();
         let mut raw = Vec::with_capacity((self.width * 4 + 1) * self.height);
         for y in 0..self.height {
             raw.push(0u8); // filter: none
             for x in 0..self.width {
-                let p = self.pixels[y * self.width + x];
+                let p = pixels[y * self.width + x];
                 raw.extend_from_slice(&[
                     (p >> 16) as u8,
                     (p >> 8) as u8,
@@ -1802,21 +1819,76 @@ pub fn wrap_text(text: &str, max_width: i32, text_size_sp: f32, bold: bool) -> V
     lines
 }
 
+impl LabelMask {
+    /// La cobertura difuminada; solo con algo escrito.
+    fn shadow_mask(&self, blur: f32) -> std::cell::RefMut<'_, Option<ShadowMask>> {
+        let (coverage, radius) = (&self.pixels, blur.to_bits());
+        let mut cached = self.shadow.borrow_mut();
+        if !cached.as_ref().is_some_and(|s| s.radius == radius) {
+            let pad = (blur.ceil() as i32 + 3).max(3);
+            let left = coverage.iter().map(|c| c.0).min().unwrap() - pad;
+            let top = coverage.iter().map(|c| c.1).min().unwrap() - pad;
+            let right = coverage.iter().map(|c| c.0).max().unwrap() + pad;
+            let bottom = coverage.iter().map(|c| c.1).max().unwrap() + pad;
+            let (width, height) = ((right - left + 1) as usize, (bottom - top + 1) as usize);
+            let mut grid = vec![0f32; width * height];
+            for &(px, py, cov) in coverage {
+                let idx = (py - top) as usize * width + (px - left) as usize;
+                grid[idx] = (grid[idx] + cov).min(1.0);
+            }
+            gaussian_blur_alpha(&mut grid, width, height, blur);
+            *cached = Some(ShadowMask { radius, texture: Default::default(), left, top, width, pixels: grid });
+        }
+        cached
+    }
+
+    fn shadow_texture(&self, blur: f32) -> Option<(std::sync::Arc<crate::record::Texture>, i32, i32)> {
+        if self.pixels.is_empty() { return None; }
+        let m = self.shadow_mask(blur);
+        let m = m.as_ref()?;
+        Some((m.texture().clone(), m.left, m.top))
+    }
+
+    fn texture(&self) -> Option<&(std::sync::Arc<crate::record::Texture>, i32, i32)> {
+        if self.pixels.is_empty() { return None; }
+        Some(self.texture.get_or_init(|| {
+            let (mut l, mut t, mut r, mut b) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+            for &(x, y, _) in &self.pixels { (l, t, r, b) = (l.min(x), t.min(y), r.max(x + 1), b.max(y + 1)); }
+            let w = (r - l) as usize;
+            let mut cover = vec![0f32; w * (b - t) as usize];
+            for &(x, y, c) in &self.pixels {
+                let d = &mut cover[(y - t) as usize * w + (x - l) as usize];
+                *d += c * (1.0 - *d);
+            }
+            (crate::record::mask(w, (b - t) as usize, &cover), l, t)
+        }))
+    }
+}
+
 /// Glyphs are relative to the label origin. Keep the same mask when
 /// scrolling. Bound both the number of strings and the total coverage size.
 struct LabelMask {
     pixels: Vec<(i32, i32, f32)>,
+    /// La misma cobertura como imagen, con su esquina, para la GPU.
+    texture: std::cell::OnceCell<(std::sync::Arc<crate::record::Texture>, i32, i32)>,
     shadow: std::cell::RefCell<Option<ShadowMask>>,
 }
 
 struct ShadowMask {
     radius: u32,
+    texture: std::cell::OnceCell<std::sync::Arc<crate::record::Texture>>,
     left: i32,
     top: i32,
     width: usize,
     /// Cobertura de 0 a 1: el alfa se aplica al pintar, para que un texto que
     /// se desvanece no la recalcule en cada fotograma.
     pixels: Vec<f32>,
+}
+
+impl ShadowMask {
+    fn texture(&self) -> &std::sync::Arc<crate::record::Texture> {
+        self.texture.get_or_init(|| crate::record::mask(self.width, self.pixels.len() / self.width, &self.pixels))
+    }
 }
 
 fn text_coverage(text: &str, size: f32, bold: bool) -> std::rc::Rc<LabelMask> {
@@ -1829,6 +1901,7 @@ fn text_coverage(text: &str, size: f32, bold: bool) -> std::rc::Rc<LabelMask> {
         if let Some(hit) = cache.borrow().0.get(&key) { return hit.clone(); }
         let mask = std::rc::Rc::new(LabelMask {
             pixels: text_coverage_uncached(0, 0, text, size, bold),
+            texture: Default::default(),
             shadow: Default::default(),
         });
         let bytes = mask.pixels.capacity() * std::mem::size_of::<(i32,i32,f32)>() + text.len();
@@ -1892,6 +1965,10 @@ fn draw_text(
     bold: bool,
     color: u32,
 ) {
+    if fb.recorded() {
+        if let Some((tex, l, t)) = text_coverage(text, text_size_sp, bold).texture() { fb.rec_mask(tex, clip, x + l, y + t, color); }
+        return;
+    }
     let base_alpha = (color >> 24) & 0xff;
     for &(gx, gy, coverage) in &text_coverage(text, text_size_sp, bold).pixels {
         let (px, py) = (x + gx, y + gy);
@@ -2064,30 +2141,15 @@ fn draw_text_shadowed(
     shadow: TextShadow,
 ) {
     let label = text_coverage(text, text_size_sp, bold);
-    let coverage = &label.pixels;
     let alpha = (shadow.color >> 24) as u8;
-    if !coverage.is_empty() && alpha != 0 {
-        let radius = shadow.radius.to_bits();
-        let mut cached = label.shadow.borrow_mut();
-        if !cached.as_ref().is_some_and(|s| s.radius == radius) {
-            let pad = (shadow.radius.ceil() as i32 + 3).max(3);
-            let left = coverage.iter().map(|c| c.0).min().unwrap() - pad;
-            let top = coverage.iter().map(|c| c.1).min().unwrap() - pad;
-            let right = coverage.iter().map(|c| c.0).max().unwrap() + pad;
-            let bottom = coverage.iter().map(|c| c.1).max().unwrap() + pad;
-            let (width, height) = ((right - left + 1) as usize, (bottom - top + 1) as usize);
-            let mut grid = vec![0f32; width * height];
-            for &(px, py, cov) in coverage {
-                let idx = (py - top) as usize * width + (px - left) as usize;
-                grid[idx] = (grid[idx] + cov).min(1.0);
-            }
-            gaussian_blur_alpha(&mut grid, width, height, shadow.radius);
-            *cached = Some(ShadowMask { radius, left, top, width, pixels: grid });
-        }
+    if !label.pixels.is_empty() && alpha != 0 {
+        let mut cached = label.shadow_mask(shadow.radius);
         let mask = cached.as_ref().unwrap();
         let ox = x + mask.left + shadow.dx.round() as i32;
         let oy = y + mask.top + shadow.dy.round() as i32;
-        for (gy, row) in mask.pixels.chunks_exact(mask.width).enumerate() {
+        if fb.recorded() {
+            fb.rec_mask(mask.texture(), clip, ox, oy, shadow.color);
+        } else { for (gy, row) in mask.pixels.chunks_exact(mask.width).enumerate() {
             let py = oy + gy as i32;
             if py < clip.1 || py >= clip.1 + clip.3 { continue; }
             for (gx, &a) in row.iter().enumerate() {
@@ -2097,7 +2159,7 @@ fn draw_text_shadowed(
                     fb.blend_pixel(px, py, ((a as u32) << 24) | (shadow.color & 0x00ff_ffff));
                 }
             }
-        }
+        } }
         // At most 256 KiB per cached shadow.
         if mask.pixels.len() > 65536 { *cached = None; }
     }
@@ -2118,22 +2180,34 @@ pub fn draw_text_on_image_shadowed(img: &mut GuiImage, x: i32, baseline_y: i32, 
 
 #[allow(clippy::too_many_arguments)]
 fn draw_text_on_image_clipped(img: &mut GuiImage, clip: (i32, i32, i32, i32), x: i32, baseline_y: i32, text: &str, size: f32, bold: bool, color: u32, shadow: Option<TextShadow>) {
-    let mut fb = Framebuffer { width: img.width, height: img.height, pixels: std::mem::take(&mut img.pixels) };
     // draw_text positions by line-box top; convert baseline -> top.
-    let top = baseline_y - if modern() { font(bold).as_scaled(em_scale(font(bold), size)).ascent().round() as i32 }
-        else { (line_height(size) as f32 * 0.8) as i32 };
-    match shadow {
-        Some(sh) => draw_text_shadowed(&mut fb, clip, x, top, text, size, bold, color, sh),
-        None => draw_text(&mut fb, clip, x, top, text, size, bold, color),
+    let top = baseline_y - text_ascent(size, bold) as i32;
+    on_image(img, |fb| match shadow {
+        Some(sh) => draw_text_shadowed(fb, clip, x, top, text, size, bold, color, sh),
+        None => draw_text(fb, clip, x, top, text, size, bold, color),
+    });
+}
+
+/// De la línea base al borde de arriba de la línea, en píxeles enteros.
+fn text_ascent(size: f32, bold: bool) -> f32 {
+    if modern() { font(bold).as_scaled(em_scale(font(bold), size)).ascent().round() }
+    else { (line_height(size) as f32 * 0.8).floor() }
+}
+
+/// Dibuja en una imagen como si fuera una pantalla, anotando si es un lienzo.
+pub(crate) fn on_image(img: &mut GuiImage, f: impl FnOnce(&mut Framebuffer)) {
+    if crate::record::is_canvas(img) {
+        crate::record::on_canvas(img, f);
+        return;
     }
+    let mut fb = Framebuffer { width: img.width, height: img.height, pixels: std::mem::take(&mut img.pixels), rec: None };
+    f(&mut fb);
     img.pixels = fb.pixels;
 }
 
 /// Fill a rect of a GuiImage (Canvas.drawRect/drawColor).
 pub fn fill_image_rect(img: &mut GuiImage, x: i32, y: i32, w: i32, h: i32, color: u32) {
-    let mut fb = Framebuffer { width: img.width, height: img.height, pixels: std::mem::take(&mut img.pixels) };
-    fb.fill_rect(x, y, w, h, color);
-    img.pixels = fb.pixels;
+    on_image(img, |fb| fb.fill_rect(x, y, w, h, color));
 }
 
 
@@ -4099,6 +4173,19 @@ pub(super) fn raster_fill(
     }
 }
 
+/// `raster_fill`, o su orden si el lienzo se anota.
+fn paint_fill(img: &mut GuiImage, clip: &ClipRegion, polys: &[Vec<Pt>], fill: FillType, paint: &PaintData, inv: Option<Matrix2D>) {
+    if crate::record::is_canvas(img) {
+        if paint.mode() == PorterDuffMode::SrcOver {
+            return crate::record::canvas_fill(img, clip, polys, fill.ordinal() as u32, paint, inv, |img, clip, polys, paint, inv| {
+                raster_fill(img, clip, polys, fill, paint, inv);
+            });
+        }
+        crate::record::give_up(img);
+    }
+    raster_fill(img, clip, polys, fill, paint, inv);
+}
+
 /// Canvas state: current matrix + clip, with a save/restore
 /// stack. Drawing methods rasterise into a target GuiImage (the
 /// Bitmap behind the Java Canvas).
@@ -4195,7 +4282,7 @@ impl Canvas2D {
         if matches!(paint.style, PaintStyle::Fill | PaintStyle::FillAndStroke) {
             let device = self.device_subs(&effected);
             let polys: Vec<Vec<Pt>> = device.into_iter().map(|(pts, _)| pts).collect();
-            raster_fill(img, &self.clip, &polys, fill_type, paint, inv);
+            paint_fill(img, &self.clip, &polys, fill_type, paint, inv);
         }
         if matches!(paint.style, PaintStyle::Stroke | PaintStyle::FillAndStroke) {
             let avg = self.matrix.avg_scale().max(1e-6);
@@ -4203,7 +4290,7 @@ impl Canvas2D {
             let device: Vec<Vec<Pt>> = outline.iter().map(|poly| {
                 poly.iter().map(|p| self.matrix.map(p.0, p.1)).collect()
             }).collect();
-            raster_fill(img, &self.clip, &device, FillType::Winding, paint, inv);
+            paint_fill(img, &self.clip, &device, FillType::Winding, paint, inv);
         }
     }
 
@@ -4211,16 +4298,20 @@ impl Canvas2D {
         self.draw_subpaths(img, &path.flatten(), path.fill_type, paint);
     }
     pub fn draw_rect(&self, img: &mut GuiImage, l: f32, t: f32, r: f32, b: f32, paint: &PaintData) {
+        if crate::record::canvas_round(img, self, (l, t, r, b), (0.0, 0.0), paint) { return; }
         let mut path = PathData::new();
         path.add_rect(l, t, r, b, false);
         self.draw_path(img, &path, paint);
     }
     pub fn draw_round_rect(&self, img: &mut GuiImage, rect: (f32, f32, f32, f32), rx: f32, ry: f32, paint: &PaintData) {
+        let most = |r: f32, side: f32| r.min(side.abs() / 2.0).max(0.0);
+        if crate::record::canvas_round(img, self, rect, (most(rx, rect.2 - rect.0), most(ry, rect.3 - rect.1)), paint) { return; }
         let mut path = PathData::new();
         path.add_round_rect(rect, rx, ry, false);
         self.draw_path(img, &path, paint);
     }
     pub fn draw_oval(&self, img: &mut GuiImage, rect: (f32, f32, f32, f32), paint: &PaintData) {
+        if crate::record::canvas_round(img, self, rect, (-1.0, -1.0), paint) { return; }
         let mut path = PathData::new();
         path.add_oval(rect, false);
         self.draw_path(img, &path, paint);
@@ -4245,6 +4336,7 @@ impl Canvas2D {
         self.draw_path(img, &path, paint);
     }
     pub fn draw_line(&self, img: &mut GuiImage, x0: f32, y0: f32, x1: f32, y1: f32, paint: &PaintData) {
+        if crate::record::canvas_line(img, self, (x0, y0), (x1, y1), paint) { return; }
         // Lines always stroke, whatever the paint style.
         let mut stroke_paint = paint.clone();
         stroke_paint.style = PaintStyle::Stroke;
@@ -4279,13 +4371,17 @@ impl Canvas2D {
         self.draw_paint(img, &paint);
     }
     pub fn draw_paint(&self, img: &mut GuiImage, paint: &PaintData) {
+        if self.matrix.invert().is_some() {
+            let device = Canvas2D { clip: self.clip.clone(), ..Canvas2D::new() };
+            if crate::record::canvas_round(img, &device, (0.0, 0.0, img.width as f32, img.height as f32), (0.0, 0.0), &PaintData { style: PaintStyle::Fill, ..paint.clone() }) { return; }
+        }
         // Fills the clip with the paint (shader included), in
         // device space; the matrix still maps shader coords.
         let poly = vec![vec![
             (0.0, 0.0), (img.width as f32, 0.0),
             (img.width as f32, img.height as f32), (0.0, img.height as f32),
         ]];
-        raster_fill(img, &self.clip, &poly, FillType::Winding, paint, self.matrix.invert());
+        paint_fill(img, &self.clip, &poly, FillType::Winding, paint, self.matrix.invert());
     }
 
     /// Bitmap through an explicit total matrix (bitmap pixel
@@ -4294,6 +4390,17 @@ impl Canvas2D {
     fn raster_bitmap(&self, img: &mut GuiImage, src: &GuiImage, total: Matrix2D, paint: &PaintData) {
         if src.width == 0 || src.height == 0 || img.width == 0 || img.height == 0 {
             return;
+        }
+        if crate::record::is_canvas(img) {
+            if crate::record::canvas_image(img, self, src, total, paint) { return; }
+            if paint.mode() == PorterDuffMode::SrcOver {
+                let (l, t, r, b) = total.map_rect_bounds(0.0, 0.0, src.width as f32, src.height as f32);
+                return crate::record::canvas_patch(img, &self.clip, [l - 1.0, t - 1.0, r + 1.0, b + 1.0], |img, clip, dx, dy| {
+                    let state = Canvas2D { clip: clip.clone(), ..Canvas2D::new() };
+                    state.raster_bitmap(img, src, Matrix2D::translate(dx, dy).multiply(total), paint);
+                });
+            }
+            crate::record::give_up(img);
         }
         // Integer translations cover whole pixels, including with AA. The
         // launcher tiles its drawer texture this way on every draw.
@@ -4476,7 +4583,8 @@ impl Canvas2D {
         let (dl, dt, dr, db) = dst_rect;
         if (sr - sl).abs() < 1e-6 || (sb - st).abs() < 1e-6 { return; }
         // Crop first so sampling cannot bleed outside src_rect.
-        let crop = crop_image(src, sl, st, sr, sb);
+        let whole = (sl, st, sr, sb) == (0.0, 0.0, src.width as f32, src.height as f32);
+        let crop = if whole { std::borrow::Cow::Borrowed(src) } else { std::borrow::Cow::Owned(crop_image(src, sl, st, sr, sb)) };
         let m = Matrix2D::translate(dl, dt)
             .multiply(Matrix2D::scale((dr - dl) / (sr - sl), (db - dt) / (sb - st)));
         let total = self.matrix.multiply(m);
@@ -4495,6 +4603,7 @@ impl Canvas2D {
         mesh_w: usize, mesh_h: usize, verts: &[f32], colors: Option<&[u32]>,
         paint: &PaintData,
     ) {
+        crate::record::give_up(img);
         if mesh_w == 0 || mesh_h == 0 || src.width == 0 || src.height == 0 { return; }
         let cols = mesh_w + 1;
         if verts.len() < cols * (mesh_h + 1) * 2 { return; }
@@ -4615,6 +4724,27 @@ impl Canvas2D {
                 );
             }
             return;
+        }
+        // Ampliado o reducido: la GPU estira la misma máscara.
+        let m = self.matrix;
+        if let (Some((cl, ct, cr, cb)), true) = (self.clip.as_rect(), plain && m.b == 0.0 && m.c == 0.0 && !paint.underline && !paint.strike_thru) {
+            let color = paint.shade(start_x, y);
+            let top = y.round() - text_ascent(size, paint.fake_bold);
+            let done = crate::record::on_canvas(img, |fb| {
+                let label = text_coverage(text, size, paint.fake_bold);
+                let clip = [cl.max(-1e6), ct.max(-1e6), cr.min(1e6), cb.min(1e6)];
+                let mut put = |tex: &std::sync::Arc<crate::record::Texture>, l: f32, t: f32, color: u32| {
+                    let (p, q) = (m.map(l, t), m.map(l + tex.width as f32, t + tex.height as f32));
+                    fb.rec_mask_at(tex, clip, [p.0, p.1, q.0, q.1], color);
+                };
+                if let Some(sh) = paint.shadow {
+                    if let Some((tex, l, t)) = label.shadow_texture(sh.radius) {
+                        put(&tex, start_x.round() + l as f32 + sh.dx, top + t as f32 + sh.dy, sh.color);
+                    }
+                }
+                if let Some((tex, l, t)) = label.texture() { put(tex, start_x.round() + *l as f32, top + *t as f32, color); }
+            });
+            if done.is_some() { return; }
         }
         // Render into a transparent layer, then composite through
         // matrix/clip/xfermode like a bitmap.
@@ -6057,7 +6187,7 @@ fn draw_image(fb: &mut Framebuffer, clip: (i32, i32, i32, i32), img: &GuiImage, 
     // pixels, not addresses or resource IDs, which are reused across APKs.
     const MAX_PIXELS: usize = 2 * 1024 * 1024 / 4;
     let cost = img.pixels.len().saturating_add((dw as usize).saturating_mul(dh as usize));
-    if !img.nine_patch && cost <= MAX_PIXELS / 2
+    if !fb.recorded() && !img.nine_patch && cost <= MAX_PIXELS / 2
         && (img.width != dw as usize || img.height != dh as usize)
     {
         thread_local! {
@@ -6144,8 +6274,14 @@ fn draw_node_off(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i3
     if node.anim_alpha <= 0.001 {
         return;
     }
-    let mut layer = Framebuffer::new(fb.width, fb.height, 0);
-    draw_node_inner(&mut layer, node, clip, off);
+    let mut layer = None;
+    if fb.recorded() {
+        fb.begin_layer();
+        draw_node_inner(fb, node, clip, off);
+    } else {
+        let layer = layer.insert(Framebuffer::new(fb.width, fb.height, 0));
+        draw_node_inner(layer, node, clip, off);
+    }
     let (x, y, w, h) = (node.bounds.0 + off.0, node.bounds.1 + off.1, node.bounds.2, node.bounds.3);
     let pivot = (x as f32 + node.anim_pivot_x, y as f32 + node.anim_pivot_y);
     // Forward: p' = pivot + T + R * S * (p - pivot). Invert per
@@ -6154,12 +6290,18 @@ fn draw_node_off(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i3
         .multiply(Matrix2D::rotate_deg(node.anim_rotate_deg))
         .multiply(Matrix2D::scale(node.anim_sx.max(0.001), node.anim_sy.max(0.001)))
         .multiply(Matrix2D::translate(-pivot.0, -pivot.1));
-    let Some(inv) = m.invert() else { return };
+    let Some(inv) = m.invert() else { return fb.end_layer([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], (0, 0, 0, 0), clip, 0.0) };
     let (bl, bt, br, bb) = m.map_rect_bounds(x as f32, y as f32, (x + w) as f32, (y + h) as f32);
     let x0 = (bl.floor() as i32).max(clip.0).max(0);
     let y0 = (bt.floor() as i32).max(clip.1).max(0);
     let x1 = (br.ceil() as i32).min(clip.0 + clip.2).min(fb.width as i32);
     let y1 = (bb.ceil() as i32).min(clip.1 + clip.3).min(fb.height as i32);
+    let Some(layer) = layer else {
+        // La matriz, a partir de lo que hace con tres puntos.
+        let (o, i, j) = (inv.map(0.0, 0.0), inv.map(1.0, 0.0), inv.map(0.0, 1.0));
+        let inverse = [i.0 - o.0, i.1 - o.1, j.0 - o.0, j.1 - o.1, o.0, o.1];
+        return fb.end_layer(inverse, (x0, y0, x1 - x0, y1 - y0), clip, node.anim_alpha);
+    };
     for py in y0..y1 {
         for px in x0..x1 {
             let (sx, sy) = inv.map(px as f32 + 0.5, py as f32 + 0.5);
@@ -6189,6 +6331,10 @@ fn draw_node_inner(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, 
     let (cl, ct) = (clip.0.max(l), clip.1.max(t));
     let inner = (cl, ct, (clip.0 + clip.2).min(r) - cl, (clip.1 + clip.3).min(b) - ct);
     if inner.2 <= 0 || inner.3 <= 0 { return; }
+    if let Some(saved) = fb.push_round([l as f32, t as f32, r as f32, b as f32], rad) {
+        draw_node_body(fb, node, inner, off);
+        return fb.pop_round(saved);
+    }
     // Fuera del arco de cada esquina se repone lo que había debajo.
     let n = (rad.ceil() as i32).min((r - l + 1) / 2).min((b - t + 1) / 2);
     let mut saved = Vec::new();
@@ -6537,6 +6683,7 @@ fn draw_node_body(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i
     }
     // Lo que la vista pinta en su onDraw va entre su contenido y sus hijos.
     if node.handle != 0 {
+        if fb.recorded() { crate::record::embed_view(fb, node.handle, inner_clip, x, y); }
         OWN_CANVAS.with(|c| {
             if let Some(img) = c.borrow().get(&node.handle) {
                 img.blit(fb, inner_clip, x, y, img.width as i32, img.height as i32);
@@ -6773,6 +6920,8 @@ fn battery_icon_name(state: &StatusBarState, charge_frame: usize) -> String {
 /// of the distance to the segment. Own drawing for the nav icons
 /// (no copied Samsung assets).
 fn stroke_segment(fb: &mut Framebuffer, x0: f32, y0: f32, x1: f32, y1: f32, width_px: f32, color: u32) {
+    let all = (0, 0, fb.width as i32, fb.height as i32);
+    if fb.rec_line(all, (x0, y0), (x1, y1), width_px, color | 0xff00_0000) { return; }
     let pad = width_px / 2.0 + 1.0;
     let min_x = (x0.min(x1) - pad).floor() as i32;
     let max_x = (x0.max(x1) + pad).ceil() as i32;
@@ -6809,6 +6958,7 @@ fn stroke_polyline(fb: &mut Framebuffer, pts: &[(f32, f32)], width_px: f32, colo
 /// Anti-aliased ring (circle outline) of radius `r` centred at
 /// (cx, cy), stroke `w` px.
 fn stroke_ring(fb: &mut Framebuffer, cx: f32, cy: f32, r: f32, w: f32, color: u32) {
+    if fb.rec_ring((0, 0, fb.width as i32, fb.height as i32), cx, cy, r, w, color) { return; }
     let pad = r + w / 2.0 + 1.0;
     for py in (cy - pad).floor() as i32..=(cy + pad).ceil() as i32 {
         for px in (cx - pad).floor() as i32..=(cx + pad).ceil() as i32 {
@@ -6824,6 +6974,7 @@ fn stroke_ring(fb: &mut Framebuffer, cx: f32, cy: f32, r: f32, w: f32, color: u3
 
 /// Anti-aliased filled disc.
 fn fill_disc(fb: &mut Framebuffer, cx: f32, cy: f32, r: f32, color: u32) {
+    if fb.rec_round((0, 0, fb.width as i32, fb.height as i32), (cx - r, cy - r, cx + r, cy + r), r, color) { return; }
     for py in (cy - r - 1.0).floor() as i32..=(cy + r + 1.0).ceil() as i32 {
         for px in (cx - r - 1.0).floor() as i32..=(cx + r + 1.0).ceil() as i32 {
             let d = ((px as f32 + 0.5 - cx).powi(2) + (py as f32 + 0.5 - cy).powi(2)).sqrt();
@@ -7174,6 +7325,25 @@ fn enlarging_matches_the_reference_filter() {
     }
 }
 
+/// Pantalla anotada que empieza con el fondo de escritorio o con un color.
+fn wallpaper_screen(width: usize, height: usize, wallpaper: bool, color: u32) -> Framebuffer {
+    type Kept = Option<(usize, usize, std::sync::Arc<crate::record::Texture>)>;
+    thread_local! { static TEXTURE: std::cell::RefCell<Kept> = const { std::cell::RefCell::new(None) }; }
+    let all = (0, 0, width as i32, height as i32);
+    let tex = TEXTURE.with_borrow_mut(|t| {
+        if wallpaper && !t.as_ref().is_some_and(|t| (t.0, t.1) == (width, height)) {
+            let mut pixels = Vec::new();
+            *t = wallpaper_frame(width, height, &mut pixels)
+                .then(|| (width, height, crate::record::texture(&GuiImage { width, height, pixels, nine_patch: false, shape: None })));
+        }
+        t.as_ref().filter(|_| wallpaper).map(|t| t.2.clone())
+    });
+    let Some(tex) = tex else { return Framebuffer::screen(width, height, color) };
+    let mut fb = Framebuffer::screen(width, height, 0);
+    fb.rec_image(tex, all, all);
+    fb
+}
+
 /// Default Froyo wallpaper cover-cropped to exactly (width,
 /// height), cached per size per thread. None if the bundled PNG
 /// fails to decode (then the window background shows, as before).
@@ -7309,14 +7479,14 @@ fn has_transform(node: &ViewNode) -> bool {
 fn draw_tree(fb: &mut Framebuffer, root: &ViewNode, (top, height): (i32, i32), canvases: &mut std::collections::HashMap<u32, GuiImage>, parts: usize) {
     let shared: Canvases = std::sync::Arc::new(std::mem::take(canvases));
     let width = fb.width;
-    if parts < 2 || height < 2 || has_transform(root) {
+    if fb.recorded() || parts < 2 || height < 2 || has_transform(root) {
         OWN_CANVAS.set(shared.clone());
         draw_node(fb, root, (0, top, width as i32, height));
         OWN_CANVAS.take();
     } else {
         #[cfg(test)]
         let whole = {
-            let mut one = Framebuffer { width, height: fb.height, pixels: fb.pixels.clone() };
+            let mut one = Framebuffer { width, height: fb.height, pixels: fb.pixels.clone(), rec: None };
             OWN_CANVAS.set(shared.clone());
             draw_node(&mut one, root, (0, top, width as i32, height));
             OWN_CANVAS.take();
@@ -7334,7 +7504,7 @@ fn draw_tree(fb: &mut Framebuffer, root: &ViewNode, (top, height): (i32, i32), c
             let mut pixels = ROWS.take();
             pixels.clear();
             pixels.extend_from_slice(&rows);
-            let mut part = Framebuffer { width, height: rows.len() / width, pixels };
+            let mut part = Framebuffer { width, height: rows.len() / width, pixels, rec: None };
             let _family = FamilyScope::new(0);
             let clip = (0, 0, width as i32, part.height as i32);
             draw_node_off(&mut part, root, clip, (0, -(top + (n * band) as i32)));
@@ -7387,10 +7557,16 @@ pub(crate) fn draw_system(
     // Filling another framebuffer and copying the pixels again would
     // touch the entire screen twice before drawing the first view.
     pixels.clear();
-    if !(title.is_empty() && status_bar && wallpaper_frame(width, height, &mut pixels)) {
+    if crate::record::recording() {
+        // Nada que rellenar: se anota más abajo.
+    } else if !(title.is_empty() && status_bar && wallpaper_frame(width, height, &mut pixels)) {
         pixels.resize(width * height, COLOR_WINDOW_BG);
     }
-    let mut fb = Framebuffer { width, height, pixels };
+    let mut fb = if crate::record::recording() {
+        wallpaper_screen(width, height, title.is_empty() && status_bar, COLOR_WINDOW_BG)
+    } else {
+        Framebuffer { width, height, pixels, rec: None }
+    };
     let (status_h, title_h, nav_h) = system_insets(title, status_bar, nav_bar);
     let top = status_h + title_h;
     if title_h > 0 {
@@ -7879,7 +8055,7 @@ mod blend_tests {
     #[test]
     fn slide_shows_both_frames() {
         let prev = Framebuffer::new(4, 2, 0xff64_6464);
-        let new = || Framebuffer { width: 4, height: 2, pixels: (1..=8).map(|v| 0xff00_0000 | v).collect() };
+        let new = || Framebuffer { width: 4, height: 2, pixels: (1..=8).map(|v| 0xff00_0000 | v).collect(), rec: None };
         let mut fb = new();
         slide_over(&mut fb, &prev, 1, 0.0);
         assert_eq!(fb.pixels[..4], [0xff64_6464, 0xff00_0001, 0xff00_0002, 0xff00_0003]);
@@ -7888,10 +8064,10 @@ mod blend_tests {
         assert_eq!(fb.pixels[0], 0xff00_0004);
         assert!(fb.pixels[1] < 0xff64_6464 && fb.pixels[1] > 0xff30_3030);
         let mut fb = new();
-        fade_from(&mut fb, &prev.pixels, 0.0);
+        fade_from(&mut fb, &prev, 0.0);
         assert_eq!(fb.pixels, prev.pixels);
         let mut fb = new();
-        fade_from(&mut fb, &prev.pixels, 1.0);
+        fade_from(&mut fb, &prev, 1.0);
         assert_eq!(fb.pixels, new().pixels);
     }
 

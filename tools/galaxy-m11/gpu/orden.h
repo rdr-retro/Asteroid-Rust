@@ -3,12 +3,15 @@
 // La pareja en Rust es `crates/vm/src/record.rs`: cambian a la vez.
 #pragma once
 #include <stdint.h>
-enum { M_TEXTURA = 1, M_BORRA = 2, M_CUADRO = 3, M_LEE = 4, M_GUARDA = 5 };
+enum { M_TEXTURA = 1, M_BORRA = 2, M_CUADRO = 3, M_LEE = 4 };
 // M_TEXTURA: id, ancho, alto, formato (0 color ARGB, 1 máscara de un byte) y píxeles.
-// M_BORRA: id. M_CUADRO: número, cuántas órdenes, órdenes. M_LEE: nada.
-// M_GUARDA: nada; el último fotograma queda como textura ANTERIOR.
-#define ANTERIOR 0xffffffffu
-enum { COLOR = 0, IMAGEN = 1, MASCARA = 2, REDONDO = 3, SOMBRA = 4, ARO = 5, LINEA = 6 };
+// M_BORRA: id. M_LEE: nada. M_CUADRO: número, cuántas capas; por capa: clave
+// (64 bits), cuántas órdenes y órdenes; y lo mismo, sin clave, para la pantalla.
+// Una capa es una imagen del tamaño de la pantalla. Solo usa capas anteriores.
+// Con la misma clave que en un fotograma reciente no se vuelve a dibujar.
+enum { COLOR = 0, IMAGEN = 1, MASCARA = 2, REDONDO = 3, SOMBRA = 4, ARO = 5, LINEA = 6, CAPA = 7 };
+// CAPA: `textura` es su número; `origen` es la matriz (por columnas) que lleva
+// un punto de la pantalla a uno de la capa y `dato`: traslación y opacidad.
 struct orden {
     uint32_t tipo, textura, color, opaca;  // opaca: la imagen no tiene transparencias
     float destino[4];  // x0, y0, x1, y1

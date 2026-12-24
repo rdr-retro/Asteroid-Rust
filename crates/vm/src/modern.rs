@@ -2782,7 +2782,7 @@ impl Vm {
             return;
         }
         let bitmap = self.obj_field(node, Self::RN, "a2:bitmap", "Landroid/graphics/Bitmap;");
-        let target = self.draw_target(canvas);
+        let target = self.canvas_draw_target(canvas).0;
         if bitmap == 0 || bitmap == target {
             return;
         }

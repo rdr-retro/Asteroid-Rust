@@ -216,7 +216,7 @@ for dest in "$SYSROOT" "$SYSROOT/apps" "$SYSROOT/data" "$SYSROOT/storage" "$RESC
   chmod 755 "$dest"
 done
 # Desde aquí la instalación vieja no cuenta como completa.
-rm -f "$SYSROOT/completo" "$SYSROOT"/*.new "$SYSROOT"/apps/*.new "$RESCUE"/*.new "$RESCUE"/apps/*.new
+rm -f "$SYSROOT/completo" "$SYSROOT"/*.new "$SYSROOT"/apps/*.new "$SYSROOT"/apps/*/*.new "$RESCUE"/*.new "$RESCUE"/apps/*.new
 
 FREE=$(free_kb /data)
 ui "almacenamiento interno: $((FREE / 1024)) MB libres, el sistema ocupa $((NEED / 1024)) MB"
@@ -226,6 +226,7 @@ ui "almacenamiento interno: $((FREE / 1024)) MB libres, el sistema ocupa $((NEED
 # install_file RAÍZ SHA256 TAMAÑO RUTA
 install_file() {
   f="$1/$4"
+  mkdir -p "${f%/*}" || fail "no pude crear ${f%/*}, boot NO tocado"
   if [ -n "$SUM" ] && [ -f "$f" ] && [ "$(hash_file "$f")" = "$2" ]; then return 0; fi
   unzip -p "$ZIP" "system/$4" > "$f.new" 2>/dev/null
   size=$(stat -c %s "$f.new" 2>/dev/null)
@@ -238,9 +239,9 @@ install_file() {
 # Las apps del sistema que ya no están en esta versión se quitan; las que
 # instaló el usuario viven en data/app y no se tocan.
 prune_apps() {
-  for f in "$1"/apps/*.apk; do
+  for f in "$1"/apps/*.apk "$1"/apps/*/*.apk; do
     [ -e "$f" ] || continue
-    awk -v p="apps/$(basename "$f")" -v g="$2" '$4==p && (g=="todo" || $3==g) {ok=1} END {exit !ok}' "$LIST" || rm -f "$f"
+    awk -v p="${f#"$1"/}" -v g="$2" '$4==p && (g=="todo" || $3==g) {ok=1} END {exit !ok}' "$LIST" || rm -f "$f"
   done
 }
 [ -n "$SUM" ] || ui "TWRP sin sha256sum: compruebo solo tamaños"

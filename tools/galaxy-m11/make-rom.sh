@@ -9,7 +9,8 @@
 #   system/restore-boot.sh, system/data/, system/storage/
 #
 # Uso: make-rom.sh VERSION INIT BOOTPATCH SALIDA.zip launcher.apk market2.apk [otras.apk…]
-# Los APK extra se copian con su nombre en minúsculas.
+# Los APK extra se copian con su nombre en minúsculas. Una carpeta es una app
+# en varias piezas: base.apk y sus split_*.apk.
 set -euo pipefail
 [ $# -ge 6 ] || { sed -n 2,12p "$0"; exit 2; }
 version=$1 init=$2 bootpatch=$3 out=$(realpath -m "$4") launcher=$5 market=$6
@@ -19,6 +20,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 for f in "$init" "$bootpatch" "$launcher" "$market" "$@"; do
+    [ -d "$f" ] && f=$f/base.apk
     [ -s "$f" ] || { echo "falta $f" >&2; exit 1; }
 done
 for f in "$init" "$bootpatch"; do
@@ -50,6 +52,11 @@ for apk in "$@"; do
         camera-4.0.2.apk) name=camera.apk ;;
     esac
     [ ! -e "$work/system/apps/$name" ] || { echo "APK duplicado: $name" >&2; exit 1; }
+    if [ -d "$apk" ]; then
+        mkdir "$work/system/apps/$name"
+        cp "$apk"/*.apk "$work/system/apps/$name/"
+        continue
+    fi
     cp "$apk" "$work/system/apps/$name"
 done
 chmod 755 "$work/bootpatch" "$work/system/android2rust-init" "$work/system/restore-boot.sh" \
