@@ -1356,6 +1356,7 @@ fn run_window(vm: &mut Vm, width: usize, height: usize, mut bridge: Option<&mut 
             }
             press = None;
             was_down = down;
+            if let Some(host) = bridge.as_deref_mut() { host.pump(vm, width, height); }
             if let asteroid_vm::FrameState::Drawn(next) = vm.render_gui_if_needed(width, height) {
                 scaler.scale(&next, &mut display, win_w, win_h);
             }

@@ -184,56 +184,39 @@ fn round_rect(fb: &mut Framebuffer, r: Rect, top: i32, bottom: i32, right: i32, 
     }
 }
 
-/// Contorno de un carácter en el peso del reloj (~540): Regular (400) y Bold
-/// (700) salen de la misma fuente variable y se pueden interpolar.
-fn medium_glyph(ch: char, x: f32, y: f32, size: f32) -> (PathData, f32) {
+/// Contorno de un carácter de la letra en uso y su avance.
+fn clock_glyph(ch: char, x: f32, y: f32, size: f32) -> (PathData, f32) {
     use ab_glyph::OutlineCurve as C;
-    let (thin, thick) = (font(false), font(true));
-    let mix = |a: f32, b: f32| a + (b - a) * 0.46;
-    let k = size / thin.units_per_em().unwrap_or(2048.0);
-    let (ia, ib) = (thin.glyph_id(ch), thick.glyph_id(ch));
-    let advance = mix(thin.h_advance_unscaled(ia), thick.h_advance_unscaled(ib)) * k;
+    let face = font(false);
+    let k = size / face.units_per_em().unwrap_or(2048.0);
+    let id = face.glyph_id(ch);
     let mut path = PathData::new();
-    let Some(a) = thin.outline(ia) else { return (path, advance) };
-    let b = thick.outline(ib).filter(|b| {
-        b.curves.len() == a.curves.len()
-            && b.curves.iter().zip(&a.curves).all(|(p, q)| std::mem::discriminant(p) == std::mem::discriminant(q))
-    });
-    let points = |c: &C| match *c {
-        C::Line(p, q) => vec![p, q],
-        C::Quad(p, q, r) => vec![p, q, r],
-        C::Cubic(p, q, r, s) => vec![p, q, r, s],
-    };
+    let at = |p: ab_glyph::Point| (x + p.x * k, y - p.y * k);
     let mut last: Option<(f32, f32)> = None;
-    for (i, curve) in a.curves.iter().enumerate() {
-        let from = points(curve);
-        let to = b.as_ref().map_or_else(|| from.clone(), |b| points(&b.curves[i]));
-        let p: Vec<(f32, f32)> = from.iter().zip(&to).map(|(p, q)| (x + mix(p.x, q.x) * k, y - mix(p.y, q.y) * k)).collect();
-        if last.is_none_or(|l| (l.0 - p[0].0).abs() + (l.1 - p[0].1).abs() > 0.01) { path.move_to(p[0].0, p[0].1); }
-        match p[..] {
-            [_, q] => path.line_to(q.0, q.1),
-            [_, q, r] => path.quad_to(q.0, q.1, r.0, r.1),
-            [_, q, r, s] => path.cubic_to(q.0, q.1, r.0, r.1, s.0, s.1),
-            _ => {}
+    for curve in face.outline(id).map(|o| o.curves).unwrap_or_default() {
+        let (from, to) = match curve { C::Line(p, q) => (at(p), at(q)), C::Quad(p, _, q) => (at(p), at(q)), C::Cubic(p, _, _, q) => (at(p), at(q)) };
+        if last.is_none_or(|l| (l.0 - from.0).abs() + (l.1 - from.1).abs() > 0.01) { path.move_to(from.0, from.1); }
+        match curve {
+            C::Line(..) => path.line_to(to.0, to.1),
+            C::Quad(_, c, _) => { let c = at(c); path.quad_to(c.0, c.1, to.0, to.1) }
+            C::Cubic(_, c, d, _) => { let (c, d) = (at(c), at(d)); path.cubic_to(c.0, c.1, d.0, d.1, to.0, to.1) }
         }
-        last = p.last().copied();
+        last = Some(to);
     }
-    (path, advance)
+    (path, face.h_advance_unscaled(id) * k)
 }
 
-/// Cifras del reloj, más juntas que en un texto normal: cada una centrada en
-/// una casilla de `tight` veces su avance. Devuelve el ancho.
-fn draw_clock(fb: &mut Framebuffer, text: &str, left: f32, baseline: f32, size: f32, tight: f32, color: u32) -> f32 {
+/// Cifras del reloj, en Storopia. Devuelve el ancho.
+fn draw_clock(fb: &mut Framebuffer, text: &str, left: f32, baseline: f32, size: f32, color: u32) -> f32 {
+    let _family = FamilyScope::new(STOROPIA);
     let mut img = GuiImage { width: fb.width, height: fb.height, pixels: std::mem::take(&mut fb.pixels), nine_patch: false, shape: None };
     let canvas = Canvas2D::new();
     let paint = PaintData { color, anti_alias: true, ..Default::default() };
     let mut x = left;
     for ch in text.chars() {
-        let (_, advance) = medium_glyph(ch, 0.0, 0.0, size);
-        let cell = advance * tight;
-        let (path, _) = medium_glyph(ch, x + (cell - advance) / 2.0, baseline, size);
+        let (path, advance) = clock_glyph(ch, x, baseline, size);
         canvas.draw_path(&mut img, &path, &paint);
-        x += cell;
+        x += advance;
     }
     fb.pixels = img.pixels;
     x - left
@@ -288,43 +271,52 @@ fn draw_lock_status(fb: &mut Framebuffer, state: &StatusBarState, ink: u32) {
     draw_status_icons(fb, state, ink);
 }
 
-/// Bluetooth, señal, Wi-Fi y batería de Android 17, de derecha a izquierda.
-fn draw_status_icons(fb: &mut Framebuffer, state: &StatusBarState, ink: u32) {
+/// Batería de todo el sistema (bloqueo y barra de estado), pegada a `right`.
+/// Devuelve su borde izquierdo.
+pub(super) fn draw_battery(fb: &mut Framebuffer, state: &StatusBarState, ink: u32, right: i32) -> i32 {
     let (w, bar_h) = (fb.width as i32, status_bar_h());
     let dim = (ink & 0x00ff_ffff) | 0x5900_0000;
     let clip = (0, 0, w, bar_h);
     let mid = bar_h as f32 / 2.0;
-    let mut right = w - dp(16.0);
     // Batería: cuerpo tenue, nivel encima; cargando, verde con la cifra y el rayo.
+    let (bw, bh) = (dp(24.0), dp(13.0));
+    let tail = if state.charging { dp(7.0) } else { dp(2.5) };
+    let (bx, by) = (right - tail - bw, (bar_h - bh) / 2);
+    let body = (bx, by, bw, bh);
+    let level = state.battery_percent.min(100) as i32;
+    let fill = if state.charging {
+        0xff1e_cb4f
+    } else if qs_state().battery_saver {
+        0xfff9_ab00
+    } else if level <= 15 {
+        0xffd9_3025
+    } else {
+        ink
+    };
+    round_rect(fb, body, dp(4.0), dp(4.0), bx + bw, dim);
+    round_rect(fb, body, dp(4.0), dp(4.0), bx + bw * level / 100, fill);
+    if state.charging {
+        let s = level.to_string();
+        let ts = sp(11.0);
+        let tw = measure_text(&s, ts, true);
+        draw_text(fb, clip, bx + (bw - tw) / 2, by + (bh - line_height(ts)) / 2, &s, ts, true, 0xff10_2010);
+        let (rw, rh) = (dp(8.0) as f32, dp(11.0) as f32);
+        draw_vector(fb, &[(BOLT, ink)], 15.0, 20.0, ((bx + bw) as f32 - dp(1.0) as f32, mid - rh / 2.0, rw, rh), false);
+    } else {
+        let nub = (bx + bw + dp(1.0), by + bh / 2 - dp(2.5), dp(1.5), dp(5.0));
+        fb.fill_rect(nub.0, nub.1, nub.2, nub.3, dim);
+    }
+    bx
+}
+
+/// Bluetooth, señal, Wi-Fi y batería de Android 17, de derecha a izquierda.
+fn draw_status_icons(fb: &mut Framebuffer, state: &StatusBarState, ink: u32) {
+    let (w, bar_h) = (fb.width as i32, status_bar_h());
+    let dim = (ink & 0x00ff_ffff) | 0x5900_0000;
+    let mid = bar_h as f32 / 2.0;
+    let mut right = w - dp(16.0);
     if !state.battery_unknown {
-        let (bw, bh) = (dp(24.0), dp(13.0));
-        let tail = if state.charging { dp(7.0) } else { dp(2.5) };
-        let (bx, by) = (right - tail - bw, (bar_h - bh) / 2);
-        let body = (bx, by, bw, bh);
-        let level = state.battery_percent.min(100) as i32;
-        let fill = if state.charging {
-            0xff1e_cb4f
-        } else if qs_state().battery_saver {
-            0xfff9_ab00
-        } else if level <= 15 {
-            0xffd9_3025
-        } else {
-            ink
-        };
-        round_rect(fb, body, dp(4.0), dp(4.0), bx + bw, dim);
-        round_rect(fb, body, dp(4.0), dp(4.0), bx + bw * level / 100, fill);
-        if state.charging {
-            let s = level.to_string();
-            let ts = sp(11.0);
-            let tw = measure_text(&s, ts, true);
-            draw_text(fb, clip, bx + (bw - tw) / 2, by + (bh - line_height(ts)) / 2, &s, ts, true, 0xff10_2010);
-            let (rw, rh) = (dp(8.0) as f32, dp(11.0) as f32);
-            draw_vector(fb, &[(BOLT, ink)], 15.0, 20.0, ((bx + bw) as f32 - dp(1.0) as f32, mid - rh / 2.0, rw, rh), false);
-        } else {
-            let nub = (bx + bw + dp(1.0), by + bh / 2 - dp(2.5), dp(1.5), dp(5.0));
-            fb.fill_rect(nub.0, nub.1, nub.2, nub.3, dim);
-        }
-        right = bx - dp(8.0);
+        right = draw_battery(fb, state, ink, right) - dp(8.0);
     }
     if let Some(level) = state.wifi_level {
         draw_wifi(fb, (right - dp(16.0)) as f32, mid - dp(6.0) as f32, dp(16.0) as f32, level, ink, dim);
@@ -418,13 +410,14 @@ fn draw_content(fb: &mut Framebuffer, state: &StatusBarState, cards: &[LockCard]
         let top = h as f32 * 0.3605;
         let line = 122.0 * density() * fit;
         for (i, pair) in clock.split(':').enumerate() {
-            let wide = 2.0 * medium_glyph('0', 0.0, 0.0, size).1 * 0.842;
-            draw_clock(fb, pair, (w as f32 - wide) / 2.0, top + cap + line * i as f32, size, 0.842, c.clock);
+            let _family = FamilyScope::new(STOROPIA);
+            let wide: f32 = pair.chars().map(|ch| clock_glyph(ch, 0.0, 0.0, size).1).sum();
+            draw_clock(fb, pair, (w as f32 - wide) / 2.0, top + cap + line * i as f32, size, c.clock);
         }
         centred(fb, (top + line + cap + 45.0 * density() * fit) as i32, &date, sp(16.0), c);
     } else {
         let size = 86.5 * density();
-        let wide = draw_clock(fb, &clock, dp(26.0) as f32, dp(130.0) as f32, size, 0.86, c.clock);
+        let wide = draw_clock(fb, &clock, dp(26.0) as f32, dp(130.0) as f32, size, c.clock);
         let shadow = TextShadow { radius: 2.0 * density(), dx: 0.0, dy: 0.0, color: c.shadow };
         let ds = sp(16.0);
         draw_text_shadowed(fb, (0, 0, w, h), dp(26.0) + wide as i32 + dp(16.0), dp(99.0) - line_height(ds) / 2, &date, ds, false, c.text, shadow);
@@ -630,5 +623,37 @@ mod tests {
         render_keyguard(240, 320, &kg, &charging, &cards, false);
         render_keyguard(320, 480, &kg, &state, &[], true);
         set_density(2.0);
+    }
+
+    /// La batería es la misma en el bloqueo y en la barra de estado, también
+    /// cargando y casi vacía.
+    #[test]
+    fn same_battery_everywhere() {
+        let _turn = crate::profile_turn();
+        set_density(2.0);
+        let _text = ModernText::on();
+        let (w, bg) = (360usize, 0xff00_0000u32);
+        let h = status_bar_h() as usize;
+        let mut sheet = Vec::new();
+        for (battery_percent, charging, fill) in [(75, false, 0xffff_ffff), (40, true, 0xff1e_cb4f), (8, false, 0xffd9_3025)] {
+            let state = StatusBarState { battery_percent, charging, ..StatusBarState::default() };
+            let mut lock = Framebuffer::new(w, h, bg);
+            draw_status_icons(&mut lock, &state, 0xffff_ffff);
+            let mut bar = Framebuffer::new(w, h, bg);
+            draw_status_bar_17(&mut bar, w as i32, &[], &state);
+            let battery = |fb: &Framebuffer, right: i32| -> Vec<u32> {
+                let (left, right) = ((right - dp(31.0)) as usize, right as usize);
+                (0..h).flat_map(|y| fb.pixels[y * w + left..y * w + right].to_vec()).collect()
+            };
+            let one = battery(&lock, w as i32 - dp(16.0));
+            assert_eq!(one, battery(&bar, w as i32 - dp(18.0)), "{battery_percent} % cargando={charging}");
+            assert!(one.contains(&fill), "{battery_percent} %: falta su color");
+            sheet.extend(bar.pixels);
+        }
+        if let Some(out) = std::env::var_os("A2_BATTERY_SHEET") {
+            let mut ppm = format!("P6 {w} {} 255\n", h * 3).into_bytes();
+            for p in sheet { ppm.extend([(p >> 16) as u8, (p >> 8) as u8, p as u8]); }
+            std::fs::write(out, ppm).unwrap();
+        }
     }
 }

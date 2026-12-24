@@ -196,3 +196,8 @@ NotoSansSymbols-Subset.ttf (subconjunto de Noto Sans Symbols) y
 NotoSerif-{Regular,Italic}-Subset.ttf (subconjuntos de Noto Serif): perfil
 Android 17. SIL Open Font License 1.1, https://openfontlicense.org.
 El aviso de copyright completo va en la tabla `name` de cada fuente.
+
+------------------------------------------------------------------------
+Storopia.ttf: reloj de la pantalla de bloqueo. Copyright 2009 Google Inc.;
+diseño de Jim Ford, Ascender Corporation (tabla `name` de la fuente). La
+fuente no declara licencia: NO está cubierta por las licencias de arriba.

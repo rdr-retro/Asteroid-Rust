@@ -19,7 +19,7 @@
         <item name="android:textSize">20sp</item>
     </style>
     <style name="TextAppearance.Clock" parent="TextAppearance.Body">
-        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:fontFamily">storopia</item>
         <item name="android:textSize">80sp</item>
         <item name="android:textColor">@color/clock</item>
     </style>

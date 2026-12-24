@@ -45,8 +45,8 @@ pub(super) const MOBILE_BARS: [&str; 4] = [
 /// battery_unified_frame (24x14 viewport): body outline and cap. The
 /// AOSP drawable keeps the cap at x=0 and SystemUI mirrors it; here it
 /// is mirrored when drawn so the cap sits on the right.
+#[cfg(test)]
 const BATTERY_BODY: &str = "M2.75,3C2.75,1.757 3.757,0.75 5,0.75H20C21.795,0.75 23.25,2.205 23.25,4V10C23.25,11.795 21.795,13.25 20,13.25H5C3.757,13.25 2.75,12.243 2.75,11V3Z";
-const BATTERY_CAP: &str = "M0,4C0,3.448 0.448,3 1,3H1.5V11H1C0.448,11 0,10.552 0,10V4Z";
 
 /// AOSP status_bar_height on devices with a camera cutout like the
 /// Galaxy M11 (the 24dp default plus the cutout inset).
@@ -405,32 +405,11 @@ pub fn draw_status_bar_17(fb: &mut Framebuffer, width: i32, notifications: &[Not
     // Right cluster, laid out right to left.
     let cy = bar_h as f32 / 2.0;
     let mut right = width as f32 - dp(18.0) as f32;
-    // Unified battery 24x14dp scaled to 22x12.8dp.
-    let (bw, bh) = (dp(22.0) as f32, dp(12.8) as f32);
-    let bx = right - bw;
-    let by = cy - bh / 2.0;
-    draw_vector(fb, &[(BATTERY_BODY, ink), (BATTERY_CAP, ink)], 24.0, 14.0, (bx, by, bw, bh), true);
-    // Hollow the body, then fill to the level (AOSP unified battery).
-    let sxf = bw / 24.0;
-    let syf = bh / 14.0;
-    let inner = (bx + (24.0 - 21.75) * sxf, by + 2.25 * syf, 18.5 * sxf, 9.5 * syf);
-    fb.fill_rect(inner.0 as i32, inner.1 as i32, inner.2.ceil() as i32, inner.3.ceil() as i32, bg);
-    let qs = qs_state();
+    // La misma batería que en la pantalla de bloqueo.
     if !state.battery_unknown {
-        let level = state.battery_percent.min(100) as f32 / 100.0;
-        let fw = (inner.2 * level).round() as i32;
-        let fill = if state.charging {
-            0xff1e_8e3e
-        } else if qs.battery_saver {
-            0xfff9_ab00 // battery_unified_attr_powersave
-        } else if state.battery_percent <= 15 {
-            0xffd9_3025
-        } else {
-            ink
-        };
-        fb.fill_rect(inner.0 as i32, inner.1 as i32, fw, inner.3.ceil() as i32, fill);
+        right = super::keyguard::draw_battery(fb, state, ink, right as i32) as f32 - dp(6.0) as f32;
     }
-    right = bx - dp(6.0) as f32;
+    let qs = qs_state();
     if qs.airplane {
         // stat_sys_airplane_mode in place of the mobile signal.
         let s = dp(15.0) as f32;

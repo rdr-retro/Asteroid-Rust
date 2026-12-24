@@ -42,9 +42,12 @@ fn size_key(size: f32) -> u32 { size.to_bits() ^ ((modern() as u32) << 31) ^ FAM
 
 thread_local! {
     /// Familia del texto que se mide o dibuja: 0 sans, 1 serif, 2 monospace,
-    /// 3 serif cursiva, 4 sans media (Roboto Medium).
+    /// 3 serif cursiva, 4 sans media (Roboto Medium), 5 Storopia.
     static FAMILY: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
+
+/// Letra del reloj de la pantalla de bloqueo.
+pub(crate) const STOROPIA: u8 = 5;
 
 /// Número de familia de un `android:fontFamily` (0: la de por defecto).
 pub fn font_family(name: &str) -> u8 {
@@ -52,6 +55,7 @@ pub fn font_family(name: &str) -> u8 {
         "serif" => 1,
         "monospace" | "sans-serif-monospace" => 2,
         "sans-serif-medium" => 4,
+        "storopia" => STOROPIA,
         _ => 0,
     }
 }
@@ -1640,11 +1644,13 @@ fn font(bold: bool) -> &'static FontArc {
         static ITALIC: OnceLock<FontArc> = OnceLock::new();
         static MONO: OnceLock<FontArc> = OnceLock::new();
         static MEDIUM: OnceLock<FontArc> = OnceLock::new();
+        static CLOCK: OnceLock<FontArc> = OnceLock::new();
         match FAMILY.with(|f| f.get()) {
             1 => return SERIF.get_or_init(|| FontArc::try_from_slice(include_bytes!("../assets/fonts/NotoSerif-Regular-Subset.ttf")).expect("serif")),
             2 => return MONO.get_or_init(|| FontArc::try_from_slice(include_bytes!("../assets/fonts/DroidSansMono.ttf")).expect("mono")),
             3 => return ITALIC.get_or_init(|| FontArc::try_from_slice(include_bytes!("../assets/fonts/NotoSerif-Italic-Subset.ttf")).expect("cursiva")),
             4 if !bold => return MEDIUM.get_or_init(|| FontArc::try_from_slice(include_bytes!("../assets/fonts/Roboto-Medium.ttf")).expect("Roboto Medium")),
+            STOROPIA => return CLOCK.get_or_init(|| FontArc::try_from_slice(include_bytes!("../assets/fonts/Storopia.ttf")).expect("Storopia")),
             _ => {}
         }
         static R: OnceLock<FontArc> = OnceLock::new();
