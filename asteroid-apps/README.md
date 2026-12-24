@@ -8,6 +8,7 @@ manifiesto y su `build.sh`.
 |---|---|---|---|
 | `bloqueo` | Pantalla de bloqueo | `es.raul.asteroid.bloqueo` | `crates/apk/assets/bloqueo.apk` |
 | `inicio` | Launcher: escritorio y cajón de apps | `es.raul.asteroid.inicio` | `crates/apk/assets/inicio.apk` |
+| `wifi` | Pantalla de Wi-Fi | `es.raul.asteroid.wifi` | `crates/apk/assets/wifi.apk` |
 | `cubo` | Cubo 3D de prueba, en C (NDK, solo arm64-v8a) | `es.raul.asteroid.cubo` | `crates/apk/assets/cubo.apk` |
 
 Para recompilar una hacen falta el SDK de Android (plataforma 37) y un JDK:

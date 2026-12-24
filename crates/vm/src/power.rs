@@ -46,6 +46,14 @@ impl Vm {
         self.charge_anim.is_some()
     }
 
+    /// La animación de carga otra vez, para poder medirla sin desenchufar.
+    pub fn replay_charging(&mut self) {
+        self.charge_anim = Some(gui::ChargeAnim::new(self.status_state.battery_percent));
+        self.force_render = true;
+    }
+
+    pub fn charging_shown(&self) -> bool { self.charge_anim.is_some() }
+
     /// Un toque quita el aviso.
     pub fn dismiss_charging(&mut self) {
         if let Some(anim) = self.charge_anim.as_mut() { anim.dismiss(); }

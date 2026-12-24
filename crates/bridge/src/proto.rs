@@ -83,6 +83,10 @@ pub enum Request {
     /// What the UI thread is executing for `ms` milliseconds
     /// (answered from the bridge thread: works during a hang).
     Sample(u32),
+    /// Play the charging animation, as if just plugged in.
+    Charging,
+    /// CPU samples for `ms` milliseconds, as code addresses.
+    Profile(u32),
     /// Restart the device: "normal", "recovery" or "off".
     Reboot(String),
     /// Kernel log (last N lines), from the bridge thread.
@@ -156,9 +160,11 @@ impl Request {
             "errors" => Request::Errors(count(100)?),
             "perf" => Request::Perf,
             "launches" => Request::Launches,
+            "charging" | "carga" => Request::Charging,
             "tree" => Request::Tree,
             "threads" => Request::Threads,
             "sample" | "muestreo" => Request::Sample(count(1500)?.clamp(10, 20_000) as u32),
+            "profile" | "perfil" => Request::Profile(count(5000)?.clamp(100, 20_000) as u32),
             "dmesg" => Request::Dmesg(count(300)?),
             "mountsuper" if rest.is_empty() => Request::MountSuper,
             "mountsuper" => return Err("uso: mountsuper (sin argumentos)".into()),
@@ -197,9 +203,11 @@ impl Request {
             Request::Errors(n) => format!("errors {n}"),
             Request::Perf => "perf".into(),
             Request::Launches => "launches".into(),
+            Request::Charging => "charging".into(),
             Request::Tree => "tree".into(),
             Request::Threads => "threads".into(),
             Request::Sample(ms) => format!("sample {ms}"),
+            Request::Profile(ms) => format!("profile {ms}"),
             Request::Reboot(mode) => format!("reboot {mode}"),
             Request::Dmesg(n) => format!("dmesg {n}"),
             Request::Cat(p) => format!("cat {p}"),

@@ -2242,11 +2242,14 @@ impl Vm {
         // ser un relleno del compilador que solo lanza NoClassDefFoundError.
         self.classes.drop_app(|d| (d.starts_with("Landroid/") || d.starts_with("Ljava/")) && crate::api37::api_type(d).is_some());
         // Lo que nombra cada DEX no cambia: se mira una vez, en paralelo.
-        let from = self.auto_refs.len();
+        let from = self.auto_refs_seen;
         let apps = AppClasses { classes: &self.classes, shadowed: &self.shadowed, dexes: &self.dexes };
-        let new = crate::each_dex(&self.dexes[from..], |_, dex| Arc::new(framework_refs(&apps, dex)));
-        self.auto_refs.extend(new);
-        let all = self.auto_refs.clone();
+        let mut all = crate::each_dex(&self.dexes[from..], |_, dex| framework_refs(&apps, dex));
+        self.auto_refs_seen = self.dexes.len();
+        // Lo de las apps anteriores ya está dado de alta; de ellas solo queda
+        // lo que entonces no era del framework.
+        all.push(std::mem::take(&mut self.auto_refs_left));
+        let mut left = FrameworkRefs::default();
         let framework = |vm: &Vm, desc: &str| {
             AppClasses { classes: &vm.classes, shadowed: &vm.shadowed, dexes: &vm.dexes }.is_framework(desc)
         };
@@ -2260,7 +2263,8 @@ impl Vm {
         let field_refs = gather(|r| &r.fields).into_iter().cloned();
         let mut added = 0usize;
         for (class, name, sig) in refs {
-            if !framework(self, &class) || self.find_method_declaring(&class, &name, &sig).is_some() { continue; }
+            if !framework(self, &class) { left.methods.push((class, name, sig)); continue; }
+            if self.find_method_declaring(&class, &name, &sig).is_some() { continue; }
             if !self.classes.contains_key(&class) {
                 let sup = self.modern_guess_superclass(&class);
                 let sup = if sup == class { "Ljava/lang/Object;".to_string() } else { sup };
@@ -2278,7 +2282,7 @@ impl Vm {
             }
         }
         for (class, name, ty) in field_refs {
-            if !framework(self, &class) { continue; }
+            if !framework(self, &class) { left.fields.push((class, name, ty)); continue; }
             if !self.classes.contains_key(&class) {
                 let sup = self.modern_guess_superclass(&class);
                 let sup = if sup == class { "Ljava/lang/Object;".to_string() } else { sup };
@@ -2371,6 +2375,7 @@ impl Vm {
                 }
             }
         }
+        self.auto_refs_left = left;
         let dpi = self.density_dpi() as u32;
         for name in ["DENSITY_DEVICE", "DENSITY_DEVICE_STABLE"] {
             self.statics.insert(("Landroid/util/DisplayMetrics;".into(), name.into(), "I".into()), dpi);
@@ -2810,6 +2815,7 @@ impl Vm {
 type Ref = (String, String, String);
 
 /// Métodos y campos del framework que nombra un DEX: (clase, nombre, tipo).
+#[derive(Default)]
 pub(crate) struct FrameworkRefs { methods: Vec<Ref>, fields: Vec<Ref> }
 
 /// Clases que ponen las apps, vistas desde sus DEX.

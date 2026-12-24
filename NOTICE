@@ -25,6 +25,9 @@ Lo que no es nuestro conserva su propia licencia, y la de arriba no la limita:
   - Fuentes de crates/vm/assets/fonts: ver el NOTICE de esa carpeta.
   - vendor/minifb: minifb 0.26.0, de Daniel Collin, con un parche nuestro en
     src/os/posix/x11.rs. MIT o Apache-2.0, ver los LICENSE de esa carpeta.
+  - crates/galaxy-m11-init/assets/wpa_supplicant: wpa_supplicant 2.11, de
+    Jouni Malinen y colaboradores (BSD), enlazado con libnl 3.11 (LGPL-2.1).
+    Licencias y cómo recompilarlo en tools/galaxy-m11/wpa.
   - Dependencias de Cargo: la licencia que declara cada una.
 
 Las versiones publicadas antes de este cambio declaraban Apache-2.0 en sus

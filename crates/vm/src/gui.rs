@@ -810,6 +810,8 @@ pub struct ViewNode {
     pub id: i32,
     pub text: String,
     pub hint: String,
+    /// Contraseña: se dibujan puntos (PasswordTransformationMethod).
+    pub secret: bool,
     pub text_size_sp: f32,
     pub text_color: Option<u32>,
     pub bold: bool,
@@ -1019,6 +1021,7 @@ impl ViewNode {
             id: -1,
             text: String::new(),
             hint: String::new(),
+            secret: false,
             text_size_sp: 14.0,
             text_color: None,
             bold: false,
@@ -1143,8 +1146,13 @@ impl ViewNode {
     /// Texto tal como se ve (textAllCaps).
     pub fn shown_text(&self) -> std::borrow::Cow<'_, str> {
         let t = if self.text.is_empty() { &self.hint } else { &self.text };
+        if self.secret && !self.text.is_empty() { return "•".repeat(t.chars().count()).into(); }
         if self.all_caps && !self.text.is_empty() { t.to_uppercase().into() } else { t.as_str().into() }
     }
+
+    /// ¿Es de contraseña este `android:inputType`? Texto (oculta o de web) o
+    /// número; la «visible» no se oculta.
+    pub fn secret_input(input_type: i32) -> bool { matches!(input_type & 0xfff, 0x81 | 0xe1 | 0x12) }
 
     pub fn state_matches(&self, states: &[(String,bool)]) -> bool {
         states.iter().all(|(name, want)| {
@@ -1465,23 +1473,7 @@ pub(crate) fn blend_row(dst: &mut [u32], src: &[u32]) {
     }
 }
 
-/// Reparte las filas de una imagen entre los núcleos: `f(primera fila, filas)`.
-/// Las imágenes pequeñas no compensan y se hacen aquí mismo.
-pub(crate) fn in_bands(pixels: &mut [u32], width: usize, f: impl Fn(usize, &mut [u32]) + Sync) {
-    let height = pixels.len() / width.max(1);
-    let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8).min(pixels.len() / 40_000);
-    if workers < 2 {
-        return f(0, pixels);
-    }
-    let band = height.div_ceil(workers);
-    let mut parts = pixels.chunks_mut(band * width).enumerate();
-    let first = parts.next();
-    let f = &f;
-    std::thread::scope(|s| {
-        for (n, rows) in parts { s.spawn(move || f(n * band, rows)); }
-        if let Some((_, rows)) = first { f(0, rows); }
-    });
-}
+pub(crate) use crate::pool::in_bands;
 
 /// `a` y `b` mezclados: `t` de 0 (todo `a`) a 256 (todo `b`). Queda opaco.
 #[inline(always)]
@@ -6310,14 +6302,15 @@ fn draw_node_body(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i
             let empty = String::new();
             let text = if node.widget_base == 2 && node.custom_on_draw { &empty }
                 else if showing_hint { &node.hint } else { &node.text };
-            let caps;
-            let text = if modern() && node.all_caps { caps = text.to_uppercase(); &caps } else { text };
+            let (caps, dots);
+            let text = if node.secret && !showing_hint && !text.is_empty() { dots = node.shown_text().into_owned(); &dots } else { text };
+            let text = if modern() && node.all_caps && !node.secret { caps = text.to_uppercase(); &caps } else { text };
             let color = if modern() && node.widget.is_some() { crate::material::text_color(node, showing_hint) }
                 else if showing_hint { COLOR_HINT } else { node.resolved_text_color().unwrap_or(if modern() { crate::material::theme_text() } else { COLOR_TEXT }) };
             let compound_left_w = node.compound_drawables[0].as_ref().map(|i| i.width as i32 + node.compound_padding).unwrap_or(0);
             let compound_right_w = node.compound_drawables[2].as_ref().map(|i| i.width as i32 + node.compound_padding).unwrap_or(0);
             let avail_w = (w - node.padding[0] - node.padding[2] - compound_left_w - compound_right_w).max(1);
-            let rich = modern() && !node.text_runs.is_empty() && !showing_hint;
+            let rich = modern() && !node.text_runs.is_empty() && !showing_hint && !node.secret;
             let chars: Vec<char> = if rich { text.chars().collect() } else { Vec::new() };
             let mut firsts: Vec<usize> = Vec::new();
             let mut lines = if rich && !node.single_line {
@@ -6456,7 +6449,7 @@ fn draw_node_body(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i
                 border_clipped(fb, clip, x, y, w, h, COLOR_BUTTON_BORDER);
             }
             let showing_hint = node.text.is_empty();
-            let text = if showing_hint { &node.hint } else { &node.text };
+            let text = &*node.shown_text();
             let color = if showing_hint {
                 COLOR_HINT
             } else {
@@ -6482,7 +6475,7 @@ fn draw_node_body(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i
             if node.focused {
                 border_clipped(fb, clip, x, y, w, h, 0xffff_8800);
                 let cx = x + node.padding[0] + dp(6.0)
-                    + measure_text(&node.text, sp(node.text_size_sp), node.bold);
+                    + if showing_hint { 0 } else { tw };
                 fill_clipped(fb, clip, cx.min(x + w - dp(3.0)), ty, dp(2.0).max(1), line_height(sp(node.text_size_sp)), COLOR_EDIT_TEXT);
             }
         }

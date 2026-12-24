@@ -41,6 +41,9 @@ use asteroid_vm::{InstalledPackage, PackageActivity, Vm};
 
 mod camera_hal;
 mod cpu;
+mod audio;
+mod dhcp;
+mod station;
 mod wifi;
 mod lp;
 mod super_camera;
@@ -1182,20 +1185,6 @@ const FBIOPAN_DISPLAY: i32 = 0x4606;
 const FBIOBLANK: i32 = 0x4611;
 const FB_ACTIVATE_NOW: u32 = 0;
 const FB_ACTIVATE_FORCE: u32 = 128;
-// MDSS (Qualcomm): escribir en la memoria del fb NO presenta el
-// frame en paneles command-mode; hace falta commit explícito.
-// Sin esto el v4 pintaba en RAM y la pantalla seguía negra.
-// _IOW('m', 0x0e, struct msmfb_display_commit { u32 flags;
-// struct fb_var_screeninfo var; }) — linux/msm_mdp.h.
-const MSMFB_DISPLAY_COMMIT: i32 = 0x40a4_6d0e;
-const MSMFB_COMMIT_PRESENT: u32 = 0x0000_0001;
-
-#[repr(C)]
-struct MsmfbDisplayCommit {
-    flags: u32,
-    var: FbVarScreeninfo,
-}
-
 struct Framebuffer {
     file: File,
     ptr: *mut u8,
@@ -1210,9 +1199,23 @@ struct Framebuffer {
     transp_off: u32,
     transp_len: u32,
     var: FbVarScreeninfo,
-    commit_ok: bool,
-    commit_logged: bool,
+    present_ok: bool,
+    /// La memoria da para dos imágenes: se dibuja en la que no se ve.
+    double: bool,
+    /// Fila en la que empieza la que se ve.
+    front: usize,
+    /// Zona que cambió en el último fotograma (falta en el otro búfer).
+    behind: Option<Rect>,
 }
+
+/// Zona de la pantalla: izquierda, arriba, derecha, abajo.
+type Rect = (usize, usize, usize, usize);
+
+fn join(a: Rect, b: Rect) -> Rect { (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)) }
+
+/// De 0xAARRGGBB a opaco con el rojo en el byte bajo.
+#[inline(always)]
+fn swap_red_blue(p: u32) -> u32 { 0xff00_0000 | (p & 0xff00) | (p >> 16 & 0xff) | (p & 0xff) << 16 }
 
 impl Framebuffer {
     fn open() -> Result<Framebuffer, String> {
@@ -1244,33 +1247,19 @@ impl Framebuffer {
         Err(format!("sin framebuffer fbdev ({last_err}). Si el kernel solo expone DRM/KMS (/dev/dri/card0), falta el backend DRM."))
     }
 
-    /// Presenta el frame con commit MDSS. El FBIOPAN con el
-    /// mismo offset era redundante (v14 hacía los dos por frame):
-    /// ahora solo se usa de reserva si el commit falla, que es
-    /// cuando este kernel presentaría por pan/deferred-io.
-    fn commit(&mut self) {
-        let fd = self.file.as_raw_fd();
-        unsafe {
-            let commit = MsmfbDisplayCommit {
-                flags: MSMFB_COMMIT_PRESENT,
-                var: self.var,
-            };
-            let rc = libc::ioctl(fd, MSMFB_DISPLAY_COMMIT as _, &commit);
-            let errno = *libc::__errno_location();
-            if rc != 0 {
-                let pan_rc = libc::ioctl(fd, FBIOPAN_DISPLAY as _, &self.var);
-                if !self.commit_logged || self.commit_ok {
-                    log(&format!(
-                        "MSMFB_DISPLAY_COMMIT rc={rc} errno={errno}; reserva FBIOPAN rc={pan_rc}"
-                    ));
-                }
-                self.commit_ok = false;
-            } else if !self.commit_logged {
-                log("MSMFB_DISPLAY_COMMIT ok (sin pan redundante)");
-                self.commit_ok = true;
-            }
-            self.commit_logged = true;
+    /// Enseña la imagen que empieza en `var.yoffset`. El kernel vuelve cuando
+    /// la pantalla ya la ha cogido, así que la otra queda libre.
+    fn present(&mut self) -> bool {
+        let rc = unsafe { libc::ioctl(self.file.as_raw_fd(), FBIOPAN_DISPLAY as _, &self.var) };
+        let ok = rc == 0;
+        if ok != self.present_ok {
+            let why = std::io::Error::last_os_error();
+            log(&format!("FBIOPAN_DISPLAY rc={rc} yoffset={} {why}", self.var.yoffset));
+            // Quien llama mira el motivo.
+            if !ok { unsafe { *libc::__errno_location() = why.raw_os_error().unwrap_or(0) }; }
         }
+        self.present_ok = ok;
+        ok
     }
 
     /// Abre el fb, lee el modo real y mapea la memoria.
@@ -1381,9 +1370,11 @@ impl Framebuffer {
             blue_off: var.blue.offset,
             transp_off: var.transp.offset,
             transp_len: var.transp.length,
+            double: var.yres_virtual >= 2 * var.yres && len >= 2 * need,
+            front: if var.yoffset >= var.yres { var.yres as usize } else { 0 },
+            behind: Some((0, 0, var.xres as usize, var.yres as usize)),
             var,
-            commit_ok: true,
-            commit_logged: false,
+            present_ok: true,
         })
     }
 
@@ -1397,55 +1388,60 @@ impl Framebuffer {
         self.blit_rect(pixels, (0, 0, self.width, self.height))
     }
 
-    fn blit_rect(&mut self, pixels: &[u32], dirty: (usize, usize, usize, usize)) -> (f64, f64) {
+    fn blit_rect(&mut self, pixels: &[u32], dirty: Rect) -> (f64, f64) {
         let t = std::time::Instant::now();
-        let (x0, y0, x1, y1) = (
-            dirty.0.min(self.width),
-            dirty.1.min(self.height),
-            dirty.2.min(self.width),
-            dirty.3.min(self.height),
-        );
+        // Con dos búferes, en el que toca falta también lo del fotograma anterior.
+        let area = if self.double { self.behind.map_or(dirty, |b| join(b, dirty)) } else { dirty };
+        let (x0, y0, x1, y1) = (area.0.min(self.width), area.1.min(self.height), area.2.min(self.width), area.3.min(self.height));
+        let back = if self.double { self.height - self.front } else { 0 };
         if x0 < x1 && y0 < y1 && pixels.len() >= self.width * self.height {
-            let standard =
-                self.bpp == 4 && self.red_off == 16 && self.green_off == 8 && self.blue_off == 0;
-            if standard && x0 == 0 && x1 == self.width && self.stride == self.width * 4 {
-                // Frame completo sin padding: un solo memcpy.
-                let n = (y1 - y0) * self.width;
-                if y1 * self.width <= self.len / 4 {
-                    let out = unsafe {
-                        std::slice::from_raw_parts_mut(
-                            (self.ptr as *mut u32).add(y0 * self.width),
-                            n,
-                        )
-                    };
-                    out.copy_from_slice(&pixels[y0 * self.width..y1 * self.width]);
-                }
-            } else if standard {
-                let stride_px = self.stride / 4;
-                for y in y0..y1 {
-                    let src = &pixels[y * self.width + x0..y * self.width + x1];
-                    let start = y * stride_px + x0;
-                    if start + src.len() <= self.len / 4 {
-                        let out = unsafe {
-                            std::slice::from_raw_parts_mut(
-                                (self.ptr as *mut u32).add(start),
-                                src.len(),
-                            )
-                        };
-                        out.copy_from_slice(src);
+            // Un entero por píxel con cada color en su byte: casi todos los paneles.
+            let order = (self.bpp == 4 && self.stride % 4 == 0 && (back + self.height) * self.stride <= self.len)
+                .then_some((self.red_off, self.green_off, self.blue_off))
+                .filter(|o| [(16, 8, 0), (0, 8, 16)].contains(o));
+            if let Some((red, ..)) = order {
+                let (stride, width) = (self.stride / 4, self.width);
+                // SAFETY: las filas caben en `len`, comprobado arriba.
+                let rows = unsafe {
+                    std::slice::from_raw_parts_mut((self.ptr as *mut u32).add((back + y0) * stride), (y1 - y0) * stride)
+                };
+                asteroid_vm::pool::in_bands(rows, stride, |first, rows| {
+                    for (n, row) in rows.chunks_mut(stride).enumerate() {
+                        let from = (y0 + first + n) * width;
+                        let (out, src) = (&mut row[x0..x1], &pixels[from + x0..from + x1]);
+                        if red == 16 {
+                            out.copy_from_slice(src);
+                        } else {
+                            for (d, &p) in out.iter_mut().zip(src) { *d = swap_red_blue(p); }
+                        }
                     }
-                }
+                });
             } else {
                 for y in y0..y1 {
-                    for x in x0..x1 {
-                        self.put_pixel(x, y, pixels[y * self.width + x]);
-                    }
+                    for x in x0..x1 { self.put_pixel(x, back + y, pixels[y * self.width + x]); }
                 }
             }
         }
         let blit_ms = t.elapsed().as_secs_f64() * 1000.0;
         let t = std::time::Instant::now();
-        self.commit();
+        self.var.yoffset = back as u32;
+        if self.present() {
+            self.front = back;
+            self.behind = Some(dirty);
+        } else {
+            // Pantalla apagada: la que se ve sigue siendo la misma y a la otra
+            // le faltará todo lo de ahora.
+            let refused = std::io::Error::last_os_error().raw_os_error() == Some(libc::EINVAL);
+            self.behind = Some(area);
+            if self.double && refused {
+                // Este panel no cambia de búfer: todo en el primero.
+                self.double = false;
+                self.var.yoffset = 0;
+                self.front = 0;
+                log("pantalla: sin doble búfer");
+                return self.blit_rect(pixels, (0, 0, self.width, self.height));
+            }
+        }
         (blit_ms, t.elapsed().as_secs_f64() * 1000.0)
     }
     fn put_pixel(&mut self, x: usize, y: usize, argb: u32) {
@@ -1601,8 +1597,22 @@ fn dirty_rect(
     if prev.len() != cur.len() || cur.len() < w * h {
         return Some((0, 0, w, h));
     }
-    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0usize, 0usize);
-    for y in 0..h {
+    // Entre núcleos: casi siempre es comparar mucho para encontrar poco.
+    let bands = asteroid_vm::pool::cores().min(h / 64).max(1);
+    let step = h.div_ceil(bands);
+    let found = std::sync::Mutex::new(None);
+    asteroid_vm::pool::run(bands, &|n| {
+        if let Some(part) = dirty_rows(prev, cur, w, n * step..((n + 1) * step).min(h)) {
+            let mut found = found.lock().unwrap();
+            *found = Some(found.map_or(part, |f| join(f, part)));
+        }
+    });
+    found.into_inner().unwrap()
+}
+
+fn dirty_rows(prev: &[u32], cur: &[u32], w: usize, rows: std::ops::Range<usize>) -> Option<Rect> {
+    let (mut x0, mut y0, mut x1, mut y1) = (w, rows.end, 0usize, 0usize);
+    for y in rows {
         let r = y * w;
         let (a, b) = (&prev[r..r + w], &cur[r..r + w]);
         if a == b {
@@ -2465,7 +2475,7 @@ fn saved_time_zone(data: &[u8]) -> Option<String> {
 }
 
 fn run() {
-    log("asteroid-rust init v57 para Galaxy M11 SM-M115F (PID 1 vivo, sistema completo en /data, rescate en cache)");
+    log("asteroid-rust init v59 para Galaxy M11 SM-M115F (PID 1 vivo, sistema completo en /data, rescate en cache)");
     basic_mounts();
     start_firmware_helper();
     refresh_mount_cache();
@@ -2734,6 +2744,7 @@ fn bridge_local(request: &asteroid_bridge::Request) -> Option<asteroid_bridge::R
             50_000,
             Duration::from_millis(*ms as u64),
         ))),
+        Request::Profile(ms) => Some(Response::text(asteroid_vm::profiler::run(Duration::from_millis(*ms as u64)))),
         Request::Reboot(mode) => {
             let mode = mode.clone();
             std::thread::spawn(move || {
@@ -2918,6 +2929,8 @@ fn run_launcher(mut fb: Framebuffer) {
         Presenter::start(width, height, move |pixels, rect| panel.blit_rect(pixels, rect))
     };
     let mut pending_registered = 0usize;
+    let mut pending_apps: Vec<(Apk, PathBuf)> = Vec::new();
+    let mut last_touch = std::time::Instant::now();
     // Estado del dedo principal.
     let mut press: Option<(f32, f32)> = None; // origen
     let mut nav_held = false;
@@ -2970,7 +2983,7 @@ fn run_launcher(mut fb: Framebuffer) {
     let mut last_pass = std::time::Instant::now();
     let mut power_down_at: Option<std::time::Instant> = None;
     log(&format!(
-        "loop v57: dibujo por tramos y entre núcleos, launcher de Android 17, Ajustes y WhatsApp 2.27.1.71 instalados, bootanimation Wake up,  codigo nativo real (enlazador ELF/bionic/JNI, WhatsApp onCreate en host), SystemUI 17, perfil moderno, renombre Asteroid + mountsuper bajo demanda, iconos a densidad nativa, Navegador y Cámara de Android 4.0 (AOSP), pantalla de bloqueo real de Android 2.2 (pestañas), multitarea al cambiar de app, hilos Java reales (AsyncTask fuera de la interfaz), firmware al instante (táctil sin esperar 60 s), dmesg/cat por USB, menú de apagado (power mantenido, recovery), ANR en 8 s en vez de reinicio, red: fallo inmediato sin conexión y DNS con plazo, muestreo de cuelgues por USB, puente USB ASTEROID (asteroid-ctl), botón menú clásico, recientes con inicio mantenido, recursos gráficos vectoriales/nine-patch, arranque interactivo, runtimes en fondo, presupuesto por frame, arrastre tirador cajón, bootanimation fondo negro, estabilidad (sin precarga, multitarea acotada), render nativo {}x{} densidad {}, poll táctil sin sleep fijo, scroll con inercia, barra navegación blanca, batería real",
+        "loop v59: Wi-Fi con su pantalla, controladores de sonido, pantalla con doble búfer, carga de apps en calma, launcher de Android 17, Ajustes y WhatsApp 2.27.1.71 instalados, bootanimation Wake up,  codigo nativo real (enlazador ELF/bionic/JNI, WhatsApp onCreate en host), SystemUI 17, perfil moderno, renombre Asteroid + mountsuper bajo demanda, iconos a densidad nativa, Navegador y Cámara de Android 4.0 (AOSP), pantalla de bloqueo real de Android 2.2 (pestañas), multitarea al cambiar de app, hilos Java reales (AsyncTask fuera de la interfaz), firmware al instante (táctil sin esperar 60 s), dmesg/cat por USB, menú de apagado (power mantenido, recovery), ANR en 8 s en vez de reinicio, red: fallo inmediato sin conexión y DNS con plazo, muestreo de cuelgues por USB, puente USB ASTEROID (asteroid-ctl), botón menú clásico, recientes con inicio mantenido, recursos gráficos vectoriales/nine-patch, arranque interactivo, runtimes en fondo, presupuesto por frame, arrastre tirador cajón, bootanimation fondo negro, estabilidad (sin precarga, multitarea acotada), render nativo {}x{} densidad {}, poll táctil sin sleep fijo, scroll con inercia, barra navegación blanca, batería real",
         fb.width,
         fb.height,
         density_for_width(fb.width)
@@ -2982,11 +2995,14 @@ fn run_launcher(mut fb: Framebuffer) {
         if std::time::Instant::now() >= battery_next {
             battery_next = std::time::Instant::now() + Duration::from_secs(2);
             let now_battery = read_battery();
+            let wifi_level = asteroid_vm::wifi::level();
+            if vm.status_bar_state().wifi_level != wifi_level {
+                let state = vm.status_bar_state();
+                vm.set_status_bar_state(asteroid_vm::gui::StatusBarState { wifi_level, ..state });
+            }
             if battery_state != Some(now_battery) {
                 battery_state = Some(now_battery);
                 let mut state = vm.status_bar_state();
-                // Aún no hay conexión: no se enseña una que no existe.
-                state.wifi_level = None;
                 match now_battery {
                     Some((percent, charging)) => {
                         state.battery_percent = percent;
@@ -3111,6 +3127,10 @@ fn run_launcher(mut fb: Framebuffer) {
                         let _ = vm.refresh_adapters();
                         waiting.push((inc, now, seq, BridgeWait::Input));
                     }
+                    Request::Charging => {
+                        vm.replay_charging();
+                        inc.reply(Response::text("animación de carga".to_string()));
+                    }
                     Request::Launch(pkg) => {
                         if screen != Screen::On {
                             inc.reply(Response::Err("pantalla apagada o bloqueada: asteroid-ctl key power y tap".into()));
@@ -3218,6 +3238,7 @@ fn run_launcher(mut fb: Framebuffer) {
         }
         cpu.screen(screen != Screen::Off);
         if events.iter().any(|e| matches!(e, TouchEvent::Down(..))) { vm.dismiss_charging(); }
+        if !events.is_empty() { last_touch = std::time::Instant::now(); }
         for ev in events {
             stat_touches += 1;
             idle_streak = 0;
@@ -3562,26 +3583,25 @@ fn run_launcher(mut fb: Framebuffer) {
             stat_touches = 0;
             stat_render_ms = 0.0;
         }
-        // Runtimes diferidos (v31): un registro por vuelta y
-        // solo sin dedo encima, entre frames. El parseo ya vino
-        // hecho del hilo de fondo; aquí solo se carga el DEX en
-        // la VM. Táctil y barra de estado siguen vivos entre
-        // registro y registro.
-        if press.is_none() && home_held.is_none() && pending_registered < pending_total {
-            if let Ok((mut apk, path)) = pending_rx.try_recv() {
-                asteroid_apk::install::enter_space(&vm, &mut apk, &path);
-                let t = std::time::Instant::now();
-                register_runtime(&mut vm, &apk, &path);
-                pending_registered += 1;
-                log(&format!(
-                    "runtime registrado en fondo {pending_registered}/{pending_total}: {} ({} ms)",
-                    apk.manifest.package,
-                    t.elapsed().as_millis()
-                ));
-                if pending_registered == pending_total {
-                    log("todas las apps registradas; arranque completo");
-                }
-            }
+        // Cargar una app ocupa este hilo: la que se acaba de tocar, ya; las
+        // demás, solo con la pantalla quieta y sin nadie tocándola.
+        pending_apps.extend(pending_rx.try_iter());
+        let quiet = press.is_none() && home_held.is_none() && fling_px_frame == 0.0
+            && !vm.charging_shown() && injected.is_empty() && waiting.is_empty();
+        let wanted = pending_apps.iter().position(|(apk, _)| vm.waiting_app() == Some(apk.manifest.id()));
+        let calm = quiet && !presented && last_touch.elapsed() > Duration::from_millis(1500);
+        // De menor a mayor: las que más tardan, al final.
+        let next = wanted.or_else(|| calm.then(|| {
+            (0..pending_apps.len()).min_by_key(|&i| std::fs::metadata(&pending_apps[i].1).map_or(0, |m| m.len()))
+        })?);
+        if let Some(i) = next {
+            let (mut apk, path) = pending_apps.swap_remove(i);
+            asteroid_apk::install::enter_space(&vm, &mut apk, &path);
+            let t = std::time::Instant::now();
+            register_runtime(&mut vm, &apk, &path);
+            pending_registered += 1;
+            log(&format!("runtime registrado en fondo {pending_registered}/{pending_total}: {} ({} ms)", apk.manifest.package, t.elapsed().as_millis()));
+            if pending_registered == pending_total { log("todas las apps registradas; arranque completo"); }
         }
         // Ritmo: si presentamos, esperar a ~16 ms desde el inicio
         // de la vuelta (60 fps) durmiendo en poll: un toque

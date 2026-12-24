@@ -1263,6 +1263,10 @@ impl BridgeHost {
                     Err(e) => Response::Err(format!("{e:?}")),
                 }
             }
+            Request::Charging => {
+                vm.replay_charging();
+                Response::text("animación de carga".to_string())
+            }
             Request::Launch(package) => {
                 let r = vm.launch_package(package);
                 settle(vm);

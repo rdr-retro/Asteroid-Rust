@@ -79,7 +79,7 @@ fn current_link() -> Option<Link> {
     let read = |p: &str| std::fs::read_to_string(p).unwrap_or_default();
     let iface = default_iface(&read("/proc/net/route"), &read("/proc/net/ipv6_route"))?;
     let sys = format!("/sys/class/net/{iface}");
-    let wireless = std::path::Path::new(&format!("{sys}/wireless")).exists();
+    let wireless = ["wireless", "phy80211"].iter().any(|d| std::path::Path::new(&format!("{sys}/{d}")).exists());
     Some(Link {
         transport: if wireless { WIFI } else { ETHERNET },
         mtu: read(&format!("{sys}/mtu")).trim().parse().unwrap_or(0),

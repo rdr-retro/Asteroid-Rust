@@ -38,7 +38,7 @@ fn usage() -> ExitCode {
          órdenes: detect | wait [seg] | hello | ping | perf | apps | launches | tree | threads\n\
          \x20        shot FICHERO.png | tap X Y | longpress X Y [ms] | swipe X1 Y1 X2 Y2 [ms]\n\
          \x20        key back|home|menu|power | text TEXTO | launch PAQUETE | bench PAQUETE [N]\n\
-         \x20        log [N] | errors [N] | watch [seg] | sample [ms] | reboot [normal|recovery|off]\n\
+         \x20        log [N] | errors [N] | watch [seg] | sample [ms] | profile [ms] | charging | reboot [normal|recovery|off]\n\
          \x20        dmesg [N] | cat RUTA | mountsuper (M11, inventario de cámara en solo lectura)\n\
          \x20        udev | raw LÍNEA"
     );
@@ -178,6 +178,7 @@ fn device_command(c: &mut Client, cmd: &str, rest: &[String]) -> Result<(), Stri
         "perf" => simple(c, Request::Perf),
         "apps" => simple(c, Request::Apps),
         "launches" => simple(c, Request::Launches),
+        "charging" | "carga" => simple(c, Request::Charging),
         "tree" => simple(c, Request::Tree),
         "threads" => simple(c, Request::Threads),
         "dmesg" => simple(c, Request::Dmesg(num(rest.first(), 300)?)),
@@ -194,6 +195,7 @@ fn device_command(c: &mut Client, cmd: &str, rest: &[String]) -> Result<(), Stri
             Ok(())
         }
         "sample" | "muestreo" => simple(c, Request::Sample(num(rest.first(), 1500)?)),
+        "profile" | "perfil" => simple(c, Request::Profile(num(rest.first(), 5000)?)),
         "reboot" | "reiniciar" => {
             let mode = rest.first().map(String::as_str).unwrap_or("normal");
             simple(c, Request::parse(&format!("reboot {mode}"))?)

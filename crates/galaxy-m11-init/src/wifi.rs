@@ -1,6 +1,6 @@
-//! Wi-Fi del M11, primera parte: encender el chip (Qualcomm Pronto) con el
+//! Wi-Fi del M11: encender el chip (Qualcomm Pronto) con el
 //! controlador y el firmware que trae el propio teléfono, y comprobar que
-//! aparece `wlan0`. Conectarse a una red es otro paso.
+//! aparece `wlan0`. De conectarse se encarga `station`.
 //!
 //! Todo se monta de solo lectura. Si el intento anterior no llegó a acabar
 //! (el núcleo se reinició), en este arranque no se repite.
@@ -71,12 +71,19 @@ pub(super) fn start() {
     if fs::write(TRYING, "1").and_then(|_| fs::File::open(TRYING)?.sync_all()).is_err() {
         return say("sin sitio para la marca de seguridad: no se enciende");
     }
-    bring_up();
-    let _ = fs::remove_file(TRYING);
+    let ready = bring_up();
+    // Buscar redes también es parte de la prueba.
+    std::thread::spawn(move || {
+        if ready { std::thread::sleep(Duration::from_secs(25)); }
+        let _ = fs::remove_file(TRYING);
+    });
+    if ready { crate::station::run(); }
 }
 
-fn bring_up() {
-    // Firmware del chip y su calibración de fábrica.
+fn no(msg: &str) -> bool { say(msg); false }
+
+/// Firmware de los chips y su calibración de fábrica.
+pub(super) fn mount_firmware() {
     for (name, target, fstype, options) in [
         ("apnhlos", "/vendor/firmware_mnt", "vfat", "shortname=lower"),
         ("persist", "/mnt/vendor/persist", "ext4", "noload"),
@@ -86,33 +93,39 @@ fn bring_up() {
             Err(e) => say(&format!("{target}: {e}")),
         }
     }
+}
+
+/// Cierto si aparece la tarjeta.
+fn bring_up() -> bool {
     for name in ["wcnss_wlan", "wcnss_ctrl"] {
         if let Err(e) = node(&format!("/dev/{name}"), libc::S_IFCHR, &Path::new("/sys/class/wcnss").join(name).join("dev")) {
-            return say(&format!("/dev/{name}: {e}"));
+            return no(&format!("/dev/{name}: {e}"));
         }
     }
     // Abrirlo arranca el procesador del chip, que pide su firmware.
     let chip = match fs::OpenOptions::new().read(true).write(true).open("/dev/wcnss_wlan") {
         Ok(f) => f,
-        Err(e) => return say(&format!("el chip no arranca: {e}")),
+        Err(e) => return no(&format!("el chip no arranca: {e}")),
     };
     say("chip encendido");
     std::thread::sleep(Duration::from_secs(2));
     match load_driver() {
         Ok(()) => say("controlador cargado"),
         Err(e) if e.raw_os_error() == Some(libc::EEXIST) => say("el controlador ya estaba"),
-        Err(e) => return say(&format!("el controlador no carga: {e}")),
+        Err(e) => return no(&format!("el controlador no carga: {e}")),
     }
     let started = Instant::now();
     let card = Path::new("/sys/class/net/wlan0");
     while !card.exists() && started.elapsed() < Duration::from_secs(20) { std::thread::sleep(Duration::from_millis(200)); }
-    if card.exists() {
+    let ready = card.exists();
+    if ready {
         say(&format!("wlan0 listo en {} ms", started.elapsed().as_millis()));
     } else {
         say("wlan0 no aparece tras 20 s");
     }
     // El chip se apaga si nadie lo tiene abierto.
     std::mem::forget(chip);
+    ready
 }
 
 /// `/system` es la raíz del Android del teléfono: lo suyo está un nivel más

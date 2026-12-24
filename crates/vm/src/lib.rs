@@ -251,6 +251,10 @@ mod android;
 mod sqlite;
 mod api17;
 mod lock;
+pub mod pool;
+pub mod wifi;
+mod wifi17;
+pub mod profiler;
 pub mod power;
 mod screen;
 pub use lock::LOCK_PACKAGE;
@@ -756,7 +760,10 @@ pub struct Vm {
     /// Clases de los DEX que ya ponía el framework: (DEX, índice).
     shadowed: object::FxMap<String, (usize, usize)>,
     /// Lo que cada DEX nombra del framework, por orden de carga.
-    auto_refs: Vec<Arc<modern::FrameworkRefs>>,
+    /// DEX ya mirados en `register_modern_auto_refs`.
+    auto_refs_seen: usize,
+    /// Lo que nombran las apps y aún no es del framework.
+    auto_refs_left: modern::FrameworkRefs,
     /// `is_instance` ya resueltos (clase, tipo) y su generación.
     assignable: std::cell::RefCell<(u64, object::FxMap<(usize, usize), bool>)>,
     /// Forma de los objetos de cada clase, con la generación en que se hizo.
@@ -967,7 +974,8 @@ pub struct Vm {
     /// Last presented frame (system transition snapshot source).
     last_frame: Option<std::sync::Arc<gui::Framebuffer>>,
     /// Píxeles de un fotograma anterior que ya nadie usa.
-    spare_frame: Vec<u32>,
+    /// Fotogramas ya sustituidos: cuando la pantalla los suelta se reutilizan.
+    old_frames: Vec<Arc<gui::Framebuffer>>,
     /// Lienzos de onDraw para reutilizar.
     canvas_pool: Vec<Vec<u32>>,
     /// Canales y grupos de notificación: (paquete, clase, id).
@@ -1254,7 +1262,8 @@ impl Vm {
             statics: Default::default(),
             fast: Default::default(),
             shadowed: Default::default(),
-            auto_refs: Vec::new(),
+            auto_refs_seen: 0,
+            auto_refs_left: Default::default(),
             assignable: Default::default(),
             class_shapes: Default::default(),
             statics_wide: Default::default(),
@@ -1363,7 +1372,7 @@ impl Vm {
             force_render: true,
             next_frame: false,
             last_frame: None,
-            spare_frame: Vec::new(),
+            old_frames: Vec::new(),
             canvas_pool: Vec::new(),
             channels: HashMap::new(),
             label_resources: HashMap::new(),
@@ -3294,6 +3303,7 @@ impl Vm {
             mix(h, node.divider_color.map(|c| c as u64).unwrap_or(0));
             mix_str(h, &node.text);
             mix_str(h, &node.hint);
+            mix(h, node.secret as u64);
             mix_str(h, &node.tag);
             for t in &node.tabs { mix_str(h, t); }
             if let Some((l, t, r, b)) = node.dirty_rect {
@@ -3576,7 +3586,8 @@ impl Vm {
         }
         self.profile("render custom_on_draw",t);
         let t=std::time::Instant::now();
-        let spare = std::mem::take(&mut self.spare_frame);
+        let spare = self.old_frames.iter().position(|f| Arc::strong_count(f) == 1)
+            .and_then(|i| Arc::into_inner(self.old_frames.swap_remove(i))).map_or_else(Vec::new, |f| f.pixels);
         let Some(root) = self.content_view.as_ref() else {
             return FrameState::NoContent;
         };
@@ -3668,8 +3679,9 @@ impl Vm {
             }
         }
         let fb = std::sync::Arc::new(fb);
-        if let Some(old) = self.last_frame.replace(fb.clone()).and_then(std::sync::Arc::into_inner) {
-            self.spare_frame = old.pixels;
+        if let Some(old) = self.last_frame.replace(fb.clone()) {
+            if self.old_frames.len() == 4 { self.old_frames.remove(0); }
+            self.old_frames.push(old);
         }
         if self.drawer_canvas.is_some() && self.tree_has_dirty_rect() {
             self.drawer_canvas = None;
@@ -3718,6 +3730,10 @@ impl Vm {
         let mut qs = gui::qs_state();
         let label = gui::QS_TILE_LABELS.get(i).copied().unwrap_or("?");
         let on = match i {
+            0 if crate::wifi::state().available => {
+                let on = crate::wifi::state().link == crate::wifi::Link::Off;
+                crate::wifi::send(crate::wifi::Command::Enable(on)) && on
+            }
             0 => {
                 self.status_state.wifi_level = if self.status_state.wifi_level.is_some() { None } else { Some(4) };
                 self.status_state.wifi_level.is_some()

@@ -132,6 +132,23 @@ impl Vm {
             }
             return void();
         }
+        if name.contains("Margin") && recv != 0 {
+            const MARGINS: &str = "Landroid/view/ViewGroup$MarginLayoutParams;";
+            // Solo de izquierda a derecha: el principio es la izquierda.
+            let set: &[&str] = match (name, sig) {
+                ("setMargins" | "setMarginsRelative", "(IIII)V") => &["leftMargin", "topMargin", "rightMargin", "bottomMargin"],
+                ("setMarginStart", "(I)V") => &["leftMargin"],
+                ("setMarginEnd", "(I)V") => &["rightMargin"],
+                _ => &[],
+            };
+            let get = match (name, sig) { ("getMarginStart", "()I") => "leftMargin", ("getMarginEnd", "()I") => "rightMargin", _ => "" };
+            let class = self.object_class(recv).unwrap_or("").to_string();
+            if (!set.is_empty() || !get.is_empty()) && self.class_is(&class, MARGINS) {
+                if !get.is_empty() { return int(self.obj_field_loose(recv, &class, get, "I") as i32); }
+                for (i, field) in set.iter().enumerate() { self.set_obj_field(recv, &class, field, "I", a(i + 1)); }
+                return void();
+            }
+        }
         if name == "addView" && recv != 0 && a(1) != 0 {
             // ViewGroup reduce todas las variantes a addView(view, index, params).
             const FULL: &str = "(Landroid/view/View;ILandroid/view/ViewGroup$LayoutParams;)V";

@@ -86,6 +86,9 @@ impl Vm {
 
     /// Tras cargar el código de una app: abrirla si estaba esperando y el
     /// launcher sigue delante.
+    /// App que se ha tocado y aún no está cargada.
+    pub fn waiting_app(&self) -> Option<&str> { self.launch_when_ready.as_deref() }
+
     pub fn launch_waiting(&mut self) {
         let Some(package) = self.launch_when_ready.take_if(|p| self.package_runtimes.contains_key(p)) else { return };
         if !self.home_on_top() || self.is_locked() { return; }

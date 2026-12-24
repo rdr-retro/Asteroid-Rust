@@ -13042,6 +13042,7 @@ impl Vm {
                 "startActivity sin resolver: action={action} (ActivityNotFound)"
             )));
         };
+        let (package, descriptor) = self.wifi_page(intent).unwrap_or((package, descriptor));
         if self.activity_depth >= 8 {
             return Err(VmError::Runtime(
                 "startActivity anidado demasiado profundo (guardia)".into(),
@@ -20309,6 +20310,7 @@ impl Vm {
         }
         if self.api_profile == crate::profile::ApiProfile::Android17 {
             if let Some(r) = self.net_call(declaring, args, sig, name) { return r; }
+            if let Some(r) = self.wifi_call(declaring, args, sig, name) { return r; }
             if let Some(r) = self.sockets_call(declaring, args, sig, name) { return r; }
             if let Some(r) = self.message_call(declaring, args, sig, name) { return r; }
             if let Some(r) = self.span_call(declaring, args, sig, name) { return r; }
@@ -27105,6 +27107,10 @@ impl Vm {
             ("setInputType", _) | ("setRawInputType", _) => {
                 let class = self.object_class(recv).unwrap_or("Landroid/widget/TextView;").to_string();
                 self.set_obj_field(recv, &class, "view:inputType", "I", args.get(1).copied().unwrap_or(0));
+                // setRawInputType no cambia lo que se ve.
+                let secret = gui::ViewNode::secret_input(args.get(1).copied().unwrap_or(0) as i32);
+                if name == "setInputType" { if let Some(n) = self.ensure_view_node(recv) { n.secret = secret; } }
+                self.force_render = true;
                 Ok(Outcome::ReturnVoid)
             }
             ("getInputType", _) => {
@@ -35354,6 +35360,7 @@ impl Vm {
         self.register_sysapps();
         self.register_modern_auto_refs();
         self.register_netmon();
+        self.register_wifi17();
         self.register_sockets();
         self.register_messages();
         self.register_spans();

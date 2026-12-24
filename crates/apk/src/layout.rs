@@ -1606,7 +1606,8 @@ impl ApkResources {
                         node.relative_rules.push((attr.name.to_string(), v));
                     }
                 }
-                "scrollbars" | "focusable" | "focusableInTouchMode" | "inputType"
+                "inputType" => node.secret = ViewNode::secret_input(attr.as_int().unwrap_or(0)),
+                "scrollbars" | "focusable" | "focusableInTouchMode"
                 | "maxLength" | "cursorVisible" | "selectAllOnFocus" => {}
                 name if name.starts_with("layout_") && name != "layout_width" => {
                     // RelativeLayout rules: bool parent rules and
