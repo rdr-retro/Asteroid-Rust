@@ -58,6 +58,8 @@ pub(super) fn wait(child: &mut Child, limit: Duration) -> String {
             Ok(Some(end)) if killed => return format!("cerrado a los {} s: {end}", limit.as_secs()),
             Ok(Some(end)) => return format!("acaba en {} ms: {end}", started.elapsed().as_millis()),
             Ok(None) => {}
+            // PID 1 recoge a todos los que acaban: a veces llega antes que nosotros.
+            Err(e) if e.raw_os_error() == Some(libc::ECHILD) => return format!("acaba en {} ms", started.elapsed().as_millis()),
             Err(e) => return e.to_string(),
         }
         if !killed && started.elapsed() > limit {

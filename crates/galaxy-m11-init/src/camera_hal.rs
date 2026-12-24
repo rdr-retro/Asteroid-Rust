@@ -51,7 +51,7 @@ fn make_nodes(out: &mut String) {
         }
     }
     // Vídeo/media/subdev de cámara y gralloc/kgsl si existen.
-    for class in ["video4linux", "media", "misc"] {
+    for class in ["video4linux", "media", "misc", "kgsl"] {
         let Ok(entries) = fs::read_dir(Path::new("/sys/class").join(class)) else {
             continue;
         };
