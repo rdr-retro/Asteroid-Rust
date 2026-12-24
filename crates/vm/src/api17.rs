@@ -132,7 +132,7 @@ impl Vm {
             const LP: &str = "Landroid/view/ViewGroup$LayoutParams;";
             let class = self.object_class(recv).unwrap_or("").to_string();
             let own = sig != FULL && self.find_method_declaring(&class, "addView", FULL)
-                .is_some_and(|(d, m)| !d.starts_with("Landroid/") && matches!(m.kind, crate::object::MethodKind::Code { .. }));
+                .is_some_and(|(d, m)| !crate::spaces::system_class(&d) && matches!(m.kind, crate::object::MethodKind::Code { .. }));
             if own {
                 let (index, mut lp) = match sig {
                     "(Landroid/view/View;)V" => (u32::MAX, 0),
@@ -381,7 +381,7 @@ impl Vm {
                 let mut drawn = false;
                 for step in ["onDraw", "dispatchDraw"] {
                     let own = self.find_method_declaring(&class, step, sig)
-                        .is_some_and(|(d, m)| !d.starts_with("Landroid/") && matches!(m.kind, crate::object::MethodKind::Code { .. }));
+                        .is_some_and(|(d, m)| !crate::spaces::system_class(&d) && matches!(m.kind, crate::object::MethodKind::Code { .. }));
                     if !own { continue; }
                     if let Err(e) = self.call_instance(recv, step, sig, &[recv, a(1)]) { return Some(Err(e)); }
                     drawn = true;
@@ -845,7 +845,7 @@ impl Vm {
         p.application_theme().into_iter().collect()
     }
 
-    fn context_chain(&mut self, ctx: u32) -> Vec<u32> {
+    pub(crate) fn context_chain(&mut self, ctx: u32) -> Vec<u32> {
         const SIG: &str = "()Landroid/content/res/Resources$Theme;";
         if ctx == 0 { return self.base_chain(); }
         match self.call_instance(ctx, "getTheme", SIG, &[ctx]) {
@@ -1047,7 +1047,7 @@ impl Vm {
     pub(crate) fn framework_view_class(&self, class: &str) -> String {
         let mut cur = class.to_string();
         for _ in 0..24 {
-            if cur.starts_with("Landroid/") { break; }
+            if crate::spaces::system_class(&cur) { break; }
             let Some(sup) = self.classes.get(&cur).and_then(|c| c.superclass.clone()) else { break };
             cur = sup;
         }
@@ -1086,11 +1086,11 @@ impl Vm {
     /// subclase: lo que haría el constructor de View y TextView. Los atributos
     /// escritos en el XML tienen prioridad.
     pub(crate) fn apply_default_style(&mut self, recv: u32, class: &str, attr: u32, res: u32) {
-        if class.starts_with("Landroid/") { return; }
+        if crate::spaces::system_class(&class) { return; }
         let base = self.framework_view_class(class);
         let style = {
             let Some(p) = self.own_resources() else { return };
-            let from_attr = if attr >> 24 == 0x7f { p.style_value(0, attr).filter(|v| v.0 == 0x01).map(|v| v.1) } else { None };
+            let from_attr = if attr != 0 { p.style_value(0, attr).filter(|v| v.0 == 0x01).map(|v| v.1).filter(|s| s >> 24 == 0x7f) } else { None };
             from_attr.or((res >> 24 == 0x7f).then_some(res))
         };
         let Some(node) = self.ensure_view_node(recv) else { return };
@@ -1139,6 +1139,16 @@ impl Vm {
         let has_bg = p.style_has(style, 0x0101_00d4);
         let fill = get(0x0101_00d4).and_then(color);
         let is_button = base == "Landroid/widget/Button;";
+        // Widget.Material.Button.Colored y .Borderless.Colored: el aspecto lo pone la
+        // plataforma con el color de acento de la app.
+        let platform = if is_button && !has_bg { p.style_platform(style) } else { 0 };
+        let accent = p.style_value(0, 0x0101_0435).and_then(|(t, d, _)| color((t, d, if t == 1 { d } else { 0 })))
+            .or_else(|| p.style_value(0, 0x0101_0435).and_then(|v| p.typed_value(v.1)).filter(|v| (0x1c..=0x1f).contains(&v.0)).map(|v| v.1));
+        let (tint, ink) = match platform {
+            0x0103_02d3 => (accent, ink.or(Some(0xffff_ffff))),
+            0x0103_025a => (None, ink.or(accent)),
+            _ => (None, ink),
+        };
         // android:src del estilo (botón de más opciones, flecha de volver).
         let src = get(0x0101_0119).map(|v| v.2).filter(|r| *r != 0 && base.starts_with("Landroid/widget/Image"));
         let Some(node) = self.find_view_node_mut(recv) else { return };
@@ -1150,7 +1160,10 @@ impl Vm {
         if let Some(v) = size { node.text_size_sp = v; }
         if let Some(v) = ink { if node.text_color.is_none() { node.text_color = Some(v); } }
         if let Some(v) = bold { node.bold = v; }
-        if let Some(w) = node.widget.as_mut() { w.own_background |= has_bg || is_button; }
+        if let Some(w) = node.widget.as_mut() {
+            w.own_background |= has_bg || is_button && tint.is_none() && !matches!(platform, 0x0103_0258 | 0x0103_025c..=0x0103_025e);
+            if tint.is_some() { w.tint = tint; }
+        }
         // android:background del estilo: solo color; lo demás lo pone la app.
         let plain = node.widget.is_none();
         if let Some(r) = src { let _ = self.call_instance(recv, "setImageResource", "(I)V", &[recv, r]); }
@@ -1273,6 +1286,8 @@ impl Vm {
         }
         let (w, h) = (get(self, "width"), get(self, "height"));
         let grid = class.starts_with("Landroid/widget/GridLayout$");
+        let linear = self.class_is(&class, "Landroid/widget/LinearLayout$LayoutParams;")
+            .then(|| f32::from_bits(self.obj_field(params, &class, "weight", "F")));
         let Some(node) = self.ensure_view_node(view) else { return };
         if margin != [0; 4] { node.margin = margin; }
         if !rules.is_empty() {
@@ -1280,6 +1295,7 @@ impl Vm {
             node.relative_rules.extend(rules);
         }
         if !grid { node.layout_width = w; node.layout_height = h; }
+        if let Some(weight) = linear { node.weight = weight; }
     }
 
     /// Recorte redondeado del RenderNode (setClipToOutline).

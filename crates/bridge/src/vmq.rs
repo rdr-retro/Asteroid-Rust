@@ -155,6 +155,15 @@ fn dump_tree(node: &gui::ViewNode, depth: usize, out: &mut String) {
     if node.clickable || node.on_click_listener != 0 {
         out.push_str(" clic");
     }
+    if let Some(c) = node.background {
+        out.push_str(&format!(" fondo={c:08x}"));
+    }
+    if node.background_image.is_some() {
+        out.push_str(" fondo=imagen");
+    }
+    if let Some(c) = node.text_color {
+        out.push_str(&format!(" color={c:08x}"));
+    }
     if !node.text.is_empty() {
         let t: String = node.text.chars().take(60).collect();
         out.push_str(&format!(" {t:?}"));

@@ -512,6 +512,8 @@ fn parse_package(data: &[u8], off: usize, size: usize) -> Result<PackageInfo, Re
 /// string resolved when the type is TYPE_STRING.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypedValue {
+    /// Densidad (dpi) de la carpeta de la que sale: 0 = sin indicar.
+    pub density: u16,
     pub data_type: u8,
     pub data: u32,
     pub string: Option<String>,
@@ -800,6 +802,7 @@ fn resolve_in_package(
                                         let Some(score) = config_rank(data, pos, cfg) else { pos += csize; continue; };
                                         if best.as_ref().map(|(bs, _)| score > *bs).unwrap_or(true) {
                                             best = Some((score, TypedValue {
+                                                density: u16le(data, pos + 34, "density").unwrap_or(0),
                                                 data_type: dtype,
                                                 data: ddata,
                                                 string: if dtype == 0x03 { global.get(ddata as usize) } else { None },
@@ -949,6 +952,7 @@ fn bag_in_package(data: &[u8], off: usize, size: usize, type_id: u8, entry_idx: 
                             let dtype = *data.get(moff + 4 + 3)?;
                             let ddata = u32le(data, moff + 4 + 4, "bag value").ok()?;
                             items.push((key, TypedValue {
+                                density: 0,
                                 data_type: dtype,
                                 data: ddata,
                                 string: if dtype == 0x03 { global.get(ddata as usize) } else { None },

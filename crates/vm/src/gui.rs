@@ -1301,6 +1301,8 @@ pub trait ResourceProvider: Send {
     /// ?attr references inside the style are resolved via the theme.
     /// El estilo (o un padre) define el atributo, aunque no se pueda resolver.
     fn style_has(&self, _style_id: u32, _attr_id: u32) -> bool { false }
+    /// Primer estilo de la plataforma del que hereda (0 si ninguno).
+    fn style_platform(&self, _style_id: u32) -> u32 { 0 }
     fn style_value(&self, _style_id: u32, _attr_id: u32) -> Option<(u8, u32, Option<String>)> {
         None
     }

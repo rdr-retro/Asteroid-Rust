@@ -8599,7 +8599,7 @@ impl Vm {
             let own_measure = |class: &str| -> bool {
                 let mut cur = Some(class.to_string());
                 while let Some(c) = cur {
-                    if c.starts_with("Landroid/") { return false; }
+                    if crate::spaces::system_class(&c) { return false; }
                     let Some(info) = classes.get(&c) else { return false };
                     if info.methods.iter().any(|m| m.name == "onMeasure" && m.signature == "(II)V"
                         && matches!(m.kind, crate::object::MethodKind::Code { .. })) {
@@ -8713,7 +8713,7 @@ impl Vm {
             let ws = child_spec(w_spec, pad[0] + pad[2] + m[0] + m[2], lw);
             let hs = child_spec(h_spec, pad[1] + pad[3] + m[1] + m[3], lh);
             let own = self.find_method_declaring(&class, "onMeasure", "(II)V")
-                .is_some_and(|(d, mm)| !d.starts_with("Landroid/") && matches!(mm.kind, crate::object::MethodKind::Code { .. }));
+                .is_some_and(|(d, mm)| !crate::spaces::system_class(&d) && matches!(mm.kind, crate::object::MethodKind::Code { .. }));
             if self.call_instance(h, "measure", "(II)V", &[h, ws, hs]).is_err() { continue; }
             if own {
                 let get = |vm: &mut Vm, mth: &str| match vm.call_instance(h, mth, "()I", &[h]) {
@@ -8792,7 +8792,7 @@ impl Vm {
             if std::env::var_os("A2_TRACE_BG").is_some() {
                 eprintln!("[bg] {class}#{handle} {w}x{h} drawable={dclass}#{d}");
             }
-            if dclass.starts_with("Landroid/") || dclass.is_empty() {
+            if crate::spaces::system_class(&dclass) || dclass.is_empty() {
                 continue;
             }
             let (il, it) = (inset[0].max(0), inset[1].max(0));
@@ -8840,7 +8840,7 @@ impl Vm {
             let d = self.obj_field(handle, "Landroid/widget/ImageView;", "a2:srcDrawable", "Landroid/graphics/drawable/Drawable;");
             if d == 0 { continue; }
             let dclass = self.object_class(d).unwrap_or("").to_string();
-            if dclass.is_empty() || dclass.starts_with("Landroid/") { continue; }
+            if dclass.is_empty() || crate::spaces::system_class(&dclass) { continue; }
             let running = matches!(self.call_instance(d, "isRunning", "()Z", &[d]), Ok(Outcome::ReturnInt(1)));
             let stamp = self.obj_field(handle, "Landroid/widget/ImageView;", "a2:srcStamp", "I");
             if last != (0, 0) && !(running && now.wrapping_sub(stamp) >= 80) { continue; }
@@ -9019,7 +9019,7 @@ impl Vm {
             let draw_method = {
                 let has_code = |vm: &Self, name: &str| {
                     vm.find_method_declaring(&class, name, "(Landroid/graphics/Canvas;)V")
-                        .map(|(decl, m)| !decl.starts_with("Landroid/")
+                        .map(|(decl, m)| !crate::spaces::system_class(&decl)
                             && matches!(m.kind, crate::object::MethodKind::Code { .. }))
                         .unwrap_or(false)
                 };
@@ -11535,7 +11535,7 @@ impl Vm {
         // Modern apps' custom text widgets draw as what they extend
         // (the old "custom view with text = button" guess stays for
         // older profiles: Calculator's ColorButton).
-        if self.api_profile == crate::profile::ApiProfile::Android17 && !node.class.starts_with("Landroid/") {
+        if self.api_profile == crate::profile::ApiProfile::Android17 && !crate::spaces::system_class(&node.class) {
             node.widget_base = if self.class_is(&node.class, "Landroid/widget/Button;") {
                 2
             } else if self.class_is(&node.class, "Landroid/widget/TextView;") {
@@ -11713,6 +11713,20 @@ impl Vm {
                             if self.api_profile == crate::profile::ApiProfile::Android17 {
                                 built = d.children;
                                 node.orientation_vertical |= d.orientation_vertical;
+                                // El estilo por defecto que aplicó el constructor;
+                                // lo escrito en el XML manda.
+                                if d.widget.is_some() && node.widget.is_none() {
+                                    let own = |id: u32| node.raw_attrs.iter().any(|a| a.0 == id);
+                                    let (size, color, caps, gravity) = (own(0x0101_0095), own(0x0101_0098), own(0x0101_038c), own(0x0101_00af));
+                                    node.widget = d.widget;
+                                    if node.min_width == 0 { node.min_width = d.min_width; }
+                                    if node.min_height == 0 { node.min_height = d.min_height; }
+                                    if !size { node.text_size_sp = d.text_size_sp; }
+                                    if !color { node.text_color = d.text_color; }
+                                    if !caps { node.all_caps = d.all_caps; }
+                                    if !gravity { node.gravity = d.gravity; }
+                                    node.bold |= d.bold;
+                                }
                                 // setGravity del constructor (guardada con +1000).
                                 let g = self.obj_field(handle, &class, "view:gravity", "I") as i32;
                                 if g != 0 { node.gravity = g - 1000; }
@@ -12035,6 +12049,12 @@ impl Vm {
             }
         }
         if root.background_image.is_none() {
+            // El tema de la pantalla, con lo que haya cambiado setTheme().
+            let activity = self.top_activity();
+            if activity != 0 && self.api_profile == crate::profile::ApiProfile::Android17 {
+                let chain = self.context_chain(activity);
+                if let Some(p) = self.own_resources() { p.set_theme_chain(&chain); }
+            }
             if let Some(color) = self.own_resources()
                 .and_then(|p| p.window_background_color())
             {
@@ -12592,7 +12612,7 @@ impl Vm {
         let Some(declaring) = declaring else {
             return Ok(0);
         };
-        if declaring.starts_with("Landroid/") {
+        if crate::spaces::system_class(&declaring) {
             return Ok(0);
         }
         let outcome = match self.call_instance(adapter, "getChildrenCursor", sig, &[adapter, group_cursor]) {
@@ -20135,7 +20155,7 @@ impl Vm {
         const TV: &str = "Landroid/widget/TextView;";
         const CS: &str = "Ljava/lang/CharSequence;";
         let key = match name {
-            "<init>" if sig.starts_with("(Landroid/content/Context;Landroid/util/AttributeSet;I") => "view:defStyle",
+            "<init>" if sig.starts_with("(Landroid/content/Context;Landroid/util/AttributeSet;") => "view:defStyle",
             "setNumStars" => "a2:stars",
             "setRating" => "a2:rating",
             "setIndeterminate" => "a2:indeterminate",
@@ -20149,8 +20169,14 @@ impl Vm {
         let done = Some(Ok(Outcome::ReturnVoid));
         match name {
             "<init>" => {
-                self.set_obj_field(recv, &class, key, "I", a(3));
-                self.apply_default_style(recv, &class, a(3), a(4));
+                let mut attr = a(3);
+                if !sig.contains(";I") {
+                    // Button(Context, AttributeSet) → android.R.attr.buttonStyle.
+                    if crate::spaces::system_class(&class) || self.framework_view_class(&class) != "Landroid/widget/Button;" { return None; }
+                    attr = 0x0101_0048;
+                }
+                self.set_obj_field(recv, &class, key, "I", attr);
+                self.apply_default_style(recv, &class, attr, a(4));
                 return None;
             }
             "setTextOn" | "setTextOff" => { self.set_obj_field(recv, &class, key, CS, a(1)); }
@@ -20209,7 +20235,7 @@ impl Vm {
                 if let Some(r) = self.crypto_call(declaring, args, sig, name) { return r; }
             }
         }
-        if declaring.starts_with("Landroid/") {
+        if crate::spaces::system_class(&declaring) {
             if let Some(r) = self.extras_call(declaring, recv, args, sig, name) { return r; }
         }
         if declaring.starts_with("Ljava/util/concurrent/") && recv != 0 {
@@ -22611,7 +22637,7 @@ impl Vm {
                     self.set_obj_field(recv, "Landroid/os/HandlerThread;", "a2:started", "Z", 1);
                     let class = self.object_class(recv).unwrap_or("").to_string();
                     let own = self.find_method_declaring(&class, "onLooperPrepared", "()V")
-                        .is_some_and(|(d, m)| !d.starts_with("Landroid/") && matches!(m.kind, crate::object::MethodKind::Code { .. }));
+                        .is_some_and(|(d, m)| !crate::spaces::system_class(&d) && matches!(m.kind, crate::object::MethodKind::Code { .. }));
                     if own {
                         self.call_instance(recv, "onLooperPrepared", "()V", &[recv])?;
                     }
@@ -25212,7 +25238,7 @@ impl Vm {
                     }
                     None => {
                         let dc = self.object_class(drawable).unwrap_or("?").to_string();
-                        if name == "setImageDrawable" && !dc.starts_with("Landroid/") && dc != "?" {
+                        if name == "setImageDrawable" && !crate::spaces::system_class(&dc) && dc != "?" {
                             // The app's own Drawable (Lottie, vector wrappers):
                             // drawn through its draw(Canvas) by the raster pass.
                             if let Some(node) = self.ensure_view_node(recv) {
@@ -25475,7 +25501,7 @@ impl Vm {
                         self.set_obj_field(recv, &class, "a2:frameW", "I", new.0);
                         self.set_obj_field(recv, &class, "a2:frameH", "I", new.1);
                         let own = self.find_method_declaring(&class, "onSizeChanged", "(IIII)V")
-                            .is_some_and(|(d, m)| !d.starts_with("Landroid/") && matches!(m.kind, crate::object::MethodKind::Code { .. }));
+                            .is_some_and(|(d, m)| !crate::spaces::system_class(&d) && matches!(m.kind, crate::object::MethodKind::Code { .. }));
                         if own {
                             if let Err(e) = self.call_instance(recv, "onSizeChanged", "(IIII)V", &[recv, new.0, new.1, old.0, old.1]) {
                                 let detail = match e {
@@ -25487,7 +25513,7 @@ impl Vm {
                         }
                     }
                     let real = self.find_method_declaring(&class, "onLayout", "(ZIIII)V")
-                        .is_some_and(|(d, m)| !d.starts_with("Landroid/") && matches!(m.kind, crate::object::MethodKind::Code { .. }))
+                        .is_some_and(|(d, m)| !crate::spaces::system_class(&d) && matches!(m.kind, crate::object::MethodKind::Code { .. }))
                         || self.class_is(&class, "Landroid/widget/FrameLayout;");
                     if real {
                         let last = (
@@ -30643,7 +30669,7 @@ impl Vm {
                 // app subclasses that override it (Material shapes).
                 let class = self.object_class(recv).unwrap_or("").to_string();
                 let has = self.find_method_declaring(&class, "onBoundsChange", "(Landroid/graphics/Rect;)V")
-                    .is_some_and(|(d, m)| !d.starts_with("Landroid/") && matches!(m.kind, crate::object::MethodKind::Code { .. }));
+                    .is_some_and(|(d, m)| !crate::spaces::system_class(&d) && matches!(m.kind, crate::object::MethodKind::Code { .. }));
                 if changed && has {
                     if let Ok(rect) = self.alloc_object("Landroid/graphics/Rect;") {
                         for (i, f) in ["left", "top", "right", "bottom"].iter().enumerate() {
@@ -35598,7 +35624,7 @@ impl Vm {
     pub(crate) fn framework_ancestor(&self, class: &str) -> String {
         let mut cur = class.to_string();
         for _ in 0..32 {
-            if cur.starts_with("Landroid/") || cur.starts_with("Ljava/") || cur.is_empty() {
+            if crate::spaces::system_class(&cur) || cur.starts_with("Ljava/") || cur.is_empty() {
                 return cur;
             }
             match self.classes.get(&cur).and_then(|c| c.superclass.clone()) {

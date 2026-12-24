@@ -443,6 +443,13 @@ impl ApkResources {
         if let Some(color) = typed_color(&value) {
             return Ok(Drawable::Color(color));
         }
+        // De mdpi, hdpi… a la pantalla, como hace Android. Lo dice la tabla: las
+        // apps reducidas cambian la ruta por `res/x.png`, sin carpeta.
+        let factor = match value.density {
+            0xfffe | 0xffff => 1.0,
+            0 => self.density,
+            d => self.density * 160.0 / d as f32,
+        };
         let path = value
             .string
             .ok_or_else(|| format!("recurso 0x{res_id:08x} sin ruta de archivo"))?;
@@ -465,15 +472,10 @@ impl ApkResources {
             // Android. Nine-patch borders must not be resampled
             // naively; they stretch to bounds at draw time and
             // their content padding scales in convert().
-            let factor = self.density / source_density(&path);
             return Ok(Drawable::Image(if base.nine_patch { base } else { scale_image_factor(base, factor) }));
         }
         if path.ends_with(".webp") {
             let img = modern_icon::decode_webp(&bytes)?;
-            // Shrunk APKs rename files to res/<x>.webp and lose the
-            // density folder: the entry was already picked for this
-            // display density, so keep its pixels as they are.
-            let factor = if path.matches('/').count() <= 1 { 1.0 } else { self.density / source_density(&path) };
             return Ok(Drawable::Image(scale_image_factor(img, factor)));
         }
         if path.ends_with(".xml") {
@@ -497,12 +499,6 @@ fn scale_image_factor(img: GuiImage, factor: f32) -> GuiImage {
     // Bilinear/area filtering like Android's density scaling; the old
     // nearest-neighbour pick made hdpi artwork look jagged at mdpi.
     img.resized(w, h)
-}
-/// Density bucket of a drawable path (drawable-hdpi etc.).
-fn source_density(path: &str) -> f32 {
-    if path.contains("-ldpi") { 0.75 } else if path.contains("-hdpi") { 1.5 }
-    else if path.contains("-xhdpi") { 2.0 } else if path.contains("-xxhdpi") { 3.0 }
-    else if path.contains("-xxxhdpi") { 4.0 } else { 1.0 }
 }
 fn state_attrs(el: &Element) -> Vec<(String,bool)> {
     el.attributes.iter().filter(|a| a.name.starts_with("state_"))
@@ -694,6 +690,16 @@ impl ResourceProvider for ApkResources {
         self.manifest.application_theme
     }
 
+    fn style_platform(&self, style_id: u32) -> u32 {
+        let mut style = style_id;
+        for _ in 0..32 {
+            if style == 0 || style >> 24 == 0x01 { return style; }
+            let Some(bag) = self.bag(style) else { return 0 };
+            style = bag.0;
+        }
+        0
+    }
+
     fn style_has(&self, style_id: u32, attr_id: u32) -> bool {
         let mut style = style_id;
         for _ in 0..32 {
@@ -859,6 +865,14 @@ fn class_descriptor(element_name: &str) -> (String, Option<String>) {
         _ => format!("Landroid/widget/{element_name};"),
     };
     (desc, None)
+}
+
+/// Temas de la plataforma con fondo claro (android.R.style.Theme.*Light*).
+fn light_platform_theme(id: u32) -> bool {
+    matches!(id & 0xffff,
+        0x000c..=0x000e | 0x005a | 0x0062 | 0x006e | 0x0073..=0x0076 | 0x0079 | 0x007a | 0x007c | 0x00f0 | 0x00f1 | 0x0119
+        | 0x012b..=0x012d | 0x0132..=0x0135 | 0x0138 | 0x0139 | 0x013b | 0x013f | 0x01de | 0x01e0 | 0x01e2 | 0x01e4
+        | 0x0237..=0x0246 | 0x02d2 | 0x02d5 | 0x02d8 | 0x0418..=0x0420 | 0x0446..=0x044c | 0x045c..=0x0461)
 }
 
 impl ApkResources {
@@ -1036,6 +1050,12 @@ impl ApkResources {
                     });
                 return Some((color | 0xff00_0000, text));
             }
+        }
+        if self.modern {
+            let chain = self.theme_chain.lock().map(|c| c.clone()).unwrap_or_default();
+            let light = chain.iter().rev().copied().chain(self.theme_id())
+                .map(|t| asteroid_vm::gui::ResourceProvider::style_platform(self, t)).find(|t| *t != 0).is_some_and(light_platform_theme);
+            if light { return Some((0xfffa_fafa, 0xff00_0000)); }
         }
         // Walk the theme parent chain to a framework theme.
         let mut cur = self.theme_id()?;
@@ -1413,7 +1433,8 @@ impl ApkResources {
                         }
                     }
                 }
-                "src" | "dial" => {
+                // srcCompat: la misma imagen, leída por la biblioteca de la app.
+                "src" | "srcCompat" | "dial" => {
                     if let Some(reference) = attr.as_reference() {
                         match self.drawable(reference) {
                             Ok(Drawable::Image(img)) => node.src_image = Some(img),
@@ -1708,9 +1729,9 @@ fn framework_value(res_id: u32) -> Option<TypedValue> {
             let data_type = u8::from_str_radix(parts.next()?, 16).ok()?;
             let value = parts.next()?;
             Some((id, if data_type == 0x03 {
-                TypedValue { data_type, data: 0, string: Some(value.to_string()) }
+                TypedValue { density: 0, data_type, data: 0, string: Some(value.to_string()) }
             } else {
-                TypedValue { data_type, data: u32::from_str_radix(value, 16).ok()?, string: None }
+                TypedValue { density: 0, data_type, data: u32::from_str_radix(value, 16).ok()?, string: None }
             }))
         }).collect()
     }).get(&res_id).cloned()

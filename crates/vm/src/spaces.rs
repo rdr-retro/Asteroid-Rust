@@ -293,6 +293,12 @@ pub(crate) fn tagged(desc: &str, group: usize) -> String {
     }
 }
 
+/// ¿Es del sistema? Las bibliotecas `android.support` y `android.arch` se
+/// llaman como él, pero las trae cada app con su propio código.
+pub(crate) fn system_class(desc: &str) -> bool {
+    desc.starts_with("Landroid/") && !desc.starts_with("Landroid/support/") && !desc.starts_with("Landroid/arch/")
+}
+
 /// Descriptor que escribió la app, sin nombre interno.
 pub fn plain_class(desc: &str) -> String {
     if let Some(i) = desc.find("L~") { return format!("{}{}", &desc[..=i], &desc[i + 2..]); }
@@ -368,5 +374,20 @@ mod tests {
         assert_eq!(java_name("Lcom/a/B$C~7;"), "com.a.B$C");
         assert_eq!(plain_class("[L~android/webkit/WebView;"), "[Landroid/webkit/WebView;");
         assert_eq!(java_name("L~android/webkit/WebView;"), "android.webkit.WebView");
+    }
+}
+
+#[cfg(test)]
+mod system_class_tests {
+    use super::system_class;
+
+    /// ConstraintLayout de `android.support` lo trae la app: si pasa por
+    /// clase del sistema, su onMeasure no se ejecuta y todo sale descolocado.
+    #[test]
+    fn support_library_is_app_code() {
+        assert!(system_class("Landroid/widget/LinearLayout;"));
+        assert!(!system_class("Landroid/support/constraint/ConstraintLayout;"));
+        assert!(!system_class("Landroid/arch/lifecycle/LiveData;"));
+        assert!(!system_class("Lcom/x/Y;"));
     }
 }

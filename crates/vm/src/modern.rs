@@ -1605,7 +1605,7 @@ impl Vm {
             // Only call DEX overrides; framework View.onAttachedToWindow
             // is a no-op in modern_dispatch.
             let overridden = self.find_method_declaring(&class, "onAttachedToWindow", "()V")
-                .map(|(declaring, _)| !declaring.starts_with("Landroid/"))
+                .map(|(declaring, _)| !crate::spaces::system_class(&declaring))
                 .unwrap_or(false);
             if overridden {
                 if let Err(e) = self.call_instance(handle, "onAttachedToWindow", "()V", &[handle]) {
@@ -1620,7 +1620,7 @@ impl Vm {
             let visibility = self.find_view_node_mut(handle).map_or(0, |n| n.visibility) as u32;
             for (name, sig, args) in [("onWindowVisibilityChanged", "(I)V", vec![handle, 0]), ("onVisibilityChanged", "(Landroid/view/View;I)V", vec![handle, handle, visibility])] {
                 let own = self.api_profile == crate::profile::ApiProfile::Android17
-                    && self.find_method_declaring(&class, name, sig).is_some_and(|(d, _)| !d.starts_with("Landroid/"));
+                    && self.find_method_declaring(&class, name, sig).is_some_and(|(d, _)| !crate::spaces::system_class(&d));
                 if !own { continue; }
                 if let Err(e) = self.call_instance(handle, name, sig, &args) {
                     let detail = match &e {
@@ -1682,7 +1682,7 @@ impl Vm {
         name: &str,
     ) -> Option<Result<Outcome, VmError>> {
         let own = self.object_class(recv).unwrap_or("").to_string();
-        let class = if declaring.starts_with("Landroid/") || declaring.starts_with("Lcom/android/") {
+        let class = if crate::spaces::system_class(&declaring) || declaring.starts_with("Lcom/android/") {
             declaring.to_string()
         } else { own.clone() };
         // android.util.Size / SizeF: immutable (width, height).
@@ -2384,7 +2384,7 @@ impl Vm {
             // property semantics for simple getters/setters.
             let simple = (name.starts_with("set") && sig.ends_with(")V"))
                 || ((name.starts_with("get") || name.starts_with("is") || name.starts_with("has")) && sig.starts_with("()"));
-            let is_view = recv != 0 && declaring.starts_with("Landroid/")
+            let is_view = recv != 0 && crate::spaces::system_class(&declaring)
                 && self.class_is(&own, "Landroid/view/View;");
             if !(simple && is_view) {
                 return None;
