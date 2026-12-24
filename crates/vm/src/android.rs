@@ -13650,10 +13650,21 @@ impl Vm {
                 "ActivityManager: {dropped} AsyncTasks en cola descartadas (estabilidad)"
             ));
         }
+        self.trim_parked(self.parked_limit());
+        if parked > 0 {
+            self.content_view = None;
+            self.focused_view = 0;
+            self.restore_foreground(None);
+        }
+        parked
+    }
+
+    /// Cierra las apps guardadas más antiguas hasta quedarse con `keep`.
+    pub(crate) fn trim_parked(&mut self, keep: usize) {
         // Cap parked tasks: each holds a full view tree; on the
         // M11 unbounded parking is memory pressure and stale
-        // state. Destroy the oldest beyond 3.
-        while self.parked_tasks.len() > 3 {
+        // state. Destroy the oldest first.
+        while self.parked_tasks.len() > keep {
             let mut old = self.parked_tasks.remove(0);
             let _ = self.perform_activity_lifecycle(old.handle, "onDestroy", 0);
             // Its APK resources go back to the package runtime (as in
@@ -13667,16 +13678,10 @@ impl Vm {
                 }
             }
             self.log_framework(format!(
-                "ActivityManager: tarea aparcada {} destruida (límite 3, estabilidad)",
+                "ActivityManager: tarea aparcada {} destruida (límite {keep}, estabilidad)",
                 old.descriptor
             ));
         }
-        if parked > 0 {
-            self.content_view = None;
-            self.focused_view = 0;
-            self.restore_foreground(None);
-        }
-        parked
     }
 
     /// Host home button: multitasking — park every activity above
@@ -13776,6 +13781,7 @@ impl Vm {
         let mut executed = false;
         let poll_t = std::time::Instant::now();
         if !self.on_worker() {
+            self.follow_top();
             self.ndk_main_thread();
             if self.ndk_tick() { executed = true; }
         }
@@ -13891,7 +13897,15 @@ impl Vm {
         while let Some((_, handler, msg, runnable)) = self.next_due_message(now, 0) {
             // Antes de entregarlo: puede cambiar de app.
             executed |= self.on_screen(&[runnable, handler]);
+            let began = std::time::Instant::now();
+            let owner = self.owner_of(&[runnable, handler]);
+            let hidden = self.in_background(owner.as_deref(), began);
             self.deliver_message(handler, msg, runnable);
+            if hidden { self.message_spent(began.elapsed()); }
+            if began.elapsed().as_millis() > 100 {
+                let who = format!("{} {}", owner.as_deref().unwrap_or("?"), self.object_class(if runnable != 0 { runnable } else { handler }).unwrap_or("?"));
+                self.note_slow(if hidden { "mensaje de fondo" } else { "mensaje" }, &who, began);
+            }
             if std::time::Instant::now() >= msg_deadline {
                 break;
             }

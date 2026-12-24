@@ -141,6 +141,7 @@ impl Vm {
     /// Ejecuta `f` con la identidad de una app. Si abre otra pantalla, manda ella.
     pub(crate) fn as_package<R>(&mut self, package: &str, f: impl FnOnce(&mut Vm) -> R) -> R {
         let saved = (self.package_name.clone(), self.api_profile);
+        if saved.0.as_deref() != Some(package) { self.wake_app(package); }
         let top = self.activity_stack.last().map(|r| r.handle);
         self.adopt(Some(package.to_string()), self.package_profile(package));
         let r = f(self);

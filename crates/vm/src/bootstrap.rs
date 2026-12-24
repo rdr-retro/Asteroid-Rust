@@ -3689,7 +3689,8 @@ impl Vm {
             instance_fields: Vec::new(),
             methods: vec![
                 native_method("<init>", "()V", NativeFn::MapInitFrom),
-                native_method("<init>", "(I)V", NativeFn::MapInitFrom),
+                native_method("<init>", "(I)V", NativeFn::HashMapInit),
+                native_method("<init>", "(IF)V", NativeFn::HashMapInit),
                 native_method("<init>", "(Ljava/util/Map;)V", NativeFn::MapInitFrom),
                 native_method("put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", NativeFn::HashMapPut),
                 native_method("get", "(Ljava/lang/Object;)Ljava/lang/Object;", NativeFn::HashMapGet),
@@ -3973,7 +3974,8 @@ impl Vm {
             static_fields: Vec::new(), instance_fields: Vec::new(),
             methods: vec![
                 native_method("<init>", "()V", NativeFn::MapInitFrom),
-                native_method("<init>", "(I)V", NativeFn::MapInitFrom),
+                native_method("<init>", "(I)V", NativeFn::HashMapInit),
+                native_method("<init>", "(IF)V", NativeFn::HashMapInit),
                 native_method("<init>", "(Ljava/util/Map;)V", NativeFn::MapInitFrom),
             ],
         });

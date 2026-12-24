@@ -313,6 +313,9 @@ static int entrega_lienzo(int i) {
 #ifdef DEMO
 #include "demo.h"
 #endif
+#ifdef CAIDA
+#include "caida.h"
+#endif
 
 int main(int argc, char **argv) {
     if (argc < 3 || (W = atoi(argv[1])) <= 0 || (H = atoi(argv[2])) <= 0) fin("uso: motor ANCHO ALTO");
@@ -320,6 +323,10 @@ int main(int argc, char **argv) {
     int cano[2]; pipe(cano); if (!fork()) { if (argc > 3) demo_repite(cano[1], argv[3]); demo(cano[1]); }
     dup2(cano[0], 0); close(cano[1]);
     double t_gpu = 0, t_ini = 0, t_ant = 0, peor = 0; int cuantos = 0, lentos = 0;
+#endif
+#ifdef CAIDA
+    int par[2]; socketpair(AF_UNIX, SOCK_SEQPACKET, 0, par);
+    pid_t hija = fork(); if (!hija) { close(par[0]); c_camara(par[1], argc > 3 ? atoi(argv[3]) : 12); } close(par[1]);
 #endif
     // Los controladores escriben por la salida: las respuestas van por su lado.
 #ifdef DEMO
@@ -363,6 +370,9 @@ int main(int argc, char **argv) {
     for (int k = 0; k < 7; k++) { p_glEnableVertexAttribArray(k); p_glVertexAttribDivisor(k, 1); }
     p_glEnable(GL_BLEND); p_glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA); p_glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     p_glGenTextures(BUFFERS, tex_lienzo); p_glGenFramebuffers(BUFFERS, lienzo);
+#ifdef CAIDA
+    _exit(caida(egl, d, par[0], hija));
+#endif
 #ifdef __ANDROID__
     abre_panel(d, egl); camara_abre(egl, d);
 #else

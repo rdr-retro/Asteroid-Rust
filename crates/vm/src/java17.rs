@@ -1082,6 +1082,19 @@ impl Vm {
 mod tests {
     /// Una conexión de la app: lo heredado vive en los campos de java.net.
     #[test]
+    fn el_tamano_de_un_mapa_no_es_un_objeto() {
+        let mut vm = crate::Vm::empty();
+        for class in ["Ljava/util/WeakHashMap;", "Ljava/util/Hashtable;", "Ljava/util/HashMap;", "Ljava/util/concurrent/ConcurrentHashMap;"] {
+            for n in 1..12 {
+                let map = vm.alloc_object(class).unwrap();
+                vm.call_instance(map, "<init>", "(I)V", &[map, n]).unwrap_or_else(|e| panic!("{class}({n}): {e:?}"));
+                vm.call_instance(map, "<init>", "(IF)V", &[map, n, 0.75f32.to_bits()]).unwrap_or_else(|e| panic!("{class}({n}, 0.75): {e:?}"));
+                assert!(vm.any_map_entries(map).unwrap().is_empty(), "{class}({n})");
+            }
+        }
+    }
+
+    #[test]
     fn app_connections_inherit_the_state_of_java_net() {
         use crate::object::ClassInfo;
         use crate::{Outcome, Vm};

@@ -298,7 +298,7 @@ impl Vm {
             // De vez en cuando se mira si hay que parar o ceder el turno.
             if done & 63 == 0 {
                 if hang::aborting() || *steps + done >= limit { break; }
-                self.maybe_preempt();
+                self.preempt();
                 self.fresh_caches();
             }
             continue;

@@ -119,6 +119,16 @@ static const void *reserva(int w, int h, int f, uint64_t uso) {
 }
 
 static modulo *mod; static void **api;
+// La memoria de la vista previa se guarda por tamaños y se usa otra vez en cada
+// apertura: el controlador de la GPU no sabe soltarla sin caerse (`gpu/camara_gpu.h`).
+static struct guardada { int w, h, serie; uint64_t uso; const void *m[BUFERES]; struct guardada *sig; } *guardadas, *puesta;
+static struct guardada *guarda(int w, int h, uint64_t uso) {
+    static int cuantas; struct guardada *g;
+    for (g = guardadas; g; g = g->sig) if (g->w == w && g->h == h && g->uso == uso) return g;
+    if (!(g = calloc(1, sizeof *g))) return 0;
+    for (int i = 0; i < BUFERES; i++) if (!(g->m[i] = reserva(w, h, 0x23, uso))) { while (i--) G(16, gdev, g->m[i]); free(g); return 0; }
+    g->w = w; g->h = h; g->uso = uso; g->serie = getpid() * 1024 + BUFERES * cuantas++; g->sig = guardadas; return guardadas = g;
+}
 static camara *cam; static flujo vista, foto; static const void *memoria[BUFERES + 1]; static int foto_bytes;
 // Estado de cada búfer: 0 libre, 1 en el sensor, 2 en la GPU.
 static int estado[BUFERES], libre_foto, volando, con_gpu, roto, repite, abierta, vista_n;
@@ -131,7 +141,7 @@ static void a_gpu(int tipo, int n) {
     struct c_mensaje m = { .tipo = tipo, .n = n, .sesion = vista_n };
     struct iovec v = { &m, sizeof m }; struct msghdr h = { .msg_iov = &v, .msg_iovlen = 1 }; char c[CMSG_SPACE(4 * sizeof(int))];
     if (tipo == C_BUFER) {
-        const int *b = memoria[n]; m.ancho = vista.w; m.alto = vista.h; m.uso = vista.usage; m.ficheros = b[1]; m.enteros = b[2];
+        const int *b = memoria[n]; m.serie = puesta->serie + n; m.ancho = vista.w; m.alto = vista.h; m.uso = vista.usage; m.ficheros = b[1]; m.enteros = b[2];
         if (b[1] > 4 || b[2] > C_ENTEROS) return;
         memcpy(m.dato, b + 3 + b[1], b[2] * sizeof(int)); memset(c, 0, sizeof c);
         h.msg_control = c; h.msg_controllen = CMSG_SPACE(b[1] * sizeof(int)); struct cmsghdr *x = CMSG_FIRSTHDR(&h);
@@ -143,7 +153,10 @@ static void a_gpu(int tipo, int n) {
 static void recoge(void) {
     struct c_mensaje m;
     while (gpu >= 0 && recv(gpu, &m, sizeof m, MSG_DONTWAIT) == sizeof m)
-        if (m.tipo == C_SUELTA && m.sesion == vista_n && m.n >= 0 && m.n < BUFERES && estado[m.n] == 2) { estado[m.n] = 0; con_gpu--; pthread_cond_broadcast(&cv); }
+        if (m.tipo == C_HOLA) {
+            for (int i = 0; i < BUFERES; i++) { if (estado[i] == 2) estado[i] = 0; if (abierta && memoria[i]) a_gpu(C_BUFER, i); }
+            con_gpu = 0; pthread_cond_broadcast(&cv);
+        } else if (m.tipo == C_SUELTA && m.sesion == vista_n && m.n >= 0 && m.n < BUFERES && estado[m.n] == 2) { estado[m.n] = 0; con_gpu--; pthread_cond_broadcast(&cv); }
 }
 
 static void llega(const avisos *a, const resultado *r) {
@@ -227,7 +240,8 @@ static void cierra(void) {
     PASO("esperado") despierta = 1; cam->close(cam); cam = 0; despierta = 0; PASO("cerrado")
     while (cola) { struct extra *x = cola; cola = x->sig; md_libra(x->set); free(x); }
     if (plantilla_repite) { md_libra(plantilla_repite); plantilla_repite = 0; }
-    for (int i = 0; i <= BUFERES; i++) { if (memoria[i]) G(16, gdev, memoria[i]); memoria[i] = 0; }
+    if (memoria[BUFERES]) G(16, gdev, memoria[BUFERES]);
+    memset(memoria, 0, sizeof memoria); puesta = 0;
 }
 
 static const avisos AVISOS = { llega, avisa };
@@ -243,10 +257,9 @@ static void abre(int id, int w, int h, int fw, int fh) {
     foto = (flujo){ .type = 0, .w = fw, .h = fh, .format = 0x21, .usage = 0x3, .space = 0x08c20000 };
     flujo *s[] = { &vista, &foto }; config c = { 2, s, 0, 0 };
     if (cam->o->init(cam, &AVISOS) || cam->o->conf(cam, &c)) { falla("el sensor no admite esos tamaños"); cam->close(cam); cam = 0; return; }
-    for (int i = 0; i <= BUFERES; i++) {
-        memoria[i] = i < BUFERES ? reserva(w, h, 0x23, vista.usage | 0x103) : reserva(foto_bytes, 1, 0x21, foto.usage | 3);
-        if (!memoria[i]) { falla("sin memoria para la cámara"); cierra(); return; }
-    }
+    puesta = guarda(w, h, vista.usage | 0x103); memoria[BUFERES] = reserva(foto_bytes, 1, 0x21, foto.usage | 3);
+    if (!puesta || !memoria[BUFERES]) { falla("sin memoria para la cámara"); cierra(); return; }
+    memcpy(memoria, puesta->m, sizeof puesta->m);
     pthread_mutex_lock(&mu);
     vista_n++; memset(estado, 0, sizeof estado); con_gpu = volando = roto = repite = 0; libre_foto = abierta = 1;
     if (gpu >= 0) for (int i = 0; i < BUFERES; i++) a_gpu(C_BUFER, i);

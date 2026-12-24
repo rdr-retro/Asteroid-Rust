@@ -219,8 +219,11 @@ impl Vm {
     /// hora, por orden de llegada.
     /// `looper`: el hilo que los atiende; 0 es el principal.
     pub(crate) fn next_due_message(&mut self, now: Instant, looper: u32) -> Option<(Instant, u32, u32, u32)> {
+        // En el hilo principal, los de una app que no se ve esperan su rato.
+        let rest = looper == 0 && self.messages_resting(now);
         let i = self.services.message_queue.iter().enumerate()
             .filter(|(_, m)| m.0 <= now && self.handler_looper(m.1) == looper)
+            .filter(|(_, m)| !rest || !self.in_background(self.owner_of(&[m.3, m.1]).as_deref(), now))
             .min_by_key(|(i, m)| (m.0, *i))
             .map(|(i, _)| i)?;
         Some(self.services.message_queue.remove(i))

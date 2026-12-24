@@ -256,6 +256,7 @@ pub mod record;
 pub mod wifi;
 mod wifi17;
 pub mod update;
+mod background;
 pub mod camera;
 mod dialogs17;
 mod layoutwatch17;
@@ -878,6 +879,7 @@ pub struct Vm {
     pub(crate) camera_apps: bool,
     /// App que tiene la cámara y desde cuándo no se la ve.
     pub(crate) camera_owner: Option<(String, Option<std::time::Instant>)>,
+    pub(crate) background: background::Background,
     pub(crate) authenticators: HashMap<String, Vec<accounts17::Authenticator>>,
     /// Certificados que firman cada app, ya comprobados.
     pub(crate) package_signers: HashMap<String, Vec<Vec<u8>>>,
@@ -1346,6 +1348,7 @@ impl Vm {
             camera_layer: false,
             camera_apps: false,
             camera_owner: None,
+            background: Default::default(),
             authenticators: HashMap::new(),
             package_signers: HashMap::new(),
             app_uids: Vec::new(),
@@ -1768,6 +1771,8 @@ impl Vm {
             heap.get(h.wrapping_sub(1) as usize).map(|o| &o.kind),
             Some(object::ObjectKind::RustHashMap(_))));
         self.profile("gc", gc_started);
+        let left = format!("({} objetos)", self.heap.len() - self.free_slots.len());
+        self.note_slow("limpiar memoria", &left, gc_started);
     }
 
     fn gc_inner(&mut self) {
@@ -5650,7 +5655,10 @@ impl Vm {
         let local_mark = self.local_roots.len();
         let caller_rust = if is_native { std::mem::replace(&mut self.rust_context, true) } else { self.rust_context };
         if is_native { self.native_depth += 1; }
+        let timed = is_native && background::watching();
+        if timed { background::native_began(); }
         let result = self.exec_method_kind(declaring, method, sig, args, pc);
+        if timed { background::native_ended(|| format!("{declaring}->{}{sig}", method.name)); }
         if is_native {
             self.native_depth -= 1;
             self.local_roots.truncate(local_mark.min(self.local_roots.len()));

@@ -319,6 +319,12 @@ impl Vm {
         let mut ran = false;
         loop {
             let blocker = self.ui_blocker();
+            // Los hilos de apps que no se ven, a su paso (background.rs).
+            let clock = Instant::now();
+            let hidden: Vec<u32> = self.parked.iter()
+                .filter(|(_, s)| s.worker_id != 0 && s.app.as_ref().is_some_and(|(p, _)| self.in_background(p.as_deref(), clock)))
+                .map(|(_, s)| s.worker_id).collect();
+            let rest = self.workers_resting(clock);
             let pick = {
                 let mut g = sched.m.lock().unwrap();
                 g.workers.retain(|w| w.state != WState::Done);
@@ -336,6 +342,7 @@ impl Vm {
                 for k in 0..if pick.is_some() { 0 } else { n } {
                     let i = (g.next + k) % n;
                     let w = &mut g.workers[i];
+                    if rest && Some(w.id) != blocker && hidden.contains(&w.id) { continue; }
                     let runnable = match w.state {
                         WState::Ready => true,
                         WState::Sleep(t) => t <= now,
@@ -357,6 +364,7 @@ impl Vm {
             ran = true;
             let me = self.turn_key();
             self.park(me);
+            let turn_began = Instant::now();
             {
                 let mut g = sched.m.lock().unwrap();
                 // `park` soltó el cerrojo de la VM: un hilo nativo que
@@ -384,6 +392,13 @@ impl Vm {
                 }
             }
             self.unpark(me);
+            if hidden.contains(&id) { self.worker_spent(turn_began.elapsed()); }
+            if turn_began.elapsed().as_millis() > 100 {
+                let who = self.parked.get(&id).map_or_else(String::new, |s| format!("{} {}",
+                    s.app.as_ref().and_then(|(p, _)| p.as_deref()).unwrap_or("?"),
+                    s.trace_frames.last().map_or_else(String::new, |f| format!("{f:?}"))));
+                self.note_slow("turno de un hilo de", &who, turn_began);
+            }
             // Results (onPostExecute) are delivered only from the
             // main loop (poll_system_services), like Android's
             // Handler: run_workers may be called from inside a
@@ -467,7 +482,16 @@ impl Vm {
             return;
         }
         self.yield_tick = self.yield_tick.wrapping_add(1);
-        if self.yield_tick & 63 != 0 {
+        if self.yield_tick & 15 != 0 {
+            return;
+        }
+        self.preempt();
+    }
+
+    /// Lo mismo, sin contar: para quien ya mira solo de vez en cuando.
+    #[inline]
+    pub(crate) fn preempt(&mut self) {
+        if self.worker_id == 0 {
             return;
         }
         if self.slice_deadline.is_some_and(|d| Instant::now() >= d) {

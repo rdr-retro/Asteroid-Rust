@@ -57,7 +57,7 @@ mod super_camera;
 /// Densidad para un ancho de panel: lógico ~360dp de ancho
 /// (720px -> 2.0 exacto en el M11), acotada 1.0..=3.0.
 /// Número de esta versión: el de la ROM y el de la actualización.
-macro_rules! version { () => { "69" } }
+macro_rules! version { () => { "70" } }
 pub(crate) use version;
 
 fn density_for_width(width: usize) -> f32 {
@@ -3321,6 +3321,7 @@ fn run_launcher(mut fb: Framebuffer) {
             press = None;
         }
         cpu.screen(screen != Screen::Off);
+        vm.screen_lit(screen != Screen::Off);
         if events.iter().any(|e| matches!(e, TouchEvent::Down(..))) { vm.dismiss_charging(); }
         if !events.is_empty() { last_touch = std::time::Instant::now(); }
         for ev in events {
