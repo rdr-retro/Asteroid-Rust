@@ -187,4 +187,49 @@ mod tests {
         assert!(matches!(vm.call_instance(filter, "read", "([BII)I", &[filter, out, 1, 3]), Ok(Outcome::ReturnInt(2))));
         assert_eq!(vm.read_byte_array(out), b"aefd");
     }
+
+    /// La cuenta con la que la app Cámara coloca la imagen en directo.
+    #[test]
+    fn la_imagen_en_directo_queda_centrada() {
+        const M: &str = "Landroid/graphics/Matrix;";
+        const FIT: &str = "Landroid/graphics/Matrix$ScaleToFit;";
+        let mut vm = Vm::empty();
+        let rect = |vm: &mut Vm, r: [f32; 4]| {
+            let h = vm.alloc_object("Landroid/graphics/RectF;").unwrap();
+            for (n, v) in ["left", "top", "right", "bottom"].iter().zip(r) { vm.set_obj_field(h, "Landroid/graphics/RectF;", n, "F", v.to_bits()); }
+            h
+        };
+        let m = vm.alloc_object(M).unwrap();
+        vm.call_instance(m, "<init>", "()V", &[m]).unwrap();
+        let fill = vm.statics.get(&(FIT.to_string(), "FILL".to_string(), FIT.to_string())).copied().unwrap();
+        let center = vm.statics.get(&(FIT.to_string(), "CENTER".to_string(), FIT.to_string())).copied().unwrap();
+        let sig = format!("(Landroid/graphics/RectF;Landroid/graphics/RectF;{FIT})Z");
+        let (view, image) = (rect(&mut vm, [0., 0., 720., 1408.]), rect(&mut vm, [-30., 178., 750., 1230.]));
+        assert!(matches!(vm.call_instance(m, "setRectToRect", &sig, &[m, view, image, fill]), Ok(Outcome::ReturnInt(1))));
+        let got = rect(&mut vm, [0., 0., 720., 1408.]);
+        vm.call_instance(m, "mapRect", "(Landroid/graphics/RectF;)Z", &[m, got]).unwrap();
+        let side = |vm: &Vm, n: &str| f32::from_bits(vm.obj_field(got, "Landroid/graphics/RectF;", n, "F"));
+        assert!((side(&vm, "left") + 30.).abs() < 0.01 && (side(&vm, "bottom") - 1230.).abs() < 0.01);
+        vm.call_instance(m, "setRectToRect", &sig, &[m, got, view, center]).unwrap();
+        vm.call_instance(m, "mapRect", "(Landroid/graphics/RectF;)Z", &[m, got]).unwrap();
+        assert!(side(&vm, "left").abs() < 0.01 && (side(&vm, "right") - 720.).abs() < 0.01);
+        assert!((side(&vm, "top") + side(&vm, "bottom") - 1408.).abs() < 0.01);
+    }
+
+    #[test]
+    fn cuadros_y_puntos_a_su_sitio() {
+        use crate::gui::Matrix2D;
+        let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01;
+        let to = |fit| Matrix2D::rect_to_rect((10., 10., 20., 30.), (0., 0., 100., 100.), fit).unwrap();
+        assert!(near(to(0).map(20., 30.), (100., 100.)));
+        assert!(near(to(1).map(10., 10.), (0., 0.)) && near(to(1).map(20., 30.), (50., 100.)));
+        assert!(near(to(2).map(10., 10.), (25., 0.)) && near(to(3).map(20., 30.), (100., 100.)));
+        assert!(Matrix2D::rect_to_rect((0., 0., 0., 5.), (0., 0., 1., 1.), 0).is_none());
+        let (s, d) = ([(0., 0.), (10., 0.), (10., 10.), (0., 10.)], [(5., 5.), (5., 25.), (-15., 25.), (-15., 5.)]);
+        for n in 1..=4 {
+            let m = Matrix2D::poly_to_poly(&s[..n], &d[..n]).unwrap();
+            for i in 0..n { assert!(near(m.map(s[i].0, s[i].1), d[i])); }
+        }
+        assert!(Matrix2D::poly_to_poly(&s, &[(0., 0.), (10., 0.), (30., 30.), (0., 10.)]).is_none());
+    }
 }

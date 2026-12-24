@@ -1,8 +1,8 @@
 # Camera (Galaxy M11)
 
-> **Status, 2026-12-24 (v66):** the engine takes real photos on the phone over
-> USB. The app, the camera2 layer and saving were tested on the PC with a
-> simulated engine. The GPU preview inside the app is not yet proven on a phone.
+> **Status, 2026-12-24 (v68):** the app opens on a real phone and shows the live
+> image of the rear camera (seen in v67, misplaced; placement fixed in v68).
+> Not yet confirmed on a phone: focus, and a photo taken through the app.
 
 ## Pieces
 
@@ -30,4 +30,5 @@ tree only records a CAMERA operation. On the PC the preview is therefore black.
 
 ## Left
 
-Video, torch, YUV readers, `SurfaceView` previews, repeating property animations.
+Drawing `View` scale, rotation and pivot (stored but not drawn: the photo viewer
+is off-centre), video, torch, YUV readers, `SurfaceView` previews, repeating property animations.

@@ -4260,6 +4260,7 @@ impl Vm {
             ("Landroid/graphics/Paint$Align;", vec!["LEFT", "CENTER", "RIGHT"]),
             ("Landroid/graphics/Path$FillType;", vec!["WINDING", "EVEN_ODD", "INVERSE_WINDING", "INVERSE_EVEN_ODD"]),
             ("Landroid/graphics/Path$Direction;", vec!["CW", "CCW"]),
+            ("Landroid/graphics/Matrix$ScaleToFit;", vec!["FILL", "START", "CENTER", "END"]),
             ("Landroid/graphics/Shader$TileMode;", vec!["CLAMP", "REPEAT", "MIRROR"]),
             ("Landroid/graphics/PorterDuff$Mode;", vec![
                 "CLEAR", "SRC", "DST", "SRC_OVER", "DST_OVER", "SRC_IN", "DST_IN",
@@ -4594,8 +4595,10 @@ impl Vm {
                 nm("setConcat", "(Landroid/graphics/Matrix;Landroid/graphics/Matrix;)Z"),
                 nm("preConcat", "(Landroid/graphics/Matrix;)Z"),
                 nm("postConcat", "(Landroid/graphics/Matrix;)Z"),
-                nm("mapPoints", "([F)V"), nm("mapPoints", "([FI[FII)V"),
-                nm("mapVectors", "([F)V"),
+                nm("mapPoints", "([F)V"), nm("mapPoints", "([F[F)V"), nm("mapPoints", "([FI[FII)V"),
+                nm("mapVectors", "([F)V"), nm("mapVectors", "([F[F)V"), nm("mapVectors", "([FI[FII)V"),
+                nm("setRectToRect", "(Landroid/graphics/RectF;Landroid/graphics/RectF;Landroid/graphics/Matrix$ScaleToFit;)Z"),
+                nm("setPolyToPoly", "([FI[FII)Z"),
                 nm("mapRadius", "(F)F"),
                 nm("mapRect", "(Landroid/graphics/RectF;Landroid/graphics/RectF;)Z"),
                 nm("invert", "(Landroid/graphics/Matrix;)Z"),
@@ -15541,6 +15544,7 @@ impl Vm {
                 &["WINDING", "EVEN_ODD", "INVERSE_WINDING", "INVERSE_EVEN_ODD"]
             }
             "Landroid/graphics/Path$Direction;" => &["CW", "CCW"],
+            "Landroid/graphics/Matrix$ScaleToFit;" => &["FILL", "START", "CENTER", "END"],
             "Landroid/graphics/Shader$TileMode;" => &["CLAMP", "REPEAT", "MIRROR"],
             "Landroid/graphics/PorterDuff$Mode;" => &[
                 "CLEAR", "SRC", "DST", "SRC_OVER", "DST_OVER", "SRC_IN", "DST_IN",
@@ -17041,39 +17045,40 @@ impl Vm {
                     ok(Outcome::ReturnVoid)
                 }
             }
+            "setRectToRect" => {
+                let src = self.rect_f_of(args.get(1).copied().unwrap_or(0));
+                let dst = self.rect_f_of(args.get(2).copied().unwrap_or(0));
+                let m = gui::Matrix2D::rect_to_rect(src, dst, self.enum_ordinal(args.get(3).copied().unwrap_or(0)));
+                self.matrices.insert(recv, m.unwrap_or_default());
+                ok(Outcome::ReturnInt(m.is_some() as i32))
+            }
+            "setPolyToPoly" => {
+                // (src, srcIndex, dst, dstIndex, puntos)
+                let count = args.get(5).copied().unwrap_or(0) as usize;
+                let points = |vm: &Self, i: usize| -> Vec<gui::Pt> {
+                    let from = args.get(i + 1).copied().unwrap_or(0) as usize;
+                    vm.float_array(args.get(i).copied().unwrap_or(0)).get(from..).unwrap_or_default()
+                        .chunks_exact(2).take(count).map(|p| (p[0], p[1])).collect()
+                };
+                let (src, dst) = (points(self, 1), points(self, 3));
+                let m = if count <= 4 && src.len() == count && dst.len() == count { gui::Matrix2D::poly_to_poly(&src, &dst) } else { None };
+                if let Some(m) = m { self.matrices.insert(recv, m); }
+                ok(Outcome::ReturnInt(m.is_some() as i32))
+            }
             "mapPoints" | "mapVectors" => {
-                if sig == "([F)V" {
-                    let arr = args.get(1).copied().unwrap_or(0);
-                    let pts = self.float_array(arr);
-                    let mut i = 0;
-                    while i + 1 < pts.len() {
-                        let (x, y) = if name == "mapVectors" {
-                            let (x0, y0) = cur.map(0.0, 0.0);
-                            let (x1, y1) = cur.map(pts[i], pts[i + 1]);
-                            (x1 - x0, y1 - y0)
-                        } else {
-                            cur.map(pts[i], pts[i + 1])
-                        };
-                        let _ = self.array_set_at(arr, i, x.to_bits() as u64);
-                        let _ = self.array_set_at(arr, i + 1, y.to_bits() as u64);
-                        i += 2;
-                    }
-                } else {
-                    // mapPoints(dst, dstIndex, src, srcIndex, count)
-                    let dst = args.get(1).copied().unwrap_or(0);
-                    let dst_index = args.get(2).copied().unwrap_or(0) as usize;
-                    let src = self.float_array(args.get(3).copied().unwrap_or(0));
-                    let src_index = args.get(4).copied().unwrap_or(0) as usize;
-                    let count = args.get(5).copied().unwrap_or(0) as usize;
-                    let mut i = 0;
-                    while i + 1 < count {
-                        let sx = src.get(src_index + i).copied().unwrap_or(0.0);
-                        let sy = src.get(src_index + i + 1).copied().unwrap_or(0.0);
-                        let (x, y) = cur.map(sx, sy);
-                        let _ = self.array_set_at(dst, dst_index + i, x.to_bits() as u64);
-                        let _ = self.array_set_at(dst, dst_index + i + 1, y.to_bits() as u64);
-                        i += 2;
-                    }
+                // (puntos) | (destino, origen) | (destino, desde, origen, desde, cuántos puntos)
+                let at = |i: usize| args.get(i).copied().unwrap_or(0);
+                let (dst, to, src, from, count) = match sig {
+                    "([F)V" => (at(1), 0, at(1), 0, usize::MAX),
+                    "([F[F)V" => (at(1), 0, at(2), 0, usize::MAX),
+                    _ => (at(1), at(2) as usize, at(3), at(4) as usize, at(5) as usize),
+                };
+                let origin = if name == "mapVectors" { cur.map(0.0, 0.0) } else { (0.0, 0.0) };
+                let points = self.float_array(src);
+                for (i, p) in points.get(from..).unwrap_or_default().chunks_exact(2).take(count).enumerate() {
+                    let (x, y) = cur.map(p[0], p[1]);
+                    let _ = self.array_set_at(dst, to + 2 * i, (x - origin.0).to_bits() as u64);
+                    let _ = self.array_set_at(dst, to + 2 * i + 1, (y - origin.1).to_bits() as u64);
                 }
                 ok(Outcome::ReturnVoid)
             }

@@ -2236,6 +2236,44 @@ impl Matrix2D {
         Matrix2D { a: g(0, 1.0), c: g(1, 0.0), e: g(2, 0.0),
                    b: g(3, 0.0), d: g(4, 1.0), f: g(5, 0.0) }
     }
+    /// `Matrix.setRectToRect`: de un rectángulo a otro. `fit`: 0 deforma, y
+    /// 1, 2 y 3 guardan la proporción al principio, en el centro o al final.
+    pub fn rect_to_rect(src: (f32, f32, f32, f32), dst: (f32, f32, f32, f32), fit: i32) -> Option<Matrix2D> {
+        let (w, h) = (src.2 - src.0, src.3 - src.1);
+        if !(w > 0.0 && h > 0.0) { return None; }
+        let (dw, dh) = (dst.2 - dst.0, dst.3 - dst.1);
+        if !(dw > 0.0 && dh > 0.0) { return Some(Matrix2D::scale(0.0, 0.0)); }
+        let (mut sx, mut sy) = (dw / w, dh / h);
+        if fit != 0 { sx = sx.min(sy); sy = sx; }
+        let part = match fit { 2 => 0.5, 3 => 1.0, _ => 0.0 };
+        Some(Matrix2D {
+            e: dst.0 - src.0 * sx + (dw - w * sx) * part,
+            f: dst.1 - src.1 * sy + (dh - h * sy) * part,
+            ..Matrix2D::scale(sx, sy)
+        })
+    }
+    /// `Matrix.setPolyToPoly` sin perspectiva: con cuatro puntos que la
+    /// necesiten, None.
+    pub fn poly_to_poly(src: &[Pt], dst: &[Pt]) -> Option<Matrix2D> {
+        // De (0,0), (1,0) y (0,1) a los puntos; el tercero, si falta, en escuadra.
+        let basis = |p: &[Pt]| {
+            let o = p[0];
+            let u = (p[1].0 - o.0, p[1].1 - o.1);
+            let v = p.get(2).map_or((-u.1, u.0), |q| (q.0 - o.0, q.1 - o.1));
+            Matrix2D { a: u.0, b: u.1, c: v.0, d: v.1, e: o.0, f: o.1 }
+        };
+        match src.len() {
+            0 => return Some(Matrix2D::identity()),
+            1 => return Some(Matrix2D::translate(dst[0].0 - src[0].0, dst[0].1 - src[0].1)),
+            _ => {}
+        }
+        let m = basis(dst).multiply(basis(src).invert()?);
+        let fits = src.iter().zip(dst).skip(3).all(|(p, q)| {
+            let (x, y) = m.map(p.0, p.1);
+            (x - q.0).abs() < 0.5 && (y - q.1).abs() < 0.5
+        });
+        fits.then_some(m)
+    }
     /// Axis-aligned bounds of a rect mapped through the matrix.
     pub fn map_rect_bounds(self, l: f32, t: f32, r: f32, b: f32) -> (f32, f32, f32, f32) {
         let pts = [self.map(l, t), self.map(r, t), self.map(r, b), self.map(l, b)];
