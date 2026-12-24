@@ -1350,6 +1350,7 @@ fn run_window(vm: &mut Vm, width: usize, height: usize, mut bridge: Option<&mut 
             continue;
         }
         let down = win.get_mouse_down(MouseButton::Left);
+        if down { vm.dismiss_charging(); }
         if down || was_down { last_activity = Instant::now(); }
         let pos = win.get_mouse_pos(if press.is_some() { MouseMode::Clamp } else { MouseMode::Discard }).map(|(x, y)| {
             ((x as f64 * width as f64 / win_w as f64) as i32, (y as f64 * height as f64 / win_h as f64) as i32)

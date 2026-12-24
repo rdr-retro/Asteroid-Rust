@@ -38,16 +38,31 @@ impl Vm {
         }
     }
 
+    /// Mientras el aviso tapa la pantalla no se dibuja lo de debajo: las apps
+    /// siguen a lo suyo y todo el procesador es para la animación.
+    pub(crate) fn charging_covers(&mut self, width: usize, height: usize) -> bool {
+        if !self.charge_anim.as_ref().is_some_and(|a| a.covers(width, height)) { return false; }
+        let _ = self.poll_system_services();
+        self.charge_anim.is_some()
+    }
+
+    /// Un toque quita el aviso.
+    pub fn dismiss_charging(&mut self) {
+        if let Some(anim) = self.charge_anim.as_mut() { anim.dismiss(); }
+    }
+
     /// Pone el aviso de carga encima de lo que se acaba de dibujar.
     pub(crate) fn overlay_charging(&mut self, out: FrameState) -> FrameState {
         let Some(anim) = self.charge_anim.as_mut() else { return out };
         match out {
-            FrameState::Drawn(fb) => anim.base = Some(fb),
+            FrameState::Drawn(fb) => anim.set_base(fb),
             FrameState::Unchanged => {}
             FrameState::NoContent => return out,
         }
         if anim.base.is_none() { return FrameState::Unchanged; }
         if let Some(fb) = anim.frame() { return FrameState::Drawn(std::sync::Arc::new(fb)); }
+        // Lo de debajo ha podido cambiar mientras tanto.
+        self.force_render = true;
         let base = self.charge_anim.take().and_then(|a| a.base);
         base.map_or(FrameState::Unchanged, FrameState::Drawn)
     }

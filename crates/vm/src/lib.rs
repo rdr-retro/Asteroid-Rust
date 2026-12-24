@@ -1113,6 +1113,7 @@ pub struct Vm {
     sync_choices: sync17::Choices,
     /// AsyncTasks waiting for a pool thread (task, params).
     async_queue: std::collections::VecDeque<(u32, u32)>,
+    async_last_hidden: Option<std::time::Instant>,
     async_running: usize,
     /// publishProgress from workers (task, values) for the UI thread.
     async_progress: Vec<(u32, u32)>,
@@ -1432,6 +1433,7 @@ impl Vm {
             async_done: Vec::new(),
             sync_choices: Default::default(),
             async_queue: std::collections::VecDeque::new(),
+            async_last_hidden: None,
             async_running: 0,
             async_progress: Vec::new(),
             intent_queue: HashMap::new(),
@@ -3394,7 +3396,8 @@ impl Vm {
 
     fn render_gui_inner(&mut self, width: usize, height: usize, force: bool) -> FrameState {
         let render_started = std::time::Instant::now();
-        let out = self.render_gui_inner_timed(width, height, force);
+        let out = if !force && self.charging_covers(width, height) { FrameState::Unchanged }
+            else { self.render_gui_inner_timed(width, height, force) };
         let out = self.overlay_charging(out);
         self.profile("render_gui", render_started);
         // Frame times for the bridge's perf report (drawn frames

@@ -15,68 +15,88 @@ const OUT: f32 = 0.4;
 const SIGMA_DP: f32 = 13.0;
 /// El desenfoque se calcula a un cuarto del tamaño: a esa sigma no se nota.
 const SHRINK: usize = 4;
+/// Lo que queda de luz en el fondo.
+const LIGHT: f32 = 0.64;
 const GREEN: u32 = 0x001e_cb4f;
 
 pub struct ChargeAnim {
-    since: Instant,
+    /// Desde su primer fotograma: prepararlo no se come la entrada.
+    since: Option<Instant>,
     /// Segundo en que empieza a irse.
     leave: f32,
     pub level: u8,
-    /// Lo que hay debajo, sin desenfocar.
+    /// Lo que había debajo al empezar; se queda quieto hasta el final.
     pub base: Option<Arc<Framebuffer>>,
-    /// Ese mismo fotograma, ya desenfocado y oscurecido del todo.
-    blurred: Option<(Arc<Framebuffer>, Vec<u32>)>,
+    /// Ese fotograma, desenfocado y oscurecido. Se hace una sola vez.
+    blurred: Vec<u32>,
+    shapes: Option<Battery>,
 }
 
 fn ease(t: f32) -> f32 { 1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3) }
 
 impl ChargeAnim {
     pub fn new(level: u8) -> ChargeAnim {
-        ChargeAnim { since: Instant::now(), leave: HOLD, level: level.min(100), base: None, blurred: None }
+        ChargeAnim { since: None, leave: HOLD, level: level.min(100), base: None, blurred: Vec::new(), shapes: None }
     }
 
+    fn now(&self) -> f32 { self.since.map_or(0.0, |s| s.elapsed().as_secs_f32()) }
+
     /// Desconectado antes de acabar: se va ya.
-    pub fn dismiss(&mut self) { self.leave = self.leave.min(self.since.elapsed().as_secs_f32()); }
+    pub fn dismiss(&mut self) { self.leave = self.leave.min(self.now()); }
+
+    /// Hay algo nuevo debajo (bloqueo, giro): se vuelve a preparar.
+    pub fn set_base(&mut self, base: Arc<Framebuffer>) {
+        self.base = Some(base);
+        self.blurred.clear();
+    }
+
+    /// ¿Tapa la pantalla, sin necesitar que se dibuje lo de debajo?
+    pub fn covers(&self, width: usize, height: usize) -> bool {
+        self.now() < self.leave + OUT && self.base.as_ref().is_some_and(|b| (b.width, b.height) == (width, height))
+    }
 
     /// El fotograma de ahora encima de `base`; `None` cuando ha terminado.
     pub fn frame(&mut self) -> Option<Framebuffer> {
-        let base = self.base.clone()?;
-        self.frame_at(&base, self.since.elapsed().as_secs_f32())
+        self.base.as_ref()?;
+        self.prepare();
+        self.since.get_or_insert_with(Instant::now);
+        self.frame_at(self.now())
     }
 
-    fn frame_at(&mut self, base: &Arc<Framebuffer>, t: f32) -> Option<Framebuffer> {
+    fn prepare(&mut self) {
+        let Some(base) = &self.base else { return };
+        if self.blurred.len() != base.pixels.len() { self.blurred = gaussian_blur(base, SIGMA_DP * density()); }
+    }
+
+    fn frame_at(&mut self, t: f32) -> Option<Framebuffer> {
         if t >= self.leave + OUT { return None; }
+        self.prepare();
+        let base = self.base.clone()?;
         let shown = ease(t / IN).min(1.0 - ease((t - self.leave) / OUT));
-        let sigma = SIGMA_DP * density();
-        // Casi sin desenfoque se mezcla con el original: reducirlo ya ablanda.
-        let mix = ((shown * 6.0).min(1.0) * 256.0) as u32;
-        let light = 256 - (shown * 92.0) as u32;
-        let backdrop = |sigma: f32| -> Vec<u32> {
-            base.pixels.iter().zip(gaussian_blur(base, sigma)).map(|(&a, b)| {
-                let ch = |s: u32| (((a >> s & 255) * (256 - mix) + (b >> s & 255) * mix) * light >> 16) << s;
-                0xff00_0000 | ch(16) | ch(8) | ch(0)
-            }).collect()
-        };
-        let pixels = if shown < 1.0 {
-            backdrop((sigma * shown).max(1.0))
-        } else {
-            // Mientras no cambie lo de debajo, el fondo ya está hecho.
-            match &self.blurred {
-                Some((of, done)) if Arc::ptr_eq(of, base) => done.clone(),
-                _ => {
-                    let done = backdrop(sigma);
-                    self.blurred = Some((base.clone(), done.clone()));
-                    done
-                }
+        let (width, height) = (base.width, base.height);
+        let look = Look::new(width, height, self.level, t, shown);
+        if self.shapes.as_ref().is_none_or(|s| s.whole != look.whole) { self.shapes = Some(Battery::new(&look)); }
+        let (shapes, blurred) = (self.shapes.as_ref()?, &self.blurred);
+        let mix = (shown * 256.0) as u32;
+        let mut pixels = vec![0u32; width * height];
+        in_bands(&mut pixels, width, |y0, rows| {
+            let from = y0 * width;
+            let (old, soft) = (&base.pixels[from..from + rows.len()], &blurred[from..from + rows.len()]);
+            if mix == 256 {
+                rows.copy_from_slice(soft);
+            } else {
+                for ((d, &a), &b) in rows.iter_mut().zip(old).zip(soft) { *d = mix_opaque(a, b, mix); }
             }
-        };
-        let mut fb = Framebuffer { width: base.width, height: base.height, pixels };
-        draw_big_battery(&mut fb, self.level, t, shown);
+            for (i, row) in rows.chunks_exact_mut(width).enumerate() { shapes.row(&look, (y0 + i) as i32, row); }
+        });
+        let mut fb = Framebuffer { width, height, pixels };
+        look.draw_label(&mut fb);
         Some(fb)
     }
 }
 
-/// Desenfoque gaussiano separable de la imagen entera (sigma en píxeles).
+/// Desenfoque gaussiano separable de la imagen entera (sigma en píxeles), y
+/// oscurecido con `LIGHT`.
 fn gaussian_blur(fb: &Framebuffer, sigma: f32) -> Vec<u32> {
     let (w, h) = (fb.width, fb.height);
     if w == 0 || h == 0 { return Vec::new(); }
@@ -125,71 +145,134 @@ fn gaussian_blur(fb: &Framebuffer, sigma: f32) -> Vec<u32> {
         (f as usize, (f as usize + 1).min(max - 1), f.fract())
     };
     let columns: Vec<_> = (0..w).map(|x| spot(x, sw)).collect();
-    let mut out = Vec::with_capacity(w * h);
-    let mut line = vec![[0f32; 3]; sw];
-    for y in 0..h {
-        let (a, b, f) = spot(y, sh);
-        for (x, l) in line.iter_mut().enumerate() {
-            let (p, q) = (small[a * sw + x], small[b * sw + x]);
-            *l = std::array::from_fn(|j| p[j] + (q[j] - p[j]) * f);
+    let mut out = vec![0u32; w * h];
+    in_bands(&mut out, w, |y0, rows| {
+        let mut line = vec![[0f32; 3]; sw];
+        for (i, row) in rows.chunks_exact_mut(w).enumerate() {
+            let (a, b, f) = spot(y0 + i, sh);
+            for (x, l) in line.iter_mut().enumerate() {
+                let (p, q) = (small[a * sw + x], small[b * sw + x]);
+                *l = std::array::from_fn(|j| (p[j] + (q[j] - p[j]) * f) * LIGHT);
+            }
+            for (d, &(a, b, f)) in row.iter_mut().zip(&columns) {
+                let c: [u32; 3] = std::array::from_fn(|j| (line[a][j] + (line[b][j] - line[a][j]) * f + 0.5) as u32);
+                *d = 0xff00_0000 | c[0] << 16 | c[1] << 8 | c[2];
+            }
         }
-        out.extend(columns.iter().map(|&(a, b, f)| {
-            let c: [u32; 3] = std::array::from_fn(|j| (line[a][j] + (line[b][j] - line[a][j]) * f + 0.5) as u32);
-            0xff00_0000 | c[0] << 16 | c[1] << 8 | c[2]
-        }));
-    }
+    });
     out
 }
 
-/// El icono de batería (24x13 y su rayo) en el centro, a cualquier tamaño.
-fn draw_big_battery(fb: &mut Framebuffer, level: u8, t: f32, shown: f32) {
-    let _text = ModernText::on();
-    let (w, h) = (fb.width as f32, fb.height as f32);
-    let whole = (w.min(h) * 0.62).min(280.0 * density()) * (0.8 + 0.2 * shown);
-    // Una unidad del icono: 24 de cuerpo y 7 de rayo.
-    let u = whole / 31.0;
-    let (bw, bh, r) = (24.0 * u, 13.0 * u, 4.0 * u);
-    let (x0, y0) = ((w - whole) / 2.0, (h - bh) / 2.0);
-    let filled = level as f32 / 100.0 * ease((t - 0.2) / 1.3);
-    let pulse = 0.5 + 0.5 * (t * 3.6).sin();
-    let glow = 5.0 * u;
-    let shine = x0 + bw * ((t * 0.75).fract() * 1.6 - 0.3);
-    let argb = |rgb: u32, a: f32| ((a * shown).clamp(0.0, 1.0) * 255.0).round() as u32 * 0x0100_0000 | rgb;
-    for y in (y0 - glow * 2.0) as i32..(y0 + bh + glow * 2.0) as i32 {
-        let py = y as f32 + 0.5;
-        // Borde del nivel, con una ola mientras no esté llena.
-        let wave = if level < 100 { (py / u * 0.75 + t * 5.0).sin() * 0.35 * u } else { 0.0 };
-        let edge = x0 + bw * filled + wave * (filled * 8.0).min(1.0);
-        for x in (x0 - glow * 2.0) as i32..(x0 + bw + glow * 2.0) as i32 {
-            let px = x as f32 + 0.5;
-            // Distancia al rectángulo redondeado (negativa dentro).
-            let (dx, dy) = ((px - x0 - bw / 2.0).abs() - bw / 2.0 + r, (py - y0 - bh / 2.0).abs() - bh / 2.0 + r);
-            let d = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - r;
-            let inside = (0.5 - d).clamp(0.0, 1.0);
-            if inside < 1.0 {
-                let a = (-(d * d) / (glow * glow * 0.8)).exp() * (0.22 + 0.16 * pulse) * (1.0 - inside);
-                fb.blend_pixel(x, y, argb(GREEN, a));
+/// Medidas y momento del icono de batería (24x13 y su rayo) en el centro.
+struct Look {
+    w: f32,
+    h: f32,
+    whole: f32,
+    /// Una unidad del icono: 24 de cuerpo y 7 de rayo.
+    u: f32,
+    x0: f32,
+    y0: f32,
+    level: u8,
+    t: f32,
+    shown: f32,
+    filled: f32,
+    pulse: f32,
+}
+
+impl Look {
+    fn new(w: usize, h: usize, level: u8, t: f32, shown: f32) -> Look {
+        let (w, h) = (w as f32, h as f32);
+        // En píxeles enteros: crece sin rehacer la forma en cada fotograma.
+        let whole = ((w.min(h) * 0.62).min(280.0 * density()) * (0.8 + 0.2 * shown)).round().max(1.0);
+        let u = whole / 31.0;
+        Look {
+            w, h, whole, u, x0: (w - whole) / 2.0, y0: (h - 13.0 * u) / 2.0, level, t, shown,
+            filled: level as f32 / 100.0 * ease((t - 0.2) / 1.3),
+            pulse: 0.5 + 0.5 * (t * 3.6).sin(),
+        }
+    }
+
+    fn argb(&self, rgb: u32, a: f32) -> u32 { ((a * self.shown).clamp(0.0, 1.0) * 255.0 + 0.5) as u32 * 0x0100_0000 | rgb }
+
+    /// El porcentaje y el rayo, que late despacio.
+    fn draw_label(&self, fb: &mut Framebuffer) {
+        let _text = ModernText::on();
+        let u = self.u;
+        let text = ((self.level as f32 * ease((self.t - 0.2) / 1.3)).round() as u32).to_string();
+        let size = 8.6 * u;
+        let (tw, lh) = (measure_text(&text, size, true), line_height(size));
+        let at = ((self.x0 + 12.0 * u) as i32 - tw / 2, (self.y0 + 6.5 * u) as i32 - lh / 2);
+        let shadow = TextShadow { radius: 0.9 * u, dx: 0.0, dy: 0.0, color: self.argb(0, 0.45) };
+        draw_text_shadowed(fb, (0, 0, self.w as i32, self.h as i32), at.0, at.1, &text, size, true, self.argb(0x00ff_ffff, 1.0), shadow);
+        let k = 1.0 + 0.08 * self.pulse;
+        let (rw, rh) = (8.0 * u * k, 11.0 * u * k);
+        let (cx, cy) = (self.x0 + 27.0 * u, self.h / 2.0);
+        draw_vector(fb, &[(BOLT, self.argb(0x00ff_ffff, 1.0))], 15.0, 20.0, (cx - rw / 2.0, cy - rh / 2.0, rw, rh), false);
+    }
+}
+
+/// La forma del cuerpo y su halo a un tamaño, por píxel: no cambia mientras
+/// se llena.
+struct Battery {
+    whole: f32,
+    left: i32,
+    top: i32,
+    width: usize,
+    /// Cobertura del cuerpo y fuerza del halo.
+    pixels: Vec<(f32, f32)>,
+}
+
+impl Battery {
+    fn new(look: &Look) -> Battery {
+        let (u, x0, y0) = (look.u, look.x0, look.y0);
+        let (bw, bh, r, glow) = (24.0 * u, 13.0 * u, 4.0 * u, 5.0 * u);
+        let (left, top) = ((x0 - glow * 2.0) as i32, (y0 - glow * 2.0) as i32);
+        let (right, bottom) = ((x0 + bw + glow * 2.0) as i32, (y0 + bh + glow * 2.0) as i32);
+        let mut pixels = Vec::with_capacity(((right - left) * (bottom - top)).max(0) as usize);
+        for y in top..bottom {
+            let dy = (y as f32 + 0.5 - y0 - bh / 2.0).abs() - bh / 2.0 + r;
+            for x in left..right {
+                // Distancia al rectángulo redondeado (negativa dentro).
+                let dx = (x as f32 + 0.5 - x0 - bw / 2.0).abs() - bw / 2.0 + r;
+                let d = (dx.max(0.0) * dx.max(0.0) + dy.max(0.0) * dy.max(0.0)).sqrt() + dx.max(dy).min(0.0) - r;
+                let inside = (0.5 - d).clamp(0.0, 1.0);
+                let halo = if inside < 1.0 { (-(d * d) / (glow * glow * 0.8)).exp() * (1.0 - inside) } else { 0.0 };
+                pixels.push((inside, halo));
             }
+        }
+        Battery { whole: look.whole, left, top, width: (right - left).max(0) as usize, pixels }
+    }
+
+    /// Pinta lo suyo en la fila `y` de la pantalla.
+    fn row(&self, look: &Look, y: i32, row: &mut [u32]) {
+        if self.width == 0 || y < self.top { return; }
+        let Some(line) = self.pixels.chunks_exact(self.width).nth((y - self.top) as usize) else { return };
+        let (u, t) = (look.u, look.t);
+        let (py, bw) = (y as f32 + 0.5, 24.0 * u);
+        // Borde del nivel, con una ola mientras no esté llena.
+        let wave = if look.level < 100 { (py / u * 0.75 + t * 5.0).sin() * 0.35 * u } else { 0.0 };
+        let edge = look.x0 + bw * look.filled + wave * (look.filled * 8.0).min(1.0);
+        let shine = look.x0 + bw * ((t * 0.75).fract() * 1.6 - 0.3);
+        let halo_now = 0.22 + 0.16 * look.pulse;
+        for (x, &(inside, halo)) in (self.left..).zip(line) {
+            let Some(d) = usize::try_from(x).ok().and_then(|x| row.get_mut(x)) else { continue };
+            let mut put = |rgb: u32, a: f32| {
+                let c = look.argb(rgb, a);
+                if c >> 24 != 0 { *d = blend_on_opaque(c, *d); }
+            };
+            if halo > 0.002 { put(GREEN, halo * halo_now); }
             if inside > 0.0 {
+                let px = x as f32 + 0.5;
                 let on = (edge - px + 0.5).clamp(0.0, 1.0);
-                fb.blend_pixel(x, y, argb(0x00ff_ffff, 0.35 * inside * (1.0 - on)));
-                fb.blend_pixel(x, y, argb(GREEN, inside * on));
-                let s = (px - shine + (py - y0) * 0.35) / (2.6 * u);
-                fb.blend_pixel(x, y, argb(0x00ff_ffff, inside * on * 0.4 * (-s * s).exp()));
+                if on < 1.0 { put(0x00ff_ffff, 0.35 * inside * (1.0 - on)); }
+                if on > 0.0 {
+                    put(GREEN, inside * on);
+                    let s = (px - shine + (py - look.y0) * 0.35) / (2.6 * u);
+                    if s.abs() < 2.4 { put(0x00ff_ffff, inside * on * 0.4 * (-s * s).exp()); }
+                }
             }
         }
     }
-    let text = ((level as f32 * ease((t - 0.2) / 1.3)).round() as u32).to_string();
-    let size = 8.6 * u;
-    let (tw, lh) = (measure_text(&text, size, true), line_height(size));
-    let at = ((x0 + bw / 2.0) as i32 - tw / 2, (y0 + bh / 2.0) as i32 - lh / 2);
-    let shadow = TextShadow { radius: 0.9 * u, dx: 0.0, dy: 0.0, color: argb(0, 0.45) };
-    draw_text_shadowed(fb, (0, 0, w as i32, h as i32), at.0, at.1, &text, size, true, argb(0x00ff_ffff, 1.0), shadow);
-    // El rayo late despacio.
-    let k = 1.0 + 0.08 * pulse;
-    let (rw, rh) = (8.0 * u * k, 11.0 * u * k);
-    let (cx, cy) = (x0 + bw + 3.0 * u, h / 2.0);
-    draw_vector(fb, &[(BOLT, argb(0x00ff_ffff, 1.0))], 15.0, 20.0, (cx - rw / 2.0, cy - rh / 2.0, rw, rh), false);
 }
 
 #[cfg(test)]
@@ -204,11 +287,11 @@ mod tests {
 
     #[test]
     fn blur_keeps_flat_colour_and_size() {
-        let flat = Framebuffer { width: 101, height: 67, pixels: vec![0xff12_80f0; 101 * 67] };
-        assert_eq!(gaussian_blur(&flat, 20.0), flat.pixels);
+        let flat = Framebuffer { width: 101, height: 67, pixels: vec![0xff64_c800; 101 * 67] };
+        assert_eq!(gaussian_blur(&flat, 20.0), vec![0xff40_8000; 101 * 67], "mismo color, con menos luz");
         let soft = gaussian_blur(&board(200, 200), 26.0);
         let mut inner = (60..140).flat_map(|y| &soft[y * 200 + 60..y * 200 + 140]);
-        assert!(inner.all(|p| (90..166).contains(&(p & 255))), "el tablero queda gris");
+        assert!(inner.all(|p| (57..107).contains(&(p & 255))), "el tablero queda gris");
     }
 
     #[test]
@@ -218,18 +301,23 @@ mod tests {
         let (w, h) = (720, 1280);
         let base = board(w, h);
         let mut anim = ChargeAnim::new(80);
-        let first = anim.frame_at(&base, 0.0).unwrap();
+        anim.set_base(base.clone());
+        let first = anim.frame_at(0.0).unwrap();
         assert!(first.pixels.iter().zip(&base.pixels).filter(|(a, b)| (**a & 255).abs_diff(**b & 255) > 8).count() < 200, "empieza sin salto");
         let green = |fb: &Framebuffer| fb.pixels.iter().filter(|p| (**p >> 8 & 255) > (**p >> 16 & 255) + 120).count();
-        let early = green(&anim.frame_at(&base, 0.4).unwrap());
-        let full = anim.frame_at(&base, 2.0).unwrap();
+        let early = green(&anim.frame_at(0.4).unwrap());
+        let full = anim.frame_at(2.0).unwrap();
         assert!(green(&full) > early * 2, "se va llenando: {early} -> {}", green(&full));
         // Fuera de la batería, el fondo ya no tiene bordes duros.
         assert!(full.pixels[..w * 100].chunks(w).all(|row| row.windows(2).all(|p| (p[0] & 255).abs_diff(p[1] & 255) < 8)));
-        assert!(anim.frame_at(&base, HOLD + OUT).is_none());
+        assert!(anim.frame_at(HOLD + OUT).is_none());
         anim.dismiss();
-        assert!(anim.frame_at(&base, OUT + 0.1).is_none(), "al desconectar se va");
+        assert!(anim.frame_at(OUT + 0.1).is_none(), "al desconectar se va");
         // Pantallas pequeñas y apaisadas: sin salirse.
-        for (w, h) in [(120, 90), (1560, 720), (1, 1)] { ChargeAnim::new(100).frame_at(&board(w, h), 1.0).unwrap(); }
+        for (w, h) in [(120, 90), (1560, 720), (1, 1)] {
+            let mut anim = ChargeAnim::new(100);
+            anim.set_base(board(w, h));
+            anim.frame_at(1.0).unwrap();
+        }
     }
 }

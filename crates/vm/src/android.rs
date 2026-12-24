@@ -116,6 +116,9 @@ const PLATFORM_SERVICES: &[(&str, &str)] = &[
     ("companiondevice", "Landroid/companion/CompanionDeviceManager;"),
 ];
 
+/// Entre dos AsyncTask de apps que no se ven.
+const HIDDEN_ASYNC_GAP: std::time::Duration = std::time::Duration::from_millis(500);
+
 impl Vm {
     pub(super) fn register_android_framework(&mut self) {
         // android.content.Context: abstract base. Only the constructor
@@ -13709,7 +13712,12 @@ impl Vm {
     /// Start queued AsyncTasks while the pool has room.
     pub(crate) fn start_async_tasks(&mut self) {
         while self.async_running < crate::sched::ASYNC_POOL {
-            let Some((task, params)) = self.async_queue.pop_front() else { break };
+            // Las apps en segundo plano, sin prisa: una que reintenta sin
+            // parar no se come el procesador.
+            let calm = self.async_last_hidden.is_none_or(|t| t.elapsed() >= HIDDEN_ASYNC_GAP);
+            let Some(i) = self.async_queue.iter().position(|(task, _)| calm || self.on_screen(&[*task])) else { break };
+            let Some((task, params)) = self.async_queue.remove(i) else { break };
+            if !self.on_screen(&[task]) { self.async_last_hidden = Some(std::time::Instant::now()); }
             let thread = match self.alloc_object("Ljava/lang/Thread;") {
                 Ok(t) => t,
                 Err(_) => {
@@ -13760,11 +13768,11 @@ impl Vm {
             self.run_workers(std::time::Duration::from_millis(8));
             self.profile("poll workers", workers_t);
             for (task, values) in std::mem::take(&mut self.async_progress) {
-                executed = true;
+                executed |= self.on_screen(&[task]);
                 let _ = self.call_instance(task, "onProgressUpdate", "([Ljava/lang/Object;)V", &[task, values]);
             }
             if !self.async_done.is_empty() {
-                executed = true;
+                executed |= self.async_done.iter().any(|(task, ..)| self.on_screen(&[*task]));
                 self.finish_async_results();
             }
         }
@@ -13845,7 +13853,8 @@ impl Vm {
         // what waits in the queue is a GC root.
         let msg_deadline = now + std::time::Duration::from_millis(6);
         while let Some((_, handler, msg, runnable)) = self.next_due_message(now, 0) {
-            executed = true;
+            // Antes de entregarlo: puede cambiar de app.
+            executed |= self.on_screen(&[runnable, handler]);
             self.deliver_message(handler, msg, runnable);
             if std::time::Instant::now() >= msg_deadline {
                 break;
@@ -14574,6 +14583,8 @@ impl Vm {
                     Ok(h) => Ok(Outcome::ReturnObject(h)),
                     Err(e) => Err(e),
                 },
+                // Android da listas vacías, nunca null: Ajustes las recorre.
+                _ if sig.ends_with(")Ljava/util/List;") => self.alloc_object("Ljava/util/ArrayList;").map(Outcome::ReturnObject),
                 _ => Ok(default_for(sig)),
             }),
             "Landroid/app/backup/BackupManager;" => Some(match name {

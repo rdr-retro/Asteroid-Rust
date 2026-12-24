@@ -233,12 +233,13 @@ impl GuiImage {
         if vx0 >= vx1 || vy0 >= vy1 { return; }
         if !self.nine_patch {
             if w as usize == self.width && h as usize == self.height {
-                for fy in vy0..vy1 {
-                    let sy = (fy - y) as usize;
-                    let len = (vx1 - vx0) as usize;
-                    let src = sy * self.width + (vx0 - x) as usize;
-                    fb.blend_span(vx0 as usize, fy as usize, &self.pixels[src..src + len]);
-                }
+                let (width, len) = (fb.width, (vx1 - vx0) as usize);
+                in_bands(&mut fb.pixels[vy0 as usize * width..vy1 as usize * width], width, |first, rows| {
+                    for (n, row) in rows.chunks_exact_mut(width).enumerate() {
+                        let src = ((vy0 - y) as usize + first + n) * self.width + (vx0 - x) as usize;
+                        blend_row(&mut row[vx0 as usize..][..len], &self.pixels[src..src + len]);
+                    }
+                });
                 return;
             }
             // Uniform rows/columns (shape gradients rasterise to
@@ -1416,6 +1417,10 @@ fn blend_over(src: u32, dst: u32) -> u32 {
     if dst_a == 0xff {
         return blend_on_opaque(src, dst);
     }
+    // Lienzo vacío: queda el color tal cual.
+    if dst_a == 0 {
+        return src;
+    }
     let out_a = a + dst_a * (255 - a) / 255;
     if out_a == 0 {
         return 0;
@@ -1460,6 +1465,24 @@ pub(crate) fn blend_row(dst: &mut [u32], src: &[u32]) {
     }
 }
 
+/// Reparte las filas de una imagen entre los núcleos: `f(primera fila, filas)`.
+/// Las imágenes pequeñas no compensan y se hacen aquí mismo.
+pub(crate) fn in_bands(pixels: &mut [u32], width: usize, f: impl Fn(usize, &mut [u32]) + Sync) {
+    let height = pixels.len() / width.max(1);
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8).min(pixels.len() / 40_000);
+    if workers < 2 {
+        return f(0, pixels);
+    }
+    let band = height.div_ceil(workers);
+    let mut parts = pixels.chunks_mut(band * width).enumerate();
+    let first = parts.next();
+    let f = &f;
+    std::thread::scope(|s| {
+        for (n, rows) in parts { s.spawn(move || f(n * band, rows)); }
+        if let Some((_, rows)) = first { f(0, rows); }
+    });
+}
+
 /// `a` y `b` mezclados: `t` de 0 (todo `a`) a 256 (todo `b`). Queda opaco.
 #[inline(always)]
 fn mix_opaque(a: u32, b: u32, t: u32) -> u32 {
@@ -1491,9 +1514,11 @@ pub(crate) fn slide_over(fb: &mut Framebuffer, prev: &Framebuffer, shift: i32, e
 /// Fundido de `prev` a `fb` con avance `e` (0..=1).
 pub(crate) fn fade_from(fb: &mut Framebuffer, prev: &[u32], e: f32) {
     let t = (e * 256.0) as u32;
-    for (d, &p) in fb.pixels.iter_mut().zip(prev) {
-        *d = mix_opaque(p, *d, t);
-    }
+    let n = fb.pixels.len().min(prev.len());
+    let width = fb.width.max(1);
+    in_bands(&mut fb.pixels[..n], width, |y, rows| {
+        for (d, &p) in rows.iter_mut().zip(&prev[y * width..]) { *d = mix_opaque(p, *d, t); }
+    });
 }
 
 /// Un solo color sobre una fila.
@@ -2011,25 +2036,22 @@ pub fn gaussian_blur_alpha(grid: &mut Vec<f32>, w: usize, h: usize, radius: f32)
     for v in &mut kernel {
         *v /= sum;
     }
+    // Fila a fila y peso a peso, para que se vectorice.
+    let add = |out: &mut [f32], src: &[f32], k: f32| out.iter_mut().zip(src).for_each(|(o, s)| *o += s * k);
+    let pad = half as usize;
     let mut tmp = vec![0f32; w * h];
-    for y in 0..h {
-        for x in 0..w {
-            let mut acc = 0.0f32;
-            for (ki, kv) in kernel.iter().enumerate() {
-                let sx = (x as i32 + ki as i32 - half).clamp(0, w as i32 - 1) as usize;
-                acc += grid[y * w + sx] * kv;
-            }
-            tmp[y * w + x] = acc;
-        }
+    let mut wide = vec![0f32; w + 2 * pad];
+    for (row, out) in grid.chunks_exact(w).zip(tmp.chunks_exact_mut(w)) {
+        wide[..pad].fill(row[0]);
+        wide[pad..pad + w].copy_from_slice(row);
+        wide[pad + w..].fill(row[w - 1]);
+        for (ki, kv) in kernel.iter().enumerate() { add(out, &wide[ki..ki + w], *kv); }
     }
-    for y in 0..h {
-        for x in 0..w {
-            let mut acc = 0.0f32;
-            for (ki, kv) in kernel.iter().enumerate() {
-                let sy = (y as i32 + ki as i32 - half).clamp(0, h as i32 - 1) as usize;
-                acc += tmp[sy * w + x] * kv;
-            }
-            grid[y * w + x] = acc;
+    for (y, out) in grid.chunks_exact_mut(w).enumerate() {
+        out.fill(0.0);
+        for (ki, kv) in kernel.iter().enumerate() {
+            let sy = (y as i32 + ki as i32 - half).clamp(0, h as i32 - 1) as usize;
+            add(out, &tmp[sy * w..(sy + 1) * w], *kv);
         }
     }
 }
@@ -2307,6 +2329,7 @@ pub fn porter_duff_composite(src: u32, dst: u32, mode: PorterDuffMode) -> u32 {
     if mode == SrcOver {
         if src >> 24 == 0xff { return src; }
         if src >> 24 == 0 { return if dst >> 24 == 0 { 0 } else { dst }; }
+        if dst >> 24 == 0 { return src; }
     }
     let [sa, sr, sg, sb] = argb_parts(src);
     let [da, dr, dg, db] = argb_parts(dst);

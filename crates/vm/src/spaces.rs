@@ -229,6 +229,13 @@ impl Vm {
         self.package_runtimes.iter().find(|(_, r)| r.dex_id == group).map(|(p, _)| p.clone())
     }
 
+    /// ¿Es de la app que se ve (o del sistema)? Lo que haga una app en segundo
+    /// plano no obliga a repintar la pantalla.
+    pub(crate) fn on_screen(&self, handles: &[u32]) -> bool {
+        let Some(top) = self.activity_stack.last() else { return true };
+        self.owner_of(handles).is_none_or(|p| p == top.package)
+    }
+
     pub(crate) fn top_activity(&self) -> u32 { self.activity_stack.last().map_or(0, |r| r.handle) }
 
     /// Pone la identidad de una app en este hilo, sin tocar la pantalla.
