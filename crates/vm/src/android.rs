@@ -13782,6 +13782,7 @@ impl Vm {
         let poll_t = std::time::Instant::now();
         if !self.on_worker() {
             self.follow_top();
+            self.poll_gestures();
             self.ndk_main_thread();
             if self.ndk_tick() { executed = true; }
         }
@@ -16648,7 +16649,10 @@ impl Vm {
                     return ok(Outcome::ReturnVoid);
                 }
                 let src_handle = args.get(1).copied().unwrap_or(0);
-                let Some(src) = self.drawable_image_of(src_handle) else {
+                // Una foto son decenas de MB: se toma prestada, no se copia.
+                let lent = if src_handle != target { self.bitmaps.remove(&src_handle) } else { None };
+                let owned = lent.is_some();
+                let Some(src) = lent.or_else(|| self.drawable_image_of(src_handle)) else {
                     return ok(Outcome::ReturnVoid);
                 };
                 let matrix_arg = self.matrix_of(args.get(2).copied().unwrap_or(0));
@@ -16687,6 +16691,7 @@ impl Vm {
                         }
                     }
                 }
+                if owned { self.bitmaps.insert(src_handle, src); }
                 ok(Outcome::ReturnVoid)
             }
             "drawBitmapMesh" => {
@@ -18437,6 +18442,13 @@ impl Vm {
                 handle, "Landroid/view/View;", "mAnimation",
                 "Landroid/view/animation/Animation;",
             );
+            let own = self.moved_views.contains(&handle).then(|| {
+                let p = |n: &str| self.view_prop(handle, n);
+                let pivot = |n: &str, half: i32| if self.obj_field(handle, "Landroid/view/View;", &format!("a2:has:{n}"), "Z") != 0 { p(n) } else { half as f32 / 2.0 };
+                gui::Turn { alpha: p("alpha").clamp(0.0, 1.0), dx: p("translationX"), dy: p("translationY"), sx: p("scaleX"), sy: p("scaleY"),
+                    degrees: p("rotation"), px: pivot("pivotX", bounds.2), py: pivot("pivotY", bounds.3) }
+            });
+            if let Some(node) = own.and_then(|_| self.find_view_node_mut(handle)) { node.turn = own; }
             if anim == 0 {
                 continue;
             }
@@ -23784,6 +23796,23 @@ impl Vm {
                 self.set_obj_field(recv, &cls, "scroller:startMsHi", "I", (now >> 32) as u32);
                 Ok(Outcome::ReturnVoid)
             }
+            // Una vista pide que no le quiten el dedo los de encima.
+            ("requestDisallowInterceptTouchEvent", _) => {
+                if args.get(1).copied().unwrap_or(0) != 0 { self.drag_kept.insert(recv); } else { self.drag_kept.remove(&recv); }
+                Ok(Outcome::ReturnVoid)
+            }
+            // Lanzamiento: frena solo y nunca pasa de los límites.
+            ("fling", _)
+                if self.api_profile == crate::profile::ApiProfile::Android17
+                    && matches!(self.object_class(recv), Some("Landroid/widget/OverScroller;") | Some("Landroid/widget/Scroller;")) =>
+            {
+                let a = |i: usize| args.get(i).copied().unwrap_or(0) as i32;
+                let (dx, dy, ms) = crate::gestures17::fling_reach(a(3) as f32, a(4) as f32);
+                let to = |from: i32, by: f32, lo: i32, hi: i32| (from as f32 + by).clamp(lo.min(hi) as f32, hi.max(lo) as f32) as i32 - from;
+                let (dx, dy) = (to(a(1), dx, a(5), a(6)), to(a(2), dy, a(7), a(8)));
+                self.call_instance(recv, "startScroll", "(IIIII)V", &[recv, a(1) as u32, a(2) as u32, dx as u32, dy as u32, ms])?;
+                Ok(Outcome::ReturnVoid)
+            }
             ("computeScrollOffset", _)
                 if matches!(self.object_class(recv), Some("Landroid/widget/OverScroller;") | Some("Landroid/widget/Scroller;")) =>
             {
@@ -26869,7 +26898,7 @@ impl Vm {
             | ("scheduleLayoutAnimation", _) | ("setLayoutAnimationListener", _)
             | ("setAddStatesFromChildren", _) | ("setClipChildren", _)
             | ("setClipToPadding", _) | ("clearChildFocus", _)
-            | ("requestChildFocus", _) | ("requestDisallowInterceptTouchEvent", _)
+            | ("requestChildFocus", _)
             | ("offsetChildrenTopAndBottom", _)
             | ("setPriority", _) | ("setAppWidget", _)
             | ("offsetChildrenLeftAndRight", _) => Ok(Outcome::ReturnVoid),
@@ -35661,9 +35690,9 @@ impl Vm {
                 _ => Outcome::ReturnObject(recv),
             }));
         }
-        let prop_setter = matches!(name, "setTranslationX" | "setTranslationY" | "setScaleX" | "setScaleY" | "setRotation"
+        let prop_setter = matches!(name, "setAlpha" | "setTranslationX" | "setTranslationY" | "setScaleX" | "setScaleY" | "setRotation"
             | "setRotationX" | "setRotationY" | "setPivotX" | "setPivotY" | "setX" | "setY" | "setTranslationZ");
-        let prop_getter = matches!(name, "getTranslationX" | "getTranslationY" | "getScaleX" | "getScaleY" | "getRotation"
+        let prop_getter = matches!(name, "getAlpha" | "getTranslationX" | "getTranslationY" | "getScaleX" | "getScaleY" | "getRotation"
             | "getRotationX" | "getRotationY" | "getPivotX" | "getPivotY" | "getX" | "getY" | "getTranslationZ");
         let other = matches!(name, "animate" | "setBackground" | "setActivated" | "isActivated"
             | "getPaddingStart" | "getPaddingEnd" | "setPaddingRelative" | "postOnAnimation" | "postOnAnimationDelayed");
@@ -35737,13 +35766,24 @@ impl Vm {
         if self.obj_field(view, V, &format!("a2:has:{p}"), "Z") != 0 {
             return f32::from_bits(self.obj_field(view, V, &format!("a2:{p}"), "F"));
         }
-        match p { "alpha" | "scaleX" | "scaleY" => 1.0, _ => 0.0 }
+        match p {
+            "alpha" | "scaleX" | "scaleY" => 1.0,
+            // Sin decir nada, todo gira y crece desde el centro.
+            "pivotX" | "pivotY" => {
+                let b = self.content_view.as_ref().and_then(|r| r.find_by_handle_ref(view)).map_or((0, 0, 0, 0), |n| n.bounds);
+                (if p == "pivotX" { b.2 } else { b.3 }) as f32 / 2.0
+            }
+            _ => 0.0,
+        }
     }
 
     pub(crate) fn set_view_prop(&mut self, view: u32, p: &str, v: f32) {
         const V: &str = "Landroid/view/View;";
+        let old = (self.obj_field(view, V, &format!("a2:has:{p}"), "Z") != 0).then(|| self.view_prop(view, p));
+        if old == Some(v) { return; }
         self.set_obj_field(view, V, &format!("a2:{p}"), "F", v.to_bits());
         self.set_obj_field(view, V, &format!("a2:has:{p}"), "Z", 1);
+        self.moved_views.insert(view);
         self.force_render = true;
     }
 

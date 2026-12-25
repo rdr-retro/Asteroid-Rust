@@ -17,6 +17,7 @@ impl Vm {
 
     pub(crate) fn platform17_dispatch(&mut self, declaring: &str, args: &[u32], sig: &str, name: &str) -> Option<Result<Outcome, VmError>> {
         let a = |i: usize| args.get(i).copied().unwrap_or(0);
+        if declaring == "Landroid/view/GestureDetector;" { return self.gestures17_dispatch(args, sig, name); }
         if declaring.starts_with("Landroid/view/MotionEvent") { return self.motion17_dispatch(declaring, args, sig, name); }
         if declaring == "Landroid/view/KeyEvent;" { return self.keys17_dispatch(args, sig, name); }
         if let Some(r) = self.display17_dispatch(declaring, args, sig, name) { return Some(r); }

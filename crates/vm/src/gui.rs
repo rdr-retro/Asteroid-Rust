@@ -741,6 +741,21 @@ pub struct TextShadow {
     pub color: u32,
 }
 
+/// `setTranslation`, `setScale`, `setRotation` y `setAlpha` de una vista:
+/// cambian dónde y cómo se dibuja (y dónde se toca), no lo que ocupa.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Turn { pub alpha: f32, pub dx: f32, pub dy: f32, pub sx: f32, pub sy: f32, pub degrees: f32, pub px: f32, pub py: f32 }
+
+impl Turn {
+    fn moves_only(&self) -> bool { self.sx == 1.0 && self.sy == 1.0 && self.degrees == 0.0 }
+    /// Del sitio que ocupa al que se ve; `at` es su esquina.
+    fn matrix(&self, at: (f32, f32)) -> Matrix2D {
+        let (x, y) = (at.0 + self.px, at.1 + self.py);
+        Matrix2D::translate(x + self.dx, y + self.dy).multiply(Matrix2D::rotate_deg(self.degrees))
+            .multiply(Matrix2D::scale(self.sx, self.sy)).multiply(Matrix2D::translate(-x, -y))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ViewNode {
     /// Java descriptor, e.g. `Landroid/widget/TextView;`.
@@ -895,6 +910,7 @@ pub struct ViewNode {
     /// Animation object before render (alpha/translate/scale/
     /// rotate about pivot offset from bounds origin).
     pub anim_alpha: f32,
+    pub turn: Option<Turn>,
     pub anim_dx: f32,
     pub anim_dy: f32,
     pub anim_sx: f32,
@@ -1053,6 +1069,7 @@ impl ViewNode {
             outline_radius: 0.0,
             clip_outline: None,
             anim_alpha: 1.0,
+            turn: None,
             anim_dx: 0.0,
             anim_dy: 0.0,
             anim_sx: 1.0,
@@ -4433,7 +4450,20 @@ impl Canvas2D {
         // Fuera de la imagen no hay nada que mezclar: en una capa de texto
         // casi todo está vacío.
         let skip_empty = mode == PorterDuffMode::SrcOver && !paint.filter_bitmap && paint.color_filter.is_none();
-        for py in y0..y1 {
+        if x0 >= x1 || y0 >= y1 { return; }
+        // Un píxel que cae entero dentro no necesita contar muestras: en una
+        // foto son casi todos.
+        let (sw, sh) = (src.width as f32, src.height as f32);
+        let grow = ((inv.a.abs() + inv.c.abs()) / 2.0, (inv.b.abs() + inv.d.abs()) / 2.0);
+        let inside = |px: i32, py: i32| {
+            let (ux, uy) = inv.map(px as f32 + 0.5, py as f32 + 0.5);
+            ux - grow.0 >= 0.0 && uy - grow.1 >= 0.0 && ux + grow.0 < sw && uy + grow.1 < sh
+                && clip_rect.is_some_and(|(l, t, r, b)| px as f32 >= l && py as f32 >= t && (px + 1) as f32 <= r && (py + 1) as f32 <= b)
+        };
+        let width = img.width;
+        in_bands(&mut img.pixels[y0 as usize * width..y1 as usize * width], width, |top, pixels| {
+        for (n, line) in pixels.chunks_mut(width).enumerate() {
+            let py = y0 + (top + n) as i32;
             for px in x0..x1 {
                 if skip_empty {
                     let (ux, uy) = inv.map(px as f32 + 0.5, py as f32 + 0.5);
@@ -4443,8 +4473,9 @@ impl Canvas2D {
                     );
                     if at >> 24 == 0 { continue; }
                 }
-                let mut hit = 0i32;
-                for sy in 0..ss {
+                let whole = inside(px, py);
+                let mut hit = if whole { ss * ss } else { 0 };
+                for sy in 0..if whole { 0 } else { ss } {
                     for sx in 0..ss {
                         let fx = px as f32 + (sx as f32 + 0.5) / ss as f32;
                         let fy = py as f32 + (sy as f32 + 0.5) / ss as f32;
@@ -4478,10 +4509,11 @@ impl Canvas2D {
                 if let Some(filter) = &paint.color_filter {
                     color = filter.apply(color);
                 }
-                let idx = py as usize * img.width + px as usize;
-                img.pixels[idx] = composite_coverage(img.pixels[idx], color, coverage, mode);
+                let dst = &mut line[px as usize];
+                *dst = composite_coverage(*dst, color, coverage, mode);
             }
         }
+        });
     }
 
     /// Bitmap sin girar: filas y columnas se resuelven por separado. Mismo
@@ -4497,10 +4529,9 @@ impl Canvas2D {
         let ss = if paint.anti_alias { 4u32 } else { 1 };
         let (sw, sh) = (src.width as i32, src.height as i32);
         let w = (x1 - x0) as usize;
-        let mut rows = RowCover::new(x0, w, ss);
         let sample = |k: u32, from: i32| from as f32 + (k as f32 + 0.5) / ss as f32;
         // Muestras de la fila que caen en la imagen: un solo tramo.
-        let n = rows.samples();
+        let n = RowCover::new(x0, w, ss).samples();
         let held = |k: &u32| { let u = inv.map(sample(*k, x0), 0.0).0; u >= 0.0 && u < sw as f32 };
         let Some(first) = (0..n).find(held) else { return };
         let last = (first..n).rev().find(held).unwrap_or(first);
@@ -4514,8 +4545,12 @@ impl Canvas2D {
         let columns: Vec<_> = (x0..x1).map(|px| split(inv.map(px as f32 + 0.5, 0.0).0, sw)).collect();
         let mode = paint.mode();
         let paint_alpha = paint.color >> 24;
+        let width = img.width;
+        in_bands(&mut img.pixels[y0 as usize * width..y1 as usize * width], width, |top, pixels| {
+        let mut rows = RowCover::new(x0, w, ss);
         let mut runs: Vec<Run> = Vec::new();
-        for py in y0..y1 {
+        for (n, line) in pixels.chunks_mut(width).enumerate() {
+            let py = y0 + (top + n) as i32;
             rows.begin();
             for sy in 0..ss {
                 let fy = sample(sy, py);
@@ -4530,7 +4565,7 @@ impl Canvas2D {
             if runs.is_empty() { continue; }
             let (r0, r1, fy) = split(inv.map(0.0, py as f32 + 0.5).1, sh);
             let (top, low) = (&src.pixels[r0 * src.width..][..src.width], &src.pixels[r1 * src.width..][..src.width]);
-            let out = &mut img.pixels[py as usize * img.width + x0 as usize..][..w];
+            let out = &mut line[x0 as usize..][..w];
             for &(from, to, cov) in &runs {
                 let span = from as usize..to as usize;
                 for (d, &(c0, c1, fx)) in out[span.clone()].iter_mut().zip(&columns[span]) {
@@ -4546,6 +4581,7 @@ impl Canvas2D {
                 }
             }
         }
+        });
     }
 
     pub fn draw_bitmap(&self, img: &mut GuiImage, src: &GuiImage, left: f32, top: f32, paint: &PaintData) {
@@ -6241,6 +6277,7 @@ pub(crate) fn tree_text(node: &ViewNode, depth: usize, out: &mut String) {
     use std::fmt::Write;
     let _ = writeln!(out, "{:w$}{} #{:x} {:?} vis={}{}{}{}", "", node.simple_name(), node.id, node.bounds, node.visibility,
         if node.clickable { " toca" } else { "" }, if node.on_click_listener != 0 { " clic" } else { "" }, if node.on_touch_listener != 0 { " dedo" } else { "" }, w = depth * 2);
+    if let Some(t) = &node.turn { let _ = writeln!(out, "{:w$}^ {t:?}", "", w = depth * 2); }
     for c in &node.children { tree_text(c, depth + 1, out); }
 }
 
@@ -6250,6 +6287,50 @@ pub fn draw_subtree(fb: &mut Framebuffer, node: &ViewNode) {
 }
 
 fn draw_node_off(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i32), off: (i32, i32)) {
+    let Some(t) = node.turn.filter(|_| node.visibility == 0) else { return draw_animated(fb, node, clip, off) };
+    if t.alpha <= 0.001 || t.sx == 0.0 || t.sy == 0.0 { return; }
+    // Moverla no necesita una capa aparte.
+    if t.moves_only() && t.alpha >= 0.999 {
+        return draw_animated(fb, node, clip, (off.0 + t.dx.round() as i32, off.1 + t.dy.round() as i32));
+    }
+    let at = ((node.bounds.0 + off.0) as f32, (node.bounds.1 + off.1) as f32);
+    draw_through(fb, node, clip, off, t.matrix(at), t.alpha, draw_animated);
+}
+
+/// El dedo, visto desde el sitio que ocupa la vista.
+fn finger(node: &ViewNode, x: i32, y: i32, off: (i32, i32)) -> (i32, i32) {
+    let Some(t) = &node.turn else { return (x, y) };
+    if t.moves_only() { return (x - t.dx.round() as i32, y - t.dy.round() as i32); }
+    let m = t.matrix(((node.bounds.0 + off.0) as f32, (node.bounds.1 + off.1) as f32));
+    m.invert().map_or((i32::MIN / 2, i32::MIN / 2), |m| { let p = m.map(x as f32 + 0.5, y as f32 + 0.5); (p.0.floor() as i32, p.1.floor() as i32) })
+}
+
+/// Las vistas que hay bajo el dedo, de fuera adentro, como las busca Android.
+pub(crate) fn under_finger(root: &ViewNode, x: i32, y: i32) -> Vec<u32> {
+    fn walk(n: &ViewNode, x: i32, y: i32, off: (i32, i32), out: &mut Vec<u32>) -> bool {
+        let (x, y) = finger(n, x, y, off);
+        let b = (n.bounds.0 + off.0, n.bounds.1 + off.1, n.bounds.2, n.bounds.3);
+        if n.visibility != 0 || x < b.0 || y < b.1 || x >= b.0 + b.2 || y >= b.1 + b.3 { return false; }
+        if n.handle != 0 { out.push(n.handle); }
+        n.children.iter().rev().any(|c| walk(c, x, y, (off.0 - n.scroll_x, off.1 - n.scroll_y), out));
+        true
+    }
+    let mut out = Vec::new();
+    walk(root, x, y, (0, 0), &mut out);
+    out
+}
+
+/// Un punto de la pantalla en las coordenadas de una vista.
+pub(crate) fn point_in(root: &ViewNode, view: u32, x: i32, y: i32) -> Option<(i32, i32)> {
+    fn walk(n: &ViewNode, view: u32, x: i32, y: i32, off: (i32, i32)) -> Option<(i32, i32)> {
+        let (x, y) = finger(n, x, y, off);
+        if n.handle == view { return Some((x - n.bounds.0 - off.0, y - n.bounds.1 - off.1)); }
+        n.children.iter().find_map(|c| walk(c, view, x, y, (off.0 - n.scroll_x, off.1 - n.scroll_y)))
+    }
+    walk(root, view, x, y, (0, 0))
+}
+
+fn draw_animated(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i32), off: (i32, i32)) {
     let animated = node.anim_alpha < 0.999
         || node.anim_dx.abs() > 0.01 || node.anim_dy.abs() > 0.01
         || (node.anim_sx - 1.0).abs() > 0.001 || (node.anim_sy - 1.0).abs() > 0.001
@@ -6261,15 +6342,7 @@ fn draw_node_off(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i3
     if node.anim_alpha <= 0.001 {
         return;
     }
-    let mut layer = None;
-    if fb.recorded() {
-        fb.begin_layer();
-        draw_node_inner(fb, node, clip, off);
-    } else {
-        let layer = layer.insert(Framebuffer::new(fb.width, fb.height, 0));
-        draw_node_inner(layer, node, clip, off);
-    }
-    let (x, y, w, h) = (node.bounds.0 + off.0, node.bounds.1 + off.1, node.bounds.2, node.bounds.3);
+    let (x, y) = (node.bounds.0 + off.0, node.bounds.1 + off.1);
     let pivot = (x as f32 + node.anim_pivot_x, y as f32 + node.anim_pivot_y);
     // Forward: p' = pivot + T + R * S * (p - pivot). Invert per
     // destination pixel in the transformed bounds.
@@ -6277,6 +6350,35 @@ fn draw_node_off(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i3
         .multiply(Matrix2D::rotate_deg(node.anim_rotate_deg))
         .multiply(Matrix2D::scale(node.anim_sx.max(0.001), node.anim_sy.max(0.001)))
         .multiply(Matrix2D::translate(-pivot.0, -pivot.1));
+    draw_through(fb, node, clip, off, m, node.anim_alpha, draw_node_inner);
+}
+
+type Draw = fn(&mut Framebuffer, &ViewNode, (i32, i32, i32, i32), (i32, i32));
+
+/// Dibuja la vista en una capa y la pone por `m` con esa opacidad.
+fn draw_through(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i32), off: (i32, i32), m: Matrix2D, alpha: f32, draw: Draw) {
+    let Some(inv) = m.invert() else { return };
+    // Lo que se verá puede caer fuera de la pantalla en su sitio (una foto
+    // encogida): se corre para que entre en la capa.
+    let seen = inv.map_rect_bounds(clip.0 as f32, clip.1 as f32, (clip.0 + clip.2) as f32, (clip.1 + clip.3) as f32);
+    let slide = |lo: f32, hi: f32, at: i32, size: i32, room: usize| {
+        let (lo, hi) = (lo.max(at as f32).floor() as i32, hi.min((at + size) as f32).ceil() as i32);
+        if lo < 0 { lo } else { (hi - room as i32).max(0).min(lo) }
+    };
+    let by = (slide(seen.0, seen.2, node.bounds.0 + off.0, node.bounds.2, fb.width), slide(seen.1, seen.3, node.bounds.1 + off.1, node.bounds.3, fb.height));
+    let (off, m) = ((off.0 - by.0, off.1 - by.1), m.multiply(Matrix2D::translate(by.0 as f32, by.1 as f32)));
+    let dest = clip;
+    let clip = (0, 0, fb.width as i32, fb.height as i32);
+    let mut layer = None;
+    if fb.recorded() {
+        fb.begin_layer();
+        draw(fb, node, clip, off);
+    } else {
+        let layer = layer.insert(Framebuffer::new(fb.width, fb.height, 0));
+        draw(layer, node, clip, off);
+    }
+    let clip = dest;
+    let (x, y, w, h) = (node.bounds.0 + off.0, node.bounds.1 + off.1, node.bounds.2, node.bounds.3);
     let Some(inv) = m.invert() else { return fb.end_layer([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], (0, 0, 0, 0), clip, 0.0) };
     let (bl, bt, br, bb) = m.map_rect_bounds(x as f32, y as f32, (x + w) as f32, (y + h) as f32);
     let x0 = (bl.floor() as i32).max(clip.0).max(0);
@@ -6287,7 +6389,7 @@ fn draw_node_off(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i3
         // La matriz, a partir de lo que hace con tres puntos.
         let (o, i, j) = (inv.map(0.0, 0.0), inv.map(1.0, 0.0), inv.map(0.0, 1.0));
         let inverse = [i.0 - o.0, i.1 - o.1, j.0 - o.0, j.1 - o.1, o.0, o.1];
-        return fb.end_layer(inverse, (x0, y0, x1 - x0, y1 - y0), clip, node.anim_alpha);
+        return fb.end_layer(inverse, (x0, y0, x1 - x0, y1 - y0), clip, alpha);
     };
     for py in y0..y1 {
         for px in x0..x1 {
@@ -6298,8 +6400,8 @@ fn draw_node_off(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i3
             }
             let mut color = layer.pixels[iy as usize * layer.width + ix as usize];
             if color >> 24 == 0 { continue; }
-            if node.anim_alpha < 0.999 {
-                let a = (((color >> 24) & 0xff) as f32 * node.anim_alpha).round() as u32;
+            if alpha < 0.999 {
+                let a = (((color >> 24) & 0xff) as f32 * alpha).round() as u32;
                 color = (a.min(255) << 24) | (color & 0x00ff_ffff);
             }
             fb.blend_pixel(px, py, color);
@@ -7457,7 +7559,7 @@ type Canvases = std::sync::Arc<std::collections::HashMap<u32, GuiImage>>;
 /// ¿Hay algo girado o a otra escala? Una franja no tendría lo que le llega de
 /// las vecinas.
 fn has_transform(node: &ViewNode) -> bool {
-    node.visibility == 0 && (node.anim_dx.abs() > 0.01 || node.anim_dy.abs() > 0.01 || node.anim_rotate_deg.abs() > 0.01
+    node.visibility == 0 && (node.turn.is_some_and(|t| !t.moves_only() || t.dx != 0.0 || t.dy != 0.0) || node.anim_dx.abs() > 0.01 || node.anim_dy.abs() > 0.01 || node.anim_rotate_deg.abs() > 0.01
         || (node.anim_sx - 1.0).abs() > 0.001 || (node.anim_sy - 1.0).abs() > 0.001
         || node.children.iter().any(has_transform))
 }
@@ -7645,6 +7747,7 @@ pub fn hit_test_full(node: &ViewNode, x: i32, y: i32) -> Option<Hit> {
         if node.visibility != 0 {
             return None;
         }
+        let (x, y) = finger(node, x, y, off);
         let (bx, by, bw, bh) = (node.bounds.0 + off.0, node.bounds.1 + off.1, node.bounds.2, node.bounds.3);
         if x < bx || y < by || x >= bx + bw || y >= by + bh {
             return None;
@@ -7735,6 +7838,7 @@ fn hit_test_off(node: &ViewNode, x: i32, y: i32, off: (i32, i32)) -> Option<(u32
     if node.visibility != 0 {
         return None;
     }
+    let (x, y) = finger(node, x, y, off);
     let (bx, by, bw, bh) = (node.bounds.0 + off.0, node.bounds.1 + off.1, node.bounds.2, node.bounds.3);
     if x < bx || y < by || x >= bx + bw || y >= by + bh {
         return None;
@@ -8182,6 +8286,44 @@ mod fast_raster_tests {
             slow_raster::raster_fill(&mut slow, &clip, &polys, fill, &paint, None);
             same(&fast, &slow, 0, &format!("relleno {round}"));
         }
+    }
+
+    /// Una foto grande se reparte entre núcleos: tiene que salir igual que
+    /// píxel a píxel, girada, encogida y movida.
+    #[test]
+    fn big_bitmaps_match_in_bands() {
+        let mut d = Dice(23);
+        let src = d.image(311, 207);
+        for (round, m) in [Matrix2D::rotate_deg(90.0), Matrix2D::rotate_deg(33.0), Matrix2D::scale(1.3, 1.7), Matrix2D::rotate_deg(-90.0).multiply(Matrix2D::scale(0.7, 0.7))].into_iter().enumerate() {
+            for (anti_alias, filter_bitmap) in [(false, true), (true, false), (true, true)] {
+                let mut fast = d.image(400, 420);
+                let mut slow = fast.clone();
+                let mut canvas = Canvas2D::new();
+                canvas.matrix = Matrix2D::translate(200.0, 170.0).multiply(m).multiply(Matrix2D::translate(-150.0, -100.0));
+                let paint = PaintData { color: 0xffff_ffff, anti_alias, filter_bitmap, ..Default::default() };
+                canvas.raster_bitmap(&mut fast, &src, canvas.matrix, &paint);
+                canvas.raster_bitmap_slow(&mut slow, &src, canvas.matrix, &paint);
+                same(&fast, &slow, 1, &format!("giro {round}"));
+            }
+        }
+    }
+
+    /// El dedo cae en la vista donde se la ve, no donde se colocó.
+    #[test]
+    fn finger_follows_what_is_seen() {
+        let still = Turn { alpha: 1.0, dx: 0.0, dy: 0.0, sx: 1.0, sy: 1.0, degrees: 0.0, px: 0.0, py: 0.0 };
+        let node = |handle: u32, bounds, turn| { let mut n = ViewNode::new("Landroid/view/View;"); (n.handle, n.bounds, n.turn) = (handle, bounds, turn); n };
+        let mut root = node(1, (0, 0, 400, 400), None);
+        root.children.push(node(2, (10, 10, 100, 100), Some(Turn { dx: 200.0, ..still.clone() })));
+        root.children.push(node(3, (100, 200, 200, 100), Some(Turn { sx: 0.5, sy: 0.5, ..still.clone() })));
+        root.children.push(node(4, (300, 300, 80, 20), Some(Turn { degrees: 90.0, ..still })));
+        assert_eq!(under_finger(&root, 50, 50), [1]);
+        assert_eq!(under_finger(&root, 250, 50), [1, 2]);
+        assert_eq!(point_in(&root, 2, 250, 50), Some((40, 40)));
+        assert_eq!(under_finger(&root, 190, 240), [1, 3]);
+        assert_eq!(under_finger(&root, 250, 240), [1], "encogida a la mitad ya no llega ahí");
+        assert_eq!(point_in(&root, 3, 150, 220), Some((101, 41)));
+        assert_eq!(under_finger(&root, 290, 350), [1, 4], "girada un cuarto cuelga hacia abajo");
     }
 
     #[test]

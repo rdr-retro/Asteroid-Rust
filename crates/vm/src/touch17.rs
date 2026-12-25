@@ -415,6 +415,76 @@ impl Vm {
         self.content_view.as_ref().and_then(|root| walk(self, root, x, y)).unwrap_or(0)
     }
 
+    /// El dedo se ha puesto: cuándo, para medir luego su velocidad.
+    pub fn touch_began(&mut self) { self.touch_down_at = self.uptime_ns(); }
+
+    /// ¿Se queda la vista con este paso del gesto? Primero su `OnTouchListener`
+    /// y luego su `onTouchEvent`, si es de la app.
+    fn give_touch(&mut self, view: u32, action: u32, x: i32, y: i32) -> bool {
+        const TOUCH: &str = "(Landroid/view/View;Landroid/view/MotionEvent;)Z";
+        let listener = self.content_view.as_ref().and_then(|r| r.find_by_handle_ref(view)).map_or(0, |n| n.on_touch_listener);
+        if listener != 0 {
+            let Some(event) = self.touch_event(view, action, x, y) else { return false };
+            match self.run_as_owner(&[listener, view], |vm| vm.call_instance(listener, "onTouch", TOUCH, &[listener, view, event])) {
+                Ok(Outcome::ReturnInt(v)) if v != 0 => return true,
+                Err(e) => { let why = self.describe_error(&e); self.log_framework(format!("onTouch falló: {why}")); }
+                _ => {}
+            }
+        }
+        self.send_touch(view, "onTouchEvent", action, x, y)
+    }
+
+    /// Arrastre dentro de una app moderna, con el reparto de Android: el de
+    /// dentro lo recibe primero y el de fuera se lo puede quitar.
+    /// `phase` 0 empieza (el dedo bajó en `from` y ya va por `x, y`), 1 sigue y
+    /// 2 acaba. Al empezar dice si alguien lo quiere; si no, no pasa nada.
+    pub fn app_drag(&mut self, phase: u8, from: (i32, i32), x: i32, y: i32) -> bool {
+        if self.api_profile != ApiProfile::Android17 { return false; }
+        if phase == 0 {
+            if self.is_locked() || self.power_menu || self.recents_open || self.shade_open || self.active_dialog.is_some()
+                || self.active_menu.is_some() || self.search_dialog.is_some() { return false; }
+            self.drag_kept.clear();
+            let mut path = self.content_view.as_ref().map(|r| crate::gui::under_finger(r, from.0, from.1)).unwrap_or_default();
+            let top = path.iter().position(|h| self.send_touch(*h, "onInterceptTouchEvent", 0, from.0, from.1));
+            if let Some(i) = top { path.truncate(i + 1); }
+            // Un botón también se queda el dedo, pero no hace nada al arrastrar.
+            let button = |vm: &Vm, h: u32| vm.content_view.as_ref().and_then(|r| r.find_by_handle_ref(h)).is_some_and(|n| n.clickable || n.on_click_listener != 0);
+            let mut held = None;
+            for i in (0..path.len()).rev() {
+                if self.give_touch(path[i], 0, from.0, from.1) { held = Some((i, true)); break; }
+                if button(self, path[i]) { held = Some((i, false)); break; }
+            }
+            let Some((i, wants)) = held else { return false };
+            let target = path[i];
+            path.truncate(i);
+            self.drag_target = (target, path);
+            self.drag_step(2, x, y);
+            if !wants && self.drag_target.0 == target {
+                self.drag_target = Default::default();
+                return false;
+            }
+        } else if self.drag_target.0 == 0 {
+            return false;
+        } else {
+            self.drag_step(if phase == 1 { 2 } else { 1 }, x, y);
+            if phase == 2 { self.drag_target = Default::default(); }
+        }
+        self.force_render = true;
+        true
+    }
+
+    fn drag_step(&mut self, action: u32, x: i32, y: i32) {
+        let above = self.drag_target.1.clone();
+        // La petición vale para la vista a la que se hizo y todas las de encima.
+        let free = above.iter().rposition(|h| self.drag_kept.contains(h)).map_or(0, |i| i + 1);
+        if let Some(i) = (free..above.len()).find(|i| self.send_touch(above[*i], "onInterceptTouchEvent", action, x, y)) {
+            let old = std::mem::replace(&mut self.drag_target, (above[i], above[..i].to_vec())).0;
+            self.give_touch(old, 3, x, y);
+            if action == 2 { return; }
+        }
+        self.give_touch(self.drag_target.0, action, x, y);
+    }
+
     /// Dedo sobre una página: 0 baja, 1 se mueve, 2 se levanta.
     pub(crate) fn web_touch(&mut self, phase: u8, x: i32, y: i32) -> bool {
         if phase == 0 {

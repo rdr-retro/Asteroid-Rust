@@ -29,7 +29,14 @@ tree only records a CAMERA operation. On the PC the preview is therefore black.
 - A photo must carry the timestamp of its frame, or the app waits for ever.
 - `TZ` is passed as a POSIX value: the driver writes the time in the EXIF data.
 
+## Photo viewer
+
+The app's film strip places every photo at full size and shrinks it with
+`setScaleX/Y` around a pivot. `ViewNode.turn` carries that to the painter, and
+`app_drag` (`touch17.rs`) gives the strip the whole gesture, so swiping works.
+A strip asks its parents not to take the finger; ignoring
+`requestDisallowInterceptTouchEvent` makes swipes do nothing.
+
 ## Left
 
-Drawing `View` scale, rotation and pivot (stored but not drawn: the photo viewer
-is off-centre), video, torch, YUV readers, `SurfaceView` previews, repeating property animations.
+Video, torch, YUV readers, `SurfaceView` previews, repeating property animations.

@@ -257,6 +257,7 @@ pub mod wifi;
 mod wifi17;
 pub mod update;
 mod background;
+mod gestures17;
 pub mod camera;
 mod dialogs17;
 mod layoutwatch17;
@@ -880,6 +881,8 @@ pub struct Vm {
     /// App que tiene la cámara y desde cuándo no se la ve.
     pub(crate) camera_owner: Option<(String, Option<std::time::Instant>)>,
     pub(crate) background: background::Background,
+    /// Vistas con posición, escala, giro o transparencia propios.
+    pub(crate) moved_views: std::collections::HashSet<u32>,
     pub(crate) authenticators: HashMap<String, Vec<accounts17::Authenticator>>,
     /// Certificados que firman cada app, ya comprobados.
     pub(crate) package_signers: HashMap<String, Vec<Vec<u8>>>,
@@ -947,6 +950,11 @@ pub struct Vm {
     lock_app_broken: bool,
     /// Vista del launcher que tiene el dedo, y si le falta saber el tema.
     home_target: u32,
+    /// Vista que lleva el dedo arrastrado y las que tiene por encima.
+    drag_target: (u32, Vec<u32>),
+    /// Vistas a las que se ha pedido no quitar el dedo durante este gesto.
+    drag_kept: HashSet<u32>,
+    gestures: HashMap<u32, gestures17::Gesture>,
     /// Vista web que tiene el dedo encima, dónde estaba y cuándo bajó.
     web_target: u32,
     /// Vista que recibe el texto con su propia conexión.
@@ -1349,6 +1357,7 @@ impl Vm {
             camera_apps: false,
             camera_owner: None,
             background: Default::default(),
+            moved_views: Default::default(),
             authenticators: HashMap::new(),
             package_signers: HashMap::new(),
             app_uids: Vec::new(),
@@ -1380,6 +1389,9 @@ impl Vm {
             lock_app: None,
             lock_app_broken: false,
             home_target: 0,
+            drag_target: Default::default(),
+            drag_kept: Default::default(),
+            gestures: Default::default(),
             web_target: 0,
             text_served: 0,
             web_last: (0, 0),
@@ -3354,6 +3366,9 @@ impl Vm {
             for t in &node.tabs { mix_str(h, t); }
             if let Some((l, t, r, b)) = node.dirty_rect {
                 for v in [l, t, r, b] { mix(h, v as i64 as u64); }
+            }
+            if let Some(t) = &node.turn {
+                for v in [t.alpha, t.dx, t.dy, t.sx, t.sy, t.degrees, t.px, t.py] { mix(h, v.to_bits() as u64); }
             }
             for v in [node.anim_alpha, node.anim_dx, node.anim_dy, node.anim_sx,
                       node.anim_sy, node.anim_rotate_deg] {

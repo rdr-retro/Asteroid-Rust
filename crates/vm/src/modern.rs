@@ -1084,6 +1084,7 @@ impl Vm {
         self.register_toolbar17();
         self.register_java17();
         self.register_motion17();
+        self.register_gestures17();
         self.register_keys17();
         self.register_display17();
         self.register_dom();

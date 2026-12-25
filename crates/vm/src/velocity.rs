@@ -112,7 +112,14 @@ impl Vm {
         }
     }
 
-    fn velocity_add(&mut self, me: u32, ev: u32) -> Result<(), VmError> {
+    /// Velocidad del dedo que sigue `me`, en píxeles por segundo.
+    pub(crate) fn velocity_of(&mut self, me: u32, max: f32) -> (f32, f32) {
+        let t = self.velocity.entry(me).or_default();
+        t.compute(1000, max);
+        t.velocity(t.active)
+    }
+
+    pub(crate) fn velocity_add(&mut self, me: u32, ev: u32) -> Result<(), VmError> {
         if ev == 0 { return Err(VmError::IllegalArgument("event must not be null".into())); }
         let int = |vm: &mut Vm, m: &str| Ok::<i32, VmError>(match vm.call_instance(ev, m, "()I", &[ev])? { Outcome::ReturnInt(v) => v, _ => 0 });
         let action = int(self, "getAction")?;

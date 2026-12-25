@@ -57,7 +57,7 @@ mod super_camera;
 /// Densidad para un ancho de panel: lógico ~360dp de ancho
 /// (720px -> 2.0 exacto en el M11), acotada 1.0..=3.0.
 /// Número de esta versión: el de la ROM y el de la actualización.
-macro_rules! version { () => { "71" } }
+macro_rules! version { () => { "72" } }
 pub(crate) use version;
 
 fn density_for_width(width: usize) -> f32 {
@@ -3026,6 +3026,7 @@ fn run_launcher(mut fb: Framebuffer) {
     // init solo hacía scroll_at y nunca llamaba a drag_drawer,
     // así que el cajón solo subía de toque. Mientras esto sea
     // true el gesto es del cajón, no del scroll ni del clic.
+    let (mut app_drag, mut first_scroll) = (false, false);
     let mut drawer_dragging = false;
     let mut scroll_target: (i32, i32) = (0, 0);
     // Velocidad reciente para la inercia al soltar (px/ms).
@@ -3428,6 +3429,8 @@ fn run_launcher(mut fb: Framebuffer) {
                     vm.home_touch(2, x as i32, y as i32);
                 }
                 TouchEvent::Down(x, y) => {
+                    vm.touch_began();
+                    app_drag = false;
                     press = Some((x, y));
                     last = (x, y);
                     scrolling = false;
@@ -3437,7 +3440,16 @@ fn run_launcher(mut fb: Framebuffer) {
                     move_hist.push((std::time::Instant::now(), y));
                 }
                 TouchEvent::Move(x, y) => {
-                    if let Some((px, py)) = press {
+                    if app_drag {
+                        vm.app_drag(1, (0, 0), x as i32, y as i32);
+                        last = (x, y);
+                    } else if let Some((px, py)) = press {
+                        // De lado no hay otro camino: que lo lleve la app.
+                        let (dx, dy) = ((x - px).abs(), (y - py).abs());
+                        if !scrolling && !drawer_dragging && py > status_h && py < nav_top && dx > slop && dx > dy {
+                            app_drag = vm.app_drag(0, (px as i32, py as i32), x as i32, y as i32);
+                            if app_drag { last = (x, y); continue; }
+                        }
                         // El tirador del cajón manda sobre el scroll:
                         // si el dedo empezó en el handle del
                         // SlidingDrawer, el cajón sigue al dedo
@@ -3464,20 +3476,29 @@ fn run_launcher(mut fb: Framebuffer) {
                             && ((x - px).abs() > slop || (y - py).abs() > slop)
                         {
                             scrolling = true;
+                            first_scroll = true;
                             scroll_target = (px as i32, py as i32);
                             last = (x, y);
                         }
                         if scrolling {
                             let dy = (last.1 - y).round() as i32;
-                            if dy != 0 {
-                                vm.scroll_at(scroll_target.0, scroll_target.1, dy);
+                            if dy != 0 && vm.scroll_at(scroll_target.0, scroll_target.1, dy).is_none() && first_scroll {
+                                app_drag = vm.app_drag(0, (px as i32, py as i32), x as i32, y as i32);
+                                scrolling = !app_drag;
                             }
+                            first_scroll &= dy == 0;
                             last = (x, y);
                             let now = std::time::Instant::now();
                             move_hist.push((now, y));
                             move_hist.retain(|(t, _)| now.duration_since(*t).as_millis() < 100);
                         }
                     }
+                }
+                TouchEvent::Up(..) if app_drag => {
+                    // El levantar puede venir sin sitio: vale el último.
+                    app_drag = false;
+                    press = None;
+                    vm.app_drag(2, (0, 0), last.0 as i32, last.1 as i32);
                 }
                 TouchEvent::Up(x, y) => {
                     if let Some((px, py)) = press.take() {
@@ -3817,6 +3838,20 @@ fn dry_run(script: &str) {
             "bloquear" => {
                 vm.lock_screen();
                 Ok(format!("bloqueado={}", vm.is_locked()))
+            }
+            // Dedo que cruza una app: `deslizar X0 Y0 X1 Y1`.
+            "deslizar" => {
+                let (x0, y0, x1, y1) = (number(1), number(2), number(3), number(4));
+                vm.touch_began();
+                spin(&mut vm, Duration::from_millis(16));
+                let mut took = false;
+                for i in 1..=12 {
+                    let (x, y) = (x0 + (x1 - x0) * i / 12, y0 + (y1 - y0) * i / 12);
+                    if i == 1 { took = vm.app_drag(0, (x0, y0), x, y); } else { vm.app_drag(1, (0, 0), x, y); }
+                    spin(&mut vm, Duration::from_millis(16));
+                }
+                vm.app_drag(2, (0, 0), x1, y1);
+                Ok(format!("lo lleva la app: {took}"))
             }
             "arrastrar" => {
                 // Dedo sobre el bloqueo o el launcher; con «quieto» no se levanta.

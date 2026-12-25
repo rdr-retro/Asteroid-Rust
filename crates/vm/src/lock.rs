@@ -151,12 +151,7 @@ impl Vm {
         if !self.find_method_declaring(&class, method, SIG).is_some_and(|(_, m)| matches!(m.kind, MethodKind::Code { .. })) {
             return false;
         }
-        let Some((left, top)) = self.find_view_node_mut(view).map(|n| (n.bounds.0, n.bounds.1)) else { return false };
-        let Ok(event) = self.alloc_object(MOTION) else { return false };
-        self.set_obj_field(event, MOTION, "mAction", "I", action);
-        self.set_obj_field(event, MOTION, "mX", "F", ((x - left) as f32).to_bits());
-        self.set_obj_field(event, MOTION, "mY", "F", ((y - top) as f32).to_bits());
-        self.stamp_motion(event, (x, y), self.touch_down_at);
+        let Some(event) = self.touch_event(view, action, x, y) else { return false };
         match self.call_instance(view, method, SIG, &[view, event]) {
             Ok(Outcome::ReturnInt(v)) => v != 0,
             Ok(_) => false,
@@ -166,6 +161,17 @@ impl Vm {
                 false
             }
         }
+    }
+
+    /// Un `MotionEvent` en las coordenadas de la vista.
+    pub(crate) fn touch_event(&mut self, view: u32, action: u32, x: i32, y: i32) -> Option<u32> {
+        let (vx, vy) = self.content_view.as_ref().and_then(|root| gui::point_in(root, view, x, y))?;
+        let event = self.alloc_object(MOTION).ok()?;
+        self.set_obj_field(event, MOTION, "mAction", "I", action);
+        self.set_obj_field(event, MOTION, "mX", "F", (vx as f32).to_bits());
+        self.set_obj_field(event, MOTION, "mY", "F", (vy as f32).to_bits());
+        self.stamp_motion(event, (x, y), self.touch_down_at);
+        Some(event)
     }
 
     fn lock_battery(&self) -> (u8, bool, bool) {
