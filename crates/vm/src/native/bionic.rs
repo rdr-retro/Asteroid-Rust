@@ -48,7 +48,9 @@ fn level(prio: c_int) -> char {
 }
 
 pub fn emit_log(prio: c_int, tag: &str, msg: &str) {
-    println!("framework: Log.{} [{}] {} (nativo)", level(prio).to_ascii_lowercase(), tag, msg.trim_end());
+    let line = format!("Log.{} [{}] {} (nativo)", level(prio).to_ascii_lowercase(), tag, msg.trim_end());
+    println!("framework: {line}");
+    crate::crash::said(line);
 }
 
 /// Re-issue a variadic call to the host `snprintf` with the same

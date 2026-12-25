@@ -267,6 +267,7 @@ macro_rules! env_set {
 }
 
 mod background;
+pub mod crash;
 pub mod elems;
 mod gestures17;
 pub mod camera;

@@ -52,13 +52,14 @@ mod wifi;
 mod lp;
 mod ota;
 mod compare;
+mod rescue;
 mod clock;
 mod super_camera;
 
 /// Densidad para un ancho de panel: lógico ~360dp de ancho
 /// (720px -> 2.0 exacto en el M11), acotada 1.0..=3.0.
 /// Número de esta versión: el de la ROM y el de la actualización.
-macro_rules! version { () => { "73" } }
+macro_rules! version { () => { "74" } }
 pub(crate) use version;
 
 fn density_for_width(width: usize) -> f32 {
@@ -2558,6 +2559,7 @@ fn run() {
     refresh_mount_cache();
     // Si hay una versión descargada más nueva, sigue ella.
     if found_root.as_deref() == Some("/data") { ota::relay(); }
+    if std::process::id() == 1 { rescue::install(); }
     set_local_time();
     enable_zram();
     watch_memory();
@@ -2970,7 +2972,7 @@ fn run_launcher(mut fb: Framebuffer) {
     // si boot() falla se corta y sale el error.
     let mut bootanim = BootAnimation::start(fb.width, fb.height);
     let boot_result = boot(fb.width, fb.height);
-    bootanim.stop(if boot_result.is_ok() { BOOT_ANIM_FINISH } else { BOOT_ANIM_ABORT });
+    bootanim.stop(if boot_result.is_ok() && !rescue::relaunched() { BOOT_ANIM_FINISH } else { BOOT_ANIM_ABORT });
     let (mut vm, pending_rx, pending_total) = match boot_result {
         Ok(triple) => triple,
         Err(e) => {
@@ -3903,6 +3905,8 @@ fn dry_run(script: &str) {
                     _ => Err("sin contenido".into()),
                 }
             }
+            // Una caída de verdad, para ver que el sistema se levanta solo.
+            "caer" => { unsafe { libc::raise(libc::SIGTRAP) }; Ok("sigue vivo".into()) }
             other => Err(format!("orden desconocida: {other}")),
         };
         println!("PRUEBA: {step}: {result:?} ({} s, {} MB)", start.elapsed().as_secs(), mem());
@@ -3914,6 +3918,7 @@ fn main() {
     if std::process::id() != 1 || std::env::var_os("A2R_PRUEBA").is_some() {
         if std::env::var_os("A2R_PRUEBA").is_some() { ota::relay(); camera::rehearse(); }
         if let Ok(script) = std::env::var("A2R_PRUEBA") {
+            if std::process::id() == 1 { rescue::install(); }
             let _ = std::thread::Builder::new()
                 .stack_size(asteroid_vm::JAVA_STACK_BYTES)
                 .spawn(move || dry_run(&script))

@@ -155,6 +155,12 @@ pub(crate) mod registry {
         libs.iter().find(|l| l.lib.contains(addr)).map(|l| (l.cname.as_ptr(), l.lib.base))
     }
 
+    /// Como `lib_for_addr`, sin esperar: desde el manejador de una señal.
+    pub fn lib_for_addr_now(addr: usize) -> Option<(*const std::ffi::c_char, usize)> {
+        let libs = LIBS.try_lock().ok()?;
+        libs.iter().find(|l| l.lib.contains(addr)).map(|l| (l.cname.as_ptr(), l.lib.base))
+    }
+
     pub fn phdr_list() -> Vec<(*const std::ffi::c_char, usize, usize, u16)> {
         let libs = LIBS.lock().unwrap_or_else(|e| e.into_inner());
         libs.iter().map(|l| (l.cname.as_ptr(), l.lib.load_bias(), l.lib.phdr, l.lib.phnum)).collect()

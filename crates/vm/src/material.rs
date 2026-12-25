@@ -425,7 +425,11 @@ impl crate::Vm {
                 "Landroid/widget/Chronometer;" => self.find_view_node_mut(h).filter(|n| n.text.is_empty()).map(|_| "00:00".into()),
                 _ => None,
             };
-            if let (Some(t), Some(n)) = (clock, self.find_view_node_mut(h)) { n.text = t; }
+            if let (Some(t), Some(n)) = (clock, self.find_view_node_mut(h)) {
+                // Lo que midió con el texto de antes (vacío, al nacer) ya no vale.
+                if n.text != t { n.java_measured = None; }
+                n.text = t;
+            }
             let get = |vm: &Self, key: &str| vm.obj_field(h, &class, key, "I");
             let style = get(self, "view:defStyle");
             let (progress, secondary, max) = (get(self, "setProgress"), get(self, "setSecondaryProgress"), get(self, "setMax"));

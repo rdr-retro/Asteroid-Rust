@@ -127,7 +127,10 @@ pub struct BSigaction {
 }
 
 const SA_RESTORER: u32 = 0x0400_0000;
-const FATAL: [c_int; 5] = [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGFPE, libc::SIGABRT];
+const FATAL: [c_int; 6] = [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGFPE, libc::SIGABRT, libc::SIGTRAP];
+/// Lo que había en cada señal antes de que una app pusiera la suya: al
+/// quitarla vuelve, y el sistema puede recuperarse de la caída.
+static OURS: std::sync::Mutex<[Option<libc::sigaction>; 32]> = std::sync::Mutex::new([None; 32]);
 /// Manejador que puso la app para cada señal de `FATAL`.
 static APP_HANDLER: [std::sync::atomic::AtomicUsize; 32] = [const { std::sync::atomic::AtomicUsize::new(0) }; 32];
 
@@ -206,10 +209,30 @@ unsafe extern "C" fn b_sigaction(sig: c_int, act: *const BSigaction, old: *mut B
     if fatal {
         use std::sync::atomic::Ordering;
         before = APP_HANDLER[sig as usize].load(Ordering::Acquire);
-        if !act.is_null() && h.sa_sigaction > 1 {
-            APP_HANDLER[sig as usize].store(h.sa_sigaction, Ordering::Release);
-            h.sa_sigaction = crash_shim as *const () as usize;
-            h.sa_flags |= libc::SA_SIGINFO;
+        if !act.is_null() && h.sa_sigaction != libc::SIG_IGN {
+            // Puede llamarse desde un manejador: no se espera a nadie.
+            let mut ours = OURS.try_lock().ok();
+            let mut first = ours.as_ref().and_then(|o| o[sig as usize]);
+            if first.is_none() {
+                let mut now: libc::sigaction = unsafe { std::mem::zeroed() };
+                if unsafe { libc::sigaction(sig, std::ptr::null(), &mut now) } == 0 && now.sa_sigaction != crash_shim as *const () as usize {
+                    first = Some(now);
+                    if let Some(o) = ours.as_mut() { o[sig as usize] = first; }
+                }
+            }
+            match first {
+                // Quita el suyo, o devuelve el que se encontró: vuelve el nuestro.
+                Some(o) if h.sa_sigaction == libc::SIG_DFL || h.sa_sigaction == o.sa_sigaction => {
+                    APP_HANDLER[sig as usize].store(0, Ordering::Release);
+                    h = o;
+                }
+                _ if h.sa_sigaction == libc::SIG_DFL => APP_HANDLER[sig as usize].store(0, Ordering::Release),
+                _ => {
+                    APP_HANDLER[sig as usize].store(h.sa_sigaction, Ordering::Release);
+                    h.sa_sigaction = crash_shim as *const () as usize;
+                    h.sa_flags |= libc::SA_SIGINFO;
+                }
+            }
         }
     }
     let mut o: libc::sigaction = unsafe { std::mem::zeroed() };
@@ -225,6 +248,12 @@ unsafe extern "C" fn b_sigaction(sig: c_int, act: *const BSigaction, old: *mut B
         };
     }
     r
+}
+
+unsafe extern "C" fn b_signal(sig: c_int, handler: usize) -> usize {
+    let act = BSigaction { flags: libc::SA_RESTART as u32, handler, mask: from_host_set(&unsafe { std::mem::zeroed() }), restorer: 0 };
+    let mut old = BSigaction { flags: 0, handler: 0, mask: from_host_set(&unsafe { std::mem::zeroed() }), restorer: 0 };
+    if unsafe { b_sigaction(sig, &act, &mut old) } == 0 { old.handler } else { libc::SIG_ERR }
 }
 
 // ---- semaphores: bionic LP64 sem_t is 16 bytes (glibc: 32) ----
@@ -754,6 +783,7 @@ pub(crate) fn abi_shim(name: &str) -> Option<usize> {
         "sigpending" => b_sigpending as usize,
         "sigwait" => b_sigwait as usize,
         "sigaction" => b_sigaction as usize,
+        "signal" => b_signal as usize,
         "sem_init" => b_sem_init as usize,
         "sem_destroy" => b_sem_destroy as usize,
         "sem_post" => b_sem_post as usize,

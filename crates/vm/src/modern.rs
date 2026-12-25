@@ -2850,13 +2850,15 @@ impl AppClasses<'_> {
         ["Landroid/", "Ljava/", "Ljavax/", "Lorg/json/", "Lorg/apache/", "Lcom/android/"].iter().any(|p| desc.starts_with(p))
             && self.origin(desc).is_none()
     }
-    /// Primer ancestro que no es de la app, si es de Android.
+    /// Primer ancestro que no es de la app, si es de Android o un ejecutor.
     fn system_ancestor(&self, desc: &str) -> Option<String> {
         let mut cur = desc.to_string();
         for _ in 0..40 {
             match self.superclass(&cur) {
                 Some(sup) => cur = sup?,
-                None => return (self.is_framework(&cur) && cur.starts_with("Landroid/")).then_some(cur),
+                // De Java, solo los ejecutores: en `Object` se colaría lo que la
+                // app promete por una interfaz.
+                None => return (self.is_framework(&cur) && (cur.starts_with("Landroid/") || cur.starts_with("Ljava/util/concurrent/"))).then_some(cur),
             }
         }
         None
