@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 /// Versión del arranque que cedió el paso a la que corre.
 const BOOT_VERSION: &str = "A2R_ARRANQUE";
-const RELEASES: &str = "https://api.github.com/repos/rdr-retro/Asteroid-Rust/releases?per_page=100";
+const RELEASES: &str = "https://api.github.com/repos/rdr-retro/galaxy-m11-init/releases?per_page=100";
 const PAGES: u32 = 5;
 const TRIES: u32 = 6;
 

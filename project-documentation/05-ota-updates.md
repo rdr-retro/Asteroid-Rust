@@ -23,9 +23,18 @@ over Wi-Fi and restarts. No computer and no TWRP.
 v65 must be installed with TWRP, because it brings the new boot step. Later, TWRP
 is only needed if the boot program or the kernel itself has to change.
 
+## Where releases are published
+
+Since v82 updates are published in **`rdr-retro/galaxy-m11-init`** (`RELEASES` in `ota.rs`). The source code
+is developed in `rdr-retro/Asteroid-Rust`; that repository also carries the complete M11 code, generated from the
+last commit with `tools/galaxy-m11/export-repo.sh CLONE`. Export, commit and push it before each release, so the
+release tag points to the matching code. Never edit it by hand. Versions up to v81 look in `Asteroid-Rust`, so v82 is published in both:
+it is the bridge. Do not delete `asteroid-ota-galaxy-m11-v82` there while a phone may still run v65 to v81.
+From v83 on, publish only in `galaxy-m11-init`.
+
 ## Release format
 
-The repository also has other kinds of releases, so the name is strict:
+That repository also has other kinds of releases (`m11-vNN`), so the name is strict:
 
 ```
 tag:     asteroid-ota-galaxy-m11-vNN        regex ^asteroid-ota-galaxy-m11-v([1-9][0-9]*)$
