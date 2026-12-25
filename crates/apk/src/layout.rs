@@ -68,7 +68,7 @@ impl ApkResources {
                 modern: true,
                 dpi: (self.density * 160.0).round() as u16,
                 sdk: asteroid_vm::ApiProfile::Android17.sdk_int() as u16,
-                night: self.lock_app && asteroid_vm::gui::lock_dark(),
+                night: asteroid_vm::gui::lock_dark(),
                 spanish: self.lock_app,
             }
         } else {
@@ -478,7 +478,7 @@ impl ApkResources {
 
     fn resolve_value_uncached(&self, res_id: u32) -> Option<TypedValue> {
         if self.modern && res_id >> 24 == 1 {
-            return framework_value(res_id);
+            return framework_value(res_id, self.value_cfg().night);
         }
         let bytes: &[u8] = (**self.arsc_bytes.as_ref()?).as_ref();
         let cfg = self.value_cfg();
@@ -1122,11 +1122,13 @@ impl ApkResources {
 
     fn window_theme_colors(&self) -> Option<(u32, u32)> {
         // Explicit theme attributes win.
+        let mut clear = false;
         for attr_id in [0x0101_0054u32, 0x0101_0031] {
             if let Some(color) = self.theme_color(attr_id) {
                 // Transparent windowBackground (Wallpaper themes)
                 // means wallpaper shows through, not white.
                 if color >> 24 == 0 {
+                    clear = true;
                     continue;
                 }
                 // android:textColorPrimary, else colorForeground,
@@ -1147,8 +1149,10 @@ impl ApkResources {
         if self.modern {
             let chain = self.theme_chain.lock().map(|c| c.clone()).unwrap_or_default();
             let light = chain.iter().rev().copied().chain(self.theme_id())
-                .map(|t| asteroid_vm::gui::ResourceProvider::style_platform(self, t)).find(|t| *t != 0).is_some_and(light_platform_theme);
+                .map(|t| asteroid_vm::gui::ResourceProvider::style_platform(self, t)).find(|t| *t != 0).is_some_and(|t| light_platform_theme(t) || !clear && matches!(t & 0xffff, 0x02e3 | 0x0411) && !self.value_cfg().night);
             if light { return Some((0xfffa_fafa, 0xff00_0000)); }
+            // Theme.DeviceDefault oscuro: background_device_default_dark.
+            if !clear && self.value_cfg().night { return Some((0xff1a_1b20, 0xffe4_e5f0)); }
         }
         // Walk the theme parent chain to a framework theme.
         let mut cur = self.theme_id()?;
@@ -1877,19 +1881,27 @@ fn parse_column_list(attr: &Attribute, pool: &StringPool) -> Vec<i32> {
 /// Valores públicos de android.R que las apps modernas piden por referencia.
 /// Colores de Theme.DeviceDefault.Light, el padre de los temas de las apps.
 fn platform_theme_color(attr: u32) -> Option<u32> {
-    let id = match attr {
-        0x0101_0429 | 0x0101_0038 => 0x0106_0076, // system_on_surface_variant_light
-        0x0101_0435 => 0x0106_00ed, // accent_device_default_light
-        0x0101_042c => return Some(0x1f00_0000),
+    let night = asteroid_vm::gui::lock_dark();
+    // Los de Theme.DeviceDefault (oscuro) o Theme.DeviceDefault.Light.
+    let id = match (attr, night) {
+        (0x0101_0429 | 0x0101_0038, false) => 0x0106_0076, // system_on_surface_variant_light
+        (0x0101_0429 | 0x0101_0038, true) => 0x0106_00a1,
+        (0x0101_0435, false) => 0x0106_00ed, // accent_device_default_light
+        (0x0101_0435, true) => 0x0106_00ec,
+        (0x0101_042c, false) => return Some(0x1f00_0000),
+        (0x0101_042c, true) => return Some(0x33ff_ffff),
         _ => return None,
     };
-    framework_value(id).as_ref().and_then(typed_color)
+    framework_value(id, night).as_ref().and_then(typed_color)
 }
 
-fn framework_value(res_id: u32) -> Option<TypedValue> {
-    static TABLE: std::sync::OnceLock<std::collections::HashMap<u32, TypedValue>> = std::sync::OnceLock::new();
-    TABLE.get_or_init(|| {
-        include_str!("framework17_values.txt").lines().filter(|l| !l.starts_with('#')).filter_map(|l| {
+/// `night`: los colores que cambian en modo oscuro (values-night).
+fn framework_value(res_id: u32, night: bool) -> Option<TypedValue> {
+    type Table = std::collections::HashMap<u32, TypedValue>;
+    static DAY: std::sync::OnceLock<Table> = std::sync::OnceLock::new();
+    static NIGHT: std::sync::OnceLock<Table> = std::sync::OnceLock::new();
+    let read = |text: &str| -> Table {
+        text.lines().filter(|l| !l.starts_with('#')).filter_map(|l| {
             let mut parts = l.splitn(3, ' ');
             let id = u32::from_str_radix(parts.next()?, 16).ok()?;
             let data_type = u8::from_str_radix(parts.next()?, 16).ok()?;
@@ -1900,7 +1912,9 @@ fn framework_value(res_id: u32) -> Option<TypedValue> {
                 TypedValue { density: 0, data_type, data: u32::from_str_radix(value, 16).ok()?, string: None }
             }))
         }).collect()
-    }).get(&res_id).cloned()
+    };
+    let dark = night.then(|| NIGHT.get_or_init(|| read(include_str!("framework17_noche.txt"))).get(&res_id)).flatten();
+    dark.or_else(|| DAY.get_or_init(|| read(include_str!("framework17_values.txt"))).get(&res_id)).cloned()
 }
 
 #[cfg(test)]
@@ -1909,11 +1923,14 @@ mod framework_value_tests {
 
     #[test]
     fn public_values_have_their_type() {
-        let get = |id| framework_value(id).unwrap();
+        let get = |id| framework_value(id, false).unwrap();
         assert_eq!((get(0x0106_000b).data_type, get(0x0106_000b).data), (0x1c, 0xffff_ffff));
         assert_eq!(res::complex_dimension_px(get(0x0105_0000).data, 2.0), 96.0);
         assert_eq!(get(0x0104_000a).string.as_deref(), Some("OK"));
         assert_eq!(get(0x010e_0000).data, 200);
-        assert!(framework_value(0x0106_0001).is_none());
+        assert!(framework_value(0x0106_0001, false).is_none());
+        // De noche cambian los que tienen versión oscura; el resto, igual.
+        let night = |id| framework_value(id, true).unwrap().data;
+        assert!(night(0x0106_003b) != get(0x0106_003b).data && night(0x010e_0000) == 200);
     }
 }

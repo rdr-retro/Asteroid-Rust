@@ -638,6 +638,11 @@ pub(crate) struct ActivityStackRecord {
     pub result_code: i32,
     pub result_data: u32,
     pub finishing: bool,
+    /// La tarea a la que pertenece mientras está guardada: el objeto de su
+    /// primera pantalla. Al volver a la app vuelve la tarea entera.
+    pub task: u32,
+    /// Tema con el que se creó; si ha cambiado, se rehace al volver a verla.
+    pub night: bool,
 }
 
 /// State behind the system services (getSystemService). Declared
@@ -2683,6 +2688,8 @@ impl Vm {
             result_code: 0,
             result_data: 0,
             finishing: false,
+            task: 0,
+            night: gui::lock_dark(),
         });
         self.apply_profile_for_package(package);
         self.log_framework(format!(
@@ -3288,7 +3295,12 @@ impl Vm {
             ));
             return Ok(format!("recientes: vuelta a {}", task.label));
         }
-        // Normal startActivity restores parked instances before trying a cold launch.
+        // La tarea guardada en la que está, entera; si ya no vive, se abre de nuevo.
+        if let Some(parked) = self.parked_tasks.iter().rev().find(|r| r.package == task.package && r.descriptor == task.descriptor).map(|r| r.task) {
+            self.park_above(1);
+            self.bring_task(parked);
+            return Ok(format!("recientes: vuelta a {}", task.label));
+        }
         let intent = self.alloc_object("Landroid/content/Intent;")?;
         let comp = self.alloc_string(&task.descriptor);
         self.set_obj_field(intent, "Landroid/content/Intent;", "mComponent", "Ljava/lang/String;", comp);
@@ -3569,6 +3581,10 @@ impl Vm {
         self.sync_lock_app();
         self.lock_app_tick();
         self.home_tick();
+        self.theme_tick();
+        // Una app sin versión oscura sigue clara, y sus controles también.
+        material::set_dark(gui::lock_dark() && self.resource_provider.as_ref().and_then(|p| p.window_background_color())
+            .is_some_and(|c| (c >> 16 & 0xff) + (c >> 8 & 0xff) + (c & 0xff) < 384));
         self.sync_screen();
         // Si la pantalla acaba de girar, el tamaño del anfitrión es el de antes.
         let (width, height) = if self.screen_rotated() { (self.display_width as usize, self.display_height as usize) } else { (width, height) };
@@ -10918,6 +10934,34 @@ mod recents_tests {
         assert_eq!(vm.launch_package("t").unwrap(), "Lt/Main;");
         assert_eq!(vm.foreground_activity(), Some("Lt/Login;"));
         assert_eq!((vm.activity_stack.len(), vm.parked_tasks.len()), (2, 0));
+    }
+
+    #[test]
+    fn the_whole_task_comes_back_and_its_pages_are_never_mixed_up() {
+        let mut vm = Vm::empty();
+        let push = |vm: &mut Vm, pkg: &str, desc: &str| {
+            let handle = vm.alloc_object("Landroid/app/Activity;").unwrap();
+            vm.push_root_activity(handle, pkg, desc);
+            handle
+        };
+        push(&mut vm, "home", "Lhome;");
+        // Ajustes, su página «Acerca de» y la app de actualizaciones encima.
+        let task = [("t", "Lt/Main;"), ("t", "Lt/Sub;"), ("u", "Lu/Updates;")].map(|(p, d)| push(&mut vm, p, d));
+        for pkg in ["t", "u"] {
+            vm.install_package(InstalledPackage {
+                package: pkg.into(), label: pkg.into(), icon: None, launcher_activity: (pkg == "t").then(|| "t.Main".into()), home_activity: None,
+                widget_providers: Vec::new(), min_sdk: None, target_sdk: None,
+            });
+        }
+        vm.press_home().unwrap();
+        vm.launch_package("t").unwrap();
+        assert_eq!(vm.activity_stack[1..].iter().map(|r| r.handle).collect::<Vec<_>>(), task);
+        assert_eq!(vm.foreground_activity(), Some("Lu/Updates;"));
+        assert!(vm.parked_tasks.is_empty());
+        // Dentro de la app, otra página de la misma clase no es la guardada.
+        vm.press_home().unwrap();
+        push(&mut vm, "t", "Lt/Main;");
+        assert_eq!(vm.parked_to_reopen("t", "Lt/Sub;"), None);
     }
 
     #[test]

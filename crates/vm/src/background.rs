@@ -132,7 +132,7 @@ mod tests {
     fn push(vm: &mut Vm, package: &str) {
         vm.activity_stack.push(crate::ActivityStackRecord {
             handle: 0, package: package.into(), descriptor: String::new(), content_view: None, window: [0; 3], window_title: String::new(),
-            resources: None, request_code: -1, result_code: 0, result_data: 0, finishing: false,
+            resources: None, request_code: -1, result_code: 0, result_data: 0, finishing: false, task: 0, night: false,
         });
     }
 

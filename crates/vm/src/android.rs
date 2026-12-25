@@ -6633,7 +6633,7 @@ impl Vm {
         self.classes.entry("Landroid/widget/ViewSwitcher$ViewFactory;".into()).or_insert_with(|| cls("Landroid/widget/ViewSwitcher$ViewFactory;", Some("Ljava/lang/Object;"), vec![], vec![nm("makeView", "()Landroid/view/View;")]));
         self.classes.entry("Landroid/content/res/ColorStateList;".into()).or_insert_with(|| cls("Landroid/content/res/ColorStateList;", Some("Ljava/lang/Object;"), vec![field("mDefaultColor", "I")], vec![nm("<init>", "()V"), nm("<init>", "([[I[I)V"), sm("valueOf", "(I)Landroid/content/res/ColorStateList;"), nm("getDefaultColor", "()I"), nm("getColorForState", "([II)I"), nm("isStateful", "()Z")]));
         self.classes.entry("Landroid/graphics/Color;".into()).or_insert_with(|| cls("Landroid/graphics/Color;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), sm("parseColor", "(Ljava/lang/String;)I"), sm("argb", "(IIII)I"), sm("rgb", "(III)I"), sm("alpha", "(I)I"), sm("red", "(I)I"), sm("green", "(I)I"), sm("blue", "(I)I"), sm("HSVToColor", "([F)I"), sm("HSVToColor", "(I[F)I"), sm("colorToHSV", "(I[F)V"), sm("RGBToHSV", "(III[F)V")]));
-        self.classes.entry("Landroid/app/UiModeManager;".into()).or_insert_with(|| cls("Landroid/app/UiModeManager;", Some("Ljava/lang/Object;"), vec![field("mNightMode", "I")], vec![nm("<init>", "()V"), nm("getCurrentModeType", "()I"), nm("getNightMode", "()I"), nm("setNightMode", "(I)V"), nm("enableCarMode", "(I)V"), nm("disableCarMode", "(I)V")]));
+        self.classes.entry("Landroid/app/UiModeManager;".into()).or_insert_with(|| cls("Landroid/app/UiModeManager;", Some("Ljava/lang/Object;"), vec![field("mNightMode", "I")], vec![nm("<init>", "()V"), nm("getCurrentModeType", "()I"), nm("getNightMode", "()I"), nm("setNightMode", "(I)V"), nm("setNightModeActivated", "(Z)Z"), nm("enableCarMode", "(I)V"), nm("disableCarMode", "(I)V")]));
         self.classes.entry("Landroid/app/AlarmManager;".into()).or_insert_with(|| cls("Landroid/app/AlarmManager;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("set", "(IJLandroid/app/PendingIntent;)V"), nm("setRepeating", "(IJJLandroid/app/PendingIntent;)V"), nm("cancel", "(Landroid/app/PendingIntent;)V")]));
         self.classes.entry("Landroid/app/KeyguardManager;".into()).or_insert_with(|| cls("Landroid/app/KeyguardManager;", Some("Ljava/lang/Object;"), vec![], vec![nm("<init>", "()V"), nm("inKeyguardRestrictedInputMode", "()Z"), nm("isKeyguardLocked", "()Z"), nm("isKeyguardSecure", "()Z")]));
         self.classes.entry("Landroid/view/ViewStub;".into()).or_insert_with(|| cls(
@@ -13178,18 +13178,129 @@ impl Vm {
         result
     }
 
-    /// Pantalla guardada que hay que traer al frente en vez de crear otra: esa
-    /// misma o, si desde el launcher se abre una app cuya primera pantalla ya
-    /// se cerró, la última que se veía (en Android vuelve la tarea entera).
-    fn parked_to_reopen(&self, package: &str, descriptor: &str) -> Option<usize> {
-        let of = |r: &ActivityStackRecord| r.package == package && !r.finishing;
-        self.parked_tasks.iter().rposition(|r| of(r) && r.descriptor == descriptor).or_else(|| {
-            let entry = self.installed_packages.iter().find(|p| p.package == package)?.launcher_activity.as_deref()?;
-            let entry = if entry.starts_with('.') { format!("{package}{entry}") } else { entry.to_string() };
-            let from_home = self.activity_stack.len() == 1 && self.activity_stack[0].package != package;
-            if !from_home || crate::spaces::java_name(descriptor) != entry { return None; }
-            self.parked_tasks.iter().rposition(of)
-        })
+    /// Tarea guardada que hay que traer al frente en vez de abrir otra pantalla.
+    /// Solo desde el launcher: la que empezó por esa pantalla o, si se abre la
+    /// app, la última suya. Dentro de una app, una pantalla nueva es nueva
+    /// (todas las páginas de Ajustes son de la misma clase).
+    pub(crate) fn parked_to_reopen(&self, package: &str, descriptor: &str) -> Option<u32> {
+        if self.activity_stack.len() != 1 || self.activity_stack[0].package == package { return None; }
+        let root = |r: &&ActivityStackRecord| {
+            r.package == package && !r.finishing && !self.parked_tasks.iter().take_while(|p| p.handle != r.handle).any(|p| p.task == r.task)
+        };
+        let opens = |e: &str| {
+            let e = if e.starts_with('.') { format!("{package}{e}") } else { e.to_string() };
+            crate::spaces::java_name(descriptor) == e
+        };
+        let entry = self.installed_packages.iter().find(|p| p.package == package).and_then(|p| p.launcher_activity.as_deref()).is_some_and(opens);
+        self.parked_tasks.iter().rev().filter(root).find(|r| entry || r.descriptor == descriptor).map(|r| r.task)
+    }
+
+    /// Vuelve una tarea guardada, con todas sus pantallas (onRestart, onStart y
+    /// onResume en la de arriba, sin onCreate).
+    pub(crate) fn bring_task(&mut self, task: u32) {
+        if let Some(prev) = self.activity_stack.last().map(|r| r.handle) {
+            let _ = self.perform_activity_lifecycle(prev, "onPause", 0);
+            let _ = self.perform_activity_lifecycle(prev, "onStop", 0);
+        }
+        self.stow_top();
+        let (back, rest) = std::mem::take(&mut self.parked_tasks).into_iter().partition(|r| r.task == task);
+        self.parked_tasks = rest;
+        self.activity_stack.extend::<Vec<_>>(back);
+        self.content_view = None;
+        self.focused_view = 0;
+        let Some((package, descriptor)) = self.activity_stack.last_mut().map(|r| (r.package.clone(), r.descriptor.clone())) else { return };
+        if self.activity_stack.last().is_some_and(|r| r.resources.is_none()) {
+            let lent = self.lent_resources(&package);
+            if let Some(top) = self.activity_stack.last_mut() { top.resources = lent; }
+        }
+        self.restore_foreground(None);
+        let label = self.installed_packages.iter().find(|p| p.package == package).map(|p| p.label.clone()).unwrap_or_else(|| package.clone());
+        self.record_recent(&package, &descriptor, &label);
+        self.log_framework(format!("ActivityManager: {descriptor} restaurada de multitarea (sin onCreate)"));
+    }
+
+    /// Guarda en su sitio lo que se ve de la pantalla de arriba.
+    fn stow_top(&mut self) {
+        let Some(top) = self.activity_stack.last_mut() else { return };
+        top.content_view = self.content_view.take();
+        top.window_title = std::mem::take(&mut self.window_title);
+        top.resources = self.resource_provider.take();
+        top.window = [std::mem::take(&mut self.window_object), std::mem::take(&mut self.decor_view), std::mem::take(&mut self.content_frame)];
+    }
+
+    /// Cierra una pantalla guardada; los recursos vuelven a su app.
+    fn drop_parked(&mut self, i: usize) {
+        let mut old = self.parked_tasks.remove(i);
+        let _ = self.perform_activity_lifecycle(old.handle, "onDestroy", 0);
+        // Dropping them left the next cold launch with no layouts
+        // ("sin proveedor de recursos").
+        if let (Some(res), Some(runtime)) = (old.resources.take(), self.package_runtimes.get_mut(&old.package)) {
+            runtime.resources.get_or_insert(res);
+        }
+        self.log_framework(format!("ActivityManager: tarea aparcada {} destruida", old.descriptor));
+    }
+
+    /// Al cambiar el tema del equipo, la pantalla que se ve se rehace con el
+    /// nuevo, como en Android; las de debajo, cuando vuelven a verse. El
+    /// launcher y el bloqueo se cambian solos.
+    pub(crate) fn theme_tick(&mut self) {
+        let Some(top) = self.activity_stack.last() else { return };
+        if top.night == gui::lock_dark() || self.on_worker() || top.finishing { return; }
+        let own = top.package == crate::HOME_PACKAGE || top.package == crate::LOCK_PACKAGE;
+        if own || self.api_profile != ApiProfile::Android17 {
+            if let Some(top) = self.activity_stack.last_mut() { top.night = gui::lock_dark(); }
+            return;
+        }
+        let handle = top.handle;
+        for step in ["onPause", "onStop"] { let _ = self.perform_activity_lifecycle(handle, step, 0); }
+        self.recreate_top();
+    }
+
+    /// Crea otra vez la pantalla de arriba, ya parada, con el mismo intent.
+    fn recreate_top(&mut self) {
+        let Some((old, package, descriptor)) = self.activity_stack.last().map(|r| (r.handle, r.package.clone(), r.descriptor.clone())) else { return };
+        const ACT: &str = "Landroid/app/Activity;";
+        const STR: &str = "Ljava/lang/String;";
+        let intent = self.obj_field(old, ACT, "mIntent", "Landroid/content/Intent;");
+        let caller = self.obj_field(old, ACT, "a2:caller", STR);
+        let roots = self.local_roots.len();
+        self.local_roots.extend([old, intent, caller]);
+        let _ = self.perform_activity_lifecycle(old, "onDestroy", 0);
+        self.set_obj_field(old, ACT, "a2:dead", "Z", 1);
+        self.content_view = None;
+        (self.window_object, self.decor_view, self.content_frame) = (0, 0, 0);
+        self.resources_object = 0;
+        self.focused_view = 0;
+        self.detached_views.clear();
+        let guard = self.panic_guard();
+        let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), VmError> {
+            let app = self.ensure_application(&package)?;
+            let act = self.alloc_object(&self.class_in_app(&package, &descriptor))?;
+            self.local_roots.push(act);
+            self.call_instance(act, "<init>", "()V", &[act])?;
+            self.call_instance(act, "attachBaseContext", "(Landroid/content/Context;)V", &[act, app])?;
+            self.set_obj_field(act, ACT, "mIntent", "Landroid/content/Intent;", intent);
+            self.set_obj_field(act, ACT, "a2:caller", STR, caller);
+            if let Some(top) = self.activity_stack.last_mut() { (top.handle, top.night) = (act, gui::lock_dark()); }
+            let bundle = self.first_saved_state()?;
+            for (step, state) in [("onCreate", bundle), ("onStart", 0), ("onResume", 0)] {
+                if self.later_finishes.contains(&act) { break; }
+                self.perform_activity_lifecycle(act, step, state)?;
+            }
+            Ok(())
+        }));
+        let made = made.unwrap_or_else(|_| { self.recover_panic(guard); Err(VmError::Runtime("fallo interno".into())) });
+        self.local_roots.truncate(roots);
+        self.force_render = true;
+        match made {
+            Ok(()) => self.log_framework(format!("ActivityManager: {descriptor} rehecha con el tema {}", if gui::lock_dark() { "oscuro" } else { "claro" })),
+            Err(e) => {
+                let why = self.describe_error(&e);
+                self.log_framework(format!("ActivityManager: {descriptor} no se pudo rehacer: {why}"));
+                if let Some(top) = self.activity_stack.last_mut() { top.night = gui::lock_dark(); }
+                let _ = self.finish_top_activity();
+            }
+        }
     }
 
     /// Los recursos de `package`, estén donde estén: hay un solo juego por app
@@ -13213,43 +13324,8 @@ impl Vm {
         self.apply_profile_for_package(package);
         // Multitasking restore: a parked task comes back instantly
         // (onRestart/onStart/onResume, no onCreate/inflation).
-        if let Some(pos) = self.parked_to_reopen(package, descriptor) {
-            let descriptor = &*self.parked_tasks[pos].descriptor.clone();
-            if let Some(top) = self.activity_stack.last() {
-                let prev = top.handle;
-                let _ = self.perform_activity_lifecycle(prev, "onPause", 0);
-                let _ = self.perform_activity_lifecycle(prev, "onStop", 0);
-            }
-            if let Some(top) = self.activity_stack.last_mut() {
-                top.content_view = self.content_view.take();
-                top.window_title = std::mem::take(&mut self.window_title);
-                top.resources = self.resource_provider.take();
-                top.window = [std::mem::take(&mut self.window_object), std::mem::take(&mut self.decor_view), std::mem::take(&mut self.content_frame)];
-            }
-            let mut record = self.parked_tasks.remove(pos);
-            self.content_view = record.content_view.take();
-            self.put_window(record.window);
-            self.window_title = std::mem::take(&mut record.window_title);
-            self.resource_provider = record.resources.take().or_else(|| self.lent_resources(package));
-            self.package_name = Some(package.to_string());
-            self.resources_object = 0;
-            self.focused_view = 0;
-            self.detached_views.clear();
-            let handle = record.handle;
-            self.activity_stack.push(record);
-            let _ = self.perform_activity_lifecycle(handle, "onRestart", 0);
-            let _ = self.perform_activity_lifecycle(handle, "onStart", 0);
-            let _ = self.perform_activity_lifecycle(handle, "onResume", 0);
-            let label = self
-                .installed_packages
-                .iter()
-                .find(|p| p.package == package)
-                .map(|p| p.label.clone())
-                .unwrap_or_else(|| package.to_string());
-            self.record_recent(package, descriptor, &label);
-            self.log_framework(format!(
-                "ActivityManager: {descriptor} restaurada de multitarea (sin onCreate)"
-            ));
+        if let Some(task) = self.parked_to_reopen(package, descriptor) {
+            self.bring_task(task);
             return Ok(());
         }
         // Pause/stop and save the current foreground.
@@ -13258,12 +13334,7 @@ impl Vm {
             let _ = self.perform_activity_lifecycle(prev, "onPause", 0);
             let _ = self.perform_activity_lifecycle(prev, "onStop", 0);
         }
-        if let Some(top) = self.activity_stack.last_mut() {
-            top.content_view = self.content_view.take();
-            top.window_title = std::mem::take(&mut self.window_title);
-            top.resources = self.resource_provider.take();
-            top.window = [std::mem::take(&mut self.window_object), std::mem::take(&mut self.decor_view), std::mem::take(&mut self.content_frame)];
-        }
+        self.stow_top();
         // Swap in the target package's resources/package name.
         let mut target_resources = self
             .package_runtimes
@@ -13333,6 +13404,8 @@ impl Vm {
                 result_code: 0,
                 result_data: 0,
                 finishing: false,
+                task: 0,
+                night: gui::lock_dark(),
             });
             // Android la crea ya con la pantalla girada.
             self.sync_screen();
@@ -13445,6 +13518,9 @@ impl Vm {
         self.package_name = Some(package);
         self.resources_object = 0;
         self.detached_views.clear();
+        let old_theme = self.api_profile == ApiProfile::Android17
+            && self.activity_stack.last().is_some_and(|r| r.night != gui::lock_dark() && r.package != crate::HOME_PACKAGE);
+        if old_theme && result.is_none() { return self.recreate_top(); }
         let _ = self.perform_activity_lifecycle(handle, "onRestart", 0);
         let _ = self.perform_activity_lifecycle(handle, "onStart", 0);
         // El resultado llega antes que onResume, como en ActivityThread.
@@ -13640,9 +13716,13 @@ impl Vm {
         let parked = self.activity_stack.len().saturating_sub(keep);
         // Oldest first, so the cap never evicts the app just left.
         if parked > 0 {
-            for record in self.activity_stack.drain(keep..) {
-                self.parked_tasks
-                    .retain(|r| !(r.package == record.package && r.descriptor == record.descriptor));
+            // La misma app abierta de cero sustituye a su tarea guardada.
+            let (task, root) = (self.activity_stack[keep].handle, &self.activity_stack[keep]);
+            let (package, descriptor) = (root.package.clone(), root.descriptor.clone());
+            let stale: Vec<u32> = self.parked_tasks.iter().filter(|r| r.handle == r.task && r.package == package && r.descriptor == descriptor).map(|r| r.task).collect();
+            while let Some(i) = self.parked_tasks.iter().rposition(|r| stale.contains(&r.task)) { self.drop_parked(i); }
+            for mut record in self.activity_stack.drain(keep..) {
+                record.task = task;
                 self.parked_tasks.push(record);
             }
         }
@@ -13671,22 +13751,13 @@ impl Vm {
         // M11 unbounded parking is memory pressure and stale
         // state. Destroy the oldest first.
         while self.parked_tasks.len() > keep {
-            let mut old = self.parked_tasks.remove(0);
-            let _ = self.perform_activity_lifecycle(old.handle, "onDestroy", 0);
-            // Its APK resources go back to the package runtime (as in
-            // finish_top_activity); dropping them left the next cold
-            // launch with no layouts ("sin proveedor de recursos").
-            if let Some(res) = old.resources.take() {
-                if let Some(runtime) = self.package_runtimes.get_mut(&old.package) {
-                    if runtime.resources.is_none() {
-                        runtime.resources = Some(res);
-                    }
-                }
-            }
-            self.log_framework(format!(
-                "ActivityManager: tarea aparcada {} destruida (límite {keep}, estabilidad)",
-                old.descriptor
-            ));
+            // La tarea más antigua entera, de arriba abajo; si solo queda una,
+            // las pantallas de su fondo.
+            let oldest = self.parked_tasks[0].task;
+            let whole = self.parked_tasks.iter().any(|r| r.task != oldest);
+            let i = if whole { self.parked_tasks.iter().rposition(|r| r.task == oldest).unwrap_or(0) } else { 0 };
+            self.drop_parked(i);
+            if whole { while let Some(i) = self.parked_tasks.iter().rposition(|r| r.task == oldest) { self.drop_parked(i); } }
         }
     }
 
@@ -32323,6 +32394,8 @@ impl Vm {
                     if self.api_profile == ApiProfile::Android17 && self.display_width > self.display_height { 2 } else { 1 });
                 self.set_obj_field(h, "Landroid/content/res/Configuration;", "fontScale", "F", 1.0f32.to_bits());
                 self.set_obj_field(h, "Landroid/content/res/Configuration;", "touchscreen", "I", 3);
+                // Teléfono, y claro u oscuro.
+                self.set_obj_field(h, "Landroid/content/res/Configuration;", "uiMode", "I", if gui::lock_dark() { 0x21 } else { 0x11 });
                 self.set_obj_field(h, "Landroid/content/res/Configuration;", "screenLayout", "I", 0x02);
                 self.set_obj_field(h, "Landroid/content/res/Configuration;", "densityDpi", "I", self.density_dpi() as u32);
                 self.set_obj_field(h, "Landroid/content/res/Configuration;", "screenWidthDp", "I", (self.display_width as f32 / self.density) as u32);
@@ -33412,14 +33485,15 @@ impl Vm {
             | ("setFactory", _) | ("setCurrentText", _) => Ok(Outcome::ReturnVoid),
             ("isFlipping", _) => Ok(Outcome::ReturnInt(0)),
             ("getCurrentModeType", _) => Ok(Outcome::ReturnInt(1)),
-            ("getNightMode", _) => {
-                let v = self.obj_field(recv, "Landroid/app/UiModeManager;", "mNightMode", "I") as i32;
-                Ok(Outcome::ReturnInt(if v == 0 { 1 } else { v }))
-            }
+            ("getNightMode", _) => Ok(Outcome::ReturnInt(1 + gui::lock_dark() as i32)),
             ("setNightMode", _) => {
-                let v = args.get(1).copied().unwrap_or(0);
-                self.set_obj_field(recv, "Landroid/app/UiModeManager;", "mNightMode", "I", v);
+                // 1 claro, 2 oscuro; los automáticos dejan el que hay.
+                if let v @ 1..=2 = args.get(1).copied().unwrap_or(0) { self.set_lock_dark(v == 2); }
                 Ok(Outcome::ReturnVoid)
+            }
+            ("setNightModeActivated", _) => {
+                self.set_lock_dark(args.get(1).copied().unwrap_or(0) != 0);
+                Ok(Outcome::ReturnInt(1))
             }
             ("enableCarMode", _) | ("disableCarMode", _) => Ok(Outcome::ReturnVoid),
             ("inKeyguardRestrictedInputMode", _) | ("isKeyguardLocked", _)

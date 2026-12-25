@@ -27,6 +27,13 @@ pub struct Widget {
     pub partial: bool,
 }
 
+/// La app que se ve tiene fondo oscuro: los controles usan sus colores claros.
+static DARK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn set_dark(on: bool) { DARK.store(on, std::sync::atomic::Ordering::Relaxed) }
+fn dark() -> bool { DARK.load(std::sync::atomic::Ordering::Relaxed) }
+
+/// Color de control de las apps que no dicen el suyo.
+const ACCENT: u32 = 0xff00_8577;
 const PRIMARY: u32 = 0xde00_0000;
 const NORMAL: u32 = 0x8a00_0000;
 const DISABLED: u32 = 0x4200_0000;
@@ -157,7 +164,7 @@ pub(crate) fn choice_row(node: &mut ViewNode, resource: u32) {
 
 fn new_widget(kind: Kind) -> Widget {
     Widget {
-        kind, own_background: false, tint: None, accent: 0xff00_8577,
+        kind, own_background: false, tint: None, accent: ACCENT,
         progress: 0, secondary: 0, max: 100, indeterminate: false, stars: 5, rating: 0.0, trailing: false, m3: false, partial: false,
     }
 }
@@ -253,8 +260,10 @@ pub fn draw(fb: &mut Framebuffer, node: &ViewNode, clip: Rect, x: i32, y: i32, w
     };
     let (l, t, r, b) = (x as f32, y as f32, (x + w) as f32, (y + h) as f32);
     let cy = (t + b) / 2.0;
-    let on = if node.enabled { widget.accent } else { DISABLED };
-    let off = if node.enabled { NORMAL } else { DISABLED };
+    // En oscuro, los mismos tonos en blanco.
+    let ink = |c: u32| if dark() { c | 0x00ff_ffff } else { c };
+    let on = if node.enabled { widget.accent } else { ink(DISABLED) };
+    let off = if node.enabled { if dark() { 0xb3ff_ffff } else { NORMAL } } else { ink(DISABLED) };
     let own = widget.own_background || node.background.is_some() || node.background_image.is_some()
         || !node.background_states.is_empty();
     match widget.kind {
@@ -268,7 +277,7 @@ pub fn draw(fb: &mut Framebuffer, node: &ViewNode, clip: Rect, x: i32, y: i32, w
             if node.enabled && widget.kind != Kind::ImageButton {
                 shadow(fb, clip, shape, 2.0 * d, if node.pressed { 4.0 } else { 2.0 } * d);
             }
-            round_rect(fb, clip, shape, 2.0 * d, widget.tint.unwrap_or(BUTTON));
+            round_rect(fb, clip, shape, 2.0 * d, widget.tint.unwrap_or(if dark() { 0xff5a_595b } else { BUTTON }));
             if node.pressed { round_rect(fb, clip, shape, 2.0 * d, 0x1f00_0000); }
             if widget.kind == Kind::Toggle {
                 round_rect(fb, clip, (shape.0, shape.3 - 2.0 * d, shape.2, shape.3), 0.0, if node.checked { on } else { off });
@@ -299,14 +308,20 @@ pub fn draw(fb: &mut Framebuffer, node: &ViewNode, clip: Rect, x: i32, y: i32, w
             // Carril de 52×32 dp; pulgar de 24 dp activo y 16 dp en reposo.
             let track = (r - 52.0 * d, cy - 16.0 * d, r, cy + 16.0 * d);
             let fade = |c: u32, a: f32| if node.enabled { c } else { with_alpha(c, a) };
+            // Los de la plataforma (accent_device_default) si la app no dice.
+            let (accent, thumb) = match (widget.accent == ACCENT, dark()) {
+                (true, false) => (0xff4b_5d8b, 0xffff_ffff),
+                (true, true) => (0xffd9_e2ff, 0xff33_4574),
+                (false, _) => (widget.accent, 0xffff_ffff),
+            };
             if node.checked {
-                round_rect(fb, clip, track, 16.0 * d, fade(widget.accent, 0.12));
-                disc(fb, clip, track.2 - 16.0 * d, cy, 12.0 * d, 0xffff_ffff);
+                round_rect(fb, clip, track, 16.0 * d, fade(accent, 0.12));
+                disc(fb, clip, track.2 - 16.0 * d, cy, 12.0 * d, thumb);
             } else {
-                let line = fade(0xff79_747e, 0.12);
+                let line = fade(if dark() { 0xff93_8f99 } else { 0xff79_747e }, 0.12);
                 round_rect(fb, clip, track, 16.0 * d, line);
                 let t = 2.0 * d;
-                round_rect(fb, clip, (track.0 + t, track.1 + t, track.2 - t, track.3 - t), 14.0 * d, 0xffe6_e0e9);
+                round_rect(fb, clip, (track.0 + t, track.1 + t, track.2 - t, track.3 - t), 14.0 * d, if dark() { 0xff36_343b } else { 0xffe6_e0e9 });
                 disc(fb, clip, track.0 + 16.0 * d, cy, 8.0 * d, line);
             }
         }

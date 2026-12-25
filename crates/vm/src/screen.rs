@@ -129,7 +129,7 @@ mod tests {
         let act = vm.alloc_object(ACT).unwrap();
         vm.activity_stack.push(ActivityStackRecord {
             handle: act, package: "a".into(), descriptor: "La/Juego;".into(), content_view: None, window: [0; 3],
-            window_title: String::new(), resources: None, request_code: -1, result_code: 0, result_data: 0, finishing: false,
+            window_title: String::new(), resources: None, request_code: -1, result_code: 0, result_data: 0, finishing: false, task: 0, night: false,
         });
         (vm, act)
     }
