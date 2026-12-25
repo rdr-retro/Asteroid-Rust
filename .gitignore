@@ -16,6 +16,6 @@ rpi-image/rootfs/system/
 /clave OTA*
 *.pk8
 # Recursos de AOSP: los baja tools/galaxy-m11/get-assets.sh
-/crates/vm/assets/fonts/*.ttf
+/crates/vm/assets/fonts/DroidSans*.ttf
 /crates/vm/assets/statusbar/*.png
 /crates/vm/assets/wallpaper/*.png
