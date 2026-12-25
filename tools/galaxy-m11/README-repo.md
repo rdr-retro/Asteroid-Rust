@@ -32,6 +32,7 @@ Hacen falta Rust, el destino musl y un compilador de C para aarch64 (lo usan HTT
 
 ```bash
 rustup target add aarch64-unknown-linux-musl
+tools/galaxy-m11/get-assets.sh   # baja de AOSP los iconos, las fuentes y el fondo
 export CARGO_PROFILE_RELEASE_PANIC=unwind CARGO_PROFILE_RELEASE_OPT_LEVEL=3
 export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
 cargo build --release -p galaxy-m11-init --target aarch64-unknown-linux-musl
