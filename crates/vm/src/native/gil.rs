@@ -100,6 +100,14 @@ pub fn identity() -> Option<Identity> {
     MINE.with(|m| m.borrow().clone()).or_else(|| LAST.lock().unwrap_or_else(|e| e.into_inner()).clone())
 }
 
+/// App de un hilo nativo que va a empezar en `start`: la de quien lo crea; si
+/// ese hilo no la sabe, la dueña de la biblioteca. Nunca la última que pasó
+/// por aquí: a la tienda se le negaban sus clases y su biblioteca de red
+/// abortaba el sistema entero.
+pub fn owner_for(start: usize) -> Option<Identity> {
+    MINE.with(|m| m.borrow().clone()).or_else(|| super::registry::owner_at(start)).or_else(identity)
+}
+
 /// Hilo nativo recién creado: trabaja para la misma app que quien lo creó,
 /// aunque después otra lance código nativo.
 pub fn inherit(id: Option<Identity>) { MINE.with(|m| m.replace(id)); }

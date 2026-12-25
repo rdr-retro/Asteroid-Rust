@@ -59,6 +59,8 @@ pub(crate) mod registry {
         pub file: String,
         pub cname: CString,
         pub lib: Library,
+        /// App que la cargó.
+        pub owner: super::gil::Identity,
     }
 
     /// Boxed so a library's address stays fixed while others load.
@@ -153,6 +155,12 @@ pub(crate) mod registry {
     pub fn lib_for_addr(addr: usize) -> Option<(*const std::ffi::c_char, usize)> {
         let libs = LIBS.lock().unwrap_or_else(|e| e.into_inner());
         libs.iter().find(|l| l.lib.contains(addr)).map(|l| (l.cname.as_ptr(), l.lib.base))
+    }
+
+    /// App que cargó la biblioteca a la que pertenece `addr`.
+    pub fn owner_at(addr: usize) -> Option<super::gil::Identity> {
+        let libs = LIBS.lock().unwrap_or_else(|e| e.into_inner());
+        libs.iter().find(|l| l.lib.contains(addr)).map(|l| l.owner.clone())
     }
 
     /// Como `lib_for_addr`, sin esperar: desde el manejador de una señal.
@@ -334,7 +342,7 @@ impl Vm {
         let cname = std::ffi::CString::new(file.clone()).unwrap_or_default();
         let idx = {
             let mut libs = registry::LIBS.lock().unwrap_or_else(|e| e.into_inner());
-            libs.push(Box::new(registry::Loaded { file: file.clone(), cname, lib }));
+            libs.push(Box::new(registry::Loaded { file: file.clone(), cname, lib, owner: (self.package_name.clone(), self.api_profile) }));
             libs.len() - 1
         };
         // Initializers run without the registry lock (they may dlopen).

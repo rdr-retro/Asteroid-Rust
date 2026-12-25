@@ -132,7 +132,7 @@ extern "C" fn thread_main(p: *mut c_void) -> *mut c_void {
 }
 
 unsafe fn pthread_create(c: &mut Cpu) {
-    let s = Box::into_raw(Box::new(Start { f: c.x[2], arg: c.x[3], owner: super::gil::identity() }));
+    let s = Box::into_raw(Box::new(Start { f: c.x[2], arg: c.x[3], owner: super::gil::owner_for(c.x[2] as usize) }));
     c.x[2] = thread_main as *const () as u64;
     c.x[3] = s as u64;
     bionic_call(c, "pthread_create");

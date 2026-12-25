@@ -769,9 +769,30 @@ pub(crate) fn release_flocks() -> usize {
     held.into_iter().filter(|&(fd, d, i)| inode(fd) == Some((d, i)) && unsafe { libc::flock(fd, libc::LOCK_UN) } == 0).count()
 }
 
+type Body = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
+struct Start { body: Body, arg: *mut c_void, owner: Option<super::gil::Identity> }
+
+unsafe extern "C" fn thread_main(p: *mut c_void) -> *mut c_void {
+    // `pthread_exit` no vuelve aquí: que no quede nada por soltar.
+    let Start { body, arg, owner } = *unsafe { Box::from_raw(p as *mut Start) };
+    super::gil::inherit(owner);
+    unsafe { body(arg) }
+}
+
+/// El hilo nuevo trabaja para la app de quien lo crea.
+unsafe extern "C" fn b_pthread_create(out: *mut libc::pthread_t, attr: *const libc::pthread_attr_t, body: Body, arg: *mut c_void) -> c_int {
+    let start = Box::into_raw(Box::new(Start { body, arg, owner: super::gil::owner_for(body as usize) }));
+    unsafe {
+        let r = libc::pthread_create(out, attr, std::mem::transmute::<Body, _>(thread_main), start.cast());
+        if r != 0 { drop(Box::from_raw(start)); }
+        r
+    }
+}
+
 pub(crate) fn abi_shim(name: &str) -> Option<usize> {
     Some(match name {
         "flock" => b_flock as usize,
+        "pthread_create" => b_pthread_create as usize,
         "sigemptyset" => b_sigemptyset as usize,
         "sigfillset" => b_sigfillset as usize,
         "sigaddset" => b_sigaddset as usize,
@@ -1045,5 +1066,37 @@ mod env_tests {
         }
         assert_eq!(get(c"A2X"), None);
         assert_eq!(std::env::var_os("A2X"), None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Un hilo de una biblioteca es de la app que lo crea aunque, antes de que
+    /// llame a Java, otra ejecute código nativo.
+    #[test]
+    fn native_threads_belong_to_their_creator() {
+        use crate::native::gil;
+        use crate::profile::ApiProfile;
+        unsafe extern "C" fn body(gate: *mut c_void) -> *mut c_void {
+            let gate = unsafe { &*(gate as *const std::sync::Barrier) };
+            gate.wait();
+            Box::into_raw(Box::new(gil::identity())).cast()
+        }
+        let id = |p: &str| Some((Some(p.to_string()), ApiProfile::Android17));
+        let gate = std::sync::Barrier::new(2);
+        let before = gil::set_identity(id("com.tienda"));
+        let made = unsafe {
+            let mut t: libc::pthread_t = std::mem::zeroed();
+            assert_eq!(b_pthread_create(&mut t, std::ptr::null(), body, &gate as *const _ as *mut c_void), 0);
+            gil::set_identity(id("com.ajustes"));
+            gate.wait();
+            let mut r = std::ptr::null_mut();
+            libc::pthread_join(t, &mut r);
+            *Box::from_raw(r as *mut Option<gil::Identity>)
+        };
+        gil::inherit(before);
+        assert_eq!(made, id("com.tienda"));
     }
 }
