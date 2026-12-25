@@ -65,3 +65,14 @@ Copy the pattern of `gui/power_menu.rs`: a struct keeps the frame that was below
 (`base`), draws itself on top while animating, and says when it is still. Hook it
 in `power.rs` (`overlay_*`, `*_covers`, `overlay_moving`). Draw through helpers
 that exist on both paths, such as `fill_round`, `draw_vector` and `draw_text`.
+
+## Tasks and dark theme (v81)
+
+- **Tasks.** Leaving an app parks all its screens as one task (`ActivityStackRecord::task`). Only the
+  launcher and recents bring a task back, and always whole (`bring_task`). Inside an app a new screen is
+  always new: Settings uses one class (`SubSettings`) for every page, so a class name never identifies one.
+- **Dark theme.** One switch for the device, `gui::lock_dark()`: the shade's moon tile and the Settings
+  switch (`UiModeManager`) both write it. It selects `-night` resources, `Configuration.uiMode` and the
+  night values of `android.R` (`framework17_noche.txt`). `theme_tick` recreates the visible screen; parked
+  ones are recreated when shown again. Scroll position is lost, and `configChanges` is not honoured yet.
+- Apps without a dark version stay light; `material::set_dark` follows the window background, not the switch.
