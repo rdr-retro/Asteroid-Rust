@@ -72,7 +72,7 @@ impl Vm {
         }
         let forever = until.is_none();
         let until = if forever && !self.on_worker() { Some(Instant::now() + Duration::from_secs(5)) } else { until };
-        let got = self.blocking_wait(until, |vm| take(vm.jlock(h)));
+        let got = self.blocking_wait_on(h, until, |vm| take(vm.jlock(h)));
         if !got && forever {
             self.log_framework(format!("candado {h}: su dueño no lo suelta; el hilo continúa"));
         }
@@ -130,8 +130,8 @@ impl Vm {
                     }
                 }
                 match name {
-                    "signal" => { self.jlock(recv).waiting.pop_front(); Ok(Outcome::ReturnVoid) }
-                    "signalAll" => { self.jlock(recv).waiting.clear(); Ok(Outcome::ReturnVoid) }
+                    "signal" => { self.jlock(recv).waiting.pop_front(); self.wake_polls(recv); Ok(Outcome::ReturnVoid) }
+                    "signalAll" => { self.jlock(recv).waiting.clear(); self.wake_polls(recv); Ok(Outcome::ReturnVoid) }
                     _ => {
                         let quiet = name == "awaitUninterruptibly";
                         if !quiet { self.check_interrupt()?; }
@@ -146,8 +146,9 @@ impl Vm {
                         c.waiting.push_back(ticket);
                         let l = self.jlock(lock);
                         let holds = std::mem::take(&mut l.holds);
+                        self.wake_polls(lock);
                         let capped = if until.is_none() && !self.on_worker() { Some(Instant::now() + Duration::from_secs(5)) } else { until };
-                        let signalled = self.blocking_wait(capped, |vm| {
+                        let signalled = self.blocking_wait_on(recv, capped, |vm| {
                             !vm.jlock(recv).waiting.contains(&ticket) || (!quiet && vm.interrupt_pending())
                         });
                         self.jlock(recv).waiting.retain(|t| *t != ticket);
@@ -176,7 +177,7 @@ impl Vm {
                         int(self.jlock_acquire(recv, until, take) as i32)
                     }
                     "tryAcquire" => int(take(self.jlock(recv)) as i32),
-                    "release" => { self.jlock(recv).permits += n; Ok(Outcome::ReturnVoid) }
+                    "release" => { self.jlock(recv).permits += n; self.wake_polls(recv); Ok(Outcome::ReturnVoid) }
                     "availablePermits" => int(self.jlock(recv).permits),
                     "drainPermits" => int(std::mem::take(&mut self.jlock(recv).permits)),
                     _ => int(0),
@@ -207,6 +208,7 @@ impl Vm {
                             }
                             l.holds -= 1;
                         }
+                        self.wake_polls(h);
                         Ok(Outcome::ReturnVoid)
                     }
                     "newCondition" if shared => Err(VmError::Throw("Ljava/lang/UnsupportedOperationException;".into(), String::new())),

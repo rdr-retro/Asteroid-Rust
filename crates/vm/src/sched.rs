@@ -21,6 +21,13 @@ use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+/// Lo que esperan los hilos parados por una clase que otro inicializa.
+pub(crate) const CLASS_READY: u32 = u32::MAX;
+/// Red de las esperas: primera mirada, tope sin quien avise y tope con aviso.
+const FIRST_NAP: Duration = Duration::from_millis(2);
+const BLIND_NAP: Duration = Duration::from_millis(16);
+const LONG_NAP: Duration = Duration::from_millis(250);
+
 /// Worker scheduling state, owned by the scheduler mutex.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum WState {
@@ -30,6 +37,9 @@ pub(crate) enum WState {
     Sleep(Instant),
     /// `Object.wait` on a monitor (until notified or the deadline).
     Wait { handle: u32, until: Option<Instant>, notified: bool },
+    /// Espera a que cambie algo de `on` (cola, candado, futuro…). Despierta
+    /// con el aviso; `until` es solo la red por si alguno falta.
+    Poll { on: u32, until: Instant },
     /// Blocked on I/O without the baton.
     Io,
     /// Finished; the OS thread is gone.
@@ -79,12 +89,16 @@ pub(crate) enum Job {
     Gl { view: u32, thread: u32 },
     /// `HandlerThread` con cola propia (loopers17.rs).
     Looper { thread: u32, looper: u32 },
+    #[cfg(test)]
+    Test { thread: u32, body: Box<dyn FnOnce(&mut Vm) + Send> },
 }
 
 impl Job {
     pub(crate) fn handles(&self) -> Vec<u32> {
         match self {
             Job::Thread { thread } => vec![*thread],
+            #[cfg(test)]
+            Job::Test { thread, .. } => vec![*thread],
             Job::Looper { thread, looper } => vec![*thread, *looper],
             Job::Async { task, params, thread } => vec![*task, *params, *thread],
             Job::Service { service, thread } => vec![*service, *thread],
@@ -275,6 +289,8 @@ impl Vm {
         };
         let thread = match &job {
             Job::Thread { thread } | Job::Async { thread, .. } | Job::Service { thread, .. } | Job::Gl { thread, .. } | Job::Looper { thread, .. } => *thread,
+            #[cfg(test)]
+            Job::Test { thread, .. } => *thread,
         };
         let code = match &job { Job::Async { task, .. } => *task, Job::Service { service, .. } => *service, _ => 0 };
         let target = self.obj_field(thread, "Ljava/lang/Thread;", "target", "Ljava/lang/Runnable;");
@@ -345,7 +361,7 @@ impl Vm {
                     if rest && Some(w.id) != blocker && hidden.contains(&w.id) { continue; }
                     let runnable = match w.state {
                         WState::Ready => true,
-                        WState::Sleep(t) => t <= now,
+                        WState::Sleep(t) | WState::Poll { until: t, .. } => t <= now,
                         WState::Wait { until, notified, .. } => notified || until.is_some_and(|t| t <= now),
                         WState::Io | WState::Done => false,
                     };
@@ -569,13 +585,21 @@ impl Vm {
     /// (BlockingQueue.take/poll(timeout)). Workers sleep in short
     /// slices handing the baton back; the UI thread runs workers.
     /// Without threads nobody else can fill the queue: one check.
-    pub(crate) fn blocking_wait(&mut self, until: Option<Instant>, mut done: impl FnMut(&mut Vm) -> bool) -> bool {
+    pub(crate) fn blocking_wait(&mut self, until: Option<Instant>, done: impl FnMut(&mut Vm) -> bool) -> bool {
+        self.blocking_wait_on(0, until, done)
+    }
+
+    /// Lo mismo cuando quien cambie la condición avisa con `wake_polls(on)`.
+    /// Cada hilo parado miraba cada 2 ms: con decenas de ellos el testigo no
+    /// paraba de cambiar de manos y el que trabajaba apenas avanzaba.
+    pub(crate) fn blocking_wait_on(&mut self, on: u32, until: Option<Instant>, mut done: impl FnMut(&mut Vm) -> bool) -> bool {
         if !self.threads_enabled() {
             return done(self);
         }
         if !self.on_worker() {
             return self.ui_wait_for(until, done);
         }
+        let mut nap = FIRST_NAP;
         loop {
             if done(self) {
                 return true;
@@ -584,9 +608,28 @@ impl Vm {
             if until.is_some_and(|t| now >= t) {
                 return false;
             }
-            let step = now + Duration::from_millis(2);
-            let wake = until.map_or(step, |t| t.min(step));
-            self.worker_yield(WState::Sleep(wake));
+            let step = now + nap;
+            self.poll_on(on, until.map_or(step, |t| t.min(step)));
+            nap = (nap * 2).min(if on == 0 { BLIND_NAP } else { LONG_NAP });
+        }
+    }
+
+    /// Duerme hasta que avisen de `on` o llegue `until`.
+    fn poll_on(&mut self, on: u32, until: Instant) {
+        self.polling.push(on);
+        self.worker_yield(WState::Poll { on, until });
+        if let Some(i) = self.polling.iter().position(|h| *h == on) { self.polling.swap_remove(i); }
+    }
+
+    /// Ha cambiado algo de `on`: que lo miren ya quienes lo esperan. Sin
+    /// nadie esperando solo cuesta mirar una lista corta.
+    pub(crate) fn wake_polls(&mut self, on: u32) {
+        if on == 0 || !self.polling.contains(&on) { return; }
+        let Some(sched) = self.sched.clone() else { return };
+        let mut g = sched.m.lock().unwrap();
+        let now = Instant::now();
+        for w in g.workers.iter_mut() {
+            if let WState::Poll { on: h, until } = &mut w.state { if *h == on { *until = now; } }
         }
     }
 
@@ -603,7 +646,7 @@ impl Vm {
                 continue;
             }
             match &mut w.state {
-                WState::Sleep(t) => *t = Instant::now(),
+                WState::Sleep(t) | WState::Poll { until: t, .. } => *t = Instant::now(),
                 WState::Wait { notified, .. } => *notified = true,
                 _ => {}
             }
@@ -629,10 +672,15 @@ impl Vm {
     }
 
     /// `blocking_wait` that `Thread.interrupt()` ends with an exception.
-    pub(crate) fn interruptible_wait(&mut self, until: Option<Instant>, mut done: impl FnMut(&mut Vm) -> bool) -> Result<bool, VmError> {
+    pub(crate) fn interruptible_wait(&mut self, until: Option<Instant>, done: impl FnMut(&mut Vm) -> bool) -> Result<bool, VmError> {
+        self.interruptible_wait_on(0, until, done)
+    }
+
+    /// Con aviso (`wake_polls`), como `blocking_wait_on`.
+    pub(crate) fn interruptible_wait_on(&mut self, on: u32, until: Option<Instant>, mut done: impl FnMut(&mut Vm) -> bool) -> Result<bool, VmError> {
         self.check_interrupt()?;
         let mut ok = false;
-        self.blocking_wait(until, |vm| { ok = done(vm); ok || vm.interrupt_pending() });
+        self.blocking_wait_on(on, until, |vm| { ok = done(vm); ok || vm.interrupt_pending() });
         if !ok { self.check_interrupt()?; }
         Ok(ok)
     }
@@ -731,6 +779,7 @@ impl Vm {
     /// `notify`/`notifyAll` on `handle`: wake waiting workers (and the
     /// UI thread if it waits there).
     pub(crate) fn sched_notify(&mut self, handle: u32, all: bool) {
+        self.wake_polls(handle);
         if self.ui_waiting == Some((handle, false)) {
             self.ui_waiting = Some((handle, true));
             if !all {
@@ -760,6 +809,7 @@ impl Vm {
             return Err(VmError::IllegalMonitorState);
         }
         let count = monitor.release_all(tid);
+        self.wake_polls(handle);
         let until = timeout.filter(|d| !d.is_zero()).map(|d| Instant::now() + d);
         if self.on_worker() {
             self.worker_yield(WState::Wait { handle, until, notified: false });
@@ -784,9 +834,11 @@ impl Vm {
         }
         self.monitor_waits.insert(tid, handle);
         if self.on_worker() {
+            // Lo suelta quien lo tenga (`wake_polls`); sin aviso, se reintenta.
+            let mut nap = Duration::from_micros(500);
             while !monitor.try_enter_n(tid, count) {
-                // Not Wait: retried every scheduling round.
-                self.worker_yield(WState::Sleep(Instant::now()));
+                self.poll_on(handle, Instant::now() + nap);
+                nap = (nap * 2).min(BLIND_NAP);
             }
         } else {
             let m2 = monitor.clone();
@@ -917,6 +969,8 @@ impl Vm {
                 self.sched_notify(thread, true);
             }
             Job::Looper { thread, looper } => self.run_looper(thread, looper),
+            #[cfg(test)]
+            Job::Test { body, .. } => body(self),
             Job::Service { service, .. } => {
                 self.local_roots.push(service);
                 while let Some(intent) = self.intent_queue.get(&service).and_then(|q| q.front().copied()) {
@@ -1022,6 +1076,28 @@ impl Vm {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Un hilo parado en una cola no gasta turnos, y el aviso lo despierta ya.
+    #[test]
+    fn waiting_threads_sleep_until_told() {
+        let mut vm = Vm::empty();
+        vm.enable_threads();
+        let q = vm.alloc_object("Ljava/lang/Object;").unwrap();
+        let (looks, open) = (Arc::new(std::sync::atomic::AtomicU32::new(0)), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        let relaxed = std::sync::atomic::Ordering::Relaxed;
+        let (l, o) = (looks.clone(), open.clone());
+        assert!(vm.spawn_worker(Job::Test { thread: q, body: Box::new(move |vm| {
+            vm.blocking_wait_on(q, None, |_| { l.fetch_add(1, relaxed); o.load(relaxed) });
+        }) }, "espera"));
+        vm.idle(Duration::from_millis(400));
+        assert!((2..14).contains(&looks.load(relaxed)), "miró {} veces", looks.load(relaxed));
+        open.store(true, relaxed);
+        vm.wake_polls(q);
+        let told = Instant::now();
+        while vm.worker_count() > 0 && told.elapsed() < Duration::from_secs(2) { vm.idle(Duration::from_millis(1)); }
+        assert!(told.elapsed() < Duration::from_millis(100), "tardó {:?}", told.elapsed());
+        assert!(vm.polling.is_empty());
+    }
     use crate::{ClassInfo, FieldInfo, MethodInfo, MethodKind};
 
     /// Una clase a medio inicializar por otro hilo no se usa: hay que

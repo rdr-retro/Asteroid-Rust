@@ -5974,6 +5974,7 @@ impl Vm {
             "add" | "offer" => {
                 let x = args.get(1).copied().unwrap_or(0);
                 self.pq_elems_mut(receiver, pc)?.push(x);
+                self.wake_polls(receiver);
                 Ok(Outcome::ReturnInt(1))
             }
             "peek" | "element" => match self.pq_head(receiver) {
@@ -6257,13 +6258,7 @@ impl Vm {
                 self.check_interrupt()?;
                 if count(self) > 0 && self.threads_enabled() {
                     if self.on_worker() {
-                        while count(self) > 0 && !self.interrupt_pending() {
-                            let now = std::time::Instant::now();
-                            if until.is_some_and(|t| now >= t) { break; }
-                            let step = now + std::time::Duration::from_millis(10);
-                            let wake = until.map(|t| t.min(step)).unwrap_or(step);
-                            self.worker_yield(crate::sched::WState::Wait { handle: receiver, until: Some(wake), notified: false });
-                        }
+                        self.blocking_wait_on(receiver, until, |vm| count(vm) == 0 || vm.interrupt_pending());
                     } else {
                         // UI thread: run workers meanwhile; never hang the
                         // app forever on a latch nobody will open.
@@ -6308,6 +6303,7 @@ impl Vm {
                 let (add, add_sig) = if name.ends_with("First") { ("addFirst", "(Ljava/lang/Object;)V") } else { ("addLast", "(Ljava/lang/Object;)V") };
                 let x = args.get(1).copied().unwrap_or(0);
                 self.call_instance(receiver, add, add_sig, &[receiver, x])?;
+                self.wake_polls(receiver);
                 Ok(if name.starts_with("offer") { Outcome::ReturnInt(1) } else { Outcome::ReturnVoid })
             }
             _ => {
@@ -6318,7 +6314,7 @@ impl Vm {
                 } else {
                     None
                 };
-                self.interruptible_wait(until, |vm| matches!(
+                self.interruptible_wait_on(receiver, until, |vm| matches!(
                     vm.call_instance(receiver, "isEmpty", "()Z", &[receiver]), Ok(Outcome::ReturnInt(0))))?;
                 let poll = if first { "pollFirst" } else { "pollLast" };
                 self.call_instance(receiver, poll, "()Ljava/lang/Object;", &[receiver])
@@ -6363,6 +6359,7 @@ impl Vm {
                 if x == 0 { return Err(VmError::NullPointer { pc }); }
                 let obj = self.heap.get_mut((receiver-1) as usize).ok_or(VmError::BadHandle { handle: receiver, pc })?;
                 if let ObjectKind::RustBlockingQueue(v) = &mut obj.kind { v.push(x); }
+                self.wake_polls(receiver);
                 if name != "put" { Ok(Outcome::ReturnInt(1)) } else { Ok(Outcome::ReturnVoid) }
             }
             "take" | "poll" => {
@@ -6376,7 +6373,7 @@ impl Vm {
                     } else {
                         None
                     };
-                    self.interruptible_wait(until, |vm| matches!(
+                    self.interruptible_wait_on(receiver, until, |vm| matches!(
                         vm.object(receiver).map(|o| &o.kind),
                         Some(ObjectKind::RustBlockingQueue(v)) if !v.is_empty()))?;
                 }

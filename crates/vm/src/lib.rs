@@ -789,6 +789,8 @@ pub struct Vm {
     first_constants: HashMap<String, (usize, Option<(String, String, String)>)>,
     /// Lo que nombran las apps y aún no es del framework.
     auto_refs_left: modern::FrameworkRefs,
+    /// Lo que esperan ahora mismo los hilos parados (`sched::wake_polls`).
+    polling: Vec<u32>,
     /// `is_instance` ya resueltos (clase, tipo) y su generación.
     assignable: std::cell::RefCell<(u64, object::FxMap<(usize, usize), bool>)>,
     /// Forma de los objetos de cada clase, con la generación en que se hizo.
@@ -1314,6 +1316,7 @@ impl Vm {
             auto_refs_seen: 0,
             first_constants: HashMap::new(),
             auto_refs_left: Default::default(),
+            polling: Vec::new(),
             assignable: Default::default(),
             class_shapes: Default::default(),
             statics_wide: Default::default(),
@@ -2253,6 +2256,7 @@ impl Vm {
         self.pending_trace = Some(TraceFrame::new(&class, &"<clinit>", &"()V"));
         let result = self.run_item(&code, &[], dex_id);
         self.initializing.remove(class);
+        if !self.init_waits.is_empty() { self.wake_polls(crate::sched::CLASS_READY); }
         result?;
         self.initialized.insert(class.to_string());
         Ok(())
@@ -2274,7 +2278,7 @@ impl Vm {
         }
         self.init_waits.insert(me, class.to_string());
         let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        if !self.blocking_wait(Some(limit), |vm| vm.initializing.get(class) != Some(&owner)) {
+        if !self.blocking_wait_on(crate::sched::CLASS_READY, Some(limit), |vm| vm.initializing.get(class) != Some(&owner)) {
             self.log_framework(format!("{class}: su inicialización en otro hilo no termina, se sigue sin ella"));
         }
         self.init_waits.remove(&me);
@@ -10102,6 +10106,7 @@ impl Vm {
             if owner == me {
                 for _ in before..count {
                     let _ = self.monitors.get_or_create(h).exit(me);
+                    self.wake_polls(h);
                 }
             }
         }
@@ -10161,6 +10166,7 @@ impl Vm {
         // not keep its monitors: every other thread would wait forever.
         for h in held {
             let _ = self.monitors.get_or_create(h).exit(self.monitor_tid);
+            self.wake_polls(h);
         }
         self.rust_context = caller_rust;
         JAVA_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
@@ -10321,7 +10327,8 @@ impl Vm {
                     } else {
                         // monitor-exit
                         match monitor.exit(thread_id) {
-                            Ok(_released) => {
+                            Ok(released) => {
+                                if released { self.wake_polls(h); }
                                 if let Some(i) = held.iter().rposition(|m| *m == h) { held.remove(i); }
                             }
                             Err(e) => {

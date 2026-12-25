@@ -690,7 +690,7 @@ impl Vm {
                 "remainingCapacity" => int(i32::MAX),
                 "take" | "poll" => {
                     let until = if name == "poll" { self.timeout_deadline(a(1), a(2), a(3)) } else { None };
-                    if let Err(e) = self.interruptible_wait(until, |vm| matches!(
+                    if let Err(e) = self.interruptible_wait_on(recv, until, |vm| matches!(
                         vm.object(recv).map(|o| &o.kind), Some(ObjectKind::RustPriorityQueue(v)) if !v.is_empty())) { return Some(Err(e)); }
                     Some(self.native_pq_fn(args.get(..1)?, "poll", 0))
                 }

@@ -128,6 +128,7 @@ impl Vm {
     fn finish_future(&mut self, ft: u32, state: u32) -> Result<(), VmError> {
         self.set_state(ft, state);
         self.set_obj_field(ft, FT, "done", "Z", 1);
+        self.wake_polls(ft);
         // FutureTask.done(): solo si la app lo redefine.
         let class = self.object_class(ft).unwrap_or("").to_string();
         if self.find_method_declaring(&class, "done", "()V").is_some_and(|(_, m)| matches!(m.kind, MethodKind::Code { .. })) {
@@ -154,7 +155,7 @@ impl Vm {
             "get" => Some((|| {
                 if !self.threads_enabled() { self.future_run17(ft)?; }
                 let until = if sig.starts_with("(J") { self.timeout_deadline(a(1), a(2), a(3)) } else { None };
-                if self.state(ft) < DONE && !self.interruptible_wait(until, |vm| vm.state(ft) >= DONE)? {
+                if self.state(ft) < DONE && !self.interruptible_wait_on(ft, until, |vm| vm.state(ft) >= DONE)? {
                     return Err(thrown("TimeoutException", ""));
                 }
                 match self.state(ft) {
@@ -266,7 +267,7 @@ impl Vm {
                 let wait = next.map_or(IDLE, |(_, at)| Duration::from_nanos((at - now).max(0) as u64));
                 let idle = self.pn(exec, "a2:idle");
                 self.pnset(exec, "a2:idle", idle + 1);
-                let woke = self.interruptible_wait(Some(Instant::now() + wait), |vm| {
+                let woke = self.interruptible_wait_on(exec, Some(Instant::now() + wait), |vm| {
                     vm.pn(exec, "a2:shutdown") != stop || vm.next_task(q).map(|n| n.1) != next.map(|n| n.1)
                 });
                 let idle = self.pn(exec, "a2:idle");
@@ -423,7 +424,7 @@ impl Vm {
             }
             "awaitTermination" => {
                 let until = self.timeout_deadline(a(1), a(2), a(3));
-                Some(self.interruptible_wait(until, |vm| vm.pn(exec, "a2:shutdown") != 0 && vm.pn(exec, "a2:workers") == 0).map(|b| Outcome::ReturnInt(b as i32)))
+                Some(self.interruptible_wait_on(exec, until, |vm| vm.pn(exec, "a2:shutdown") != 0 && vm.pn(exec, "a2:workers") == 0).map(|b| Outcome::ReturnInt(b as i32)))
             }
             "getPoolSize" | "getLargestPoolSize" => ok(Outcome::ReturnInt(self.pn(exec, "a2:workers") as i32)),
             "getActiveCount" => ok(Outcome::ReturnInt(self.pn(exec, "a2:workers").saturating_sub(self.pn(exec, "a2:idle")) as i32)),

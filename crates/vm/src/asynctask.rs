@@ -26,6 +26,7 @@ impl Vm {
         };
         self.set_obj_field(task, TASK, "a2:result", OBJ, h);
         self.set_obj_field(task, TASK, STATE, "I", state);
+        self.wake_polls(task);
     }
 
     pub(crate) fn async_get(&mut self, task: u32, sig: &str, args: &[u32]) -> Result<Outcome, VmError> {
@@ -33,7 +34,7 @@ impl Vm {
         let until = if sig.starts_with("(J") { self.timeout_deadline(a(1), a(2), a(3)) } else { None };
         let thrown = |class: &str| VmError::Throw(format!("Ljava/util/concurrent/{class};"), String::new());
         let over = |vm: &Vm| vm.obj_field(task, TASK, STATE, "I") >= DONE || vm.obj_field(task, TASK, "mCancelled", "Z") != 0;
-        if !over(self) && !self.interruptible_wait(until, |vm| over(vm))? { return Err(thrown("TimeoutException")); }
+        if !over(self) && !self.interruptible_wait_on(task, until, |vm| over(vm))? { return Err(thrown("TimeoutException")); }
         if self.obj_field(task, TASK, "mCancelled", "Z") != 0 { return Err(thrown("CancellationException")); }
         let h = self.obj_field(task, TASK, "a2:result", OBJ);
         if self.obj_field(task, TASK, STATE, "I") == FAILED {
