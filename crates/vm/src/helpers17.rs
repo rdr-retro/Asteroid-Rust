@@ -18,6 +18,38 @@ fn readable(bytes: i64, short: bool) -> (String, &'static str) {
     (format!("{}{v:.digits$}", if bytes < 0 { "-" } else { "" }), UNITS[unit])
 }
 
+/// `android.util.MathUtils` con números de 32 bits; `None` lo que no se usa.
+fn math_utils(name: &str, sig: &str, args: &[u32]) -> Option<i32> {
+    let f = |i: usize| f32::from_bits(args.get(i).copied().unwrap_or(0));
+    let int = |i: usize| args.get(i).copied().unwrap_or(0) as i32;
+    let v = match (name, sig) {
+        ("norm" | "lerpInv", "(FFF)F") => if f(0) == f(1) { 0.0 } else { (f(2) - f(0)) / (f(1) - f(0)) },
+        ("lerp", "(FFF)F") => f(0) + (f(1) - f(0)) * f(2),
+        ("lerp", "(IIF)F") => int(0) as f32 + (int(1) - int(0)) as f32 * f(2),
+        ("constrain", "(FFF)F") => if f(0) < f(1) { f(1) } else if f(0) > f(2) { f(2) } else { f(0) },
+        ("constrain", "(III)I") => return Some(if int(0) < int(1) { int(1) } else { int(0).min(int(2)) }),
+        ("sqrt", "(F)F") => f(0).sqrt(),
+        ("log", "(F)F") => f(0).ln(),
+        ("exp", "(F)F") => f(0).exp(),
+        ("sq", "(F)F") => f(0) * f(0),
+        ("pow", "(FF)F") => f(0).powf(f(1)),
+        ("abs", "(F)F") => f(0).abs(),
+        ("max", "(FF)F") => f(0).max(f(1)),
+        ("min", "(FF)F") => f(0).min(f(1)),
+        _ => return None,
+    };
+    Some(v.to_bits() as i32)
+}
+
+#[test]
+fn math_utils_gives_the_brightness_percentage() {
+    let call = |n: &str, s: &str, a: &[f32]| f32::from_bits(math_utils(n, s, &a.iter().map(|v| v.to_bits()).collect::<Vec<_>>()).unwrap() as u32);
+    assert_eq!(call("norm", "(FFF)F", &[0.0, 1.0, 0.25]), 0.25);
+    assert_eq!(call("constrain", "(FFF)F", &[3.0, 0.0, 1.0]), 1.0);
+    let half = math_utils("lerp", "(IIF)F", &[0, 65535, 0.5f32.to_bits()]).unwrap();
+    assert_eq!(f32::from_bits(half as u32), 32767.5);
+}
+
 impl Vm {
     pub(crate) fn helpers17_call(&mut self, declaring: &str, args: &[u32], sig: &str, name: &str) -> Option<Result<Outcome, VmError>> {
         let a = |i: usize| args.get(i).copied().unwrap_or(0);
@@ -93,7 +125,10 @@ impl Vm {
             }
             // Ninguna VPN configurada.
             "getVpnConfig" | "getLegacyVpnInfo" if declaring == "Landroid/net/VpnManager;" => obj(0),
+            _ if declaring == "Landroid/util/MathUtils;" => math_utils(name, sig, args).map(|v| Ok(Outcome::ReturnInt(v))),
             "createContextAsUser" => obj(recv),
+            "startActivityAsUser" if sig.starts_with("(Landroid/content/Intent;") =>
+                Some(self.start_activity_intent(a(1), recv).map(|_| Outcome::ReturnVoid)),
             "getUser" if sig == "()Landroid/os/UserHandle;" && self.object_class(recv).map(str::to_string).is_some_and(|c| self.class_is(&c, "Landroid/content/Context;")) =>
                 Some(self.user_handle(0).map(Outcome::ReturnObject)),
             "createPackageContextAsUser" => Some(self.call_instance(recv, "createPackageContext", "(Ljava/lang/String;I)Landroid/content/Context;", &[recv, a(1), a(2)])),

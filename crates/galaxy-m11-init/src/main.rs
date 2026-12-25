@@ -59,7 +59,7 @@ mod super_camera;
 /// Densidad para un ancho de panel: lógico ~360dp de ancho
 /// (720px -> 2.0 exacto en el M11), acotada 1.0..=3.0.
 /// Número de esta versión: el de la ROM y el de la actualización.
-macro_rules! version { () => { "78" } }
+macro_rules! version { () => { "79" } }
 pub(crate) use version;
 
 fn density_for_width(width: usize) -> f32 {
@@ -406,9 +406,8 @@ fn wake_display() {
                         .unwrap_or(255);
                     if dir.join("brightness").exists() {
                         if verbose {
-                            log(&format!("backlight {name}: brillo -> {max}"));
+                            log(&format!("backlight {name}: máximo {max}"));
                         }
-                        write_sysfs(&dir.join("brightness").to_string_lossy(), &max.to_string());
                     }
                     if dir.join("bl_power").exists() {
                         write_sysfs(&dir.join("bl_power").to_string_lossy(), "0");
@@ -422,6 +421,7 @@ fn wake_display() {
             }
         }
     }
+    asteroid_vm::brightness17::light_panel();
 }
 
 /// Apaga panel y backlight (botón power, v21): espejo de
@@ -3416,6 +3416,13 @@ fn run_launcher(mut fb: Framebuffer) {
                     }
                 }
                 TouchEvent::Move(..) if nav_held => {}
+                // La barra de brillo sigue al dedo hasta que se levanta.
+                TouchEvent::Down(x, y) if vm.brightness_touch(0, x as i32, y as i32) => {
+                    press = None;
+                    fling_px_frame = 0.0;
+                }
+                TouchEvent::Move(x, y) if vm.brightness_touch(1, x as i32, y as i32) => {}
+                TouchEvent::Up(..) | TouchEvent::PrimarySwitch(..) if vm.brightness_touch(2, 0, 0) => {}
                 // El launcher recibe el dedo tal cual.
                 TouchEvent::Down(x, y) if vm.home_touch(0, x as i32, y as i32) => {
                     press = None;
@@ -3845,6 +3852,14 @@ fn dry_run(script: &str) {
             // Dedo que cruza una app: `deslizar X0 Y0 X1 Y1`.
             "deslizar" => {
                 let (x0, y0, x1, y1) = (number(1), number(2), number(3), number(4));
+                if vm.brightness_touch(0, x0, y0) {
+                    for i in 1..=12 {
+                        vm.brightness_touch(1, x0 + (x1 - x0) * i / 12, y0 + (y1 - y0) * i / 12);
+                        spin(&mut vm, Duration::from_millis(16));
+                    }
+                    vm.brightness_touch(2, x1, y1);
+                    Ok("lo lleva la barra de brillo".into())
+                } else {
                 vm.touch_began();
                 spin(&mut vm, Duration::from_millis(16));
                 let mut took = false;
@@ -3855,6 +3870,7 @@ fn dry_run(script: &str) {
                 }
                 vm.app_drag(2, (0, 0), x1, y1);
                 Ok(format!("lo lleva la app: {took}"))
+                }
             }
             "arrastrar" => {
                 // Dedo sobre el bloqueo o el launcher; con «quieto» no se levanta.

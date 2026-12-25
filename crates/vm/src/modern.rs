@@ -1283,6 +1283,8 @@ impl Vm {
                 nm("setAllowPassThroughOnTouchOutside", "(Z)V"),
                 nm("setPendingIntentBackgroundActivityStartMode", "(I)Landroid/app/ActivityOptions;"),
                 nm("setShareIdentityEnabled", "(Z)Landroid/app/ActivityOptions;"),
+                nm("setOverrideTaskTransition", "(Z)Landroid/app/ActivityOptions;"),
+                sm("makeCustomAnimation", "(Landroid/content/Context;II)Landroid/app/ActivityOptions;"),
             ]),
             ("Landroid/app/BroadcastOptions;", "Ljava/lang/Object;", vec![
                 nm("<init>", "()V"), sm("makeBasic", "()Landroid/app/BroadcastOptions;"),
@@ -1904,7 +1906,8 @@ impl Vm {
             }
             return Some((|| -> Result<Outcome, VmError> {
                 Ok(match name {
-                    "makeBasic" | "getInstance" => Outcome::ReturnObject(self.alloc_object(&class)?),
+                    "makeBasic" | "getInstance" | "makeCustomAnimation" => Outcome::ReturnObject(self.alloc_object(&class)?),
+                    "setOverrideTaskTransition" => Outcome::ReturnObject(recv),
                     "toBundle" => Outcome::ReturnObject(self.alloc_object("Landroid/os/Bundle;")?),
                     "getSystemIcon" => Outcome::ReturnObject(self.alloc_object("Landroid/view/PointerIcon;")?),
                     "findNextFocus" | "findNextFocusFromRect" =>

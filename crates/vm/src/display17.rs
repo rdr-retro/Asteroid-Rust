@@ -7,6 +7,8 @@ const MODE: &str = "Landroid/view/Display$Mode;";
 const METRICS: &str = "Landroid/view/WindowMetrics;";
 const RECT: &str = "Landroid/graphics/Rect;";
 const INSETS: &str = "Landroid/view/WindowInsets;";
+const MANAGER: &str = "Landroid/hardware/display/DisplayManager;";
+const BRIGHTNESS: &str = "Landroid/hardware/display/BrightnessInfo;";
 const HZ: f32 = 60.0;
 
 impl Vm {
@@ -14,7 +16,7 @@ impl Vm {
         let native = |name: &str, sig: &str| MethodInfo {
             name: name.into(), access_flags: 1, signature: sig.into(), kind: MethodKind::Native(NativeFn::AndroidFrameworkFn),
         };
-        let all: [(&str, &[(&str, &str)]); 3] = [
+        let all: [(&str, &[(&str, &str)]); 5] = [
             (DISPLAY, &[
                 ("getRealMetrics", "(Landroid/util/DisplayMetrics;)V"), ("getMetrics", "(Landroid/util/DisplayMetrics;)V"),
                 ("getMode", "()Landroid/view/Display$Mode;"), ("getSupportedModes", "()[Landroid/view/Display$Mode;"),
@@ -22,7 +24,10 @@ impl Vm {
                 ("isHdrSdrRatioAvailable", "()Z"), ("isWideColorGamut", "()Z"), ("isValid", "()Z"), ("hasArrSupport", "()Z"),
                 ("getSuggestedFrameRate", "(I)F"), ("getFlags", "()I"), ("getRectSize", "(Landroid/graphics/Rect;)V"),
                 ("getAppVsyncOffsetNanos", "()J"), ("getPresentationDeadlineNanos", "()J"),
+                ("isInternal", "()Z"), ("getBrightnessInfo", "()Landroid/hardware/display/BrightnessInfo;"),
             ]),
+            (MANAGER, &[("registerDisplayListener", "(Landroid/hardware/display/DisplayManager$DisplayListener;Landroid/os/Handler;J)V")]),
+            (BRIGHTNESS, &[]),
             (MODE, &[
                 ("getModeId", "()I"), ("getPhysicalWidth", "()I"), ("getPhysicalHeight", "()I"), ("getRefreshRate", "()F"),
                 ("getAlternativeRefreshRates", "()[F"), ("getSupportedHdrTypes", "()[I"),
@@ -39,6 +44,11 @@ impl Vm {
             for (name, sig) in methods {
                 if !class.methods.iter().any(|m| m.name == *name && m.signature == *sig) { class.methods.push(native(name, sig)); }
             }
+        }
+        if let Some(info) = self.classes.get_mut(BRIGHTNESS).filter(|c| c.instance_fields.is_empty()) {
+            info.instance_fields.extend(["brightness", "adjustedBrightness", "brightnessMinimum", "brightnessMaximum"].map(|f| crate::FieldInfo {
+                name: f.into(), type_desc: "F".into(), access_flags: 1,
+            }));
         }
     }
 
@@ -80,7 +90,25 @@ impl Vm {
             (DISPLAY, "getName") => Some(Ok(Outcome::ReturnObject(self.alloc_string("Built-in Screen")))),
             (DISPLAY, "getHdrSdrRatio") => float(1.0),
             (DISPLAY, "getSuggestedFrameRate") => float(HZ),
-            (DISPLAY, "isValid") => int(1),
+            (DISPLAY, "isValid" | "isInternal") => int(1),
+            (DISPLAY, "getBrightnessInfo") => Some(self.alloc_object(BRIGHTNESS).map(|info| {
+                let now = crate::brightness17::linear(gui::qs_state().brightness);
+                for (field, v) in [("brightness", now), ("adjustedBrightness", now), ("brightnessMinimum", 0.0), ("brightnessMaximum", 1.0)] {
+                    self.set_obj_field(info, BRIGHTNESS, field, "F", v.to_bits());
+                }
+                Outcome::ReturnObject(info)
+            })),
+            (MANAGER, "registerDisplayListener") => {
+                if a(1) != 0 && !self.display_listeners.contains(&a(1)) {
+                    self.stamp_owner(a(1));
+                    self.display_listeners.push(a(1));
+                }
+                Some(Ok(Outcome::ReturnVoid))
+            }
+            (MANAGER, "unregisterDisplayListener") => {
+                self.display_listeners.retain(|l| *l != a(1));
+                Some(Ok(Outcome::ReturnVoid))
+            }
             (DISPLAY, "isHdrSdrRatioAvailable" | "isWideColorGamut" | "hasArrSupport" | "getFlags") => int(0),
             (DISPLAY, "getAppVsyncOffsetNanos") => Some(Ok(Outcome::ReturnWide(1_000_000))),
             (DISPLAY, "getPresentationDeadlineNanos") => Some(Ok(Outcome::ReturnWide(16_666_666))),

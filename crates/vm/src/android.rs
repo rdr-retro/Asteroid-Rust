@@ -9758,6 +9758,7 @@ impl Vm {
         match std::fs::write(&path, lines.join("\n")) {
             Ok(()) => {
                 self.log_framework(format!("Settings.{table} {key}={value} (persistido)"));
+                if let ("system", "screen_brightness", Ok(level)) = (table, key, value.trim().parse()) { self.show_brightness(level); }
                 true
             }
             Err(e) => {
@@ -13053,6 +13054,7 @@ impl Vm {
     ) -> Result<String, VmError> {
         if intent == 0 && self.api_profile == crate::ApiProfile::Android17 { return Err(VmError::NullPointer { pc: 0 }); }
         if let Some(class) = self.home_launch_later(intent) { return Ok(class); }
+        if self.brightness_dialog(intent) { return Ok("barra de brillo".into()); }
         let Some((package, descriptor)) = self.resolve_intent_activity(intent) else {
             let action_h = self.obj_field(intent, "Landroid/content/Intent;", "mAction", "Ljava/lang/String;");
             let action = self.string_value(action_h).unwrap_or("").to_string();
@@ -33777,7 +33779,11 @@ impl Vm {
             ("asInterface", "(Landroid/os/IBinder;)Landroid/os/IPowerManager;") => {
                 Ok(Outcome::ReturnObject(self.alloc_object("Landroid/os/IPowerManager;")?))
             }
-            ("setBacklightBrightness", "(I)V") | ("userActivity", "(JZ)V") | ("goToSleep", "(J)V")
+            ("setBacklightBrightness", "(I)V") => {
+                self.show_brightness(args.last().copied().unwrap_or(255) as i32);
+                Ok(Outcome::ReturnVoid)
+            }
+            ("userActivity", "(JZ)V") | ("goToSleep", "(J)V")
             | ("setStayOnSetting", "(I)V") => Ok(Outcome::ReturnVoid),
             ("isScreenOn", "()Z") => Ok(Outcome::ReturnInt(1)),
             ("asInterface", "(Landroid/os/IBinder;)Lcom/android/internal/telephony/ITelephony;") => {

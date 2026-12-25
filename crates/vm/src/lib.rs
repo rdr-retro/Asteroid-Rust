@@ -267,6 +267,7 @@ macro_rules! env_set {
 }
 
 mod background;
+pub mod brightness17;
 pub mod crash;
 pub mod elems;
 mod gestures17;
@@ -945,6 +946,8 @@ pub struct Vm {
     notifications: Vec<PostedNotification>,
     /// Notification shade (cortina) currently pulled down.
     shade_open: bool,
+    /// El dedo tiene cogida la barra de brillo.
+    brightness_held: bool,
     /// White navigation bar at the bottom (SystemUI, v15):
     /// back/home/recents, content laid out above it.
     nav_bar: bool,
@@ -1194,6 +1197,8 @@ pub struct Vm {
     provider_decls: HashMap<String, Vec<ProviderDecl>>,
     providers: HashMap<(String, String), providers17::Running>,
     observers: Vec<providers17::Observing>,
+    /// `DisplayManager.registerDisplayListener`.
+    display_listeners: Vec<u32>,
     /// Permisos que pide y que define cada paquete, estos con su nivel.
     package_permissions: HashMap<String, (std::collections::HashSet<String>, Vec<(String, u32)>)>,
     /// Quién llama al código que corre en este hilo, si es otra app.
@@ -1394,6 +1399,7 @@ impl Vm {
             power_panel: None,
             notifications: Vec::new(),
             shade_open: false,
+            brightness_held: false,
             nav_bar: false,
             nav_press: None,
             recents_open: false,
@@ -1523,6 +1529,7 @@ impl Vm {
             provider_decls: HashMap::new(),
             providers: HashMap::new(),
             observers: Vec::new(),
+            display_listeners: Vec::new(),
             package_permissions: HashMap::new(),
             binder_caller: None,
             broadcasts: Default::default(),
@@ -1858,6 +1865,7 @@ impl Vm {
         for b in &self.broadcasts { roots.extend(b.roots()); }
         roots.extend(self.providers.values().map(|p| p.handle));
         roots.extend(self.observers.iter().map(|o| o.observer));
+        roots.extend(&self.display_listeners);
         roots.extend(self.later_finishes.iter().copied());
         // GUI tree handles are live roots (children may only be
         // reachable through the host view tree, not Java fields).
@@ -2743,6 +2751,7 @@ impl Vm {
         if let Some(theme) = self.lock_theme_file().and_then(|f| std::fs::read_to_string(f).ok()) {
             gui::set_lock_dark(theme.trim() == "oscuro");
         }
+        self.load_brightness();
     }
 
     /// Declared external-storage root (the port's SD card): a real
@@ -3985,17 +3994,10 @@ impl Vm {
         match gui::shade_hit(x, y, self.last_render_width, self.notifications.len()) {
             Some(gui::ShadeHit::Tile(i)) => Ok(Some(self.toggle_qs_tile(i))),
             Some(gui::ShadeHit::Brightness(level)) => {
-                let mut qs = gui::qs_state();
-                qs.brightness = level.max(10);
-                qs.hw_backlight = write_backlight(qs.brightness);
-                gui::set_qs_state(qs);
-                self.force_render = true;
-                self.log_framework(format!(
-                    "SystemUI 17: brillo {} ({})",
-                    qs.brightness,
-                    if qs.hw_backlight { "retroiluminación" } else { "atenuación por software" }
-                ));
-                Ok(Some(format!("brillo {}", qs.brightness)))
+                let level = brightness17::level_at(level).to_string();
+                self.settings_put("system", "screen_brightness", &level);
+                self.brightness_changed();
+                Ok(Some(format!("brillo {level}")))
             }
             Some(gui::ShadeHit::Settings) => {
                 self.set_shade_open(false);
@@ -11331,24 +11333,6 @@ mod rx_capture_tests {
         assert_eq!(c[1], None);
         assert_eq!(c[2].as_deref(), Some("c"));
     }
-}
-
-/// Screen backlight through sysfs (Galaxy M11: /sys/class/backlight/*).
-/// False when there is no writable backlight (desktop host).
-fn write_backlight(level: u8) -> bool {
-    let Ok(dir) = std::fs::read_dir("/sys/class/backlight") else { return false };
-    for e in dir.flatten() {
-        let p = e.path();
-        let max: u32 = std::fs::read_to_string(p.join("max_brightness"))
-            .ok()
-            .and_then(|s| s.trim().parse().ok())
-            .unwrap_or(255);
-        let v = (level as u32 * max / 255).max(1);
-        if std::fs::write(p.join("brightness"), v.to_string()).is_ok() {
-            return true;
-        }
-    }
-    false
 }
 
 /// Rear flash LED as a torch (Samsung kernels expose

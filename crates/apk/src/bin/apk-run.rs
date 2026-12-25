@@ -1414,6 +1414,18 @@ fn run_window(vm: &mut Vm, width: usize, height: usize, mut bridge: Option<&mut 
             pace_frame_vm(vm, &mut deadline, 60);
             continue;
         }
+        // La barra de brillo sigue al dedo hasta que se levanta.
+        let (bx, by) = pos.unwrap_or_default();
+        let phase = if !down { 2 } else if was_down { 1 } else { 0 };
+        if (down || was_down) && !nav_held && (pos.is_some() || !down) && vm.brightness_touch(phase, bx, by) {
+            press = None;
+            was_down = down;
+            if let asteroid_vm::FrameState::Drawn(next) = vm.render_gui_if_needed(width, height) {
+                scaler.scale(&next, &mut display, win_w, win_h);
+            }
+            pace_frame_vm(vm, &mut deadline, 60);
+            continue;
+        }
         // El launcher recibe el dedo tal cual.
         if down && !was_down && !nav_held {
             home_held = pos.is_some_and(|(x, y)| vm.home_touch(0, x, y));

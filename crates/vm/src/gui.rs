@@ -571,7 +571,7 @@ pub enum ShadeHit {
     Clear,
     /// Android 17 Quick Settings tile (index into QS_TILE_LABELS).
     Tile(usize),
-    /// Brightness slider tapped at this level (0..=255).
+    /// Brightness slider tapped at this place (0..=255, left to right).
     Brightness(u8),
     Settings,
     Power,
@@ -693,7 +693,7 @@ mod power_menu;
 mod systemui17;
 pub use charging::ChargeAnim;
 pub use power_menu::{power_menu_hit, PowerAction, PowerMenuHit, PowerPanel, POWER_MENU};
-pub use systemui17::{apply_brightness, draw_nav_bar_17, draw_shade_17, draw_status_bar_17, parse_path_data, qs_state, set_lock_dark, lock_dark, set_qs_state, shade_layout, QsState, QS_TILES, QS_TILE_LABELS};
+pub use systemui17::{apply_brightness, brightness_position, draw_nav_bar_17, draw_shade_17, draw_status_bar_17, parse_path_data, qs_state, set_lock_dark, lock_dark, set_qs_state, shade_layout, QsState, QS_TILES, QS_TILE_LABELS};
 #[cfg(test)]
 pub(crate) use systemui17::draw_vector;
 pub(crate) use systemui17::fill_round;
