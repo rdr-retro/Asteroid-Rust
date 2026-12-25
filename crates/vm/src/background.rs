@@ -11,6 +11,24 @@ use crate::Vm;
 const GRACE: Duration = Duration::from_secs(10);
 /// Descanso más largo, por mucho que haya acaparado.
 const LONGEST: Duration = Duration::from_secs(30);
+/// Apps que se pueden guardar con `live` objetos y `free` KB libres. Volver a
+/// una guardada tarda 60 ms; volver a crearla, más de un segundo.
+fn room_for(live: usize, free: Option<u64>) -> usize {
+    match free {
+        _ if live > CROWDED => 1,
+        Some(kb) if kb > 1_200_000 => 8,
+        Some(kb) if kb > 700_000 => 5,
+        Some(kb) if kb < 300_000 => 1,
+        _ => 3,
+    }
+}
+
+/// Memoria que el sistema puede dar sin apuros, si lo dice.
+fn free_kb() -> Option<u64> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    text.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?.split_whitespace().next()?.parse().ok()
+}
+
 /// Objetos vivos con los que ya no se guardan tantas apps.
 const CROWDED: usize = 500_000;
 /// A partir de aquí se anota quién ha parado el hilo principal.
@@ -89,7 +107,7 @@ impl Vm {
     pub(crate) fn worker_spent(&mut self, spent: Duration) { self.background.workers = self.background.rest(spent, Instant::now()); }
 
     /// Cuántas apps cerradas a medias se guardan: menos si falta sitio.
-    pub(crate) fn parked_limit(&self) -> usize { if self.last_gc_heap_len > CROWDED { 1 } else { 3 } }
+    pub(crate) fn parked_limit(&self) -> usize { room_for(self.last_gc_heap_len, free_kb()) }
 
     /// Deja escrito qué ha tenido parado el sistema.
     pub(crate) fn note_slow(&mut self, what: &str, who: &str, began: Instant) {
@@ -104,6 +122,12 @@ impl Vm {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn free_memory_decides_how_many_apps_stay() {
+        assert_eq!([None, Some(2_000_000), Some(800_000), Some(500_000), Some(200_000)].map(|f| room_for(1000, f)), [3, 8, 5, 3, 1]);
+        assert_eq!(room_for(CROWDED + 1, Some(2_000_000)), 1);
+    }
 
     fn push(vm: &mut Vm, package: &str) {
         vm.activity_stack.push(crate::ActivityStackRecord {

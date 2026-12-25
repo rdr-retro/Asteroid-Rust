@@ -3343,9 +3343,10 @@ impl Vm {
                     mix(h, img.height as u64);
                     mix(h, img.nine_patch as u64);
                     // Sampled checksum: full hash of a wallpaper-
-                    // sized bitmap would cost more than it saves;
-                    // icons are small enough to hash fully.
-                    let step = (img.pixels.len() / 4096).max(1);
+                    // sized bitmap would cost more than it saves; only
+                    // tiny icons are hashed fully.
+                    // Paso impar: que no caiga siempre en las mismas columnas.
+                    let step = if img.pixels.len() <= 1024 { 1 } else { (img.pixels.len() / 1024) | 1 };
                     let mut lanes = [0u64; 4];
                     if step == 1 {
                         // Un icono: dos píxeles por vuelta en cada carril.
@@ -10892,7 +10893,7 @@ mod recents_tests {
     use super::*;
 
     #[test]
-    fn home_keeps_three_newest_and_discards_pending_work() {
+    fn home_keeps_the_newest_and_discards_pending_work() {
         let mut vm = Vm::empty();
         for pkg in ["home", "a", "b", "c", "d"] {
             let handle = vm.alloc_object("Landroid/app/Activity;").unwrap();
@@ -10903,7 +10904,14 @@ mod recents_tests {
         assert_eq!(vm.foreground_activity(), Some("Lhome;"));
         assert!(vm.services.async_tasks.is_empty());
         let parked: Vec<_> = vm.parked_tasks.iter().map(|r| r.package.as_str()).collect();
-        assert_eq!(parked, ["b", "c", "d"]);
+        // Cuántas caben depende de la memoria del aparato, nunca menos de una.
+        let limit = vm.parked_limit();
+        assert!(limit >= 1);
+        assert_eq!(parked, ["a", "b", "c", "d"][4usize.saturating_sub(limit)..]);
+        vm.trim_parked(3);
+        vm.last_gc_heap_len = usize::MAX;
+        vm.trim_parked(vm.parked_limit());
+        assert_eq!(vm.parked_tasks.iter().map(|r| r.package.as_str()).collect::<Vec<_>>(), ["d"]);
     }
 
 
