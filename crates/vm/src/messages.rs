@@ -244,7 +244,7 @@ impl Vm {
         let (what, result) = if runnable != 0 {
             ("Runnable", self.run_as_owner(&[runnable, handler], |vm| vm.call_instance(runnable, "run", "()V", &[runnable])).map(|_| ()))
         } else if msg != 0 {
-            if std::env::var_os("A2_TRACE").is_some() {
+            if crate::env_set!("A2_TRACE") {
                 eprintln!("[msg] handler={} what={} arg1={} arg2={} obj={}",
                     self.object_class(handler).unwrap_or("?"),
                     self.obj_field(msg, MSG, "what", "I") as i32,

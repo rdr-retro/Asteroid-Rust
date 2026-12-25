@@ -3313,7 +3313,7 @@ impl Vm {
                 let arr = args.get(1).copied().unwrap_or(0);
                 let len = self.array_len_checked(arr, pc)?;
                 let mut bytes = Vec::with_capacity(len);
-                for i in 0..len { bytes.push(self.array_get_at(arr, i)? as u8); }
+                bytes.extend(self.bytes_of(arr, 0, len)?);
                 self.write_to_output(inner, &bytes, pc)?;
             }
             "([BII)V" => {
@@ -3321,7 +3321,7 @@ impl Vm {
                 let off = args.get(2).copied().unwrap_or(0) as usize;
                 let cnt = args.get(3).copied().unwrap_or(0) as usize;
                 let mut bytes = Vec::with_capacity(cnt);
-                for i in 0..cnt { bytes.push(self.array_get_at(arr, off + i)? as u8); }
+                bytes.extend(self.bytes_of(arr, off, cnt)?);
                 self.write_to_output(inner, &bytes, pc)?;
             }
             _ => {
@@ -5226,7 +5226,7 @@ impl Vm {
                     "([C)V" | "([CII)V" => {
                         let arr = args.get(1).copied().unwrap_or(0);
                         let (off, len) = if sig == "([CII)V" { (args.get(2).copied().unwrap_or(0) as usize, args.get(3).copied().unwrap_or(0) as usize) } else { (0usize, self.array_len_checked(arr, pc)?) };
-                        for i in 0..len { bytes.push(self.array_get_at(arr, off+i)? as u8); }
+                        bytes.extend(self.bytes_of(arr, off, len)?);
                     }
                     "(Ljava/lang/String;)V" => {
                         let s = args.get(1).copied().unwrap_or(0);
@@ -6431,7 +6431,7 @@ impl Vm {
             n => n,
         };
         let workers = self.obj_field(exec, EXEC_STATE, "workers", "I");
-        if std::env::var_os("A2_EXEC_TRACE").is_some() {
+        if crate::env_set!("A2_EXEC_TRACE") {
             eprintln!("EXEC #{exec} {:?} task {:?} workers {workers}/{cap}", self.object_class(exec), self.object_class(task));
         }
         if workers < cap {
@@ -8366,7 +8366,7 @@ impl Vm {
                 let elem = if class.contains("Integer") { "I" } else if class.contains("Long") { "J" } else { "Ljava/lang/Object;" };
                 let obj = self.heap.get_mut(receiver.wrapping_sub(1) as usize)
                     .ok_or(VmError::BadHandle { handle: receiver, pc })?;
-                obj.kind = ObjectKind::Array { elem_type: elem.to_string(), elems: vec![0; len] };
+                obj.kind = ObjectKind::Array { elem_type: elem.to_string(), elems: crate::elems::Elems::new(elem, len) };
                 Ok(Outcome::ReturnVoid)
             }
             "length" => Ok(Outcome::ReturnInt(self.array_len(receiver).unwrap_or(0) as i32)),
@@ -8958,9 +8958,7 @@ impl Vm {
                 Err(_) => return,
             }
         }
-        for (i, b) in data.iter().enumerate() {
-            let _ = self.array_set_at(buf, i, *b as u64);
-        }
+        self.write_byte_array(buf, 0, &data);
         self.baos_set_field(receiver, "buf", "[B", buf);
         self.baos_set_field(receiver, "count", "I", data.len() as u32);
     }
@@ -9050,23 +9048,20 @@ impl Vm {
         let need = count + bytes.len();
         if cap < need {
             let new_cap = need.max(cap.saturating_mul(2)).max(64);
-            let old: Vec<u64> = match self.object(buf).map(|o| &o.kind) {
-                Some(ObjectKind::Array { elems, .. }) => elems[..count.min(elems.len())].to_vec(),
+            let old: Vec<u8> = match self.object(buf).map(|o| &o.kind) {
+                Some(ObjectKind::Array { elems, .. }) => elems.read_le(0, count, 1),
                 _ => return false,
             };
             let Ok(h) = self.alloc_array("[B", new_cap) else { return false };
             if let Some(ObjectKind::Array { elems, .. }) = self.heap.get_mut(h.wrapping_sub(1) as usize).map(|o| &mut o.kind) {
-                elems[..old.len()].copy_from_slice(&old);
+                elems.write_bytes(0, &old);
             }
             buf = h;
             self.baos_set_field(receiver, "buf", "[B", buf);
         }
         match self.heap.get_mut(buf.wrapping_sub(1) as usize).map(|o| &mut o.kind) {
             Some(ObjectKind::Array { elems, .. }) => {
-                for (i, b) in bytes.iter().enumerate() {
-                    // Same encoding as baos_sync_out / array_set_at.
-                    elems[count + i] = *b as u64;
-                }
+                elems.write_bytes(count, bytes);
             }
             _ => return false,
         }
@@ -9123,9 +9118,7 @@ impl Vm {
         } else {
             // Generic OutputStream subclass: go through its write().
             let arr = self.alloc_array("[B", bytes.len())?;
-            for (i, b) in bytes.iter().enumerate() {
-                self.array_set_at(arr, i, *b as u64)?;
-            }
+            self.write_byte_array(arr, 0, &bytes);
             self.call_instance(target, "write", "([BII)V", &[target, arr, 0, bytes.len() as u32])?;
         }
         Ok(Outcome::ReturnVoid)
@@ -9143,9 +9136,7 @@ impl Vm {
         let receiver = args.first().copied().unwrap_or(0);
         let bytes = self.baos_sync_in(receiver);
         let arr = self.alloc_array("[B", bytes.len())?;
-        for (i, b) in bytes.iter().enumerate() {
-            self.array_set_at(arr, i, *b as u64)?;
-        }
+        self.write_byte_array(arr, 0, &bytes);
         Ok(Outcome::ReturnObject(arr))
     }
 
@@ -9696,9 +9687,7 @@ impl Vm {
     pub(crate) fn alloc_byte_array(&mut self, bytes: &[u8]) -> u32 {
         let h = self.alloc_array("[B", bytes.len()).unwrap_or(0);
         if h != 0 {
-            for (i, b) in bytes.iter().enumerate() {
-                let _ = self.array_set_at(h, i, *b as u64);
-            }
+            self.write_byte_array(h, 0, bytes);
         }
         h
     }
@@ -16165,15 +16154,15 @@ impl Vm {
         }
         let src_len = self.array_len_checked(src, pc)? as i32;
         let dst_len = self.array_len_checked(dst, pc)? as i32;
-        if src_pos < 0 || dst_pos < 0 || len < 0 || src_pos + len > src_len || dst_pos + len > dst_len {
+        if src_pos < 0 || dst_pos < 0 || len < 0 || src_pos > src_len - len || dst_pos > dst_len - len {
             return Err(VmError::ArrayIndexOutOfBounds { index: src_pos, len: src_len as usize, pc });
         }
-        let mut segment = Vec::with_capacity(len as usize);
-        for i in 0..len {
-            segment.push(self.array_get(src, src_pos + i, pc)?);
-        }
-        for (i, v) in segment.iter().enumerate() {
-            self.array_set(dst, dst_pos + i as i32, *v, pc)?;
+        let (from, to, n) = (src_pos as usize, dst_pos as usize, len as usize);
+        let (s, d) = ((src - 1) as usize, (dst - 1) as usize);
+        if s == d {
+            if let Some(Object { kind: ObjectKind::Array { elems, .. }, .. }) = self.heap.get_mut(d) { elems.copy_within(from, to, n); }
+        } else if let Ok([Object { kind: ObjectKind::Array { elems: s, .. }, .. }, Object { kind: ObjectKind::Array { elems: d, .. }, .. }]) = self.heap.get_disjoint_mut([s, d]) {
+            d.copy_from(s, from, to, n);
         }
         Ok(Outcome::ReturnVoid)
     }
@@ -22049,7 +22038,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         let timeout_ms = if args.len() >= 2 { Some(args[1] as u64) } else { None };
         let timeout_ns = if args.len() >= 3 { Some(args[2] as u64) } else { None };
 
-        if std::env::var_os("A2_WAIT_TRACE").is_some() {
+        if crate::env_set!("A2_WAIT_TRACE") {
             let frames: Vec<String> = self.trace_frames.iter().rev().filter(|f| !f.class_name().is_empty()).take(14)
                 .map(|f| format!("{}.{}", f.class_name(), f.method_name())).collect();
             eprintln!("WAIT[{}] on {:?} #{receiver}:\n    {}", self.current_thread, self.object_class(receiver), frames.join("\n    "));
@@ -22213,7 +22202,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         // a monitor/daemon loop (ES CacheMonitor sleeps 10s forever);
         // park it like wait() instead of blocking the UI thread
         // forever. Short sleeps really sleep.
-        if std::env::var_os("A2_TRACE").is_some() {
+        if crate::env_set!("A2_TRACE") {
             eprintln!("[sleep] {millis}ms inline_depth={}", self.inline_thread_parents.len());
         }
         if self.threads_enabled() {
@@ -23287,9 +23276,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
                     "toByteArray" => {
                         let bytes = this.to_bytes_be();
                         let arr = self.alloc_array("[B", bytes.len())?;
-                        for (i, b) in bytes.iter().enumerate() {
-                            self.array_set_at(arr, i, *b as u64)?;
-                        }
+                        self.write_byte_array(arr, 0, &bytes);
                         Ok(Outcome::ReturnObject(arr))
                     }
                     "toString" => {
@@ -23363,9 +23350,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
 
     fn byte_array_outcome(&mut self, bytes: &[u8]) -> Result<Outcome, VmError> {
         let arr = self.alloc_array("[B", bytes.len())?;
-        for (i, b) in bytes.iter().enumerate() {
-            self.array_set_at(arr, i, *b as u64)?;
-        }
+        self.write_byte_array(arr, 0, &bytes);
         Ok(Outcome::ReturnObject(arr))
     }
 
@@ -24792,11 +24777,9 @@ fn format_unsigned(u: u64, radix: i32) -> String {
             // Bytes and shorts written by the host keep 0..255, those
             // written by aput-byte are sign extended: same value in Java.
             Some(ObjectKind::Array { elems, elem_type }) => Ok(match elem_type.as_str() {
-                "B" => elems.iter().map(|v| *v as i8 as i32 as u32 as u64).collect(),
-                "S" => elems.iter().map(|v| *v as i16 as i32 as u32 as u64).collect(),
-                "C" => elems.iter().map(|v| *v as u16 as u64).collect(),
-                "I" | "F" => elems.iter().map(|v| *v as u32 as u64).collect(),
-                _ => elems.clone(),
+                "B" => elems.iter().map(|v| v as i8 as i32 as u32 as u64).collect(),
+                "S" => elems.iter().map(|v| v as i16 as i32 as u32 as u64).collect(),
+                _ => elems.iter().collect(),
             }),
             _ => Err(VmError::BadHandle { handle, pc }),
         }
@@ -24814,7 +24797,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
             .ok_or(VmError::BadHandle { handle, pc })?;
         match &mut obj.kind {
             ObjectKind::Array { elems: slot, .. } => {
-                *slot = elems;
+                slot.replace(&elems);
                 Ok(())
             }
             _ => Err(VmError::BadHandle { handle, pc }),
@@ -33758,9 +33741,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
         let obj = self.bitmap_java_object(false, bits, pc)?;
         if let Some(chunk) = ninepatch {
             let arr = self.alloc_array("[B", chunk.len())?;
-            for (i, b) in chunk.iter().enumerate() {
-                self.array_set_at(arr, i, *b as u64)?;
-            }
+            self.write_byte_array(arr, 0, &chunk);
             self.set_field_by_name(obj, "mNinePatchChunk", "[B", arr);
         }
         Ok(Outcome::ReturnObject(obj))
@@ -33862,9 +33843,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
                     }
                 }
                 let arr = self.alloc_array("[B", out.len())?;
-                for (i, b) in out.iter().enumerate() {
-                    self.array_set_at(arr, i, *b as u64)?;
-                }
+                self.write_byte_array(arr, 0, &out);
                 Ok(Outcome::ReturnObject(arr))
             }
             _ => Err(VmError::NoSuchMethod(format!("Base64Utils.{name}"))),
@@ -34184,9 +34163,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
                     .collect();
                 for entry in matching {
                     let arr = self.alloc_array("[B", entry.len())?;
-                    for (i, b) in entry.iter().enumerate() {
-                        self.array_set_at(arr, i, *b as u64)?;
-                    }
+                    self.write_byte_array(arr, 0, &entry);
                     let ev = self.alloc_object("Landroid/util/EventLog$Event;")?;
                     self.call_instance(ev, "<init>", "([B)V", &[ev, arr])?;
                     self.call_instance(
@@ -34495,9 +34472,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
                     sha1_digest(&buf).to_vec()
                 };
                 let arr = self.alloc_array("[B", hash.len())?;
-                for (i, b) in hash.iter().enumerate() {
-                    self.array_set_at(arr, i, *b as u64)?;
-                }
+                self.write_byte_array(arr, 0, &hash);
                 Ok(Outcome::ReturnObject(arr))
             }
             _ => Err(VmError::NoSuchMethod(format!("MessageDigest.{name}"))),
@@ -38686,9 +38661,7 @@ fn format_unsigned(u: u64, radix: i32) -> String {
                 let stream = arg(1);
                 for chunk in bytes.chunks(8192) {
                     let arr = self.alloc_array("[B", chunk.len())?;
-                    for (i, b) in chunk.iter().enumerate() {
-                        self.array_set_at(arr, i, *b as u64)?;
-                    }
+                    self.write_byte_array(arr, 0, &chunk);
                     if self.call_instance(stream, "write", "([B)V", &[stream, arr]).is_err() {
                         return Ok(Outcome::ReturnInt(0));
                     }
@@ -39621,7 +39594,7 @@ impl Vm {
         let handler = args.get(2).copied().unwrap_or(0);
         let interfaces: Vec<u32> = match self.object(interfaces_handle).map(|o| &o.kind) {
             Some(ObjectKind::Array { elems, .. }) => {
-                elems.iter().map(|v| *v as u32).collect()
+                elems.iter().map(|v| v as u32).collect()
             }
             _ => Vec::new(),
         };

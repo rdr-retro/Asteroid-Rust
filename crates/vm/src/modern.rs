@@ -2722,7 +2722,7 @@ impl Vm {
 
     fn render_node_end(&mut self, node: u32) {
         let canvas = self.obj_field(node, Self::RN, "a2:canvas", "Landroid/graphics/Canvas;");
-        if std::env::var_os("A2_RN_STATS").is_some() {
+        if crate::env_set!("A2_RN_STATS") {
             let bmp = self.obj_field(node, Self::RN, "a2:bitmap", "Landroid/graphics/Bitmap;");
             if let Some(img) = self.bitmaps.get(&bmp) {
                 let opaque = img.pixels.iter().filter(|p| *p >> 24 != 0).count();

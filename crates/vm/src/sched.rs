@@ -373,7 +373,7 @@ impl Vm {
                 // perderlo: nadie lo devolvería.
                 let ready = g.workers.iter().any(|w| w.id == id && w.state == WState::Ready);
                 if g.owner != 0 || !ready {
-                    if std::env::var_os("A2_TURNOS").is_some() {
+                    if crate::env_set!("A2_TURNOS") {
                         eprintln!("TURNO-PERDIDO dueño={} elegido={id} listo={ready}", g.owner);
                     }
                     drop(g);

@@ -51,13 +51,14 @@ mod trial;
 mod wifi;
 mod lp;
 mod ota;
+mod compare;
 mod clock;
 mod super_camera;
 
 /// Densidad para un ancho de panel: lógico ~360dp de ancho
 /// (720px -> 2.0 exacto en el M11), acotada 1.0..=3.0.
 /// Número de esta versión: el de la ROM y el de la actualización.
-macro_rules! version { () => { "72" } }
+macro_rules! version { () => { "73" } }
 pub(crate) use version;
 
 fn density_for_width(width: usize) -> f32 {

@@ -8702,7 +8702,7 @@ impl Vm {
             if !self.services.layout_dirty.contains(&handle) { self.services.layout_dirty.push(handle); }
             self.set_obj_field(handle, V, "a2:jmSig", "I", h2 as u32);
             self.set_obj_field(handle, V, "a2:jmSig2", "I", (h2 >> 32) as u32);
-            if std::env::var_os("A2_TRACE").is_some() {
+            if crate::env_set!("A2_TRACE") {
                 eprintln!("[jmeasure] {class}#{handle} spec=({ws:#x},{hs:#x}) -> {mw}x{mh}");
             }
         }
@@ -8812,7 +8812,7 @@ impl Vm {
                 continue;
             }
             let dclass = self.object_class(d).unwrap_or("").to_string();
-            if std::env::var_os("A2_TRACE_BG").is_some() {
+            if crate::env_set!("A2_TRACE_BG") {
                 eprintln!("[bg] {class}#{handle} {w}x{h} drawable={dclass}#{d}");
             }
             if crate::spaces::system_class(&dclass) || dclass.is_empty() {
@@ -8825,7 +8825,7 @@ impl Vm {
             let img = self.draw_custom_canvas(d, &dclass, "draw", w as usize, h as usize);
             // El recorte por contorno se calcula de nuevo con este fondo.
             self.set_obj_field(handle, &class, "a2:outlineFor", "I", 0);
-            if std::env::var_os("A2_TRACE_BG").is_some() {
+            if crate::env_set!("A2_TRACE_BG") {
                 let rows = img.as_ref().map(|i| i.pixels.chunks(i.width.max(1)).filter(|r| r.iter().any(|p| p >> 24 != 0)).count());
                 let b = self.obj_field(d, "Landroid/graphics/drawable/Drawable;", "boundsBottom", "I");
                 eprintln!("[bg]   filas pintadas {rows:?} contorno {outline:?} bottom {b}");
@@ -9062,7 +9062,7 @@ impl Vm {
                 else { None }
             };
             let Some(draw_method) = draw_method else { continue };
-            if std::env::var_os("A2_TRACE").is_some() {
+            if crate::env_set!("A2_TRACE") {
                 eprintln!("[draw] {draw_method} {class} handle={handle} bounds={bounds:?}");
             }
             let w = bounds.2.max(1) as usize;
@@ -9080,7 +9080,7 @@ impl Vm {
                 self.record_canvas = crate::record::recording();
                 self.draw_on_lazy_canvas(handle, &class, draw_method, "(Landroid/graphics/Canvas;)V", &[], w, h)
             });
-            if let (Some(img), true) = (image.as_ref(), std::env::var_os("A2_CANVAS_STATS").is_some()) {
+            if let (Some(img), true) = (image.as_ref(), crate::env_set!("A2_CANVAS_STATS")) {
                 let opaque = img.pixels.iter().filter(|p| *p >> 24 != 0).count();
                 let mut hist: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
                 for p in &img.pixels { *hist.entry(*p).or_default() += 1; }
@@ -9598,7 +9598,7 @@ impl Vm {
             _ => 0,
         };
         let elems: Vec<u32> = match self.object(arr).map(|o| &o.kind) {
-            Some(ObjectKind::Array { elems, .. }) => elems.iter().map(|v| *v as u32).collect(),
+            Some(ObjectKind::Array { elems, .. }) => elems.iter().map(|v| v as u32).collect(),
             _ => Vec::new(),
         };
         Ok(elems.into_iter().map(|h| self.string_value(h).unwrap_or("").to_string()).collect())
@@ -12019,17 +12019,7 @@ impl Vm {
         if handle == 0 {
             return None;
         }
-        if let Some(root) = self.content_view.as_mut() {
-            if root.find_by_handle(handle).is_some() {
-                return root.find_by_handle(handle);
-            }
-        }
-        for tree in &mut self.detached_views {
-            if tree.find_by_handle(handle).is_some() {
-                return tree.find_by_handle(handle);
-            }
-        }
-        None
+        self.content_view.iter_mut().chain(&mut self.detached_views).find_map(|tree| tree.find_by_handle(handle))
     }
 
     /// Programmatic views exist before addView/setContentView:
@@ -12727,7 +12717,7 @@ impl Vm {
         let action = get("mAction");
         let mime = get("mType");
         let categories = get("mCategories");
-        if std::env::var_os("A2_LOG").is_some() {
+        if crate::env_set!("A2_LOG") {
             eprintln!("resolve_intent: component={component:?} package={want_package:?} action={action:?} cats={categories:?}");
         }
         if !component.is_empty() {
@@ -15539,12 +15529,12 @@ impl Vm {
     // gui::Canvas2D into the Bitmap behind the Canvas.
 
     pub(crate) fn class_is(&self, class: &str, target: &str) -> bool {
-        let mut cur = Some(class.to_string());
+        let mut cur = Some(class);
         while let Some(c) = cur {
             if c == target {
                 return true;
             }
-            cur = self.classes.get(&c).and_then(|info| info.superclass.clone());
+            cur = self.classes.get(c).and_then(|info| info.superclass.as_deref());
         }
         false
     }
@@ -17789,7 +17779,7 @@ impl Vm {
                     let res_id = args.get(1).copied().unwrap_or(0);
                     self.own_resources().and_then(|p| p.drawable_image(res_id)).map(|img| (img, "image/png", None))
                 } else {
-                    bytes.and_then(|b| crate::pictures17::decode(&b, sample, bounds)).map(|p| (p.image, p.mime, Some(p.size)))
+                    bytes.and_then(|b| self.blocking(move || crate::pictures17::decode(&b, sample, bounds))).map(|p| (p.image, p.mime, Some(p.size)))
                 };
                 match decoded {
                     Some((image, mime, orig)) => {
@@ -20303,7 +20293,7 @@ impl Vm {
         pc: usize,
     ) -> Result<Outcome, VmError> {
         let recv = args.first().copied().unwrap_or(0);
-        if std::env::var_os("A2_TRACE").is_some() {
+        if crate::env_set!("A2_TRACE") {
             eprintln!("trace: {}.{}{}", self.object_class(recv).unwrap_or("?"), name, sig);
         }
         if declaring.starts_with("Lorg/json/") {
@@ -20842,7 +20832,7 @@ impl Vm {
                     let mut labels = Vec::new();
                     if let Some(obj) = self.object(arr) {
                         if let ObjectKind::Array { elems, .. } = &obj.kind {
-                            for e in elems { labels.push(self.string_value(*e as u32).unwrap_or("").to_string()); }
+                            for e in elems.iter() { labels.push(self.string_value(e as u32).unwrap_or("").to_string()); }
                         }
                     }
                     if labels.is_empty() && sig.starts_with("(I") {
@@ -21506,7 +21496,7 @@ impl Vm {
                         if let Some(obj) = self.object(items_arg) {
                             match &obj.kind {
                                 ObjectKind::Array { elems, .. } => {
-                                    items = elems.iter().map(|v| *v as u32).collect();
+                                    items = elems.iter().map(|v| v as u32).collect();
                                 }
                                 ObjectKind::RustArrayList(list) => {
                                     items = list.clone();
@@ -22243,7 +22233,7 @@ impl Vm {
                         return None;
                     }
                     let is_window = self.object_class(recv).map(|c| self.class_is(c, "Landroid/view/Window;")).unwrap_or(false);
-                    if std::env::var_os("A2_FIND_TRACE").is_some() {
+                    if crate::env_set!("A2_FIND_TRACE") {
                         eprintln!("content-frame: recv={recv} class={:?} is_window={is_window} frame={} content_view={}",
                             self.object_class(recv), self.content_frame, self.content_view.is_some());
                         if let Some(r) = self.content_view.as_ref() {
@@ -22277,7 +22267,7 @@ impl Vm {
                 match found {
                     Some(handle) => Ok(Outcome::ReturnObject(handle)),
                     None => {
-                        if std::env::var_os("A2_FIND_TRACE").is_some() {
+                        if crate::env_set!("A2_FIND_TRACE") {
                             fn dump(n: &crate::gui::ViewNode, d: usize, out: &mut String) {
                                 out.push_str(&format!("{}{} #{} id=0x{:08x}\n", "  ".repeat(d), n.class, n.handle, n.id as u32));
                                 for c in &n.children { dump(c, d + 1, out); }
@@ -25561,7 +25551,7 @@ impl Vm {
                 };
                 self.set_obj_field(recv, &class, "mScrollX", "I", x as u32);
                 self.set_obj_field(recv, &class, "mScrollY", "I", y as u32);
-                if std::env::var_os("A2_TRACE").is_some() {
+                if crate::env_set!("A2_TRACE") {
                     eprintln!("[scroll] {}#{recv} -> ({x},{y})", self.object_class(recv).unwrap_or("?"));
                 }
                 // Pager-style ViewAnimators (ES RealViewSwitcher)
@@ -25613,7 +25603,7 @@ impl Vm {
                     .and_then(|root| parent_bounds(root, recv))
                     .map(|b| (b.0, b.1))
                     .unwrap_or((0, 0));
-                if std::env::var_os("A2_TRACE").is_some() {
+                if crate::env_set!("A2_TRACE") {
                     eprintln!("[layout] {}#{recv} rel=({l},{t2},{r2},{bt}) parent=({px},{py})", self.object_class(recv).unwrap_or("?"));
                 }
                 if let Some(node) = self.find_view_node_mut(recv) {
@@ -25819,7 +25809,7 @@ impl Vm {
                 let w_spec = args.get(1).copied().unwrap_or(0);
                 let h_spec = args.get(2).copied().unwrap_or(0);
                 self.set_obj_field(recv, &class, "view:measSet", "Z", 0);
-                if std::env::var_os("A2_CL_OPT").is_some() && self.class_is(&crate::spaces::plain_class(&class), "Landroidx/constraintlayout/widget/ConstraintLayout;") {
+                if crate::env_set!("A2_CL_OPT") && self.class_is(&crate::spaces::plain_class(&class), "Landroidx/constraintlayout/widget/ConstraintLayout;") {
                     let v: u32 = std::env::var("A2_CL_OPT").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
                     self.set_obj_field(recv, "Landroidx/constraintlayout/widget/ConstraintLayout;", "A05", "I", v);
                 }
@@ -27900,13 +27890,13 @@ impl Vm {
                 match name {
                     "addAll" => {
                         let extra: Vec<u32> = match self.object(a1).map(|o| &o.kind) {
-                            Some(ObjectKind::Array { elems, .. }) => elems.iter().map(|v| *v as u32).collect(),
+                            Some(ObjectKind::Array { elems, .. }) => elems.iter().map(|v| v as u32).collect(),
                             Some(ObjectKind::RustArrayList(v)) => v.clone(),
                             _ => {
                                 // Any Collection: through toArray().
                                 match self.call_instance(a1, "toArray", "()[Ljava/lang/Object;", &[a1])? {
                                     Outcome::ReturnObject(arr) => match self.object(arr).map(|o| &o.kind) {
-                                        Some(ObjectKind::Array { elems, .. }) => elems.iter().map(|v| *v as u32).collect(),
+                                        Some(ObjectKind::Array { elems, .. }) => elems.iter().map(|v| v as u32).collect(),
                                         _ => Vec::new(),
                                     },
                                     _ => Vec::new(),

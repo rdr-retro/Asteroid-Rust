@@ -152,7 +152,7 @@ impl Vm {
         if let Some((arr, off, w)) = self.backing(b.h, &b.data) {
             if let Some(ObjectKind::Array { elems, .. }) = self.object(arr).map(|o| &o.kind) {
                 let from = off + at / w;
-                return elems.get(from..(from + n / w).min(elems.len())).unwrap_or(&[]).iter().flat_map(|v| v.to_le_bytes().into_iter().take(w)).collect();
+                return elems.read_le(from, n / w, w);
             }
         }
         b.data.get(at..at + n).unwrap_or(&[]).to_vec()
@@ -164,7 +164,8 @@ impl Vm {
         if arr == 0 { return; }
         let (off, w) = (self.buf_field(b.h, "a2:arrayOffset") as usize, self.buf_field(b.h, "a2:arrayWidth").max(1) as usize);
         if let Some(ObjectKind::Array { elems, .. }) = self.heap.get_mut(arr.wrapping_sub(1) as usize).map(|o| &mut o.kind) {
-            for (e, c) in elems.iter_mut().skip(off + at / w).zip(bytes.chunks_exact(w)) { *e = read_u(c, 0, w, true); }
+            if w == 1 { return elems.write_bytes(off + at, bytes); }
+            for (i, c) in bytes.chunks_exact(w).enumerate() { if !elems.set(off + at / w + i, read_u(c, 0, w, true)) { break; } }
         }
     }
 
@@ -293,13 +294,15 @@ impl Vm {
                     if put {
                         let mut bytes = vec![0u8; n * scale];
                         if let Some(ObjectKind::Array { elems, .. }) = self.object(arr).map(|o| &o.kind) {
-                            for (d, v) in bytes.chunks_exact_mut(scale).zip(&elems[off..off + n]) { write_u(d, 0, scale, b.le, *v); }
+                            if scale == 1 { bytes = elems.read_le(off, n, 1); }
+                            else { for (i, d) in bytes.chunks_exact_mut(scale).enumerate() { write_u(d, 0, scale, b.le, elems.get(off + i).unwrap_or(0)); } }
                         }
                         self.buf_write(&mut b, at * scale, &bytes);
                     } else {
                         let bytes = self.buf_read(&b, at * scale, n * scale);
                         if let Some(ObjectKind::Array { elems, .. }) = self.heap.get_mut(arr.wrapping_sub(1) as usize).map(|o| &mut o.kind) {
-                            for (v, s) in elems[off..off + n].iter_mut().zip(bytes.chunks_exact(scale)) { *v = read_u(s, 0, scale, b.le); }
+                            if scale == 1 { elems.write_bytes(off, &bytes); }
+                            else { for (i, s) in bytes.chunks_exact(scale).enumerate() { elems.set(off + i, read_u(s, 0, scale, b.le)); } }
                         }
                     }
                 }
@@ -360,7 +363,7 @@ impl Vm {
                 let h = self.alloc_array(&format!("[{kind}"), cap)?;
                 let bytes = self.buf_read(&b, 0, cap * scale);
                 if let Some(ObjectKind::Array { elems, .. }) = self.heap.get_mut(h.wrapping_sub(1) as usize).map(|o| &mut o.kind) {
-                    for (v, s) in elems.iter_mut().zip(bytes.chunks_exact(scale)) { *v = read_u(s, 0, scale, b.le); }
+                    for (i, s) in bytes.chunks_exact(scale).enumerate() { elems.set(i, read_u(s, 0, scale, b.le)); }
                 }
                 self.set_buf_field(me, "a2:backing", h);
                 self.set_buf_field(me, "a2:arrayWidth", scale as u32);

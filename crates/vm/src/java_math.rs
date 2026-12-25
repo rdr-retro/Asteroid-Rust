@@ -293,7 +293,7 @@ impl Vm {
                 }
                 "([C)V" | "([CII)V" => {
                     let chars: Vec<u64> = match self.object(a(1)).map(|o| &o.kind) {
-                        Some(ObjectKind::Array { elems, .. }) => elems.clone(),
+                        Some(ObjectKind::Array { elems, .. }) => elems.iter().collect(),
                         _ => Vec::new(),
                     };
                     let (off, len) = if sig == "([CII)V" { (a(2) as usize, a(3) as usize) } else { (0, chars.len()) };

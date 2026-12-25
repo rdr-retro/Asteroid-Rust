@@ -338,7 +338,7 @@ impl Vm {
                 0x3c => jump_if!(r!(i.a) as i32 > 0, i.b),
                 0x3d => jump_if!(r!(i.a) as i32 <= 0, i.b),
                 0x44..=0x4a => {
-                    let Some(&v) = array!(self, r!(i.b)).get(r!(i.c) as usize) else { break };
+                    let Some(v) = array!(self, r!(i.b)).get(r!(i.c) as usize) else { break };
                     match i.op {
                         0x45 => ww!(i.a, v),
                         0x48 => w!(i.a, v as i8 as i32 as u32),
@@ -356,8 +356,7 @@ impl Vm {
                         _ => r!(i.a) as u64,
                     };
                     let Some(Object { kind: ObjectKind::Array { elems, .. }, .. }) = self.heap.get_mut(r!(i.b).wrapping_sub(1) as usize) else { break };
-                    let Some(e) = elems.get_mut(r!(i.c) as usize) else { break };
-                    *e = v;
+                    if !elems.set(r!(i.c) as usize, v) { break; }
                 }
                 0x52..=0x58 => {
                     let h = r!(i.b);

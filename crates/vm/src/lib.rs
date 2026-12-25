@@ -217,7 +217,7 @@ pub(crate) struct ResolvedFieldKeys {
 }
 
 pub fn allow_debugger_attach() {
-    if std::env::var_os("A2_ALLOW_PTRACE").is_some() {
+    if crate::env_set!("A2_ALLOW_PTRACE") {
         #[cfg(target_os = "linux")]
         unsafe {
             libc::prctl(libc::PR_SET_PTRACER, libc::PR_SET_PTRACER_ANY as libc::c_ulong, 0, 0, 0);
@@ -256,7 +256,18 @@ pub mod record;
 pub mod wifi;
 mod wifi17;
 pub mod update;
+/// ¿Está puesta esta variable de pruebas? Se mira una vez: buscarla en el
+/// entorno en cada llamada se notaba en el móvil.
+#[macro_export]
+macro_rules! env_set {
+    ($name:literal) => {{
+        static SET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *SET.get_or_init(|| std::env::var_os($name).is_some())
+    }};
+}
+
 mod background;
+pub mod elems;
 mod gestures17;
 pub mod camera;
 mod dialogs17;
@@ -1720,7 +1731,7 @@ impl Vm {
     fn push_object(&mut self, mut obj: Object) -> u32 {
         obj.marked = false;
         match &obj.kind {
-            ObjectKind::Array { elems, .. } => self.bytes_since_gc += elems.len() * 8,
+            ObjectKind::Array { elems, .. } => self.bytes_since_gc += elems.size(),
             ObjectKind::InputStream { data, .. } => self.bytes_since_gc += data.len(),
             _ => {}
         }
@@ -1770,7 +1781,7 @@ impl Vm {
             self.last_gc_heap_len = self.heap.len() - self.free_slots.len();
             self.bytes_since_gc = 0;
             self.last_gc_bytes = self.bitmaps.values().map(|b| b.pixels.len() * 4).sum::<usize>()
-                + self.heap.iter().map(|o| if let ObjectKind::Array { elems, .. } = &o.kind { elems.len() * 8 } else { 0 }).sum::<usize>();
+                + self.heap.iter().map(|o| if let ObjectKind::Array { elems, .. } = &o.kind { elems.size() } else { 0 }).sum::<usize>();
         }
     }
 
@@ -1975,7 +1986,7 @@ impl Vm {
             for v in obj.fields.values() { if *v != 0 { stack.push(*v); } }
             match &obj.kind {
                 ObjectKind::Array { elems, elem_type } if elem_type.starts_with('L') || elem_type.starts_with('[') => {
-                    for e in elems { let v = *e as u32; if v != 0 { stack.push(v); } }
+                    if let Some(all) = elems.words() { stack.extend(all.iter().copied().filter(|v| *v != 0)); }
                 }
                 ObjectKind::Array { .. } => {}
                 ObjectKind::RustArrayList(v) | ObjectKind::RustHashSet(v) | ObjectKind::RustBlockingQueue(v) | ObjectKind::RustPriorityQueue(v) => {
@@ -2353,17 +2364,32 @@ impl Vm {
             fields: Default::default(),
             kind: ObjectKind::Array {
                 elem_type: elem_type.to_string(),
-                elems: vec![0; len],
+                elems: crate::elems::Elems::new(elem_type, len),
             },
                     marked: false,
         }))
     }
 
     pub(crate) fn read_byte_array(&self, handle: u32) -> Vec<u8> {
-        let len = self.array_len(handle).unwrap_or(0);
-        (0..len)
-            .map(|i| self.array_get_at(handle, i).unwrap_or(0) as u8)
-            .collect()
+        match self.object(handle).map(|o| &o.kind) {
+            Some(ObjectKind::Array { elems, .. }) => elems.read_le(0, elems.len(), 1),
+            _ => Vec::new(),
+        }
+    }
+
+    /// `n` bytes de un array desde `at`; falla si se sale, como leerlos uno a uno.
+    pub(crate) fn bytes_of(&self, handle: u32, at: usize, n: usize) -> Result<Vec<u8>, VmError> {
+        let len = self.array_len_checked(handle, 0)?;
+        if n > 0 && at.saturating_add(n) > len { return Err(VmError::ArrayIndexOutOfBounds { index: at.max(len) as i32, len, pc: 0 }); }
+        match self.object(handle).map(|o| &o.kind) {
+            Some(ObjectKind::Array { elems, .. }) => Ok(elems.read_le(at, n, 1)),
+            _ => Err(VmError::BadHandle { handle, pc: 0 }),
+        }
+    }
+
+    /// Escribe `bytes` en un array desde `at`; lo que no cabe se ignora.
+    pub(crate) fn write_byte_array(&mut self, handle: u32, at: usize, bytes: &[u8]) {
+        if let Some(ObjectKind::Array { elems, .. }) = self.heap.get_mut(handle.wrapping_sub(1) as usize).map(|o| &mut o.kind) { elems.write_bytes(at, bytes); }
     }
 
     pub fn array_len(&self, handle: u32) -> Option<usize> {
@@ -2398,7 +2424,7 @@ impl Vm {
             return Err(VmError::ArrayIndexOutOfBounds { index, len, pc });
         }
         match self.object(handle).map(|o| &o.kind) {
-            Some(ObjectKind::Array { elems, .. }) => Ok(elems[index as usize]),
+            Some(ObjectKind::Array { elems, .. }) => Ok(elems.get(index as usize).unwrap_or(0)),
             _ => Err(VmError::BadHandle { handle, pc }),
         }
     }
@@ -2420,7 +2446,7 @@ impl Vm {
             .ok_or(VmError::BadHandle { handle, pc })?;
         match &mut obj.kind {
             ObjectKind::Array { elems, .. } => {
-                elems[index as usize] = value;
+                elems.set(index as usize, value);
                 Ok(())
             }
             _ => Err(VmError::BadHandle { handle, pc }),
@@ -2751,7 +2777,7 @@ impl Vm {
 
     pub(crate) fn log_framework(&mut self, line: String) {
         static LOG_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if *LOG_ON.get_or_init(|| std::env::var_os("A2_LOG").is_some()) {
+        if *LOG_ON.get_or_init(|| crate::env_set!("A2_LOG")) {
             eprintln!("framework: {line}");
         }
         // Bounded evidence ring: unbounded growth slowed long runs.
@@ -2765,7 +2791,7 @@ impl Vm {
     /// only, zero cost when off beyond one env check per phase.
     pub(crate) fn profile(&self, phase: &str, started: std::time::Instant) {
         static PROFILE_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if *PROFILE_ON.get_or_init(|| std::env::var_os("A2_PROFILE").is_some()) {
+        if *PROFILE_ON.get_or_init(|| crate::env_set!("A2_PROFILE")) {
             eprintln!("profile: {phase} {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
         }
     }
@@ -3304,7 +3330,9 @@ impl Vm {
         }
         fn mix_str(h: &mut u64, s: &str) {
             mix(h, s.len() as u64);
-            for b in s.bytes() { mix(h, b as u64); }
+            let mut words = s.as_bytes().chunks_exact(8);
+            for w in &mut words { mix(h, u64::from_le_bytes(w.try_into().unwrap())); }
+            for b in words.remainder() { mix(h, *b as u64); }
         }
         fn mix_img(h: &mut u64, img: &Option<gui::GuiImage>) {
             match img {
@@ -3318,6 +3346,17 @@ impl Vm {
                     // icons are small enough to hash fully.
                     let step = (img.pixels.len() / 4096).max(1);
                     let mut lanes = [0u64; 4];
+                    if step == 1 {
+                        // Un icono: dos píxeles por vuelta en cada carril.
+                        let two = |b: &[u32], i: usize| b[i] as u64 | (b[i + 1] as u64) << 32;
+                        let mut chunks = img.pixels.chunks_exact(8);
+                        for b in &mut chunks {
+                            for (n, lane) in lanes.iter_mut().enumerate() { *lane = (lane.rotate_left(23) ^ two(b, n * 2)).wrapping_mul(0xbf58_476d_1ce4_e5b9); }
+                        }
+                        for lane in lanes { mix(h, lane); }
+                        for &p in chunks.remainder() { mix(h, p as u64); }
+                        return;
+                    }
                     let mut chunks = img.pixels.chunks_exact(4 * step);
                     for block in &mut chunks {
                         mix(&mut lanes[0], block[0] as u64);
@@ -5649,7 +5688,7 @@ impl Vm {
                 eprintln!("only:    desde {}.{}", f.class_name(), f.method_name());
             }
         }
-        let trace = *TRACE_ON.get_or_init(|| std::env::var_os("A2_TRACE").is_some());
+        let trace = *TRACE_ON.get_or_init(|| crate::env_set!("A2_TRACE"));
         if trace {
             let shown: Vec<String> = args.iter().map(|a| match self.string_value(*a) {
                 Some(v) => format!("{a}:{v:?}"),
@@ -7077,7 +7116,7 @@ impl Vm {
             let _ = self.set_instance_field(h, &field, mh, pc);
         }
         self.capture_stack_trace(h);
-        if std::env::var_os("A2_TRACE_EXC").is_some() {
+        if crate::env_set!("A2_TRACE_EXC") {
             eprintln!("[exc] {}", self.describe_exception(h));
         }
         Ok(h)
@@ -7092,7 +7131,7 @@ impl Vm {
         err: &VmError,
     ) -> Result<bool, VmError> {
         let h = self.error_to_throwable(err, pc)?;
-        if std::env::var_os("A2_TRACE_EXC").is_some() { eprintln!("  en pc {pc:04x}"); }
+        if crate::env_set!("A2_TRACE_EXC") { eprintln!("  en pc {pc:04x}"); }
         frame.exception = h;
         match self.find_handler(dex, code, pc, h) {
             Some(addr) => {
@@ -7226,7 +7265,7 @@ impl Vm {
     }
 
     fn class_is_throwable(&self, desc: &str) -> bool {
-        let mut cur = Some(desc.to_string());
+        let mut cur = Some(desc);
         let mut guard = 0;
         while let Some(c) = cur {
             if c == "Ljava/lang/Throwable;" {
@@ -7236,7 +7275,7 @@ impl Vm {
             if guard > 64 {
                 return false;
             }
-            cur = self.classes.get(&c).and_then(|i| i.superclass.clone());
+            cur = self.classes.get(c).and_then(|i| i.superclass.as_deref());
         }
         false
     }
@@ -10101,7 +10140,7 @@ impl Vm {
     ) -> Result<Outcome, VmError> {
         const MAX_CALL_DEPTH: usize = JAVA_CALL_DEPTH;
         if java_depth() >= MAX_CALL_DEPTH {
-            if std::env::var_os("A2_TRACE_EXC").is_some() {
+            if crate::env_set!("A2_TRACE_EXC") {
                 let names: Vec<String> = self.trace_frames.iter().rev().take(24)
                     .map(|f| format!("{}.{}", f.class_name(), f.method_name())).collect();
                 let frames = self.thread_contexts.get(&self.current_thread).map(|c| c.frame_roots.len()).unwrap_or(0);
@@ -10693,7 +10732,7 @@ impl Vm {
                 let h = self.alloc_array(&desc, count)?;
                 if let Some(obj) = self.heap.get_mut((h - 1) as usize) {
                     if let ObjectKind::Array { elems: slot, .. } = &mut obj.kind {
-                        *slot = elems;
+                        slot.replace(&elems);
                     }
                 }
                 store_outcome(&mut frame, &Outcome::ReturnObject(h));
@@ -10713,7 +10752,7 @@ impl Vm {
                 let h = self.alloc_array(&desc, count)?;
                 if let Some(obj) = self.heap.get_mut((h - 1) as usize) {
                     if let ObjectKind::Array { elems: slot, .. } = &mut obj.kind {
-                        *slot = elems;
+                        slot.replace(&elems);
                     }
                 }
                 store_outcome(&mut frame, &Outcome::ReturnObject(h));
@@ -10785,7 +10824,7 @@ impl Vm {
                 }
                 frame.exception = h;
                 self.pending_exception = h;
-                if std::env::var_os("A2_TRACE_EXC").is_some() {
+                if crate::env_set!("A2_TRACE_EXC") {
                     eprintln!("[throw] {}", self.describe_exception(h));
                 }
                 match self.find_handler(dex, code, pc, h) {
@@ -10985,7 +11024,7 @@ pub(crate) fn gc_flags() -> &'static GcFlags {
     FLAGS.get_or_init(|| GcFlags {
         no_gc: std::env::var_os("ANDROID2_NO_GC").is_some(),
         conservative: std::env::var_os("ANDROID2_GC_CONSERVATIVE").is_some(),
-        log: std::env::var_os("A2_GC_LOG").is_some(),
+        log: crate::env_set!("A2_GC_LOG"),
     })
 }
 
@@ -11093,7 +11132,7 @@ pub mod hang {
 
 fn method_profile_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("A2_METHOD_PROFILE").is_some())
+    *ON.get_or_init(|| crate::env_set!("A2_METHOD_PROFILE"))
 }
 
 #[derive(Default)]

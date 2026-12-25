@@ -71,11 +71,12 @@ impl Vm {
     pub(crate) fn compress_bitmap(&mut self, bitmap: u32, format: i32, quality: i32, stream: u32) -> Result<bool, VmError> {
         let Some(img) = self.bitmaps.get(&bitmap).cloned() else { return Ok(false) };
         if stream == 0 { return Err(VmError::NullPointer { pc: 0 }); }
-        let bytes = match format {
+        // Grabar una foto son segundos en un móvil: el resto sigue mientras.
+        let bytes = self.blocking(move || match format {
             0 => encode_jpeg(&img, quality),
             1 => Some(gui::Framebuffer { width: img.width, height: img.height, pixels: img.pixels, rec: None }.to_png()),
             _ => None,
-        };
+        });
         let Some(bytes) = bytes else {
             self.log_framework(format!("Bitmap.compress: formato {format} sin codificador, false"));
             return Ok(false);

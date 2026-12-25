@@ -1,4 +1,5 @@
 use super::*;
+use crate::elems::Elems;
 
 /// One central-directory entry of a parsed ZIP archive (compressed data
 /// retained until its entry becomes current).
@@ -82,9 +83,8 @@ pub enum ObjectKind {
     PrintStream,
     ClassObject(String),
     /// Array object: element class/primitive descriptor (without the
-    /// leading `[`) plus elements as 64-bit slots (object/int values are
-    /// zero-extended 32-bit words; long/double use the full slot).
-    Array { elem_type: String, elems: Vec<u64> },
+    /// leading `[`) plus its elements, stored at their own width.
+    Array { elem_type: String, elems: Elems },
     /// In-memory byte stream backing `java.io.InputStream` stubs
     /// (resource/classpath streams).
     InputStream { data: Vec<u8>, pos: usize },

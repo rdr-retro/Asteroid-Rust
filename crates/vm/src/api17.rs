@@ -836,8 +836,8 @@ impl Vm {
             self.base_chain()
         };
         if let Some(p) = self.own_resources() { p.set_theme_chain(&chain); }
-        if name == "inflate" && std::env::var_os("A2_TRACE_THEME").is_some() { eprintln!("tema de 0x{:x}: {chain:x?}", a(1)); }
-        if std::env::var_os("A2_TRACE_THEME").is_some() { eprintln!("[theme] {class}.{name} {chain:08x?}"); }
+        if name == "inflate" && crate::env_set!("A2_TRACE_THEME") { eprintln!("tema de 0x{:x}: {chain:x?}", a(1)); }
+        if crate::env_set!("A2_TRACE_THEME") { eprintln!("[theme] {class}.{name} {chain:08x?}"); }
         if name == "obtainStyledAttributes" {
             self.theme_busy = true;
             let r = self.native_android_framework_fn(declaring, args, sig, name, 0);

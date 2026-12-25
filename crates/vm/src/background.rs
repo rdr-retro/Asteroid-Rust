@@ -31,7 +31,7 @@ pub(crate) struct Background {
 /// Con A2_LENTO se dice qué operación nuestra tarda, sin contar lo que llama.
 pub(crate) fn watching() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("A2_LENTO").is_some())
+    *ON.get_or_init(|| crate::env_set!("A2_LENTO"))
 }
 
 thread_local!(static MARK: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) });
@@ -96,7 +96,7 @@ impl Vm {
         let t = began.elapsed();
         if t < SLOW { return; }
         let line = format!("lento: {what} {who}: {} ms", t.as_millis());
-        if std::env::var_os("A2_LENTO").is_some() { eprintln!("{line}"); }
+        if crate::env_set!("A2_LENTO") { eprintln!("{line}"); }
         self.log_framework(line);
     }
 }
