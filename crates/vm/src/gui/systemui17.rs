@@ -518,6 +518,8 @@ pub struct QsState {
     pub location: bool,
     /// Screen brightness 0..=255 (Settings.System.SCREEN_BRIGHTNESS).
     pub brightness: u8,
+    /// Hasta dónde llega dibujada la barra (0..=65535): donde está el dedo.
+    pub bar: u16,
     /// A hardware backlight took the brightness (no software dim).
     pub hw_backlight: bool,
 }
@@ -533,6 +535,7 @@ impl Default for QsState {
             battery_saver: false,
             location: true,
             brightness: 255,
+            bar: u16::MAX,
             hw_backlight: false,
         }
     }
@@ -639,11 +642,10 @@ fn inside(r: R, x: i32, y: i32) -> bool {
     x >= r.0 && x < r.0 + r.2 && y >= r.1 && y < r.1 + r.3
 }
 
-/// Sitio del dedo en la barra de brillo (0..=255): el relleno acaba redondo,
+/// Sitio del dedo en la barra de brillo (0..=1): el relleno acaba redondo,
 /// así que la punta va medio alto por delante, como se dibuja.
-pub fn brightness_position(b: R, x: i32) -> u8 {
-    let f = (x - b.0 - b.3 / 2) as f32 / (b.2 - b.3).max(1) as f32;
-    (f.clamp(0.0, 1.0) * 255.0).round() as u8
+pub fn brightness_position(b: R, x: i32) -> f32 {
+    ((x - b.0 - b.3 / 2) as f32 / (b.2 - b.3).max(1) as f32).clamp(0.0, 1.0)
 }
 
 /// Hit-test the Android 17 shade.
@@ -665,7 +667,7 @@ pub fn shade_hit_17(x: i32, y: i32, width: i32, count: usize) -> Option<ShadeHit
         return Some(ShadeHit::Power);
     }
     if inside(l.brightness, x, y) {
-        return Some(ShadeHit::Brightness(brightness_position(l.brightness, x)));
+        return Some(ShadeHit::Brightness((brightness_position(l.brightness, x) * 255.0).round() as u8));
     }
     if let Some(i) = l.tiles.iter().position(|t| inside(*t, x, y)) {
         return Some(ShadeHit::Tile(i));
@@ -772,7 +774,7 @@ pub fn draw_shade_17(fb: &mut Framebuffer, width: i32, height: i32, notification
     // Brightness slider (track + level fill + sun icon).
     let b = l.brightness;
     fill_round(fb, b, b.3 / 2, TILE_OFF);
-    let fw = (b.3 as f32 + (b.2 - b.3) as f32 * crate::brightness17::position_of(qs.brightness)).round() as i32;
+    let fw = (b.3 as f32 + (b.2 - b.3) as f32 * (qs.bar as f32 / crate::brightness17::BAR)).round() as i32;
     fill_round(fb, (b.0, b.1, fw, b.3), b.3 / 2, TILE_ON);
     let s = dp(24.0) as f32;
     draw_vector(fb, &[(QS_BRIGHTNESS, ON_TILE_ON)], 960.0, 960.0, (b.0 as f32 + dp(12.0) as f32, b.1 as f32 + (b.3 as f32 - s) / 2.0, s, s), false);

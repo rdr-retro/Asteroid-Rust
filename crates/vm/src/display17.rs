@@ -92,7 +92,7 @@ impl Vm {
             (DISPLAY, "getSuggestedFrameRate") => float(HZ),
             (DISPLAY, "isValid" | "isInternal") => int(1),
             (DISPLAY, "getBrightnessInfo") => Some(self.alloc_object(BRIGHTNESS).map(|info| {
-                let now = crate::brightness17::linear(gui::qs_state().brightness);
+                let now = crate::brightness17::linear(gui::qs_state().bar as f32 / crate::brightness17::BAR);
                 for (field, v) in [("brightness", now), ("adjustedBrightness", now), ("brightnessMinimum", 0.0), ("brightnessMaximum", 1.0)] {
                     self.set_obj_field(info, BRIGHTNESS, field, "F", v.to_bits());
                 }

@@ -59,7 +59,7 @@ mod super_camera;
 /// Densidad para un ancho de panel: lógico ~360dp de ancho
 /// (720px -> 2.0 exacto en el M11), acotada 1.0..=3.0.
 /// Número de esta versión: el de la ROM y el de la actualización.
-macro_rules! version { () => { "79" } }
+macro_rules! version { () => { "80" } }
 pub(crate) use version;
 
 fn density_for_width(width: usize) -> f32 {
@@ -429,6 +429,7 @@ fn wake_display() {
 /// aquí, así aunque un sysfs no responda la pantalla queda
 /// negra y no con el escritorio congelado.
 fn sleep_display() {
+    asteroid_vm::brightness17::dark_panel();
     for base in ["/sys/class/backlight", "/sys/class/leds"] {
         if let Ok(entries) = std::fs::read_dir(base) {
             for e in entries.flatten() {
@@ -439,9 +440,6 @@ fn sleep_display() {
                     && !name.contains("lcd")
                 {
                     continue;
-                }
-                if dir.join("brightness").exists() {
-                    write_sysfs(&dir.join("brightness").to_string_lossy(), "0");
                 }
                 if dir.join("bl_power").exists() {
                     write_sysfs(&dir.join("bl_power").to_string_lossy(), "1");
@@ -3708,7 +3706,7 @@ fn run_launcher(mut fb: Framebuffer) {
         // Cargar una app ocupa este hilo: la que se acaba de tocar, ya; las
         // demás, solo con la pantalla quieta y sin nadie tocándola.
         pending_apps.extend(pending_rx.try_iter());
-        let quiet = press.is_none() && home_held.is_none() && fling_px_frame == 0.0
+        let quiet = press.is_none() && home_held.is_none() && !vm.brightness_held() && fling_px_frame == 0.0
             && !vm.overlay_moving() && injected.is_empty() && waiting.is_empty();
         let wanted = pending_apps.iter().position(|(apk, _)| vm.waiting_app() == Some(apk.manifest.id()));
         let calm = quiet && !presented && last_touch.elapsed() > Duration::from_millis(1500);
@@ -3736,7 +3734,7 @@ fn run_launcher(mut fb: Framebuffer) {
         let timeout_ms = if presented {
             let elapsed = loop_start.elapsed().as_millis() as i32;
             (16 - elapsed).clamp(0, 16)
-        } else if press.is_some() || fling_px_frame != 0.0 {
+        } else if press.is_some() || vm.brightness_held() || fling_px_frame != 0.0 {
             8
         } else if idle_streak > 60 {
             50

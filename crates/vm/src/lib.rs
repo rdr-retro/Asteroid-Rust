@@ -3994,7 +3994,8 @@ impl Vm {
         match gui::shade_hit(x, y, self.last_render_width, self.notifications.len()) {
             Some(gui::ShadeHit::Tile(i)) => Ok(Some(self.toggle_qs_tile(i))),
             Some(gui::ShadeHit::Brightness(level)) => {
-                let level = brightness17::level_at(level).to_string();
+                self.move_brightness(level as f32 / 255.0);
+                let level = gui::qs_state().brightness.to_string();
                 self.settings_put("system", "screen_brightness", &level);
                 self.brightness_changed();
                 Ok(Some(format!("brillo {level}")))
