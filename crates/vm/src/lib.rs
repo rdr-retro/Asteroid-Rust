@@ -10900,6 +10900,24 @@ mod recents_tests {
     use super::*;
 
     #[test]
+    fn reopening_from_home_brings_the_screen_left_open() {
+        let mut vm = Vm::empty();
+        for (pkg, desc) in [("home", "Lhome;"), ("t", "Lt/Login;")] {
+            let handle = vm.alloc_object("Landroid/app/Activity;").unwrap();
+            vm.push_root_activity(handle, pkg, desc);
+        }
+        vm.install_package(InstalledPackage {
+            package: "t".into(), label: "t".into(), icon: None, launcher_activity: Some("t.Main".into()), home_activity: None,
+            widget_providers: Vec::new(), min_sdk: None, target_sdk: None,
+        });
+        vm.press_home().unwrap();
+        // `t.Main` abrió `t.Login` y se cerró: vuelve la que se veía.
+        assert_eq!(vm.launch_package("t").unwrap(), "Lt/Main;");
+        assert_eq!(vm.foreground_activity(), Some("Lt/Login;"));
+        assert_eq!((vm.activity_stack.len(), vm.parked_tasks.len()), (2, 0));
+    }
+
+    #[test]
     fn home_keeps_the_newest_and_discards_pending_work() {
         let mut vm = Vm::empty();
         for pkg in ["home", "a", "b", "c", "d"] {

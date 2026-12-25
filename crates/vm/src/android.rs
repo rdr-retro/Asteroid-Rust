@@ -13153,7 +13153,7 @@ impl Vm {
         request_code: i32,
     ) -> Result<(), VmError> {
         let started = std::time::Instant::now();
-        let warm = self.parked_tasks.iter().any(|r| r.package == package && r.descriptor == descriptor);
+        let warm = self.parked_to_reopen(package, descriptor).is_some();
         let _launching = crate::hang::Launching::enter();
         let result = self.launch_activity_inner(package, descriptor, intent, context, request_code);
         let lifecycle_ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -13176,6 +13176,28 @@ impl Vm {
         result
     }
 
+    /// Pantalla guardada que hay que traer al frente en vez de crear otra: esa
+    /// misma o, si desde el launcher se abre una app cuya primera pantalla ya
+    /// se cerró, la última que se veía (en Android vuelve la tarea entera).
+    fn parked_to_reopen(&self, package: &str, descriptor: &str) -> Option<usize> {
+        let of = |r: &ActivityStackRecord| r.package == package && !r.finishing;
+        self.parked_tasks.iter().rposition(|r| of(r) && r.descriptor == descriptor).or_else(|| {
+            let entry = self.installed_packages.iter().find(|p| p.package == package)?.launcher_activity.as_deref()?;
+            let entry = if entry.starts_with('.') { format!("{package}{entry}") } else { entry.to_string() };
+            let from_home = self.activity_stack.len() == 1 && self.activity_stack[0].package != package;
+            if !from_home || crate::spaces::java_name(descriptor) != entry { return None; }
+            self.parked_tasks.iter().rposition(of)
+        })
+    }
+
+    /// Los recursos de `package`, estén donde estén: hay un solo juego por app
+    /// y lo guarda la última pantalla suya que se vio.
+    fn lent_resources(&mut self, package: &str) -> Option<Box<dyn gui::ResourceProvider>> {
+        if let Some(r) = self.package_runtimes.get_mut(package).and_then(|r| r.resources.take()) { return Some(r); }
+        self.activity_stack.iter_mut().rev().chain(self.parked_tasks.iter_mut().rev())
+            .filter(|r| r.package == package).find_map(|r| r.resources.take())
+    }
+
     fn launch_activity_inner(
         &mut self,
         package: &str,
@@ -13189,11 +13211,8 @@ impl Vm {
         self.apply_profile_for_package(package);
         // Multitasking restore: a parked task comes back instantly
         // (onRestart/onStart/onResume, no onCreate/inflation).
-        if let Some(pos) = self
-            .parked_tasks
-            .iter()
-            .rposition(|r| r.package == package && r.descriptor == descriptor)
-        {
+        if let Some(pos) = self.parked_to_reopen(package, descriptor) {
+            let descriptor = &*self.parked_tasks[pos].descriptor.clone();
             if let Some(top) = self.activity_stack.last() {
                 let prev = top.handle;
                 let _ = self.perform_activity_lifecycle(prev, "onPause", 0);
@@ -13209,7 +13228,7 @@ impl Vm {
             self.content_view = record.content_view.take();
             self.put_window(record.window);
             self.window_title = std::mem::take(&mut record.window_title);
-            self.resource_provider = record.resources.take();
+            self.resource_provider = record.resources.take().or_else(|| self.lent_resources(package));
             self.package_name = Some(package.to_string());
             self.resources_object = 0;
             self.focused_view = 0;
@@ -13249,14 +13268,9 @@ impl Vm {
             .get_mut(package)
             .and_then(|r| r.resources.take());
         if target_resources.is_none() {
-            // Same-package navigation: resources were just saved
-            // into the previous record; they belong to this package
-            // too, so keep them foreground instead of dropping them.
-            if let Some(top) = self.activity_stack.last_mut() {
-                if top.package == package {
-                    target_resources = top.resources.take();
-                }
-            }
+            // Another screen of the package (below this one, or parked)
+            // was the last to use them.
+            target_resources = self.lent_resources(package);
         }
         if target_resources.is_some() {
             self.resource_provider = target_resources;
