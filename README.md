@@ -173,7 +173,7 @@ hitos de arranque demostrados. Inventario completo y siguiente paso exacto en
 - 27 archivos leían `../../../android-2.0-aosp/…`: esas pruebas están `#[ignore]` con motivo (ver HITO 1 / PORTING.md).
 - Los tests de `asteroid-init` usan directorios temporales aislados y pasan en paralelo.
 - `crates/init/cli` es miembro del workspace (`CARGO_BIN_EXE_asteroid-init` resuelve).
-- LICENSE: CC BY-NC-SA 4.0. CI: `.github/workflows/ci.yml` (host + ARM cross-check).
+- LICENSE: GPL-3.0-only. CI: `.github/workflows/ci.yml` (host + ARM cross-check).
 
 ### Qué NO es cierto (corregido en esta sesión)
 
@@ -197,10 +197,9 @@ subsistema y el siguiente paso exacto de cada hito.
 
 ## Licencia
 
-**CC BY-NC-SA 4.0** ([LICENSE](LICENSE), resumen y material de terceros en
-[NOTICE](NOTICE)): se puede usar, modificar y compartir gratis citando la
-autoría; **sin uso comercial**, y las versiones modificadas que se compartan
-llevan esta misma licencia. Lo derivado de AOSP sigue bajo Apache 2.0.
-
-Al prohibir el uso comercial no es «open source» según la definición de la
-OSI. No se cambia la licencia sin preguntar.
+El código propio de ASTEROID se distribuye bajo la **GNU General Public
+License versión 3.0 exclusivamente** (`GPL-3.0-only`). Se permite usarlo,
+modificarlo y redistribuirlo, también con fines comerciales, cumpliendo los
+términos de [LICENSE](LICENSE). El [NOTICE](NOTICE) identifica el material de
+terceros y sus licencias. Las licencias de las versiones anteriores permanecen
+vigentes para quienes recibieron esas versiones.

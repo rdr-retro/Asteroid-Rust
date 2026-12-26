@@ -51,10 +51,9 @@ de la app anfitriona, en paralelo al motor QEMU:
 AEmulator Plus es GPL-3.0: la app modificada, si se distribuye,
 debe distribuirse con su código fuente bajo GPL-3.0 y avisos de
 modificación. El propio repo advierte de una auditoría de
-licencias pendiente sobre precompilados. asteroid-rust es CC BY-NC-SA
-4.0, que prohíbe el uso comercial y **no es compatible con GPL-3.0**:
-para distribuir un binario que los una hace falta que los titulares de
-asteroid-rust den un permiso aparte para ese caso. Las apps del paquete son
+licencias pendiente sobre precompilados. El código propio de ASTEROID se
+publica ahora bajo GPL-3.0-only. Esta coincidencia de licencia no resuelve
+por sí sola las licencias de esos precompilados. Las apps del paquete son
 originales de AOSP y de Android Market 2: cada una con su
 licencia; ES File Explorer (propietario) queda fuera del paquete.
 
