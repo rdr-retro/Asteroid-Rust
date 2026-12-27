@@ -289,6 +289,8 @@ pub use home::{follows_system_theme, HOME_PACKAGE};
 mod sysapps;
 pub mod spaces;
 pub mod web17;
+pub(crate) mod web;
+pub(crate) mod compat;
 mod sparse;
 mod trust;
 mod apksig;

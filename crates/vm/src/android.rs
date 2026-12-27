@@ -17873,11 +17873,10 @@ impl Vm {
                     _ => {
                         let fd = args.first().copied().unwrap_or(0);
                         let owner = self.obj_field(fd, "Ljava/io/FileDescriptor;", "a2:pfd", "Landroid/os/ParcelFileDescriptor;");
-                        self.raf_files.get(if owner != 0 { &owner } else { &fd })
+                        self.raf_files.get_mut(if owner != 0 { &owner } else { &fd })
                     }.and_then(|f| {
-                        use std::os::unix::fs::FileExt;
                         let mut b = vec![0; f.metadata().ok()?.len().min(64 << 20) as usize];
-                        f.read_exact_at(&mut b, 0).ok().map(|_| b)
+                        crate::compat::read_exact_at_pos(f, &mut b, 0).ok().map(|_| b)
                     }),
                 };
                 let decoded: Option<(gui::GuiImage, &str, Option<(usize, usize)>)> = if name == "decodeResource" {
@@ -28408,18 +28407,96 @@ impl Vm {
                 self.obj_field(recv, "Landroid/widget/ProgressBar;", "mMax", "I") as i32,
             )),
             ("loadUrl", _) | ("loadData", _) | ("loadDataWithBaseURL", _) => {
-                let url = args.get(1).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
-                self.log_framework(format!("WebView.{name}(\"{url}\"): sin motor web, URL guardada y vista en blanco declarada"));
-                let uh = self.alloc_string(&url);
-                self.set_obj_field(recv, "Landroid/webkit/WebView;", "mUrl", "Ljava/lang/String;", uh);
-                if let Some(node) = self.find_view_node_mut(recv) {
-                    node.text = url.clone();
-                    node.warnings.push("WebView sin motor web: contenido no renderizado".into());
+                let first = args.get(1).and_then(|h| self.string_value(*h)).unwrap_or("").to_string();
+                let (data, base, target) = match name {
+                    "loadUrl" => (first.clone(), first.clone(), first.clone()),
+                    "loadData" => (first.clone(), String::new(), first.clone()),
+                    _ => {
+                        let base = first.clone();
+                        let data = args
+                            .get(2)
+                            .and_then(|h| self.string_value(*h))
+                            .unwrap_or("")
+                            .to_string();
+                        (data.clone(), base, data)
+                    }
+                };
+                let enabled = web_scripts_enabled(self, recv);
+                let page = if name == "loadUrl" {
+                    crate::web::load_page_viewport(&target, self.density, enabled, web_viewport(self))
+                } else {
+                    Ok(crate::web::render_with_scripts_viewport(&data, &base, self.density, enabled, web_viewport(self)))
+                };
+                match page {
+                    Ok(page) => {
+                        let uh = self.alloc_string(&target);
+                        self.set_obj_field(
+                            recv,
+                            "Landroid/webkit/WebView;",
+                            "mUrl",
+                            "Ljava/lang/String;",
+                            uh,
+                        );
+                        if !page.title.is_empty() {
+                            let title_handle = self.alloc_string(&page.title);
+                            self.set_obj_field(
+                                recv,
+                                "Landroid/webkit/WebView;",
+                                "mTitle",
+                                "Ljava/lang/String;",
+                                title_handle,
+                            );
+                        }
+                        self.log_framework(format!(
+                            "WebView.{name}: motor web portado ({})",
+                            page.text.chars().count()
+                        ));
+                        if let Err(e) = install_web_page(self, recv, &page, &target) {
+                            self.log_framework(format!("WebView.{name}: no se pudo montar el contenido: {e}"));
+                            let msg = format!("No se pudo renderizar la página.\r\n{e}");
+                            let _ = show_web_error(self, recv, &target, &msg);
+                        } else {
+                            let uh = self.alloc_string(&target);
+                            call_webview_callback(
+                                self,
+                                recv,
+                                "onPageStarted",
+                                "(Landroid/webkit/WebView;Ljava/lang/String;Landroid/graphics/Bitmap;)V",
+                                &[recv, uh, 0],
+                            );
+                            call_webview_callback(
+                                self,
+                                recv,
+                                "onPageFinished",
+                                "(Landroid/webkit/WebView;Ljava/lang/String;)V",
+                                &[recv, uh],
+                            );
+                            web_hist_push(recv, target.clone(), page.title.clone());
+                        }
+                        Ok(Outcome::ReturnVoid)
+                    }
+                    Err(e) => {
+                        self.log_framework(format!("WebView.{name}: {e}"));
+                        let _ = show_web_error(self, recv, &target, &e);
+                        let code = self.alloc_string("net::ERR_FAILED");
+                        let detail = self.alloc_string(&e);
+                        call_webview_callback(
+                            self,
+                            recv,
+                            "onReceivedError",
+                            "(Landroid/webkit/WebView;ILjava/lang/String;Ljava/lang/String;)V",
+                            &[recv, u32::MAX, code, detail],
+                        );
+                        Ok(Outcome::ReturnVoid)
+                    }
                 }
-                Ok(Outcome::ReturnVoid)
             }
             ("getSettings", _) => {
-                let h = self.alloc_object("Landroid/webkit/WebSettings;")?;
+                let class = "Landroid/webkit/WebSettings;";
+                let cached = self.obj_field(recv, "Landroid/webkit/WebView;", "mSettings", class);
+                if cached != 0 { return Ok(Outcome::ReturnObject(cached)); }
+                let h = self.alloc_object(class)?;
+                self.set_obj_field(recv, "Landroid/webkit/WebView;", "mSettings", class, h);
                 Ok(Outcome::ReturnObject(h))
             }
             ("getDrawable", "()Landroid/graphics/drawable/Drawable;") => {
@@ -29197,10 +29274,46 @@ impl Vm {
                 let h = self.alloc_array("[Ljava/lang/String;", 0)?;
                 Ok(Outcome::ReturnObject(h))
             }
-            ("setMapTrackballToArrowKeys", _) | ("setWebViewClient", _)
+            ("setWebViewClient", _) => {
+                let client = args.get(1).copied().unwrap_or(0);
+                self.set_obj_field(
+                    recv,
+                    "Landroid/webkit/WebView;",
+                    "mWebViewClient",
+                    "Landroid/webkit/WebViewClient;",
+                    client,
+                );
+                Ok(Outcome::ReturnVoid)
+            }
+            ("goBack", _) => {
+                let cur = web_hist_position(recv).0;
+                if cur > 0 {
+                    if let Some(target) = web_hist_url_at(recv, cur - 1) {
+                        web_navigate(self, recv, target);
+                        web_hist_set_current(recv, cur - 1);
+                    }
+                }
+                Ok(Outcome::ReturnVoid)
+            }
+            ("goForward", _) => {
+                let (cur, len) = web_hist_position(recv);
+                if cur + 1 < len {
+                    if let Some(target) = web_hist_url_at(recv, cur + 1) {
+                        web_navigate(self, recv, target);
+                        web_hist_set_current(recv, cur + 1);
+                    }
+                }
+                Ok(Outcome::ReturnVoid)
+            }
+            ("canGoBack", _) => Ok(Outcome::ReturnInt(if web_hist_position(recv).0 > 0 { 1 } else { 0 })),
+            ("canGoForward", _) => {
+                let (cur, len) = web_hist_position(recv);
+                Ok(Outcome::ReturnInt(if cur + 1 < len { 1 } else { 0 }))
+            }
+            ("setMapTrackballToArrowKeys", _)
             | ("setWebChromeClient", _) | ("setDownloadListener", _)
             | ("setPictureListener", _) | ("setFindListener", _)
-            | ("goBack", _) | ("goForward", _) | ("reload", _) | ("stopLoading", _)
+            | ("reload", _) | ("stopLoading", _)
             | ("clearHistory", _) | ("clearCache", _) | ("clearFormData", _)
             | ("clearMatches", _) | ("findNext", _) | ("addJavascriptInterface", _)
             | ("removeJavascriptInterface", _) | ("setInitialScale", _)
@@ -29215,12 +29328,84 @@ impl Vm {
             | ("dumpDomTree", _) | ("dumpRenderTree", _) | ("dumpV8Counters", _)
             | ("enablePlatformNotifications", _) | ("notifyFindDialogDismissed", _)
             | ("notifySelectDialogDismissed", _) => Ok(Outcome::ReturnVoid),
-            ("canGoBack", _) | ("canGoForward", _) | ("zoomIn", _) | ("zoomOut", _)
+            ("zoomIn", _) | ("zoomOut", _)
             | ("canZoomIn", _) | ("canZoomOut", _) | ("pageDown", _) | ("pageUp", _) => Ok(Outcome::ReturnInt(0)),
             ("findAll", _) => Ok(Outcome::ReturnInt(0)),
-            ("getWebViewClient", _) => { let h=self.alloc_object("Landroid/webkit/WebViewClient;")?; Ok(Outcome::ReturnObject(h)) }
+            ("getWebViewClient", _) => {
+                let existing = self.obj_field(
+                    recv,
+                    "Landroid/webkit/WebView;",
+                    "mWebViewClient",
+                    "Landroid/webkit/WebViewClient;",
+                );
+                if existing != 0 {
+                    return Ok(Outcome::ReturnObject(existing));
+                }
+                let h = self.alloc_object("Landroid/webkit/WebViewClient;")?;
+                Ok(Outcome::ReturnObject(h))
+            }
             ("getWebChromeClient", _) => { let h=self.alloc_object("Landroid/webkit/WebChromeClient;")?; Ok(Outcome::ReturnObject(h)) }
-            ("copyBackForwardList", _) => { let h=self.alloc_object("Landroid/webkit/WebBackForwardList;")?; Ok(Outcome::ReturnObject(h)) }
+            ("copyBackForwardList", _) => {
+                let h = self.alloc_object("Landroid/webkit/WebBackForwardList;")?;
+                WEB_BFL_OWNER.lock().unwrap_or_else(|e| e.into_inner()).insert(h, recv);
+                Ok(Outcome::ReturnObject(h))
+            }
+            ("getSize", _) if self.object_class(recv) == Some("Landroid/webkit/WebBackForwardList;") => {
+                let wv = WEB_BFL_OWNER.lock().unwrap_or_else(|e| e.into_inner()).get(&recv).copied();
+                let len = wv.map(|w| web_hist_position(w).1).unwrap_or(0);
+                Ok(Outcome::ReturnInt(len as i32))
+            }
+            ("getCurrentIndex", _) if self.object_class(recv) == Some("Landroid/webkit/WebBackForwardList;") => {
+                let wv = WEB_BFL_OWNER.lock().unwrap_or_else(|e| e.into_inner()).get(&recv).copied();
+                let cur = wv.map(|w| web_hist_position(w).0).unwrap_or(0);
+                Ok(Outcome::ReturnInt(cur as i32))
+            }
+            ("getItemAtIndex", _) if self.object_class(recv) == Some("Landroid/webkit/WebBackForwardList;") => {
+                let wv = WEB_BFL_OWNER.lock().unwrap_or_else(|e| e.into_inner()).get(&recv).copied();
+                let idx = args.get(1).copied().unwrap_or(0) as usize;
+                let item: Option<(String, String)> = match wv {
+                    Some(w) => {
+                        let map = WEB_HISTORY.lock().unwrap_or_else(|e| e.into_inner());
+                        map.get(&w)
+                            .and_then(|(entries, _)| entries.get(idx))
+                            .map(|e| (e.url.clone(), e.title.clone()))
+                    }
+                    None => None,
+                };
+                match item {
+                    Some((u, t)) => {
+                        let h = self.alloc_object("Landroid/webkit/WebHistoryItem;")?;
+                        WEB_HISTORY_ITEM
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(h, (u, t));
+                        Ok(Outcome::ReturnObject(h))
+                    }
+                    None => Ok(Outcome::ReturnObject(0)),
+                }
+            }
+            ("clear", _) if self.object_class(recv) == Some("Landroid/webkit/WebBackForwardList;") => {
+                WEB_BFL_OWNER.lock().unwrap_or_else(|e| e.into_inner()).remove(&recv);
+                Ok(Outcome::ReturnVoid)
+            }
+            ("getUrl", _) if self.object_class(recv) == Some("Landroid/webkit/WebHistoryItem;") => {
+                let s = WEB_HISTORY_ITEM
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&recv)
+                    .map(|(u, _)| u.clone())
+                    .unwrap_or_default();
+                Ok(Outcome::ReturnObject(self.alloc_string(&s)))
+            }
+            ("getTitle", _) if self.object_class(recv) == Some("Landroid/webkit/WebHistoryItem;") => {
+                let s = WEB_HISTORY_ITEM
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&recv)
+                    .map(|(_, t)| t.clone())
+                    .unwrap_or_default();
+                Ok(Outcome::ReturnObject(self.alloc_string(&s)))
+            }
             ("getHitTestResult", _) => { let h=self.alloc_object("Landroid/webkit/WebView$HitTestResult;")?; Ok(Outcome::ReturnObject(h)) }
             ("getNinePatchChunk", _) => {
                 let img = self.bitmaps.get(&recv).cloned();
@@ -34900,7 +35085,7 @@ pub(crate) fn tcp_connect(host: &str, port: u16, timeout_ms: i32) -> Result<std:
 /// both), chunked responses, system proxy (CONNECT tunnel for
 /// HTTPS) and rustls TLS with Mozilla roots when feature `tls`
 /// is enabled. Without `tls`, HTTPS fails loudly, never faked.
-fn http_request(
+pub(crate) fn http_request(
     method: &str,
     url: &str,
     headers: &[(String, String)],
@@ -34987,6 +35172,1108 @@ fn http_request(
         return Ok(HttpResponse { status, message, headers: resp_headers, body: resp_body });
     }
     Err("demasiadas redirecciones".into())
+}
+
+fn web_client(vm: &Vm, recv: u32) -> u32 {
+    vm.obj_field(
+        recv,
+        "Landroid/webkit/WebView;",
+        "mWebViewClient",
+        "Landroid/webkit/WebViewClient;",
+    )
+}
+
+fn call_webview_callback(vm: &mut Vm, recv: u32, method: &str, sig: &str, args: &[u32]) {
+    let client = web_client(vm, recv);
+    if client == 0 {
+        return;
+    }
+    if let Err(e) = vm.call_instance(client, method, sig, args) {
+        vm.log_framework(format!("WebViewClient.{method}: {e}"));
+    }
+}
+
+fn make_text_node(vm: &mut Vm, text: &str, size_sp: f32) -> Result<crate::gui::ViewNode, VmError> {
+    let handle = vm.alloc_object("Landroid/widget/TextView;")?;
+    let text_handle = vm.alloc_string(text);
+    vm.set_obj_field(
+        handle,
+        "Landroid/widget/TextView;",
+        "mText",
+        "Ljava/lang/CharSequence;",
+        text_handle,
+    );
+    let mut node = vm.synthesize_view_node(handle);
+    node.text = text.to_string();
+    node.text_size_sp = size_sp;
+    node.text_color = Some(0xff000000);
+    node.layout_width = crate::gui::MATCH_PARENT;
+    node.layout_height = crate::gui::WRAP_CONTENT;
+    node.padding = [vm.dp(8.0), vm.dp(8.0), vm.dp(8.0), vm.dp(8.0)];
+    Ok(node)
+}
+
+fn web_scripts_enabled(vm: &Vm, recv: u32) -> bool {
+    let class = "Landroid/webkit/WebSettings;";
+    let settings = vm.obj_field(recv, "Landroid/webkit/WebView;", "mSettings", class);
+    settings != 0 && vm.obj_field(settings, class, "ws:JavaScriptEnabled", "Z") != 0
+}
+
+/// Viewport real en píxeles CSS para el motor web: en el M11,
+/// 720x1560 a densidad 2 son 360x780 CSS (móvil de verdad).
+fn web_viewport(vm: &Vm) -> (f32, f32) {
+    let d = if vm.density > 0.0 { vm.density } else { 1.0 };
+    (
+        (vm.display_width as f32 / d).max(200.),
+        (vm.display_height as f32 / d).max(200.),
+    )
+}
+
+// --- Pintado del árbol visual del motor web ---
+// El motor entrega `page.visuals` (cajas con estilo CSS calculado,
+// enlaces, imágenes, inputs y botones). Aquí se convierte ese árbol
+// a ViewNodes de Asteroid: bloques apilados, filas flex, tablas,
+// flujo inline con salto de línea, imágenes descargadas de verdad
+// y controles visibles. Nada de texto corrido con "[ botón ]".
+
+use crate::web::{Align as WebAlign, Display as WebDisplay, Float as WebFloat, Style as WebStyle, Visual as WebVisual};
+
+#[derive(Clone)]
+struct WebTree {
+    visual: WebVisual,
+    children: Vec<WebTree>,
+}
+
+fn web_tree(visuals: &[WebVisual]) -> Vec<WebTree> {
+    fn depth(v: &WebVisual) -> Option<usize> {
+        match v {
+            WebVisual::Text(d, _) => Some(*d),
+            WebVisual::Box { depth, .. } => Some(*depth),
+            WebVisual::Choice(..) => None,
+        }
+    }
+    fn build(visuals: &[WebVisual], pos: &mut usize, level: usize) -> Vec<WebTree> {
+        let mut out: Vec<WebTree> = Vec::new();
+        while *pos < visuals.len() {
+            let Some(d) = depth(&visuals[*pos]) else {
+                // Choice cuelga del select anterior.
+                let v = visuals[*pos].clone();
+                *pos += 1;
+                if let Some(last) = out.last_mut() {
+                    last.children.push(WebTree { visual: v, children: Vec::new() });
+                }
+                continue;
+            };
+            if d < level {
+                break;
+            }
+            let v = visuals[*pos].clone();
+            *pos += 1;
+            let children = build(visuals, pos, d + 1);
+            out.push(WebTree { visual: v, children });
+        }
+        out
+    }
+    let mut pos = 0;
+    build(visuals, &mut pos, 0)
+}
+
+struct WebPaint {
+    density: f32,
+    images: std::collections::HashMap<String, Option<crate::gui::GuiImage>>,
+    fetched: usize,
+}
+
+fn web_style(t: &WebTree) -> Option<&WebStyle> {
+    match &t.visual {
+        WebVisual::Box { style, .. } => Some(style),
+        _ => None,
+    }
+}
+
+fn web_tag(t: &WebTree) -> &str {
+    match &t.visual {
+        WebVisual::Box { tag, .. } => tag,
+        _ => "",
+    }
+}
+
+fn web_is_block(t: &WebTree) -> bool {
+    match &t.visual {
+        WebVisual::Box { style, tag, .. } => {
+            if matches!(tag.as_str(), "img" | "input" | "button" | "select" | "textarea" | "br" | "svg") {
+                return false;
+            }
+            if matches!(style.display, WebDisplay::InlineBlock | WebDisplay::InlineFlex) {
+                return false;
+            }
+            matches!(
+                style.display,
+                WebDisplay::Block | WebDisplay::Flex | WebDisplay::Table | WebDisplay::Row | WebDisplay::Cell
+            ) || t.children.iter().any(web_is_block)
+        }
+        _ => false,
+    }
+}
+
+fn web_text_of(t: &WebTree) -> String {
+    match &t.visual {
+        WebVisual::Text(_, s) => s.clone(),
+        WebVisual::Choice(label, _, _) => label.clone(),
+        WebVisual::Box { .. } => t.children.iter().map(web_text_of).collect(),
+    }
+}
+
+/// Ancho estimado en px de dispositivo, para decidir saltos de línea.
+fn web_estimate(t: &WebTree, parent: &WebStyle, avail: i32) -> i32 {
+    match &t.visual {
+        WebVisual::Text(_, s) => {
+            (s.chars().count() as f32 * parent.size * 0.60) as i32
+        }
+        WebVisual::Choice(label, _, _) => {
+            (label.chars().count() as f32 * parent.size * 0.60) as i32
+        }
+        WebVisual::Box { style, tag, label, .. } => {
+            let pad = (style.padding[1] + style.padding[3]) as i32;
+            let mar = (style.margin[1] + style.margin[3]).max(0.) as i32;
+            if let Some(w) = style.width {
+                return (w as i32 + pad + mar).min(avail.max(1));
+            }
+            if let Some(p) = style.layout.width_pct {
+                return ((avail as f32 * p / 100.) as i32).min(avail.max(1));
+            }
+            let inner = match tag.as_str() {
+                "img" => (272. * style.size / 16.) as i32,
+                "input" | "button" | "select" | "textarea" => {
+                    let text = if label.is_empty() { 12 } else { label.chars().count() };
+                    (text as f32 * style.size * 0.55) as i32
+                }
+                "svg" => (24. * style.size / 16.) as i32,
+                "br" => 0,
+                _ => {
+                    let widths: Vec<i32> = t
+                        .children
+                        .iter()
+                        .map(|c| web_estimate(c, style, avail))
+                        .collect();
+                    if matches!(style.display, WebDisplay::Flex | WebDisplay::InlineFlex)
+                        || t.children.iter().all(|c| !web_is_block(c))
+                    {
+                        widths.into_iter().sum()
+                    } else {
+                        widths.into_iter().max().unwrap_or(0)
+                    }
+                }
+            };
+            (inner + pad + mar).min(avail.max(1))
+        }
+    }
+}
+
+fn web_quad(v: [f32; 4]) -> [i32; 4] {
+    // CSS [top, right, bottom, left] -> ViewNode [left, top, right, bottom]
+    [v[3].round() as i32, v[0].round() as i32, v[1].round() as i32, v[2].round() as i32]
+}
+
+fn web_apply(node: &mut crate::gui::ViewNode, style: &WebStyle, avail: i32, block: bool) {
+    node.padding = web_quad(style.padding);
+    node.margin = web_quad(style.margin);
+    if style.layout.auto_margin[1] && style.layout.auto_margin[3] {
+        node.margin[0] = 0;
+        node.margin[2] = 0;
+        node.layout_gravity = 0x01;
+    }
+    match style.float {
+        WebFloat::Right => node.layout_gravity = 0x05,
+        WebFloat::Left => node.layout_gravity = 0x03,
+        WebFloat::None => {}
+    }
+    let radius = style.layout.radius.min(10000.);
+    if radius > 0.5 || style.border_style {
+        node.background_image = Some(
+            crate::shape::ShapeSpec {
+                solid: style.background,
+                radii: [radius; 4],
+                stroke: style.border_style.then(|| crate::shape::StrokeSpec {
+                    width: style.border_width.max(1.),
+                    color: style.border_color,
+                    dash_width: 0.,
+                    dash_gap: 0.,
+                }),
+                ..Default::default()
+            }
+            .into_image(),
+        );
+        node.background = Some(0);
+    } else if let Some(bg) = style.background {
+        node.background = Some(bg);
+    }
+    let pad_w = node.padding[0] + node.padding[2];
+    let mar_w = node.margin[0].max(0) + node.margin[2].max(0);
+    let room = (avail - mar_w).max(1);
+    if let Some(w) = style.width {
+        let mut w = w.round() as i32;
+        if !style.layout.border_box {
+            w += pad_w;
+        }
+        node.layout_width = w.min(room).max(1);
+    } else if let Some(p) = style.layout.width_pct {
+        node.layout_width = ((avail as f32 * p / 100.) as i32).clamp(1, room);
+    } else if block {
+        node.layout_width = crate::gui::MATCH_PARENT;
+    }
+    if let Some(max) = style.layout.max_width {
+        let max = max.round() as i32;
+        if node.layout_width == crate::gui::MATCH_PARENT || node.layout_width > max {
+            node.layout_width = max.min(room).max(1);
+            if style.layout.auto_margin[1] || style.align == WebAlign::Center {
+                node.layout_gravity = 0x01;
+            }
+        }
+    }
+    if style.layout.min_width > 0. {
+        node.min_width = (style.layout.min_width.round() as i32).min(room);
+    }
+    if let Some(h) = style.height {
+        let mut h = h.round() as i32;
+        if !style.layout.border_box {
+            h += node.padding[1] + node.padding[3];
+        }
+        node.layout_height = h.max(1);
+    }
+}
+
+fn web_text_node(text: &str, style: &WebStyle, density: f32) -> crate::gui::ViewNode {
+    let mut node = crate::gui::ViewNode::new("Landroid/widget/TextView;");
+    node.text = text.to_string();
+    node.text_size_sp = (style.size / density).max(1.);
+    node.text_color = Some(style.color);
+    node.bold = style.bold;
+    node.layout_width = crate::gui::WRAP_CONTENT;
+    node.layout_height = crate::gui::WRAP_CONTENT;
+    if style.underline || style.strike {
+        node.text_runs = vec![crate::gui::TextRun {
+            start: 0,
+            end: text.chars().count(),
+            color: Some(style.color),
+            bold: style.bold,
+            underline: style.underline,
+            strike: style.strike,
+            ..Default::default()
+        }];
+    }
+    node
+}
+
+fn web_row(align: &WebAlign, gap: i32) -> crate::gui::ViewNode {
+    let mut node = crate::gui::ViewNode::new("Landroid/widget/LinearLayout;");
+    node.linear_layout = true;
+    node.orientation_vertical = false;
+    node.layout_width = crate::gui::MATCH_PARENT;
+    node.layout_height = crate::gui::WRAP_CONTENT;
+    node.gravity = match align {
+        WebAlign::Center => 0x01 | 0x10,
+        WebAlign::Right => 0x05 | 0x10,
+        _ => 0x03 | 0x10,
+    };
+    let _ = gap;
+    node
+}
+
+impl WebPaint {
+    fn image(&mut self, url: &str) -> Option<crate::gui::GuiImage> {
+        if let Some(hit) = self.images.get(url) {
+            return hit.clone();
+        }
+        let mut out = None;
+        if self.fetched < 24 && (url.starts_with("http://") || url.starts_with("https://")) {
+            self.fetched += 1;
+            if let Ok(resp) = http_request("GET", url, &[], &[], true, 5000, 10000) {
+                if (200..300).contains(&resp.status) && resp.body.len() < 8_000_000 {
+                    out = crate::pictures17::decode(&resp.body, 1, false).map(|p| p.image);
+                }
+            }
+        }
+        self.images.insert(url.to_string(), out.clone());
+        out
+    }
+
+    /// Convierte un nodo inline (texto, enlace, imagen, control).
+    fn inline(&mut self, t: &WebTree, parent: &WebStyle, avail: i32) -> Vec<crate::gui::ViewNode> {
+        match &t.visual {
+            WebVisual::Text(_, s) => {
+                let text = s.split_whitespace().collect::<Vec<_>>().join(" ");
+                if text.is_empty() {
+                    return Vec::new();
+                }
+                // Palabras sueltas: el flujo puede saltar de línea.
+                let space = (parent.size * 0.28) as i32;
+                text.split(' ')
+                    .filter(|w| !w.is_empty())
+                    .map(|w| {
+                        let mut n = web_text_node(w, parent, self.density);
+                        n.margin[2] = space;
+                        n
+                    })
+                    .collect()
+            }
+            WebVisual::Choice(..) => Vec::new(),
+            WebVisual::Box { tag, style, url, label, kind, value, view, polygons, .. } => {
+                match tag.as_str() {
+                    "br" => Vec::new(),
+                    "img" => {
+                        let img = self.image(url);
+                        let (iw, ih) = img
+                            .as_ref()
+                            .map(|i| (i.width as f32, i.height as f32))
+                            .unwrap_or((0., 0.));
+                        if img.is_none() && label.is_empty() {
+                            return Vec::new();
+                        }
+                        if img.is_none() {
+                            let mut n = web_text_node(label, style, self.density);
+                            web_apply(&mut n, style, avail, false);
+                            return vec![n];
+                        }
+                        let mut node = crate::gui::ViewNode::new("Landroid/widget/ImageView;");
+                        node.src_image = img;
+                        node.scale_type = 3; // fitCenter
+                        web_apply(&mut node, style, avail, false);
+                        let pad_w = node.padding[0] + node.padding[2];
+                        let pad_h = node.padding[1] + node.padding[3];
+                        let mut w = style.width.unwrap_or(iw * self.density);
+                        let mut h = style.height.unwrap_or(ih * self.density);
+                        if style.width.is_some() && style.height.is_none() && iw > 0. {
+                            h = w * ih / iw;
+                        }
+                        if style.height.is_some() && style.width.is_none() && ih > 0. {
+                            w = h * iw / ih;
+                        }
+                        let room = (avail - node.margin[0].max(0) - node.margin[2].max(0) - pad_w).max(1) as f32;
+                        if w > room {
+                            h *= room / w;
+                            w = room;
+                        }
+                        node.layout_width = (w.round() as i32 + pad_w).max(1);
+                        node.layout_height = (h.round() as i32 + pad_h).max(1);
+                        vec![node]
+                    }
+                    "svg" => {
+                        let size = style.width.unwrap_or(24. * self.density);
+                        let h = style.height.unwrap_or(size);
+                        let (wpx, hpx) = (size.round().max(1.) as usize, h.round().max(1.) as usize);
+                        let color = style.layout.fill.unwrap_or(style.color);
+                        let mut pixels = vec![0u32; wpx * hpx];
+                        for poly in polygons {
+                            for y in 0..hpx {
+                                for x in 0..wpx {
+                                    let px = view[0] + (x as f32 + 0.5) / wpx as f32 * view[2];
+                                    let py = view[1] + (y as f32 + 0.5) / hpx as f32 * view[3];
+                                    let mut inside = false;
+                                    let mut j = poly.len().saturating_sub(1);
+                                    for i in 0..poly.len() {
+                                        let (xi, yi) = poly[i];
+                                        let (xj, yj) = poly[j];
+                                        if (yi > py) != (yj > py)
+                                            && px < (xj - xi) * (py - yi) / (yj - yi) + xi
+                                        {
+                                            inside = !inside;
+                                        }
+                                        j = i;
+                                    }
+                                    if inside {
+                                        pixels[y * wpx + x] = color;
+                                    }
+                                }
+                            }
+                        }
+                        let mut node = crate::gui::ViewNode::new("Landroid/widget/ImageView;");
+                        node.src_image = Some(crate::gui::GuiImage {
+                            width: wpx,
+                            height: hpx,
+                            pixels,
+                            nine_patch: false,
+                            shape: None,
+                        });
+                        web_apply(&mut node, style, avail, false);
+                        if node.layout_width == crate::gui::WRAP_CONTENT {
+                            node.layout_width = wpx as i32 + node.padding[0] + node.padding[2];
+                        }
+                        if node.layout_height == crate::gui::WRAP_CONTENT {
+                            node.layout_height = hpx as i32 + node.padding[1] + node.padding[3];
+                        }
+                        vec![node]
+                    }
+                    "input" | "button" | "select" | "textarea" => {
+                        vec![self.control(t, avail)]
+                    }
+                    _ => {
+                        // Enlace o span inline: si tiene fondo/borde o
+                        // padding propio (botón Sign in), es una caja;
+                        // si no, sus hijos fluyen con el estilo suyo.
+                        let boxed = style.background.is_some()
+                            || style.border_style
+                            || style.padding.iter().any(|p| *p > 0.)
+                            || style.width.is_some();
+                        if boxed {
+                            let mut node = crate::gui::ViewNode::new("Landroid/widget/LinearLayout;");
+                            node.linear_layout = true;
+                            node.orientation_vertical = false;
+                            node.layout_width = crate::gui::WRAP_CONTENT;
+                            node.layout_height = crate::gui::WRAP_CONTENT;
+                            node.gravity = 0x11;
+                            web_apply(&mut node, style, avail, false);
+                            let inner_avail = (avail - node.padding[0] - node.padding[2]).max(1);
+                            for child in &t.children {
+                                node.children.extend(self.inline(child, style, inner_avail));
+                            }
+                            if node.children.is_empty() {
+                                let text = web_text_of(t);
+                                if !text.trim().is_empty() {
+                                    node.children.push(web_text_node(text.trim(), style, self.density));
+                                }
+                            }
+                            node.clickable = tag == "a";
+                            vec![node]
+                        } else {
+                            let mut out = Vec::new();
+                            for child in &t.children {
+                                out.extend(self.inline(child, style, avail));
+                            }
+                            // Separación del enlace: sus márgenes CSS
+                            // van al primer/último hijo.
+                            if let Some(first) = out.first_mut() {
+                                first.margin[0] += style.margin[3].round() as i32;
+                                first.margin[1] += style.margin[0].round() as i32;
+                            }
+                            if let Some(last) = out.last_mut() {
+                                last.margin[2] += style.margin[1].round() as i32;
+                                last.margin[3] += style.margin[2].round() as i32;
+                            }
+                            out
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn control(&mut self, t: &WebTree, avail: i32) -> crate::gui::ViewNode {
+        let WebVisual::Box { tag, style, label, kind, value, .. } = &t.visual else {
+            return web_text_node("", &WebStyle::default(), self.density);
+        };
+        let button = tag == "button"
+            || matches!(kind.as_str(), "submit" | "button" | "reset" | "image");
+        if button {
+            let text = if label.is_empty() { web_text_of(t) } else { label.clone() };
+            let mut node = web_text_node(text.trim(), style, self.density);
+            node.gravity = 0x11;
+            node.clickable = true;
+            node.single_line = true;
+            web_apply(&mut node, style, avail, false);
+            return node;
+        }
+        if matches!(kind.as_str(), "checkbox" | "radio") {
+            let mark = if kind == "checkbox" { "☐" } else { "○" };
+            let mut node = web_text_node(mark, style, self.density);
+            web_apply(&mut node, style, avail, false);
+            return node;
+        }
+        if tag == "select" {
+            let selected = t
+                .children
+                .iter()
+                .find_map(|c| match &c.visual {
+                    WebVisual::Choice(l, _, true) => Some(l.clone()),
+                    _ => None,
+                })
+                .or_else(|| {
+                    t.children.iter().find_map(|c| match &c.visual {
+                        WebVisual::Choice(l, _, _) => Some(l.clone()),
+                        _ => None,
+                    })
+                })
+                .unwrap_or_default();
+            let mut node = web_text_node(&format!("{selected} ▾"), style, self.density);
+            node.single_line = true;
+            web_apply(&mut node, style, avail, false);
+            return node;
+        }
+        // Campo de texto real: EditText con su valor o placeholder.
+        let mut node = crate::gui::ViewNode::new("Landroid/widget/EditText;");
+        node.text = value.clone();
+        node.hint = label.clone();
+        node.text_size_sp = (style.size / self.density).max(1.);
+        node.text_color = Some(style.color);
+        node.single_line = tag != "textarea";
+        node.clickable = true;
+        if kind == "password" {
+            node.secret = true;
+        }
+        web_apply(&mut node, style, avail, false);
+        if node.layout_width == crate::gui::WRAP_CONTENT {
+            node.layout_width = ((avail as f32 * 0.9) as i32).max(1);
+        }
+        // Campo más ancho que la pantalla: margen lateral móvil.
+        let room = avail - (24. * self.density) as i32;
+        if node.layout_width > room {
+            node.layout_width = room.max(1);
+        }
+        if node.layout_height == crate::gui::WRAP_CONTENT {
+            node.layout_height = (style.size * 2.2) as i32 + node.padding[1] + node.padding[3];
+        }
+        node
+    }
+
+    /// Flujo inline con salto de línea según el ancho disponible.
+    fn flow(
+        &mut self,
+        items: &[&WebTree],
+        style: &WebStyle,
+        avail: i32,
+    ) -> Vec<crate::gui::ViewNode> {
+        let mut nodes: Vec<crate::gui::ViewNode> = Vec::new();
+        for item in items {
+            nodes.extend(self.inline(item, style, avail));
+        }
+        if nodes.is_empty() {
+            return Vec::new();
+        }
+        // Un solo texto largo: TextView a todo el ancho, envuelve solo.
+        if nodes.len() == 1 && nodes[0].simple_name() == "TextView" {
+            let mut only = nodes.pop().unwrap();
+            only.layout_width = crate::gui::MATCH_PARENT;
+            only.gravity = match style.align {
+                WebAlign::Center => 0x01,
+                WebAlign::Right => 0x05,
+                _ => 0x03,
+            };
+            return vec![only];
+        }
+        let gap = style.layout.gap.round() as i32;
+        let mut rows: Vec<crate::gui::ViewNode> = Vec::new();
+        let mut row = web_row(&style.align, gap);
+        let mut used = 0i32;
+        for mut node in nodes {
+            let w = web_node_width(&node, style, avail);
+            if used > 0 && used + w > avail {
+                rows.push(row);
+                row = web_row(&style.align, gap);
+                used = 0;
+            }
+            if gap > 0 && !row.children.is_empty() {
+                node.margin[0] += gap;
+                used += gap;
+            }
+            used += w;
+            row.children.push(node);
+        }
+        if !row.children.is_empty() {
+            rows.push(row);
+        }
+        rows
+    }
+
+    /// Convierte un bloque (o la raíz) a un ViewNode apilado.
+    fn block(&mut self, t: &WebTree, parent: &WebStyle, avail: i32) -> Option<crate::gui::ViewNode> {
+        let style = web_style(t).cloned().unwrap_or_else(|| parent.clone());
+        let tag = web_tag(t);
+        if matches!(tag, "head" | "script" | "style" | "title" | "meta" | "link" | "noscript") {
+            return None;
+        }
+        if !web_is_block(t) {
+            let mut nodes = self.flow(&[t], parent, avail);
+            return if nodes.len() == 1 { nodes.pop() } else {
+                let mut col = crate::gui::ViewNode::new("Landroid/widget/LinearLayout;");
+                col.linear_layout = true;
+                col.orientation_vertical = true;
+                col.layout_width = crate::gui::MATCH_PARENT;
+                col.layout_height = crate::gui::WRAP_CONTENT;
+                col.children = nodes;
+                Some(col)
+            };
+        }
+        let mut node = crate::gui::ViewNode::new("Landroid/widget/LinearLayout;");
+        node.linear_layout = true;
+        node.orientation_vertical = true;
+        node.layout_width = crate::gui::MATCH_PARENT;
+        node.layout_height = crate::gui::WRAP_CONTENT;
+        web_apply(&mut node, &style, avail, true);
+        let inner = (avail
+            - node.padding[0]
+            - node.padding[2]
+            - node.margin[0].max(0)
+            - node.margin[2].max(0))
+        .max(1);
+        let inner = if node.layout_width > 0 {
+            (node.layout_width - node.padding[0] - node.padding[2]).max(1)
+        } else {
+            inner
+        };
+
+        if style.display == WebDisplay::Table {
+            for row in &t.children {
+                if let Some(n) = self.table_row(row, &style, inner) {
+                    node.children.push(n);
+                }
+            }
+            return Some(node);
+        }
+        if matches!(style.display, WebDisplay::Flex | WebDisplay::InlineFlex)
+            && !style.layout.column
+        {
+            node.children = self.flex_row(t, &style, inner);
+            return Some(node);
+        }
+        // Bloque normal: hijos bloque apilados, inline en flujo.
+        let mut inline_run: Vec<&WebTree> = Vec::new();
+        let mut flush = |paint: &mut WebPaint, node: &mut crate::gui::ViewNode, run: &mut Vec<&WebTree>| {
+            if !run.is_empty() {
+                let items: Vec<&WebTree> = run.drain(..).collect();
+                node.children.extend(paint.flow(&items, &style, inner));
+            }
+        };
+        for child in &t.children {
+            if web_tag(child) == "br" {
+                flush(self, &mut node, &mut inline_run);
+                let mut spacer = crate::gui::ViewNode::new("Landroid/view/View;");
+                spacer.layout_width = 1;
+                spacer.layout_height = (style.size * 0.6) as i32;
+                node.children.push(spacer);
+            } else if web_is_block(child) {
+                flush(self, &mut node, &mut inline_run);
+                if let Some(n) = self.block(child, &style, inner) {
+                    node.children.push(n);
+                }
+            } else {
+                inline_run.push(child);
+            }
+        }
+        flush(self, &mut node, &mut inline_run);
+        Some(node)
+    }
+
+    fn flex_row(&mut self, t: &WebTree, style: &WebStyle, avail: i32) -> Vec<crate::gui::ViewNode> {
+        let gap = style.layout.gap.round() as i32;
+        let mut items: Vec<crate::gui::ViewNode> = Vec::new();
+        for child in &t.children {
+            let est = web_estimate(child, style, avail);
+            let node = if web_is_block(child) {
+                let mut n = self.block(child, style, avail);
+                if let Some(n) = &mut n {
+                    n.layout_width = est.clamp(1, avail);
+                }
+                n
+            } else {
+                let mut nodes = self.inline(child, style, avail);
+                if nodes.len() == 1 {
+                    nodes.pop()
+                } else if nodes.is_empty() {
+                    None
+                } else {
+                    let mut row = web_row(&style.align, gap);
+                    row.layout_width = crate::gui::WRAP_CONTENT;
+                    row.children = nodes;
+                    Some(row)
+                }
+            };
+            if let Some(mut n) = node {
+                if n.layout_width == crate::gui::MATCH_PARENT {
+                    n.layout_width = crate::gui::WRAP_CONTENT;
+                }
+                items.push(n);
+            }
+        }
+        if items.is_empty() {
+            return Vec::new();
+        }
+        // Salto de línea si no caben (flex-wrap aproximado).
+        let mut rows = Vec::new();
+        let mut row = web_row(&style.align, gap);
+        row.gravity = match style.layout.justify {
+            1 => 0x01 | 0x10,
+            2 => 0x05 | 0x10,
+            _ => match style.float {
+                WebFloat::Right => 0x05 | 0x10,
+                _ => 0x03 | 0x10,
+            },
+        };
+        let mut used = 0i32;
+        for (i, mut item) in items.into_iter().enumerate() {
+            let w = web_node_width(&item, style, avail);
+            if used > 0 && used + w > avail {
+                rows.push(row);
+                row = web_row(&style.align, gap);
+                used = 0;
+            }
+            if gap > 0 && !row.children.is_empty() {
+                item.margin[0] += gap;
+                used += gap;
+            }
+            if style.layout.justify == 3 && i > 0 {
+                let mut spacer = crate::gui::ViewNode::new("Landroid/view/View;");
+                spacer.layout_width = 0;
+                spacer.layout_height = 1;
+                spacer.weight = 1.0;
+                row.children.push(spacer);
+            }
+            used += w;
+            row.children.push(item);
+        }
+        if !row.children.is_empty() {
+            rows.push(row);
+        }
+        rows
+    }
+
+    fn table_row(&mut self, t: &WebTree, parent: &WebStyle, avail: i32) -> Option<crate::gui::ViewNode> {
+        let style = web_style(t).cloned().unwrap_or_else(|| parent.clone());
+        if style.display != WebDisplay::Row {
+            return self.block(t, parent, avail);
+        }
+        let cells: Vec<&WebTree> = t.children.iter().collect();
+        // En ancho móvil las celdas se apilan: la caja de búsqueda
+        // de Google ocupa el ancho en vez de quedar estrangulada
+        // entre las celdas laterales del 25%.
+        if avail as f32 / self.density < 600. && cells.len() > 1 {
+            let mut col = crate::gui::ViewNode::new("Landroid/widget/LinearLayout;");
+            col.linear_layout = true;
+            col.orientation_vertical = true;
+            col.layout_width = crate::gui::MATCH_PARENT;
+            col.layout_height = crate::gui::WRAP_CONTENT;
+            for cell in cells {
+                if web_text_of(cell).trim().is_empty()
+                    && !cell.children.iter().any(|c| web_tag(c) == "input" || !c.children.is_empty())
+                {
+                    continue;
+                }
+                let mut cell = (*cell).clone();
+                if let WebVisual::Box { style: cs, .. } = &mut cell.visual {
+                    cs.width = None;
+                    cs.layout.width_pct = None;
+                }
+                if let Some(mut n) = self.block(&cell, &style, avail) {
+                    n.layout_width = crate::gui::MATCH_PARENT;
+                    col.children.push(n);
+                }
+            }
+            return Some(col);
+        }
+        let mut row = web_row(&style.align, 0);
+        let fixed: i32 = cells
+            .iter()
+            .filter_map(|c| web_style(c))
+            .map(|s| {
+                s.width.map(|w| w.round() as i32).unwrap_or_else(|| {
+                    s.layout
+                        .width_pct
+                        .map(|p| (avail as f32 * p / 100.) as i32)
+                        .unwrap_or(0)
+                })
+            })
+            .sum();
+        let autos = cells
+            .iter()
+            .filter(|c| {
+                web_style(c).is_some_and(|s| s.width.is_none() && s.layout.width_pct.is_none())
+            })
+            .count()
+            .max(1) as i32;
+        let auto_w = ((avail - fixed).max(0)) / autos;
+        for cell in cells {
+            let cs = web_style(cell).cloned().unwrap_or_else(|| style.clone());
+            let w = cs
+                .width
+                .map(|w| w.round() as i32)
+                .or_else(|| cs.layout.width_pct.map(|p| (avail as f32 * p / 100.) as i32))
+                .unwrap_or(auto_w)
+                .clamp(1, avail);
+            if let Some(mut n) = self.block(cell, &style, w) {
+                n.layout_width = w;
+                row.children.push(n);
+            }
+        }
+        Some(row)
+    }
+}
+
+fn web_node_width(node: &crate::gui::ViewNode, style: &WebStyle, avail: i32) -> i32 {
+    let mar = node.margin[0].max(0) + node.margin[2].max(0);
+    if node.layout_width > 0 {
+        return node.layout_width + mar;
+    }
+    if !node.text.is_empty() || !node.hint.is_empty() {
+        let text = if node.text.is_empty() { &node.hint } else { &node.text };
+        let size = node.text_size_sp * crate::gui::density();
+        return (text.chars().count() as f32 * size * 0.55) as i32
+            + node.padding[0]
+            + node.padding[2]
+            + mar;
+    }
+    if !node.children.is_empty() {
+        let widths: Vec<i32> = node
+            .children
+            .iter()
+            .map(|c| web_node_width(c, style, avail))
+            .collect();
+        let inner = if node.orientation_vertical {
+            widths.into_iter().max().unwrap_or(0)
+        } else {
+            widths.into_iter().sum()
+        };
+        return (inner + node.padding[0] + node.padding[2] + mar).min(avail.max(1));
+    }
+    let _ = style;
+    (48. * crate::gui::density()) as i32 + mar
+}
+
+/// Página web como árbol de vistas: scroll + contenido CSS.
+fn web_page_node(vm: &Vm, page: &crate::web::Page) -> crate::gui::ViewNode {
+    let density = if vm.density > 0.0 { vm.density } else { 1.0 };
+    let avail = vm.display_width.max(200);
+    let mut paint = WebPaint {
+        density,
+        images: std::collections::HashMap::new(),
+        fetched: 0,
+    };
+    let roots = web_tree(&page.visuals);
+    let mut col = crate::gui::ViewNode::new("Landroid/widget/LinearLayout;");
+    col.linear_layout = true;
+    col.orientation_vertical = true;
+    col.layout_width = crate::gui::MATCH_PARENT;
+    col.layout_height = crate::gui::WRAP_CONTENT;
+    if let Some(bg) = page.background {
+        col.background = Some(bg);
+    }
+    let base = WebStyle::default();
+    for root in &roots {
+        if let Some(n) = paint.block(root, &base, avail) {
+            col.children.push(n);
+        }
+    }
+    if col.children.is_empty() && !page.text.trim().is_empty() {
+        let mut text = web_text_node(&page.text, &base, density);
+        text.layout_width = crate::gui::MATCH_PARENT;
+        col.children.push(text);
+    }
+    col
+}
+
+fn install_web_page(
+    vm: &mut Vm,
+    recv: u32,
+    page: &crate::web::Page,
+    _url: &str,
+) -> Result<(), VmError> {
+    if page.scripts.1 != 0 {
+        vm.log_framework(format!("WebView JS {}/{} {}", page.scripts.0, page.scripts.1, page.script_log.join(", ")));
+    }
+    let child = web_page_node(vm, page);
+    let scroll = vm.alloc_object("Landroid/widget/ScrollView;")?;
+    let mut scroll_node = vm.synthesize_view_node(scroll);
+    scroll_node.layout_width = crate::gui::MATCH_PARENT;
+    scroll_node.layout_height = crate::gui::MATCH_PARENT;
+    if let Some(bg) = page.background {
+        scroll_node.background = Some(bg);
+    }
+    scroll_node.children.push(child);
+    // El WebView puede no estar aún en el árbol de contenido (loadData
+    // antes de setContentView): ensure_view_node lo crea/descuenta y
+    // setContentView lo reanuda con sus hijos (take_view_subtree).
+    let Some(node) = vm.ensure_view_node(recv) else {
+        vm.detached_views.push(scroll_node);
+        vm.force_render = true;
+        return Ok(());
+    };
+    node.children.clear();
+    node.children.push(scroll_node);
+    node.warnings.clear();
+    node.warnings.push("contenido web renderizado por el motor portado".into());
+    if page.background.is_some() {
+        node.background = page.background;
+    }
+    drop(node);
+    if !page.title.is_empty() {
+        let title_handle = vm.alloc_string(&page.title);
+        vm.set_obj_field(
+            recv,
+            "Landroid/webkit/WebView;",
+            "mTitle",
+            "Ljava/lang/String;",
+            title_handle,
+        );
+    }
+    vm.force_render = true;
+    Ok(())
+}
+
+fn show_web_error(
+    vm: &mut Vm,
+    recv: u32,
+    url: &str,
+    message: &str,
+) -> Result<(), VmError> {
+    let text = format!("No se pudo cargar {url}\r\n{message}");
+    let child = make_text_node(vm, &text, 16.0)?;
+    if let Some(node) = vm.find_view_node_mut(recv) {
+        node.children.clear();
+        node.children.push(child);
+        node.text = url.to_string();
+        node.warnings.clear();
+        node.warnings.push("fallo real de red o del servidor".into());
+    } else {
+        vm.detached_views.push(child);
+    }
+    vm.force_render = true;
+    Ok(())
+}
+
+// --- Historial back/forward de WebView (Hito 1) ---
+// El historial se guarda en memoria por objeto WebView, clave por su handle
+// u32. No usa JavaScript ni ninguna API nativa de Android: es el historial
+// real que el puerto interpreta y mantiene. Así goBack/goForward/
+// canGoBack/canGoForward/copyBackForwardList funcionan de verdad.
+
+#[derive(Clone)]
+struct WebHistEntry {
+    url: String,
+    title: String,
+}
+
+static WEB_HISTORY: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<u32, (Vec<WebHistEntry>, usize)>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+// WebBackForwardList handle -> WebView handle (para leer la historia viva).
+static WEB_BFL_OWNER: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<u32, u32>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+// WebHistoryItem handle -> (url, title).
+static WEB_HISTORY_ITEM: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<u32, (String, String)>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+fn web_hist_push(recv: u32, url: String, title: String) {
+    let mut map = WEB_HISTORY.lock().unwrap_or_else(|e| e.into_inner());
+    let (entries, cur) = map.entry(recv).or_insert_with(|| (Vec::new(), 0usize));
+    entries.truncate(*cur + 1);
+    entries.push(WebHistEntry { url, title });
+    *cur = entries.len() - 1;
+}
+
+fn web_hist_set_current(recv: u32, new_cur: usize) {
+    let mut map = WEB_HISTORY.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((entries, cur)) = map.get_mut(&recv) {
+        if new_cur < entries.len() {
+            *cur = new_cur;
+        }
+    }
+}
+
+fn web_hist_position(recv: u32) -> (usize, usize) {
+    // (current, len)
+    let map = WEB_HISTORY.lock().unwrap_or_else(|e| e.into_inner());
+    match map.get(&recv) {
+        Some((entries, cur)) => (*cur, entries.len()),
+        None => (0, 0),
+    }
+}
+
+fn web_hist_url_at(recv: u32, idx: usize) -> Option<String> {
+    let map = WEB_HISTORY.lock().unwrap_or_else(|e| e.into_inner());
+    map.get(&recv)
+        .and_then(|(entries, _)| entries.get(idx))
+        .map(|e| e.url.clone())
+}
+
+fn web_hist_title_at(recv: u32, idx: usize) -> String {
+    let map = WEB_HISTORY.lock().unwrap_or_else(|e| e.into_inner());
+    map.get(&recv)
+        .and_then(|(entries, _)| entries.get(idx))
+        .map(|e| e.title.clone())
+        .unwrap_or_default()
+}
+
+fn web_hist_get_current_item(recv: u32) -> Option<String> {
+    let map = WEB_HISTORY.lock().unwrap_or_else(|e| e.into_inner());
+    map.get(&recv).map(|(entries, cur)| {
+        if *cur < entries.len() {
+            entries[*cur].url.clone()
+        } else {
+            String::new()
+        }
+    })
+}
+
+/// Carga una URL en la WebView y la monta (fetch/render + install + callbacks).
+/// No toca el historial (lo hace el llamador). Usado por goBack/goForward
+/// para recargar la URL real del historial.
+fn web_navigate(vm: &mut Vm, recv: u32, url: String) {
+    let page = crate::web::load_page_viewport(&url, vm.density, web_scripts_enabled(vm, recv), web_viewport(vm));
+    match page {
+        Ok(page) => {
+            let uh = vm.alloc_string(&url);
+            vm.set_obj_field(
+                recv,
+                "Landroid/webkit/WebView;",
+                "mUrl",
+                "Ljava/lang/String;",
+                uh,
+            );
+            if !page.title.is_empty() {
+                let th = vm.alloc_string(&page.title);
+                vm.set_obj_field(
+                    recv,
+                    "Landroid/webkit/WebView;",
+                    "mTitle",
+                    "Ljava/lang/String;",
+                    th,
+                );
+            }
+            match install_web_page(vm, recv, &page, &url) {
+                Ok(()) => {
+                    let uh = vm.alloc_string(&url);
+                    call_webview_callback(
+                        vm,
+                        recv,
+                        "onPageStarted",
+                        "(Landroid/webkit/WebView;Ljava/lang/String;Landroid/graphics/Bitmap;)V",
+                        &[recv, uh, 0],
+                    );
+                    call_webview_callback(
+                        vm,
+                        recv,
+                        "onPageFinished",
+                        "(Landroid/webkit/WebView;Ljava/lang/String;)V",
+                        &[recv, uh],
+                    );
+                }
+                Err(e) => {
+                    let msg = format!("No se pudo renderizar la página.\r\n{e}");
+                    let _ = show_web_error(vm, recv, &url, &msg);
+                    let code = vm.alloc_string("net::ERR_FAILED");
+                    let detail = vm.alloc_string(&e.to_string());
+                    call_webview_callback(
+                        vm,
+                        recv,
+                        "onReceivedError",
+                        "(Landroid/webkit/WebView;ILjava/lang/String;Ljava/lang/String;)V",
+                        &[recv, u32::MAX, code, detail],
+                    );
+                }
+            }
+        }
+        Err(e) => {
+            let _ = show_web_error(vm, recv, &url, &e);
+            let code = vm.alloc_string("net::ERR_FAILED");
+            let detail = vm.alloc_string(&e);
+            call_webview_callback(
+                vm,
+                recv,
+                "onReceivedError",
+                "(Landroid/webkit/WebView;ILjava/lang/String;Ljava/lang/String;)V",
+                &[recv, u32::MAX, code, detail],
+            );
+        }
+    }
 }
 
 fn civil_from_millis(millis: i64) -> (i64, u32, u32, u32, u32, u32, u32) {
