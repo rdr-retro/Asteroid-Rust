@@ -2436,8 +2436,21 @@ fn embedded_json(root: &Node, name: &str) -> Option<Json> {
     let mut texts = Vec::new();
     scripts(root, &mut texts);
     for text in texts {
-        let Some(at) = text.find(name) else { continue };
-        let rest = &text[at + name.len()..];
+        // Only real assignments count: earlier scripts may merely
+        // reference the name (window[name], bootstrap calls).
+        let mut search_from = 0;
+        let rest = loop {
+            let Some(rel) = text[search_from..].find(name) else {
+                break None;
+            };
+            let at = search_from + rel;
+            let after = &text[at + name.len()..];
+            if after.trim_start_matches([' ', '\t']).starts_with('=') {
+                break Some(after);
+            }
+            search_from = at + name.len();
+        };
+        let Some(rest) = rest else { continue };
         // Mobile web ships the JSON as a hex-escaped JS string:
         // var ytInitialData = '\x7b\x22responseContext\x22:...';
         let trimmed = rest.trim_start_matches([' ', '=', '\t']);
@@ -2540,6 +2553,17 @@ fn watch_page(
             children: vec![],
         })
     }
+    fn link(href: &str, style: &str, children: Vec<Node>) -> Node {
+        Node::Element(Element {
+            handle: None,
+            tag: "a".into(),
+            attrs: vec![
+                ("href".into(), href.into()),
+                ("style".into(), style.into()),
+            ],
+            children,
+        })
+    }
     fn text(s: impl Into<String>) -> Node {
         Node::Text(s.into())
     }
@@ -2636,6 +2660,14 @@ fn watch_page(
                 .map(str::to_string)
         })
         .unwrap_or_default();
+    let channel_url = owner
+        .and_then(|o| o.find("canonicalBaseUrl"))
+        .and_then(Json::as_str)
+        .map(|u| format!("https://www.youtube.com{u}"))
+        .unwrap_or_else(|| "https://www.youtube.com/".into());
+    let verified = owner
+        .and_then(|o| o.get("badges"))
+        .is_some_and(|b| format!("{b:?}").contains("VERIFIED"));
     // Like count from the like button's accessibility text.
     let mut likes = String::new();
     let mut a11y = Vec::new();
@@ -2681,7 +2713,7 @@ fn watch_page(
     // Related videos.
     let mut lockups = Vec::new();
     data.find_all("lockupViewModel", &mut lockups);
-    let mut related: Vec<(String, String, String, String)> = Vec::new();
+    let mut related: Vec<(String, String, String, String, String)> = Vec::new();
     for lockup in lockups {
         let meta = lockup
             .get("metadata")
@@ -2728,7 +2760,12 @@ fn watch_page(
             .filter(|t| t.contains(':'))
             .unwrap_or_default();
         if !thumb.is_empty() {
-            related.push((rel_title, parts.join(" · "), thumb, rel_duration));
+            let video_id = lockup
+                .get("contentId")
+                .and_then(Json::as_str)
+                .unwrap_or_default()
+                .to_string();
+            related.push((rel_title, parts.join(" · "), thumb, rel_duration, video_id));
         }
         if related.len() >= 12 {
             break;
@@ -2771,9 +2808,10 @@ fn watch_page(
             children,
         })
     };
-    let logo = el(
-        "div",
-        "display:flex;align-items:flex-start;gap:2px",
+    let logo = link(
+        "https://www.youtube.com/",
+        "display:flex;align-items:flex-start;gap:2px;text-decoration:none",
+
         vec![
             logo_svg,
             el(
@@ -2797,13 +2835,21 @@ fn watch_page(
     let header = if mobile {
         el(
             "header",
-            "display:flex;align-items:center;gap:148px;padding:10px 12px;background:#fff",
+            "display:flex;align-items:center;gap:96px;padding:10px 12px;background:#fff",
             vec![
                 logo,
                 el(
                     "div",
                     "display:flex;align-items:center;gap:14px",
-                    vec![search_icon, bell_icon],
+                    vec![
+                        search_icon,
+                        bell_icon,
+                        el(
+                            "span",
+                            "display:block;background:#7b1fa2;color:#fff;border-radius:50%;width:28px;min-width:28px;height:28px;text-align:center;line-height:28px;font-size:14px;flex-shrink:0",
+                            vec![text("R")],
+                        ),
+                    ],
                 ),
             ],
         )
@@ -2821,30 +2867,48 @@ fn watch_page(
                     "div",
                     "display:flex;align-items:center;gap:12px;flex-grow:1;justify-content:center",
                     vec![
-                        el(
-                            "div",
-                            "display:flex;align-items:center;border:1px solid #ccc;border-radius:40px;overflow:hidden;width:500px;max-width:100%",
-                            vec![
+                        Node::Element(Element {
+                            handle: None,
+                            tag: "form".into(),
+                            attrs: vec![
+                                ("action".into(), "https://www.youtube.com/results".into()),
+                                ("method".into(), "get".into()),
+                                (
+                                    "style".into(),
+                                    "display:flex;align-items:center;border:1px solid #ccc;border-radius:40px;overflow:hidden;width:560px;max-width:100%"
+                                        .into(),
+                                ),
+                            ],
+                            children: vec![
                                 Node::Element(Element {
                                     handle: None,
                                     tag: "input".into(),
                                     attrs: vec![
+                                        ("name".into(), "search_query".into()),
                                         ("placeholder".into(), "Buscar".into()),
                                         (
                                             "style".into(),
-                                            "width:392px;border:none;padding:10px 16px;font-size:16px;margin-left:8px"
+                                            "width:440px;border:none;padding:10px 16px;font-size:16px;margin-left:8px"
                                                 .into(),
                                         ),
                                     ],
                                     children: vec![],
                                 }),
-                                el(
-                                    "span",
-                                    "background:#f8f8f8;padding:8px 20px;border-left:1px solid #ccc;width:64px;text-align:center",
-                                    vec![search_icon],
-                                ),
+                                Node::Element(Element {
+                                    handle: None,
+                                    tag: "button".into(),
+                                    attrs: vec![
+                                        ("type".into(), "submit".into()),
+                                        (
+                                            "style".into(),
+                                            "background:#f8f8f8;padding:8px 20px;border:none;border-left:1px solid #ccc;width:64px;text-align:center"
+                                                .into(),
+                                        ),
+                                    ],
+                                    children: vec![search_icon],
+                                }),
                             ],
-                        ),
+                        }),
                         el(
                             "span",
                             "background:#f2f2f2;border-radius:50%;width:24px;height:24px;padding:8px",
@@ -2914,7 +2978,7 @@ fn watch_page(
                     .filter(|p| !p.is_empty())
                     .collect::<Vec<_>>()
                     .join(" · ");
-                related.push((rel_title, meta, thumb, String::new()));
+                related.push((rel_title, meta, thumb, String::new(), String::new()));
             }
             if related.len() >= 12 {
                 break;
@@ -2929,17 +2993,56 @@ fn watch_page(
             "position:relative;background:#000;border-radius:{player_radius}px;overflow:hidden"
         ),
         vec![
-            img(poster, &format!("display:block;width:100%;aspect-ratio:16/9;border-radius:{player_radius}px")),
+            if mobile {
+                // Plain mqdefault: signed hq720 URLs fail to fetch
+                // in the Asteroid glue; mqdefault is 16:9 and light.
+                let small = poster
+                    .split("/vi/")
+                    .nth(1)
+                    .and_then(|rest| rest.split('/').next())
+                    .map(|id| format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg"))
+                    .unwrap_or_else(|| poster.to_string());
+                img(&small, "display:block;width:360px;height:203px")
+            } else {
+                img(poster, &format!("display:block;width:100%;aspect-ratio:16/9;border-radius:{player_radius}px"))
+            },
             el(
                 "div",
                 "position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:#ff0000;border-radius:12px;padding:11px 20px;color:#fff;font-size:22px;line-height:1",
                 vec![text("▶")],
             ),
+            if mobile {
+                el(
+                    "span",
+                    "position:absolute;right:8px;bottom:8px;background:#000;color:#fff;border-radius:4px;padding:3px 8px;font-size:12px;white-space:nowrap",
+                    vec![text(duration.clone())],
+                )
+            } else {
             el(
-                "span",
-                "position:absolute;right:8px;bottom:8px;background:#000;color:#fff;border-radius:4px;padding:3px 8px;font-size:12px;white-space:nowrap",
-                vec![text(duration.clone())],
-            ),
+                "div",
+                "position:absolute;left:0;right:0;bottom:0;background:#000;padding:0 12px 8px",
+                vec![
+                    el(
+                        "div",
+                        "height:3px;background:#606060;border-radius:2px;margin-bottom:8px",
+                        vec![el("div", "width:6px;height:3px;background:#ff0000;border-radius:2px", vec![])],
+                    ),
+                    el(
+                        "div",
+                        "display:flex;align-items:center;gap:16px;color:#fff;font-size:13px",
+                        vec![
+                            icon("M8 5v14l11-7z", 24, "#ffffff"),
+                            icon("M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z", 24, "#ffffff"),
+                            icon("M3 9v6h4l5 5V4L7 9H3zm13.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4z", 24, "#ffffff"),
+                            el("span", "white-space:nowrap", vec![text(if duration.is_empty() { "0:00".to_string() } else { format!("0:00 / {duration}") })]),
+                            el("span", "flex-grow:1", vec![]),
+                            icon("M19.14 12.94a7.07 7.07 0 0 0 0-1.88l2.03-1.58a.49.49 0 0 0 .12-.64l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96a7.03 7.03 0 0 0-1.62-.94L14.4 2.81a.48.48 0 0 0-.48-.41h-3.84a.48.48 0 0 0-.48.41l-.36 2.51a7.03 7.03 0 0 0-1.62.94l-2.39-.96a.49.49 0 0 0-.59.22L2.72 8.84a.49.49 0 0 0 .12.64l2.03 1.58a7.07 7.07 0 0 0 0 1.88l-2.03 1.58a.49.49 0 0 0-.12.64l1.92 3.32c.14.24.42.34.59.22l2.39-.96c.49.38 1.03.7 1.62.94l.36 2.51c.05.24.24.41.48.41h3.84c.24 0 .44-.17.48-.41l.36-2.51a7.03 7.03 0 0 0 1.62-.94l2.39.96c.22.1.49 0 .59-.22l1.92-3.32a.49.49 0 0 0-.12-.64l-2.01-1.58zM12 15.6a3.6 3.6 0 1 1 0-7.2 3.6 3.6 0 0 1 0 7.2z", 24, "#ffffff"),
+                            icon("M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z", 24, "#ffffff"),
+                        ],
+                    ),
+                ],
+            )
+            },
         ],
     );
 
@@ -2958,7 +3061,7 @@ fn watch_page(
                 icon(path, 20, "#0f0f0f"),
                 el(
                     "span",
-                    &format!("width:{}px", label.chars().count() * 8 + 6),
+                    &format!("width:{}px", label.chars().count() * 9 + 10),
                     vec![text(label)],
                 ),
             ],
@@ -2986,11 +3089,15 @@ fn watch_page(
         vec![
             el(
                 "div",
-                "display:flex;align-items:center;gap:12px",
+                "display:flex;align-items:center;gap:10px",
                 vec![
-                    img(
-                        &avatar,
-                        "width:40px;height:40px;border-radius:50%;display:block",
+                    link(
+                        &channel_url,
+                        "text-decoration:none;flex-shrink:0",
+                        vec![img(
+                            &avatar,
+                            "width:40px;height:40px;border-radius:50%;display:block",
+                        )],
                     ),
                     el(
                         "div",
@@ -2998,8 +3105,19 @@ fn watch_page(
                         vec![
                             el(
                                 "div",
-                                "font-size:16px;font-weight:bold;color:#0f0f0f",
-                                vec![text(channel.clone())],
+                                "display:flex;align-items:center;gap:4px;font-size:16px;font-weight:bold;color:#0f0f0f;white-space:nowrap",
+                                vec![
+                                    link(
+                                        &channel_url,
+                                        "color:#0f0f0f;text-decoration:none",
+                                        vec![text(channel.clone())],
+                                    ),
+                                    if verified {
+                                        icon("M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z", 14, "#606060")
+                                    } else {
+                                        el("span", "width:0px", vec![])
+                                    },
+                                ],
                             ),
                             el(
                                 "div",
@@ -3010,14 +3128,14 @@ fn watch_page(
                     ),
                     el(
                         "span",
-                        if mobile { "background:#0f0f0f;color:#fff;border-radius:40px;padding:9px 8px;font-size:13px;font-weight:bold;margin-left:4px;white-space:nowrap;width:96px;text-align:center;flex-shrink:0" } else { "background:#0f0f0f;color:#fff;border-radius:40px;padding:10px 16px;font-size:14px;font-weight:bold;margin-left:12px;white-space:nowrap" },
+                        if mobile { "background:#0f0f0f;color:#fff;border-radius:40px;padding:8px 4px;font-size:12px;font-weight:bold;margin-left:2px;white-space:nowrap;width:94px;min-width:94px;text-align:center;flex-shrink:0" } else { "background:#0f0f0f;color:#fff;border-radius:40px;padding:10px 16px;font-size:14px;font-weight:bold;margin-left:12px;white-space:nowrap" },
                         vec![text("Suscribirse")],
                     ),
                 ],
             ),
             el(
                 "div",
-                "display:flex;align-items:center;gap:8px;flex-wrap:wrap",
+                if mobile { "display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 12px" } else { "display:flex;align-items:center;gap:8px;flex-wrap:wrap" },
                 actions,
             ),
         ],
@@ -3036,7 +3154,7 @@ fn watch_page(
             el(
                 "div",
                 "white-space:pre-line",
-                vec![text(format!("{desc_short} …más"))],
+                vec![text(format!("{desc_short} ")), el("span", "font-weight:bold", vec![text("…más")])],
             ),
         ],
     );
@@ -3095,11 +3213,16 @@ fn watch_page(
 
     let related_items: Vec<Node> = related
         .into_iter()
-        .map(|(rel_title, meta, thumb, rel_duration)| {
-            let clamped: String = if rel_title.chars().count() > 64 {
-                format!("{}…", rel_title.chars().take(63).collect::<String>())
+        .map(|(rel_title, meta, thumb, rel_duration, video_id)| {
+            let clamped: String = if rel_title.chars().count() > 54 {
+                format!("{}…", rel_title.chars().take(53).collect::<String>())
             } else {
                 rel_title
+            };
+            let meta: String = if meta.chars().count() > 44 {
+                format!("{}…", meta.chars().take(43).collect::<String>())
+            } else {
+                meta
             };
             let thumb_box = el(
                 "div",
@@ -3116,9 +3239,9 @@ fn watch_page(
                     ),
                 ],
             );
-            el(
-                "div",
-                "display:flex;gap:8px;margin-bottom:12px",
+            link(
+                &format!("https://www.youtube.com/watch?v={video_id}"),
+                "display:flex;gap:8px;margin-bottom:12px;text-decoration:none;color:#0f0f0f",
                 vec![
                     thumb_box,
                     el(
@@ -3154,7 +3277,7 @@ fn watch_page(
     };
     let mut related_children = vec![el(
         "div",
-        "display:flex;gap:10px;margin-bottom:16px;flex-wrap:wrap",
+        "display:flex;gap:10px;margin-bottom:16px;flex-wrap:nowrap;overflow:hidden",
         vec![
             chip("Todos".into(), true),
             chip(format!("De {channel}"), false),
@@ -3240,7 +3363,83 @@ fn inject_metadata_fallback(root: &mut Node, viewport: (f32, f32)) {
     }
     let mut text = String::new();
     visible_text(root, &mut text);
-    if text.trim().chars().count() >= 20 {
+    let sparse = text.trim().chars().count() < 20;
+    // YouTube variants sometimes omit OpenGraph entirely; the
+    // embedded structured data alone is enough for the watch page.
+    if let Some(data) = embedded_json(root, "ytInitialData") {
+        let player = embedded_json(root, "ytInitialPlayerResponse");
+        let details = player.as_ref().and_then(|p| p.find("videoDetails"));
+        let title = details
+            .and_then(|d| d.get("title"))
+            .and_then(Json::as_str)
+            .map(str::to_string)
+            .or_else(|| {
+                data.find("videoPrimaryInfoRenderer")
+                    .and_then(|v| v.get("title"))
+                    .and_then(Json::text)
+            })
+            .or_else(|| meta(root, "og:title"));
+        let image = details
+            .and_then(|d| d.get("thumbnail"))
+            .and_then(|t| t.get("thumbnails"))
+            .and_then(|t| match t {
+                Json::Arr(items) => items.last(),
+                _ => None,
+            })
+            .and_then(|t| t.get("url"))
+            .and_then(Json::as_str)
+            .map(str::to_string)
+            .or_else(|| {
+                // Poster by video id when the player response is a
+                // bot-check interstitial without videoDetails.
+                data.find("currentVideoEndpoint")
+                    .and_then(|e| e.find("videoId"))
+                    .and_then(Json::as_str)
+                    .map(|id| format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg"))
+            })
+            .or_else(|| meta(root, "og:image"));
+        if let (Some(title), Some(image)) = (title, image) {
+            // A truly mounted watch page has a <video> element;
+            // a half-mounted shell with the title in text but a
+            // black player still needs the structured page.
+            fn has_video(node: &Node) -> bool {
+                match node {
+                    Node::Element(el) => {
+                        el.tag == "video" || el.children.iter().any(has_video)
+                    }
+                    Node::Text(_) => false,
+                }
+            }
+            if !sparse && text.contains(title.trim()) && has_video(root) {
+                return;
+            }
+            let description = details
+                .and_then(|d| d.get("shortDescription"))
+                .and_then(Json::as_str)
+                .map(str::to_string)
+                .or_else(|| {
+                    data.find("attributedDescription")
+                        .and_then(|d| d.get("content"))
+                        .and_then(Json::as_str)
+                        .map(str::to_string)
+                })
+                .unwrap_or_else(|| meta(root, "og:description").unwrap_or_default());
+            let page = watch_page(&data, player.as_ref(), &title, &image, &description, viewport);
+            if let Some(body) = find_body(root) {
+                for child in &mut body.children {
+                    if let Node::Element(el) = child {
+                        let style = el.attr("style").unwrap_or("").to_string();
+                        let hidden = format!("{style};display:none");
+                        el.attrs.retain(|(k, _)| !k.eq_ignore_ascii_case("style"));
+                        el.attrs.push(("style".into(), hidden));
+                    }
+                }
+                body.children.insert(0, page);
+            }
+            return;
+        }
+    }
+    if !sparse {
         return;
     }
     let (Some(title), Some(image)) = (meta(root, "og:title"), meta(root, "og:image"))
@@ -3656,7 +3855,7 @@ mod tests {
         // Desktop shape: var ytInitialData = {...};
         let html = r#"<head>
             <meta property="og:title" content="Mi vídeo">
-            <meta property="og:image" content="https://i.ytimg.com/vi/x/maxresdefault.jpg">
+            <meta property="og:image" content="https://i.ytimg.com/vi/x/mqdefault.jpg">
             <meta property="og:description" content="Descripción real">
             <meta property="og:type" content="video.other">
             <script>var ytInitialData = {"contents":{"videoPrimaryInfoRenderer":
