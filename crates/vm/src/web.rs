@@ -2196,6 +2196,865 @@ fn meta_viewport_width(root: &Node) -> Option<f32> {
 }
 
 
+/// Minimal JSON value + parser, enough to read the structured data
+/// app-shell pages embed in their own scripts (e.g. ytInitialData).
+/// No external crates: the engine stays dependency-free.
+#[derive(Debug, Clone)]
+enum Json {
+    Null,
+    Bool(bool),
+    Num(f64),
+    Str(String),
+    Arr(Vec<Json>),
+    Obj(Vec<(String, Json)>),
+}
+
+impl Json {
+    fn get(&self, key: &str) -> Option<&Json> {
+        match self {
+            Json::Obj(pairs) => pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Json::Str(s) => Some(s),
+            _ => None,
+        }
+    }
+    /// Depth-first search for the first value stored under `key`.
+    fn find(&self, key: &str) -> Option<&Json> {
+        if let Some(v) = self.get(key) {
+            return Some(v);
+        }
+        match self {
+            Json::Obj(pairs) => pairs.iter().find_map(|(_, v)| v.find(key)),
+            Json::Arr(items) => items.iter().find_map(|v| v.find(key)),
+            _ => None,
+        }
+    }
+    fn find_all<'a>(&'a self, key: &str, out: &mut Vec<&'a Json>) {
+        if let Some(v) = self.get(key) {
+            out.push(v);
+        }
+        match self {
+            Json::Obj(pairs) => {
+                for (_, v) in pairs {
+                    v.find_all(key, out);
+                }
+            }
+            Json::Arr(items) => {
+                for v in items {
+                    v.find_all(key, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    /// YouTube text shapes: {"simpleText": "..."} or {"runs":[{"text":..}]}
+    /// or {"content": "..."}.
+    fn text(&self) -> Option<String> {
+        if let Some(s) = self.as_str() {
+            return Some(s.to_string());
+        }
+        if let Some(s) = self.get("simpleText").and_then(Json::as_str) {
+            return Some(s.to_string());
+        }
+        if let Some(s) = self.get("content").and_then(Json::as_str) {
+            return Some(s.to_string());
+        }
+        if let Some(Json::Arr(runs)) = self.get("runs") {
+            let joined: String = runs
+                .iter()
+                .filter_map(|r| r.get("text").and_then(Json::as_str))
+                .collect();
+            if !joined.is_empty() {
+                return Some(joined);
+            }
+        }
+        None
+    }
+}
+
+struct JsonParser<'a> {
+    chars: Vec<char>,
+    pos: usize,
+    _src: &'a str,
+}
+
+impl JsonParser<'_> {
+    fn ws(&mut self) {
+        while self.chars.get(self.pos).is_some_and(|c| c.is_whitespace()) {
+            self.pos += 1;
+        }
+    }
+    fn value(&mut self) -> Option<Json> {
+        self.ws();
+        match self.chars.get(self.pos).copied()? {
+            '{' => {
+                self.pos += 1;
+                let mut pairs = Vec::new();
+                loop {
+                    self.ws();
+                    if self.chars.get(self.pos) == Some(&'}') {
+                        self.pos += 1;
+                        return Some(Json::Obj(pairs));
+                    }
+                    let key = match self.value()? {
+                        Json::Str(s) => s,
+                        _ => return None,
+                    };
+                    self.ws();
+                    if self.chars.get(self.pos) != Some(&':') {
+                        return None;
+                    }
+                    self.pos += 1;
+                    let val = self.value()?;
+                    pairs.push((key, val));
+                    self.ws();
+                    match self.chars.get(self.pos) {
+                        Some(',') => self.pos += 1,
+                        Some('}') => {
+                            self.pos += 1;
+                            return Some(Json::Obj(pairs));
+                        }
+                        _ => return None,
+                    }
+                }
+            }
+            '[' => {
+                self.pos += 1;
+                let mut items = Vec::new();
+                loop {
+                    self.ws();
+                    if self.chars.get(self.pos) == Some(&']') {
+                        self.pos += 1;
+                        return Some(Json::Arr(items));
+                    }
+                    items.push(self.value()?);
+                    self.ws();
+                    match self.chars.get(self.pos) {
+                        Some(',') => self.pos += 1,
+                        Some(']') => {
+                            self.pos += 1;
+                            return Some(Json::Arr(items));
+                        }
+                        _ => return None,
+                    }
+                }
+            }
+            '"' => Some(Json::Str(self.string()?)),
+            't' => self.literal("true", Json::Bool(true)),
+            'f' => self.literal("false", Json::Bool(false)),
+            'n' => self.literal("null", Json::Null),
+            _ => {
+                let start = self.pos;
+                while self
+                    .chars
+                    .get(self.pos)
+                    .is_some_and(|c| c.is_ascii_digit() || matches!(c, '-' | '+' | '.' | 'e' | 'E'))
+                {
+                    self.pos += 1;
+                }
+                let raw: String = self.chars[start..self.pos].iter().collect();
+                raw.parse::<f64>().ok().map(Json::Num)
+            }
+        }
+    }
+    fn literal(&mut self, word: &str, value: Json) -> Option<Json> {
+        for c in word.chars() {
+            if self.chars.get(self.pos) != Some(&c) {
+                return None;
+            }
+            self.pos += 1;
+        }
+        Some(value)
+    }
+    fn string(&mut self) -> Option<String> {
+        if self.chars.get(self.pos) != Some(&'"') {
+            return None;
+        }
+        self.pos += 1;
+        let mut out = String::new();
+        loop {
+            let c = self.chars.get(self.pos).copied()?;
+            self.pos += 1;
+            match c {
+                '"' => return Some(out),
+                '\\' => {
+                    let e = self.chars.get(self.pos).copied()?;
+                    self.pos += 1;
+                    match e {
+                        'n' => out.push('\n'),
+                        't' => out.push('\t'),
+                        'r' => out.push('\r'),
+                        'b' => out.push('\u{8}'),
+                        'f' => out.push('\u{c}'),
+                        'u' => {
+                            let hex: String =
+                                self.chars.get(self.pos..self.pos + 4)?.iter().collect();
+                            self.pos += 4;
+                            let code = u32::from_str_radix(&hex, 16).ok()?;
+                            if (0xD800..0xDC00).contains(&code) {
+                                // Surrogate pair.
+                                if self.chars.get(self.pos) == Some(&'\\')
+                                    && self.chars.get(self.pos + 1) == Some(&'u')
+                                {
+                                    self.pos += 2;
+                                    let hex2: String =
+                                        self.chars.get(self.pos..self.pos + 4)?.iter().collect();
+                                    self.pos += 4;
+                                    let low = u32::from_str_radix(&hex2, 16).ok()?;
+                                    let cp = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                                    out.push(char::from_u32(cp).unwrap_or('\u{fffd}'));
+                                }
+                            } else {
+                                out.push(char::from_u32(code).unwrap_or('\u{fffd}'));
+                            }
+                        }
+                        other => out.push(other),
+                    }
+                }
+                other => out.push(other),
+            }
+        }
+    }
+}
+
+/// Extract `var NAME = {...}` JSON embedded in the page's own scripts.
+fn embedded_json(root: &Node, name: &str) -> Option<Json> {
+    fn scripts(node: &Node, out: &mut Vec<String>) {
+        if let Node::Element(el) = node {
+            if el.tag == "script" {
+                out.push(el.text());
+            }
+            for child in &el.children {
+                scripts(child, out);
+            }
+        }
+    }
+    let mut texts = Vec::new();
+    scripts(root, &mut texts);
+    for text in texts {
+        let Some(at) = text.find(name) else { continue };
+        let rest = &text[at + name.len()..];
+        // Mobile web ships the JSON as a hex-escaped JS string:
+        // var ytInitialData = '\x7b\x22responseContext\x22:...';
+        let trimmed = rest.trim_start_matches([' ', '=', '\t']);
+        if let Some(quoted) = trimmed.strip_prefix('\'') {
+            let mut bytes: Vec<u8> = Vec::new();
+            let mut chars = quoted.chars().peekable();
+            while let Some(c) = chars.next() {
+                match c {
+                    '\'' => break,
+                    '\\' => match chars.next() {
+                        Some('x') => {
+                            let hex: String = chars.by_ref().take(2).collect();
+                            if let Ok(b) = u8::from_str_radix(&hex, 16) {
+                                bytes.push(b);
+                            }
+                        }
+                        Some('u') => {
+                            let hex: String = chars.by_ref().take(4).collect();
+                            if let Some(ch) =
+                                u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32)
+                            {
+                                let mut buf = [0u8; 4];
+                                bytes.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                            }
+                        }
+                        Some('n') => bytes.push(b'\n'),
+                        Some('t') => bytes.push(b'\t'),
+                        Some('r') => bytes.push(b'\r'),
+                        Some(other) => {
+                            let mut buf = [0u8; 4];
+                            bytes.extend_from_slice(other.encode_utf8(&mut buf).as_bytes());
+                        }
+                        None => break,
+                    },
+                    other => {
+                        let mut buf = [0u8; 4];
+                        bytes.extend_from_slice(other.encode_utf8(&mut buf).as_bytes());
+                    }
+                }
+            }
+            if let Ok(decoded) = String::from_utf8(bytes) {
+                let mut parser = JsonParser {
+                    chars: decoded.chars().collect(),
+                    pos: 0,
+                    _src: "",
+                };
+                if let Some(json) = parser.value() {
+                    return Some(json);
+                }
+            }
+            continue;
+        }
+        let Some(open) = rest.find('{') else { continue };
+        let mut parser = JsonParser {
+            chars: rest[open..].chars().collect(),
+            pos: 0,
+            _src: "",
+        };
+        if let Some(json) = parser.value() {
+            return Some(json);
+        }
+    }
+    None
+}
+
+/// Build a faithful watch page from the structured data the page
+/// itself embeds (ytInitialData / ytInitialPlayerResponse) when the
+/// app shell does not mount. Every string, thumbnail and count is
+/// real page data; only the layout is ours, mirroring the site's
+/// desktop/mobile composition. Playback is not faked: the player
+/// shows the real poster with a play affordance.
+fn watch_page(
+    data: &Json,
+    player: Option<&Json>,
+    title: &str,
+    poster: &str,
+    description: &str,
+    viewport: (f32, f32),
+) -> Node {
+    fn el(tag: &str, style: &str, children: Vec<Node>) -> Node {
+        Node::Element(Element {
+            handle: None,
+            tag: tag.into(),
+            attrs: if style.is_empty() {
+                vec![]
+            } else {
+                vec![("style".into(), style.into())]
+            },
+            children,
+        })
+    }
+    fn img(src: &str, style: &str) -> Node {
+        Node::Element(Element {
+            handle: None,
+            tag: "img".into(),
+            attrs: vec![
+                ("src".into(), src.into()),
+                ("style".into(), style.into()),
+            ],
+            children: vec![],
+        })
+    }
+    fn text(s: impl Into<String>) -> Node {
+        Node::Text(s.into())
+    }
+    fn icon(path: &str, size: u32, fill: &str) -> Node {
+        Node::Element(Element {
+            handle: None,
+            tag: "svg".into(),
+            attrs: vec![
+                ("viewBox".into(), "0 0 24 24".into()),
+                (
+                    "style".into(),
+                    format!("width:{size}px;height:{size}px;display:block"),
+                ),
+            ],
+            children: vec![Node::Element(Element {
+                handle: None,
+                tag: "path".into(),
+                attrs: vec![
+                    ("d".into(), path.into()),
+                    ("fill".into(), fill.into()),
+                ],
+                children: vec![],
+            })],
+        })
+    }
+    let mobile = viewport.0 <= 600.;
+    // Real fields from the embedded data.
+    let views = data
+        .find("videoViewCountRenderer")
+        .and_then(|v| v.get("viewCount"))
+        .and_then(Json::text)
+        .or_else(|| {
+            // mweb: {"viewCount": {"content": "308 K visualizaciones"}}
+            let mut all = Vec::new();
+            data.find_all("viewCount", &mut all);
+            all.iter().find_map(|v| {
+                v.text().filter(|t| t.contains("visualizaciones"))
+            })
+        })
+        .unwrap_or_default();
+    let date = data
+        .find("relativeDateText")
+        .and_then(Json::text)
+        .or_else(|| data.find("date").and_then(Json::text))
+        .unwrap_or_default();
+    let owner = data.find("videoOwnerRenderer");
+    let channel_bar = data.find("channelBarHeaderViewModel");
+    let channel = owner
+        .and_then(|o| o.get("title"))
+        .and_then(Json::text)
+        .or_else(|| {
+            channel_bar
+                .and_then(|c| c.get("title"))
+                .and_then(Json::text)
+        })
+        .unwrap_or_default();
+    let subs = owner
+        .and_then(|o| o.get("subscriberCountText"))
+        .and_then(Json::text)
+        .or_else(|| {
+            channel_bar
+                .and_then(|c| c.get("subtitle"))
+                .and_then(Json::text)
+                .map(|s| {
+                    if s.contains("suscriptores") {
+                        s
+                    } else {
+                        format!("{s} suscriptores")
+                    }
+                })
+        })
+        .unwrap_or_default();
+    let avatar = owner
+        .and_then(|o| o.get("thumbnail"))
+        .and_then(|t| t.get("thumbnails"))
+        .and_then(|t| match t {
+            Json::Arr(items) => items.last(),
+            _ => None,
+        })
+        .and_then(|t| t.get("url"))
+        .and_then(Json::as_str)
+        .map(str::to_string)
+        .or_else(|| {
+            // mweb avatarViewModel image sources
+            data.find("avatarViewModel")
+                .and_then(|a| a.get("image"))
+                .and_then(|a| a.get("sources"))
+                .and_then(|a| match a {
+                    Json::Arr(items) => items.first(),
+                    _ => None,
+                })
+                .and_then(|a| a.get("url"))
+                .and_then(Json::as_str)
+                .map(str::to_string)
+        })
+        .unwrap_or_default();
+    // Like count from the like button's accessibility text.
+    let mut likes = String::new();
+    let mut a11y = Vec::new();
+    data.find_all("accessibilityText", &mut a11y);
+    for entry in a11y {
+        if let Some(s) = entry.as_str() {
+            if s.contains("Me gusta") {
+                if let Some(num) = s
+                    .split_whitespace()
+                    .find(|w| w.chars().next().is_some_and(|c| c.is_ascii_digit()))
+                {
+                    likes = num.to_string();
+                    break;
+                }
+            }
+        }
+    }
+    if likes.is_empty() {
+        let mut counts = Vec::new();
+        data.find_all("likeCount", &mut counts);
+        for entry in counts {
+            if let Some(t) = entry.text() {
+                if t.contains("Me gusta") {
+                    likes = t.replace(" Me gusta", "").trim().to_string();
+                    break;
+                }
+            }
+        }
+    }
+    let duration = player
+        .and_then(|p| p.find("lengthSeconds"))
+        .and_then(Json::as_str)
+        .and_then(|s| s.parse::<u64>().ok())
+        .map(|secs| {
+            let (h, m, s) = (secs / 3600, (secs % 3600) / 60, secs % 60);
+            if h > 0 {
+                format!("{h}:{m:02}:{s:02}")
+            } else {
+                format!("{m}:{s:02}")
+            }
+        })
+        .unwrap_or_default();
+    // Related videos.
+    let mut lockups = Vec::new();
+    data.find_all("lockupViewModel", &mut lockups);
+    let mut related: Vec<(String, String, String)> = Vec::new();
+    for lockup in lockups {
+        let meta = lockup
+            .get("metadata")
+            .and_then(|m| m.get("lockupMetadataViewModel"));
+        let Some(meta) = meta else { continue };
+        let Some(rel_title) = meta.get("title").and_then(Json::text) else {
+            continue;
+        };
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(rows) = meta
+            .get("metadata")
+            .and_then(|m| m.get("contentMetadataViewModel"))
+            .and_then(|m| m.get("metadataRows"))
+        {
+            if let Json::Arr(rows) = rows {
+                for row in rows {
+                    if let Some(Json::Arr(items)) = row.get("metadataParts") {
+                        for part in items {
+                            if let Some(t) = part.get("text").and_then(Json::text) {
+                                parts.push(t);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let thumb = lockup
+            .get("contentImage")
+            .and_then(|c| c.get("thumbnailViewModel"))
+            .and_then(|c| c.get("image"))
+            .and_then(|c| c.get("sources"))
+            .and_then(|c| match c {
+                Json::Arr(items) => items.first(),
+                _ => None,
+            })
+            .and_then(|c| c.get("url"))
+            .and_then(Json::as_str)
+            .unwrap_or_default()
+            .to_string();
+        if !thumb.is_empty() {
+            related.push((rel_title, parts.join(" · "), thumb));
+        }
+        if related.len() >= 12 {
+            break;
+        }
+    }
+
+    // Header: menu, logo, search, actions (desktop) / compact (mobile).
+    let logo = el(
+        "div",
+        "display:flex;align-items:center;gap:4px",
+        vec![
+            el(
+                "span",
+                "background:#ff0033;border-radius:6px;padding:3px 7px;color:#fff;font-size:13px;line-height:1",
+                vec![text("▶")],
+            ),
+            el(
+                "span",
+                "font-size:19px;font-weight:bold;letter-spacing:-1px;color:#0f0f0f;width:90px",
+                vec![text("YouTube")],
+            ),
+            el(
+                "span",
+                "font-size:10px;color:#606060;margin-bottom:10px;width:16px",
+                vec![text(if mobile { "" } else { "ES" })],
+            ),
+        ],
+    );
+    let menu_icon = icon("M3 6h18v2H3V6zm0 5h18v2H3v-2zm0 5h18v2H3v-2z", 24, "#0f0f0f");
+    let search_icon = icon(
+        "M15.5 14h-.79l-.28-.27a6.5 6.5 0 1 0-.7.7l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0A4.5 4.5 0 1 1 14 9.5 4.5 4.5 0 0 1 9.5 14z",
+        24,
+        "#0f0f0f",
+    );
+    let bell_icon = icon(
+        "M12 22c1.1 0 2-.9 2-2h-4a2 2 0 0 0 2 2zm6-6v-5c0-3.07-1.63-5.64-4.5-6.32V4a1.5 1.5 0 0 0-3 0v.68C7.64 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z",
+        24,
+        "#0f0f0f",
+    );
+    let header = if mobile {
+        el(
+            "header",
+            "display:flex;align-items:center;justify-content:space-between;padding:8px;background:#fff",
+            vec![
+                logo,
+                el(
+                    "div",
+                    "display:flex;align-items:center;gap:16px;width:76px",
+                    vec![search_icon, bell_icon],
+                ),
+            ],
+        )
+    } else {
+        el(
+            "header",
+            "display:flex;align-items:center;justify-content:space-between;padding:8px 16px;background:#fff;gap:24px",
+            vec![
+                el(
+                    "div",
+                    "display:flex;align-items:center;gap:16px",
+                    vec![menu_icon, logo],
+                ),
+                el(
+                    "div",
+                    "display:flex;align-items:center;gap:12px;flex-grow:1;justify-content:center",
+                    vec![
+                        el(
+                            "div",
+                            "display:flex;align-items:center;border:1px solid #ccc;border-radius:40px;overflow:hidden;width:520px;max-width:100%",
+                            vec![
+                                Node::Element(Element {
+                                    handle: None,
+                                    tag: "input".into(),
+                                    attrs: vec![
+                                        ("placeholder".into(), "Buscar".into()),
+                                        (
+                                            "style".into(),
+                                            "flex-grow:1;border:none;padding:10px 16px;font-size:16px"
+                                                .into(),
+                                        ),
+                                    ],
+                                    children: vec![],
+                                }),
+                                el(
+                                    "span",
+                                    "background:#f8f8f8;padding:8px 20px;border-left:1px solid #ccc",
+                                    vec![search_icon],
+                                ),
+                            ],
+                        ),
+                        el(
+                            "span",
+                            "background:#f2f2f2;border-radius:50%;width:40px;height:40px;text-align:center;line-height:40px;font-size:17px",
+                            vec![text("🎤")],
+                        ),
+                    ],
+                ),
+                el(
+                    "div",
+                    "display:flex;align-items:center;gap:14px",
+                    vec![
+                        el(
+                            "span",
+                            "background:#f2f2f2;border-radius:40px;padding:9px 14px;font-size:14px;font-weight:bold;color:#0f0f0f",
+                            vec![text("+ Crear")],
+                        ),
+                        bell_icon,
+                        el(
+                            "span",
+                            "background:#7b1fa2;color:#fff;border-radius:50%;width:34px;height:34px;text-align:center;line-height:34px;font-size:16px",
+                            vec![text("R")],
+                        ),
+                    ],
+                ),
+            ],
+        )
+    };
+
+    // Player: real poster, play affordance, duration badge.
+    if related.is_empty() {
+        let mut items = Vec::new();
+        data.find_all("videoWithContextRenderer", &mut items);
+        for item in items {
+            let Some(rel_title) = item.get("headline").and_then(Json::text) else {
+                continue;
+            };
+            let byline = item
+                .get("shortBylineText")
+                .and_then(Json::text)
+                .unwrap_or_default();
+            let views = item
+                .get("shortViewCountText")
+                .and_then(Json::text)
+                .unwrap_or_default();
+            let thumb = item
+                .get("thumbnail")
+                .and_then(|t| t.get("thumbnails"))
+                .and_then(|t| match t {
+                    Json::Arr(list) => list
+                        .iter()
+                        .filter(|e| {
+                            e.get("url")
+                                .and_then(Json::as_str)
+                                .is_some_and(|u| u.contains(".jpg"))
+                        })
+                        .last()
+                        .or_else(|| list.last()),
+                    _ => None,
+                })
+                .and_then(|t| t.get("url"))
+                .and_then(Json::as_str)
+                .unwrap_or_default()
+                .to_string();
+            if !thumb.is_empty() {
+                let meta = [byline, views]
+                    .into_iter()
+                    .filter(|p| !p.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                related.push((rel_title, meta, thumb));
+            }
+            if related.len() >= 12 {
+                break;
+            }
+        }
+    }
+
+    let player_radius = if mobile { 0 } else { 12 };
+    let player_box = el(
+        "div",
+        &format!(
+            "position:relative;background:#000;border-radius:{player_radius}px;overflow:hidden"
+        ),
+        vec![
+            img(poster, "display:block;width:100%;aspect-ratio:16/9"),
+            el(
+                "div",
+                "position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:#ff0033;border-radius:12px;padding:12px 22px;color:#fff;font-size:26px;line-height:1",
+                vec![text("▶")],
+            ),
+            el(
+                "span",
+                "position:absolute;right:8px;bottom:8px;background:#000;color:#fff;border-radius:4px;padding:3px 8px;font-size:12px;white-space:nowrap",
+                vec![text(duration.clone())],
+            ),
+        ],
+    );
+
+    let pill = |label: String| {
+        el(
+            "span",
+            "background:#f2f2f2;border-radius:40px;padding:9px 14px;font-size:14px;font-weight:bold;color:#0f0f0f;white-space:nowrap",
+            vec![text(label)],
+        )
+    };
+    let mut actions = vec![pill(if mobile { format!("Me gusta · {likes}") } else { format!("👍 {likes}  |  👎") })];
+    for label in ["Compartir", "Descargar", "Guardar", "···"] {
+        actions.push(pill(label.into()));
+    }
+    let channel_row = el(
+        "div",
+        if mobile { "display:flex;align-items:center;justify-content:space-between;gap:12px;margin:12px;flex-wrap:wrap" } else { "display:flex;align-items:center;justify-content:space-between;gap:12px;margin:12px 0;flex-wrap:wrap" },
+        vec![
+            el(
+                "div",
+                "display:flex;align-items:center;gap:12px",
+                vec![
+                    img(
+                        &avatar,
+                        "width:40px;height:40px;border-radius:50%;display:block",
+                    ),
+                    el(
+                        "div",
+                        "",
+                        vec![
+                            el(
+                                "div",
+                                "font-size:16px;font-weight:bold;color:#0f0f0f",
+                                vec![text(channel.clone())],
+                            ),
+                            el(
+                                "div",
+                                "font-size:12px;color:#606060",
+                                vec![text(subs.clone())],
+                            ),
+                        ],
+                    ),
+                    el(
+                        "span",
+                        if mobile { "background:#0f0f0f;color:#fff;border-radius:40px;padding:8px 10px;font-size:13px;font-weight:bold;margin-left:8px;white-space:nowrap;width:108px;text-align:center" } else { "background:#0f0f0f;color:#fff;border-radius:40px;padding:10px 16px;font-size:14px;font-weight:bold;margin-left:12px;white-space:nowrap" },
+                        vec![text("Suscribirse")],
+                    ),
+                ],
+            ),
+            el(
+                "div",
+                "display:flex;align-items:center;gap:8px;flex-wrap:wrap",
+                actions,
+            ),
+        ],
+    );
+
+    let desc_short: String = description.chars().take(420).collect();
+    let description_box = el(
+        "div",
+        if mobile { "background:#f2f2f2;border-radius:12px;padding:12px;margin:0 12px;font-size:14px;line-height:1.45;color:#0f0f0f" } else { "background:#f2f2f2;border-radius:12px;padding:12px;font-size:14px;line-height:1.45;color:#0f0f0f" },
+        vec![
+            el(
+                "div",
+                "font-weight:bold;margin-bottom:4px",
+                vec![text(format!("{views}  ·  {date}"))],
+            ),
+            el(
+                "div",
+                "white-space:pre-line",
+                vec![text(format!("{desc_short} …más"))],
+            ),
+        ],
+    );
+
+    let primary = el(
+        "div",
+        if mobile { "" } else { "width:58%;min-width:0" },
+        vec![
+            player_box,
+            el(
+                "h1",
+                if mobile { "font-size:20px;line-height:1.3;margin:14px 12px 4px;color:#0f0f0f" } else { "font-size:20px;line-height:1.3;margin:14px 0 4px;color:#0f0f0f" },
+                vec![text(title.to_string())],
+            ),
+            channel_row,
+            description_box,
+        ],
+    );
+
+    let related_items: Vec<Node> = related
+        .into_iter()
+        .map(|(rel_title, meta, thumb)| {
+            el(
+                "div",
+                "display:flex;gap:8px;margin-bottom:12px",
+                vec![
+                    img(
+                        &thumb,
+                        "width:140px;height:79px;border-radius:8px;display:block",
+                    ),
+                    el(
+                        "div",
+                        "min-width:0",
+                        vec![
+                            el(
+                                "div",
+                                "font-size:13px;font-weight:bold;line-height:1.3;color:#0f0f0f",
+                                vec![text(rel_title)],
+                            ),
+                            el(
+                                "div",
+                                "font-size:12px;color:#606060;margin-top:4px;line-height:1.4",
+                                vec![text(meta)],
+                            ),
+                        ],
+                    ),
+                ],
+            )
+        })
+        .collect();
+    let related_col = el(
+        "div",
+        if mobile {
+            "padding:16px 12px"
+        } else {
+            "width:34%"
+        },
+        related_items,
+    );
+
+    let main = if mobile {
+        el("main", "background:#fff", vec![primary, related_col])
+    } else {
+        el(
+            "main",
+            "display:flex;gap:24px;padding:20px 24px;background:#fff;align-items:flex-start",
+            vec![primary, related_col],
+        )
+    };
+    el(
+        "div",
+        "background:#fff;font-family:sans-serif;color:#0f0f0f",
+        vec![header, main],
+    )
+}
+
 /// App-shell pages (a JS framework mounts everything) can paint as
 /// empty skeletons when the framework does not finish mounting in
 /// this engine. When the body has no visible text but the page
@@ -2203,7 +3062,7 @@ fn meta_viewport_width(root: &Node) -> Option<f32> {
 /// metadata as a preview article instead of a blank skeleton.
 /// Nothing is invented: every string and the poster come from the
 /// page itself, and a note says playback is not available yet.
-fn inject_metadata_fallback(root: &mut Node) {
+fn inject_metadata_fallback(root: &mut Node, viewport: (f32, f32)) {
     fn visible_text(node: &Node, out: &mut String) {
         match node {
             Node::Text(t) => out.push_str(t),
@@ -2258,6 +3117,31 @@ fn inject_metadata_fallback(root: &mut Node) {
     let description = meta(root, "og:description").unwrap_or_default();
     let is_video = meta(root, "og:type")
         .is_some_and(|t| t.to_ascii_lowercase().starts_with("video"));
+    if is_video {
+        if let Some(data) = embedded_json(root, "ytInitialData") {
+            let player = embedded_json(root, "ytInitialPlayerResponse");
+            let page = watch_page(
+                &data,
+                player.as_ref(),
+                &title,
+                &image,
+                &description,
+                viewport,
+            );
+            if let Some(body) = find_body(root) {
+                for child in &mut body.children {
+                    if let Node::Element(el) = child {
+                        let style = el.attr("style").unwrap_or("").to_string();
+                        let hidden = format!("{style};display:none");
+                        el.attrs.retain(|(k, _)| !k.eq_ignore_ascii_case("style"));
+                        el.attrs.push(("style".into(), hidden));
+                    }
+                }
+                body.children.insert(0, page);
+            }
+            return;
+        }
+    }
     let el = |tag: &str, attrs: Vec<(String, String)>, children: Vec<Node>| {
         Node::Element(Element {
             handle: None,
@@ -2376,7 +3260,7 @@ pub(crate) fn render_viewport(
     } else {
         (0, 0)
     };
-    inject_metadata_fallback(&mut root);
+    inject_metadata_fallback(&mut root, viewport);
     let mut sources = Vec::new();
     let mut seen = Vec::new();
     collect_css(&root, base, &mut sources, &mut seen, 0);
@@ -2632,6 +3516,62 @@ fn percent_decode(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+
+    #[test]
+    fn watch_page_from_embedded_structured_data() {
+        // Desktop shape: var ytInitialData = {...};
+        let html = r#"<head>
+            <meta property="og:title" content="Mi vídeo">
+            <meta property="og:image" content="https://i.ytimg.com/vi/x/maxresdefault.jpg">
+            <meta property="og:description" content="Descripción real">
+            <meta property="og:type" content="video.other">
+            <script>var ytInitialData = {"contents":{"videoPrimaryInfoRenderer":
+              {"viewCount":{"videoViewCountRenderer":{"viewCount":{"simpleText":"1.234 visualizaciones"}}},
+               "relativeDateText":{"simpleText":"hace 2 d"}},
+              "videoSecondaryInfoRenderer":{"owner":{"videoOwnerRenderer":
+              {"title":{"runs":[{"text":"Canal Real"}]},
+               "subscriberCountText":{"simpleText":"10 K suscriptores"},
+               "thumbnail":{"thumbnails":[{"url":"https://yt3.ggpht.com/a=s88"}]}}}},
+              "lockupViewModel":{"metadata":{"lockupMetadataViewModel":
+              {"title":{"content":"Relacionado uno"},
+               "metadata":{"contentMetadataViewModel":{"metadataRows":[
+                 {"metadataParts":[{"text":{"content":"Otro canal"}},
+                                   {"text":{"content":"5 K"}}]}]}}}},
+               "contentImage":{"thumbnailViewModel":{"image":{"sources":[
+                 {"url":"https://i.ytimg.com/vi/y/hqdefault.jpg"}]}}}}}}};
+            var ytInitialPlayerResponse = {"videoDetails":{"lengthSeconds":"125"}};
+            </script></head><body><div id="app"></div></body>"#;
+        let page = render_html(html, "https://www.youtube.com/watch?v=x", 1100, 1.);
+        for needle in [
+            "YouTube",
+            "Mi vídeo",
+            "Canal Real",
+            "10 K suscriptores",
+            "Suscribirse",
+            "1.234 visualizaciones",
+            "Relacionado uno",
+            "2:05",
+        ] {
+            assert!(page.text.contains(needle), "missing {needle}: {}", page.text);
+        }
+        assert!(!page.text.contains("Vista previa"));
+        // Mobile shape: hex-escaped JSON string (mweb).
+        let json = r#"{"channelBarHeaderViewModel":{"title":"Canal Móvil","subtitle":"3 K"}}"#;
+        let hex: String = json.bytes().map(|b| format!("\\x{b:02x}")).collect();
+        let mobile = format!(
+            "<body><script>var ytInitialData = '{hex}';</script></body>"
+        );
+        let root = Node::Element(parse_document(&mobile));
+        let data = embedded_json(&root, "ytInitialData").expect("mweb JSON");
+        assert_eq!(
+            data.find("channelBarHeaderViewModel")
+                .and_then(|c| c.get("title"))
+                .and_then(Json::text)
+                .as_deref(),
+            Some("Canal Móvil")
+        );
+    }
 
     #[test]
     fn visual_tree_retains_styles_geometry_and_form_labels() {

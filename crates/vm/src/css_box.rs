@@ -95,6 +95,13 @@ fn pct(v: &str) -> Option<f32> {
         .ok()
         .filter(|n| n.is_finite() && *n >= 0.)
 }
+/// inset/translate percentages may be negative (centering overlays).
+fn pct_signed(v: &str) -> Option<f32> {
+    v.strip_suffix('%')?
+        .parse::<f32>()
+        .ok()
+        .filter(|n| n.is_finite())
+}
 impl Style {
     pub(super) fn initial_box(&mut self, el: &Element, d: f32) {
         let t = el.tag.as_str();
@@ -428,8 +435,13 @@ impl Style {
                 if let Some(values) = quad_v {
                     for &i in sides {
                         let rel = if i % 2 == 0 { self.viewport.1 * d } else { self.viewport.0 * d };
-                        self.layout.inset_pct[i] = pct(values[i]);
-                        self.layout.inset[i] = if values[i] == "auto" {
+                        self.layout.inset_pct[i] = pct_signed(values[i]);
+                        // Percentages resolve against the containing
+                        // block in the painters; storing them also as
+                        // viewport px placed overlays off-box.
+                        self.layout.inset[i] = if values[i] == "auto"
+                            || self.layout.inset_pct[i].is_some()
+                        {
                             None
                         } else {
                             self.px(values[i], self.size, d, rel)
@@ -488,7 +500,7 @@ impl Style {
                     let args = &rest[open + 1..open + close];
                     let vals: Vec<&str> = args.split(',').map(str::trim).collect();
                     let set = |g: &mut Geometry, axis: usize, val: &str, size: f32, vp: (f32, f32)| {
-                        if let Some(p) = pct(val) {
+                        if let Some(p) = pct_signed(val) {
                             if axis == 0 { g.translate_pct.0 = p; } else { g.translate_pct.1 = p; }
                         } else if let Some(n) = length(val, size / d, 16., vp.0, vp) {
                             let n = n * d;

@@ -36110,11 +36110,18 @@ impl WebPaint {
         // (Speedometer's 406px logo). Percentage-inset centering
         // stays in flow, placed by web_apply.
         let mut overlays: Vec<&WebTree> = Vec::new();
+        // Percentage absolutes overlay too when this block is their
+        // containing block (position:relative, e.g. a video player
+        // with a centred play button); against a static parent they
+        // keep the in-flow centering web_apply gives them
+        // (Speedometer's section).
+        let containing_block = style.layout.position == 1;
         for child in &t.children {
             if web_style(child).is_some_and(|s| {
                 matches!(s.layout.position, 2 | 3)
-                    && s.layout.inset_pct[0].is_none()
-                    && s.layout.inset_pct[3].is_none()
+                    && (containing_block
+                        || (s.layout.inset_pct[0].is_none()
+                            && s.layout.inset_pct[3].is_none()))
             }) {
                 overlays.push(child);
                 continue;
@@ -36214,7 +36221,26 @@ impl WebPaint {
         } else if node.layout_height > 0 {
             node.layout_height
         } else {
-            0
+            // Wrap-content parent (e.g. player box around a poster
+            // image): estimate recursively from in-flow children so
+            // bottom/percentage insets land inside the box.
+            fn est(n: &crate::gui::ViewNode) -> i32 {
+                if n.layout_height > 0 {
+                    return n.layout_height;
+                }
+                let kids: Vec<i32> = n
+                    .children
+                    .iter()
+                    .map(|c| est(c) + c.margin[1].max(0) + c.margin[3].max(0))
+                    .collect();
+                let inner = if n.orientation_vertical {
+                    kids.iter().sum()
+                } else {
+                    kids.into_iter().max().unwrap_or(0)
+                };
+                inner + n.padding[1] + n.padding[3]
+            }
+            est(&node)
         };
         frame.children.push(node);
         for child in overlays {
@@ -36244,19 +36270,41 @@ impl WebPaint {
                 if let Some(h) = cs.height {
                     n.layout_height = (h.round() as i32).max(1);
                 }
+                if n.layout_width == crate::gui::MATCH_PARENT {
+                    n.layout_width = web_estimate(child, &style, inner).clamp(1, inner.max(1));
+                }
                 let w = if n.layout_width > 0 { n.layout_width } else { web_estimate(child, &style, inner) };
+                let h = if n.layout_height > 0 {
+                    n.layout_height
+                } else {
+                    (cs.size * 1.4 + cs.padding[0] + cs.padding[2]).round() as i32
+                };
                 // Inset negativo real: el logo de Speedometer cuelga
                 // fuera del marco y se recorta contra su borde, como
                 // en el navegador. Nada de clamp a 0.
-                n.margin[0] = match (cs.layout.inset[3], cs.layout.inset[1]) {
-                    (Some(l), _) => (l + cs.margin[3]).round() as i32,
-                    (None, Some(r)) => inner - w - r.round() as i32,
+                n.margin[0] = match (cs.layout.inset_pct[3], cs.layout.inset[3], cs.layout.inset[1]) {
+                    (Some(p), _, _) => {
+                        (inner as f32 * p / 100.
+                            + w as f32 * cs.layout.translate_pct.0 / 100.
+                            + cs.layout.translate.0
+                            + cs.margin[3])
+                            .round() as i32
+                    }
+                    (None, Some(l), _) => (l + cs.margin[3]).round() as i32,
+                    (None, None, Some(r)) => inner - w - r.round() as i32,
                     _ => n.margin[0],
                 };
-                n.margin[1] = match (cs.layout.inset[0], cs.layout.inset[2]) {
-                    (Some(top), _) => (top + cs.margin[0]).round() as i32,
-                    (None, Some(bottom)) if parent_h > 0 && n.layout_height > 0 => {
-                        parent_h - bottom.round() as i32 - n.layout_height
+                n.margin[1] = match (cs.layout.inset_pct[0], cs.layout.inset[0], cs.layout.inset[2]) {
+                    (Some(p), _, _) if parent_h > 0 => {
+                        (parent_h as f32 * p / 100.
+                            + h as f32 * cs.layout.translate_pct.1 / 100.
+                            + cs.layout.translate.1
+                            + cs.margin[0])
+                            .round() as i32
+                    }
+                    (_, Some(top), _) => (top + cs.margin[0]).round() as i32,
+                    (_, None, Some(bottom)) if parent_h > 0 => {
+                        parent_h - bottom.round() as i32 - h
                     }
                     _ => n.margin[1],
                 };
