@@ -41,6 +41,9 @@ pub(crate) struct Page {
     pub runs: Vec<TextRun>,
     pub links: Vec<(usize, usize, String)>,
     pub background: Option<u32>,
+    /// Densidad efectiva (px dispositivo por px CSS) tras aplicar
+    /// el meta viewport: en móvil, width=850 escala el layout.
+    pub density: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -1063,6 +1066,7 @@ impl Builder {
             centered,
             blocks,
             background: self.background,
+            density: 1.,
         }
     }
 }
@@ -1561,7 +1565,7 @@ fn same_origin_url(base: &str, href: &str) -> Option<String> {
     Some(target.split('#').next()?.to_string())
 }
 
-fn resolve_url(base: &str, href: &str) -> String {
+pub(crate) fn resolve_url(base: &str, href: &str) -> String {
     let href = href.trim();
     if href.starts_with('?') {
         return format!("{}{}", base.split(['?', '#']).next().unwrap_or(base), href);
@@ -2128,6 +2132,67 @@ pub(crate) fn render_with_scripts_viewport(
     render_viewport(html, base, density, enabled, viewport)
 }
 
+/// Ancho de layout declarado en <meta name="viewport" content="width=N">.
+/// Los navegadores móviles lo respetan escalando la página para que
+/// ese ancho CSS quepa en la pantalla (Speedometer declara 850 y su
+/// marco de 842px se ve entero en un móvil de 360px CSS).
+/// Las url() de una hoja se resuelven contra la URL de la hoja, no
+/// de la página (el medidor de Speedometer es resources/gauge@2x.png
+/// desde resources/main.css).
+fn rewrite_css_urls(css: &str, base: &str) -> String {
+    if base.is_empty() || !css.contains("url(") {
+        return css.to_string();
+    }
+    let mut out = String::with_capacity(css.len());
+    let mut rest = css;
+    while let Some(pos) = rest.find("url(") {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + 4..];
+        let Some(end) = after.find(')') else {
+            out.push_str(&rest[pos..]);
+            return out;
+        };
+        let raw = after[..end].trim().trim_matches(|c| c == '"' || c == '\'');
+        if raw.is_empty()
+            || raw.starts_with("data:")
+            || raw.starts_with("http://")
+            || raw.starts_with("https://")
+            || raw.starts_with('#')
+        {
+            out.push_str(&rest[pos..pos + 4 + end + 1]);
+        } else {
+            out.push_str(&format!("url(\"{}\")", resolve_url(base, raw)));
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn meta_viewport_width(root: &Node) -> Option<f32> {
+    fn walk(node: &Node) -> Option<f32> {
+        let Node::Element(el) = node else { return None };
+        if el.tag.eq_ignore_ascii_case("meta")
+            && el.attr("name").is_some_and(|n| n.eq_ignore_ascii_case("viewport"))
+        {
+            if let Some(content) = el.attr("content") {
+                for part in content.split(',') {
+                    let Some((key, value)) = part.split_once('=') else { continue };
+                    if key.trim().eq_ignore_ascii_case("width") {
+                        if let Ok(w) = value.trim().parse::<f32>() {
+                            if w >= 200. {
+                                return Some(w);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        el.children.iter().find_map(walk)
+    }
+    walk(root)
+}
+
 pub(crate) fn render_viewport(
     html: &str,
     base: &str,
@@ -2136,6 +2201,20 @@ pub(crate) fn render_viewport(
     viewport: (f32, f32),
 ) -> Page {
     let mut root = Node::Element(parse_document(html));
+    // Meta viewport en móvil: el layout se hace al ancho declarado y
+    // se escala a la pantalla, como en un navegador real. En
+    // escritorio el meta se ignora.
+    let (density, viewport) = if viewport.0 <= 600. {
+        match meta_viewport_width(&root) {
+            Some(w) if (w - viewport.0).abs() > 1. => {
+                let scale = viewport.0 / w;
+                (density * scale, (w, viewport.1 / scale))
+            }
+            _ => (density, viewport),
+        }
+    } else {
+        (density, viewport)
+    };
     let mut title = find_tag_text(&root, "title").unwrap_or_default();
     let mut log = Vec::new();
     let mut effects = ScriptEffects::default();
@@ -2193,7 +2272,7 @@ pub(crate) fn render_viewport(
     inline_root_vars(&root, &mut vars);
     let css: String = sources
         .iter()
-        .map(|source| resolve_variables(&source.text, &vars))
+        .map(|source| rewrite_css_urls(&resolve_variables(&source.text, &vars), &source.base))
         .collect::<Vec<_>>()
         .join("\n");
     let rules = css_selectors::stylesheet(&strip_css_imports(&css), viewport);
@@ -2213,6 +2292,7 @@ pub(crate) fn render_viewport(
         density,
     );
     let mut page = builder.finish(title, scripts);
+    page.density = density;
     page.effects = effects;
     page.script_log = log;
     page
@@ -2233,6 +2313,7 @@ pub(crate) fn empty_page(title: &str) -> Page {
         runs: Vec::new(),
         links: Vec::new(),
         background: None,
+        density: 1.,
     }
 }
 
@@ -2786,5 +2867,39 @@ mod tests {
         let foot = boxes.iter().filter(|(t, _)| *t == "a").last().unwrap().1;
         assert!(foot.layout.nowrap);
         assert_eq!(foot.margin[1], 24.);
+    }
+
+    #[test]
+    fn meta_viewport_scales_mobile_layout() {
+        // Speedometer declara width=850: en un móvil de 360 CSS el
+        // layout es de 850 y todo se escala por 360/850, como en el
+        // Xperia de Raúl. En escritorio el meta se ignora.
+        let html = "<meta name=viewport content='width=850'>\
+            <style>section{width:800px;height:600px;font-size:40px}</style>\
+            <section>Score</section>";
+        let movil = render_with_scripts_viewport(html, "", 2., false, (360., 780.));
+        assert!((movil.density - 2. * 360. / 850.).abs() < 0.001, "{}", movil.density);
+        let section = movil.visuals.iter().find_map(|v| match v {
+            Visual::Box { tag, style, .. } if tag == "section" => Some(style),
+            _ => None,
+        }).unwrap();
+        assert!((section.width.unwrap() - 800. * movil.density).abs() < 1.);
+        let web = render_with_scripts_viewport(html, "", 1., false, (1100., 680.));
+        assert_eq!(web.density, 1.);
+        let device = render_with_scripts_viewport(
+            "<meta name=viewport content='width=device-width, initial-scale=1'><p>x</p>",
+            "", 2., false, (360., 780.));
+        assert_eq!(device.density, 2.);
+    }
+
+    #[test]
+    fn css_urls_resolve_against_stylesheet() {
+        let html = "<style>.gauge{background-image:url(gauge@2x.png);width:738px;height:78px}</style><div class=gauge></div>";
+        let page = render_with_scripts_viewport(html, "https://browserbench.org/Speedometer3.0/resources/main.css", 1., false, (1100., 680.));
+        let bg = page.visuals.iter().find_map(|v| match v {
+            Visual::Box { tag, style, .. } if tag == "div" => Some(style.layout.bg_image.clone()),
+            _ => None,
+        }).unwrap();
+        assert_eq!(bg, "https://browserbench.org/Speedometer3.0/resources/gauge@2x.png");
     }
 }

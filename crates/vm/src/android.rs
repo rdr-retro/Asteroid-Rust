@@ -35301,6 +35301,10 @@ fn web_tree(visuals: &[WebVisual]) -> Vec<WebTree> {
 
 struct WebPaint {
     density: f32,
+    /// px dispositivo por px CSS tras el meta viewport (imágenes
+    /// naturales y background-image se escalan con esto).
+    eff_density: f32,
+    base_url: String,
     viewport_h: i32,
     images: std::collections::HashMap<String, Option<crate::gui::GuiImage>>,
     fetched: usize,
@@ -35567,6 +35571,15 @@ fn web_apply(node: &mut crate::gui::ViewNode, style: &WebStyle, avail: i32, view
             node.layout_height = mh.max(1);
         }
     }
+    if style.layout.rotate.abs() > 0.01 {
+        // CSS transform: rotate() con su transform-origin (la aguja
+        // del medidor gira sobre su base).
+        node.anim_rotate_deg = style.layout.rotate;
+        let w = if node.layout_width > 0 { node.layout_width } else { avail };
+        let h = if node.layout_height > 0 { node.layout_height } else { w };
+        node.anim_pivot_x = style.layout.origin.0 * w as f32;
+        node.anim_pivot_y = style.layout.origin.1 * h as f32;
+    }
 }
 
 fn web_text_node(text: &str, style: &WebStyle, density: f32) -> crate::gui::ViewNode {
@@ -35678,8 +35691,8 @@ impl WebPaint {
                         web_apply(&mut node, style, avail, self.viewport_h, false);
                         let pad_w = node.padding[0] + node.padding[2];
                         let pad_h = node.padding[1] + node.padding[3];
-                        let mut w = style.width.unwrap_or(iw * self.density);
-                        let mut h = style.height.unwrap_or(ih * self.density);
+                        let mut w = style.width.unwrap_or(iw * self.eff_density);
+                        let mut h = style.height.unwrap_or(ih * self.eff_density);
                         if style.width.is_some() && style.height.is_none() && iw > 0. {
                             h = w * ih / iw;
                         }
@@ -36037,8 +36050,18 @@ impl WebPaint {
             // min-height:100dvh: fill the visible WebView (display
             // minus status/browser chrome) so flex-column footers
             // land at the bottom of the screen.
-            node.layout_height =
-                (self.viewport_h - (111. * self.density) as i32).max(200);
+            node.layout_height = self.viewport_h;
+        }
+        if !style.layout.bg_image.is_empty() {
+            // background-image real (el medidor de Speedometer es
+            // gauge@2x.png): se descarga y se estira a la caja CSS.
+            let bg_url = crate::web::resolve_url(&self.base_url, &style.layout.bg_image);
+            if let Some(img) = self.image(&bg_url) {
+                node.background_image = Some(img);
+                if node.background == Some(0) {
+                    node.background = None;
+                }
+            }
         }
         let inner = (avail
             - node.padding[0]
@@ -36186,6 +36209,13 @@ impl WebPaint {
         frame.margin = node.margin;
         node.margin = [0; 4];
         node.layout_width = crate::gui::MATCH_PARENT;
+        let parent_h = if frame.layout_height > 0 {
+            frame.layout_height
+        } else if node.layout_height > 0 {
+            node.layout_height
+        } else {
+            0
+        };
         frame.children.push(node);
         for child in overlays {
             let cs = web_style(child).cloned().unwrap_or_else(|| style.clone());
@@ -36215,14 +36245,20 @@ impl WebPaint {
                     n.layout_height = (h.round() as i32).max(1);
                 }
                 let w = if n.layout_width > 0 { n.layout_width } else { web_estimate(child, &style, inner) };
+                // Inset negativo real: el logo de Speedometer cuelga
+                // fuera del marco y se recorta contra su borde, como
+                // en el navegador. Nada de clamp a 0.
                 n.margin[0] = match (cs.layout.inset[3], cs.layout.inset[1]) {
-                    (Some(l), _) => (l + cs.margin[3]).max(0.) as i32,
-                    (None, Some(r)) => (inner - w - r.round() as i32).max(0),
-                    _ => n.margin[0].max(0),
+                    (Some(l), _) => (l + cs.margin[3]).round() as i32,
+                    (None, Some(r)) => inner - w - r.round() as i32,
+                    _ => n.margin[0],
                 };
-                n.margin[1] = match cs.layout.inset[0] {
-                    Some(top) => (top + cs.margin[0]).max(0.) as i32,
-                    None => n.margin[1].max(0),
+                n.margin[1] = match (cs.layout.inset[0], cs.layout.inset[2]) {
+                    (Some(top), _) => (top + cs.margin[0]).round() as i32,
+                    (None, Some(bottom)) if parent_h > 0 && n.layout_height > 0 => {
+                        parent_h - bottom.round() as i32 - n.layout_height
+                    }
+                    _ => n.margin[1],
                 };
                 n.margin[2] = 0;
                 n.margin[3] = 0;
@@ -36422,11 +36458,20 @@ impl WebPaint {
                 item.margin[0] += gap;
                 used += gap;
             }
-            if style.layout.justify == 3 && i > 0 {
+            // space-between/evenly/around con spacers de peso: con
+            // un solo item, around/evenly lo centran (botón Details
+            // de Speedometer).
+            let spacer_weight = match style.layout.justify {
+                3 if i > 0 => Some(1.0),
+                4 => Some(1.0),
+                5 => Some(if i == 0 { 0.5 } else { 1.0 }),
+                _ => None,
+            };
+            if let Some(weight) = spacer_weight {
                 let mut spacer = crate::gui::ViewNode::new("Landroid/view/View;");
                 spacer.layout_width = 0;
                 spacer.layout_height = 1;
-                spacer.weight = 1.0;
+                spacer.weight = weight;
                 row.children.push(spacer);
             }
             if style.layout.items == 1 {
@@ -36434,6 +36479,13 @@ impl WebPaint {
             }
             used += w;
             row.children.push(item);
+        }
+        if matches!(style.layout.justify, 4 | 5) && !row.children.is_empty() {
+            let mut spacer = crate::gui::ViewNode::new("Landroid/view/View;");
+            spacer.layout_width = 0;
+            spacer.layout_height = 1;
+            spacer.weight = if style.layout.justify == 5 { 0.5 } else { 1.0 };
+            row.children.push(spacer);
         }
         if !row.children.is_empty() {
             rows.push(row);
@@ -36566,12 +36618,17 @@ fn web_node_width(node: &crate::gui::ViewNode, style: &WebStyle, avail: i32) -> 
 }
 
 /// Página web como árbol de vistas: scroll + contenido CSS.
-fn web_page_node(vm: &Vm, page: &crate::web::Page) -> crate::gui::ViewNode {
+fn web_page_node(vm: &Vm, page: &crate::web::Page, url: &str) -> crate::gui::ViewNode {
     let density = if vm.density > 0.0 { vm.density } else { 1.0 };
     let avail = vm.display_width.max(200);
     let mut paint = WebPaint {
         density,
-        viewport_h: vm.display_height.max(200),
+        eff_density: if page.density > 0. { page.density } else { density },
+        base_url: url.to_string(),
+        // Alto visible del WebView (pantalla menos barra de estado y
+        // chrome del navegador): el centrado absoluto al 50% se mide
+        // contra esto, o el marco de Speedometer queda bajo.
+        viewport_h: (vm.display_height.max(200) - (81. * density) as i32).max(200),
         images: std::collections::HashMap::new(),
         fetched: 0,
     };
@@ -36613,12 +36670,12 @@ fn install_web_page(
     vm: &mut Vm,
     recv: u32,
     page: &crate::web::Page,
-    _url: &str,
+    url: &str,
 ) -> Result<(), VmError> {
     if page.scripts.1 != 0 {
         vm.log_framework(format!("WebView JS {}/{} {}", page.scripts.0, page.scripts.1, page.script_log.join(", ")));
     }
-    let child = web_page_node(vm, page);
+    let child = web_page_node(vm, page, url);
     let scroll = vm.alloc_object("Landroid/widget/ScrollView;")?;
     let mut scroll_node = vm.synthesize_view_node(scroll);
     scroll_node.layout_width = crate::gui::MATCH_PARENT;

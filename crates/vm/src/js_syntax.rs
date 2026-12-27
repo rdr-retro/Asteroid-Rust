@@ -58,6 +58,47 @@ struct Token {
     newline: bool,
 }
 
+/// Decodifica un escape de template literal; devuelve el carácter y
+/// cuántos caracteres de entrada consumió tras la barra.
+fn template_escape(chars: &[char]) -> (char, usize) {
+    match chars.first() {
+        Some('n') => ('\n', 1),
+        Some('t') => ('\t', 1),
+        Some('r') => ('\r', 1),
+        Some('b') => ('\u{8}', 1),
+        Some('f') => ('\u{c}', 1),
+        Some('v') => ('\u{b}', 1),
+        Some('0') => ('\0', 1),
+        Some(x @ ('x' | 'u')) => {
+            if *x == 'u' && chars.get(1) == Some(&'{') {
+                let mut code = 0u32;
+                let mut used = 2;
+                while let Some(d) = chars.get(used).and_then(|c| c.to_digit(16)) {
+                    code = code.saturating_mul(16).saturating_add(d);
+                    used += 1;
+                }
+                if chars.get(used) == Some(&'}') {
+                    if let Some(c) = char::from_u32(code) {
+                        return (c, used + 1);
+                    }
+                }
+                return ('u', 1);
+            }
+            let digits = if *x == 'x' { 2 } else { 4 };
+            let mut code = 0u32;
+            for k in 0..digits {
+                match chars.get(1 + k).and_then(|c| c.to_digit(16)) {
+                    Some(d) => code = code * 16 + d,
+                    None => return (*x, 1),
+                }
+            }
+            (char::from_u32(code).unwrap_or(*x), 1 + digits)
+        }
+        Some(c) => (*c, 1),
+        None => ('\\', 0),
+    }
+}
+
 fn quoted(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, delimiter: char) -> Option<String> {
     let mut result = Vec::new();
     while let Some(mut c) = chars.next() {
@@ -872,13 +913,11 @@ impl Parser {
         while i < chars.len() {
             match chars[i] {
                 '\\' if i + 1 < chars.len() => {
-                    text.push(match chars[i + 1] {
-                        'n' => '\n',
-                        't' => '\t',
-                        'r' => '\r',
-                        c => c,
-                    });
-                    i += 2;
+                    // Escapes completos: la aguja de Speedometer
+                    // escribe `\u00B1 ${...}` y debe salir «±».
+                    let (c, used) = template_escape(&chars[i + 1..]);
+                    text.push(c);
+                    i += 1 + used;
                 }
                 '$' if chars.get(i + 1) == Some(&'{') => {
                     if !text.is_empty() {
@@ -932,13 +971,11 @@ impl Parser {
         while i < chars.len() {
             match chars[i] {
                 '\\' if i + 1 < chars.len() => {
-                    text.push(match chars[i + 1] {
-                        'n' => '\n',
-                        't' => '\t',
-                        'r' => '\r',
-                        c => c,
-                    });
-                    i += 2;
+                    // Escapes completos: la aguja de Speedometer
+                    // escribe `\u00B1 ${...}` y debe salir «±».
+                    let (c, used) = template_escape(&chars[i + 1..]);
+                    text.push(c);
+                    i += 1 + used;
                 }
                 '$' if chars.get(i + 1) == Some(&'{') => {
                     strings.push(Rc::new(Text(std::mem::take(&mut text))));

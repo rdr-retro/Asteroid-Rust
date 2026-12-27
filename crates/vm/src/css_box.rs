@@ -44,6 +44,9 @@ pub(crate) struct Geometry {
     /// translate en px y en % del propio tamaño.
     pub translate: (f32, f32),
     pub translate_pct: (f32, f32),
+    /// rotate en grados y origen como fracción del propio tamaño.
+    pub rotate: f32,
+    pub origin: (f32, f32),
     pub wrap: bool,
     pub min_pct: Option<f32>,
     pub bg_image: String,
@@ -62,7 +65,7 @@ impl Default for Geometry {
             hidden: false, overflow_hidden: false, max_height: None,
             flex_grow: 0., flex_shrink: 1., align_self: 0, order: 0,
             z_index: 0, shadow: None, translate: (0., 0.),
-            translate_pct: (0., 0.), wrap: false, min_pct: None, bg_image: String::new(),
+            translate_pct: (0., 0.), rotate: 0., origin: (0.5, 0.5), wrap: false, min_pct: None, bg_image: String::new(),
             text_transform: 0,
         }
     }
@@ -200,6 +203,9 @@ impl Style {
             .filter(|n| n.is_finite() && *n >= 0.);
     }
     pub(super) fn property(&mut self, k: &str, v: &str, d: f32, parent: f32) {
+        // La URL de background-image conserva mayúsculas: las rutas
+        // son sensibles a ellas (Speedometer3.0/resources/gauge@2x.png).
+        let original = v;
         let s = v.to_ascii_lowercase();
         let v = s.as_str();
         let words = || {
@@ -225,7 +231,7 @@ impl Style {
             }
             "background" | "background-color" | "background-image" => {
                 if let Some(start) = v.find("url(") {
-                    let rest = &v[start + 4..];
+                    let rest = &original[start + 4..];
                     if let Some(end) = rest.find(')') {
                         self.layout.bg_image = rest[..end]
                             .trim()
@@ -496,9 +502,64 @@ impl Style {
                         }
                         "translatex" => if let Some(a) = vals.first() { set(&mut self.layout, 0, a, self.size, self.viewport); },
                         "translatey" => if let Some(a) = vals.first() { set(&mut self.layout, 1, a, self.size, self.viewport); },
+                        "rotate" => {
+                            if let Some(a) = vals.first() {
+                                let a = a.trim();
+                                let deg = if let Some(n) = a.strip_suffix("deg") {
+                                    n.parse::<f32>().ok()
+                                } else if let Some(n) = a.strip_suffix("rad") {
+                                    n.parse::<f32>().ok().map(|r| r.to_degrees())
+                                } else if let Some(n) = a.strip_suffix("turn") {
+                                    n.parse::<f32>().ok().map(|t| t * 360.)
+                                } else {
+                                    a.parse::<f32>().ok()
+                                };
+                                if let Some(deg) = deg.filter(|n| n.is_finite()) {
+                                    self.layout.rotate = deg;
+                                }
+                            }
+                        }
                         _ => {}
                     }
                     rest = &rest[open + close + 1..];
+                }
+            }
+            "transform-origin" => {
+                // Fracciones del propio tamaño: left/center/right,
+                // top/center/bottom o porcentajes.
+                let parts: Vec<&str> = words().collect();
+                let frac = |w: &str, axis: usize| -> Option<f32> {
+                    match w {
+                        "left" | "top" => Some(0.),
+                        "center" => Some(0.5),
+                        "right" | "bottom" => Some(1.),
+                        _ => w.strip_suffix('%')
+                            .and_then(|n| n.parse::<f32>().ok())
+                            .map(|n| n / 100.)
+                            .or_else(|| {
+                                let _ = axis;
+                                None
+                            }),
+                    }
+                };
+                match parts.as_slice() {
+                    [a] => {
+                        if matches!(*a, "top" | "bottom") {
+                            if let Some(y) = frac(a, 1) { self.layout.origin.1 = y; }
+                        } else if let Some(x) = frac(a, 0) {
+                            self.layout.origin.0 = x;
+                        }
+                    }
+                    [a, b, ..] => {
+                        if matches!(*a, "top" | "bottom") {
+                            if let Some(y) = frac(a, 1) { self.layout.origin.1 = y; }
+                            if let Some(x) = frac(b, 0) { self.layout.origin.0 = x; }
+                        } else {
+                            if let Some(x) = frac(a, 0) { self.layout.origin.0 = x; }
+                            if let Some(y) = frac(b, 1) { self.layout.origin.1 = y; }
+                        }
+                    }
+                    _ => {}
                 }
             }
             "width" | "height" | "max-width" | "min-width" | "min-height" | "max-height" => {
