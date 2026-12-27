@@ -35328,10 +35328,10 @@ fn web_text_of(t: &WebTree) -> String {
 fn web_estimate(t: &WebTree, parent: &WebStyle, avail: i32) -> i32 {
     match &t.visual {
         WebVisual::Text(_, s) => {
-            (s.chars().count() as f32 * parent.size * 0.60) as i32
+            web_text_width(s, parent.size)
         }
         WebVisual::Choice(label, _, _) => {
-            (label.chars().count() as f32 * parent.size * 0.60) as i32
+            web_text_width(label, parent.size)
         }
         WebVisual::Box { style, tag, label, .. } => {
             let pad = (style.padding[1] + style.padding[3]) as i32;
@@ -35440,6 +35440,15 @@ fn web_apply(node: &mut crate::gui::ViewNode, style: &WebStyle, avail: i32, bloc
             h += node.padding[1] + node.padding[3];
         }
         node.layout_height = h.max(1);
+    }
+    if style.layout.min_height > 0. {
+        let mut mh = style.layout.min_height.round() as i32;
+        if !style.layout.border_box {
+            mh += node.padding[1] + node.padding[3];
+        }
+        if node.layout_height == crate::gui::WRAP_CONTENT || node.layout_height < mh {
+            node.layout_height = mh.max(1);
+        }
     }
 }
 
@@ -35611,10 +35620,16 @@ impl WebPaint {
                         // Enlace o span inline: si tiene fondo/borde o
                         // padding propio (botón Sign in), es una caja;
                         // si no, sus hijos fluyen con el estilo suyo.
+                        // inline-block es atómico: un enlace del pie
+                        // («About Google») no se parte por palabras.
                         let boxed = style.background.is_some()
                             || style.border_style
                             || style.padding.iter().any(|p| *p > 0.)
-                            || style.width.is_some();
+                            || style.width.is_some()
+                            || matches!(
+                                style.display,
+                                WebDisplay::InlineBlock | WebDisplay::InlineFlex
+                            );
                         if boxed {
                             let mut node = crate::gui::ViewNode::new("Landroid/widget/LinearLayout;");
                             node.linear_layout = true;
@@ -35756,7 +35771,7 @@ impl WebPaint {
         let mut used = 0i32;
         for mut node in nodes {
             let w = web_node_width(&node, style, avail);
-            if used > 0 && used + w > avail {
+            if used > 0 && !style.layout.nowrap && used + w > avail {
                 rows.push(row);
                 row = web_row(&style.align, gap);
                 used = 0;
@@ -35833,12 +35848,42 @@ impl WebPaint {
                 node.children.extend(paint.flow(&items, &style, inner));
             }
         };
+        let mut float_run: Vec<&WebTree> = Vec::new();
         for child in &t.children {
+            let floated = web_style(child)
+                .is_some_and(|s| s.float != WebFloat::None)
+                && web_is_block(child);
+            if floated {
+                float_run.push(child);
+                continue;
+            }
+            if !float_run.is_empty() {
+                flush(self, &mut node, &mut inline_run);
+                let group: Vec<&WebTree> = float_run.drain(..).collect();
+                let right = web_style(group[0])
+                    .is_some_and(|s| s.float == WebFloat::Right);
+                let mut row = web_row(
+                    if right { &WebAlign::Right } else { &WebAlign::Left },
+                    0,
+                );
+                for item in group {
+                    let est = web_estimate(item, &style, inner);
+                    if let Some(mut n) = self.block(item, &style, inner) {
+                        if n.layout_width == crate::gui::MATCH_PARENT {
+                            n.layout_width = est.clamp(1, inner);
+                        }
+                        row.children.push(n);
+                    }
+                }
+                if !row.children.is_empty() {
+                    node.children.push(row);
+                }
+            }
             if web_tag(child) == "br" {
                 flush(self, &mut node, &mut inline_run);
                 let mut spacer = crate::gui::ViewNode::new("Landroid/view/View;");
                 spacer.layout_width = 1;
-                spacer.layout_height = (style.size * 0.6) as i32;
+                spacer.layout_height = style.layout.line.unwrap_or(style.size * 1.15) as i32;
                 node.children.push(spacer);
             } else if web_is_block(child) {
                 flush(self, &mut node, &mut inline_run);
@@ -35847,6 +35892,24 @@ impl WebPaint {
                 }
             } else {
                 inline_run.push(child);
+            }
+        }
+        if !float_run.is_empty() {
+            flush(self, &mut node, &mut inline_run);
+            let right = web_style(float_run[0])
+                .is_some_and(|s| s.float == WebFloat::Right);
+            let mut row = web_row(if right { &WebAlign::Right } else { &WebAlign::Left }, 0);
+            for item in float_run.drain(..) {
+                let est = web_estimate(item, &style, inner);
+                if let Some(mut n) = self.block(item, &style, inner) {
+                    if n.layout_width == crate::gui::MATCH_PARENT {
+                        n.layout_width = est.clamp(1, inner);
+                    }
+                    row.children.push(n);
+                }
+            }
+            if !row.children.is_empty() {
+                node.children.push(row);
             }
         }
         flush(self, &mut node, &mut inline_run);
@@ -35947,6 +36010,8 @@ impl WebPaint {
                 {
                     continue;
                 }
+                let side_link = web_style(cell)
+                    .is_some_and(|s| s.layout.width_pct.is_some() && s.align == WebAlign::Left);
                 let mut cell = (*cell).clone();
                 if let WebVisual::Box { style: cs, .. } = &mut cell.visual {
                     cs.width = None;
@@ -35954,6 +36019,19 @@ impl WebPaint {
                 }
                 if let Some(mut n) = self.block(&cell, &style, avail) {
                     n.layout_width = crate::gui::MATCH_PARENT;
+                    if side_link {
+                        // Celda lateral apilada en móvil: enlace a la
+                        // derecha, como «Advanced search» bajo la caja.
+                        fn right_align(node: &mut crate::gui::ViewNode) {
+                            if node.linear_layout && !node.orientation_vertical {
+                                node.gravity = 0x05 | 0x10;
+                            }
+                            for child in &mut node.children {
+                                right_align(child);
+                            }
+                        }
+                        right_align(&mut n);
+                    }
                     col.children.push(n);
                 }
             }
@@ -35997,6 +36075,21 @@ impl WebPaint {
     }
 }
 
+fn web_text_width(text: &str, size: f32) -> i32 {
+    let units: f32 = text
+        .chars()
+        .map(|c| match c {
+            ' ' => 0.28,
+            'i' | 'l' | 'j' | 't' | 'f' | 'r' | '.' | ',' | '\'' | '|' => 0.34,
+            'm' | 'w' | 'M' | 'W' => 0.88,
+            c if c.is_uppercase() => 0.68,
+            c if c.is_ascii_digit() => 0.56,
+            _ => 0.54,
+        })
+        .sum();
+    (units * size) as i32 + 2
+}
+
 fn web_node_width(node: &crate::gui::ViewNode, style: &WebStyle, avail: i32) -> i32 {
     let mar = node.margin[0].max(0) + node.margin[2].max(0);
     if node.layout_width > 0 {
@@ -36005,7 +36098,7 @@ fn web_node_width(node: &crate::gui::ViewNode, style: &WebStyle, avail: i32) -> 
     if !node.text.is_empty() || !node.hint.is_empty() {
         let text = if node.text.is_empty() { &node.hint } else { &node.text };
         let size = node.text_size_sp * crate::gui::density();
-        return (text.chars().count() as f32 * size * 0.55) as i32
+        return web_text_width(text, size)
             + node.padding[0]
             + node.padding[2]
             + mar;

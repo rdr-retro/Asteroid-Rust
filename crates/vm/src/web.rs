@@ -598,6 +598,7 @@ fn compute_style(path: &[&Element], parent: &Style, rules: &[Rule], density: f32
             italic: parent.layout.italic,
             fill: parent.layout.fill,
             pre: parent.layout.pre,
+            nowrap: parent.layout.nowrap,
             ..Default::default()
         },
         viewport: parent.viewport,
@@ -654,6 +655,10 @@ fn compute_style(path: &[&Element], parent: &Style, rules: &[Rule], density: f32
             );
         }
         apply_decls(&mut style, &inline, density, parent.size, priority);
+    }
+    if tag == "p" && style.margin[0] == parent.size && style.margin[2] == parent.size {
+        style.margin[0] = style.size;
+        style.margin[2] = style.size;
     }
     style
 }
@@ -1696,6 +1701,7 @@ pub(crate) fn render_viewport(
         &mut builder,
         &Style {
             viewport,
+            size: 16. * density,
             ..Style::default()
         },
         &rules,
@@ -2184,5 +2190,33 @@ mod tests {
         assert!(movil.text.contains("movil") && !movil.text.contains("web"));
         let web = render_with_scripts_viewport(html, "", 1., false, (1100., 680.));
         assert!(web.text.contains("web") && !web.text.contains("movil"));
+    }
+
+    #[test]
+    fn google_legacy_box_metrics() {
+        // Métricas del HTML clásico que Google sirve a este UA:
+        // Sign in min-height, caja 496x25, botón 30 y pie nowrap.
+        let html = "<style>a.btn{min-height:40px;padding:10px 12px;border-radius:100px}.lst{height:25px;width:496px;font:18px sans-serif}.lsb{height:30px;font:15px sans-serif;border:none}.foot a{display:inline-block;margin:0 12px;white-space:nowrap}</style><a class=btn href='/in'>Sign in</a><input class=lst name=q><input class=lsb type=submit value='Google Search'><div class=foot><a href='/about'>About Google</a></div>";
+        let page = render_with_scripts_viewport(html, "https://www.google.es/", 2., false, (360., 780.));
+        let boxes: Vec<_> = page
+            .visuals
+            .iter()
+            .filter_map(|v| match v {
+                Visual::Box { tag, style, .. } => Some((tag.as_str(), style)),
+                _ => None,
+            })
+            .collect();
+        let signin = boxes.iter().find(|(t, _)| *t == "a").unwrap().1;
+        assert_eq!(signin.layout.min_height, 80.);
+        assert_eq!(signin.layout.radius, 200.);
+        let inputs: Vec<_> = boxes.iter().filter(|(t, _)| *t == "input").collect();
+        assert_eq!(inputs[0].1.width, Some(992.));
+        assert_eq!(inputs[0].1.height, Some(50.));
+        assert_eq!(inputs[0].1.size, 36.);
+        assert_eq!(inputs[1].1.height, Some(60.));
+        assert!(!inputs[1].1.border_style);
+        let foot = boxes.iter().filter(|(t, _)| *t == "a").last().unwrap().1;
+        assert!(foot.layout.nowrap);
+        assert_eq!(foot.margin[1], 24.);
     }
 }

@@ -9,6 +9,8 @@ pub(crate) struct Geometry {
     pub width_pct: Option<f32>,
     pub height_pct: Option<f32>,
     pub min_width: f32,
+    pub min_height: f32,
+    pub nowrap: bool,
     pub max_width: Option<f32>,
     pub max_pct: Option<f32>,
     pub radius: f32,
@@ -82,8 +84,13 @@ impl Style {
                 self.border_style = true;
                 self.border_width = d;
                 self.border_color = 0xffc0c8d3;
-                self.padding = [6. * d, 12. * d, 6. * d, 12. * d];
-                g.radius = 7. * d;
+                // UA fiel: botón 1px 6px, campo 1px 2px, radio pequeño.
+                self.padding = if btn {
+                    [d, 6. * d, d, 6. * d]
+                } else {
+                    [d, 2. * d, d, 2. * d]
+                };
+                g.radius = 2. * d;
                 g.border_box = btn || el.attr("type") == Some("search");
                 g.line = None;
                 if !btn && t != "select" {
@@ -205,7 +212,10 @@ impl Style {
                     italic |= matches!(part, "italic" | "oblique");
                 }
             }
-            "white-space" => self.layout.pre = matches!(v, "pre" | "pre-wrap" | "break-spaces"),
+            "white-space" => {
+                self.layout.pre = matches!(v, "pre" | "pre-wrap" | "break-spaces");
+                self.layout.nowrap = v == "nowrap";
+            }
             "text-decoration" | "text-decoration-line" => {
                 self.underline = v.contains("underline");
                 self.strike = v.contains("line-through");
@@ -320,7 +330,7 @@ impl Style {
                     }
                 }
             }
-            "width" | "height" | "max-width" | "min-width" => {
+            "width" | "height" | "max-width" | "min-width" | "min-height" => {
                 let n = positive(v);
                 let rel = pct(v);
                 if n.is_none()
@@ -343,7 +353,14 @@ impl Style {
                         self.layout.max_width = fixed;
                         self.layout.max_pct = rel;
                     }
-                    _ => self.layout.min_width = n.unwrap_or(0.),
+                    "min-width" => self.layout.min_width = n.unwrap_or(0.),
+                    _ => {
+                        self.layout.min_height = if let Some(p) = rel {
+                            self.viewport.1 * d * p / 100.
+                        } else {
+                            n.unwrap_or(0.)
+                        }
+                    }
                 }
             }
             _ => {}
