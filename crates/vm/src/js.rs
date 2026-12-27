@@ -5,7 +5,7 @@ mod runtime;
 mod syntax;
 use super::{Element, Node};
 
-fn collect(node: &Node, scripts: &mut Vec<(usize, String)>, budget: &mut usize, total: &mut usize) {
+pub(super) fn collect(node: &Node, scripts: &mut Vec<(usize, String)>, budget: &mut usize, total: &mut usize) {
     let Node::Element(el) = node else { return };
     if matches!(el.tag.as_str(), "template" | "noscript") {
         return;
@@ -97,7 +97,7 @@ impl Query<'_> {
         *budget = budget.checked_sub(cost).ok_or("step budget")?;
         path.push(el);
         if el.tag != "#document" && self.accepts(path, el) {
-            if out.len() >= 512 {
+            if out.len() >= 8192 {
                 return Err("DOM budget");
             }
             if let Some(key) = &el.handle {
@@ -600,4 +600,129 @@ fn json_parse_is_data_and_rejects_javascript_expressions() {
         "{:?}",
         page.script_log
     );
+}
+
+#[test]
+fn events_bubble_capture_handlers_and_click_activation() {
+    let source = r#"<body><div id="outer"><button id="btn">go</button>
+    <input id="check" type="checkbox"></div><script>
+    let log=[];
+    document.getElementById('outer').addEventListener('click',
+        e=>log.push('outer:'+e.target.id+':'+e.currentTarget.id));
+    document.addEventListener('click',()=>log.push('doc'));
+    window.addEventListener('click',()=>log.push('win'));
+    const btn=document.getElementById('btn');
+    btn.onclick=()=>log.push('btn');
+    btn.click();
+    const check=document.getElementById('check');
+    check.addEventListener('change',()=>log.push('change:'+check.checked));
+    check.click();
+    const ev=new KeyboardEvent('keypress',
+        {bubbles:true,cancelable:true,keyCode:13,key:'Enter'});
+    btn.addEventListener('keypress',e=>{
+        log.push('key:'+e.keyCode+':'+e.key);e.preventDefault();
+    });
+    log.push('dispatch:'+btn.dispatchEvent(ev));
+    const submit=document.createEvent('Event');
+    submit.initEvent('submit',true,true);
+    document.getElementById('outer').addEventListener('submit',
+        e=>log.push('submit:'+e.bubbles));
+    btn.dispatchEvent(submit);
+    const stopper=e=>{log.push('stop');e.stopPropagation();};
+    btn.addEventListener('mousedown',stopper);
+    document.addEventListener('mousedown',()=>log.push('doc-mouse'));
+    btn.dispatchEvent(new MouseEvent('mousedown',{bubbles:true}));
+    btn.removeEventListener('mousedown',stopper);
+    btn.dispatchEvent(new MouseEvent('mousedown',{bubbles:true}));
+    btn.focus();
+    log.push('focus:'+(document.activeElement===btn));
+    btn.blur();
+    log.push('blur:'+(document.activeElement!==btn));
+    document.title=log.join('|');
+    </script></body>"#;
+    let page = super::render_with_scripts(source, "", 1., true);
+    assert_eq!(
+        page.title,
+        "btn|outer:btn:outer|doc|win|outer:check:outer|doc|win|change:true|\
+         key:13:Enter|dispatch:false|submit:true|stop|doc-mouse|focus:true|blur:true",
+        "{:?}",
+        page.script_log
+    );
+}
+
+#[test]
+fn iframe_srcdoc_loads_scripts_and_dispatches_lifecycle() {
+    let source = r#"<body><iframe id="frame"></iframe><script>
+    const frame=document.getElementById('frame');
+    frame.onload=()=>{
+        const doc=frame.contentDocument;
+        const item=doc.querySelector('.item');
+        document.title=item.textContent+'|'+item.dataset.id+'|'+
+            (frame.contentWindow.marker||'none');
+        item.click();
+        document.title+='|'+doc.querySelector('.item').textContent;
+    };
+    frame.srcdoc='<body><button class="item" data-id="7">hi</button><script>'+
+        'window.marker="ready";'+
+        'document.addEventListener("DOMContentLoaded",()=>{'+
+        'document.querySelector(".item").textContent="loaded";});'+
+        'window.addEventListener("load",()=>{'+
+        'document.querySelector(".item").addEventListener("click",e=>{'+
+        'e.target.textContent="clicked";});});'+
+        '<'+'/script></body>';
+    </script></body>"#;
+    let page = super::render_with_scripts(source, "", 1., true);
+    assert_eq!(page.title, "loaded|7|ready|clicked", "{:?}", page.script_log);
+    assert_eq!(page.scripts, (1, 1));
+}
+
+#[test]
+fn inner_html_domparser_sort_stringify_and_super() {
+    let source = r#"<body><ul id="list"></ul><div id="counter"></div><script>
+    const list=document.getElementById('list');
+    list.innerHTML='<li data-id="1">one</li><li data-id="2">two</li>';
+    let log=[list.children.length,list.querySelectorAll('li').length,
+        list.children[1].dataset.id];
+    const parsed=new DOMParser().parseFromString(
+        '<li data-id="3">three</li>','text/html');
+    list.replaceChildren(...parsed.body.childNodes);
+    log.push(list.children.length,list.textContent);
+    document.getElementById('counter').innerHTML='<strong>2</strong> items left';
+    log.push(document.getElementById('counter').textContent);
+    log.push([3,1,2].sort((a,b)=>a-b).join(','));
+    class A{constructor(x){this.x=x;}get(){return this.x;}}
+    class B extends A{constructor(x){super(x+1);}get(){return super.get()*2;}}
+    log.push(new B(2).get());
+    const metric={name:'x'};
+    Object.defineProperties(metric,{parent:{writable:true,value:undefined}});
+    metric.parent=metric;
+    log.push(JSON.stringify(metric));
+    document.title=log.join('|');
+    </script></body>"#;
+    let page = super::render_with_scripts(source, "", 1., true);
+    assert_eq!(
+        page.title,
+        "2|2|2|1|three|2 items left|1,2,3|6|{\"name\":\"x\"}",
+        "{:?}",
+        page.script_log
+    );
+}
+
+#[test]
+fn async_await_pumps_timers_and_pending_then() {
+    let source = r#"<script>
+    let log=[];
+    async function run(){
+        const value=await new Promise(resolve=>setTimeout(()=>resolve(42),0));
+        log.push('await:'+value);
+        document.title=log.join('|');
+    }
+    run();
+    new Promise(resolve=>setTimeout(()=>resolve(7),0)).then(v=>{
+        log.push('then:'+v);
+        document.title=log.join('|');
+    });
+    </script>"#;
+    let page = super::render_with_scripts(source, "", 1., true);
+    assert_eq!(page.title, "await:42|then:7", "{:?}", page.script_log);
 }

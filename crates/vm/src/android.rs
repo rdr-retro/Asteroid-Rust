@@ -35006,6 +35006,23 @@ pub(crate) fn proxy_for_url(url: &str) -> Option<(String, u16)> {
     if h.is_empty() { None } else { Some((h, p)) }
 }
 
+/// Basic credentials embedded in the proxy URL, if any, for
+/// Proxy-Authorization on CONNECT (and plain HTTP proxy requests).
+pub(crate) fn proxy_auth_for_url(url: &str) -> Option<String> {
+    let https = url.starts_with("https://");
+    let raw = if https {
+        std::env::var("https_proxy").or_else(|_| std::env::var("HTTPS_PROXY")).ok()?
+    } else {
+        std::env::var("http_proxy").or_else(|_| std::env::var("HTTP_PROXY")).ok()?
+    };
+    let rest = raw.split("://").nth(1).unwrap_or(&raw);
+    let (userinfo, _) = rest.rsplit_once('@')?;
+    if userinfo.is_empty() {
+        return None;
+    }
+    Some(base64_encode(userinfo.as_bytes(), 2))
+}
+
 pub(crate) fn proxy_for_host_port(host: &str, port: u16) -> Option<(String, u16)> {
     let scheme = if port == 443 { "https" } else { "http" };
     proxy_for_url(&format!("{scheme}://{host}:{port}/"))
@@ -35076,8 +35093,12 @@ pub(crate) fn tcp_connect(host: &str, port: u16, timeout_ms: i32) -> Result<std:
     } else {
         std::time::Duration::from_secs(5)
     };
-    std::net::TcpStream::connect_timeout(&addr, timeout)
-        .map_err(|e| format!("connect {host}:{port}: {e}"))
+    let stream = std::net::TcpStream::connect_timeout(&addr, timeout)
+        .map_err(|e| format!("connect {host}:{port}: {e}"))?;
+    // connect_timeout may leave the socket non-blocking; callers write
+    // with write_all and would see EAGAIN under load.
+    stream.set_nonblocking(false).ok();
+    Ok(stream)
 }
 
 /// Real HTTP/HTTPS request: any method, request headers and body,

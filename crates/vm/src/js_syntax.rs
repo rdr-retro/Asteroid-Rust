@@ -977,6 +977,188 @@ impl Parser {
         args.extend(values);
         Ok(Rc::new(Call(tag, args)))
     }
+// Rewrite super(...) / super.method(...) inside a derived class to calls
+// on the base constructor / its prototype, bound to `this`. Nested
+// non-arrow functions (including nested classes, already desugared) keep
+// their own super binding.
+fn rewrite_super(tree: &Tree, base: &Tree, is_static: bool) -> Tree {
+    let this = || Rc::new(Name("this".into()));
+    let super_target = || {
+        if is_static {
+            base.clone()
+        } else {
+            Rc::new(Get(base.clone(), Rc::new(Text("prototype".into()))))
+        }
+    };
+    match tree.as_ref() {
+        Call(callee, args) => {
+            let mut rewritten_args: Vec<Tree> =
+                args.iter().map(|arg| Self::rewrite_super(arg, base, is_static)).collect();
+            match callee.as_ref() {
+                Name(name) if name == "__super" => {
+                    let mut call_args = vec![this()];
+                    call_args.append(&mut rewritten_args);
+                    Rc::new(Call(
+                        Rc::new(Get(base.clone(), Rc::new(Text("call".into())))),
+                        call_args,
+                    ))
+                }
+                Get(object, key)
+                    if matches!(object.as_ref(), Name(name) if name == "__super") =>
+                {
+                    let mut call_args = vec![this()];
+                    call_args.append(&mut rewritten_args);
+                    Rc::new(Call(
+                        Rc::new(Get(
+                            Rc::new(Get(super_target(), key.clone())),
+                            Rc::new(Text("call".into())),
+                        )),
+                        call_args,
+                    ))
+                }
+                _ => Rc::new(Call(
+                    Self::rewrite_super(callee, base, is_static),
+                    rewritten_args,
+                )),
+            }
+        }
+        Get(object, key)
+            if matches!(object.as_ref(), Name(name) if name == "__super") =>
+        {
+            Rc::new(Get(super_target(), key.clone()))
+        }
+        Name(name) if name == "__super" => base.clone(),
+        Fn(name, params, body, arrow, source, range) => {
+            if *arrow {
+                Rc::new(Fn(
+                    name.clone(),
+                    params.clone(),
+                    Self::rewrite_super(body, base, is_static),
+                    *arrow,
+                    source.clone(),
+                    range.clone(),
+                ))
+            } else {
+                tree.clone()
+            }
+        }
+        Block(items) => Rc::new(Block(
+            items
+                .iter()
+                .map(|item| Self::rewrite_super(item, base, is_static))
+                .collect(),
+        )),
+        Object(items) => Rc::new(Object(
+            items
+                .iter()
+                .map(|(key, value)| {
+                    (key.clone(), Self::rewrite_super(value, base, is_static))
+                })
+                .collect(),
+        )),
+        Array(items) => Rc::new(Array(
+            items
+                .iter()
+                .map(|item| Self::rewrite_super(item, base, is_static))
+                .collect(),
+        )),
+        Get(object, key) => Rc::new(Get(
+            Self::rewrite_super(object, base, is_static),
+            Self::rewrite_super(key, base, is_static),
+        )),
+        Unary(op, value) => Rc::new(Unary(
+            op.clone(),
+            Self::rewrite_super(value, base, is_static),
+        )),
+        Binary(op, left, right) => Rc::new(Binary(
+            op.clone(),
+            Self::rewrite_super(left, base, is_static),
+            Self::rewrite_super(right, base, is_static),
+        )),
+        Cond(condition, yes, no) => Rc::new(Cond(
+            Self::rewrite_super(condition, base, is_static),
+            Self::rewrite_super(yes, base, is_static),
+            Self::rewrite_super(no, base, is_static),
+        )),
+        Decl(kind, entries) => Rc::new(Decl(
+            kind.clone(),
+            entries
+                .iter()
+                .map(|(key, value)| {
+                    (key.clone(), Self::rewrite_super(value, base, is_static))
+                })
+                .collect(),
+        )),
+        Return(value) => {
+            Rc::new(Return(Self::rewrite_super(value, base, is_static)))
+        }
+        Throw(value) => Rc::new(Throw(Self::rewrite_super(value, base, is_static))),
+        Loop(init, condition, next, body) => Rc::new(Loop(
+            Self::rewrite_super(init, base, is_static),
+            Self::rewrite_super(condition, base, is_static),
+            Self::rewrite_super(next, base, is_static),
+            Self::rewrite_super(body, base, is_static),
+        )),
+        Do(body, condition) => Rc::new(Do(
+            Self::rewrite_super(body, base, is_static),
+            Self::rewrite_super(condition, base, is_static),
+        )),
+        Label(label, body) => Rc::new(Label(
+            label.clone(),
+            Self::rewrite_super(body, base, is_static),
+        )),
+        ForIn(key, value, body) => Rc::new(ForIn(
+            key.clone(),
+            Self::rewrite_super(value, base, is_static),
+            Self::rewrite_super(body, base, is_static),
+        )),
+        ForOf(names, value, body) => Rc::new(ForOf(
+            names.clone(),
+            Self::rewrite_super(value, base, is_static),
+            Self::rewrite_super(body, base, is_static),
+        )),
+        Spread(value) => {
+            Rc::new(Spread(Self::rewrite_super(value, base, is_static)))
+        }
+        Switch(value, cases) => Rc::new(Switch(
+            Self::rewrite_super(value, base, is_static),
+            cases
+                .iter()
+                .map(|(key, body)| {
+                    (
+                        key.as_ref()
+                            .map(|key| Self::rewrite_super(key, base, is_static)),
+                        body.iter()
+                            .map(|item| Self::rewrite_super(item, base, is_static))
+                            .collect(),
+                    )
+                })
+                .collect(),
+        )),
+        Try(body, name, catch, finally) => Rc::new(Try(
+            Self::rewrite_super(body, base, is_static),
+            name.clone(),
+            Self::rewrite_super(catch, base, is_static),
+            Self::rewrite_super(finally, base, is_static),
+        )),
+        _ => tree.clone(),
+    }
+}
+    fn rewrite_fn_super(fun: &Tree, base: &Tree, is_static: bool) -> Tree {
+        // The constructor/method itself is a non-arrow Fn: rewrite its
+        // body even though nested non-arrow functions keep their own super.
+        match fun.as_ref() {
+            Fn(name, params, body, arrow, source, range) => Rc::new(Fn(
+                name.clone(),
+                params.clone(),
+                Self::rewrite_super(body, base, is_static),
+                *arrow,
+                source.clone(),
+                range.clone(),
+            )),
+            _ => Self::rewrite_super(fun, base, is_static),
+        }
+    }
     fn class_expr(&mut self, start: usize) -> Parse<Tree> {
         // class [Name] [extends Base] { constructor(){} m(){} static s(){} }
         // Desazucarado: función constructora + métodos en prototype,
@@ -995,6 +1177,7 @@ impl Parser {
         let mut ctor: Option<Tree> = None;
         let mut methods: Vec<(Tree, Tree, bool)> = vec![];
         let mut extra: Vec<Tree> = vec![];
+        let mut fields: Vec<(Tree, Option<Tree>, bool)> = vec![];
         while !self.eat("}") {
             if self.eat(";") {
                 continue;
@@ -1033,10 +1216,13 @@ impl Parser {
                 Rc::new(Text(self.id()?))
             };
             if self.op() != "(" {
-                if self.eat("=") {
-                    let _ = self.expr(2)?;
-                }
+                let init = if self.eat("=") {
+                    Some(self.expr(2)?)
+                } else {
+                    None
+                };
                 self.eat(";");
+                fields.push((key, init, is_static));
                 continue;
             }
             let key_name = match key.as_ref() {
@@ -1050,16 +1236,86 @@ impl Parser {
                 methods.push((key, fun, is_static));
             }
         }
-        let ctor = ctor.unwrap_or_else(|| {
-            Rc::new(Fn(
+        let ctor = match (ctor, &base) {
+            (Some(ctor), Some(base_tree)) => {
+                Self::rewrite_fn_super(&ctor, base_tree, false)
+            }
+            (Some(ctor), None) => ctor,
+            (None, Some(base_tree)) => Rc::new(Fn(
+                name.clone(),
+                vec![],
+                Rc::new(Block(vec![Rc::new(Call(
+                    Rc::new(Get(
+                        base_tree.clone(),
+                        Rc::new(Text("call".into())),
+                    )),
+                    vec![
+                        Rc::new(Name("this".into())),
+                        Rc::new(Spread(Rc::new(Name("arguments".into())))),
+                    ],
+                ))])),
+                false,
+                self.source.clone(),
+                start..start,
+            )),
+            (None, None) => Rc::new(Fn(
                 name.clone(),
                 vec![],
                 Rc::new(Block(vec![])),
                 false,
                 self.source.clone(),
                 start..start,
+            )),
+        };
+        let methods: Vec<(Tree, Tree, bool)> = match &base {
+            Some(base_tree) => methods
+                .into_iter()
+                .map(|(key, fun, is_static)| {
+                    (key, Self::rewrite_fn_super(&fun, base_tree, is_static), is_static)
+                })
+                .collect(),
+            None => methods,
+        };
+        // Instance fields initialise at construction, in declaration order,
+        // before the constructor body runs (super() approximation aside).
+        let instance_fields: Vec<Tree> = fields
+            .iter()
+            .filter(|(_, _, is_static)| !is_static)
+            .map(|(key, init, _)| {
+                Rc::new(Binary(
+                    "=".into(),
+                    Rc::new(Get(Rc::new(Name("this".into())), key.clone())),
+                    init.clone()
+                        .unwrap_or_else(|| Rc::new(Name("undefined".into()))),
+                ))
+            })
+            .collect();
+        let ctor = if instance_fields.is_empty() {
+            ctor
+        } else if let Fn(fname, params, body, flag, source, range) = ctor.as_ref() {
+            let mut statements = instance_fields;
+            statements.push(body.clone());
+            Rc::new(Fn(
+                fname.clone(),
+                params.clone(),
+                Rc::new(Block(statements)),
+                *flag,
+                source.clone(),
+                range.clone(),
             ))
-        });
+        } else {
+            ctor
+        };
+        for (key, init, is_static) in &fields {
+            if *is_static {
+                extra.push(Rc::new(Binary(
+                    "=".into(),
+                    Rc::new(Get(Rc::new(Name(name.clone())), key.clone())),
+                    init.clone()
+                        .unwrap_or_else(|| Rc::new(Name("undefined".into()))),
+                )));
+            }
+        }
         let mut body: Vec<Tree> = vec![Rc::new(Decl(
             "function".into(),
             vec![(name.clone(), ctor)],
@@ -1077,8 +1333,29 @@ impl Parser {
                         Rc::new(Name("Object".into())),
                         Rc::new(Text("create".into())),
                     )),
-                    vec![Rc::new(Get(base, Rc::new(Text("prototype".into()))))],
+                    vec![Rc::new(Get(
+                        base.clone(),
+                        Rc::new(Text("prototype".into())),
+                    ))],
                 )),
+            )));
+            body.push(Rc::new(Binary(
+                "=".into(),
+                Rc::new(Get(
+                    Rc::new(Get(
+                        Rc::new(Name(name.clone())),
+                        Rc::new(Text("prototype".into())),
+                    )),
+                    Rc::new(Text("constructor".into())),
+                )),
+                Rc::new(Name(name.clone())),
+            )));
+            body.push(Rc::new(Call(
+                Rc::new(Get(
+                    Rc::new(Name("Object".into())),
+                    Rc::new(Text("setPrototypeOf".into())),
+                )),
+                vec![Rc::new(Name(name.clone())), base],
             )));
         }
         for (key, fun, is_static) in methods {
@@ -1282,7 +1559,12 @@ impl Parser {
         let mut x = self.atom()?;
         for _ in 0..1_000_000 {
             if self.eat(".") {
-                x = Rc::new(Get(x, Rc::new(Text(self.id()?))));
+                let key = if self.eat("#") {
+                    format!("#{}", self.id()?)
+                } else {
+                    self.id()?
+                };
+                x = Rc::new(Get(x, Rc::new(Text(key))));
                 continue;
             }
             if self.eat("?.") {
@@ -1322,10 +1604,32 @@ impl Parser {
                     ));
                 } else {
                     let key = self.id()?;
+                    let member = Rc::new(Get(x, Rc::new(Text(key))));
+                    // a?.b(args): keep the receiver inside the guard, or the
+                    // call would run with the global object as `this`.
+                    let value = if self.eat("(") {
+                        let mut args = vec![];
+                        if !self.eat(")") {
+                            loop {
+                                if self.eat("...") {
+                                    args.push(Rc::new(Spread(self.expr(2)?)));
+                                } else {
+                                    args.push(self.expr(2)?);
+                                }
+                                if self.eat(")") {
+                                    break;
+                                }
+                                self.need(",")?;
+                            }
+                        }
+                        Rc::new(Call(member, args))
+                    } else {
+                        member
+                    };
                     x = Rc::new(Cond(
                         guard,
                         Rc::new(Name("undefined".into())),
-                        Rc::new(Get(x, Rc::new(Text(key)))),
+                        value,
                     ));
                 }
                 continue;

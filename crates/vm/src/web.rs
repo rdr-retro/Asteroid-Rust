@@ -1717,16 +1717,312 @@ impl GetForm {
     }
 }
 
+/// ES modules: fetch the import graph (bounded, deduplicated) and flatten
+/// it into one classic script. Each module becomes an IIFE returning its
+/// exports object; imports become const bindings to dependency exports.
+/// Dependencies execute before dependents, like a browser module graph.
+struct ModuleBundler {
+    seen: std::collections::HashMap<String, usize>,
+    out: Vec<String>,
+    budget: usize,
+    count: usize,
+}
+
+fn module_ident(text: &str) -> String {
+    text.trim()
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
+        .collect()
+}
+
+fn module_quoted(text: &str) -> Option<String> {
+    let start = text.find(['"', '\''])?;
+    let quote = text[start..].chars().next()?;
+    let rest = &text[start + quote.len_utf8()..];
+    let end = rest.find(quote)?;
+    Some(rest[..end].to_string())
+}
+
+impl ModuleBundler {
+    fn fetch(&mut self, url: &str) -> Option<String> {
+        if self.count >= 48
+            || !(url.starts_with("https://") || url.starts_with("http://"))
+            || url.chars().any(|c| c.is_control() || c == '\\')
+        {
+            return None;
+        }
+        self.count += 1;
+        let response =
+            crate::android::http_request("GET", url, &[], b"", true, 5000, 20000).ok()?;
+        if !matches!(response.status, 200 | 203 | 204 | 206) {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&response.body).into_owned();
+        if text.len() > 2_097_152 || text.len() > self.budget {
+            return None;
+        }
+        self.budget -= text.len();
+        Some(text)
+    }
+
+    fn bundle(&mut self, url: &str, source: Option<String>) -> Option<usize> {
+        if let Some(id) = self.seen.get(url) {
+            return Some(*id);
+        }
+        let source = match source {
+            Some(text) => text,
+            None => self.fetch(url)?,
+        };
+        let id = self.seen.len();
+        self.seen.insert(url.to_string(), id);
+        let mut prelude: Vec<String> = Vec::new();
+        let mut body: Vec<String> = Vec::new();
+        let mut exports: Vec<String> = Vec::new();
+        let lines: Vec<&str> = source.lines().collect();
+        let mut i = 0;
+        while i < lines.len() {
+            let line = lines[i];
+            let trimmed = line.trim_start();
+            let is_import = (trimmed.starts_with("import ")
+                || trimmed.starts_with("import{")
+                || trimmed.starts_with("import\"")
+                || trimmed.starts_with("import'"))
+                && !trimmed.starts_with("import(");
+            let is_export_list = trimmed.starts_with("export {") || trimmed.starts_with("export{");
+            if is_import || is_export_list || trimmed.starts_with("export *") {
+                let mut stmt = line.to_string();
+                while !stmt.contains(';') && i + 1 < lines.len() && stmt.len() < 4096 {
+                    i += 1;
+                    stmt.push('\n');
+                    stmt.push_str(lines[i]);
+                    if stmt.matches('{').count() <= stmt.matches('}').count()
+                        && module_quoted(&stmt).is_some()
+                    {
+                        break;
+                    }
+                }
+                i += 1;
+                let Some(spec) = module_quoted(&stmt) else {
+                    continue;
+                };
+                if is_export_list && !stmt.contains(" from ") {
+                    if let Some(inner) = stmt
+                        .split_once('{')
+                        .and_then(|(_, rest)| rest.rsplit_once('}'))
+                        .map(|(inner, _)| inner.to_string())
+                    {
+                        for part in inner.split(',') {
+                            let part = part.trim();
+                            if part.is_empty() {
+                                continue;
+                            }
+                            if let Some((local, exported)) = part.split_once(" as ") {
+                                exports.push(format!(
+                                    "__exports.{}={};",
+                                    module_ident(exported),
+                                    module_ident(local)
+                                ));
+                            } else {
+                                let name = module_ident(part);
+                                exports.push(format!("__exports.{name}={name};"));
+                            }
+                        }
+                    }
+                    continue;
+                }
+                let dep_url = resolve_url(url, &spec);
+                let Some(dep) = self.bundle(&dep_url, None) else {
+                    continue;
+                };
+                let dep_var = format!("__asteroid_mod_{dep}");
+                if trimmed.starts_with("export *") {
+                    exports.push(format!("Object.assign(__exports,{dep_var});"));
+                    continue;
+                }
+                if is_export_list {
+                    if let Some(inner) = stmt
+                        .split_once('{')
+                        .and_then(|(_, rest)| rest.rsplit_once('}'))
+                        .map(|(inner, _)| inner.to_string())
+                    {
+                        for part in inner.split(',') {
+                            let part = part.trim();
+                            if part.is_empty() {
+                                continue;
+                            }
+                            if let Some((local, exported)) = part.split_once(" as ") {
+                                exports.push(format!(
+                                    "__exports.{}={dep_var}.{};",
+                                    module_ident(exported),
+                                    module_ident(local)
+                                ));
+                            } else {
+                                let name = module_ident(part);
+                                exports.push(format!("__exports.{name}={dep_var}.{name};"));
+                            }
+                        }
+                    }
+                    continue;
+                }
+                // import ...
+                let clause = stmt
+                    .trim_start()
+                    .strip_prefix("import")
+                    .unwrap_or("")
+                    .split(" from ")
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .trim_end_matches(';')
+                    .trim()
+                    .to_string();
+                if clause.is_empty() || clause.starts_with(['"', '\'']) {
+                    continue;
+                }
+                let mut rest = clause.as_str();
+                if !rest.starts_with('{') && !rest.starts_with('*') {
+                    let default_name = module_ident(rest);
+                    if !default_name.is_empty() {
+                        prelude.push(format!("const {default_name}={dep_var}.default;"));
+                    }
+                    rest = rest[default_name.len()..].trim_start();
+                    rest = rest.strip_prefix(',').unwrap_or(rest).trim_start();
+                }
+                if let Some(ns) = rest.strip_prefix('*') {
+                    let ns = ns.trim().strip_prefix("as").unwrap_or("").trim();
+                    let name = module_ident(ns);
+                    if !name.is_empty() {
+                        prelude.push(format!("const {name}={dep_var};"));
+                    }
+                } else if rest.starts_with('{') {
+                    if let Some(inner) = rest
+                        .split_once('{')
+                        .and_then(|(_, r)| r.rsplit_once('}'))
+                        .map(|(inner, _)| inner.to_string())
+                    {
+                        for part in inner.split(',') {
+                            let part = part.trim();
+                            if part.is_empty() {
+                                continue;
+                            }
+                            if let Some((imported, local)) = part.split_once(" as ") {
+                                prelude.push(format!(
+                                    "const {}={dep_var}.{};",
+                                    module_ident(local),
+                                    module_ident(imported)
+                                ));
+                            } else {
+                                let name = module_ident(part);
+                                prelude.push(format!("const {name}={dep_var}.{name};"));
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            if let Some(rest) = trimmed.strip_prefix("export default ") {
+                let rest = rest.trim_start();
+                if rest.starts_with("function") || rest.starts_with("class") {
+                    let after = rest
+                        .strip_prefix("function")
+                        .or_else(|| rest.strip_prefix("class"))
+                        .unwrap_or("")
+                        .trim_start()
+                        .strip_prefix('*')
+                        .unwrap_or(rest)
+                        .trim_start();
+                    let name = module_ident(after);
+                    body.push(line.replacen("export default ", "", 1));
+                    if !name.is_empty() {
+                        exports.push(format!("__exports.default={name};"));
+                    }
+                } else {
+                    body.push(format!("const __asteroid_default={rest}"));
+                    exports.push("__exports.default=__asteroid_default;".into());
+                }
+                i += 1;
+                continue;
+            }
+            if let Some(rest) = trimmed.strip_prefix("export ") {
+                let rest = rest.trim_start();
+                let keyword = ["async function", "function", "class", "const", "let", "var"]
+                    .iter()
+                    .find(|kw| rest.starts_with(**kw));
+                if let Some(kw) = keyword {
+                    let name = module_ident(rest[kw.len()..].trim_start().trim_start_matches('*'));
+                    if !name.is_empty() {
+                        exports.push(format!("__exports.{name}={name};"));
+                    }
+                    body.push(line.replacen("export ", "", 1));
+                    i += 1;
+                    continue;
+                }
+            }
+            body.push(line.to_string());
+            i += 1;
+        }
+        let wrapped = format!(
+            "var __asteroid_mod_{id}=(function(){{var __exports={{}};{}\n{}\n{}\nreturn __exports;}})();",
+            prelude.join("\n"),
+            body.join("\n"),
+            exports.join("\n")
+        );
+        self.out.push(wrapped);
+        Some(id)
+    }
+}
+
+fn bundle_module_script(base: &str, src: Option<&str>, inline: Option<&str>) -> Option<String> {
+    let mut bundler = ModuleBundler {
+        seen: std::collections::HashMap::new(),
+        out: Vec::new(),
+        budget: 6_291_456,
+        count: 0,
+    };
+    match src {
+        Some(src) => {
+            let url = resolve_url(base, src);
+            bundler.bundle(&url, None)?;
+        }
+        None => {
+            bundler.bundle(base, Some(inline?.to_string()))?;
+        }
+    }
+    let code = bundler.out.join("\n");
+    if let Ok(path) = std::env::var("ASTEROID_DUMP_BUNDLE") {
+        let _ = std::fs::write(path, &code);
+    }
+    Some(code)
+}
+
 /// Download classic external scripts (bounded) and inline them in document
 /// order so the JS engine executes them like a browser would. Defer/async
 /// scripts are also inlined: a snapshot renderer has no later moment.
+/// Module scripts are bundled from their import graph the same way.
 fn fetch_external_scripts(root: &mut Node, base: &str) {
     fn walk(node: &mut Node, base: &str, budget: &mut usize, count: &mut usize) {
         let Node::Element(el) = node else { return };
         if el.tag.eq_ignore_ascii_case("script") {
-            if let Some(src) = el.attr("src").map(str::to_string) {
+            let is_module = el
+                .attr("type")
+                .map(|t| t.trim().eq_ignore_ascii_case("module"))
+                .unwrap_or(false);
+            if is_module {
+                let src = el.attr("src").map(str::to_string);
+                let inline = match &el.children[..] {
+                    [Node::Text(text)] => Some(text.clone()),
+                    _ => None,
+                };
+                if let Some(code) =
+                    bundle_module_script(base, src.as_deref(), inline.as_deref())
+                {
+                    el.attrs
+                        .retain(|(k, _)| !k.eq_ignore_ascii_case("src") && !k.eq_ignore_ascii_case("type"));
+                    el.children = vec![Node::Text(code)];
+                }
+            } else if let Some(src) = el.attr("src").map(str::to_string) {
                 let url = resolve_url(base, &src);
-                if *count < 6
+                if *count < 16
                     && (url.starts_with("https://") || url.starts_with("http://"))
                     && !url.chars().any(|c| c.is_control() || c == '\\')
                 {
@@ -1758,6 +2054,51 @@ fn fetch_external_scripts(root: &mut Node, base: &str) {
     let mut budget = 3_145_728usize;
     let mut count = 0usize;
     walk(root, base, &mut budget, &mut count);
+}
+
+
+/// Parse an HTML fragment (innerHTML / DOMParser): children of <body>
+/// when present, otherwise the top-level nodes of the fragment.
+fn parse_fragment(html: &str) -> Vec<Node> {
+    fn body_children(node: &Node) -> Option<Vec<Node>> {
+        let Node::Element(el) = node else { return None };
+        if el.tag == "body" {
+            return Some(el.children.clone());
+        }
+        el.children.iter().find_map(body_children)
+    }
+    let root = Node::Element(parse_document(html));
+    if let Some(children) = body_children(&root) {
+        return children;
+    }
+    match root {
+        Node::Element(el) => el.children,
+        _ => vec![],
+    }
+}
+
+/// Download an iframe subdocument and inline its external/module scripts
+/// the same way the top-level document is prepared, so the JS runtime can
+/// merge it under the <iframe> and execute its scripts in the same VM.
+fn fetch_subdocument(url: &str) -> Option<Node> {
+    if !(url.starts_with("https://") || url.starts_with("http://"))
+        || url.chars().any(|c| c.is_control() || c == '\\')
+    {
+        return None;
+    }
+    let response = crate::android::http_request("GET", url, &[], b"", true, 5000, 20000).ok()?;
+    if !matches!(response.status, 200 | 203 | 204 | 206) {
+        return None;
+    }
+    let mime = response
+        .headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+        .map_or("", |(_, v)| v.as_str());
+    let html = decode_html(&response.body, mime);
+    let mut root = Node::Element(parse_document(&html));
+    fetch_external_scripts(&mut root, url);
+    Some(root)
 }
 
 pub(crate) fn render_html(html: &str, base: &str, width: i32, density: f32) -> Page {
@@ -1809,7 +2150,47 @@ pub(crate) fn render_viewport(
     let mut sources = Vec::new();
     let mut seen = Vec::new();
     collect_css(&root, base, &mut sources, &mut seen, 0);
-    let vars = root_variables(&sources, viewport);
+    let mut vars = root_variables(&sources, viewport);
+    // Custom properties declared on simple selectors (e.g. `section {
+    // --padding-width: 15px }`) and inline on <html> (often set from JS via
+    // style.setProperty) participate in var() resolution too.
+    for source in &sources {
+        for rule in css_selectors::stylesheet(&strip_css_imports(&source.text), viewport) {
+            let simple = rule.selector.iter().all(|part| {
+                !part.contains([' ', '>', '+', '~', '#', '[', ':'])
+            });
+            if !simple {
+                continue;
+            }
+            for (key, value, _) in &rule.declarations {
+                if let Some(name) = key.strip_prefix("--") {
+                    if !name.is_empty() {
+                        vars.push((name.to_string(), value.clone()));
+                    }
+                }
+            }
+        }
+    }
+    fn inline_root_vars(node: &Node, vars: &mut Vec<(String, String)>) {
+        if let Node::Element(el) = node {
+            if el.tag.eq_ignore_ascii_case("html") {
+                if let Some(style) = el.attr("style") {
+                    for decl in style.split(';') {
+                        if let Some((key, value)) = decl.split_once(':') {
+                            if let Some(name) = key.trim().strip_prefix("--") {
+                                vars.push((name.to_string(), value.trim().to_string()));
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+            for child in &el.children {
+                inline_root_vars(child, vars);
+            }
+        }
+    }
+    inline_root_vars(&root, &mut vars);
     let css: String = sources
         .iter()
         .map(|source| resolve_variables(&source.text, &vars))

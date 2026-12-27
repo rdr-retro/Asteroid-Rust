@@ -81,7 +81,8 @@ struct Object {
     array: bool,
     date: Option<f64>,
     dom: Option<String>,
-    collection: Option<(&'static str, Rc<str>, u64)>,
+    collection: Option<(&'static str, Rc<str>, u64, Option<String>)>,
+    non_enumerable: HashSet<String>,
     style: Option<String>,
 }
 #[derive(Debug)]
@@ -106,17 +107,33 @@ impl Flow {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Task {
     Timer(u32),
+    Microtask(u32),
     Ready(usize),
     Load,
-    OnLoad,
 }
 #[derive(Clone)]
 struct Job {
     kind: Task,
     owner: usize,
     at: u64,
+    seq: u64,
     callback: V,
     args: Vec<V>,
+}
+#[derive(Clone)]
+struct Listener {
+    target: V,
+    kind: String,
+    callback: V,
+    capture: bool,
+    once: bool,
+    frame: Option<String>,
+}
+#[derive(Clone, Copy, PartialEq)]
+enum EventFilter<'a> {
+    All,
+    Main,
+    Frame(&'a str),
 }
 #[derive(Clone)]
 struct State {
@@ -133,6 +150,16 @@ struct State {
     now: u64,
     effects: super::super::ScriptEffects,
     native_props: BTreeMap<&'static str, BTreeMap<String, V>>,
+    listeners: Vec<Listener>,
+    preview: Option<(Node, usize)>,
+    base: String,
+    next_node: usize,
+    next_job_seq: u64,
+    focused: Option<V>,
+    current_frame: Option<String>,
+    handler_frames: BTreeMap<(usize, String), Option<String>>,
+    frame_log: Vec<String>,
+    failed_owners: HashSet<usize>,
 }
 struct Vm<'a> {
     state: State,
@@ -150,7 +177,12 @@ struct Vm<'a> {
     dynamic_depth: usize,
     owner: usize,
     trace: Vec<String>,
+    pump_depth: usize,
+    frame_depth: usize,
 }
+const DOM_WRITE_BUDGET: usize = 65_536;
+const PENDING_BUDGET: usize = 4_096;
+const TIME_BUDGET_SECS: u64 = 180;
 const GLOBAL: usize = 0;
 const DOC: usize = 1;
 const LOCATION: usize = 5;
@@ -162,6 +194,42 @@ fn array_index(k: &str) -> Option<u32> {
 }
 fn arg(args: &[V], i: usize) -> V {
     args.get(i).cloned().unwrap_or(U)
+}
+fn find_ref<'a>(node: &'a Node, id: &str) -> Option<&'a Element> {
+    let Node::Element(el) = node else { return None };
+    if el.handle.as_deref() == Some(id)
+        || id.strip_prefix("\0tag:") == Some(&el.tag)
+        || (!id.starts_with('\0') && el.attr("id") == Some(id))
+    {
+        return Some(el);
+    }
+    el.children.iter().find_map(|child| find_ref(child, id))
+}
+fn path_in(node: &Node, id: &str, path: &mut Vec<(String, String)>) -> bool {
+    let Node::Element(el) = node else { return false };
+    path.push((
+        el.handle.clone().unwrap_or_default(),
+        el.tag.clone(),
+    ));
+    if el.handle.as_deref() == Some(id) {
+        return true;
+    }
+    for child in &el.children {
+        if path_in(child, id, path) {
+            return true;
+        }
+    }
+    path.pop();
+    false
+}
+fn assign_tree_handles(node: &mut Node, counter: &mut usize, prefix: &str) {
+    if let Node::Element(el) = node {
+        el.handle = Some(format!("{prefix}{counter}"));
+        *counter += 1;
+        for child in &mut el.children {
+            assign_tree_handles(child, counter, prefix);
+        }
+    }
 }
 impl<'a> Vm<'a> {
     fn new(root: &'a mut Node, title: &str, base: &str, viewport: (f32, f32)) -> Self {
@@ -211,6 +279,7 @@ impl<'a> Vm<'a> {
             "IntersectionObserver",
             "ResizeObserver",
             "URL",
+            "URLSearchParams",
             "TextEncoder",
             "TextDecoder",
             "queueMicrotask",
@@ -221,6 +290,14 @@ impl<'a> Vm<'a> {
             "dispatchEvent",
             "Event",
             "CustomEvent",
+            "KeyboardEvent",
+            "MouseEvent",
+            "WheelEvent",
+            "InputEvent",
+            "FocusEvent",
+            "PointerEvent",
+            "NodeList",
+            "HTMLCollection",
             "HTMLElement",
             "Element",
             "Node",
@@ -324,10 +401,14 @@ impl<'a> Vm<'a> {
         heap[DOC].props.insert("URL".into(), text(base));
         heap[GLOBAL].props.insert("onload".into(), Null);
         for id in [GLOBAL, DOC] {
-            for event in ["addEventListener", "removeEventListener"] {
+            for event in ["addEventListener", "removeEventListener", "dispatchEvent"] {
                 heap[id].props.insert(event.into(), Native(event));
             }
         }
+        heap[DOC]
+            .props
+            .insert("createEvent".into(), Native("createEvent"));
+        heap[DOC].props.insert("defaultView".into(), Obj(GLOBAL));
         heap[DOC].props.insert("cookie".into(), text(""));
         let mobile = viewport.0 <= 600.;
         heap[2].props.extend([
@@ -380,6 +461,7 @@ impl<'a> Vm<'a> {
             "Map",
             "XMLHttpRequest",
             "URL",
+            "URLSearchParams",
             "TextEncoder",
             "TextDecoder",
             "MutationObserver",
@@ -387,6 +469,14 @@ impl<'a> Vm<'a> {
             "ResizeObserver",
             "Event",
             "CustomEvent",
+            "KeyboardEvent",
+            "MouseEvent",
+            "WheelEvent",
+            "InputEvent",
+            "FocusEvent",
+            "PointerEvent",
+            "NodeList",
+            "HTMLCollection",
             "HTMLElement",
             "Element",
             "Node",
@@ -395,6 +485,10 @@ impl<'a> Vm<'a> {
                 "Object" => None,
                 "TypeError" | "RangeError" | "ReferenceError" | "SyntaxError" => {
                     prototypes.get("Error").copied()
+                }
+                "CustomEvent" | "KeyboardEvent" | "MouseEvent" | "WheelEvent"
+                | "InputEvent" | "FocusEvent" | "PointerEvent" => {
+                    prototypes.get("Event").copied()
                 }
                 _ => prototypes.get("Object").copied(),
             };
@@ -414,10 +508,22 @@ impl<'a> Vm<'a> {
             .insert("hasOwnProperty".into(), Native("hasOwnProperty"));
         let json = heap.len();
         heap.push(Object {
-            props: BTreeMap::from([("parse".into(), Native("JSON.parse"))]),
+            props: BTreeMap::from([
+                ("parse".into(), Native("JSON.parse")),
+                ("stringify".into(), Native("JSON.stringify")),
+            ]),
             ..Default::default()
         });
         heap[GLOBAL].props.insert("JSON".into(), Obj(json));
+        let console = heap.len();
+        heap.push(Object {
+            props: ["log", "info", "warn", "error", "debug", "assert", "trace", "dir"]
+                .into_iter()
+                .map(|k| (k.to_string(), Native("console.log")))
+                .collect(),
+            ..Default::default()
+        });
+        heap[GLOBAL].props.insert("console".into(), Obj(console));
         let crypto = heap.len();
         heap.push(Object {
             props: BTreeMap::from([
@@ -445,6 +551,29 @@ impl<'a> Vm<'a> {
         heap[4]
             .props
             .insert("now".into(), Native("performance.now"));
+        for key in [
+            "mark",
+            "measure",
+            "getEntries",
+            "getEntriesByName",
+            "getEntriesByType",
+            "clearMarks",
+            "clearMeasures",
+            "clearResourceTimings",
+            "setResourceTimingBufferSize",
+        ] {
+            heap[4].props.insert(
+                key.into(),
+                Native(match key {
+                    "mark" => "performance.mark",
+                    "measure" => "performance.measure",
+                    "getEntries" => "performance.getEntries",
+                    "getEntriesByName" => "performance.getEntriesByName",
+                    "getEntriesByType" => "performance.getEntriesByType",
+                    _ => "observer.noop",
+                }),
+            );
+        }
         let origin = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -507,6 +636,8 @@ impl<'a> Vm<'a> {
         heap[GLOBAL].props.extend([
             ("outerWidth".into(), Num(viewport.0 as f64)),
             ("outerHeight".into(), Num(viewport.1 as f64)),
+            ("screenX".into(), Num(0.)),
+            ("screenY".into(), Num(0.)),
             ("scrollX".into(), Num(0.)),
             ("scrollY".into(), Num(0.)),
             ("pageXOffset".into(), Num(0.)),
@@ -574,6 +705,16 @@ impl<'a> Vm<'a> {
                 now: 0,
                 effects: Default::default(),
                 native_props: BTreeMap::new(),
+                listeners: vec![],
+                preview: None,
+                base: base.to_string(),
+                next_node: 0,
+                next_job_seq: 0,
+                focused: None,
+                current_frame: None,
+                handler_frames: BTreeMap::new(),
+                frame_log: vec![],
+                failed_owners: HashSet::new(),
             },
             steps: 0,
             bytes: 0,
@@ -582,6 +723,8 @@ impl<'a> Vm<'a> {
             dynamic_depth: 0,
             owner: 0,
             trace: vec![],
+            pump_depth: 0,
+            frame_depth: 0,
         };
         vm.bytes = 1_048_576;
         for (prop, tag) in [
@@ -658,6 +801,1244 @@ impl<'a> Vm<'a> {
         }
         None
     }
+    fn sync_preview(&mut self) -> Res<()> {
+        if self.state.writes.is_empty() {
+            return Ok(());
+        }
+        if self.state.preview.is_none() {
+            self.state.preview = Some((self.root.clone(), 0));
+        }
+        let applied = self.state.preview.as_ref().map_or(0, |(_, n)| *n);
+        if applied >= self.state.writes.len() {
+            return Ok(());
+        }
+        let segment: Vec<_> = self.state.writes[applied..].to_vec();
+        let (mut tree, _) = self.state.preview.take().unwrap();
+        // Apply one by one so a failing write leaves a consistent partial
+        // preview (nodes extracted from `detached` live in the preview
+        // tree and must not be lost if JS catches the error).
+        for (offset, write) in segment.into_iter().enumerate() {
+            if let Err(e) = Self::apply_writes(
+                &mut tree,
+                &mut self.state.detached,
+                vec![write],
+                applied + offset,
+            ) {
+                self.state.preview = Some((tree, applied + offset));
+                return Err(e);
+            }
+        }
+        self.state.preview = Some((tree, self.state.writes.len()));
+        Ok(())
+    }
+    fn find_snapshot(
+        &self,
+        handle: &str,
+    ) -> Option<(String, Vec<(String, String)>, Vec<(Option<String>, Option<String>)>, String)> {
+        let preview = self.state.preview.as_ref().map(|(tree, _)| tree);
+        let el = preview
+            .and_then(|tree| find_ref(tree, handle))
+            .or_else(|| find_ref(self.root, handle))
+            .or_else(|| {
+                self.state
+                    .detached
+                    .values()
+                    .find_map(|node| find_ref(node, handle))
+            })?;
+        Some((
+            el.tag.clone(),
+            el.attrs.clone(),
+            el.children
+                .iter()
+                .map(|child| match child {
+                    Node::Element(e) => (e.handle.clone(), None),
+                    Node::Text(t) => (None, Some(t.clone())),
+                })
+                .collect(),
+            el.text(),
+        ))
+    }
+    fn element_path(&mut self, handle: &str) -> Vec<(String, String)> {
+        let _ = self.sync_preview();
+        let mut path = Vec::new();
+        if let Some((tree, _)) = &self.state.preview {
+            if path_in(tree, handle, &mut path) {
+                return path;
+            }
+            path.clear();
+        }
+        if path_in(self.root, handle, &mut path) {
+            return path;
+        }
+        for node in self.state.detached.values() {
+            path.clear();
+            if path_in(node, handle, &mut path) {
+                return path;
+            }
+        }
+        vec![]
+    }
+    fn make_location(&mut self, url: &str) -> Res<V> {
+        let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+        let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let path = rest[host.len()..].split(['?', '#']).next().unwrap_or("");
+        let search = url
+            .split('#')
+            .next()
+            .unwrap_or("")
+            .split_once('?')
+            .map_or(String::new(), |(_, q)| format!("?{q}"));
+        let hash = url
+            .split_once('#')
+            .map_or(String::new(), |(_, h)| format!("#{h}"));
+        let id = self.alloc(Object::default())?;
+        for (key, value) in [
+            ("href", url.to_string()),
+            ("search", search),
+            ("hash", hash),
+            ("protocol", format!("{scheme}:")),
+            ("host", host.to_string()),
+            ("hostname", host.split(':').next().unwrap_or("").to_string()),
+            ("origin", format!("{scheme}://{host}")),
+            (
+                "pathname",
+                if path.is_empty() { "/".into() } else { path.into() },
+            ),
+        ] {
+            self.state.heap[id].props.insert(key.into(), text(value));
+        }
+        for key in ["replace", "assign", "reload", "toString"] {
+            self.state.heap[id]
+                .props
+                .insert(key.into(), Native("observer.noop"));
+        }
+        Ok(Obj(id))
+    }
+    fn frame_objects(&mut self, handle: &str) -> Res<(V, V)> {
+        let wrapper = self.element(handle.to_string())?;
+        let Obj(wrapper_id) = wrapper.clone() else {
+            return Ok((Null, Null));
+        };
+        if let (Some(doc), Some(win)) = (
+            self.state.heap[wrapper_id]
+                .props
+                .get("contentDocument")
+                .cloned(),
+            self.state.heap[wrapper_id]
+                .props
+                .get("contentWindow")
+                .cloned(),
+        ) {
+            return Ok((doc, win));
+        }
+        let location = self.make_location("about:blank")?;
+        let win = self.alloc(Object {
+            prototype: Some(GLOBAL),
+            ..Default::default()
+        })?;
+        let doc = self.alloc(Object {
+            dom: Some(handle.to_string()),
+            ..Default::default()
+        })?;
+        self.state.heap[doc].props.extend([
+            ("__frame".into(), text(handle)),
+            ("defaultView".into(), Obj(win)),
+            ("readyState".into(), text("complete")),
+            ("URL".into(), text("about:blank")),
+            ("title".into(), text("")),
+            ("location".into(), location.clone()),
+            ("nodeType".into(), Num(9.)),
+        ]);
+        self.state.heap[win].props.extend([
+            ("__frame_window".into(), text(handle)),
+            ("document".into(), Obj(doc)),
+            ("frameElement".into(), wrapper.clone()),
+            ("parent".into(), Obj(GLOBAL)),
+            ("top".into(), Obj(GLOBAL)),
+            ("self".into(), Obj(win)),
+            ("window".into(), Obj(win)),
+            ("location".into(), location),
+            ("name".into(), text("")),
+            ("screenX".into(), Num(0.)),
+            ("screenY".into(), Num(0.)),
+        ]);
+        self.state.heap[wrapper_id]
+            .props
+            .insert("contentDocument".into(), Obj(doc));
+        self.state.heap[wrapper_id]
+            .props
+            .insert("contentWindow".into(), Obj(win));
+        Ok((Obj(doc), Obj(win)))
+    }
+    fn make_event(&mut self, kind: &str, type_: V, options: V) -> Res<V> {
+        let id = self.alloc(Object {
+            prototype: self
+                .state
+                .prototypes
+                .get(kind)
+                .or_else(|| self.state.prototypes.get("Event"))
+                .copied(),
+            ..Default::default()
+        })?;
+        let mut props: Vec<(String, V)> = vec![
+            ("type".into(), text(type_.string())),
+            ("bubbles".into(), Bool(false)),
+            ("cancelable".into(), Bool(false)),
+            ("composed".into(), Bool(false)),
+            ("defaultPrevented".into(), Bool(false)),
+            ("target".into(), Null),
+            ("currentTarget".into(), Null),
+            ("eventPhase".into(), Num(0.)),
+            ("isTrusted".into(), Bool(false)),
+            (
+                "timeStamp".into(),
+                Num(self.started.elapsed().as_secs_f64() * 1000.),
+            ),
+            ("preventDefault".into(), Native("event.preventDefault")),
+            ("stopPropagation".into(), Native("event.stopPropagation")),
+            (
+                "stopImmediatePropagation".into(),
+                Native("event.stopImmediatePropagation"),
+            ),
+            ("initEvent".into(), Native("event.initEvent")),
+            ("initCustomEvent".into(), Native("event.initEvent")),
+            ("getModifierState".into(), Native("event.getModifierState")),
+            ("composedPath".into(), Native("event.composedPath")),
+        ];
+        match kind {
+            "MouseEvent" | "PointerEvent" | "WheelEvent" => {
+                for key in [
+                    "clientX", "clientY", "screenX", "screenY", "pageX", "pageY",
+                    "offsetX", "offsetY", "button", "buttons", "detail", "movementX",
+                    "movementY",
+                ] {
+                    props.push((key.into(), Num(0.)));
+                }
+                for key in ["ctrlKey", "altKey", "shiftKey", "metaKey"] {
+                    props.push((key.into(), Bool(false)));
+                }
+                props.push(("relatedTarget".into(), Null));
+                if kind == "WheelEvent" {
+                    for key in ["deltaX", "deltaY", "deltaZ", "deltaMode"] {
+                        props.push((key.into(), Num(0.)));
+                    }
+                }
+                if kind == "PointerEvent" {
+                    props.push(("pointerId".into(), Num(1.)));
+                    props.push(("pointerType".into(), text("mouse")));
+                    props.push(("isPrimary".into(), Bool(true)));
+                }
+            }
+            "KeyboardEvent" => {
+                for key in ["key", "code"] {
+                    props.push((key.into(), text("")));
+                }
+                for key in ["keyCode", "which", "charCode", "location"] {
+                    props.push((key.into(), Num(0.)));
+                }
+                for key in ["ctrlKey", "altKey", "shiftKey", "metaKey", "repeat"] {
+                    props.push((key.into(), Bool(false)));
+                }
+            }
+            "InputEvent" => {
+                props.push(("data".into(), Null));
+                props.push(("inputType".into(), text("")));
+            }
+            "FocusEvent" => props.push(("relatedTarget".into(), Null)),
+            "CustomEvent" => props.push(("detail".into(), Null)),
+            _ => {}
+        }
+        for (key, value) in props {
+            self.state.heap[id].props.insert(key, value);
+        }
+        if let Obj(options_id) = options {
+            let entries: Vec<(String, V)> = self.state.heap[options_id]
+                .props
+                .iter()
+                .filter(|(k, _)| !k.starts_with("__"))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            for (key, value) in entries {
+                self.state.heap[id].props.insert(key, value);
+            }
+        }
+        Ok(Obj(id))
+    }
+    fn event_path(&mut self, target: &V) -> Res<Vec<V>> {
+        let Obj(id) = target.clone() else {
+            return Ok(vec![target.clone()]);
+        };
+        if id == GLOBAL {
+            return Ok(vec![Obj(GLOBAL)]);
+        }
+        if id == DOC {
+            return Ok(vec![Obj(DOC), Obj(GLOBAL)]);
+        }
+        if self.state.heap[id].props.contains_key("__frame") {
+            let win = self
+                .state
+                .heap[id]
+                .props
+                .get("defaultView")
+                .cloned()
+                .unwrap_or(Null);
+            return Ok(vec![target.clone(), win]);
+        }
+        if self.state.heap[id].props.contains_key("__frame_window") {
+            return Ok(vec![target.clone()]);
+        }
+        let Some(handle) = self.state.heap[id].dom.clone() else {
+            return Ok(vec![target.clone()]);
+        };
+        let chain = self.element_path(&handle);
+        if chain.is_empty() {
+            return Ok(vec![target.clone(), Obj(DOC), Obj(GLOBAL)]);
+        }
+        let mut path = Vec::new();
+        for index in (0..chain.len()).rev() {
+            let (ancestor_handle, tag) = &chain[index];
+            if tag == "#document" {
+                continue;
+            }
+            if !ancestor_handle.is_empty() {
+                path.push(self.element(ancestor_handle.clone())?);
+            }
+            if tag == "html" && index > 0 && chain[index - 1].1 == "iframe" {
+                let (doc, win) = self.frame_objects(&chain[index - 1].0.clone())?;
+                path.push(doc);
+                path.push(win);
+                return Ok(path);
+            }
+        }
+        path.push(Obj(DOC));
+        path.push(Obj(GLOBAL));
+        Ok(path)
+    }
+    fn dispatch_event(
+        &mut self,
+        target: V,
+        event: V,
+        filter: EventFilter<'_>,
+    ) -> Res<bool> {
+        let Obj(event_id) = event.clone() else {
+            return Err(Error("invalid event"));
+        };
+        let kind = self
+            .state
+            .heap[event_id]
+            .props
+            .get("type")
+            .map(V::string)
+            .unwrap_or_default();
+        let bubbles = self
+            .state
+            .heap[event_id]
+            .props
+            .get("bubbles")
+            .is_some_and(V::truth);
+        self.state.heap[event_id]
+            .props
+            .insert("target".into(), target.clone());
+        let path = self.event_path(&target)?;
+        // (node, phase): capture ancestors, target, bubble ancestors.
+        let mut steps: Vec<(V, u8)> = Vec::new();
+        for node in path.iter().skip(1).rev() {
+            steps.push((node.clone(), 1));
+        }
+        if let Some(first) = path.first() {
+            steps.push((first.clone(), 2));
+        }
+        if bubbles {
+            for node in path.iter().skip(1) {
+                steps.push((node.clone(), 3));
+            }
+        }
+        for (node, phase) in steps {
+            let node_is_frame_target = match &node {
+                Obj(node_id) => {
+                    self.state.heap[*node_id].props.contains_key("__frame")
+                        || self.state.heap[*node_id]
+                            .props
+                            .contains_key("__frame_window")
+                        || matches!(filter, EventFilter::Frame(h)
+                            if self.state.heap[*node_id].dom.as_deref() == Some(h))
+                }
+                _ => false,
+            };
+            let listeners: Vec<Listener> = self
+                .state
+                .listeners
+                .iter()
+                .filter(|listener| {
+                    listener.target == node
+                        && listener.kind == kind
+                        && match phase {
+                            1 => listener.capture,
+                            3 => !listener.capture,
+                            _ => true,
+                        }
+                        && match filter {
+                            EventFilter::All => true,
+                            EventFilter::Main => listener.frame.is_none(),
+                            EventFilter::Frame(h) => {
+                                listener.frame.as_deref() == Some(h)
+                                    || node_is_frame_target
+                            }
+                        }
+                })
+                .cloned()
+                .collect();
+            self.state.heap[event_id]
+                .props
+                .insert("currentTarget".into(), node.clone());
+            self.state.heap[event_id]
+                .props
+                .insert("eventPhase".into(), Num(phase as f64));
+            for listener in listeners {
+                if listener.once {
+                    self.state.listeners.retain(|l| {
+                        !(l.target == listener.target
+                            && l.kind == listener.kind
+                            && l.callback == listener.callback
+                            && l.capture == listener.capture)
+                    });
+                }
+                let callback = if self.callable(&listener.callback) {
+                    listener.callback.clone()
+                } else {
+                    self.get(&listener.callback, "handleEvent")?
+                };
+                if self.callable(&callback) {
+                    self.invoke(callback, node.clone(), vec![event.clone()])?;
+                }
+                if self.state.heap[event_id]
+                    .props
+                    .get("__stop_immediate")
+                    .is_some_and(V::truth)
+                {
+                    break;
+                }
+            }
+            // on<type> handler (not during capture).
+            if phase != 1
+                && !self.state.heap[event_id]
+                    .props
+                    .get("__stop_immediate")
+                    .is_some_and(V::truth)
+            {
+                if let Obj(node_id) = &node {
+                    let handler = self.state.heap[*node_id]
+                        .props
+                        .get(&format!("on{kind}"))
+                        .cloned();
+                    let handler_ok = match filter {
+                        EventFilter::All => true,
+                        EventFilter::Main => self
+                            .state
+                            .handler_frames
+                            .get(&(*node_id, format!("on{kind}")))
+                            .is_none_or(|frame| frame.is_none()),
+                        EventFilter::Frame(h) => {
+                            node_is_frame_target
+                                || self
+                                    .state
+                                    .handler_frames
+                                    .get(&(*node_id, format!("on{kind}")))
+                                    .is_some_and(|frame| frame.as_deref() == Some(h))
+                        }
+                    };
+                    if handler_ok {
+                        if let Some(handler) = handler.filter(|h| self.callable(h)) {
+                            self.invoke(handler, node.clone(), vec![event.clone()])?;
+                        }
+                    }
+                }
+            }
+            if self.state.heap[event_id]
+                .props
+                .get("__stop")
+                .is_some_and(V::truth)
+                || self.state.heap[event_id]
+                    .props
+                    .get("__stop_immediate")
+                    .is_some_and(V::truth)
+            {
+                break;
+            }
+        }
+        self.state.heap[event_id]
+            .props
+            .insert("currentTarget".into(), Null);
+        self.state.heap[event_id]
+            .props
+            .insert("eventPhase".into(), Num(0.));
+        Ok(!self.state.heap[event_id]
+            .props
+            .get("defaultPrevented")
+            .is_some_and(V::truth))
+    }
+    fn fire_simple(&mut self, target: V, kind: &str, bubbles: bool) -> Res<bool> {
+        let options = self.alloc(Object::default())?;
+        self.state.heap[options]
+            .props
+            .insert("bubbles".into(), Bool(bubbles));
+        self.state.heap[options]
+            .props
+            .insert("cancelable".into(), Bool(true));
+        let event = self.make_event(
+            if kind == "click" { "MouseEvent" } else { "Event" },
+            text(kind),
+            Obj(options),
+        )?;
+        self.dispatch_event(target, event, EventFilter::All)
+    }
+    fn dispatch_lifecycle(&mut self, kind: &str, frame: Option<&str>) -> Res<()> {
+        match frame {
+            None => {
+                let options = self.alloc(Object::default())?;
+                self.state.heap[options]
+                    .props
+                    .insert("bubbles".into(), Bool(true));
+                let event = self.make_event("Event", text(kind), Obj(options))?;
+                self.dispatch_event(Obj(DOC), event, EventFilter::Main)?;
+            }
+            Some(handle) => {
+                let options = self.alloc(Object::default())?;
+                self.state.heap[options]
+                    .props
+                    .insert("bubbles".into(), Bool(true));
+                let event = self.make_event("Event", text(kind), Obj(options))?;
+                self.dispatch_event(Obj(DOC), event, EventFilter::Frame(handle))?;
+                let (doc, _) = self.frame_objects(handle)?;
+                if doc != Null {
+                    let options = self.alloc(Object::default())?;
+                    self.state.heap[options]
+                        .props
+                        .insert("bubbles".into(), Bool(true));
+                    let event = self.make_event("Event", text(kind), Obj(options))?;
+                    self.dispatch_event(doc, event, EventFilter::Frame(handle))?;
+                }
+                if kind == "load" {
+                    let frame_element = self.element(handle.to_string())?;
+                    if frame_element != Null {
+                        let event =
+                            self.make_event("Event", text("load"), U)?;
+                        self.dispatch_event(
+                            frame_element,
+                            event,
+                            EventFilter::Frame(handle),
+                        )?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    fn click_element(&mut self, receiver: V) -> Res {
+        let Obj(id) = receiver.clone() else {
+            return Ok(U);
+        };
+        if id == GLOBAL || id == DOC {
+            self.fire_simple(receiver, "click", true)?;
+            return Ok(U);
+        }
+        let Some(handle) = self.state.heap[id].dom.clone() else {
+            return Ok(U);
+        };
+        self.sync_preview()?;
+        let Some((tag, attrs, _, _)) = self.find_snapshot(&handle) else {
+            return Ok(U);
+        };
+        let attr = |name: &str| {
+            attrs
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.clone())
+        };
+        if attr("disabled").is_some() {
+            return Ok(U);
+        }
+        let input_type = attr("type").unwrap_or_default().to_ascii_lowercase();
+        let toggle = tag == "input" && matches!(input_type.as_str(), "checkbox" | "radio");
+        let was_checked = attr("checked").is_some();
+        if toggle {
+            let next = if input_type == "radio" {
+                true
+            } else {
+                !was_checked
+            };
+            self.put(id, "checked".into(), Bool(next))?;
+        }
+        let allowed = self.fire_simple(receiver.clone(), "click", true)?;
+        if toggle && !allowed {
+            self.put(id, "checked".into(), Bool(was_checked))?;
+            return Ok(U);
+        }
+        if toggle && allowed {
+            self.fire_simple(receiver.clone(), "input", true)?;
+            self.fire_simple(receiver.clone(), "change", true)?;
+        }
+        if allowed && tag == "label" {
+            let control = match attr("for") {
+                Some(for_id) if !for_id.is_empty() => {
+                    self.query("getElementById", &for_id, None)?
+                }
+                _ => self.query("querySelector", "input", Some(handle.clone()))?,
+            };
+            if control != Null && control != receiver {
+                self.click_element(control)?;
+            }
+        }
+        if allowed && tag == "a" {
+            if let Some(href) = attr("href") {
+                if let Some(hash) = href.strip_prefix('#') {
+                    let _ = self.put(LOCATION, "hash".into(), text(hash));
+                }
+            }
+        }
+        Ok(U)
+    }
+    fn set_focus(&mut self, receiver: V, focus: bool) -> Res {
+        if focus {
+            if self.state.focused.as_ref() == Some(&receiver) {
+                return Ok(U);
+            }
+            if let Some(old) = self.state.focused.take() {
+                self.fire_simple(old.clone(), "blur", false)?;
+                self.fire_simple(old, "focusout", true)?;
+            }
+            self.state.focused = Some(receiver.clone());
+            self.fire_simple(receiver.clone(), "focus", false)?;
+            self.fire_simple(receiver, "focusin", true)?;
+        } else if self.state.focused.as_ref() == Some(&receiver) {
+            self.state.focused = None;
+            self.fire_simple(receiver.clone(), "blur", false)?;
+            self.fire_simple(receiver, "focusout", true)?;
+        }
+        Ok(U)
+    }
+    fn load_frame(
+        &mut self,
+        handle: String,
+        raw_url: String,
+        srcdoc: Option<String>,
+    ) -> Res<()> {
+        if self.frame_depth >= 4 {
+            self.state
+                .frame_log
+                .push("iframe: nesting budget".into());
+            return Ok(());
+        }
+        let url = if srcdoc.is_some() {
+            self.state.base.clone()
+        } else {
+            super::super::resolve_url(&self.state.base.clone(), &raw_url)
+        };
+        if srcdoc.is_none() && url == "about:blank" {
+            return Ok(());
+        }
+        // Commit pending DOM writes first: the preview tree may hold nodes
+        // extracted from `detached` (including this iframe), and merging
+        // the subdocument into the real root must not lose them.
+        let mut dummy_title = String::new();
+        self.flush(&mut dummy_title)?;
+        self.frame_depth += 1;
+        let result = self.load_frame_inner(&handle, &url, srcdoc);
+        self.frame_depth -= 1;
+        result
+    }
+    fn load_frame_inner(
+        &mut self,
+        handle: &str,
+        url: &str,
+        srcdoc: Option<String>,
+    ) -> Res<()> {
+        // A fresh subdocument replaces the previous one's window/document
+        // listeners; element listeners die with their elements.
+        self.state
+            .listeners
+            .retain(|l| l.frame.as_deref() != Some(handle));
+        self.state
+            .handler_frames
+            .retain(|_, frame| frame.as_deref() != Some(handle));
+        let document = match &srcdoc {
+            Some(html) => Some(Node::Element(super::super::parse_document(html))),
+            None => super::super::fetch_subdocument(url),
+        };
+        let (children, scripts, title) = match document {
+            Some(root) => {
+                let title =
+                    super::super::find_tag_text(&root, "title").unwrap_or_default();
+                let mut scripts = Vec::new();
+                let (mut total, mut budget) = (0usize, 4_194_304usize);
+                super::collect(&root, &mut scripts, &mut budget, &mut total);
+                let children = match root {
+                    Node::Element(el) => el.children,
+                    _ => vec![],
+                };
+                (children, scripts, title)
+            }
+            None => {
+                self.state
+                    .frame_log
+                    .push(format!("iframe: no se pudo cargar {url}"));
+                (vec![], vec![], String::new())
+            }
+        };
+        let mut children = children;
+        let prefix = format!("\0frame:{handle}:{}:", self.state.next_node);
+        for child in &mut children {
+            let mut counter = self.state.next_node;
+            assign_tree_handles(child, &mut counter, &prefix);
+            self.state.next_node = counter;
+        }
+        {
+            let root = &mut *self.root;
+            let detached = &mut self.state.detached;
+            let frame_el = super::find(root, handle)
+                .or_else(|| detached.values_mut().find_map(|node| super::find(node, handle)));
+            if let Some(frame_el) = frame_el {
+                frame_el.children = children;
+            }
+        }
+        self.state.preview = None;
+        self.state.dom_version += 1;
+        let (doc, win) = self.frame_objects(handle)?;
+        let location = self.make_location(url)?;
+        if let Obj(doc_id) = doc {
+            self.state.heap[doc_id].props.extend([
+                ("URL".into(), text(url)),
+                ("title".into(), text(title)),
+                ("readyState".into(), text("interactive")),
+                ("location".into(), location.clone()),
+            ]);
+        }
+        if let Obj(win_id) = win {
+            self.state.heap[win_id]
+                .props
+                .insert("location".into(), location);
+        }
+        let previous_frame = self.state.current_frame.replace(handle.to_string());
+        for (_, source) in scripts {
+            match super::syntax::parse(&source) {
+                Ok(tree) => {
+                    self.steps = self
+                        .steps
+                        .saturating_add(2_000_000 + source.len() * 4);
+                    self.bytes = self
+                        .bytes
+                        .saturating_add(1_048_576 + source.len() * 16);
+                    if let Err(err) = self.eval(&tree, GLOBAL) {
+                        self.state
+                            .frame_log
+                            .push(format!("iframe script: {}", err.message()));
+                    }
+                }
+                Err(at) => {
+                    self.state
+                        .frame_log
+                        .push(format!("iframe script: syntax at byte {at}"));
+                }
+            }
+        }
+        let outcome = (|| -> Res<()> {
+            self.dispatch_lifecycle("DOMContentLoaded", Some(handle))?;
+            if let Obj(doc_id) = doc {
+                self.state.heap[doc_id]
+                    .props
+                    .insert("readyState".into(), text("complete"));
+            }
+            self.dispatch_lifecycle("load", Some(handle))
+        })();
+        self.state.current_frame = previous_frame;
+        outcome
+    }
+    fn settle_promise(&mut self, id: usize, state: &str, value: V) -> Res<()> {
+        let current = self.state.heap[id]
+            .props
+            .get("__promise_state")
+            .map(V::string)
+            .unwrap_or_default();
+        if current != "pending" {
+            return Ok(());
+        }
+        self.state.heap[id]
+            .props
+            .insert("__promise_state".into(), text(state));
+        self.state.heap[id]
+            .props
+            .insert("__promise_value".into(), value.clone());
+        let callbacks = self.state.heap[id]
+            .props
+            .remove("__then_callbacks")
+            .unwrap_or(U);
+        if callbacks == U {
+            return Ok(());
+        }
+        let len = self.get(&callbacks, "length")?.number() as usize;
+        for index in 0..len.min(4096) {
+            let entry = self.get(&callbacks, &index.to_string())?;
+            let on_fulfilled = self.get(&entry, "0")?;
+            let on_rejected = self.get(&entry, "1")?;
+            let result_id = self.get(&entry, "2")?.number() as usize;
+            let handler = if state == "fulfilled" {
+                on_fulfilled
+            } else {
+                on_rejected
+            };
+            if !self.callable(&handler) {
+                self.settle_promise(result_id, state, value.clone())?;
+                continue;
+            }
+            match self.invoke(handler, U, vec![value.clone()]) {
+                Ok(result) => {
+                    let nested = match &result {
+                        Obj(result_obj) => self.state.heap[*result_obj]
+                            .props
+                            .get("__promise_state")
+                            .map(|s| {
+                                (
+                                    s.string(),
+                                    self.state.heap[*result_obj]
+                                        .props
+                                        .get("__promise_value")
+                                        .cloned()
+                                        .unwrap_or(U),
+                                )
+                            }),
+                        _ => None,
+                    };
+                    match nested {
+                        Some((nested_state, nested_value))
+                            if nested_state != "pending" =>
+                        {
+                            self.settle_promise(result_id, &nested_state, nested_value)?;
+                        }
+                        Some(_) => {
+                            // Chain: settle result_id when the nested
+                            // promise settles, via resolver natives.
+                            let marker = self.alloc(Object::default())?;
+                            self.put(
+                                marker,
+                                "__promise_id".into(),
+                                Num(result_id as f64),
+                            )?;
+                            let resolver = self.alloc(Object {
+                                bound: Some((
+                                    Native("Promise.settle"),
+                                    Obj(marker),
+                                    vec![],
+                                )),
+                                ..Default::default()
+                            })?;
+                            let rejecter = self.alloc(Object {
+                                bound: Some((
+                                    Native("Promise.settleReject"),
+                                    Obj(marker),
+                                    vec![],
+                                )),
+                                ..Default::default()
+                            })?;
+                            self.native(
+                                "Promise.then",
+                                result,
+                                vec![Obj(resolver), Obj(rejecter)],
+                            )?;
+                        }
+                        None => {
+                            self.settle_promise(result_id, "fulfilled", result)?;
+                        }
+                    }
+                }
+                Err(Flow::Throw(thrown)) => {
+                    self.settle_promise(result_id, "rejected", thrown)?;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+    fn pick_job(&mut self) -> Option<Job> {
+        let (index, _) = self.state.pending.iter().enumerate().min_by_key(|(_, job)| {
+            (
+                match job.kind {
+                    Task::Microtask(_) => 0,
+                    Task::Ready(_) => 1,
+                    Task::Load => 2,
+                    Task::Timer(_) => 3,
+                },
+                job.at,
+                job.seq,
+            )
+        })?;
+        Some(self.state.pending.remove(index))
+    }
+    fn run_pumped_job(&mut self, job: Job) {
+        let owner = job.owner;
+        let previous_owner = std::mem::replace(&mut self.owner, owner);
+        self.state.now = job.at;
+        self.state.phase = if matches!(job.kind, Task::Ready(_)) {
+            "interactive"
+        } else if matches!(job.kind, Task::Microtask(_)) {
+            self.state.phase
+        } else {
+            "complete"
+        };
+        let mut dummy_title = String::new();
+        if let Err(e) = self.run_job(job).and_then(|_| self.flush(&mut dummy_title)) {
+            self.state.failed_owners.insert(owner);
+            self.state
+                .frame_log
+                .push(format!("#{owner} callback: {}", e.message()));
+        }
+        self.owner = previous_owner;
+    }
+    fn pump_until_settled(&mut self, id: usize) -> Res<()> {
+        if self.pump_depth >= 32 {
+            return Ok(());
+        }
+        self.pump_depth += 1;
+        for _ in 0..PENDING_BUDGET {
+            let settled = self.state.heap[id]
+                .props
+                .get("__promise_state")
+                .is_some_and(|s| s.string() != "pending");
+            if settled {
+                break;
+            }
+            let Some(job) = self.pick_job() else { break };
+            self.run_pumped_job(job);
+        }
+        self.pump_depth -= 1;
+        Ok(())
+    }
+    fn serialize_node(node: &Node, out: &mut String) {
+        match node {
+            Node::Text(t) => {
+                for c in t.chars() {
+                    match c {
+                        '&' => out.push_str("&amp;"),
+                        '<' => out.push_str("&lt;"),
+                        '>' => out.push_str("&gt;"),
+                        _ => out.push(c),
+                    }
+                }
+            }
+            Node::Element(el) => {
+                out.push('<');
+                out.push_str(&el.tag);
+                for (name, value) in &el.attrs {
+                    out.push(' ');
+                    out.push_str(name);
+                    out.push_str("=\"");
+                    for c in value.chars() {
+                        match c {
+                            '&' => out.push_str("&amp;"),
+                            '"' => out.push_str("&quot;"),
+                            _ => out.push(c),
+                        }
+                    }
+                    out.push('"');
+                }
+                out.push('>');
+                for child in &el.children {
+                    Self::serialize_node(child, out);
+                }
+                out.push_str("</");
+                out.push_str(&el.tag);
+                out.push('>');
+            }
+        }
+    }
+    fn descendant_handle(&mut self, handle: &str, tag: &str) -> Option<String> {
+        fn search(el: &Element, tag: &str) -> Option<String> {
+            for child in &el.children {
+                if let Node::Element(child_el) = child {
+                    if child_el.tag == tag {
+                        return child_el.handle.clone();
+                    }
+                    if let Some(found) = search(child_el, tag) {
+                        return Some(found);
+                    }
+                }
+            }
+            None
+        }
+        let _ = self.sync_preview();
+        let preview = self.state.preview.as_ref().map(|(tree, _)| tree);
+        let el = preview
+            .and_then(|tree| find_ref(tree, handle))
+            .or_else(|| find_ref(self.root, handle))
+            .or_else(|| {
+                self.state
+                    .detached
+                    .values()
+                    .find_map(|node| find_ref(node, handle))
+            })?;
+        search(el, tag)
+    }
+    fn dom_property(&mut self, base: &V, k: &str) -> Res {
+        let Obj(id) = base.clone() else { return Ok(U) };
+        let dom = self.state.heap[id].dom.clone().unwrap_or_default();
+        let is_frame_doc = self.state.heap[id].props.contains_key("__frame");
+        let is_parser_doc = self.state.heap[id].props.contains_key("__parser_doc");
+        if is_frame_doc
+            && matches!(k, "title" | "URL" | "readyState" | "location" | "defaultView")
+        {
+            return Ok(self.state.heap[id]
+                .props
+                .get(k)
+                .cloned()
+                .unwrap_or(U));
+        }
+        self.sync_preview()?;
+        let (tag, attrs, children, text_content) =
+            self.find_snapshot(&dom).unwrap_or_default();
+        let attr = |name: &str| {
+            attrs
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default()
+        };
+        let element_children: Vec<String> = children
+            .iter()
+            .filter_map(|(handle, _)| handle.clone())
+            .collect();
+        Ok(match k {
+            "body" | "head" | "documentElement" if is_frame_doc => {
+                let wanted = if k == "documentElement" { "html" } else { k };
+                match self.descendant_handle(&dom, wanted) {
+                    Some(handle) => self.element(handle)?,
+                    None => Null,
+                }
+            }
+            "body" | "documentElement" if is_parser_doc => self.element(dom.clone())?,
+            "activeElement" => match self.state.focused.clone() {
+                Some(focused) => focused,
+                None if is_frame_doc || is_parser_doc => {
+                    self.dom_property(base, "body")?
+                }
+                None => Null,
+            },
+            "contentDocument" if tag == "iframe" => self.frame_objects(&dom)?.0,
+            "contentWindow" if tag == "iframe" => self.frame_objects(&dom)?.1,
+            "contentDocument" | "contentWindow" => Null,
+            "id" => text(attr("id")),
+            "className" => text(attr("class")),
+            "tagName" => {
+                if is_frame_doc || is_parser_doc {
+                    U
+                } else {
+                    text(tag.to_ascii_uppercase())
+                }
+            }
+            "nodeName" => {
+                if is_frame_doc || is_parser_doc {
+                    text("#document")
+                } else {
+                    text(tag.to_ascii_uppercase())
+                }
+            }
+            "localName" => text(tag.clone()),
+            "nodeType" => Num(if is_frame_doc || is_parser_doc { 9. } else { 1. }),
+            "ownerDocument" => {
+                let chain = self.element_path(&dom);
+                let mut owner = Obj(DOC);
+                for index in 1..chain.len() {
+                    if chain[index].1 == "html" && chain[index - 1].1 == "iframe" {
+                        owner = self.frame_objects(&chain[index - 1].0.clone())?.0;
+                    }
+                }
+                owner
+            }
+            "children" => {
+                let mut values = vec![];
+                for handle in element_children {
+                    values.push(self.element(handle)?);
+                }
+                self.array(values)?
+            }
+            "childNodes" => {
+                let mut values = vec![];
+                for (handle, text_node) in children {
+                    match (handle, text_node) {
+                        (Some(handle), _) => values.push(self.element(handle)?),
+                        (None, Some(content)) => {
+                            if content.is_empty() {
+                                continue;
+                            }
+                            let key = format!("\0node:{}", self.state.next_node);
+                            self.state.next_node += 1;
+                            self.state.detached.insert(
+                                key.clone(),
+                                Node::Element(Element {
+                                    handle: Some(key.clone()),
+                                    tag: "span".into(),
+                                    attrs: vec![],
+                                    children: vec![Node::Text(content.clone())],
+                                }),
+                            );
+                            values.push(self.wrap_element(
+                                key,
+                                String::new(),
+                                content,
+                            )?);
+                        }
+                        _ => {}
+                    }
+                }
+                self.array(values)?
+            }
+            "firstElementChild" => match element_children.first() {
+                Some(handle) => self.element(handle.clone())?,
+                None => Null,
+            },
+            "lastElementChild" => match element_children.last() {
+                Some(handle) => self.element(handle.clone())?,
+                None => Null,
+            },
+            "firstChild" | "lastChild" => {
+                let nodes = self.dom_property(base, "childNodes")?;
+                let len = self.get(&nodes, "length")?.number() as usize;
+                if len == 0 {
+                    Null
+                } else {
+                    let index = if k == "firstChild" { 0 } else { len - 1 };
+                    self.get(&nodes, &index.to_string())?
+                }
+            }
+            "childElementCount" => Num(element_children.len() as f64),
+            "parentNode" | "parentElement" => {
+                let chain = self.element_path(&dom);
+                if chain.len() < 2 {
+                    Null
+                } else {
+                    let (parent_handle, parent_tag) = &chain[chain.len() - 2];
+                    if parent_tag == "#document" {
+                        if k == "parentNode" {
+                            Obj(DOC)
+                        } else {
+                            Null
+                        }
+                    } else if parent_tag == "iframe" && tag == "html" {
+                        if k == "parentNode" {
+                            self.frame_objects(&parent_handle.clone())?.0
+                        } else {
+                            Null
+                        }
+                    } else if parent_handle.is_empty() {
+                        Null
+                    } else {
+                        self.element(parent_handle.clone())?
+                    }
+                }
+            }
+            "nextElementSibling" | "previousElementSibling" | "nextSibling"
+            | "previousSibling" => {
+                let chain = self.element_path(&dom);
+                let mut sibling = Null;
+                if chain.len() >= 2 {
+                    let parent_handle = chain[chain.len() - 2].0.clone();
+                    if let Some((_, _, siblings, _)) =
+                        self.find_snapshot(&parent_handle)
+                    {
+                        let handles: Vec<String> = siblings
+                            .iter()
+                            .filter_map(|(handle, _)| handle.clone())
+                            .collect();
+                        if let Some(pos) = handles.iter().position(|h| h == &dom) {
+                            let target = if k.starts_with("next") {
+                                handles.get(pos + 1)
+                            } else if pos > 0 {
+                                handles.get(pos - 1)
+                            } else {
+                                None
+                            };
+                            if let Some(handle) = target {
+                                sibling = self.element(handle.clone())?;
+                            }
+                        }
+                    }
+                }
+                sibling
+            }
+            "form" => {
+                let chain = self.element_path(&dom);
+                let mut form = Null;
+                for (handle, ancestor_tag) in chain.iter().rev().skip(1) {
+                    if ancestor_tag == "form" && !handle.is_empty() {
+                        form = self.element(handle.clone())?;
+                        break;
+                    }
+                }
+                form
+            }
+            "innerHTML" | "outerHTML" => {
+                let preview = self.state.preview.as_ref().map(|(tree, _)| tree);
+                let el = preview
+                    .and_then(|tree| find_ref(tree, &dom))
+                    .or_else(|| find_ref(self.root, &dom))
+                    .or_else(|| {
+                        self.state
+                            .detached
+                            .values()
+                            .find_map(|node| find_ref(node, &dom))
+                    });
+                let mut out = String::new();
+                if let Some(el) = el {
+                    if k == "outerHTML" {
+                        Self::serialize_node(&Node::Element(el.clone()), &mut out);
+                    } else {
+                        for child in &el.children {
+                            Self::serialize_node(child, &mut out);
+                        }
+                    }
+                }
+                text(out)
+            }
+            "textContent" | "innerText" => text(text_content),
+            "value" => {
+                if tag == "textarea" && attr("value").is_empty() {
+                    text(text_content)
+                } else {
+                    text(attr("value"))
+                }
+            }
+            "href" => text(attr("href")),
+            "src" => text(attr("src")),
+            "title" => text(attr("title")),
+            "name" => text(attr("name")),
+            "type" => text(attr("type")),
+            "lang" => text(attr("lang")),
+            "dir" => text(attr("dir")),
+            "hidden" => Bool(attrs.iter().any(|(key, _)| key == "hidden")),
+            "disabled" => Bool(attrs.iter().any(|(key, _)| key == "disabled")),
+            "checked" => Bool(attrs.iter().any(|(key, _)| key == "checked")),
+            "selected" => Bool(attrs.iter().any(|(key, _)| key == "selected")),
+            "attributes" => {
+                let mut values = vec![];
+                for (name, value) in &attrs {
+                    let attr_id = self.alloc(Object::default())?;
+                    self.put(attr_id, "name".into(), text(name.clone()))?;
+                    self.put(attr_id, "value".into(), text(value.clone()))?;
+                    values.push(Obj(attr_id));
+                }
+                self.array(values)?
+            }
+            "namespaceURI" => text("http://www.w3.org/1999/xhtml"),
+            "prefix" | "shadowRoot" | "assignedSlot" | "nodeValue" => Null,
+            "isConnected" => Bool(true),
+            "baseURI" => text(
+                self.state.heap[DOC]
+                    .props
+                    .get("URL")
+                    .map(V::string)
+                    .unwrap_or_default(),
+            ),
+            _ => Num(0.),
+        })
+    }
     fn get(&mut self, base: &V, k: &str) -> Res {
         if std::env::var_os("ASTEROID_JS_DEBUG").is_some() {
             self.trace.push(format!("{base:?}.{k}"));
@@ -670,6 +2051,25 @@ impl<'a> Vm<'a> {
         }
         if *base == Obj(DOC) && k == "readyState" {
             return Ok(text(self.state.phase));
+        }
+        if *base == Obj(DOC) && k == "activeElement" {
+            return Ok(match self.state.focused.clone() {
+                Some(focused) => focused,
+                None => self
+                    .state
+                    .heap[DOC]
+                    .props
+                    .get("body")
+                    .cloned()
+                    .unwrap_or(Null),
+            });
+        }
+        if matches!(base, Native("URL")) {
+            return Ok(match k {
+                "createObjectURL" => Native("URL.createObjectURL"),
+                "revokeObjectURL" => Native("observer.noop"),
+                _ => U,
+            });
         }
         if matches!(base, U | Null) {
             if std::env::var_os("ASTEROID_JS_DEBUG").is_some() {
@@ -865,11 +2265,14 @@ impl<'a> Vm<'a> {
         if let Obj(i) = base {
             // HTMLCollection reads reflect pending DOM changes. Static
             // querySelectorAll lists never carry a refresh descriptor.
-            if let Some((method, input, version)) = &self.state.heap[*i].collection {
+            if let Some((method, input, version, scope)) =
+                &self.state.heap[*i].collection
+            {
                 if *version != self.state.dom_version {
                     let method = *method;
                     let input = input.clone();
-                    let Obj(new) = self.query(method, &input)? else {
+                    let scope = scope.clone();
+                    let Obj(new) = self.query(method, &input, scope)? else {
                         return Err(Error("invalid collection"));
                     };
                     let replacement = std::mem::take(&mut self.state.heap[new]);
@@ -883,6 +2286,38 @@ impl<'a> Vm<'a> {
                 } else {
                     self.invoke(getter, base.clone(), vec![])
                 };
+            }
+            if self.state.heap[*i].dom.is_some()
+                && matches!(
+                    k,
+                    "id" | "className" | "tagName" | "nodeName" | "nodeType"
+                        | "ownerDocument" | "children" | "childNodes" | "firstChild"
+                        | "lastChild" | "firstElementChild" | "lastElementChild"
+                        | "childElementCount" | "parentNode" | "parentElement"
+                        | "nextElementSibling" | "previousElementSibling"
+                        | "nextSibling" | "previousSibling" | "form" | "innerHTML"
+                        | "outerHTML" | "innerText" | "value" | "href" | "src"
+                        | "title" | "name" | "type" | "lang" | "dir" | "hidden"
+                        | "disabled" | "checked" | "selected" | "attributes"
+                        | "namespaceURI" | "localName" | "prefix" | "isConnected"
+                        | "shadowRoot" | "assignedSlot" | "offsetWidth"
+                        | "offsetHeight" | "offsetTop" | "offsetLeft"
+                        | "clientWidth" | "clientHeight" | "scrollWidth"
+                        | "scrollHeight" | "nodeValue" | "baseURI" | "textContent"
+                        | "contentDocument" | "contentWindow" | "body" | "head"
+                        | "documentElement" | "activeElement"
+                )
+            {
+                // body/head/documentElement only mean the subdocument on a
+                // frame/parser document object; on plain elements they are
+                // ordinary expando properties.
+                let doc_like = self.state.heap[*i].props.contains_key("__frame")
+                    || self.state.heap[*i].props.contains_key("__parser_doc");
+                if doc_like
+                    || !matches!(k, "body" | "head" | "documentElement" | "activeElement")
+                {
+                    return self.dom_property(base, k);
+                }
             }
             let obj = &self.state.heap[*i];
             if let Some(v) = obj.props.get(k) {
@@ -915,127 +2350,9 @@ impl<'a> Vm<'a> {
                     }
                 }
             }
-            if obj.dom.is_some()
-                && matches!(
-                    k,
-                    "id" | "tagName" | "nodeName" | "nodeType" | "ownerDocument"
-                        | "children" | "childNodes" | "firstChild" | "lastChild"
-                        | "firstElementChild" | "lastElementChild" | "childElementCount"
-                        | "parentNode" | "parentElement" | "innerHTML" | "outerHTML"
-                        | "value" | "href" | "src" | "title" | "name" | "type" | "lang"
-                        | "dir" | "hidden" | "disabled" | "checked" | "selected"
-                        | "attributes" | "namespaceURI" | "localName" | "prefix"
-                        | "isConnected" | "shadowRoot" | "assignedSlot" | "offsetWidth"
-                        | "offsetHeight" | "offsetTop" | "offsetLeft" | "clientWidth"
-                        | "clientHeight" | "scrollWidth" | "scrollHeight" | "scrollTop"
-                        | "scrollLeft" | "nodeValue" | "baseURI" | "textContent"
-                )
-            {
-                let dom = obj.dom.clone().unwrap_or_default();
-                let snapshot = find(self.root, &dom).map(|el| {
-                    (
-                        el.tag.clone(),
-                        el.attrs.clone(),
-                        el.children
-                            .iter()
-                            .filter_map(|child| match child {
-                                Node::Element(e) => e.handle.clone(),
-                                _ => None,
-                            })
-                            .collect::<Vec<_>>(),
-                        el.text(),
-                    )
-                });
-                let (tag, attrs, child_handles, text_content) =
-                    snapshot.unwrap_or_default();
-                let attr = |name: &str| {
-                    attrs
-                        .iter()
-                        .find(|(k, _)| k.eq_ignore_ascii_case(name))
-                        .map(|(_, v)| v.clone())
-                        .unwrap_or_default()
-                };
-                return Ok(match k {
-                    "id" => text(attr("id")),
-                    "tagName" | "nodeName" => text(tag.to_ascii_uppercase()),
-                    "localName" => text(tag.clone()),
-                    "nodeType" => Num(1.),
-                    "ownerDocument" => Obj(DOC),
-                    "children" | "childNodes" | "attributes" => {
-                        let mut values = vec![];
-                        if k == "attributes" {
-                            for (name, value) in &attrs {
-                                let id = self.alloc(Object::default())?;
-                                self.put(id, "name".into(), text(name.clone()))?;
-                                self.put(id, "value".into(), text(value.clone()))?;
-                                values.push(Obj(id));
-                            }
-                        } else {
-                            for handle in child_handles {
-                                values.push(self.element(handle)?);
-                            }
-                        }
-                        self.array(values)?
-                    }
-                    "firstChild" | "firstElementChild" => match child_handles.first() {
-                        Some(handle) => self.element(handle.clone())?,
-                        None => Null,
-                    },
-                    "lastChild" | "lastElementChild" => match child_handles.last() {
-                        Some(handle) => self.element(handle.clone())?,
-                        None => Null,
-                    },
-                    "childElementCount" => Num(child_handles.len() as f64),
-                    "parentNode" | "parentElement" => {
-                        fn parent(node: &Node, id: &str) -> Option<String> {
-                            let Node::Element(el) = node else { return None };
-                            for child in &el.children {
-                                if let Node::Element(e) = child {
-                                    if e.handle.as_deref() == Some(id)
-                                        || (!id.starts_with('\0')
-                                            && e.attr("id") == Some(id))
-                                    {
-                                        return el.handle.clone();
-                                    }
-                                }
-                                if let Some(found) = parent(child, id) {
-                                    return Some(found);
-                                }
-                            }
-                            None
-                        }
-                        match parent(self.root, &dom) {
-                            Some(handle) => self.element(handle)?,
-                            None => Null,
-                        }
-                    }
-                    "innerHTML" | "outerHTML" | "textContent" => text(text_content),
-                    "value" => text(attr("value")),
-                    "href" => text(attr("href")),
-                    "src" => text(attr("src")),
-                    "title" => text(attr("title")),
-                    "name" => text(attr("name")),
-                    "type" => text(attr("type")),
-                    "lang" => text(attr("lang")),
-                    "dir" => text(attr("dir")),
-                    "hidden" => Bool(attrs.iter().any(|(k, _)| k == "hidden")),
-                    "disabled" => Bool(attrs.iter().any(|(k, _)| k == "disabled")),
-                    "checked" => Bool(attrs.iter().any(|(k, _)| k == "checked")),
-                    "selected" => Bool(attrs.iter().any(|(k, _)| k == "selected")),
-                    "namespaceURI" => text("http://www.w3.org/1999/xhtml"),
-                    "prefix" | "shadowRoot" | "assignedSlot" | "nodeValue" => Null,
-                    "isConnected" => Bool(true),
-                    "baseURI" => text(
-                        self.state.heap[DOC]
-                            .props
-                            .get("URL")
-                            .map(|v| v.string())
-                            .unwrap_or_default(),
-                    ),
-                    _ => Num(0.),
-                });
-            }
-            if obj.dom.is_some() && k == "classList" {
+            let is_dom = obj.dom.is_some();
+            let is_array = obj.array;
+            if is_dom && k == "classList" {
                 let id = self.alloc(Object::default())?;
                 for (method, native) in [
                     ("add", "classList.add"),
@@ -1048,10 +2365,12 @@ impl<'a> Vm<'a> {
                 self.put(id, "__element".into(), base.clone())?;
                 return Ok(Obj(id));
             }
-            if obj.dom.is_some() && k == "dataset" {
+            if is_dom && k == "dataset" {
                 let dom = obj.dom.clone().unwrap_or_default();
-                let attrs: Vec<(String, String)> = find(self.root, &dom)
-                    .map(|el| el.attrs.clone())
+                let _ = self.sync_preview();
+                let attrs: Vec<(String, String)> = self
+                    .find_snapshot(&dom)
+                    .map(|(_, attrs, _, _)| attrs)
                     .unwrap_or_default();
                 let id = self.alloc(Object::default())?;
                 {
@@ -1073,9 +2392,10 @@ impl<'a> Vm<'a> {
                         }
                     }
                 }
+                self.put(id, "__element".into(), base.clone())?;
                 return Ok(Obj(id));
             }
-            if obj.dom.is_some() {
+            if is_dom {
                 for name in [
                     "setAttribute",
                     "appendChild",
@@ -1105,16 +2425,26 @@ impl<'a> Vm<'a> {
                     "replaceChild",
                     "insertAdjacentElement",
                     "insertAdjacentHTML",
+                    "dispatchEvent",
+                    "replaceChildren",
+                    "getElementById",
+                    "getElementsByName",
+                    "createElement",
+                    "createTextNode",
+                    "createEvent",
+                    "setPointerCapture",
+                    "releasePointerCapture",
+                    "hasPointerCapture",
                 ] {
                     if k == name {
                         return Ok(Native(name));
                     }
                 }
             }
-            if obj.array {
+            if is_array {
                 for name in [
                     "splice", "shift", "unshift", "reverse", "forEach", "map", "filter", "some",
-                    "every", "indexOf", "slice", "includes", "find", "findIndex", "flat",
+                    "every", "indexOf", "slice", "includes", "find", "findIndex", "flat", "sort",
                     "flatMap", "entries", "keys", "values", "at", "fill", "reduce",
                 ] {
                     if k == name {
@@ -1137,16 +2467,25 @@ impl<'a> Vm<'a> {
                     }
                 }
             }
-            if obj.array && k == "concat" {
+            if is_array && k == "concat" {
                 return Ok(Native("concat"));
             }
-            if obj.array && matches!(k, "join" | "push" | "pop") {
+            if is_array && matches!(k, "join" | "push" | "pop") {
                 return Ok(Native(match k {
                     "join" => "join",
                     "push" => "push",
                     _ => "pop",
                 }));
             }
+        }
+        if let Num(_) = base {
+            return Ok(match k {
+                "toFixed" => Native("number.toFixed"),
+                "toPrecision" => Native("number.toPrecision"),
+                "toExponential" => Native("number.toExponential"),
+                "toString" => Native("number.toString"),
+                _ => U,
+            });
         }
         if let Str(s) = base {
             if k == "length" {
@@ -1187,6 +2526,13 @@ impl<'a> Vm<'a> {
                 }
             }
         }
+        if k.starts_with("on")
+            && k.len() > 2
+            && matches!(base, Obj(i) if *i == GLOBAL || *i == DOC
+                || self.state.heap[*i].dom.is_some())
+        {
+            return Ok(Null);
+        }
         if self.callable(base) && k == "bind" {
             return Ok(Native("bind"));
         }
@@ -1209,33 +2555,35 @@ impl<'a> Vm<'a> {
             || matches!(v,Obj(i) if (self.state.heap[*i].function.is_some() || self.state.heap[*i].bound.is_some()))
     }
     fn queue(&mut self, kind: Task, at: u64, callback: V, args: Vec<V>) -> Res<()> {
-        if self.state.pending.len() >= 128 {
+        if self.state.pending.len() >= PENDING_BUDGET {
             return Err(Error("callback budget"));
         }
+        let seq = self.state.next_job_seq;
+        self.state.next_job_seq += 1;
         self.state.pending.push(Job {
             kind,
             owner: self.owner,
             at,
+            seq,
             callback,
             args,
         });
         Ok(())
     }
     fn run_job(&mut self, job: Job) -> Res {
-        let (kind, target) = match job.kind {
-            Task::Timer(_) => return self.invoke(job.callback, Obj(GLOBAL), job.args),
-            Task::Ready(id) => ("DOMContentLoaded", id),
-            Task::Load | Task::OnLoad => ("load", GLOBAL),
-        };
-        let event = self.alloc(Object {
-            props: BTreeMap::from([
-                ("type".into(), text(kind)),
-                ("target".into(), Obj(DOC)),
-                ("currentTarget".into(), Obj(target)),
-            ]),
-            ..Default::default()
-        })?;
-        self.invoke(job.callback, Obj(target), vec![Obj(event)])
+        match job.kind {
+            Task::Timer(_) | Task::Microtask(_) => {
+                self.invoke(job.callback, Obj(GLOBAL), job.args)
+            }
+            Task::Ready(_) => {
+                self.dispatch_lifecycle("DOMContentLoaded", None)?;
+                Ok(U)
+            }
+            Task::Load => {
+                self.dispatch_lifecycle("load", None)?;
+                Ok(U)
+            }
+        }
     }
     fn url_encode(&mut self, input: &str, part: &str) -> Res<String> {
         const HEX: &[u8; 16] = b"0123456789ABCDEF";
@@ -1312,11 +2660,10 @@ impl<'a> Vm<'a> {
         if id == LOCATION && matches!(k.as_str(), "pathname" | "search" | "hash") {
             return self.location_part(&k, v);
         }
-        if id == GLOBAL && k == "onload" {
-            self.state.pending.retain(|job| job.kind != Task::OnLoad);
-            if self.callable(&v) && self.state.phase != "complete" {
-                self.queue(Task::OnLoad, 0, v.clone(), vec![])?;
-            }
+        if (id == GLOBAL || id == DOC) && k.starts_with("on") && k.len() > 2 {
+            self.state
+                .handler_frames
+                .insert((id, k.clone()), self.state.current_frame.clone());
         }
         if (id == LOCATION && k == "href") || ((id == DOC || id == GLOBAL) && k == "location") {
             self.state.effects.navigation = Some(self.primitive(v.clone(), true)?.string());
@@ -1346,6 +2693,49 @@ impl<'a> Vm<'a> {
         if k.len() > 8192 {
             return Err(Error("property length"));
         }
+        // dataset writes go to the element's data-* attribute.
+        if !k.starts_with("__") {
+            if let Some(Obj(element_id)) =
+                self.state.heap[id].props.get("__element").cloned()
+            {
+                if self.state.heap[id].dom.is_none() {
+                    if let Some(handle) = self.state.heap[element_id].dom.clone() {
+                        let mut attr = String::from("data-");
+                        for c in k.chars() {
+                            if c.is_ascii_uppercase() {
+                                attr.push('-');
+                                attr.push(c.to_ascii_lowercase());
+                            } else {
+                                attr.push(c);
+                            }
+                        }
+                        if self.state.writes.len() >= DOM_WRITE_BUDGET {
+                            return Err(Error("DOM budget"));
+                        }
+                        self.state.dom_version += 1;
+                        self.state.writes.push((handle, attr, v.string()));
+                    }
+                }
+            }
+        }
+        let frame_load = if matches!(k.as_str(), "src" | "srcdoc") {
+            match self.state.heap[id].dom.clone() {
+                Some(handle) => {
+                    let _ = self.sync_preview();
+                    match self.find_snapshot(&handle) {
+                        Some((tag, _, _, _)) if tag == "iframe" => Some((
+                            handle,
+                            v.string(),
+                            (k == "srcdoc").then(|| v.string()),
+                        )),
+                        _ => None,
+                    }
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
         if let Some((_, setter)) = self.accessor(id, &k) {
             if setter != U {
                 self.invoke(setter, Obj(id), vec![v.clone()])?;
@@ -1360,6 +2750,9 @@ impl<'a> Vm<'a> {
             obj.lazy_args = None;
         }
         if obj.constant.contains(&k) {
+            if std::env::var_os("ASTEROID_JS_DEBUG").is_some() {
+                eprintln!("JS assignment to constant: {k} on Obj({id}) trace={}", self.trace.join(" -> "));
+            }
             return Err(Error("assignment to constant"));
         }
         if obj.array {
@@ -1382,21 +2775,72 @@ impl<'a> Vm<'a> {
                 }
             }
         }
-        if let Some(target) = obj.dom.as_ref().or(obj.style.as_ref()) {
-            if self.state.writes.len() >= 128 {
-                return Err(Error("DOM budget"));
+        if let Some(target) = obj.dom.clone().or_else(|| obj.style.clone()) {
+            let is_style = obj.style.is_some();
+            let skip = k.starts_with("on") && k.len() > 2
+                || k.starts_with("__")
+                || matches!(
+                    k.as_str(),
+                    "contentDocument" | "contentWindow" | "dataset" | "classList"
+                        | "style" | "parentNode" | "parentElement" | "ownerDocument"
+                        | "children" | "childNodes" | "firstChild" | "lastChild"
+                        | "firstElementChild" | "lastElementChild" | "attributes"
+                        | "shadowRoot" | "assignedSlot" | "form"
+                )
+                || (!is_style && matches!(v, Obj(_) | Native(_) | Symbol(_)));
+            if !skip {
+                if self.state.writes.len() >= DOM_WRITE_BUDGET {
+                    return Err(Error("DOM budget"));
+                }
+                let prop = match k.as_str() {
+                    "fontWeight" => "font-weight".to_string(),
+                    "className" => "class".to_string(),
+                    "cssText" if is_style => "style".to_string(),
+                    x if is_style => {
+                        let mut kebab = String::new();
+                        for c in x.chars() {
+                            if c.is_ascii_uppercase() {
+                                kebab.push('-');
+                                kebab.push(c.to_ascii_lowercase());
+                            } else {
+                                kebab.push(c);
+                            }
+                        }
+                        format!("__style:{kebab}")
+                    }
+                    x => x.to_string(),
+                };
+                self.state.dom_version += 1;
+                if matches!(k.as_str(), "checked" | "disabled" | "hidden" | "selected")
+                    && !is_style
+                {
+                    if v.truth() {
+                        self.state.writes.push((target, prop, String::new()));
+                    } else {
+                        self.state
+                            .writes
+                            .push((target, format!("__remove_attr:{prop}"), String::new()));
+                    }
+                } else {
+                    let value = if v == Null && is_style {
+                        String::new()
+                    } else {
+                        v.string()
+                    };
+                    self.state.writes.push((target, prop, value));
+                }
             }
-            let prop = match k.as_str() {
-                "fontWeight" => "font-weight",
-                "className" => "class",
-                x => x,
-            };
-            self.state.dom_version += 1;
-            self.state
-                .writes
-                .push((target.clone(), prop.into(), v.string()));
         }
-        obj.props.insert(k, v.clone());
+        self.state.heap[id].props.insert(k, v.clone());
+        if let Some((handle, url, srcdoc)) = frame_load {
+            if !url.is_empty() || srcdoc.is_some() {
+                if let Err(err) = self.load_frame(handle, url, srcdoc) {
+                    self.state
+                        .frame_log
+                        .push(format!("iframe load: {}", err.message()));
+                }
+            }
+        }
         Ok(v)
     }
     fn primitive(&mut self, value: V, prefer_string: bool) -> Res {
@@ -1487,14 +2931,14 @@ impl<'a> Vm<'a> {
     #[inline]
     fn tick(&mut self) -> Res<()> {
         self.steps = self.steps.checked_sub(1).ok_or(Error("step budget"))?;
-        if self.steps % 4096 == 0 && self.started.elapsed().as_secs() >= 6 {
+        if self.steps % 4096 == 0 && self.started.elapsed().as_secs() >= TIME_BUDGET_SECS {
             return Err(Error("time budget"));
         }
         Ok(())
     }
     fn eval(&mut self, t: &Tree, env: usize) -> Res {
         self.tick()?;
-        if self.depth >= 384 {
+        if self.depth >= 768 {
             return Err(Error("call depth"));
         }
         self.depth += 1;
@@ -1641,9 +3085,14 @@ impl<'a> Vm<'a> {
                         continue;
                     }
                     let v = self.eval(x, env)?;
+                    // Blocks share the function environment in this
+                    // interpreter, so a const/let declaration inside a
+                    // loop body is re-executed in the same env: reset the
+                    // constant marker for the new binding.
+                    self.state.heap[scope].constant.remove(key);
                     self.put(scope, key.clone(), v)?;
                     if kind == "const" {
-                        self.state.heap[env].constant.insert(key.clone());
+                        self.state.heap[scope].constant.insert(key.clone());
                     }
                 }
                 Ok(U)
@@ -1684,7 +3133,8 @@ impl<'a> Vm<'a> {
                             .keys()
                             .filter(|k| {
                                 !((obj.array || obj.function.is_some()) && *k == "length"
-                                    || obj.function.is_some() && *k == "prototype")
+                                    || obj.function.is_some() && *k == "prototype"
+                                    || obj.non_enumerable.contains(*k))
                             })
                             .cloned()
                             .collect()
@@ -1701,6 +3151,7 @@ impl<'a> Vm<'a> {
                 };
                 let boundary=self.state.heap.len();
                 for name in keys {
+                    self.state.heap[env].constant.remove(k);
                     self.put(env, k.clone(), text(name))?;
                     if self.loop_body(body, env,boundary)? {
                         break;
@@ -1743,6 +3194,7 @@ impl<'a> Vm<'a> {
                         } else {
                             self.get(&item, key)?
                         };
+                        self.state.heap[env].constant.remove(name);
                         self.put(env, name.clone(), part)?;
                     }
                     if self.loop_body(body, env, boundary)? {
@@ -1937,6 +3389,17 @@ impl<'a> Vm<'a> {
         if op == "await" || op == "yield" {
             let v = self.operand(x, env)?;
             if let Obj(i) = &v {
+                if self.state.heap[*i]
+                    .props
+                    .get("__promise_state")
+                    .is_some_and(|state| state.string() == "pending")
+                {
+                    // Snapshot renderer: pump the job queue (timers, rAF,
+                    // lifecycle) until the promise settles, so async
+                    // functions sequence like they would in a browser.
+                    let id = *i;
+                    self.pump_until_settled(id)?;
+                }
                 if let Some(state) = self.state.heap[*i].props.get("__promise_state") {
                     let value = self.state.heap[*i]
                         .props
@@ -2101,10 +3564,10 @@ impl<'a> Vm<'a> {
         })
     }
     fn invoke(&mut self, callee: V, receiver: V, args: Vec<V>) -> Res {
-        if self.steps % 4096 == 0 && self.started.elapsed().as_secs() >= 6 {
+        if self.steps % 4096 == 0 && self.started.elapsed().as_secs() >= TIME_BUDGET_SECS {
             return Err(Error("time budget"));
         }
-        if self.depth >= 384 {
+        if self.depth >= 768 {
             return Err(Error("call depth"));
         }
         self.depth += 1;
@@ -2139,6 +3602,13 @@ impl<'a> Vm<'a> {
             record(&mut work, v);
         }
         work.extend(self.state.elements.values().copied());
+        for listener in &self.state.listeners {
+            record(&mut work, &listener.target);
+            record(&mut work, &listener.callback);
+        }
+        if let Some(focused) = &self.state.focused {
+            record(&mut work, focused);
+        }
         for job in &self.state.pending {
             record(&mut work, &job.callback);
             for item in &job.args {
@@ -2245,20 +3715,38 @@ impl<'a> Vm<'a> {
         if let Some(i) = self.state.elements.get(&key) {
             return Ok(Obj(*i));
         }
-        let Some(el) = find(self.root, &key) else {
+        let _ = self.sync_preview();
+        let Some((tag, attrs, _, text_content)) = self.find_snapshot(&key) else {
             return Ok(Null);
         };
-        let lookup = el.handle.clone().unwrap_or_else(|| key.clone());
+        let lookup = if key.starts_with("\0tag:") {
+            // Resolve tag lookups to the element's stable handle.
+            let preview = self.state.preview.as_ref().map(|(tree, _)| tree);
+            preview
+                .and_then(|tree| find_ref(tree, &key))
+                .or_else(|| find_ref(self.root, &key))
+                .and_then(|el| el.handle.clone())
+                .unwrap_or_else(|| key.clone())
+        } else {
+            key.clone()
+        };
         if let Some(&id) = self.state.elements.get(&lookup) {
             return Ok(Obj(id));
         }
-        let class = el.attr("class").unwrap_or("").to_string();
-        let id = el.attr("id").unwrap_or("").to_string();
-        let tag = el.tag.to_ascii_uppercase();
+        let attr = |name: &str| {
+            attrs
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default()
+        };
+        let class = attr("class");
+        let id = attr("id");
+        let tag = tag.to_ascii_uppercase();
         let content = if key.starts_with("\0tag:") {
             String::new()
         } else {
-            el.text()
+            text_content
         };
         self.charge(id.len() + tag.len())?;
         let value = self.wrap_element(lookup, class, content)?;
@@ -2271,7 +3759,12 @@ impl<'a> Vm<'a> {
         }
         Ok(value)
     }
-    fn query(&mut self, method: &'static str, input: &str) -> Res {
+    fn query(
+        &mut self,
+        method: &'static str,
+        input: &str,
+        scope: Option<String>,
+    ) -> Res {
         use super::Query;
         self.charge(input.len())?;
         let single = matches!(method, "querySelector" | "getElementById");
@@ -2279,7 +3772,9 @@ impl<'a> Vm<'a> {
             "getElementById" => Query::Id(input),
             "getElementsByTagName" => Query::Tag(input),
             "getElementsByName" => Query::Name(input),
-            "getElementsByClassName" => Query::Classes(input.split_ascii_whitespace().collect()),
+            "getElementsByClassName" => {
+                Query::Classes(input.split_ascii_whitespace().collect())
+            }
             _ => match super::super::css_selectors::selectors(input) {
                 Some(selectors) => Query::Css(selectors),
                 None => {
@@ -2289,30 +3784,49 @@ impl<'a> Vm<'a> {
                 }
             },
         };
-        let mut keys = vec![];
         // Preview the current script's mutations without committing them.
         // On an exception the embedding renderer rolls the script back.
-        let snapshot = if self.state.writes.is_empty() {
-            None
-        } else {
-            let mut root = self.root.clone();
-            Self::apply_writes(
-                &mut root,
-                &mut self.state.detached.clone(),
-                self.state.writes.clone(),
-            )?;
-            Some(root)
-        };
-        query
-            .visit(
-                snapshot.as_ref().unwrap_or(self.root),
-                &mut vec![],
-                single,
-                &mut keys,
-                &mut self.steps,
-            )
-            .map_err(Error)?;
-        if self.started.elapsed().as_secs() >= 6 {
+        self.sync_preview()?;
+        let mut keys = vec![];
+        {
+            let preview = self.state.preview.as_ref().map(|(tree, _)| tree);
+            let tree = preview.unwrap_or(self.root);
+            match &scope {
+                None => {
+                    query
+                        .visit(tree, &mut vec![], single, &mut keys, &mut self.steps)
+                        .map_err(Error)?;
+                }
+                Some(handle) => {
+                    // Element/contentDocument queries search descendants of
+                    // the scope element only.
+                    let scope_el = find_ref(tree, handle).or_else(|| {
+                        self.state
+                            .detached
+                            .values()
+                            .find_map(|node| find_ref(node, handle))
+                    });
+                    if let Some(scope_el) = scope_el {
+                        let mut path = vec![scope_el];
+                        for child in &scope_el.children {
+                            if single && !keys.is_empty() {
+                                break;
+                            }
+                            query
+                                .visit(
+                                    child,
+                                    &mut path,
+                                    single,
+                                    &mut keys,
+                                    &mut self.steps,
+                                )
+                                .map_err(Error)?;
+                        }
+                    }
+                }
+            }
+        }
+        if self.started.elapsed().as_secs() >= TIME_BUDGET_SECS {
             return Err(Error("time budget"));
         }
         if single {
@@ -2328,8 +3842,12 @@ impl<'a> Vm<'a> {
                 .props
                 .insert("item".into(), Native("item"));
             if method != "querySelectorAll" {
-                self.state.heap[i].collection =
-                    Some((method, Rc::from(input), self.state.dom_version));
+                self.state.heap[i].collection = Some((
+                    method,
+                    Rc::from(input),
+                    self.state.dom_version,
+                    scope,
+                ));
             }
         }
         Ok(result)
@@ -2340,6 +3858,15 @@ impl<'a> Vm<'a> {
             style: Some(key.clone()),
             ..Default::default()
         })?;
+        for (method, native) in [
+            ("setProperty", "style.setProperty"),
+            ("getPropertyValue", "style.getPropertyValue"),
+            ("removeProperty", "style.removeProperty"),
+        ] {
+            self.state.heap[style]
+                .props
+                .insert(method.into(), Native(native));
+        }
         let el = self.alloc(Object {
             dom: Some(key.clone()),
             ..Default::default()
@@ -2494,7 +4021,129 @@ impl<'a> Vm<'a> {
         result.push_str(&input[offset..]);
         Ok(text(result))
     }
+    fn json_stringify(
+        &mut self,
+        value: &V,
+        stack: &mut Vec<usize>,
+    ) -> Res<Option<String>> {
+        self.tick()?;
+        Ok(Some(match value {
+            U | Native(_) | Symbol(_) => return Ok(None),
+            Null => "null".into(),
+            Bool(b) => b.to_string(),
+            Num(n) => {
+                if n.is_finite() {
+                    n.to_string()
+                } else {
+                    "null".into()
+                }
+            }
+            Str(s) => {
+                let mut out = String::with_capacity(s.len() + 2);
+                out.push('"');
+                for c in s.chars() {
+                    match c {
+                        '"' => out.push_str("\\\""),
+                        '\\' => out.push_str("\\\\"),
+                        '\n' => out.push_str("\\n"),
+                        '\r' => out.push_str("\\r"),
+                        '\t' => out.push_str("\\t"),
+                        c if (c as u32) < 0x20 => {
+                            out.push_str(&format!("\\u{:04x}", c as u32))
+                        }
+                        c => out.push(c),
+                    }
+                }
+                out.push('"');
+                out
+            }
+            Obj(id) => {
+                if stack.contains(id) {
+                    let exception = self.native(
+                        "TypeError",
+                        U,
+                        vec![text("Converting circular structure to JSON")],
+                    )?;
+                    return Err(Flow::Throw(exception));
+                }
+                if let Some(date) = self.state.heap[*id].date {
+                    return Ok(Some(format!("\"{}\"", date_string(date, true))));
+                }
+                let to_json = self.get(value, "toJSON")?;
+                if self.callable(&to_json) {
+                    let converted = self.invoke(to_json, value.clone(), vec![])?;
+                    return self.json_stringify(&converted, stack);
+                }
+                stack.push(*id);
+                let result = if self.state.heap[*id].array {
+                    let len = self.get(value, "length")?.number() as usize;
+                    let mut parts = Vec::new();
+                    for index in 0..len.min(65_536) {
+                        let item = self.get(value, &index.to_string())?;
+                        parts.push(
+                            self.json_stringify(&item, stack)?
+                                .unwrap_or_else(|| "null".into()),
+                        );
+                    }
+                    format!("[{}]", parts.join(","))
+                } else {
+                    let props: Vec<(String, V)> = self.state.heap[*id]
+                        .props
+                        .iter()
+                        .filter(|(k, _)| {
+                            !k.starts_with("__")
+                                && !self.state.heap[*id].non_enumerable.contains(*k)
+                        })
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect();
+                    let mut parts = Vec::new();
+                    for (key, item) in props {
+                        if let Some(serialized) =
+                            self.json_stringify(&item, stack)?
+                        {
+                            let key_json = self
+                                .json_stringify(&text(key), stack)?
+                                .unwrap_or_default();
+                            parts.push(format!("{key_json}:{serialized}"));
+                        }
+                    }
+                    format!("{{{}}}", parts.join(","))
+                };
+                stack.pop();
+                result
+            }
+        }))
+    }
+    fn dom_handle_of(&self, value: &V) -> Option<String> {
+        match value {
+            Obj(i) if *i == DOC => Some("\0tag:#document".into()),
+            Obj(i) => self.state.heap[*i].dom.clone(),
+            _ => None,
+        }
+    }
+    fn write_dom(&mut self, target: String, key: String, value: String) -> Res<()> {
+        if self.state.writes.len() >= DOM_WRITE_BUDGET {
+            return Err(Error("DOM budget"));
+        }
+        self.state.dom_version += 1;
+        self.state.writes.push((target, key, value));
+        Ok(())
+    }
+    fn node_arg(&mut self, value: V) -> Res<V> {
+        match value {
+            Obj(_) => Ok(value),
+            other => self.native("createTextNode", Obj(DOC), vec![text(other.string())]),
+        }
+    }
     fn native(&mut self, name: &'static str, receiver: V, args: Vec<V>) -> Res {
+        let debug = std::env::var_os("ASTEROID_JS_DEBUG").is_some();
+        let result = self.native_inner(name, receiver, args);
+        if debug && result.is_err() {
+            eprintln!("JS native failed: {name}");
+        }
+        result
+    }
+    fn native_inner(&mut self, name: &'static str, receiver: V, args: Vec<V>) -> Res {
         let first = arg(&args, 0);
         let second = arg(&args, 1);
         match name {
@@ -2512,6 +4161,16 @@ impl<'a> Vm<'a> {
                         Err(Flow::Throw(ex))
                     }
                     Err(e) => Err(e),
+                }
+            }
+            "JSON.stringify" => {
+                let mut stack = Vec::new();
+                match self.json_stringify(&first, &mut stack)? {
+                    Some(serialized) => {
+                        self.charge(serialized.len())?;
+                        Ok(text(serialized))
+                    }
+                    None => Ok(U),
                 }
             }
             "encodeURIComponent" => {
@@ -2542,6 +4201,28 @@ impl<'a> Vm<'a> {
             ),
             "test" | "exec" | "replace" | "match" => self.strings(name, receiver, first, second),
             "performance.now" => Ok(Num(self.started.elapsed().as_secs_f64() * 1000.0)),
+            "performance.mark" | "performance.measure" => {
+                let id = self.alloc(Object::default())?;
+                self.put(id, "name".into(), first)?;
+                self.put(
+                    id,
+                    "entryType".into(),
+                    text(if name == "performance.mark" {
+                        "mark"
+                    } else {
+                        "measure"
+                    }),
+                )?;
+                self.put(
+                    id,
+                    "startTime".into(),
+                    Num(self.started.elapsed().as_secs_f64() * 1000.0),
+                )?;
+                self.put(id, "duration".into(), Num(0.))?;
+                Ok(Obj(id))
+            }
+            "performance.getEntries" | "performance.getEntriesByName"
+            | "performance.getEntriesByType" => self.array(vec![]),
             "getSeconds" | "setSeconds" | "getUTCSeconds" | "setUTCSeconds" => {
                 let Obj(i) = receiver else {
                     return Err(Error("invalid date receiver"));
@@ -2860,32 +4541,20 @@ impl<'a> Vm<'a> {
                 let Obj(marker) = receiver else {
                     return Err(Error("invalid promise resolver"));
                 };
-                let id = self
-                    .state
-                    .heap[marker]
+                let id = self.state.heap[marker]
                     .props
                     .get("__promise_id")
                     .map(|v| v.number() as usize)
                     .ok_or(Error("invalid promise resolver"))?;
-                let state = self
-                    .state
-                    .heap[id]
-                    .props
-                    .get("__promise_state")
-                    .map(|v| v.string())
-                    .unwrap_or_default();
-                if state == "pending" {
-                    self.put(
-                        id,
-                        "__promise_state".into(),
-                        text(if name == "Promise.settle" {
-                            "fulfilled"
-                        } else {
-                            "rejected"
-                        }),
-                    )?;
-                    self.put(id, "__promise_value".into(), first)?;
-                }
+                self.settle_promise(
+                    id,
+                    if name == "Promise.settle" {
+                        "fulfilled"
+                    } else {
+                        "rejected"
+                    },
+                    first,
+                )?;
                 Ok(U)
             }
             "Promise.then" | "Promise.catch" | "Promise.finally" => {
@@ -2915,7 +4584,47 @@ impl<'a> Vm<'a> {
                     vm.put(id, "__promise_value".into(), value)?;
                     Ok(Obj(id))
                 };
+                if state == "pending" && name != "Promise.finally" {
+                    let result = make(self, "pending", U)?;
+                    let Obj(result_id) = result else { unreachable!() };
+                    let callbacks = match self.state.heap[id]
+                        .props
+                        .get("__then_callbacks")
+                        .cloned()
+                    {
+                        Some(existing) => existing,
+                        None => {
+                            let created = self.array(vec![])?;
+                            self.put(id, "__then_callbacks".into(), created.clone())?;
+                            created
+                        }
+                    };
+                    let entry = self.array(vec![
+                        if name == "Promise.then" {
+                            first.clone()
+                        } else {
+                            U
+                        },
+                        if name == "Promise.then" {
+                            second.clone()
+                        } else {
+                            first.clone()
+                        },
+                        Num(result_id as f64),
+                    ])?;
+                    self.native("push", callbacks, vec![entry])?;
+                    return Ok(result);
+                }
                 if name == "Promise.finally" {
+                    if state == "pending" {
+                        // finally on a pending promise: chain through then.
+                        let handler = first.clone();
+                        return self.native(
+                            "Promise.then",
+                            receiver,
+                            vec![handler.clone(), handler],
+                        );
+                    }
                     if self.callable(&first) {
                         let _ = self.invoke(first, U, vec![]);
                     }
@@ -3019,11 +4728,20 @@ impl<'a> Vm<'a> {
                     {
                         return Err(Error("invalid accessor"));
                     }
+                    // defineProperty defaults enumerable to false.
+                    if self.get(&descriptor, "enumerable")? != Bool(true) {
+                        self.state.heap[i].non_enumerable.insert(key.clone());
+                    }
                     self.state.heap[i].accessors.insert(key, (getter, setter));
                     return Ok(first);
                 }
                 let value = self.get(&descriptor, "value")?;
                 self.put(i, key.clone(), value)?;
+                if self.get(&descriptor, "enumerable")? != Bool(true) {
+                    self.state.heap[i].non_enumerable.insert(key.clone());
+                } else {
+                    self.state.heap[i].non_enumerable.remove(&key);
+                }
                 if !self.get(&descriptor, "writable")?.truth() {
                     self.state.heap[i].constant.insert(key);
                 }
@@ -3039,6 +4757,10 @@ impl<'a> Vm<'a> {
                 let props: Vec<(String, V)> = self.state.heap[i]
                     .props
                     .iter()
+                    .filter(|(k, _)| {
+                        !k.starts_with("__")
+                            && !self.state.heap[i].non_enumerable.contains(*k)
+                    })
                     .map(|(k, v)| (k.clone(), v.clone()))
                     .collect();
                 match name {
@@ -3115,13 +4837,18 @@ impl<'a> Vm<'a> {
                 } else {
                     first.string().to_ascii_lowercase()
                 };
-                if tag.is_empty() || !tag.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
+                if tag.is_empty()
+                    || !tag
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                {
                     return Err(Error("invalid tag"));
                 }
-                if self.state.elements.len() > 512 {
+                if self.state.elements.len() > 65_536 {
                     return Err(Error("DOM budget"));
                 }
-                let key = format!("\0node:{}", self.state.elements.len());
+                let key = format!("\0node:{}", self.state.next_node);
+                self.state.next_node += 1;
                 let content = if name == "createTextNode" {
                     first.string()
                 } else {
@@ -3131,7 +4858,11 @@ impl<'a> Vm<'a> {
                     tag: tag.clone(),
                     handle: Some(key.clone()),
                     attrs: vec![],
-                    children: vec![Node::Text(content.clone())],
+                    children: if content.is_empty() {
+                        vec![]
+                    } else {
+                        vec![Node::Text(content.clone())]
+                    },
                 });
                 self.state.detached.insert(key.clone(), node);
                 let tag_name = tag.to_ascii_uppercase();
@@ -3144,33 +4875,27 @@ impl<'a> Vm<'a> {
                 Ok(el)
             }
             "appendChild" | "removeChild" => {
-                let (Obj(parent), Obj(child)) = (receiver, first.clone()) else {
+                let parent_handle = self
+                    .dom_handle_of(&receiver)
+                    .ok_or(Error("missing parent"))?;
+                let Obj(child) = first.clone() else {
                     return Err(Error("expected DOM node"));
                 };
-                let id = self.state.heap[parent]
-                    .dom
-                    .clone()
-                    .ok_or(Error("missing parent"))?;
                 let key = self.state.heap[child]
                     .dom
                     .clone()
                     .ok_or(Error("missing child"))?;
-                if id == key
-                    || self.state.writes.len() >= 128
-                    || name == "appendChild" && !key.starts_with("\0node:")
-                {
+                if parent_handle == key {
                     return Err(Error("unsupported DOM move"));
                 }
-                self.state.dom_version += 1;
-                self.state.writes.push((id, name.into(), key));
-                self.state.heap[child].props.insert(
-                    "parentNode".into(),
-                    if name == "appendChild" {
-                        Obj(parent)
-                    } else {
-                        Null
-                    },
-                );
+                if name == "appendChild" {
+                    // Reject cycles: child must not be an ancestor of parent.
+                    let chain = self.element_path(&parent_handle);
+                    if chain.iter().any(|(handle, _)| handle == &key) {
+                        return Err(Error("unsupported DOM move"));
+                    }
+                }
+                self.write_dom(parent_handle, name.into(), key)?;
                 Ok(first)
             }
             "getAttribute" => {
@@ -3179,20 +4904,18 @@ impl<'a> Vm<'a> {
                 };
                 let id = self.state.heap[i]
                     .dom
-                    .as_ref()
+                    .clone()
                     .ok_or(Error("expected element"))?;
                 let attr = first.string();
-                if let Some((_, _, v)) = self
-                    .state
-                    .writes
-                    .iter()
-                    .rev()
-                    .find(|(target, k, _)| target == id && k == &attr)
-                {
-                    return Ok(text(v));
-                }
-                Ok(find(self.root, id)
-                    .and_then(|el| el.attr(&attr))
+                self.sync_preview()?;
+                Ok(self
+                    .find_snapshot(&id)
+                    .and_then(|(_, attrs, _, _)| {
+                        attrs
+                            .into_iter()
+                            .find(|(k, _)| k.eq_ignore_ascii_case(&attr))
+                            .map(|(_, v)| v)
+                    })
                     .map_or(Null, text))
             }
             "getElementById"
@@ -3200,7 +4923,14 @@ impl<'a> Vm<'a> {
             | "querySelectorAll"
             | "getElementsByTagName"
             | "getElementsByName"
-            | "getElementsByClassName" => self.query(name, &first.string()),
+            | "getElementsByClassName" => {
+                let scope = match &receiver {
+                    Obj(i) if *i == DOC || *i == GLOBAL => None,
+                    Obj(i) => self.state.heap[*i].dom.clone(),
+                    _ => None,
+                };
+                self.query(name, &first.string(), scope)
+            }
             "item" => {
                 let v = self.get(&receiver, &(first.int() as u32).to_string())?;
                 Ok(if v == U { Null } else { v })
@@ -3211,7 +4941,9 @@ impl<'a> Vm<'a> {
                 };
                 let k = first.string().to_ascii_lowercase();
                 if k.is_empty()
-                    || !k.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b':'))
+                    || !k.bytes().all(|c| {
+                        c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b':')
+                    })
                 {
                     return Err(Error("unsupported attribute"));
                 }
@@ -3219,32 +4951,176 @@ impl<'a> Vm<'a> {
                     .dom
                     .clone()
                     .ok_or(Error("invalid element"))?;
-                if self.state.writes.len() >= 128 {
-                    return Err(Error("DOM budget"));
-                }
-                self.state.dom_version += 1;
-                self.state.writes.push((id, k, second.string()));
-                Ok(U)
-            }
-            "append" | "prepend" | "insertBefore" | "replaceChild"
-            | "insertAdjacentElement" => {
-                for arg in &args {
-                    if let Obj(_) = arg {
-                        let _ = self.native("appendChild", receiver.clone(), vec![arg.clone()]);
+                let value = second.string();
+                self.write_dom(id.clone(), k.clone(), value.clone())?;
+                if k == "src" {
+                    let _ = self.sync_preview();
+                    if self
+                        .find_snapshot(&id)
+                        .is_some_and(|(tag, _, _, _)| tag == "iframe")
+                        && !value.is_empty()
+                    {
+                        if let Err(err) = self.load_frame(id, value, None) {
+                            self.state
+                                .frame_log
+                                .push(format!("iframe load: {}", err.message()));
+                        }
                     }
                 }
                 Ok(U)
             }
-            "insertAdjacentHTML" => Ok(U),
+            "append" | "prepend" | "replaceChildren" => {
+                let parent_handle = self
+                    .dom_handle_of(&receiver)
+                    .ok_or(Error("missing parent"))?;
+                let mut nodes = Vec::new();
+                for arg in &args {
+                    nodes.push(self.node_arg(arg.clone())?);
+                }
+                if name == "replaceChildren" {
+                    self.write_dom(
+                        parent_handle.clone(),
+                        "__clear_children".into(),
+                        String::new(),
+                    )?;
+                }
+                if name == "prepend" {
+                    self.sync_preview()?;
+                    let first_child = self
+                        .find_snapshot(&parent_handle)
+                        .and_then(|(_, _, children, _)| {
+                            children.into_iter().find_map(|(handle, _)| handle)
+                        });
+                    for node in nodes {
+                        let Obj(child) = node else { continue };
+                        let key = self.state.heap[child]
+                            .dom
+                            .clone()
+                            .unwrap_or_default();
+                        match &first_child {
+                            Some(reference) => {
+                                self.write_dom(
+                                    parent_handle.clone(),
+                                    "__insert_before".into(),
+                                    format!("{key}\u{1}{reference}"),
+                                )?;
+                            }
+                            None => {
+                                self.write_dom(
+                                    parent_handle.clone(),
+                                    "appendChild".into(),
+                                    key,
+                                )?;
+                            }
+                        }
+                    }
+                } else {
+                    for node in nodes {
+                        let Obj(child) = node else { continue };
+                        let key = self.state.heap[child]
+                            .dom
+                            .clone()
+                            .unwrap_or_default();
+                        self.write_dom(
+                            parent_handle.clone(),
+                            "appendChild".into(),
+                            key,
+                        )?;
+                    }
+                }
+                Ok(U)
+            }
+            "insertBefore" => {
+                let parent_handle = self
+                    .dom_handle_of(&receiver)
+                    .ok_or(Error("missing parent"))?;
+                let node = self.node_arg(first.clone())?;
+                let Obj(child) = node else {
+                    return Err(Error("expected DOM node"));
+                };
+                let key = self.state.heap[child]
+                    .dom
+                    .clone()
+                    .ok_or(Error("missing child"))?;
+                let reference = match &second {
+                    Obj(ref_id) => self.state.heap[*ref_id].dom.clone(),
+                    _ => None,
+                };
+                match reference {
+                    Some(reference) => self.write_dom(
+                        parent_handle,
+                        "__insert_before".into(),
+                        format!("{key}\u{1}{reference}"),
+                    )?,
+                    None => {
+                        self.write_dom(parent_handle, "appendChild".into(), key)?
+                    }
+                }
+                Ok(first)
+            }
+            "replaceChild" => {
+                let parent_handle = self
+                    .dom_handle_of(&receiver)
+                    .ok_or(Error("missing parent"))?;
+                let node = self.node_arg(first.clone())?;
+                let (Obj(child), Obj(old)) = (node, second.clone()) else {
+                    return Err(Error("expected DOM node"));
+                };
+                let key = self.state.heap[child]
+                    .dom
+                    .clone()
+                    .ok_or(Error("missing child"))?;
+                let old_key = self.state.heap[old]
+                    .dom
+                    .clone()
+                    .ok_or(Error("missing child"))?;
+                self.write_dom(
+                    parent_handle,
+                    "__replace_child".into(),
+                    format!("{key}\u{1}{old_key}"),
+                )?;
+                Ok(second)
+            }
+            "insertAdjacentElement" => {
+                let position = first.string().to_ascii_lowercase();
+                let node = second.clone();
+                match position.as_str() {
+                    "afterbegin" => {
+                        self.native("prepend", receiver, vec![node])?;
+                    }
+                    "beforebegin" | "afterend" => {
+                        let parent = self.get(&receiver, "parentNode")?;
+                        if parent != Null {
+                            self.native("appendChild", parent, vec![node])?;
+                        }
+                    }
+                    _ => {
+                        self.native("appendChild", receiver, vec![node])?;
+                    }
+                }
+                Ok(second)
+            }
+            "insertAdjacentHTML" => {
+                let parent_handle = self
+                    .dom_handle_of(&receiver)
+                    .ok_or(Error("missing parent"))?;
+                self.write_dom(
+                    parent_handle,
+                    "__insert_adjacent_html".into(),
+                    format!(
+                        "{}\u{1}{}",
+                        first.string().to_ascii_lowercase(),
+                        second.string()
+                    ),
+                )?;
+                Ok(U)
+            }
             "remove" => {
                 let Obj(i) = receiver else {
                     return Err(Error("expected element"));
                 };
                 if let Some(id) = self.state.heap[i].dom.clone() {
-                    if self.state.writes.len() < 128 {
-                        self.state.dom_version += 1;
-                        self.state.writes.push((id, "__remove".into(), String::new()));
-                    }
+                    self.write_dom(id, "__remove".into(), String::new())?;
                 }
                 Ok(U)
             }
@@ -3257,22 +5133,22 @@ impl<'a> Vm<'a> {
                     .clone()
                     .ok_or(Error("expected element"))?;
                 let attr = first.string().to_ascii_lowercase();
-                let present = find(self.root, &id)
-                    .is_some_and(|el| el.attr(&attr).is_some());
+                self.sync_preview()?;
+                let present = self.find_snapshot(&id).is_some_and(|(_, attrs, _, _)| {
+                    attrs.iter().any(|(k, _)| k.eq_ignore_ascii_case(&attr))
+                });
                 if name == "hasAttribute" {
                     return Ok(Bool(present));
                 }
-                if self.state.writes.len() >= 128 {
-                    return Err(Error("DOM budget"));
-                }
-                self.state.dom_version += 1;
                 if name == "removeAttribute" || present {
-                    self.state
-                        .writes
-                        .push((id, format!("__remove_attr:{attr}"), String::new()));
+                    self.write_dom(
+                        id,
+                        format!("__remove_attr:{attr}"),
+                        String::new(),
+                    )?;
                     Ok(Bool(false))
                 } else {
-                    self.state.writes.push((id, attr, String::new()));
+                    self.write_dom(id, attr, String::new())?;
                     Ok(Bool(true))
                 }
             }
@@ -3282,42 +5158,142 @@ impl<'a> Vm<'a> {
                 };
                 let selector = first.string();
                 let id = self.state.heap[i].dom.clone().unwrap_or_default();
-                let matched = find(self.root, &id).is_some_and(|el| {
-                    let sel = selector.trim();
-                    if let Some(class) = sel.strip_prefix('.') {
-                        el.class(class)
-                    } else if let Some(want) = sel.strip_prefix('#') {
-                        el.attr("id") == Some(want)
-                    } else if sel.starts_with('[') && sel.ends_with(']') {
-                        let inner = &sel[1..sel.len() - 1];
-                        match inner.split_once('=') {
-                            Some((attr, value)) => {
-                                el.attr(attr.trim())
-                                    == Some(value.trim().trim_matches(['"', '\'']))
-                            }
-                            None => el.attr(inner.trim()).is_some(),
+                let chain = self.element_path(&id);
+                let selectors =
+                    super::super::css_selectors::selectors(&selector)
+                        .unwrap_or_default();
+                let matched_handle = {
+                    let preview = self.state.preview.as_ref().map(|(tree, _)| tree);
+                    let mut path: Vec<&Element> = Vec::new();
+                    for (handle, _) in &chain {
+                        if handle.is_empty() {
+                            continue;
+                        }
+                        let el = preview
+                            .and_then(|tree| find_ref(tree, handle))
+                            .or_else(|| find_ref(self.root, handle))
+                            .or_else(|| {
+                                self.state
+                                    .detached
+                                    .values()
+                                    .find_map(|node| find_ref(node, handle))
+                            });
+                        if let Some(el) = el {
+                            path.push(el);
+                        }
+                    }
+                    let matches_at = |path: &[&Element]| {
+                        selectors.iter().any(|parts| {
+                            super::super::css_selectors::matches(path, parts)
+                        })
+                    };
+                    if name == "matches" {
+                        if matches_at(&path) {
+                            Some(id.clone())
+                        } else {
+                            None
                         }
                     } else {
-                        el.tag.eq_ignore_ascii_case(sel)
+                        let mut found = None;
+                        for end in (1..=path.len()).rev() {
+                            if matches_at(&path[..end]) {
+                                found = path[end - 1].handle.clone();
+                                break;
+                            }
+                        }
+                        found
                     }
-                });
-                if name == "matches" {
-                    Ok(Bool(matched))
-                } else if matched {
-                    Ok(receiver)
-                } else {
-                    Ok(Null)
+                };
+                match matched_handle {
+                    Some(handle) if name == "closest" => self.element(handle),
+                    Some(_) => Ok(Bool(true)),
+                    None if name == "closest" => Ok(Null),
+                    None => Ok(Bool(false)),
                 }
             }
-            "focus" | "blur" | "click" | "scrollIntoView" => Ok(U),
+            "click" => self.click_element(receiver),
+            "focus" => {
+                if matches!(receiver, Obj(GLOBAL) | Obj(DOC)) {
+                    self.fire_simple(receiver, "focus", false)?;
+                    Ok(U)
+                } else {
+                    self.set_focus(receiver, true)
+                }
+            }
+            "blur" => {
+                if matches!(receiver, Obj(GLOBAL) | Obj(DOC)) {
+                    self.fire_simple(receiver, "blur", false)?;
+                    Ok(U)
+                } else {
+                    self.set_focus(receiver, false)
+                }
+            }
+            "scrollIntoView" | "setPointerCapture" | "releasePointerCapture" => {
+                Ok(U)
+            }
+            "hasPointerCapture" => Ok(Bool(false)),
             "getBoundingClientRect" => {
                 let id = self.alloc(Object::default())?;
-                for key in ["x", "y", "top", "left", "right", "bottom", "width", "height"] {
+                for key in [
+                    "x", "y", "top", "left", "right", "bottom", "width", "height",
+                ] {
                     self.put(id, key.into(), Num(0.))?;
                 }
                 Ok(Obj(id))
             }
-            "cloneNode" => Ok(receiver),
+            "cloneNode" => {
+                let Obj(i) = receiver else {
+                    return Ok(receiver);
+                };
+                let Some(handle) = self.state.heap[i].dom.clone() else {
+                    return Ok(receiver);
+                };
+                self.sync_preview()?;
+                let preview = self.state.preview.as_ref().map(|(tree, _)| tree);
+                let cloned = preview
+                    .and_then(|tree| find_ref(tree, &handle))
+                    .or_else(|| find_ref(self.root, &handle))
+                    .or_else(|| {
+                        self.state
+                            .detached
+                            .values()
+                            .find_map(|node| find_ref(node, &handle))
+                    })
+                    .cloned();
+                let Some(mut element) = cloned else {
+                    return Ok(receiver);
+                };
+                if !first.truth() {
+                    element.children = vec![];
+                }
+                let key = format!("\0node:{}", self.state.next_node);
+                let prefix = format!("\0clone:{}:", self.state.next_node);
+                let mut node = Node::Element(element);
+                let mut counter = self.state.next_node;
+                assign_tree_handles(&mut node, &mut counter, &prefix);
+                self.state.next_node = counter;
+                let (tag, class, content) = match &node {
+                    Node::Element(el) => (
+                        el.tag.to_ascii_uppercase(),
+                        el.attr("class").unwrap_or("").to_string(),
+                        el.text(),
+                    ),
+                    _ => (String::new(), String::new(), String::new()),
+                };
+                // The clone root handle is the first assigned handle.
+                let root_key = match &node {
+                    Node::Element(el) => el.handle.clone().unwrap_or(key),
+                    _ => key,
+                };
+                self.state.detached.insert(root_key.clone(), node);
+                let wrapper = self.wrap_element(root_key, class, content)?;
+                if let Obj(wrapper_id) = wrapper {
+                    self.state.heap[wrapper_id]
+                        .props
+                        .insert("tagName".into(), text(tag));
+                }
+                Ok(wrapper)
+            }
             "classList.add" | "classList.remove" | "classList.toggle"
             | "classList.contains" => {
                 let Obj(i) = receiver else {
@@ -3334,18 +5310,18 @@ impl<'a> Vm<'a> {
                     return Err(Error("expected classList"));
                 };
                 let dom = self.state.heap[el_id].dom.clone().unwrap_or_default();
-                let current = find(self.root, &dom)
-                    .and_then(|el| el.attr("class"))
-                    .unwrap_or("")
-                    .to_string();
+                let _ = self.sync_preview();
+                let current = self
+                    .find_snapshot(&dom)
+                    .and_then(|(_, attrs, _, _)| {
+                        attrs
+                            .into_iter()
+                            .find(|(k, _)| k.eq_ignore_ascii_case("class"))
+                            .map(|(_, v)| v)
+                    })
+                    .unwrap_or_default();
                 let mut classes: Vec<String> =
                     current.split_whitespace().map(str::to_string).collect();
-                // Escrituras previas de class en esta sesión
-                for (target, key, value) in &self.state.writes {
-                    if target == &dom && key == "class" {
-                        classes = value.split_whitespace().map(str::to_string).collect();
-                    }
-                }
                 let wanted: Vec<String> = args.iter().map(|a| a.string()).collect();
                 if name == "classList.contains" {
                     return Ok(Bool(
@@ -3369,7 +5345,7 @@ impl<'a> Vm<'a> {
                         }
                     }
                 }
-                if self.state.writes.len() >= 128 {
+                if self.state.writes.len() >= DOM_WRITE_BUDGET {
                     return Err(Error("DOM budget"));
                 }
                 self.state.dom_version += 1;
@@ -3430,13 +5406,18 @@ impl<'a> Vm<'a> {
                 }
                 let id = self.state.next_timer;
                 self.state.next_timer += 1;
-                let delay = if name == "queueMicrotask" { 0 } else { 16 };
-                self.queue(
-                    Task::Timer(id),
-                    self.state.now + delay + 1,
-                    first,
-                    vec![Num(self.state.now as f64)],
-                )?;
+                if name == "queueMicrotask" {
+                    self.queue(Task::Microtask(id), self.state.now, first, vec![])?;
+                } else {
+                    self.queue(
+                        Task::Timer(id),
+                        self.state.now + 17,
+                        first,
+                        vec![Num(
+                            self.started.elapsed().as_secs_f64() * 1000.,
+                        )],
+                    )?;
+                }
                 Ok(Num(id as f64))
             }
             "cancelAnimationFrame" => {
@@ -3497,12 +5478,140 @@ impl<'a> Vm<'a> {
                         "pathname",
                         if path.is_empty() { "/".into() } else { path.into() },
                     ),
-                    ("search", search),
+                    ("search", search.clone()),
                     ("hash", hash),
                 ] {
                     self.put(id, key.into(), text(value))?;
                 }
+                let params = self.native("URLSearchParams", U, vec![text(search)])?;
+                self.put(id, "searchParams".into(), params)?;
                 Ok(Obj(id))
+            }
+            "URLSearchParams" => {
+                let query = first.string();
+                let query = query.strip_prefix('?').unwrap_or(&query).to_string();
+                let mut pairs: Vec<V> = vec![];
+                for part in query.split('&').filter(|p| !p.is_empty()) {
+                    let (k, v) = part.split_once('=').unwrap_or((part, ""));
+                    let decode = |s: &str| {
+                        let replaced = s.replace('+', " ");
+                        let mut out = Vec::new();
+                        let bytes = replaced.as_bytes();
+                        let mut i = 0;
+                        while i < bytes.len() {
+                            let hex = if bytes[i] == b'%' && i + 2 < bytes.len() {
+                                u8::from_str_radix(&replaced[i + 1..i + 3], 16).ok()
+                            } else {
+                                None
+                            };
+                            if let Some(b) = hex {
+                                out.push(b);
+                                i += 3;
+                            } else {
+                                out.push(bytes[i]);
+                                i += 1;
+                            }
+                        }
+                        String::from_utf8_lossy(&out).into_owned()
+                    };
+                    pairs.push(self.array(vec![text(decode(k)), text(decode(v))])?);
+                }
+                let entries = self.array(pairs)?;
+                let id = self.alloc(Object::default())?;
+                self.put(id, "__entries".into(), entries)?;
+                for key in [
+                    "get", "getAll", "has", "set", "append", "delete", "toString",
+                    "entries", "keys", "values", "forEach",
+                ] {
+                    self.put(
+                        id,
+                        key.into(),
+                        Native(match key {
+                            "get" => "URLSearchParams.get",
+                            "getAll" => "URLSearchParams.getAll",
+                            "has" => "URLSearchParams.has",
+                            "set" => "URLSearchParams.set",
+                            "append" => "URLSearchParams.append",
+                            "delete" => "URLSearchParams.delete",
+                            "toString" => "URLSearchParams.toString",
+                            "entries" => "URLSearchParams.entries",
+                            "keys" => "URLSearchParams.keys",
+                            "values" => "URLSearchParams.values",
+                            _ => "URLSearchParams.forEach",
+                        }),
+                    )?;
+                }
+                Ok(Obj(id))
+            }
+            "URLSearchParams.get" | "URLSearchParams.getAll" | "URLSearchParams.has"
+            | "URLSearchParams.set" | "URLSearchParams.append"
+            | "URLSearchParams.delete" | "URLSearchParams.toString"
+            | "URLSearchParams.entries" | "URLSearchParams.keys"
+            | "URLSearchParams.values" => {
+                let entries = self.get(&receiver, "__entries")?;
+                let len = self.get(&entries, "length")?.number() as usize;
+                let mut pairs: Vec<(String, String)> = vec![];
+                for i in 0..len.min(4096) {
+                    let pair = self.get(&entries, &i.to_string())?;
+                    pairs.push((
+                        self.get(&pair, "0")?.string(),
+                        self.get(&pair, "1")?.string(),
+                    ));
+                }
+                let key = first.string();
+                match name {
+                    "URLSearchParams.get" => Ok(pairs
+                        .iter()
+                        .find(|(k, _)| *k == key)
+                        .map(|(_, v)| text(v.clone()))
+                        .unwrap_or(Null)),
+                    "URLSearchParams.getAll" => self.array(
+                        pairs
+                            .iter()
+                            .filter(|(k, _)| *k == key)
+                            .map(|(_, v)| text(v.clone()))
+                            .collect(),
+                    ),
+                    "URLSearchParams.has" => {
+                        Ok(Bool(pairs.iter().any(|(k, _)| *k == key)))
+                    }
+                    "URLSearchParams.toString" => Ok(text(
+                        pairs
+                            .iter()
+                            .map(|(k, v)| format!("{k}={v}"))
+                            .collect::<Vec<_>>()
+                            .join("&"),
+                    )),
+                    "URLSearchParams.entries" => Ok(entries),
+                    "URLSearchParams.keys" => {
+                        self.array(pairs.iter().map(|(k, _)| text(k.clone())).collect())
+                    }
+                    "URLSearchParams.values" => {
+                        self.array(pairs.iter().map(|(_, v)| text(v.clone())).collect())
+                    }
+                    _ => {
+                        let value = second.string();
+                        match name {
+                            "URLSearchParams.delete" => {
+                                pairs.retain(|(k, _)| *k != key)
+                            }
+                            "URLSearchParams.append" => pairs.push((key, value)),
+                            _ => {
+                                pairs.retain(|(k, _)| *k != key);
+                                pairs.push((key, value));
+                            }
+                        }
+                        let mut rebuilt = vec![];
+                        for (k, v) in pairs {
+                            rebuilt.push(self.array(vec![text(k), text(v)])?);
+                        }
+                        let rebuilt = self.array(rebuilt)?;
+                        if let Obj(id) = receiver {
+                            self.put(id, "__entries".into(), rebuilt)?;
+                        }
+                        Ok(U)
+                    }
+                }
             }
             "TextEncoder" => {
                 let id = self.alloc(Object::default())?;
@@ -3538,6 +5647,23 @@ impl<'a> Vm<'a> {
                 Ok(Obj(id))
             }
             "style.getPropertyValue" => Ok(text("")),
+            "style.setProperty" => {
+                if let Obj(id) = receiver {
+                    if let Some(target) = self.state.heap[id].style.clone() {
+                        if self.state.writes.len() >= DOM_WRITE_BUDGET {
+                            return Err(Error("DOM budget"));
+                        }
+                        self.state.dom_version += 1;
+                        self.state.writes.push((
+                            target,
+                            format!("__style:{}", first.string()),
+                            second.string(),
+                        ));
+                    }
+                }
+                Ok(U)
+            }
+            "style.removeProperty" => Ok(text("")),
             "matchMedia" => {
                 let id = self.alloc(Object::default())?;
                 self.put(id, "matches".into(), Bool(false))?;
@@ -3547,12 +5673,83 @@ impl<'a> Vm<'a> {
                 }
                 Ok(Obj(id))
             }
-            "dispatchEvent" => Ok(Bool(true)),
-            "Event" | "CustomEvent" => {
-                let id = self.alloc(Object::default())?;
-                self.put(id, "type".into(), first)?;
-                self.put(id, "detail".into(), second)?;
-                Ok(Obj(id))
+            "dispatchEvent" => {
+                let allowed =
+                    self.dispatch_event(receiver, first, EventFilter::All)?;
+                Ok(Bool(allowed))
+            }
+            "Event" | "CustomEvent" | "KeyboardEvent" | "MouseEvent"
+            | "WheelEvent" | "InputEvent" | "FocusEvent" | "PointerEvent" => {
+                self.make_event(name, first, second)
+            }
+            "createEvent" => {
+                let kind = match first.string().as_str() {
+                    "MouseEvents" | "MouseEvent" => "MouseEvent",
+                    "KeyboardEvent" => "KeyboardEvent",
+                    "CustomEvent" => "CustomEvent",
+                    _ => "Event",
+                };
+                self.make_event(kind, text(""), U)
+            }
+            "event.preventDefault" => {
+                if let Obj(i) = receiver {
+                    if self.state.heap[i]
+                        .props
+                        .get("cancelable")
+                        .is_some_and(V::truth)
+                    {
+                        self.state.heap[i]
+                            .props
+                            .insert("defaultPrevented".into(), Bool(true));
+                    }
+                }
+                Ok(U)
+            }
+            "event.stopPropagation" => {
+                if let Obj(i) = receiver {
+                    self.state.heap[i]
+                        .props
+                        .insert("__stop".into(), Bool(true));
+                }
+                Ok(U)
+            }
+            "event.stopImmediatePropagation" => {
+                if let Obj(i) = receiver {
+                    self.state.heap[i]
+                        .props
+                        .insert("__stop".into(), Bool(true));
+                    self.state.heap[i]
+                        .props
+                        .insert("__stop_immediate".into(), Bool(true));
+                }
+                Ok(U)
+            }
+            "event.initEvent" => {
+                if let Obj(i) = receiver {
+                    self.state.heap[i]
+                        .props
+                        .insert("type".into(), text(first.string()));
+                    self.state.heap[i]
+                        .props
+                        .insert("bubbles".into(), Bool(second.truth()));
+                    self.state.heap[i].props.insert(
+                        "cancelable".into(),
+                        Bool(arg(&args, 2).truth()),
+                    );
+                    if let Some(detail) = args.get(3) {
+                        self.state.heap[i]
+                            .props
+                            .insert("detail".into(), detail.clone());
+                    }
+                }
+                Ok(U)
+            }
+            "event.getModifierState" => Ok(Bool(false)),
+            "event.composedPath" => self.array(vec![]),
+            "console.log" => Ok(U),
+            "URL.createObjectURL" => {
+                self.sequence += 1;
+                Ok(text(format!("blob:asteroid/{}", self.sequence)))
             }
             "BigInt" => Ok(Num(first.number())),
             "BigInt.asIntN" | "BigInt.asUintN" => Ok(Num(second.number())),
@@ -3675,9 +5872,51 @@ impl<'a> Vm<'a> {
                 }
             }
             "structuredClone" => Ok(first),
+            "DOMParser" => {
+                let id = self.alloc(Object::default())?;
+                self.put(
+                    id,
+                    "parseFromString".into(),
+                    Native("DOMParser.parseFromString"),
+                )?;
+                Ok(Obj(id))
+            }
+            "DOMParser.parseFromString" => {
+                let html = first.string();
+                self.charge(html.len())?;
+                let mut children = super::super::parse_fragment(&html);
+                let key = format!("\0node:{}", self.state.next_node);
+                let prefix = format!("\0parsed:{}:", self.state.next_node);
+                for child in &mut children {
+                    let mut counter = self.state.next_node;
+                    assign_tree_handles(child, &mut counter, &prefix);
+                    self.state.next_node = counter;
+                }
+                self.state.next_node += 1;
+                self.state.detached.insert(
+                    key.clone(),
+                    Node::Element(Element {
+                        handle: Some(key.clone()),
+                        tag: "body".into(),
+                        attrs: vec![],
+                        children,
+                    }),
+                );
+                let doc = self.alloc(Object {
+                    dom: Some(key),
+                    ..Default::default()
+                })?;
+                self.state.heap[doc].props.extend([
+                    ("__parser_doc".into(), Bool(true)),
+                    ("defaultView".into(), Obj(GLOBAL)),
+                    ("readyState".into(), text("complete")),
+                    ("nodeType".into(), Num(9.)),
+                ]);
+                Ok(Obj(doc))
+            }
             "Request" | "Response" | "Headers" | "FormData" | "Blob" | "File"
             | "Worker" | "WebSocket" | "EventSource" | "BroadcastChannel"
-            | "MessageChannel" | "Image" | "Audio" | "Option" | "DOMParser"
+            | "MessageChannel" | "Image" | "Audio" | "Option"
             | "XMLSerializer" | "Range" | "Selection" | "CSSStyleSheet"
             | "FontFace" | "Path2D" | "OffscreenCanvas" | "ImageData"
             | "VideoFrame" | "ReadableStream" | "WritableStream"
@@ -3805,39 +6044,59 @@ impl<'a> Vm<'a> {
                 Ok(U)
             }
             "addEventListener" | "removeEventListener" => {
-                let target = match receiver {
-                    Obj(target @ (GLOBAL | DOC)) => target,
-                    Obj(i) if self.state.heap[i].dom.is_some() => return Ok(U),
-                    _ => return Err(Error("invalid event target")),
-                };
-                let kind = match first.string().as_str() {
-                    "DOMContentLoaded" => Task::Ready(target),
-                    "load" if target == GLOBAL => Task::Load,
-                    // Snapshot rendering doesn't produce input or network events.
-                    _ => return Ok(U),
+                if !matches!(receiver, Obj(_)) {
+                    return Err(Error("invalid event target"));
+                }
+                let kind = first.string();
+                if kind.is_empty() || matches!(second, Null | U) {
+                    return Ok(U);
+                }
+                let options = arg(&args, 2);
+                let (capture, once) = match &options {
+                    Obj(options_id) => (
+                        self.state.heap[*options_id]
+                            .props
+                            .get("capture")
+                            .is_some_and(V::truth),
+                        self.state.heap[*options_id]
+                            .props
+                            .get("once")
+                            .is_some_and(V::truth),
+                    ),
+                    other => (other.truth(), false),
                 };
                 if name == "removeEventListener" {
-                    self.state
-                        .pending
-                        .retain(|j| j.kind != kind || j.callback != second);
+                    self.state.listeners.retain(|listener| {
+                        !(listener.target == receiver
+                            && listener.kind == kind
+                            && listener.callback == second
+                            && listener.capture == capture)
+                    });
                     return Ok(U);
                 }
-                if matches!(second, Null | U) {
-                    return Ok(U);
-                }
-                if !self.callable(&second) {
+                if !self.callable(&second)
+                    && !matches!(&second, Obj(i)
+                        if self.state.heap[*i].props.contains_key("handleEvent"))
+                {
                     return Err(Error("invalid callback"));
                 }
-                let phase = self.state.phase;
-                if phase != "complete"
-                    && (kind == Task::Load || phase == "loading")
-                    && !self
-                        .state
-                        .pending
-                        .iter()
-                        .any(|j| j.kind == kind && j.callback == second)
-                {
-                    self.queue(kind, 0, second, vec![])?;
+                if self.state.listeners.len() >= 8192 {
+                    return Err(Error("callback budget"));
+                }
+                if !self.state.listeners.iter().any(|listener| {
+                    listener.target == receiver
+                        && listener.kind == kind
+                        && listener.callback == second
+                        && listener.capture == capture
+                }) {
+                    self.state.listeners.push(Listener {
+                        target: receiver,
+                        kind,
+                        callback: second,
+                        capture,
+                        once,
+                        frame: self.state.current_frame.clone(),
+                    });
                 }
                 Ok(U)
             }
@@ -4163,6 +6422,64 @@ impl<'a> Vm<'a> {
                     _ => self.array(out),
                 }
             }
+            "sort" => {
+                let Obj(id) = receiver else {
+                    return Err(Error("array receiver"));
+                };
+                let len = self.get(&receiver, "length")?.number() as usize;
+                if len > 65_536 {
+                    return Err(Error("array length"));
+                }
+                self.charge(len * 16)?;
+                let mut vals: Vec<V> = Vec::with_capacity(len);
+                for i in 0..len {
+                    vals.push(self.get(&receiver, &i.to_string())?);
+                }
+                // Undefined values sort to the end.
+                let defined = vals.iter().filter(|v| **v != U).count();
+                vals.sort_by(|a, b| match (a, b) {
+                    (U, U) => std::cmp::Ordering::Equal,
+                    (U, _) => std::cmp::Ordering::Greater,
+                    (_, U) => std::cmp::Ordering::Less,
+                    _ => a.string().cmp(&b.string()),
+                });
+                if self.callable(&first) && defined > 1 {
+                    // Iterative quicksort over the defined prefix, calling
+                    // the comparator like Array.prototype.sort does.
+                    let mut stack = vec![(0usize, defined)];
+                    while let Some((lo, hi)) = stack.pop() {
+                        if hi - lo < 2 {
+                            continue;
+                        }
+                        let pivot = vals[hi - 1].clone();
+                        let mut store = lo;
+                        for i in lo..hi - 1 {
+                            let order = self
+                                .invoke(
+                                    first.clone(),
+                                    U,
+                                    vec![vals[i].clone(), pivot.clone()],
+                                )?
+                                .number();
+                            if order < 0. {
+                                vals.swap(i, store);
+                                store += 1;
+                            }
+                        }
+                        vals.swap(store, hi - 1);
+                        stack.push((lo, store));
+                        stack.push((store + 1, hi));
+                    }
+                }
+                for (i, value) in vals.into_iter().enumerate() {
+                    if value == U {
+                        self.state.heap[id].props.remove(&i.to_string());
+                    } else {
+                        self.state.heap[id].props.insert(i.to_string(), value);
+                    }
+                }
+                Ok(receiver)
+            }
             "splice" | "shift" | "unshift" | "reverse" => {
                 let Obj(id) = receiver else {
                     return Err(Error("array receiver"));
@@ -4406,6 +6723,74 @@ impl<'a> Vm<'a> {
                     }
                 }
             }
+            "number.toFixed" | "number.toPrecision" | "number.toExponential"
+            | "number.toString" => {
+                let n = receiver.number();
+                if name == "number.toString" {
+                    let radix = if matches!(first, U) {
+                        10
+                    } else {
+                        first.int()
+                    };
+                    if radix == 10 {
+                        return Ok(text(n.to_string()));
+                    }
+                    if !(2..=36).contains(&radix) {
+                        return Err(Error("invalid radix"));
+                    }
+                    let mut value = n.trunc() as i64;
+                    let negative = value < 0;
+                    value = value.abs();
+                    let digits = "0123456789abcdefghijklmnopqrstuvwxyz";
+                    let mut out = String::new();
+                    loop {
+                        out.push(
+                            digits
+                                .chars()
+                                .nth((value % radix as i64) as usize)
+                                .unwrap_or('0'),
+                        );
+                        value /= radix as i64;
+                        if value == 0 {
+                            break;
+                        }
+                    }
+                    if negative {
+                        out.push('-');
+                    }
+                    return Ok(text(out.chars().rev().collect::<String>()));
+                }
+                if !n.is_finite() {
+                    return Ok(text(n.to_string()));
+                }
+                let digits = if matches!(first, U) {
+                    if name == "number.toPrecision" {
+                        return Ok(text(n.to_string()));
+                    }
+                    0
+                } else {
+                    first.int().clamp(0, 100) as usize
+                };
+                Ok(text(match name {
+                    "number.toFixed" => format!("{n:.digits$}"),
+                    "number.toExponential" => format!("{n:.digits$e}"),
+                    _ => {
+                        let precision = digits.max(1);
+                        if n == 0. {
+                            format!("{n:.prec$}", prec = precision - 1)
+                        } else {
+                            let exponent = n.abs().log10().floor() as i32;
+                            if exponent >= precision as i32 || exponent < -6 {
+                                format!("{n:.prec$e}", prec = precision - 1)
+                            } else {
+                                let decimals =
+                                    (precision as i32 - 1 - exponent).max(0) as usize;
+                                format!("{n:.decimals$}")
+                            }
+                        }
+                    }
+                }))
+            }
             "toString" => {
                 if let Obj(i) = receiver {
                     if let Some((tree, _)) = &self.state.heap[i].function {
@@ -4520,51 +6905,242 @@ impl<'a> Vm<'a> {
         root: &mut Node,
         detached: &mut BTreeMap<String, Node>,
         writes: Vec<(String, String, String)>,
+        start_index: usize,
     ) -> Res<()> {
-        for (id, key, value) in writes {
-            if key == "__remove" {
-                fn remove_by_handle(node: &mut Node, id: &str) -> bool {
-                    let Node::Element(el) = node else { return false };
-                    if let Some(pos) = el.children.iter().position(|child| {
-                        matches!(child, Node::Element(e) if e.handle.as_deref() == Some(id)
-                            || (!id.starts_with('\0') && e.attr("id") == Some(id)))
-                    }) {
-                        el.children.remove(pos);
-                        return true;
+        fn extract_from(node: &mut Node, id: &str) -> Option<Node> {
+            let Node::Element(el) = node else { return None };
+            if let Some(pos) = el.children.iter().position(|child| {
+                matches!(child, Node::Element(e) if e.handle.as_deref() == Some(id))
+            }) {
+                return Some(el.children.remove(pos));
+            }
+            el.children
+                .iter_mut()
+                .find_map(|child| extract_from(child, id))
+        }
+        fn extract(
+            root: &mut Node,
+            detached: &mut BTreeMap<String, Node>,
+            id: &str,
+        ) -> Option<Node> {
+            if let Some(node) = detached.remove(id) {
+                return Some(node);
+            }
+            // Node nested inside a detached tree (e.g. DOMParser document).
+            let keys: Vec<String> = detached.keys().cloned().collect();
+            for key in keys {
+                if let Some(tree) = detached.get_mut(&key) {
+                    if let Some(node) = extract_from(tree, id) {
+                        return Some(node);
                     }
-                    el.children.iter_mut().any(|child| remove_by_handle(child, id))
                 }
-                remove_by_handle(root, &id);
-                continue;
             }
-            let child = if key == "appendChild" {
-                detached.remove(&value)
-            } else {
-                None
-            };
-            let el = find(root, &id)
-                .or_else(|| detached.values_mut().find_map(|node| find(node, &id)))
-                .ok_or(Error("missing DOM target"))?;
-            if key == "appendChild" {
-                el.children.push(child.ok_or(Error("missing child"))?);
-                continue;
+            extract_from(root, id)
+        }
+        fn find_mut<'a>(
+            root: &'a mut Node,
+            detached: &'a mut BTreeMap<String, Node>,
+            id: &str,
+        ) -> Option<&'a mut Element> {
+            if find_ref(root, id).is_some() {
+                return find(root, id);
             }
-            if key == "removeChild" {
-                let pos = el
-                    .children
-                    .iter()
-                    .position(
-                        |node| matches!(node,Node::Element(e) if e.handle.as_ref()==Some(&value)),
-                    )
-                    .ok_or(Error("missing child"))?;
-                let removed = el.children.remove(pos);
-                detached.insert(value, removed);
-                continue;
+            detached.values_mut().find_map(|node| find(node, id))
+        }
+        fn parent_mut<'a>(node: &'a mut Node, id: &str) -> Option<&'a mut Element> {
+            let Node::Element(el) = node else { return None };
+            if el.children.iter().any(|child| {
+                matches!(child, Node::Element(e) if e.handle.as_deref() == Some(id))
+            }) {
+                return Some(el);
             }
+            el.children
+                .iter_mut()
+                .find_map(|child| parent_mut(child, id))
+        }
+        for (offset, (id, key, value)) in writes.into_iter().enumerate() {
+            let write_index = start_index + offset;
             match key.as_str() {
-                "innerText" | "textContent" => el.children = vec![Node::Text(value)],
+                "__remove" => {
+                    if let Some(node) = extract(root, detached, &id) {
+                        detached.insert(id, node);
+                    }
+                    continue;
+                }
+                "appendChild" => {
+                    let child = extract(root, detached, &value)
+                        .ok_or(Error("missing child"))?;
+                    let el = find_mut(root, detached, &id)
+                        .ok_or(Error("missing DOM target"))?;
+                    el.children.push(child);
+                    continue;
+                }
+                "__insert_before" => {
+                    let (child_id, reference) =
+                        value.split_once('\u{1}').unwrap_or((&value, ""));
+                    let child = extract(root, detached, child_id)
+                        .ok_or(Error("missing child"))?;
+                    let el = find_mut(root, detached, &id)
+                        .ok_or(Error("missing DOM target"))?;
+                    let pos = el
+                        .children
+                        .iter()
+                        .position(|node| {
+                            matches!(node, Node::Element(e)
+                                if e.handle.as_deref() == Some(reference))
+                        })
+                        .unwrap_or(el.children.len());
+                    el.children.insert(pos, child);
+                    continue;
+                }
+                "__replace_child" => {
+                    let (child_id, old_id) =
+                        value.split_once('\u{1}').unwrap_or((&value, ""));
+                    let child = extract(root, detached, child_id)
+                        .ok_or(Error("missing child"))?;
+                    let el = find_mut(root, detached, &id)
+                        .ok_or(Error("missing DOM target"))?;
+                    match el.children.iter().position(|node| {
+                        matches!(node, Node::Element(e)
+                            if e.handle.as_deref() == Some(old_id))
+                    }) {
+                        Some(pos) => {
+                            let removed = std::mem::replace(
+                                &mut el.children[pos],
+                                child,
+                            );
+                            detached.insert(old_id.to_string(), removed);
+                        }
+                        None => el.children.push(child),
+                    }
+                    continue;
+                }
+                "__clear_children" => {
+                    let el = find_mut(root, detached, &id)
+                        .ok_or(Error("missing DOM target"))?;
+                    let old = std::mem::take(&mut el.children);
+                    for node in old {
+                        if let Node::Element(child_el) = &node {
+                            if let Some(handle) = &child_el.handle {
+                                detached.insert(handle.clone(), node);
+                                continue;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                "removeChild" => {
+                    let el = find_mut(root, detached, &id)
+                        .ok_or(Error("missing DOM target"))?;
+                    let pos = el
+                        .children
+                        .iter()
+                        .position(|node| {
+                            matches!(node, Node::Element(e)
+                                if e.handle.as_deref() == Some(value.as_str()))
+                        })
+                        .ok_or(Error("missing child"))?;
+                    let removed = el.children.remove(pos);
+                    detached.insert(value, removed);
+                    continue;
+                }
+                _ => {}
+            }
+            if key == "__insert_adjacent_html" {
+                let (position, html) =
+                    value.split_once('\u{1}').unwrap_or(("beforeend", &value));
+                let mut nodes = super::super::parse_fragment(html);
+                let prefix = format!("\0html:{write_index}:");
+                let mut counter = 0usize;
+                for node in &mut nodes {
+                    assign_tree_handles(node, &mut counter, &prefix);
+                }
+                match position {
+                    "afterbegin" => {
+                        let el = find_mut(root, detached, &id)
+                            .ok_or(Error("missing DOM target"))?;
+                        for (index, node) in nodes.into_iter().enumerate() {
+                            el.children.insert(index, node);
+                        }
+                    }
+                    "beforebegin" | "afterend" => {
+                        let parent = parent_mut(root, &id).or_else(|| {
+                            detached
+                                .values_mut()
+                                .find_map(|node| parent_mut(node, &id))
+                        });
+                        if let Some(parent) = parent {
+                            let pos = parent
+                                .children
+                                .iter()
+                                .position(|node| {
+                                    matches!(node, Node::Element(e)
+                                        if e.handle.as_deref() == Some(id.as_str()))
+                                })
+                                .unwrap_or(parent.children.len());
+                            let insert_at = if position == "afterend" {
+                                pos + 1
+                            } else {
+                                pos
+                            };
+                            for (index, node) in nodes.into_iter().enumerate() {
+                                parent.children.insert(insert_at + index, node);
+                            }
+                        }
+                    }
+                    _ => {
+                        let el = find_mut(root, detached, &id)
+                            .ok_or(Error("missing DOM target"))?;
+                        el.children.extend(nodes);
+                    }
+                }
+                continue;
+            }
+            let Some(el) = find_mut(root, detached, &id) else {
+                if std::env::var_os("ASTEROID_JS_DEBUG").is_some() {
+                    eprintln!("JS missing DOM target: id={id:?} key={key:?} write={write_index}");
+                }
+                return Err(Error("missing DOM target"));
+            };
+            match key.as_str() {
+                "innerHTML" => {
+                    let mut nodes = super::super::parse_fragment(&value);
+                    // Deterministic handles: preview and flush apply the
+                    // same write at the same index.
+                    let prefix = format!("\0html:{write_index}:");
+                    let mut counter = 0usize;
+                    for node in &mut nodes {
+                        assign_tree_handles(node, &mut counter, &prefix);
+                    }
+                    el.children = nodes;
+                }
+                "innerText" | "textContent" => {
+                    el.children = if value.is_empty() {
+                        vec![]
+                    } else {
+                        vec![Node::Text(value)]
+                    }
+                }
+                _ if key.starts_with("__style:")
+                    && !value.contains([';', '{', '}']) =>
+                {
+                    let name = &key["__style:".len()..];
+                    let style = format!(
+                        "{};{}:{}",
+                        el.attr("style").unwrap_or(""),
+                        name,
+                        value
+                    );
+                    el.attrs.retain(|(k, _)| !k.eq_ignore_ascii_case("style"));
+                    el.attrs.push(("style".into(), style));
+                }
                 "color" | "display" | "font-weight" if !value.contains(';') => {
-                    let style = format!("{};{}:{}", el.attr("style").unwrap_or(""), key, value);
+                    let style = format!(
+                        "{};{}:{}",
+                        el.attr("style").unwrap_or(""),
+                        key,
+                        value
+                    );
                     el.attrs.retain(|(k, _)| !k.eq_ignore_ascii_case("style"));
                     el.attrs.push(("style".into(), style));
                 }
@@ -4581,20 +7157,14 @@ impl<'a> Vm<'a> {
         Ok(())
     }
     fn flush(&mut self, title: &mut String) -> Res<()> {
-        let mut copy = if self.state.writes.is_empty() {
-            None
-        } else {
-            Some(self.root.clone())
-        };
-        if let Some(root) = copy.as_mut() {
-            Self::apply_writes(
-                root,
-                &mut self.state.detached,
-                std::mem::take(&mut self.state.writes),
-            )?;
-        }
-        if let Some(root) = copy {
-            *self.root = root;
+        if !self.state.writes.is_empty() {
+            // The preview tree is root + all pending writes; adopt it
+            // instead of applying every write a second time.
+            self.sync_preview()?;
+            if let Some((tree, _)) = self.state.preview.take() {
+                *self.root = tree;
+            }
+            self.state.writes.clear();
         }
         *title = self.state.heap[DOC]
             .props
@@ -4759,6 +7329,11 @@ pub(super) fn execute(
 ) -> usize {
     let mut vm = Vm::new(root, title, base, viewport);
     let mut completed = HashSet::new();
+    // Lifecycle jobs are queued up front; listeners registered by scripts
+    // (or pumped early by an await) are dispatched from the listener list.
+    vm.owner = 0;
+    let _ = vm.queue(Task::Ready(DOC), 0, U, vec![]);
+    let _ = vm.queue(Task::Load, 0, U, vec![]);
     for (number, source) in scripts {
         let tree = match super::syntax::parse(&source) {
             Ok(t) => t,
@@ -4783,10 +7358,11 @@ pub(super) fn execute(
         vm.owner = number;
         // Budgets scale with program size so real external bundles can run,
         // while small inline scripts keep the original tight limits.
-        vm.steps = (60_000 + source.len() * 4).min(8_000_000);
+        vm.steps = (60_000 + source.len() * 4).min(32_000_000);
         vm.bytes = (1_048_576 + source.len() * 64).min(268_435_456);
         vm.initial_bytes = vm.bytes;
         let saved = vm.state.clone();
+        let saved_root = vm.root.clone();
         match vm.eval(&tree, GLOBAL).and_then(|_| vm.flush(title)) {
             Ok(()) => {
                 completed.insert(number);
@@ -4802,30 +7378,20 @@ pub(super) fn execute(
                     }
                 }
                 vm.state = saved;
+                *vm.root = saved_root;
                 log.push(format!("#{number} {}", err.message()));
             }
         }
     }
     // A snapshot renderer advances a virtual clock instead of sleeping the VM.
-    let mut event_budget = 16_000_000usize;
+    // Budgets are sized so a real benchmark suite (hundreds of DOM
+    // mutations per test, timers and rAF chains) can run to completion,
+    // while the wall-clock budget still bounds a hung page.
+    let mut event_budget = 192_000_000usize;
     // The limit counts cumulative allocation, including temporary frames.
-    let mut event_memory = 48_000_000usize;
-    for _ in 0..128 {
-        let Some((index, _)) = vm
-            .state
-            .pending
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, job)| match job.kind {
-                Task::Ready(DOC) => (0, 0),
-                Task::Ready(_) => (1, 0),
-                Task::Load | Task::OnLoad => (2, 0),
-                Task::Timer(_) => (3, job.at),
-            })
-        else {
-            break;
-        };
-        let job = vm.state.pending.remove(index);
+    let mut event_memory = 512_000_000usize;
+    for _ in 0..PENDING_BUDGET {
+        let Some(job) = vm.pick_job() else { break };
         vm.owner = job.owner;
         let reserved = vm.state.pending.len().min(128);
         vm.steps = event_budget.saturating_sub(reserved * 1024);
@@ -4835,24 +7401,42 @@ pub(super) fn execute(
         vm.state.now = job.at;
         vm.state.phase = if matches!(job.kind, Task::Ready(_)) {
             "interactive"
+        } else if matches!(job.kind, Task::Microtask(_)) {
+            vm.state.phase
         } else {
             "complete"
         };
         let saved = vm.state.clone();
+        let saved_root = vm.root.clone();
         let before = vm.steps;
         if let Err(e) = vm.run_job(job).and_then(|_| vm.flush(title)) {
+            if std::env::var_os("ASTEROID_JS_DEBUG").is_some() {
+                if let Flow::Throw(value) = &e {
+                    let message = vm
+                        .get(value, "message")
+                        .map(|v| v.string())
+                        .unwrap_or_default();
+                    eprintln!("JS callback throw: {value:?} {message} trace={}", vm.trace.join(" -> "));
+                }
+            }
             vm.state = saved;
+            *vm.root = saved_root;
             completed.remove(&vm.owner);
             log.push(format!("#{} callback: {}", vm.owner, e.message()));
         }
-        event_budget -= before - vm.steps;
-        event_memory -= before_bytes - vm.bytes;
+        event_budget = event_budget.saturating_sub(before.saturating_sub(vm.steps));
+        event_memory =
+            event_memory.saturating_sub(before_bytes.saturating_sub(vm.bytes));
     }
-    for job in vm.state.pending {
+    for job in vm.state.pending.clone() {
         if completed.remove(&job.owner) {
             log.push(format!("#{} callback budget", job.owner));
         }
     }
+    for owner in &vm.state.failed_owners {
+        completed.remove(owner);
+    }
+    log.extend(vm.state.frame_log.iter().cloned());
     let mut indices: Vec<_> = completed.into_iter().collect();
     indices.sort_unstable();
     for n in &indices {
