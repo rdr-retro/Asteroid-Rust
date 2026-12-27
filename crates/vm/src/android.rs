@@ -35686,7 +35686,29 @@ impl WebPaint {
                             return vec![n];
                         }
                         let mut node = crate::gui::ViewNode::new("Landroid/widget/ImageView;");
-                        node.src_image = img;
+                        // border-radius clips the image itself (round
+                        // avatars, rounded thumbnails), like a browser.
+                        node.src_image = img.map(|mut image| {
+                            let radius = style.layout.radius;
+                            if radius > 0.5 && image.width > 0 && image.height > 0 {
+                                let (w, h) = (image.width as f32, image.height as f32);
+                                let r = (radius / style.width.unwrap_or(w).max(1.) * w)
+                                    .min(w / 2.)
+                                    .min(h / 2.);
+                                for y in 0..image.height {
+                                    for x in 0..image.width {
+                                        let cx = (x as f32 + 0.5).clamp(r, w - r);
+                                        let cy = (y as f32 + 0.5).clamp(r, h - r);
+                                        let dx = x as f32 + 0.5 - cx;
+                                        let dy = y as f32 + 0.5 - cy;
+                                        if dx * dx + dy * dy > r * r {
+                                            image.pixels[y * image.width + x] &= 0x00ff_ffff;
+                                        }
+                                    }
+                                }
+                            }
+                            image
+                        });
                         node.scale_type = 3; // fitCenter
                         web_apply(&mut node, style, avail, self.viewport_h, false);
                         let pad_w = node.padding[0] + node.padding[2];

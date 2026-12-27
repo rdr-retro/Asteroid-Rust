@@ -2681,7 +2681,7 @@ fn watch_page(
     // Related videos.
     let mut lockups = Vec::new();
     data.find_all("lockupViewModel", &mut lockups);
-    let mut related: Vec<(String, String, String)> = Vec::new();
+    let mut related: Vec<(String, String, String, String)> = Vec::new();
     for lockup in lockups {
         let meta = lockup
             .get("metadata")
@@ -2721,8 +2721,14 @@ fn watch_page(
             .and_then(Json::as_str)
             .unwrap_or_default()
             .to_string();
+        let rel_duration = lockup
+            .find("thumbnailBadgeViewModel")
+            .and_then(|b| b.get("text"))
+            .and_then(Json::text)
+            .filter(|t| t.contains(':'))
+            .unwrap_or_default();
         if !thumb.is_empty() {
-            related.push((rel_title, parts.join(" · "), thumb));
+            related.push((rel_title, parts.join(" · "), thumb, rel_duration));
         }
         if related.len() >= 12 {
             break;
@@ -2730,47 +2736,73 @@ fn watch_page(
     }
 
     // Header: menu, logo, search, actions (desktop) / compact (mobile).
+    let logo_svg = {
+        let path = |d: &str, fill: &str| {
+            Node::Element(Element {
+                handle: None,
+                tag: "path".into(),
+                attrs: vec![("d".into(), d.into()), ("fill".into(), fill.into())],
+                children: vec![],
+            })
+        };
+        let letters = [
+            "M34.6024 13.0036L31.3945 1.41846H34.1932L35.3174 6.6701C35.6043 7.96361 35.8136 9.06662 35.95 9.97913H36.0323C36.1264 9.32532 36.3381 8.22937 36.665 6.68892L37.8291 1.41846H40.6278L37.3799 13.0036V18.561H34.6001V13.0036H34.6024Z",
+            "M41.4697 18.1937C40.9053 17.8127 40.5031 17.22 40.2632 16.4157C40.0257 15.6114 39.9058 14.5437 39.9058 13.2078V11.3898C39.9058 10.0422 40.0422 8.95805 40.315 8.14196C40.5878 7.32588 41.0135 6.72851 41.592 6.35457C42.1706 5.98063 42.9302 5.79248 43.871 5.79248C44.7976 5.79248 45.5384 5.98298 46.0981 6.36398C46.6555 6.74497 47.0647 7.34234 47.3234 8.15137C47.5821 8.96275 47.7115 10.0422 47.7115 11.3898V13.2078C47.7115 14.5437 47.5845 15.6161 47.3329 16.4251C47.0812 17.2365 46.672 17.8292 46.1075 18.2031C45.5431 18.5771 44.7764 18.7652 43.8098 18.7652C42.8126 18.7675 42.0342 18.5747 41.4697 18.1937ZM44.6353 16.2323C44.7905 15.8231 44.8705 15.1575 44.8705 14.2309V10.3292C44.8705 9.43077 44.7929 8.77225 44.6353 8.35833C44.4777 7.94206 44.2026 7.7351 43.8074 7.7351C43.4265 7.7351 43.156 7.94206 43.0008 8.35833C42.8432 8.77461 42.7656 9.43077 42.7656 10.3292V14.2309C42.7656 15.1575 42.8408 15.8254 42.9914 16.2323C43.1419 16.6415 43.4123 16.8461 43.8074 16.8461C44.2026 16.8461 44.4777 16.6415 44.6353 16.2323Z",
+            "M56.8154 18.5634H54.6094L54.3648 17.03H54.3037C53.7039 18.1871 52.8055 18.7656 51.6061 18.7656C50.7759 18.7656 50.1621 18.4928 49.767 17.9496C49.3719 17.4039 49.1743 16.5526 49.1743 15.3955V6.03751H51.9942V15.2308C51.9942 15.7906 52.0553 16.188 52.1776 16.4256C52.2999 16.6631 52.5045 16.783 52.7914 16.783C53.036 16.783 53.2712 16.7078 53.497 16.5573C53.7228 16.4067 53.8874 16.2162 53.9979 15.9858V6.03516H56.8154V18.5634Z",
+            "M64.4755 3.68758H61.6768V18.5629H58.9181V3.68758H56.1194V1.42041H64.4755V3.68758Z",
+            "M71.2768 18.5634H69.0708L68.8262 17.03H68.7651C68.1654 18.1871 67.267 18.7656 66.0675 18.7656C65.2373 18.7656 64.6235 18.4928 64.2284 17.9496C63.8333 17.4039 63.6357 16.5526 63.6357 15.3955V6.03751H66.4556V15.2308C66.4556 15.7906 66.5167 16.188 66.639 16.4256C66.7613 16.6631 66.9659 16.783 67.2529 16.783C67.4974 16.783 67.7326 16.7078 67.9584 16.5573C68.1842 16.4067 68.3488 16.2162 68.4593 15.9858V6.03516H71.2768V18.5634Z",
+            "M80.609 8.0387C80.4373 7.24849 80.1621 6.67699 79.7812 6.32186C79.4002 5.96674 78.8757 5.79035 78.2078 5.79035C77.6904 5.79035 77.2059 5.93616 76.7567 6.23014C76.3075 6.52412 75.9594 6.90747 75.7148 7.38489H75.6937V0.785645H72.9773V18.5608H75.3056L75.5925 17.3755H75.6537C75.8724 17.7988 76.1993 18.1304 76.6344 18.3774C77.0695 18.622 77.554 18.7443 78.0855 18.7443C79.038 18.7443 79.7412 18.3045 80.1904 17.4272C80.6396 16.5476 80.8653 15.1765 80.8653 13.3092V11.3266C80.8653 9.92722 80.7783 8.82892 80.609 8.0387ZM78.0243 13.1492C78.0243 14.0617 77.9867 14.7767 77.9114 15.2941C77.8362 15.8115 77.7115 16.1808 77.5328 16.3971C77.3564 16.6158 77.1165 16.724 76.8178 16.724C76.585 16.724 76.371 16.6699 76.1734 16.5594C75.9759 16.4512 75.816 16.2866 75.6937 16.0702V8.96062C75.7877 8.6196 75.9524 8.34209 76.1852 8.12337C76.4157 7.90465 76.6697 7.79646 76.9401 7.79646C77.2271 7.79646 77.4481 7.90935 77.6034 8.13278C77.7609 8.35855 77.8691 8.73485 77.9303 9.26636C77.9914 9.79787 78.022 10.5528 78.022 11.5335V13.1492H78.0243Z",
+            "M84.8657 13.8712C84.8657 14.6755 84.8892 15.2776 84.9363 15.6798C84.9833 16.0819 85.0821 16.3736 85.2326 16.5594C85.3831 16.7428 85.6136 16.8345 85.9264 16.8345C86.3474 16.8345 86.639 16.6699 86.7942 16.343C86.9518 16.0161 87.0365 15.4705 87.0506 14.7085L89.4824 14.8519C89.4965 14.9601 89.5035 15.1106 89.5035 15.3011C89.5035 16.4582 89.186 17.3237 88.5534 17.8952C87.9208 18.4667 87.0247 18.7536 85.8676 18.7536C84.4777 18.7536 83.504 18.3185 82.9466 17.446C82.3869 16.5735 82.1094 15.2259 82.1094 13.4008V11.2136C82.1094 9.33452 82.3987 7.96105 82.9772 7.09558C83.5558 6.2301 84.5459 5.79736 85.9499 5.79736C86.9165 5.79736 87.6597 5.97375 88.1771 6.32888C88.6945 6.684 89.059 7.23433 89.2707 7.98457C89.4824 8.7348 89.5882 9.76961 89.5882 11.0913V13.2362H84.8657V13.8712ZM85.2232 7.96811C85.0797 8.14449 84.9857 8.43377 84.9363 8.83593C84.8892 9.2381 84.8657 9.84722 84.8657 10.6657V11.5641H86.9283V10.6657C86.9283 9.86133 86.9001 9.25221 86.846 8.83593C86.7919 8.412 86.6931 8.12803 86.5496 7.95635C86.4062 7.78702 86.1851 7.7 85.8864 7.7C85.5854 7.70235 85.3643 7.79172 85.2232 7.96811Z",
+        ];
+        let mut children = vec![
+            path("M27.9727 3.12324C27.6435 1.89323 26.6768 0.926623 25.4468 0.597366C23.2197 0 14.285 0 14.285 0C14.285 0 5.35042 0 3.12323 0.597366C1.89323 0.926623 0.926623 1.89323 0.597366 3.12324C0 5.35042 0 10 0 10C0 10 0 14.6496 0.597366 16.8768C0.926623 18.1068 1.89323 19.0734 3.12323 19.4026C5.35042 20 14.285 20 14.285 20C14.285 20 23.2197 20 25.4468 19.4026C26.6768 19.0734 27.6435 18.1068 27.9727 16.8768C28.5701 14.6496 28.5701 10 28.5701 10C28.5701 10 28.5677 5.35042 27.9727 3.12324Z", "#ff0000"),
+            path("M11.4253 14.2854L18.8477 10.0004L11.4253 5.71533V14.2854Z", "#ffffff"),
+        ];
+        for d in letters {
+            children.push(path(d, "#0f0f0f"));
+        }
+        Node::Element(Element {
+            handle: None,
+            tag: "svg".into(),
+            attrs: vec![
+                ("viewBox".into(), "0 0 90 20".into()),
+                ("style".into(), if mobile { "width:84px;height:19px;display:block".into() } else { "width:90px;height:20px;display:block".into() }),
+            ],
+            children,
+        })
+    };
     let logo = el(
         "div",
-        "display:flex;align-items:center;gap:4px",
+        "display:flex;align-items:flex-start;gap:2px",
         vec![
+            logo_svg,
             el(
                 "span",
-                "background:#ff0033;border-radius:6px;padding:3px 7px;color:#fff;font-size:13px;line-height:1",
-                vec![text("▶")],
-            ),
-            el(
-                "span",
-                "font-size:19px;font-weight:bold;letter-spacing:-1px;color:#0f0f0f;width:90px",
-                vec![text("YouTube")],
-            ),
-            el(
-                "span",
-                "font-size:10px;color:#606060;margin-bottom:10px;width:16px",
+                if mobile { "font-size:10px;color:#606060;width:0px" } else { "font-size:10px;color:#606060;width:16px" },
                 vec![text(if mobile { "" } else { "ES" })],
             ),
         ],
     );
-    let menu_icon = icon("M3 6h18v2H3V6zm0 5h18v2H3v-2zm0 5h18v2H3v-2z", 24, "#0f0f0f");
+    let menu_icon = icon("M3 6h18v1.5H3V6zm0 4.75h18v1.5H3v-1.5zm0 4.75h18V17H3v-1.5z", 24, "#0f0f0f");
     let search_icon = icon(
         "M15.5 14h-.79l-.28-.27a6.5 6.5 0 1 0-.7.7l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0A4.5 4.5 0 1 1 14 9.5 4.5 4.5 0 0 1 9.5 14z",
-        24,
+        if mobile { 22 } else { 24 },
         "#0f0f0f",
     );
     let bell_icon = icon(
-        "M12 22c1.1 0 2-.9 2-2h-4a2 2 0 0 0 2 2zm6-6v-5c0-3.07-1.63-5.64-4.5-6.32V4a1.5 1.5 0 0 0-3 0v.68C7.64 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z",
-        24,
+        "M12 22c1.1 0 2-.9 2-2h-4c0 1.1.9 2 2 2zm6-6v-5c0-3.07-1.63-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5S10.5 3.17 10.5 4v.68C7.64 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2zm-2 1H8v-6c0-2.48 1.51-4.5 4-4.5s4 2.02 4 4.5v6z",
+        if mobile { 22 } else { 24 },
         "#0f0f0f",
     );
     let header = if mobile {
         el(
             "header",
-            "display:flex;align-items:center;justify-content:space-between;padding:8px;background:#fff",
+            "display:flex;align-items:center;gap:148px;padding:10px 12px;background:#fff",
             vec![
                 logo,
                 el(
                     "div",
-                    "display:flex;align-items:center;gap:16px;width:76px",
+                    "display:flex;align-items:center;gap:14px",
                     vec![search_icon, bell_icon],
                 ),
             ],
@@ -2791,7 +2823,7 @@ fn watch_page(
                     vec![
                         el(
                             "div",
-                            "display:flex;align-items:center;border:1px solid #ccc;border-radius:40px;overflow:hidden;width:520px;max-width:100%",
+                            "display:flex;align-items:center;border:1px solid #ccc;border-radius:40px;overflow:hidden;width:500px;max-width:100%",
                             vec![
                                 Node::Element(Element {
                                     handle: None,
@@ -2800,7 +2832,7 @@ fn watch_page(
                                         ("placeholder".into(), "Buscar".into()),
                                         (
                                             "style".into(),
-                                            "flex-grow:1;border:none;padding:10px 16px;font-size:16px"
+                                            "width:392px;border:none;padding:10px 16px;font-size:16px;margin-left:8px"
                                                 .into(),
                                         ),
                                     ],
@@ -2808,15 +2840,15 @@ fn watch_page(
                                 }),
                                 el(
                                     "span",
-                                    "background:#f8f8f8;padding:8px 20px;border-left:1px solid #ccc",
+                                    "background:#f8f8f8;padding:8px 20px;border-left:1px solid #ccc;width:64px;text-align:center",
                                     vec![search_icon],
                                 ),
                             ],
                         ),
                         el(
                             "span",
-                            "background:#f2f2f2;border-radius:50%;width:40px;height:40px;text-align:center;line-height:40px;font-size:17px",
-                            vec![text("🎤")],
+                            "background:#f2f2f2;border-radius:50%;width:24px;height:24px;padding:8px",
+                            vec![icon("M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.91-3c-.49 0-.9.36-.98.85C16.52 14.2 14.47 16 12 16s-4.52-1.8-4.93-4.15C6.99 11.36 6.58 11 6.09 11c-.61 0-1.09.54-1 1.14.49 3 2.89 5.35 5.91 5.78V20c0 .55.45 1 1 1s1-.45 1-1v-2.08c3.02-.43 5.42-2.78 5.91-5.78.1-.6-.39-1.14-1-1.14z", 24, "#0f0f0f")],
                         ),
                     ],
                 ),
@@ -2882,7 +2914,7 @@ fn watch_page(
                     .filter(|p| !p.is_empty())
                     .collect::<Vec<_>>()
                     .join(" · ");
-                related.push((rel_title, meta, thumb));
+                related.push((rel_title, meta, thumb, String::new()));
             }
             if related.len() >= 12 {
                 break;
@@ -2897,10 +2929,10 @@ fn watch_page(
             "position:relative;background:#000;border-radius:{player_radius}px;overflow:hidden"
         ),
         vec![
-            img(poster, "display:block;width:100%;aspect-ratio:16/9"),
+            img(poster, &format!("display:block;width:100%;aspect-ratio:16/9;border-radius:{player_radius}px")),
             el(
                 "div",
-                "position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:#ff0033;border-radius:12px;padding:12px 22px;color:#fff;font-size:26px;line-height:1",
+                "position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:#ff0000;border-radius:12px;padding:11px 20px;color:#fff;font-size:22px;line-height:1",
                 vec![text("▶")],
             ),
             el(
@@ -2918,10 +2950,36 @@ fn watch_page(
             vec![text(label)],
         )
     };
-    let mut actions = vec![pill(if mobile { format!("Me gusta · {likes}") } else { format!("👍 {likes}  |  👎") })];
-    for label in ["Compartir", "Descargar", "Guardar", "···"] {
-        actions.push(pill(label.into()));
-    }
+    let pill_icon = |label: String, path: &str| {
+        el(
+            "span",
+            "display:flex;align-items:center;gap:6px;background:#f2f2f2;border-radius:40px;padding:7px 14px;font-size:14px;font-weight:bold;color:#0f0f0f;white-space:nowrap",
+            vec![
+                icon(path, 20, "#0f0f0f"),
+                el(
+                    "span",
+                    &format!("width:{}px", label.chars().count() * 8 + 6),
+                    vec![text(label)],
+                ),
+            ],
+        )
+    };
+    let thumb_up = "M1 21h4V9H1v12zm22-11c0-1.1-.9-2-2-2h-6.31l.95-4.57.03-.32c0-.41-.17-.79-.44-1.06L14.17 1 7.59 7.59C7.22 7.95 7 8.45 7 9v10c0 1.1.9 2 2 2h9c.83 0 1.54-.5 1.84-1.22l3.02-7.05c.09-.23.14-.47.14-.73v-2z";
+    let thumb_down = "M23 3h-4v12h4V3zM1 14c0 1.1.9 2 2 2h6.31l-.95 4.57-.03.32c0 .41.17.79.44 1.06L9.83 23l6.58-6.59c.36-.36.58-.86.58-1.41V5c0-1.1-.9-2-2-2H6c-.83 0-1.54.5-1.84 1.22L1.14 11.27c-.09.23-.14.47-.14.73v2z";
+    let mut actions = vec![el(
+        "span",
+        "display:flex;align-items:center;gap:6px;background:#f2f2f2;border-radius:40px;padding:7px 14px;font-size:14px;font-weight:bold;color:#0f0f0f;white-space:nowrap",
+        vec![
+            icon(thumb_up, 20, "#0f0f0f"),
+            el("span", "", vec![text(likes.clone())]),
+            el("span", "color:#909090", vec![text("|")]),
+            icon(thumb_down, 20, "#0f0f0f"),
+        ],
+    )];
+    actions.push(pill_icon("Compartir".into(), "M14 9V5l7 7-7 7v-4.1c-5 0-8.5 1.6-11 5.1 1-5 4-10 11-11z"));
+    actions.push(pill_icon("Descargar".into(), "M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"));
+    actions.push(pill_icon("Guardar".into(), "M15 6H3v2h12V6zm0 4H3v2h12v-2zM3 16h8v-2H3v2zM17 6v8.18c-.31-.11-.65-.18-1-.18-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3V8h3V6h-5z"));
+    actions.push(pill("···".into()));
     let channel_row = el(
         "div",
         if mobile { "display:flex;align-items:center;justify-content:space-between;gap:12px;margin:12px;flex-wrap:wrap" } else { "display:flex;align-items:center;justify-content:space-between;gap:12px;margin:12px 0;flex-wrap:wrap" },
@@ -2952,7 +3010,7 @@ fn watch_page(
                     ),
                     el(
                         "span",
-                        if mobile { "background:#0f0f0f;color:#fff;border-radius:40px;padding:8px 10px;font-size:13px;font-weight:bold;margin-left:8px;white-space:nowrap;width:108px;text-align:center" } else { "background:#0f0f0f;color:#fff;border-radius:40px;padding:10px 16px;font-size:14px;font-weight:bold;margin-left:12px;white-space:nowrap" },
+                        if mobile { "background:#0f0f0f;color:#fff;border-radius:40px;padding:9px 8px;font-size:13px;font-weight:bold;margin-left:4px;white-space:nowrap;width:96px;text-align:center;flex-shrink:0" } else { "background:#0f0f0f;color:#fff;border-radius:40px;padding:10px 16px;font-size:14px;font-weight:bold;margin-left:12px;white-space:nowrap" },
                         vec![text("Suscribirse")],
                     ),
                 ],
@@ -2965,7 +3023,7 @@ fn watch_page(
         ],
     );
 
-    let desc_short: String = description.chars().take(420).collect();
+    let desc_short: String = description.chars().take(if mobile { 190 } else { 420 }).collect();
     let description_box = el(
         "div",
         if mobile { "background:#f2f2f2;border-radius:12px;padding:12px;margin:0 12px;font-size:14px;line-height:1.45;color:#0f0f0f" } else { "background:#f2f2f2;border-radius:12px;padding:12px;font-size:14px;line-height:1.45;color:#0f0f0f" },
@@ -2995,28 +3053,82 @@ fn watch_page(
             ),
             channel_row,
             description_box,
+            el(
+                "div",
+                if mobile { "margin:20px 12px 12px" } else { "margin:28px 0 16px" },
+                vec![
+                    el(
+                        "div",
+                        "display:flex;align-items:center;gap:24px",
+                        vec![
+                            el("span", "font-size:16px;font-weight:bold;color:#0f0f0f", vec![text("Comentarios")]),
+                            el(
+                                "span",
+                                "display:flex;align-items:center;gap:6px;font-size:14px;font-weight:bold;color:#0f0f0f",
+                                vec![
+                                    icon("M3 18h6v-2H3v2zM3 6v2h18V6H3zm0 7h12v-2H3v2z", 24, "#0f0f0f"),
+                                    el("span", "width:92px", vec![text("Ordenar por")]),
+                                ],
+                            ),
+                        ],
+                    ),
+                    el(
+                        "div",
+                        "display:flex;align-items:center;gap:16px;margin-top:20px",
+                        vec![
+                            el(
+                                "span",
+                                "background:#7b1fa2;color:#fff;border-radius:50%;width:40px;height:40px;text-align:center;line-height:40px;font-size:18px",
+                                vec![text("R")],
+                            ),
+                            el(
+                                "span",
+                                "font-size:14px;color:#606060;border-bottom:1px solid #e5e5e5;padding-bottom:6px;flex-grow:1",
+                                vec![text("Añade un comentario…")],
+                            ),
+                        ],
+                    ),
+                ],
+            ),
         ],
     );
 
     let related_items: Vec<Node> = related
         .into_iter()
-        .map(|(rel_title, meta, thumb)| {
-            el(
+        .map(|(rel_title, meta, thumb, rel_duration)| {
+            let clamped: String = if rel_title.chars().count() > 64 {
+                format!("{}…", rel_title.chars().take(63).collect::<String>())
+            } else {
+                rel_title
+            };
+            let thumb_box = el(
                 "div",
-                "display:flex;gap:8px;margin-bottom:12px",
+                "position:relative;width:140px;height:79px;flex-shrink:0",
                 vec![
                     img(
                         &thumb,
                         "width:140px;height:79px;border-radius:8px;display:block",
                     ),
                     el(
+                        "span",
+                        "position:absolute;right:4px;bottom:4px;background:#000;color:#fff;border-radius:4px;padding:2px 5px;font-size:11px;white-space:nowrap",
+                        vec![text(rel_duration)],
+                    ),
+                ],
+            );
+            el(
+                "div",
+                "display:flex;gap:8px;margin-bottom:12px",
+                vec![
+                    thumb_box,
+                    el(
                         "div",
-                        "min-width:0",
+                        "width:196px;min-width:0;overflow:hidden",
                         vec![
                             el(
                                 "div",
-                                "font-size:13px;font-weight:bold;line-height:1.3;color:#0f0f0f",
-                                vec![text(rel_title)],
+                                "font-size:14px;font-weight:bold;line-height:1.3;color:#0f0f0f",
+                                vec![text(clamped)],
                             ),
                             el(
                                 "div",
@@ -3029,6 +3141,27 @@ fn watch_page(
             )
         })
         .collect();
+    let chip = |label: String, active: bool| {
+        el(
+            "span",
+            if active {
+                "background:#0f0f0f;color:#fff;border-radius:8px;padding:7px 12px;font-size:14px;font-weight:bold;white-space:nowrap"
+            } else {
+                "background:#f2f2f2;color:#0f0f0f;border-radius:8px;padding:7px 12px;font-size:14px;font-weight:bold;white-space:nowrap"
+            },
+            vec![text(label)],
+        )
+    };
+    let mut related_children = vec![el(
+        "div",
+        "display:flex;gap:10px;margin-bottom:16px;flex-wrap:wrap",
+        vec![
+            chip("Todos".into(), true),
+            chip(format!("De {channel}"), false),
+            chip("Relacionados".into(), false),
+        ],
+    )];
+    related_children.extend(related_items);
     let related_col = el(
         "div",
         if mobile {
@@ -3036,7 +3169,7 @@ fn watch_page(
         } else {
             "width:34%"
         },
-        related_items,
+        related_children,
     );
 
     let main = if mobile {
@@ -3050,7 +3183,7 @@ fn watch_page(
     };
     el(
         "div",
-        "background:#fff;font-family:sans-serif;color:#0f0f0f",
+        "background:#fff;font-family:Roboto,Arial,sans-serif;color:#0f0f0f",
         vec![header, main],
     )
 }
@@ -3544,7 +3677,6 @@ mod tests {
             </script></head><body><div id="app"></div></body>"#;
         let page = render_html(html, "https://www.youtube.com/watch?v=x", 1100, 1.);
         for needle in [
-            "YouTube",
             "Mi vídeo",
             "Canal Real",
             "10 K suscriptores",
@@ -3552,6 +3684,8 @@ mod tests {
             "1.234 visualizaciones",
             "Relacionado uno",
             "2:05",
+            "Comentarios",
+            "Todos",
         ] {
             assert!(page.text.contains(needle), "missing {needle}: {}", page.text);
         }
