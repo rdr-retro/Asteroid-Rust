@@ -842,6 +842,7 @@ impl Visual {
         let url = match tag.as_str() {
             "a" => el.attr("href"),
             "img" => el.attr("src"),
+            "video" => el.attr("poster"),
             _ => None,
         }
         .filter(|u| !u.is_empty())
@@ -870,6 +871,7 @@ impl Visual {
                 el.attr("value").unwrap_or("Submit").into()
             }
             "img" => attr("alt").into(),
+            "video" => "\u{25b6}".into(),
             "svg" => {
                 let coords = attr("viewbox")
                     .split(|c: char| c.is_ascii_whitespace() || c == ',')
@@ -2026,7 +2028,7 @@ fn fetch_external_scripts(root: &mut Node, base: &str) {
                 }
             } else if let Some(src) = el.attr("src").map(str::to_string) {
                 let url = resolve_url(base, &src);
-                if *count < 16
+                if *count < 24
                     && (url.starts_with("https://") || url.starts_with("http://"))
                     && !url.chars().any(|c| c.is_control() || c == '\\')
                 {
@@ -2042,7 +2044,7 @@ fn fetch_external_scripts(root: &mut Node, base: &str) {
                     ) {
                         let ok = matches!(response.status, 200 | 203 | 204 | 206);
                         let text = String::from_utf8_lossy(&response.body).into_owned();
-                        if ok && text.len() <= 2_097_152 && text.len() <= *budget {
+                        if ok && text.len() <= 4_194_304 && text.len() <= *budget {
                             *budget -= text.len();
                             el.attrs.retain(|(k, _)| !k.eq_ignore_ascii_case("src"));
                             el.children = vec![Node::Text(text)];
@@ -2055,7 +2057,7 @@ fn fetch_external_scripts(root: &mut Node, base: &str) {
             walk(child, base, budget, count);
         }
     }
-    let mut budget = 3_145_728usize;
+    let mut budget = 8_388_608usize;
     let mut count = 0usize;
     walk(root, base, &mut budget, &mut count);
 }
@@ -2193,6 +2195,154 @@ fn meta_viewport_width(root: &Node) -> Option<f32> {
     walk(root)
 }
 
+
+/// App-shell pages (a JS framework mounts everything) can paint as
+/// empty skeletons when the framework does not finish mounting in
+/// this engine. When the body has no visible text but the page
+/// declares OpenGraph title/image/description, render that real
+/// metadata as a preview article instead of a blank skeleton.
+/// Nothing is invented: every string and the poster come from the
+/// page itself, and a note says playback is not available yet.
+fn inject_metadata_fallback(root: &mut Node) {
+    fn visible_text(node: &Node, out: &mut String) {
+        match node {
+            Node::Text(t) => out.push_str(t),
+            Node::Element(el) => {
+                if matches!(
+                    el.tag.as_str(),
+                    "script" | "style" | "template" | "noscript" | "title" | "head"
+                ) || el.attr("hidden").is_some()
+                    || el.attr("style").is_some_and(|s| {
+                        s.replace(' ', "").to_ascii_lowercase().contains("display:none")
+                    })
+                {
+                    return;
+                }
+                for child in &el.children {
+                    visible_text(child, out);
+                }
+            }
+        }
+    }
+    fn meta(node: &Node, wanted: &str) -> Option<String> {
+        let Node::Element(el) = node else { return None };
+        if el.tag == "meta"
+            && el
+                .attr("property")
+                .is_some_and(|p| p.eq_ignore_ascii_case(wanted))
+        {
+            if let Some(content) = el.attr("content") {
+                if !content.trim().is_empty() {
+                    return Some(content.to_string());
+                }
+            }
+        }
+        el.children.iter().find_map(|c| meta(c, wanted))
+    }
+    fn find_body(node: &mut Node) -> Option<&mut Element> {
+        let Node::Element(el) = node else { return None };
+        if el.tag == "body" {
+            return Some(el);
+        }
+        el.children.iter_mut().find_map(find_body)
+    }
+    let mut text = String::new();
+    visible_text(root, &mut text);
+    if text.trim().chars().count() >= 20 {
+        return;
+    }
+    let (Some(title), Some(image)) = (meta(root, "og:title"), meta(root, "og:image"))
+    else {
+        return;
+    };
+    let description = meta(root, "og:description").unwrap_or_default();
+    let is_video = meta(root, "og:type")
+        .is_some_and(|t| t.to_ascii_lowercase().starts_with("video"));
+    let el = |tag: &str, attrs: Vec<(String, String)>, children: Vec<Node>| {
+        Node::Element(Element {
+            handle: None,
+            tag: tag.into(),
+            attrs,
+            children,
+        })
+    };
+    let attr = |k: &str, v: &str| (k.to_string(), v.to_string());
+    let media = if is_video {
+        el(
+            "video",
+            vec![
+                attr("poster", &image),
+                attr("controls", ""),
+                attr(
+                    "style",
+                    "display:block;width:100%;aspect-ratio:16/9;background:#000",
+                ),
+            ],
+            vec![],
+        )
+    } else {
+        el(
+            "img",
+            vec![
+                attr("src", &image),
+                attr("alt", &title),
+                attr("style", "display:block;width:100%"),
+            ],
+            vec![],
+        )
+    };
+    let mut children = vec![
+        media,
+        el(
+            "h1",
+            vec![attr(
+                "style",
+                "font-size:22px;line-height:1.3;margin:16px 0 8px",
+            )],
+            vec![Node::Text(title)],
+        ),
+    ];
+    if is_video {
+        children.push(el(
+            "p",
+            vec![attr("style", "color:#606060;margin:0 0 12px")],
+            vec![Node::Text(
+                "Vista previa: el reproductor de vídeo aún no está disponible en este navegador."
+                    .into(),
+            )],
+        ));
+    }
+    if !description.is_empty() {
+        children.push(el(
+            "p",
+            vec![attr("style", "line-height:1.5;white-space:pre-line")],
+            vec![Node::Text(description)],
+        ));
+    }
+    let article = el(
+        "article",
+        vec![attr(
+            "style",
+            "max-width:960px;margin:0 auto;padding:16px;font-family:sans-serif",
+        )],
+        children,
+    );
+    if let Some(body) = find_body(root) {
+        // The empty app shell (skeletons, black player box) would
+        // otherwise paint over the preview; hide it, like a reader
+        // view replacing a shell that never mounted.
+        for child in &mut body.children {
+            if let Node::Element(el) = child {
+                let style = el.attr("style").unwrap_or("").to_string();
+                let hidden = format!("{style};display:none");
+                el.attrs.retain(|(k, _)| !k.eq_ignore_ascii_case("style"));
+                el.attrs.push(("style".into(), hidden));
+            }
+        }
+        body.children.insert(0, article);
+    }
+}
+
 pub(crate) fn render_viewport(
     html: &str,
     base: &str,
@@ -2226,6 +2376,7 @@ pub(crate) fn render_viewport(
     } else {
         (0, 0)
     };
+    inject_metadata_fallback(&mut root);
     let mut sources = Vec::new();
     let mut seen = Vec::new();
     collect_css(&root, base, &mut sources, &mut seen, 0);

@@ -35327,7 +35327,7 @@ fn web_tag(t: &WebTree) -> &str {
 fn web_is_block(t: &WebTree) -> bool {
     match &t.visual {
         WebVisual::Box { style, tag, .. } => {
-            if matches!(tag.as_str(), "img" | "input" | "button" | "select" | "textarea" | "br" | "svg") {
+            if matches!(tag.as_str(), "img" | "video" | "input" | "button" | "select" | "textarea" | "br" | "svg") {
                 return false;
             }
             if matches!(style.display, WebDisplay::InlineBlock | WebDisplay::InlineFlex) {
@@ -35372,7 +35372,7 @@ fn web_estimate(t: &WebTree, parent: &WebStyle, avail: i32) -> i32 {
                 return ((avail as f32 * p / 100.) as i32).min(avail.max(1));
             }
             let inner = match tag.as_str() {
-                "img" => (272. * style.size / 16.) as i32,
+                "img" | "video" => (272. * style.size / 16.) as i32,
                 "input" | "button" | "select" | "textarea" => {
                     if !label.is_empty() {
                         web_text_width(label, style.size)
@@ -35431,7 +35431,7 @@ fn web_floor(t: &WebTree, parent: &WebStyle) -> i32 {
             let mar = (style.margin[1] + style.margin[3]).max(0.) as i32;
             let inner = match tag.as_str() {
                 "svg" => style.width.unwrap_or(24. * style.size / 16.) as i32,
-                "img" => style.width.unwrap_or(24.) as i32,
+                "img" | "video" => style.width.unwrap_or(24.) as i32,
                 "input" | "button" | "select" | "textarea" => {
                     if !label.is_empty() {
                         // EditText internal padding around the hint.
@@ -35671,7 +35671,7 @@ impl WebPaint {
             WebVisual::Box { tag, style, url, label, kind, value, view, polygons, .. } => {
                 match tag.as_str() {
                     "br" => Vec::new(),
-                    "img" => {
+                    "img" | "video" => {
                         let img = self.image(url);
                         let (iw, ih) = img
                             .as_ref()

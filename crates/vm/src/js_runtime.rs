@@ -298,6 +298,33 @@ impl<'a> Vm<'a> {
             "PointerEvent",
             "NodeList",
             "HTMLCollection",
+            "NodeFilter",
+            "DocumentFragment",
+            "Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array",
+            "Uint16Array", "Int32Array", "Uint32Array", "Float32Array",
+            "Float64Array", "BigInt64Array", "BigUint64Array",
+            "ArrayBuffer", "SharedArrayBuffer", "DataView",
+            "Document",
+            "Window",
+            "HTMLDocument",
+            "XMLDocument",
+            "CharacterData",
+            "Text",
+            "Comment",
+            "Attr",
+            "NamedNodeMap",
+            "DOMTokenList",
+            "CSSStyleDeclaration",
+            "EventTarget",
+            "AbortController",
+            "ShadowRoot",
+            "HTMLTemplateElement",
+            "HTMLVideoElement",
+            "HTMLMediaElement",
+            "MediaSource",
+            "SourceBuffer",
+            "requestIdleCallback",
+            "cancelIdleCallback",
             "HTMLElement",
             "Element",
             "Node",
@@ -477,6 +504,29 @@ impl<'a> Vm<'a> {
             "PointerEvent",
             "NodeList",
             "HTMLCollection",
+            "NodeFilter",
+            "DocumentFragment",
+            "Document",
+            "Window",
+            "HTMLDocument",
+            "XMLDocument",
+            "CharacterData",
+            "Text",
+            "Comment",
+            "Attr",
+            "NamedNodeMap",
+            "DOMTokenList",
+            "CSSStyleDeclaration",
+            "EventTarget",
+            "AbortController",
+            "ShadowRoot",
+            "HTMLTemplateElement",
+            "HTMLVideoElement",
+            "HTMLMediaElement",
+            "MediaSource",
+            "SourceBuffer",
+            "requestIdleCallback",
+            "cancelIdleCallback",
             "HTMLElement",
             "Element",
             "Node",
@@ -490,6 +540,9 @@ impl<'a> Vm<'a> {
                 | "InputEvent" | "FocusEvent" | "PointerEvent" => {
                     prototypes.get("Event").copied()
                 }
+                k if k.ends_with("Array") && k != "Array" => {
+                    prototypes.get("Array").copied()
+                }
                 _ => prototypes.get("Object").copied(),
             };
             let mut proto = Object {
@@ -502,6 +555,18 @@ impl<'a> Vm<'a> {
         }
         let a = prototypes["Array"];
         heap[a].array = true;
+        for key in [
+            "Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array",
+            "Uint16Array", "Int32Array", "Uint32Array", "Float32Array",
+            "Float64Array", "BigInt64Array", "BigUint64Array",
+        ] {
+            if let Some(&proto) = prototypes.get(key) {
+                heap[proto].array = true;
+                heap[proto].props.insert("length".into(), Num(0.));
+                heap[proto].props.insert("subarray".into(), Native("array.slice"));
+                heap[proto].props.insert("set".into(), Native("typed.set"));
+            }
+        }
         heap[a].props.insert("length".into(), Num(0.));
         heap[prototypes["Object"]]
             .props
@@ -580,7 +645,65 @@ impl<'a> Vm<'a> {
             .as_secs_f64()
             * 1000.;
         heap[4].props.insert("timeOrigin".into(), Num(origin));
+        // Navigation Timing (legacy): pages read responseStart etc.
+        // before anything else; all stamps are the navigation start.
+        let timing = heap.len();
+        heap.push(Object {
+            props: [
+                "navigationStart", "unloadEventStart", "unloadEventEnd",
+                "redirectStart", "redirectEnd", "fetchStart",
+                "domainLookupStart", "domainLookupEnd", "connectStart",
+                "connectEnd", "secureConnectionStart", "requestStart",
+                "responseStart", "responseEnd", "domLoading",
+                "domInteractive", "domContentLoadedEventStart",
+                "domContentLoadedEventEnd", "domComplete", "loadEventStart",
+                "loadEventEnd",
+            ]
+            .into_iter()
+            .map(|k| (k.to_string(), Num(origin)))
+            .collect(),
+            ..Default::default()
+        });
+        heap[4].props.insert("timing".into(), Obj(timing));
+        let navigation = heap.len();
+        heap.push(Object {
+            props: BTreeMap::from([
+                ("type".into(), Num(0.)),
+                ("redirectCount".into(), Num(0.)),
+            ]),
+            ..Default::default()
+        });
+        heap[4].props.insert("navigation".into(), Obj(navigation));
+        // Custom element registry: define/get/whenDefined/upgrade.
+        // Definitions are recorded; upgrade is a no-op in a snapshot
+        // renderer, but registration must not throw.
+        let registry = heap.len();
+        heap.push(Object {
+            props: BTreeMap::from([
+                ("define".into(), Native("customElements.define")),
+                ("get".into(), Native("customElements.get")),
+                ("whenDefined".into(), Native("Promise.resolve")),
+                ("upgrade".into(), Native("observer.noop")),
+            ]),
+            ..Default::default()
+        });
+        heap[GLOBAL]
+            .props
+            .insert("customElements".into(), Obj(registry));
         heap[DOC].props.insert("title".into(), text(title));
+        let implementation = heap.len();
+        heap.push(Object {
+            props: BTreeMap::from([
+                ("createHTMLDocument".into(), Native("createHTMLDocument")),
+                ("createDocument".into(), Native("createHTMLDocument")),
+                ("createDocumentType".into(), Native("createHTMLDocument")),
+                ("hasFeature".into(), Native("hasFeature")),
+            ]),
+            ..Default::default()
+        });
+        heap[DOC]
+            .props
+            .insert("implementation".into(), Obj(implementation));
         for key in [
             "getElementById",
             "querySelector",
@@ -1470,7 +1593,7 @@ impl<'a> Vm<'a> {
                 let title =
                     super::super::find_tag_text(&root, "title").unwrap_or_default();
                 let mut scripts = Vec::new();
-                let (mut total, mut budget) = (0usize, 4_194_304usize);
+                let (mut total, mut budget) = (0usize, 8_388_608usize);
                 super::collect(&root, &mut scripts, &mut budget, &mut total);
                 let children = match root {
                     Node::Element(el) => el.children,
@@ -2132,6 +2255,9 @@ impl<'a> Vm<'a> {
             if *name == "Intl" {
                 return Ok(Native("Intl.format"));
             }
+            if *name == "Intl.format" && k == "supportedLocalesOf" {
+                return Ok(Native("Intl.locales"));
+            }
             if *name == "Atomics" {
                 return Ok(Native("Atomics.op"));
             }
@@ -2148,6 +2274,41 @@ impl<'a> Vm<'a> {
         }
         if matches!(base, Native("Date")) && k == "now" {
             return Ok(Native("Date.now"));
+        }
+        if matches!(base, Native("Node")) {
+            return Ok(match k {
+                "ELEMENT_NODE" => Num(1.),
+                "ATTRIBUTE_NODE" => Num(2.),
+                "TEXT_NODE" => Num(3.),
+                "CDATA_SECTION_NODE" => Num(4.),
+                "PROCESSING_INSTRUCTION_NODE" => Num(7.),
+                "COMMENT_NODE" => Num(8.),
+                "DOCUMENT_NODE" => Num(9.),
+                "DOCUMENT_TYPE_NODE" => Num(10.),
+                "DOCUMENT_FRAGMENT_NODE" => Num(11.),
+                _ => U,
+            });
+        }
+        if matches!(base, Native("NodeFilter")) {
+            return Ok(match k {
+                "FILTER_ACCEPT" => Num(1.),
+                "FILTER_REJECT" => Num(2.),
+                "FILTER_SKIP" => Num(3.),
+                "SHOW_ALL" => Num(4294967295.),
+                "SHOW_ELEMENT" => Num(1.),
+                "SHOW_ATTRIBUTE" => Num(2.),
+                "SHOW_TEXT" => Num(4.),
+                "SHOW_CDATA_SECTION" => Num(8.),
+                "SHOW_ENTITY_REFERENCE" => Num(16.),
+                "SHOW_ENTITY" => Num(32.),
+                "SHOW_PROCESSING_INSTRUCTION" => Num(64.),
+                "SHOW_COMMENT" => Num(128.),
+                "SHOW_DOCUMENT" => Num(256.),
+                "SHOW_DOCUMENT_TYPE" => Num(512.),
+                "SHOW_DOCUMENT_FRAGMENT" => Num(1024.),
+                "SHOW_NOTATION" => Num(2048.),
+                _ => U,
+            });
         }
         if matches!(base, Native("Symbol")) {
             return Ok(match k {
@@ -2219,12 +2380,17 @@ impl<'a> Vm<'a> {
             for key in [
                 "create", "defineProperty", "getPrototypeOf", "keys", "entries", "values",
                 "assign", "fromEntries", "freeze", "seal", "is", "getOwnPropertyNames",
+                "isFrozen", "isSealed", "isExtensible", "preventExtensions",
                 "getOwnPropertyDescriptor", "defineProperties", "setPrototypeOf",
             ] {
                 if k == key {
                     return Ok(Native(match key {
                         "freeze" => "Object.freeze",
                         "seal" => "Object.freeze",
+                        "preventExtensions" => "Object.freeze",
+                        "isFrozen" => "Object.isFrozen",
+                        "isSealed" => "Object.isFrozen",
+                        "isExtensible" => "Object.isExtensible",
                         "is" => "Object.is",
                         "getOwnPropertyNames" => "Object.getOwnPropertyNames",
                         "getOwnPropertyDescriptor" => "Object.getOwnPropertyDescriptor",
@@ -2435,6 +2601,11 @@ impl<'a> Vm<'a> {
                     "setPointerCapture",
                     "releasePointerCapture",
                     "hasPointerCapture",
+                    "attachShadow",
+                    "canPlayType",
+                    "play",
+                    "pause",
+                    "load",
                 ] {
                     if k == name {
                         return Ok(Native(name));
@@ -2947,6 +3118,77 @@ impl<'a> Vm<'a> {
         result
     }
     fn statements(&mut self, body: &[Tree], env: usize) -> Res {
+        // var declarations hoist to the top of the function/script:
+        // reading one before its declaration yields undefined, not a
+        // ReferenceError. Scan without crossing nested functions.
+        fn hoist(tree: &Tree, out: &mut Vec<String>) {
+            match tree.as_ref() {
+                N::Fn(..) => {}
+                N::Decl(kind, entries) => {
+                    if kind == "var" {
+                        out.extend(entries.iter().map(|(k, _)| k.clone()));
+                    }
+                    for (_, x) in entries {
+                        hoist(x, out);
+                    }
+                }
+                N::Block(items) | N::Array(items) => {
+                    items.iter().for_each(|x| hoist(x, out))
+                }
+                N::Object(items) => items.iter().for_each(|(_, x)| hoist(x, out)),
+                N::Get(a, b) | N::Binary(_, a, b) | N::Do(a, b) => {
+                    hoist(a, out);
+                    hoist(b, out);
+                }
+                N::Call(f, args) => {
+                    hoist(f, out);
+                    args.iter().for_each(|x| hoist(x, out));
+                }
+                N::Unary(_, x)
+                | N::Return(x)
+                | N::Throw(x)
+                | N::Label(_, x)
+                | N::Spread(x) => hoist(x, out),
+                N::Cond(a, b, c) | N::Try(a, _, b, c) => {
+                    hoist(a, out);
+                    hoist(b, out);
+                    hoist(c, out);
+                }
+                N::Loop(a, b, c, d) => {
+                    hoist(a, out);
+                    hoist(b, out);
+                    hoist(c, out);
+                    hoist(d, out);
+                }
+                N::ForIn(_, x, body) => {
+                    hoist(x, out);
+                    hoist(body, out);
+                }
+                N::ForOf(_, x, body) => {
+                    hoist(x, out);
+                    hoist(body, out);
+                }
+                N::Switch(x, cases) => {
+                    hoist(x, out);
+                    for (test, items) in cases {
+                        if let Some(test) = test {
+                            hoist(test, out);
+                        }
+                        items.iter().for_each(|x| hoist(x, out));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut vars = Vec::new();
+        body.iter().for_each(|stmt| hoist(stmt, &mut vars));
+        let mut scope = env;
+        while self.state.heap[scope].catch_scope {
+            scope = self.state.heap[scope].parent.unwrap_or(GLOBAL);
+        }
+        for key in vars {
+            self.state.heap[scope].props.entry(key).or_insert(U);
+        }
         for stmt in body {
             if matches!(stmt.as_ref(),N::Decl(k,_) if k=="function") {
                 self.eval(stmt, env)?;
@@ -4874,6 +5116,33 @@ impl<'a> Vm<'a> {
                 }
                 Ok(el)
             }
+            "attachShadow" => {
+                // Flattened shadow tree: the shadow root is a real
+                // child element, so stamped template content renders
+                // in place. Style scoping is approximated.
+                if let Obj(i) = receiver.clone() {
+                    if let Some(existing) =
+                        self.state.heap[i].props.get("shadowRoot").cloned()
+                    {
+                        if matches!(existing, Obj(_)) {
+                            return Ok(existing);
+                        }
+                    }
+                }
+                let shadow = self.native(
+                    "createElement",
+                    receiver.clone(),
+                    vec![text("#shadow-root")],
+                )?;
+                self.native("appendChild", receiver.clone(), vec![shadow.clone()])?;
+                if let Obj(i) = receiver {
+                    self.put(i, "shadowRoot".into(), shadow.clone())?;
+                }
+                Ok(shadow)
+            }
+            "canPlayType" => Ok(text("")),
+            "play" => Ok(Native("Promise.reject")),
+            "pause" | "load" => Ok(U),
             "appendChild" | "removeChild" => {
                 let parent_handle = self
                     .dom_handle_of(&receiver)
@@ -5847,6 +6116,21 @@ impl<'a> Vm<'a> {
                 Ok(Obj(id))
             }
             "Intl.formatValue" => Ok(text(first.string())),
+            "Intl.locales" => {
+                let values = match first {
+                    Obj(_) => {
+                        let len = self.get(&first, "length")?.number() as usize;
+                        let mut out = vec![];
+                        for i in 0..len.min(64) {
+                            out.push(self.get(&first, &i.to_string())?);
+                        }
+                        out
+                    }
+                    U => vec![text("es-ES")],
+                    other => vec![other],
+                };
+                self.array(values)
+            }
             "Intl.options" => Ok(Obj(self.alloc(Object::default())?)),
             "Atomics.op" => Ok(Num(0.)),
             "WebAssembly.validate" => Ok(Bool(false)),
@@ -5939,7 +6223,12 @@ impl<'a> Vm<'a> {
                 self.put(id, "headers".into(), Obj(headers))?;
                 Ok(Obj(id))
             }
-            "HTMLElement" | "Element" | "Node" | "__super" => {
+            "HTMLElement" | "Element" | "Node" | "__super" | "Document" | "Window"
+            | "HTMLDocument" | "XMLDocument" | "CharacterData" | "Text"
+            | "Comment" | "Attr" | "NamedNodeMap" | "DOMTokenList"
+            | "CSSStyleDeclaration" | "EventTarget" | "DocumentFragment"
+            | "ShadowRoot" | "HTMLTemplateElement" | "HTMLVideoElement"
+            | "HTMLMediaElement" | "NodeFilter" => {
                 Ok(Obj(self.alloc(Object::default())?))
             }
             "__super.method" => Ok(U),
@@ -6001,6 +6290,32 @@ impl<'a> Vm<'a> {
             "createDocumentFragment" => {
                 self.native("createElement", receiver, vec![text("#document-fragment")])
             }
+            "createHTMLDocument" => {
+                // Inert document: detached html/head/body plus the
+                // factory methods libraries probe on it.
+                let id = self.alloc(Object::default())?;
+                for tag in ["html", "head", "body"] {
+                    let el = self.native("createElement", receiver.clone(), vec![text(tag)])?;
+                    let key = match tag {
+                        "html" => "documentElement",
+                        other => other,
+                    };
+                    self.put(id, key.into(), el)?;
+                }
+                for key in [
+                    "createElement", "createElementNS", "createTextNode",
+                    "createDocumentFragment", "createTreeWalker",
+                    "createNodeIterator", "createRange", "createEvent",
+                    "getElementById", "querySelector", "querySelectorAll",
+                    "getElementsByTagName", "getElementsByClassName",
+                ] {
+                    self.put(id, key.into(), Native(key))?;
+                }
+                self.put(id, "title".into(), text(first.string()))?;
+                self.put(id, "readyState".into(), text("complete"))?;
+                Ok(Obj(id))
+            }
+            "hasFeature" => Ok(Bool(true)),
             "createRange" => {
                 let id = self.alloc(Object::default())?;
                 for key in [
@@ -6220,6 +6535,38 @@ impl<'a> Vm<'a> {
             "Array.of" => self.array(args),
             "Array.isArray" => Ok(Bool(matches!(&first, Obj(i) if self.state.heap[*i].array))),
             "Object.freeze" => Ok(first),
+            "customElements.define" => {
+                if let Obj(i) = receiver {
+                    self.put(i, format!("\0ce:{}", first.string()), second)?;
+                }
+                Ok(U)
+            }
+            "customElements.get" => match receiver {
+                Obj(i) => Ok(self.state.heap[i]
+                    .props
+                    .get(&format!("\0ce:{}", first.string()))
+                    .cloned()
+                    .unwrap_or(U)),
+                _ => Ok(U),
+            },
+            "requestIdleCallback" => {
+                // Run idle work as a zero-delay timer job.
+                self.native("setTimeout", receiver, args)
+            }
+            "cancelIdleCallback" => self.native("clearTimeout", receiver, args),
+            "typed.set" => {
+                if let Obj(i) = receiver {
+                    let len = self.get(&first, "length")?.number() as usize;
+                    let offset = second.number() as usize;
+                    for index in 0..len.min(65536) {
+                        let value = self.get(&first, &index.to_string())?;
+                        self.put(i, (offset + index).to_string(), value)?;
+                    }
+                }
+                Ok(U)
+            }
+            "Object.isFrozen" => Ok(Bool(false)),
+            "Object.isExtensible" | "Reflect.isExtensible" => Ok(Bool(true)),
             "Object.is" => Ok(Bool(first == second)),
             "Object.getOwnPropertyNames" => {
                 let names = match &first {
@@ -7377,8 +7724,16 @@ pub(super) fn execute(
                         eprintln!("JS throw #{number}: {value:?} {message}");
                     }
                 }
-                vm.state = saved;
-                *vm.root = saved_root;
+                if source.len() > 32_768 {
+                    // A real browser keeps the partial effects of a
+                    // bundle that throws halfway: registrations made
+                    // before the error stay visible to later scripts.
+                    // Small inline scripts keep transactional rollback.
+                    let _ = vm.flush(title);
+                } else {
+                    vm.state = saved;
+                    *vm.root = saved_root;
+                }
                 log.push(format!("#{number} {}", err.message()));
             }
         }

@@ -23,7 +23,7 @@ pub(super) fn collect(node: &Node, scripts: &mut Vec<(usize, String)>, budget: &
     {
         if let [Node::Text(src)] = &el.children[..] {
             *total += 1;
-            if scripts.len() < 40 && src.len() <= 2_097_152 && src.len() <= *budget {
+            if scripts.len() < 96 && src.len() <= 4_194_304 && src.len() <= *budget {
                 *budget -= src.len();
                 scripts.push((*total, src.clone()));
             }
@@ -126,7 +126,7 @@ pub(super) fn run(
     viewport: (f32, f32),
 ) -> (usize, usize) {
     let mut scripts = Vec::new();
-    let (mut total, mut budget) = (0, 4_194_304);
+    let (mut total, mut budget) = (0, 8_388_608);
     collect(root, &mut scripts, &mut budget, &mut total);
     if scripts.is_empty() {
         return (0, total);
@@ -193,9 +193,9 @@ fn script_budget_counts_skipped_programs() {
         "<script>/*{}*/document.title='large';</script>",
         "a".repeat(600000)
     );
-    let page = super::render_with_scripts(&source.repeat(8), "", 1., true);
+    let page = super::render_with_scripts(&source.repeat(16), "", 1., true);
     assert_eq!(page.title, "large");
-    assert_eq!(page.scripts, (6, 8));
+    assert_eq!(page.scripts, (13, 16));
 }
 
 #[test]
@@ -706,6 +706,27 @@ fn inner_html_domparser_sort_stringify_and_super() {
         "{:?}",
         page.script_log
     );
+}
+
+#[test]
+fn unicode_escaped_identifiers_match_literal_spelling() {
+    let source = "<script>var o={};o.\\u0275prov=7;var \\u{61}bc=3;\
+        document.title=o.\u{275}prov+':'+abc+':'+o['\\u0275prov'];</script>";
+    let page = super::render_with_scripts(source, "", 1., true);
+    assert_eq!(page.title, "7:3:7", "{:?}", page.script_log);
+}
+
+#[test]
+fn var_hoisting_and_computed_methods() {
+    let source = r#"<script>
+    (function(){ document.title = 'v' + Polymer; var Polymer = 1; })();
+    const sym = Symbol.dispose;
+    const o = { [sym]() { return 7; }, ['a' + 'b']() { return 8; } };
+    document.title += ':' + o[sym]() + ':' + o.ab() + ':' +
+        Object.isFrozen(o) + ':' + Object.isExtensible(o);
+    </script>"#;
+    let page = super::render_with_scripts(source, "", 1., true);
+    assert_eq!(page.title, "vundefined:7:8:false:true", "{:?}", page.script_log);
 }
 
 #[test]

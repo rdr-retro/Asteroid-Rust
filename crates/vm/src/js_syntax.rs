@@ -271,12 +271,55 @@ fn tokenize(source: &str) -> Parse<Vec<Token>> {
             newline = false;
             s = &s[end + 1..];
             continue;
-        } else if c.is_alphabetic() || c == '_' || c == '$' {
-            (
-                Kind::Id,
-                s.find(|v: char| !(v.is_alphanumeric() || v == '_' || v == '$'))
-                    .unwrap_or(s.len()),
-            )
+        } else if c.is_alphabetic() || c == '_' || c == '$' || s.starts_with("\\u") {
+            // Identifiers may contain Unicode escapes anywhere, e.g.
+            // `h.id.\u0275prov` in minified bundles; decode them so the
+            // escaped and literal spellings name the same property.
+            let mut text = String::new();
+            let mut rest = s;
+            loop {
+                if let Some(after) = rest.strip_prefix("\\u") {
+                    let (digits, tail) = if let Some(braced) = after.strip_prefix('{') {
+                        let end = braced.find('}').ok_or(offset)?;
+                        (&braced[..end], &braced[end + 1..])
+                    } else {
+                        if after.len() < 4 || !after[..4].bytes().all(|b| b.is_ascii_hexdigit()) {
+                            return Err(offset);
+                        }
+                        (&after[..4], &after[4..])
+                    };
+                    let code = u32::from_str_radix(digits, 16).map_err(|_| offset)?;
+                    let ch = char::from_u32(code).ok_or(offset)?;
+                    if !(ch.is_alphanumeric() || ch == '_' || ch == '$') {
+                        return Err(offset);
+                    }
+                    text.push(ch);
+                    rest = tail;
+                } else if let Some(ch) = rest.chars().next() {
+                    if ch.is_alphanumeric() || ch == '_' || ch == '$' {
+                        text.push(ch);
+                        rest = &rest[ch.len_utf8()..];
+                    } else {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+            if text.is_empty()
+                || text.chars().next().is_some_and(|ch| ch.is_ascii_digit())
+            {
+                return Err(offset);
+            }
+            out.push(Token {
+                kind: Kind::Id,
+                text,
+                offset,
+                newline,
+            });
+            newline = false;
+            s = rest;
+            continue;
         } else if c.is_ascii_digit()
             || c == '.' && s.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
         {
@@ -1507,29 +1550,12 @@ fn rewrite_super(tree: &Tree, base: &Tree, is_static: bool) -> Tree {
                     self.need(",")?;
                     continue;
                 }
-                if self.eat("[") {
-                    // Clave computada {[expr]: valor}: se guarda con
-                    // marca y el runtime la evalúa.
-                    let key_expr = self.expr(1)?;
-                    self.need("]")?;
-                    self.need(":")?;
-                    let val = self.expr(2)?;
-                    fields.push((
-                        "\0computed".into(),
-                        Rc::new(Array(vec![key_expr, val])),
-                    ));
-                    if self.eat("}") {
-                        break;
-                    }
-                    self.need(",")?;
-                    continue;
-                }
                 // get/set/async/generator prefixes when a name follows.
                 loop {
                     let next = self.tokens.get(self.i + 1);
                     let prefix = matches!(self.op(), "async" | "get" | "set")
                         && next.is_some_and(|t| {
-                            t.kind == Kind::Id || t.kind == Kind::String
+                            t.kind == Kind::Id || t.kind == Kind::String || t.text == "["
                         });
                     if prefix {
                         self.i += 1;
@@ -1539,6 +1565,28 @@ fn rewrite_super(tree: &Tree, base: &Tree, is_static: bool) -> Tree {
                         continue;
                     }
                     break;
+                }
+                if self.eat("[") {
+                    // Clave computada {[expr]: valor} o método
+                    // {[expr]() {}}: se guarda con marca y el runtime
+                    // evalúa la clave (Symbol.dispose, observables...).
+                    let key_expr = self.expr(1)?;
+                    self.need("]")?;
+                    let val = if self.op() == "(" {
+                        self.function(String::new(), start)?
+                    } else {
+                        self.need(":")?;
+                        self.expr(2)?
+                    };
+                    fields.push((
+                        "\0computed".into(),
+                        Rc::new(Array(vec![key_expr, val])),
+                    ));
+                    if self.eat("}") {
+                        break;
+                    }
+                    self.need(",")?;
+                    continue;
                 }
                 if !matches!(self.t().kind, Kind::Id | Kind::String | Kind::Number) {
                     return Err(self.t().offset);
@@ -1568,6 +1616,11 @@ fn rewrite_super(tree: &Tree, base: &Tree, is_static: bool) -> Tree {
         ) {
             let op = self.op().to_owned();
             self.i += 1;
+            if op == "yield" {
+                // yield* delegation: approximated as yield of the
+                // iterable, like the generator support itself.
+                self.eat("*");
+            }
             let min = if op == "new" { 17 } else { 16 };
             return Ok(Rc::new(Unary(op, self.expr(min)?)));
         }
