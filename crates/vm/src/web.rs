@@ -17,6 +17,15 @@ pub(crate) use session::Session;
 
 use crate::gui::TextRun;
 
+/// User-Agent de Chrome moderno: escritorio en web, móvil en Asteroid.
+/// Sin esto los sitios sirven HTML clásico/básico a un UA desconocido.
+pub(crate) const UA_DESKTOP: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
+pub(crate) const UA_MOBILE: &str =
+    "Mozilla/5.0 (Linux; Android 14; SM-M115F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36";
+pub(crate) fn user_agent(viewport: (f32, f32)) -> &'static str {
+    if viewport.0 <= 600. { UA_MOBILE } else { UA_DESKTOP }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Page {
     pub visuals: Vec<Visual>,
@@ -438,6 +447,7 @@ pub(crate) enum Display {
     InlineBlock,
     Flex,
     InlineFlex,
+    Grid,
     Table,
     Row,
     Cell,
@@ -733,7 +743,7 @@ pub(crate) enum Visual {
         name: String,
         value: String,
         view: [f32; 4],
-        polygons: Vec<Vec<(f32, f32)>>,
+        polygons: Vec<(u32, Vec<Vec<(f32, f32)>>)>,
     },
 }
 
@@ -759,13 +769,38 @@ fn select_choices(el: &Element) -> Vec<(String, String, bool)> {
     list
 }
 
-fn paths(el: &Element, out: &mut Vec<Vec<(f32, f32)>>) {
-    if el.tag == "path" {
-        out.extend(svg::polygons(el.attr("d").unwrap_or("")));
+fn visible_text(el: &Element) -> String {
+    let mut out = String::new();
+    for child in &el.children {
+        match child {
+            Node::Text(t) => out.push_str(t),
+            Node::Element(c) if !matches!(c.tag.as_str(), "style" | "script" | "template") => {
+                out.push_str(&visible_text(c))
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn paths(el: &Element, inherited: u32, out: &mut Vec<(u32, Vec<Vec<(f32, f32)>>)>) {
+    // fill propio del path o heredado del <g>/<svg>: el logotipo de
+    // Google lleva un color por letra y sin esto sale negro.
+    let fill = el
+        .attr("fill")
+        .and_then(css_values::color)
+        .unwrap_or(inherited);
+    if el.tag == "path" && el.attr("fill") != Some("none") {
+        // Subpaths of one path fill together (even-odd): the inner
+        // contour of a letter like "o" is a hole, not a filled disc.
+        let group = svg::polygons(el.attr("d").unwrap_or(""));
+        if !group.is_empty() {
+            out.push((fill, group));
+        }
     }
     for child in &el.children {
         if let Node::Element(c) = child {
-            paths(c, out);
+            paths(c, fill, out);
         }
     }
 }
@@ -797,7 +832,7 @@ impl Visual {
         let mut view = [0., 0., 24., 24.];
         let mut polygons = vec![];
         let label = match tag.as_str() {
-            "button" => collapse_text(&el.text()).trim().to_owned(),
+            "button" => collapse_text(&visible_text(el)).trim().to_owned(),
             "input" if matches!(kind.as_str(), "button" | "submit" | "reset") => {
                 el.attr("value").unwrap_or("Submit").into()
             }
@@ -811,7 +846,7 @@ impl Visual {
                 if coords.len() == 4 && coords[2] > 0. && coords[3] > 0. {
                     view.copy_from_slice(&coords);
                 }
-                paths(el, &mut polygons);
+                paths(el, style.layout.fill.unwrap_or(style.color), &mut polygons);
                 String::new()
             }
             _ => attr("placeholder").into(),
@@ -1679,7 +1714,7 @@ pub(crate) fn render_viewport(
     let mut log = Vec::new();
     let mut effects = ScriptEffects::default();
     let scripts = if enabled {
-        js::run(&mut root, &mut title, &mut log, base, &mut effects)
+        js::run(&mut root, &mut title, &mut log, base, &mut effects, viewport)
     } else {
         (0, 0)
     };

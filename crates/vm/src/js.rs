@@ -123,6 +123,7 @@ pub(super) fn run(
     log: &mut Vec<String>,
     base: &str,
     effects: &mut super::ScriptEffects,
+    viewport: (f32, f32),
 ) -> (usize, usize) {
     let mut scripts = Vec::new();
     let (mut total, mut budget) = (0, 524288);
@@ -138,7 +139,7 @@ pub(super) fn run(
             .name("asteroid-js".into())
             .stack_size(16 * 1024 * 1024)
             .spawn_scoped(scope, || {
-                runtime::execute(root, title, scripts, log, base, effects)
+                runtime::execute(root, title, scripts, log, base, effects, viewport)
             })
             .ok()
             .and_then(|worker| worker.join().ok())

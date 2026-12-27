@@ -162,7 +162,7 @@ fn arg(args: &[V], i: usize) -> V {
     args.get(i).cloned().unwrap_or(U)
 }
 impl<'a> Vm<'a> {
-    fn new(root: &'a mut Node, title: &str, base: &str) -> Self {
+    fn new(root: &'a mut Node, title: &str, base: &str, viewport: (f32, f32)) -> Self {
         let mut heap = vec![Object::default(); 6];
         for name in ["this", "window", "globalThis", "self", "parent", "top"] {
             heap[0].props.insert(name.into(), Obj(GLOBAL));
@@ -221,6 +221,17 @@ impl<'a> Vm<'a> {
             }
         }
         heap[DOC].props.insert("cookie".into(), text(""));
+        let mobile = viewport.0 <= 600.;
+        heap[2].props.extend([
+            ("userAgent".into(), text(super::super::user_agent(viewport))),
+            ("language".into(), text("es-ES")),
+            ("languages".into(), text("es-ES")),
+            (
+                "platform".into(),
+                text(if mobile { "Linux armv8l" } else { "Linux x86_64" }),
+            ),
+            ("maxTouchPoints".into(), Num(if mobile { 5. } else { 0. })),
+        ]);
         heap[LOCATION].props.extend([
             ("href".into(), text(base)),
             ("search".into(), text(search)),
@@ -2732,8 +2743,9 @@ pub(super) fn execute(
     log: &mut Vec<String>,
     base: &str,
     effects: &mut super::super::ScriptEffects,
+    viewport: (f32, f32),
 ) -> usize {
-    let mut vm = Vm::new(root, title, base);
+    let mut vm = Vm::new(root, title, base, viewport);
     let mut completed = HashSet::new();
     for (number, source) in scripts {
         let tree = match super::syntax::parse(&source) {

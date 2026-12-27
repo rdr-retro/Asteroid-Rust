@@ -35120,7 +35120,7 @@ pub(crate) fn http_request(
         let mut req = format!("{method} {target} HTTP/1.1\r\nHost: {host_port}\r\n");
         let has = |name: &str| headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(name));
         if !has("user-agent") {
-            req.push_str("User-Agent: asteroid-rust\r\n");
+            req.push_str("User-Agent: Mozilla/5.0 (Linux; Android 14; SM-M115F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36\r\nAccept-Language: es-ES,es;q=0.9\r\n");
         }
         if !has("accept-encoding") {
             req.push_str("Accept-Encoding: identity\r\n");
@@ -35309,7 +35309,7 @@ fn web_is_block(t: &WebTree) -> bool {
             }
             matches!(
                 style.display,
-                WebDisplay::Block | WebDisplay::Flex | WebDisplay::Table | WebDisplay::Row | WebDisplay::Cell
+                WebDisplay::Block | WebDisplay::Flex | WebDisplay::Grid | WebDisplay::Table | WebDisplay::Row | WebDisplay::Cell
             ) || t.children.iter().any(web_is_block)
         }
         _ => false,
@@ -35354,6 +35354,11 @@ fn web_estimate(t: &WebTree, parent: &WebStyle, avail: i32) -> i32 {
                     let widths: Vec<i32> = t
                         .children
                         .iter()
+                        .filter(|c| {
+                            !web_style(c).is_some_and(|s| {
+                                s.layout.hidden || s.layout.opacity == 0. || s.layout.position >= 2
+                            })
+                        })
                         .map(|c| web_estimate(c, style, avail))
                         .collect();
                     if matches!(style.display, WebDisplay::Flex | WebDisplay::InlineFlex)
@@ -35434,6 +35439,9 @@ fn web_apply(node: &mut crate::gui::ViewNode, style: &WebStyle, avail: i32, bloc
     if style.layout.min_width > 0. {
         node.min_width = (style.layout.min_width.round() as i32).min(room);
     }
+    if let Some(p) = style.layout.min_pct {
+        node.min_width = node.min_width.max(((avail as f32 * p / 100.) as i32).min(room));
+    }
     if let Some(h) = style.height {
         let mut h = h.round() as i32;
         if !style.layout.border_box {
@@ -35447,6 +35455,12 @@ fn web_apply(node: &mut crate::gui::ViewNode, style: &WebStyle, avail: i32, bloc
             mh += node.padding[1] + node.padding[3];
         }
         if node.layout_height == crate::gui::WRAP_CONTENT || node.layout_height < mh {
+            node.layout_height = mh.max(1);
+        }
+    }
+    if let Some(mh) = style.layout.max_height {
+        let mh = mh.round() as i32;
+        if node.layout_height > mh {
             node.layout_height = mh.max(1);
         }
     }
@@ -35568,30 +35582,36 @@ impl WebPaint {
                         vec![node]
                     }
                     "svg" => {
-                        let size = style.width.unwrap_or(24. * self.density);
-                        let h = style.height.unwrap_or(size);
+                        let ratio = if view[3] > 0. { view[2] / view[3] } else { 1. };
+                        let size = style.width.unwrap_or_else(|| {
+                            style.height.map(|h| h * ratio).unwrap_or(24. * self.density)
+                        });
+                        let h = style.height.unwrap_or(size / ratio.max(0.01));
                         let (wpx, hpx) = (size.round().max(1.) as usize, h.round().max(1.) as usize);
-                        let color = style.layout.fill.unwrap_or(style.color);
                         let mut pixels = vec![0u32; wpx * hpx];
-                        for poly in polygons {
+                        for (color, group) in polygons {
                             for y in 0..hpx {
                                 for x in 0..wpx {
                                     let px = view[0] + (x as f32 + 0.5) / wpx as f32 * view[2];
                                     let py = view[1] + (y as f32 + 0.5) / hpx as f32 * view[3];
+                                    // Even-odd across the subpaths of one
+                                    // path: inner contours are holes.
                                     let mut inside = false;
-                                    let mut j = poly.len().saturating_sub(1);
-                                    for i in 0..poly.len() {
-                                        let (xi, yi) = poly[i];
-                                        let (xj, yj) = poly[j];
-                                        if (yi > py) != (yj > py)
-                                            && px < (xj - xi) * (py - yi) / (yj - yi) + xi
-                                        {
-                                            inside = !inside;
+                                    for poly in group {
+                                        let mut j = poly.len().saturating_sub(1);
+                                        for i in 0..poly.len() {
+                                            let (xi, yi) = poly[i];
+                                            let (xj, yj) = poly[j];
+                                            if (yi > py) != (yj > py)
+                                                && px < (xj - xi) * (py - yi) / (yj - yi) + xi
+                                            {
+                                                inside = !inside;
+                                            }
+                                            j = i;
                                         }
-                                        j = i;
                                     }
                                     if inside {
-                                        pixels[y * wpx + x] = color;
+                                        pixels[y * wpx + x] = *color;
                                     }
                                 }
                             }
@@ -35796,6 +35816,9 @@ impl WebPaint {
         if matches!(tag, "head" | "script" | "style" | "title" | "meta" | "link" | "noscript") {
             return None;
         }
+        if style.layout.hidden || style.layout.opacity == 0. {
+            return None;
+        }
         if !web_is_block(t) {
             let mut nodes = self.flow(&[t], parent, avail);
             return if nodes.len() == 1 { nodes.pop() } else {
@@ -35839,6 +35862,13 @@ impl WebPaint {
         {
             node.children = self.flex_row(t, &style, inner);
             return Some(node);
+        }
+        if style.display == WebDisplay::Grid {
+            node.gravity = match style.layout.items {
+                1 => 0x01,
+                2 => 0x05,
+                _ => 0x03,
+            };
         }
         // Bloque normal: hijos bloque apilados, inline en flujo.
         let mut inline_run: Vec<&WebTree> = Vec::new();
@@ -35920,6 +35950,9 @@ impl WebPaint {
         let gap = style.layout.gap.round() as i32;
         let mut items: Vec<crate::gui::ViewNode> = Vec::new();
         for child in &t.children {
+            if web_style(child).is_some_and(|s| s.layout.hidden || s.layout.opacity == 0.) {
+                continue;
+            }
             let est = web_estimate(child, style, avail);
             let node = if web_is_block(child) {
                 let mut n = self.block(child, style, avail);
@@ -35944,11 +35977,34 @@ impl WebPaint {
                 if n.layout_width == crate::gui::MATCH_PARENT {
                     n.layout_width = crate::gui::WRAP_CONTENT;
                 }
+                if let Some(cs) = web_style(child) {
+                    if cs.layout.flex_grow > 0. {
+                        n.weight = cs.layout.flex_grow;
+                        n.layout_width = 0;
+                    }
+                }
                 items.push(n);
             }
         }
         if items.is_empty() {
             return Vec::new();
+        }
+        // flex-shrink (default 1): a nowrap row that overflows shrinks
+        // its fixed items proportionally instead of running off-screen.
+        if !style.layout.wrap {
+            let total: i32 = items
+                .iter()
+                .filter(|n| n.weight == 0.)
+                .map(|n| web_node_width(n, style, avail))
+                .sum();
+            if total > avail {
+                for item in &mut items {
+                    if item.layout_width > 0 && item.weight == 0. {
+                        item.layout_width =
+                            (item.layout_width * avail / total).max(24);
+                    }
+                }
+            }
         }
         // Salto de línea si no caben (flex-wrap aproximado).
         let mut rows = Vec::new();
@@ -35964,7 +36020,7 @@ impl WebPaint {
         let mut used = 0i32;
         for (i, mut item) in items.into_iter().enumerate() {
             let w = web_node_width(&item, style, avail);
-            if used > 0 && used + w > avail {
+            if style.layout.wrap && used > 0 && used + w > avail {
                 rows.push(row);
                 row = web_row(&style.align, gap);
                 used = 0;

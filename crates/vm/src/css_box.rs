@@ -4,7 +4,7 @@ use super::{
     css_values::{color, length, split},
     Align, Display, Element, Float, Style,
 };
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub(crate) struct Geometry {
     pub width_pct: Option<f32>,
     pub height_pct: Option<f32>,
@@ -25,6 +25,44 @@ pub(crate) struct Geometry {
     pub fill: Option<u32>,
     pub italic: bool,
     pub pre: bool,
+    /// 0 static, 1 relative, 2 absolute, 3 fixed, 4 sticky.
+    pub position: u8,
+    /// top, right, bottom, left en px de dispositivo (None = auto).
+    pub inset: [Option<f32>; 4],
+    pub inset_pct: [Option<f32>; 4],
+    pub opacity: f32,
+    pub hidden: bool,
+    pub overflow_hidden: bool,
+    pub max_height: Option<f32>,
+    pub flex_grow: f32,
+    pub flex_shrink: f32,
+    pub align_self: u8,
+    pub order: i32,
+    pub z_index: i32,
+    /// dx, dy, blur, color de la primera sombra.
+    pub shadow: Option<(f32, f32, f32, u32)>,
+    /// translate en px y en % del propio tamaño.
+    pub translate: (f32, f32),
+    pub translate_pct: (f32, f32),
+    pub wrap: bool,
+    pub min_pct: Option<f32>,
+    pub bg_image: String,
+}
+impl Default for Geometry {
+    fn default() -> Self {
+        Self {
+            width_pct: None, height_pct: None, min_width: 0., min_height: 0.,
+            nowrap: false, max_width: None, max_pct: None, radius: 0.,
+            line: None, border_box: false, auto_margin: [false; 4],
+            column: false, gap: 0., justify: 0, items: 0, valign: 0,
+            fill: None, italic: false, pre: false, position: 0,
+            inset: [None; 4], inset_pct: [None; 4], opacity: 1.,
+            hidden: false, overflow_hidden: false, max_height: None,
+            flex_grow: 0., flex_shrink: 1., align_self: 0, order: 0,
+            z_index: 0, shadow: None, translate: (0., 0.),
+            translate_pct: (0., 0.), wrap: false, min_pct: None, bg_image: String::new(),
+        }
+    }
 }
 fn quad<T: Copy>(v: &[T]) -> Option<[T; 4]> {
     match v {
@@ -55,6 +93,10 @@ impl Style {
     pub(super) fn initial_box(&mut self, el: &Element, d: f32) {
         let t = el.tag.as_str();
         let g = &mut self.layout;
+        if el.attr("hidden").is_some() || (t == "dialog" && el.attr("open").is_none()) {
+            self.display = Display::None;
+            self.display_none = true;
+        }
         match t {
             "center" => self.align = Align::Center,
             "body" => self.margin = [8. * d; 4],
@@ -178,7 +220,18 @@ impl Style {
                     color(v)
                 }
             }
-            "background" | "background-color" => {
+            "background" | "background-color" | "background-image" => {
+                if let Some(start) = v.find("url(") {
+                    let rest = &v[start + 4..];
+                    if let Some(end) = rest.find(')') {
+                        self.layout.bg_image = rest[..end]
+                            .trim()
+                            .trim_matches(|c| c == '"' || c == '\'')
+                            .to_owned();
+                    }
+                } else if k == "background-image" {
+                    self.layout.bg_image.clear();
+                }
                 if let Some(c) = words().find_map(color) {
                     self.background = Some(c)
                 } else if k == "background" && v.contains("url(") {
@@ -231,7 +284,8 @@ impl Style {
             "display" => {
                 self.display = match v {
                     "none" => Display::None,
-                    "block" | "list-item" | "flow-root" | "grid" => Display::Block,
+                    "block" | "list-item" | "flow-root" => Display::Block,
+                    "grid" => Display::Grid,
                     "inline-block" | "inline-grid" => Display::InlineBlock,
                     "inline-flex" => Display::InlineFlex,
                     "flex" => Display::Flex,
@@ -330,8 +384,119 @@ impl Style {
                     }
                 }
             }
-            "width" | "height" | "max-width" | "min-width" | "min-height" => {
-                let n = positive(v);
+            "position" => {
+                self.layout.position = match v {
+                    "relative" => 1,
+                    "absolute" => 2,
+                    "fixed" => 3,
+                    "sticky" => 4,
+                    _ => 0,
+                }
+            }
+            "top" | "right" | "bottom" | "left" | "inset" | "inset-block-start"
+            | "inset-block-end" | "inset-inline-start" | "inset-inline-end" => {
+                let sides: &[usize] = match k {
+                    "top" | "inset-block-start" => &[0],
+                    "right" | "inset-inline-end" => &[1],
+                    "bottom" | "inset-block-end" => &[2],
+                    "left" | "inset-inline-start" => &[3],
+                    _ => &[0, 1, 2, 3],
+                };
+                let values: Vec<&str> = words().take(4).collect();
+                let quad_v = if sides.len() == 4 {
+                    quad(&values)
+                } else {
+                    values.first().map(|a| [*a; 4])
+                };
+                if let Some(values) = quad_v {
+                    for &i in sides {
+                        let rel = if i % 2 == 0 { self.viewport.1 * d } else { self.viewport.0 * d };
+                        self.layout.inset_pct[i] = pct(values[i]);
+                        self.layout.inset[i] = if values[i] == "auto" {
+                            None
+                        } else {
+                            self.px(values[i], self.size, d, rel)
+                        };
+                    }
+                }
+            }
+            "opacity" => {
+                if let Ok(n) = v.parse::<f32>() {
+                    self.layout.opacity = n.clamp(0., 1.);
+                }
+            }
+            "visibility" => self.layout.hidden = matches!(v, "hidden" | "collapse"),
+            "overflow" | "overflow-x" | "overflow-y" => {
+                self.layout.overflow_hidden = matches!(v, "hidden" | "clip")
+            }
+            "flex-wrap" => self.layout.wrap = v.starts_with("wrap"),
+            "flex-flow" => {
+                self.layout.column = v.contains("column");
+                self.layout.wrap = v.contains("wrap") && !v.contains("nowrap");
+            }
+            "flex-grow" => self.layout.flex_grow = v.parse().unwrap_or(0.),
+            "flex-shrink" => self.layout.flex_shrink = v.parse().unwrap_or(1.),
+            "flex" => {
+                let parts: Vec<&str> = words().collect();
+                match parts.as_slice() {
+                    ["none"] => { self.layout.flex_grow = 0.; self.layout.flex_shrink = 0.; }
+                    ["auto"] => { self.layout.flex_grow = 1.; self.layout.flex_shrink = 1.; }
+                    [g, ..] => {
+                        self.layout.flex_grow = g.parse().unwrap_or(0.);
+                        self.layout.flex_shrink = parts.get(1).and_then(|x| x.parse().ok()).unwrap_or(1.);
+                    }
+                    _ => {}
+                }
+            }
+            "align-self" => self.layout.align_self = placement(v),
+            "justify-items" => self.layout.items = placement(v),
+            "order" => self.layout.order = v.parse().unwrap_or(0),
+            "z-index" => self.layout.z_index = v.parse().unwrap_or(0),
+            "box-shadow" => {
+                if v != "none" {
+                    let nums: Vec<f32> = words().filter_map(|w| positive(w).or_else(|| px(w))).collect();
+                    let col = words().find_map(color).unwrap_or(0x40000000);
+                    if nums.len() >= 2 {
+                        self.layout.shadow = Some((nums[0], nums[1], nums.get(2).copied().unwrap_or(0.), col));
+                    }
+                }
+            }
+            "transform" => {
+                // Solo translate/translateX/translateY: lo que usa el
+                // layout de portadas (centrados y desplazamientos).
+                let mut rest = v;
+                while let Some(open) = rest.find('(') {
+                    let name = rest[..open].trim().rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '-').next().unwrap_or("");
+                    let Some(close) = rest[open..].find(')') else { break };
+                    let args = &rest[open + 1..open + close];
+                    let vals: Vec<&str> = args.split(',').map(str::trim).collect();
+                    let set = |g: &mut Geometry, axis: usize, val: &str, size: f32, vp: (f32, f32)| {
+                        if let Some(p) = pct(val) {
+                            if axis == 0 { g.translate_pct.0 = p; } else { g.translate_pct.1 = p; }
+                        } else if let Some(n) = length(val, size / d, 16., vp.0, vp) {
+                            let n = n * d;
+                            if axis == 0 { g.translate.0 = n; } else { g.translate.1 = n; }
+                        }
+                    };
+                    match name {
+                        "translate" => {
+                            if let Some(a) = vals.first() { set(&mut self.layout, 0, a, self.size, self.viewport); }
+                            if let Some(a) = vals.get(1) { set(&mut self.layout, 1, a, self.size, self.viewport); }
+                        }
+                        "translatex" => if let Some(a) = vals.first() { set(&mut self.layout, 0, a, self.size, self.viewport); },
+                        "translatey" => if let Some(a) = vals.first() { set(&mut self.layout, 1, a, self.size, self.viewport); },
+                        _ => {}
+                    }
+                    rest = &rest[open + close + 1..];
+                }
+            }
+            "width" | "height" | "max-width" | "min-width" | "min-height" | "max-height" => {
+                let vertical = matches!(k, "height" | "min-height" | "max-height");
+                let n = if vertical {
+                    self.px(v, self.size, d, self.viewport.1 * d).filter(|n| *n >= 0.)
+                } else {
+                    positive(v)
+                };
                 let rel = pct(v);
                 if n.is_none()
                     && rel.is_none()
@@ -353,7 +518,17 @@ impl Style {
                         self.layout.max_width = fixed;
                         self.layout.max_pct = rel;
                     }
-                    "min-width" => self.layout.min_width = n.unwrap_or(0.),
+                    "min-width" => {
+                        self.layout.min_width = n.unwrap_or(0.);
+                        self.layout.min_pct = rel;
+                    }
+                    "max-height" => {
+                        self.layout.max_height = if let Some(p) = rel {
+                            Some(self.viewport.1 * d * p / 100.)
+                        } else {
+                            n
+                        }
+                    }
                     _ => {
                         self.layout.min_height = if let Some(p) = rel {
                             self.viewport.1 * d * p / 100.
