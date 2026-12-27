@@ -132,6 +132,7 @@ struct State {
     detached: BTreeMap<String, Node>,
     now: u64,
     effects: super::super::ScriptEffects,
+    native_props: BTreeMap<&'static str, BTreeMap<String, V>>,
 }
 struct Vm<'a> {
     state: State,
@@ -148,6 +149,7 @@ struct Vm<'a> {
     depth: usize,
     dynamic_depth: usize,
     owner: usize,
+    trace: Vec<String>,
 }
 const GLOBAL: usize = 0;
 const DOC: usize = 1;
@@ -191,13 +193,119 @@ impl<'a> Vm<'a> {
             "String",
             "Boolean",
             "parseInt",
+            "parseFloat",
             "encodeURIComponent",
             "isNaN",
             "Object",
             "Array",
+            "Promise",
+            "Set",
+            "Map",
+            "WeakSet",
+            "WeakMap",
+            "XMLHttpRequest",
+            "fetch",
+            "requestAnimationFrame",
+            "cancelAnimationFrame",
+            "MutationObserver",
+            "IntersectionObserver",
+            "ResizeObserver",
+            "URL",
+            "TextEncoder",
+            "TextDecoder",
+            "queueMicrotask",
+            "getComputedStyle",
+            "matchMedia",
+            "addEventListener",
+            "removeEventListener",
+            "dispatchEvent",
+            "Event",
+            "CustomEvent",
+            "HTMLElement",
+            "Element",
+            "Node",
+            "__super",
+            "BigInt",
+            "Int8Array",
+            "Uint8Array",
+            "Uint8ClampedArray",
+            "Int16Array",
+            "Uint16Array",
+            "Int32Array",
+            "Uint32Array",
+            "Float32Array",
+            "Float64Array",
+            "BigInt64Array",
+            "BigUint64Array",
+            "ArrayBuffer",
+            "DataView",
+            "AbortController",
+            "AbortSignal",
+            "Request",
+            "Response",
+            "Headers",
+            "FormData",
+            "Blob",
+            "File",
+            "Worker",
+            "WebSocket",
+            "EventSource",
+            "BroadcastChannel",
+            "MessageChannel",
+            "Image",
+            "Audio",
+            "Option",
+            "DOMParser",
+            "XMLSerializer",
+            "Range",
+            "Selection",
+            "CSSStyleSheet",
+            "FontFace",
+            "Path2D",
+            "OffscreenCanvas",
+            "ImageData",
+            "VideoFrame",
+            "ReadableStream",
+            "WritableStream",
+            "TransformStream",
+            "CompressionStream",
+            "DecompressionStream",
+            "TextEncoderStream",
+            "TextDecoderStream",
+            "Intl",
+            "Reflect",
+            "Proxy",
+            "WeakRef",
+            "FinalizationRegistry",
+            "SharedArrayBuffer",
+            "Atomics",
+            "WebAssembly",
+            "structuredClone",
+            "decodeURIComponent",
+            "encodeURI",
+            "decodeURI",
+            "postMessage",
+            "alert",
+            "confirm",
+            "prompt",
+            "open",
+            "close",
+            "focus",
+            "blur",
+            "scrollTo",
+            "scrollBy",
+            "getSelection",
+            "print",
+            "find",
         ] {
             heap[0].props.insert(key.into(), Native(key));
         }
+        heap[0].props.insert("innerWidth".into(), Num(viewport.0 as f64));
+        heap[0].props.insert("innerHeight".into(), Num(viewport.1 as f64));
+        heap[0].props.insert(
+            "devicePixelRatio".into(),
+            Num(if viewport.0 <= 600. { 2. } else { 1. }),
+        );
         let (scheme, rest) = base.split_once("://").unwrap_or(("", base));
         let host = rest.split(['/', '?', '#']).next().unwrap_or("");
         let path = rest[host.len()..].split(['?', '#']).next().unwrap_or("");
@@ -267,6 +375,21 @@ impl<'a> Vm<'a> {
             "Date",
             "RegExp",
             "Symbol",
+            "Promise",
+            "Set",
+            "Map",
+            "XMLHttpRequest",
+            "URL",
+            "TextEncoder",
+            "TextDecoder",
+            "MutationObserver",
+            "IntersectionObserver",
+            "ResizeObserver",
+            "Event",
+            "CustomEvent",
+            "HTMLElement",
+            "Element",
+            "Node",
         ] {
             let parent = match key {
                 "Object" => None,
@@ -295,6 +418,28 @@ impl<'a> Vm<'a> {
             ..Default::default()
         });
         heap[GLOBAL].props.insert("JSON".into(), Obj(json));
+        let crypto = heap.len();
+        heap.push(Object {
+            props: BTreeMap::from([
+                ("getRandomValues".into(), Native("crypto.getRandomValues")),
+                ("randomUUID".into(), Native("crypto.randomUUID")),
+            ]),
+            ..Default::default()
+        });
+        heap[GLOBAL].props.insert("crypto".into(), Obj(crypto));
+        let storage = heap.len();
+        heap.push(Object {
+            props: BTreeMap::from([
+                ("getItem".into(), Native("storage.getItem")),
+                ("setItem".into(), Native("storage.setItem")),
+                ("removeItem".into(), Native("storage.removeItem")),
+                ("clear".into(), Native("storage.clear")),
+                ("length".into(), Num(0.)),
+            ]),
+            ..Default::default()
+        });
+        heap[GLOBAL].props.insert("localStorage".into(), Obj(storage));
+        heap[GLOBAL].props.insert("sessionStorage".into(), Obj(storage));
         heap[0].props.insert("NaN".into(), Num(f64::NAN));
         heap[0].props.insert("Infinity".into(), Num(f64::INFINITY));
         heap[4]
@@ -322,8 +467,88 @@ impl<'a> Vm<'a> {
         heap[2]
             .props
             .insert("sendBeacon".into(), Native("sendBeacon"));
+        heap[2].props.extend([
+            ("onLine".into(), Bool(true)),
+            ("cookieEnabled".into(), Bool(true)),
+            ("hardwareConcurrency".into(), Num(4.)),
+            ("vendor".into(), text("Google Inc.")),
+            ("product".into(), text("Gecko")),
+            ("appName".into(), text("Netscape")),
+            ("appVersion".into(), text("5.0")),
+            ("webdriver".into(), Bool(false)),
+        ]);
+        let screen = heap.len();
+        heap.push(Object {
+            props: BTreeMap::from([
+                ("width".into(), Num(viewport.0 as f64)),
+                ("height".into(), Num(viewport.1 as f64)),
+                ("availWidth".into(), Num(viewport.0 as f64)),
+                ("availHeight".into(), Num(viewport.1 as f64)),
+                ("colorDepth".into(), Num(24.)),
+                ("pixelDepth".into(), Num(24.)),
+            ]),
+            ..Default::default()
+        });
+        heap[GLOBAL].props.insert("screen".into(), Obj(screen));
+        let history = heap.len();
+        heap.push(Object {
+            props: BTreeMap::from([
+                ("length".into(), Num(1.)),
+                ("state".into(), Null),
+                ("pushState".into(), Native("observer.noop")),
+                ("replaceState".into(), Native("observer.noop")),
+                ("back".into(), Native("observer.noop")),
+                ("forward".into(), Native("observer.noop")),
+                ("go".into(), Native("observer.noop")),
+            ]),
+            ..Default::default()
+        });
+        heap[GLOBAL].props.insert("history".into(), Obj(history));
+        heap[GLOBAL].props.extend([
+            ("outerWidth".into(), Num(viewport.0 as f64)),
+            ("outerHeight".into(), Num(viewport.1 as f64)),
+            ("scrollX".into(), Num(0.)),
+            ("scrollY".into(), Num(0.)),
+            ("pageXOffset".into(), Num(0.)),
+            ("pageYOffset".into(), Num(0.)),
+            ("isSecureContext".into(), Bool(true)),
+            ("crossOriginIsolated".into(), Bool(false)),
+            ("name".into(), text("")),
+            ("closed".into(), Bool(false)),
+            ("opener".into(), Null),
+            ("length".into(), Num(0.)),
+            ("frames".into(), Obj(GLOBAL)),
+            ("origin".into(), text(format!("{scheme}://{host}"))),
+        ]);
+        heap[DOC].props.extend([
+            ("referrer".into(), text("")),
+            ("domain".into(), text(host.split(':').next().unwrap_or(""))),
+            ("characterSet".into(), text("UTF-8")),
+            ("charset".into(), text("UTF-8")),
+            ("compatMode".into(), text("CSS1Compat")),
+            ("visibilityState".into(), text("visible")),
+            ("hidden".into(), Bool(false)),
+            ("designMode".into(), text("off")),
+            ("dir".into(), text("ltr")),
+        ]);
+        for key in [
+            "createElementNS",
+            "createDocumentFragment",
+            "createRange",
+            "createTreeWalker",
+            "createNodeIterator",
+            "execCommand",
+            "hasFocus",
+            "getSelection",
+            "elementFromPoint",
+            "elementsFromPoint",
+        ] {
+            heap[DOC].props.insert(key.into(), Native(key));
+        }
         for key in [
             "random", "abs", "floor", "ceil", "round", "min", "max", "pow", "sqrt",
+            "trunc", "sign", "log", "log2", "log10", "exp", "hypot", "imul", "clz32",
+            "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "cbrt",
         ] {
             heap[3].props.insert(key.into(), Native(key));
         }
@@ -348,6 +573,7 @@ impl<'a> Vm<'a> {
                 detached: BTreeMap::new(),
                 now: 0,
                 effects: Default::default(),
+                native_props: BTreeMap::new(),
             },
             steps: 0,
             bytes: 0,
@@ -355,6 +581,7 @@ impl<'a> Vm<'a> {
             depth: 0,
             dynamic_depth: 0,
             owner: 0,
+            trace: vec![],
         };
         vm.bytes = 1_048_576;
         for (prop, tag) in [
@@ -385,7 +612,7 @@ impl<'a> Vm<'a> {
             self.state.heap[i] = object;
             return Ok(i);
         }
-        if self.state.heap.len() >= 49152 {
+        if self.state.heap.len() >= 262144 {
             return Err(Error("object budget"));
         }
         self.charge(96)?;
@@ -432,15 +659,88 @@ impl<'a> Vm<'a> {
         None
     }
     fn get(&mut self, base: &V, k: &str) -> Res {
+        if std::env::var_os("ASTEROID_JS_DEBUG").is_some() {
+            self.trace.push(format!("{base:?}.{k}"));
+            if self.trace.len() > 40 {
+                self.trace.remove(0);
+            }
+            if matches!(base, U | Null) {
+                eprintln!("JS trace: {}", self.trace.join(" -> "));
+            }
+        }
         if *base == Obj(DOC) && k == "readyState" {
             return Ok(text(self.state.phase));
         }
         if matches!(base, U | Null) {
+            if std::env::var_os("ASTEROID_JS_DEBUG").is_some() {
+                eprintln!("JS property of {base:?}: .{k}");
+            }
             return Err(Error("property of null or undefined"));
         }
         if let Native(name) = base {
+            if let Some(v) = self
+                .state
+                .native_props
+                .get(name)
+                .and_then(|props| props.get(k))
+            {
+                return Ok(v.clone());
+            }
             if k == "prototype" {
                 return Ok(self.state.prototypes.get(name).copied().map_or(U, Obj));
+            }
+        }
+        if matches!(base, Native("__super")) {
+            return Ok(Native("__super.method"));
+        }
+        if matches!(base, Native("BigInt")) {
+            return Ok(match k {
+                "asIntN" => Native("BigInt.asIntN"),
+                "asUintN" => Native("BigInt.asUintN"),
+                _ => U,
+            });
+        }
+        if let Native(name) = base {
+            if name.ends_with("Array") && *name != "Array" {
+                return Ok(match k {
+                    "from" => Native("Array.from"),
+                    "of" => Native("Array.of"),
+                    "BYTES_PER_ELEMENT" => Num(1.),
+                    _ => U,
+                });
+            }
+            if *name == "Reflect" {
+                return Ok(match k {
+                    "get" => Native("Reflect.get"),
+                    "set" => Native("Reflect.set"),
+                    "has" => Native("Reflect.has"),
+                    "apply" => Native("Reflect.apply"),
+                    "construct" => Native("Reflect.construct"),
+                    "ownKeys" => Native("Object.getOwnPropertyNames"),
+                    "getPrototypeOf" => Native("getPrototypeOf"),
+                    "setPrototypeOf" => Native("Object.setPrototypeOf"),
+                    "defineProperty" => Native("defineProperty"),
+                    "deleteProperty" => Native("Reflect.deleteProperty"),
+                    "getOwnPropertyDescriptor" => {
+                        Native("Object.getOwnPropertyDescriptor")
+                    }
+                    "isExtensible" => Native("Reflect.isExtensible"),
+                    "preventExtensions" => Native("Object.freeze"),
+                    _ => U,
+                });
+            }
+            if *name == "Intl" {
+                return Ok(Native("Intl.format"));
+            }
+            if *name == "Atomics" {
+                return Ok(Native("Atomics.op"));
+            }
+            if *name == "WebAssembly" {
+                return Ok(match k {
+                    "compile" | "instantiate" => Native("Promise.reject"),
+                    "validate" => Native("WebAssembly.validate"),
+                    _ => Native("WebAssembly.ctor"),
+                });
             }
         }
         if matches!(base, Native("String")) && k == "fromCharCode" {
@@ -458,12 +758,109 @@ impl<'a> Vm<'a> {
                 _ => U,
             });
         }
-        if matches!(base, Native("Object")) {
-            for key in ["create", "defineProperty", "getPrototypeOf", "keys"] {
-                if k == key {
-                    return Ok(Native(key));
+        if matches!(base, Native("Promise")) {
+            return Ok(match k {
+                "resolve" => Native("Promise.resolve"),
+                "reject" => Native("Promise.reject"),
+                "all" => Native("Promise.all"),
+                "race" => Native("Promise.race"),
+                _ => U,
+            });
+        }
+        if let Obj(i) = base {
+            if self.state.heap[*i].props.contains_key("__promise_state")
+                && matches!(k, "then" | "catch" | "finally")
+            {
+                return Ok(Native(match k {
+                    "then" => "Promise.then",
+                    "catch" => "Promise.catch",
+                    _ => "Promise.finally",
+                }));
+            }
+        }
+        if let Obj(i) = base {
+            let kind = self.state.heap[*i]
+                .props
+                .get("__collection_kind")
+                .map(|v| v.string())
+                .unwrap_or_default();
+            if kind == "set" || kind == "map" {
+                if k == "size" {
+                    let items = self.state.heap[*i]
+                        .props
+                        .get("__items")
+                        .cloned()
+                        .unwrap_or(U);
+                    return self.get(&items, "length");
+                }
+                let native = match (kind.as_str(), k) {
+                    ("set", "add") => Some("Set.add"),
+                    ("set", "has") => Some("Set.has"),
+                    ("set", "delete") => Some("Set.delete"),
+                    ("set", "clear") => Some("Set.clear"),
+                    ("set", "forEach") => Some("Set.forEach"),
+                    ("map", "set") => Some("Map.set"),
+                    ("map", "get") => Some("Map.get"),
+                    ("map", "has") => Some("Map.has"),
+                    ("map", "delete") => Some("Map.delete"),
+                    ("map", "clear") => Some("Map.clear"),
+                    ("map", "forEach") => Some("Map.forEach"),
+                    ("map", "entries") => Some("Map.entries"),
+                    ("map", "keys") => Some("Map.keys"),
+                    ("map", "values") => Some("Map.values"),
+                    _ => None,
+                };
+                if let Some(native) = native {
+                    return Ok(Native(native));
                 }
             }
+        }
+        if matches!(base, Native("Object")) {
+            for key in [
+                "create", "defineProperty", "getPrototypeOf", "keys", "entries", "values",
+                "assign", "fromEntries", "freeze", "seal", "is", "getOwnPropertyNames",
+                "getOwnPropertyDescriptor", "defineProperties", "setPrototypeOf",
+            ] {
+                if k == key {
+                    return Ok(Native(match key {
+                        "freeze" => "Object.freeze",
+                        "seal" => "Object.freeze",
+                        "is" => "Object.is",
+                        "getOwnPropertyNames" => "Object.getOwnPropertyNames",
+                        "getOwnPropertyDescriptor" => "Object.getOwnPropertyDescriptor",
+                        "defineProperties" => "Object.defineProperties",
+                        "setPrototypeOf" => "Object.setPrototypeOf",
+                        other => other,
+                    }));
+                }
+            }
+        }
+        if matches!(base, Native("Array")) {
+            return Ok(match k {
+                "from" => Native("Array.from"),
+                "of" => Native("Array.of"),
+                "isArray" => Native("Array.isArray"),
+                _ => U,
+            });
+        }
+        if matches!(base, Native("Number")) {
+            return Ok(match k {
+                "isInteger" => Native("Number.isInteger"),
+                "isSafeInteger" => Native("Number.isSafeInteger"),
+                "isNaN" => Native("Number.isNaN"),
+                "isFinite" => Native("Number.isFinite"),
+                "parseFloat" => Native("parseFloat"),
+                "parseInt" => Native("parseInt"),
+                "MAX_SAFE_INTEGER" => Num(9007199254740991.),
+                "MIN_SAFE_INTEGER" => Num(-9007199254740991.),
+                "MAX_VALUE" => Num(f64::MAX),
+                "MIN_VALUE" => Num(f64::MIN_POSITIVE),
+                "EPSILON" => Num(f64::EPSILON),
+                "POSITIVE_INFINITY" => Num(f64::INFINITY),
+                "NEGATIVE_INFINITY" => Num(f64::NEG_INFINITY),
+                "NaN" => Num(f64::NAN),
+                _ => U,
+            });
         }
         if let Obj(i) = base {
             // HTMLCollection reads reflect pending DOM changes. Static
@@ -518,6 +915,166 @@ impl<'a> Vm<'a> {
                     }
                 }
             }
+            if obj.dom.is_some()
+                && matches!(
+                    k,
+                    "id" | "tagName" | "nodeName" | "nodeType" | "ownerDocument"
+                        | "children" | "childNodes" | "firstChild" | "lastChild"
+                        | "firstElementChild" | "lastElementChild" | "childElementCount"
+                        | "parentNode" | "parentElement" | "innerHTML" | "outerHTML"
+                        | "value" | "href" | "src" | "title" | "name" | "type" | "lang"
+                        | "dir" | "hidden" | "disabled" | "checked" | "selected"
+                        | "attributes" | "namespaceURI" | "localName" | "prefix"
+                        | "isConnected" | "shadowRoot" | "assignedSlot" | "offsetWidth"
+                        | "offsetHeight" | "offsetTop" | "offsetLeft" | "clientWidth"
+                        | "clientHeight" | "scrollWidth" | "scrollHeight" | "scrollTop"
+                        | "scrollLeft" | "nodeValue" | "baseURI" | "textContent"
+                )
+            {
+                let dom = obj.dom.clone().unwrap_or_default();
+                let snapshot = find(self.root, &dom).map(|el| {
+                    (
+                        el.tag.clone(),
+                        el.attrs.clone(),
+                        el.children
+                            .iter()
+                            .filter_map(|child| match child {
+                                Node::Element(e) => e.handle.clone(),
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>(),
+                        el.text(),
+                    )
+                });
+                let (tag, attrs, child_handles, text_content) =
+                    snapshot.unwrap_or_default();
+                let attr = |name: &str| {
+                    attrs
+                        .iter()
+                        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                        .map(|(_, v)| v.clone())
+                        .unwrap_or_default()
+                };
+                return Ok(match k {
+                    "id" => text(attr("id")),
+                    "tagName" | "nodeName" => text(tag.to_ascii_uppercase()),
+                    "localName" => text(tag.clone()),
+                    "nodeType" => Num(1.),
+                    "ownerDocument" => Obj(DOC),
+                    "children" | "childNodes" | "attributes" => {
+                        let mut values = vec![];
+                        if k == "attributes" {
+                            for (name, value) in &attrs {
+                                let id = self.alloc(Object::default())?;
+                                self.put(id, "name".into(), text(name.clone()))?;
+                                self.put(id, "value".into(), text(value.clone()))?;
+                                values.push(Obj(id));
+                            }
+                        } else {
+                            for handle in child_handles {
+                                values.push(self.element(handle)?);
+                            }
+                        }
+                        self.array(values)?
+                    }
+                    "firstChild" | "firstElementChild" => match child_handles.first() {
+                        Some(handle) => self.element(handle.clone())?,
+                        None => Null,
+                    },
+                    "lastChild" | "lastElementChild" => match child_handles.last() {
+                        Some(handle) => self.element(handle.clone())?,
+                        None => Null,
+                    },
+                    "childElementCount" => Num(child_handles.len() as f64),
+                    "parentNode" | "parentElement" => {
+                        fn parent(node: &Node, id: &str) -> Option<String> {
+                            let Node::Element(el) = node else { return None };
+                            for child in &el.children {
+                                if let Node::Element(e) = child {
+                                    if e.handle.as_deref() == Some(id)
+                                        || (!id.starts_with('\0')
+                                            && e.attr("id") == Some(id))
+                                    {
+                                        return el.handle.clone();
+                                    }
+                                }
+                                if let Some(found) = parent(child, id) {
+                                    return Some(found);
+                                }
+                            }
+                            None
+                        }
+                        match parent(self.root, &dom) {
+                            Some(handle) => self.element(handle)?,
+                            None => Null,
+                        }
+                    }
+                    "innerHTML" | "outerHTML" | "textContent" => text(text_content),
+                    "value" => text(attr("value")),
+                    "href" => text(attr("href")),
+                    "src" => text(attr("src")),
+                    "title" => text(attr("title")),
+                    "name" => text(attr("name")),
+                    "type" => text(attr("type")),
+                    "lang" => text(attr("lang")),
+                    "dir" => text(attr("dir")),
+                    "hidden" => Bool(attrs.iter().any(|(k, _)| k == "hidden")),
+                    "disabled" => Bool(attrs.iter().any(|(k, _)| k == "disabled")),
+                    "checked" => Bool(attrs.iter().any(|(k, _)| k == "checked")),
+                    "selected" => Bool(attrs.iter().any(|(k, _)| k == "selected")),
+                    "namespaceURI" => text("http://www.w3.org/1999/xhtml"),
+                    "prefix" | "shadowRoot" | "assignedSlot" | "nodeValue" => Null,
+                    "isConnected" => Bool(true),
+                    "baseURI" => text(
+                        self.state.heap[DOC]
+                            .props
+                            .get("URL")
+                            .map(|v| v.string())
+                            .unwrap_or_default(),
+                    ),
+                    _ => Num(0.),
+                });
+            }
+            if obj.dom.is_some() && k == "classList" {
+                let id = self.alloc(Object::default())?;
+                for (method, native) in [
+                    ("add", "classList.add"),
+                    ("remove", "classList.remove"),
+                    ("toggle", "classList.toggle"),
+                    ("contains", "classList.contains"),
+                ] {
+                    self.put(id, method.into(), Native(native))?;
+                }
+                self.put(id, "__element".into(), base.clone())?;
+                return Ok(Obj(id));
+            }
+            if obj.dom.is_some() && k == "dataset" {
+                let dom = obj.dom.clone().unwrap_or_default();
+                let attrs: Vec<(String, String)> = find(self.root, &dom)
+                    .map(|el| el.attrs.clone())
+                    .unwrap_or_default();
+                let id = self.alloc(Object::default())?;
+                {
+                    for (attr, value) in &attrs {
+                        if let Some(rest) = attr.strip_prefix("data-") {
+                            let mut key = String::new();
+                            let mut upper = false;
+                            for c in rest.chars() {
+                                if c == '-' {
+                                    upper = true;
+                                } else if upper {
+                                    key.extend(c.to_uppercase());
+                                    upper = false;
+                                } else {
+                                    key.push(c);
+                                }
+                            }
+                            self.put(id, key, text(value))?;
+                        }
+                    }
+                }
+                return Ok(Obj(id));
+            }
             if obj.dom.is_some() {
                 for name in [
                     "setAttribute",
@@ -526,6 +1083,28 @@ impl<'a> Vm<'a> {
                     "getAttribute",
                     "addEventListener",
                     "removeEventListener",
+                    "append",
+                    "prepend",
+                    "remove",
+                    "removeAttribute",
+                    "hasAttribute",
+                    "toggleAttribute",
+                    "querySelector",
+                    "querySelectorAll",
+                    "getElementsByTagName",
+                    "getElementsByClassName",
+                    "closest",
+                    "matches",
+                    "focus",
+                    "blur",
+                    "click",
+                    "scrollIntoView",
+                    "getBoundingClientRect",
+                    "cloneNode",
+                    "insertBefore",
+                    "replaceChild",
+                    "insertAdjacentElement",
+                    "insertAdjacentHTML",
                 ] {
                     if k == name {
                         return Ok(Native(name));
@@ -535,15 +1114,25 @@ impl<'a> Vm<'a> {
             if obj.array {
                 for name in [
                     "splice", "shift", "unshift", "reverse", "forEach", "map", "filter", "some",
-                    "every", "indexOf", "slice",
+                    "every", "indexOf", "slice", "includes", "find", "findIndex", "flat",
+                    "flatMap", "entries", "keys", "values", "at", "fill", "reduce",
                 ] {
                     if k == name {
-                        return Ok(Native(if name == "indexOf" {
-                            "array.indexOf"
-                        } else if name == "slice" {
-                            "array.slice"
-                        } else {
-                            name
+                        return Ok(Native(match name {
+                            "indexOf" => "array.indexOf",
+                            "slice" => "array.slice",
+                            "includes" => "array.includes",
+                            "find" => "array.find",
+                            "findIndex" => "array.findIndex",
+                            "flat" => "array.flat",
+                            "flatMap" => "array.flatMap",
+                            "entries" => "array.entries",
+                            "keys" => "array.keys",
+                            "values" => "array.values",
+                            "at" => "array.at",
+                            "fill" => "array.fill",
+                            "reduce" => "array.reduce",
+                            other => other,
                         }));
                     }
                 }
@@ -575,9 +1164,23 @@ impl<'a> Vm<'a> {
                 "charAt",
                 "charCodeAt",
                 "substring",
+                "substr",
                 "indexOf",
                 "split",
                 "trim",
+                "includes",
+                "startsWith",
+                "endsWith",
+                "repeat",
+                "padStart",
+                "padEnd",
+                "trimStart",
+                "trimEnd",
+                "replaceAll",
+                "at",
+                "codePointAt",
+                "normalize",
+                "lastIndexOf",
             ] {
                 if k == m {
                     return Ok(Native(m));
@@ -843,6 +1446,9 @@ impl<'a> Vm<'a> {
             }
             current = obj.parent;
         }
+        if std::env::var_os("ASTEROID_JS_DEBUG").is_some() {
+            eprintln!("JS unbound identifier: {k}");
+        }
         Err(Error("unbound identifier"))
     }
     // Read immediate operands in the instruction that uses them. Nested
@@ -913,6 +1519,7 @@ impl<'a> Vm<'a> {
     fn node(&mut self, t: &Tree, env: usize) -> Res {
         match t.as_ref() {
             N::Empty => Ok(U),
+            N::Spread(x) => self.eval(x, env),
             N::Num(n) => Ok(Num(*n)),
             N::Text(s) => {
                 self.charge(s.len())?;
@@ -933,6 +1540,29 @@ impl<'a> Vm<'a> {
                     ..Default::default()
                 })?;
                 for (k, x) in items {
+                    if k.is_empty() {
+                        if let N::Spread(inner) = x.as_ref() {
+                            if let Obj(source) = self.eval(inner, env)? {
+                                let props: Vec<(String, V)> = self.state.heap[source]
+                                    .props
+                                    .iter()
+                                    .map(|(k, v)| (k.clone(), v.clone()))
+                                    .collect();
+                                for (key, value) in props {
+                                    self.put(i, key, value)?;
+                                }
+                            }
+                            continue;
+                        }
+                    }
+                    if k == "\0computed" {
+                        if let N::Array(pair) = x.as_ref() {
+                            let key = self.eval(&pair[0], env)?.string();
+                            let v = self.eval(&pair[1], env)?;
+                            self.put(i, key, v)?;
+                            continue;
+                        }
+                    }
                     let v = self.eval(x, env)?;
                     self.put(i, k.clone(), v)?;
                 }
@@ -975,6 +1605,19 @@ impl<'a> Vm<'a> {
                 } else {
                     (self.operand(callee, env)?, Obj(GLOBAL))
                 };
+                if std::env::var_os("ASTEROID_JS_DEBUG").is_some()
+                    && !self.callable(&f)
+                {
+                    let what = match callee.as_ref() {
+                        N::Get(_, key) => match key.as_ref() {
+                            N::Text(k) => format!(".{k}"),
+                            _ => ".[expr]".into(),
+                        },
+                        N::Name(k) => k.clone(),
+                        _ => "expr".into(),
+                    };
+                    eprintln!("JS not callable: {what} = {f:?}");
+                }
                 let a = self.values(args, env)?;
                 if f == Native("eval") && matches!(callee.as_ref(),N::Name(k) if k=="eval") {
                     return self.dynamic(arg(&a, 0), env);
@@ -1060,6 +1703,49 @@ impl<'a> Vm<'a> {
                 for name in keys {
                     self.put(env, k.clone(), text(name))?;
                     if self.loop_body(body, env,boundary)? {
+                        break;
+                    }
+                }
+                Ok(U)
+            }
+            N::ForOf(names, x, body) => {
+                let value = self.eval(x, env)?;
+                let mut items: Vec<V> = Vec::new();
+                match &value {
+                    Str(text) => {
+                        if text.len() > 16384 {
+                            return Err(Error("enumeration budget"));
+                        }
+                        items = text.chars().map(|c| V::Str(c.to_string().into())).collect();
+                    }
+                    Obj(i) => {
+                        // Array, NodeList/HTMLCollection y array-like:
+                        // length numérico e índices 0..length.
+                        let len = match self.get(&value, "length")? {
+                            Num(n) if n >= 0. => (n as usize).min(16384),
+                            _ => 0,
+                        };
+                        if len > 0 || self.state.heap[*i].array {
+                            for index in 0..len {
+                                items.push(self.get(&value, &index.to_string())?);
+                            }
+                        } else if let Ok(iter_fn) = self.get(&value, "Symbol.iterator") {
+                            let _ = iter_fn;
+                        }
+                    }
+                    _ => return Err(Error("value is not iterable")),
+                }
+                let boundary = self.state.heap.len();
+                for item in items {
+                    for (key, name) in names {
+                        let part = if key.is_empty() {
+                            item.clone()
+                        } else {
+                            self.get(&item, key)?
+                        };
+                        self.put(env, name.clone(), part)?;
+                    }
+                    if self.loop_body(body, env, boundary)? {
                         break;
                     }
                 }
@@ -1189,11 +1875,32 @@ impl<'a> Vm<'a> {
     }
     // Fuse only bounded lists of immediate operands into a call or array.
     fn values(&mut self, items: &[Tree], env: usize) -> Res<Vec<V>> {
-        if items.len() <= 8 {
-            items.iter().map(|x| self.operand(x, env)).collect()
-        } else {
-            items.iter().map(|x| self.eval(x, env)).collect()
+        let mut out = Vec::new();
+        for x in items {
+            if let N::Spread(inner) = x.as_ref() {
+                let value = self.eval(inner, env)?;
+                match &value {
+                    Str(text) => {
+                        out.extend(text.chars().map(|c| V::Str(c.to_string().into())));
+                    }
+                    Obj(_) => {
+                        let len = match self.get(&value, "length")? {
+                            Num(n) if n >= 0. => (n as usize).min(16384),
+                            _ => 0,
+                        };
+                        for index in 0..len {
+                            out.push(self.get(&value, &index.to_string())?);
+                        }
+                    }
+                    _ => return Err(Error("value is not iterable")),
+                }
+            } else if items.len() <= 8 {
+                out.push(self.operand(x, env)?);
+            } else {
+                out.push(self.eval(x, env)?);
+            }
         }
+        Ok(out)
     }
     fn unary(&mut self, op: &str, x: &Tree, env: usize) -> Res {
         if matches!(op, "++" | "--" | "post++" | "post--") {
@@ -1226,6 +1933,24 @@ impl<'a> Vm<'a> {
             } else {
                 object
             });
+        }
+        if op == "await" || op == "yield" {
+            let v = self.operand(x, env)?;
+            if let Obj(i) = &v {
+                if let Some(state) = self.state.heap[*i].props.get("__promise_state") {
+                    let value = self.state.heap[*i]
+                        .props
+                        .get("__promise_value")
+                        .cloned()
+                        .unwrap_or(U);
+                    return if state.string() == "rejected" {
+                        Err(Flow::Throw(value))
+                    } else {
+                        Ok(value)
+                    };
+                }
+            }
+            return Ok(v);
         }
         if op == "delete" {
             let (i, k) = self.reference(x, env)?;
@@ -1386,7 +2111,12 @@ impl<'a> Vm<'a> {
         let result = match callee {
             Obj(i) => self.user_call(i, receiver, args),
             Native(name) => self.native(name, receiver, args),
-            _ => Err(Error("value is not callable")),
+            other => {
+                if std::env::var_os("ASTEROID_JS_DEBUG").is_some() {
+                    eprintln!("JS value is not callable: {other:?}");
+                }
+                Err(Error("value is not callable"))
+            }
         };
         self.depth -= 1;
         result
@@ -1883,6 +2613,341 @@ impl<'a> Vm<'a> {
                 self.next_symbol += 1;
                 Ok(Symbol(self.next_symbol))
             }
+            "Promise" | "Promise.resolve" | "Promise.reject" | "Promise.all"
+            | "Promise.race" => {
+                // Promise síncrona mínima: estado y valor en props.
+                // Suficiente para async/await y .then/.catch de las
+                // páginas; no hay cola de microtareas real.
+                let make = |vm: &mut Self, state: &str, value: V| -> Res {
+                    let id = vm.alloc(Object {
+                        prototype: vm.state.prototypes.get("Promise").copied(),
+                        ..Default::default()
+                    })?;
+                    vm.put(id, "__promise_state".into(), text(state))?;
+                    vm.put(id, "__promise_value".into(), value)?;
+                    Ok(Obj(id))
+                };
+                match name {
+                    "Promise.resolve" => {
+                        if let Obj(i) = &first {
+                            if self.state.heap[*i].props.contains_key("__promise_state") {
+                                return Ok(first);
+                            }
+                        }
+                        make(self, "fulfilled", first)
+                    }
+                    "Promise.reject" => make(self, "rejected", first),
+                    "Promise.all" | "Promise.race" => {
+                        let len = self.get(&first, "length")?.number() as usize;
+                        let mut values = vec![];
+                        for index in 0..len.min(16384) {
+                            let item = self.get(&first, &index.to_string())?;
+                            if let Obj(i) = &item {
+                                let state = self
+                                    .state
+                                    .heap[*i]
+                                    .props
+                                    .get("__promise_state")
+                                    .map(|v| v.string())
+                                    .unwrap_or_default();
+                                let value = self
+                                    .state
+                                    .heap[*i]
+                                    .props
+                                    .get("__promise_value")
+                                    .cloned()
+                                    .unwrap_or(U);
+                                if state == "rejected" {
+                                    return make(self, "rejected", value);
+                                }
+                                values.push(value);
+                                if name == "Promise.race" {
+                                    break;
+                                }
+                            } else {
+                                values.push(item);
+                                if name == "Promise.race" {
+                                    break;
+                                }
+                            }
+                        }
+                        if name == "Promise.race" {
+                            make(self, "fulfilled", values.into_iter().next().unwrap_or(U))
+                        } else {
+                            let array = self.array(values)?;
+                            make(self, "fulfilled", array)
+                        }
+                    }
+                    _ => {
+                        // new Promise(executor)
+                        let promise = make(self, "pending", U)?;
+                        let Obj(id) = promise else { unreachable!() };
+                        let resolve = self.native(
+                            "Promise.resolve",
+                            U,
+                            vec![U],
+                        );
+                        let _ = resolve;
+                        // resolve/reject como funciones ligadas vía
+                        // objetos con bound no basta: se usa un truco
+                        // de props y natives dedicados por id en el
+                        // nombre no es posible; en su lugar el executor
+                        // recibe funciones que escriben en la promesa
+                        // mediante closure sobre un objeto marcador.
+                        let marker = self.alloc(Object::default())?;
+                        self.put(marker, "__promise_id".into(), Num(id as f64))?;
+                        let resolver = self.alloc(Object {
+                            bound: Some((Native("Promise.settle"), Obj(marker), vec![])),
+                            ..Default::default()
+                        })?;
+                        let rejecter = self.alloc(Object {
+                            bound: Some((Native("Promise.settleReject"), Obj(marker), vec![])),
+                            ..Default::default()
+                        })?;
+                        match self.invoke(first, U, vec![Obj(resolver), Obj(rejecter)]) {
+                            Ok(_) => Ok(Obj(id)),
+                            Err(Flow::Throw(v)) => {
+                                self.put(id, "__promise_state".into(), text("rejected"))?;
+                                self.put(id, "__promise_value".into(), v)?;
+                                Ok(Obj(id))
+                            }
+                            Err(e) => Err(e),
+                        }
+                    }
+                }
+            }
+            "Set" | "Map" | "WeakSet" | "WeakMap" => {
+                let kind = if name.contains("Set") { "set" } else { "map" };
+                let id = self.alloc(Object {
+                    prototype: self
+                        .state
+                        .prototypes
+                        .get(if kind == "set" { "Set" } else { "Map" })
+                        .copied(),
+                    ..Default::default()
+                })?;
+                let items = self.array(vec![])?;
+                self.put(id, "__collection_kind".into(), text(kind))?;
+                self.put(id, "__items".into(), items)?;
+                if !matches!(first, U | Null) {
+                    let len = self.get(&first, "length")?.number() as usize;
+                    for index in 0..len.min(16384) {
+                        let item = self.get(&first, &index.to_string())?;
+                        if kind == "set" {
+                            self.native("Set.add", Obj(id), vec![item])?;
+                        } else {
+                            let key = self.get(&item, "0")?;
+                            let value = self.get(&item, "1")?;
+                            self.native("Map.set", Obj(id), vec![key, value])?;
+                        }
+                    }
+                }
+                Ok(Obj(id))
+            }
+            "Set.add" | "Set.has" | "Set.delete" | "Set.clear" | "Set.forEach"
+            | "Map.set" | "Map.get" | "Map.has" | "Map.delete" | "Map.clear"
+            | "Map.forEach" | "Map.entries" | "Map.keys" | "Map.values" => {
+                let Obj(id) = receiver else {
+                    return Err(Error("invalid collection receiver"));
+                };
+                let items = self.state.heap[id]
+                    .props
+                    .get("__items")
+                    .cloned()
+                    .unwrap_or(U);
+                let Obj(items_id) = items else {
+                    return Err(Error("invalid collection receiver"));
+                };
+                let len = self.get(&items, "length")?.number() as usize;
+                let mut values = vec![];
+                for index in 0..len.min(16384) {
+                    values.push(self.get(&items, &index.to_string())?);
+                }
+                let rebuild = |vm: &mut Self, values: Vec<V>| -> Res<()> {
+                    let array = vm.array(values)?;
+                    vm.put(id, "__items".into(), array)?;
+                    Ok(())
+                };
+                match name {
+                    "Set.add" => {
+                        if !values.contains(&first) {
+                            values.push(first);
+                            rebuild(self, values)?;
+                        }
+                        Ok(Obj(id))
+                    }
+                    "Set.has" => Ok(Bool(values.contains(&first))),
+                    "Set.delete" => {
+                        let before = values.len();
+                        values.retain(|v| v != &first);
+                        let removed = values.len() != before;
+                        rebuild(self, values)?;
+                        Ok(Bool(removed))
+                    }
+                    "Set.clear" | "Map.clear" => {
+                        rebuild(self, vec![])?;
+                        Ok(U)
+                    }
+                    "Set.forEach" => {
+                        for value in values {
+                            self.invoke(first.clone(), second.clone(), vec![value.clone(), value])?;
+                        }
+                        Ok(U)
+                    }
+                    "Map.set" => {
+                        let mut found = false;
+                        for pair in &mut values {
+                            if self.get(pair, "0")? == first {
+                                if let Obj(pair_id) = pair {
+                                    self.put(*pair_id, "1".into(), second.clone())?;
+                                }
+                                found = true;
+                                break;
+                            }
+                        }
+                        if !found {
+                            values.push(self.array(vec![first, second])?);
+                            rebuild(self, values)?;
+                        }
+                        Ok(Obj(id))
+                    }
+                    "Map.get" | "Map.has" => {
+                        for pair in &values {
+                            if self.get(pair, "0")? == first {
+                                return if name == "Map.has" {
+                                    Ok(Bool(true))
+                                } else {
+                                    self.get(pair, "1")
+                                };
+                            }
+                        }
+                        Ok(if name == "Map.has" { Bool(false) } else { U })
+                    }
+                    "Map.delete" => {
+                        let mut kept = vec![];
+                        let mut removed = false;
+                        for pair in values {
+                            if self.get(&pair, "0")? == first {
+                                removed = true;
+                            } else {
+                                kept.push(pair);
+                            }
+                        }
+                        rebuild(self, kept)?;
+                        Ok(Bool(removed))
+                    }
+                    "Map.forEach" => {
+                        for pair in &values {
+                            let key = self.get(pair, "0")?;
+                            let value = self.get(pair, "1")?;
+                            self.invoke(first.clone(), second.clone(), vec![value, key])?;
+                        }
+                        Ok(U)
+                    }
+                    "Map.entries" => self.array(values),
+                    "Map.keys" | "Map.values" => {
+                        let key = if name == "Map.keys" { "0" } else { "1" };
+                        let mut out = vec![];
+                        for pair in &values {
+                            out.push(self.get(pair, key)?);
+                        }
+                        self.array(out)
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            "Promise.settle" | "Promise.settleReject" => {
+                let Obj(marker) = receiver else {
+                    return Err(Error("invalid promise resolver"));
+                };
+                let id = self
+                    .state
+                    .heap[marker]
+                    .props
+                    .get("__promise_id")
+                    .map(|v| v.number() as usize)
+                    .ok_or(Error("invalid promise resolver"))?;
+                let state = self
+                    .state
+                    .heap[id]
+                    .props
+                    .get("__promise_state")
+                    .map(|v| v.string())
+                    .unwrap_or_default();
+                if state == "pending" {
+                    self.put(
+                        id,
+                        "__promise_state".into(),
+                        text(if name == "Promise.settle" {
+                            "fulfilled"
+                        } else {
+                            "rejected"
+                        }),
+                    )?;
+                    self.put(id, "__promise_value".into(), first)?;
+                }
+                Ok(U)
+            }
+            "Promise.then" | "Promise.catch" | "Promise.finally" => {
+                let Obj(id) = receiver else {
+                    return Err(Error("invalid promise receiver"));
+                };
+                let state = self
+                    .state
+                    .heap[id]
+                    .props
+                    .get("__promise_state")
+                    .map(|v| v.string())
+                    .unwrap_or_default();
+                let value = self
+                    .state
+                    .heap[id]
+                    .props
+                    .get("__promise_value")
+                    .cloned()
+                    .unwrap_or(U);
+                let make = |vm: &mut Self, state: &str, value: V| -> Res {
+                    let id = vm.alloc(Object {
+                        prototype: vm.state.prototypes.get("Promise").copied(),
+                        ..Default::default()
+                    })?;
+                    vm.put(id, "__promise_state".into(), text(state))?;
+                    vm.put(id, "__promise_value".into(), value)?;
+                    Ok(Obj(id))
+                };
+                if name == "Promise.finally" {
+                    if self.callable(&first) {
+                        let _ = self.invoke(first, U, vec![]);
+                    }
+                    return make(self, &state, value);
+                }
+                let handler = if name == "Promise.then" {
+                    if state == "fulfilled" {
+                        first
+                    } else {
+                        second
+                    }
+                } else if state == "rejected" {
+                    first
+                } else {
+                    U
+                };
+                if !self.callable(&handler) {
+                    return make(self, &state, value);
+                }
+                match self.invoke(handler, U, vec![value]) {
+                    Ok(result) => {
+                        if let Obj(i) = &result {
+                            if self.state.heap[*i].props.contains_key("__promise_state") {
+                                return Ok(result);
+                            }
+                        }
+                        make(self, "fulfilled", result)
+                    }
+                    Err(Flow::Throw(v)) => make(self, "rejected", v),
+                    Err(e) => Err(e),
+                }
+            }
             "atob" | "btoa" => {
                 let input = first.string();
                 self.charge(input.len() * 2)?;
@@ -1910,13 +2975,38 @@ impl<'a> Vm<'a> {
                 Ok(result)
             }
             "getPrototypeOf" => {
+                if matches!(first, Native(_)) {
+                    return Ok(self
+                        .state
+                        .prototypes
+                        .get("Object")
+                        .copied()
+                        .map_or(Null, Obj));
+                }
                 let Obj(i) = first else {
+                    if std::env::var_os("ASTEROID_JS_DEBUG").is_some() {
+                        eprintln!("JS expected object in {name}: {first:?}");
+                    }
                     return Err(Error("expected object"));
                 };
                 Ok(self.state.heap[i].prototype.map_or(Null, Obj))
             }
             "defineProperty" => {
+                if let Native(native_name) = first {
+                    let descriptor = arg(&args, 2);
+                    let key = second.string();
+                    let value = self.get(&descriptor, "value")?;
+                    self.state
+                        .native_props
+                        .entry(native_name)
+                        .or_default()
+                        .insert(key, value);
+                    return Ok(first);
+                }
                 let Obj(i) = first else {
+                    if std::env::var_os("ASTEROID_JS_DEBUG").is_some() {
+                        eprintln!("JS expected object in {name}: {first:?}");
+                    }
                     return Err(Error("expected object"));
                 };
                 let descriptor = arg(&args, 2);
@@ -1939,12 +3029,64 @@ impl<'a> Vm<'a> {
                 }
                 Ok(first)
             }
-            "keys" => {
+            "keys" | "values" | "entries" => {
                 let Obj(i) = first else {
+                    if std::env::var_os("ASTEROID_JS_DEBUG").is_some() {
+                        eprintln!("JS expected object in {name}: {first:?}");
+                    }
                     return Err(Error("expected object"));
                 };
-                let keys = self.state.heap[i].props.keys().map(text).collect();
-                self.array(keys)
+                let props: Vec<(String, V)> = self.state.heap[i]
+                    .props
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                match name {
+                    "keys" => self.array(props.into_iter().map(|(k, _)| text(k)).collect()),
+                    "values" => self.array(props.into_iter().map(|(_, v)| v).collect()),
+                    _ => {
+                        let mut pairs = vec![];
+                        for (k, v) in props {
+                            pairs.push(self.array(vec![text(k), v])?);
+                        }
+                        self.array(pairs)
+                    }
+                }
+            }
+            "assign" => {
+                let Obj(target) = first.clone() else {
+                    if std::env::var_os("ASTEROID_JS_DEBUG").is_some() {
+                        eprintln!("JS expected object in {name}: {first:?}");
+                    }
+                    return Err(Error("expected object"));
+                };
+                for source in args.iter().skip(1) {
+                    if let Obj(i) = source {
+                        let props: Vec<(String, V)> = self.state.heap[*i]
+                            .props
+                            .iter()
+                            .map(|(k, v)| (k.clone(), v.clone()))
+                            .collect();
+                        for (k, v) in props {
+                            self.put(target, k, v)?;
+                        }
+                    }
+                }
+                Ok(first)
+            }
+            "fromEntries" => {
+                let id = self.alloc(Object {
+                    prototype: self.state.prototypes.get("Object").copied(),
+                    ..Default::default()
+                })?;
+                let len = self.get(&first, "length")?.number() as usize;
+                for index in 0..len.min(16384) {
+                    let pair = self.get(&first, &index.to_string())?;
+                    let key = self.get(&pair, "0")?.string();
+                    let value = self.get(&pair, "1")?;
+                    self.put(id, key, value)?;
+                }
+                Ok(Obj(id))
             }
             "bind" => {
                 let bound = Some((receiver, first, args.into_iter().skip(1).collect()));
@@ -2068,10 +3210,9 @@ impl<'a> Vm<'a> {
                     return Err(Error("invalid DOM receiver"));
                 };
                 let k = first.string().to_ascii_lowercase();
-                if !matches!(
-                    k.as_str(),
-                    "style" | "class" | "title" | "value" | "hidden" | "aria-label" | "href" | "id"
-                ) {
+                if k.is_empty()
+                    || !k.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b':'))
+                {
                     return Err(Error("unsupported attribute"));
                 }
                 let id = self.state.heap[i]
@@ -2085,6 +3226,564 @@ impl<'a> Vm<'a> {
                 self.state.writes.push((id, k, second.string()));
                 Ok(U)
             }
+            "append" | "prepend" | "insertBefore" | "replaceChild"
+            | "insertAdjacentElement" => {
+                for arg in &args {
+                    if let Obj(_) = arg {
+                        let _ = self.native("appendChild", receiver.clone(), vec![arg.clone()]);
+                    }
+                }
+                Ok(U)
+            }
+            "insertAdjacentHTML" => Ok(U),
+            "remove" => {
+                let Obj(i) = receiver else {
+                    return Err(Error("expected element"));
+                };
+                if let Some(id) = self.state.heap[i].dom.clone() {
+                    if self.state.writes.len() < 128 {
+                        self.state.dom_version += 1;
+                        self.state.writes.push((id, "__remove".into(), String::new()));
+                    }
+                }
+                Ok(U)
+            }
+            "removeAttribute" | "hasAttribute" | "toggleAttribute" => {
+                let Obj(i) = receiver else {
+                    return Err(Error("expected element"));
+                };
+                let id = self.state.heap[i]
+                    .dom
+                    .clone()
+                    .ok_or(Error("expected element"))?;
+                let attr = first.string().to_ascii_lowercase();
+                let present = find(self.root, &id)
+                    .is_some_and(|el| el.attr(&attr).is_some());
+                if name == "hasAttribute" {
+                    return Ok(Bool(present));
+                }
+                if self.state.writes.len() >= 128 {
+                    return Err(Error("DOM budget"));
+                }
+                self.state.dom_version += 1;
+                if name == "removeAttribute" || present {
+                    self.state
+                        .writes
+                        .push((id, format!("__remove_attr:{attr}"), String::new()));
+                    Ok(Bool(false))
+                } else {
+                    self.state.writes.push((id, attr, String::new()));
+                    Ok(Bool(true))
+                }
+            }
+            "closest" | "matches" => {
+                let Obj(i) = receiver else {
+                    return Err(Error("expected element"));
+                };
+                let selector = first.string();
+                let id = self.state.heap[i].dom.clone().unwrap_or_default();
+                let matched = find(self.root, &id).is_some_and(|el| {
+                    let sel = selector.trim();
+                    if let Some(class) = sel.strip_prefix('.') {
+                        el.class(class)
+                    } else if let Some(want) = sel.strip_prefix('#') {
+                        el.attr("id") == Some(want)
+                    } else if sel.starts_with('[') && sel.ends_with(']') {
+                        let inner = &sel[1..sel.len() - 1];
+                        match inner.split_once('=') {
+                            Some((attr, value)) => {
+                                el.attr(attr.trim())
+                                    == Some(value.trim().trim_matches(['"', '\'']))
+                            }
+                            None => el.attr(inner.trim()).is_some(),
+                        }
+                    } else {
+                        el.tag.eq_ignore_ascii_case(sel)
+                    }
+                });
+                if name == "matches" {
+                    Ok(Bool(matched))
+                } else if matched {
+                    Ok(receiver)
+                } else {
+                    Ok(Null)
+                }
+            }
+            "focus" | "blur" | "click" | "scrollIntoView" => Ok(U),
+            "getBoundingClientRect" => {
+                let id = self.alloc(Object::default())?;
+                for key in ["x", "y", "top", "left", "right", "bottom", "width", "height"] {
+                    self.put(id, key.into(), Num(0.))?;
+                }
+                Ok(Obj(id))
+            }
+            "cloneNode" => Ok(receiver),
+            "classList.add" | "classList.remove" | "classList.toggle"
+            | "classList.contains" => {
+                let Obj(i) = receiver else {
+                    return Err(Error("expected classList"));
+                };
+                let element = self
+                    .state
+                    .heap[i]
+                    .props
+                    .get("__element")
+                    .cloned()
+                    .unwrap_or(U);
+                let Obj(el_id) = element else {
+                    return Err(Error("expected classList"));
+                };
+                let dom = self.state.heap[el_id].dom.clone().unwrap_or_default();
+                let current = find(self.root, &dom)
+                    .and_then(|el| el.attr("class"))
+                    .unwrap_or("")
+                    .to_string();
+                let mut classes: Vec<String> =
+                    current.split_whitespace().map(str::to_string).collect();
+                // Escrituras previas de class en esta sesión
+                for (target, key, value) in &self.state.writes {
+                    if target == &dom && key == "class" {
+                        classes = value.split_whitespace().map(str::to_string).collect();
+                    }
+                }
+                let wanted: Vec<String> = args.iter().map(|a| a.string()).collect();
+                if name == "classList.contains" {
+                    return Ok(Bool(
+                        wanted.first().is_some_and(|w| classes.contains(w)),
+                    ));
+                }
+                for class in &wanted {
+                    match name {
+                        "classList.add" => {
+                            if !classes.contains(class) {
+                                classes.push(class.clone());
+                            }
+                        }
+                        "classList.remove" => classes.retain(|c| c != class),
+                        _ => {
+                            if classes.contains(class) {
+                                classes.retain(|c| c != class);
+                            } else {
+                                classes.push(class.clone());
+                            }
+                        }
+                    }
+                }
+                if self.state.writes.len() >= 128 {
+                    return Err(Error("DOM budget"));
+                }
+                self.state.dom_version += 1;
+                self.state
+                    .writes
+                    .push((dom, "class".into(), classes.join(" ")));
+                Ok(Bool(
+                    wanted.first().is_some_and(|w| classes.contains(w)),
+                ))
+            }
+            "XMLHttpRequest" => {
+                let id = self.alloc(Object::default())?;
+                for (key, native) in [
+                    ("open", "xhr.open"),
+                    ("send", "xhr.send"),
+                    ("setRequestHeader", "xhr.setRequestHeader"),
+                    ("getResponseHeader", "xhr.getResponseHeader"),
+                    ("getAllResponseHeaders", "xhr.getAllResponseHeaders"),
+                    ("abort", "xhr.abort"),
+                    ("addEventListener", "xhr.addEventListener"),
+                    ("removeEventListener", "xhr.addEventListener"),
+                ] {
+                    self.put(id, key.into(), Native(native))?;
+                }
+                self.put(id, "readyState".into(), Num(0.))?;
+                self.put(id, "status".into(), Num(0.))?;
+                self.put(id, "responseText".into(), text(""))?;
+                self.put(id, "response".into(), text(""))?;
+                Ok(Obj(id))
+            }
+            "xhr.open" => {
+                if let Obj(i) = receiver {
+                    self.put(i, "readyState".into(), Num(1.))?;
+                }
+                Ok(U)
+            }
+            "xhr.send" => {
+                // Snapshot rendering has no network queue; report the
+                // request as finished with status 0 instead of inventing data.
+                if let Obj(i) = receiver {
+                    self.put(i, "readyState".into(), Num(4.))?;
+                    self.put(i, "status".into(), Num(0.))?;
+                }
+                Ok(U)
+            }
+            "xhr.setRequestHeader" | "xhr.abort" | "xhr.addEventListener" => Ok(U),
+            "xhr.getResponseHeader" => Ok(Null),
+            "xhr.getAllResponseHeaders" => Ok(text("")),
+            "fetch" => {
+                // No network queue in the snapshot renderer: reject honestly.
+                let id = self.alloc(Object::default())?;
+                self.put(id, "message".into(), text("network unavailable"))?;
+                self.native("Promise.reject", Native("Promise"), vec![Obj(id)])
+            }
+            "requestAnimationFrame" | "queueMicrotask" => {
+                if !self.callable(&first) {
+                    return Err(Error("invalid callback"));
+                }
+                let id = self.state.next_timer;
+                self.state.next_timer += 1;
+                let delay = if name == "queueMicrotask" { 0 } else { 16 };
+                self.queue(
+                    Task::Timer(id),
+                    self.state.now + delay + 1,
+                    first,
+                    vec![Num(self.state.now as f64)],
+                )?;
+                Ok(Num(id as f64))
+            }
+            "cancelAnimationFrame" => {
+                let id = first.int() as u32;
+                self.state.pending.retain(|j| j.kind != Task::Timer(id));
+                Ok(U)
+            }
+            "MutationObserver" | "IntersectionObserver" | "ResizeObserver" => {
+                let id = self.alloc(Object::default())?;
+                for key in ["observe", "unobserve", "disconnect"] {
+                    self.put(id, key.into(), Native("observer.noop"))?;
+                }
+                self.put(id, "takeRecords".into(), Native("observer.records"))?;
+                Ok(Obj(id))
+            }
+            "observer.noop" => Ok(U),
+            "observer.records" => self.array(vec![]),
+            "URL" => {
+                let href = first.string();
+                let base = second.string();
+                let full = if href.contains("://") {
+                    href.clone()
+                } else if href.starts_with("//") {
+                    format!("https:{href}")
+                } else if href.starts_with('/') {
+                    let origin = base
+                        .split_once("://")
+                        .map(|(scheme, rest)| {
+                            format!("{scheme}://{}", rest.split('/').next().unwrap_or(""))
+                        })
+                        .unwrap_or_default();
+                    format!("{origin}{href}")
+                } else if base.contains("://") {
+                    format!("{}/{}", base.trim_end_matches('/'), href)
+                } else {
+                    href.clone()
+                };
+                let (scheme, rest) = full.split_once("://").unwrap_or(("", &full));
+                let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+                let path = rest[host.len()..].split(['?', '#']).next().unwrap_or("");
+                let search = full
+                    .split('#')
+                    .next()
+                    .unwrap_or("")
+                    .split_once('?')
+                    .map_or(String::new(), |(_, q)| format!("?{q}"));
+                let hash = full
+                    .split_once('#')
+                    .map_or(String::new(), |(_, h)| format!("#{h}"));
+                let id = self.alloc(Object::default())?;
+                for (key, value) in [
+                    ("href", full.clone()),
+                    ("protocol", format!("{scheme}:")),
+                    ("host", host.to_string()),
+                    ("hostname", host.split(':').next().unwrap_or("").to_string()),
+                    ("origin", format!("{scheme}://{host}")),
+                    (
+                        "pathname",
+                        if path.is_empty() { "/".into() } else { path.into() },
+                    ),
+                    ("search", search),
+                    ("hash", hash),
+                ] {
+                    self.put(id, key.into(), text(value))?;
+                }
+                Ok(Obj(id))
+            }
+            "TextEncoder" => {
+                let id = self.alloc(Object::default())?;
+                self.put(id, "encode".into(), Native("TextEncoder.encode"))?;
+                self.put(id, "encoding".into(), text("utf-8"))?;
+                Ok(Obj(id))
+            }
+            "TextEncoder.encode" => {
+                let bytes: Vec<V> = first
+                    .string()
+                    .bytes()
+                    .map(|b| Num(b as f64))
+                    .collect();
+                self.array(bytes)
+            }
+            "TextDecoder" => {
+                let id = self.alloc(Object::default())?;
+                self.put(id, "decode".into(), Native("TextDecoder.decode"))?;
+                self.put(id, "encoding".into(), text("utf-8"))?;
+                Ok(Obj(id))
+            }
+            "TextDecoder.decode" => {
+                let len = self.get(&first, "length")?.number() as usize;
+                let mut bytes = vec![];
+                for index in 0..len.min(65536) {
+                    bytes.push(self.get(&first, &index.to_string())?.number() as u8);
+                }
+                Ok(text(String::from_utf8_lossy(&bytes).into_owned()))
+            }
+            "getComputedStyle" => {
+                let id = self.alloc(Object::default())?;
+                self.put(id, "getPropertyValue".into(), Native("style.getPropertyValue"))?;
+                Ok(Obj(id))
+            }
+            "style.getPropertyValue" => Ok(text("")),
+            "matchMedia" => {
+                let id = self.alloc(Object::default())?;
+                self.put(id, "matches".into(), Bool(false))?;
+                self.put(id, "media".into(), first)?;
+                for key in ["addEventListener", "removeEventListener", "addListener", "removeListener"] {
+                    self.put(id, key.into(), Native("observer.noop"))?;
+                }
+                Ok(Obj(id))
+            }
+            "dispatchEvent" => Ok(Bool(true)),
+            "Event" | "CustomEvent" => {
+                let id = self.alloc(Object::default())?;
+                self.put(id, "type".into(), first)?;
+                self.put(id, "detail".into(), second)?;
+                Ok(Obj(id))
+            }
+            "BigInt" => Ok(Num(first.number())),
+            "BigInt.asIntN" | "BigInt.asUintN" => Ok(Num(second.number())),
+            "Int8Array" | "Uint8Array" | "Uint8ClampedArray" | "Int16Array"
+            | "Uint16Array" | "Int32Array" | "Uint32Array" | "Float32Array"
+            | "Float64Array" | "BigInt64Array" | "BigUint64Array" => {
+                if let Num(n) = first {
+                    let len = (n as usize).min(65536);
+                    self.array(vec![Num(0.); len])
+                } else {
+                    let len = self.get(&first, "length")?.number() as usize;
+                    let mut values = vec![];
+                    for index in 0..len.min(65536) {
+                        values.push(self.get(&first, &index.to_string())?);
+                    }
+                    self.array(values)
+                }
+            }
+            "ArrayBuffer" | "SharedArrayBuffer" => {
+                let id = self.alloc(Object::default())?;
+                self.put(id, "byteLength".into(), first.clone())?;
+                self.put(id, "slice".into(), Native("ArrayBuffer.slice"))?;
+                Ok(Obj(id))
+            }
+            "ArrayBuffer.slice" => Ok(receiver),
+            "DataView" => {
+                let id = self.alloc(Object::default())?;
+                for key in [
+                    "getInt8", "getUint8", "getInt16", "getUint16", "getInt32",
+                    "getUint32", "getFloat32", "getFloat64", "setInt8", "setUint8",
+                    "setInt16", "setUint16", "setInt32", "setUint32", "setFloat32",
+                    "setFloat64",
+                ] {
+                    self.put(id, key.into(), Native("DataView.op"))?;
+                }
+                Ok(Obj(id))
+            }
+            "DataView.op" => Ok(Num(0.)),
+            "AbortController" => {
+                let id = self.alloc(Object::default())?;
+                let signal = self.alloc(Object::default())?;
+                self.put(signal, "aborted".into(), Bool(false))?;
+                self.put(signal, "addEventListener".into(), Native("observer.noop"))?;
+                self.put(signal, "removeEventListener".into(), Native("observer.noop"))?;
+                self.put(id, "signal".into(), Obj(signal))?;
+                self.put(id, "abort".into(), Native("observer.noop"))?;
+                Ok(Obj(id))
+            }
+            "Reflect.get" => self.get(&first, &second.string()),
+            "Reflect.set" => {
+                if let Obj(i) = first {
+                    self.put(i, second.string(), arg(&args, 2))?;
+                }
+                Ok(Bool(true))
+            }
+            "Reflect.has" => Ok(Bool(!matches!(
+                self.get(&first, &second.string())?,
+                U
+            ))),
+            "Reflect.apply" => {
+                let len = self.get(&arg(&args, 2), "length")?.number() as usize;
+                let mut values = vec![];
+                for index in 0..len.min(1024) {
+                    values.push(self.get(&arg(&args, 2), &index.to_string())?);
+                }
+                self.invoke(first, second, values)
+            }
+            "Reflect.construct" => {
+                let len = self.get(&second, "length")?.number() as usize;
+                let mut values = vec![];
+                for index in 0..len.min(1024) {
+                    values.push(self.get(&second, &index.to_string())?);
+                }
+                let proto = self.get(&first, "prototype")?;
+                let object = Obj(self.alloc(Object {
+                    prototype: match proto {
+                        Obj(i) => Some(i),
+                        _ => self.state.prototypes.get("Object").copied(),
+                    },
+                    ..Default::default()
+                })?);
+                let result = self.invoke(first, object.clone(), values)?;
+                Ok(if matches!(result, Obj(_) | Native(_)) {
+                    result
+                } else {
+                    object
+                })
+            }
+            "Reflect.deleteProperty" => Ok(Bool(true)),
+            "Reflect.isExtensible" => Ok(Bool(true)),
+            "Intl.format" => {
+                let id = self.alloc(Object::default())?;
+                self.put(id, "format".into(), Native("Intl.formatValue"))?;
+                self.put(id, "resolvedOptions".into(), Native("Intl.options"))?;
+                Ok(Obj(id))
+            }
+            "Intl.formatValue" => Ok(text(first.string())),
+            "Intl.options" => Ok(Obj(self.alloc(Object::default())?)),
+            "Atomics.op" => Ok(Num(0.)),
+            "WebAssembly.validate" => Ok(Bool(false)),
+            "WebAssembly.ctor" => Ok(Obj(self.alloc(Object::default())?)),
+            "Proxy" => Ok(first),
+            "WeakRef" => {
+                let id = self.alloc(Object::default())?;
+                self.put(id, "__target".into(), first)?;
+                self.put(id, "deref".into(), Native("WeakRef.deref"))?;
+                Ok(Obj(id))
+            }
+            "WeakRef.deref" => {
+                if let Obj(i) = receiver {
+                    Ok(self
+                        .state
+                        .heap[i]
+                        .props
+                        .get("__target")
+                        .cloned()
+                        .unwrap_or(U))
+                } else {
+                    Ok(U)
+                }
+            }
+            "structuredClone" => Ok(first),
+            "Request" | "Response" | "Headers" | "FormData" | "Blob" | "File"
+            | "Worker" | "WebSocket" | "EventSource" | "BroadcastChannel"
+            | "MessageChannel" | "Image" | "Audio" | "Option" | "DOMParser"
+            | "XMLSerializer" | "Range" | "Selection" | "CSSStyleSheet"
+            | "FontFace" | "Path2D" | "OffscreenCanvas" | "ImageData"
+            | "VideoFrame" | "ReadableStream" | "WritableStream"
+            | "TransformStream" | "CompressionStream" | "DecompressionStream"
+            | "TextEncoderStream" | "TextDecoderStream" | "FinalizationRegistry"
+            | "AbortSignal" => {
+                let id = self.alloc(Object::default())?;
+                for key in [
+                    "addEventListener", "removeEventListener", "postMessage",
+                    "close", "terminate", "append", "set", "get", "has", "delete",
+                    "parseFromString", "serializeToString", "selectNode",
+                    "getReader", "getWriter", "register", "unregister",
+                ] {
+                    self.put(id, key.into(), Native("observer.noop"))?;
+                }
+                self.put(id, "url".into(), first.clone())?;
+                self.put(id, "status".into(), Num(0.))?;
+                self.put(id, "ok".into(), Bool(false))?;
+                let headers = self.alloc(Object::default())?;
+                self.put(id, "headers".into(), Obj(headers))?;
+                Ok(Obj(id))
+            }
+            "HTMLElement" | "Element" | "Node" | "__super" => {
+                Ok(Obj(self.alloc(Object::default())?))
+            }
+            "__super.method" => Ok(U),
+            "crypto.getRandomValues" => {
+                let len = self.get(&first, "length")?.number() as usize;
+                if let Obj(id) = first.clone() {
+                    for index in 0..len.min(65536) {
+                        self.sequence += 1;
+                        let value = (self.sequence.wrapping_mul(2654435761) >> 8) & 0xff;
+                        self.put(id, index.to_string(), Num(value as f64))?;
+                    }
+                }
+                Ok(first)
+            }
+            "crypto.randomUUID" => {
+                self.sequence += 1;
+                Ok(text(format!(
+                    "00000000-0000-4000-8000-{:012x}",
+                    self.sequence
+                )))
+            }
+            "storage.getItem" => Ok(Null),
+            "storage.setItem" | "storage.removeItem" | "storage.clear" => Ok(U),
+            "decodeURIComponent" | "decodeURI" => {
+                let input = first.string();
+                let mut bytes = vec![];
+                let raw = input.as_bytes();
+                let mut i = 0;
+                while i < raw.len() {
+                    if raw[i] == b'%'
+                        && i + 2 < raw.len()
+                        && raw[i + 1].is_ascii_hexdigit()
+                        && raw[i + 2].is_ascii_hexdigit()
+                    {
+                        let hex = &input[i + 1..i + 3];
+                        bytes.push(u8::from_str_radix(hex, 16).unwrap_or(b'%'));
+                        i += 3;
+                    } else {
+                        bytes.push(raw[i]);
+                        i += 1;
+                    }
+                }
+                Ok(text(String::from_utf8_lossy(&bytes).into_owned()))
+            }
+            "encodeURI" => self.native("encodeURIComponent", receiver, args),
+            "postMessage" | "alert" | "print" | "scrollTo" | "scrollBy" | "close" => Ok(U),
+            "confirm" => Ok(Bool(false)),
+            "prompt" => Ok(Null),
+            "open" => Ok(Null),
+            "find" => Ok(Bool(false)),
+            "getSelection" => {
+                let id = self.alloc(Object::default())?;
+                self.put(id, "toString".into(), Native("selection.toString"))?;
+                self.put(id, "rangeCount".into(), Num(0.))?;
+                Ok(Obj(id))
+            }
+            "selection.toString" => Ok(text("")),
+            "createElementNS" => self.native("createElement", receiver, vec![second]),
+            "createDocumentFragment" => {
+                self.native("createElement", receiver, vec![text("#document-fragment")])
+            }
+            "createRange" => {
+                let id = self.alloc(Object::default())?;
+                for key in [
+                    "setStart", "setEnd", "selectNode", "selectNodeContents",
+                    "collapse", "cloneRange", "detach", "getBoundingClientRect",
+                    "getClientRects", "toString",
+                ] {
+                    self.put(id, key.into(), Native("observer.noop"))?;
+                }
+                Ok(Obj(id))
+            }
+            "createTreeWalker" | "createNodeIterator" => {
+                let id = self.alloc(Object::default())?;
+                self.put(id, "nextNode".into(), Native("walker.next"))?;
+                self.put(id, "previousNode".into(), Native("walker.next"))?;
+                Ok(Obj(id))
+            }
+            "walker.next" => Ok(Null),
+            "execCommand" => Ok(Bool(false)),
+            "hasFocus" => Ok(Bool(true)),
+            "elementFromPoint" => Ok(Null),
+            "elementsFromPoint" => self.array(vec![]),
             "setTimeout" => {
                 if !self.callable(&first) {
                     return Err(Error("invalid callback"));
@@ -2169,6 +3868,11 @@ impl<'a> Vm<'a> {
                 }
             }
             "isNaN" => Ok(Bool(first.number().is_nan())),
+            "parseFloat" => Ok(Num(first
+                .string()
+                .trim_start()
+                .parse::<f64>()
+                .unwrap_or(f64::NAN))),
             "parseInt" => {
                 let radix = if matches!(second, U) {
                     10
@@ -2184,7 +3888,10 @@ impl<'a> Vm<'a> {
                 )
                 .map_or(f64::NAN, |n| n as f64)))
             }
-            "abs" | "floor" | "ceil" | "round" | "min" | "max" | "sqrt" | "pow" => {
+            "abs" | "floor" | "ceil" | "round" | "min" | "max" | "sqrt" | "pow"
+            | "trunc" | "sign" | "log" | "log2" | "log10" | "exp" | "hypot" | "imul"
+            | "clz32" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "atan2"
+            | "cbrt" => {
                 let n = first.number();
                 Ok(Num(match name {
                     "abs" => n.abs(),
@@ -2194,9 +3901,121 @@ impl<'a> Vm<'a> {
                     "min" => args.iter().map(V::number).fold(f64::INFINITY, f64::min),
                     "max" => args.iter().map(V::number).fold(f64::NEG_INFINITY, f64::max),
                     "sqrt" => n.sqrt(),
-                    _ => n.powf(second.number()),
+                    "pow" => n.powf(second.number()),
+                    "trunc" => n.trunc(),
+                    "sign" => {
+                        if n > 0. {
+                            1.
+                        } else if n < 0. {
+                            -1.
+                        } else {
+                            n
+                        }
+                    }
+                    "log" => n.ln(),
+                    "log2" => n.log2(),
+                    "log10" => n.log10(),
+                    "exp" => n.exp(),
+                    "hypot" => args
+                        .iter()
+                        .map(|v| v.number().powi(2))
+                        .sum::<f64>()
+                        .sqrt(),
+                    "imul" => ((n as i32).wrapping_mul(second.number() as i32)) as f64,
+                    "clz32" => (n as u32).leading_zeros() as f64,
+                    "sin" => n.sin(),
+                    "cos" => n.cos(),
+                    "tan" => n.tan(),
+                    "asin" => n.asin(),
+                    "acos" => n.acos(),
+                    "atan" => n.atan(),
+                    "atan2" => n.atan2(second.number()),
+                    _ => n.cbrt(),
                 }))
             }
+            "Array.from" => {
+                if let Str(text_value) = &first {
+                    let values: Vec<V> = text_value
+                        .chars()
+                        .take(16384)
+                        .map(|c| text(c.to_string()))
+                        .collect();
+                    return self.array(values);
+                }
+                let len = self.get(&first, "length")?.number() as usize;
+                let mut values = vec![];
+                for index in 0..len.min(16384) {
+                    let value = self.get(&first, &index.to_string())?;
+                    if self.callable(&second) {
+                        values.push(self.invoke(
+                            second.clone(),
+                            arg(&args, 2),
+                            vec![value, Num(index as f64)],
+                        )?);
+                    } else {
+                        values.push(value);
+                    }
+                }
+                self.array(values)
+            }
+            "Array.of" => self.array(args),
+            "Array.isArray" => Ok(Bool(matches!(&first, Obj(i) if self.state.heap[*i].array))),
+            "Object.freeze" => Ok(first),
+            "Object.is" => Ok(Bool(first == second)),
+            "Object.getOwnPropertyNames" => {
+                let names = match &first {
+                    Obj(i) => self.state.heap[*i]
+                        .props
+                        .keys()
+                        .filter(|k| !k.starts_with("__"))
+                        .map(|k| text(k.clone()))
+                        .collect(),
+                    _ => vec![],
+                };
+                self.array(names)
+            }
+            "Object.getOwnPropertyDescriptor" => {
+                let value = self.get(&first, &second.string())?;
+                if matches!(value, U) {
+                    return Ok(U);
+                }
+                let id = self.alloc(Object::default())?;
+                self.put(id, "value".into(), value)?;
+                self.put(id, "writable".into(), Bool(true))?;
+                self.put(id, "enumerable".into(), Bool(true))?;
+                self.put(id, "configurable".into(), Bool(true))?;
+                Ok(Obj(id))
+            }
+            "Object.defineProperties" => {
+                if let Obj(i) = second.clone() {
+                    let keys: Vec<String> =
+                        self.state.heap[i].props.keys().cloned().collect();
+                    for key in keys {
+                        let descriptor = self.get(&second, &key)?;
+                        self.native(
+                            "defineProperty",
+                            Native("Object"),
+                            vec![first.clone(), text(key), descriptor],
+                        )?;
+                    }
+                }
+                Ok(first)
+            }
+            "Object.setPrototypeOf" => {
+                if let (Obj(i), Obj(proto)) = (first.clone(), second.clone()) {
+                    self.state.heap[i].prototype = Some(proto);
+                }
+                Ok(first)
+            }
+            "Number.isInteger" => Ok(Bool(
+                matches!(&first, Num(n) if n.is_finite() && n.fract() == 0.),
+            )),
+            "Number.isSafeInteger" => Ok(Bool(matches!(
+                &first,
+                Num(n) if n.is_finite() && n.fract() == 0. && n.abs() <= 9007199254740991.
+            ))),
+            "Number.isNaN" => Ok(Bool(matches!(&first, Num(n) if n.is_nan()))),
+            "Number.isFinite" => Ok(Bool(matches!(&first, Num(n) if n.is_finite()))),
             "hasOwnProperty" => {
                 let key = first.string();
                 Ok(Bool(match receiver {
@@ -2214,6 +4033,21 @@ impl<'a> Vm<'a> {
             "fromCharCode" => {
                 let units: Vec<u16> = args.iter().map(|n| n.int() as u16).collect();
                 Ok(text(String::from_utf16_lossy(&units)))
+            }
+            "substr" => {
+                let s = receiver.string();
+                let units: Vec<_> = s.encode_utf16().collect();
+                let start = if first.number() < 0. {
+                    (units.len() as i64 + first.number() as i64).max(0) as usize
+                } else {
+                    (first.number() as usize).min(units.len())
+                };
+                let len = if matches!(second, U) {
+                    units.len() - start
+                } else {
+                    (second.number() as usize).min(units.len() - start)
+                };
+                Ok(text(String::from_utf16_lossy(&units[start..start + len])))
             }
             "substring" => {
                 let Str(s) = receiver else {
@@ -2462,6 +4296,116 @@ impl<'a> Vm<'a> {
                 }
                 Ok(text(s))
             }
+            "array.includes" | "array.find" | "array.findIndex" | "array.flat"
+            | "array.flatMap" | "array.entries" | "array.keys" | "array.values"
+            | "array.at" | "array.fill" | "array.reduce" => {
+                let len = self.get(&receiver, "length")?.number() as usize;
+                let mut values = vec![];
+                for index in 0..len.min(16384) {
+                    values.push(self.get(&receiver, &index.to_string())?);
+                }
+                match name {
+                    "array.includes" => Ok(Bool(values.contains(&first))),
+                    "array.find" | "array.findIndex" => {
+                        for (index, value) in values.into_iter().enumerate() {
+                            let hit = self.invoke(
+                                first.clone(),
+                                second.clone(),
+                                vec![value.clone(), Num(index as f64), receiver.clone()],
+                            )?;
+                            if hit.truth() {
+                                return Ok(if name == "array.find" {
+                                    value
+                                } else {
+                                    Num(index as f64)
+                                });
+                            }
+                        }
+                        Ok(if name == "array.find" { U } else { Num(-1.) })
+                    }
+                    "array.flat" => {
+                        let depth = if matches!(first, U) {
+                            1
+                        } else {
+                            first.number() as i64
+                        };
+                        let mut out = vec![];
+                        for value in values {
+                            let inner_len = self.get(&value, "length")?.number();
+                            if depth > 0 && inner_len > 0. {
+                                for index in 0..(inner_len as usize).min(16384) {
+                                    out.push(self.get(&value, &index.to_string())?);
+                                }
+                            } else {
+                                out.push(value);
+                            }
+                        }
+                        self.array(out)
+                    }
+                    "array.flatMap" => {
+                        let mut out = vec![];
+                        for (index, value) in values.into_iter().enumerate() {
+                            let mapped = self.invoke(
+                                first.clone(),
+                                second.clone(),
+                                vec![value, Num(index as f64), receiver.clone()],
+                            )?;
+                            let inner_len = self.get(&mapped, "length")?.number();
+                            if inner_len > 0. {
+                                for inner in 0..(inner_len as usize).min(16384) {
+                                    out.push(self.get(&mapped, &inner.to_string())?);
+                                }
+                            } else {
+                                out.push(mapped);
+                            }
+                        }
+                        self.array(out)
+                    }
+                    "array.entries" => {
+                        let mut out = vec![];
+                        for (index, value) in values.into_iter().enumerate() {
+                            out.push(self.array(vec![Num(index as f64), value])?);
+                        }
+                        self.array(out)
+                    }
+                    "array.keys" => self
+                        .array((0..values.len()).map(|i| Num(i as f64)).collect()),
+                    "array.values" => self.array(values),
+                    "array.at" => {
+                        let index = first.number() as i64;
+                        let index = if index < 0 {
+                            values.len() as i64 + index
+                        } else {
+                            index
+                        };
+                        Ok(values.get(index as usize).cloned().unwrap_or(U))
+                    }
+                    "array.fill" => {
+                        if let Obj(id) = receiver.clone() {
+                            for index in 0..values.len() {
+                                self.put(id, index.to_string(), first.clone())?;
+                            }
+                        }
+                        Ok(receiver)
+                    }
+                    _ => {
+                        let mut acc = if matches!(second, U) {
+                            values.first().cloned().unwrap_or(U)
+                        } else {
+                            second.clone()
+                        };
+                        let start = if matches!(second, U) { 1 } else { 0 };
+                        for (index, value) in values.into_iter().enumerate().skip(start) {
+                            acc = self.invoke(
+                                first.clone(),
+                                U,
+                                vec![acc, value, Num(index as f64), receiver.clone()],
+                            )?;
+                        }
+                        Ok(acc)
+                    }
+                }
+            }
             "toString" => {
                 if let Obj(i) = receiver {
                     if let Some((tree, _)) = &self.state.heap[i].function {
@@ -2475,13 +4419,63 @@ impl<'a> Vm<'a> {
                 }
                 Ok(text(receiver.string()))
             }
-            "toUpperCase" | "toLowerCase" | "trim" | "charAt" | "indexOf" | "slice" | "split" => {
+            "toUpperCase" | "toLowerCase" | "trim" | "charAt" | "indexOf" | "slice" | "split"
+            | "includes" | "startsWith" | "endsWith" | "repeat" | "padStart" | "padEnd"
+            | "trimStart" | "trimEnd" | "replaceAll" | "at" | "codePointAt" | "normalize"
+            | "lastIndexOf" => {
                 let s = receiver.string();
                 self.charge(s.len())?;
                 Ok(match name {
                     "toUpperCase" => text(s.to_uppercase()),
                     "toLowerCase" => text(s.to_lowercase()),
                     "trim" => text(s.trim()),
+                    "trimStart" => text(s.trim_start()),
+                    "trimEnd" => text(s.trim_end()),
+                    "includes" => Bool(s.contains(&first.string())),
+                    "startsWith" => Bool(s.starts_with(&first.string())),
+                    "endsWith" => Bool(s.ends_with(&first.string())),
+                    "repeat" => {
+                        let count = (first.number() as usize).min(1024);
+                        text(s.repeat(count))
+                    }
+                    "padStart" | "padEnd" => {
+                        let target = (first.number() as usize).min(65536);
+                        let pad = if matches!(second, U) {
+                            " ".to_string()
+                        } else {
+                            second.string()
+                        };
+                        let mut out = s.clone();
+                        while out.encode_utf16().count() < target && !pad.is_empty() {
+                            if name == "padStart" {
+                                out = format!("{pad}{out}");
+                            } else {
+                                out.push_str(&pad);
+                            }
+                        }
+                        text(out)
+                    }
+                    "replaceAll" => text(s.replace(&first.string(), &second.string())),
+                    "at" => {
+                        let chars: Vec<char> = s.chars().collect();
+                        let index = first.number() as i64;
+                        let index = if index < 0 {
+                            chars.len() as i64 + index
+                        } else {
+                            index
+                        };
+                        chars
+                            .get(index as usize)
+                            .map_or(U, |c| text(c.to_string()))
+                    }
+                    "codePointAt" => s
+                        .chars()
+                        .nth(first.number() as usize)
+                        .map_or(U, |c| Num(c as u32 as f64)),
+                    "normalize" => text(s.clone()),
+                    "lastIndexOf" => Num(s
+                        .rfind(&first.string())
+                        .map_or(-1., |i| s[..i].encode_utf16().count() as f64)),
                     "charAt" => text(
                         s.chars()
                             .nth(first.number() as usize)
@@ -2528,6 +4522,21 @@ impl<'a> Vm<'a> {
         writes: Vec<(String, String, String)>,
     ) -> Res<()> {
         for (id, key, value) in writes {
+            if key == "__remove" {
+                fn remove_by_handle(node: &mut Node, id: &str) -> bool {
+                    let Node::Element(el) = node else { return false };
+                    if let Some(pos) = el.children.iter().position(|child| {
+                        matches!(child, Node::Element(e) if e.handle.as_deref() == Some(id)
+                            || (!id.starts_with('\0') && e.attr("id") == Some(id)))
+                    }) {
+                        el.children.remove(pos);
+                        return true;
+                    }
+                    el.children.iter_mut().any(|child| remove_by_handle(child, id))
+                }
+                remove_by_handle(root, &id);
+                continue;
+            }
             let child = if key == "appendChild" {
                 detached.remove(&value)
             } else {
@@ -2559,11 +4568,14 @@ impl<'a> Vm<'a> {
                     el.attrs.retain(|(k, _)| !k.eq_ignore_ascii_case("style"));
                     el.attrs.push(("style".into(), style));
                 }
-                "class" | "style" | "title" | "value" | "hidden" | "aria-label" | "href" | "id" => {
+                _ if key.starts_with("__remove_attr:") => {
+                    let attr = &key["__remove_attr:".len()..];
+                    el.attrs.retain(|(k, _)| !k.eq_ignore_ascii_case(attr));
+                }
+                _ => {
                     el.attrs.retain(|(k, _)| !k.eq_ignore_ascii_case(&key));
                     el.attrs.push((key, value));
                 }
-                _ => {}
             }
         }
         Ok(())
@@ -2751,13 +4763,28 @@ pub(super) fn execute(
         let tree = match super::syntax::parse(&source) {
             Ok(t) => t,
             Err(at) => {
+                if std::env::var_os("ASTEROID_JS_DEBUG").is_some() {
+                    let from = at.saturating_sub(80);
+                    let to = (at + 80).min(source.len());
+                    let mut from = from;
+                    while from > 0 && !source.is_char_boundary(from) {
+                        from -= 1;
+                    }
+                    let mut to = to;
+                    while to < source.len() && !source.is_char_boundary(to) {
+                        to += 1;
+                    }
+                    eprintln!("JS syntax #{number} at {at}: {:?}", &source[from..to]);
+                }
                 log.push(format!("#{number} syntax at byte {at}"));
                 continue;
             }
         };
         vm.owner = number;
-        vm.steps = 60000;
-        vm.bytes = 1_048_576;
+        // Budgets scale with program size so real external bundles can run,
+        // while small inline scripts keep the original tight limits.
+        vm.steps = (60_000 + source.len() * 4).min(8_000_000);
+        vm.bytes = (1_048_576 + source.len() * 64).min(268_435_456);
         vm.initial_bytes = vm.bytes;
         let saved = vm.state.clone();
         match vm.eval(&tree, GLOBAL).and_then(|_| vm.flush(title)) {
@@ -2765,6 +4792,15 @@ pub(super) fn execute(
                 completed.insert(number);
             }
             Err(err) => {
+                if std::env::var_os("ASTEROID_JS_DEBUG").is_some() {
+                    if let Flow::Throw(value) = &err {
+                        let message = vm
+                            .get(value, "message")
+                            .map(|v| v.string())
+                            .unwrap_or_default();
+                        eprintln!("JS throw #{number}: {value:?} {message}");
+                    }
+                }
                 vm.state = saved;
                 log.push(format!("#{number} {}", err.message()));
             }

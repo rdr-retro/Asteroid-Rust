@@ -47,6 +47,8 @@ pub(crate) struct Geometry {
     pub wrap: bool,
     pub min_pct: Option<f32>,
     pub bg_image: String,
+    /// text-transform heredado: 0 none, 1 uppercase, 2 lowercase, 3 capitalize.
+    pub text_transform: u8,
 }
 impl Default for Geometry {
     fn default() -> Self {
@@ -61,6 +63,7 @@ impl Default for Geometry {
             flex_grow: 0., flex_shrink: 1., align_self: 0, order: 0,
             z_index: 0, shadow: None, translate: (0., 0.),
             translate_pct: (0., 0.), wrap: false, min_pct: None, bg_image: String::new(),
+            text_transform: 0,
         }
     }
 }
@@ -272,6 +275,14 @@ impl Style {
             "text-decoration" | "text-decoration-line" => {
                 self.underline = v.contains("underline");
                 self.strike = v.contains("line-through");
+            }
+            "text-transform" => {
+                self.layout.text_transform = match v {
+                    "uppercase" => 1,
+                    "lowercase" => 2,
+                    "capitalize" => 3,
+                    _ => 0,
+                }
             }
             "text-align" => {
                 self.align = match v {

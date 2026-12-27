@@ -35280,6 +35280,7 @@ fn web_tree(visuals: &[WebVisual]) -> Vec<WebTree> {
 
 struct WebPaint {
     density: f32,
+    viewport_h: i32,
     images: std::collections::HashMap<String, Option<crate::gui::GuiImage>>,
     fetched: usize,
 }
@@ -35327,9 +35328,7 @@ fn web_text_of(t: &WebTree) -> String {
 /// Ancho estimado en px de dispositivo, para decidir saltos de línea.
 fn web_estimate(t: &WebTree, parent: &WebStyle, avail: i32) -> i32 {
     match &t.visual {
-        WebVisual::Text(_, s) => {
-            web_text_width(s, parent.size)
-        }
+        WebVisual::Text(_, s) => web_text_width_bold(s, parent.size, parent.bold),
         WebVisual::Choice(label, _, _) => {
             web_text_width(label, parent.size)
         }
@@ -35337,7 +35336,12 @@ fn web_estimate(t: &WebTree, parent: &WebStyle, avail: i32) -> i32 {
             let pad = (style.padding[1] + style.padding[3]) as i32;
             let mar = (style.margin[1] + style.margin[3]).max(0.) as i32;
             if let Some(w) = style.width {
-                return (w as i32 + pad + mar).min(avail.max(1));
+                let total = if style.layout.border_box {
+                    w as i32 + mar
+                } else {
+                    w as i32 + pad + mar
+                };
+                return total.min(avail.max(1));
             }
             if let Some(p) = style.layout.width_pct {
                 return ((avail as f32 * p / 100.) as i32).min(avail.max(1));
@@ -35345,8 +35349,18 @@ fn web_estimate(t: &WebTree, parent: &WebStyle, avail: i32) -> i32 {
             let inner = match tag.as_str() {
                 "img" => (272. * style.size / 16.) as i32,
                 "input" | "button" | "select" | "textarea" => {
-                    let text = if label.is_empty() { 12 } else { label.chars().count() };
-                    (text as f32 * style.size * 0.55) as i32
+                    if !label.is_empty() {
+                        web_text_width(label, style.size)
+                    } else if !t.children.is_empty() {
+                        t.children
+                            .iter()
+                            .map(|c| web_estimate(c, style, avail))
+                            .sum()
+                    } else if tag == "input" || tag == "textarea" {
+                        (style.size * 8.) as i32
+                    } else {
+                        0
+                    }
                 }
                 "svg" => (24. * style.size / 16.) as i32,
                 "br" => 0,
@@ -35371,6 +35385,58 @@ fn web_estimate(t: &WebTree, parent: &WebStyle, avail: i32) -> i32 {
                 }
             };
             (inner + pad + mar).min(avail.max(1))
+        }
+    }
+}
+
+/// Min-content width: the narrowest a box can shrink without
+/// clipping text or icons. Flex shrink stops here.
+fn web_floor(t: &WebTree, parent: &WebStyle) -> i32 {
+    match &t.visual {
+        WebVisual::Text(_, s) => {
+            let text = s.split_whitespace().collect::<Vec<_>>().join(" ");
+            web_text_width_bold(&text, parent.size, parent.bold)
+        }
+        WebVisual::Choice(label, _, _) => web_text_width_bold(label, parent.size, parent.bold),
+        WebVisual::Box { style, tag, label, .. } => {
+            if style.layout.hidden || style.layout.opacity == 0. {
+                return 0;
+            }
+            let pad = (style.padding[1] + style.padding[3]) as i32;
+            let mar = (style.margin[1] + style.margin[3]).max(0.) as i32;
+            let inner = match tag.as_str() {
+                "svg" => style.width.unwrap_or(24. * style.size / 16.) as i32,
+                "img" => style.width.unwrap_or(24.) as i32,
+                "input" | "button" | "select" | "textarea" => {
+                    if !label.is_empty() {
+                        // EditText internal padding around the hint.
+                        web_text_width_bold(label, style.size, style.bold)
+                            + if tag == "button" {
+                                0
+                            } else {
+                                (style.size * 1.5) as i32
+                            }
+                    } else {
+                        t.children.iter().map(|c| web_floor(c, style)).sum()
+                    }
+                }
+                _ => {
+                    let floors: Vec<i32> = t
+                        .children
+                        .iter()
+                        .map(|c| web_floor(c, style))
+                        .collect();
+                    if matches!(style.display, WebDisplay::Flex | WebDisplay::InlineFlex)
+                        && !style.layout.column
+                        || t.children.iter().all(|c| !web_is_block(c))
+                    {
+                        floors.into_iter().sum()
+                    } else {
+                        floors.into_iter().max().unwrap_or(0)
+                    }
+                }
+            };
+            inner + pad + mar
         }
     }
 }
@@ -35625,11 +35691,24 @@ impl WebPaint {
                             shape: None,
                         });
                         web_apply(&mut node, style, avail, false);
-                        if node.layout_width == crate::gui::WRAP_CONTENT {
-                            node.layout_width = wpx as i32 + node.padding[0] + node.padding[2];
+                        // width:100% inside an icon span means the
+                        // span's 24px, not the whole pill: without an
+                        // explicit CSS width the raster size rules.
+                        if style.width.is_none() {
+                            node.layout_width =
+                                wpx as i32 + node.padding[0] + node.padding[2];
                         }
-                        if node.layout_height == crate::gui::WRAP_CONTENT {
-                            node.layout_height = hpx as i32 + node.padding[1] + node.padding[3];
+                        if style.height.is_none() {
+                            node.layout_height =
+                                hpx as i32 + node.padding[1] + node.padding[3];
+                        }
+                        // Icon inside a fixed-height span (Lens):
+                        // centre it vertically with a top margin.
+                        if let Some(parent_h) = parent.height {
+                            let extra = parent_h as i32 - hpx as i32;
+                            if extra > 0 {
+                                node.margin[1] += extra * 3 / 4;
+                            }
                         }
                         vec![node]
                     }
@@ -35701,6 +35780,23 @@ impl WebPaint {
             || matches!(kind.as_str(), "submit" | "button" | "reset" | "image");
         if button {
             let text = if label.is_empty() { web_text_of(t) } else { label.clone() };
+            if text.trim().is_empty() && !t.children.is_empty() {
+                // Icon button (+, micrófono): contenedor centrado con
+                // sus hijos reales (svg/img), no una mancha vacía.
+                let mut node = crate::gui::ViewNode::new("Landroid/widget/LinearLayout;");
+                node.linear_layout = true;
+                node.orientation_vertical = false;
+                node.layout_width = crate::gui::WRAP_CONTENT;
+                node.layout_height = crate::gui::WRAP_CONTENT;
+                node.gravity = 0x11;
+                node.clickable = true;
+                web_apply(&mut node, style, avail, false);
+                let inner = (avail - node.padding[0] - node.padding[2]).max(1);
+                for child in &t.children {
+                    node.children.extend(self.inline(child, style, inner));
+                }
+                return node;
+            }
             let mut node = web_text_node(text.trim(), style, self.density);
             node.gravity = 0x11;
             node.clickable = true;
@@ -35741,6 +35837,7 @@ impl WebPaint {
         node.text_size_sp = (style.size / self.density).max(1.);
         node.text_color = Some(style.color);
         node.single_line = tag != "textarea";
+        node.gravity = 0x03 | 0x10;
         node.clickable = true;
         if kind == "password" {
             node.secret = true;
@@ -35837,6 +35934,13 @@ impl WebPaint {
         node.layout_width = crate::gui::MATCH_PARENT;
         node.layout_height = crate::gui::WRAP_CONTENT;
         web_apply(&mut node, &style, avail, true);
+        if style.layout.min_height >= self.viewport_h as f32 * 0.85 {
+            // min-height:100dvh: fill the visible WebView (display
+            // minus status/browser chrome) so flex-column footers
+            // land at the bottom of the screen.
+            node.layout_height =
+                (self.viewport_h - (111. * self.density) as i32).max(200);
+        }
         let inner = (avail
             - node.padding[0]
             - node.padding[2]
@@ -35917,7 +36021,25 @@ impl WebPaint {
                 node.children.push(spacer);
             } else if web_is_block(child) {
                 flush(self, &mut node, &mut inline_run);
-                if let Some(n) = self.block(child, &style, inner) {
+                if let Some(mut n) = self.block(child, &style, inner) {
+                    // Flex column: flex-grow children take the free
+                    // height (footer stays at the bottom).
+                    if style.display == WebDisplay::Flex && style.layout.column {
+                        if let Some(cs) = web_style(child) {
+                            if cs.layout.flex_grow > 0. {
+                                n.weight = cs.layout.flex_grow;
+                                n.layout_height = 0;
+                            }
+                        }
+                        if style.layout.justify == 3 && !node.children.is_empty() {
+                            let mut spacer =
+                                crate::gui::ViewNode::new("Landroid/view/View;");
+                            spacer.layout_width = 1;
+                            spacer.layout_height = 0;
+                            spacer.weight = 1.0;
+                            node.children.push(spacer);
+                        }
+                    }
                     node.children.push(n);
                 }
             } else {
@@ -35948,7 +36070,8 @@ impl WebPaint {
 
     fn flex_row(&mut self, t: &WebTree, style: &WebStyle, avail: i32) -> Vec<crate::gui::ViewNode> {
         let gap = style.layout.gap.round() as i32;
-        let mut items: Vec<crate::gui::ViewNode> = Vec::new();
+        // (node, flex-shrink, min-content floor)
+        let mut items: Vec<(crate::gui::ViewNode, f32, i32)> = Vec::new();
         for child in &t.children {
             if web_style(child).is_some_and(|s| s.layout.hidden || s.layout.opacity == 0.) {
                 continue;
@@ -35977,36 +36100,140 @@ impl WebPaint {
                 if n.layout_width == crate::gui::MATCH_PARENT {
                     n.layout_width = crate::gui::WRAP_CONTENT;
                 }
+                let mut shrink = 1.;
                 if let Some(cs) = web_style(child) {
+                    shrink = cs.layout.flex_shrink;
                     if cs.layout.flex_grow > 0. {
                         n.weight = cs.layout.flex_grow;
                         n.layout_width = 0;
                     }
                 }
-                items.push(n);
+                // Floor: padding + margins + real text width, so a
+                // shrink never clips a label («IMÁGENES», «Modo IA»).
+                let text = web_text_of(child);
+                let text_w = if text.trim().is_empty() {
+                    0
+                } else {
+                    let size = web_style(child).map_or(style.size, |cs| cs.size);
+                    web_text_width_bold(
+                        text.trim(),
+                        size,
+                        web_style(child).is_some_and(|cs| cs.bold),
+                    )
+                };
+                let floor = web_floor(child, style).max(
+                    n.padding[0]
+                        + n.padding[2]
+                        + n.margin[0].max(0)
+                        + n.margin[2].max(0)
+                        + text_w,
+                );
+                items.push((n, shrink, floor));
             }
         }
         if items.is_empty() {
             return Vec::new();
         }
-        // flex-shrink (default 1): a nowrap row that overflows shrinks
-        // its fixed items proportionally instead of running off-screen.
         if !style.layout.wrap {
+            // Grow items still need their min-content (a textarea
+            // placeholder must fit): count their floor in the total.
             let total: i32 = items
                 .iter()
-                .filter(|n| n.weight == 0.)
-                .map(|n| web_node_width(n, style, avail))
+                .map(|(n, _, floor)| {
+                    if n.weight == 0. {
+                        web_node_width(n, style, avail)
+                    } else {
+                        *floor
+                    }
+                })
                 .sum();
+            if std::env::var_os("ASTEROID_WEB_DEBUG").is_some() {
+                eprintln!(
+                    "flex_row avail={avail} total={total} items={:?}",
+                    items
+                        .iter()
+                        .map(|(n, shrink, floor)| (
+                            n.layout_width,
+                            n.weight,
+                            *shrink,
+                            *floor
+                        ))
+                        .collect::<Vec<_>>()
+                );
+            }
             if total > avail {
-                for item in &mut items {
-                    if item.layout_width > 0 && item.weight == 0. {
-                        item.layout_width =
-                            (item.layout_width * avail / total).max(24);
+                // First compress horizontal spacing (margins/padding)
+                // across items: text and icons keep their size, the
+                // gaps give way, like a narrower real viewport.
+                fn spacing(node: &crate::gui::ViewNode) -> i32 {
+                    node.margin[0].max(0)
+                        + node.margin[2].max(0)
+                        + node.padding[0]
+                        + node.padding[2]
+                        + node.children.iter().map(spacing).sum::<i32>()
+                }
+                fn compress(node: &mut crate::gui::ViewNode, factor: f32) {
+                    for side in [0, 2] {
+                        if node.margin[side] > 0 {
+                            node.margin[side] =
+                                (node.margin[side] as f32 * factor) as i32;
+                        }
+                        node.padding[side] =
+                            (node.padding[side] as f32 * factor) as i32;
+                    }
+                    if node.layout_width > 0 {
+                        // Widths were estimated with full spacing.
+                        let saved = spacing(node);
+                        let _ = saved;
+                    }
+                    for child in &mut node.children {
+                        compress(child, factor);
+                    }
+                }
+                let excess0 = total - avail;
+                let total_spacing: i32 =
+                    items.iter().map(|(n, _, _)| spacing(n)).sum();
+                if total_spacing > 0 {
+                    let factor =
+                        (1. - excess0 as f32 / total_spacing as f32).clamp(0.25, 1.);
+                    for (item, _, floor) in &mut items {
+                        let before = spacing(item);
+                        compress(item, factor);
+                        let saved = before - spacing(item);
+                        if item.layout_width > 0 {
+                            item.layout_width = (item.layout_width - saved).max(1);
+                        }
+                        *floor = (*floor - saved).max(1);
+                    }
+                }
+                let total: i32 = items
+                    .iter()
+                    .map(|(n, _, floor)| {
+                        if n.weight == 0. {
+                            web_node_width(n, style, avail)
+                        } else {
+                            *floor
+                        }
+                    })
+                    .sum();
+                let shrinkable: i32 = items
+                    .iter()
+                    .filter(|(n, shrink, _)| n.weight == 0. && *shrink > 0.)
+                    .map(|(n, _, _)| web_node_width(n, style, avail))
+                    .sum();
+                let excess = total - avail;
+                if shrinkable > 0 {
+                    for (item, shrink, floor) in &mut items {
+                        if item.layout_width > 0 && item.weight == 0. && *shrink > 0. {
+                            let w = web_node_width(item, style, avail);
+                            let cut = excess * w / shrinkable;
+                            item.layout_width =
+                                (item.layout_width - cut).max((*floor).max(1));
+                        }
                     }
                 }
             }
         }
-        // Salto de línea si no caben (flex-wrap aproximado).
         let mut rows = Vec::new();
         let mut row = web_row(&style.align, gap);
         row.gravity = match style.layout.justify {
@@ -36018,7 +36245,7 @@ impl WebPaint {
             },
         };
         let mut used = 0i32;
-        for (i, mut item) in items.into_iter().enumerate() {
+        for (i, (mut item, _, _)) in items.into_iter().enumerate() {
             let w = web_node_width(&item, style, avail);
             if style.layout.wrap && used > 0 && used + w > avail {
                 rows.push(row);
@@ -36035,6 +36262,9 @@ impl WebPaint {
                 spacer.layout_height = 1;
                 spacer.weight = 1.0;
                 row.children.push(spacer);
+            }
+            if style.layout.items == 1 {
+                item.layout_gravity |= 0x10;
             }
             used += w;
             row.children.push(item);
@@ -36132,18 +36362,11 @@ impl WebPaint {
 }
 
 fn web_text_width(text: &str, size: f32) -> i32 {
-    let units: f32 = text
-        .chars()
-        .map(|c| match c {
-            ' ' => 0.28,
-            'i' | 'l' | 'j' | 't' | 'f' | 'r' | '.' | ',' | '\'' | '|' => 0.34,
-            'm' | 'w' | 'M' | 'W' => 0.88,
-            c if c.is_uppercase() => 0.68,
-            c if c.is_ascii_digit() => 0.56,
-            _ => 0.54,
-        })
-        .sum();
-    (units * size) as i32 + 2
+    web_text_width_bold(text, size, false)
+}
+
+fn web_text_width_bold(text: &str, size: f32, bold: bool) -> i32 {
+    (crate::gui::measure_text(text, size, bold) as f32 * 1.03) as i32 + 4
 }
 
 fn web_node_width(node: &crate::gui::ViewNode, style: &WebStyle, avail: i32) -> i32 {
@@ -36154,7 +36377,7 @@ fn web_node_width(node: &crate::gui::ViewNode, style: &WebStyle, avail: i32) -> 
     if !node.text.is_empty() || !node.hint.is_empty() {
         let text = if node.text.is_empty() { &node.hint } else { &node.text };
         let size = node.text_size_sp * crate::gui::density();
-        return web_text_width(text, size)
+        return web_text_width_bold(text, size, node.bold)
             + node.padding[0]
             + node.padding[2]
             + mar;
@@ -36182,6 +36405,7 @@ fn web_page_node(vm: &Vm, page: &crate::web::Page) -> crate::gui::ViewNode {
     let avail = vm.display_width.max(200);
     let mut paint = WebPaint {
         density,
+        viewport_h: vm.display_height.max(200),
         images: std::collections::HashMap::new(),
         fetched: 0,
     };
@@ -36196,7 +36420,18 @@ fn web_page_node(vm: &Vm, page: &crate::web::Page) -> crate::gui::ViewNode {
     }
     let base = WebStyle::default();
     for root in &roots {
-        if let Some(n) = paint.block(root, &base, avail) {
+        if let Some(mut n) = paint.block(root, &base, avail) {
+            // min-height:100dvh root fills the visible WebView so a
+            // flex column footer lands at the bottom, not mid-page.
+            let viewport_h = vm.display_height.max(200);
+            if n.layout_height >= (viewport_h as f32 * 0.85) as i32 {
+                // Visible WebView height: display minus status and
+                // browser chrome (~81 CSS px measured on the M11
+                // layout), so the footer lands on screen.
+                let visible = (viewport_h - (81. * density) as i32).max(200);
+                n.layout_height = visible;
+                col.layout_height = visible;
+            }
             col.children.push(n);
         }
     }

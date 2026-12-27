@@ -609,6 +609,7 @@ fn compute_style(path: &[&Element], parent: &Style, rules: &[Rule], density: f32
             fill: parent.layout.fill,
             pre: parent.layout.pre,
             nowrap: parent.layout.nowrap,
+            text_transform: parent.layout.text_transform,
             ..Default::default()
         },
         viewport: parent.viewport,
@@ -769,6 +770,32 @@ fn select_choices(el: &Element) -> Vec<(String, String, bool)> {
     list
 }
 
+fn transform_text(text: &str, mode: u8) -> String {
+    match mode {
+        1 => text.to_uppercase(),
+        2 => text.to_lowercase(),
+        3 => {
+            let mut out = String::with_capacity(text.len());
+            let mut word_start = true;
+            for c in text.chars() {
+                if c.is_alphanumeric() {
+                    if word_start {
+                        out.extend(c.to_uppercase());
+                    } else {
+                        out.push(c);
+                    }
+                    word_start = false;
+                } else {
+                    out.push(c);
+                    word_start = true;
+                }
+            }
+            out
+        }
+        _ => text.to_string(),
+    }
+}
+
 fn visible_text(el: &Element) -> String {
     let mut out = String::new();
     for child in &el.children {
@@ -832,7 +859,10 @@ impl Visual {
         let mut view = [0., 0., 24., 24.];
         let mut polygons = vec![];
         let label = match tag.as_str() {
-            "button" => collapse_text(&visible_text(el)).trim().to_owned(),
+            "button" => transform_text(
+                collapse_text(&visible_text(el)).trim(),
+                style.layout.text_transform,
+            ),
             "input" if matches!(kind.as_str(), "button" | "submit" | "reset") => {
                 el.attr("value").unwrap_or("Submit").into()
             }
@@ -1048,8 +1078,9 @@ fn render_node<'a>(
 ) {
     match node {
         Node::Text(text) => {
+            let text = transform_text(text, parent.layout.text_transform);
             builder.visuals.push(Visual::Text(path.len(), text.clone()));
-            builder.push_text(text, parent)
+            builder.push_text(&text, parent)
         }
         Node::Element(el) => {
             if el.tag == "#document" {
@@ -1141,6 +1172,17 @@ fn render_node<'a>(
                             });
                         }
                         builder.push_text(&format!("[ {label} ] "), &style);
+                    }
+                    // Un botón puede llevar iconos (svg/img dentro de
+                    // span): sin renderizar sus hijos elemento, el
+                    // botón + y el micrófono de Google salen vacíos.
+                    // El texto ya va en la etiqueta, no se duplica.
+                    if el.tag == "button" {
+                        for child in &el.children {
+                            if matches!(child, Node::Element(_)) {
+                                render_node(child, path, builder, &style, rules, base, density);
+                            }
+                        }
                     }
                 }
                 "img" => {
@@ -1675,6 +1717,49 @@ impl GetForm {
     }
 }
 
+/// Download classic external scripts (bounded) and inline them in document
+/// order so the JS engine executes them like a browser would. Defer/async
+/// scripts are also inlined: a snapshot renderer has no later moment.
+fn fetch_external_scripts(root: &mut Node, base: &str) {
+    fn walk(node: &mut Node, base: &str, budget: &mut usize, count: &mut usize) {
+        let Node::Element(el) = node else { return };
+        if el.tag.eq_ignore_ascii_case("script") {
+            if let Some(src) = el.attr("src").map(str::to_string) {
+                let url = resolve_url(base, &src);
+                if *count < 6
+                    && (url.starts_with("https://") || url.starts_with("http://"))
+                    && !url.chars().any(|c| c.is_control() || c == '\\')
+                {
+                    *count += 1;
+                    if let Ok(response) = crate::android::http_request(
+                        "GET",
+                        &url,
+                        &[],
+                        b"",
+                        true,
+                        5000,
+                        20000,
+                    ) {
+                        let ok = matches!(response.status, 200 | 203 | 204 | 206);
+                        let text = String::from_utf8_lossy(&response.body).into_owned();
+                        if ok && text.len() <= 2_097_152 && text.len() <= *budget {
+                            *budget -= text.len();
+                            el.attrs.retain(|(k, _)| !k.eq_ignore_ascii_case("src"));
+                            el.children = vec![Node::Text(text)];
+                        }
+                    }
+                }
+            }
+        }
+        for child in &mut el.children {
+            walk(child, base, budget, count);
+        }
+    }
+    let mut budget = 3_145_728usize;
+    let mut count = 0usize;
+    walk(root, base, &mut budget, &mut count);
+}
+
 pub(crate) fn render_html(html: &str, base: &str, width: i32, density: f32) -> Page {
     render_viewport(
         html,
@@ -1713,6 +1798,9 @@ pub(crate) fn render_viewport(
     let mut title = find_tag_text(&root, "title").unwrap_or_default();
     let mut log = Vec::new();
     let mut effects = ScriptEffects::default();
+    if enabled {
+        fetch_external_scripts(&mut root, base);
+    }
     let scripts = if enabled {
         js::run(&mut root, &mut title, &mut log, base, &mut effects, viewport)
     } else {
@@ -2192,6 +2280,56 @@ mod tests {
     }
 
     #[test]
+    fn modern_js_syntax_google_style() {
+        // Sintaxis que usa Google: for-of con destructuring,
+        // parámetros por defecto, template literals y clases.
+        let html = r#"<p id=x>antes</p><script>
+            let total = 0;
+            for (const [k, v] of Object.entries({a: 1, b: 2})) total += v;
+            for (let n of [10, 20]) total += n;
+            function suma(a, b = 5) { return a + b; }
+            class Caja { constructor(v) { this.v = v; } doble() { return this.v * 2; } }
+            const caja = new Caja(3);
+            document.getElementById('x').textContent =
+                `total=${total + suma(1) + caja.doble()}`;
+        </script>"#;
+        let page = render_with_scripts(html, "", 1., true);
+        assert_eq!(page.scripts, (1, 1), "{:?}", page.script_log);
+        assert_eq!(page.text, "total=45");
+    }
+
+    #[test]
+    fn modern_js_apis_google_style() {
+        // APIs y sintaxis de los bundles reales de Google: Set/Map,
+        // asignación lógica, destructuring computado y en for-of,
+        // tagged templates, métodos async de clase, Array.from.
+        let html = r#"<p id=x>antes</p><script>
+            const seen = new Set([1, 2, 2]);
+            const map = new Map([["a", 3]]);
+            let opts = null;
+            opts ||= {};
+            const key = "a";
+            var {[key]: value} = {a: 4};
+            let extra = 0;
+            for (let {n} of [{n: 1}, {n: 2}]) extra += n;
+            function tag(strings, x) { return strings[0] + x + strings[1]; }
+            class Servicio {
+                async send(v) { return v + 1; }
+                static make() { return new Servicio(); }
+            }
+            const svc = Servicio.make();
+            const list = Array.from("ab");
+            const ok = [1, 2, 3].includes(2) && "hola".startsWith("ho");
+            document.getElementById('x').textContent =
+                tag`v=${seen.size + map.get("a") + value + extra + list.length}` +
+                ":" + (ok ? "ok" : "no");
+        </script>"#;
+        let page = render_with_scripts(html, "", 1., true);
+        assert_eq!(page.scripts, (1, 1), "{:?}", page.script_log);
+        assert_eq!(page.text, "v=14:ok");
+    }
+
+    #[test]
     fn unsupported_scripts_do_not_partially_execute() {
         let page = render_with_scripts("<title>safe</title><script>document.title='bad';while(true){}</script><script type='application/json'>document.title='bad'</script><script src='x'>document.title='bad'</script>", "", 1., true);
         assert_eq!(page.title, "safe");
@@ -2225,6 +2363,20 @@ mod tests {
         assert!(movil.text.contains("movil") && !movil.text.contains("web"));
         let web = render_with_scripts_viewport(html, "", 1., false, (1100., 680.));
         assert!(web.text.contains("web") && !web.text.contains("movil"));
+    }
+
+    #[test]
+    fn button_icon_children_and_text_transform() {
+        // Google móvil: pestañas en mayúsculas por CSS y botones
+        // +/micrófono con el icono svg dentro de un span.
+        let html = "<style>.tab{text-transform:uppercase}</style><a class=tab>Imágenes</a><button type=button aria-label='Agregar'><span><svg viewBox='0 -960 960 960'><path d='M440-440H200v-80h240v-240h80v240h240v80H520v240h-80Z'/></svg></span></button>";
+        let page = render_html(html, "", 0, 1.);
+        assert!(page.text.contains("IMÁGENES"), "{}", page.text);
+        let svg = page.visuals.iter().any(|v| matches!(
+            v,
+            Visual::Box { tag, polygons, .. } if tag == "svg" && !polygons.is_empty()
+        ));
+        assert!(svg, "el icono del botón debe llegar al árbol visual");
     }
 
     #[test]

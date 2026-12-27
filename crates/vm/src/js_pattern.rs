@@ -14,6 +14,8 @@ enum Atom {
     End,
     Group(Option<usize>, Alternatives),
     Look(bool, Alternatives),
+    Boundary(bool),
+    Backref(usize),
 }
 struct Part {
     atom: Atom,
@@ -50,7 +52,38 @@ impl Parser {
             'n' => Item::Literal('\n'),
             'r' => Item::Literal('\r'),
             't' => Item::Literal('\t'),
-            'b' | 'B' | '0'..='9' => return Err("unsupported regex escape"),
+            'f' => Item::Literal('\u{c}'),
+            'v' => Item::Literal('\u{b}'),
+            '0' => Item::Literal('\0'),
+            'b' => Item::Literal('\u{8}'),
+            'x' => {
+                let mut value = 0u32;
+                for _ in 0..2 {
+                    value = value * 16
+                        + self.next()?.to_digit(16).ok_or("invalid regex escape")?;
+                }
+                Item::Literal(char::from_u32(value).ok_or("invalid regex escape")?)
+            }
+            'u' => {
+                let mut value = 0u32;
+                if self.take('{') {
+                    let mut digits = 0;
+                    while !self.take('}') {
+                        value = value * 16
+                            + self.next()?.to_digit(16).ok_or("invalid regex escape")?;
+                        digits += 1;
+                        if digits > 6 {
+                            return Err("invalid regex escape");
+                        }
+                    }
+                } else {
+                    for _ in 0..4 {
+                        value = value * 16
+                            + self.next()?.to_digit(16).ok_or("invalid regex escape")?;
+                    }
+                }
+                Item::Literal(char::from_u32(value).unwrap_or('\u{fffd}'))
+            }
             c => Item::Literal(c),
         })
     }
@@ -125,6 +158,15 @@ impl Parser {
                 Atom::Start
             } else if self.take('$') {
                 Atom::End
+            } else if self.chars.get(self.pos) == Some(&'\\')
+                && matches!(self.chars.get(self.pos + 1), Some('b' | 'B' | '1'..='9'))
+            {
+                self.pos += 1;
+                match self.next()? {
+                    'b' => Atom::Boundary(true),
+                    'B' => Atom::Boundary(false),
+                    digit => Atom::Backref(digit as usize - '1' as usize),
+                }
             } else {
                 Atom::Set(false, vec![self.item()?])
             };
@@ -219,6 +261,30 @@ impl Matcher<'_> {
                     return Ok(vec![]);
                 }
             }
+            Atom::Boundary(want) => {
+                let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+                let before = self.input[..i].chars().next_back().is_some_and(word);
+                let after = self.input[i..].chars().next().is_some_and(word);
+                if (before != after) != *want {
+                    return Ok(vec![]);
+                }
+            }
+            Atom::Backref(n) => {
+                if let Some((start, end)) = cursor.groups.get(*n).copied().flatten() {
+                    let text = &self.input[start..end];
+                    let rest = &self.input[i..];
+                    let matched = if self.insensitive {
+                        rest.get(..text.len())
+                            .is_some_and(|head| head.eq_ignore_ascii_case(text))
+                    } else {
+                        rest.starts_with(text)
+                    };
+                    if !matched {
+                        return Ok(vec![]);
+                    }
+                    cursor.pos += text.len();
+                }
+            }
             Atom::Look(positive, inner) => {
                 if self.apply(inner, &cursor)?.is_empty() == *positive {
                     return Ok(vec![]);
@@ -307,7 +373,11 @@ impl Matcher<'_> {
     }
 }
 pub(super) fn find(input: &str, pattern: &str, flags: &str) -> Result<Vec<Hit>> {
-    if pattern.len() > 2048 || !flags.chars().all(|c| matches!(c, 'i' | 'g' | 'u')) {
+    if pattern.len() > 2048
+        || !flags
+            .chars()
+            .all(|c| matches!(c, 'i' | 'g' | 'u' | 'm' | 's' | 'y' | 'd'))
+    {
         return Err("unsupported regex flags or length");
     }
     let mut parser = Parser {

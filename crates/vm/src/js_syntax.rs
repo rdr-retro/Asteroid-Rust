@@ -34,6 +34,8 @@ pub(super) enum Node {
     Break(String),
     Continue,
     ForIn(String, Tree, Tree),
+    ForOf(Vec<(String, String)>, Tree, Tree),
+    Spread(Tree),
     Switch(Tree, Vec<(Option<Tree>, Vec<Tree>)>),
     Try(Tree, String, Tree, Tree),
 }
@@ -46,6 +48,7 @@ enum Kind {
     Number,
     Punct,
     Regex,
+    Template,
     End,
 }
 struct Token {
@@ -103,7 +106,7 @@ fn tokenize(source: &str) -> Parse<Vec<Token>> {
         s = s.trim_start();
         newline |= before[..before.len() - s.len()].contains(['\r', '\n']);
         let offset = source.len() - s.len();
-        if out.len() >= 50000 {
+        if out.len() >= 2_000_000 {
             return Err(offset);
         }
         let Some(c) = s.chars().next() else {
@@ -191,6 +194,42 @@ fn tokenize(source: &str) -> Parse<Vec<Token>> {
             newline = false;
             s = &s[end..];
             continue;
+        } else if c == '`' {
+            // Template literal: raw inner text; ${...} se parsea luego.
+            let mut depth = 0usize;
+            let mut escaped = false;
+            let mut end = None;
+            let b = s.as_bytes();
+            let mut i = 1;
+            while i < b.len() {
+                let ch = b[i] as char;
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if depth == 0 && ch == '`' {
+                    end = Some(i);
+                    break;
+                } else if ch == '$' && b.get(i + 1) == Some(&b'{') {
+                    depth += 1;
+                    i += 1;
+                } else if depth > 0 && ch == '{' {
+                    depth += 1;
+                } else if depth > 0 && ch == '}' {
+                    depth -= 1;
+                }
+                i += 1;
+            }
+            let end = end.ok_or(offset)?;
+            out.push(Token {
+                kind: Kind::Template,
+                text: s[1..end].into(),
+                offset,
+                newline,
+            });
+            newline = false;
+            s = &s[end + 1..];
+            continue;
         } else if c.is_alphabetic() || c == '_' || c == '$' {
             (
                 Kind::Id,
@@ -230,12 +269,17 @@ fn tokenize(source: &str) -> Parse<Vec<Token>> {
             (Kind::Number, n)
         } else {
             let op = [
-                ">>>=", "===", "!==", ">>>", "<<=", ">>=", "**=", "=>", "&&", "||", "??", "==",
+                ">>>=", "===", "!==", ">>>", "<<=", ">>=", "**=", "||=", "&&=", "??=", "=>", "&&",
+                "||", "??", "?.", "...", "==",
                 "!=", "<=", ">=", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<",
                 ">>", "**",
             ]
             .into_iter()
-            .find(|x| s.starts_with(x));
+            .find(|x| {
+                s.starts_with(x)
+                    // a ? .5 : .6 is a ternary, not optional chaining.
+                    && !(*x == "?." && s.as_bytes().get(2).is_some_and(u8::is_ascii_digit))
+            });
             (Kind::Punct, op.map_or(c.len_utf8(), str::len))
         };
         out.push(Token {
@@ -254,6 +298,7 @@ struct Parser {
     tokens: Vec<Token>,
     i: usize,
     depth: usize,
+    temp: usize,
 }
 pub(super) fn parse(s: &str) -> Parse<Tree> {
     let mut p = Parser {
@@ -261,6 +306,7 @@ pub(super) fn parse(s: &str) -> Parse<Tree> {
         tokens: tokenize(s)?,
         i: 0,
         depth: 0,
+        temp: 0,
     };
     let mut body = vec![];
     while p.t().kind != Kind::End {
@@ -310,7 +356,7 @@ impl Parser {
         }
     }
     fn enter(&mut self) -> Parse<()> {
-        if self.depth >= 192 {
+        if self.depth >= 512 {
             return Err(self.t().offset);
         }
         self.depth += 1;
@@ -328,19 +374,171 @@ impl Parser {
         }
         self.statement()
     }
+    fn destructure(
+        &mut self,
+        entries: &mut Vec<(String, Tree)>,
+        value: Tree,
+    ) -> Parse<()> {
+        // Pattern: [a,,b=def,...rest] / {x, y:z, [k]:v, nested:{w}, ...rest}
+        let array = self.eat("[");
+        if !array {
+            self.need("{")?;
+        }
+        self.temp += 1;
+        let temp = format!("__destruct{}", self.temp);
+        entries.push((temp.clone(), value));
+        let mut index = 0usize;
+        loop {
+            if self.eat(if array { "]" } else { "}" }) {
+                break;
+            }
+            if array && self.eat(",") {
+                index += 1;
+                continue;
+            }
+            if self.eat("...") {
+                if array {
+                    let name = self.id()?;
+                    let part = Rc::new(Call(
+                        Rc::new(Get(
+                            Rc::new(Get(
+                                Rc::new(Name("Array".into())),
+                                Rc::new(Text("prototype".into())),
+                            )),
+                            Rc::new(Text("slice".into())),
+                        )),
+                        vec![
+                            Rc::new(Name(temp.clone())),
+                            Rc::new(Num(index as f64)),
+                        ],
+                    ));
+                    entries.push((name, part));
+                } else {
+                    // Object rest: copy own keys (approximation via assign).
+                    let name = self.id()?;
+                    let part = Rc::new(Call(
+                        Rc::new(Get(
+                            Rc::new(Name("Object".into())),
+                            Rc::new(Text("assign".into())),
+                        )),
+                        vec![
+                            Rc::new(Object(vec![])),
+                            Rc::new(Name(temp.clone())),
+                        ],
+                    ));
+                    entries.push((name, part));
+                }
+            } else {
+                let key: Tree = if array {
+                    let k = Rc::new(Num(index as f64));
+                    index += 1;
+                    k
+                } else if self.eat("[") {
+                    let k = self.expr(1)?;
+                    self.need("]")?;
+                    self.need(":")?;
+                    k
+                } else if self.t().kind == Kind::String {
+                    let k = self.t().text.clone();
+                    self.i += 1;
+                    self.need(":")?;
+                    Rc::new(Text(k))
+                } else {
+                    let name = self.id()?;
+                    if self.eat(":") {
+                        Rc::new(Text(name))
+                    } else {
+                        // {x} or {x = default}
+                        let part = Rc::new(Get(
+                            Rc::new(Name(temp.clone())),
+                            Rc::new(Text(name.clone())),
+                        ));
+                        let part = if self.eat("=") {
+                            let fallback = self.expr(2)?;
+                            Rc::new(Cond(
+                                Rc::new(Binary(
+                                    "===".into(),
+                                    part.clone(),
+                                    Rc::new(Name("undefined".into())),
+                                )),
+                                fallback,
+                                part,
+                            ))
+                        } else {
+                            part
+                        };
+                        entries.push((name, part));
+                        if self.eat("}") {
+                            break;
+                        }
+                        self.need(",")?;
+                        continue;
+                    }
+                };
+                let part = Rc::new(Get(Rc::new(Name(temp.clone())), key));
+                if matches!(self.op(), "[" | "{") {
+                    self.destructure(entries, part)?;
+                } else {
+                    let name = self.id()?;
+                    let part = if self.eat("=") {
+                        let fallback = self.expr(2)?;
+                        Rc::new(Cond(
+                            Rc::new(Binary(
+                                "===".into(),
+                                part.clone(),
+                                Rc::new(Name("undefined".into())),
+                            )),
+                            fallback,
+                            part,
+                        ))
+                    } else {
+                        part
+                    };
+                    entries.push((name, part));
+                }
+            }
+            if self.eat(if array { "]" } else { "}" }) {
+                break;
+            }
+            self.need(",")?;
+        }
+        Ok(())
+    }
     fn declarations(&mut self) -> Parse<Node> {
         let kind = self.id()?;
         let mut entries = vec![];
         loop {
-            let k = self.id()?;
-            let value = if self.eat("=") {
-                self.expr(2)?
-            } else if kind == "const" {
-                return Err(self.t().offset);
+            if matches!(self.op(), "[" | "{") {
+                // Parse the pattern first into a placeholder, then bind the
+                // initializer: destructure needs the value tree, so collect
+                // pattern entries with a sentinel and rewrite after "=".
+                let save = self.i;
+                let mut probe = vec![];
+                self.destructure(&mut probe, Rc::new(Name("__pattern_value".into())))?;
+                self.need("=")?;
+                let value = self.expr(2)?;
+                let _ = save;
+                // First probe entry is the temp bound to the sentinel.
+                let mut first = true;
+                for (name, tree) in probe {
+                    if first {
+                        entries.push((name, value.clone()));
+                        first = false;
+                    } else {
+                        entries.push((name, tree));
+                    }
+                }
             } else {
-                Rc::new(Empty)
-            };
-            entries.push((k, value));
+                let k = self.id()?;
+                let value = if self.eat("=") {
+                    self.expr(2)?
+                } else if kind == "const" {
+                    return Err(self.t().offset);
+                } else {
+                    Rc::new(Empty)
+                };
+                entries.push((k, value));
+            }
             if !self.eat(",") {
                 break;
             }
@@ -388,10 +586,20 @@ impl Parser {
             }
             return Ok(Rc::new(Block(body)));
         }
+        if self.op() == "async" && self.tokens[self.i + 1].text == "function" {
+            self.i += 1;
+        }
         if self.eat("function") {
             let name = self.id()?;
             let fun = self.function(name.clone(), self.tokens[self.i - 2].offset)?;
             return Ok(Rc::new(Decl("function".into(), vec![(name, fun)])));
+        }
+        if self.op() == "class" && self.tokens[self.i + 1].kind == Kind::Id {
+            let start = self.t().offset;
+            let name = self.tokens[self.i + 1].text.clone();
+            self.i += 1; // consume "class"; class_expr lee el nombre
+            let class = self.class_expr(start)?;
+            return Ok(Rc::new(Decl("let".into(), vec![(name, class)])));
         }
         if self.eat("if") {
             self.need("(")?;
@@ -408,9 +616,14 @@ impl Parser {
         if self.eat("try") {
             let body = self.block()?;
             let (name, catch) = if self.eat("catch") {
-                self.need("(")?;
-                let k = self.id()?;
-                self.need(")")?;
+                let k = if self.eat("(") {
+                    let k = self.id()?;
+                    self.need(")")?;
+                    k
+                } else {
+                    // catch sin binding: catch { ... }
+                    "__catch".to_string()
+                };
                 (k, self.block()?)
             } else {
                 (String::new(), Rc::new(Empty))
@@ -441,11 +654,45 @@ impl Parser {
                 if matches!(self.op(), "var" | "let" | "const") {
                     self.i += 1
                 }
-                if let Ok(name) = self.id() {
-                    if self.eat("in") {
+                let mut pattern_entries: Vec<(String, Tree)> = vec![];
+                let names = if matches!(self.op(), "[" | "{") {
+                    self.temp += 1;
+                    let temp = format!("__forof{}", self.temp);
+                    match self.destructure(
+                        &mut pattern_entries,
+                        Rc::new(Name(temp.clone())),
+                    ) {
+                        Ok(()) => Some(vec![(String::new(), temp)]),
+                        Err(_) => None,
+                    }
+                } else if let Ok(name) = self.id() {
+                    Some(vec![(String::new(), name)])
+                } else {
+                    None
+                };
+                if let Some(names) = names {
+                    if self.eat("in") && names.len() == 1 {
                         let object = self.expr(1)?;
                         self.need(")")?;
-                        return Ok(Rc::new(ForIn(name, object, self.statement()?)));
+                        return Ok(Rc::new(ForIn(
+                            names.into_iter().next().unwrap().1,
+                            object,
+                            self.statement()?,
+                        )));
+                    }
+                    if self.eat("of") {
+                        let object = self.expr(1)?;
+                        self.need(")")?;
+                        let body = self.statement()?;
+                        let body = if pattern_entries.is_empty() {
+                            body
+                        } else {
+                            Rc::new(Block(vec![
+                                Rc::new(Decl("let".into(), pattern_entries)),
+                                body,
+                            ]))
+                        };
+                        return Ok(Rc::new(ForOf(names, object, body)));
                     }
                 }
                 self.i = save;
@@ -505,23 +752,91 @@ impl Parser {
         self.end()?;
         Ok(Rc::new(st))
     }
-    fn params(&mut self) -> Parse<Vec<String>> {
+    fn params(&mut self) -> Parse<(Vec<String>, Vec<Tree>)> {
+        // Parámetros con valor por defecto: se desazucaran a
+        // `if (p === undefined) p = expr;` al principio del cuerpo.
         let mut args = vec![];
+        let mut defaults = vec![];
         if !self.eat(")") {
             loop {
-                args.push(self.id()?);
+                if self.eat("...") {
+                    let name = self.id()?;
+                    let index = args.len();
+                    defaults.push(Rc::new(Binary(
+                        "=".into(),
+                        Rc::new(Name(name.clone())),
+                        Rc::new(Call(
+                            Rc::new(Get(
+                                Rc::new(Get(
+                                    Rc::new(Name("Array".into())),
+                                    Rc::new(Text("prototype".into())),
+                                )),
+                                Rc::new(Text("slice".into())),
+                            )),
+                            vec![
+                                Rc::new(Name("arguments".into())),
+                                Rc::new(Num(index as f64)),
+                            ],
+                        )),
+                    )));
+                    args.push(name);
+                    self.need(")")?;
+                    break;
+                }
+                if matches!(self.op(), "[" | "{") {
+                    self.temp += 1;
+                    let temp = format!("__param{}", self.temp);
+                    let mut entries = vec![];
+                    self.destructure(&mut entries, Rc::new(Name(temp.clone())))?;
+                    defaults.push(Rc::new(Decl("let".into(), entries)));
+                    if self.eat("=") {
+                        let _ = self.expr(2)?;
+                    }
+                    args.push(temp);
+                    if self.eat(")") {
+                        break;
+                    }
+                    self.need(",")?;
+                    continue;
+                }
+                let name = self.id()?;
+                if self.eat("=") {
+                    let value = self.expr(2)?;
+                    defaults.push(Rc::new(Cond(
+                        Rc::new(Binary(
+                            "===".into(),
+                            Rc::new(Name(name.clone())),
+                            Rc::new(Name("undefined".into())),
+                        )),
+                        Rc::new(Binary("=".into(), Rc::new(Name(name.clone())), value)),
+                        Rc::new(Empty),
+                    )));
+                }
+                args.push(name);
                 if self.eat(")") {
                     break;
                 }
                 self.need(",")?;
             }
         }
-        Ok(args)
+        Ok((args, defaults))
+    }
+    fn with_defaults(&self, defaults: Vec<Tree>, body: Tree) -> Tree {
+        if defaults.is_empty() {
+            return body;
+        }
+        let mut all = defaults;
+        match body.as_ref() {
+            Block(stmts) => all.extend(stmts.iter().cloned()),
+            _ => all.push(body),
+        }
+        Rc::new(Block(all))
     }
     fn function(&mut self, name: String, start: usize) -> Parse<Tree> {
         self.need("(")?;
-        let params = self.params()?;
-        let body = self.block()?;
+        let (params, defaults) = self.params()?;
+        let raw_body = self.block()?;
+        let body = self.with_defaults(defaults, raw_body);
         Ok(Rc::new(Fn(
             name,
             params,
@@ -531,12 +846,14 @@ impl Parser {
             start..self.tokens[self.i - 1].offset + 1,
         )))
     }
-    fn arrow(&mut self, params: Vec<String>, start: usize) -> Parse<Tree> {
+    fn arrow(&mut self, params: (Vec<String>, Vec<Tree>), start: usize) -> Parse<Tree> {
+        let (params, defaults) = params;
         let body = if self.op() == "{" {
             self.block()?
         } else {
             Rc::new(Return(self.expr(2)?))
         };
+        let body = self.with_defaults(defaults, body);
         Ok(Rc::new(Fn(
             String::new(),
             params,
@@ -545,6 +862,251 @@ impl Parser {
             self.source.clone(),
             start..self.t().offset,
         )))
+    }
+    fn template(&mut self, raw: &str, offset: usize) -> Parse<Tree> {
+        // `a${expr}b` -> "a" + (expr) + "b"
+        let mut parts: Vec<Tree> = vec![];
+        let mut text = String::new();
+        let chars: Vec<char> = raw.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            match chars[i] {
+                '\\' if i + 1 < chars.len() => {
+                    text.push(match chars[i + 1] {
+                        'n' => '\n',
+                        't' => '\t',
+                        'r' => '\r',
+                        c => c,
+                    });
+                    i += 2;
+                }
+                '$' if chars.get(i + 1) == Some(&'{') => {
+                    if !text.is_empty() {
+                        parts.push(Rc::new(Text(std::mem::take(&mut text))));
+                    }
+                    let mut depth = 1usize;
+                    let mut j = i + 2;
+                    while j < chars.len() && depth > 0 {
+                        match chars[j] {
+                            '{' => depth += 1,
+                            '}' => depth -= 1,
+                            _ => {}
+                        }
+                        j += 1;
+                    }
+                    if depth > 0 {
+                        return Err(offset);
+                    }
+                    let src: String = chars[i + 2..j - 1].iter().collect();
+                    let mut sub = Parser {
+                        source: Rc::from(src.as_str()),
+                        tokens: tokenize(&src)?,
+                        i: 0,
+                        depth: self.depth,
+                        temp: 0,
+                    };
+                    parts.push(sub.expr(1)?);
+                    i = j;
+                }
+                c => {
+                    text.push(c);
+                    i += 1;
+                }
+            }
+        }
+        if !text.is_empty() || parts.is_empty() {
+            parts.push(Rc::new(Text(text)));
+        }
+        Ok(parts
+            .into_iter()
+            .reduce(|a, b| Rc::new(Binary("+".into(), a, b)))
+            .unwrap())
+    }
+    fn tagged_template(&mut self, raw: &str, tag: Tree, offset: usize) -> Parse<Tree> {
+        // tag`a${x}b` -> tag(["a","b"], x)
+        let mut strings: Vec<Tree> = vec![];
+        let mut values: Vec<Tree> = vec![];
+        let mut text = String::new();
+        let chars: Vec<char> = raw.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            match chars[i] {
+                '\\' if i + 1 < chars.len() => {
+                    text.push(match chars[i + 1] {
+                        'n' => '\n',
+                        't' => '\t',
+                        'r' => '\r',
+                        c => c,
+                    });
+                    i += 2;
+                }
+                '$' if chars.get(i + 1) == Some(&'{') => {
+                    strings.push(Rc::new(Text(std::mem::take(&mut text))));
+                    let mut depth = 1usize;
+                    let mut j = i + 2;
+                    while j < chars.len() && depth > 0 {
+                        match chars[j] {
+                            '{' => depth += 1,
+                            '}' => depth -= 1,
+                            _ => {}
+                        }
+                        j += 1;
+                    }
+                    if depth > 0 {
+                        return Err(offset);
+                    }
+                    let src: String = chars[i + 2..j - 1].iter().collect();
+                    let mut sub = Parser {
+                        source: Rc::from(src.as_str()),
+                        tokens: tokenize(&src)?,
+                        i: 0,
+                        depth: self.depth,
+                        temp: 0,
+                    };
+                    values.push(sub.expr(1)?);
+                    i = j;
+                }
+                c => {
+                    text.push(c);
+                    i += 1;
+                }
+            }
+        }
+        strings.push(Rc::new(Text(text)));
+        let mut args = vec![Rc::new(Array(strings))];
+        args.extend(values);
+        Ok(Rc::new(Call(tag, args)))
+    }
+    fn class_expr(&mut self, start: usize) -> Parse<Tree> {
+        // class [Name] [extends Base] { constructor(){} m(){} static s(){} }
+        // Desazucarado: función constructora + métodos en prototype,
+        // envuelto en una IIFE que devuelve la clase.
+        let name = if self.t().kind == Kind::Id && self.op() != "extends" {
+            self.id()?
+        } else {
+            "AnonymousClass".to_string()
+        };
+        let base = if self.eat("extends") {
+            Some(self.expr(17)?)
+        } else {
+            None
+        };
+        self.need("{")?;
+        let mut ctor: Option<Tree> = None;
+        let mut methods: Vec<(Tree, Tree, bool)> = vec![];
+        let mut extra: Vec<Tree> = vec![];
+        while !self.eat("}") {
+            if self.eat(";") {
+                continue;
+            }
+            let is_static = self.eat("static");
+            if is_static && self.op() == "{" {
+                extra.push(self.statement()?);
+                continue;
+            }
+            loop {
+                let next = self.tokens.get(self.i + 1);
+                let prefix = matches!(self.op(), "async" | "get" | "set")
+                    && next.is_some_and(|t| {
+                        t.kind == Kind::Id || t.kind == Kind::String || t.text == "["
+                    });
+                if prefix {
+                    self.i += 1;
+                    continue;
+                }
+                if self.eat("*") {
+                    continue;
+                }
+                break;
+            }
+            let key: Tree = if self.eat("[") {
+                let k = self.expr(1)?;
+                self.need("]")?;
+                k
+            } else if self.eat("#") {
+                Rc::new(Text(format!("#{}", self.id()?)))
+            } else if self.t().kind == Kind::String {
+                let k = self.t().text.clone();
+                self.i += 1;
+                Rc::new(Text(k))
+            } else {
+                Rc::new(Text(self.id()?))
+            };
+            if self.op() != "(" {
+                if self.eat("=") {
+                    let _ = self.expr(2)?;
+                }
+                self.eat(";");
+                continue;
+            }
+            let key_name = match key.as_ref() {
+                Text(k) => k.clone(),
+                _ => String::new(),
+            };
+            let fun = self.function(key_name.clone(), start)?;
+            if key_name == "constructor" && !is_static {
+                ctor = Some(fun);
+            } else {
+                methods.push((key, fun, is_static));
+            }
+        }
+        let ctor = ctor.unwrap_or_else(|| {
+            Rc::new(Fn(
+                name.clone(),
+                vec![],
+                Rc::new(Block(vec![])),
+                false,
+                self.source.clone(),
+                start..start,
+            ))
+        });
+        let mut body: Vec<Tree> = vec![Rc::new(Decl(
+            "function".into(),
+            vec![(name.clone(), ctor)],
+        ))];
+        if let Some(base) = base {
+            // Name.prototype = Object.create(Base.prototype);
+            body.push(Rc::new(Binary(
+                "=".into(),
+                Rc::new(Get(
+                    Rc::new(Name(name.clone())),
+                    Rc::new(Text("prototype".into())),
+                )),
+                Rc::new(Call(
+                    Rc::new(Get(
+                        Rc::new(Name("Object".into())),
+                        Rc::new(Text("create".into())),
+                    )),
+                    vec![Rc::new(Get(base, Rc::new(Text("prototype".into()))))],
+                )),
+            )));
+        }
+        for (key, fun, is_static) in methods {
+            let target = if is_static {
+                Rc::new(Name(name.clone()))
+            } else {
+                Rc::new(Get(
+                    Rc::new(Name(name.clone())),
+                    Rc::new(Text("prototype".into())),
+                ))
+            };
+            body.push(Rc::new(Binary(
+                "=".into(),
+                Rc::new(Get(target, key)),
+                fun,
+            )));
+        }
+        body.extend(extra);
+        body.push(Rc::new(Return(Rc::new(Name(name)))));
+        let iife = Rc::new(Fn(
+            String::new(),
+            vec![],
+            Rc::new(Block(body)),
+            false,
+            self.source.clone(),
+            start..self.t().offset,
+        ));
+        Ok(Rc::new(Call(iife, vec![])))
     }
     fn atom(&mut self) -> Parse<Tree> {
         let start = self.t().offset;
@@ -561,12 +1123,45 @@ impl Parser {
             return Ok(x);
         }
         if self.eat("function") {
+            self.eat("*");
             let name = if self.t().kind == Kind::Id {
                 self.id()?
             } else {
                 String::new()
             };
             return self.function(name, start);
+        }
+        if self.eat("class") {
+            return self.class_expr(start);
+        }
+        if self.op() == "async"
+            && matches!(self.tokens[self.i + 1].text.as_str(), "function" | "(")
+            || self.op() == "async"
+                && self.tokens[self.i + 1].kind == Kind::Id
+                && self.tokens[self.i + 2].text == "=>"
+        {
+            // async se desazucara a función normal: el runtime tiene
+            // Promise síncrona y await es identidad sobre ella.
+            self.i += 1;
+            return self.atom();
+        }
+        if (self.op() == "new" || self.op() == "import")
+            && self.tokens.get(self.i + 1).is_some_and(|t| t.text == ".")
+            && self
+                .tokens
+                .get(self.i + 2)
+                .is_some_and(|t| matches!(t.text.as_str(), "target" | "meta"))
+        {
+            self.i += 3;
+            return Ok(Rc::new(Object(vec![(
+                "prototype".into(),
+                Rc::new(Object(vec![])),
+            )])));
+        }
+        if self.t().kind == Kind::Template {
+            let raw = self.t().text.clone();
+            self.i += 1;
+            return self.template(&raw, start);
         }
         if self.eat("[") {
             let mut elems = vec![];
@@ -575,7 +1170,11 @@ impl Parser {
                     elems.push(Rc::new(Empty));
                     continue;
                 }
-                elems.push(self.expr(2)?);
+                if self.eat("...") {
+                    elems.push(Rc::new(Spread(self.expr(2)?)));
+                } else {
+                    elems.push(self.expr(2)?);
+                }
                 if self.eat("]") {
                     break;
                 }
@@ -586,12 +1185,56 @@ impl Parser {
         if self.eat("{") {
             let mut fields = vec![];
             while !self.eat("}") {
+                if self.eat("...") {
+                    fields.push((String::new(), Rc::new(Spread(self.expr(2)?))));
+                    if self.eat("}") {
+                        break;
+                    }
+                    self.need(",")?;
+                    continue;
+                }
+                if self.eat("[") {
+                    // Clave computada {[expr]: valor}: se guarda con
+                    // marca y el runtime la evalúa.
+                    let key_expr = self.expr(1)?;
+                    self.need("]")?;
+                    self.need(":")?;
+                    let val = self.expr(2)?;
+                    fields.push((
+                        "\0computed".into(),
+                        Rc::new(Array(vec![key_expr, val])),
+                    ));
+                    if self.eat("}") {
+                        break;
+                    }
+                    self.need(",")?;
+                    continue;
+                }
+                // get/set/async/generator prefixes when a name follows.
+                loop {
+                    let next = self.tokens.get(self.i + 1);
+                    let prefix = matches!(self.op(), "async" | "get" | "set")
+                        && next.is_some_and(|t| {
+                            t.kind == Kind::Id || t.kind == Kind::String
+                        });
+                    if prefix {
+                        self.i += 1;
+                        continue;
+                    }
+                    if self.eat("*") {
+                        continue;
+                    }
+                    break;
+                }
                 if !matches!(self.t().kind, Kind::Id | Kind::String | Kind::Number) {
                     return Err(self.t().offset);
                 }
                 let key = self.t().text.clone();
                 self.i += 1;
-                let val = if self.eat(":") {
+                // Método abreviado {m() {}} y get/set
+                let val = if self.op() == "(" {
+                    self.function(key.clone(), start)?
+                } else if self.eat(":") {
                     self.expr(2)?
                 } else {
                     Rc::new(Name(key.clone()))
@@ -607,6 +1250,7 @@ impl Parser {
         if matches!(
             self.op(),
             "!" | "~" | "-" | "+" | "++" | "--" | "typeof" | "void" | "delete" | "new"
+            | "await" | "yield"
         ) {
             let op = self.op().to_owned();
             self.i += 1;
@@ -627,7 +1271,8 @@ impl Parser {
             }),
             Kind::String => Text(text),
             Kind::Regex => Pattern(text),
-            Kind::Id if self.eat("=>") => return self.arrow(vec![text], start),
+            Kind::Id if self.eat("=>") => return self.arrow((vec![text], vec![]), start),
+            Kind::Id if text == "super" => Name("__super".into()),
             Kind::Id => Name(text),
             _ => return Err(start),
         }))
@@ -635,9 +1280,54 @@ impl Parser {
     fn expr(&mut self, min: u8) -> Parse<Tree> {
         self.enter()?;
         let mut x = self.atom()?;
-        for _ in 0..96 {
+        for _ in 0..1_000_000 {
             if self.eat(".") {
                 x = Rc::new(Get(x, Rc::new(Text(self.id()?))));
+                continue;
+            }
+            if self.eat("?.") {
+                // a?.b / a?.[k] / a?.() : null/undefined -> undefined
+                let guard = Rc::new(Binary(
+                    "==".into(),
+                    x.clone(),
+                    Rc::new(Name("null".into())),
+                ));
+                if self.eat("(") {
+                    let mut args = vec![];
+                    if !self.eat(")") {
+                        loop {
+                            if self.eat("...") {
+                                args.push(Rc::new(Spread(self.expr(2)?)));
+                            } else {
+                                args.push(self.expr(2)?);
+                            }
+                            if self.eat(")") {
+                                break;
+                            }
+                            self.need(",")?;
+                        }
+                    }
+                    x = Rc::new(Cond(
+                        guard,
+                        Rc::new(Name("undefined".into())),
+                        Rc::new(Call(x, args)),
+                    ));
+                } else if self.eat("[") {
+                    let key = self.expr(1)?;
+                    self.need("]")?;
+                    x = Rc::new(Cond(
+                        guard,
+                        Rc::new(Name("undefined".into())),
+                        Rc::new(Get(x, key)),
+                    ));
+                } else {
+                    let key = self.id()?;
+                    x = Rc::new(Cond(
+                        guard,
+                        Rc::new(Name("undefined".into())),
+                        Rc::new(Get(x, Rc::new(Text(key)))),
+                    ));
+                }
                 continue;
             }
             if self.eat("[") {
@@ -650,7 +1340,11 @@ impl Parser {
                 let mut args = vec![];
                 if !self.eat(")") {
                     loop {
-                        args.push(self.expr(2)?);
+                        if self.eat("...") {
+                            args.push(Rc::new(Spread(self.expr(2)?)));
+                        } else {
+                            args.push(self.expr(2)?);
+                        }
                         if self.eat(")") {
                             break;
                         }
@@ -664,6 +1358,13 @@ impl Parser {
                 }
                 continue;
             }
+            if self.t().kind == Kind::Template {
+                let raw = self.t().text.clone();
+                let offset = self.t().offset;
+                self.i += 1;
+                x = self.tagged_template(&raw, x, offset)?;
+                continue;
+            }
             if !self.t().newline && matches!(self.op(), "++" | "--") {
                 let op = format!("post{}", self.op());
                 self.i += 1;
@@ -673,7 +1374,7 @@ impl Parser {
             let prec = match self.op() {
                 "," => 1,
                 "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>="
-                | ">>>=" => 2,
+                | ">>>=" | "||=" | "&&=" | "??=" => 2,
                 "?" => 3,
                 "||" | "??" => 4,
                 "&&" => 5,
@@ -705,7 +1406,13 @@ impl Parser {
                 } else {
                     prec + 1
                 })?;
-                x = Rc::new(Binary(op, x, rhs));
+                x = if matches!(op.as_str(), "||=" | "&&=" | "??=") {
+                    // a ||= b  ==  a || (a = b); same shape for &&= and ??=.
+                    let assign = Rc::new(Binary("=".into(), x.clone(), rhs));
+                    Rc::new(Binary(op[..2].to_string(), x, assign))
+                } else {
+                    Rc::new(Binary(op, x, rhs))
+                };
             }
         }
         Err(self.t().offset)

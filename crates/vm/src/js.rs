@@ -23,7 +23,7 @@ fn collect(node: &Node, scripts: &mut Vec<(usize, String)>, budget: &mut usize, 
     {
         if let [Node::Text(src)] = &el.children[..] {
             *total += 1;
-            if scripts.len() < 32 && src.len() <= 131072 && src.len() <= *budget {
+            if scripts.len() < 40 && src.len() <= 2_097_152 && src.len() <= *budget {
                 *budget -= src.len();
                 scripts.push((*total, src.clone()));
             }
@@ -126,7 +126,7 @@ pub(super) fn run(
     viewport: (f32, f32),
 ) -> (usize, usize) {
     let mut scripts = Vec::new();
-    let (mut total, mut budget) = (0, 524288);
+    let (mut total, mut budget) = (0, 4_194_304);
     collect(root, &mut scripts, &mut budget, &mut total);
     if scripts.is_empty() {
         return (0, total);
@@ -191,11 +191,11 @@ fn deferred_functions_and_budget() {
 fn script_budget_counts_skipped_programs() {
     let source = format!(
         "<script>/*{}*/document.title='large';</script>",
-        "a".repeat(90000)
+        "a".repeat(600000)
     );
-    let page = super::render_with_scripts(&source.repeat(7), "", 1., true);
+    let page = super::render_with_scripts(&source.repeat(8), "", 1., true);
     assert_eq!(page.title, "large");
-    assert_eq!(page.scripts, (5, 7));
+    assert_eq!(page.scripts, (6, 8));
 }
 
 #[test]
