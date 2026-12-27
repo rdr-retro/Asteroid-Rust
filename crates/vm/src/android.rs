@@ -35467,9 +35467,25 @@ fn web_quad(v: [f32; 4]) -> [i32; 4] {
     [v[3].round() as i32, v[0].round() as i32, v[1].round() as i32, v[2].round() as i32]
 }
 
-fn web_apply(node: &mut crate::gui::ViewNode, style: &WebStyle, avail: i32, block: bool) {
+fn web_apply(node: &mut crate::gui::ViewNode, style: &WebStyle, avail: i32, viewport_h: i32, block: bool) {
     node.padding = web_quad(style.padding);
     node.margin = web_quad(style.margin);
+    if matches!(style.layout.position, 2 | 3) {
+        // Absolute centering (top/left:50% + negative margins, e.g.
+        // Speedometer's 800x600 section): in flow layout the raw
+        // negative margins push the box off-screen. Place it by its
+        // inset instead, clamped to the visible area; the box width
+        // already clamps to the available width below.
+        if let Some(p) = style.layout.inset_pct[0] {
+            node.margin[1] = ((p / 100. * viewport_h as f32) + style.margin[0]).max(0.) as i32;
+        }
+        if let Some(p) = style.layout.inset_pct[3] {
+            node.margin[0] = ((p / 100. * avail as f32) + style.margin[3]).max(0.) as i32;
+        }
+        for m in node.margin.iter_mut() {
+            *m = (*m).max(0);
+        }
+    }
     if style.layout.auto_margin[1] && style.layout.auto_margin[3] {
         node.margin[0] = 0;
         node.margin[2] = 0;
@@ -35653,13 +35669,13 @@ impl WebPaint {
                         }
                         if img.is_none() {
                             let mut n = web_text_node(label, style, self.density);
-                            web_apply(&mut n, style, avail, false);
+                            web_apply(&mut n, style, avail, self.viewport_h, false);
                             return vec![n];
                         }
                         let mut node = crate::gui::ViewNode::new("Landroid/widget/ImageView;");
                         node.src_image = img;
                         node.scale_type = 3; // fitCenter
-                        web_apply(&mut node, style, avail, false);
+                        web_apply(&mut node, style, avail, self.viewport_h, false);
                         let pad_w = node.padding[0] + node.padding[2];
                         let pad_h = node.padding[1] + node.padding[3];
                         let mut w = style.width.unwrap_or(iw * self.density);
@@ -35762,7 +35778,7 @@ impl WebPaint {
                             nine_patch: false,
                             shape: None,
                         });
-                        web_apply(&mut node, style, avail, false);
+                        web_apply(&mut node, style, avail, self.viewport_h, false);
                         // width:100% inside an icon span means the
                         // span's 24px, not the whole pill: without an
                         // explicit CSS width the raster size rules.
@@ -35808,7 +35824,7 @@ impl WebPaint {
                             node.layout_width = crate::gui::WRAP_CONTENT;
                             node.layout_height = crate::gui::WRAP_CONTENT;
                             node.gravity = 0x11;
-                            web_apply(&mut node, style, avail, false);
+                            web_apply(&mut node, style, avail, self.viewport_h, false);
                             let inner_avail = (avail - node.padding[0] - node.padding[2]).max(1);
                             for child in &t.children {
                                 node.children.extend(self.inline(child, style, inner_avail));
@@ -35862,7 +35878,7 @@ impl WebPaint {
                 node.layout_height = crate::gui::WRAP_CONTENT;
                 node.gravity = 0x11;
                 node.clickable = true;
-                web_apply(&mut node, style, avail, false);
+                web_apply(&mut node, style, avail, self.viewport_h, false);
                 let inner = (avail - node.padding[0] - node.padding[2]).max(1);
                 for child in &t.children {
                     node.children.extend(self.inline(child, style, inner));
@@ -35873,13 +35889,13 @@ impl WebPaint {
             node.gravity = 0x11;
             node.clickable = true;
             node.single_line = true;
-            web_apply(&mut node, style, avail, false);
+            web_apply(&mut node, style, avail, self.viewport_h, false);
             return node;
         }
         if matches!(kind.as_str(), "checkbox" | "radio") {
             let mark = if kind == "checkbox" { "☐" } else { "○" };
             let mut node = web_text_node(mark, style, self.density);
-            web_apply(&mut node, style, avail, false);
+            web_apply(&mut node, style, avail, self.viewport_h, false);
             return node;
         }
         if tag == "select" {
@@ -35899,7 +35915,7 @@ impl WebPaint {
                 .unwrap_or_default();
             let mut node = web_text_node(&format!("{selected} ▾"), style, self.density);
             node.single_line = true;
-            web_apply(&mut node, style, avail, false);
+            web_apply(&mut node, style, avail, self.viewport_h, false);
             return node;
         }
         // Campo de texto real: EditText con su valor o placeholder.
@@ -35914,7 +35930,7 @@ impl WebPaint {
         if kind == "password" {
             node.secret = true;
         }
-        web_apply(&mut node, style, avail, false);
+        web_apply(&mut node, style, avail, self.viewport_h, false);
         if node.layout_width == crate::gui::WRAP_CONTENT {
             node.layout_width = ((avail as f32 * 0.9) as i32).max(1);
         }
@@ -35946,6 +35962,17 @@ impl WebPaint {
         // Un solo texto largo: TextView a todo el ancho, envuelve solo.
         if nodes.len() == 1 && nodes[0].simple_name() == "TextView" {
             let mut only = nodes.pop().unwrap();
+            // A single token wider than the screen (Speedometer's
+            // 145px score in a 360px viewport) scales to fit instead
+            // of wrapping mid-number.
+            let text = only.text.trim().to_string();
+            if !text.is_empty() && !text.contains(char::is_whitespace) {
+                let w = web_text_width_bold(&text, only.text_size_sp * self.density, only.bold);
+                if w > avail && w > 0 {
+                    // 0.80: glyph advance exceeds the estimate by ~14%.
+                    only.text_size_sp *= avail as f32 * 0.80 / w as f32;
+                }
+            }
             only.layout_width = crate::gui::MATCH_PARENT;
             only.gravity = match style.align {
                 WebAlign::Center => 0x01,
@@ -36005,7 +36032,7 @@ impl WebPaint {
         node.orientation_vertical = true;
         node.layout_width = crate::gui::MATCH_PARENT;
         node.layout_height = crate::gui::WRAP_CONTENT;
-        web_apply(&mut node, &style, avail, true);
+        web_apply(&mut node, &style, avail, self.viewport_h, true);
         if style.layout.min_height >= self.viewport_h as f32 * 0.85 {
             // min-height:100dvh: fill the visible WebView (display
             // minus status/browser chrome) so flex-column footers
@@ -36055,7 +36082,20 @@ impl WebPaint {
             }
         };
         let mut float_run: Vec<&WebTree> = Vec::new();
+        // Absolute children overlay the block (FrameLayout below);
+        // in flow they would push the real content off-screen
+        // (Speedometer's 406px logo). Percentage-inset centering
+        // stays in flow, placed by web_apply.
+        let mut overlays: Vec<&WebTree> = Vec::new();
         for child in &t.children {
+            if web_style(child).is_some_and(|s| {
+                matches!(s.layout.position, 2 | 3)
+                    && s.layout.inset_pct[0].is_none()
+                    && s.layout.inset_pct[3].is_none()
+            }) {
+                overlays.push(child);
+                continue;
+            }
             let floated = web_style(child)
                 .is_some_and(|s| s.float != WebFloat::None)
                 && web_is_block(child);
@@ -36137,7 +36177,61 @@ impl WebPaint {
             }
         }
         flush(self, &mut node, &mut inline_run);
-        Some(node)
+        if overlays.is_empty() {
+            return Some(node);
+        }
+        let mut frame = crate::gui::ViewNode::new("Landroid/widget/FrameLayout;");
+        frame.layout_width = node.layout_width;
+        frame.layout_height = node.layout_height;
+        frame.margin = node.margin;
+        node.margin = [0; 4];
+        node.layout_width = crate::gui::MATCH_PARENT;
+        frame.children.push(node);
+        for child in overlays {
+            let cs = web_style(child).cloned().unwrap_or_else(|| style.clone());
+            let mut n = if web_is_block(child) {
+                self.block(child, &style, inner)
+            } else {
+                let mut nodes = self.flow(&[child], &style, inner);
+                if nodes.len() == 1 {
+                    nodes.pop()
+                } else if nodes.is_empty() {
+                    None
+                } else {
+                    let mut col = crate::gui::ViewNode::new("Landroid/widget/LinearLayout;");
+                    col.linear_layout = true;
+                    col.orientation_vertical = true;
+                    col.layout_width = crate::gui::WRAP_CONTENT;
+                    col.layout_height = crate::gui::WRAP_CONTENT;
+                    col.children = nodes;
+                    Some(col)
+                }
+            };
+            if let Some(n) = &mut n {
+                if let Some(w) = cs.width {
+                    n.layout_width = (w.round() as i32).clamp(1, inner.max(1));
+                }
+                if let Some(h) = cs.height {
+                    n.layout_height = (h.round() as i32).max(1);
+                }
+                let w = if n.layout_width > 0 { n.layout_width } else { web_estimate(child, &style, inner) };
+                n.margin[0] = match (cs.layout.inset[3], cs.layout.inset[1]) {
+                    (Some(l), _) => (l + cs.margin[3]).max(0.) as i32,
+                    (None, Some(r)) => (inner - w - r.round() as i32).max(0),
+                    _ => n.margin[0].max(0),
+                };
+                n.margin[1] = match cs.layout.inset[0] {
+                    Some(top) => (top + cs.margin[0]).max(0.) as i32,
+                    None => n.margin[1].max(0),
+                };
+                n.margin[2] = 0;
+                n.margin[3] = 0;
+            }
+            if let Some(n) = n {
+                frame.children.push(n);
+            }
+        }
+        Some(frame)
     }
 
     fn flex_row(&mut self, t: &WebTree, style: &WebStyle, avail: i32) -> Vec<crate::gui::ViewNode> {

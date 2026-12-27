@@ -38,7 +38,7 @@ fn open(https: bool, host: &str, port: u16, proxy: &Option<(String, u16)>, proxy
     if https && proxy.is_some() {
         // CONNECT tunnel, then TLS end-to-end inside it.
         let auth = proxy_auth.as_ref().map(|a| format!("Proxy-Authorization: Basic {a}\r\n")).unwrap_or_default();
-        let req = format!("CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n{auth}Proxy-Connection: close\r\n\r\n");
+        let req = format!("CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n{auth}Proxy-Connection: Keep-Alive\r\n\r\n");
         tcp.write_all(req.as_bytes()).map_err(|e| format!("proxy write: {e}"))?;
         let mut head = Vec::new();
         let mut byte = [0u8; 1];
@@ -163,9 +163,15 @@ pub(crate) fn exchange(url: &str, https: bool, host: &str, port: u16, method: &s
     let proxy = proxy_for_url(url);
     let read = if read_ms > 0 { Duration::from_millis(read_ms as u64) } else { Duration::from_secs(10) };
     let key = (https, host.to_string(), port);
-    let req = request(proxy.is_some(), proxy.is_some());
+    // Keep-alive también con proxy: un túnel CONNECT+TLS nuevo por
+    // recurso hace que proxy y servidor cierren peticiones sin
+    // responder (página sin CSS). La clave de reutilización incluye
+    // equipo y puerto, así un túnel nunca sirve para otro destino.
+    let req = request(proxy.is_some(), false);
+    let mut attempts = 0;
     loop {
-        let old = if proxy.is_some() { None } else {
+        attempts += 1;
+        let old = {
             let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
             idle.retain(|(_, since, _)| since.elapsed() < IDLE_TIME);
             idle.iter().rposition(|(k, _, _)| *k == key).map(|i| idle.remove(i).2)
@@ -176,7 +182,7 @@ pub(crate) fn exchange(url: &str, https: bool, host: &str, port: u16, method: &s
         let got = match sent { Ok(()) => read_response(&mut *conn.stream, method == "HEAD"), Err(e) => Err((format!("write: {e}"), true)) };
         match got {
             Ok((r, again)) => {
-                if again && proxy.is_none() {
+                if again {
                     let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
                     if idle.len() >= MAX_IDLE { idle.remove(0); }
                     idle.push((key, Instant::now(), conn));
@@ -185,6 +191,10 @@ pub(crate) fn exchange(url: &str, https: bool, host: &str, port: u16, method: &s
             }
             // El servidor había cerrado la conexión guardada: con otra nueva.
             Err((_, true)) if reused => continue,
+            // Un proxy puede cerrar el túnel sin mandar ni un byte
+            // (respuesta vacía): un GET es idempotente, se reintenta
+            // con conexión nueva en vez de perder la página o su CSS.
+            Err((_, true)) if attempts < 4 && matches!(method, "GET" | "HEAD") => continue,
             Err((e, _)) => return Err(e),
         }
     }
