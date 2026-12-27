@@ -35575,7 +35575,18 @@ impl WebPaint {
             return hit.clone();
         }
         let mut out = None;
-        if self.fetched < 24 && (url.starts_with("http://") || url.starts_with("https://")) {
+        if let Some((meta, data)) = url
+            .strip_prefix("data:image/")
+            .and_then(|rest| rest.split_once(";base64,"))
+        {
+            // Inline image (e.g. Google's footer leaf): decode locally.
+            let _ = meta;
+            if data.len() < 2_800_000 {
+                if let Some(bytes) = base64_decode(data.as_bytes()) {
+                    out = crate::pictures17::decode(&bytes, 1, false).map(|p| p.image);
+                }
+            }
+        } else if self.fetched < 24 && (url.starts_with("http://") || url.starts_with("https://")) {
             self.fetched += 1;
             if let Ok(resp) = http_request("GET", url, &[], &[], true, 5000, 10000) {
                 if (200..300).contains(&resp.status) && resp.body.len() < 8_000_000 {
@@ -35658,26 +35669,66 @@ impl WebPaint {
                         for (color, group) in polygons {
                             for y in 0..hpx {
                                 for x in 0..wpx {
-                                    let px = view[0] + (x as f32 + 0.5) / wpx as f32 * view[2];
-                                    let py = view[1] + (y as f32 + 0.5) / hpx as f32 * view[3];
-                                    // Even-odd across the subpaths of one
-                                    // path: inner contours are holes.
-                                    let mut inside = false;
-                                    for poly in group {
-                                        let mut j = poly.len().saturating_sub(1);
-                                        for i in 0..poly.len() {
-                                            let (xi, yi) = poly[i];
-                                            let (xj, yj) = poly[j];
-                                            if (yi > py) != (yj > py)
-                                                && px < (xj - xi) * (py - yi) / (yj - yi) + xi
-                                            {
-                                                inside = !inside;
+                                    // 4x4 supersampling: coverage becomes
+                                    // alpha, so edges anti-alias like a
+                                    // real browser. Even-odd across the
+                                    // subpaths of one path: inner
+                                    // contours are holes.
+                                    let mut hits = 0u32;
+                                    for sy in 0..4 {
+                                        for sx in 0..4 {
+                                            let px = view[0]
+                                                + (x as f32 + (sx as f32 + 0.5) / 4.)
+                                                    / wpx as f32
+                                                    * view[2];
+                                            let py = view[1]
+                                                + (y as f32 + (sy as f32 + 0.5) / 4.)
+                                                    / hpx as f32
+                                                    * view[3];
+                                            let mut inside = false;
+                                            for poly in group {
+                                                let mut j = poly.len().saturating_sub(1);
+                                                for i in 0..poly.len() {
+                                                    let (xi, yi) = poly[i];
+                                                    let (xj, yj) = poly[j];
+                                                    if (yi > py) != (yj > py)
+                                                        && px
+                                                            < (xj - xi) * (py - yi)
+                                                                / (yj - yi)
+                                                                + xi
+                                                    {
+                                                        inside = !inside;
+                                                    }
+                                                    j = i;
+                                                }
                                             }
-                                            j = i;
+                                            if inside {
+                                                hits += 1;
+                                            }
                                         }
                                     }
-                                    if inside {
-                                        pixels[y * wpx + x] = *color;
+                                    if hits > 0 {
+                                        // Blend coverage over what is
+                                        // already painted (ARGB).
+                                        let cov = hits * 255 / 16;
+                                        let src_a = (color >> 24) & 0xff;
+                                        let a = cov * src_a / 255;
+                                        let dst = pixels[y * wpx + x];
+                                        let dst_a = (dst >> 24) & 0xff;
+                                        let out_a = a + dst_a * (255 - a) / 255;
+                                        let mut out = out_a << 24;
+                                        for shift in [16, 8, 0] {
+                                            let s = (color >> shift) & 0xff;
+                                            let d = (dst >> shift) & 0xff;
+                                            let v = if out_a > 0 {
+                                                (s * a + d * dst_a * (255 - a) / 255)
+                                                    / out_a
+                                            } else {
+                                                0
+                                            };
+                                            out |= v.min(255) << shift;
+                                        }
+                                        pixels[y * wpx + x] = out;
                                     }
                                 }
                             }
