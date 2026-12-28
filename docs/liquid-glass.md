@@ -756,6 +756,32 @@ No verificado:
   bloqueo estaba obsoleta desde el cristal de bloqueo). Sin
   verificar en hardware M11/S3 mini ni llamada real.
 
+- Bordes suaves en todo el cristal (orden de Raúl 2026-12-28: «Los
+  bordes son demasiado exagerados no debe aumentar el color tanto
+  intenta arreglarlo para todo»). Primera corrección global del
+  material, sin cambiar geometría, lupa ni desenfoque: filo de
+  9 -> 6 px, especular superior 0,38 -> 0,20 (interactivo
+  1,25 -> 1,10), sombra interior inferior 0,36 -> 0,18,
+  definición del filo 0,10 -> 0,05, grosor sobre fondo claro
+  0,14 -> 0,07, techo de sombra 0,50 -> 0,30, sombra exterior
+  0,11 -> 0,07, dispersión RGB 1,8 -> 1,6 px (máscara de
+  dígitos/morph 3,6 -> 2,0 px) y purificación RGB 20 -> 14
+  (con tinte saturado en máscara casi apagada, x0,10: dibujaba
+  un contorno negro grueso en la figura de llamada; tinte de
+  máscara 0,34/0,16 -> 0,20/0,08). Cortina: especular inferior
+  0,10 -> 0,05 y sombra 0,18 -> 0,09. El RGB sigue puro sin
+  marrones y presente pero ligero; bajar la purificación a 6
+  rompía la pureza medida (219/341) y el RGB con blur, por eso
+  14. La identidad píxel a píxel anterior dejó de valer por
+  este cambio pedido: hashes de referencia regenerados en
+  `optimized_output_is_pixel_identical`. Capturas de control
+  regeneradas: `liquid-glass-botones.png`,
+  `asteroid-fondo-nuevo.png`/`liquid-glass-dock.png`,
+  `liquid-glass-cortina.png`, `liquid-glass-bloqueo.png` y
+  `liquid-glass-llamada.png` (llamada simulada, sin llamada
+  real), bordes revisados ampliados en demo, dígitos y llamada.
+  Tests crate 23/23. Sin verificar en hardware M11/S3 mini.
+
 ## Compilar, ejecutar y reproducir
 
 Material y demo de escritorio (captura + mediciones):

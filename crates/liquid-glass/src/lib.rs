@@ -670,7 +670,7 @@ fn draw_shadow(surface: &mut [u32], w: usize, h: usize, e: &GlassElement) -> usi
                 // intensidad: antes se saltaba y quedaba una franja de
                 // fondo blanco entre el botón y su sombra, que se leía
                 // como blanco saliéndose (corrección de Raúl).
-                let a = 0.11 * e.alpha.clamp(0.0, 1.0) * (1.0 - d.max(0.0) / soft).powi(2);
+                let a = 0.07 * e.alpha.clamp(0.0, 1.0) * (1.0 - d.max(0.0) / soft).powi(2);
                 let i = x as usize;
                 row[i] = blend(row[i], 20.0, 24.0, 34.0, a);
                 touched += 1;
@@ -862,7 +862,7 @@ fn draw_element(
                     // la placa blanca salían líneas cian en las
                     // esquinas. El dock va sobre fondo de color, no
                     // sobre texto: cristal limpio sin franjas.
-                    let disp = (lens * 1.8).min(1.8)
+                    let disp = (lens * 1.6).min(1.6)
                         * if (e.clean || e.holes_n > 0) { 0.0 }
                           else if e.blur > 0.0 { 0.55 } else { 1.0 };
                     let (mx, my) = ((px - cx) * mag_k * lf, (py - cy) * mag_k * lf);
@@ -908,9 +908,9 @@ fn draw_element(
             // filo luminoso en todo el contorno; sombra interior abajo.
             let top_light = (-ny).max(0.0).powi(2);
             // Filo estrecho y suave: brillo que nace y muere con
-            // smoothstep en ~9 px, sin banda blanca dura en el contorno.
-            let filo = smooth01((d + 9.0) / 9.0);
-            let spec = filo * (0.02 + 0.38 * top_light) * if e.interactive { 1.25 } else { 1.0 };
+            // smoothstep en ~6 px, sin banda blanca dura en el contorno.
+            let filo = smooth01((d + 6.0) / 6.0);
+            let spec = filo * (0.01 + 0.20 * top_light) * if e.interactive { 1.10 } else { 1.0 };
             r += (255.0 - r) * spec;
             g += (255.0 - g) * spec;
             b += (255.0 - b) * spec;
@@ -919,18 +919,18 @@ fn draw_element(
             // desplazado y se leía como blanco saliéndose bajo el arco
             // oscuro (corrección de Raúl). Con el filo definido, todo
             // el blanco queda visiblemente dentro de la forma.
-            let bottom_shade = ny.max(0.0).powi(2) * lens * 0.36;
-            let edge_define = filo * filo * 0.10 * (1.0 - top_light);
+            let bottom_shade = ny.max(0.0).powi(2) * lens * 0.18;
+            let edge_define = filo * filo * 0.05 * (1.0 - top_light);
             // Grosor del cristal en toda la banda del rim sobre fondo
             // claro: sin este gris la banda muestrea blanco puro y se
             // lee como blanco saliéndose de la forma.
-            let rim_thickness = if lum > 0.6 { lens * 0.14 } else { 0.0 };
+            let rim_thickness = if lum > 0.6 { lens * 0.07 } else { 0.0 };
             // Con huecos (dock) la sombra del rim casi desaparece:
             // era la banda azul oscuro gruesa que rodeaba el
             // rectángulo interior sobre el fondo oscuro.
             let shade_scale = if (e.clean || e.holes_n > 0) { 0.45 } else { 1.0 };
             let shade = ((bottom_shade + edge_define) * shade_scale
-                + rim_thickness).min(0.50);
+                + rim_thickness).min(0.30);
             r *= 1.0 - shade;
             g *= 1.0 - shade;
             b *= 1.0 - shade;
@@ -963,11 +963,11 @@ fn draw_element(
                 // (el pase de blur tira del canal intermedio), sin
                 // posterizar. Sin blur, purificación completa.
                 // Con huecos (dock sobre fondo de pantalla de color)
-                // purificación cero: incluso al 3 % de fuerza 20 el
+                // purificación cero: incluso al 3 % de fuerza 14 el
                 // factor k≈1,6 empujaba el azul del rim a azul oscuro
                 // saturado, la banda que rodeaba el dock. La
                 // purificación es para franjas sobre texto neutro.
-                let strength = (if e.blur > 0.0 { 2.0 } else { 20.0 }) * cover
+                let strength = (if e.blur > 0.0 { 2.0 } else { 14.0 }) * cover
                     * if (e.clean || e.holes_n > 0) { 0.0 }
                       else if natural_chroma > 40.0 { 0.03 } else { 1.0 };
                 let k = 1.0 + strength * ((chroma as f32 - 8.0) / 30.0).clamp(0.0, 1.0);
@@ -1131,7 +1131,7 @@ pub fn render_glass_mask(
                 (mix(base >> 16 & 255), mix(base >> 8 & 255), mix(base & 255))
             } else {
                 let shift = refract * lens;
-                let disp = (edge * 3.6).min(3.6);
+                let disp = (edge * 2.0).min(2.0);
                 let (mx, my) = ((px - cx) * mag_k, (py - cy) * mag_k);
                 let at = |s: f32, sh: u32| sample_chan(&src, px - mx - nx * s, py - my - ny * s, sh);
                 let (nr, ng, nb) = sample_rgb(&src, px - mx - nx * shift, py - my - ny * shift);
@@ -1145,7 +1145,7 @@ pub fn render_glass_mask(
             g += adapt;
             b += adapt;
             if tint != 0 {
-                let ta = (tint >> 24 & 255) as f32 / 255.0 * (0.34 + 0.16 * (1.0 - lens));
+                let ta = (tint >> 24 & 255) as f32 / 255.0 * (0.20 + 0.08 * (1.0 - lens));
                 r = r * (1.0 - ta) + (tint >> 16 & 255) as f32 * ta;
                 g = g * (1.0 - ta) + (tint >> 8 & 255) as f32 * ta;
                 b = b * (1.0 - ta) + (tint & 255) as f32 * ta;
@@ -1153,15 +1153,15 @@ pub fn render_glass_mask(
             // Especular superior y filo del glifo; sombra interior
             // abajo, como en el elemento aprobado.
             let top_light = (-ny).max(0.0).powi(2);
-            let filo = smooth01((9.0 - d) / 9.0);
-            let spec = filo * (0.02 + 0.38 * top_light) * 1.25;
+            let filo = smooth01((6.0 - d) / 6.0);
+            let spec = filo * (0.01 + 0.20 * top_light) * 1.10;
             r += (255.0 - r) * spec;
             g += (255.0 - g) * spec;
             b += (255.0 - b) * spec;
-            let shade = (ny.max(0.0).powi(2) * lens * 0.36
-                + filo * filo * 0.10 * (1.0 - top_light)
-                + if lum > 0.6 { lens * 0.14 } else { 0.0 })
-                .min(0.50);
+            let shade = (ny.max(0.0).powi(2) * lens * 0.18
+                + filo * filo * 0.05 * (1.0 - top_light)
+                + if lum > 0.6 { lens * 0.07 } else { 0.0 })
+                .min(0.30);
             r *= 1.0 - shade;
             g *= 1.0 - shade;
             b *= 1.0 - shade;
@@ -1183,8 +1183,12 @@ pub fn render_glass_mask(
                 let (pr, pg, pb) = (p >> 16 & 255, p >> 8 & 255, p & 255);
                 let chroma = pr.max(pg).max(pb) - pr.min(pg).min(pb);
                 if chroma > 8 {
-                    let strength = 20.0 * cover
-                        * if natural_chroma > 40.0 { 0.03 } else { 1.0 };
+                    // Con tinte saturado (figura que morfea) la
+                    // purificación dibujaba un contorno negro grueso:
+                    // casi apagada, el color del tinte no se aumenta.
+                    let strength = 14.0 * cover
+                        * if natural_chroma > 40.0 { 0.03 }
+                          else if tint != 0 { 0.10 } else { 1.0 };
                     let k = 1.0 + strength * ((chroma as f32 - 8.0) / 30.0).clamp(0.0, 1.0);
                     let purify = |c: u32| (128.0 + (c as f32 - 128.0) * k).clamp(0.0, 255.0) as u32;
                     surface[i] = 0xff00_0000
@@ -1315,7 +1319,7 @@ fn draw_panel(
                         // RGB bajo el gaussiano: nace suave (0,55) como
                         // en el botón con blur, sin sobresalir ni
                         // marrones; sin blur, separación completa.
-                        let disp = (lens * 1.8).min(1.8)
+                        let disp = (lens * 1.6).min(1.6)
                             * if e.blur > 0.0 { 0.55 } else { 1.0 };
                         let at = |s: f32, sh: u32| {
                             sample_chan(src, px - nx * s, py - ny * s, sh)
@@ -1334,12 +1338,12 @@ fn draw_panel(
                         // Filo inferior definido y sombra interior
                         // suave: el borde redondeado se lee como
                         // cristal, sin blanco saliéndose.
-                        let filo = smooth01((d + 9.0) / 9.0) * ny;
-                        let spec = filo * 0.10;
+                        let filo = smooth01((d + 6.0) / 6.0) * ny;
+                        let spec = filo * 0.05;
                         r += (255.0 - r) * spec;
                         gch += (255.0 - gch) * spec;
                         b += (255.0 - b) * spec;
-                        let shade = ny * ny * lens * 0.18;
+                        let shade = ny * ny * lens * 0.09;
                         r *= 1.0 - shade;
                         gch *= 1.0 - shade;
                         b *= 1.0 - shade;
@@ -1353,8 +1357,8 @@ fn draw_panel(
                 if quality == Quality::Fake && d > -9.0 && py > e.y + e.h - rim - 2.0 {
                     // Cristal falso: filo inferior luminoso, sin buffers.
                     let (_, ny) = sdf_n(&g, px, py);
-                    let filo = smooth01((d + 9.0) / 9.0) * ny.max(0.0);
-                    let spec = filo * 0.12;
+                    let filo = smooth01((d + 6.0) / 6.0) * ny.max(0.0);
+                    let spec = filo * 0.06;
                     r += (255.0 - r) * spec;
                     gch += (255.0 - gch) * spec;
                     b += (255.0 - b) * spec;
@@ -2169,9 +2173,12 @@ mod tests {
     #[test]
     fn optimized_output_is_pixel_identical() {
         // Optimización 2026-12-28 («sin cambiar absolutamente nada»):
-        // hashes FNV-1a de la superficie completa generados con el
-        // código anterior (57d830e) sobre este mismo fondo. Si la
-        // optimización cambiara un solo píxel, este test lo caza.
+        // hashes FNV-1a de la superficie completa sobre este mismo fondo.
+        // Referencias regeneradas el 2026-12-28 al suavizar los bordes
+        // por orden de Raúl («demasiado exagerados, no aumentar el
+        // color tanto»): la identidad anterior dejó de valer por ese
+        // cambio pedido. Si un cambio futuro mueve un píxel sin
+        // pedirlo, este test lo caza.
         let (w, h) = (720, 1280);
         let bg: Vec<u32> = (0..w * h).map(|i| {
             let (x, y) = (i % w, i / w);
@@ -2188,12 +2195,12 @@ mod tests {
         let mut pill_i = pill; pill_i.interactive = true;
         let mut pill_blur = pill_i; pill_blur.blur = 4.0;
         let cases: [(Quality, Vec<GlassElement>, u64); 5] = [
-            (Quality::Full, vec![pill_i], 0x7de6_9bdb_eb86_513b),
-            (Quality::Full, vec![pill_blur], 0x7dde_0dd6_b81d_38ef),
+            (Quality::Full, vec![pill_i], 0xb35a_f6e9_aaff_91b6),
+            (Quality::Full, vec![pill_blur], 0xdb07_822c_ce3d_f97d),
             (Quality::Full, vec![GlassElement::capsule(70.0, 490.0, 580.0, 300.0)],
-                0x86a5_b158_67dd_75df),
-            (Quality::Reduced, vec![pill_i], 0x19e8_6d73_4ebe_fa07),
-            (Quality::Fake, vec![pill_blur], 0x75aa_756c_dc7c_1309),
+                0x09a4_0bb1_425f_62a1),
+            (Quality::Reduced, vec![pill_i], 0x2d73_d023_9d00_bb33),
+            (Quality::Fake, vec![pill_blur], 0x308e_2972_148a_2f87),
         ];
         for (q, els, expected) in cases {
             let mut surface = bg.clone();
