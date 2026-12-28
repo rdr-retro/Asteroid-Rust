@@ -215,13 +215,13 @@ Verificado en escritorio (2026-12-28):
   `liquid-glass-hito2.png`, demo hecha por Muse).
 - APK demo 1.1 (`es.raul.asteroid.liquidglassdemo`, versionCode 2,
   minSdk 26, targetSdk 37, firma debug esquemas v2+v3 verificados).
-- Botón + blur ligero: demo 1.3 (versionCode 4, firma debug v2+v3
+- Botón + blur ligero: demo 1.4 (versionCode 5, firma debug v2+v3
   verificada) corriendo en Asteroid escritorio, 2 elementos
   compuestos por el sistema (log del compositor), captura
   `liquid-glass-botones.png` etiquetada demo hecha por Muse. El
-  botón con blur se ve suavizado junto al mismo botón nítido, con el
-  acabado del borde corregido (sin motas RGB en el contorno ni banda
-  blanca dura abajo; recorte ampliado revisado antes/después).
+  botón con blur se ve suavizado junto al mismo botón nítido, sin
+  motas RGB en el contorno y sin nada blanco fuera de la forma
+  (recorte ampliado revisado antes/después; test de contención).
 
 No verificado:
 
@@ -260,7 +260,15 @@ No verificado:
   `frost=light` con gaussiano ligero sobre el cristal y
   repurificación RGB. Ese cambio añadió además una galería de tipos
   no pedida por Raúl.
-- Corrección exacta (este cambio): fuera la galería no pedida
+- Corrección «se sale algo blanco»: contención estricta del efecto
+  dentro de la forma (cobertura cero en el contorno y fuera,
+  purificación RGB y gaussiano solo con d<0), sombra pegada bajo el
+  cristal (antes saltaba el interior de la forma desplazada y
+  quedaba una franja de fondo blanco entre botón y sombra), rim
+  inferior definido en gris y etiquetas de la demo sin fondo casi
+  blanco. Test nuevo: ningún píxel fuera de la forma se aclara
+  (solo sombra oscura). Demo 1.4 (versionCode 5).
+- Corrección exacta: fuera la galería no pedida
   (prominente, navegación, segmentado, circular, interruptor); la
   demo 1.3 deja solo el botón normal y el mismo con gaussiano
   ligero. Acabado del borde arreglado: cobertura y filo especular

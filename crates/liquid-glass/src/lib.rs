@@ -399,9 +399,15 @@ fn smooth01(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Cobertura antialias suave del contorno (1,5 px de transición).
+/// Cobertura antialias suave del contorno, contenida DENTRO de la
+/// forma: cero en el contorno (d=0) y fuera, 1 a 1,25 px dentro.
+/// Corrección de Raúl: se salía algo blanco por fuera — la cobertura
+/// anterior llegaba a d=+0,75 y pintaba especular blanco sobre el
+/// fondo, y la purificación RGB posterior lo blanqueaba más. Nada del
+/// cristal, el gaussiano ni el RGB puede salir de la forma; fuera
+/// solo va la sombra oscura.
 fn cover_of(d: f32) -> f32 {
-    smooth01((0.75 - d) / 1.5)
+    smooth01(-d / 1.25)
 }
 
 /// La dispersión RGB se apaga en los últimos ~4 px antes del contorno:
@@ -442,9 +448,14 @@ fn draw_shadow(surface: &mut [u32], w: usize, h: usize, e: &GlassElement) -> usi
         for x in x0.max(0)..x1.min(w as i32) {
             let shifted = GlassElement { y: e.y + 10.0, ..*e };
             let (d, _, _) = sdf(&shifted, x as f32 + 0.5, y as f32 + 0.5);
-            if d > soft || d < 0.0 {
-                continue; // interior: lo cubre el cristal, no se pinta
+            let (d_orig, _, _) = sdf(e, x as f32 + 0.5, y as f32 + 0.5);
+            if d > soft || d_orig <= 0.0 {
+                continue; // bajo el cristal no se pinta; fuera, sombra
             }
+            // Dentro de la forma desplazada la sombra va a plena
+            // intensidad: antes se saltaba y quedaba una franja de
+            // fondo blanco entre el botón y su sombra, que se leía
+            // como blanco saliéndose (corrección de Raúl).
             let a = 0.11 * (1.0 - d.max(0.0) / soft).powi(2);
             let i = y as usize * w + x as usize;
             surface[i] = blend(surface[i], 20.0, 24.0, 34.0, a);
@@ -607,14 +618,25 @@ fn draw_element(
             r += (255.0 - r) * spec;
             g += (255.0 - g) * spec;
             b += (255.0 - b) * spec;
-            let bottom_shade = ny.max(0.0).powi(2) * filo * 0.18;
-            r *= 1.0 - bottom_shade;
-            g *= 1.0 - bottom_shade;
-            b *= 1.0 - bottom_shade;
+            // Sombra interior inferior más marcada y definición suave
+            // del filo: la banda inferior del rim muestrea fondo blanco
+            // desplazado y se leía como blanco saliéndose bajo el arco
+            // oscuro (corrección de Raúl). Con el filo definido, todo
+            // el blanco queda visiblemente dentro de la forma.
+            let bottom_shade = ny.max(0.0).powi(2) * lens * 0.36;
+            let edge_define = filo * filo * 0.10 * (1.0 - top_light);
+            // Grosor del cristal en toda la banda del rim sobre fondo
+            // claro: sin este gris la banda muestrea blanco puro y se
+            // lee como blanco saliéndose de la forma.
+            let rim_thickness = if lum > 0.6 { lens * 0.14 } else { 0.0 };
+            let shade = (bottom_shade + edge_define + rim_thickness).min(0.50);
+            r *= 1.0 - shade;
+            g *= 1.0 - shade;
+            b *= 1.0 - shade;
 
             let i = y as usize * w + x as usize;
             surface[i] = blend(surface[i], r, g, b, cover);
-            if clean > 0.0 {
+            if clean > 0.0 && d < 0.0 {
                 // Color apagado junto al contorno ANTES de purificar:
                 // lo que quede de color sale puro, sin motas sueltas.
                 surface[i] = fade_chroma(surface[i], fringe_fade(d));
@@ -624,8 +646,9 @@ fn draw_element(
             // verde y azul puros (o blanco/negro), nunca marrones ni
             // secundarios sucios de canales a media tinta solapados. Va
             // después del blend de cobertura: ni el antialias del filo
-            // puede mezclar color. El especular blanco sobrevive.
-            if clean > 0.0 {
+            // puede mezclar color. El especular blanco sobrevive. Solo
+            // dentro de la forma (d<0): fuera no se toca ni un píxel.
+            if clean > 0.0 && d < 0.0 {
                 // Solo donde hay color de verdad: el blanco/gris del
                 // fondo y el especular no se posterizan (si no, la banda
                 // se blanquea y el interior parece un disco gris).
@@ -733,7 +756,8 @@ fn blur_over_glass(
             surface[i] = blend(surface[i], r, g, b, cover);
             // El gaussiano mezcla las franjas RGB del filo: se repurifica
             // la banda de dispersión para que sigan puras, sin marrones.
-            if d > -rim {
+            // Solo dentro de la forma: el blur no sale por fuera.
+            if d > -rim && d < 0.0 {
                 let p = surface[i];
                 let (pr, pg, pb) = (p >> 16 & 255, p >> 8 & 255, p & 255);
                 let chroma = pr.max(pg).max(pb) - pr.min(pg).min(pb);
@@ -1044,5 +1068,50 @@ mod tests {
         // Y dentro del filo la dispersión sigue existiendo.
         let inside = (120..280).map(|y| (54..86).map(|x| chroma(x, y)).max().unwrap()).max().unwrap();
         assert!(inside > 90, "se perdió el RGB del filo: {inside}");
+    }
+
+    #[test]
+    fn nothing_white_leaks_outside_the_shape() {
+        // Corrección de Raúl: «no se debe salir nada por fuera, se sale
+        // algo blanco». Botón normal y mismo botón con gaussiano sobre
+        // fondo oscuro: fuera de la forma ningún píxel puede aclararse
+        // (solo la sombra oscura declarada, que oscurece o tiñe apenas).
+        let (w, h) = (720, 480);
+        let bg = vec![0xff20_2020u32; w * h];
+        let mut surface = bg.clone();
+        let plain = GlassElement::capsule(44.0, 100.0, 300.0, 92.0);
+        let mut blurred = GlassElement::capsule(376.0, 100.0, 300.0, 92.0);
+        blurred.blur = 4.0;
+        blurred.interactive = true;
+        let mut c = GlassContainer::new(Quality::Full);
+        c.set_elements(vec![plain, blurred]);
+        c.render(&mut surface, &bg, w, h, 1);
+        let lum = |p: u32| {
+            0.299 * (p >> 16 & 255) as f32 + 0.587 * (p >> 8 & 255) as f32
+                + 0.114 * (p & 255) as f32
+        };
+        for e in [plain, blurred] {
+            for y in 40..260 {
+                for x in 0..w {
+                    let (d, _, _) = sdf(&e, x as f32 + 0.5, y as f32 + 0.5);
+                    let (d2, _, _) = sdf(
+                        if e.x == plain.x { &blurred } else { &plain },
+                        x as f32 + 0.5, y as f32 + 0.5);
+                    if d <= 0.0 || d2 <= 0.0 {
+                        continue; // dentro de algún botón: ahí sí hay cristal
+                    }
+                    let p = surface[y * w + x];
+                    // Sin blanco nuevo fuera: como mucho la sombra
+                    // oscura (tiñe hacia 20,24,34 con alfa <= 0,11).
+                    assert!(lum(p) <= lum(bg[y * w + x]) + 2.0,
+                        "blanco fuera de la forma en ({x},{y}) d={d:.1}: {p:08x}");
+                    assert!((p >> 16 & 255) < 80 && (p >> 8 & 255) < 80 && (p & 255) < 80,
+                        "halo claro fuera en ({x},{y}): {p:08x}");
+                }
+            }
+        }
+        // Y el cristal sigue dentro: el interior se aclara de verdad.
+        assert!(lum(surface[146 * w + 194]) > lum(bg[146 * w + 194]) + 10.0);
+        assert!(lum(surface[146 * w + 526]) > lum(bg[146 * w + 526]) + 10.0);
     }
 }
