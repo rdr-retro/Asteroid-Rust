@@ -862,15 +862,40 @@ public class SlidingTab extends ViewGroup {
     private void updateGlassTags() {
         if (!mLiquidGlass) return;
         setTag(null);
+        // Sin solaparse (corrección de Raúl 2026-12-28): hide()
+        // solo anima la otra pestaña y el compositor de cristal
+        // marca por bounds, ignorando la animación, así que las
+        // dos píldoras alargadas se solapaban con doble borde al
+        // deslizar. La otra píldora se funde según la distancia
+        // entre ambas y llega a alpha 0 antes de tocarse: nunca
+        // hay cristal sobre cristal. Solo píldora alargada de
+        // bloqueo; la llamada conserva su comportamiento.
+        float leftAlpha = 1.0f;
+        float rightAlpha = 1.0f;
+        if (mGlassElongatedPill && (mTracking || mAnimating)
+                && mCurrentSlider != null) {
+            final float gapDp = (mRightSlider.tab.getLeft()
+                    - mLeftSlider.tab.getRight()) / mDensity;
+            final float fade = Math.max(0.0f, Math.min(1.0f, gapDp / 56.0f));
+            if (mCurrentSlider == mLeftSlider) {
+                rightAlpha = fade;
+            } else {
+                leftAlpha = fade;
+            }
+        }
+        mLeftSlider.tab.setAlpha(leftAlpha);
+        mRightSlider.tab.setAlpha(rightAlpha);
         final float leftExt = Math.max(0, Math.min(40,
                 40 - mLeftSlider.tab.getLeft() / mDensity));
         mLeftSlider.tab.setTag("asteroid:liquid-glass;shape=rounded;radius=40"
-                + ";interactive=1;clean=1;ox=" + (-leftExt) + ";ow=" + leftExt);
+                + ";interactive=1;clean=1;alpha=" + leftAlpha
+                + ";ox=" + (-leftExt) + ";ow=" + leftExt);
         final float rightDist = getWidth() > 0
                 ? (getWidth() - mRightSlider.tab.getRight()) / mDensity : 0;
         final float rightExt = Math.max(0, Math.min(40, 40 - rightDist));
         mRightSlider.tab.setTag("asteroid:liquid-glass;shape=rounded;radius=40"
-                + ";interactive=1;clean=1;ow=" + rightExt);
+                + ";interactive=1;clean=1;alpha=" + rightAlpha
+                + ";ow=" + rightExt);
     }
 
     @Override

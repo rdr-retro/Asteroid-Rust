@@ -915,6 +915,25 @@ No verificado:
   Sin verificar en hardware M11/S3 mini; no se firma OTA sin
   orden de Raul.
 
+- Pildoras de bloqueo sin solaparse (correccion de Raul
+  2026-12-28: «Sin solaparse»). Al deslizar, las dos pildoras
+  alargadas 160x80 se solapaban con doble borde: `hide()` del
+  otro slider solo lo anima con `TranslateAnimation` y el
+  compositor de cristal marca por bounds/tag, ignorando la
+  animacion, asi que la otra pildora de cristal se quedaba en
+  su sitio. Arreglo solo en la pildora alargada de bloqueo:
+  la otra pildora se funde segun la distancia entre ambas
+  (`alpha` en la marca de cristal y en la vista, zona de
+  fundido de 56 dp) y llega a alpha 0 antes de tocarse; nunca
+  hay cristal sobre cristal ni doble borde, en ninguno de los
+  dos sentidos. La llamada conserva su comportamiento.
+  Verificado en escritorio parametros M11 720x1560: reposo y
+  deslizando hasta el punto donde antes se solapaban, en ambos
+  sentidos, sin solape (`liquid-glass-m11-bloqueo.png`,
+  `liquid-glass-m11-bloqueo-deslizando.png`), gesto de
+  desbloqueo reverificado. Tests crate 26/26. Sin verificar en
+  hardware M11/S3 mini; no se firma OTA sin orden de Raul.
+
 ## Compilar, ejecutar y reproducir
 
 Material y demo de escritorio (captura + mediciones):
