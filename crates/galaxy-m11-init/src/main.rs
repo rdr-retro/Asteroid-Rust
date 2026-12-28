@@ -61,7 +61,13 @@ mod super_camera;
 /// Densidad para un ancho de panel: lógico ~360dp de ancho
 /// (720px -> 2.0 exacto en el M11), acotada 1.0..=3.0.
 /// Número de esta versión: el de la ROM y el de la actualización.
+#[cfg(not(feature = "s3mini"))]
 macro_rules! version { () => { "96" } }
+#[cfg(feature = "s3mini")]
+macro_rules! version { () => { "28" } }
+#[cfg(feature = "s3mini")]
+#[used]
+static S3MINI_BUILD_ID: &str = "ASTEROID_S3MINI_VERSION=28";
 pub(crate) use version;
 
 fn density_for_width(width: usize) -> f32 {
@@ -2695,8 +2701,14 @@ fn saved_time_zone(data: &[u8]) -> Option<String> {
     (data[at] == 0x12).then(|| String::from_utf8(data.get(at + 2..at + 2 + len)?.to_vec()).ok())?
 }
 
+fn ota_relay_root(root: Option<&str>) -> bool {
+    root == Some("/data") || (cfg!(feature = "s3mini") && root == Some("/cache"))
+}
+
 fn run() {
     log("asteroid-rust init (PID 1 vivo)");
+    #[cfg(feature = "s3mini")]
+    log(S3MINI_BUILD_ID);
     basic_mounts();
     start_firmware_helper();
     refresh_mount_cache();
@@ -2705,7 +2717,7 @@ fn run() {
     let mut found_root = discover_storage();
     refresh_mount_cache();
     // Si hay una versión descargada más nueva, sigue ella.
-    if found_root.as_deref() == Some("/data") { ota::relay(); }
+    if ota_relay_root(found_root.as_deref()) { ota::relay(); }
     if std::process::id() == 1 { rescue::install(); }
     set_local_time();
     enable_zram();
@@ -4248,6 +4260,19 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{boot_end, boot_frame, dirty_rect, map_axis, read_battery_in, saved_time_zone};
+
+    #[test]
+    fn ota_relay_uses_the_right_storage() {
+        assert!(super::ota_relay_root(Some("/data")));
+        assert_eq!(super::ota_relay_root(Some("/cache")), cfg!(feature = "s3mini"));
+        assert!(!super::ota_relay_root(Some("/external_sd")));
+    }
+
+    #[cfg(feature = "s3mini")]
+    #[test]
+    fn ota_version_matches_the_binary_marker() {
+        assert_eq!(super::S3MINI_BUILD_ID, format!("ASTEROID_S3MINI_VERSION={}", super::version!()));
+    }
 
     #[test]
     fn the_boot_logo_is_drawn_smooth_and_at_the_panel_size() {

@@ -330,7 +330,7 @@ mod tests {
                 self.net.files.insert(format!("{h}.z"), z);
                 line
             }).collect();
-            let raw = format!(r#"{{"format":1,"device":"galaxy-m11","version":{version},"min_boot":65,"notes":"","files":[{}]}}"#, list.join(",")).into_bytes();
+            let raw = format!(r#"{{"format":1,"device":"{}","version":{version},"min_boot":65,"notes":"","files":[{}]}}"#, crate::DEVICE, list.join(",")).into_bytes();
             let sig = keys(1).0.sign(&raw).as_ref().to_vec();
             (open_manifest(&raw, &sig, &self.key).unwrap(), raw, sig)
         }

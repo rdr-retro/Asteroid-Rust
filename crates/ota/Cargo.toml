@@ -5,6 +5,9 @@ edition = "2021"
 description = "Actualizaciones de ASTEROID: formato, firma, descarga y vuelta atrás"
 license = "GPL-3.0-only"
 
+[features]
+s3mini = []
+
 [dependencies]
 ring = "0.17"
 miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }

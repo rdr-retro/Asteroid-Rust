@@ -34,3 +34,5 @@ fastalloc = ["asteroid-apk/fastalloc"]
 tls = ["asteroid-vm/tls"]
 # SQLite real para las apps (WhatsApp guarda todo en bases de datos).
 sqlite = ["asteroid-vm/sqlite"]
+# Canal OTA exclusivo del Galaxy S3 Mini (repositorio y clave propios).
+s3mini = ["asteroid-ota/s3mini"]
