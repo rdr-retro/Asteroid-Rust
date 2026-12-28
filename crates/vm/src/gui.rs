@@ -7702,6 +7702,23 @@ pub(crate) fn draw_system(
             } else {
                 Vec::new()
             };
+            // Bajada del todo, tras el cristal solo se ve el fondo
+            // de pantalla, no la app de detrás (orden de Raúl
+            // 2026-12-28). En el último tramo del arrastre el
+            // backdrop se mezcla hacia el fondo del sistema (el
+            // mismo `default_wallpaper.png` que usa el inicio; no
+            // hay otro fondo accesible en el sistema) y al subir
+            // lo de detrás reaparece progresivo. Si el fondo no
+            // se puede leer, se deja lo de detrás tal cual, sin
+            // fingir otro fondo.
+            let mix = crate::liquid::shade_wallpaper_mix(reveal, shade_h);
+            if mix > 0.0 && std::env::var("ASTEROID_LIQUID_GLASS").ok().as_deref() != Some("off") {
+                let mut wp = Vec::new();
+                if wallpaper_frame(width, height, &mut wp) && wp.len() == width * height {
+                    let rows = reveal as usize * width;
+                    crate::liquid::blend_to_wallpaper(&mut fb.pixels[..rows], &wp[..rows], mix);
+                }
+            }
             if !crate::liquid::composite_shade(&mut fb, reveal, shade_h) {
                 // Cristal apagado por diagnóstico: panel opaco.
                 fb.fill_rect(0, 0, width as i32, reveal, 0xff0f_1013);

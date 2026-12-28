@@ -265,6 +265,17 @@ El dock queda como estaba, sin tocar.
   blanco según el reveal cubre la barra y fondo normal solo en lo
   aún sin tapar durante el arrastre parcial. Al cerrar, la barra
   vuelve a su aspecto normal de siempre.
+- Bajada del todo, solo fondo de pantalla (orden de Raúl: «Cuando
+  esté bajada del todo no se debe ver lo que hay detrás solo el
+  fondo de pantalla»): hasta el 80 % del recorrido tras el cristal
+  se ve lo de detrás como siempre; en el último tramo el backdrop
+  se mezcla suave (smoothstep, `shade_wallpaper_mix` en
+  `crates/vm/src/liquid.rs`) hacia el fondo del sistema —el mismo
+  `default_wallpaper.png` que usa el inicio, único fondo accesible
+  en el sistema; si no se puede leer se deja lo de detrás sin
+  fingir otro fondo— y abajo del todo el cristal muestrea solo ese
+  fondo, sin iconos ni texto de la app. Al empezar a subir, lo de
+  detrás reaparece progresivo siguiendo al dedo, sin salto.
 - Gesto intacto: el panel revelado sigue al dedo píxel a píxel y al
   soltar se asienta como antes (v92). El contenido no se sale del
   panel revelado y el velo sobre lo no tapado se mantiene. Con la
@@ -548,6 +559,20 @@ No verificado:
   `liquid-glass-cortina.png` (abajo del todo, sin borde redondo)
   y `liquid-glass-cortina-media.png` (a media subida, con borde
   redondeado), esquinas inferiores revisadas ampliadas en ambas.
+- Cortina abajo del todo solo con fondo de pantalla (orden de
+  Raúl: «Cuando esté bajada del todo no se debe ver lo que hay
+  detrás solo el fondo de pantalla»): mezcla smoothstep del
+  backdrop hacia el fondo del sistema en el último 20 % del
+  recorrido (`shade_wallpaper_mix`/`blend_to_wallpaper` en
+  `crates/vm/src/liquid.rs`, fondo aplicado en `gui::draw_system`
+  antes de componer el cristal). Fuente: el
+  `default_wallpaper.png` del inicio, único fondo del sistema.
+  Test nuevo `shade_backdrop_is_only_wallpaper_at_bottom`; tests
+  crate 20/20 y VM shade/liquid/glass en verde, identidad
+  demo/dock intacta. Captura `liquid-glass-cortina.png` sobre la
+  demo Lorem ipsum: abajo del todo no se ve el texto, solo el
+  fondo; `liquid-glass-cortina-media.png` a media subida sí se ve
+  la app tras el cristal. Gesto y tile Bluetooth reverificados.
 
 ## Compilar, ejecutar y reproducir
 

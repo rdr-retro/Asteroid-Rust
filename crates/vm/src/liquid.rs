@@ -238,6 +238,43 @@ fn shade_radius(reveal: i32, shade_h: i32, density: f32) -> f32 {
     max_radius * t * t * (3.0 - 2.0 * t)
 }
 
+/// Cuánto del fondo tras la cortina es ya solo fondo de pantalla
+/// (orden de Raúl 2026-12-28: «Cuando esté bajada del todo no se
+/// debe ver lo que hay detrás solo el fondo de pantalla»). Hasta
+/// el 80 % del recorrido se ve lo de detrás como siempre; en el
+/// último tramo la mezcla sube suave (smoothstep) hasta 1 abajo
+/// del todo, para que al asentarse no haya salto y al empezar a
+/// subir lo de detrás reaparezca progresivo siguiendo al dedo.
+pub(crate) fn shade_wallpaper_mix(reveal: i32, shade_h: i32) -> f32 {
+    if shade_h <= 0 {
+        return 0.0;
+    }
+    let f = (reveal as f32 / shade_h as f32).clamp(0.0, 1.0);
+    let t = ((f - 0.80) / 0.20).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Mezcla `dst` hacia `wallpaper` (misma longitud) con peso `mix`
+/// 0..1 por canal. Con `mix == 1` queda el fondo de pantalla
+/// exacto, sin rastro de la app de detrás.
+pub(crate) fn blend_to_wallpaper(dst: &mut [u32], wallpaper: &[u32], mix: f32) {
+    let n = dst.len().min(wallpaper.len());
+    if mix >= 1.0 {
+        dst[..n].copy_from_slice(&wallpaper[..n]);
+        return;
+    }
+    if mix <= 0.0 {
+        return;
+    }
+    let t = (mix * 256.0).round() as u32;
+    for (d, w) in dst[..n].iter_mut().zip(&wallpaper[..n]) {
+        let (d0, w0) = (*d, *w);
+        let rb = ((d0 & 0xff_00ff) * (256 - t) + (w0 & 0xff_00ff) * t + 0x80_0080) >> 8 & 0xff_00ff;
+        let g = ((d0 & 0xff00) * (256 - t) + (w0 & 0xff00) * t + 0x8000) >> 8 & 0xff00;
+        *d = 0xff00_0000 | rb | g;
+    }
+}
+
 /// Cortina de notificaciones Liquid Glass (orden de Raúl
 /// 2026-12-28): variante con desenfoque gaussiano ligero y borde
 /// inferior redondeado. El panel va a ras de pantalla por arriba
@@ -366,5 +403,37 @@ mod tests {
             assert!(r >= prev && r - prev < 3.0, "salto en gap {gap}: {prev} -> {r}");
             prev = r;
         }
+    }
+
+    #[test]
+    fn shade_backdrop_is_only_wallpaper_at_bottom() {
+        let shade_h = 1464;
+        // Hasta el 80 % se ve lo de detrás, como siempre.
+        assert_eq!(shade_wallpaper_mix(760, shade_h), 0.0);
+        assert_eq!(shade_wallpaper_mix((shade_h as f32 * 0.80) as i32, shade_h), 0.0);
+        // Abajo del todo: solo fondo de pantalla.
+        assert_eq!(shade_wallpaper_mix(shade_h, shade_h), 1.0);
+        // Último tramo monótono y sin salto siguiendo al dedo.
+        let mut prev = 0.0;
+        for reveal in 0..=shade_h {
+            let m = shade_wallpaper_mix(reveal, shade_h);
+            assert!(m >= prev && m - prev < 0.02, "salto en {reveal}: {prev} -> {m}");
+            prev = m;
+        }
+        // Mezcla: a 1 queda el fondo exacto; a 0, intacto; en
+        // medio, entre la app y el fondo.
+        let app = vec![0xffff_ffff; 4];
+        let wp = vec![0xff00_4080; 4];
+        let mut dst = app.clone();
+        blend_to_wallpaper(&mut dst, &wp, 0.0);
+        assert_eq!(dst, app);
+        blend_to_wallpaper(&mut dst, &wp, 1.0);
+        assert_eq!(dst, wp);
+        let mut dst = app.clone();
+        blend_to_wallpaper(&mut dst, &wp, 0.5);
+        assert!(dst.iter().all(|p| {
+            let (r, g, b) = (p >> 16 & 255, p >> 8 & 255, p & 255);
+            r > 0 && r < 255 && g > 0x40 && g < 255 && b > 0x80 && b < 255
+        }), "mezcla intermedia: {dst:08x?}");
     }
 }
