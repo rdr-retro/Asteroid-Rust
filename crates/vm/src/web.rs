@@ -748,6 +748,16 @@ pub(crate) enum Visual {
         value: String,
         view: [f32; 4],
         polygons: Vec<(u32, Vec<Vec<(f32, f32)>>)>,
+        /// Media source for <video>/<audio>: the resolved `src`
+        /// attribute or first <source src> child. Empty when the
+        /// element has no playable source (e.g. a MediaSource blob:
+        /// the page's JS has not handed us segments, or the site
+        /// withheld streaming data). For <video>, `url` keeps the
+        /// poster, `value` the declared duration in seconds (from
+        /// data-duration, when the page itself states it), `name`
+        /// an honest blocked reason (data-blocked) and `kind` the
+        /// space-separated controls/autoplay/muted/loop flags.
+        media: String,
     },
 }
 
@@ -848,8 +858,17 @@ impl Visual {
         .filter(|u| !u.is_empty())
         .map(|u| resolve_url(base, u))
         .unwrap_or_default();
+        let is_media = matches!(tag.as_str(), "video" | "audio");
         let kind = if el.attr("disabled").is_some() {
             "disabled".to_owned()
+        } else if is_media {
+            // Playback flags the host player honours.
+            ["controls", "autoplay", "muted", "loop", "playsinline"]
+                .iter()
+                .filter(|flag| el.attr(flag).is_some())
+                .copied()
+                .collect::<Vec<_>>()
+                .join(" ")
         } else {
             el.attr("type")
                 .unwrap_or(if tag == "button" { "submit" } else { "text" })
@@ -857,8 +876,29 @@ impl Visual {
         };
         let value = if tag == "textarea" {
             el.text()
+        } else if is_media {
+            attr("data-duration").to_string()
         } else {
             attr("value").to_string()
+        };
+        let media = if is_media {
+            let direct = el.attr("src").filter(|u| !u.is_empty());
+            let from_source = el.children.iter().find_map(|child| match child {
+                Node::Element(source) if source.tag == "source" => {
+                    source.attr("src").filter(|u| !u.is_empty())
+                }
+                _ => None,
+            });
+            direct
+                .or(from_source)
+                // blob:/mediasource: URLs are not fetchable sources;
+                // the segments would have to arrive through the
+                // MediaSource API, which the host cannot play yet.
+                .filter(|u| !u.starts_with("blob:") && !u.starts_with("mediasource:"))
+                .map(|u| resolve_url(base, u))
+                .unwrap_or_default()
+        } else {
+            String::new()
         };
         let mut view = [0., 0., 24., 24.];
         let mut polygons = vec![];
@@ -894,10 +934,15 @@ impl Visual {
             label,
             kind,
             form,
-            name: attr("name").into(),
+            name: if is_media {
+                attr("data-blocked").into()
+            } else {
+                attr("name").into()
+            },
             value,
             view,
             polygons,
+            media,
         }
     }
 }
@@ -2520,8 +2565,9 @@ fn embedded_json(root: &Node, name: &str) -> Option<Json> {
 /// itself embeds (ytInitialData / ytInitialPlayerResponse) when the
 /// app shell does not mount. Every string, thumbnail and count is
 /// real page data; only the layout is ours, mirroring the site's
-/// desktop/mobile composition. Playback is not faked: the player
-/// shows the real poster with a play affordance.
+/// desktop/mobile composition. Playback is not faked: a real
+/// <video controls> carries the poster and, when the site withholds
+/// streaming data, the exact blocked reason for the host player.
 fn watch_page(
     data: &Json,
     player: Option<&Json>,
@@ -2697,10 +2743,37 @@ fn watch_page(
             }
         }
     }
-    let duration = player
+    let duration_secs = player
         .and_then(|p| p.find("lengthSeconds"))
         .and_then(Json::as_str)
-        .and_then(|s| s.parse::<u64>().ok())
+        .and_then(|s| s.parse::<u64>().ok());
+    // Why there is no playable source: the player response either
+    // withholds streaming data (bot check / login required, as
+    // YouTube serves this client) or only offers MediaSource/DASH
+    // segments behind its own player JS. We never extract signed
+    // stream URLs; the host player shows this reason verbatim.
+    let blocked = {
+        let status = player
+            .and_then(|p| p.get("playabilityStatus"))
+            .and_then(|p| p.get("status"))
+            .and_then(Json::as_str)
+            .unwrap_or_default();
+        let reason = player
+            .and_then(|p| p.get("playabilityStatus"))
+            .and_then(|p| p.get("reason"))
+            .and_then(Json::as_str)
+            .unwrap_or_default();
+        if !status.is_empty() && status != "OK" {
+            if reason.is_empty() {
+                format!("YouTube no entrega el vídeo ({status})")
+            } else {
+                reason.to_string()
+            }
+        } else {
+            "Sin fuente reproducible: YouTube solo ofrece MediaSource/DASH a su reproductor".to_string()
+        }
+    };
+    let duration = duration_secs
         .map(|secs| {
             let (h, m, s) = (secs / 3600, (secs % 3600) / 60, secs % 60);
             if h > 0 {
@@ -2987,64 +3060,50 @@ fn watch_page(
     }
 
     let player_radius = if mobile { 0 } else { 12 };
-    let player_box = el(
-        "div",
-        &format!(
-            "position:relative;background:#000;border-radius:{player_radius}px;overflow:hidden"
-        ),
-        vec![
+    // Real <video controls> with the real poster. There is no src:
+    // the page withheld streaming data (see `blocked`), so the host
+    // player draws its native controls over the poster and states
+    // the reason instead of faking playback.
+    let poster_url = if mobile {
+        // Plain mqdefault: signed hq720 URLs fail to fetch
+        // in the Asteroid glue; mqdefault is 16:9 and light.
+        poster
+            .split("/vi/")
+            .nth(1)
+            .and_then(|rest| rest.split('/').next())
+            .map(|id| format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg"))
+            .unwrap_or_else(|| poster.to_string())
+    } else {
+        poster.to_string()
+    };
+    let mut video_attrs = vec![
+        ("poster".into(), poster_url),
+        ("controls".into(), String::new()),
+        ("data-blocked".into(), blocked),
+        (
+            "style".into(),
             if mobile {
-                // Plain mqdefault: signed hq720 URLs fail to fetch
-                // in the Asteroid glue; mqdefault is 16:9 and light.
-                let small = poster
-                    .split("/vi/")
-                    .nth(1)
-                    .and_then(|rest| rest.split('/').next())
-                    .map(|id| format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg"))
-                    .unwrap_or_else(|| poster.to_string());
-                img(&small, "display:block;width:360px;height:203px")
+                "display:block;width:360px;height:203px;background:#000".to_string()
             } else {
-                img(poster, &format!("display:block;width:100%;aspect-ratio:16/9;border-radius:{player_radius}px"))
-            },
-            el(
-                "div",
-                "position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:#ff0000;border-radius:12px;padding:11px 20px;color:#fff;font-size:22px;line-height:1",
-                vec![text("▶")],
-            ),
-            if mobile {
-                el(
-                    "span",
-                    "position:absolute;right:8px;bottom:8px;background:#000;color:#fff;border-radius:4px;padding:3px 8px;font-size:12px;white-space:nowrap",
-                    vec![text(duration.clone())],
+                format!(
+                    "display:block;width:100%;aspect-ratio:16/9;background:#000;border-radius:{player_radius}px"
                 )
-            } else {
-            el(
-                "div",
-                "position:absolute;left:0;right:0;bottom:0;background:#000;padding:0 12px 8px",
-                vec![
-                    el(
-                        "div",
-                        "height:3px;background:#606060;border-radius:2px;margin-bottom:8px",
-                        vec![el("div", "width:6px;height:3px;background:#ff0000;border-radius:2px", vec![])],
-                    ),
-                    el(
-                        "div",
-                        "display:flex;align-items:center;gap:16px;color:#fff;font-size:13px",
-                        vec![
-                            icon("M8 5v14l11-7z", 24, "#ffffff"),
-                            icon("M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z", 24, "#ffffff"),
-                            icon("M3 9v6h4l5 5V4L7 9H3zm13.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4z", 24, "#ffffff"),
-                            el("span", "white-space:nowrap", vec![text(if duration.is_empty() { "0:00".to_string() } else { format!("0:00 / {duration}") })]),
-                            el("span", "flex-grow:1", vec![]),
-                            icon("M19.14 12.94a7.07 7.07 0 0 0 0-1.88l2.03-1.58a.49.49 0 0 0 .12-.64l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96a7.03 7.03 0 0 0-1.62-.94L14.4 2.81a.48.48 0 0 0-.48-.41h-3.84a.48.48 0 0 0-.48.41l-.36 2.51a7.03 7.03 0 0 0-1.62.94l-2.39-.96a.49.49 0 0 0-.59.22L2.72 8.84a.49.49 0 0 0 .12.64l2.03 1.58a7.07 7.07 0 0 0 0 1.88l-2.03 1.58a.49.49 0 0 0-.12.64l1.92 3.32c.14.24.42.34.59.22l2.39-.96c.49.38 1.03.7 1.62.94l.36 2.51c.05.24.24.41.48.41h3.84c.24 0 .44-.17.48-.41l.36-2.51a7.03 7.03 0 0 0 1.62-.94l2.39.96c.22.1.49 0 .59-.22l1.92-3.32a.49.49 0 0 0-.12-.64l-2.01-1.58zM12 15.6a3.6 3.6 0 1 1 0-7.2 3.6 3.6 0 0 1 0 7.2z", 24, "#ffffff"),
-                            icon("M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z", 24, "#ffffff"),
-                        ],
-                    ),
-                ],
-            )
             },
-        ],
-    );
+        ),
+    ];
+    if let Some(secs) = duration_secs {
+        video_attrs.push(("data-duration".into(), secs.to_string()));
+    }
+    let player_box = Node::Element(Element {
+        handle: None,
+        tag: "video".into(),
+        attrs: video_attrs,
+        children: vec![text(if duration.is_empty() {
+            "0:00".to_string()
+        } else {
+            format!("0:00 / {duration}")
+        })],
+    });
 
     let pill = |label: String| {
         el(
@@ -3490,6 +3549,10 @@ fn inject_metadata_fallback(root: &mut Node, viewport: (f32, f32)) {
                 attr("poster", &image),
                 attr("controls", ""),
                 attr(
+                    "data-blocked",
+                    "Sin fuente reproducible en esta página (solo vista previa)",
+                ),
+                attr(
                     "style",
                     "display:block;width:100%;aspect-ratio:16/9;background:#000",
                 ),
@@ -3904,6 +3967,54 @@ mod tests {
                 .as_deref(),
             Some("Canal Móvil")
         );
+    }
+
+    #[test]
+    fn video_element_carries_source_poster_and_flags() {
+        let html = r#"<video controls autoplay muted loop poster="/p.jpg" src="/v.mp4"></video>
+            <video controls><source src="https://cdn.test/a.webm" type="video/webm"></video>
+            <video src="blob:https://x.test/123"></video>"#;
+        let page = render_html(html, "https://x.test/watch", 1100, 1.);
+        let videos: Vec<_> = page
+            .visuals
+            .iter()
+            .filter_map(|v| match v {
+                Visual::Box { tag, url, kind, media, .. } if tag == "video" => {
+                    Some((url.as_str(), kind.as_str(), media.as_str()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(videos.len(), 3);
+        assert_eq!(videos[0].0, "https://x.test/p.jpg");
+        assert_eq!(videos[0].1, "controls autoplay muted loop");
+        assert_eq!(videos[0].2, "https://x.test/v.mp4");
+        assert_eq!(videos[1].2, "https://cdn.test/a.webm");
+        // blob: (MediaSource) is not a fetchable source.
+        assert_eq!(videos[2].2, "");
+    }
+
+    #[test]
+    fn watch_page_video_states_blocked_reason() {
+        let html = r#"<head>
+            <meta property="og:title" content="Mi vídeo">
+            <meta property="og:image" content="https://i.ytimg.com/vi/x/mqdefault.jpg">
+            <meta property="og:type" content="video.other">
+            <script>var ytInitialData = {"contents":{}};
+            var ytInitialPlayerResponse = {"playabilityStatus":{"status":"LOGIN_REQUIRED",
+              "reason":"Inicia sesión para confirmar que no eres un bot"}};
+            </script></head><body><div id="app"></div></body>"#;
+        let page = render_html(html, "https://www.youtube.com/watch?v=x", 1100, 1.);
+        let video = page.visuals.iter().find_map(|v| match v {
+            Visual::Box { tag, kind, name, media, .. } if tag == "video" => {
+                Some((kind.clone(), name.clone(), media.clone()))
+            }
+            _ => None,
+        });
+        let (kind, blocked, media) = video.expect("video element");
+        assert_eq!(kind, "controls");
+        assert!(blocked.contains("no eres un bot"), "{blocked}");
+        assert_eq!(media, "");
     }
 
     #[test]

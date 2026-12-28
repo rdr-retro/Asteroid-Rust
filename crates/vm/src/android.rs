@@ -13862,7 +13862,8 @@ impl Vm {
     }
 
     pub fn poll_system_services(&mut self) -> bool {
-        let mut executed = false;
+        // Reproductor <video> web: avanza fotograma/tiempo.
+        let mut executed = self.web_video_tick();
         let poll_t = std::time::Instant::now();
         if !self.on_worker() {
             self.follow_top();
@@ -35619,6 +35620,438 @@ fn web_row(align: &WebAlign, gap: i32) -> crate::gui::ViewNode {
     node
 }
 
+// --- Reproductor <video> web ---
+// Decodificación real con el ffmpeg del anfitrión (H.264/AAC,
+// VP9/Opus, manifiestos DASH/HLS): cada fotograma se extrae en la
+// posición actual del reloj de reproducción y se pinta en el
+// ImageView del elemento. Controles nativos: play/pausa al tocar
+// el vídeo o el botón, barra de progreso tocable para buscar y
+// tiempo transcurrido/total. Sin ffmpeg en el dispositivo (M11)
+// se muestra el póster y el motivo, nunca un fotograma fingido.
+// El audio sale por ffplay cuando hay dispositivo de sonido.
+
+struct WebVideoState {
+    src: String,
+    local: Option<std::path::PathBuf>,
+    duration: Option<f64>,
+    playing: bool,
+    offset: f64,
+    started: Option<std::time::Instant>,
+    last_refresh: Option<std::time::Instant>,
+    frame_pos: f64,
+    frame: Option<crate::gui::GuiImage>,
+    error: String,
+    loop_: bool,
+    muted: bool,
+    has_audio: bool,
+}
+
+static WEB_VIDEO: std::sync::LazyLock<std::sync::Mutex<Option<WebVideoState>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+static WEB_VIDEO_AUDIO: std::sync::LazyLock<std::sync::Mutex<Option<std::process::Child>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+
+fn web_video_fmt(seconds: f64) -> String {
+    if !seconds.is_finite() || seconds < 0. {
+        return "0:00".into();
+    }
+    let total = seconds as u64;
+    let (h, m, s) = (total / 3600, (total % 3600) / 60, total % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+impl WebVideoState {
+    fn position(&mut self) -> f64 {
+        let mut pos = self.offset
+            + self
+                .started
+                .map(|t| t.elapsed().as_secs_f64())
+                .unwrap_or(0.);
+        if let Some(duration) = self.duration {
+            if duration > 0. && pos >= duration {
+                if self.loop_ {
+                    pos %= duration;
+                    self.offset = pos;
+                    self.started = Some(std::time::Instant::now());
+                } else {
+                    pos = duration;
+                    self.offset = duration;
+                    self.playing = false;
+                    self.started = None;
+                }
+            }
+        }
+        pos.max(0.)
+    }
+    fn input(&self) -> String {
+        self.local
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.src.clone())
+    }
+}
+
+fn web_video_audio_start(state: &WebVideoState, offset: f64) {
+    web_video_audio_stop();
+    if state.muted || !state.has_audio {
+        return;
+    }
+    if let Ok(child) = std::process::Command::new("ffplay")
+        .args([
+            "-v", "error", "-nodisp", "-autoexit", "-vn", "-ss",
+            &format!("{offset:.3}"),
+            &state.input(),
+        ])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        *WEB_VIDEO_AUDIO.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
+    }
+}
+
+fn web_video_audio_stop() {
+    if let Some(mut child) = WEB_VIDEO_AUDIO
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+/// Buffer + probe a new source; returns a snapshot for painting.
+fn web_video_ensure(
+    src: &str,
+    flags: &[&str],
+    duration_hint: Option<f64>,
+) -> (f64, Option<f64>, bool, String) {
+    let mut guard = WEB_VIDEO.lock().unwrap_or_else(|e| e.into_inner());
+    let fresh = guard.as_ref().is_none_or(|s| s.src != src);
+    if fresh {
+        web_video_audio_stop();
+        let mut state = WebVideoState {
+            src: src.to_string(),
+            local: None,
+            duration: duration_hint,
+            playing: false,
+            offset: 0.,
+            started: None,
+            last_refresh: None,
+            frame_pos: -1.,
+            frame: None,
+            error: String::new(),
+            loop_: flags.contains(&"loop"),
+            muted: flags.contains(&"muted"),
+            has_audio: false,
+        };
+        // Progressive HTTP se descarga entero primero (un lector
+        // en tiempo real puede ver cortada la conexión); los
+        // manifiestos DASH/HLS van directos al demuxer de ffmpeg.
+        let lower = src.to_ascii_lowercase();
+        let manifest = lower.split('?').next().is_some_and(|p| {
+            p.ends_with(".mpd") || p.ends_with(".m3u8")
+        });
+        if src.starts_with("http") && !manifest {
+            let path = std::env::temp_dir().join(format!(
+                "asteroid-video-{}",
+                std::process::id()
+            ));
+            let ok = std::process::Command::new("curl")
+                .args([
+                    "-q", "-gsSL", "--proto", "=https,http", "--max-redirs", "8",
+                    "--max-time", "120", "--max-filesize", "268435456",
+                    "-A", crate::web::UA_DESKTOP, "-o",
+                ])
+                .arg(&path)
+                .arg("--")
+                .arg(src)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+            if ok && std::fs::metadata(&path).is_ok_and(|m| m.len() > 0) {
+                state.local = Some(path);
+            }
+        }
+        match std::process::Command::new("ffprobe")
+            .args([
+                "-v", "error", "-show_entries", "stream=codec_type",
+                "-show_entries", "format=duration", "-of",
+                "default=noprint_wrappers=1",
+            ])
+            .arg(state.input())
+            .output()
+        {
+            Ok(out) => {
+                for line in String::from_utf8_lossy(&out.stdout).lines() {
+                    if let Some(v) = line.strip_prefix("duration=") {
+                        if let Ok(d) = v.parse::<f64>() {
+                            state.duration = Some(d);
+                        }
+                    }
+                    if line == "codec_type=audio" {
+                        state.has_audio = true;
+                    }
+                }
+                if state.duration.is_none() {
+                    state.error = "No se pudo abrir el vídeo (formato o red)".into();
+                }
+            }
+            Err(_) => {
+                state.error =
+                    "ffmpeg no está disponible en este dispositivo: sin decodificador de vídeo"
+                        .into();
+            }
+        }
+        if flags.contains(&"autoplay") && flags.contains(&"muted") && state.error.is_empty() {
+            state.playing = true;
+            state.started = Some(std::time::Instant::now());
+        }
+        *guard = Some(state);
+    }
+    let state = guard.as_mut().unwrap();
+    let pos = state.position();
+    (pos, state.duration, state.playing, state.error.clone())
+}
+
+/// Decode the real frame at `pos`, scaled into w×h (letterboxed).
+fn web_video_frame(pos: f64, w: usize, h: usize) -> Option<crate::gui::GuiImage> {
+    let mut guard = WEB_VIDEO.lock().unwrap_or_else(|e| e.into_inner());
+    let state = guard.as_mut()?;
+    if (state.frame_pos - pos).abs() < 0.2 {
+        if let Some(frame) = &state.frame {
+            if frame.width == w && frame.height == h {
+                return Some(frame.clone());
+            }
+        }
+    }
+    let input = state.input();
+    let out = std::process::Command::new("ffmpeg")
+        .args([
+            "-v", "error", "-nostdin", "-ss", &format!("{pos:.3}"), "-i", &input,
+            "-map", "0:v:0", "-an", "-frames:v", "1", "-vf",
+            &format!(
+                "scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2"
+            ),
+            "-pix_fmt", "rgb24", "-f", "rawvideo", "-",
+        ])
+        .output()
+        .ok()?;
+    if out.stdout.len() < w * h * 3 {
+        return None;
+    }
+    let mut pixels = Vec::with_capacity(w * h);
+    for rgb in out.stdout[..w * h * 3].chunks_exact(3) {
+        pixels.push(
+            0xff00_0000 | ((rgb[0] as u32) << 16) | ((rgb[1] as u32) << 8) | rgb[2] as u32,
+        );
+    }
+    let frame = crate::gui::GuiImage {
+        width: w,
+        height: h,
+        pixels,
+        nine_patch: false,
+        shape: None,
+    };
+    state.frame_pos = pos;
+    state.frame = Some(frame.clone());
+    Some(frame)
+}
+
+impl Vm {
+    /// Advance the web <video> clock: repaint frame/time/progress
+    /// in place while playing. Called on every render.
+    pub(crate) fn web_video_tick(&mut self) -> bool {
+        let due = {
+            let mut guard = WEB_VIDEO.lock().unwrap_or_else(|e| e.into_inner());
+            match guard.as_mut() {
+                Some(state) if state.playing => {
+                    let due = state
+                        .last_refresh
+                        .is_none_or(|t| t.elapsed().as_secs_f64() > 0.25);
+                    if due {
+                        state.last_refresh = Some(std::time::Instant::now());
+                    }
+                    due
+                }
+                _ => false,
+            }
+        };
+        if due && self.web_video_refresh() {
+            self.force_render = true;
+            return true;
+        }
+        false
+    }
+
+    fn web_video_refresh(&mut self) -> bool {
+        let (pos, duration, playing) = {
+            let mut guard = WEB_VIDEO.lock().unwrap_or_else(|e| e.into_inner());
+            match guard.as_mut() {
+                Some(state) => (state.position(), state.duration, state.playing),
+                None => return false,
+            }
+        };
+        // Frame size from the painted container bounds.
+        fn find(node: &crate::gui::ViewNode, tag: &str) -> Option<(i32, i32)> {
+            if node.tag == tag {
+                return Some((node.bounds.2, node.bounds.3));
+            }
+            node.children.iter().find_map(|c| find(c, tag))
+        }
+        let Some(root) = self.content_view.as_ref() else {
+            return false;
+        };
+        let Some((fw, fh)) = find(root, "web-video-frame") else {
+            return false;
+        };
+        let (dw, dh) = (
+            (fw.max(16) as usize).min(854) & !1,
+            (fh.max(16) as usize).min(480) & !1,
+        );
+        let frame = web_video_frame(pos, dw, dh);
+        let frac = duration.filter(|d| *d > 0.).map_or(0., |d| (pos / d).clamp(0., 1.));
+        fn update(
+            node: &mut crate::gui::ViewNode,
+            frame: &Option<crate::gui::GuiImage>,
+            pos: f64,
+            duration: Option<f64>,
+            playing: bool,
+            frac: f64,
+            track_total: i32,
+        ) {
+            match node.tag.as_str() {
+                "web-video-frame" => {
+                    if frame.is_some() {
+                        node.src_image = frame.clone();
+                    }
+                }
+                "web-video-play" => {
+                    node.text = if playing { "❚❚".into() } else { "▶".into() };
+                }
+                "web-video-time" => {
+                    node.text = format!(
+                        "{} / {}",
+                        web_video_fmt(pos),
+                        web_video_fmt(duration.unwrap_or(0.))
+                    );
+                }
+                "web-video-progress-fill" => {
+                    node.layout_width = ((track_total as f64 * frac) as i32).max(0);
+                }
+                "web-video-progress-track" => {
+                    node.layout_width =
+                        (track_total - (track_total as f64 * frac) as i32).max(0);
+                }
+                _ => {}
+            }
+            for child in &mut node.children {
+                update(child, frame, pos, duration, playing, frac, track_total);
+            }
+        }
+        fn track_total(node: &crate::gui::ViewNode) -> i32 {
+            let own = if matches!(
+                node.tag.as_str(),
+                "web-video-progress-fill" | "web-video-progress-track"
+            ) {
+                node.layout_width.max(0)
+            } else {
+                0
+            };
+            own + node.children.iter().map(track_total).sum::<i32>()
+        }
+        let total = track_total(root);
+        if let Some(root) = self.content_view.as_mut() {
+            update(root, &frame, pos, duration, playing, frac, total);
+        }
+        true
+    }
+
+    /// Tap on the web <video>: toggle play/pause or seek.
+    pub(crate) fn web_video_click(&mut self, x: i32, y: i32) -> Option<String> {
+        fn hit(
+            node: &crate::gui::ViewNode,
+            x: i32,
+            y: i32,
+            off: (i32, i32),
+        ) -> Option<(String, i32, i32)> {
+            let (bx, by, bw, bh) = (
+                node.bounds.0 + off.0,
+                node.bounds.1 + off.1,
+                node.bounds.2,
+                node.bounds.3,
+            );
+            if bw <= 0 || bh <= 0 || x < bx || y < by || x >= bx + bw || y >= by + bh {
+                return None;
+            }
+            for child in node.children.iter().rev() {
+                if let Some(found) = hit(
+                    child,
+                    x,
+                    y,
+                    (off.0 - node.scroll_x, off.1 - node.scroll_y),
+                ) {
+                    return Some(found);
+                }
+            }
+            if node.tag == "web-video-toggle" || node.tag == "web-video-seek" {
+                return Some((node.tag.clone(), bx, bw));
+            }
+            None
+        }
+        let root = self.content_view.as_ref()?;
+        let (tag, bx, bw) = hit(root, x, y, (0, 0))?;
+        let what = {
+            let mut guard = WEB_VIDEO.lock().unwrap_or_else(|e| e.into_inner());
+            let state = guard.as_mut()?;
+            if !state.error.is_empty() {
+                return Some(format!("vídeo web: {}", state.error));
+            }
+            if tag == "web-video-seek" {
+                if let Some(duration) = state.duration.filter(|d| *d > 0.) {
+                    let frac = ((x - bx) as f64 / bw.max(1) as f64).clamp(0., 0.999);
+                    state.offset = frac * duration;
+                    if state.playing {
+                        state.started = Some(std::time::Instant::now());
+                        web_video_audio_start(state, state.offset);
+                    }
+                    state.frame_pos = -1.;
+                    format!("vídeo web: buscar a {}", web_video_fmt(state.offset))
+                } else {
+                    "vídeo web: sin duración conocida".into()
+                }
+            } else if state.playing {
+                state.offset = state.position();
+                state.playing = false;
+                state.started = None;
+                web_video_audio_stop();
+                format!("vídeo web: pausa en {}", web_video_fmt(state.offset))
+            } else {
+                if let Some(duration) = state.duration {
+                    if state.offset >= duration - 0.1 {
+                        state.offset = 0.;
+                    }
+                }
+                state.playing = true;
+                state.started = Some(std::time::Instant::now());
+                web_video_audio_start(state, state.offset);
+                format!("vídeo web: reproducir desde {}", web_video_fmt(state.offset))
+            }
+        };
+        self.web_video_refresh();
+        self.force_render = true;
+        self.log_framework(what.clone());
+        Some(what)
+    }
+}
+
+
 impl WebPaint {
     fn image(&mut self, url: &str) -> Option<crate::gui::GuiImage> {
         if let Some(hit) = self.images.get(url) {
@@ -35671,7 +36104,193 @@ impl WebPaint {
             WebVisual::Box { tag, style, url, label, kind, value, view, polygons, .. } => {
                 match tag.as_str() {
                     "br" => Vec::new(),
-                    "img" | "video" => {
+                    "video" => {
+                        // Reproductor nativo: fotograma real (o
+                        // póster), motivo exacto si no hay fuente
+                        // reproducible y controles play/progreso/
+                        // tiempo. Ver WEB_VIDEO más arriba.
+                        let WebVisual::Box { name, media, .. } = &t.visual else {
+                            return Vec::new();
+                        };
+                        let poster = self.image(url);
+                        let (iw, ih) = poster
+                            .as_ref()
+                            .map(|i| (i.width as f32, i.height as f32))
+                            .unwrap_or((320., 180.));
+                        let mut w = style.width.unwrap_or(iw * self.eff_density);
+                        if let Some(p) = style.layout.width_pct {
+                            w = avail as f32 * p / 100.;
+                        }
+                        let mut h = style.height.unwrap_or(if iw > 0. {
+                            w * ih / iw
+                        } else {
+                            w * 9. / 16.
+                        });
+                        if w > avail as f32 {
+                            h *= avail as f32 / w;
+                            w = avail as f32;
+                        }
+                        let (w, h) = (w.round().max(1.) as i32, h.round().max(1.) as i32);
+                        let density = self.density.max(0.5);
+                        let bar_h = (38. * density) as i32;
+                        let flags: Vec<&str> = kind.split_whitespace().collect();
+                        let hint = value.parse::<f64>().ok();
+                        let (pos, duration, playing, mut blocked) = if media.is_empty() {
+                            (0., hint, false, name.clone())
+                        } else {
+                            web_video_ensure(media, &flags, hint)
+                        };
+                        if blocked.is_empty() && media.is_empty() {
+                            blocked = "Sin fuente reproducible en esta página".into();
+                        }
+                        // El fotograma ocupa toda la caja CSS;
+                        // los controles van debajo, sin recortarlo.
+                        let frame_h = h.max(1);
+                        let frame = if media.is_empty() {
+                            None
+                        } else {
+                            web_video_frame(
+                                pos,
+                                (w.max(16) as usize).min(854) & !1,
+                                (frame_h.max(16) as usize).min(480) & !1,
+                            )
+                        };
+                        let mut col = crate::gui::ViewNode::new(
+                            "Landroid/widget/LinearLayout;",
+                        );
+                        col.linear_layout = true;
+                        col.orientation_vertical = true;
+                        col.tag = "web-video".into();
+                        col.background = Some(0xff00_0000);
+                        col.layout_width = w;
+                        col.layout_height = h;
+                        web_apply(&mut col, style, avail, self.viewport_h, false);
+                        col.layout_width = w;
+                        col.layout_height = crate::gui::WRAP_CONTENT;
+                        col.margin = [0; 4];
+                        let mut image_node =
+                            crate::gui::ViewNode::new("Landroid/widget/ImageView;");
+                        image_node.tag = "web-video-frame".into();
+                        image_node.src_image = frame.or(poster);
+                        // fitXY: el fotograma ya viene con bandas
+                        // al aspecto de la caja; el póster llena.
+                        image_node.scale_type = 1;
+                        image_node.layout_width = w;
+                        image_node.layout_height = frame_h;
+                        image_node.clickable = true;
+                        // El toque se resuelve por tag en
+                        // web_video_click (nodos sin handle Java).
+                        let mut frame_wrap = crate::gui::ViewNode::new(
+                            "Landroid/widget/LinearLayout;",
+                        );
+                        frame_wrap.linear_layout = true;
+                        frame_wrap.orientation_vertical = true;
+                        frame_wrap.tag = "web-video-toggle".into();
+                        frame_wrap.layout_width = w;
+                        frame_wrap.layout_height = frame_h;
+                        frame_wrap.children.push(image_node);
+                        col.children.push(frame_wrap);
+                        if !blocked.is_empty() {
+                            let mut msg = crate::gui::ViewNode::new(
+                                "Landroid/widget/TextView;",
+                            );
+                            msg.text = blocked;
+                            msg.text_size_sp = 13.;
+                            msg.text_color = Some(0xffff_ffff);
+                            msg.background = Some(0xff00_0000);
+                            msg.padding = [
+                                (12. * density) as i32,
+                                (6. * density) as i32,
+                                (12. * density) as i32,
+                                (6. * density) as i32,
+                            ];
+                            msg.layout_width = w;
+                            msg.layout_height = crate::gui::WRAP_CONTENT;
+                            col.children.push(msg);
+                            col.layout_height = crate::gui::WRAP_CONTENT;
+                        }
+                        // Barra de controles nativa.
+                        let mut bar = crate::gui::ViewNode::new(
+                            "Landroid/widget/LinearLayout;",
+                        );
+                        bar.linear_layout = true;
+                        bar.orientation_vertical = false;
+                        bar.background = Some(0xff00_0000);
+                        bar.gravity = 0x10;
+                        bar.layout_width = w;
+                        bar.layout_height = bar_h;
+                        let mut play = crate::gui::ViewNode::new(
+                            "Landroid/widget/TextView;",
+                        );
+                        play.tag = "web-video-play".into();
+                        play.text = if playing { "❚❚".into() } else { "▶".into() };
+                        play.text_size_sp = 16.;
+                        play.text_color = Some(0xffff_ffff);
+                        play.gravity = 0x11;
+                        play.layout_width = (48. * density) as i32;
+                        play.layout_height = bar_h;
+                        let mut play_wrap = crate::gui::ViewNode::new(
+                            "Landroid/widget/LinearLayout;",
+                        );
+                        play_wrap.linear_layout = true;
+                        play_wrap.orientation_vertical = false;
+                        play_wrap.tag = "web-video-toggle".into();
+                        play_wrap.layout_width = (48. * density) as i32;
+                        play_wrap.layout_height = bar_h;
+                        play_wrap.children.push(play);
+                        bar.children.push(play_wrap);
+                        let time_w = (140. * density) as i32;
+                        let track_total = (w - (48. * density) as i32 - time_w).max(0);
+                        let frac = duration
+                            .filter(|d| *d > 0.)
+                            .map_or(0., |d| (pos / d).clamp(0., 1.));
+                        let mut seek = crate::gui::ViewNode::new(
+                            "Landroid/widget/LinearLayout;",
+                        );
+                        seek.linear_layout = true;
+                        seek.orientation_vertical = false;
+                        seek.tag = "web-video-seek".into();
+                        seek.gravity = 0x10;
+                        seek.layout_width = track_total;
+                        seek.layout_height = bar_h;
+                        let mut fill = crate::gui::ViewNode::new(
+                            "Landroid/widget/TextView;",
+                        );
+                        fill.tag = "web-video-progress-fill".into();
+                        fill.background = Some(0xffff_0000);
+                        fill.layout_width = (track_total as f64 * frac) as i32;
+                        fill.layout_height = (4. * density) as i32;
+                        let mut track = crate::gui::ViewNode::new(
+                            "Landroid/widget/TextView;",
+                        );
+                        track.tag = "web-video-progress-track".into();
+                        track.background = Some(0xff60_6060);
+                        track.layout_width =
+                            track_total - (track_total as f64 * frac) as i32;
+                        track.layout_height = (4. * density) as i32;
+                        seek.children.push(fill);
+                        seek.children.push(track);
+                        bar.children.push(seek);
+                        let mut time = crate::gui::ViewNode::new(
+                            "Landroid/widget/TextView;",
+                        );
+                        time.tag = "web-video-time".into();
+                        time.text = format!(
+                            "{} / {}",
+                            web_video_fmt(pos),
+                            web_video_fmt(duration.unwrap_or(0.))
+                        );
+                        time.text_size_sp = 12.;
+                        time.text_color = Some(0xffff_ffff);
+                        time.gravity = 0x11;
+                        time.layout_width = time_w;
+                        time.layout_height = bar_h;
+                        bar.children.push(time);
+                        col.children.push(bar);
+                        vec![col]
+                    }
+                    "img" => {
+
                         let img = self.image(url);
                         let (iw, ih) = img
                             .as_ref()

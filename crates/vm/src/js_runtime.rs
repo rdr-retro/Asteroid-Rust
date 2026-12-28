@@ -186,6 +186,67 @@ const TIME_BUDGET_SECS: u64 = 180;
 const GLOBAL: usize = 0;
 const DOC: usize = 1;
 const LOCATION: usize = 5;
+/// What the host player can really decode (ffmpeg on desktop,
+/// the same pipeline in Asteroid): progressive MP4/WebM/Ogg plus
+/// DASH/HLS manifests. Returns "probably"/"maybe"/"" like
+/// HTMLMediaElement.canPlayType. Codecs we cannot decode (HEVC
+/// in MP4, AV1 without a decoder build) stay "" so pages can
+/// pick a format that will actually play.
+fn can_play_type(mime: &str) -> &'static str {
+    let lower = mime.to_ascii_lowercase();
+    let (container, params) = match lower.split_once(';') {
+        Some((c, rest)) => (c.trim(), rest),
+        None => (lower.trim(), ""),
+    };
+    let codecs = params
+        .split("codecs")
+        .nth(1)
+        .map(|rest| {
+            rest.trim_start_matches(['=', ' ', '"', '\''])
+                .trim_end_matches(['"', '\''])
+        })
+        .unwrap_or("");
+    let known = |list: &[&str]| {
+        !codecs.is_empty()
+            && codecs
+                .split(',')
+                .all(|c| list.iter().any(|k| c.trim().starts_with(k)))
+    };
+    match container {
+        "video/mp4" | "audio/mp4" | "video/x-m4v" => {
+            if codecs.is_empty() {
+                "maybe"
+            } else if known(&["avc1", "avc3", "mp4a", "mp4v"]) {
+                "probably"
+            } else {
+                ""
+            }
+        }
+        "video/webm" | "audio/webm" => {
+            if codecs.is_empty() {
+                "maybe"
+            } else if known(&["vp8", "vp9", "vp09", "opus", "vorbis"]) {
+                "probably"
+            } else {
+                ""
+            }
+        }
+        "video/ogg" | "audio/ogg" | "application/ogg" => {
+            if codecs.is_empty() || known(&["theora", "vorbis", "opus", "flac"]) {
+                "maybe"
+            } else {
+                ""
+            }
+        }
+        "audio/mpeg" | "audio/mp3" | "audio/aac" | "audio/wav" | "audio/x-wav"
+        | "audio/flac" | "video/quicktime" => "maybe",
+        // Manifests the host demuxer reads directly.
+        "application/dash+xml" | "application/vnd.apple.mpegurl"
+        | "application/x-mpegurl" => "maybe",
+        _ => "",
+    }
+}
+
 fn array_index(k: &str) -> Option<u32> {
     if k.starts_with('+') || (k.starts_with('0') && k.len() > 1) {
         return None;
@@ -2152,6 +2213,71 @@ impl<'a> Vm<'a> {
             "namespaceURI" => text("http://www.w3.org/1999/xhtml"),
             "prefix" | "shadowRoot" | "assignedSlot" | "nodeValue" => Null,
             "isConnected" => Bool(true),
+            // HTMLMediaElement state. The host player owns real
+            // playback; JS sees the declared source/duration and
+            // the paused flag play()/pause() maintain. readyState
+            // stays 0 until a source exists (no fake metadata).
+            "currentSrc" => text({
+                let direct = attr("src");
+                if !direct.is_empty() {
+                    direct
+                } else {
+                    self.state.heap[id]
+                        .props
+                        .get("src")
+                        .map(V::string)
+                        .unwrap_or_default()
+                }
+            }),
+            "poster" => text(attr("poster")),
+            "controls" => Bool(attrs.iter().any(|(key, _)| key == "controls")),
+            "autoplay" => Bool(attrs.iter().any(|(key, _)| key == "autoplay")),
+            "loop" => Bool(attrs.iter().any(|(key, _)| key == "loop")),
+            "muted" | "defaultMuted" => Bool(
+                self.state.heap[id]
+                    .props
+                    .get("muted")
+                    .map(V::truth)
+                    .unwrap_or_else(|| attrs.iter().any(|(key, _)| key == "muted")),
+            ),
+            "paused" => Bool(
+                self.state.heap[id]
+                    .props
+                    .get("__paused")
+                    .map(V::truth)
+                    .unwrap_or(true),
+            ),
+            "ended" | "seeking" => Bool(false),
+            "currentTime" => Num(
+                self.state.heap[id]
+                    .props
+                    .get("currentTime")
+                    .map(V::number)
+                    .unwrap_or(0.),
+            ),
+            "duration" => Num(
+                attr("data-duration")
+                    .parse::<f64>()
+                    .unwrap_or(f64::NAN),
+            ),
+            "readyState" => Num(if attr("src").is_empty() { 0. } else { 1. }),
+            "networkState" => Num(if attr("src").is_empty() { 0. } else { 2. }),
+            "videoWidth" | "videoHeight" => Num(0.),
+            "volume" => Num(
+                self.state.heap[id]
+                    .props
+                    .get("volume")
+                    .map(V::number)
+                    .unwrap_or(1.),
+            ),
+            "playbackRate" => Num(
+                self.state.heap[id]
+                    .props
+                    .get("playbackRate")
+                    .map(V::number)
+                    .unwrap_or(1.),
+            ),
+            "error" => Null,
             "baseURI" => text(
                 self.state.heap[DOC]
                     .props
@@ -2185,6 +2311,12 @@ impl<'a> Vm<'a> {
                     .get("body")
                     .cloned()
                     .unwrap_or(Null),
+            });
+        }
+        if matches!(base, Native("MediaSource")) {
+            return Ok(match k {
+                "isTypeSupported" => Native("MediaSource.isTypeSupported"),
+                _ => U,
             });
         }
         if matches!(base, Native("URL")) {
@@ -2472,6 +2604,11 @@ impl<'a> Vm<'a> {
                         | "scrollHeight" | "nodeValue" | "baseURI" | "textContent"
                         | "contentDocument" | "contentWindow" | "body" | "head"
                         | "documentElement" | "activeElement"
+                        | "currentTime" | "duration" | "paused" | "ended"
+                        | "readyState" | "networkState" | "currentSrc"
+                        | "videoWidth" | "videoHeight" | "muted" | "volume"
+                        | "playbackRate" | "controls" | "autoplay" | "loop"
+                        | "poster" | "error" | "seeking" | "defaultMuted"
                 )
             {
                 // body/head/documentElement only mean the subdocument on a
@@ -5140,9 +5277,62 @@ impl<'a> Vm<'a> {
                 }
                 Ok(shadow)
             }
-            "canPlayType" => Ok(text("")),
-            "play" => Ok(Native("Promise.reject")),
-            "pause" | "load" => Ok(U),
+            "canPlayType" => Ok(text(can_play_type(&first.string()))),
+            "MediaSource.isTypeSupported" => {
+                // MSE segment appending is not implemented in the
+                // host yet; claiming support would send players
+                // down a path that cannot play. DASH/HLS manifests
+                // as a plain <video src> do play (see canPlayType).
+                Ok(Bool(false))
+            }
+            "play" => {
+                let has_source = match &receiver {
+                    Obj(i) => {
+                        let prop_src = self.state.heap[*i]
+                            .props
+                            .get("src")
+                            .map(V::string)
+                            .unwrap_or_default();
+                        if !prop_src.is_empty() && !prop_src.starts_with("blob:") {
+                            true
+                        } else if let Some(handle) = self.state.heap[*i].dom.clone() {
+                            let _ = self.sync_preview();
+                            self.find_snapshot(&handle).is_some_and(|(_, attrs, _, _)| {
+                                attrs.iter().any(|(k, v)| {
+                                    k.eq_ignore_ascii_case("src")
+                                        && !v.is_empty()
+                                        && !v.starts_with("blob:")
+                                })
+                            })
+                        } else {
+                            false
+                        }
+                    }
+                    _ => false,
+                };
+                if has_source {
+                    if let Obj(i) = receiver.clone() {
+                        self.put(i, "__paused".into(), Bool(false))?;
+                    }
+                    self.native("Promise.resolve", U, vec![U])
+                } else {
+                    let err = self.native(
+                        "Error",
+                        U,
+                        vec![text(
+                            "NotSupportedError: no playable source (MediaSource/DASH segments are not supported yet)",
+                        )],
+                    )?;
+                    self.native("Promise.reject", U, vec![err])
+                }
+            }
+            "pause" => {
+                if let Obj(i) = receiver.clone() {
+                    self.put(i, "__paused".into(), Bool(true))?;
+                }
+                Ok(U)
+            }
+            "load" => Ok(U),
             "appendChild" | "removeChild" => {
                 let parent_handle = self
                     .dom_handle_of(&receiver)
