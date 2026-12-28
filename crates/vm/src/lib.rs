@@ -3829,18 +3829,20 @@ impl Vm {
                 self.drawer_canvas = Some((content, img));
             }
         }
-        self.recycle_canvases(canvases);
         self.profile("render tree",t);
         // Liquid Glass interno: el sistema rellena los elementos que la
         // app marcó (setTag "asteroid:liquid-glass") sobre el fondo ya
-        // dibujado, antes de los overlays del sistema.
+        // dibujado, antes de los overlays del sistema. Los lienzos
+        // propios se reciclan después: la máscara de la forma que
+        // morfea (llamada) sale del alfa de su lienzo de este frame.
         let shade_reveal = if status_bar && shade > 0.001 {
             let nav_h = if nav_bar { gui::nav_bar_h() } else { 0 };
             (shade.clamp(0.0, 1.0) * (height as i32 - nav_h) as f32).round() as i32
         } else {
             0
         };
-        liquid::composite(self, &mut fb, fingerprint, shade_reveal);
+        liquid::composite(self, &mut fb, fingerprint, shade_reveal, &canvases);
+        self.recycle_canvases(canvases);
         if let Some(line) = liquid::take_shade_log() {
             self.log_framework(line);
         }

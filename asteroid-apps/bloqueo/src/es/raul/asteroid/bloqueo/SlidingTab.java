@@ -771,7 +771,8 @@ public class SlidingTab extends ViewGroup {
      * cristal; la geometría se extiende fuera de pantalla para que
      * el lado pegado al borde sea recto, como la forma de siempre.
      * Sin la feature no se marca nada y van sólidos (Android
-     * normal). Solo lo pide la pantalla de bloqueo, no la llamada.
+     * normal). Lo piden la pantalla de bloqueo y la de llamada
+     * (orden de Raúl 2026-12-28).
      */
     public void setLiquidGlass(boolean on) {
         mLiquidGlass = on && getContext().getPackageManager()

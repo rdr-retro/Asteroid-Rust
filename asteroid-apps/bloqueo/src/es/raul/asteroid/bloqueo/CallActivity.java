@@ -118,6 +118,9 @@ public class CallActivity extends Activity implements SlidingTab.OnTriggerListen
         mState.setText(R.string.call_incoming);
 
         mSelector = (SlidingTab) findViewById(R.id.tab_selector);
+        // Tiradores de cristal como los de bloqueo y el dock (orden
+        // de Raúl 2026-12-28). Sin la feature van sólidos.
+        mSelector.setLiquidGlass(true);
         mSelector.setHoldAfterTrigger(true, true);
         mSelector.setLeftHintText(R.string.call_answer);
         mSelector.setLeftTabResources(R.drawable.ic_jog_dial_answer, R.drawable.jog_tab_target_answer,

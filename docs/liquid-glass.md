@@ -127,6 +127,15 @@ rectángulo detrás del reloj: fuera de los glifos no se toca ni un
 píxel (test `glass_mask_lives_inside_the_glyph_shape`). Sin la
 feature, el texto va sólido como siempre.
 
+Con `canvas=<alfa>` la máscara sale del alfa del lienzo propio de
+una vista que se dibuja a sí misma (la forma que morfea de la
+pantalla de llamada, orden de Raúl 2026-12-28): la vista pinta su
+forma con ese alfa bajo (24) para que el fondo se vea tras el
+cristal, marca `asteroid:liquid-glass-mask;canvas=24;tint=0x…` con
+el tinte del frame, y el compositor escala ese alfa a cobertura
+completa conservando el antialias del borde. El cristal acompaña
+el cambio de forma frame a frame, sin saltos ni recortes.
+
 El `blur` es un desenfoque gaussiano ligero POR ENCIMA del cristal ya
 pintado, opt-in por elemento (orden de Raúl: el mismo botón con el
 mismo glass y gaussiano ligero encima, sin perder el glass). Se
@@ -722,6 +731,31 @@ No verificado:
   identidad demo/cortina/bloqueo intacta). Sin verificar en
   hardware M11/S3 mini.
 
+- Pantalla de llamada (orden de Raúl 2026-12-28: «Ahora en la
+  pantalla de la llamada tanto en los tiradores como en en la
+  forma que cambia de animación»). Tiradores de contestar/rechazar
+  (`SlidingTab` en `CallActivity`) con el mismo estilo que el dock
+  y bloqueo (`setLiquidGlass(true)`, clean, centro uniforme, sin
+  cerco ni blanco fuera). La forma que morfea es `MorphView` (las
+  figuras Material 3 Expressive, 650 ms por paso, color cambiante
+  e icono dentro): de cristal con máscara desde el alfa de su
+  lienzo propio (`canvas=24`, tinte = color de la figura en cada
+  frame), así el cristal sigue el cambio de forma continuo. La
+  purificación RGB de la máscara quedó limitada a la banda del
+  filo (9 px): en el interior posterizaba el tinte saturado
+  (verde -> negro, rosa -> rojo puro). Verificado en escritorio
+  con llamada entrante simulada (`phone::set_call` Ringing en el
+  test `lock_screen.rs`, sin llamada real): log «2 elemento(s) y
+  1 máscara(s)», gesto de contestar y rechazar reverificado
+  (órdenes Answer/HangUp), capturas `liquid-glass-llamada.png` y
+  `liquid-glass-llamada-morph.png` (otro paso de la animación).
+  El icono dentro de la figura queda bajo el cristal tintado, algo
+  suave. Tests crate 23/23 (nuevo
+  `glass_mask_saturated_tint_is_not_posterized`), VM liquid 5/5,
+  `lock_screen` 2/2 (su aserción de píxel sólido de la pestaña de
+  bloqueo estaba obsoleta desde el cristal de bloqueo). Sin
+  verificar en hardware M11/S3 mini ni llamada real.
+
 ## Compilar, ejecutar y reproducir
 
 Material y demo de escritorio (captura + mediciones):
@@ -787,4 +821,14 @@ cargo build -p asteroid-apk --bin apk-run
   --size 720x1560 --density 2 --nav --lock \
   --screenshot liquid-glass-bloqueo.png
 # gesto: --swipe 100,1330,620,1330 desbloquea con el tirador izquierdo
+```
+
+Pantalla de llamada en escritorio (sin llamada real: el test simula
+la entrante con `phone::set_call` Ringing y verifica gesto de
+contestar/rechazar y el log de cristal):
+
+```bash
+asteroid-apps/bloqueo/build.sh   # deja el APK incrustado del sistema
+RUST_MIN_STACK=67108864 cargo test -p asteroid-apk --test lock_screen
+# log esperado: «Liquid Glass: 2 elemento(s) y 1 máscara(s)»
 ```

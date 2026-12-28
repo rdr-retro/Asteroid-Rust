@@ -1167,7 +1167,7 @@ pub fn render_glass_mask(
             b *= 1.0 - shade;
             let i = y * w + x;
             surface[i] = blend(surface[i], r, g, b, cover);
-            if quality != Quality::Fake && d > 0.0 {
+            if quality != Quality::Fake && d > 0.0 && d < 9.0 {
                 if d < 3.0 {
                     // Apagado corto junto al contorno del glifo: con
                     // el de la gota (6,5 px) la franja RGB del filo
@@ -1175,7 +1175,10 @@ pub fn render_glass_mask(
                     surface[i] = fade_chroma(surface[i], smooth01((d - 0.5) / 2.5));
                 }
                 // Purificación RGB pura sin marrones, solo donde hay
-                // color de verdad y el fondo es neutro.
+                // color de verdad y el fondo es neutro, y solo en la
+                // banda del filo: en el interior posterizaba el
+                // tinte saturado de la forma que morfea de la
+                // llamada (verde -> negro, rosa -> rojo puro).
                 let p = surface[i];
                 let (pr, pg, pb) = (p >> 16 & 255, p >> 8 & 255, p & 255);
                 let chroma = pr.max(pg).max(pb) - pr.min(pg).min(pb);
@@ -2519,5 +2522,28 @@ mod tests {
         render_glass_mask(&mut fake, w, h, &mask, Quality::Fake, 1.0, 0x99da_e2ff);
         assert_eq!(fake[200 * w + 100], bg[200 * w + 100]);
         assert_ne!(fake[200 * w + 200], bg[200 * w + 200]);
+    }
+
+    #[test]
+    fn glass_mask_saturated_tint_is_not_posterized() {
+        // Forma que morfea de la llamada: tinte saturado (verde
+        // Material) sobre fondo mate. La purificación RGB es del
+        // filo; en el interior posterizaba el tinte a negro/rojo
+        // puro y la figura se veía horrible.
+        let (w, h) = (400, 400);
+        let bg = vec![0xff46_594d; w * h];
+        let mut mask = vec![0u8; w * h];
+        for y in 60..340 {
+            for x in 60..340 {
+                mask[y * w + x] = 255;
+            }
+        }
+        let mut surface = bg.clone();
+        render_glass_mask(&mut surface, w, h, &mask, Quality::Full, 1.0, 0xb31e_8e3e);
+        let center = surface[200 * w + 200];
+        let (r, g, b) = (center >> 16 & 255, center >> 8 & 255, center & 255);
+        assert!(g > r && g > b, "centro sin tinte verde: {center:08x}");
+        assert!(r > 20 && g < 220, "centro posterizado: {center:08x}");
+        assert_eq!(surface[10 * w + 10], bg[10 * w + 10], "fuera de la forma tocado");
     }
 }

@@ -77,9 +77,13 @@ fn the_app_locks_unlocks_and_silences() {
     vm.set_lock_dark(true);
     vm.lock_screen();
     let dark = vm.render_gui(W, H).unwrap();
-    // Pestaña de desbloquear: contenedor primario de cada tema.
+    // Pestaña de desbloquear: de cristal desde el 2026-12-28, ya no
+    // el contenedor sólido de cada tema; el tema sí cambia el fondo
+    // que refracta.
     let at = 1290 * W + 20;
-    assert_eq!((light.pixels[at], dark.pixels[at]), (0xffc5_e7ff, 0xff00_4c6c));
+    assert_ne!(light.pixels[at], dark.pixels[at]);
+    assert_ne!(light.pixels[at], 0xffc5_e7ff);
+    assert_ne!(dark.pixels[at], 0xff00_4c6c);
     assert!(gui::lock_dark());
 }
 
@@ -98,6 +102,11 @@ fn a_call_opens_over_anything_and_goes_away() {
     assert!(vm.call_tick() && !vm.call_tick(), "avisa una sola vez");
     vm.render_gui(W, H).unwrap();
     assert!(on_call(&vm) && vm.is_locked());
+    // Tiradores y forma que morfea de cristal (orden de Raúl
+    // 2026-12-28): dos elementos y una máscara compuestos.
+    assert!(vm.framework_log_tail(400).iter().any(|l|
+        l.contains("Liquid Glass: 2 elemento(s) y 1 máscara(s)")),
+        "{:#?}", vm.framework_log_tail(12));
     drag(&mut vm, 660, 120, true);
     assert_eq!(orders.try_iter().collect::<Vec<_>>(), [Order::HangUp(1)]);
     phone::set_call(None);

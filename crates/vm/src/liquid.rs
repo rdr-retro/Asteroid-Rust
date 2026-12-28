@@ -20,6 +20,12 @@
 //! real de los glifos renderizados (reloj de bloqueo), no en un
 //! rectángulo detrás. La app pone el texto transparente y el
 //! sistema compone el cristal con su máscara.
+//! Con `canvas=<alfa>` la máscara sale del alfa del lienzo propio
+//! de una vista que se dibuja a sí misma (la forma que morfea en
+//! la pantalla de llamada, orden de Raúl 2026-12-28): la vista
+//! pinta su forma con ese alfa bajo para que el fondo se vea tras
+//! el cristal, y el sistema escala ese alfa a cobertura completa.
+//! Así el cristal acompaña el cambio de forma frame a frame.
 //!
 //! Todos los elementos marcados del árbol forman UN `GlassContainer`
 //! con backdrop compartido, como `GlassEffectContainer` de Apple.
@@ -162,26 +168,64 @@ fn parse_tag(tag: &str, bounds: (i32, i32, i32, i32), density: f32, pressed: boo
 
 pub(crate) const MASK_PREFIX: &str = "asteroid:liquid-glass-mask";
 
-/// Parsea la marca de máscara de texto; devuelve el tinte (0 sin él).
-fn parse_mask_tag(tag: &str) -> Option<u32> {
+/// Parsea la marca de máscara; devuelve el tinte (0 sin él) y, si
+/// va `canvas=<alfa>`, el alfa con que la vista pintó su forma en
+/// su lienzo propio.
+fn parse_mask_tag(tag: &str) -> Option<(u32, Option<u8>)> {
     let rest = tag.trim().strip_prefix(MASK_PREFIX)?;
     if !rest.is_empty() && !rest.starts_with(';') {
         return None;
     }
     let mut tint = 0u32;
+    let mut canvas = None;
     for part in rest.split(';').skip(1) {
-        if let Some(("tint", v)) = part.split_once('=') {
-            let hex = v.trim().strip_prefix("0x").unwrap_or(v.trim());
-            if let Ok(t) = u32::from_str_radix(hex, 16) {
-                tint = t;
+        match part.split_once('=') {
+            Some(("tint", v)) => {
+                let hex = v.trim().strip_prefix("0x").unwrap_or(v.trim());
+                if let Ok(t) = u32::from_str_radix(hex, 16) {
+                    tint = t;
+                }
             }
+            Some(("canvas", v)) => {
+                if let Ok(a) = v.trim().parse::<u8>() {
+                    if a > 0 {
+                        canvas = Some(a);
+                    }
+                }
+            }
+            _ => {}
         }
     }
-    Some(tint)
+    Some((tint, canvas))
+}
+
+/// Máscara desde el alfa del lienzo propio de la vista, escalado
+/// desde el alfa bajo con que pintó su forma a cobertura completa
+/// (el antialias del borde se conserva al escalar).
+fn canvas_mask(node: &ViewNode, img: &crate::gui::GuiImage, alpha: u8,
+               width: usize, height: usize) -> Vec<u8> {
+    let mut mask = vec![0u8; width * height];
+    let (x0, y0) = (node.bounds.0, node.bounds.1);
+    for y in 0..img.height {
+        let sy = y0 + y as i32;
+        if sy < 0 || sy >= height as i32 {
+            continue;
+        }
+        for x in 0..img.width {
+            let sx = x0 + x as i32;
+            if sx < 0 || sx >= width as i32 {
+                continue;
+            }
+            let a = (img.pixels[y * img.width + x] >> 24) as u32;
+            mask[sy as usize * width + sx as usize] =
+                (a * 255 / alpha as u32).min(255) as u8;
+        }
+    }
+    mask
 }
 
 fn collect(vm: &Vm, node: &ViewNode, density: f32, out: &mut Vec<GlassElement>,
-           masks: &mut Vec<(ViewNode, u32)>) {
+           masks: &mut Vec<(ViewNode, u32, Option<u8>)>) {
     if node.visibility != 0 {
         return;
     }
@@ -195,8 +239,8 @@ fn collect(vm: &Vm, node: &ViewNode, density: f32, out: &mut Vec<GlassElement>,
             }
         }
     }
-    if let Some(tint) = parse_mask_tag(&tag) {
-        masks.push((node.clone(), tint));
+    if let Some((tint, canvas)) = parse_mask_tag(&tag) {
+        masks.push((node.clone(), tint, canvas));
     } else if let Some(el) = parse_tag(&tag, node.bounds, density, node.pressed) {
         out.push(el);
     }
@@ -208,7 +252,8 @@ fn collect(vm: &Vm, node: &ViewNode, density: f32, out: &mut Vec<GlassElement>,
 /// Rellena con cristal los elementos marcados de la app en ejecución.
 /// `generation` es la huella del frame: si el fondo no cambió, el
 /// backdrop compartido se reusa.
-pub(crate) fn composite(vm: &mut Vm, fb: &mut Framebuffer, generation: u64, shade_reveal: i32) {
+pub(crate) fn composite(vm: &mut Vm, fb: &mut Framebuffer, generation: u64, shade_reveal: i32,
+                        canvases: &std::collections::HashMap<u32, crate::gui::GuiImage>) {
     if fb.rec.is_some() || fb.pixels.len() != fb.width * fb.height {
         return; // modo grabación de órdenes: no hay píxeles que componer
     }
@@ -221,7 +266,7 @@ pub(crate) fn composite(vm: &mut Vm, fb: &mut Framebuffer, generation: u64, shad
     // lo que asoma por debajo del borde revelado sí conserva el suyo.
     if shade_reveal > 0 {
         elements.retain(|e| e.y >= shade_reveal as f32);
-        masks.retain(|(n, _)| n.bounds.1 >= shade_reveal);
+        masks.retain(|(n, _, _)| n.bounds.1 >= shade_reveal);
     }
     if elements.is_empty() && masks.is_empty() {
         return;
@@ -229,9 +274,15 @@ pub(crate) fn composite(vm: &mut Vm, fb: &mut Framebuffer, generation: u64, shad
     let (w, h) = (fb.width, fb.height);
     let Some(quality) = pick_quality(w * h) else { return };
     // Cristal en la fuente: máscara real de los glifos del nodo.
+    // Con `canvas=<alfa>`, máscara del alfa del lienzo propio de la
+    // vista (la forma que morfea de la llamada): el cristal sigue
+    // la forma de este frame, sin saltos ni recortes.
     let mut mask_pixels = 0usize;
-    for (node, tint) in &masks {
-        let mask = crate::gui::render_node_mask(node, w, h);
+    for (node, tint, canvas) in &masks {
+        let mask = match canvas.and_then(|a| canvases.get(&node.handle).map(|img| (a, img))) {
+            Some((alpha, img)) => canvas_mask(node, img, alpha, w, h),
+            None => crate::gui::render_node_mask(node, w, h),
+        };
         let stats = asteroid_liquid_glass::render_glass_mask(
             &mut fb.pixels, w, h, &mask, quality, 1.0, *tint,
         );
@@ -254,9 +305,9 @@ pub(crate) fn composite(vm: &mut Vm, fb: &mut Framebuffer, generation: u64, shad
         if !comp.logged {
             comp.logged = true;
             log_line = Some(format!(
-                "Liquid Glass: {} elemento(s) y {} máscara(s) de texto de la app \
+                "Liquid Glass: {} elemento(s) y {} máscara(s) de la app \
                  compuestos por el sistema ({quality:?}, backdrop {} bytes, \
-                 snapshot {} bytes, {} píxeles de glifo)",
+                 snapshot {} bytes, {} píxeles de máscara)",
                 comp.container.elements().len(),
                 masks.len(),
                 stats.buffer_bytes,
@@ -642,8 +693,13 @@ mod tests {
         assert_eq!((el.x, el.w, el.radius), (-80.0, 288.0, 80.0));
         // Marca de máscara de texto (reloj de bloqueo).
         assert_eq!(parse_mask_tag("asteroid:liquid-glass-mask;tint=0xff004c6c"),
-            Some(0xff00_4c6c));
-        assert_eq!(parse_mask_tag("asteroid:liquid-glass-mask"), Some(0));
+            Some((0xff00_4c6c, None)));
+        assert_eq!(parse_mask_tag("asteroid:liquid-glass-mask"), Some((0, None)));
+        // Máscara desde el lienzo propio (forma que morfea, llamada).
+        assert_eq!(parse_mask_tag("asteroid:liquid-glass-mask;canvas=24;tint=0xb31e8e3e"),
+            Some((0xb31e_8e3e, Some(24))));
+        assert_eq!(parse_mask_tag("asteroid:liquid-glass-mask;canvas=0"),
+            Some((0, None)));
         assert!(parse_mask_tag("asteroid:liquid-glass").is_none());
         assert!(parse_mask_tag("asteroid:liquid-glass-maskx").is_none());
         // No es marca nuestra: no se toca.
