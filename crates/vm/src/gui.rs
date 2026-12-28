@@ -698,7 +698,7 @@ mod power_menu;
 mod systemui17;
 pub use charging::ChargeAnim;
 pub use power_menu::{power_menu_hit, PowerAction, PowerMenuHit, PowerPanel, POWER_MENU};
-pub use systemui17::{apply_brightness, brightness_position, draw_nav_bar_17, draw_shade_17, draw_shade_17_content, draw_status_bar_17, parse_path_data, qs_state, set_lock_dark, lock_dark, set_qs_state, shade_layout, QsState, QS_TILES, QS_TILE_LABELS};
+pub use systemui17::{apply_brightness, brightness_position, draw_nav_bar_17, draw_shade_17, draw_shade_17_content, draw_status_bar_17, draw_status_bar_17_glass, parse_path_data, qs_state, set_lock_dark, lock_dark, set_qs_state, shade_layout, QsState, QS_TILES, QS_TILE_LABELS};
 #[cfg(test)]
 pub(crate) use systemui17::draw_vector;
 pub(crate) use systemui17::fill_round;
@@ -7663,12 +7663,19 @@ pub(crate) fn draw_system(
     draw_tree(&mut fb, root, (top, height as i32 - top - nav_h), canvases, crate::pool::cores());
     if let Some(text) = toast { draw_toast(&mut fb, text, nav_h); }
     if status_bar {
-        draw_status_bar(&mut fb, width as i32, notifications, state);
         // La cortina sigue al dedo: se revela hasta donde llega el
         // arrastre (fracción de la pantalla), no de golpe. Abierta del
         // todo llega hasta abajo (hasta la barra de navegación si la hay).
         let shade_h = height as i32 - nav_h;
         let reveal = (shade_fraction.clamp(0.0, 1.0) * shade_h as f32).round() as i32;
+        // Con la cortina bajando, la barra no se pinta opaca antes
+        // del cristal: sería el fondo que el cristal muestrea y
+        // luego una franja plana con corte sobre el panel. La
+        // barra se dibuja en modo liquid dentro del contenido de
+        // la cortina, una sola pieza. Cerrada, aspecto normal.
+        if reveal == 0 || fb.recorded() {
+            draw_status_bar(&mut fb, width as i32, notifications, state);
+        }
         if reveal > 0 && fb.recorded() {
             // Grabación de órdenes: sin píxeles que componer, panel
             // opaco como antes (el cristal no se finge).
@@ -7708,7 +7715,14 @@ pub(crate) fn draw_system(
                 fb.fill_rect(0, reveal, width as i32, shade_h - reveal, alpha << 24);
                 let hw = dp(32.0);
                 systemui17::fill_round(&mut fb, ((width as i32 - hw) / 2, reveal - dp(10.0), hw, dp(4.0)), dp(2.0), 0xff8e_9099);
-                draw_status_bar(&mut fb, width as i32, notifications, state);
+                // Si el cristal aún no tapa toda la barra, la
+                // restauración de abajo se llevó su parte inferior:
+                // se redibuja en modo liquid (fondo normal solo en
+                // lo no tapado). Si ya la tapa entera, los glifos
+                // del contenido quedan tal cual, sin repintar.
+                if reveal < status_h {
+                    draw_status_bar_17_glass(&mut fb, width as i32, notifications, state, reveal);
+                }
             }
         }
     }

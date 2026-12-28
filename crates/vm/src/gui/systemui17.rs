@@ -372,10 +372,47 @@ fn with_alpha(color: u32, a: u32) -> u32 {
 /// Android 17 status bar: clock (and notification icons) on the left,
 /// wifi, mobile signal and the unified battery on the right.
 pub fn draw_status_bar_17(fb: &mut Framebuffer, width: i32, notifications: &[NotificationItem], state: &StatusBarState) {
+    draw_status_bar_17_inner(fb, width, notifications, state, None);
+}
+
+/// Barra de estado en modo Liquid (orden de Raúl 2026-12-28): al
+/// bajar la cortina, la barra es la misma pieza de cristal que el
+/// panel, sin corte entre batería/señal/hora y la cortina. No se
+/// pinta fondo opaco sobre el cristal ya compuesto (eso era el
+/// corte: una franja plana sobre el panel); solo los glifos encima.
+/// `reveal` es cuánto ha bajado la cortina siguiendo al dedo: la
+/// parte de la barra aún sin tapar conserva su fondo normal y la
+/// tinta se funde a blanco según el cristal oscuro la cubre, sin
+/// salto en ningún punto del arrastre. Al cerrar (reveal 0) no se
+/// llama aquí: la barra vuelve a su aspecto normal de siempre.
+pub fn draw_status_bar_17_glass(fb: &mut Framebuffer, width: i32, notifications: &[NotificationItem], state: &StatusBarState, reveal: i32) {
+    draw_status_bar_17_inner(fb, width, notifications, state, Some(reveal));
+}
+
+fn draw_status_bar_17_inner(fb: &mut Framebuffer, width: i32, notifications: &[NotificationItem], state: &StatusBarState, glass_reveal: Option<i32>) {
     let bar_h = status_bar_h();
     let (bg, light) = content_tone(fb, bar_h);
-    fb.fill_rect(0, 0, width, bar_h, bg);
-    let ink = if light { 0xff1f_1f1f } else { 0xffff_ffff };
+    let normal_ink = if light { 0xff1f_1f1f } else { 0xffff_ffff };
+    let ink = match glass_reveal {
+        None => {
+            fb.fill_rect(0, 0, width, bar_h, bg);
+            normal_ink
+        }
+        Some(reveal) => {
+            if reveal < bar_h {
+                // Lo que el cristal aún no tapa: fondo normal.
+                fb.fill_rect(0, reveal.max(0), width, bar_h - reveal.max(0), bg);
+            }
+            // Tinta fundida a blanco (el tinte de la cortina es
+            // oscuro) en proporción a la barra ya cubierta.
+            let k = (reveal as f32 / bar_h.max(1) as f32).clamp(0.0, 1.0);
+            let mix = |c: u32| {
+                let v = (c & 0xff) as f32;
+                (v + (255.0 - v) * k).round() as u32
+            };
+            0xff00_0000 | (mix(normal_ink >> 16) << 16) | (mix(normal_ink >> 8) << 8) | mix(normal_ink)
+        }
+    };
     // Clock, left, con el margen lateral común de la barra.
     let (clock, _) = host_clock();
     let size = sp(14.0);
@@ -469,6 +506,33 @@ mod tests {
         let bar = status_bar_h() as usize * 360;
         let light = fb.pixels[..bar].iter().filter(|p| (**p & 0xff) > 0xc0).count();
         assert!(light > 50, "light clock/icons on a dark app: {light}");
+    }
+
+    #[test]
+    fn glass_status_bar_has_no_opaque_seam() {
+        set_density(2.0);
+        // Cristal ya compuesto: degradado continuo barra+panel.
+        let mut fb = Framebuffer::new(720, 400, 0xff20_3040);
+        for y in 0..400usize {
+            let v = 0x20 + (y / 4) as u32;
+            for x in 0..720usize {
+                fb.pixels[y * 720 + x] = 0xff00_0000 | (v << 16) | ((v + 16) << 8) | (v + 32);
+            }
+        }
+        let before = fb.pixels.clone();
+        let bar_h = status_bar_h();
+        draw_status_bar_17_glass(&mut fb, 720, &[], &StatusBarState::default(), 400);
+        // Sin franja opaca: la inmensa mayoría de la barra sigue
+        // siendo el cristal de debajo (solo cambian los glifos) y
+        // la fila del corte antiguo continúa el degradado.
+        let changed = (0..bar_h as usize * 720).filter(|&i| fb.pixels[i] != before[i]).count();
+        assert!(changed < bar_h as usize * 720 / 4, "glifos, no franja: {changed}");
+        assert_eq!(fb.pixels[(bar_h as usize - 1) * 720 + 360], before[(bar_h as usize - 1) * 720 + 360]);
+        assert_eq!(fb.pixels[bar_h as usize * 720 + 360], before[bar_h as usize * 720 + 360]);
+        // Arrastre parcial: fondo normal solo bajo el reveal.
+        let mut fb = Framebuffer::new(720, 400, 0xff20_3040);
+        draw_status_bar_17_glass(&mut fb, 720, &[], &StatusBarState::default(), bar_h / 2);
+        assert_eq!(fb.pixels[360], 0xff20_3040, "cristal intacto arriba");
     }
 
     #[test]
@@ -850,8 +914,9 @@ pub fn draw_shade_17_content(fb: &mut Framebuffer, width: i32, height: i32, noti
     // Drag handle at the panel's bottom edge.
     let hw = dp(32.0);
     fill_round(fb, ((width - hw) / 2, panel_bottom - dp(10.0), hw, dp(4.0)), dp(2.0), 0xff8e_9099);
-    // The status bar stays on top of the shade, now over the panel.
-    draw_status_bar_17(fb, width, notifications, state);
+    // La barra de estado es la misma pieza de cristal que la
+    // cortina (modo liquid, sin corte): glifos sobre el panel.
+    draw_status_bar_17_glass(fb, width, notifications, state, panel_bottom);
 }
 
 /// Software brightness when no backlight driver took the level:

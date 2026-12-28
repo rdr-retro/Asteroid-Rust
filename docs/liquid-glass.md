@@ -251,6 +251,13 @@ El dock queda como estaba, sin tocar.
   en `Fake` snapshot y blur son cero y queda tinte translúcido con
   filo inferior. El contenido de la cortina va sobre el cristal y
   no se distorsiona.
+- Barra de estado en modo liquid: al bajar la cortina, la barra
+  (hora, señal, batería) es la misma pieza de cristal que el panel,
+  sin corte entre barra y cortina: no se pinta fondo opaco sobre el
+  cristal, solo los glifos encima, con la tinta fundiéndose a
+  blanco según el reveal cubre la barra y fondo normal solo en lo
+  aún sin tapar durante el arrastre parcial. Al cerrar, la barra
+  vuelve a su aspecto normal de siempre.
 - Gesto intacto: el panel revelado sigue al dedo píxel a píxel y al
   soltar se asienta como antes (v92). El contenido no se sale del
   panel revelado y el velo sobre lo no tapado se mantiene. Con la
@@ -502,6 +509,23 @@ No verificado:
   línea del fondo ampliada pero acotada en vertical y lateral.
   Tests 20/20, identidad demo/dock intacta, gesto y tile
   reverificados en escritorio.
+- Barra de estado en modo liquid (orden de Raúl: «Veo un corte
+  entre la barra de la batería señal y hora y la cortina debe
+  ponerse modo liquid al bajarlo»): la causa era que el contenido
+  de la cortina terminaba repintando la barra con fondo opaco sobre
+  el cristal, una franja plana con corte sobre el panel, y que la
+  barra opaca se pintaba antes de componer el cristal. Ahora, con
+  la cortina bajando, la barra no se pinta opaca: es la misma pieza
+  de cristal que el panel (`draw_status_bar_17_glass`, solo glifos
+  de hora/batería/señal encima, tinta fundida a blanco según el
+  reveal cubre la barra y fondo normal solo en lo aún sin tapar,
+  sin salto en el arrastre parcial). Cerrada, la barra vuelve a su
+  aspecto normal. Test nuevo
+  `glass_status_bar_has_no_opaque_seam`; tests crate 20/20 y VM
+  shade/glass/liquid/brightness 8/8, identidad demo/dock intacta,
+  gesto y tile Bluetooth reverificados, capturas
+  `liquid-glass-cortina.png` y `liquid-glass-cortina-media.png`
+  sin corte en la zona barra/cortina.
 
 ## Compilar, ejecutar y reproducir
 
