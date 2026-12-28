@@ -2102,24 +2102,60 @@ fn error_framebuffer(msg: &str, width: usize, height: usize) -> Vec<u32> {
             cx += advance;
         }
     };
-    draw(
-        "Android2Rust M11: error",
-        12.0,
-        8.0,
-        20.0,
-        0xffff_ffff,
-        &mut px,
-    );
+    // Titulo segun panel: S3 mini golden 480x800, resto M11.
+    let title = if width <= 480 {
+        "Asteroid S3 mini: error"
+    } else {
+        "Android2Rust M11: error"
+    };
+    draw(title, 12.0, 30.0, 20.0, 0xffff_ffff, &mut px);
+    // Wrap medido con la fuente real: ninguna linea pasa del
+    // ancho nativo menos margenes (480 en el S3 mini), y las
+    // palabras largas (clases/metodos) se parten por caracteres.
+    let text_w = |text: &str, size: f32| -> f32 {
+        let scaled = font.as_scaled(PxScale::from(size * scale));
+        text.chars()
+            .map(|ch| scaled.h_advance(scaled.scaled_glyph(ch).id))
+            .sum()
+    };
+    let max_w = width as f32 - 24.0 * scale;
     let mut lines: Vec<String> = Vec::new();
     let mut cur = String::new();
     for word in msg.split_whitespace() {
-        if cur.len() + word.len() > 34 && !cur.is_empty() {
-            lines.push(std::mem::take(&mut cur));
+        let mut rest = word;
+        loop {
+            let cand = if cur.is_empty() {
+                rest.to_string()
+            } else {
+                format!("{cur} {rest}")
+            };
+            if text_w(&cand, 15.0) <= max_w {
+                cur = cand;
+                break;
+            }
+            if !cur.is_empty() {
+                lines.push(std::mem::take(&mut cur));
+                continue;
+            }
+            // Palabra sola mas ancha que la pantalla: partirla.
+            let mut cut = 1usize;
+            while cut < rest.len()
+                && text_w(&rest[..rest.char_indices().nth(cut).map(|(i, _)| i).unwrap_or(rest.len())], 15.0) <= max_w
+            {
+                cut += 1;
+            }
+            let byte = rest
+                .char_indices()
+                .nth(cut.saturating_sub(1).max(1))
+                .map(|(i, _)| i)
+                .unwrap_or(rest.len());
+            let byte = if byte == 0 { rest.len() } else { byte };
+            lines.push(rest[..byte].to_string());
+            rest = &rest[byte..];
+            if rest.is_empty() {
+                break;
+            }
         }
-        if !cur.is_empty() {
-            cur.push(' ');
-        }
-        cur.push_str(word);
     }
     if !cur.is_empty() {
         lines.push(cur);
@@ -2128,7 +2164,7 @@ fn error_framebuffer(msg: &str, width: usize, height: usize) -> Vec<u32> {
         draw(
             line,
             12.0,
-            60.0 + i as f32 * 20.0,
+            72.0 + i as f32 * 20.0,
             15.0,
             0xff11_1111,
             &mut px,
