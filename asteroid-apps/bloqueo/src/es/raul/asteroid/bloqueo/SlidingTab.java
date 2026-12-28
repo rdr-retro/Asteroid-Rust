@@ -78,7 +78,7 @@ public class SlidingTab extends ViewGroup {
     private int mOrientation;
 
     private boolean mLiquidGlass;
-    private boolean mGlassFullStrip;
+    private boolean mGlassElongatedPill;
     private Slider mLeftSlider;
     private Slider mRightSlider;
     private Slider mCurrentSlider;
@@ -178,7 +178,7 @@ public class SlidingTab extends ViewGroup {
         private final TextView text;
         private final ImageView target;
         private boolean removed;
-        private final int handleWidth;
+        private int handleWidth;
         private final int handleHeight;
         private final int targetSize;
         private int currentState = STATE_NORMAL;
@@ -247,7 +247,7 @@ public class SlidingTab extends ViewGroup {
         }
 
         boolean glass;
-        boolean glassFullStrip;
+        boolean glassElongatedPill;
 
         void setBarBackgroundResource(int barId) {
             // Con cristal, sin barra blanca tras el tirador: la lente
@@ -314,13 +314,12 @@ public class SlidingTab extends ViewGroup {
         }
 
         void showTarget() {
-            // Con la franja completa de cristal sobra la punta: el
-            // ovalo blanco con la flecha del target clasico dentro
-            // de la franja (correccion de Raul 2026-12-28: «Y la
-            // punta»). Queda la franja uniforme, icono y texto; el
-            // gesto y el umbral no cambian. La llamada, sin franja
-            // completa, conserva su target.
-            if (glassFullStrip) {
+            // Con la pildora alargada de cristal sobra la punta:
+            // el ovalo blanco con la flecha del target clasico
+            // (correccion de Raul 2026-12-28: «Y la punta»). Queda
+            // la pildora, icono y texto; el gesto y el umbral no
+            // cambian. La llamada conserva su target.
+            if (glassElongatedPill) {
                 target.setVisibility(View.INVISIBLE);
                 return;
             }
@@ -808,27 +807,34 @@ public class SlidingTab extends ViewGroup {
     }
 
     /**
-     * Como setLiquidGlass, pero el slider de bloqueo entero es
-     * cristal con su forma completa (correccion de Raul
-     * 2026-12-28: «Fatal el slider completo con forma completa sin
-     * pildora»; la lente grande anterior tambien estaba mal). La
-     * zona del slider es la franja inferior de lado a lado
-     * (match_parent x 80dp): esa franja entera es el cristal, sin
-     * ovalo ni pildora encima, en reposo y deslizando. La llamada
-     * sigue con la forma de siempre.
+     * Como setLiquidGlass, pero solo alargando la pildora del
+     * tirador de bloqueo (correccion de Raul 2026-12-28: «dejalo
+     * como antes solo alargando la pildora»; la franja completa
+     * de lado a lado y la lente grande estaban rotas). La
+     * pildora de antes (104x80dp, clean estilo dock) pasa a
+     * 160x80dp, misma altura y estilo, en reposo pegada al
+     * borde y deslizando sin encogerse. La llamada sigue con la
+     * pildora de siempre (104x80dp).
      */
-    public void setLiquidGlass(boolean on, boolean fullStrip) {
-        mGlassFullStrip = fullStrip;
+    public void setLiquidGlass(boolean on, boolean elongatedPill) {
+        mGlassElongatedPill = elongatedPill;
         mLiquidGlass = on && getContext().getPackageManager()
                 .hasSystemFeature("es.raul.asteroid.liquid_glass");
         if (!mLiquidGlass) return;
         mLeftSlider.glass = true;
         mRightSlider.glass = true;
-        mLeftSlider.glassFullStrip = fullStrip;
-        mRightSlider.glassFullStrip = fullStrip;
-        if (fullStrip) {
+        mLeftSlider.glassElongatedPill = elongatedPill;
+        mRightSlider.glassElongatedPill = elongatedPill;
+        if (elongatedPill) {
+            // Solo alargar la pildora: 104 -> 160dp de ancho,
+            // misma altura (80dp). El icono queda centrado en la
+            // pildora porque la pestaña misma es la pildora.
+            final int pillWidth = (int) (160 * mDensity);
+            mLeftSlider.handleWidth = pillWidth;
+            mRightSlider.handleWidth = pillWidth;
             mLeftSlider.hideTarget();
             mRightSlider.hideTarget();
+            requestLayout();
         }
         mLeftSlider.tab.setBackground(null);
         mRightSlider.tab.setBackground(null);
@@ -855,22 +861,6 @@ public class SlidingTab extends ViewGroup {
      */
     private void updateGlassTags() {
         if (!mLiquidGlass) return;
-        if (mGlassFullStrip) {
-            // Franja completa: la marca va en el SlidingTab entero
-            // (match_parent x 80dp), no en cada pestana. Sin
-            // pildora: radio minimo y geometria extendida fuera de
-            // pantalla por los lados para que no haya esquinas ni
-            // extremos redondeados visibles; solo quedan los filos
-            // superior e inferior de la franja, de borde a borde.
-            // strip=1: lente cilindrica, lupa solo en vertical;
-            // el icono no sale duplicado ni hacen falta huecos que
-            // dejaban discos visibles sobre el fondo.
-            mLeftSlider.tab.setTag(null);
-            mRightSlider.tab.setTag(null);
-            setTag("asteroid:liquid-glass;shape=rounded;radius=1"
-                    + ";interactive=1;clean=1;strip=1;ox=-40;ow=80");
-            return;
-        }
         setTag(null);
         final float leftExt = Math.max(0, Math.min(40,
                 40 - mLeftSlider.tab.getLeft() / mDensity));

@@ -896,6 +896,25 @@ No verificado:
   desbloqueo reverificado. Sin verificar en hardware M11/S3
   mini; no se firma OTA sin orden de Raul.
 
+- Reversion a la pildora de antes, solo alargada (correccion de
+  Raul 2026-12-28: «No se que has hecho lo has roto es una
+  pildora alargada arraglelo dejalo como antes solo alargando la
+  pildora»). La franja completa de lado a lado y la lente grande
+  quedan rechazadas y revertidas en el slider de bloqueo: vuelve
+  la pildora anterior (104x80 dp, `clean=1` estilo dock, centro
+  uniforme, sin cerco ni picos, sin velo, fondo perfectisimo),
+  alargada a 160x80 dp (misma altura, icono centrado porque la
+  pestana misma es la pildora), en reposo pegada al borde y
+  deslizando sin encogerse. Sin la punta ovalo blanco con flecha.
+  Solo slider de bloqueo y su gemelo de sonido; dock, cortina,
+  llamada (pildora 104x80 de siempre), digitos y fondo intactos.
+  Verificado en modo grabacion simulado M11 720x1560: bloqueo en
+  reposo y deslizando (`liquid-glass-m11-bloqueo.png`,
+  `liquid-glass-m11-bloqueo-deslizando.png`), gesto de desbloqueo
+  reverificado. Tests crate 25/25 en la base M11 y parseo VM 1/1.
+  Sin verificar en hardware M11/S3 mini; no se firma OTA sin
+  orden de Raul.
+
 ## Compilar, ejecutar y reproducir
 
 Material y demo de escritorio (captura + mediciones):

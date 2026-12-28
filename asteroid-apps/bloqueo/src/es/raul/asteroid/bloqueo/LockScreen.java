@@ -147,7 +147,7 @@ class LockScreen extends LinearLayout implements KeyguardUpdateMonitor.InfoCallb
 
         mScreenLocked = (TextView) findViewById(R.id.screenLocked);
         mSelector = (SlidingTab) findViewById(R.id.tab_selector);
-        mSelector.setLiquidGlass(true, true); // slider entero de cristal, sin pildora
+        mSelector.setLiquidGlass(true, true); // pildora de cristal alargada 160x80dp
         mSelector.setHoldAfterTrigger(true, false);
         mSelector.setLeftHintText(R.string.lockscreen_unlock_label);
 
