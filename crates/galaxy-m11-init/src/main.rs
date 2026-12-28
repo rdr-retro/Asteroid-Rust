@@ -2793,7 +2793,8 @@ impl BootAnimation {
 
 /// Secuencia de Raúl v45 «Wake up»: SVG SMIL renderizado a
 /// 139 fotogramas PNG 648x648 (assets/bootanimation/, 2 MB): el 90 %
-/// del ancho del M11, para no escalarlos. Intro de 86 fotogramas a 20 fps una vez (logo sube y
+/// del ancho del M11, para no escalarlos. Intro de 86 fotogramas a 20 fps en el M11
+/// o con objetivo de 24 fps en el S3 mini (logo sube y
 /// entra el texto «asteroid») y luego el ciclo del aura
 /// (53) en bucle. Cada fotograma se decodifica bajo
 /// demanda: decodificar los 139 de golpe
@@ -2820,6 +2821,15 @@ fn boot_end(tick: usize, intro: usize, total: usize) -> usize {
 /// Pinta el logo a `lw`x`lh` sobre negro. Los fotogramas ya vienen a la medida
 /// del panel del M11 y pasan tal cual; en otra medida se mezclan los vecinos.
 fn boot_logo(img: &asteroid_vm::png::PngImage, lw: usize, lh: usize, mut put: impl FnMut(usize, usize, u32)) {
+    if (img.width, img.height) == (lw, lh) {
+        for y in 0..lh { for x in 0..lw {
+            let p = img.pixels[y * lw + x];
+            let a = p >> 24;
+            let channel = |shift| ((p >> shift & 255u32) * a + 127u32) / 255u32;
+            put(x, y, 0xff00_0000u32 | channel(16) << 16 | channel(8) << 8 | channel(0));
+        }}
+        return;
+    }
     let axis = |n: usize, out: usize, max: usize| {
         let at = ((n as f32 + 0.5) * max as f32 / out as f32 - 0.5).clamp(0.0, (max - 1) as f32);
         (at as usize, (at as usize + 1).min(max - 1), at.fract())
@@ -2867,16 +2877,18 @@ fn boot_animation_loop(
     let mut fb = Framebuffer::open()?;
     let mut frame = vec![0xff00_0000u32; width * height];
     fb.blit(&frame);
+    let frame_ms = if width <= 480 { 42 } else { 50 };
     log(&format!(
-        "bootanimation Wake up de Raúl: {} fotogramas a 20 fps (intro {} + bucle aura), logo {lw}x{lh} centrado en {width}x{height} sobre negro",
+        "bootanimation Wake up de Raúl: {} fotogramas, objetivo {} fps (intro {} + bucle aura), logo {lw}x{lh} centrado en {width}x{height} sobre negro",
         BOOT_FRAMES.len(),
+        if width <= 480 { 24 } else { 20 },
         BOOT_INTRO_FRAMES.min(BOOT_FRAMES.len())
     ));
     let start = std::time::Instant::now();
     let mut last_idx = usize::MAX;
     let mut end = None;
     loop {
-        let tick = (start.elapsed().as_millis() / 50) as usize;
+        let tick = (start.elapsed().as_millis() / frame_ms) as usize;
         let intro = BOOT_INTRO_FRAMES.min(BOOT_FRAMES.len());
         match stop.load(Ordering::Relaxed) {
             BOOT_ANIM_RUN => {}
@@ -2895,7 +2907,7 @@ fn boot_animation_loop(
             boot_logo(&img, lw, lh, |x, y, c| frame[(y0 + y) * width + x0 + x] = c);
             fb.blit_rect(&frame, (x0, y0, x0 + lw, y0 + lh));
         }
-        std::thread::sleep(Duration::from_millis(16));
+        std::thread::sleep(Duration::from_millis(if width <= 480 { 8 } else { 16 }));
     }
     Ok(())
 }

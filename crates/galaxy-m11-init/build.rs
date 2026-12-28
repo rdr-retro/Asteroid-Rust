@@ -26,7 +26,22 @@ fn main() {
     for f in &frames {
         println!("cargo:rerun-if-changed={f}");
     }
-    let out = Path::new(&std::env::var("OUT_DIR").unwrap()).join("boot_frames.rs");
+    let output_dir = Path::new(&std::env::var("OUT_DIR").unwrap()).to_path_buf();
+    // S3 mini: prefiltrar a la medida real del logo con Lanczos. El teléfono
+    // decodifica 432² píxeles por fotograma y evita escalar 648² a 24 fps.
+    if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("arm") {
+        let small = output_dir.join("boot_s3mini");
+        std::fs::create_dir_all(&small).unwrap();
+        frames = frames.iter().map(|src| {
+            println!("cargo:rerun-if-changed={src}");
+            let dst = small.join(Path::new(src).file_name().unwrap());
+            let img = image::open(src).unwrap_or_else(|e| panic!("{src}: {e}"));
+            let scaled = img.resize_exact(432, 432, image::imageops::FilterType::Lanczos3);
+            scaled.save(&dst).unwrap_or_else(|e| panic!("{}: {e}", dst.display()));
+            dst.to_string_lossy().into_owned()
+        }).collect();
+    }
+    let out = output_dir.join("boot_frames.rs");
     let body = if frames.len() >= 2 {
         frames.iter().map(|f| format!("    include_bytes!({f:?}),\n")).collect::<String>()
     } else {

@@ -22,6 +22,9 @@ asteroid-bridge = { path = "../bridge", features = ["vm"] }
 ab_glyph = "0.2"
 libc = "0.2"
 
+[build-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+
 [features]
 # HTTPS (rustls + ring): necesita compilador C para aarch64 al
 # compilar ring. Sin ella (--no-default-features) el init compila
