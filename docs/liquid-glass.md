@@ -133,23 +133,17 @@ Reglas que importan:
 
 ### Ejemplo mínimo funcionando
 
-`asteroid-apps/liquid-glass-demo` (demo hecha por Muse, 1.2):
-pantalla llena de Lorem ipsum y galería etiquetada de tipos de botón,
-todos marcados con tag y compuestos por el sistema en Asteroid:
+`asteroid-apps/liquid-glass-demo` (demo hecha por Muse, 1.3):
+pantalla llena de Lorem ipsum y solo los dos elementos pedidos por
+Raúl, marcados con tag y compuestos por el sistema en Asteroid:
 
-| Tipo | Marca |
+| Elemento | Marca |
 |---|---|
 | Botón normal | `interactive=1` |
 | Mismo botón + blur ligero | `interactive=1;blur=2` |
-| Prominente con tinte | `interactive=1;tint=0xcc3366ff` |
-| Píldora de navegación | `interactive=1` (ancha, puntos bajo el cristal) |
-| Segmentado | `shape=rounded;radius=14;interactive=1` |
-| Circular de icono | `interactive=1` (cuadrado, icono bajo el cristal) |
-| Interruptor | pista `tint=0x9933cc66` + bola `interactive=1` |
 
-El tinte se aplica también en el interior (antes solo en el filo),
-para que prominente e interruptor se reconozcan. En Android normal la
-misma app dibuja los mismos tipos en Material Design.
+En Android normal la misma app dibuja los dos botones en Material
+Design, sin cristal.
 
 ## Fallback Material Design (Android normal / Xperia)
 
@@ -157,17 +151,17 @@ misma app dibuja los mismos tipos en Material Design.
 2. En runtime, `hasSystemFeature("es.raul.asteroid.liquid_glass")`
    devuelve `false` fuera de Asteroid.
 3. La app no marca ningún elemento y dibuja su interfaz Material
-   Design normal (en la demo: los mismos tipos de botón en Material
-   sobre el mismo Lorem ipsum; el de blur pasa a ser un botón Material
-   más, sin gaussiano).
+   Design normal (en la demo: los dos botones en Material sobre el
+   mismo Lorem ipsum; el de blur pasa a ser un botón Material más,
+   sin gaussiano).
 4. No hay código de cristal en la app que pueda fallar: sin feature,
    ni se crea la vista marcada.
 
 Cómo se comprueba: instalar el APK demo en el Xperia y abrirlo; debe
-verse «Material Design (sin Liquid Glass en este sistema)» y los
-botones Material, sin cristal. En Asteroid debe verse «Tipos de botón
-Liquid Glass (lo pone Asteroid)» y la galería refractando el texto,
-con el segundo botón suavizado por el gaussiano. La comprobación
+verse «Material Design (sin Liquid Glass en este sistema)» y los dos
+botones Material, sin cristal. En Asteroid debe verse «Botón Liquid
+Glass (lo pone Asteroid)» y los dos botones refractando el texto,
+con el segundo suavizado por el gaussiano. La comprobación
 en el Xperia real está pendiente (ver verificación).
 
 ## Rendimiento medido
@@ -180,10 +174,10 @@ Método: `cargo run --release -p asteroid-liquid-glass --example demo`,
   se midieron ~25,8 en el mismo host, la variación es del host
   compartido, no del material: el aspecto no cambió).
 - Píldora de control 320×88 en movimiento: ~5,6 ms/frame en el hito
-  2; remedida con la galería, ~3,1 ms/frame (host compartido, la
+  2; remedida tras la corrección del borde, ~3,5 ms/frame (host compartido, la
   variación entre sesiones es del host).
 - La misma píldora con blur ligero (`blur=2dp` a densidad 2 = 4 px):
-  ~6,7 ms/frame. El gaussiano añade ~3,6 ms solo en el elemento que
+  ~7,5 ms/frame en la remedición. El gaussiano añade ~4 ms solo en el elemento que
   lo pide y solo en frames que se dibujan; el frame quieto sigue a
   0 ms y el buffer es la caja del elemento reutilizada.
 - Gota in-place (camino del compositor, superficie fresca):
@@ -195,7 +189,8 @@ Método: `cargo run --release -p asteroid-liquid-glass --example demo`,
   en `Full`; en `Fake`, 0.
 - Snapshot in-place: caja del elemento + 80 px; para la gota
   580×300, 660×380×4 = 1.003.200 bytes reutilizados, no por frame.
-- Tests: 12/12 en el crate (refracción, nitidez sin blur, gaussiano
+- Tests: 13/13 en el crate (incluye acabado del borde sin motas
+  RGB sobre el contorno, corrección de Raúl) (refracción, nitidez sin blur, gaussiano
   ligero que suaviza sin comerse el glass y sin manchar fuera, dispersión
   RGB en el filo y ausencia en el centro, pureza de franjas ≥85 %,
   lupa M=1,30, backdrop único compartido, frame quieto saltado,
@@ -220,11 +215,13 @@ Verificado en escritorio (2026-12-28):
   `liquid-glass-hito2.png`, demo hecha por Muse).
 - APK demo 1.1 (`es.raul.asteroid.liquidglassdemo`, versionCode 2,
   minSdk 26, targetSdk 37, firma debug esquemas v2+v3 verificados).
-- Galería de botones + blur ligero: demo 1.2 (versionCode 3, firma
-  debug v2+v3 verificada) corriendo en Asteroid escritorio, 8
-  elementos compuestos por el sistema (log del compositor), captura
+- Botón + blur ligero: demo 1.3 (versionCode 4, firma debug v2+v3
+  verificada) corriendo en Asteroid escritorio, 2 elementos
+  compuestos por el sistema (log del compositor), captura
   `liquid-glass-botones.png` etiquetada demo hecha por Muse. El
-  botón con blur se ve suavizado junto al mismo botón nítido.
+  botón con blur se ve suavizado junto al mismo botón nítido, con el
+  acabado del borde corregido (sin motas RGB en el contorno ni banda
+  blanca dura abajo; recorte ampliado revisado antes/después).
 
 No verificado:
 
@@ -259,11 +256,18 @@ No verificado:
   rellena los elementos de apps reales (`crates/vm/src/liquid.rs`),
   `render_in_place` con snapshot de la caja de elementos, demo 1.1
   marcando la gota de verdad y esta documentación completa.
-- Botones + blur (este cambio): galería de tipos en la demo 1.2
-  (normal, normal+blur, prominente, navegación, segmentado, circular,
-  interruptor), parámetro opt-in `blur=<dp>` / `frost=light` con
-  gaussiano ligero sobre el cristal y repurificación RGB, tinte
-  también en el interior.
+- Botones + blur `7b63f1d`: parámetro opt-in `blur=<dp>` /
+  `frost=light` con gaussiano ligero sobre el cristal y
+  repurificación RGB. Ese cambio añadió además una galería de tipos
+  no pedida por Raúl.
+- Corrección exacta (este cambio): fuera la galería no pedida
+  (prominente, navegación, segmentado, circular, interruptor); la
+  demo 1.3 deja solo el botón normal y el mismo con gaussiano
+  ligero. Acabado del borde arreglado: cobertura y filo especular
+  con smoothstep, sombra solo fuera del cristal y más suave, color
+  apagado junto al contorno antes de purificar (sin motas RGB
+  sueltas sobre la línea ni banda blanca dura), sin difuminar la
+  refracción ni mezclar el RGB interior.
 
 ## Compilar, ejecutar y reproducir
 
@@ -280,7 +284,7 @@ APK demo (aapt2 + javac + d8 + zipalign + apksigner, firma debug):
 asteroid-apps/liquid-glass-demo/build.sh liquid-glass-demo.apk
 ```
 
-Demo dentro de Asteroid en escritorio (captura de la galería):
+Demo dentro de Asteroid en escritorio (captura de los dos botones):
 
 ```bash
 cargo build -p asteroid-apk --bin apk-run
@@ -290,7 +294,7 @@ cargo build -p asteroid-apk --bin apk-run
 
 (Perfil dev en esta máquina: el release con LTO de la VM completa
 murió por memoria en el host compartido; el cristal medido arriba sí
-es release. El log debe decir «Liquid Glass: 8 elemento(s) de la app
+es release. El log debe decir «Liquid Glass: 2 elemento(s) de la app
 compuestos por el sistema».)
 
 Con `ASTEROID_LIQUID_GLASS=fake|reduced|full|off` se fuerza el nivel

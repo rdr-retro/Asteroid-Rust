@@ -390,6 +390,38 @@ fn sample_rgb(src: &Src, x: f32, y: f32) -> (f32, f32, f32) {
     (chan(16), chan(8), chan(0))
 }
 
+/// Smoothstep 0..1: acabado del borde sin escalones (corrección de
+/// Raúl: el contorno se veía bugueado, con motas RGB sueltas y filo
+/// blanco duro). Se usa en cobertura, especular y en el apagado de la
+/// dispersión junto al contorno; no difumina la refracción.
+fn smooth01(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Cobertura antialias suave del contorno (1,5 px de transición).
+fn cover_of(d: f32) -> f32 {
+    smooth01((0.75 - d) / 1.5)
+}
+
+/// La dispersión RGB se apaga en los últimos ~4 px antes del contorno:
+/// las franjas viven dentro del filo, no como motas sueltas sobre la
+/// línea del borde. Dentro sigue pura, sin mezclas ni marrones.
+fn fringe_fade(d: f32) -> f32 {
+    smooth01((-d - 0.5) / 6.0)
+}
+
+/// Apaga el color junto al contorno (mezcla hacia su luminancia):
+/// dentro del filo el RGB sigue puro; sobre la línea del borde no
+/// quedan motas saturadas sueltas.
+fn fade_chroma(p: u32, keep: f32) -> u32 {
+    if keep >= 1.0 { return p; }
+    let (r, g, b) = ((p >> 16 & 255) as f32, (p >> 8 & 255) as f32, (p & 255) as f32);
+    let lum = 0.299 * r + 0.587 * g + 0.114 * b;
+    let m = |c: f32| (lum + (c - lum) * keep + 0.5) as u32;
+    0xff00_0000 | m(r) << 16 | m(g) << 8 | m(b)
+}
+
 fn blend(dst: u32, r: f32, g: f32, b: f32, a: f32) -> u32 {
     let a = a.clamp(0.0, 1.0);
     let mix = |d: u32, s: f32| (d as f32 * (1.0 - a) + s.clamp(0.0, 255.0) * a + 0.5) as u32;
@@ -410,10 +442,10 @@ fn draw_shadow(surface: &mut [u32], w: usize, h: usize, e: &GlassElement) -> usi
         for x in x0.max(0)..x1.min(w as i32) {
             let shifted = GlassElement { y: e.y + 10.0, ..*e };
             let (d, _, _) = sdf(&shifted, x as f32 + 0.5, y as f32 + 0.5);
-            if d > soft || d < -2.0 {
+            if d > soft || d < 0.0 {
                 continue; // interior: lo cubre el cristal, no se pinta
             }
-            let a = 0.16 * (1.0 - d.max(0.0) / soft).powi(2);
+            let a = 0.11 * (1.0 - d.max(0.0) / soft).powi(2);
             let i = y as usize * w + x as usize;
             surface[i] = blend(surface[i], 20.0, 24.0, 34.0, a);
             touched += 1;
@@ -482,8 +514,8 @@ fn draw_element(
             if d > 1.5 {
                 continue;
             }
-            // Cobertura antialias del borde.
-            let cover = (0.5 - d).clamp(0.0, 1.0);
+            // Cobertura antialias suave del borde.
+            let cover = cover_of(d);
             if cover <= 0.0 {
                 continue;
             }
@@ -568,20 +600,25 @@ fn draw_element(
             // Especular: brillo en el borde superior (luz desde arriba) y
             // filo luminoso en todo el contorno; sombra interior abajo.
             let top_light = (-ny).max(0.0).powi(2);
-            // Filo estrecho: solo los últimos ~7 px del contorno brillan.
-            let filo = ((d + 7.0) / 7.0).clamp(0.0, 1.0);
-            let filo = filo * filo;
-            let spec = filo * (0.08 + 0.42 * top_light) * if e.interactive { 1.25 } else { 1.0 };
+            // Filo estrecho y suave: brillo que nace y muere con
+            // smoothstep en ~9 px, sin banda blanca dura en el contorno.
+            let filo = smooth01((d + 9.0) / 9.0);
+            let spec = filo * (0.02 + 0.38 * top_light) * if e.interactive { 1.25 } else { 1.0 };
             r += (255.0 - r) * spec;
             g += (255.0 - g) * spec;
             b += (255.0 - b) * spec;
-            let bottom_shade = ny.max(0.0).powi(2) * filo * 0.12;
+            let bottom_shade = ny.max(0.0).powi(2) * filo * 0.18;
             r *= 1.0 - bottom_shade;
             g *= 1.0 - bottom_shade;
             b *= 1.0 - bottom_shade;
 
             let i = y as usize * w + x as usize;
             surface[i] = blend(surface[i], r, g, b, cover);
+            if clean > 0.0 {
+                // Color apagado junto al contorno ANTES de purificar:
+                // lo que quede de color sale puro, sin motas sueltas.
+                surface[i] = fade_chroma(surface[i], fringe_fade(d));
+            }
             // Purificación RGB (v4): en la banda de dispersión cada canal
             // se empuja lejos del gris medio, así las franjas salen rojo,
             // verde y azul puros (o blanco/negro), nunca marrones ni
@@ -595,7 +632,7 @@ fn draw_element(
                 let p = surface[i];
                 let (pr, pg, pb) = (p >> 16 & 255, p >> 8 & 255, p & 255);
                 let chroma = pr.max(pg).max(pb) - pr.min(pg).min(pb);
-                let k = 1.0 + 9.0 * ((chroma as f32 - 8.0) / 30.0).clamp(0.0, 1.0);
+                let k = 1.0 + 20.0 * ((chroma as f32 - 8.0) / 30.0).clamp(0.0, 1.0);
                 let purify = |c: u32| {
                     (128.0 + (c as f32 - 128.0) * k).clamp(0.0, 255.0) as u32
                 };
@@ -680,7 +717,7 @@ fn blur_over_glass(
         for x in 0..bw {
             let (px, py) = ((x0 + x as i32) as f32 + 0.5, (y0 + y as i32) as f32 + 0.5);
             let (d, _, _) = sdf(e, px, py);
-            let cover = (0.5 - d).clamp(0.0, 1.0);
+            let cover = cover_of(d);
             if cover <= 0.0 {
                 continue;
             }
@@ -701,10 +738,11 @@ fn blur_over_glass(
                 let (pr, pg, pb) = (p >> 16 & 255, p >> 8 & 255, p & 255);
                 let chroma = pr.max(pg).max(pb) - pr.min(pg).min(pb);
                 if chroma > 8 {
-                    let k = 1.0 + 9.0 * ((chroma as f32 - 8.0) / 30.0).clamp(0.0, 1.0);
+                    let k = 1.0 + 20.0 * ((chroma as f32 - 8.0) / 30.0).clamp(0.0, 1.0);
                     let purify = |c: u32| (128.0 + (c as f32 - 128.0) * k).clamp(0.0, 255.0) as u32;
                     surface[i] = 0xff00_0000 | purify(pr) << 16 | purify(pg) << 8 | purify(pb);
                 }
+                surface[i] = fade_chroma(surface[i], fringe_fade(d));
             }
             touched += 1;
         }
@@ -980,5 +1018,31 @@ mod tests {
         cf.set_elements(vec![GlassElement::capsule(50.0, 100.0, 300.0, 200.0)]);
         cf.render(&mut fake_plain, &bg, w, h, 2);
         assert_eq!(fake_blur, fake_plain);
+    }
+
+    #[test]
+    fn edge_finish_has_no_speckles_on_the_contour() {
+        // Corrección de Raúl: borde bugueado, sin buen acabado. Las
+        // franjas RGB deben vivir dentro del filo y apagarse junto al
+        // contorno, no como motas saturadas sueltas sobre la línea.
+        let (w, h) = (400, 400);
+        let bg = striped(w, h);
+        let mut surface = bg.clone();
+        let mut c = GlassContainer::new(Quality::Full);
+        c.set_elements(vec![GlassElement::capsule(50.0, 100.0, 300.0, 200.0)]);
+        c.render(&mut surface, &bg, w, h, 1);
+        let chroma = |x: usize, y: usize| {
+            let p = surface[y * w + x];
+            let (r, g, b) = (p >> 16 & 255, p >> 8 & 255, p & 255);
+            r.max(g).max(b) - r.min(g).min(b)
+        };
+        // Contorno izquierdo (x=50..52) y superior (y=100..102): sin motas.
+        let contour = (120..280).map(|y| chroma(50, y)).max().unwrap();
+        let top = (80..320).map(|x| chroma(x, 100)).max().unwrap();
+        assert!(contour < 90, "motas RGB en el contorno izquierdo: {contour}");
+        assert!(top < 90, "motas RGB en el contorno superior: {top}");
+        // Y dentro del filo la dispersión sigue existiendo.
+        let inside = (120..280).map(|y| (54..86).map(|x| chroma(x, y)).max().unwrap()).max().unwrap();
+        assert!(inside > 90, "se perdió el RGB del filo: {inside}");
     }
 }
