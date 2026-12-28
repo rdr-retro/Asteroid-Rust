@@ -276,6 +276,27 @@ fn sample_chan(src: &[u32], w: usize, h: usize, x: f32, y: f32, sh: u32) -> f32 
     top * (1.0 - ty) + bot * ty
 }
 
+/// Muestra bilineal nítida RGB del fondo a resolución completa (un solo
+/// punto de muestreo: interior con lupa, sin dispersión).
+fn sample_rgb(src: &[u32], w: usize, h: usize, x: f32, y: f32) -> (f32, f32, f32) {
+    // Pesos bilineales una sola vez para los tres canales: la lupa toca
+    // todo el interior y no puede costar tres muestreos.
+    let fx = (x - 0.5).clamp(0.0, (w - 1) as f32);
+    let fy = (y - 0.5).clamp(0.0, (h - 1) as f32);
+    let (x0, y0) = (fx as usize, fy as usize);
+    let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
+    let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+    let (p00, p10) = (src[y0 * w + x0], src[y0 * w + x1]);
+    let (p01, p11) = (src[y1 * w + x0], src[y1 * w + x1]);
+    let (w00, w10) = ((1.0 - tx) * (1.0 - ty), tx * (1.0 - ty));
+    let (w01, w11) = ((1.0 - tx) * ty, tx * ty);
+    let chan = |sh: u32| {
+        (p00 >> sh & 255) as f32 * w00 + (p10 >> sh & 255) as f32 * w10
+            + (p01 >> sh & 255) as f32 * w01 + (p11 >> sh & 255) as f32 * w11
+    };
+    (chan(16), chan(8), chan(0))
+}
+
 fn blend(dst: u32, r: f32, g: f32, b: f32, a: f32) -> u32 {
     let a = a.clamp(0.0, 1.0);
     let mix = |d: u32, s: f32| (d as f32 * (1.0 - a) + s.clamp(0.0, 255.0) * a + 0.5) as u32;
@@ -340,10 +361,22 @@ fn draw_element(
     // Grosor óptico del borde: donde la refracción dobla el fondo.
     let rim = (e.h * 0.16).clamp(10.0, 42.0);
     let refract = match quality {
-        Quality::Full => rim * 0.62,
-        Quality::Reduced => rim * 0.5,
+        Quality::Full => rim * 0.34,
+        Quality::Reduced => rim * 0.28,
         Quality::Fake => 0.0,
     };
+    // Efecto lupa (v4, pedido de Raúl): el interior amplía el fondo como
+    // una lente de cristal Apple. Muestrear hacia el centro (punto de
+    // muestra = centro + (p-centro)/M) hace el texto bajo la gota más
+    // grande y enlaza con la refracción del borde, que también muestrea
+    // hacia dentro. Por eso `refract` baja: lupa y borde suman.
+    let magnify = match quality {
+        Quality::Full => 1.10,
+        Quality::Reduced => 1.06,
+        Quality::Fake => 1.0,
+    };
+    let (cx, cy) = (e.x + e.w / 2.0, e.y + e.h / 2.0);
+    let mag_k = 1.0 - 1.0 / magnify;
 
     let (x0, y0) = (e.x.floor() as i32 - 2, e.y.floor() as i32 - 2);
     let (x1, y1) = ((e.x + e.w).ceil() as i32 + 2, (e.y + e.h).ceil() as i32 + 2);
@@ -361,15 +394,14 @@ fn draw_element(
                 continue;
             }
             if d < -rim && quality != Quality::Fake {
-                // Interior de la gota: fondo nítido con un velo leve, sin
-                // refracción ni especular. Es la mayoría de los píxeles.
-                let sharp = backdrop_src[y as usize * w + x as usize];
+                // Interior de la gota: lupa nítida. Se muestrea el fondo
+                // hacia el centro, así el texto de debajo se ve ampliado
+                // (M=1,10) sin difuminar ni dispersar color.
+                let (r, g, b) = sample_rgb(backdrop_src, w, h,
+                    px - (px - cx) * mag_k, py - (py - cy) * mag_k);
                 let adapt = if lum > 0.6 { -6.0 } else { 22.0 };
                 let i = y as usize * w + x as usize;
-                surface[i] = blend(surface[i],
-                    (sharp >> 16 & 255) as f32 + adapt,
-                    (sharp >> 8 & 255) as f32 + adapt,
-                    (sharp & 255) as f32 + adapt, cover);
+                surface[i] = blend(surface[i], r + adapt, g + adapt, b + adapt, cover);
                 touched += 1;
                 continue;
             }
@@ -394,27 +426,36 @@ fn draw_element(
                     // completa, desplazado hacia dentro según el perfil
                     // de lente. Sin blur: las letras bajo el borde se
                     // doblan y comprimen nítidas, como en Apple.
-                    // Dispersión cromática ligera (v3, pedido de Raúl):
-                    // cada canal se desplaza un poco distinto a lo largo
-                    // de la normal —rojo algo más, azul algo menos— y la
-                    // separación crece con la distorsión: visible en el
-                    // filo, cero en el centro, sin arcoíris exagerado.
+                    // Lupa + refracción: el desplazamiento total es el de
+                    // la lupa interior (hacia el centro) más el doblez
+                    // extra del borde a lo largo de la normal.
+                    // Dispersión cromática (v3/v4, pedido de Raúl): cada
+                    // canal se desplaza distinto —rojo algo más, azul
+                    // algo menos— con separación suficiente para franjas
+                    // RGB limpias en el filo y cero en el centro. La
+                    // purificación de canales de abajo evita los marrones
+                    // que salían al mezclar canales a media tinta.
                     let shift = refract * lens;
-                    let disp = (shift * 0.015).min(0.5);
+                    let disp = (lens * 1.8).min(1.8);
+                    let (mx, my) = ((px - cx) * mag_k, (py - cy) * mag_k);
                     let at = |s: f32, sh: u32| {
-                        sample_chan(backdrop_src, w, h, px - nx * s, py - ny * s, sh)
+                        sample_chan(backdrop_src, w, h,
+                            px - mx - nx * s, py - my - ny * s, sh)
                     };
                     (at(shift + disp, 16), at(shift, 8), at(shift - disp, 0))
                 }
             };
 
-            // Tinte adaptativo de legibilidad + tinte pedido por la app.
-            let adapt = if lum > 0.6 { -6.0 } else { 22.0 };
+            // Tinte adaptativo + tinte de la app, apagados en la banda de
+            // dispersión: mezclar color ahí ensucia las franjas RGB y
+            // crea marrones (corrección v4 de Raúl: solo RGB, sin mezclas).
+            let clean = if quality == Quality::Fake { 0.0 } else { lens };
+            let adapt = (if lum > 0.6 { -6.0 } else { 22.0 }) * (1.0 - clean);
             r += adapt;
             g += adapt;
             b += adapt;
             if e.tint != 0 {
-                let ta = (e.tint >> 24 & 255) as f32 / 255.0 * 0.45;
+                let ta = (e.tint >> 24 & 255) as f32 / 255.0 * 0.45 * (1.0 - clean);
                 r = r * (1.0 - ta) + (e.tint >> 16 & 255) as f32 * ta;
                 g = g * (1.0 - ta) + (e.tint >> 8 & 255) as f32 * ta;
                 b = b * (1.0 - ta) + (e.tint & 255) as f32 * ta;
@@ -437,6 +478,28 @@ fn draw_element(
 
             let i = y as usize * w + x as usize;
             surface[i] = blend(surface[i], r, g, b, cover);
+            // Purificación RGB (v4): en la banda de dispersión cada canal
+            // se empuja lejos del gris medio, así las franjas salen rojo,
+            // verde y azul puros (o blanco/negro), nunca marrones ni
+            // secundarios sucios de canales a media tinta solapados. Va
+            // después del blend de cobertura: ni el antialias del filo
+            // puede mezclar color. El especular blanco sobrevive.
+            if clean > 0.0 {
+                // Solo donde hay color de verdad: el blanco/gris del
+                // fondo y el especular no se posterizan (si no, la banda
+                // se blanquea y el interior parece un disco gris).
+                let p = surface[i];
+                let (pr, pg, pb) = (p >> 16 & 255, p >> 8 & 255, p & 255);
+                let chroma = pr.max(pg).max(pb) - pr.min(pg).min(pb);
+                let k = 1.0 + 9.0 * ((chroma as f32 - 8.0) / 30.0).clamp(0.0, 1.0);
+                let purify = |c: u32| {
+                    (128.0 + (c as f32 - 128.0) * k).clamp(0.0, 255.0) as u32
+                };
+                surface[i] = 0xff00_0000
+                    | purify(p >> 16 & 255) << 16
+                    | purify(p >> 8 & 255) << 8
+                    | purify(p & 255);
+            }
             touched += 1;
         }
     }
@@ -552,6 +615,60 @@ mod tests {
         // Ligera a propósito (pedido de Raúl): separación pequeña pero real.
         assert!(edge_max > 20, "sin dispersión en el filo: máx {edge_max}");
         assert!(centre_max < 10, "dispersión en el centro: máx {centre_max}");
+    }
+
+    #[test]
+    fn interior_magnifies_like_a_loupe() {
+        // Línea oscura horizontal a 40 px bajo el centro: con lupa
+        // M=1,10 debe verse a ~44 px bajo el centro, no a 40.
+        let (w, h) = (400, 400);
+        let mut bg = vec![0xffff_ffff; w * h];
+        for y in 239..241 {
+            for x in 0..w {
+                bg[y * w + x] = 0xff00_0000;
+            }
+        }
+        let mut surface = bg.clone();
+        let mut c = GlassContainer::new(Quality::Full);
+        c.set_elements(vec![GlassElement::capsule(50.0, 100.0, 300.0, 200.0)]);
+        c.render(&mut surface, &bg, w, h, 1);
+        // Centro de la gota: (200, 200). Fila más oscura en x=200.
+        let darkest = (225..265)
+            .min_by_key(|&y| surface[y * w + 200] >> 16 & 255)
+            .unwrap();
+        assert!((243..=245).contains(&darkest),
+            "sin lupa: línea en y={darkest}, esperaba ~244");
+        // Y donde estaría sin lupa (y=240) ya no está la línea.
+        assert!(surface[240 * w + 200] >> 16 & 255 > 150);
+    }
+
+    #[test]
+    fn edge_rgb_fringes_are_pure_no_browns() {
+        // Pedido v4 de Raúl: solo RGB, sin marrones ni mezclas. En la
+        // banda del filo, los píxeles con color deben tener cada canal
+        // cerca de un extremo (puro), no valores medios mezclados.
+        let (w, h) = (400, 400);
+        let bg = striped(w, h);
+        let mut surface = bg.clone();
+        let mut c = GlassContainer::new(Quality::Full);
+        c.set_elements(vec![GlassElement::capsule(50.0, 100.0, 300.0, 200.0)]);
+        c.render(&mut surface, &bg, w, h, 1);
+        let (mut colored, mut pure) = (0u32, 0u32);
+        for y in 120..280 {
+            for x in 50..92 {
+                let p = surface[y * w + x];
+                let (r, g, b) = (p >> 16 & 255, p >> 8 & 255, p & 255);
+                if r.max(g).max(b) - r.min(g).min(b) > 60 {
+                    colored += 1;
+                    if [r, g, b].iter().all(|&c| c < 45 || c > 210) {
+                        pure += 1;
+                    }
+                }
+            }
+        }
+        assert!(colored > 50, "apenas hay franjas RGB: {colored}");
+        assert!(pure * 100 / colored.max(1) >= 85,
+            "franjas sucias/marrones: {pure}/{colored} puras");
     }
 
     #[test]
