@@ -871,6 +871,46 @@ public class PageView extends View {
             }
         }
         if (!row && !n.column && n.wrap && !fit) {
+            // Antes de partir en líneas, encoger como en nowrap si los
+            // suelos min-content caben en una línea: la medida de texto
+            // de la VM es más ancha que la de la página y hacía saltar
+            // «IMÁGENES» a segunda línea en la cabecera de Google.
+            float totalW = gaps;
+            for (Frag f : frags) totalW += f.w;
+            if (totalW > cap) {
+                float shrinkable = 0, floors = gaps;
+                float[] floor = new float[frags.size()];
+                for (int i = 0; i < frags.size(); i++) {
+                    Object c = children.get(i);
+                    if (c instanceof Node && ((Node) c).shrink > 0) {
+                        Node node = (Node) c;
+                        String text = !node.label.isEmpty() ? node.label
+                            : descendantText(node);
+                        float pad = node.padding[1] + node.padding[3]
+                            + 2 * node.bw;
+                        float mar = node.margin[1] + node.margin[3];
+                        floor[i] = Math.max(node.minw,
+                            measure(node, text) + pad + mar);
+                        shrinkable += frags.get(i).w;
+                    } else {
+                        floor[i] = frags.get(i).w;
+                    }
+                    floors += floor[i];
+                }
+                if (shrinkable > 0 && floors <= cap) {
+                    float excess = totalW - cap;
+                    for (int i = 0; i < frags.size(); i++) {
+                        Object c = children.get(i);
+                        if (!(c instanceof Node) || ((Node) c).shrink <= 0)
+                            continue;
+                        float cut = excess * frags.get(i).w / shrinkable;
+                        float size = Math.max(floor[i], frags.get(i).w - cut);
+                        if (size < frags.get(i).w)
+                            frags.set(i, layout((Node) c, size, false, size,
+                                null, height));
+                    }
+                }
+            }
             List<List<Integer>> lines = new ArrayList<>();
             List<Integer> line = new ArrayList<>();
             float used = 0;
@@ -1426,6 +1466,18 @@ public class PageView extends View {
             boolean placeholder = value.isEmpty();
             String text = placeholder ? n.label : value;
             if (placeholder) textPaint.setColor(0xff757575);
+            if (placeholder) {
+                // Placeholder de una línea, centrado y recortado con
+                // elipsis: partirlo en dos líneas lo dejaba cortado por
+                // el borde inferior de la caja (buscador de Google).
+                Paint.FontMetrics fm = textPaint.getFontMetrics();
+                canvas.drawText(ellipsize(n, text, Math.max(0, box.cw - 4)),
+                    contentX + 2,
+                    contentY + box.ch / 2 - (fm.ascent + fm.descent) / 2,
+                    textPaint);
+                canvas.restoreToCount(save);
+                return;
+            }
             float leading = n.line >= 0 ? n.line : linespace(n);
             float y = contentY;
             for (String paragraph : text.split("\n", -1)) {

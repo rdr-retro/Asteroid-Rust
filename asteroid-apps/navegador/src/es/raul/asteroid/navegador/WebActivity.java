@@ -82,6 +82,7 @@ public final class WebActivity extends Activity {
             return WindowInsets.CONSUMED;
         });
         menu = new LinearLayout(this);
+        menu.setPadding(dp(12), dp(22), dp(12), 0);
         menu.setOrientation(LinearLayout.VERTICAL);
         menu.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         menu.addView(menuRow(R.string.home, R.drawable.ic_home, v -> {
@@ -215,7 +216,13 @@ public final class WebActivity extends Activity {
             visit(text);
             return true;
         });
-        content.addView(address, new FrameLayout.LayoutParams(-1, dp(54), Gravity.TOP | Gravity.LEFT));
+        // Márgenes iniciales sin esperar a los insets: en Asteroid la VM
+        // no dispara OnApplyWindowInsetsListener, y sin esto la píldora
+        // nace a todo el ancho tapando el botón de menú.
+        FrameLayout.LayoutParams field = new FrameLayout.LayoutParams(
+                -1, dp(54), Gravity.TOP | Gravity.LEFT);
+        field.setMargins(dp(82), dp(12), dp(18), 0);
+        content.addView(address, field);
         bottom = new FrameLayout(this);
         LinearLayout arrows = new LinearLayout(this);
         back = circleButton(R.drawable.ic_back, R.string.back, v -> move(-1));
