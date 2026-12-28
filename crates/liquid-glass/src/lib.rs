@@ -87,11 +87,19 @@ pub struct GlassElement {
     /// rim, sin dispersión ni purificación RGB. Solo fondo refractado
     /// y filo. También se activa solo si hay huecos de iconos.
     pub clean: bool,
+    /// Panel grande del sistema (cortina de notificaciones): sin lupa
+    /// gigante (el interior no amplía), refracción solo en el borde
+    /// inferior redondeado, tinte oscuro uniforme para legibilidad
+    /// (`tint` ARGB: el alfa es la fuerza de la mezcla) y gaussiano
+    /// reducido a 1/4 para no costar como la
+    /// gota a pantalla completa. Sin `panel`, la salida aprobada de
+    /// demo y dock es idéntica píxel a píxel.
+    pub panel: bool,
 }
 
 impl GlassElement {
     pub fn capsule(x: f32, y: f32, w: f32, h: f32) -> Self {
-        GlassElement { x, y, w, h, radius: h / 2.0, tint: 0, interactive: false, blur: 0.0, holes: [(0.0, 0.0, 0.0); 4], holes_n: 0, alpha: 1.0, clean: false }
+        GlassElement { x, y, w, h, radius: h / 2.0, tint: 0, interactive: false, blur: 0.0, holes: [(0.0, 0.0, 0.0); 4], holes_n: 0, alpha: 1.0, clean: false, panel: false }
     }
 }
 
@@ -167,6 +175,7 @@ impl GlassContainer {
             eat(e.blur.to_bits() as u64);
             eat(e.alpha.to_bits() as u64);
             eat(e.clean as u64);
+            eat(e.panel as u64);
             eat(e.holes_n as u64);
             for (hx, hy, hr) in e.holes {
                 eat(hx.to_bits() as u64);
@@ -200,15 +209,21 @@ impl GlassContainer {
         // Sombras primero, cristal después: los elementos se funden entre
         // sí sin que la sombra de uno tape el cristal de otro.
         for e in &self.elements {
-            stats.pixels_touched += draw_shadow(surface, w, h, e);
+            if !e.panel {
+                stats.pixels_touched += draw_shadow(surface, w, h, e);
+            }
         }
         let src = Src { pixels: backdrop_src, w, h, ox: 0, oy: 0 };
         for i in 0..self.elements.len() {
             let e = &self.elements[i];
-            stats.pixels_touched +=
-                draw_element(surface, &src, w, h, e, self.quality, self.quality != Quality::Fake);
+            stats.pixels_touched += if e.panel {
+                draw_panel(surface, &src, w, h, e, self.quality, false)
+            } else {
+                draw_element(surface, &src, w, h, e, self.quality, self.quality != Quality::Fake)
+            };
             stats.pixels_touched += blur_over_glass(surface, w, h, e, self.quality, &mut self.blur_scratch);
         }
+        stats.scratch_bytes = self.blur_scratch.len() * 4;
         stats
     }
 
@@ -240,39 +255,64 @@ impl GlassContainer {
         // contra la normal), así que el margen de 40 px que se copiaba
         // antes nunca se leía; fuera van sombra y gaussiano, que leen
         // la superficie, no el snapshot.
+        // Panel único (cortina): el interior es identidad + tinte y
+        // solo el borde inferior refracta, así que el snapshot es
+        // solo la franja inferior (rim + desplazamiento + margen),
+        // no la pantalla entera: 720x96 en vez de 720x1464.
+        let panel_strip = self.elements.len() == 1 && self.elements[0].panel;
         let m = 0.0f32;
         let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
         for e in &self.elements {
             x0 = x0.min(e.x - m); y0 = y0.min(e.y - m);
             x1 = x1.max(e.x + e.w + m); y1 = y1.max(e.y + e.h + m);
+            if panel_strip {
+                y0 = y0.max(e.y + e.h - 96.0);
+            }
         }
         let (x0, y0) = ((x0.floor() as i32).max(0), (y0.floor() as i32).max(0));
         let (x1, y1) = ((x1.ceil() as i32).min(w as i32), (y1.ceil() as i32).min(h as i32));
         if x1 <= x0 || y1 <= y0 {
             return stats;
         }
-        let (sw, sh) = ((x1 - x0) as usize, (y1 - y0) as usize);
+        // Panel Fake no muestrea fondo: snapshot cero.
+        let fake_panel = panel_strip && self.quality == Quality::Fake;
+        let (sw, sh) = if fake_panel {
+            (1, 1)
+        } else {
+            ((x1 - x0) as usize, (y1 - y0) as usize)
+        };
         self.scratch.clear();
-        self.scratch.reserve(sw * sh);
-        for y in y0..y1 {
-            let row = y as usize * w + x0 as usize;
-            self.scratch.extend_from_slice(&surface[row..row + sw]);
+        if fake_panel {
+            self.scratch.push(0);
+            stats.scratch_bytes = 0;
+        } else {
+            self.scratch.reserve(sw * sh);
+            for y in y0..y1 {
+                let row = y as usize * w + x0 as usize;
+                self.scratch.extend_from_slice(&surface[row..row + sw]);
+            }
+            stats.scratch_bytes = self.scratch.len() * 4;
         }
-        stats.scratch_bytes = self.scratch.len() * 4;
 
         for e in &self.elements {
-            stats.pixels_touched += draw_shadow(surface, w, h, e);
+            if !e.panel {
+                stats.pixels_touched += draw_shadow(surface, w, h, e);
+            }
         }
         let elements_len = self.elements.len();
         let scratch = std::mem::take(&mut self.scratch);
         let src = Src { pixels: &scratch, w: sw, h: sh, ox: x0, oy: y0 };
         for i in 0..elements_len {
             let e = &self.elements[i];
-            stats.pixels_touched +=
-                draw_element(surface, &src, w, h, e, self.quality, self.quality != Quality::Fake);
+            stats.pixels_touched += if e.panel {
+                draw_panel(surface, &src, w, h, e, self.quality, true)
+            } else {
+                draw_element(surface, &src, w, h, e, self.quality, self.quality != Quality::Fake)
+            };
             stats.pixels_touched += blur_over_glass(surface, w, h, e, self.quality, &mut self.blur_scratch);
         }
         self.scratch = scratch;
+        stats.scratch_bytes += self.blur_scratch.len() * 4;
         stats
     }
 }
@@ -886,6 +926,404 @@ fn draw_element(
     })
 }
 
+/// Panel grande del sistema (cortina de notificaciones, orden de
+/// Raúl 2026-12-28: variante con desenfoque y borde redondeado).
+/// No es una gota gigante: sin lupa (ampliaría el fondo 170 px en
+/// los extremos), interior identidad con tinte oscuro uniforme para
+/// que el contenido claro de la cortina se lea, y refracción con
+/// RGB suave solo en el borde inferior redondeado. Los lados van a
+/// ras de pantalla: sin filo vertical ni líneas en las esquinas.
+/// `in_place`: el interior lee el propio píxel y `src` solo lleva
+/// la franja inferior snapshot para refractar el borde.
+fn draw_panel(
+    surface: &mut [u32],
+    src: &Src,
+    w: usize,
+    h: usize,
+    e: &GlassElement,
+    quality: Quality,
+    in_place: bool,
+) -> usize {
+    let rim = (e.h * 0.16).clamp(10.0, 42.0);
+    let refract = match quality {
+        Quality::Full => rim * 0.34,
+        Quality::Reduced => rim * 0.28,
+        Quality::Fake => 0.0,
+    };
+    let (tr, tg, tb) = if e.tint != 0 {
+        ((e.tint >> 16 & 255) as f32, (e.tint >> 8 & 255) as f32, (e.tint & 255) as f32)
+    } else {
+        (15.0, 16.0, 19.0)
+    };
+    let mix_k = if e.tint != 0 {
+        ((e.tint >> 24 & 255) as f32 / 255.0).clamp(0.0, 0.75)
+    } else {
+        0.55
+    };
+    let (x0, y0) = (e.x.floor() as i32 - 2, e.y.floor() as i32 - 2);
+    let (x1, y1) = ((e.x + e.w).ceil() as i32 + 2, (e.y + e.h).ceil() as i32 + 2);
+    let (xa, xb) = (x0.max(0), x1.min(w as i32));
+    let (ya, yb) = (y0.max(0), y1.min(h as i32));
+    if xb <= xa || yb <= ya {
+        return 0;
+    }
+    let g = geom(e);
+    let area = ((xb - xa) * (yb - ya)) as usize;
+    par_rows(surface, w, ya as usize, yb as usize, area, |row0, rows| {
+        let mut touched = 0;
+        for (ri, row) in rows.chunks_mut(w).enumerate() {
+            let y = (row0 + ri) as i32;
+            let Some((sx0, sx1)) = row_span(&g, y as f32 + 0.5, 0.0) else { continue };
+            // Fila interior lejos del borde inferior: mezcla entera
+            // directa, sin SDF ni flotantes por píxel (la cortina
+            // son ~1M de píxeles; el camino general costaba 23 ms
+            // incluso en Fake). Solo el primer/último píxel lleva
+            // cobertura parcial de los lados a ras de pantalla.
+            let py_row = y as f32 + 0.5;
+            {
+                if py_row > e.y + 2.0 && py_row < e.y + e.h - rim - 2.0
+                    && e.alpha >= 1.0
+                {
+                    let k256 = (mix_k * 256.0 + 0.5) as u32;
+                    let inv = 256 - k256;
+                    let (kr, kg, kb) = (tr as u32 * k256, tg as u32 * k256, tb as u32 * k256);
+                    for x in sx0.max(xa)..sx1.min(xb) {
+                        let px = x as f32 + 0.5;
+                        if px - e.x <= 2.0 || e.x + e.w - px <= 2.0 {
+                            let d = sdf_d(&g, px, py_row);
+                            let cover = cover_of(d);
+                            if cover <= 0.0 { continue; }
+                            let (r, gch, b) = panel_interior(
+                                row[x as usize], src, px, py_row, in_place,
+                                (tr, tg, tb), mix_k);
+                            row[x as usize] = blend(row[x as usize], r, gch, b, cover);
+                        } else if in_place {
+                            let base = row[x as usize];
+                            row[x as usize] = 0xff00_0000
+                                | (((base >> 16 & 255) * inv + kr) >> 8) << 16
+                                | (((base >> 8 & 255) * inv + kg) >> 8) << 8
+                                | (((base & 255) * inv + kb) >> 8);
+                        } else {
+                            let (r, gch, b) = panel_interior(
+                                row[x as usize], src, px, py_row, in_place,
+                                (tr, tg, tb), mix_k);
+                            row[x as usize] = blend(row[x as usize], r, gch, b, 1.0);
+                        }
+                        touched += 1;
+                    }
+                    continue;
+                }
+            }
+            for x in sx0.max(xa)..sx1.min(xb) {
+                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                let d = sdf_d(&g, px, py);
+                if d > 1.5 {
+                    continue;
+                }
+                let cover = cover_of(d) * e.alpha.clamp(0.0, 1.0);
+                if cover <= 0.0 {
+                    continue;
+                }
+                let i = x as usize;
+                // ¿Banda del borde inferior? Solo ahí refracta el
+                // panel; el resto es interior identidad + tinte.
+                let near_bottom = py > e.y + e.h - rim - 2.0;
+                let (mut r, mut gch, mut b) = if quality != Quality::Fake && near_bottom && d > -rim {
+                    let (nx, ny) = sdf_n(&g, px, py);
+                    if ny > 0.20 {
+                        let edge = (1.0 + d / rim).clamp(0.0, 1.0);
+                        let lens = edge * edge;
+                        let shift = refract * lens;
+                        // RGB bajo el gaussiano: nace suave (0,55) como
+                        // en el botón con blur, sin sobresalir ni
+                        // marrones; sin blur, separación completa.
+                        let disp = (lens * 1.8).min(1.8)
+                            * if e.blur > 0.0 { 0.55 } else { 1.0 };
+                        let at = |s: f32, sh: u32| {
+                            sample_chan(src, px - nx * s, py - ny * s, sh)
+                        };
+                        let (mut r, mut gch, mut b) = (
+                            at(shift + disp, 16),
+                            at(shift, 8),
+                            at(shift - disp, 0),
+                        );
+                        // Tinte casi uniforme interior/rim: sin salto
+                        // que dibuje un rectángulo interior.
+                        let k = mix_k * (1.0 - 0.30 * lens);
+                        r = r * (1.0 - k) + tr * k;
+                        gch = gch * (1.0 - k) + tg * k;
+                        b = b * (1.0 - k) + tb * k;
+                        // Filo inferior definido y sombra interior
+                        // suave: el borde redondeado se lee como
+                        // cristal, sin blanco saliéndose.
+                        let filo = smooth01((d + 9.0) / 9.0) * ny;
+                        let spec = filo * 0.10;
+                        r += (255.0 - r) * spec;
+                        gch += (255.0 - gch) * spec;
+                        b += (255.0 - b) * spec;
+                        let shade = ny * ny * lens * 0.18;
+                        r *= 1.0 - shade;
+                        gch *= 1.0 - shade;
+                        b *= 1.0 - shade;
+                        (r, gch, b)
+                    } else {
+                        panel_interior(row[i], src, px, py, in_place, (tr, tg, tb), mix_k)
+                    }
+                } else {
+                    panel_interior(row[i], src, px, py, in_place, (tr, tg, tb), mix_k)
+                };
+                if quality == Quality::Fake && d > -9.0 && py > e.y + e.h - rim - 2.0 {
+                    // Cristal falso: filo inferior luminoso, sin buffers.
+                    let (_, ny) = sdf_n(&g, px, py);
+                    let filo = smooth01((d + 9.0) / 9.0) * ny.max(0.0);
+                    let spec = filo * 0.12;
+                    r += (255.0 - r) * spec;
+                    gch += (255.0 - gch) * spec;
+                    b += (255.0 - b) * spec;
+                }
+                row[i] = blend(row[i], r, gch, b, cover);
+                if d < 0.0 && d > -6.5 {
+                    row[i] = fade_chroma(row[i], fringe_fade(d));
+                }
+                touched += 1;
+            }
+        }
+        touched
+    })
+}
+
+fn panel_interior(
+    base: u32,
+    src: &Src,
+    px: f32,
+    py: f32,
+    in_place: bool,
+    tint: (f32, f32, f32),
+    mix_k: f32,
+) -> (f32, f32, f32) {
+    let (r, g, b) = if in_place {
+        ((base >> 16 & 255) as f32, (base >> 8 & 255) as f32, (base & 255) as f32)
+    } else {
+        sample_rgb(src, px, py)
+    };
+    (
+        r * (1.0 - mix_k) + tint.0 * mix_k,
+        g * (1.0 - mix_k) + tint.1 * mix_k,
+        b * (1.0 - mix_k) + tint.2 * mix_k,
+    )
+}
+
+/// Gaussiano del panel a resolución reducida (1/4): el gaussiano a resolución completa sobre 720x1464
+/// costaba ~140 ms/frame medidos; reducido es el mismo frost
+/// ligero por una fracción. Enmascarado a la forma: nada sale del
+/// borde redondeado. El RGB del rim queda bajo el desenfoque, con
+/// el empujón suave anti-marrones del botón con blur.
+fn blur_panel(
+    surface: &mut [u32],
+    w: usize,
+    h: usize,
+    e: &GlassElement,
+    quality: Quality,
+    scratch: &mut Vec<u32>,
+) -> usize {
+    // 1/4 en Full y Reduced: a 1/2 el buffer y el coste se
+    // disparaban sin verse mejor el frost de la cortina.
+    let factor: usize = match quality {
+        Quality::Full | Quality::Reduced => 4,
+        Quality::Fake => return 0,
+    };
+    if e.blur <= 0.0 {
+        return 0;
+    }
+    let (x0, y0) = ((e.x.floor() as i32).max(0), (e.y.floor() as i32).max(0));
+    let (x1, y1) = (((e.x + e.w).ceil() as i32).min(w as i32),
+                    ((e.y + e.h).ceil() as i32).min(h as i32));
+    if x1 <= x0 || y1 <= y0 {
+        return 0;
+    }
+    let (bw, bh) = ((x1 - x0) as usize, (y1 - y0) as usize);
+    let (sw, sh) = (bw.div_ceil(factor), bh.div_ceil(factor));
+    // Dos buffers pequeños reutilizados: reducido + temporal vertical.
+    scratch.clear();
+    scratch.resize(sw * sh * 2, 0);
+    let (small, tmp) = scratch.split_at_mut(sw * sh);
+    // Reducción por media de bloque factor x factor, filas en
+    // paralelo (secuencial costaba decenas de ms a pantalla entera).
+    par_rows(small, sw, 0, sh, bw * bh, |row0, rows| {
+        for (ri, row) in rows.chunks_mut(sw).enumerate() {
+            let sy = row0 + ri;
+            for (sx, cell) in row.iter_mut().enumerate() {
+                let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
+                for dy in 0..factor {
+                    let yy = y0 as usize + sy * factor + dy;
+                    if yy >= y1 as usize { break; }
+                    for dx in 0..factor {
+                        let xx = x0 as usize + sx * factor + dx;
+                        if xx >= x1 as usize { break; }
+                        let p = surface[yy * w + xx];
+                        r += p >> 16 & 255;
+                        g += p >> 8 & 255;
+                        b += p & 255;
+                        n += 1;
+                    }
+                }
+                let n = n.max(1);
+                *cell = 0xff00_0000
+                    | ((r + n / 2) / n) << 16 | ((g + n / 2) / n) << 8 | (b + n / 2) / n;
+            }
+        }
+        0
+    });
+    // Gaussiano separable sobre el reducido.
+    let radius = (e.blur / factor as f32).clamp(0.5, 12.0);
+    let kr = radius.ceil() as i32;
+    let sigma = ((e.blur / 2.0) / factor as f32).max(0.5);
+    let kn = (2 * kr + 1) as usize;
+    let mut kernel = [0.0f32; 25];
+    let mut sum = 0.0f32;
+    for i in -kr..=kr {
+        let v = (-(i as f32 * i as f32) / (2.0 * sigma * sigma)).exp();
+        kernel[(i + kr) as usize] = v;
+        sum += v;
+    }
+    for v in &mut kernel[..kn] {
+        *v /= sum;
+    }
+    let kernel = &kernel[..kn];
+    // Horizontal: small -> tmp, en paralelo.
+    {
+        let small_ref: &[u32] = small;
+        par_rows(tmp, sw, 0, sh, sw * sh, |row0, rows| {
+            for (ri, row) in rows.chunks_mut(sw).enumerate() {
+                let y = row0 + ri;
+                for (x, cell) in row.iter_mut().enumerate() {
+                    let (mut r, mut g, mut b) = (0.0f32, 0.0f32, 0.0f32);
+                    for (ki, kv) in kernel.iter().enumerate() {
+                        let sx = (x as i32 + ki as i32 - kr).clamp(0, sw as i32 - 1) as usize;
+                        let p = small_ref[y * sw + sx];
+                        r += (p >> 16 & 255) as f32 * kv;
+                        g += (p >> 8 & 255) as f32 * kv;
+                        b += (p & 255) as f32 * kv;
+                    }
+                    *cell = 0xff00_0000
+                        | ((r + 0.5) as u32) << 16 | ((g + 0.5) as u32) << 8 | (b + 0.5) as u32;
+                }
+            }
+            0
+        });
+    }
+    // Vertical: tmp -> small, en paralelo.
+    {
+        let tmp_ref: &[u32] = tmp;
+        par_rows(small, sw, 0, sh, sw * sh, |row0, rows| {
+            for (ri, row) in rows.chunks_mut(sw).enumerate() {
+                let y = row0 + ri;
+                for (x, cell) in row.iter_mut().enumerate() {
+                    let (mut r, mut g, mut b) = (0.0f32, 0.0f32, 0.0f32);
+                    for (ki, kv) in kernel.iter().enumerate() {
+                        let sy = (y as i32 + ki as i32 - kr).clamp(0, sh as i32 - 1) as usize;
+                        let p = tmp_ref[sy * sw + x];
+                        r += (p >> 16 & 255) as f32 * kv;
+                        g += (p >> 8 & 255) as f32 * kv;
+                        b += (p & 255) as f32 * kv;
+                    }
+                    *cell = 0xff00_0000
+                        | ((r + 0.5) as u32) << 16 | ((g + 0.5) as u32) << 8 | (b + 0.5) as u32;
+                }
+            }
+            0
+        });
+    }
+    // Ampliación bilineal enmascarada a la forma del panel. Mapa x
+    // precalculado una vez y filas reducidas mezcladas por fila:
+    // sin divisiones ni 12 lecturas por píxel.
+    let rim = (e.h * 0.16).clamp(10.0, 42.0);
+    let g = geom(e);
+    let small_ref: &[u32] = small;
+    let xmap: Vec<(usize, f32)> = (0..bw).map(|dx| {
+        let fx = ((dx as f32 + 0.5) / factor as f32 - 0.5).clamp(0.0, (sw - 1) as f32);
+        (fx as usize, fx - fx as usize as f32)
+    }).collect();
+    par_rows(surface, w, y0 as usize, y1 as usize, bw * bh, |row0, rows| {
+        let mut touched = 0;
+        // Fila reducida mezclada verticalmente (RGB flotante).
+        let mut mixed = vec![0.0f32; sw * 3];
+        for (ri, row) in rows.chunks_mut(w).enumerate() {
+            let y = (row0 + ri) as i32;
+            let Some((sx0, sx1)) = row_span(&g, y as f32 + 0.5, 0.0) else { continue };
+            let fy = (((y - y0) as f32 + 0.5) / factor as f32 - 0.5)
+                .clamp(0.0, (sh - 1) as f32);
+            let iy = fy as usize;
+            let iy1 = (iy + 1).min(sh - 1);
+            let ty = fy - iy as f32;
+            for ix in 0..sw {
+                let p0 = small_ref[iy * sw + ix];
+                let p1 = small_ref[iy1 * sw + ix];
+                for (c, sh_) in [16u32, 8, 0].iter().enumerate() {
+                    mixed[ix * 3 + c] = (p0 >> sh_ & 255) as f32 * (1.0 - ty)
+                        + (p1 >> sh_ & 255) as f32 * ty;
+                }
+            }
+            let near_bottom = y as f32 + 0.5 > e.y + e.h - rim - 2.0;
+            for x in sx0.max(x0)..sx1.min(x1) {
+                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                // Interior lejos de bordes: cobertura 1 sin SDF.
+                let interior = px - e.x > 2.0 && e.x + e.w - px > 2.0
+                    && py - e.y > 2.0 && e.y + e.h - py > 2.0;
+                let d = if interior { -10.0 } else { sdf_d(&g, px, py) };
+                let cover = if interior {
+                    e.alpha.clamp(0.0, 1.0)
+                } else {
+                    cover_of(d) * e.alpha.clamp(0.0, 1.0)
+                };
+                if cover <= 0.0 {
+                    continue;
+                }
+                let (ix, tx) = xmap[(x - x0) as usize];
+                let ix1 = (ix + 1).min(sw - 1);
+                let chan = |c: usize| {
+                    mixed[ix * 3 + c] * (1.0 - tx) + mixed[ix1 * 3 + c] * tx
+                };
+                let i = x as usize;
+                if cover >= 1.0 {
+                    row[i] = 0xff00_0000
+                        | ((chan(0) + 0.5) as u32) << 16
+                        | ((chan(1) + 0.5) as u32) << 8
+                        | (chan(2) + 0.5) as u32;
+                } else {
+                    row[i] = blend(row[i], chan(0), chan(1), chan(2), cover);
+                }
+                // RGB integrado bajo el blur en el rim inferior:
+                // empujón suave anti-marrones, sin posterizar.
+                if near_bottom && d > -rim && d < 0.0 {
+                    let p = row[i];
+                    let (pr, pg, pb) = (p >> 16 & 255, p >> 8 & 255, p & 255);
+                    let chroma = pr.max(pg).max(pb) - pr.min(pg).min(pb);
+                    if chroma > 8 {
+                        let k = 1.0 + 1.2 * ((chroma as f32 - 8.0) / 30.0).clamp(0.0, 1.0);
+                        let purify = |c: u32| (128.0 + (c as f32 - 128.0) * k).clamp(0.0, 255.0) as u32;
+                        let (mut r, mut gch, mut b) = (purify(pr), purify(pg), purify(pb));
+                        let lo = r.min(gch).min(b) as f32;
+                        let pull = |c: u32| (lo + (c as f32 - lo) * 0.35 + 0.5) as u32;
+                        if r >= gch && gch >= b { gch = pull(gch); }
+                        else if r >= b && b >= gch { b = pull(b); }
+                        else if gch >= r && r >= b { r = pull(r); }
+                        else if gch >= b && b >= r { b = pull(b); }
+                        else if b >= r && r >= gch { r = pull(r); }
+                        else { gch = pull(gch); }
+                        row[i] = 0xff00_0000 | r << 16 | gch << 8 | b;
+                    }
+                    if d > -6.5 {
+                        row[i] = fade_chroma(row[i], fringe_fade(d));
+                    }
+                }
+                touched += 1;
+            }
+        }
+        touched
+    })
+}
+
 /// Desenfoque gaussiano ligero POR ENCIMA del cristal ya pintado
 /// (pedido de Raúl: mismo glass, con blur ligero encima, sin perderlo).
 /// Separable (horizontal + vertical) sobre la caja del elemento con un
@@ -903,6 +1341,9 @@ fn blur_over_glass(
 ) -> usize {
     if e.blur <= 0.0 || quality == Quality::Fake {
         return 0;
+    }
+    if e.panel {
+        return blur_panel(surface, w, h, e, quality, scratch);
     }
     let radius = e.blur.clamp(0.5, 24.0);
     let kr = radius.ceil() as i32;
@@ -1597,5 +2038,59 @@ mod tests {
         let flat = lum(grad[106 * w + 360]) as i32;
         assert!(flat - top > 30,
             "rim del dock plano: borde {top} contra fondo {flat}");
+    }
+
+    #[test]
+    fn shade_panel_blurred_rounded_bottom_contained() {
+        // Cortina (orden de Raúl): variante con desenfoque y borde
+        // inferior redondeado. Panel a ras de pantalla, arriba fuera
+        // de la superficie: solo se redondea abajo.
+        let (w, h) = (720, 800);
+        // Fondo a franjas finas: el gaussiano debe suavizarlo y el
+        // tinte oscuro dejar el contenido claro legible encima.
+        let bg: Vec<u32> = (0..w * h)
+            .map(|i| if (i % w / 4) % 2 == 0 { 0xffff_ffff } else { 0xff10_1010 })
+            .collect();
+        let mut el = GlassElement::capsule(0.0, -56.0, w as f32, 656.0);
+        el.radius = 56.0;
+        el.blur = 6.0;
+        el.tint = 0x8c0f_1013;
+        el.panel = true;
+        let mut surface = bg.clone();
+        let mut c = GlassContainer::new(Quality::Full);
+        c.set_elements(vec![el]);
+        let stats = c.render_in_place(&mut surface, w, h, 1);
+        // Snapshot solo franja inferior + buffers reducidos del blur:
+        // muy por debajo de copiar la pantalla entera.
+        assert!(stats.scratch_bytes < 1_200_000,
+            "snapshot del panel enorme: {}", stats.scratch_bytes);
+        // Interior suavizado y oscurecido: contraste de franjas bajo
+        // y luminancia media apta para texto claro encima.
+        let row: Vec<u32> = (100..620).map(|x| surface[300 * w + x] >> 16 & 255).collect();
+        let contrast = row.iter().max().unwrap() - row.iter().min().unwrap();
+        assert!(contrast < 90, "sin desenfoque en la cortina: contraste {contrast}");
+        let mean = row.iter().sum::<u32>() / row.len() as u32;
+        assert!(mean < 120, "panel demasiado claro para texto claro: {mean}");
+        // Esquinas inferiores redondeadas: fuera de la forma el fondo
+        // queda intacto (nada blanco ni cristal saliéndose) y justo
+        // dentro del arco sí hay cristal.
+        assert_eq!(surface[599 * w + 2], bg[599 * w + 2]);
+        assert_eq!(surface[599 * w + (w - 3)], bg[599 * w + (w - 3)]);
+        assert_ne!(surface[590 * w + 360], bg[590 * w + 360]);
+        // Debajo del panel no se toca nada.
+        assert_eq!(surface[700 * w + 360], bg[700 * w + 360]);
+        // Sin lupa gigante: una línea del fondo en el interior no se
+        // desplaza hacia el centro como en la gota.
+        let mut bg2 = vec![0xfff0_f0f0; w * h];
+        for x in 0..w { bg2[200 * w + x] = 0xff00_0000; }
+        let mut surface2 = bg2.clone();
+        let mut c2 = GlassContainer::new(Quality::Full);
+        c2.set_elements(vec![el]);
+        c2.render_in_place(&mut surface2, w, h, 1);
+        let darkest = (150..260)
+            .min_by_key(|&y| surface2[y * w + 360] >> 16 & 255)
+            .unwrap();
+        assert!((196..=204).contains(&darkest),
+            "lupa gigante en el panel: línea en y={darkest}");
     }
 }

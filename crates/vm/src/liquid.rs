@@ -104,6 +104,9 @@ fn parse_tag(tag: &str, bounds: (i32, i32, i32, i32), density: f32, pressed: boo
             ("interactive", v) => el.interactive = v == "1" || v == "true",
             // Cristal limpio del dock: nada dentro ni líneas en esquinas.
             ("clean", v) => el.clean = v == "1" || v == "true",
+            // Panel grande (cortina): sin lupa gigante, borde
+            // inferior redondeado, blur reducido.
+            ("panel", v) => el.panel = v == "1" || v == "true",
             // Gaussiano ligero opt-in sobre el cristal (dp -> px).
             ("blur", v) => {
                 if let Ok(dp) = v.parse::<f32>() {
@@ -162,13 +165,19 @@ fn collect(vm: &Vm, node: &ViewNode, density: f32, out: &mut Vec<GlassElement>) 
 /// Rellena con cristal los elementos marcados de la app en ejecución.
 /// `generation` es la huella del frame: si el fondo no cambió, el
 /// backdrop compartido se reusa.
-pub(crate) fn composite(vm: &mut Vm, fb: &mut Framebuffer, generation: u64) {
+pub(crate) fn composite(vm: &mut Vm, fb: &mut Framebuffer, generation: u64, shade_reveal: i32) {
     if fb.rec.is_some() || fb.pixels.len() != fb.width * fb.height {
         return; // modo grabación de órdenes: no hay píxeles que componer
     }
     let Some(root) = vm.content_view.as_ref() else { return };
     let mut elements = Vec::new();
     collect(vm, root, vm.density, &mut elements);
+    // Con la cortina bajada, el cristal de la app que queda bajo
+    // ella (p. ej. el dock) no se compone encima de la cortina;
+    // lo que asoma por debajo del borde revelado sí conserva el suyo.
+    if shade_reveal > 0 {
+        elements.retain(|e| e.y >= shade_reveal as f32);
+    }
     if elements.is_empty() {
         return;
     }
@@ -204,6 +213,73 @@ pub(crate) fn composite(vm: &mut Vm, fb: &mut Framebuffer, generation: u64) {
     }
 }
 
+thread_local! {
+    static SHADE_COMPOSITOR: RefCell<Option<Compositor>> = const { RefCell::new(None) };
+}
+static SHADE_LOG: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Log pendiente de la cortina de cristal, para el framework log.
+pub(crate) fn take_shade_log() -> Option<String> {
+    SHADE_LOG.lock().ok().and_then(|mut g| g.take())
+}
+
+/// Cortina de notificaciones Liquid Glass (orden de Raúl
+/// 2026-12-28): variante con desenfoque gaussiano ligero y borde
+/// inferior redondeado. El panel va a ras de pantalla por arriba
+/// y los lados (radio solo visible abajo), con tinte oscuro para
+/// que el contenido claro se lea. `reveal` es cuánto ha bajado la
+/// cortina siguiendo al dedo. Devuelve false si el cristal está
+/// apagado por diagnóstico (`ASTEROID_LIQUID_GLASS=off`).
+pub(crate) fn composite_shade(fb: &mut Framebuffer, reveal: i32) -> bool {
+    if fb.rec.is_some() || fb.pixels.len() != fb.width * fb.height || reveal <= 0 {
+        return false;
+    }
+    let (w, h) = (fb.width, fb.height);
+    let Some(quality) = pick_quality(w * h) else { return false };
+    let density = crate::gui::density();
+    let radius = 28.0 * density;
+    let mut el = GlassElement::capsule(
+        0.0,
+        -radius,
+        w as f32,
+        reveal as f32 + radius,
+    );
+    el.radius = radius;
+    el.blur = 3.0 * density;
+    // Tinte oscuro de la cortina: alfa = fuerza de mezcla (55 %).
+    el.tint = 0x8c0f_1013;
+    el.panel = true;
+    let mut log_line = None;
+    SHADE_COMPOSITOR.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let comp = slot.get_or_insert_with(|| Compositor {
+            container: GlassContainer::new(quality),
+            quality,
+            logged: false,
+        });
+        if comp.quality != quality {
+            comp.container = GlassContainer::new(quality);
+            comp.quality = quality;
+        }
+        comp.container.set_elements(vec![el]);
+        let stats = comp.container.render_in_place(&mut fb.pixels, w, h, 0);
+        if !comp.logged {
+            comp.logged = true;
+            log_line = Some(format!(
+                "Liquid Glass: cortina con desenfoque compuesta por el sistema \
+                 ({quality:?}, borde redondeado, snapshot+blur {} bytes)",
+                stats.scratch_bytes,
+            ));
+        }
+    });
+    if let Some(line) = log_line {
+        if let Ok(mut g) = SHADE_LOG.lock() {
+            *g = Some(line);
+        }
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -237,6 +313,11 @@ mod tests {
         assert_eq!(el.holes_n, 2);
         assert_eq!(el.holes[0], (16.0 + 92.0, 1370.0 + 80.0, 56.0));
         assert_eq!(el.holes[1], (16.0 + 276.0, 1370.0 + 80.0, 56.0));
+        // Panel de cortina: blur + panel en la marca.
+        let el = parse_tag(
+            "asteroid:liquid-glass;shape=rounded;radius=28;blur=3;panel=1",
+            (0, -56, 720, 1520), 2.0, false).unwrap();
+        assert!(el.panel && el.blur == 6.0 && el.radius == 56.0);
         // No es marca nuestra: no se toca.
         assert!(parse_tag("otra-cosa", b, 2.0, false).is_none());
         assert!(parse_tag("asteroid:liquid-glassx", b, 2.0, false).is_none());

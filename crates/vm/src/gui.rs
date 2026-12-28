@@ -698,7 +698,7 @@ mod power_menu;
 mod systemui17;
 pub use charging::ChargeAnim;
 pub use power_menu::{power_menu_hit, PowerAction, PowerMenuHit, PowerPanel, POWER_MENU};
-pub use systemui17::{apply_brightness, brightness_position, draw_nav_bar_17, draw_shade_17, draw_status_bar_17, parse_path_data, qs_state, set_lock_dark, lock_dark, set_qs_state, shade_layout, QsState, QS_TILES, QS_TILE_LABELS};
+pub use systemui17::{apply_brightness, brightness_position, draw_nav_bar_17, draw_shade_17, draw_shade_17_content, draw_status_bar_17, parse_path_data, qs_state, set_lock_dark, lock_dark, set_qs_state, shade_layout, QsState, QS_TILES, QS_TILE_LABELS};
 #[cfg(test)]
 pub(crate) use systemui17::draw_vector;
 pub(crate) use systemui17::fill_round;
@@ -7669,26 +7669,47 @@ pub(crate) fn draw_system(
         // todo llega hasta abajo (hasta la barra de navegación si la hay).
         let shade_h = height as i32 - nav_h;
         let reveal = (shade_fraction.clamp(0.0, 1.0) * shade_h as f32).round() as i32;
-        if reveal >= shade_h {
-            draw_shade_17(&mut fb, width as i32, shade_h, notifications, state);
-        } else if reveal > 0 {
-            if fb.recorded() {
+        if reveal > 0 && fb.recorded() {
+            // Grabación de órdenes: sin píxeles que componer, panel
+            // opaco como antes (el cristal no se finge).
+            if reveal >= shade_h {
+                draw_shade_17(&mut fb, width as i32, shade_h, notifications, state);
+            } else {
                 fb.begin_layer();
                 draw_shade_17(&mut fb, width as i32, shade_h, notifications, state);
                 fb.end_layer([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], (0, 0, width as i32, reveal), (0, 0, width as i32, reveal), 1.0);
-            } else {
-                let mut layer = Framebuffer { width, height, pixels: fb.pixels.clone(), rec: None };
-                draw_shade_17(&mut layer, width as i32, shade_h, notifications, state);
-                let rows = (reveal as usize * width).min(fb.pixels.len());
-                fb.pixels[..rows].copy_from_slice(&layer.pixels[..rows]);
+                let alpha = (0xb3 as f32 * shade_fraction.clamp(0.0, 1.0)) as u32;
+                fb.fill_rect(0, reveal, width as i32, shade_h - reveal, alpha << 24);
+                let hw = dp(32.0);
+                systemui17::fill_round(&mut fb, ((width as i32 - hw) / 2, reveal - dp(10.0), hw, dp(4.0)), dp(2.0), 0xff8e_9099);
+                draw_status_bar(&mut fb, width as i32, notifications, state);
             }
-            // Velo sobre lo que aún no tapa, en proporción a lo bajada,
-            // y el tirador en el borde que sigue al dedo.
-            let alpha = (0xb3 as f32 * shade_fraction.clamp(0.0, 1.0)) as u32;
-            fb.fill_rect(0, reveal, width as i32, shade_h - reveal, alpha << 24);
-            let hw = dp(32.0);
-            systemui17::fill_round(&mut fb, ((width as i32 - hw) / 2, reveal - dp(10.0), hw, dp(4.0)), dp(2.0), 0xff8e_9099);
-            draw_status_bar(&mut fb, width as i32, notifications, state);
+        } else if reveal > 0 {
+            // Cortina Liquid Glass con desenfoque y borde inferior
+            // redondeado (orden de Raúl 2026-12-28): el cristal se
+            // compone sobre el contenido de la app y el contenido de
+            // la cortina va encima, legible y tocable. El gesto no
+            // cambia: el panel revelado sigue al dedo (reveal).
+            let below: Vec<u32> = if reveal < shade_h {
+                fb.pixels[reveal as usize * width..shade_h as usize * width].to_vec()
+            } else {
+                Vec::new()
+            };
+            if !crate::liquid::composite_shade(&mut fb, reveal) {
+                // Cristal apagado por diagnóstico: panel opaco.
+                fb.fill_rect(0, 0, width as i32, reveal, 0xff0f_1013);
+            }
+            draw_shade_17_content(&mut fb, width as i32, shade_h, notifications, state, reveal);
+            if reveal < shade_h {
+                // El contenido no se sale del panel revelado.
+                fb.pixels[reveal as usize * width..shade_h as usize * width]
+                    .copy_from_slice(&below);
+                let alpha = (0xb3 as f32 * shade_fraction.clamp(0.0, 1.0)) as u32;
+                fb.fill_rect(0, reveal, width as i32, shade_h - reveal, alpha << 24);
+                let hw = dp(32.0);
+                systemui17::fill_round(&mut fb, ((width as i32 - hw) / 2, reveal - dp(10.0), hw, dp(4.0)), dp(2.0), 0xff8e_9099);
+                draw_status_bar(&mut fb, width as i32, notifications, state);
+            }
         }
     }
     if let Some(items) = recents {

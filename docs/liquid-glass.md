@@ -107,6 +107,8 @@ Parámetros opcionales, separados por `;`:
 | `frost` | `light` \| `none` | alias: `light` = `blur=3`, `none` = `blur=0` |
 | `hole` | `cx,cy,r` en dp relativos al elemento, repetible (máx. 4) | sin huecos; círculo sin cristal para contenido sobre el material (iconos del dock) |
 | `alpha` | `0..1` | `1`; funde el cristal al retirar el elemento |
+| `clean` | `1` \| `0` | `0`; cristal limpio sobre fondo de color (dock) |
+| `panel` | `1` \| `0` | `0`; panel grande del sistema (cortina): sin lupa gigante, borde inferior redondeado, blur reducido a 1/4 |
 
 El `blur` es un desenfoque gaussiano ligero POR ENCIMA del cristal ya
 pintado, opt-in por elemento (orden de Raúl: el mismo botón con el
@@ -210,6 +212,64 @@ app ni elemento.
   VM (0 ms): el dock solo cuesta cuando el inicio se redibuja.
   Sin medir en M11 ni S3 mini.
 
+## Segunda superficie del sistema: cortina de notificaciones
+
+Orden de Raúl (2026-12-28): «la otra variante con desenfoque para la
+cortina de la barra de notificaciones que tenga el borde redondeado».
+El dock queda como estaba, sin tocar.
+
+- Dónde: la cortina vigente es `draw_shade_17`
+  (`crates/vm/src/gui/systemui17.rs`), invocada desde
+  `gui::draw_system` con el reveal que sigue al dedo. Ahora el fondo
+  lo pone el compositor (`liquid::composite_shade` en
+  `crates/vm/src/liquid.rs`) y el contenido (reloj, brillo, tiles,
+  notificaciones) se dibuja encima con `draw_shade_17_content`, sin
+  fondo propio. En modo grabación (`rec`, sin píxeles) se mantiene
+  el panel opaco de siempre, sin fingir cristal; con
+  `ASTEROID_LIQUID_GLASS=off` también panel opaco (diagnóstico).
+- Aspecto: panel `panel=1` a ras de pantalla por arriba y los lados,
+  radio 28 dp solo visible en el borde inferior redondeado, blur
+  gaussiano ligero `blur=3dp` sin perder el glass, tinte oscuro
+  uniforme (mezcla 55 % hacia `0x0f1013`) para que el contenido
+  claro se lea, refracción y RGB suave solo en el rim inferior,
+  integrado bajo el gaussiano sin sobresalir ni marrones, y
+  contención estricta: nada blanco fuera de la forma, esquinas
+  limpias sin líneas ni rectángulo interior.
+- Sin lupa gigante: un panel de 720x1464 con la lupa de la gota
+  desplazaría el fondo ~170 px en los extremos. El camino `panel`
+  del material hace interior identidad + tinte (mezcla entera
+  rápida), refracta solo el borde inferior y reduce el gaussiano a
+  1/4 antes de aplicarlo (a resolución completa costaba ~140
+  ms/frame medidos; la gota a pantalla completa, ~181). El snapshot
+  in-place del panel es solo la franja inferior (720x96), no la
+  pantalla entera; en `Fake` snapshot y blur son cero y queda tinte
+  translúcido con filo inferior.
+- Gesto intacto: el panel revelado sigue al dedo píxel a píxel y al
+  soltar se asienta como antes (v92). El contenido no se sale del
+  panel revelado y el velo sobre lo no tapado se mantiene. Con la
+  cortina bajada, el cristal de la app que queda bajo ella (el dock)
+  no se compone encima; lo que asoma por debajo del borde conserva
+  el suyo.
+- Verificado en escritorio: captura `liquid-glass-cortina.png`
+  (720x1560, densidad 2, con barra de navegación, cortina abierta
+  sobre el inicio: fondo desenfocado visible tras el cristal, borde
+  inferior redondeado sobre la navegación, contenido legible);
+  arrastre parcial a fracción 0,51 con el borde redondeado siguiendo
+  al dedo y el dock intacto debajo; toque en el tile Bluetooth con
+  la cortina abierta: «Bluetooth activado». Log: «Liquid Glass:
+  cortina con desenfoque compuesta por el sistema (Full, borde
+  redondeado, snapshot+blur N bytes)».
+- Rendimiento (host compartido, release, solo cristal, panel
+  720x1464 con blur 6 px, 60 frames, superficie restaurada fuera
+  del cronómetro): Full ~33-37 ms/frame, Reduced ~31-36, Fake
+  ~3,5-4,6. Memoria retenida reutilizada: 803.520 bytes en
+  Full/Reduced (franja snapshot 276.480 + buffers del gaussiano
+  reducido 527.040), 0 en Fake. Es el elemento más caro del sistema
+  por área (~1M de píxeles): solo cuesta en frames que se dibujan
+  (arrastre/apertura); cortina quieta o cerrada, 0 ms. Sin medir en
+  M11 ni S3 mini; en hardware débil el nivel automático baja a
+  Reduced/Fake por RAM.
+
 ## Fallback Material Design (Android normal / Xperia)
 
 1. La app declara la feature con `required="false"`: instala igual.
@@ -275,7 +335,9 @@ Método: `cargo run --release -p asteroid-liquid-glass --example demo`,
   ningún píxel lo leía).
 - Snapshot in-place: caja exacta del elemento; para la gota
   580×300, 580×300×4 = 696.000 bytes reutilizados, no por frame.
-- Tests: 18/18 en el crate (nuevo: huecos dejan el contenido
+- Tests: 20/20 en el crate (nuevo: panel de cortina con blur,
+  borde inferior redondeado contenido, sin lupa gigante y snapshot
+  de franja; identidad demo/dock intacta) (nuevo: huecos dejan el contenido
   intacto y `alpha=0` no toca ni la sombra) (incluye identidad píxel a píxel tras
   optimizar y acabado del borde sin motas
   RGB sobre el contorno, corrección de Raúl) (refracción, nitidez sin blur, gaussiano
@@ -308,6 +370,10 @@ Verificado en escritorio (2026-12-28):
   (Full, snapshot 440.320 bytes), icono de Teléfono nítido sobre el
   cristal y toque verificado abriendo Teléfono; cajón abierto sin
   cristal flotando. Sin verificar en hardware.
+- Cortina de notificaciones con desenfoque y borde inferior
+  redondeado en Asteroid escritorio (captura
+  `liquid-glass-cortina.png`): gesto que sigue al dedo y toque en
+  tile Bluetooth verificados; dock intacto bajo la cortina.
 - Botón + blur ligero: demo 1.4 (versionCode 5, firma debug v2+v3
   verificada) corriendo en Asteroid escritorio, 2 elementos
   compuestos por el sistema (log del compositor), captura
@@ -406,6 +472,16 @@ No verificado:
   nuevo de dock limpio sin líneas; tests 18/18, identidad aprobada
   intacta, toque del dock reverificado en escritorio.
 
+- Cortina de notificaciones: variante con desenfoque y borde
+  inferior redondeado (orden de Raúl; dock sin tocar). Parámetro
+  nuevo `panel=1`: interior identidad con tinte oscuro uniforme sin
+  lupa gigante, refracción/RGB suave solo en el rim inferior,
+  gaussiano reducido a 1/4 y snapshot de franja inferior. Contenido
+  de la cortina separado del fondo (`draw_shade_17_content`) y
+  dibujado sobre el cristal; gesto que sigue al dedo intacto y
+  cristal de la app bajo la cortina sin componerse encima. Tests
+  20/20, identidad aprobada intacta.
+
 ## Compilar, ejecutar y reproducir
 
 Material y demo de escritorio (captura + mediciones):
@@ -443,6 +519,18 @@ asteroid-apps/inicio/build.sh /tmp/inicio-glass.apk
   --install crates/apk/assets/telefono.apk \
   --size 720x1560 --density 2 --screenshot liquid-glass-dock.png
 # toque del dock: --click 108,1450 abre Teléfono
+```
+
+Cortina de notificaciones en escritorio:
+
+```bash
+./target/debug/apk-run /tmp/inicio-glass.apk \
+  --data-dir /tmp/asteroid-cortina-data \
+  --install crates/apk/assets/telefono.apk \
+  --size 720x1560 --density 2 --nav --shade \
+  --screenshot liquid-glass-cortina.png
+# gesto + toque: --swipe 360,20,360,900 --click 528,396 (Bluetooth)
+# parcial siguiendo al dedo: --drag-hold 360,20,360,760
 ```
 
 Con `ASTEROID_LIQUID_GLASS=fake|reduced|full|off` se fuerza el nivel

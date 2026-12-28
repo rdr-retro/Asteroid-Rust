@@ -759,14 +759,20 @@ pub(super) fn spanish_date() -> String {
 
 /// Android 17 shade: QS header (clock, date, settings, power),
 /// brightness slider, tile grid, notification cards, "Borrar todo".
+/// Panel opaco: modo grabación y comparación sin cristal.
 pub fn draw_shade_17(fb: &mut Framebuffer, width: i32, height: i32, notifications: &[NotificationItem], state: &StatusBarState) {
+    fb.fill_rect(0, 0, width, height, SHADE_SCRIM);
+    draw_shade_17_content(fb, width, height, notifications, state, height);
+}
+
+/// Contenido de la cortina SIN fondo: se dibuja encima del cristal
+/// Liquid Glass con desenfoque (orden de Raúl 2026-12-28) que pone
+/// el compositor en `gui::draw_system`. `panel_bottom` es donde
+/// acaba el panel revelado (sigue al dedo): ahí va el tirador.
+pub fn draw_shade_17_content(fb: &mut Framebuffer, width: i32, height: i32, notifications: &[NotificationItem], state: &StatusBarState, panel_bottom: i32) {
     let qs = qs_state();
     let l = shade_layout(width, notifications.len());
-    // Panel opaco hasta abajo del todo (Raúl, 2026-12-25: «la cortina
-    // de los ajustes rápidos y el brillo debe de llegar hasta abajo»);
-    // el contenido sigue arriba y el resto es panel, sin franja de velo.
-    let panel_bottom = height;
-    fb.fill_rect(0, 0, width, panel_bottom, SHADE_SCRIM);
+    let _ = height;
     // Header.
     let (clock, _) = host_clock();
     draw_text(fb, (0, l.clock.1, width, dp(64.0)), l.clock.0, l.clock.1, &clock, sp(34.0), false, TEXT_PRIMARY);
