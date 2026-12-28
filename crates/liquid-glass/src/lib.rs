@@ -7,8 +7,10 @@
 //! muestreada del fondo, reducida y difuminada una sola vez.
 //!
 //! Bajo consumo, por diseño:
-//! - Un solo backdrop compartido a 1/4 (o 1/8) de resolución para todos los
-//!   elementos del contenedor; nunca una captura por botón.
+//! - Un solo backdrop compartido a 1/4 (o 1/8) para tinte adaptativo de
+//!   todos los elementos; nunca una captura por botón. La refracción del
+//!   borde muestrea el fondo a resolución completa con desplazamiento:
+//!   distorsión real y nítida, sin difuminado (corrección de Raúl).
 //! - Si la generación del fondo y los elementos no cambian, no se redibuja
 //!   nada (`Stats::skipped`).
 //! - Degradación automática: hardware débil o poca RAM -> `Quality::Fake`,
@@ -98,7 +100,7 @@ struct Backdrop {
     w: usize,
     h: usize,
     factor: usize,
-    /// ARGB reducido, ya con blur (box blur sobre la imagen pequeña).
+    /// ARGB reducido sin blur: solo para tinte/luminancia adaptativa.
     pixels: Vec<u32>,
     generation: u64,
 }
@@ -130,49 +132,9 @@ impl Backdrop {
                     0xff00_0000 | (r / n) << 16 | (g / n) << 8 | (b / n);
             }
         }
-        // Dos pasadas de box blur 3x3 sobre la imagen pequeña: blur suave
-        // casi gratis comparado con difuminar a resolución completa.
-        for _ in 0..2 {
-            let old = pixels.clone();
-            for y in 0..h {
-                for x in 0..w {
-                    let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
-                    for dy in -1i32..=1 {
-                        for dx in -1i32..=1 {
-                            let (xx, yy) = (x as i32 + dx, y as i32 + dy);
-                            if xx < 0 || yy < 0 || xx >= w as i32 || yy >= h as i32 { continue; }
-                            let p = old[yy as usize * w + xx as usize];
-                            r += p >> 16 & 255;
-                            g += p >> 8 & 255;
-                            b += p & 255;
-                            n += 1;
-                        }
-                    }
-                    pixels[y * w + x] =
-                        0xff00_0000 | (r / n) << 16 | (g / n) << 8 | (b / n);
-                }
-            }
-        }
         Backdrop { w, h, factor, pixels, generation }
     }
 
-    /// Muestra bilineal en coordenadas de pantalla.
-    fn sample(&self, x: f32, y: f32) -> (f32, f32, f32) {
-        let fx = (x / self.factor as f32 - 0.5).clamp(0.0, (self.w - 1) as f32);
-        let fy = (y / self.factor as f32 - 0.5).clamp(0.0, (self.h - 1) as f32);
-        let (x0, y0) = (fx as usize, fy as usize);
-        let (x1, y1) = ((x0 + 1).min(self.w - 1), (y0 + 1).min(self.h - 1));
-        let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
-        let chan = |p: u32, s: u32| (p >> s & 255) as f32;
-        let mix = |s: u32| {
-            let top = chan(self.pixels[y0 * self.w + x0], s) * (1.0 - tx)
-                + chan(self.pixels[y0 * self.w + x1], s) * tx;
-            let bot = chan(self.pixels[y1 * self.w + x0], s) * (1.0 - tx)
-                + chan(self.pixels[y1 * self.w + x1], s) * tx;
-            top * (1.0 - ty) + bot * ty
-        };
-        (mix(16), mix(8), mix(0))
-    }
 }
 
 /// Contenedor de cristal: agrupa elementos y comparte el backdrop, como
@@ -299,6 +261,23 @@ fn sdf(e: &GlassElement, px: f32, py: f32) -> (f32, f32, f32) {
     (d, nx, ny)
 }
 
+/// Muestra bilineal nítida del fondo a resolución completa: la lente
+/// desplaza píxeles reales, no una copia difuminada.
+fn sample_sharp(src: &[u32], w: usize, h: usize, x: f32, y: f32) -> (f32, f32, f32) {
+    let fx = (x - 0.5).clamp(0.0, (w - 1) as f32);
+    let fy = (y - 0.5).clamp(0.0, (h - 1) as f32);
+    let (x0, y0) = (fx as usize, fy as usize);
+    let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
+    let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+    let chan = |p: u32, sh: u32| (p >> sh & 255) as f32;
+    let mix = |sh: u32| {
+        let top = chan(src[y0 * w + x0], sh) * (1.0 - tx) + chan(src[y0 * w + x1], sh) * tx;
+        let bot = chan(src[y1 * w + x0], sh) * (1.0 - tx) + chan(src[y1 * w + x1], sh) * tx;
+        top * (1.0 - ty) + bot * ty
+    };
+    (mix(16), mix(8), mix(0))
+}
+
 fn blend(dst: u32, r: f32, g: f32, b: f32, a: f32) -> u32 {
     let a = a.clamp(0.0, 1.0);
     let mix = |d: u32, s: f32| (d as f32 * (1.0 - a) + s.clamp(0.0, 255.0) * a + 0.5) as u32;
@@ -363,7 +342,7 @@ fn draw_element(
     // Grosor óptico del borde: donde la refracción dobla el fondo.
     let rim = (e.h * 0.16).clamp(10.0, 42.0);
     let refract = match quality {
-        Quality::Full => rim * 0.85,
+        Quality::Full => rim * 0.62,
         Quality::Reduced => rim * 0.5,
         Quality::Fake => 0.0,
     };
@@ -398,7 +377,10 @@ fn draw_element(
             }
             // 0 en el centro, 1 en el borde: curva de lente.
             let edge = (1.0 + d / rim).clamp(0.0, 1.0);
-            let lens = edge * edge * (3.0 - 2.0 * edge);
+            // Perfil de lente: casi nada en el interior del borde y
+            // desplazamiento fuerte pegado al contorno, como cristal
+            // grueso. El texto se comprime/dobla con nitidez, sin velo.
+            let lens = edge.powf(2.0);
 
             let (mut r, mut g, mut b) = match (quality, backdrop) {
                 (Quality::Fake, _) | (_, None) => {
@@ -409,22 +391,14 @@ fn draw_element(
                     let mix = |c: u32| c as f32 * 0.55 + lift * 0.45;
                     (mix(base >> 16 & 255), mix(base >> 8 & 255), mix(base & 255))
                 }
-                (_, Some(bd)) => {
-                    // Refracción: cerca del borde se muestrea el fondo
-                    // desplazado hacia dentro, como una lente gruesa; el
-                    // texto bajo el borde se dobla y se desplaza.
+                (_, Some(_bd)) => {
+                    // Refracción real: se muestrea el fondo a resolución
+                    // completa, desplazado hacia dentro según el perfil
+                    // de lente. Sin blur: las letras bajo el borde se
+                    // doblan y comprimen nítidas, como en Apple.
                     let shift = refract * lens;
                     let (sx, sy) = (px - nx * shift, py - ny * shift);
-                    let (br, bg, bb) = bd.sample(sx, sy);
-                    // Centro más claro y nítido (variante clear de Apple):
-                    // mezcla el fondo real sin difuminar en el interior.
-                    let sharp = backdrop_src[y as usize * w + x as usize];
-                    let clear = (1.0 - lens) * 0.72;
-                    (
-                        br * (1.0 - clear) + (sharp >> 16 & 255) as f32 * clear,
-                        bg * (1.0 - clear) + (sharp >> 8 & 255) as f32 * clear,
-                        bb * (1.0 - clear) + (sharp & 255) as f32 * clear,
-                    )
+                    sample_sharp(backdrop_src, w, h, sx, sy)
                 }
             };
 
@@ -443,11 +417,14 @@ fn draw_element(
             // Especular: brillo en el borde superior (luz desde arriba) y
             // filo luminoso en todo el contorno; sombra interior abajo.
             let top_light = (-ny).max(0.0).powi(2);
-            let spec = lens * (0.14 + 0.44 * top_light) * if e.interactive { 1.25 } else { 1.0 };
+            // Filo estrecho: solo los últimos ~7 px del contorno brillan.
+            let filo = ((d + 7.0) / 7.0).clamp(0.0, 1.0);
+            let filo = filo * filo;
+            let spec = filo * (0.08 + 0.42 * top_light) * if e.interactive { 1.25 } else { 1.0 };
             r += (255.0 - r) * spec;
             g += (255.0 - g) * spec;
             b += (255.0 - b) * spec;
-            let bottom_shade = ny.max(0.0).powi(2) * lens * 0.16;
+            let bottom_shade = ny.max(0.0).powi(2) * filo * 0.12;
             r *= 1.0 - bottom_shade;
             g *= 1.0 - bottom_shade;
             b *= 1.0 - bottom_shade;
@@ -533,6 +510,24 @@ mod tests {
     }
 
     #[test]
+    fn edge_distortion_is_sharp_not_blurred() {
+        // Franjas de 4 px: si el borde difuminara, el contraste caería;
+        // con distorsión limpia las franjas refractadas siguen duras.
+        let (w, h) = (400, 400);
+        let bg: Vec<u32> = (0..w * h)
+            .map(|i| if (i % w / 4) % 2 == 0 { 0xffff_ffff } else { 0xff00_0000 })
+            .collect();
+        let mut surface = bg.clone();
+        let mut c = GlassContainer::new(Quality::Full);
+        c.set_elements(vec![GlassElement::capsule(50.0, 100.0, 300.0, 200.0)]);
+        c.render(&mut surface, &bg, w, h, 1);
+        // Banda del borde izquierdo (x 52..86), fila central.
+        let band: Vec<u32> = (52..86).map(|x| surface[200 * w + x] >> 16 & 255).collect();
+        let (min, max) = (*band.iter().min().unwrap(), *band.iter().max().unwrap());
+        assert!(max - min > 170, "borde difuminado: contraste {min}..{max}");
+    }
+
+    #[test]
     fn fake_quality_allocates_no_backdrop() {
         let (w, h) = (480, 800);
         let bg = striped(w, h);
@@ -553,8 +548,8 @@ mod tests {
         let mut c = GlassContainer::new(Quality::Full);
         c.set_elements(vec![GlassElement::capsule(50.0, 100.0, 300.0, 200.0)]);
         c.render(&mut surface, &bg, w, h, 1);
-        let top = surface[103 * w + 200] >> 16 & 255;
-        let bottom = surface[297 * w + 200] >> 16 & 255;
+        let top = surface[101 * w + 200] >> 16 & 255;
+        let bottom = surface[299 * w + 200] >> 16 & 255;
         assert!(top > bottom + 30, "arriba {top}, abajo {bottom}");
     }
 }

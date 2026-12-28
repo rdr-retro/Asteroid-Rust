@@ -8,12 +8,14 @@ Material Design.
 
 - `crates/liquid-glass` (`asteroid-liquid-glass`, sin dependencias): el
   material del sistema. `GlassContainer` agrupa elementos y comparte UNA
-  región muestreada del fondo (backdrop reducido a 1/4 o 1/8 y difuminado
-  una sola vez), igual que `GlassEffectContainer` de Apple comparte la
+  región muestreada del fondo (backdrop reducido a 1/4 o 1/8, solo
+  para tinte adaptativo), igual que `GlassEffectContainer` de Apple comparte la
   región de muestreo. Nunca una captura por botón.
 - Refracción por SDF de rectángulo redondeado: cerca del borde se muestrea
-  el fondo desplazado hacia dentro (lente gruesa), centro nítido, blur
-  suave, brillo especular en el borde superior, filo luminoso, sombra
+  el fondo a resolución completa desplazado hacia dentro (lente gruesa),
+  distorsión real y nítida sin difuminado — corrección de Raúl tras la v1,
+  que parecía difuminada en el borde —, centro nítido, filo especular
+  estrecho en el borde superior, sombra
   interior abajo, sombra suave exterior y tinte adaptativo según la
   luminancia de debajo (legibilidad).
 - Bajo consumo: si la generación del fondo y los elementos no cambian no
