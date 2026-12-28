@@ -290,14 +290,18 @@ fn draw_lock_status(fb: &mut Framebuffer, state: &StatusBarState, ink: u32) {
 /// Batería, pegada a `right`.
 /// Devuelve su borde izquierdo.
 fn draw_battery(fb: &mut Framebuffer, state: &StatusBarState, ink: u32, right: i32) -> i32 {
+    draw_battery_dy(fb, state, ink, right, 0)
+}
+
+fn draw_battery_dy(fb: &mut Framebuffer, state: &StatusBarState, ink: u32, right: i32, dy: i32) -> i32 {
     let (w, bar_h) = (fb.width as i32, status_bar_h());
     let dim = (ink & 0x00ff_ffff) | 0x5900_0000;
-    let clip = (0, 0, w, bar_h);
-    let mid = bar_h as f32 / 2.0 + dp(STATUS_BAR_DROP_DP) as f32;
+    let clip = (0, dy, w, bar_h);
+    let mid = bar_h as f32 / 2.0 + dp(STATUS_BAR_DROP_DP) as f32 + dy as f32;
     // Batería: cuerpo tenue, nivel encima; cargando, verde con la cifra y el rayo.
     let (bw, bh) = (dp(24.0), dp(13.0));
     let tail = if state.charging { dp(7.0) } else { dp(2.5) };
-    let (bx, by) = (right - tail - bw, (bar_h - bh) / 2 + dp(STATUS_BAR_DROP_DP));
+    let (bx, by) = (right - tail - bw, (bar_h - bh) / 2 + dp(STATUS_BAR_DROP_DP) + dy);
     let body = (bx, by, bw, bh);
     let level = state.battery_percent.min(100) as i32;
     let fill = if state.charging {
@@ -328,12 +332,18 @@ fn draw_battery(fb: &mut Framebuffer, state: &StatusBarState, ink: u32, right: i
 /// Iconos de todo el sistema (bloqueo y barra de estado), de derecha a
 /// izquierda: batería, Wi-Fi, señal o modo avión y Bluetooth.
 pub(super) fn draw_status_icons(fb: &mut Framebuffer, state: &StatusBarState, ink: u32) {
+    draw_status_icons_dy(fb, state, ink, 0);
+}
+
+/// Iconos desplazados en vertical: al bajar la cortina bajan con
+/// ella hasta su posición normal, como en iOS (Raúl 2026-12-28).
+pub(super) fn draw_status_icons_dy(fb: &mut Framebuffer, state: &StatusBarState, ink: u32, dy: i32) {
     let (w, bar_h) = (fb.width as i32, status_bar_h());
     let dim = (ink & 0x00ff_ffff) | 0x5900_0000;
-    let mid = bar_h as f32 / 2.0 + dp(STATUS_BAR_DROP_DP) as f32;
+    let mid = bar_h as f32 / 2.0 + dp(STATUS_BAR_DROP_DP) as f32 + dy as f32;
     let mut right = w - dp(STATUS_BAR_EDGE_DP);
     if !state.battery_unknown {
-        right = draw_battery(fb, state, ink, right) - dp(8.0);
+        right = draw_battery_dy(fb, state, ink, right, dy) - dp(8.0);
     }
     if let Some(level) = state.wifi_level {
         draw_wifi(fb, (right - dp(16.0)) as f32, mid - dp(6.0) as f32, dp(16.0) as f32, level, ink, dim);

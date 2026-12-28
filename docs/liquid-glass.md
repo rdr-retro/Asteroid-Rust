@@ -276,6 +276,20 @@ El dock queda como estaba, sin tocar.
   fingir otro fondo— y abajo del todo el cristal muestrea solo ese
   fondo, sin iconos ni texto de la app. Al empezar a subir, lo de
   detrás reaparece progresivo siguiendo al dedo, sin salto.
+- Contenido que baja con el dedo, como en iOS (orden de Raúl: «Al
+  deslizar la cortina hacia abajo los botones incluido la batería
+  señal brillo wifi etc todo debe de bajar hasta ponerse su
+  posición normal como en ios»): todo el contenido —reloj, fecha,
+  botones de cabecera, brillo, tiles y notificaciones— empieza
+  desplazado hacia arriba, recortado por arriba al inicio del
+  gesto, y baja con el dedo hasta su posición normal abajo del
+  todo (`shade_content_offset`: un tercio del recorrido restante,
+  parallax tipo iOS; offset 0 al asentarse, sin salto). Al subirla
+  todo sube con ella. Los glifos de la barra (hora, batería,
+  señal, wifi) también bajan hasta su sitio
+  (`shade_status_offset`), y el contenido se desliza por debajo de
+  la franja de la barra, sin solapes. Antes el contenido ya estaba
+  en su sitio final y el panel solo lo descubría al bajar.
 - Gesto intacto: el panel revelado sigue al dedo píxel a píxel y al
   soltar se asienta como antes (v92). El contenido no se sale del
   panel revelado y el velo sobre lo no tapado se mantiene. Con la
@@ -589,6 +603,24 @@ No verificado:
   ampliadas en `liquid-glass-cortina.png` (abajo del todo, solo
   fondo) y `liquid-glass-cortina-media.png` (media subida,
   contenido real nítido debajo).
+- Contenido de la cortina que baja como en iOS (orden de Raúl:
+  «Al deslizar la cortina hacia abajo los botones incluido la
+  batería señal brillo wifi etc todo debe de bajar hasta ponerse
+  su posición normal como en ios»): `shade_content_offset` en
+  `crates/vm/src/gui/systemui17.rs` desplaza todo el contenido
+  (cabecera, brillo, tiles, notificaciones) hacia arriba un
+  tercio del recorrido restante y lo asienta en su posición
+  normal abajo del todo, monótono píxel a píxel sin saltos;
+  `shade_status_offset` hace bajar igual hora, batería, señal y
+  wifi, y el contenido pasa por debajo de la franja de la barra
+  sin solaparla. Test nuevo
+  `shade_content_descends_to_its_normal_position`; tests crate
+  20/20 y VM shade/glass/liquid/brightness 12/12, identidad
+  demo/dock intacta, gesto y tile Bluetooth reverificados
+  («Bluetooth activado»), capturas `liquid-glass-cortina-media.png`
+  (media bajada, contenido desplazado y recortado por arriba,
+  contenido real nítido debajo) y `liquid-glass-cortina.png`
+  (abajo del todo, todo en su sitio, solo fondo tras el cristal).
 
 ## Compilar, ejecutar y reproducir
 

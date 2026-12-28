@@ -7753,7 +7753,7 @@ pub(crate) fn draw_system(
                 // lo no tapado). Si ya la tapa entera, los glifos
                 // del contenido quedan tal cual, sin repintar.
                 if reveal < status_h {
-                    draw_status_bar_17_glass(&mut fb, width as i32, notifications, state, reveal);
+                    draw_status_bar_17_glass(&mut fb, width as i32, notifications, state, reveal, shade_h);
                 }
             }
         }
