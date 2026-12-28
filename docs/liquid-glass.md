@@ -704,6 +704,24 @@ No verificado:
   binario local y no viaja en pushes de texto; detalle en
   `crates/vm/assets/wallpaper/NOTICE`.
 
+- Dock sin cerco alrededor del icono (corrección de Raúl
+  2026-12-28: «En el doc el efecto rodea al icono haz que no haga
+  eso», sobre el fondo nuevo con detalle). Causa: la lente se
+  apagaba y se recortaba junto al hueco del icono
+  (`hole_lens_fade`/`clamp_lens_outside_holes`), y ese cambio de
+  mapeo dibujaba arcos concéntricos rodeando la placa blanca.
+  Arreglo en `crates/liquid-glass`: el fondo muestreado se rellena
+  bajo cada hueco por difusión suave desde el borde del disco
+  (`clean_hole_backdrop`, rejilla gruesa Laplace) y la lente va
+  continua también junto al icono; `hole_factor` solo conserva el
+  icono nítido encima del cristal uniforme. Reflejar el fondo no
+  valió: junto al borde del dock salían remolinos. Resultado en
+  captura 720×1560 con el fondo nuevo: icono sin anillo ni halo,
+  cristal continuo, toque reverificado (Teléfono abre). Tests
+  crate 22/22 (nuevo `dock_icon_has_no_glass_ring_around_it`;
+  identidad demo/cortina/bloqueo intacta). Sin verificar en
+  hardware M11/S3 mini.
+
 ## Compilar, ejecutar y reproducir
 
 Material y demo de escritorio (captura + mediciones):

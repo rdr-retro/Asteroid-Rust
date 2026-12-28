@@ -134,11 +134,17 @@ pub struct GlassContainer {
     /// Buffer reutilizado del pase gaussiano opt-in (`blur > 0`): solo
     /// la caja del elemento con blur, nunca la pantalla entera.
     blur_scratch: Vec<u32>,
+    /// Copia reutilizada del fondo con los huecos de icono rellenos
+    /// por difusión desde el borde del disco (solo `render` con huecos):
+    /// la lente muestrea fondo continuo bajo el icono, sin apagarla
+    /// ni recortarla junto al hueco, que dibujaba arcos concéntricos
+    /// rodeando el icono (corrección de Raúl).
+    hole_scratch: Vec<u32>,
 }
 
 impl GlassContainer {
     pub fn new(quality: Quality) -> Self {
-        GlassContainer { quality, elements: Vec::new(), last_key: None, scratch: Vec::new(), blur_scratch: Vec::new() }
+        GlassContainer { quality, elements: Vec::new(), last_key: None, scratch: Vec::new(), blur_scratch: Vec::new(), hole_scratch: Vec::new() }
     }
 
     pub fn set_elements(&mut self, elements: Vec<GlassElement>) {
@@ -215,7 +221,17 @@ impl GlassContainer {
                 stats.pixels_touched += draw_shadow(surface, w, h, e);
             }
         }
-        let src = Src { pixels: backdrop_src, w, h, ox: 0, oy: 0 };
+        let has_holes = self.elements.iter().any(|e| e.holes_n > 0);
+        let mut hole_scratch = std::mem::take(&mut self.hole_scratch);
+        if has_holes {
+            hole_scratch.clear();
+            hole_scratch.extend_from_slice(backdrop_src);
+            clean_hole_backdrop(&mut hole_scratch, w, h, 0, 0, &self.elements);
+        }
+        let src = Src {
+            pixels: if has_holes { &hole_scratch } else { backdrop_src },
+            w, h, ox: 0, oy: 0,
+        };
         for i in 0..self.elements.len() {
             let e = &self.elements[i];
             stats.pixels_touched += if e.panel {
@@ -226,6 +242,7 @@ impl GlassContainer {
             stats.pixels_touched += blur_over_glass(surface, w, h, e, self.quality, &mut self.blur_scratch);
         }
         stats.scratch_bytes = self.blur_scratch.len() * 4;
+        self.hole_scratch = hole_scratch;
         stats
     }
 
@@ -294,6 +311,7 @@ impl GlassContainer {
                 self.scratch.extend_from_slice(&surface[row..row + sw]);
             }
             stats.scratch_bytes = self.scratch.len() * 4;
+            clean_hole_backdrop(&mut self.scratch, sw, sh, x0, y0, &self.elements);
         }
 
         for e in &self.elements {
@@ -513,45 +531,87 @@ fn hole_factor(e: &GlassElement, px: f32, py: f32) -> f32 {
     f
 }
 
-/// Cuánto lupa/refracción se aplica según la cercanía a un hueco:
-/// pegado al icono 0 (se muestrea el propio píxel, fondo real sin
-/// duplicar el icono), a 18 px ya 1 (con 60 px la lente quedaba
-/// apagada en casi todo el alto del dock y no se notaba la lupa). Antes la muestra que caía en el
-/// hueco se empujaba fuera y el cruce dibujaba líneas diagonales
-/// blancas desde las esquinas del dock hasta el icono (corrección
-/// de Raúl); apagando la lente suave junto al hueco no hay cruce.
-fn hole_lens_fade(e: &GlassElement, px: f32, py: f32) -> f32 {
-    let mut f = 1.0f32;
-    for &(hx, hy, hr) in &e.holes[..(e.holes_n as usize).min(4)] {
-        if hr <= 0.0 { continue; }
-        let hd = ((px - hx) * (px - hx) + (py - hy) * (py - hy)).sqrt() - hr;
-        f = f.min(smooth01(hd / 18.0));
+/// Rellena el disco de cada hueco en el fondo muestreado por
+/// difusión suave desde el borde del disco (Laplace en rejilla
+/// gruesa, continuo en el borde). Así la lente del dock muestrea
+/// fondo continuo bajo el icono y no hay que apagarla ni recortarla
+/// junto al hueco: eso dibujaba arcos concéntricos rodeando el
+/// icono sobre fondos con detalle (corrección de Raúl, fondo
+/// nuevo). Reflejar el fondo tampoco valía: junto al borde del
+/// dock la lente muestreaba el reflejo y salían remolinos. El icono
+/// en sí no se toca: `hole_factor` deja su píxel intacto encima.
+fn clean_hole_backdrop(pixels: &mut [u32], w: usize, h: usize,
+                       ox: i32, oy: i32, elements: &[GlassElement]) {
+    if w == 0 || h == 0 || pixels.len() < w * h { return; }
+    for e in elements {
+        for &(hx, hy, hr) in &e.holes[..(e.holes_n as usize).min(4)] {
+            if hr <= 0.0 { continue; }
+            let rr = hr + 1.0;
+            // Rejilla gruesa (paso 4) sobre el disco + margen: fuera
+            // del disco manda el fondo real, dentro difunde.
+            let step = 4.0f32;
+            let (gx0, gy0) = (hx - rr - step, hy - rr - step);
+            let gn = ((2.0 * (rr + step)) / step).ceil() as usize + 1;
+            let mut grid = vec![[0.0f32; 3]; gn * gn];
+            let mut fixed = vec![false; gn * gn];
+            let mut avg = [0.0f32; 3];
+            let mut navg = 0u32;
+            for gy in 0..gn { for gx in 0..gn {
+                let (px, py) = (gx0 + gx as f32 * step, gy0 + gy as f32 * step);
+                let dist = ((px - hx).powi(2) + (py - hy).powi(2)).sqrt();
+                if dist > rr {
+                    let src = Src { pixels, w, h, ox, oy };
+                    let (r, g, b) = sample_rgb(&src, px, py);
+                    grid[gy * gn + gx] = [r, g, b];
+                    fixed[gy * gn + gx] = true;
+                    if dist < rr + step * 1.5 {
+                        avg[0] += r; avg[1] += g; avg[2] += b; navg += 1;
+                    }
+                }
+            } }
+            if navg > 0 { for c in &mut avg { *c /= navg as f32; } }
+            for i in 0..gn * gn { if !fixed[i] { grid[i] = avg; } }
+            // Difusión Jacobi: interior = media de vecinos.
+            let mut next = grid.clone();
+            for _ in 0..400 {
+                for gy in 1..gn - 1 { for gx in 1..gn - 1 {
+                    let i = gy * gn + gx;
+                    if fixed[i] { continue; }
+                    for c in 0..3 {
+                        next[i][c] = (grid[i - 1][c] + grid[i + 1][c]
+                            + grid[i - gn][c] + grid[i + gn][c]) / 4.0;
+                    }
+                } }
+                std::mem::swap(&mut grid, &mut next);
+            }
+            // Volcar al disco con bilineal de la rejilla.
+            let (x0, x1) = (((hx - rr).floor() as i32 - ox).max(0),
+                            ((hx + rr).ceil() as i32 - ox).min(w as i32));
+            let (y0, y1) = (((hy - rr).floor() as i32 - oy).max(0),
+                            ((hy + rr).ceil() as i32 - oy).min(h as i32));
+            for y in y0..y1 { for x in x0..x1 {
+                let (px, py) = (x as f32 + ox as f32 + 0.5,
+                                y as f32 + oy as f32 + 0.5);
+                if ((px - hx).powi(2) + (py - hy).powi(2)).sqrt() > rr { continue; }
+                let fx = ((px - gx0) / step).clamp(0.0, (gn - 1) as f32);
+                let fy = ((py - gy0) / step).clamp(0.0, (gn - 1) as f32);
+                let (ix, iy) = (fx as usize, fy as usize);
+                let (jx, jy) = ((ix + 1).min(gn - 1), (iy + 1).min(gn - 1));
+                let (tx, ty) = (fx - ix as f32, fy - iy as f32);
+                let mut rgb = [0.0f32; 3];
+                for c in 0..3 {
+                    rgb[c] = (grid[iy * gn + ix][c] * (1.0 - tx)
+                        + grid[iy * gn + jx][c] * tx) * (1.0 - ty)
+                        + (grid[jy * gn + ix][c] * (1.0 - tx)
+                        + grid[jy * gn + jx][c] * tx) * ty;
+                }
+                pixels[y as usize * w + x as usize] = 0xff00_0000
+                    | (rgb[0].clamp(0.0, 255.0) + 0.5) as u32 * 65536
+                    | (rgb[1].clamp(0.0, 255.0) + 0.5) as u32 * 256
+                    | (rgb[2].clamp(0.0, 255.0) + 0.5) as u32;
+            } }
+        }
     }
-    f
-}
-
-/// Reduce el factor de lente hasta que el punto de muestreo quede
-/// fuera de todos los huecos (+2 px): la garantía de que la placa
-/// blanca del icono nunca entra en la lente (salía una media luna
-/// blanca en el borde izquierdo del dock). Bisección corta, solo
-/// con huecos; sin huecos devuelve el factor tal cual.
-fn clamp_lens_outside_holes(e: &GlassElement, px: f32, py: f32,
-                            vx: f32, vy: f32, lf: f32) -> f32 {
-    if e.holes_n == 0 || lf <= 0.0 { return lf; }
-    let inside = |f: f32| {
-        let (sx, sy) = (px - vx * f, py - vy * f);
-        e.holes[..(e.holes_n as usize).min(4)].iter().any(|&(hx, hy, hr)| {
-            hr > 0.0 && (sx - hx) * (sx - hx) + (sy - hy) * (sy - hy)
-                < (hr + 2.0) * (hr + 2.0)
-        })
-    };
-    if !inside(lf) { return lf; }
-    let (mut lo, mut hi) = (0.0f32, lf);
-    for _ in 0..10 {
-        let mid = (lo + hi) / 2.0;
-        if inside(mid) { hi = mid; } else { lo = mid; }
-    }
-    lo
 }
 
 fn fringe_fade(d: f32) -> f32 {
@@ -716,9 +776,11 @@ fn draw_element(
                 // Interior de la gota: lupa nítida. Se muestrea el fondo
                 // hacia el centro, así el texto de debajo se ve ampliado
                 // (M=1,30) sin difuminar ni dispersar color.
-                let lf = clamp_lens_outside_holes(e, px, py,
-                    (px - cx) * mag_k, (py - cy) * mag_k,
-                    hole_lens_fade(e, px, py));
+                // Lente continua también junto al icono: el fondo
+                // muestreado ya viene relleno bajo el hueco
+                // (clean_hole_backdrop), así que apagarla o recortarla
+                // aquí solo dibujaba arcos rodeando el icono.
+                let lf = 1.0;
                 let (sx, sy) = (px - (px - cx) * mag_k * lf,
                                 py - (py - cy) * mag_k * lf);
                 let (r, g, b) = sample_rgb(src, sx, sy);
@@ -788,10 +850,7 @@ fn draw_element(
                     // RGB limpias en el filo y cero en el centro. La
                     // purificación de canales de abajo evita los marrones
                     // que salían al mezclar canales a media tinta.
-                    let lf = clamp_lens_outside_holes(e, px, py,
-                        (px - cx) * mag_k + nx * refract * lens,
-                        (py - cy) * mag_k + ny * refract * lens,
-                        hole_lens_fade(e, px, py));
+                    let lf = 1.0; // lente continua junto al icono, ver interior
                     let shift = refract * lens * lf;
                     // Con blur opt-in la dispersión nace más suave: el
                     // gaussiano de encima la integra en el cristal
@@ -2271,6 +2330,59 @@ mod tests {
         let flat = lum(grad[106 * w + 360]) as i32;
         assert!(flat - top > 30,
             "rim del dock plano: borde {top} contra fondo {flat}");
+    }
+
+    #[test]
+    fn dock_icon_has_no_glass_ring_around_it() {
+        // Corrección de Raúl: en el dock el efecto rodeaba al icono
+        // (arcos concéntricos sobre el fondo nuevo con detalle). Con
+        // el fondo continuo bajo el hueco, el cristal fuera del
+        // icono debe ser el mismo que sin icono: sin cerco.
+        let (w, h) = (720, 400);
+        // Fondo suave con detalle, tipo agua.
+        let mut bg = vec![0u32; w * h];
+        for y in 0..h { for x in 0..w {
+            let v = 120.0 + 60.0 * ((x as f32 / 47.0).sin() + (y as f32 / 31.0).cos()) / 2.0;
+            bg[y * w + x] = 0xff00_0000 | (v * 0.4) as u32 * 65536
+                | (v * 0.8) as u32 * 256 | v as u32;
+        } }
+        let mut with_plate = bg.clone();
+        for y in 124..236 { for x in 52..164 {
+            let (dx, dy) = (x as f32 - 108.0, y as f32 - 180.0);
+            if dx * dx + dy * dy < 56.0 * 56.0 { with_plate[y * w + x] = 0xffff_ffff; }
+        } }
+        let mut dock = GlassElement::capsule(16.0, 100.0, 688.0, 160.0);
+        dock.radius = 56.0;
+        dock.clean = true;
+        dock.interactive = true;
+        dock.holes[0] = (108.0, 180.0, 56.0);
+        dock.holes_n = 1;
+        let mut surface = with_plate.clone();
+        let mut c = GlassContainer::new(Quality::Full);
+        c.set_elements(vec![dock]);
+        c.render(&mut surface, &with_plate, w, h, 1);
+        // Referencia: mismo dock sin icono ni hueco sobre el fondo.
+        let mut plain = dock;
+        plain.holes_n = 0;
+        let mut reference = bg.clone();
+        let mut c = GlassContainer::new(Quality::Full);
+        c.set_elements(vec![plain]);
+        c.render(&mut reference, &bg, w, h, 1);
+        // Icono intacto en su centro.
+        assert_eq!(surface[180 * w + 108], 0xffff_ffff);
+        // Anillo alrededor del icono: cristal continuo, sin cerco.
+        let (mut sum, mut n, mut max) = (0u64, 0u64, 0i32);
+        for y in 100..260 { for x in 16..260 {
+            let hd = ((x as f32 - 108.0).powi(2) + (y as f32 - 180.0).powi(2)).sqrt();
+            if !(59.0..=86.0).contains(&hd) { continue; }
+            let (a, b) = (surface[y * w + x], reference[y * w + x]);
+            for sh in [16, 8, 0] {
+                let d = ((a >> sh & 255) as i32 - (b >> sh & 255) as i32).abs();
+                sum += d as u64; n += 1; max = max.max(d);
+            }
+        } }
+        assert!(sum / n.max(1) < 10 && max < 48,
+            "cerco alrededor del icono: media {} max {max}", sum / n.max(1));
     }
 
     #[test]
