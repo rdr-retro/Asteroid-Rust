@@ -91,13 +91,9 @@ if [[ -z ${1:-} || $1 == eclair ]]; then
     for file in "$base"/android-17-local/instaladas/*.apk "$base"/android-17-local/instaladas/*/base.apk; do
         [[ -r $file ]] && args+=(--install "$file")
     done
-    # Motor web del sistema (WebView de Android 17) y nuestro navegador.
-    engine="$base/android-17-local/webview-xperia/base.apk"
-    if [[ -r $engine ]]; then
-        args+=(--install "$engine" --install "$repo/crates/apk/assets/navegador.apk")
-    else
-        echo "Sin motor web: falta $engine" >&2
-    fi
+    # Toby nav, el navegador por defecto: motor propio integrado en
+    # la VM, sin WebView de Android 17 ni APK de motor aparte.
+    args+=(--install "$repo/crates/apk/assets/navegador.apk")
     if prepare_market; then
         args+=(--install "$market")
     else

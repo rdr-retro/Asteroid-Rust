@@ -5,6 +5,10 @@ use crate::{gui, Vm};
 
 pub const HOME_PACKAGE: &str = "es.raul.asteroid.inicio";
 
+/// Toby nav, el navegador por defecto del sistema: los intent VIEW
+/// http/https se resuelven a él antes que a cualquier otra app.
+pub const BROWSER_PACKAGE: &str = "es.raul.asteroid.navegador";
+
 /// Apps propias que siguen el tema del equipo y hablan español.
 pub fn follows_system_theme(package: &str) -> bool {
     package.starts_with("es.raul.asteroid.")

@@ -285,7 +285,7 @@ pub mod power;
 mod screen;
 pub use lock::{DIALER_PACKAGE, LOCK_PACKAGE};
 mod home;
-pub use home::{follows_system_theme, HOME_PACKAGE};
+pub use home::{follows_system_theme, HOME_PACKAGE, BROWSER_PACKAGE};
 mod sysapps;
 pub mod spaces;
 pub mod web17;

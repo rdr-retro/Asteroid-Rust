@@ -11101,7 +11101,11 @@ impl Vm {
         let action = get("mAction");
         let mime = get("mType");
         let categories = get("mCategories");
-        let packages = self.packages_by_space();
+        let mut packages = self.packages_by_space();
+        // Toby nav es el navegador por defecto: primero en VIEW.
+        if action == "android.intent.action.VIEW" {
+            packages.sort_by_key(|p| p.as_str() != crate::BROWSER_PACKAGE);
+        }
         let mut out = Vec::new();
         for pkg in packages {
             if !want_package.is_empty() && pkg != &want_package {
@@ -12755,9 +12759,13 @@ impl Vm {
         if action.is_empty() && mime.is_empty() && self.api_profile == crate::ApiProfile::Android17 { return None; }
         // Marcar es cosa de nuestra app de Teléfono, haya las que haya.
         let dial = matches!(action.as_str(), "android.intent.action.DIAL" | "android.intent.action.CALL" | "android.intent.action.CALL_BUTTON");
+        // Abrir un enlace es cosa de Toby nav, el navegador por
+        // defecto, haya las apps que haya.
+        let browse = action == "android.intent.action.VIEW";
         // Implicit: search registered runtimes' intent filters.
         let mut packages = self.packages_by_space();
         if dial { packages.sort_by_key(|p| p.as_str() != crate::DIALER_PACKAGE); }
+        if browse { packages.sort_by_key(|p| p.as_str() != crate::BROWSER_PACKAGE); }
         for pkg in packages {
             if !want_package.is_empty() && pkg != &want_package {
                 continue;
