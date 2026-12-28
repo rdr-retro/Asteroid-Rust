@@ -109,6 +109,23 @@ Parámetros opcionales, separados por `;`:
 | `alpha` | `0..1` | `1`; funde el cristal al retirar el elemento |
 | `clean` | `1` \| `0` | `0`; cristal limpio sobre fondo de color (dock) |
 | `panel` | `1` \| `0` | `0`; panel grande del sistema (cortina): lupa con desplazamiento saturado, borde inferior redondeado, blur reducido a 1/4 |
+| `ox` / `ow` | dp, p. ej. `ox=-40;ow=40` | `0`; desplaza/ensancha la geometría del cristal respecto a la vista (tiradores pegados al borde: lado recto a ras de pantalla) |
+
+### 3b. Cristal en la fuente de un texto (máscara de glifos)
+
+Para texto de cristal (reloj de la pantalla de bloqueo, orden de
+Raúl 2026-12-28) la app pone el texto transparente y marca el
+`TextView` con `asteroid:liquid-glass-mask;tint=0xff004c6c`. El
+compositor renderiza solo ese nodo en blanco sobre transparente,
+lee su alfa como máscara de cobertura real de los glifos (misma
+fuente, tamaño y posición) y compone el material dentro de esa
+forma (`render_glass_mask` en el crate): lupa 1,30 hacia el centro
+de la máscara, refracción limpia en el filo de cada glifo según su
+distancia chamfer al borde y su normal, dispersión RGB pura sin
+marrones, especular superior y tinte para legibilidad. Nada de
+rectángulo detrás del reloj: fuera de los glifos no se toca ni un
+píxel (test `glass_mask_lives_inside_the_glyph_shape`). Sin la
+feature, el texto va sólido como siempre.
 
 El `blur` es un desenfoque gaussiano ligero POR ENCIMA del cristal ya
 pintado, opt-in por elemento (orden de Raúl: el mismo botón con el
@@ -635,6 +652,29 @@ No verificado:
   batería visiblemente desplazada hacia arriba con la cortina) y
   `liquid-glass-cortina.png` (abajo del todo, posición normal).
 
+- Tiradores y reloj de la pantalla de bloqueo (orden de Raúl:
+  «Ahora añade glass a los tiradores de la pantalla de bloqueo» y
+  ampliación: también la fuente del reloj). La pantalla vigente es
+  la app `asteroid-apps/bloqueo`: tiradores laterales `SlidingTab`
+  (candado a la izquierda, sonido a la derecha, 104×80 dp pegados
+  al borde) marcados con geometría extendida `ox/ow` para el lado
+  recto a ras de pantalla, fondo transparente y tinte del tema;
+  reloj `DigitalClock` con texto transparente y marca de máscara
+  de glifos. Solo lo pide `LockScreen` (`setLiquidGlass(true)`):
+  los tiradores de llamada no cambian. La pantalla de reserva del
+  sistema (`render_keyguard`) lleva el mismo cristal en su píldora
+  de gesto y en los dígitos del reloj (máscara de glifos Storopia).
+  Captura `liquid-glass-bloqueo.png` en escritorio 720×1560:
+  dígitos de cristal legibles y tiradores refractando el fondo;
+  gesto verificado arrastrando el tirador izquierdo hasta
+  desbloquear («pantalla de bloqueo: desbloqueado»). Medido en
+  host release: reloj enmascarado ~6,7 ms/frame (37.440 px de
+  glifo en la prueba), tirador 208×160 ~3,3 ms/frame, frame quieto
+  0 ms. Tests crate 21/21 (nuevo: cristal solo dentro del glifo,
+  RGB puro en su filo sin marrones, fuera intacto) y VM liquid 5/5.
+  Defecto exacto: sobre fondo claro el filo de los tiradores sale
+  claro y grueso; sin verificar en hardware M11/S3 mini.
+
 ## Compilar, ejecutar y reproducir
 
 Material y demo de escritorio (captura + mediciones):
@@ -688,3 +728,16 @@ Cortina de notificaciones en escritorio:
 
 Con `ASTEROID_LIQUID_GLASS=fake|reduced|full|off` se fuerza el nivel
 para comparar o medir el coste en hardware débil simulado.
+
+Pantalla de bloqueo en escritorio (tiradores + reloj de cristal):
+
+```bash
+asteroid-apps/bloqueo/build.sh   # deja el APK incrustado del sistema
+cargo build -p asteroid-apk --bin apk-run
+./target/debug/apk-run crates/apk/assets/inicio.apk \
+  --data-dir /tmp/asteroid-bloqueo-data \
+  --install crates/apk/assets/telefono.apk \
+  --size 720x1560 --density 2 --nav --lock \
+  --screenshot liquid-glass-bloqueo.png
+# gesto: --swipe 100,1330,620,1330 desbloquea con el tirador izquierdo
+```

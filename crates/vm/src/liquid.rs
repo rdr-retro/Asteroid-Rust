@@ -12,6 +12,14 @@
 //! repetible, máx. 4) deja un círculo sin cristal para el contenido
 //! que va SOBRE el material (iconos del dock, nítidos sin lupa).
 //! `alpha=<0..1>` funde el cristal al retirar el elemento.
+//! `ox=<dp>`/`ow=<dp>` desplazan/ensanchan la geometría del cristal
+//! respecto a la vista (tiradores pegados al borde de pantalla: el
+//! cristal se extiende fuera para que el lado del borde sea recto).
+//! Marca de máscara para texto: `asteroid:liquid-glass-mask` con
+//! `tint=0xAARRGGBB` opcional; el cristal vive dentro de la forma
+//! real de los glifos renderizados (reloj de bloqueo), no en un
+//! rectángulo detrás. La app pone el texto transparente y el
+//! sistema compone el cristal con su máscara.
 //!
 //! Todos los elementos marcados del árbol forman UN `GlassContainer`
 //! con backdrop compartido, como `GlassEffectContainer` de Apple.
@@ -115,6 +123,18 @@ fn parse_tag(tag: &str, bounds: (i32, i32, i32, i32), density: f32, pressed: boo
             }
             ("frost", "light") => el.blur = 3.0 * density,
             ("frost", "none") => el.blur = 0.0,
+            // Geometría extendida fuera de la vista (tiradores en
+            // el borde: lado recto pegado a pantalla).
+            ("ox", v) => {
+                if let Ok(dp) = v.parse::<f32>() {
+                    el.x += dp * density;
+                }
+            }
+            ("ow", v) => {
+                if let Ok(dp) = v.parse::<f32>() {
+                    el.w += dp * density;
+                }
+            }
             ("alpha", v) => {
                 if let Ok(a) = v.parse::<f32>() {
                     el.alpha = a.clamp(0.0, 1.0);
@@ -140,7 +160,28 @@ fn parse_tag(tag: &str, bounds: (i32, i32, i32, i32), density: f32, pressed: boo
     Some(el)
 }
 
-fn collect(vm: &Vm, node: &ViewNode, density: f32, out: &mut Vec<GlassElement>) {
+pub(crate) const MASK_PREFIX: &str = "asteroid:liquid-glass-mask";
+
+/// Parsea la marca de máscara de texto; devuelve el tinte (0 sin él).
+fn parse_mask_tag(tag: &str) -> Option<u32> {
+    let rest = tag.trim().strip_prefix(MASK_PREFIX)?;
+    if !rest.is_empty() && !rest.starts_with(';') {
+        return None;
+    }
+    let mut tint = 0u32;
+    for part in rest.split(';').skip(1) {
+        if let Some(("tint", v)) = part.split_once('=') {
+            let hex = v.trim().strip_prefix("0x").unwrap_or(v.trim());
+            if let Ok(t) = u32::from_str_radix(hex, 16) {
+                tint = t;
+            }
+        }
+    }
+    Some(tint)
+}
+
+fn collect(vm: &Vm, node: &ViewNode, density: f32, out: &mut Vec<GlassElement>,
+           masks: &mut Vec<(ViewNode, u32)>) {
     if node.visibility != 0 {
         return;
     }
@@ -154,11 +195,13 @@ fn collect(vm: &Vm, node: &ViewNode, density: f32, out: &mut Vec<GlassElement>) 
             }
         }
     }
-    if let Some(el) = parse_tag(&tag, node.bounds, density, node.pressed) {
+    if let Some(tint) = parse_mask_tag(&tag) {
+        masks.push((node.clone(), tint));
+    } else if let Some(el) = parse_tag(&tag, node.bounds, density, node.pressed) {
         out.push(el);
     }
     for child in &node.children {
-        collect(vm, child, density, out);
+        collect(vm, child, density, out, masks);
     }
 }
 
@@ -171,18 +214,29 @@ pub(crate) fn composite(vm: &mut Vm, fb: &mut Framebuffer, generation: u64, shad
     }
     let Some(root) = vm.content_view.as_ref() else { return };
     let mut elements = Vec::new();
-    collect(vm, root, vm.density, &mut elements);
+    let mut masks = Vec::new();
+    collect(vm, root, vm.density, &mut elements, &mut masks);
     // Con la cortina bajada, el cristal de la app que queda bajo
     // ella (p. ej. el dock) no se compone encima de la cortina;
     // lo que asoma por debajo del borde revelado sí conserva el suyo.
     if shade_reveal > 0 {
         elements.retain(|e| e.y >= shade_reveal as f32);
+        masks.retain(|(n, _)| n.bounds.1 >= shade_reveal);
     }
-    if elements.is_empty() {
+    if elements.is_empty() && masks.is_empty() {
         return;
     }
     let (w, h) = (fb.width, fb.height);
     let Some(quality) = pick_quality(w * h) else { return };
+    // Cristal en la fuente: máscara real de los glifos del nodo.
+    let mut mask_pixels = 0usize;
+    for (node, tint) in &masks {
+        let mask = crate::gui::render_node_mask(node, w, h);
+        let stats = asteroid_liquid_glass::render_glass_mask(
+            &mut fb.pixels, w, h, &mask, quality, 1.0, *tint,
+        );
+        mask_pixels += stats.pixels_touched;
+    }
     let mut log_line = None;
     COMPOSITOR.with(|cell| {
         let mut slot = cell.borrow_mut();
@@ -200,11 +254,14 @@ pub(crate) fn composite(vm: &mut Vm, fb: &mut Framebuffer, generation: u64, shad
         if !comp.logged {
             comp.logged = true;
             log_line = Some(format!(
-                "Liquid Glass: {} elemento(s) de la app compuestos por el sistema \
-                 ({quality:?}, backdrop {} bytes, snapshot {} bytes)",
+                "Liquid Glass: {} elemento(s) y {} máscara(s) de texto de la app \
+                 compuestos por el sistema ({quality:?}, backdrop {} bytes, \
+                 snapshot {} bytes, {} píxeles de glifo)",
                 comp.container.elements().len(),
+                masks.len(),
                 stats.buffer_bytes,
                 stats.scratch_bytes,
+                mask_pixels,
             ));
         }
     });
@@ -415,6 +472,131 @@ pub(crate) fn composite_shade(fb: &mut Framebuffer, reveal: i32, shade_h: i32) -
     true
 }
 
+thread_local! {
+    static LOCK_COMPOSITOR: RefCell<Option<Compositor>> = const { RefCell::new(None) };
+}
+static LOCK_LOG: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+static CLOCK_LOG: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Logs pendientes del bloqueo de cristal (tirador y reloj).
+pub(crate) fn take_lock_log() -> Option<String> {
+    let a = LOCK_LOG.lock().ok().and_then(|mut g| g.take());
+    let b = CLOCK_LOG.lock().ok().and_then(|mut g| g.take());
+    match (a, b) {
+        (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+        (a, b) => a.or(b),
+    }
+}
+
+/// Reloj de la pantalla de bloqueo con Liquid Glass en la fuente
+/// (orden de Raúl 2026-12-28): `mask` es la cobertura real de los
+/// glifos renderizados y el cristal vive dentro de su forma
+/// (refracción/lupa/RGB puro del material, ver
+/// `render_glass_mask`), no en un rectángulo detrás. `up` es lo que
+/// el contenido ha subido con el dedo y `alpha` su fundido, como el
+/// resto del bloqueo. Devuelve false si el cristal está apagado o
+/// en grabación: el llamador dibuja los dígitos sólidos.
+pub(crate) fn composite_lock_clock(
+    fb: &mut Framebuffer,
+    mask: &[u8],
+    up: usize,
+    alpha: f32,
+    tint: u32,
+) -> bool {
+    if fb.rec.is_some() || fb.pixels.len() != fb.width * fb.height || alpha <= 0.0 {
+        return false;
+    }
+    let (w, h) = (fb.width, fb.height);
+    let Some(quality) = pick_quality(w * h) else { return false };
+    // Máscara desplazada con el dedo, como la capa de contenido.
+    let shifted: Vec<u8>;
+    let mask = if up == 0 {
+        mask
+    } else {
+        let mut m = vec![0u8; w * h];
+        for y in 0..h.saturating_sub(up) {
+            m[y * w..(y + 1) * w].copy_from_slice(&mask[(y + up) * w..(y + up + 1) * w]);
+        }
+        shifted = m;
+        &shifted
+    };
+    let stats = asteroid_liquid_glass::render_glass_mask(
+        &mut fb.pixels, w, h, mask, quality, alpha, tint,
+    );
+    if let Ok(mut g) = CLOCK_LOG.lock() {
+        if g.is_none() {
+            *g = Some(format!(
+                "Liquid Glass: reloj de bloqueo compuesto por el sistema \
+                 ({quality:?}, {} píxeles de glifo, snapshot {} bytes)",
+                stats.pixels_touched, stats.scratch_bytes,
+            ));
+        }
+    }
+    true
+}
+
+/// Elemento de cristal del tirador de la pantalla de bloqueo: la
+/// píldora del gesto de inicio (único tirador del bloqueo vigente),
+/// cápsula interactiva sin gaussiano, con la refracción limpia,
+/// la lupa y el RGB puro del material aprobado. No es `clean`:
+/// sobre el fondo de pantalla la dispersión RGB del filo debe
+/// verse como en la demo, sin marrones.
+fn lock_handle_element(pill: (i32, i32, i32, i32)) -> GlassElement {
+    let (x, y, w, h) = pill;
+    let mut el = GlassElement::capsule(x as f32, y as f32, w as f32, h as f32);
+    el.interactive = true;
+    el
+}
+
+/// Compone el tirador de la pantalla de bloqueo con Liquid Glass
+/// (orden de Raúl 2026-12-28: «Ahora añade glass a los tiradores
+/// de la pantalla de bloqueo»). El cristal muestrea el fondo ya
+/// pintado (fondo de pantalla con velo y contenido del bloqueo),
+/// así que la píldora refracta lo que hay debajo en vez de ser
+/// una barra sólida. Devuelve false si el cristal está apagado
+/// por diagnóstico (`ASTEROID_LIQUID_GLASS=off`) o en modo
+/// grabación: el llamador pinta la píldora sólida de siempre,
+/// sin fingir cristal. El frame quieto no llega aquí: la clave
+/// del bloqueo devuelve `Unchanged` y no se redibuja nada.
+pub(crate) fn composite_lock_handle(fb: &mut Framebuffer, pill: (i32, i32, i32, i32)) -> bool {
+    if fb.rec.is_some() || fb.pixels.len() != fb.width * fb.height {
+        return false;
+    }
+    let (w, h) = (fb.width, fb.height);
+    let Some(quality) = pick_quality(w * h) else { return false };
+    let el = lock_handle_element(pill);
+    let mut log_line = None;
+    LOCK_COMPOSITOR.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let comp = slot.get_or_insert_with(|| Compositor {
+            container: GlassContainer::new(quality),
+            quality,
+            logged: false,
+        });
+        if comp.quality != quality {
+            comp.container = GlassContainer::new(quality);
+            comp.quality = quality;
+        }
+        comp.container.set_elements(vec![el]);
+        let stats = comp.container.render_in_place(&mut fb.pixels, w, h, 0);
+        if !comp.logged {
+            comp.logged = true;
+            log_line = Some(format!(
+                "Liquid Glass: tirador de bloqueo compuesto por el sistema \
+                 ({quality:?}, snapshot {} bytes)",
+                stats.scratch_bytes,
+            ));
+        }
+    });
+    if let Some(line) = log_line {
+        if let Ok(mut g) = LOCK_LOG.lock() {
+            *g = Some(line);
+        }
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -453,6 +635,17 @@ mod tests {
             "asteroid:liquid-glass;shape=rounded;radius=28;blur=3;panel=1",
             (0, -56, 720, 1520), 2.0, false).unwrap();
         assert!(el.panel && el.blur == 6.0 && el.radius == 56.0);
+        // Tirador pegado al borde: geometría extendida fuera.
+        let el = parse_tag(
+            "asteroid:liquid-glass;shape=rounded;radius=40;ox=-40;ow=40",
+            (0, 1250, 208, 160), 2.0, false).unwrap();
+        assert_eq!((el.x, el.w, el.radius), (-80.0, 288.0, 80.0));
+        // Marca de máscara de texto (reloj de bloqueo).
+        assert_eq!(parse_mask_tag("asteroid:liquid-glass-mask;tint=0xff004c6c"),
+            Some(0xff00_4c6c));
+        assert_eq!(parse_mask_tag("asteroid:liquid-glass-mask"), Some(0));
+        assert!(parse_mask_tag("asteroid:liquid-glass").is_none());
+        assert!(parse_mask_tag("asteroid:liquid-glass-maskx").is_none());
         // No es marca nuestra: no se toca.
         assert!(parse_tag("otra-cosa", b, 2.0, false).is_none());
         assert!(parse_tag("asteroid:liquid-glassx", b, 2.0, false).is_none());
@@ -554,5 +747,40 @@ mod tests {
         // Abajo del todo no hay radio ni esquinas que restaurar.
         let px = vec![0xffff_ffffu32; w * shade_h as usize];
         assert!(save_shade_corners(&px, w, shade_h, shade_h, density).is_none());
+    }
+
+    #[test]
+    fn lock_handle_and_clock_are_glass() {
+        // Tirador: cápsula interactiva sin blur ni clean (RGB puro).
+        let el = lock_handle_element((252, 1532, 216, 8));
+        assert_eq!(el.radius, 4.0);
+        assert!(el.interactive && !el.clean && !el.panel && el.blur == 0.0);
+        // Compuesto sobre fondo con detalle, el tirador refracta:
+        // no queda la barra sólida y fuera no se aclara nada.
+        let (w, h) = (720usize, 1560usize);
+        let mut fb = Framebuffer::new(w, h, 0xff20_4080);
+        for y in 1500..1560 {
+            for x in 0..w {
+                if (x / 8) % 2 == 0 { fb.pixels[y * w + x] = 0xffff_ffff; }
+            }
+        }
+        let before = fb.pixels.clone();
+        assert!(composite_lock_handle(&mut fb, (252, 1532, 216, 8)));
+        assert_ne!(fb.pixels[1536 * w + 360], before[1536 * w + 360],
+            "tirador sin cristal");
+        // Reloj: máscara de glifo, cristal solo dentro de la forma.
+        let mut mask = vec![0u8; w * h];
+        for y in 300..700 {
+            for x in 300..380 {
+                mask[y * w + x] = 255;
+            }
+        }
+        let before = fb.pixels.clone();
+        assert!(composite_lock_clock(&mut fb, &mask, 0, 1.0, 0x99da_e2ff));
+        assert_ne!(fb.pixels[500 * w + 340], before[500 * w + 340],
+            "reloj sin cristal en el glifo");
+        assert_eq!(fb.pixels[500 * w + 200], before[500 * w + 200],
+            "cristal fuera del glifo del reloj");
+        assert!(take_lock_log().is_some());
     }
 }

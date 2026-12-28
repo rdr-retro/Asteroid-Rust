@@ -24,6 +24,7 @@ import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.content.res.TypedArray;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.Rect;
 import android.util.AttributeSet;
 import android.util.Log;
@@ -76,6 +77,7 @@ public class SlidingTab extends ViewGroup {
      */
     private int mOrientation;
 
+    private boolean mLiquidGlass;
     private Slider mLeftSlider;
     private Slider mRightSlider;
     private Slider mCurrentSlider;
@@ -229,8 +231,17 @@ public class SlidingTab extends ViewGroup {
         }
 
         void setTabBackgroundResource(int tabId) {
-            tab.setBackgroundResource(tabId);
+            // Con Liquid Glass el fondo lo pone el sistema: la
+            // pestaña va transparente y el cristal refracta el
+            // fondo de pantalla, no un color sólido.
+            if (glass) {
+                tab.setBackgroundColor(Color.TRANSPARENT);
+            } else {
+                tab.setBackgroundResource(tabId);
+            }
         }
+
+        boolean glass;
 
         void setBarBackgroundResource(int barId) {
             text.setBackgroundResource(barId);
@@ -748,6 +759,32 @@ public class SlidingTab extends ViewGroup {
             content.offsetTopAndBottom(deltaY);
         }
         invalidate(); // TODO: be more conservative about what we're invalidating
+    }
+
+    /**
+     * Tiradores con Liquid Glass del sistema (orden de Raúl
+     * 2026-12-28): cada pestaña se marca y Asteroid compone el
+     * cristal; la geometría se extiende fuera de pantalla para que
+     * el lado pegado al borde sea recto, como la forma de siempre.
+     * Sin la feature no se marca nada y van sólidos (Android
+     * normal). Solo lo pide la pantalla de bloqueo, no la llamada.
+     */
+    public void setLiquidGlass(boolean on) {
+        mLiquidGlass = on && getContext().getPackageManager()
+                .hasSystemFeature("es.raul.asteroid.liquid_glass");
+        if (!mLiquidGlass) return;
+        mLeftSlider.glass = true;
+        mRightSlider.glass = true;
+        mLeftSlider.tab.setBackgroundColor(Color.TRANSPARENT);
+        mRightSlider.tab.setBackgroundColor(Color.TRANSPARENT);
+        int leftTint = getResources().getColor(R.color.clock, null);
+        int rightTint = getResources().getColor(R.color.on_secondary_container, null);
+        mLeftSlider.tab.setTag("asteroid:liquid-glass;shape=rounded;radius=40"
+                + ";interactive=1;ox=-40;ow=40;tint=0x"
+                + Integer.toHexString(0x99000000 | (leftTint & 0x00ffffff)));
+        mRightSlider.tab.setTag("asteroid:liquid-glass;shape=rounded;radius=40"
+                + ";interactive=1;ow=40;tint=0x"
+                + Integer.toHexString(0x99000000 | (rightTint & 0x00ffffff)));
     }
 
     /**

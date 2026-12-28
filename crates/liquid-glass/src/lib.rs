@@ -928,6 +928,215 @@ fn draw_element(
     })
 }
 
+/// Cristal dentro de una máscara arbitraria (la fuente del reloj de
+/// la pantalla de bloqueo, orden de Raúl 2026-12-28: glass también
+/// en la fuente del reloj). La máscara es la cobertura real de los
+/// glifos renderizados (0 fuera, 255 dentro, antialias en el borde):
+/// el cristal vive DENTRO de la forma de los dígitos, no en un
+/// rectángulo detrás. La distancia al borde de cada glifo sale de
+/// una transformada chamfer sobre la máscara, y con ella el mismo
+/// material aprobado: lupa 1,30 hacia el centro de la máscara,
+/// refracción limpia en el filo del glifo a lo largo de su normal,
+/// dispersión RGB pura sin marrones (purificación como en la gota,
+/// apagada sobre fondo de color), especular superior y tinte
+/// opcional para legibilidad. Fuera de la máscara no se toca ni un
+/// píxel. En `Fake`, tinte translúcido enmascarado sin muestrear.
+pub fn render_glass_mask(
+    surface: &mut [u32],
+    w: usize,
+    h: usize,
+    mask: &[u8],
+    quality: Quality,
+    alpha: f32,
+    tint: u32,
+) -> Stats {
+    let mut stats = Stats::default();
+    if w == 0 || h == 0 || surface.len() < w * h || mask.len() < w * h || alpha <= 0.0 {
+        return stats;
+    }
+    // Caja de la máscara: solo ahí se trabaja y se copia snapshot.
+    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0usize, 0usize);
+    for y in 0..h {
+        for x in 0..w {
+            if mask[y * w + x] > 0 {
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x + 1);
+                y1 = y1.max(y + 1);
+            }
+        }
+    }
+    if x1 <= x0 || y1 <= y0 {
+        return stats;
+    }
+    // Margen de 2 px: sin borde exterior en la caja, la distancia
+    // chamfer del filo del glifo quedaba infinita y no había lente.
+    x0 = x0.saturating_sub(2);
+    y0 = y0.saturating_sub(2);
+    x1 = (x1 + 2).min(w);
+    y1 = (y1 + 2).min(h);
+    let (bw, bh) = (x1 - x0, y1 - y0);
+    // Snapshot de la caja: la lente muestrea el fondo de antes de
+    // pintar el cristal, nunca píxeles ya cristalizados.
+    let mut snap = Vec::with_capacity(bw * bh);
+    for y in y0..y1 {
+        snap.extend_from_slice(&surface[y * w + x0..y * w + x1]);
+    }
+    stats.scratch_bytes = snap.len() * 4;
+    let src = Src { pixels: &snap, w: bw, h: bh, ox: x0 as i32, oy: y0 as i32 };
+    // Luminancia media bajo la máscara -> tinte adaptativo.
+    let (mut lum, mut samples) = (0.0f32, 0u32);
+    for y in (y0..y1).step_by(8) {
+        for x in (x0..x1).step_by(8) {
+            if mask[y * w + x] > 0 {
+                let p = snap[(y - y0) * bw + (x - x0)];
+                lum += 0.299 * (p >> 16 & 255) as f32
+                    + 0.587 * (p >> 8 & 255) as f32
+                    + 0.114 * (p & 255) as f32;
+                samples += 1;
+            }
+        }
+    }
+    let lum = if samples > 0 { lum / samples as f32 / 255.0 } else { 1.0 };
+    // Distancia chamfer al borde del glifo (dentro positivo): dos
+    // pasadas sobre la caja, 1 y raíz de 2 por paso diagonal.
+    let inf = 1e6f32;
+    let mut dist = vec![0.0f32; bw * bh];
+    for y in 0..bh {
+        for x in 0..bw {
+            if mask[(y0 + y) * w + (x0 + x)] >= 128 {
+                dist[y * bw + x] = inf;
+            }
+        }
+    }
+    let diag = std::f32::consts::SQRT_2;
+    for y in 0..bh {
+        for x in 0..bw {
+            let i = y * bw + x;
+            if dist[i] == 0.0 { continue; }
+            let mut d = dist[i];
+            if x > 0 { d = d.min(dist[i - 1] + 1.0); }
+            if y > 0 {
+                d = d.min(dist[i - bw] + 1.0);
+                if x > 0 { d = d.min(dist[i - bw - 1] + diag); }
+                if x + 1 < bw { d = d.min(dist[i - bw + 1] + diag); }
+            }
+            dist[i] = d;
+        }
+    }
+    for y in (0..bh).rev() {
+        for x in (0..bw).rev() {
+            let i = y * bw + x;
+            if dist[i] == 0.0 { continue; }
+            let mut d = dist[i];
+            if x + 1 < bw { d = d.min(dist[i + 1] + 1.0); }
+            if y + 1 < bh {
+                d = d.min(dist[i + bw] + 1.0);
+                if x + 1 < bw { d = d.min(dist[i + bw + 1] + diag); }
+                if x > 0 { d = d.min(dist[i + bw - 1] + diag); }
+            }
+            dist[i] = d;
+        }
+    }
+    let (cx, cy) = ((x0 + x1) as f32 / 2.0, (y0 + y1) as f32 / 2.0);
+    let rim = ((bh as f32) * 0.08).clamp(10.0, 30.0);
+    let (magnify, refract) = match quality {
+        Quality::Full => (1.30, rim * 0.34),
+        Quality::Reduced => (1.18, rim * 0.28),
+        Quality::Fake => (1.0, 0.0),
+    };
+    let mag_k = 1.0 - 1.0 / magnify;
+    let alpha = alpha.clamp(0.0, 1.0);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let cover = mask[y * w + x] as f32 / 255.0 * alpha;
+            if cover <= 0.0 {
+                continue;
+            }
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let (bx, by) = (x - x0, y - y0);
+            let d = dist[by * bw + bx];
+            // Normal exterior del glifo: menos el gradiente de la
+            // distancia (que crece hacia dentro).
+            let gx = dist[by * bw + (bx + 1).min(bw - 1)] - dist[by * bw + bx.saturating_sub(1)];
+            let gy = dist[(by + 1).min(bh - 1) * bw + bx] - dist[by.saturating_sub(1) * bw + bx];
+            let gl = (gx * gx + gy * gy).sqrt();
+            let (nx, ny) = if gl > 0.001 { (-gx / gl, -gy / gl) } else { (0.0, -1.0) };
+            let edge = (1.0 - d / rim).clamp(0.0, 1.0);
+            let lens = edge * edge;
+            let mut natural_chroma = 0.0f32;
+            let (mut r, mut g, mut b) = if quality == Quality::Fake {
+                let base = surface[y * w + x];
+                let lift = if lum > 0.6 { 235.0 } else { 90.0 };
+                let mix = |c: u32| c as f32 * 0.55 + lift * 0.45;
+                (mix(base >> 16 & 255), mix(base >> 8 & 255), mix(base & 255))
+            } else {
+                let shift = refract * lens;
+                let disp = (edge * 3.6).min(3.6);
+                let (mx, my) = ((px - cx) * mag_k, (py - cy) * mag_k);
+                let at = |s: f32, sh: u32| sample_chan(&src, px - mx - nx * s, py - my - ny * s, sh);
+                let (nr, ng, nb) = sample_rgb(&src, px - mx - nx * shift, py - my - ny * shift);
+                natural_chroma = nr.max(ng).max(nb) - nr.min(ng).min(nb);
+                (at(shift + disp, 16), at(shift, 8), at(shift - disp, 0))
+            };
+            // Adaptativo y tinte apagados en la banda de dispersión,
+            // como en la gota: mezclar ahí crea marrones.
+            let adapt = (if lum > 0.6 { -6.0 } else { 22.0 }) * (1.0 - lens);
+            r += adapt;
+            g += adapt;
+            b += adapt;
+            if tint != 0 {
+                let ta = (tint >> 24 & 255) as f32 / 255.0 * (0.34 + 0.16 * (1.0 - lens));
+                r = r * (1.0 - ta) + (tint >> 16 & 255) as f32 * ta;
+                g = g * (1.0 - ta) + (tint >> 8 & 255) as f32 * ta;
+                b = b * (1.0 - ta) + (tint & 255) as f32 * ta;
+            }
+            // Especular superior y filo del glifo; sombra interior
+            // abajo, como en el elemento aprobado.
+            let top_light = (-ny).max(0.0).powi(2);
+            let filo = smooth01((9.0 - d) / 9.0);
+            let spec = filo * (0.02 + 0.38 * top_light) * 1.25;
+            r += (255.0 - r) * spec;
+            g += (255.0 - g) * spec;
+            b += (255.0 - b) * spec;
+            let shade = (ny.max(0.0).powi(2) * lens * 0.36
+                + filo * filo * 0.10 * (1.0 - top_light)
+                + if lum > 0.6 { lens * 0.14 } else { 0.0 })
+                .min(0.50);
+            r *= 1.0 - shade;
+            g *= 1.0 - shade;
+            b *= 1.0 - shade;
+            let i = y * w + x;
+            surface[i] = blend(surface[i], r, g, b, cover);
+            if quality != Quality::Fake && d > 0.0 {
+                if d < 3.0 {
+                    // Apagado corto junto al contorno del glifo: con
+                    // el de la gota (6,5 px) la franja RGB del filo
+                    // del dígito se apagaba entera antes de purificar.
+                    surface[i] = fade_chroma(surface[i], smooth01((d - 0.5) / 2.5));
+                }
+                // Purificación RGB pura sin marrones, solo donde hay
+                // color de verdad y el fondo es neutro.
+                let p = surface[i];
+                let (pr, pg, pb) = (p >> 16 & 255, p >> 8 & 255, p & 255);
+                let chroma = pr.max(pg).max(pb) - pr.min(pg).min(pb);
+                if chroma > 8 {
+                    let strength = 20.0 * cover
+                        * if natural_chroma > 40.0 { 0.03 } else { 1.0 };
+                    let k = 1.0 + strength * ((chroma as f32 - 8.0) / 30.0).clamp(0.0, 1.0);
+                    let purify = |c: u32| (128.0 + (c as f32 - 128.0) * k).clamp(0.0, 255.0) as u32;
+                    surface[i] = 0xff00_0000
+                        | purify(pr) << 16
+                        | purify(pg) << 8
+                        | purify(pb);
+                }
+            }
+            stats.pixels_touched += 1;
+        }
+    }
+    stats
+}
+
 /// Panel grande del sistema (cortina de notificaciones, orden de
 /// Raúl 2026-12-28: variante con desenfoque y borde redondeado;
 /// después pidió más distorsión/lupa con el desenfoque igual).
@@ -2142,5 +2351,61 @@ mod tests {
         assert_ne!(surface3[599 * w + (w - 3)], bg[599 * w + (w - 3)],
             "esquina inferior derecha sin cristal con radio 0");
         assert_eq!(surface3[700 * w + 360], bg[700 * w + 360]);
+    }
+
+    #[test]
+    fn glass_mask_lives_inside_the_glyph_shape() {
+        // Reloj de bloqueo: cristal dentro de la forma del glifo,
+        // no un rectángulo detrás. Máscara en forma de trazo
+        // vertical grueso (como el palo de un dígito) sobre franjas.
+        let (w, h) = (400, 400);
+        let bg = striped(w, h);
+        let mut mask = vec![0u8; w * h];
+        for y in 60..340 {
+            for x in 164..284 {
+                mask[y * w + x] = 255;
+            }
+        }
+        let mut surface = bg.clone();
+        let stats = render_glass_mask(&mut surface, w, h, &mask, Quality::Full, 1.0, 0x99da_e2ff);
+        assert!(stats.pixels_touched > 10_000, "glifo sin cristal: {}", stats.pixels_touched);
+        // Fuera de la máscara ni un píxel tocado, tampoco pegado al
+        // glifo: nada de rectángulo ni blanco saliéndose.
+        for y in 0..h {
+            for x in 0..w {
+                if mask[y * w + x] == 0 {
+                    assert_eq!(surface[y * w + x], bg[y * w + x],
+                        "fuera del glifo tocado en {x},{y}");
+                }
+            }
+        }
+        // Dentro el fondo se refracta/amplía: la fila central no es
+        // el fondo tal cual ni un color plano de fuente sólida.
+        let row: Vec<u32> = (170..220).map(|x| surface[200 * w + x]).collect();
+        assert!(row.iter().zip(170..220).any(|(p, x)| *p != bg[200 * w + x]),
+            "interior del glifo sin lente");
+        let distinct: std::collections::HashSet<u32> = row.iter().copied().collect();
+        assert!(distinct.len() > 4, "glifo plano, sin cristal: {} colores", distinct.len());
+        // RGB puro en el filo del glifo: algún píxel con un canal
+        // dominante cerca del borde, sin marrones (canales a media
+        // tinta mezclados) en la banda del filo.
+        let mut pure = 0;
+        let mut browns = 0;
+        for y in 100..300 {
+            for x in 164..180 {
+                let p = surface[y * w + x];
+                let (r, g, b) = (p >> 16 & 255, p >> 8 & 255, p & 255);
+                let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
+                if mx - mn > 60 && (mn < 40 || mx > 215) { pure += 1; }
+                if r > 60 && r < 200 && g > 40 && g < 160 && b < 90 && r > g && g > b { browns += 1; }
+            }
+        }
+        assert!(pure > 0, "sin franjas RGB en el filo del glifo");
+        assert_eq!(browns, 0, "marrones en el filo del glifo: {browns}");
+        // Fake: tinte enmascarado, fuera intacto igualmente.
+        let mut fake = bg.clone();
+        render_glass_mask(&mut fake, w, h, &mask, Quality::Fake, 1.0, 0x99da_e2ff);
+        assert_eq!(fake[200 * w + 100], bg[200 * w + 100]);
+        assert_ne!(fake[200 * w + 200], bg[200 * w + 200]);
     }
 }

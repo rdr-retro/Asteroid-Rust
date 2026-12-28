@@ -25,6 +25,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.res.Resources;
 import android.database.ContentObserver;
+import android.graphics.Color;
 import android.graphics.Typeface;
 import android.os.Handler;
 import android.os.Looper;
@@ -120,6 +121,18 @@ public class DigitalClock extends RelativeLayout {
         super.onFinishInflate();
 
         mTimeDisplay = (TextView) findViewById(R.id.timeDisplay);
+        // Liquid Glass en la fuente del reloj (orden de Raúl
+        // 2026-12-28): en Asteroid el texto va transparente y el
+        // sistema compone el cristal dentro de la forma de los
+        // glifos con su máscara real. Sin la feature (Android
+        // normal), dígitos sólidos de siempre.
+        if (getContext().getPackageManager()
+                .hasSystemFeature("es.raul.asteroid.liquid_glass")) {
+            int clock = getResources().getColor(R.color.clock, null);
+            mTimeDisplay.setTextColor(Color.TRANSPARENT);
+            mTimeDisplay.setTag("asteroid:liquid-glass-mask;tint=0x"
+                    + Integer.toHexString(0xff000000 | (clock & 0x00ffffff)));
+        }
         mAmPm = new AmPm(this, null);
         mCalendar = Calendar.getInstance();
 

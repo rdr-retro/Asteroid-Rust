@@ -3651,6 +3651,9 @@ impl Vm {
                 return FrameState::Unchanged;
             }
             let mut fb = gui::render_keyguard(width, height, kg, &self.status_state, &cards, dark);
+            if let Some(line) = liquid::take_lock_log() {
+                self.log_framework(line);
+            }
             fb.seal();
             self.keyguard_key = key;
             self.force_render = false;

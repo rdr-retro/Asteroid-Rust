@@ -6290,6 +6290,24 @@ pub fn draw_subtree(fb: &mut Framebuffer, node: &ViewNode) {
     draw_node(fb, node, clip);
 }
 
+/// Máscara de cobertura de un nodo de texto: se renderiza solo ese
+/// nodo, en blanco sobre transparente y sin fondo ni hijos, y se
+/// lee su alfa. Es la forma real de los glifos (misma fuente,
+/// tamaño y posición que en pantalla) para el Liquid Glass en la
+/// fuente del reloj de bloqueo (orden de Raúl 2026-12-28).
+pub(crate) fn render_node_mask(node: &ViewNode, width: usize, height: usize) -> Vec<u8> {
+    let mut only = node.clone();
+    only.children.clear();
+    only.background = None;
+    only.background_image = None;
+    only.src_image = None;
+    only.text_color = Some(0xffff_ffff);
+    only.text_color_states.clear();
+    let mut fb = Framebuffer::new(width, height, 0);
+    draw_node(&mut fb, &only, (0, 0, width as i32, height as i32));
+    fb.pixels.iter().map(|p| (p >> 24) as u8).collect()
+}
+
 fn draw_node_off(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i32), off: (i32, i32)) {
     let Some(t) = node.turn.filter(|_| node.visibility == 0) else { return draw_animated(fb, node, clip, off) };
     if t.alpha <= 0.001 || t.sx == 0.0 || t.sy == 0.0 { return; }

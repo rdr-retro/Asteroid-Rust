@@ -426,13 +426,14 @@ fn layer_key(state: &StatusBarState, cards: &[LockCard], dark: bool, hint: bool,
     h.finish()
 }
 
-/// Lo que sube y se desvanece con el dedo: reloj, tarjetas, candado y aviso.
-fn draw_content(fb: &mut Framebuffer, state: &StatusBarState, cards: &[LockCard], hint: bool, c: &Palette) {
+/// Solo los dígitos del reloj, en su geometría de siempre (grande
+/// en dos líneas sin notificaciones, pequeño con ellas), desplazados
+/// `dy` y con `color`. Sirve para la máscara de glifos del cristal
+/// (blanco: se lee su alfa) y para el reloj sólido de reserva.
+fn draw_clock_only(fb: &mut Framebuffer, cards: bool, dy: f32, color: u32) -> f32 {
     let (w, h) = (fb.width as i32, fb.height as i32);
     let (clock, _) = host_clock();
-    let date = spanish_date();
-    if cards.is_empty() {
-        // Horas sobre minutos, centradas. En pantallas pequeñas, más chico.
+    if !cards {
         let fit = (h as f32 / density() / 640.0).min(w as f32 / density() / 320.0).min(1.0);
         let size = 157.5 * density() * fit;
         let cap = size * 0.711;
@@ -441,12 +442,58 @@ fn draw_content(fb: &mut Framebuffer, state: &StatusBarState, cards: &[LockCard]
         for (i, pair) in clock.split(':').enumerate() {
             let _family = FamilyScope::new(STOROPIA);
             let wide: f32 = pair.chars().map(|ch| clock_glyph(ch, 0.0, 0.0, size).1).sum();
-            draw_clock(fb, pair, (w as f32 - wide) / 2.0, top + cap + line * i as f32, size, c.clock);
+            draw_clock(fb, pair, (w as f32 - wide) / 2.0, top + cap + line * i as f32 + dy, size, color);
         }
-        centred(fb, (top + line + cap + 45.0 * density() * fit) as i32, &date, sp(16.0), c);
+        0.0
     } else {
         let size = 86.5 * density();
-        let wide = draw_clock(fb, &clock, dp(26.0) as f32, dp(130.0) as f32, size, c.clock);
+        draw_clock(fb, &clock, dp(26.0) as f32, dp(130.0) as f32 + dy, size, color)
+    }
+}
+
+/// Máscara de cobertura de los glifos del reloj (alfa del texto
+/// renderizado), cacheada por hora/tamaño: el cristal de la fuente
+/// vive dentro de esta forma, no en un rectángulo detrás.
+fn clock_mask(width: usize, height: usize, cards: bool) -> Vec<u8> {
+    thread_local! {
+        static MASK: std::cell::RefCell<(u64, Vec<u8>)> = const { std::cell::RefCell::new((0, Vec::new())) };
+    }
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (host_clock().0, cards, width, height, density().to_bits()).hash(&mut hasher);
+    let key = hasher.finish();
+    MASK.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.0 != key || m.1.len() != width * height {
+            let mut layer = Framebuffer::new(width, height, 0);
+            draw_clock_only(&mut layer, cards, 0.0, 0xffff_ffff);
+            *m = (key, layer.pixels.iter().map(|p| (p >> 24) as u8).collect());
+        }
+        m.1.clone()
+    })
+}
+
+/// Lo que sube y se desvanece con el dedo: tarjetas, candado y aviso.
+/// El reloj va aparte (cristal en la fuente, orden de Raúl
+/// 2026-12-28), compuesto en `render_keyguard` tras esta capa.
+fn draw_content(fb: &mut Framebuffer, state: &StatusBarState, cards: &[LockCard], hint: bool, c: &Palette) {
+    let (w, h) = (fb.width as i32, fb.height as i32);
+    let date = spanish_date();
+    if cards.is_empty() {
+        // Fecha bajo el reloj grande, en su sitio de siempre.
+        let fit = (h as f32 / density() / 640.0).min(w as f32 / density() / 320.0).min(1.0);
+        let size = 157.5 * density() * fit;
+        let cap = size * 0.711;
+        let top = h as f32 * 0.3605;
+        let line = 122.0 * density() * fit;
+        centred(fb, (top + line + cap + 45.0 * density() * fit) as i32, &date, sp(16.0), c);
+    } else {
+        // Ancho del reloj pequeño para colocar la fecha a su lado,
+        // sin dibujarlo aquí.
+        let wide = {
+            let _family = FamilyScope::new(STOROPIA);
+            host_clock().0.chars().map(|ch| clock_glyph(ch, 0.0, 0.0, 86.5 * density()).1).sum::<f32>()
+        };
         let shadow = TextShadow { radius: 2.0 * density(), dx: 0.0, dy: 0.0, color: c.shadow };
         let ds = sp(16.0);
         draw_text_shadowed(fb, (0, 0, w, h), dp(26.0) + wide as i32 + dp(16.0), dp(99.0) - line_height(ds) / 2, &date, ds, false, c.text, shadow);
@@ -576,11 +623,26 @@ pub fn render_keyguard(width: usize, height: usize, kg: &Keyguard, state: &Statu
             }
         }
     }); }
+    // Reloj con Liquid Glass en la fuente (orden de Raúl
+    // 2026-12-28): cristal dentro de la forma de los glifos, con su
+    // máscara real, subiendo y desvaneciéndose con el dedo como el
+    // resto del contenido. Sin cristal (off/grabación), dígitos
+    // sólidos de siempre, sin fingir el efecto.
+    let up = (lift / 3.0) as usize;
+    let tint = (c.clock & 0x00ff_ffff) | 0xff00_0000;
+    let mask = clock_mask(width, height, !cards.is_empty());
+    if !crate::liquid::composite_lock_clock(&mut fb, &mask, up, shown, tint) {
+        draw_clock_only(&mut fb, !cards.is_empty(), -(lift / 3.0), faded(c.clock));
+    }
     draw_lock_status(&mut fb, state, c.text);
-    // Línea del gesto de inicio.
+    // Tirador del gesto de inicio con Liquid Glass (orden de Raúl
+    // 2026-12-28): la píldora refracta el fondo en vez de ser una
+    // barra sólida. Sin cristal, la píldora sólida de siempre.
     let (pw, ph) = (dp(108.0), dp(4.0));
     let pill = ((w - pw) / 2, h - dp(14.0), pw, ph);
-    round_rect(&mut fb, pill, ph / 2, ph / 2, pill.0 + pw, if dark { 0xffec_ecec } else { 0xff30_323b });
+    if !crate::liquid::composite_lock_handle(&mut fb, pill) {
+        round_rect(&mut fb, pill, ph / 2, ph / 2, pill.0 + pw, if dark { 0xffec_ecec } else { 0xff30_323b });
+    }
     fb
 }
 
