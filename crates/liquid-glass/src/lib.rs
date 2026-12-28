@@ -365,14 +365,14 @@ fn draw_element(
         Quality::Reduced => rim * 0.28,
         Quality::Fake => 0.0,
     };
-    // Efecto lupa (v4, pedido de Raúl): el interior amplía el fondo como
+    // Efecto lupa (v4, aumentado en v5 por orden de Raúl): el interior amplía el fondo como
     // una lente de cristal Apple. Muestrear hacia el centro (punto de
     // muestra = centro + (p-centro)/M) hace el texto bajo la gota más
     // grande y enlaza con la refracción del borde, que también muestrea
     // hacia dentro. Por eso `refract` baja: lupa y borde suman.
     let magnify = match quality {
-        Quality::Full => 1.10,
-        Quality::Reduced => 1.06,
+        Quality::Full => 1.30,
+        Quality::Reduced => 1.18,
         Quality::Fake => 1.0,
     };
     let (cx, cy) = (e.x + e.w / 2.0, e.y + e.h / 2.0);
@@ -396,7 +396,7 @@ fn draw_element(
             if d < -rim && quality != Quality::Fake {
                 // Interior de la gota: lupa nítida. Se muestrea el fondo
                 // hacia el centro, así el texto de debajo se ve ampliado
-                // (M=1,10) sin difuminar ni dispersar color.
+                // (M=1,30) sin difuminar ni dispersar color.
                 let (r, g, b) = sample_rgb(backdrop_src, w, h,
                     px - (px - cx) * mag_k, py - (py - cy) * mag_k);
                 let adapt = if lum > 0.6 { -6.0 } else { 22.0 };
@@ -620,7 +620,7 @@ mod tests {
     #[test]
     fn interior_magnifies_like_a_loupe() {
         // Línea oscura horizontal a 40 px bajo el centro: con lupa
-        // M=1,10 debe verse a ~44 px bajo el centro, no a 40.
+        // M=1,30 debe verse a ~52 px bajo el centro, no a 40.
         let (w, h) = (400, 400);
         let mut bg = vec![0xffff_ffff; w * h];
         for y in 239..241 {
@@ -636,8 +636,8 @@ mod tests {
         let darkest = (225..265)
             .min_by_key(|&y| surface[y * w + 200] >> 16 & 255)
             .unwrap();
-        assert!((243..=245).contains(&darkest),
-            "sin lupa: línea en y={darkest}, esperaba ~244");
+        assert!((251..=253).contains(&darkest),
+            "sin lupa: línea en y={darkest}, esperaba ~252");
         // Y donde estaría sin lupa (y=240) ya no está la línea.
         assert!(surface[240 * w + 200] >> 16 & 255 > 150);
     }

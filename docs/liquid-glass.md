@@ -18,8 +18,9 @@ Material Design.
   estrecho en el borde superior, sombra
   interior abajo, sombra suave exterior y tinte adaptativo según la
   luminancia de debajo (legibilidad).
-- Efecto lupa (v4, pedido de Raúl): el interior muestrea el fondo hacia
-  el centro (M=1,10 en `Full`, 1,06 en `Reduced`), así el texto bajo la
+- Efecto lupa (v4, aumentado en v5 por orden de Raúl): el interior
+  muestrea el fondo hacia el centro (M=1,30 en `Full`, 1,18 en
+  `Reduced`, sin lupa en `Fake`), así el texto bajo la
   gota se ve ampliado como con una lente y enlaza con el doblez del borde.
 - RGB puro sin marrones (v4): la dispersión separa los canales en el filo
   y una purificación posterior empuja cada canal con color lejos del gris
@@ -56,12 +57,13 @@ Pantalla 720×1280 llena de Lorem ipsum y una gota cápsula 580×300 encima.
 Medido en host compartido, release, solo el cristal:
 
 - Gota grande en movimiento y píldora 320×88: ver salida de la demo
-  (v4 con lupa interior y RGB puro en el filo, host compartido).
+  (v5: lupa M=1,30 en `Full` y RGB puro en el filo; gota ~25,8
+  ms/frame y píldora ~5,2 ms/frame en host compartido).
 - Frame sin cambios: 0 ms (saltado entero).
 - Buffer compartido: 230.400 bytes (180×320) para 720×1280; en `Fake`, 0.
 - Tests: 10/10 (`cargo test --release -p asteroid-liquid-glass`),
   incluidos dispersión RGB en el filo y ausencia en el centro, lupa
-  interior (línea a 40 px del centro se ve a ~44) y pureza de franjas
+  interior (línea a 40 px del centro se ve a ~52) y pureza de franjas
   (≥85 % de píxeles con color con cada canal cerca de un extremo).
 
 APK demo compilado y firmado (debug, esquemas v2+v3 verificados):
