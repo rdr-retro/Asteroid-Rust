@@ -261,21 +261,19 @@ fn sdf(e: &GlassElement, px: f32, py: f32) -> (f32, f32, f32) {
     (d, nx, ny)
 }
 
-/// Muestra bilineal nítida del fondo a resolución completa: la lente
-/// desplaza píxeles reales, no una copia difuminada.
-fn sample_sharp(src: &[u32], w: usize, h: usize, x: f32, y: f32) -> (f32, f32, f32) {
+/// Muestra bilineal nítida de un canal del fondo a resolución completa:
+/// la lente desplaza píxeles reales, no una copia difuminada. Por canal
+/// para que la dispersión RGB cueste lo mismo que una muestra completa.
+fn sample_chan(src: &[u32], w: usize, h: usize, x: f32, y: f32, sh: u32) -> f32 {
     let fx = (x - 0.5).clamp(0.0, (w - 1) as f32);
     let fy = (y - 0.5).clamp(0.0, (h - 1) as f32);
     let (x0, y0) = (fx as usize, fy as usize);
     let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
     let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
-    let chan = |p: u32, sh: u32| (p >> sh & 255) as f32;
-    let mix = |sh: u32| {
-        let top = chan(src[y0 * w + x0], sh) * (1.0 - tx) + chan(src[y0 * w + x1], sh) * tx;
-        let bot = chan(src[y1 * w + x0], sh) * (1.0 - tx) + chan(src[y1 * w + x1], sh) * tx;
-        top * (1.0 - ty) + bot * ty
-    };
-    (mix(16), mix(8), mix(0))
+    let chan = |p: u32| (p >> sh & 255) as f32;
+    let top = chan(src[y0 * w + x0]) * (1.0 - tx) + chan(src[y0 * w + x1]) * tx;
+    let bot = chan(src[y1 * w + x0]) * (1.0 - tx) + chan(src[y1 * w + x1]) * tx;
+    top * (1.0 - ty) + bot * ty
 }
 
 fn blend(dst: u32, r: f32, g: f32, b: f32, a: f32) -> u32 {
@@ -396,9 +394,17 @@ fn draw_element(
                     // completa, desplazado hacia dentro según el perfil
                     // de lente. Sin blur: las letras bajo el borde se
                     // doblan y comprimen nítidas, como en Apple.
+                    // Dispersión cromática ligera (v3, pedido de Raúl):
+                    // cada canal se desplaza un poco distinto a lo largo
+                    // de la normal —rojo algo más, azul algo menos— y la
+                    // separación crece con la distorsión: visible en el
+                    // filo, cero en el centro, sin arcoíris exagerado.
                     let shift = refract * lens;
-                    let (sx, sy) = (px - nx * shift, py - ny * shift);
-                    sample_sharp(backdrop_src, w, h, sx, sy)
+                    let disp = (shift * 0.015).min(0.5);
+                    let at = |s: f32, sh: u32| {
+                        sample_chan(backdrop_src, w, h, px - nx * s, py - ny * s, sh)
+                    };
+                    (at(shift + disp, 16), at(shift, 8), at(shift - disp, 0))
                 }
             };
 
@@ -525,6 +531,27 @@ mod tests {
         let band: Vec<u32> = (52..86).map(|x| surface[200 * w + x] >> 16 & 255).collect();
         let (min, max) = (*band.iter().min().unwrap(), *band.iter().max().unwrap());
         assert!(max - min > 170, "borde difuminado: contraste {min}..{max}");
+    }
+
+    #[test]
+    fn edge_has_rgb_dispersion_centre_does_not() {
+        // Fondo gris a franjas: cualquier separación R-B viene de la
+        // dispersión, no del fondo. En el filo debe verse; en el centro, no.
+        let (w, h) = (400, 400);
+        let bg = striped(w, h);
+        let mut surface = bg.clone();
+        let mut c = GlassContainer::new(Quality::Full);
+        c.set_elements(vec![GlassElement::capsule(50.0, 100.0, 300.0, 200.0)]);
+        c.render(&mut surface, &bg, w, h, 1);
+        let sep = |x: usize| {
+            let p = surface[200 * w + x];
+            ((p >> 16 & 255) as i32 - (p & 255) as i32).abs()
+        };
+        let edge_max = (52..86).map(sep).max().unwrap();
+        let centre_max = (150..250).map(sep).max().unwrap();
+        // Ligera a propósito (pedido de Raúl): separación pequeña pero real.
+        assert!(edge_max > 20, "sin dispersión en el filo: máx {edge_max}");
+        assert!(centre_max < 10, "dispersión en el centro: máx {centre_max}");
     }
 
     #[test]

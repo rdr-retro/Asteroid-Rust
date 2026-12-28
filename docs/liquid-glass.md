@@ -47,10 +47,12 @@ dibuja Material Design. Ejemplo completo:
 Pantalla 720×1280 llena de Lorem ipsum y una gota cápsula 580×300 encima.
 Medido en host compartido, release, solo el cristal:
 
-- Gota grande en movimiento: ~23 ms/frame; píldora 320×88: ~4,7 ms/frame.
+- Gota grande en movimiento: ~22 ms/frame; píldora 320×88: ~4,6 ms/frame
+  (v3 con dispersión cromática ligera RGB en el filo, host compartido).
 - Frame sin cambios: 0 ms (saltado entero).
 - Buffer compartido: 230.400 bytes (180×320) para 720×1280; en `Fake`, 0.
-- Tests: 6/6 (`cargo test --release -p asteroid-liquid-glass`).
+- Tests: 8/8 (`cargo test --release -p asteroid-liquid-glass`), incluido
+  dispersión RGB en el filo y ausencia en el centro.
 
 APK demo compilado y firmado (debug, esquemas v2+v3 verificados):
 `es.raul.asteroid.liquidglassdemo` 1.0, minSdk 26, targetSdk 37.
@@ -62,6 +64,6 @@ APK demo compilado y firmado (debug, esquemas v2+v3 verificados):
   prueba el render del sistema; la app demo marca el hueco y en Asteroid
   aún no se rellena solo).
 - Verificación en hardware: M11, S3 mini y Xperia sin probar.
-- Defectos visuales conocidos frente a Apple: el especular superior aún
-  lava algo el texto, la banda difuminada inferior es más gruesa que la
-  de Apple, no hay dispersión cromática ni luz según giroscopio/toque.
+- Defectos visuales conocidos frente a Apple: sin luz según
+  giroscopio/toque y el centro es cristal claro casi sin velo (Apple mete
+  un punto más de frost/tinte adaptativo según el fondo).
