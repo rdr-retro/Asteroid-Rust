@@ -128,10 +128,11 @@ public class DigitalClock extends RelativeLayout {
         // normal), dígitos sólidos de siempre.
         if (getContext().getPackageManager()
                 .hasSystemFeature("es.raul.asteroid.liquid_glass")) {
-            int clock = getResources().getColor(R.color.clock, null);
+            // Tinte claro: sin velo blanquecino el fondo se ve tal
+            // cual y el azul oscuro del reloj se perdia sobre el
+            // cielo (fotos de Raul en el M11, v98).
             mTimeDisplay.setTextColor(Color.TRANSPARENT);
-            mTimeDisplay.setTag("asteroid:liquid-glass-mask;tint=0x"
-                    + Integer.toHexString(0xff000000 | (clock & 0x00ffffff)));
+            mTimeDisplay.setTag("asteroid:liquid-glass-mask;tint=0xe6ffffff");
         }
         mAmPm = new AmPm(this, null);
         mCalendar = Calendar.getInstance();

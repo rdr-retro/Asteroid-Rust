@@ -248,7 +248,15 @@ public class SlidingTab extends ViewGroup {
         boolean glass;
 
         void setBarBackgroundResource(int barId) {
-            text.setBackgroundResource(barId);
+            // Con cristal, sin barra blanca tras el tirador: la lente
+            // la muestreaba y salian picos oscuros de las letras al
+            // deslizar (fotos de Raul en el M11, v98). El texto va
+            // sobre el fondo de pantalla, blanco con sombra.
+            if (glass) {
+                text.setBackground(null);
+            } else {
+                text.setBackgroundResource(barId);
+            }
         }
 
         void setHintText(int resId) {
@@ -295,6 +303,11 @@ public class SlidingTab extends ViewGroup {
             tab.setActivated(state == STATE_ACTIVE);
             text.setTextAppearance(state == STATE_ACTIVE ? R.style.TextAppearance_SlidingTabActive
                     : R.style.TextAppearance_SlidingTabNormal);
+            if (glass) {
+                // Sobre el fondo de pantalla, sin barra blanca.
+                text.setTextColor(0xFFFFFFFF);
+                text.setShadowLayer(6, 0, 2, 0x99000000);
+            }
             currentState = state;
         }
 
@@ -310,6 +323,10 @@ public class SlidingTab extends ViewGroup {
             if (removed) return;
             text.setVisibility(View.VISIBLE);
             text.setTextAppearance(R.style.TextAppearance_SlidingTabNormal);
+            if (glass) {
+                text.setTextColor(0xFFFFFFFF);
+                text.setShadowLayer(6, 0, 2, 0x99000000);
+            }
             tab.setVisibility(View.VISIBLE);
             target.setVisibility(View.INVISIBLE);
             final boolean horiz = alignment == ALIGN_LEFT || alignment == ALIGN_RIGHT;
@@ -787,10 +804,39 @@ public class SlidingTab extends ViewGroup {
         // dejaba el interior gris plano, y clean=1, sin banda gruesa
         // ni filo despegado, y centro uniforme sin zona de otro
         // color: mismo cristal en centro y borde, como el dock.
+        for (Slider slider : new Slider[] {mLeftSlider, mRightSlider}) {
+            slider.text.setBackground(null);
+            slider.text.setTextColor(0xFFFFFFFF);
+            slider.text.setShadowLayer(3 * mDensity, 0, mDensity, 0x99000000);
+        }
+        updateGlassTags();
+    }
+
+    /**
+     * Geometria del cristal segun lo pegado que este el tirador al
+     * borde: pegado, lado recto (extension fuera de pantalla);
+     * despegado al deslizar, forma completa redondeada por los dos
+     * lados. Con la extension fija de 40dp el cristal se estiraba
+     * sobre la barra y no adoptaba la forma completa (fotos de
+     * Raul en el M11, v98).
+     */
+    private void updateGlassTags() {
+        if (!mLiquidGlass) return;
+        final float leftExt = Math.max(0, Math.min(40,
+                40 - mLeftSlider.tab.getLeft() / mDensity));
         mLeftSlider.tab.setTag("asteroid:liquid-glass;shape=rounded;radius=40"
-                + ";interactive=1;clean=1;ox=-40;ow=40");
+                + ";interactive=1;clean=1;ox=" + (-leftExt) + ";ow=" + leftExt);
+        final float rightDist = getWidth() > 0
+                ? (getWidth() - mRightSlider.tab.getRight()) / mDensity : 0;
+        final float rightExt = Math.max(0, Math.min(40, 40 - rightDist));
         mRightSlider.tab.setTag("asteroid:liquid-glass;shape=rounded;radius=40"
-                + ";interactive=1;clean=1;ow=40");
+                + ";interactive=1;clean=1;ow=" + rightExt);
+    }
+
+    @Override
+    protected void dispatchDraw(android.graphics.Canvas canvas) {
+        updateGlassTags();
+        super.dispatchDraw(canvas);
     }
 
     /**

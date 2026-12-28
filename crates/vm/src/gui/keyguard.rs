@@ -120,7 +120,7 @@ struct Palette {
 }
 
 const DARK: Palette = Palette {
-    veil: 0x7000_0000,
+    veil: 0x0000_0000, // sin velo: fondo perfectisimo (Raul v98)
     clock: 0xffda_e2ff,
     text: 0xffff_ffff,
     card: 0xff18_1920,
@@ -132,7 +132,7 @@ const DARK: Palette = Palette {
 };
 
 const LIGHT: Palette = Palette {
-    veil: 0x73ff_ffff,
+    veil: 0x0000_0000, // sin velo blanquecino (Raul v98)
     clock: 0xff2c_3f6e,
     text: 0xff1b_1b21,
     card: 0xffee_edf6,
@@ -560,8 +560,8 @@ pub fn draw_lock_bar(fb: &mut Framebuffer, state: &StatusBarState, dark: bool, c
         let n = (bar_h.max(0) as usize * fb.width).min(fb.pixels.len());
         fb.pixels[..n].copy_from_slice(&wall[..n]);
     }
-    // El mismo velo que pone la app (res/values*/colors.xml, scrim).
-    fb.fill_rect(0, 0, w, bar_h, if solid { color } else if dark { 0x8000_0000 } else { 0x8cff_ffff });
+    // Sin velo sobre la barra: el fondo se ve tal cual (Raul v98).
+    if solid { fb.fill_rect(0, 0, w, bar_h, color); }
     let ink = if dark { DARK.text } else { LIGHT.text };
     let size = sp(14.0);
     draw_text(fb, (0, 0, w, bar_h), dp(STATUS_BAR_EDGE_DP), (bar_h - line_height(size)) / 2 + dp(STATUS_BAR_DROP_DP), &host_clock().0, size, true, ink);

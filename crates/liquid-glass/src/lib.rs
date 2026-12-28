@@ -673,8 +673,8 @@ fn draw_element(
     // sin lupa (corrección de Raúl). Solo cambia el camino clean:
     // la demo aprobada queda idéntica píxel a píxel.
     let refract = match quality {
-        Quality::Full if e.clean || e.holes_n > 0 => rim * 0.85,
-        Quality::Reduced if e.clean || e.holes_n > 0 => rim * 0.65,
+        Quality::Full if e.clean || e.holes_n > 0 => rim * 0.42,
+        Quality::Reduced if e.clean || e.holes_n > 0 => rim * 0.36,
         Quality::Full => rim * 0.34,
         Quality::Reduced => rim * 0.28,
         Quality::Fake => 0.0,
@@ -688,8 +688,8 @@ fn draw_element(
     // dock es ancho y bajo y sobre el degradado del fondo la de 1,30
     // no se notaba; es la misma lente, solo más aumento en clean.
     let magnify = match quality {
-        Quality::Full if e.clean || e.holes_n > 0 => 1.45,
-        Quality::Reduced if e.clean || e.holes_n > 0 => 1.30,
+        Quality::Full if e.clean || e.holes_n > 0 => 1.30,
+        Quality::Reduced if e.clean || e.holes_n > 0 => 1.22,
         Quality::Full => 1.30,
         Quality::Reduced => 1.18,
         Quality::Fake => 1.0,
@@ -777,7 +777,11 @@ fn draw_element(
             // Perfil de lente: casi nada en el interior del borde y
             // desplazamiento fuerte pegado al contorno, como cristal
             // grueso. El texto se comprime/dobla con nitidez, sin velo.
-            let lens = edge.powf(2.0);
+            let lens = if e.clean || e.holes_n > 0 {
+                edge * edge * (3.0 - 2.0 * edge)
+            } else {
+                edge * edge
+            };
             let (nx, ny) = sdf_n(&g, px, py);
 
             let mut natural_chroma = 0.0f32;
@@ -2307,12 +2311,46 @@ mod tests {
     }
 
     #[test]
+    fn clean_lens_does_not_fold_over_itself() {
+        // Fotos M11 v98: franjas repetidas en el rim del dock y
+        // picos oscuros en el tirador. Causa: refract 0,85xrim con
+        // perfil edge^2 da derivada de muestreo 1,7+mag_k > 1: la
+        // lente se pliega y repite el fondo. Sobre un degradado
+        // vertical monotono, la columna central del dock debe
+        // seguir monotona (sin repeticiones) de arriba abajo.
+        let (w, h) = (720, 400);
+        let mut grad = vec![0u32; w * h];
+        for y in 0..h { let v = (y * 255 / h) as u32;
+            for x in 0..w { grad[y * w + x] = 0xff00_0000 | v << 16 | v << 8 | v; } }
+        let mut dock = GlassElement::capsule(16.0, 100.0, 688.0, 160.0);
+        dock.radius = 56.0;
+        dock.clean = true;
+        dock.holes[0] = (108.0, 180.0, 56.0);
+        dock.holes_n = 1;
+        let mut surface = grad.clone();
+        let mut c = GlassContainer::new(Quality::Full);
+        c.set_elements(vec![dock]);
+        c.render(&mut surface, &grad, w, h, 1);
+        let lum = |p: u32| (p >> 16 & 255) as i32;
+        // Desde bajo el filo especular superior (que aclara y luego
+        // decae): ahi la lente ya manda sola.
+        let mut prev = lum(surface[112 * w + 360]);
+        for y in 113..256 {
+            let v = lum(surface[y * w + 360]);
+            assert!(v >= prev - 2,
+                "lente plegada en y={y}: {prev} -> {v} (fondo monotono)");
+            prev = v;
+        }
+    }
+
+    #[test]
     fn dock_loupe_is_visible_like_the_demo() {
         // Corrección de Raúl: en el dock no se notaba la lupa, no era
-        // el mismo efecto de la demo aprobada. Lupa del dock M=1,45
-        // (algo más que la gota: dock ancho y bajo sobre degradado):
-        // línea oscura a 40 px bajo el centro debe verse a ~58 px,
-        // lejos del hueco del icono, con clean=1.
+        // el mismo efecto de la demo aprobada. Lupa del dock M=1,30
+        // (la de la gota; con 1,45 y refract 0,85xrim la lente se
+        // plegaba sobre si misma y salian franjas/picos, fotos M11
+        // v98): línea oscura a 40 px bajo el centro debe verse a
+        // ~52 px, lejos del hueco del icono, con clean=1.
         let (w, h) = (720, 400);
         let mut bg = vec![0xfff2_f2f2; w * h];
         for x in 0..w { bg[220 * w + x] = 0xff10_1010; }
@@ -2333,8 +2371,8 @@ mod tests {
         c.render(&mut surface, &bg, w, h, 1);
         let lum = |p: u32| (p >> 16 & 255) + (p >> 8 & 255) + (p & 255);
         let darkest = (190..255).min_by_key(|&y| lum(surface[y * w + 360])).unwrap();
-        assert!((234..=244).contains(&darkest),
-            "lupa del dock: línea en y={darkest}, esperaba ~238 (M=1,45)");
+        assert!((228..=236).contains(&darkest),
+            "lupa del dock: línea en y={darkest}, esperaba ~232 (M=1,30)");
         // Y el doblez del rim superior muestrea hacia dentro: sobre
         // degradado vertical el borde superior se oscurece como la
         // gota, no queda plano.
