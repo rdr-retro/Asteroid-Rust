@@ -223,21 +223,39 @@ pub(crate) fn take_shade_log() -> Option<String> {
     SHADE_LOG.lock().ok().and_then(|mut g| g.take())
 }
 
+/// Radio del borde inferior de la cortina según lo pegada que
+/// esté abajo (orden de Raúl 2026-12-28: «Cuando llegue la
+/// cortina abajo se quite el borde redondo y si lo subes
+/// aparece»). Abajo del todo (`reveal == shade_h`, borde a ras
+/// de la navegación) el radio es 0: esquinas rectas. En cuanto
+/// se sube, el radio aparece y crece suave (smoothstep) hasta
+/// los 28 dp completos cuando el borde se ha separado 28 dp del
+/// fondo, siguiendo al dedo sin salto en ningún punto.
+fn shade_radius(reveal: i32, shade_h: i32, density: f32) -> f32 {
+    let max_radius = 28.0 * density;
+    let gap = (shade_h - reveal).max(0) as f32;
+    let t = (gap / max_radius).clamp(0.0, 1.0);
+    max_radius * t * t * (3.0 - 2.0 * t)
+}
+
 /// Cortina de notificaciones Liquid Glass (orden de Raúl
 /// 2026-12-28): variante con desenfoque gaussiano ligero y borde
 /// inferior redondeado. El panel va a ras de pantalla por arriba
 /// y los lados (radio solo visible abajo), con tinte oscuro para
 /// que el contenido claro se lea. `reveal` es cuánto ha bajado la
-/// cortina siguiendo al dedo. Devuelve false si el cristal está
-/// apagado por diagnóstico (`ASTEROID_LIQUID_GLASS=off`).
-pub(crate) fn composite_shade(fb: &mut Framebuffer, reveal: i32) -> bool {
+/// cortina siguiendo al dedo y `shade_h` su recorrido completo
+/// (hasta la barra de navegación): abajo del todo el borde
+/// redondeado desaparece (ver `shade_radius`). Devuelve false si
+/// el cristal está apagado por diagnóstico
+/// (`ASTEROID_LIQUID_GLASS=off`).
+pub(crate) fn composite_shade(fb: &mut Framebuffer, reveal: i32, shade_h: i32) -> bool {
     if fb.rec.is_some() || fb.pixels.len() != fb.width * fb.height || reveal <= 0 {
         return false;
     }
     let (w, h) = (fb.width, fb.height);
     let Some(quality) = pick_quality(w * h) else { return false };
     let density = crate::gui::density();
-    let radius = 28.0 * density;
+    let radius = shade_radius(reveal, shade_h, density);
     let mut el = GlassElement::capsule(
         0.0,
         -radius,
@@ -324,5 +342,29 @@ mod tests {
         assert!(parse_tag("", b, 2.0, false).is_none());
         // Sin tamaño no hay cristal.
         assert!(parse_tag("asteroid:liquid-glass", (0, 0, 0, 10), 1.0, false).is_none());
+    }
+
+    #[test]
+    fn shade_radius_vanishes_at_bottom_and_returns_when_lifted() {
+        // Densidad 2: radio completo 56 px, recorrido 1464.
+        let (shade_h, density) = (1464, 2.0);
+        // Abajo del todo: sin borde redondo, esquinas rectas.
+        assert_eq!(shade_radius(shade_h, shade_h, density), 0.0);
+        // En cuanto se sube un poco, el borde aparece.
+        let apenas = shade_radius(shade_h - 4, shade_h, density);
+        assert!(apenas > 0.0 && apenas < 4.0, "radio al subir 4 px: {apenas}");
+        // A media separación del fondo, radio intermedio.
+        let medio = shade_radius(shade_h - 28, shade_h, density);
+        assert!((medio - 28.0).abs() < 0.01, "radio a 28 px del fondo: {medio}");
+        // Separado 28 dp o más: radio completo, como antes.
+        assert_eq!(shade_radius(shade_h - 56, shade_h, density), 56.0);
+        assert_eq!(shade_radius(760, shade_h, density), 56.0);
+        // Monótono y sin salto siguiendo al dedo.
+        let mut prev = 0.0;
+        for gap in 0..=80 {
+            let r = shade_radius(shade_h - gap, shade_h, density);
+            assert!(r >= prev && r - prev < 3.0, "salto en gap {gap}: {prev} -> {r}");
+            prev = r;
+        }
     }
 }

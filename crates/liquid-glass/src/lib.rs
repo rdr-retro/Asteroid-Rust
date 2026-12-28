@@ -2124,5 +2124,23 @@ mod tests {
             .unwrap();
         assert!((155..=190).contains(&darkest_x),
             "lupa lateral del panel no visible o desbocada: línea en x={darkest_x} (fondo en 200)");
+        // Abajo del todo (orden de Raúl: «Cuando llegue la cortina
+        // abajo se quite el borde redondo y si lo subes aparece»):
+        // con radio 0 las esquinas inferiores son rectas —hay
+        // cristal hasta la esquina— y debajo del panel sigue sin
+        // tocarse nada.
+        let mut square = el;
+        square.y = 0.0;
+        square.h = 600.0;
+        square.radius = 0.0;
+        let mut surface3 = bg.clone();
+        let mut c3 = GlassContainer::new(Quality::Full);
+        c3.set_elements(vec![square]);
+        c3.render_in_place(&mut surface3, w, h, 1);
+        assert_ne!(surface3[599 * w + 2], bg[599 * w + 2],
+            "esquina inferior izquierda sin cristal con radio 0");
+        assert_ne!(surface3[599 * w + (w - 3)], bg[599 * w + (w - 3)],
+            "esquina inferior derecha sin cristal con radio 0");
+        assert_eq!(surface3[700 * w + 360], bg[700 * w + 360]);
     }
 }

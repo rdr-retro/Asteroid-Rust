@@ -228,7 +228,14 @@ El dock queda como estaba, sin tocar.
   el panel opaco de siempre, sin fingir cristal; con
   `ASTEROID_LIQUID_GLASS=off` también panel opaco (diagnóstico).
 - Aspecto: panel `panel=1` a ras de pantalla por arriba y los lados,
-  radio 28 dp solo visible en el borde inferior redondeado, blur
+  radio 28 dp solo visible en el borde inferior redondeado —y solo
+  mientras la cortina no llega abajo del todo: pegada a la
+  navegación el radio es 0 (esquinas rectas a ras) y al subir
+  aparece y crece suave (smoothstep sobre la distancia al fondo)
+  hasta los 28 dp completos a 28 dp de separación, siguiendo al
+  dedo sin salto (orden de Raúl: «Cuando llegue la cortina abajo
+  se quite el borde redondo y si lo subes aparece»; función
+  `shade_radius` en `crates/vm/src/liquid.rs`)—, blur
   gaussiano ligero `blur=3dp` sin perder el glass, tinte oscuro
   uniforme (mezcla 55 % hacia `0x0f1013`) para que el contenido
   claro se lea, refracción y RGB suave solo en el rim inferior,
@@ -526,6 +533,21 @@ No verificado:
   gesto y tile Bluetooth reverificados, capturas
   `liquid-glass-cortina.png` y `liquid-glass-cortina-media.png`
   sin corte en la zona barra/cortina.
+- Borde redondo según posición (orden de Raúl: «Cuando llegue la
+  cortina abajo se quite el borde redondo y si lo subes
+  aparece»): `composite_shade` recibe también el recorrido
+  completo (`shade_h`) y el radio inferior es
+  `28dp * smoothstep(distancia_al_fondo / 28dp)`: 0 abajo del
+  todo (esquinas rectas a ras de la navegación), aparece en
+  cuanto se sube y llega a los 28 dp completos a 28 dp de
+  separación, sin salto siguiendo al dedo. Test nuevo
+  `shade_radius_vanishes_at_bottom_and_returns_when_lifted` en la
+  VM y esquinas rectas con radio 0 en el test del panel del
+  crate; tests crate 20/20, identidad demo/dock intacta, gesto y
+  tile Bluetooth reverificados, capturas
+  `liquid-glass-cortina.png` (abajo del todo, sin borde redondo)
+  y `liquid-glass-cortina-media.png` (a media subida, con borde
+  redondeado), esquinas inferiores revisadas ampliadas en ambas.
 
 ## Compilar, ejecutar y reproducir
 

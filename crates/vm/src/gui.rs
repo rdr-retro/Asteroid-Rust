@@ -7702,7 +7702,7 @@ pub(crate) fn draw_system(
             } else {
                 Vec::new()
             };
-            if !crate::liquid::composite_shade(&mut fb, reveal) {
+            if !crate::liquid::composite_shade(&mut fb, reveal, shade_h) {
                 // Cristal apagado por diagnóstico: panel opaco.
                 fb.fill_rect(0, 0, width as i32, reveal, 0xff0f_1013);
             }
