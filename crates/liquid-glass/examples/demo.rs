@@ -213,6 +213,17 @@ fn main() {
     let pill = start.elapsed().as_secs_f64() * 1000.0 / frames as f64;
     println!("píldora 320x88 en movimiento: {pill:.2} ms/frame");
     println!("buffer compartido: {} bytes para {}x{}", stats.buffer_bytes, W, H);
+    // Misma píldora con gaussiano ligero opt-in por encima (blur=2dp a
+    // densidad 2 = 4 px), para declarar el coste del blur.
+    let start = Instant::now();
+    for f in 0..frames {
+        let mut el = GlassElement::capsule(200.0 + f as f32, 1100.0, 320.0, 88.0);
+        el.blur = 4.0;
+        container.set_elements(vec![el]);
+        container.render(&mut s, &bg, W, H, 1);
+    }
+    let pill_blur = start.elapsed().as_secs_f64() * 1000.0 / frames as f64;
+    println!("píldora 320x88 con blur ligero (4 px): {pill_blur:.2} ms/frame");
     // Camino del compositor de la VM (hito 2): superficie fresca con el
     // fondo ya dibujado por la app, cristal compuesto encima in-place.
     let start = Instant::now();

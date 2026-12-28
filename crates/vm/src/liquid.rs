@@ -5,6 +5,9 @@
 //! parámetros opcionales separados por `;`:
 //! `asteroid:liquid-glass;shape=capsule;radius=24;tint=0x3366ccff;interactive=1`
 //! (`radius` en dp; `shape=rounded` usa el radio, por defecto cápsula).
+//! `blur=<dp>` añade un desenfoque gaussiano ligero POR ENCIMA del
+//! cristal sin perderlo (`frost=light` = `blur=3`); sin él, el aspecto
+//! aprobado nítido. En nivel Fake el blur se ignora.
 //!
 //! Todos los elementos marcados del árbol forman UN `GlassContainer`
 //! con backdrop compartido, como `GlassEffectContainer` de Apple.
@@ -95,6 +98,14 @@ fn parse_tag(tag: &str, bounds: (i32, i32, i32, i32), density: f32, pressed: boo
                 }
             }
             ("interactive", v) => el.interactive = v == "1" || v == "true",
+            // Gaussiano ligero opt-in sobre el cristal (dp -> px).
+            ("blur", v) => {
+                if let Ok(dp) = v.parse::<f32>() {
+                    el.blur = dp.clamp(0.0, 12.0) * density;
+                }
+            }
+            ("frost", "light") => el.blur = 3.0 * density,
+            ("frost", "none") => el.blur = 0.0,
             _ => {}
         }
     }
@@ -189,6 +200,14 @@ mod tests {
         assert_eq!(el.radius, 48.0);
         assert_eq!(el.tint, 0x3366_ccff);
         assert!(el.interactive);
+        assert_eq!(el.blur, 0.0);
+        // Blur gaussiano ligero opt-in, en dp; frost=light es el alias.
+        let el = parse_tag("asteroid:liquid-glass;blur=3", b, 2.0, false).unwrap();
+        assert_eq!(el.blur, 6.0);
+        let el = parse_tag("asteroid:liquid-glass;frost=light", b, 2.0, false).unwrap();
+        assert_eq!(el.blur, 6.0);
+        let el = parse_tag("asteroid:liquid-glass;blur=99", b, 2.0, false).unwrap();
+        assert_eq!(el.blur, 24.0);
         // No es marca nuestra: no se toca.
         assert!(parse_tag("otra-cosa", b, 2.0, false).is_none());
         assert!(parse_tag("asteroid:liquid-glassx", b, 2.0, false).is_none());

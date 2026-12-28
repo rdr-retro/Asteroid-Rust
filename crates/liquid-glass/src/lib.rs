@@ -73,11 +73,17 @@ pub struct GlassElement {
     pub tint: u32,
     /// Reacciona al toque (brillo más fuerte), como `interactive` de Apple.
     pub interactive: bool,
+    /// Desenfoque gaussiano ligero POR ENCIMA del cristal, en px de
+    /// superficie (0 = sin blur, el aspecto aprobado: refracción limpia,
+    /// lupa y RGB puro nítidos). Opt-in por elemento: el gaussiano se
+    /// aplica tras pintar el cristal, enmascarado a su forma, sin perder
+    /// la lente de debajo. En `Quality::Fake` se ignora (cero buffers).
+    pub blur: f32,
 }
 
 impl GlassElement {
     pub fn capsule(x: f32, y: f32, w: f32, h: f32) -> Self {
-        GlassElement { x, y, w, h, radius: h / 2.0, tint: 0, interactive: false }
+        GlassElement { x, y, w, h, radius: h / 2.0, tint: 0, interactive: false, blur: 0.0 }
     }
 }
 
@@ -138,11 +144,14 @@ pub struct GlassContainer {
     /// `render_in_place`: la lente muestrea el fondo de antes de
     /// pintar el cristal, nunca píxeles ya cristalizados.
     scratch: Vec<u32>,
+    /// Buffer reutilizado del pase gaussiano opt-in (`blur > 0`): solo
+    /// la caja del elemento con blur, nunca la pantalla entera.
+    blur_scratch: Vec<u32>,
 }
 
 impl GlassContainer {
     pub fn new(quality: Quality) -> Self {
-        GlassContainer { quality, elements: Vec::new(), backdrop: None, last_key: None, scratch: Vec::new() }
+        GlassContainer { quality, elements: Vec::new(), backdrop: None, last_key: None, scratch: Vec::new(), blur_scratch: Vec::new() }
     }
 
     pub fn set_elements(&mut self, elements: Vec<GlassElement>) {
@@ -175,6 +184,7 @@ impl GlassContainer {
             }
             eat(e.tint as u64);
             eat(e.interactive as u64);
+            eat(e.blur.to_bits() as u64);
         }
         k
     }
@@ -225,6 +235,7 @@ impl GlassContainer {
         for e in &elements {
             stats.pixels_touched +=
                 draw_element(surface, &src, w, h, e, self.quality, self.backdrop.is_some());
+            stats.pixels_touched += blur_over_glass(surface, w, h, e, self.quality, &mut self.blur_scratch);
         }
         stats
     }
@@ -297,6 +308,7 @@ impl GlassContainer {
         for e in &elements {
             stats.pixels_touched +=
                 draw_element(surface, &src, w, h, e, self.quality, self.backdrop.is_some());
+            stats.pixels_touched += blur_over_glass(surface, w, h, e, self.quality, &mut self.blur_scratch);
         }
         self.scratch = scratch;
         stats
@@ -482,8 +494,18 @@ fn draw_element(
                 let (r, g, b) = sample_rgb(src,
                     px - (px - cx) * mag_k, py - (py - cy) * mag_k);
                 let adapt = if lum > 0.6 { -6.0 } else { 22.0 };
+                let (mut r, mut g, mut b) = (r + adapt, g + adapt, b + adapt);
+                // Tinte de la app también en el interior (botón
+                // prominente, pista de interruptor): sin él solo se
+                // veía en el filo. Aquí no hay dispersión que ensuciar.
+                if e.tint != 0 {
+                    let ta = (e.tint >> 24 & 255) as f32 / 255.0 * 0.30;
+                    r = r * (1.0 - ta) + (e.tint >> 16 & 255) as f32 * ta;
+                    g = g * (1.0 - ta) + (e.tint >> 8 & 255) as f32 * ta;
+                    b = b * (1.0 - ta) + (e.tint & 255) as f32 * ta;
+                }
                 let i = y as usize * w + x as usize;
-                surface[i] = blend(surface[i], r + adapt, g + adapt, b + adapt, cover);
+                surface[i] = blend(surface[i], r, g, b, cover);
                 touched += 1;
                 continue;
             }
@@ -581,6 +603,108 @@ fn draw_element(
                     | purify(p >> 16 & 255) << 16
                     | purify(p >> 8 & 255) << 8
                     | purify(p & 255);
+            }
+            touched += 1;
+        }
+    }
+    touched
+}
+
+/// Desenfoque gaussiano ligero POR ENCIMA del cristal ya pintado
+/// (pedido de Raúl: mismo glass, con blur ligero encima, sin perderlo).
+/// Separable (horizontal + vertical) sobre la caja del elemento con un
+/// buffer reutilizado; enmascarado por la cobertura SDF para no manchar
+/// fuera de la forma. La refracción, la lupa y el RGB de debajo se
+/// suavizan pero siguen ahí. `blur` es el radio en px (sigma = radio/2);
+/// 0 o `Quality::Fake` = sin pase, cero coste.
+fn blur_over_glass(
+    surface: &mut [u32],
+    w: usize,
+    h: usize,
+    e: &GlassElement,
+    quality: Quality,
+    scratch: &mut Vec<u32>,
+) -> usize {
+    if e.blur <= 0.0 || quality == Quality::Fake {
+        return 0;
+    }
+    let radius = e.blur.clamp(0.5, 24.0);
+    let kr = radius.ceil() as i32;
+    let sigma = (radius / 2.0).max(0.5);
+    // Núcleo gaussiano normalizado.
+    let mut kernel = Vec::with_capacity((2 * kr + 1) as usize);
+    let mut sum = 0.0f32;
+    for i in -kr..=kr {
+        let v = (-(i as f32 * i as f32) / (2.0 * sigma * sigma)).exp();
+        kernel.push(v);
+        sum += v;
+    }
+    for v in &mut kernel {
+        *v /= sum;
+    }
+
+    // Caja del elemento + margen del núcleo: solo eso se copia.
+    let (x0, y0) = ((e.x.floor() as i32 - kr - 2).max(0), (e.y.floor() as i32 - kr - 2).max(0));
+    let (x1, y1) = (((e.x + e.w).ceil() as i32 + kr + 2).min(w as i32),
+                    ((e.y + e.h).ceil() as i32 + kr + 2).min(h as i32));
+    if x1 <= x0 || y1 <= y0 {
+        return 0;
+    }
+    let (bw, bh) = ((x1 - x0) as usize, (y1 - y0) as usize);
+    scratch.clear();
+    scratch.reserve(bw * bh);
+    for y in y0..y1 {
+        let row = y as usize * w + x0 as usize;
+        scratch.extend_from_slice(&surface[row..row + bw]);
+    }
+    // Pase horizontal sobre la copia.
+    let src = scratch.clone();
+    for y in 0..bh {
+        for x in 0..bw {
+            let (mut r, mut g, mut b) = (0.0f32, 0.0f32, 0.0f32);
+            for (ki, kv) in kernel.iter().enumerate() {
+                let sx = (x as i32 + ki as i32 - kr).clamp(0, bw as i32 - 1) as usize;
+                let p = src[y * bw + sx];
+                r += (p >> 16 & 255) as f32 * kv;
+                g += (p >> 8 & 255) as f32 * kv;
+                b += (p & 255) as f32 * kv;
+            }
+            scratch[y * bw + x] = 0xff00_0000
+                | ((r + 0.5) as u32) << 16 | ((g + 0.5) as u32) << 8 | (b + 0.5) as u32;
+        }
+    }
+    // Pase vertical y mezcla enmascarada sobre la superficie.
+    let rim = (e.h * 0.16).clamp(10.0, 42.0);
+    let mut touched = 0;
+    for y in 0..bh {
+        for x in 0..bw {
+            let (px, py) = ((x0 + x as i32) as f32 + 0.5, (y0 + y as i32) as f32 + 0.5);
+            let (d, _, _) = sdf(e, px, py);
+            let cover = (0.5 - d).clamp(0.0, 1.0);
+            if cover <= 0.0 {
+                continue;
+            }
+            let (mut r, mut g, mut b) = (0.0f32, 0.0f32, 0.0f32);
+            for (ki, kv) in kernel.iter().enumerate() {
+                let sy = (y as i32 + ki as i32 - kr).clamp(0, bh as i32 - 1) as usize;
+                let p = scratch[sy * bw + x];
+                r += (p >> 16 & 255) as f32 * kv;
+                g += (p >> 8 & 255) as f32 * kv;
+                b += (p & 255) as f32 * kv;
+            }
+            let i = (y0 + y as i32) as usize * w + (x0 + x as i32) as usize;
+            surface[i] = blend(surface[i], r, g, b, cover);
+            // El gaussiano mezcla las franjas RGB del filo: se repurifica
+            // la banda de dispersión para que sigan puras, sin marrones.
+            if d > -rim {
+                let p = surface[i];
+                let (pr, pg, pb) = (p >> 16 & 255, p >> 8 & 255, p & 255);
+                let chroma = pr.max(pg).max(pb) - pr.min(pg).min(pb);
+                if chroma > 8 {
+                    let k = 1.0 + 9.0 * ((chroma as f32 - 8.0) / 30.0).clamp(0.0, 1.0);
+                    let purify = |c: u32| (128.0 + (c as f32 - 128.0) * k).clamp(0.0, 255.0) as u32;
+                    surface[i] = 0xff00_0000 | purify(pr) << 16 | purify(pg) << 8 | purify(pb);
+                }
             }
             touched += 1;
         }
@@ -811,5 +935,50 @@ mod tests {
         let top = surface[101 * w + 200] >> 16 & 255;
         let bottom = surface[299 * w + 200] >> 16 & 255;
         assert!(top > bottom + 30, "arriba {top}, abajo {bottom}");
+    }
+
+    #[test]
+    fn light_gaussian_blur_over_glass_keeps_the_glass() {
+        // Pedido de Raúl: mismo botón glass con desenfoque gaussiano
+        // ligero por encima, sin perder el glass. Franjas de 4 px: con
+        // blur el contraste interior baja (suaviza) pero la estructura
+        // de la lente sigue visible (no es un velo plano).
+        let (w, h) = (400, 400);
+        let bg: Vec<u32> = (0..w * h)
+            .map(|i| if (i % w / 4) % 2 == 0 { 0xffff_ffff } else { 0xff00_0000 })
+            .collect();
+        let contrast = |surface: &[u32]| {
+            let row: Vec<u32> = (150..250).map(|x| surface[200 * w + x] >> 16 & 255).collect();
+            row.iter().max().unwrap() - row.iter().min().unwrap()
+        };
+        let mut plain = bg.clone();
+        let mut c = GlassContainer::new(Quality::Full);
+        c.set_elements(vec![GlassElement::capsule(50.0, 100.0, 300.0, 200.0)]);
+        c.render(&mut plain, &bg, w, h, 1);
+        let mut blurred = bg.clone();
+        let mut el = GlassElement::capsule(50.0, 100.0, 300.0, 200.0);
+        el.blur = 6.0;
+        c.set_elements(vec![el]);
+        c.render(&mut blurred, &bg, w, h, 2);
+        assert!(contrast(&blurred) < contrast(&plain),
+            "el blur no suaviza: {} vs {}", contrast(&blurred), contrast(&plain));
+        assert!(contrast(&blurred) > 30,
+            "el blur se comió el glass: contraste {}", contrast(&blurred));
+        // Fuera del elemento no se mancha nada.
+        assert_eq!(blurred[50 * w + 200], bg[50 * w + 200]);
+        // blur=0 es el aspecto aprobado, píxel a píxel.
+        let mut again = bg.clone();
+        c.set_elements(vec![GlassElement::capsule(50.0, 100.0, 300.0, 200.0)]);
+        c.render(&mut again, &bg, w, h, 3);
+        assert_eq!(again, plain);
+        // En Fake el blur se ignora: cero buffers, mismo cristal falso.
+        let mut fake_blur = bg.clone();
+        let mut cf = GlassContainer::new(Quality::Fake);
+        cf.set_elements(vec![el]);
+        cf.render(&mut fake_blur, &bg, w, h, 1);
+        let mut fake_plain = bg.clone();
+        cf.set_elements(vec![GlassElement::capsule(50.0, 100.0, 300.0, 200.0)]);
+        cf.render(&mut fake_plain, &bg, w, h, 2);
+        assert_eq!(fake_blur, fake_plain);
     }
 }
