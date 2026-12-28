@@ -214,13 +214,10 @@ impl GlassContainer {
 
         let mut stats = Stats::default();
 
-        // Sombras primero, cristal después: los elementos se funden entre
-        // sí sin que la sombra de uno tape el cristal de otro.
-        for e in &self.elements {
-            if !e.panel {
-                stats.pixels_touched += draw_shadow(surface, w, h, e);
-            }
-        }
+        // Sin sombra exterior (orden de Raúl 2026-12-28: fuera el
+        // borde gris): el halo oscuro desplazado se leía como un
+        // contorno grisáceo dibujado alrededor de cada elemento.
+        // El cristal se define solo con su filo luminoso fino.
         let has_holes = self.elements.iter().any(|e| e.holes_n > 0);
         let mut hole_scratch = std::mem::take(&mut self.hole_scratch);
         if has_holes {
@@ -314,11 +311,6 @@ impl GlassContainer {
             clean_hole_backdrop(&mut self.scratch, sw, sh, x0, y0, &self.elements);
         }
 
-        for e in &self.elements {
-            if !e.panel {
-                stats.pixels_touched += draw_shadow(surface, w, h, e);
-            }
-        }
         let elements_len = self.elements.len();
         let scratch = std::mem::take(&mut self.scratch);
         let src = Src { pixels: &scratch, w: sw, h: sh, ox: x0, oy: y0 };
@@ -615,7 +607,11 @@ fn clean_hole_backdrop(pixels: &mut [u32], w: usize, h: usize,
 }
 
 fn fringe_fade(d: f32) -> f32 {
-    smooth01((-d - 0.5) / 6.0)
+    // Solo el último ~1,5 px: con 6 px el apagado de color
+    // desaturaba toda la banda del filo y se veía un borde gris
+    // en todo el cristal (corrección de Raúl). Las motas sueltas
+    // sobre la línea del contorno siguen sin salir.
+    smooth01((-d - 0.25) / 1.5)
 }
 
 /// Apaga el color junto al contorno (mezcla hacia su luminancia):
@@ -636,48 +632,6 @@ fn blend(dst: u32, r: f32, g: f32, b: f32, a: f32) -> u32 {
         | mix(dst >> 16 & 255, r) << 16
         | mix(dst >> 8 & 255, g) << 8
         | mix(dst & 255, b)
-}
-
-fn draw_shadow(surface: &mut [u32], w: usize, h: usize, e: &GlassElement) -> usize {
-    // Sombra suave desplazada hacia abajo, como la gota de Apple flotando
-    // sobre el contenido. Solo se toca la caja del elemento + margen.
-    // Optimización: solo distancia (sin normal), geometrías precalculadas
-    // una vez y filas en paralelo; mismos píxeles que antes.
-    let soft = 26.0;
-    let (x0, y0) = ((e.x - soft) as i32, (e.y - soft + 10.0) as i32);
-    let (x1, y1) = ((e.x + e.w + soft) as i32, (e.y + e.h + soft + 10.0) as i32);
-    let (xa, xb) = (x0.max(0), x1.min(w as i32));
-    let (ya, yb) = (y0.max(0), y1.min(h as i32));
-    if xb <= xa || yb <= ya {
-        return 0;
-    }
-    let g = geom(e);
-    let shifted = GlassElement { y: e.y + 10.0, ..*e };
-    let gs = geom(&shifted);
-    let area = ((xb - xa) * (yb - ya)) as usize;
-    par_rows(surface, w, ya as usize, yb as usize, area, |row0, rows| {
-        let mut touched = 0;
-        for (ri, row) in rows.chunks_mut(w).enumerate() {
-            let y = (row0 + ri) as i32;
-            let Some((sx0, sx1)) = row_span(&gs, y as f32 + 0.5, soft) else { continue };
-            for x in sx0.max(xa)..sx1.min(xb) {
-                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-                let d = sdf_d(&gs, px, py);
-                if d > soft || sdf_d(&g, px, py) <= 0.0 {
-                    continue; // bajo el cristal no se pinta; fuera, sombra
-                }
-                // Dentro de la forma desplazada la sombra va a plena
-                // intensidad: antes se saltaba y quedaba una franja de
-                // fondo blanco entre el botón y su sombra, que se leía
-                // como blanco saliéndose (corrección de Raúl).
-                let a = 0.07 * e.alpha.clamp(0.0, 1.0) * (1.0 - d.max(0.0) / soft).powi(2);
-                let i = x as usize;
-                row[i] = blend(row[i], 20.0, 24.0, 34.0, a);
-                touched += 1;
-            }
-        }
-        touched
-    })
 }
 
 fn draw_element(
@@ -889,10 +843,17 @@ fn draw_element(
             // mismo valor que el interior, sin salto en d=-rim que
             // dibuje el rectángulo interior. Sumar una constante a los
             // tres canales no crea marrones.
+            // Adaptativo UNIFORME en interior y rim en todo el
+            // cristal: apagarlo en la banda del filo dejaba el
+            // contorno ~22 más oscuro que el interior, el borde
+            // gris que señaló Raúl. Sumar una constante a los tres
+            // canales no crea marrones ni ensucia el RGB.
             let adapt = if (e.clean || e.holes_n > 0) && quality != Quality::Fake {
                 if lum > 0.6 { -6.0 } else { 10.0 }
+            } else if quality == Quality::Fake {
+                0.0
             } else {
-                (if lum > 0.6 { -6.0 } else { 22.0 }) * (1.0 - clean)
+                if lum > 0.6 { -6.0 } else { 22.0 }
             };
             r += adapt;
             g += adapt;
@@ -919,12 +880,12 @@ fn draw_element(
             // desplazado y se leía como blanco saliéndose bajo el arco
             // oscuro (corrección de Raúl). Con el filo definido, todo
             // el blanco queda visiblemente dentro de la forma.
-            let bottom_shade = ny.max(0.0).powi(2) * lens * 0.18;
-            let edge_define = filo * filo * 0.05 * (1.0 - top_light);
+            let bottom_shade = ny.max(0.0).powi(2) * lens * 0.04;
+            let edge_define = 0.0; // sin definición oscura: era línea gris
             // Grosor del cristal en toda la banda del rim sobre fondo
             // claro: sin este gris la banda muestrea blanco puro y se
             // lee como blanco saliéndose de la forma.
-            let rim_thickness = if lum > 0.6 { lens * 0.07 } else { 0.0 };
+            let rim_thickness = 0.0; // sin grosor gris sobre fondo claro
             // Con huecos (dock) la sombra del rim casi desaparece:
             // era la banda azul oscuro gruesa que rodeaba el
             // rectángulo interior sobre el fondo oscuro.
@@ -937,7 +898,7 @@ fn draw_element(
 
             let i = x as usize;
             row[i] = blend(row[i], r, g, b, cover);
-            if clean > 0.0 && d < 0.0 && d > -6.5 {
+            if clean > 0.0 && d < 0.0 && d > -2.0 {
                 // Color apagado junto al contorno ANTES de purificar:
                 // lo que quede de color sale puro, sin motas sueltas.
                 // Con d <= -6,5 el keep vale 1 exacto y no cambia nada.
@@ -1131,16 +1092,24 @@ pub fn render_glass_mask(
                 (mix(base >> 16 & 255), mix(base >> 8 & 255), mix(base & 255))
             } else {
                 let shift = refract * lens;
-                let disp = (edge * 2.0).min(2.0);
                 let (mx, my) = ((px - cx) * mag_k, (py - cy) * mag_k);
                 let at = |s: f32, sh: u32| sample_chan(&src, px - mx - nx * s, py - my - ny * s, sh);
                 let (nr, ng, nb) = sample_rgb(&src, px - mx - nx * shift, py - my - ny * shift);
                 natural_chroma = nr.max(ng).max(nb) - nr.min(ng).min(nb);
+                // Sobre fondo de color (figura morph sobre el mate
+                // de llamada) la dispersión ancha muestreaba el
+                // interior tintado por canal y dibujaba un contorno
+                // oscuro/grisáceo de ~10 px: dispersión mínima ahí.
+                // Sobre fondo neutro (dígitos) franjas completas.
+                let disp_max = if natural_chroma > 25.0 { 0.7 } else { 2.0 };
+                let disp = (edge * disp_max).min(disp_max);
                 (at(shift + disp, 16), at(shift, 8), at(shift - disp, 0))
             };
             // Adaptativo y tinte apagados en la banda de dispersión,
             // como en la gota: mezclar ahí crea marrones.
-            let adapt = (if lum > 0.6 { -6.0 } else { 22.0 }) * (1.0 - lens);
+            // Uniforme, como en el elemento: apagarlo en el filo
+            // dibujaba la banda oscura/gris del contorno.
+            let adapt = if lum > 0.6 { -6.0 } else { 22.0 };
             r += adapt;
             g += adapt;
             b += adapt;
@@ -1158,10 +1127,10 @@ pub fn render_glass_mask(
             r += (255.0 - r) * spec;
             g += (255.0 - g) * spec;
             b += (255.0 - b) * spec;
-            let shade = (ny.max(0.0).powi(2) * lens * 0.18
-                + filo * filo * 0.05 * (1.0 - top_light)
-                + if lum > 0.6 { lens * 0.07 } else { 0.0 })
-                .min(0.30);
+            // Sin sombra interior ni definición oscura del filo:
+            // oscurecían el contorno del glifo/figura a gris
+            // (corrección de Raúl). Solo un resto mínimo abajo.
+            let shade = ny.max(0.0).powi(2) * lens * 0.04;
             r *= 1.0 - shade;
             g *= 1.0 - shade;
             b *= 1.0 - shade;
@@ -1172,7 +1141,7 @@ pub fn render_glass_mask(
                     // Apagado corto junto al contorno del glifo: con
                     // el de la gota (6,5 px) la franja RGB del filo
                     // del dígito se apagaba entera antes de purificar.
-                    surface[i] = fade_chroma(surface[i], smooth01((d - 0.5) / 2.5));
+                    surface[i] = fade_chroma(surface[i], smooth01((d - 0.25) / 1.25));
                 }
                 // Purificación RGB pura sin marrones, solo donde hay
                 // color de verdad y el fondo es neutro, y solo en la
@@ -1183,12 +1152,15 @@ pub fn render_glass_mask(
                 let (pr, pg, pb) = (p >> 16 & 255, p >> 8 & 255, p & 255);
                 let chroma = pr.max(pg).max(pb) - pr.min(pg).min(pb);
                 if chroma > 8 {
-                    // Con tinte saturado (figura que morfea) la
-                    // purificación dibujaba un contorno negro grueso:
-                    // casi apagada, el color del tinte no se aumenta.
+                    // Con tinte (figura que morfea, dígitos) la
+                    // purificación dibujaba el contorno oscuro/gris
+                    // que señaló Raúl: empujaba los canales del filo
+                    // lejos del gris medio y oscurecía la banda.
+                    // Apagada con tinte; la dispersión por canal
+                    // sigue dando el RGB ligero sin oscurecer.
                     let strength = 14.0 * cover
                         * if natural_chroma > 40.0 { 0.03 }
-                          else if tint != 0 { 0.10 } else { 1.0 };
+                          else if tint != 0 { 0.0 } else { 1.0 };
                     let k = 1.0 + strength * ((chroma as f32 - 8.0) / 30.0).clamp(0.0, 1.0);
                     let purify = |c: u32| (128.0 + (c as f32 - 128.0) * k).clamp(0.0, 255.0) as u32;
                     surface[i] = 0xff00_0000
@@ -1343,7 +1315,7 @@ fn draw_panel(
                         r += (255.0 - r) * spec;
                         gch += (255.0 - gch) * spec;
                         b += (255.0 - b) * spec;
-                        let shade = ny * ny * lens * 0.09;
+                        let shade = ny * ny * lens * 0.02;
                         r *= 1.0 - shade;
                         gch *= 1.0 - shade;
                         b *= 1.0 - shade;
@@ -1364,7 +1336,7 @@ fn draw_panel(
                     b += (255.0 - b) * spec;
                 }
                 row[i] = blend(row[i], r, gch, b, cover);
-                if d < 0.0 && d > -6.5 {
+                if d < 0.0 && d > -2.0 {
                     row[i] = fade_chroma(row[i], fringe_fade(d));
                 }
                 touched += 1;
@@ -1612,7 +1584,7 @@ fn blur_panel(
                         else { gch = pull(gch); }
                         row[i] = 0xff00_0000 | r << 16 | gch << 8 | b;
                     }
-                    if d > -6.5 {
+                    if d > -2.0 {
                         row[i] = fade_chroma(row[i], fringe_fade(d));
                     }
                 }
@@ -1762,7 +1734,7 @@ fn blur_over_glass(
                     }
                     row[i] = 0xff00_0000 | r << 16 | g << 8 | b;
                 }
-                if d > -6.5 {
+                if d > -2.0 {
                     row[i] = fade_chroma(row[i], fringe_fade(d));
                 }
             }
@@ -1993,7 +1965,41 @@ mod tests {
         c.render(&mut surface, &bg, w, h, 1);
         let top = surface[101 * w + 200] >> 16 & 255;
         let bottom = surface[299 * w + 200] >> 16 & 255;
-        assert!(top > bottom + 30, "arriba {top}, abajo {bottom}");
+        // Sin borde gris (orden de Raúl): arriba brilla el filo y
+        // abajo ya no se oscurece a gris contra el fondo.
+        assert!(top > bottom + 15, "arriba {top}, abajo {bottom}");
+        assert!(bottom >= 120, "borde inferior gris: {bottom}");
+    }
+
+    #[test]
+    fn no_grey_border_around_glass() {
+        // Corrección de Raúl (2026-12-28): «¿y el borde gris en
+        // todo lo demás?». Sobre fondo de color saturado, fuera de
+        // la forma no se toca ni un píxel (sin halo de sombra) y el
+        // filo conserva el croma del fondo: nada de banda gris
+        // desaturada ni contorno oscuro dibujado.
+        let (w, h) = (400, 400);
+        let bg = vec![0xff6b_3a4a; w * h]; // granate de la llamada
+        let mut surface = bg.clone();
+        let mut c = GlassContainer::new(Quality::Full);
+        c.set_elements(vec![GlassElement::capsule(50.0, 100.0, 300.0, 200.0)]);
+        c.render(&mut surface, &bg, w, h, 1);
+        // Fuera de la forma, intacto en todo el contorno.
+        for &(x, y) in &[(45usize, 200usize), (355, 200), (200, 95), (200, 305),
+                         (60, 110), (340, 290)] {
+            assert_eq!(surface[y * w + x], bg[y * w + x],
+                "halo fuera de la forma en ({x},{y})");
+        }
+        // Filo interior (2-5 px dentro): croma parecido al del
+        // fondo, no gris. Fondo: croma 0x6b-0x3a = 49.
+        let chroma = |p: u32| {
+            let (r, g, b) = (p >> 16 & 255, p >> 8 & 255, p & 255);
+            r.max(g).max(b) - r.min(g).min(b)
+        };
+        for &(x, y) in &[(53usize, 200usize), (347, 200), (200, 103), (200, 297)] {
+            let ch = chroma(surface[y * w + x]);
+            assert!(ch >= 30, "filo gris en ({x},{y}): croma {ch}");
+        }
     }
 
     #[test]
@@ -2176,8 +2182,11 @@ mod tests {
         // hashes FNV-1a de la superficie completa sobre este mismo fondo.
         // Referencias regeneradas el 2026-12-28 al suavizar los bordes
         // por orden de Raúl («demasiado exagerados, no aumentar el
-        // color tanto»): la identidad anterior dejó de valer por ese
-        // cambio pedido. Si un cambio futuro mueve un píxel sin
+        // color tanto») y otra vez el mismo día al quitar el borde
+        // gris («¿y el borde gris en todo lo demás?»): sin sombra
+        // exterior, sin sombra interior del rim y sin desaturar el
+        // filo. La identidad anterior dejó de valer por esos
+        // cambios pedidos. Si un cambio futuro mueve un píxel sin
         // pedirlo, este test lo caza.
         let (w, h) = (720, 1280);
         let bg: Vec<u32> = (0..w * h).map(|i| {
@@ -2195,12 +2204,12 @@ mod tests {
         let mut pill_i = pill; pill_i.interactive = true;
         let mut pill_blur = pill_i; pill_blur.blur = 4.0;
         let cases: [(Quality, Vec<GlassElement>, u64); 5] = [
-            (Quality::Full, vec![pill_i], 0xb35a_f6e9_aaff_91b6),
-            (Quality::Full, vec![pill_blur], 0xdb07_822c_ce3d_f97d),
+            (Quality::Full, vec![pill_i], 0x937d_9eb9_a0d2_e695),
+            (Quality::Full, vec![pill_blur], 0x7584_47e3_c943_a25c),
             (Quality::Full, vec![GlassElement::capsule(70.0, 490.0, 580.0, 300.0)],
-                0x09a4_0bb1_425f_62a1),
-            (Quality::Reduced, vec![pill_i], 0x2d73_d023_9d00_bb33),
-            (Quality::Fake, vec![pill_blur], 0x308e_2972_148a_2f87),
+                0xad4a_6900_78e1_fe78),
+            (Quality::Reduced, vec![pill_i], 0xf825_3216_355f_c01d),
+            (Quality::Fake, vec![pill_blur], 0x761f_06f2_18c8_1d99),
         ];
         for (q, els, expected) in cases {
             let mut surface = bg.clone();

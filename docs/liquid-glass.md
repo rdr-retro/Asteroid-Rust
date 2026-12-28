@@ -782,6 +782,36 @@ No verificado:
   real), bordes revisados ampliados en demo, dígitos y llamada.
   Tests crate 23/23. Sin verificar en hardware M11/S3 mini.
 
+- Fuera el borde gris en todo el cristal (orden de Raúl
+  2026-12-28 sobre la captura de llamada: «Pero y el borde gris
+  en todo lo demás porque»). Causas medidas en el material, no
+  un borde dibujado: (1) la sombra exterior desplazada pintaba
+  un halo oscuro/grisáceo de 26 px alrededor de cada elemento;
+  (2) el tinte adaptativo se apagaba en la banda del filo, así
+  que el contorno quedaba ~22 más oscuro que el interior en
+  elemento y máscara; (3) el apagado de color junto al contorno
+  desaturaba 6,5 px de banda a gris; (4) la sombra interior del
+  rim (0,18), la definición oscura del filo (0,05) y el grosor
+  sobre fondo claro (0,07) oscurecían el borde; (5) en la
+  máscara con tinte, la purificación RGB y la dispersión ancha
+  sobre fondo de color dibujaban el contorno oscuro de la
+  figura que morfea. Arreglo solo en `crates/liquid-glass`:
+  sin sombra exterior, adaptativo uniforme interior/rim,
+  apagado de color solo en el último ~1,5 px, sombra interior
+  0,18 -> 0,04 y definición/grosor a cero (cortina 0,09 ->
+  0,02), purificación apagada con tinte en máscara y dispersión
+  de máscara mínima (0,7 px) sobre fondo de color, completa
+  sobre fondo neutro (dígitos). Queda el filo luminoso fino
+  tipo Apple, sin línea gris. Refracción, lupa, RGB ligero,
+  desenfoque y contención intactos. Hashes de identidad
+  regenerados por el cambio pedido. Capturas de control
+  regeneradas y revisadas ampliadas: demo, dock con fondo
+  nuevo, cortina, bloqueo y llamada (simulada, sin llamada
+  real). Tests crate 24/24 (nuevo
+  `no_grey_border_around_glass`: fuera de la forma intacto y
+  filo con el croma del fondo). Sin verificar en hardware
+  M11/S3 mini ni llamada real.
+
 ## Compilar, ejecutar y reproducir
 
 Material y demo de escritorio (captura + mediciones):
