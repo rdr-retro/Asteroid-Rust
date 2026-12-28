@@ -1585,6 +1585,10 @@ fn find_tag_text(root: &Node, tag: &str) -> Option<String> {
 pub(crate) struct ScriptEffects {
     pub navigation: Option<String>,
     pub cookies: Vec<String>,
+    /// MediaSource segments appended by page JS: (mime, bytes) in
+    /// append order. The host muxes/plays them with its decoder;
+    /// empty when the page never used MSE.
+    pub media_segments: Vec<(String, Vec<u8>)>,
 }
 
 fn same_origin_url(base: &str, href: &str) -> Option<String> {

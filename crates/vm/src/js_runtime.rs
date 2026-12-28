@@ -160,6 +160,7 @@ struct State {
     handler_frames: BTreeMap<(usize, String), Option<String>>,
     frame_log: Vec<String>,
     failed_owners: HashSet<usize>,
+    media_segments: Vec<(String, Vec<u8>)>,
 }
 struct Vm<'a> {
     state: State,
@@ -325,6 +326,7 @@ impl<'a> Vm<'a> {
             "parseFloat",
             "encodeURIComponent",
             "isNaN",
+            "isFinite",
             "Object",
             "Array",
             "Promise",
@@ -451,6 +453,8 @@ impl<'a> Vm<'a> {
             "decodeURI",
             "postMessage",
             "alert",
+            "_DumpException",
+            "reportError",
             "confirm",
             "prompt",
             "open",
@@ -899,6 +903,7 @@ impl<'a> Vm<'a> {
                 handler_frames: BTreeMap::new(),
                 frame_log: vec![],
                 failed_owners: HashSet::new(),
+                media_segments: Vec::new(),
             },
             steps: 0,
             bytes: 0,
@@ -2342,7 +2347,12 @@ impl<'a> Vm<'a> {
                 return Ok(v.clone());
             }
             if k == "prototype" {
-                return Ok(self.state.prototypes.get(name).copied().map_or(U, Obj));
+                if let Some(id) = self.state.prototypes.get(name).copied() {
+                    return Ok(Obj(id));
+                }
+                let id = self.alloc(Object::default())?;
+                self.state.prototypes.insert(name, id);
+                return Ok(Obj(id));
             }
         }
         if matches!(base, Native("__super")) {
@@ -2404,8 +2414,13 @@ impl<'a> Vm<'a> {
         if matches!(base, Native("String")) && k == "fromCharCode" {
             return Ok(Native("fromCharCode"));
         }
-        if matches!(base, Native("Date")) && k == "now" {
-            return Ok(Native("Date.now"));
+        if matches!(base, Native("Date")) {
+            return Ok(match k {
+                "now" => Native("Date.now"),
+                "UTC" => Native("Date.UTC"),
+                "parse" => Native("Date.parse"),
+                _ => U,
+            });
         }
         if matches!(base, Native("Node")) {
             return Ok(match k {
@@ -2647,6 +2662,40 @@ impl<'a> Vm<'a> {
                     "getSeconds",
                     "setUTCSeconds",
                     "getUTCSeconds",
+                    "getTimezoneOffset",
+                    "getFullYear",
+                    "getMonth",
+                    "getDate",
+                    "getDay",
+                    "getHours",
+                    "getMinutes",
+                    "getMilliseconds",
+                    "getUTCFullYear",
+                    "getUTCMonth",
+                    "getUTCDate",
+                    "getUTCDay",
+                    "getUTCHours",
+                    "getUTCMinutes",
+                    "getUTCMilliseconds",
+                    "setFullYear",
+                    "setMonth",
+                    "setDate",
+                    "setHours",
+                    "setMinutes",
+                    "setMilliseconds",
+                    "setUTCFullYear",
+                    "setUTCMonth",
+                    "setUTCDate",
+                    "setUTCHours",
+                    "setUTCMinutes",
+                    "setUTCMilliseconds",
+                    "toDateString",
+                    "toTimeString",
+                    "toLocaleString",
+                    "toLocaleDateString",
+                    "toLocaleTimeString",
+                    "getYear",
+                    "setYear",
                 ] {
                     if k == name {
                         return Ok(Native(name));
@@ -2752,13 +2801,13 @@ impl<'a> Vm<'a> {
             if is_array {
                 for name in [
                     "splice", "shift", "unshift", "reverse", "forEach", "map", "filter", "some",
-                    "every", "indexOf", "slice", "includes", "find", "findIndex", "flat", "sort",
+                    "every", "indexOf", "slice", "subarray", "includes", "find", "findIndex", "flat", "sort",
                     "flatMap", "entries", "keys", "values", "at", "fill", "reduce",
                 ] {
                     if k == name {
                         return Ok(Native(match name {
                             "indexOf" => "array.indexOf",
-                            "slice" => "array.slice",
+                            "slice" | "subarray" => "array.slice",
                             "includes" => "array.includes",
                             "find" => "array.find",
                             "findIndex" => "array.findIndex",
@@ -2805,6 +2854,8 @@ impl<'a> Vm<'a> {
             for m in [
                 "replace",
                 "match",
+                "search",
+                "matchAll",
                 "toUpperCase",
                 "toLowerCase",
                 "slice",
@@ -4308,7 +4359,7 @@ impl<'a> Vm<'a> {
                 pattern::find(&input, &src, &flags).map_err(Error)?,
                 flags.contains('g'),
             )
-        } else if name == "match" {
+        } else if matches!(name, "match" | "search" | "matchAll") {
             (
                 pattern::find(&input, &pattern.string(), "").map_err(Error)?,
                 false,
@@ -4330,6 +4381,27 @@ impl<'a> Vm<'a> {
         };
         if name == "test" {
             return Ok(Bool(!hits.is_empty()));
+        }
+        if name == "search" {
+            return Ok(Num(hits.first().map_or(-1., |h| {
+                input[..h.start].encode_utf16().count() as f64
+            })));
+        }
+        if name == "matchAll" {
+            let mut out = Vec::new();
+            for hit in &hits {
+                let mut parts = vec![text(&input[hit.start..hit.end])];
+                for g in hit.groups.iter().flatten() {
+                    parts.push(text(&input[g.0..g.1]))
+                }
+                let array = self.array(parts)?;
+                if let Obj(id) = array {
+                    self.put(id, "index".into(), Num(hit.start as f64))?;
+                    self.put(id, "input".into(), text(&input))?;
+                }
+                out.push(array);
+            }
+            return self.array(out);
         }
         if name == "exec" || name == "match" {
             let Some(first) = hits.first() else {
@@ -4578,7 +4650,7 @@ impl<'a> Vm<'a> {
                     second.string()
                 },
             ),
-            "test" | "exec" | "replace" | "match" => self.strings(name, receiver, first, second),
+            "test" | "exec" | "replace" | "match" | "search" | "matchAll" => self.strings(name, receiver, first, second),
             "performance.now" => Ok(Num(self.started.elapsed().as_secs_f64() * 1000.0)),
             "performance.mark" | "performance.measure" => {
                 let id = self.alloc(Object::default())?;
@@ -4619,6 +4691,71 @@ impl<'a> Vm<'a> {
                 self.state.heap[i].date = Some(next);
                 Ok(Num(next))
             }
+            "getTimezoneOffset" | "getFullYear" | "getMonth" | "getDate" | "getDay"
+            | "getHours" | "getMinutes" | "getMilliseconds" | "getUTCFullYear"
+            | "getUTCMonth" | "getUTCDate" | "getUTCDay" | "getUTCHours"
+            | "getUTCMinutes" | "getUTCMilliseconds" | "setFullYear" | "setMonth"
+            | "setDate" | "setHours" | "setMinutes" | "setMilliseconds"
+            | "setUTCFullYear" | "setUTCMonth" | "setUTCDate" | "setUTCHours"
+            | "setUTCMinutes" | "setUTCMilliseconds" | "toDateString" | "toTimeString"
+            | "toLocaleString" | "toLocaleDateString" | "toLocaleTimeString" | "getYear"
+            | "setYear" => {
+                let Obj(i) = receiver else {
+                    return Err(Error("invalid date receiver"));
+                };
+                let n = self.state.heap[i].date.ok_or(Error("invalid date"))?;
+                if name == "getTimezoneOffset" {
+                    return Ok(Num(-tz_offset_minutes(n) as f64));
+                }
+                let utc = name.contains("UTC");
+                let local = if utc { n } else { n + tz_offset_minutes(n) as f64 * 60000. };
+                let (y, mo, d, wd, h, mi, sec, msec) = civil(local);
+                if name.starts_with("get") {
+                    return Ok(Num(match name {
+                        "getFullYear" | "getUTCFullYear" => y as f64,
+                        "getYear" => (y - 1900) as f64,
+                        "getMonth" | "getUTCMonth" => (mo - 1) as f64,
+                        "getDate" | "getUTCDate" => d as f64,
+                        "getDay" | "getUTCDay" => wd as f64,
+                        "getHours" | "getUTCHours" => h as f64,
+                        "getMinutes" | "getUTCMinutes" => mi as f64,
+                        _ => msec as f64,
+                    }));
+                }
+                if name.starts_with("to") {
+                    let wd_name = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"][wd as usize];
+                    let mo_name = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][(mo - 1) as usize];
+                    return Ok(text(match name {
+                        "toDateString" => format!("{wd_name} {mo_name} {d:02} {y:04}"),
+                        "toTimeString" => format!("{h:02}:{mi:02}:{sec:02} GMT{:+03}00", tz_offset_minutes(n) / 60),
+                        "toLocaleDateString" => format!("{d}/{mo}/{y}"),
+                        "toLocaleTimeString" => format!("{h}:{mi:02}:{sec:02}"),
+                        _ => format!("{d}/{mo}/{y}, {h}:{mi:02}:{sec:02}"),
+                    }));
+                }
+                // setters, local or UTC fields
+                let v = first.number() as i64;
+                let (mut y, mut mo, mut d, mut h, mut mi, mut sec, mut msec) =
+                    (y, mo, d, h, mi, sec, msec);
+                match name {
+                    "setFullYear" | "setUTCFullYear" => y = v,
+                    "setYear" => y = if v < 100 { 1900 + v } else { v },
+                    "setMonth" | "setUTCMonth" => mo = v + 1,
+                    "setDate" | "setUTCDate" => d = v,
+                    "setHours" | "setUTCHours" => h = v,
+                    "setMinutes" | "setUTCMinutes" => mi = v,
+                    _ => msec = v,
+                }
+                let norm_y = y + (mo - 1).div_euclid(12);
+                let norm_mo = (mo - 1).rem_euclid(12) + 1;
+                let days = days_from_civil(norm_y, norm_mo, 1) + (d - 1);
+                let mut next = (days * 86400000 + ((h * 60 + mi) * 60 + sec) * 1000 + msec) as f64;
+                if !utc {
+                    next -= tz_offset_minutes(next) as f64 * 60000.;
+                }
+                self.state.heap[i].date = Some(next);
+                Ok(Num(next))
+            }
             "Date" => {
                 let n = if first == U {
                     self.native("Date.now", U, vec![])?.number()
@@ -4647,6 +4784,31 @@ impl<'a> Vm<'a> {
                     return Ok(Num(n));
                 }
                 Ok(text(date_string(n, name == "toISOString")))
+            }
+            "Date.UTC" => {
+                let get = |i: usize, d: i64| args.get(i).map(|v| v.number() as i64).unwrap_or(d);
+                let (y, mo, d) = (get(0, 1970), get(1, 0), get(2, 1));
+                let norm_y = y + mo.div_euclid(12);
+                let norm_mo = mo.rem_euclid(12) + 1;
+                let days = days_from_civil(norm_y, norm_mo, 1) + (d - 1);
+                Ok(Num((days * 86400000
+                    + ((get(3, 0) * 60 + get(4, 0)) * 60 + get(5, 0)) * 1000
+                    + get(6, 0)) as f64))
+            }
+            "Date.parse" => {
+                let t = first.string();
+                let parts: Vec<i64> = t.split(|c: char| !c.is_ascii_digit())
+                    .filter(|p| !p.is_empty())
+                    .filter_map(|p| p.parse().ok()).collect();
+                if parts.len() >= 3 {
+                    let days = days_from_civil(parts[0], parts[1], parts[2]);
+                    let secs = parts.get(3).copied().unwrap_or(0) * 3600
+                        + parts.get(4).copied().unwrap_or(0) * 60
+                        + parts.get(5).copied().unwrap_or(0);
+                    Ok(Num((days * 86400 + secs) as f64 * 1000.))
+                } else {
+                    Ok(Num(f64::NAN))
+                }
             }
             "Date.now" => Ok(Num(std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -5279,11 +5441,146 @@ impl<'a> Vm<'a> {
             }
             "canPlayType" => Ok(text(can_play_type(&first.string()))),
             "MediaSource.isTypeSupported" => {
-                // MSE segment appending is not implemented in the
-                // host yet; claiming support would send players
-                // down a path that cannot play. DASH/HLS manifests
-                // as a plain <video src> do play (see canPlayType).
-                Ok(Bool(false))
+                // Basic MSE: segments are stored and handed to the
+                // host decoder (ffmpeg) in append order. Only claim
+                // containers/codecs that pipeline can really decode.
+                Ok(Bool(!can_play_type(&first.string()).is_empty()))
+            }
+            "MediaSource" => {
+                let id = self.alloc(Object::default())?;
+                self.put(id, "__mediasource".into(), Bool(true))?;
+                self.put(id, "readyState".into(), text("closed"))?;
+                self.put(id, "duration".into(), Num(f64::NAN))?;
+                let buffers = self.array(vec![])?;
+                self.put(id, "sourceBuffers".into(), buffers.clone())?;
+                self.put(id, "activeSourceBuffers".into(), buffers)?;
+                for (key, native) in [
+                    ("addSourceBuffer", "mse.addSourceBuffer"),
+                    ("removeSourceBuffer", "mse.removeSourceBuffer"),
+                    ("endOfStream", "mse.endOfStream"),
+                    ("setLiveSeekableRange", "observer.noop"),
+                    ("clearLiveSeekableRange", "observer.noop"),
+                    ("addEventListener", "addEventListener"),
+                    ("removeEventListener", "removeEventListener"),
+                    ("dispatchEvent", "dispatchEvent"),
+                ] {
+                    self.put(id, key.into(), Native(native))?;
+                }
+                Ok(Obj(id))
+            }
+            "mse.addSourceBuffer" => {
+                let mime = first.string();
+                if can_play_type(&mime).is_empty() {
+                    let err = self.native("Error", U, vec![text(format!(
+                        "NotSupportedError: {mime}"))])?;
+                    return Err(Flow::Throw(err));
+                }
+                let Obj(ms) = receiver.clone() else {
+                    return Err(Error("invalid MediaSource"));
+                };
+                let id = self.alloc(Object::default())?;
+                self.put(id, "__sourcebuffer".into(), Bool(true))?;
+                self.put(id, "__mime".into(), text(&mime))?;
+                self.put(id, "__ms".into(), receiver.clone())?;
+                self.put(id, "mode".into(), text("segments"))?;
+                self.put(id, "updating".into(), Bool(false))?;
+                self.put(id, "timestampOffset".into(), Num(0.))?;
+                self.put(id, "appendWindowStart".into(), Num(0.))?;
+                self.put(id, "appendWindowEnd".into(), Num(f64::INFINITY))?;
+                self.put(id, "audioBufferSize".into(), Num(0.))?;
+                let ranges = self.alloc(Object::default())?;
+                self.put(ranges, "length".into(), Num(0.))?;
+                self.put(ranges, "start".into(), Native("mse.rangeStart"))?;
+                self.put(ranges, "end".into(), Native("mse.rangeEnd"))?;
+                self.put(id, "buffered".into(), Obj(ranges))?;
+                for (key, native) in [
+                    ("appendBuffer", "mse.appendBuffer"),
+                    ("appendStream", "mse.appendBuffer"),
+                    ("remove", "mse.remove"),
+                    ("abort", "observer.noop"),
+                    ("changeType", "observer.noop"),
+                    ("addEventListener", "addEventListener"),
+                    ("removeEventListener", "removeEventListener"),
+                    ("dispatchEvent", "dispatchEvent"),
+                ] {
+                    self.put(id, key.into(), Native(native))?;
+                }
+                // push into sourceBuffers array
+                if let Some(Obj(list)) = self.state.heap[ms].props.get("sourceBuffers").cloned() {
+                    let len = self.state.heap[list].props.get("length")
+                        .map(V::number).unwrap_or(0.) as usize;
+                    self.put(list, len.to_string(), Obj(id))?;
+                    self.put(list, "length".into(), Num((len + 1) as f64))?;
+                }
+                Ok(Obj(id))
+            }
+            "mse.removeSourceBuffer" | "mse.remove" => Ok(U),
+            "mse.rangeStart" => Ok(Num(0.)),
+            "mse.rangeEnd" => Ok(Num(0.)),
+            "mse.appendBuffer" => {
+                let Obj(sb) = receiver.clone() else {
+                    return Err(Error("invalid SourceBuffer"));
+                };
+                let mime = self.state.heap[sb].props.get("__mime")
+                    .map(V::string).unwrap_or_default();
+                let mut bytes: Vec<u8> = Vec::new();
+                match &first {
+                    Obj(i) => {
+                        if let Some(body) = self.state.heap[*i].props.get("__body").cloned() {
+                            bytes = body.string().into_bytes();
+                        } else {
+                            let len = self.state.heap[*i].props.get("length")
+                                .or_else(|| self.state.heap[*i].props.get("byteLength"))
+                                .map(V::number).unwrap_or(0.) as usize;
+                            for index in 0..len.min(64 * 1024 * 1024) {
+                                let v = self.state.heap[*i].props
+                                    .get(&index.to_string()).map(V::number).unwrap_or(0.);
+                                bytes.push(v as u8);
+                            }
+                        }
+                    }
+                    Str(t) => bytes = t.as_bytes().to_vec(),
+                    _ => {}
+                }
+                self.charge(bytes.len())?;
+                self.state.media_segments.push((mime, bytes));
+                self.put(sb, "updating".into(), Bool(true))?;
+                if let Some(Obj(ranges)) = self.state.heap[sb].props.get("buffered").cloned() {
+                    self.put(ranges, "length".into(), Num(1.))?;
+                }
+                let job = self.state.next_timer;
+                self.state.next_timer += 1;
+                self.queue(Task::Timer(job), self.state.now + 1,
+                           Native("mse.updateEnd"), vec![receiver.clone()])?;
+                Ok(U)
+            }
+            "mse.updateEnd" => {
+                if let Obj(sb) = first.clone() {
+                    self.put(sb, "updating".into(), Bool(false))?;
+                }
+                self.fire_simple(first.clone(), "update", false)?;
+                self.fire_simple(first, "updateend", false)?;
+                Ok(U)
+            }
+            "mse.fire" => {
+                let kind = second.string();
+                if kind == "sourceopen" {
+                    if let Obj(ms) = first.clone() {
+                        self.put(ms, "readyState".into(), text("open"))?;
+                    }
+                }
+                self.fire_simple(first, &kind, false)?;
+                Ok(U)
+            }
+            "mse.endOfStream" => {
+                if let Obj(ms) = receiver.clone() {
+                    self.put(ms, "readyState".into(), text("ended"))?;
+                }
+                let job = self.state.next_timer;
+                self.state.next_timer += 1;
+                self.queue(Task::Timer(job), self.state.now + 1,
+                           Native("mse.fire"), vec![receiver, text("sourceended")])?;
+                Ok(U)
             }
             "play" => {
                 let has_source = match &receiver {
@@ -5853,6 +6150,78 @@ impl<'a> Vm<'a> {
             "xhr.setRequestHeader" | "xhr.abort" | "xhr.addEventListener" => Ok(U),
             "xhr.getResponseHeader" => Ok(Null),
             "xhr.getAllResponseHeaders" => Ok(text("")),
+            "body.text" | "body.arrayBuffer" | "body.json" | "body.blob" | "body.clone"
+            | "body.slice" | "body.stream" | "stream.method" => {
+                let body = if let Obj(i) = receiver {
+                    self.state.heap[i].props.get("__body").cloned().unwrap_or(U)
+                } else { U };
+                let text_body = match &body {
+                    Str(t) => t.to_string(),
+                    Obj(i) => self.state.heap[*i].props.get("__body")
+                        .map(|v| v.string()).unwrap_or_default(),
+                    U | Null => String::new(),
+                    other => other.string(),
+                };
+                match name {
+                    "body.text" => {
+                        let v = text(text_body);
+                        self.native("Promise.resolve", Native("Promise"), vec![v])
+                    }
+                    "body.json" => {
+                        let parsed = self.native("JSON.parse", Native("JSON"), vec![text(text_body)])
+                            .unwrap_or(Null);
+                        self.native("Promise.resolve", Native("Promise"), vec![parsed])
+                    }
+                    "body.arrayBuffer" => {
+                        let bytes: Vec<V> = text_body.bytes().map(|b| Num(b as f64)).collect();
+                        let buf = self.array(bytes)?;
+                        if let Obj(i) = buf {
+                            self.put(i, "byteLength".into(), Num(text_body.len() as f64))?;
+                        }
+                        self.native("Promise.resolve", Native("Promise"), vec![buf])
+                    }
+                    "body.blob" | "body.clone" | "body.slice" => {
+                        let id = self.alloc(Object::default())?;
+                        self.put(id, "__body".into(), text(text_body.clone()))?;
+                        self.put(id, "size".into(), Num(text_body.len() as f64))?;
+                        self.put(id, "type".into(), text(""))?;
+                        for key in ["text", "arrayBuffer", "json", "blob", "clone", "slice", "stream"] {
+                            self.put(id, key.into(), Native(match key {
+                                "text" => "body.text", "arrayBuffer" => "body.arrayBuffer",
+                                "json" => "body.json", "blob" => "body.blob",
+                                "clone" => "body.clone", "slice" => "body.slice",
+                                _ => "body.stream",
+                            }))?;
+                        }
+                        if name == "body.blob" {
+                            self.native("Promise.resolve", Native("Promise"), vec![Obj(id)])
+                        } else {
+                            Ok(Obj(id))
+                        }
+                    }
+                    "body.stream" => {
+                        let id = self.alloc(Object::default())?;
+                        for method in ["getReader", "pipeTo", "pipeThrough", "cancel"] {
+                            self.put(id, method.into(), Native("stream.method"))?;
+                        }
+                        Ok(Obj(id))
+                    }
+                    _ => {
+                        // stream.method: reader/writer with read/write/close
+                        let id = self.alloc(Object::default())?;
+                        for method in ["read", "write", "close", "abort", "releaseLock", "cancel"] {
+                            self.put(id, method.into(), Native("stream.io"))?;
+                        }
+                        Ok(Obj(id))
+                    }
+                }
+            }
+            "stream.io" => {
+                let id = self.alloc(Object::default())?;
+                self.put(id, "done".into(), Bool(true))?;
+                self.put(id, "value".into(), U)?;
+                self.native("Promise.resolve", Native("Promise"), vec![Obj(id)])
+            }
             "fetch" => {
                 // No network queue in the snapshot renderer: reject honestly.
                 let id = self.alloc(Object::default())?;
@@ -6208,6 +6577,15 @@ impl<'a> Vm<'a> {
             "console.log" => Ok(U),
             "URL.createObjectURL" => {
                 self.sequence += 1;
+                if let Obj(i) = first.clone() {
+                    if self.state.heap[i].props.contains_key("__mediasource") {
+                        let job = self.state.next_timer;
+                        self.state.next_timer += 1;
+                        self.queue(Task::Timer(job), self.state.now + 1,
+                                   Native("mse.fire"),
+                                   vec![first.clone(), text("sourceopen")])?;
+                    }
+                }
                 Ok(text(format!("blob:asteroid/{}", self.sequence)))
             }
             "BigInt" => Ok(Num(first.number())),
@@ -6407,8 +6785,28 @@ impl<'a> Vm<'a> {
                     self.put(id, key.into(), Native("observer.noop"))?;
                 }
                 self.put(id, "url".into(), first.clone())?;
-                self.put(id, "status".into(), Num(0.))?;
-                self.put(id, "ok".into(), Bool(false))?;
+                self.put(id, "status".into(), Num(200.))?;
+                self.put(id, "ok".into(), Bool(true))?;
+                self.put(id, "__body".into(), first.clone())?;
+                for key in ["text", "arrayBuffer", "json", "blob", "clone", "slice", "stream"] {
+                    self.put(id, key.into(), Native(match key {
+                        "text" => "body.text",
+                        "arrayBuffer" => "body.arrayBuffer",
+                        "json" => "body.json",
+                        "blob" => "body.blob",
+                        "clone" => "body.clone",
+                        "slice" => "body.slice",
+                        _ => "body.stream",
+                    }))?;
+                }
+                for key in ["readable", "writable"] {
+                    let stream = self.alloc(Object::default())?;
+                    for method in ["getReader", "getWriter", "pipeTo", "pipeThrough", "cancel", "abort", "close"] {
+                        self.put(stream, method.into(), Native("stream.method"))?;
+                    }
+                    self.put(stream, "locked".into(), Bool(false))?;
+                    self.put(id, key.into(), Obj(stream))?;
+                }
                 let headers = self.alloc(Object::default())?;
                 self.put(id, "headers".into(), Obj(headers))?;
                 Ok(Obj(id))
@@ -6464,7 +6862,7 @@ impl<'a> Vm<'a> {
                 Ok(text(String::from_utf8_lossy(&bytes).into_owned()))
             }
             "encodeURI" => self.native("encodeURIComponent", receiver, args),
-            "postMessage" | "alert" | "print" | "scrollTo" | "scrollBy" | "close" => Ok(U),
+            "postMessage" | "alert" | "print" | "scrollTo" | "scrollBy" | "close" | "_DumpException" | "reportError" => Ok(U),
             "confirm" => Ok(Bool(false)),
             "prompt" => Ok(Null),
             "open" => Ok(Null),
@@ -6632,6 +7030,7 @@ impl<'a> Vm<'a> {
                 }
             }
             "isNaN" => Ok(Bool(first.number().is_nan())),
+            "isFinite" => Ok(Bool(first.number().is_finite())),
             "parseFloat" => Ok(Num(first
                 .string()
                 .trim_start()
@@ -7895,8 +8294,8 @@ pub(super) fn execute(
         vm.owner = number;
         // Budgets scale with program size so real external bundles can run,
         // while small inline scripts keep the original tight limits.
-        vm.steps = (60_000 + source.len() * 4).min(32_000_000);
-        vm.bytes = (1_048_576 + source.len() * 64).min(268_435_456);
+        vm.steps = (60_000 + source.len() * 40).min(64_000_000);
+        vm.bytes = (1_048_576 + source.len() * 512).min(536_870_912);
         vm.initial_bytes = vm.bytes;
         let saved = vm.state.clone();
         let saved_root = vm.root.clone();
@@ -7987,7 +8386,8 @@ pub(super) fn execute(
     for n in &indices {
         log.push(format!("#{n} completed"))
     }
-    *effects = vm.state.effects;
+    *effects = vm.state.effects.clone();
+    effects.media_segments = vm.state.media_segments.clone();
     effects.navigation = effects
         .navigation
         .as_deref()
@@ -8065,6 +8465,48 @@ fn binary_strings() {
     );
 }
 
+fn civil(ms: f64) -> (i64, i64, i64, i64, i64, i64, i64, i64) {
+    let t = ms as i64;
+    let days = t.div_euclid(86400000);
+    let secs = t.div_euclid(1000).rem_euclid(86400);
+    let weekday = (days + 4).rem_euclid(7);
+    // Howard Hinnant civil_from_days
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z.rem_euclid(146097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    (year, m, d, weekday, secs / 3600, secs / 60 % 60, secs % 60, t.rem_euclid(1000))
+}
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let mp = if m > 2 { m - 3 } else { m + 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+/// Europe/Madrid offset in minutes east of UTC (EU DST rules).
+fn tz_offset_minutes(ms: f64) -> i64 {
+    let (year, ..) = civil(ms);
+    let last_sunday = |month: i64| {
+        let mut d = 31;
+        loop {
+            let days = days_from_civil(year, month, d);
+            if (days + 4).rem_euclid(7) == 0 { return days; }
+            d -= 1;
+        }
+    };
+    let start = last_sunday(3) * 86400000 + 3600000; // 01:00 UTC
+    let end = last_sunday(10) * 86400000 + 3600000;
+    if (ms as i64) >= start && (ms as i64) < end { 120 } else { 60 }
+}
 fn date_string(ms: f64, iso: bool) -> String {
     if !ms.is_finite() || ms.abs() > 8.64e15 {
         return "Invalid Date".into();

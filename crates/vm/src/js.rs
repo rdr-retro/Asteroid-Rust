@@ -747,3 +747,36 @@ fn async_await_pumps_timers_and_pending_then() {
     let page = super::render_with_scripts(source, "", 1., true);
     assert_eq!(page.title, "await:42|then:7", "{:?}", page.script_log);
 }
+
+#[test]
+fn date_string_search_and_mediasource() {
+    let html = r#"<video id=v></video><script>
+      var d = new Date(Date.UTC(2026, 11, 28, 11, 0, 0));
+      var parts = [d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(),
+        d.getUTCDay(), d.getTimezoneOffset(), d.getHours(),
+        'abc123'.search(/[0-9]+/), isFinite(1/0), Number.isFinite(3)];
+      document.title = parts.join(':');
+      var ms = new MediaSource();
+      document.getElementById('v').src = URL.createObjectURL(ms);
+      ms.addEventListener('sourceopen', function() {
+        var sb = ms.addSourceBuffer('video/mp4; codecs="avc1.640028"');
+        sb.addEventListener('updateend', function() {
+          ms.endOfStream();
+          document.title += ':' + ms.readyState + ':' + sb.buffered.length;
+        });
+        sb.appendBuffer(new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112]));
+      });
+    </script>"#;
+    let page = super::render_with_scripts(html, "", 1., true);
+    assert_eq!(page.scripts, (1, 1), "{:?}", page.script_log);
+    // 2026-12-28 is a Monday; Madrid is CET (UTC+1) in December.
+    assert_eq!(page.title, "2026:11:28:1:-60:12:3:false:true:ended:1");
+    assert_eq!(page.effects.media_segments.len(), 1);
+    assert_eq!(page.effects.media_segments[0].1.len(), 8);
+    assert!(MediaSource_supported());
+}
+
+fn MediaSource_supported() -> bool {
+    let html = "<script>document.title = MediaSource.isTypeSupported('video/mp4; codecs=\"avc1.640028\"') + ':' + MediaSource.isTypeSupported('video/mp4; codecs=\"hvc1.1\"');</script>";
+    super::render_with_scripts(html, "", 1., true).title == "true:false"
+}
