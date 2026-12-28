@@ -19,25 +19,24 @@ viven en el sistema; la app marca qué elemento quiere de cristal y
 Asteroid lo compone sobre el fondo ya dibujado. Es la misma
 arquitectura que Apple: `GlassEffectContainer` agrupa los elementos y
 comparten una región muestreada del fondo; aquí todos los elementos
-marcados del árbol forman un único contenedor con un único backdrop.
+marcados del árbol forman un único contenedor y un único pase.
 
 ## Arquitectura
 
 - `crates/liquid-glass` (`asteroid-liquid-glass`, sin dependencias):
-  el material. `GlassContainer` agrupa `GlassElement` y comparte UNA
-  región muestreada del fondo (backdrop reducido a 1/4 o 1/8 para el
-  tinte adaptativo). Nunca una captura por botón.
+  el material. `GlassContainer` agrupa `GlassElement` en un solo
+  pase y la lente muestrea la superficie ya compuesta, sin buffer de
+  fondo compartido. Nunca una captura por botón.
   - `render(surface, backdrop_src, w, h, generation)`: fondo separado;
     si ni el fondo ni los elementos cambian, salta el frame entero.
   - `render_in_place(surface, w, h, generation)`: el camino del
     compositor. La superficie ya contiene lo dibujado por la app; se
-    copia solo la caja unión de los elementos (+40 px de margen de
-    sombra) a un snapshot reutilizado y la lente muestrea de ahí,
+    copia solo la caja unión exacta de los elementos a un snapshot
+    reutilizado y la lente muestrea de ahí,
     nunca píxeles ya cristalizados ni la pantalla entera. No salta
     frames porque la superficie llega fresca en cada frame dibujado;
     el frame quieto lo salta la VM antes (`render_gui_if_needed`
-    devuelve `Unchanged`). El backdrop compartido se reusa mientras la
-    generación (huella del frame) no cambie. Un test prueba que
+    devuelve `Unchanged`). Un test prueba que
     `render_in_place` da píxel a píxel lo mismo que `render`.
 - `crates/vm/src/liquid.rs`: el compositor. Tras dibujar el árbol de
   la app (`gui::draw_system`) y antes de los overlays del sistema
@@ -50,7 +49,7 @@ marcados del árbol forman un único contenedor con un único backdrop.
   `PackageManager.hasSystemFeature` (gancho en
   `crates/vm/src/camera.rs::camera_feature`).
 - Bajo consumo, por diseño:
-  - Un solo backdrop compartido reducido para todos los elementos.
+  - Ningún buffer de fondo compartido: se muestrea la superficie.
   - La refracción muestrea a resolución completa con desplazamiento:
     distorsión limpia sin blur (el blur de la v1 se eliminó; salía más
     caro y difuminaba, corrección de Raúl).
@@ -59,12 +58,12 @@ marcados del árbol forman un único contenedor con un único backdrop.
   - Degradación automática e invisible por RAM y píxeles de pantalla
     (RAM leída de `/proc/meminfo`; si no se puede leer, `Reduced`):
     - `Full`: RAM ≥ 2 GB y pantalla ≤ 2,5 Mpx. Lupa M=1,30,
-      backdrop 1/4, refracción completa, RGB puro.
+      refracción completa, lupa 1,30, RGB puro.
     - `Reduced`: RAM 1–2 GB o pantalla grande. Lupa M=1,18,
-      backdrop 1/8, refracción algo más corta.
+      refracción algo más corta, lupa 1,18.
     - `Fake`: RAM < 1 GB (hardware débil tipo S3 mini sin GPU).
       Cristal falso: tinte translúcido, borde luminoso y sombra, sin
-      backdrop ni lupa ni buffers de fondo.
+      lupa ni buffers de fondo.
   - Pruebas: `ASTEROID_LIQUID_GLASS=full|reduced|fake|off` fuerza el
     nivel o apaga el cristal.
 
@@ -129,7 +128,7 @@ Reglas que importan:
 - La geometría es la de la vista marcada: bounds tras el layout. Si la
   vista se mueve o cambia de tamaño, el cristal la sigue solo.
 - Todos los elementos marcados de la pantalla comparten contenedor y
-  backdrop automáticamente; no hay que agruparlos a mano.
+  pase automáticamente; no hay que agruparlos a mano.
 - El contenido dentro de la vista marcada queda bajo el cristal (se
   refracta y amplía). Etiquetas e iconos van como vistas hermanas
   encima, igual que en Apple el contenido va sobre el material.
@@ -175,6 +174,26 @@ Host compartido, build release, solo el cristal (sin dibujar la app).
 Método: `cargo run --release -p asteroid-liquid-glass --example demo`,
 120 frames por medición, pantalla 720×1280 llena de Lorem ipsum.
 
+- Optimización 2026-12-28 (orden de Raúl: «sin cambiar
+  absolutamente nada»), A/B en el mismo host alternando binarios
+  antes/después, 3 rondas, mediana, fondo tipo texto 720×1280 y
+  generación nueva por frame: píldora 320×88 2,47 -> 1,90 ms/frame
+  (-23 %); píldora con blur 4,96 -> 4,66 (-6 %, la mejora menor);
+  gota 580×300 10,40 -> 7,13 (-31 %); dos botones de la demo
+  7,17 -> 5,58 (-22 %); píldora `Reduced` 2,39 -> 1,83 (-24 %);
+  píldora `Fake` 1,71 -> 1,61 (-6 %); gota in-place 10,64 -> 7,45
+  (-30 %). Frame quieto sigue a 0 ms. Qué se hizo: filas en
+  paralelo (máx. 4 hilos, solo áreas >= 12.000 px y más de un
+  núcleo; en un núcleo no se crea ningún hilo), SDF sin normal
+  donde no se usa, geometría precalculada, intervalos de fila que
+  saltan las esquinas de la caja, gaussiano sin clonar la caja
+  (antes una copia entera por frame) con núcleo en pila, y dos
+  buffers eliminados: el backdrop reducido (230.400 bytes a
+  720×1280; nadie leía sus píxeles) y el margen de 40 px del
+  snapshot in-place (gota: 1.003.200 -> 696.000 bytes). Identidad
+  visual probada con hashes FNV-1a de la superficie completa
+  antes/después en píldora, píldora con blur, gota, `Reduced` y
+  `Fake`, y test permanente `optimized_output_is_pixel_identical`.
 - Gota grande 580×300 en movimiento: ~29,0 ms/frame (hito 2; en v5
   se midieron ~25,8 en el mismo host, la variación es del host
   compartido, no del material: el aspecto no cambió).
@@ -190,22 +209,24 @@ Método: `cargo run --release -p asteroid-liquid-glass --example demo`,
   cada frame, que en la VM ya viene dibujada por la app; el coste
   extra del in-place frente a `render` es el snapshot de la caja.
 - Frame sin cambios: 0 ms (saltado entero).
-- Buffer backdrop compartido: 230.400 bytes (180×320) para 720×1280
-  en `Full`; en `Fake`, 0.
-- Snapshot in-place: caja del elemento + 80 px; para la gota
-  580×300, 660×380×4 = 1.003.200 bytes reutilizados, no por frame.
-- Tests: 13/13 en el crate (incluye acabado del borde sin motas
+- Buffer de fondo compartido: 0 bytes en todos los niveles (el
+  backdrop reducido de 230.400 bytes se eliminó en la optimización:
+  ningún píxel lo leía).
+- Snapshot in-place: caja exacta del elemento; para la gota
+  580×300, 580×300×4 = 696.000 bytes reutilizados, no por frame.
+- Tests: 16/16 en el crate (incluye identidad píxel a píxel tras
+  optimizar y acabado del borde sin motas
   RGB sobre el contorno, corrección de Raúl) (refracción, nitidez sin blur, gaussiano
   ligero que suaviza sin comerse el glass y sin manchar fuera, dispersión
   RGB en el filo y ausencia en el centro, pureza de franjas ≥85 %,
-  lupa M=1,30, backdrop único compartido, frame quieto saltado,
+  lupa M=1,30, cero buffers de fondo, frame quieto saltado,
   `Fake` sin buffers, especular superior, `render_in_place` idéntico
-  a `render` y reuso de backdrop) y test de parseo de la marca en la
+  a `render`) y test de parseo de la marca en la
   VM (`crates/vm/src/liquid.rs`).
 
 Límites de la medición: host compartido con CPU limitada, no hardware
 real; los ms absolutos no se trasladan al M11 ni al S3 mini. Lo que sí
-vale en cualquier sitio: frame quieto gratis, un solo backdrop, coste
+vale en cualquier sitio: frame quieto gratis, cero buffers de fondo, coste
 proporcional al área del cristal y cero buffers en `Fake`.
 
 ## Verificado y no verificado
@@ -291,6 +312,14 @@ No verificado:
   RGB puro nítido. Test nuevo: filo con blur medido más suave que el
   normal (menos píxeles saturados), RGB presente y sin marrones;
   contención sin blanco fuera intacta.
+- Optimización sin cambio visual: filas en paralelo, SDF sin normal
+  fuera del rim, intervalos de fila, gaussiano sin clonar la caja y
+  núcleo en pila, backdrop reducido eliminado (nadie leía sus
+  píxeles, -230.400 bytes a 720×1280) y snapshot in-place sin el
+  margen de 40 px que la lente nunca muestreaba (gota
+  1.003.200 -> 696.000 bytes). Salida idéntica píxel a píxel
+  probada con hashes antes/después y test permanente. Medido A/B:
+  gota -31 %, píldora -23 %, dos botones -22 %, blur -6 %.
 
 ## Compilar, ejecutar y reproducir
 

@@ -7,8 +7,8 @@
 //! muestreada del fondo, reducida y difuminada una sola vez.
 //!
 //! Bajo consumo, por diseño:
-//! - Un solo backdrop compartido a 1/4 (o 1/8) para tinte adaptativo de
-//!   todos los elementos; nunca una captura por botón. La refracción del
+//! - Ningún buffer de fondo compartido: la lente muestrea la superficie
+//!   ya compuesta y el tinte adaptativo sale de ahí. La refracción del
 //!   borde muestrea el fondo a resolución completa con desplazamiento:
 //!   distorsión real y nítida, sin difuminado (corrección de Raúl).
 //! - Si la generación del fondo y los elementos no cambian, no se redibuja
@@ -27,9 +27,9 @@ pub const SYSTEM_FEATURE: &str = "es.raul.asteroid.liquid_glass";
 /// Nivel de calidad elegido según hardware. Automático e invisible.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Quality {
-    /// Refracción en bordes + blur del backdrop compartido a 1/4.
+    /// Refracción en bordes completa, lupa 1,30.
     Full,
-    /// Backdrop a 1/8, refracción más corta. Para pantallas grandes o
+    /// Refracción más corta y lupa 1,18. Para pantallas grandes o
     /// RAM justa.
     Reduced,
     /// Sin backdrop: tinte translúcido, borde luminoso y sombra. Cero
@@ -50,13 +50,6 @@ impl Quality {
         }
     }
 
-    fn downsample(self) -> usize {
-        match self {
-            Quality::Full => 4,
-            Quality::Reduced => 8,
-            Quality::Fake => 0,
-        }
-    }
 }
 
 /// Un elemento de cristal que pide la app: geometría y tinte, nada más.
@@ -92,9 +85,9 @@ impl GlassElement {
 pub struct Stats {
     /// Nada cambió: no se tocó ni un píxel.
     pub skipped: bool,
-    /// El backdrop compartido se reconstruyó en este frame.
+    /// Antes: backdrop reconstruido. Ya no hay backdrop; siempre false.
     pub backdrop_rebuilt: bool,
-    /// Bytes del buffer de fondo compartido (0 en `Fake`).
+    /// Bytes de buffers de fondo compartidos: 0 en todos los niveles.
     pub buffer_bytes: usize,
     /// Píxeles escritos en la superficie.
     pub pixels_touched: usize,
@@ -103,42 +96,11 @@ pub struct Stats {
     pub scratch_bytes: usize,
 }
 
-/// Backdrop compartido: fondo reducido y difuminado, una sola vez para
-/// todos los elementos del contenedor.
-struct Backdrop {
-    w: usize,
-    h: usize,
-    factor: usize,
-    /// ARGB reducido sin blur: solo para tinte/luminancia adaptativa.
-    pixels: Vec<u32>,
-    generation: u64,
-}
-
-impl Backdrop {
-    fn build(src: &[u32], sw: usize, sh: usize, factor: usize, generation: u64) -> Backdrop {
-        let w = (sw + factor - 1) / factor;
-        let h = (sh + factor - 1) / factor;
-        let mut pixels = vec![0u32; w * h];
-        // Muestra el centro de cada bloque: el backdrop solo alimenta el
-        // tinte adaptativo, no hace falta promediar la pantalla entera.
-        for by in 0..h {
-            let y = (by * factor + factor / 2).min(sh - 1);
-            for bx in 0..w {
-                let x = (bx * factor + factor / 2).min(sw - 1);
-                pixels[by * w + bx] = 0xff00_0000 | (src[y * sw + x] & 0x00ff_ffff);
-            }
-        }
-        Backdrop { w, h, factor, pixels, generation }
-    }
-
-}
-
-/// Contenedor de cristal: agrupa elementos y comparte el backdrop, como
+/// Contenedor de cristal: agrupa elementos en un solo pase, como
 /// `GlassEffectContainer` de Apple. Es del sistema, no de la app.
 pub struct GlassContainer {
     pub quality: Quality,
     elements: Vec<GlassElement>,
-    backdrop: Option<Backdrop>,
     last_key: Option<u64>,
     /// Snapshot reutilizado de la caja unión de elementos para
     /// `render_in_place`: la lente muestrea el fondo de antes de
@@ -151,7 +113,7 @@ pub struct GlassContainer {
 
 impl GlassContainer {
     pub fn new(quality: Quality) -> Self {
-        GlassContainer { quality, elements: Vec::new(), backdrop: None, last_key: None, scratch: Vec::new(), blur_scratch: Vec::new() }
+        GlassContainer { quality, elements: Vec::new(), last_key: None, scratch: Vec::new(), blur_scratch: Vec::new() }
     }
 
     pub fn set_elements(&mut self, elements: Vec<GlassElement>) {
@@ -162,9 +124,12 @@ impl GlassContainer {
         &self.elements
     }
 
-    /// Bytes retenidos por el backdrop compartido.
+    /// Bytes retenidos por buffers de fondo compartidos: 0. Antes se
+    /// construía un backdrop reducido (230.400 bytes a 720×1280) que
+    /// ningún píxel leía —la lente muestrea la superficie y el tinte
+    /// sale de ahí—; se eliminó sin cambiar ni un píxel de salida.
     pub fn buffer_bytes(&self) -> usize {
-        self.backdrop.as_ref().map_or(0, |b| b.pixels.len() * 4)
+        0
     }
 
     fn key(&self, generation: u64, w: usize, h: usize) -> u64 {
@@ -208,33 +173,17 @@ impl GlassContainer {
         self.last_key = Some(key);
 
         let mut stats = Stats::default();
-        let factor = self.quality.downsample();
-        if factor > 0 {
-            let stale = self.backdrop.as_ref().map_or(true, |b| {
-                b.generation != generation || b.factor != factor
-                    || b.w != (w + factor - 1) / factor
-                    || b.h != (h + factor - 1) / factor
-            });
-            if stale {
-                self.backdrop = Some(Backdrop::build(backdrop_src, w, h, factor, generation));
-                stats.backdrop_rebuilt = true;
-            }
-        } else {
-            self.backdrop = None;
-        }
-        stats.buffer_bytes = self.buffer_bytes();
 
         // Sombras primero, cristal después: los elementos se funden entre
         // sí sin que la sombra de uno tape el cristal de otro.
         for e in &self.elements {
             stats.pixels_touched += draw_shadow(surface, w, h, e);
         }
-        // Copia para no retener el préstamo mientras se escribe la superficie.
-        let elements = self.elements.clone();
         let src = Src { pixels: backdrop_src, w, h, ox: 0, oy: 0 };
-        for e in &elements {
+        for i in 0..self.elements.len() {
+            let e = &self.elements[i];
             stats.pixels_touched +=
-                draw_element(surface, &src, w, h, e, self.quality, self.backdrop.is_some());
+                draw_element(surface, &src, w, h, e, self.quality, self.quality != Quality::Fake);
             stats.pixels_touched += blur_over_glass(surface, w, h, e, self.quality, &mut self.blur_scratch);
         }
         stats
@@ -249,37 +198,26 @@ impl GlassContainer {
     /// No salta frames: la superficie llega fresca en cada frame dibujado
     /// y el cristal debe pintarse siempre que el frame se dibuje. El
     /// frame quieto lo salta el compositor antes de llegar aquí
-    /// (`render_gui_if_needed` -> `Unchanged`), y el backdrop compartido
-    /// se reusa mientras `generation` no cambie.
+    /// (`render_gui_if_needed` -> `Unchanged`).
     pub fn render_in_place(
         &mut self,
         surface: &mut [u32],
         w: usize,
         h: usize,
-        generation: u64,
+        // Ya no hay backdrop que invalidar; se mantiene por API.
+        _generation: u64,
     ) -> Stats {
         let mut stats = Stats::default();
         if self.elements.is_empty() || w == 0 || h == 0 {
             return stats;
         }
-        let factor = self.quality.downsample();
-        if factor > 0 {
-            let stale = self.backdrop.as_ref().map_or(true, |b| {
-                b.generation != generation || b.factor != factor
-                    || b.w != (w + factor - 1) / factor
-                    || b.h != (h + factor - 1) / factor
-            });
-            if stale {
-                self.backdrop = Some(Backdrop::build(surface, w, h, factor, generation));
-                stats.backdrop_rebuilt = true;
-            }
-        } else {
-            self.backdrop = None;
-        }
-        stats.buffer_bytes = self.buffer_bytes();
 
-        // Caja unión + margen (sombra 26+10 y filo): snapshot único.
-        let m = 40.0f32;
+        // Caja unión exacta de los elementos: snapshot único. La lente
+        // solo muestrea hacia dentro (lupa hacia el centro, refracción
+        // contra la normal), así que el margen de 40 px que se copiaba
+        // antes nunca se leía; fuera van sombra y gaussiano, que leen
+        // la superficie, no el snapshot.
+        let m = 0.0f32;
         let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
         for e in &self.elements {
             x0 = x0.min(e.x - m); y0 = y0.min(e.y - m);
@@ -302,12 +240,13 @@ impl GlassContainer {
         for e in &self.elements {
             stats.pixels_touched += draw_shadow(surface, w, h, e);
         }
-        let elements = self.elements.clone();
+        let elements_len = self.elements.len();
         let scratch = std::mem::take(&mut self.scratch);
         let src = Src { pixels: &scratch, w: sw, h: sh, ox: x0, oy: y0 };
-        for e in &elements {
+        for i in 0..elements_len {
+            let e = &self.elements[i];
             stats.pixels_touched +=
-                draw_element(surface, &src, w, h, e, self.quality, self.backdrop.is_some());
+                draw_element(surface, &src, w, h, e, self.quality, self.quality != Quality::Fake);
             stats.pixels_touched += blur_over_glass(surface, w, h, e, self.quality, &mut self.blur_scratch);
         }
         self.scratch = scratch;
@@ -326,30 +265,112 @@ struct Src<'a> {
     oy: i32,
 }
 
-/// Distancia con signo a un rectángulo redondeado (negativa dentro) y
-/// normal aproximada del borde.
-fn sdf(e: &GlassElement, px: f32, py: f32) -> (f32, f32, f32) {
-    let (cx, cy) = (e.x + e.w / 2.0, e.y + e.h / 2.0);
+/// Geometría precalculada del elemento: el SDF por píxel no recalcula
+/// centro, radio ni núcleo en cada llamada (optimización sin cambio
+/// visual: misma aritmética, constantes fuera del bucle).
+#[derive(Clone, Copy)]
+struct Geom {
+    cx: f32, cy: f32, hw: f32, hh: f32, r: f32,
+    core_x0: f32, core_x1: f32, core_y0: f32, core_y1: f32,
+}
+
+fn geom(e: &GlassElement) -> Geom {
     let r = e.radius.min(e.w / 2.0).min(e.h / 2.0).max(0.0);
-    let (qx, qy) = ((px - cx).abs() - (e.w / 2.0 - r), (py - cy).abs() - (e.h / 2.0 - r));
-    let (ax, ay) = (qx.max(0.0), qy.max(0.0));
-    let outside = (ax * ax + ay * ay).sqrt();
-    let inside = qx.max(qy).min(0.0);
-    let d = outside + inside - r;
-    // Normal: dirección desde el punto más cercano del núcleo al píxel.
-    let core_x = px.clamp(e.x + r, e.x + e.w - r);
-    let core_y = py.clamp(e.y + r, e.y + e.h - r);
-    let (mut nx, mut ny) = (px - core_x, py - core_y);
+    Geom {
+        cx: e.x + e.w / 2.0, cy: e.y + e.h / 2.0,
+        hw: e.w / 2.0 - r, hh: e.h / 2.0 - r, r,
+        core_x0: e.x + r, core_x1: e.x + e.w - r,
+        core_y0: e.y + r, core_y1: e.y + e.h - r,
+    }
+}
+
+/// Solo la distancia con signo (negativa dentro). Dentro del núcleo no
+/// hay raíz cuadrada: `outside` es 0 y manda `inside`, igual que antes.
+#[inline]
+fn sdf_d(g: &Geom, px: f32, py: f32) -> f32 {
+    let qx = (px - g.cx).abs() - g.hw;
+    let qy = (py - g.cy).abs() - g.hh;
+    if qx < 0.0 && qy < 0.0 {
+        qx.max(qy) - g.r
+    } else {
+        let (ax, ay) = (qx.max(0.0), qy.max(0.0));
+        (ax * ax + ay * ay).sqrt() + qx.max(qy).min(0.0) - g.r
+    }
+}
+
+/// Normal aproximada del borde; solo la necesita la banda del rim, no
+/// el interior ni la sombra ni la máscara del gaussiano.
+#[inline]
+fn sdf_n(g: &Geom, px: f32, py: f32) -> (f32, f32) {
+    let (mut nx, mut ny) = (px - px.clamp(g.core_x0, g.core_x1),
+                            py - py.clamp(g.core_y0, g.core_y1));
     let len = (nx * nx + ny * ny).sqrt();
     if len > 0.001 {
         nx /= len;
         ny /= len;
+        (nx, ny)
     } else {
-        // Centro: normal hacia arriba, el especular no se usa aquí.
-        nx = 0.0;
-        ny = -1.0;
+        (0.0, -1.0)
     }
-    (d, nx, ny)
+}
+
+/// Intervalo de píxeles x de una fila que pueden cumplir `d <= t`
+/// (superconjunto con 1 px de margen): fuera de él no se pinta nada,
+/// así que ni se evalúa el SDF. Mismos píxeles, menos trabajo en las
+/// esquinas de la caja envolvente.
+#[inline]
+fn row_span(g: &Geom, py: f32, t: f32) -> Option<(i32, i32)> {
+    let dyc = ((py - g.cy).abs() - g.hh).max(0.0);
+    let rr = g.r + t;
+    if dyc > rr {
+        return None;
+    }
+    let half = g.hw + (rr * rr - dyc * dyc).sqrt();
+    Some(((g.cx - half - 1.5).floor() as i32, (g.cx + half + 0.5).ceil() as i32))
+}
+
+/// Distancia con signo a un rectángulo redondeado (negativa dentro) y
+/// normal aproximada del borde. Solo la usan los tests: el render usa
+/// `sdf_d`/`sdf_n` por separado para no calcular la normal donde no
+/// hace falta.
+#[allow(dead_code)]
+fn sdf(e: &GlassElement, px: f32, py: f32) -> (f32, f32, f32) {
+    let g = geom(e);
+    let (nx, ny) = sdf_n(&g, px, py);
+    (sdf_d(&g, px, py), nx, ny)
+}
+
+/// Ejecuta `f(fila_inicial, filas)` sobre las filas `y0..y1` de un
+/// buffer de ancho `w`, en paralelo si el área lo merece y hay más de
+/// un núcleo. Cada hilo escribe filas disjuntas con la misma
+/// aritmética: el resultado es idéntico píxel a píxel al secuencial.
+/// En hardware de un núcleo (S3 mini) no se crea ningún hilo.
+fn par_rows<F>(buf: &mut [u32], w: usize, y0: usize, y1: usize, area: usize, f: F) -> usize
+where
+    F: Fn(usize, &mut [u32]) -> usize + Sync,
+{
+    let rows = y1 - y0;
+    if rows == 0 || w == 0 {
+        return 0;
+    }
+    let threads = if area >= 12_000 {
+        std::thread::available_parallelism().map_or(1, |n| n.get()).min(4).min(rows)
+    } else {
+        1
+    };
+    let slice = &mut buf[y0 * w..y1 * w];
+    if threads <= 1 {
+        return f(y0, slice);
+    }
+    let per = rows.div_ceil(threads);
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for (i, chunk) in slice.chunks_mut(per * w).enumerate() {
+            let f = &f;
+            handles.push(scope.spawn(move || f(y0 + i * per, chunk)));
+        }
+        handles.into_iter().map(|h| h.join().unwrap_or(0)).sum()
+    })
 }
 
 /// Muestra bilineal nítida de un canal del fondo a resolución completa:
@@ -440,29 +461,43 @@ fn blend(dst: u32, r: f32, g: f32, b: f32, a: f32) -> u32 {
 fn draw_shadow(surface: &mut [u32], w: usize, h: usize, e: &GlassElement) -> usize {
     // Sombra suave desplazada hacia abajo, como la gota de Apple flotando
     // sobre el contenido. Solo se toca la caja del elemento + margen.
+    // Optimización: solo distancia (sin normal), geometrías precalculadas
+    // una vez y filas en paralelo; mismos píxeles que antes.
     let soft = 26.0;
     let (x0, y0) = ((e.x - soft) as i32, (e.y - soft + 10.0) as i32);
     let (x1, y1) = ((e.x + e.w + soft) as i32, (e.y + e.h + soft + 10.0) as i32);
-    let mut touched = 0;
-    for y in y0.max(0)..y1.min(h as i32) {
-        for x in x0.max(0)..x1.min(w as i32) {
-            let shifted = GlassElement { y: e.y + 10.0, ..*e };
-            let (d, _, _) = sdf(&shifted, x as f32 + 0.5, y as f32 + 0.5);
-            let (d_orig, _, _) = sdf(e, x as f32 + 0.5, y as f32 + 0.5);
-            if d > soft || d_orig <= 0.0 {
-                continue; // bajo el cristal no se pinta; fuera, sombra
-            }
-            // Dentro de la forma desplazada la sombra va a plena
-            // intensidad: antes se saltaba y quedaba una franja de
-            // fondo blanco entre el botón y su sombra, que se leía
-            // como blanco saliéndose (corrección de Raúl).
-            let a = 0.11 * (1.0 - d.max(0.0) / soft).powi(2);
-            let i = y as usize * w + x as usize;
-            surface[i] = blend(surface[i], 20.0, 24.0, 34.0, a);
-            touched += 1;
-        }
+    let (xa, xb) = (x0.max(0), x1.min(w as i32));
+    let (ya, yb) = (y0.max(0), y1.min(h as i32));
+    if xb <= xa || yb <= ya {
+        return 0;
     }
-    touched
+    let g = geom(e);
+    let shifted = GlassElement { y: e.y + 10.0, ..*e };
+    let gs = geom(&shifted);
+    let area = ((xb - xa) * (yb - ya)) as usize;
+    par_rows(surface, w, ya as usize, yb as usize, area, |row0, rows| {
+        let mut touched = 0;
+        for (ri, row) in rows.chunks_mut(w).enumerate() {
+            let y = (row0 + ri) as i32;
+            let Some((sx0, sx1)) = row_span(&gs, y as f32 + 0.5, soft) else { continue };
+            for x in sx0.max(xa)..sx1.min(xb) {
+                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                let d = sdf_d(&gs, px, py);
+                if d > soft || sdf_d(&g, px, py) <= 0.0 {
+                    continue; // bajo el cristal no se pinta; fuera, sombra
+                }
+                // Dentro de la forma desplazada la sombra va a plena
+                // intensidad: antes se saltaba y quedaba una franja de
+                // fondo blanco entre el botón y su sombra, que se leía
+                // como blanco saliéndose (corrección de Raúl).
+                let a = 0.11 * (1.0 - d.max(0.0) / soft).powi(2);
+                let i = x as usize;
+                row[i] = blend(row[i], 20.0, 24.0, 34.0, a);
+                touched += 1;
+            }
+        }
+        touched
+    })
 }
 
 fn draw_element(
@@ -517,11 +552,24 @@ fn draw_element(
 
     let (x0, y0) = (e.x.floor() as i32 - 2, e.y.floor() as i32 - 2);
     let (x1, y1) = ((e.x + e.w).ceil() as i32 + 2, (e.y + e.h).ceil() as i32 + 2);
+    let (xa, xb) = (x0.max(0), x1.min(w as i32));
+    let (ya, yb) = (y0.max(0), y1.min(h as i32));
+    if xb <= xa || yb <= ya {
+        return 0;
+    }
+    // Optimización sin cambio visual: geometría una vez, distancia sin
+    // normal en el interior (la normal solo se calcula en el rim) y
+    // filas en paralelo con la misma aritmética por píxel.
+    let g = geom(e);
+    let area = ((xb - xa) * (yb - ya)) as usize;
+    par_rows(surface, w, ya as usize, yb as usize, area, |row0, rows| {
     let mut touched = 0;
-    for y in y0.max(0)..y1.min(h as i32) {
-        for x in x0.max(0)..x1.min(w as i32) {
+    for (ri, row) in rows.chunks_mut(w).enumerate() {
+        let y = (row0 + ri) as i32;
+        let Some((sx0, sx1)) = row_span(&g, y as f32 + 0.5, 0.0) else { continue };
+        for x in sx0.max(xa)..sx1.min(xb) {
             let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-            let (d, nx, ny) = sdf(e, px, py);
+            let d = sdf_d(&g, px, py);
             if d > 1.5 {
                 continue;
             }
@@ -547,8 +595,13 @@ fn draw_element(
                     g = g * (1.0 - ta) + (e.tint >> 8 & 255) as f32 * ta;
                     b = b * (1.0 - ta) + (e.tint & 255) as f32 * ta;
                 }
-                let i = y as usize * w + x as usize;
-                surface[i] = blend(surface[i], r, g, b, cover);
+                // cover vale 1 exacto aquí (d < -rim <= -10): empaquetar
+                // directo da el mismo píxel que blend(..., 1.0).
+                let _ = cover;
+                row[x as usize] = 0xff00_0000
+                    | (r.clamp(0.0, 255.0) + 0.5) as u32 * 65536
+                    | (g.clamp(0.0, 255.0) + 0.5) as u32 * 256
+                    | (b.clamp(0.0, 255.0) + 0.5) as u32;
                 touched += 1;
                 continue;
             }
@@ -558,12 +611,13 @@ fn draw_element(
             // desplazamiento fuerte pegado al contorno, como cristal
             // grueso. El texto se comprime/dobla con nitidez, sin velo.
             let lens = edge.powf(2.0);
+            let (nx, ny) = sdf_n(&g, px, py);
 
             let (mut r, mut g, mut b) = match (quality, has_backdrop) {
                 (Quality::Fake, _) | (_, false) => {
                     // Cristal falso: tinte translúcido sobre lo que haya,
                     // sin muestrear fondo ni buffers.
-                    let base = surface[y as usize * w + x as usize];
+                    let base = row[x as usize];
                     let lift = if lum > 0.6 { 235.0 } else { 90.0 };
                     let mix = |c: u32| c as f32 * 0.55 + lift * 0.45;
                     (mix(base >> 16 & 255), mix(base >> 8 & 255), mix(base & 255))
@@ -640,12 +694,13 @@ fn draw_element(
             g *= 1.0 - shade;
             b *= 1.0 - shade;
 
-            let i = y as usize * w + x as usize;
-            surface[i] = blend(surface[i], r, g, b, cover);
-            if clean > 0.0 && d < 0.0 {
+            let i = x as usize;
+            row[i] = blend(row[i], r, g, b, cover);
+            if clean > 0.0 && d < 0.0 && d > -6.5 {
                 // Color apagado junto al contorno ANTES de purificar:
                 // lo que quede de color sale puro, sin motas sueltas.
-                surface[i] = fade_chroma(surface[i], fringe_fade(d));
+                // Con d <= -6,5 el keep vale 1 exacto y no cambia nada.
+                row[i] = fade_chroma(row[i], fringe_fade(d));
             }
             // Purificación RGB (v4): en la banda de dispersión cada canal
             // se empuja lejos del gris medio, así las franjas salen rojo,
@@ -658,9 +713,10 @@ fn draw_element(
                 // Solo donde hay color de verdad: el blanco/gris del
                 // fondo y el especular no se posterizan (si no, la banda
                 // se blanquea y el interior parece un disco gris).
-                let p = surface[i];
+                let p = row[i];
                 let (pr, pg, pb) = (p >> 16 & 255, p >> 8 & 255, p & 255);
                 let chroma = pr.max(pg).max(pb) - pr.min(pg).min(pb);
+                if chroma > 8 {
                 // Con blur, purificación suave desde el nacimiento: el
                 // RGB queda bajo el gaussiano, integrado y sin marrones
                 // (el pase de blur tira del canal intermedio), sin
@@ -670,15 +726,17 @@ fn draw_element(
                 let purify = |c: u32| {
                     (128.0 + (c as f32 - 128.0) * k).clamp(0.0, 255.0) as u32
                 };
-                surface[i] = 0xff00_0000
+                row[i] = 0xff00_0000
                     | purify(p >> 16 & 255) << 16
                     | purify(p >> 8 & 255) << 8
                     | purify(p & 255);
+                } // chroma <= 8: k vale 1 exacto, purificar no cambia el píxel
             }
             touched += 1;
         }
     }
     touched
+    })
 }
 
 /// Desenfoque gaussiano ligero POR ENCIMA del cristal ya pintado
@@ -702,17 +760,19 @@ fn blur_over_glass(
     let radius = e.blur.clamp(0.5, 24.0);
     let kr = radius.ceil() as i32;
     let sigma = (radius / 2.0).max(0.5);
-    // Núcleo gaussiano normalizado.
-    let mut kernel = Vec::with_capacity((2 * kr + 1) as usize);
+    // Núcleo gaussiano normalizado, en pila (radio <= 24): sin asignar.
+    let kn = (2 * kr + 1) as usize;
+    let mut kernel = [0.0f32; 49];
     let mut sum = 0.0f32;
     for i in -kr..=kr {
         let v = (-(i as f32 * i as f32) / (2.0 * sigma * sigma)).exp();
-        kernel.push(v);
+        kernel[(i + kr) as usize] = v;
         sum += v;
     }
-    for v in &mut kernel {
+    for v in &mut kernel[..kn] {
         *v /= sum;
     }
+    let kernel = &kernel[..kn];
 
     // Caja del elemento + margen del núcleo: solo eso se copia.
     let (x0, y0) = ((e.x.floor() as i32 - kr - 2).max(0), (e.y.floor() as i32 - kr - 2).max(0));
@@ -728,29 +788,41 @@ fn blur_over_glass(
         let row = y as usize * w + x0 as usize;
         scratch.extend_from_slice(&surface[row..row + bw]);
     }
-    // Pase horizontal sobre la copia.
-    let src = scratch.clone();
-    for y in 0..bh {
-        for x in 0..bw {
-            let (mut r, mut g, mut b) = (0.0f32, 0.0f32, 0.0f32);
-            for (ki, kv) in kernel.iter().enumerate() {
-                let sx = (x as i32 + ki as i32 - kr).clamp(0, bw as i32 - 1) as usize;
-                let p = src[y * bw + sx];
-                r += (p >> 16 & 255) as f32 * kv;
-                g += (p >> 8 & 255) as f32 * kv;
-                b += (p & 255) as f32 * kv;
+    // Pase horizontal en el propio buffer, fila a fila con una copia
+    // temporal de UNA fila: antes se clonaba la caja entera cada frame.
+    // Filas en paralelo, misma suma en el mismo orden por píxel.
+    par_rows(scratch, bw, 0, bh, bw * bh, |_row0, rows| {
+        let mut tmp = vec![0u32; bw];
+        for row in rows.chunks_mut(bw) {
+            tmp.copy_from_slice(row);
+            for x in 0..bw {
+                let (mut r, mut g, mut b) = (0.0f32, 0.0f32, 0.0f32);
+                for (ki, kv) in kernel.iter().enumerate() {
+                    let sx = (x as i32 + ki as i32 - kr).clamp(0, bw as i32 - 1) as usize;
+                    let p = tmp[sx];
+                    r += (p >> 16 & 255) as f32 * kv;
+                    g += (p >> 8 & 255) as f32 * kv;
+                    b += (p & 255) as f32 * kv;
+                }
+                row[x] = 0xff00_0000
+                    | ((r + 0.5) as u32) << 16 | ((g + 0.5) as u32) << 8 | (b + 0.5) as u32;
             }
-            scratch[y * bw + x] = 0xff00_0000
-                | ((r + 0.5) as u32) << 16 | ((g + 0.5) as u32) << 8 | (b + 0.5) as u32;
         }
-    }
-    // Pase vertical y mezcla enmascarada sobre la superficie.
+        0
+    });
+    // Pase vertical y mezcla enmascarada sobre la superficie. Solo
+    // distancia (sin normal) y filas en paralelo: mismos píxeles.
     let rim = (e.h * 0.16).clamp(10.0, 42.0);
+    let g = geom(e);
+    let scratch_ref: &[u32] = scratch;
+    par_rows(surface, w, y0 as usize, y1 as usize, bw * bh, |row0, rows| {
     let mut touched = 0;
-    for y in 0..bh {
-        for x in 0..bw {
-            let (px, py) = ((x0 + x as i32) as f32 + 0.5, (y0 + y as i32) as f32 + 0.5);
-            let (d, _, _) = sdf(e, px, py);
+    for (ri, row) in rows.chunks_mut(w).enumerate() {
+        let y = (row0 + ri) as i32 - y0;
+        let Some((sx0, sx1)) = row_span(&g, (y0 + y) as f32 + 0.5, 0.0) else { continue };
+        for x in (sx0 - x0).max(0) as usize..(sx1 - x0).min(bw as i32).max(0) as usize {
+            let (px, py) = ((x0 + x as i32) as f32 + 0.5, (y0 + y) as f32 + 0.5);
+            let d = sdf_d(&g, px, py);
             let cover = cover_of(d);
             if cover <= 0.0 {
                 continue;
@@ -758,13 +830,13 @@ fn blur_over_glass(
             let (mut r, mut g, mut b) = (0.0f32, 0.0f32, 0.0f32);
             for (ki, kv) in kernel.iter().enumerate() {
                 let sy = (y as i32 + ki as i32 - kr).clamp(0, bh as i32 - 1) as usize;
-                let p = scratch[sy * bw + x];
+                let p = scratch_ref[sy * bw + x];
                 r += (p >> 16 & 255) as f32 * kv;
                 g += (p >> 8 & 255) as f32 * kv;
                 b += (p & 255) as f32 * kv;
             }
-            let i = (y0 + y as i32) as usize * w + (x0 + x as i32) as usize;
-            surface[i] = blend(surface[i], r, g, b, cover);
+            let i = (x0 + x as i32) as usize;
+            row[i] = blend(row[i], r, g, b, cover);
             // El RGB ya venía purificado de draw_element y queda BAJO el
             // gaussiano: el desenfoque lo suaviza integrado en el cristal.
             // Antes se repurificaba aquí con la misma fuerza que sin blur
@@ -773,7 +845,7 @@ fn blur_over_glass(
             // suave contra marrones, sin posterizar: el filo con blur se
             // ve desenfocado como el resto. Solo dentro de la forma.
             if d > -rim && d < 0.0 {
-                let p = surface[i];
+                let p = row[i];
                 let (pr, pg, pb) = (p >> 16 & 255, p >> 8 & 255, p & 255);
                 let chroma = pr.max(pg).max(pb) - pr.min(pg).min(pb);
                 if chroma > 8 {
@@ -801,14 +873,17 @@ fn blur_over_glass(
                     } else {
                         g = pull(g);
                     }
-                    surface[i] = 0xff00_0000 | r << 16 | g << 8 | b;
+                    row[i] = 0xff00_0000 | r << 16 | g << 8 | b;
                 }
-                surface[i] = fade_chroma(surface[i], fringe_fade(d));
+                if d > -6.5 {
+                    row[i] = fade_chroma(row[i], fringe_fade(d));
+                }
             }
             touched += 1;
         }
     }
     touched
+    })
 }
 
 #[cfg(test)]
@@ -831,7 +906,7 @@ mod tests {
     }
 
     #[test]
-    fn one_shared_backdrop_for_all_elements() {
+    fn no_shared_backdrop_buffer() {
         let (w, h) = (720, 1280);
         let bg = striped(w, h);
         let mut surface = bg.clone();
@@ -842,10 +917,10 @@ mod tests {
             GlassElement::capsule(480.0, 900.0, 180.0, 80.0),
         ]);
         let s = c.render(&mut surface, &bg, w, h, 1);
-        assert!(s.backdrop_rebuilt);
-        // Un solo buffer 180x320x4, no uno por elemento ni pantalla entera.
-        assert_eq!(s.buffer_bytes, 180 * 320 * 4);
-        assert!(s.buffer_bytes < w * h * 4 / 10);
+        // Sin buffer de fondo compartido: la lente muestrea la
+        // superficie; el backdrop reducido de antes no lo leía nadie.
+        assert!(!s.backdrop_rebuilt);
+        assert_eq!(s.buffer_bytes, 0);
     }
 
     #[test]
@@ -858,7 +933,7 @@ mod tests {
         assert!(!c.render(&mut surface, &bg, w, h, 7).skipped);
         let again = c.render(&mut surface, &bg, w, h, 7);
         assert!(again.skipped && again.pixels_touched == 0 && !again.backdrop_rebuilt);
-        // Mover el elemento redibuja el cristal pero reusa el backdrop.
+        // Mover el elemento redibuja el cristal.
         c.set_elements(vec![GlassElement::capsule(40.0, 220.0, 280.0, 160.0)]);
         let moved = c.render(&mut surface, &bg, w, h, 7);
         assert!(!moved.skipped && !moved.backdrop_rebuilt && moved.pixels_touched > 0);
@@ -990,11 +1065,10 @@ mod tests {
     }
 
     #[test]
-    fn render_in_place_matches_render_and_reuses_backdrop() {
+    fn render_in_place_matches_render() {
         // El compositor de la VM compone sobre la superficie ya dibujada
         // por la app: debe dar el mismo cristal que render con fondo
-        // separado, copiar solo la caja del elemento y reusar el
-        // backdrop si la generación no cambia.
+        // separado y copiar solo la caja exacta del elemento.
         let (w, h) = (720, 1280);
         let bg = striped(w, h);
         let el = GlassElement::capsule(70.0, 470.0, 580.0, 300.0);
@@ -1007,12 +1081,11 @@ mod tests {
         cb.set_elements(vec![el]);
         let s1 = cb.render_in_place(&mut b, w, h, 1);
         assert_eq!(a, b, "in_place difiere de render");
-        assert!(s1.backdrop_rebuilt && s1.pixels_touched > 0);
-        // Snapshot = caja del elemento + margen, no la pantalla entera.
-        assert_eq!(s1.scratch_bytes, (580 + 80) * (300 + 80) * 4);
+        assert!(!s1.backdrop_rebuilt && s1.pixels_touched > 0);
+        // Snapshot = caja exacta del elemento, no la pantalla entera.
+        assert_eq!(s1.scratch_bytes, 580 * 300 * 4);
         assert!(s1.scratch_bytes < w * h * 4 / 3);
-        // Superficie fresca, misma generación: repinta el cristal
-        // (no salta) pero reusa el backdrop compartido.
+        // Superficie fresca, misma generación: repinta el cristal.
         let mut b2 = bg.clone();
         let s2 = cb.render_in_place(&mut b2, w, h, 1);
         assert!(!s2.skipped && !s2.backdrop_rebuilt);
@@ -1209,5 +1282,42 @@ mod tests {
         // Y el cristal sigue dentro: el interior se aclara de verdad.
         assert!(lum(surface[146 * w + 194]) > lum(bg[146 * w + 194]) + 10.0);
         assert!(lum(surface[146 * w + 526]) > lum(bg[146 * w + 526]) + 10.0);
+    }
+    #[test]
+    fn optimized_output_is_pixel_identical() {
+        // Optimización 2026-12-28 («sin cambiar absolutamente nada»):
+        // hashes FNV-1a de la superficie completa generados con el
+        // código anterior (57d830e) sobre este mismo fondo. Si la
+        // optimización cambiara un solo píxel, este test lo caza.
+        let (w, h) = (720, 1280);
+        let bg: Vec<u32> = (0..w * h).map(|i| {
+            let (x, y) = (i % w, i / w);
+            let v = ((x / 3 + y / 11) % 7) as u32;
+            if (x % 17 < 9) && (y % 23 < 13) && v < 4 { 0xff18_1820 }
+            else { 0xfff2_f0e8u32.wrapping_sub(v * 0x0004_0404) }
+        }).collect();
+        let hash = |s: &[u32]| {
+            let mut k = 0xcbf29ce484222325u64;
+            for &p in s { k ^= p as u64; k = k.wrapping_mul(0x100000001b3); }
+            k
+        };
+        let pill = GlassElement::capsule(200.0, 596.0, 320.0, 88.0);
+        let mut pill_i = pill; pill_i.interactive = true;
+        let mut pill_blur = pill_i; pill_blur.blur = 4.0;
+        let cases: [(Quality, Vec<GlassElement>, u64); 5] = [
+            (Quality::Full, vec![pill_i], 0x7de6_9bdb_eb86_513b),
+            (Quality::Full, vec![pill_blur], 0x7dde_0dd6_b81d_38ef),
+            (Quality::Full, vec![GlassElement::capsule(70.0, 490.0, 580.0, 300.0)],
+                0x86a5_b158_67dd_75df),
+            (Quality::Reduced, vec![pill_i], 0x19e8_6d73_4ebe_fa07),
+            (Quality::Fake, vec![pill_blur], 0x75aa_756c_dc7c_1309),
+        ];
+        for (q, els, expected) in cases {
+            let mut surface = bg.clone();
+            let mut c = GlassContainer::new(q);
+            c.set_elements(els);
+            c.render(&mut surface, &bg, w, h, 1);
+            assert_eq!(hash(&surface), expected, "salida distinta en {q:?}");
+        }
     }
 }
