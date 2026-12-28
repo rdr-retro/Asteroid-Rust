@@ -674,6 +674,23 @@ No verificado:
   RGB puro en su filo sin marrones, fuera intacto) y VM liquid 5/5.
   Defecto exacto: sobre fondo claro el filo de los tiradores sale
   claro y grueso; sin verificar en hardware M11/S3 mini.
+- Tiradores de bloqueo con el mismo estilo que el dock (orden de
+  Raúl: «Se ve horrible arreglalo», «Los dígitos no los toques»,
+  «Tienen color diferente en el centro», «Haz el mismo estilo que
+  el dock»). Solo tiradores; dígitos intactos. Causas medidas: el
+  tinte fuerte del tema dejaba el interior gris/azul plano con el
+  centro de otro color, sin `clean` la banda del rim salía gruesa
+  y despegada, y `setBackgroundColor(TRANSPARENT)` no retiraba la
+  placa sólida de la pestaña en la VM, así que el cristal
+  muestreaba esa placa (`primary_container`/`secondary_container`
+  exactos) en vez del fondo de pantalla. Arreglo en
+  `SlidingTab.setLiquidGlass`: marca `clean=1` sin tinte, como el
+  dock aprobado, y `setBackground(null)` para retirar la placa.
+  Resultado en captura 720×1560: ambos tiradores uniformes en
+  centro y borde, refractando el fondo real, filo fino, iconos
+  nítidos; gesto de desbloqueo reverificado y tests crate 21/21
+  (identidad demo/dock/cortina intacta). Sin verificar en
+  hardware M11/S3 mini.
 
 ## Compilar, ejecutar y reproducir
 

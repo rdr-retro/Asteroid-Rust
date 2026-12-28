@@ -235,7 +235,11 @@ public class SlidingTab extends ViewGroup {
             // pestaña va transparente y el cristal refracta el
             // fondo de pantalla, no un color sólido.
             if (glass) {
-                tab.setBackgroundColor(Color.TRANSPARENT);
+                // setBackground(null), no transparente: en Asteroid
+                // el color transparente no retira la placa sólida
+                // anterior y el cristal la muestreaba (interior
+                // plano de otro color, corrección de Raúl).
+                tab.setBackground(null);
             } else {
                 tab.setBackgroundResource(tabId);
             }
@@ -775,16 +779,17 @@ public class SlidingTab extends ViewGroup {
         if (!mLiquidGlass) return;
         mLeftSlider.glass = true;
         mRightSlider.glass = true;
-        mLeftSlider.tab.setBackgroundColor(Color.TRANSPARENT);
-        mRightSlider.tab.setBackgroundColor(Color.TRANSPARENT);
-        int leftTint = getResources().getColor(R.color.clock, null);
-        int rightTint = getResources().getColor(R.color.on_secondary_container, null);
+        mLeftSlider.tab.setBackground(null);
+        mRightSlider.tab.setBackground(null);
+        // Cristal limpio como el dock aprobado (corrección de Raúl
+        // 2026-12-28: «Se ve horrible»): sin tinte oscuro/azul, que
+        // dejaba el interior gris plano, y clean=1, sin banda gruesa
+        // ni filo despegado, y centro uniforme sin zona de otro
+        // color: mismo cristal en centro y borde, como el dock.
         mLeftSlider.tab.setTag("asteroid:liquid-glass;shape=rounded;radius=40"
-                + ";interactive=1;ox=-40;ow=40;tint=0x"
-                + Integer.toHexString(0x99000000 | (leftTint & 0x00ffffff)));
+                + ";interactive=1;clean=1;ox=-40;ow=40");
         mRightSlider.tab.setTag("asteroid:liquid-glass;shape=rounded;radius=40"
-                + ";interactive=1;ow=40;tint=0x"
-                + Integer.toHexString(0x99000000 | (rightTint & 0x00ffffff)));
+                + ";interactive=1;clean=1;ow=40");
     }
 
     /**
