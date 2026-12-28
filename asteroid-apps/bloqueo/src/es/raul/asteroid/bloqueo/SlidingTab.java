@@ -853,17 +853,18 @@ public class SlidingTab extends ViewGroup {
             final int pillWidth = (int) (160 * mDensity);
             mLeftSlider.handleWidth = pillWidth;
             mRightSlider.handleWidth = pillWidth;
-            // Icono justo en la punta (correccion de Raul
-            // 2026-12-28: «ajusta los iconos justo en la punta ni
-            // muy cerca ni muy lejos»): centrado en la pestana
-            // completa quedaba a 24dp del borde exterior, con la
-            // punta interior vacia. Con 80dp de padding hacia la
-            // punta, el centro del icono queda a 40dp del extremo
-            // interior: el centro de la semicircunferencia de la
-            // punta (radio 40dp), aire equilibrado a ambos lados.
-            // Simetrico en ambas pildoras y se mueve con ella al
-            // deslizar.
-            final int tipPad = (int) (80 * mDensity);
+            // Icono en la punta, un poco mas atras (correcciones
+            // de Raul 2026-12-28: «ajusta los iconos justo en la
+            // punta» y despues «los iconos un poco mas atras»).
+            // Con 68dp de padding hacia la punta, el centro del
+            // icono queda a 46dp del extremo interior (antes
+            // 40dp, el centro de la semicircunferencia): 6dp mas
+            // atras, simetrico y moviendose con la pildora. El
+            // icono va por encima del Liquid Glass: la marca
+            // lleva fg (updateGlassTags) y el sistema lo
+            // redibuja tras componer el cristal, sin refraccion,
+            // lupa, RGB ni tinte.
+            final int tipPad = (int) (68 * mDensity);
             mLeftSlider.tab.setPadding(tipPad, 0, 0, 0);
             mRightSlider.tab.setPadding(0, 0, tipPad, 0);
             mLeftSlider.hideTarget();
@@ -921,15 +922,24 @@ public class SlidingTab extends ViewGroup {
         mRightSlider.tab.setAlpha(rightAlpha);
         final float leftExt = Math.max(0, Math.min(40,
                 40 - mLeftSlider.tab.getLeft() / mDensity));
+        // Icono por encima del cristal (correccion de Raul
+        // 2026-12-28: «deben de estar por encima de liquid glass
+        // para que no les afecte»): solo pildora alargada de
+        // bloqueo, fg con el disco del icono (centro a 46dp de
+        // la punta, radio 22dp) y el sistema lo redibuja despues
+        // de componer el cristal, nitido y sin disco. La
+        // llamada no lo lleva.
+        final String leftFg = mGlassElongatedPill ? ";fg=114,40,22" : "";
+        final String rightFg = mGlassElongatedPill ? ";fg=46,40,22" : "";
         mLeftSlider.tab.setTag("asteroid:liquid-glass;shape=rounded;radius=40"
                 + ";interactive=1;clean=1;alpha=" + leftAlpha
-                + ";ox=" + (-leftExt) + ";ow=" + leftExt);
+                + ";ox=" + (-leftExt) + ";ow=" + leftExt + leftFg);
         final float rightDist = getWidth() > 0
                 ? (getWidth() - mRightSlider.tab.getRight()) / mDensity : 0;
         final float rightExt = Math.max(0, Math.min(40, 40 - rightDist));
         mRightSlider.tab.setTag("asteroid:liquid-glass;shape=rounded;radius=40"
                 + ";interactive=1;clean=1;alpha=" + rightAlpha
-                + ";ow=" + rightExt);
+                + ";ow=" + rightExt + rightFg);
     }
 
     @Override

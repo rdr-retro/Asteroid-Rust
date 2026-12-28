@@ -986,6 +986,26 @@ No verificado:
   desbloqueo reverificado. Tests crate 26/26. Sin verificar
   en hardware M11/S3 mini; no se firma OTA sin orden de Raul.
 
+- Iconos de bloqueo un poco mas atras y por encima del cristal
+  (correccion de Raul 2026-12-28: «Los iconos un poco mas atras
+  y deben de estar por encima de liquid glass para que no les
+  afecte»). Centro de cada icono a 46 dp del extremo interior
+  (antes 40 dp; padding hacia la punta 80 -> 68 dp), simetrico.
+  Parametro nuevo `fg=<cx>,<cy>,<r>` en la marca: el disco del
+  icono se limpia del fondo muestreado para que el icono
+  original no salga refractado bajo el cristal, el cristal lo
+  cubre sin dejar el circulo sin material de un `hole`, y el
+  sistema redibuja el src de la vista despues de componer,
+  nitido, sin refraccion, lupa, RGB ni tinte, fundido con el
+  alpha de la pildora. Solo pildoras de bloqueo; la llamada no
+  lo lleva. Verificado en escritorio parametros M11 720x1560:
+  reposo y deslizando revisados ampliados, icono unico y
+  nitido sin disco (`liquid-glass-m11-bloqueo.png`,
+  `liquid-glass-m11-bloqueo-deslizando.png`), gesto de
+  desbloqueo reverificado. Tests crate 26/26 y parseo VM 1/1.
+  Sin verificar en hardware M11/S3 mini; no se firma OTA sin
+  orden de Raul.
+
 ## Compilar, ejecutar y reproducir
 
 Material y demo de escritorio (captura + mediciones):

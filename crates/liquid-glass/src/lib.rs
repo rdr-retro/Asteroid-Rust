@@ -79,6 +79,14 @@ pub struct GlassElement {
     /// `holes` se ignora según `holes_n`.
     pub holes: [(f32, f32, f32); 4],
     pub holes_n: u8,
+    /// Discos de contenido que va POR ENCIMA del cristal y se
+    /// redibuja tras componer (iconos de bloqueo, orden de Raul
+    /// 2026-12-28): se limpian del fondo muestreado como los
+    /// huecos, para que el icono original no salga refractado
+    /// bajo el cristal, pero el cristal SI cubre el disco, sin
+    /// dejar el circulo sin material de un `hole`.
+    pub fg_holes: [(f32, f32, f32); 4],
+    pub fg_holes_n: u8,
     /// Opacidad del cristal 0..1 (1 = aspecto aprobado). Para fundir
     /// el elemento cuando la app lo retira (dock al abrir el cajón).
     pub alpha: f32,
@@ -108,7 +116,7 @@ pub struct GlassElement {
 
 impl GlassElement {
     pub fn capsule(x: f32, y: f32, w: f32, h: f32) -> Self {
-        GlassElement { x, y, w, h, radius: h / 2.0, tint: 0, interactive: false, blur: 0.0, holes: [(0.0, 0.0, 0.0); 4], holes_n: 0, alpha: 1.0, clean: false, panel: false, strip: false }
+        GlassElement { x, y, w, h, radius: h / 2.0, tint: 0, interactive: false, blur: 0.0, holes: [(0.0, 0.0, 0.0); 4], holes_n: 0, fg_holes: [(0.0, 0.0, 0.0); 4], fg_holes_n: 0, alpha: 1.0, clean: false, panel: false, strip: false }
     }
 }
 
@@ -198,6 +206,12 @@ impl GlassContainer {
                 eat(hy.to_bits() as u64);
                 eat(hr.to_bits() as u64);
             }
+            eat(e.fg_holes_n as u64);
+            for (hx, hy, hr) in e.fg_holes {
+                eat(hx.to_bits() as u64);
+                eat(hy.to_bits() as u64);
+                eat(hr.to_bits() as u64);
+            }
         }
         k
     }
@@ -226,7 +240,7 @@ impl GlassContainer {
         // borde gris): el halo oscuro desplazado se leía como un
         // contorno grisáceo dibujado alrededor de cada elemento.
         // El cristal se define solo con su filo luminoso fino.
-        let has_holes = self.elements.iter().any(|e| e.holes_n > 0);
+        let has_holes = self.elements.iter().any(|e| e.holes_n > 0 || e.fg_holes_n > 0);
         let mut hole_scratch = std::mem::take(&mut self.hole_scratch);
         if has_holes {
             hole_scratch.clear();
@@ -544,7 +558,8 @@ fn clean_hole_backdrop(pixels: &mut [u32], w: usize, h: usize,
                        ox: i32, oy: i32, elements: &[GlassElement]) {
     if w == 0 || h == 0 || pixels.len() < w * h { return; }
     for e in elements {
-        for &(hx, hy, hr) in &e.holes[..(e.holes_n as usize).min(4)] {
+        for &(hx, hy, hr) in e.holes[..(e.holes_n as usize).min(4)].iter()
+            .chain(e.fg_holes[..(e.fg_holes_n as usize).min(4)].iter()) {
             if hr <= 0.0 { continue; }
             let rr = hr + 1.0;
             // Rejilla gruesa (paso 4) sobre el disco + margen: fuera

@@ -12,6 +12,12 @@
 //! repetible, máx. 4) deja un círculo sin cristal para el contenido
 //! que va SOBRE el material (iconos del dock, nítidos sin lupa).
 //! `alpha=<0..1>` funde el cristal al retirar el elemento.
+//! `fg=<cx>,<cy>,<r>` redibuja el icono (src) de la vista POR ENCIMA
+//! del cristal ya compuesto, nitido y sin que el material le afecte
+//! (iconos de las pildoras de bloqueo, orden de Raul 2026-12-28):
+//! el disco se limpia del fondo muestreado para que el icono
+//! original no salga refractado debajo, y el cristal lo cubre sin
+//! dejar el circulo sin material de un `hole`.
 //! `ox=<dp>`/`ow=<dp>`/`oy=<dp>`/`oh=<dp>` desplazan/ensanchan la
 //! geometría del cristal respecto a la vista (tiradores pegados al
 //! borde de pantalla: el cristal se extiende fuera para que el lado
@@ -173,6 +179,18 @@ fn parse_tag(tag: &str, bounds: (i32, i32, i32, i32), density: f32, pressed: boo
                     el.holes_n += 1;
                 }
             }
+            // Icono por encima del cristal: disco limpio en el
+            // fondo muestreado, cristal encima y redibujo despues.
+            ("fg", v) => {
+                let n: Vec<f32> = v.split(',').filter_map(|t| t.trim().parse().ok()).collect();
+                if n.len() == 3 && (el.fg_holes_n as usize) < 4 {
+                    let i = el.fg_holes_n as usize;
+                    el.fg_holes[i] = (x as f32 + n[0] * density,
+                                      y as f32 + n[1] * density,
+                                      n[2] * density);
+                    el.fg_holes_n += 1;
+                }
+            }
             _ => {}
         }
     }
@@ -242,7 +260,8 @@ fn canvas_mask(node: &ViewNode, img: &crate::gui::GuiImage, alpha: u8,
 }
 
 fn collect(vm: &Vm, node: &ViewNode, density: f32, out: &mut Vec<GlassElement>,
-           masks: &mut Vec<(ViewNode, u32, Option<u8>)>) {
+           masks: &mut Vec<(ViewNode, u32, Option<u8>)>,
+           foreground: &mut Vec<(ViewNode, f32)>) {
     if node.visibility != 0 {
         return;
     }
@@ -259,10 +278,13 @@ fn collect(vm: &Vm, node: &ViewNode, density: f32, out: &mut Vec<GlassElement>,
     if let Some((tint, canvas)) = parse_mask_tag(&tag) {
         masks.push((node.clone(), tint, canvas));
     } else if let Some(el) = parse_tag(&tag, node.bounds, density, node.pressed) {
+        if el.fg_holes_n > 0 {
+            foreground.push((node.clone(), el.alpha));
+        }
         out.push(el);
     }
     for child in &node.children {
-        collect(vm, child, density, out, masks);
+        collect(vm, child, density, out, masks, foreground);
     }
 }
 
@@ -299,13 +321,15 @@ pub(crate) fn composite(vm: &mut Vm, fb: &mut Framebuffer, generation: u64, shad
     let Some(root) = vm.content_view.as_ref() else { return };
     let mut elements = Vec::new();
     let mut masks = Vec::new();
-    collect(vm, root, vm.density, &mut elements, &mut masks);
+    let mut foreground = Vec::new();
+    collect(vm, root, vm.density, &mut elements, &mut masks, &mut foreground);
     // Con la cortina bajada, el cristal de la app que queda bajo
     // ella (p. ej. el dock) no se compone encima de la cortina;
     // lo que asoma por debajo del borde revelado sí conserva el suyo.
     if shade_reveal > 0 {
         elements.retain(|e| e.y >= shade_reveal as f32);
         masks.retain(|(n, _, _)| n.bounds.1 >= shade_reveal);
+        foreground.retain(|(n, _)| n.bounds.1 >= shade_reveal);
     }
     if elements.is_empty() && masks.is_empty() {
         return;
@@ -357,6 +381,11 @@ pub(crate) fn composite(vm: &mut Vm, fb: &mut Framebuffer, generation: u64, shad
     });
     if let Some(line) = log_line {
         vm.log_framework(line);
+    }
+    // Iconos por encima del cristal (fg): se redibujan despues de
+    // componer, nitidos, sin refraccion, lupa, RGB ni tinte.
+    for (node, alpha) in &foreground {
+        crate::gui::redraw_node_src(fb, node, *alpha);
     }
 }
 
@@ -720,6 +749,14 @@ mod tests {
         assert_eq!(el.holes_n, 2);
         assert_eq!(el.holes[0], (16.0 + 92.0, 1370.0 + 80.0, 56.0));
         assert_eq!(el.holes[1], (16.0 + 276.0, 1370.0 + 80.0, 56.0));
+        // Icono por encima del cristal (pildora de bloqueo): disco
+        // fg limpio en el fondo, sin hueco sin material.
+        let el = parse_tag(
+            "asteroid:liquid-glass;shape=rounded;radius=40;clean=1;fg=114,40,22",
+            (0, 1240, 320, 160), 2.0, false).unwrap();
+        assert_eq!(el.holes_n, 0);
+        assert_eq!(el.fg_holes_n, 1);
+        assert_eq!(el.fg_holes[0], (228.0, 1320.0, 44.0));
         // Panel de cortina: blur + panel en la marca.
         let el = parse_tag(
             "asteroid:liquid-glass;shape=rounded;radius=28;blur=3;panel=1",

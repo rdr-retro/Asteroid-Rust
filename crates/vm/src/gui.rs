@@ -6176,6 +6176,35 @@ fn draw_image_scale_type(fb: &mut Framebuffer, clip: (i32, i32, i32, i32), img: 
     draw_image(fb, clip, img, dx, dy, dw, dh, true);
 }
 
+/// Redibuja el src de una ImageView encima de lo ya compuesto
+/// (Liquid Glass fg: el icono va por encima del cristal, orden
+/// de Raul 2026-12-28), en su caja de contenido con su ScaleType
+/// y fundido con `alpha` como el cristal que lo acompana.
+pub(crate) fn redraw_node_src(fb: &mut Framebuffer, node: &ViewNode, alpha: f32) {
+    let Some(img) = &node.src_image else { return };
+    if alpha <= 0.001 {
+        return;
+    }
+    let (x, y, w, h) = node.bounds;
+    let (cx, cy) = (x + node.padding[0], y + node.padding[1]);
+    let cw = w - node.padding[0] - node.padding[2];
+    let ch = h - node.padding[1] - node.padding[3];
+    if cw <= 0 || ch <= 0 {
+        return;
+    }
+    let clip = (cx, cy, cw, ch);
+    if alpha >= 0.999 {
+        draw_image_scale_type(fb, clip, img, cx, cy, cw, ch, node.scale_type);
+        return;
+    }
+    let mut faded = img.clone();
+    for p in &mut faded.pixels {
+        let a = ((*p >> 24) as f32 * alpha) as u32;
+        *p = (a << 24) | (*p & 0x00ff_ffff);
+    }
+    draw_image_scale_type(fb, clip, &faded, cx, cy, cw, ch, node.scale_type);
+}
+
 fn draw_image(fb: &mut Framebuffer, clip: (i32, i32, i32, i32), img: &GuiImage, x: i32, y: i32, w: i32, h: i32, stretch: bool) {
     if img.shape.is_some() && w > 0 && h > 0 {
         // Vector drawable: bounds are the whole box when stretched or
