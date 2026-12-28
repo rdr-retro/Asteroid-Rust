@@ -108,6 +108,7 @@ Parámetros opcionales, separados por `;`:
 | `hole` | `cx,cy,r` en dp relativos al elemento, repetible (máx. 4) | sin huecos; círculo sin cristal para contenido sobre el material (iconos del dock) |
 | `alpha` | `0..1` | `1`; funde el cristal al retirar el elemento |
 | `clean` | `1` \| `0` | `0`; cristal limpio sobre fondo de color (dock) |
+| `noshade` | `1` \| `0` | `0`; sin sombra interior del rim (píldoras de bloqueo) |
 | `panel` | `1` \| `0` | `0`; panel grande del sistema (cortina): lupa con desplazamiento saturado, borde inferior redondeado, blur reducido a 1/4 |
 | `ox` / `ow` / `oy` / `oh` | dp, p. ej. `ox=-32;ow=64;oy=-20;oh=40` | `0`; desplaza/ensancha la geometría del cristal respecto a la vista (tiradores pegados al borde: lado recto a ras de pantalla; slider de bloqueo: lente completa grande centrada en el tirador) |
 
@@ -1003,6 +1004,26 @@ No verificado:
   nitido sin disco (`liquid-glass-m11-bloqueo.png`,
   `liquid-glass-m11-bloqueo-deslizando.png`), gesto de
   desbloqueo reverificado. Tests crate 26/26 y parseo VM 1/1.
+  Sin verificar en hardware M11/S3 mini; no se firma OTA sin
+  orden de Raul.
+
+
+- Pildoras de bloqueo sin sombra ni gaussiano (correccion de
+  Raul 2026-12-28: «que no tenga sombra con gusiano nada»).
+  Habia dos sombras: la del texto (`setShadowLayer` en
+  `setLiquidGlass`, compartida con la llamada) y la sombra
+  interior inferior del rim en el material `clean`
+  (compartida con el dock). Gaussiano no habia: la marca ya
+  iba sin `blur`. Parametro nuevo `noshade=1` solo en las
+  pildoras de bloqueo (crate `no_shade`, parseo en la VM) y
+  texto sin sombra solo en la pildora alargada; la llamada
+  conserva su sombra de texto y el dock su sombra interior.
+  Verificado en escritorio parametros M11 720x1560: reposo
+  y deslizando revisados ampliados, bordes sin halo oscuro
+  (`liquid-glass-m11-bloqueo.png`,
+  `liquid-glass-m11-bloqueo-deslizando.png`), gesto de
+  desbloqueo reverificado. Tests crate 27/27 (nuevo
+  `no_shade_pill_has_no_inner_shadow`) y parseo VM 1/1.
   Sin verificar en hardware M11/S3 mini; no se firma OTA sin
   orden de Raul.
 

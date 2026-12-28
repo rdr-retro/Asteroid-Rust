@@ -134,6 +134,9 @@ fn parse_tag(tag: &str, bounds: (i32, i32, i32, i32), density: f32, pressed: boo
             ("panel", v) => el.panel = v == "1" || v == "true",
             // Franja completa lado a lado: lente cilindrica.
             ("strip", v) => el.strip = v == "1" || v == "true",
+            // Sin sombra interior ni gaussiano (pildoras de
+            // bloqueo): cristal limpio, nada de halo oscuro.
+            ("noshade", v) => el.no_shade = v == "1" || v == "true",
             // Gaussiano ligero opt-in sobre el cristal (dp -> px).
             ("blur", v) => {
                 if let Ok(dp) = v.parse::<f32>() {

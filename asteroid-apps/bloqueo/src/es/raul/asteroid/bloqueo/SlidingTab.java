@@ -881,7 +881,15 @@ public class SlidingTab extends ViewGroup {
         for (Slider slider : new Slider[] {mLeftSlider, mRightSlider}) {
             slider.text.setBackground(null);
             slider.text.setTextColor(0xFFFFFFFF);
-            slider.text.setShadowLayer(3 * mDensity, 0, mDensity, 0x99000000);
+            // Sin sombra ni gaussiano en la pildora de bloqueo
+            // (orden de Raul 2026-12-28: «que no tenga sombra con
+            // gusiano nada»): ni sombra del texto; la llamada la
+            // conserva.
+            if (mGlassElongatedPill) {
+                slider.text.setShadowLayer(0, 0, 0, 0);
+            } else {
+                slider.text.setShadowLayer(3 * mDensity, 0, mDensity, 0x99000000);
+            }
         }
         updateGlassTags();
     }
@@ -929,8 +937,8 @@ public class SlidingTab extends ViewGroup {
         // la punta, radio 22dp) y el sistema lo redibuja despues
         // de componer el cristal, nitido y sin disco. La
         // llamada no lo lleva.
-        final String leftFg = mGlassElongatedPill ? ";fg=114,40,22" : "";
-        final String rightFg = mGlassElongatedPill ? ";fg=46,40,22" : "";
+        final String leftFg = mGlassElongatedPill ? ";fg=114,40,22;noshade=1" : "";
+        final String rightFg = mGlassElongatedPill ? ";fg=46,40,22;noshade=1" : "";
         mLeftSlider.tab.setTag("asteroid:liquid-glass;shape=rounded;radius=40"
                 + ";interactive=1;clean=1;alpha=" + leftAlpha
                 + ";ox=" + (-leftExt) + ";ow=" + leftExt + leftFg);

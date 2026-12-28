@@ -112,11 +112,16 @@ pub struct GlassElement {
     /// el icono del tirador salia duplicado/fantasma o hacian falta
     /// huecos que dejaban discos visibles sobre el fondo.
     pub strip: bool,
+    /// Sin sombra interior (pildoras de bloqueo, orden de Raul
+    /// 2026-12-28: «que no tenga sombra con gusiano nada»): ni la
+    /// sombra inferior del rim ni definicion oscura. El dock y
+    /// la demo conservan la suya.
+    pub no_shade: bool,
 }
 
 impl GlassElement {
     pub fn capsule(x: f32, y: f32, w: f32, h: f32) -> Self {
-        GlassElement { x, y, w, h, radius: h / 2.0, tint: 0, interactive: false, blur: 0.0, holes: [(0.0, 0.0, 0.0); 4], holes_n: 0, fg_holes: [(0.0, 0.0, 0.0); 4], fg_holes_n: 0, alpha: 1.0, clean: false, panel: false, strip: false }
+        GlassElement { x, y, w, h, radius: h / 2.0, tint: 0, interactive: false, blur: 0.0, holes: [(0.0, 0.0, 0.0); 4], holes_n: 0, fg_holes: [(0.0, 0.0, 0.0); 4], fg_holes_n: 0, alpha: 1.0, clean: false, panel: false, strip: false, no_shade: false }
     }
 }
 
@@ -200,6 +205,7 @@ impl GlassContainer {
             eat(e.clean as u64);
             eat(e.panel as u64);
             eat(e.strip as u64);
+            eat(e.no_shade as u64);
             eat(e.holes_n as u64);
             for (hx, hy, hr) in e.holes {
                 eat(hx.to_bits() as u64);
@@ -919,8 +925,8 @@ fn draw_element(
             // era la banda azul oscuro gruesa que rodeaba el
             // rectángulo interior sobre el fondo oscuro.
             let shade_scale = if (e.clean || e.holes_n > 0) { 0.45 } else { 1.0 };
-            let shade = ((bottom_shade + edge_define) * shade_scale
-                + rim_thickness).min(0.30);
+            let shade = if e.no_shade { 0.0 } else { ((bottom_shade + edge_define) * shade_scale
+                + rim_thickness).min(0.30) };
             r *= 1.0 - shade;
             g *= 1.0 - shade;
             b *= 1.0 - shade;
@@ -2659,5 +2665,34 @@ mod tests {
         assert!(g > r && g > b, "centro sin tinte verde: {center:08x}");
         assert!(r > 20 && g < 220, "centro posterizado: {center:08x}");
         assert_eq!(surface[10 * w + 10], bg[10 * w + 10], "fuera de la forma tocado");
+    }
+
+    #[test]
+    fn no_shade_pill_has_no_inner_shadow() {
+        // Pildoras de bloqueo (orden de Raul 2026-12-28: sin sombra
+        // ni gaussiano, nada): el rim inferior no se oscurece.
+        let (w, h) = (400, 300);
+        let bg = vec![0xff80_8080; w * h];
+        let render = |no_shade: bool| {
+            let mut surface = bg.clone();
+            let mut c = GlassContainer::new(Quality::Full);
+            let mut e = GlassElement::capsule(100.0, 100.0, 200.0, 80.0);
+            e.clean = true;
+            e.no_shade = no_shade;
+            assert_eq!(e.blur, 0.0);
+            c.set_elements(vec![e]);
+            c.render(&mut surface, &bg, w, h, 1);
+            surface
+        };
+        let shaded = render(false);
+        let plain = render(true);
+        // Fila inferior interior: con sombra sale mas oscura que sin.
+        let lum = |s: &Vec<u32>| -> u32 {
+            (140..260).map(|x| { let p = s[172 * w + x]; (p >> 16 & 255) + (p >> 8 & 255) + (p & 255) }).sum()
+        };
+        assert!(lum(&plain) > lum(&shaded),
+            "noshade no aclara el rim inferior: {} vs {}", lum(&plain), lum(&shaded));
+        // Fuera de la forma intacto en ambos.
+        assert_eq!(plain[10 * w + 10], bg[10 * w + 10]);
     }
 }
