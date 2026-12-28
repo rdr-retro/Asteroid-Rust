@@ -46,7 +46,7 @@ impl Vm {
         let mut t: libc::timespec = unsafe { std::mem::zeroed() };
         // SAFETY: `t` es memoria nuestra.
         unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
-        t.tv_sec * 1_000_000_000 + t.tv_nsec
+        t.tv_sec as i64 * 1_000_000_000 + t.tv_nsec as i64
     }
 
     /// Un número de 64 bits en un objeto del sistema.

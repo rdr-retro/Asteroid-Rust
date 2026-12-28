@@ -242,6 +242,32 @@ pub fn idle_sleep(d: std::time::Duration) {
 }
 #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
 pub(crate) mod native;
+#[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
+pub(crate) mod native {
+    //! Stubs armv7 (S3 mini): sin enlazador nativo todavia; las apps
+    //! Java funcionan igual y el codigo nativo no se finge.
+    pub(crate) mod bionic_abi { pub(crate) fn release_flocks() -> usize { 0 } }
+    pub(crate) mod gil { pub fn is_vm_thread() -> bool { true } }
+    pub fn mutf8(units: &[u16]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for &u in units {
+            if u == 0 { out.extend_from_slice(&[0xC0, 0x80]); }
+            else if u < 0x80 { out.push(u as u8); }
+            else if u < 0x800 { out.push(0xC0 | (u >> 6) as u8); out.push(0x80 | (u & 0x3F) as u8); }
+            else { out.push(0xE0 | (u >> 12) as u8); out.push(0x80 | ((u >> 6) & 0x3F) as u8); out.push(0x80 | (u & 0x3F) as u8); }
+        }
+        out
+    }
+}
+#[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
+impl Vm {
+    pub(crate) fn ndk_main_thread(&self) {}
+    pub(crate) fn ndk_tick(&mut self) -> bool { false }
+    pub(crate) fn surface_ready(&mut self, _holder: u32) -> bool { true }
+    pub(crate) fn native_activity_lifecycle(&mut self, _act: u32, _method: &str) -> Result<(), VmError> { Ok(()) }
+    pub(crate) fn native_touch(&mut self, _phase: u8, _x: i32, _y: i32) -> bool { false }
+}
+
 mod x509;
 mod object;
 pub use object::*;
