@@ -715,6 +715,8 @@ fn basic_mounts() {
         Path::new("/dev/graphics/fb0").exists(),
         Path::new("/dev/fb0").exists()
     ));
+    let _ = std::fs::create_dir_all("/dev/graphics");
+    let _ = std::fs::create_dir_all("/dev/input");
     mknod("/dev/graphics/fb0", libc::S_IFCHR | 0o660, fb_maj, fb_min);
     mknod("/dev/fb0", libc::S_IFCHR | 0o660, fb_maj, fb_min);
     for i in 0..16 {
@@ -728,6 +730,31 @@ fn basic_mounts() {
     mknod("/dev/console", libc::S_IFCHR | 0o620, 5, 1);
     mknod("/dev/kmsg", libc::S_IFCHR | 0o620, 1, 11);
     mknod("/dev/watchdog", libc::S_IFCHR | 0o620, 10, 130);
+    // v2.3 S3 mini ERROR 134 (SIGABRT): kernel 3.0 golden no
+    // tiene getrandom; musl/Rust cae a /dev/urandom (canario,
+    // HashMap) y sin nodo aborta. devtmpfs montado encima
+    // puede tapar los nodos del supervisor/ramdisk: recrear
+    // el /dev basico entero tras el mount, con directorios.
+    for d in ["/dev/graphics", "/dev/input", "/dev/pts", "/dev/block"] {
+        let _ = std::fs::create_dir_all(d);
+    }
+    for (path, maj, min) in [
+        ("/dev/null", 1, 3),
+        ("/dev/zero", 1, 5),
+        ("/dev/full", 1, 7),
+        ("/dev/random", 1, 8),
+        ("/dev/urandom", 1, 9),
+        ("/dev/tty", 5, 0),
+        ("/dev/ptmx", 5, 2),
+    ] {
+        mknod(path, libc::S_IFCHR | 0o666, maj, min);
+    }
+    log(&format!(
+        "dev basico: urandom={} null={} ptmx={}",
+        Path::new("/dev/urandom").exists(),
+        Path::new("/dev/null").exists(),
+        Path::new("/dev/ptmx").exists()
+    ));
     log("montajes básicos hechos (proc/sys/dev), sin esperar almacenamiento");
 }
 
@@ -3238,7 +3265,9 @@ fn first_signal() {
 }
 
 fn main() {
+    eprintln!("[asteroid] main vivo, primera senal");
     first_signal();
+    eprintln!("[asteroid] montajes minimos hechos");
     std::panic::set_hook(Box::new(|info| {
         log(&format!("PANIC hook: {info}"));
     }));
