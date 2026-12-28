@@ -969,6 +969,23 @@ No verificado:
   26/26. Sin verificar en hardware M11/S3 mini; no se firma
   OTA sin orden de Raul.
 
+- Iconos de bloqueo justo en la punta (correccion de Raul
+  2026-12-28: «ajusta los iconos justo en la punta ni muy
+  cerca ni muy lejos»). Centrados en la pestana completa
+  quedaban a 24 dp del borde exterior, con la punta interior
+  vacia. Con 80 dp de padding hacia la punta (izquierda
+  `paddingLeft`, derecha `paddingRight`), el centro de cada
+  icono queda a 40 dp del extremo interior: el centro de la
+  semicircunferencia de la punta (radio 40 dp), aire
+  equilibrado a ambos lados, simetrico y moviendose con la
+  pildora al deslizar. Separacion, forma, sin skins y sin
+  solape intactos. Verificado en escritorio parametros M11
+  720x1560: reposo y deslizando revisados ampliados
+  (`liquid-glass-m11-bloqueo.png`,
+  `liquid-glass-m11-bloqueo-deslizando.png`), gesto de
+  desbloqueo reverificado. Tests crate 26/26. Sin verificar
+  en hardware M11/S3 mini; no se firma OTA sin orden de Raul.
+
 ## Compilar, ejecutar y reproducir
 
 Material y demo de escritorio (captura + mediciones):

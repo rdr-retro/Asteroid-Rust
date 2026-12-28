@@ -849,11 +849,23 @@ public class SlidingTab extends ViewGroup {
         mRightSlider.glassElongatedPill = elongatedPill;
         if (elongatedPill) {
             // Solo alargar la pildora: 104 -> 160dp de ancho,
-            // misma altura (80dp). El icono queda centrado en la
-            // pildora porque la pestaña misma es la pildora.
+            // misma altura (80dp).
             final int pillWidth = (int) (160 * mDensity);
             mLeftSlider.handleWidth = pillWidth;
             mRightSlider.handleWidth = pillWidth;
+            // Icono justo en la punta (correccion de Raul
+            // 2026-12-28: «ajusta los iconos justo en la punta ni
+            // muy cerca ni muy lejos»): centrado en la pestana
+            // completa quedaba a 24dp del borde exterior, con la
+            // punta interior vacia. Con 80dp de padding hacia la
+            // punta, el centro del icono queda a 40dp del extremo
+            // interior: el centro de la semicircunferencia de la
+            // punta (radio 40dp), aire equilibrado a ambos lados.
+            // Simetrico en ambas pildoras y se mueve con ella al
+            // deslizar.
+            final int tipPad = (int) (80 * mDensity);
+            mLeftSlider.tab.setPadding(tipPad, 0, 0, 0);
+            mRightSlider.tab.setPadding(0, 0, tipPad, 0);
             mLeftSlider.hideTarget();
             mRightSlider.hideTarget();
             requestLayout();
