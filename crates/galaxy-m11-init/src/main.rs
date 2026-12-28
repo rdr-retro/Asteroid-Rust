@@ -61,7 +61,7 @@ mod super_camera;
 /// Densidad para un ancho de panel: lógico ~360dp de ancho
 /// (720px -> 2.0 exacto en el M11), acotada 1.0..=3.0.
 /// Número de esta versión: el de la ROM y el de la actualización.
-macro_rules! version { () => { "97" } }
+macro_rules! version { () => { "98" } }
 pub(crate) use version;
 
 fn density_for_width(width: usize) -> f32 {
@@ -3882,7 +3882,10 @@ fn run_launcher(mut fb: Framebuffer) {
             continue;
         }
         // Con el motor en marcha, la interfaz solo anota órdenes.
-        if gpu::ready() != asteroid_vm::record::recording() {
+        // host_recording, no recording: la VM puede pintar un
+        // fotograma en CPU si lleva Liquid Glass visible, y eso
+        // no es que el motor GPU se haya parado.
+        if gpu::ready() != asteroid_vm::record::host_recording() {
             asteroid_vm::record::set_recording(gpu::ready());
             vm.redraw();
         }
@@ -4161,11 +4164,20 @@ fn dry_run(script: &str) {
                 match (cpu, gpu) {
                     (Some(a), Some(b)) => {
                         let mut wire = Vec::new();
-                        let scene = b.scene().expect("anotado");
-                        let _ = record::Wire::default().frame(scene, &mut wire);
-                        let ok = [("", a.to_png()), ("-r", b.to_png())].iter().all(|(s, png)| std::fs::write(format!("{}{s}.png", words[1]), png).is_ok());
-                        let ok = ok && std::fs::write(format!("{}.ordenes", words[1]), &wire).is_ok();
-                        Ok(format!("{ok}: {} órdenes, {} capas, {} imágenes, {} KB", scene.ops.len(), scene.layers.len(), scene.textures.len(), wire.len() / 1024))
+                        // Con cristal visible no hay escena: el
+                        // fotograma va en CPU como imagen (v98).
+                        match b.scene() {
+                            None => {
+                                let ok = std::fs::write(format!("{}.png", words[1]), b.to_png()).is_ok();
+                                Ok(format!("{ok}: cristal en CPU, sin órdenes"))
+                            }
+                            Some(scene) => {
+                                let _ = record::Wire::default().frame(scene, &mut wire);
+                                let ok = [("", a.to_png()), ("-r", b.to_png())].iter().all(|(s, png)| std::fs::write(format!("{}{s}.png", words[1]), png).is_ok());
+                                let ok = ok && std::fs::write(format!("{}.ordenes", words[1]), &wire).is_ok();
+                                Ok(format!("{ok}: {} órdenes, {} capas, {} imágenes, {} KB", scene.ops.len(), scene.layers.len(), scene.textures.len(), wire.len() / 1024))
+                            }
+                        }
                     }
                     _ => Err("sin contenido".into()),
                 }

@@ -1067,6 +1067,9 @@ pub struct Vm {
     last_frame_fingerprint: Option<u64>,
     last_frame_size: (usize, usize, u32),
     force_render: bool,
+    /// Último fotograma pintado en CPU por llevar cristal visible:
+    /// si el modo cambia, hay que redibujar aunque la huella no.
+    last_glass_cpu: bool,
     /// `postInvalidateOnAnimation` dentro de `onDraw`: otro fotograma
     /// después del que se está dibujando.
     next_frame: bool,
@@ -1496,6 +1499,7 @@ impl Vm {
             drawer_drag: None,
             drawer_canvas: None,
             force_render: true,
+            last_glass_cpu: false,
             next_frame: false,
             last_frame: None,
             fade_base: None,
@@ -3618,8 +3622,10 @@ impl Vm {
 
     fn render_gui_inner(&mut self, width: usize, height: usize, force: bool) -> FrameState {
         let render_started = std::time::Instant::now();
+        let prev_glass_cpu = crate::record::glass_cpu_frame();
         let out = if !force && (self.power_covers(width, height) || self.charging_covers(width, height)) { FrameState::Unchanged }
             else { self.render_gui_inner_timed(width, height, force) };
+        crate::record::set_glass_cpu_frame(prev_glass_cpu);
         let out = self.overlay_charging(out);
         let out = self.overlay_power(out);
         self.profile("render_gui", render_started);
@@ -3640,6 +3646,9 @@ impl Vm {
         gui::set_density(self.density);
         self.advance_shade();
         if self.keyguard.is_some() {
+            // Bloqueo de reserva con cristal (reloj y tirador): CPU.
+            crate::record::set_glass_cpu_frame(true);
+            if !self.last_glass_cpu { self.force_render = true; self.last_glass_cpu = true; }
             // Lock screen over everything; background work keeps going.
             let _ = self.poll_system_services();
             self.last_render_width = width as i32;
@@ -3668,6 +3677,17 @@ impl Vm {
         material::set_dark(gui::lock_dark() && self.resource_provider.as_ref().and_then(|p| p.window_background_color())
             .is_some_and(|c| (c >> 16 & 0xff) + (c >> 8 & 0xff) + (c & 0xff) < 384));
         self.sync_screen();
+        // Cristal visible (dock, cortina, bloqueo, llamada, demo):
+        // este fotograma se pinta en CPU con píxeles y se presenta
+        // como imagen; sin cristal, la ruta GPU de órdenes de
+        // siempre, sin coste. En el M11 v97 el cristal se saltaba
+        // en grabación y el dock desaparecía (Raúl, 2026-12-28).
+        let glass_cpu = self.shade_fraction > 0.001 || liquid::tree_has_glass(self);
+        crate::record::set_glass_cpu_frame(glass_cpu);
+        if glass_cpu != self.last_glass_cpu {
+            self.last_glass_cpu = glass_cpu;
+            self.force_render = true;
+        }
         // Si la pantalla acaba de girar, el tamaño del anfitrión es el de antes.
         let (width, height) = if self.screen_rotated() { (self.display_width as usize, self.display_height as usize) } else { (width, height) };
         let locked = self.lock_app_shown();

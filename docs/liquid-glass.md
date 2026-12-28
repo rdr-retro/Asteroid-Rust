@@ -812,6 +812,25 @@ No verificado:
   filo con el croma del fondo). Sin verificar en hardware
   M11/S3 mini ni llamada real.
 
+
+- OTA v98 M11, cristal en ruta GPU (orden de Raúl 2026-12-28 tras
+  probar la v97 en su M11: dock desaparecía, bloqueo blanquecino,
+  cortina igual). Causa: con el motor GPU el init grababa órdenes
+  sin píxeles y todo el cristal se saltaba; las capturas eran de
+  escritorio CPU. Arreglo: la VM decide por fotograma; con cristal
+  visible (dock, cortina bajando, bloqueo, llamada, cualquier
+  marca en el árbol) pinta en CPU con píxeles y el presentador lo
+  sube como imagen (`Scene::of`); sin cristal, ruta GPU de
+  siempre. Inicio recompilado con `clean=1` en el dex (la v97
+  llevaba el launcher atrasado sin él). Verificación en modo
+  grabación (`apk-run --record`, parámetros M11 720x1560): inicio,
+  cortina y bloqueo con cristal visible; tests de regresión
+  `dock_glass_survives_gpu_recording_mode` y
+  `glass_survives_gpu_recording_mode`. Coste host dev, frame
+  completo 720x1560: inicio ~74 ms, cortina ~163 ms, bloqueo
+  ~83 ms (solo en frames dibujados; quieto no se redibuja). Sin
+  verificar en hardware M11 real hasta que Raúl pruebe la v98.
+
 ## Compilar, ejecutar y reproducir
 
 Material y demo de escritorio (captura + mediciones):

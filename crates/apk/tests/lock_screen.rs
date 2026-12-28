@@ -169,3 +169,24 @@ fn a_call_opens_over_anything_and_goes_away() {
     run_for(&mut vm, 300);
     assert!(vm.is_locked() && !on_call(&vm), "{} {:?} {:#?}", vm.is_locked(), vm.foreground_activity(), vm.framework_log_tail(14));
 }
+
+#[test]
+fn glass_survives_gpu_recording_mode() {
+    // M11 v97 (Raúl, 2026-12-28): con el motor GPU, la grabación de
+    // órdenes saltaba todo el cristal y el bloqueo salía blanquecino
+    // sin reloj ni tiradores. Con cristal visible el fotograma va
+    // en CPU con píxeles y se presenta como imagen.
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut vm = home();
+    asteroid_vm::record::set_recording(true);
+    vm.lock_screen();
+    let shot = vm.render_gui(W, H).unwrap();
+    asteroid_vm::record::set_recording(false);
+    assert!(shot.scene().is_none(), "con cristal no hay escena de órdenes");
+    assert_eq!(shot.pixels.len(), W * H);
+    assert!(vm.framework_log_tail(400).iter().any(|l| l.contains("Liquid Glass:")),
+        "{:#?}", vm.framework_log_tail(12));
+    // Ni velo blanco uniforme: el fondo y los dígitos se distinguen.
+    let colors: std::collections::HashSet<u32> = shot.pixels.iter().copied().collect();
+    assert!(colors.len() > 100, "pantalla blanquecina: {} colores", colors.len());
+}

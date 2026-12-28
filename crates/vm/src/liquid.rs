@@ -249,6 +249,28 @@ fn collect(vm: &Vm, node: &ViewNode, density: f32, out: &mut Vec<GlassElement>,
     }
 }
 
+/// ¿Hay cristal visible en el árbol? Marca de elemento o de máscara
+/// en una vista visible, sin exigir bounds: antes de colocar, el
+/// dock puede medir cero y aun así este fotograma va en CPU.
+pub(crate) fn tree_has_glass(vm: &Vm) -> bool {
+    fn walk(vm: &Vm, node: &ViewNode) -> bool {
+        if node.visibility != 0 {
+            return false;
+        }
+        let mut tag = node.tag.clone();
+        if !tag.starts_with(TAG_PREFIX) && node.handle != 0 {
+            let h = vm.obj_field(node.handle, "Landroid/view/View;", "mTag", "Ljava/lang/Object;");
+            if h != 0 {
+                if let Some(s) = vm.string_value(h) {
+                    tag = s.to_string();
+                }
+            }
+        }
+        tag.starts_with(TAG_PREFIX) || node.children.iter().any(|c| walk(vm, c))
+    }
+    vm.content_view.as_ref().is_some_and(|root| walk(vm, root))
+}
+
 /// Rellena con cristal los elementos marcados de la app en ejecución.
 /// `generation` es la huella del frame: si el fondo no cambió, el
 /// backdrop compartido se reusa.

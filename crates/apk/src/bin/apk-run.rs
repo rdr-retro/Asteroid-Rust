@@ -119,6 +119,7 @@ fn real_main() -> i32 {
     let mut actions: Vec<Action> = Vec::new();
     let mut bridge_socket: Option<std::path::PathBuf> = None;
     let mut shade = false;
+    let mut record = false;
     let mut lock_dark: Option<bool> = None;
     let mut nav = false;
     let mut install_paths: Vec<String> = Vec::new();
@@ -246,6 +247,10 @@ fn real_main() -> i32 {
                 shade = true;
                 i += 1;
             }
+            // Modo grabación de órdenes del M11 con GPU: el cristal
+            // debe seguir visible (fotograma CPU presentado como
+            // imagen). Diagnóstico v98, orden de Raúl 2026-12-28.
+            "--record" => { record = true; i += 1; }
             "--window" => {
                 window = true;
                 i += 1;
@@ -774,6 +779,10 @@ fn real_main() -> i32 {
     }
     if shade {
         vm.set_shade_open(true);
+    }
+    if record {
+        asteroid_vm::record::set_recording(true);
+        vm.redraw();
     }
     for line in vm.framework_log() {
         println!("framework: {line}");
