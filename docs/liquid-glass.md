@@ -108,7 +108,7 @@ Parámetros opcionales, separados por `;`:
 | `hole` | `cx,cy,r` en dp relativos al elemento, repetible (máx. 4) | sin huecos; círculo sin cristal para contenido sobre el material (iconos del dock) |
 | `alpha` | `0..1` | `1`; funde el cristal al retirar el elemento |
 | `clean` | `1` \| `0` | `0`; cristal limpio sobre fondo de color (dock) |
-| `panel` | `1` \| `0` | `0`; panel grande del sistema (cortina): sin lupa gigante, borde inferior redondeado, blur reducido a 1/4 |
+| `panel` | `1` \| `0` | `0`; panel grande del sistema (cortina): lupa con desplazamiento saturado, borde inferior redondeado, blur reducido a 1/4 |
 
 El `blur` es un desenfoque gaussiano ligero POR ENCIMA del cristal ya
 pintado, opt-in por elemento (orden de Raúl: el mismo botón con el
@@ -235,15 +235,22 @@ El dock queda como estaba, sin tocar.
   integrado bajo el gaussiano sin sobresalir ni marrones, y
   contención estricta: nada blanco fuera de la forma, esquinas
   limpias sin líneas ni rectángulo interior.
-- Sin lupa gigante: un panel de 720x1464 con la lupa de la gota
-  desplazaría el fondo ~170 px en los extremos. El camino `panel`
-  del material hace interior identidad + tinte (mezcla entera
-  rápida), refracta solo el borde inferior y reduce el gaussiano a
-  1/4 antes de aplicarlo (a resolución completa costaba ~140
-  ms/frame medidos; la gota a pantalla completa, ~181). El snapshot
-  in-place del panel es solo la franja inferior (720x96), no la
-  pantalla entera; en `Fake` snapshot y blur son cero y queda tinte
-  translúcido con filo inferior.
+- Lupa del panel (orden posterior de Raúl: «se tiene que
+  distorsionar más efecto lupa el desenfoque está bien»; el
+  gaussiano no cambió): un panel de 720x1464 con la lupa lineal de
+  la gota desplazaría el fondo ~170 px en los extremos, así que el
+  panel usa desplazamiento saturado tanh al ampliar el gaussiano
+  reducido: amplía ~1,22 en el centro y dobla el fondo ~40 px en
+  los lados y ~57 px en el borde inferior en `Full` (~0,7× en
+  `Reduced`; en `Fake` no hay lupa ni blur). Además el doblez del
+  rim inferior subió de 0,34×rim a 0,85×rim como el dock limpio.
+  El gaussiano sigue reducido a 1/4 antes de aplicarlo (a
+  resolución completa costaba ~140 ms/frame medidos; la gota a
+  pantalla completa, ~181) y el snapshot in-place del panel sigue
+  siendo solo la franja inferior (720x96), no la pantalla entera;
+  en `Fake` snapshot y blur son cero y queda tinte translúcido con
+  filo inferior. El contenido de la cortina va sobre el cristal y
+  no se distorsiona.
 - Gesto intacto: el panel revelado sigue al dedo píxel a píxel y al
   soltar se asienta como antes (v92). El contenido no se sale del
   panel revelado y el velo sobre lo no tapado se mantiene. Con la
@@ -252,17 +259,23 @@ El dock queda como estaba, sin tocar.
   el suyo.
 - Verificado en escritorio: captura `liquid-glass-cortina.png`
   (720x1560, densidad 2, con barra de navegación, cortina abierta
-  sobre el inicio: fondo desenfocado visible tras el cristal, borde
-  inferior redondeado sobre la navegación, contenido legible);
+  sobre el inicio: fondo desenfocado y ampliado tras el cristal
+  —la fecha y el icono de Teléfono se ven más grandes y doblados—,
+  borde inferior redondeado sobre la navegación, contenido
+  legible) y `liquid-glass-cortina-lupa.png` (la misma cortina
+  sobre el Lorem ipsum de la demo, fondo de prueba: texto
+  claramente ampliado y doblado en los bordes);
   arrastre parcial a fracción 0,51 con el borde redondeado siguiendo
   al dedo y el dock intacto debajo; toque en el tile Bluetooth con
   la cortina abierta: «Bluetooth activado». Log: «Liquid Glass:
   cortina con desenfoque compuesta por el sistema (Full, borde
   redondeado, snapshot+blur N bytes)».
 - Rendimiento (host compartido, release, solo cristal, panel
-  720x1464 con blur 6 px, 60 frames, superficie restaurada fuera
-  del cronómetro): Full ~33-37 ms/frame, Reduced ~31-36, Fake
-  ~3,5-4,6. Memoria retenida reutilizada: 803.520 bytes en
+  720x1464 con blur 6 px, 60 frames): antes de la lupa Full 35,0,
+  Reduced 36,1, Fake 5,1 ms/frame; con la lupa Full ~33,7-38,5,
+  Reduced ~31,8-33,6, Fake ~4,5-4,7: dentro del ruido del host,
+  la lupa no añade buffers ni pases (solo cambia dónde muestrea
+  la ampliación del gaussiano). Memoria retenida reutilizada: 803.520 bytes en
   Full/Reduced (franja snapshot 276.480 + buffers del gaussiano
   reducido 527.040), 0 en Fake. Es el elemento más caro del sistema
   por área (~1M de píxeles): solo cuesta en frames que se dibujan
@@ -481,6 +494,14 @@ No verificado:
   dibujado sobre el cristal; gesto que sigue al dedo intacto y
   cristal de la app bajo la cortina sin componerse encima. Tests
   20/20, identidad aprobada intacta.
+- Cortina con más lupa (orden de Raúl: «se tiene que distorsionar
+  más efecto lupa el desenfoque está bien»): desenfoque intacto,
+  lupa de desplazamiento saturado al ampliar el gaussiano
+  (~1,22 en el centro, ~40 px de doblez lateral y ~57 px abajo en
+  Full) y rim inferior a 0,85×rim. Test del panel actualizado:
+  línea del fondo ampliada pero acotada en vertical y lateral.
+  Tests 20/20, identidad demo/dock intacta, gesto y tile
+  reverificados en escritorio.
 
 ## Compilar, ejecutar y reproducir
 

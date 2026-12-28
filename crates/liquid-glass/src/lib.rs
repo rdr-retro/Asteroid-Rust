@@ -87,13 +87,15 @@ pub struct GlassElement {
     /// rim, sin dispersión ni purificación RGB. Solo fondo refractado
     /// y filo. También se activa solo si hay huecos de iconos.
     pub clean: bool,
-    /// Panel grande del sistema (cortina de notificaciones): sin lupa
-    /// gigante (el interior no amplía), refracción solo en el borde
-    /// inferior redondeado, tinte oscuro uniforme para legibilidad
-    /// (`tint` ARGB: el alfa es la fuerza de la mezcla) y gaussiano
-    /// reducido a 1/4 para no costar como la
-    /// gota a pantalla completa. Sin `panel`, la salida aprobada de
-    /// demo y dock es idéntica píxel a píxel.
+    /// Panel grande del sistema (cortina de notificaciones): lupa
+    /// fuerte con desplazamiento saturado (amplía ~1,22 en el centro
+    /// y dobla el fondo decenas de px en los bordes, sin el
+    /// desplazamiento absurdo de la gota a pantalla completa),
+    /// refracción en el borde inferior redondeado, tinte oscuro
+    /// uniforme para legibilidad (`tint` ARGB: el alfa es la fuerza
+    /// de la mezcla) y gaussiano reducido a 1/4 para no costar como
+    /// la gota a pantalla completa. Sin `panel`, la salida aprobada
+    /// de demo y dock es idéntica píxel a píxel.
     pub panel: bool,
 }
 
@@ -927,12 +929,15 @@ fn draw_element(
 }
 
 /// Panel grande del sistema (cortina de notificaciones, orden de
-/// Raúl 2026-12-28: variante con desenfoque y borde redondeado).
-/// No es una gota gigante: sin lupa (ampliaría el fondo 170 px en
-/// los extremos), interior identidad con tinte oscuro uniforme para
-/// que el contenido claro de la cortina se lea, y refracción con
-/// RGB suave solo en el borde inferior redondeado. Los lados van a
-/// ras de pantalla: sin filo vertical ni líneas en las esquinas.
+/// Raúl 2026-12-28: variante con desenfoque y borde redondeado;
+/// después pidió más distorsión/lupa con el desenfoque igual).
+/// Interior con tinte oscuro uniforme para que el contenido claro
+/// de la cortina se lea, refracción fuerte con RGB suave en el
+/// borde inferior redondeado, y la lupa del panel se aplica al
+/// ampliar el gaussiano reducido en `blur_panel` (desplazamiento
+/// saturado: amplía el centro sin mover el fondo 170 px en los
+/// extremos como haría la gota). Los lados van a ras de pantalla:
+/// sin filo vertical ni líneas en las esquinas.
 /// `in_place`: el interior lee el propio píxel y `src` solo lleva
 /// la franja inferior snapshot para refractar el borde.
 fn draw_panel(
@@ -945,9 +950,11 @@ fn draw_panel(
     in_place: bool,
 ) -> usize {
     let rim = (e.h * 0.16).clamp(10.0, 42.0);
+    // Doblez del borde inferior como el del dock limpio (0,85×rim):
+    // con 0,34×rim la distorsión apenas se notaba tras el gaussiano.
     let refract = match quality {
-        Quality::Full => rim * 0.34,
-        Quality::Reduced => rim * 0.28,
+        Quality::Full => rim * 0.85,
+        Quality::Reduced => rim * 0.65,
         Quality::Fake => 0.0,
     };
     let (tr, tg, tb) = if e.tint != 0 {
@@ -1234,14 +1241,29 @@ fn blur_panel(
             0
         });
     }
-    // Ampliación bilineal enmascarada a la forma del panel. Mapa x
-    // precalculado una vez y filas reducidas mezcladas por fila:
-    // sin divisiones ni 12 lecturas por píxel.
+    // Ampliación bilineal enmascarada a la forma del panel, CON la
+    // lupa del panel (orden de Raúl: más distorsión, desenfoque
+    // igual): el mapa de muestreo se tira hacia el centro con
+    // desplazamiento saturado tanh —amplía ~1,22 en el centro y
+    // dobla el fondo ~40 px en los lados y ~57 px abajo en Full,
+    // sin el desplazamiento lineal de la gota—. Se aplica sobre el
+    // gaussiano ya calculado: mismo blur, mismo coste de buffers,
+    // solo cambia dónde muestrea cada píxel. Mapa x precalculado
+    // una vez y filas reducidas mezcladas por fila.
     let rim = (e.h * 0.16).clamp(10.0, 42.0);
     let g = geom(e);
     let small_ref: &[u32] = small;
+    let (cap_x, cap_y) = match quality {
+        Quality::Full => ((e.w * 0.06).min(44.0), (e.h * 0.04).min(60.0)),
+        Quality::Reduced => ((e.w * 0.042).min(31.0), (e.h * 0.028).min(42.0)),
+        Quality::Fake => (0.0, 0.0),
+    };
+    let (cx, cy) = (e.x + e.w / 2.0, e.y + e.h / 2.0);
+    let (scale_x, scale_y) = ((e.w * 0.32).max(1.0), (e.h * 0.22).max(1.0));
     let xmap: Vec<(usize, f32)> = (0..bw).map(|dx| {
-        let fx = ((dx as f32 + 0.5) / factor as f32 - 0.5).clamp(0.0, (sw - 1) as f32);
+        let px = x0 as f32 + dx as f32 + 0.5;
+        let warped = px - cap_x * ((px - cx) / scale_x).tanh();
+        let fx = ((warped - x0 as f32) / factor as f32 - 0.5).clamp(0.0, (sw - 1) as f32);
         (fx as usize, fx - fx as usize as f32)
     }).collect();
     par_rows(surface, w, y0 as usize, y1 as usize, bw * bh, |row0, rows| {
@@ -1251,7 +1273,9 @@ fn blur_panel(
         for (ri, row) in rows.chunks_mut(w).enumerate() {
             let y = (row0 + ri) as i32;
             let Some((sx0, sx1)) = row_span(&g, y as f32 + 0.5, 0.0) else { continue };
-            let fy = (((y - y0) as f32 + 0.5) / factor as f32 - 0.5)
+            let py = y as f32 + 0.5;
+            let warped_y = py - cap_y * ((py - cy) / scale_y).tanh();
+            let fy = ((warped_y - y0 as f32) / factor as f32 - 0.5)
                 .clamp(0.0, (sh - 1) as f32);
             let iy = fy as usize;
             let iy1 = (iy + 1).min(sh - 1);
@@ -2079,10 +2103,13 @@ mod tests {
         assert_ne!(surface[590 * w + 360], bg[590 * w + 360]);
         // Debajo del panel no se toca nada.
         assert_eq!(surface[700 * w + 360], bg[700 * w + 360]);
-        // Sin lupa gigante: una línea del fondo en el interior no se
-        // desplaza hacia el centro como en la gota.
+        // Lupa del panel visible pero acotada (orden de Raúl: más
+        // distorsión, desenfoque igual): una línea del fondo sobre
+        // el centro se ve ampliada —más lejos del centro— pero el
+        // desplazamiento satura, no es la lupa lineal de la gota.
         let mut bg2 = vec![0xfff0_f0f0; w * h];
         for x in 0..w { bg2[200 * w + x] = 0xff00_0000; }
+        for y in 0..h { bg2[y * w + 200] = 0xff00_0000; }
         let mut surface2 = bg2.clone();
         let mut c2 = GlassContainer::new(Quality::Full);
         c2.set_elements(vec![el]);
@@ -2090,7 +2117,12 @@ mod tests {
         let darkest = (150..260)
             .min_by_key(|&y| surface2[y * w + 360] >> 16 & 255)
             .unwrap();
-        assert!((196..=204).contains(&darkest),
-            "lupa gigante en el panel: línea en y={darkest}");
+        assert!((180..=194).contains(&darkest),
+            "lupa del panel no visible o desbocada: línea en y={darkest} (fondo en 200)");
+        let darkest_x = (120..280)
+            .min_by_key(|&x| surface2[300 * w + x] >> 16 & 255)
+            .unwrap();
+        assert!((155..=190).contains(&darkest_x),
+            "lupa lateral del panel no visible o desbocada: línea en x={darkest_x} (fondo en 200)");
     }
 }
