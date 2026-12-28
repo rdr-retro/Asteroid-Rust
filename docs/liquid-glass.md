@@ -854,6 +854,32 @@ No verificado:
   25/25 y parseo VM con la lente 168x120. Sin verificar en
   hardware M11/S3 mini; no se firma OTA sin orden de Raúl.
 
+- Slider de bloqueo entero de cristal, forma completa sin pildora
+  (correccion de Raul 2026-12-28: «Fatal el slider completo con
+  forma completa sin pildora»; la lente grande 168x120 de la
+  entrada anterior tambien quedo rechazada). Solo slider de
+  bloqueo y su gemelo de sonido; dock, cortina, llamada, digitos
+  y fondo intactos, sin velo blanquecino. La zona completa del
+  slider es la franja inferior de lado a lado del `SlidingTab`
+  (`match_parent` x 80 dp; en el M11 720x1560 a densidad 2, la
+  vista mide 688x160 px con insets y el cristal se extiende
+  `ox=-40;ow=80` fuera de pantalla por ambos lados: 848x160 px de
+  geometria, visible de borde a borde, radio 1 dp). La marca va
+  en el `SlidingTab` entero, no en cada pestana, con el parametro
+  nuevo `strip=1`: lente cilindrica, lupa solo en vertical, sin
+  desplazar el fondo ni el icono en horizontal y sin huecos que
+  dejaban discos visibles sobre el fondo. En reposo y deslizando
+  la franja entera es cristal, icono nitido encima, sin picos
+  oscuros ni pliegues. Verificado en escritorio con parametros
+  M11 720x1560: bloqueo en reposo y deslizando
+  (`liquid-glass-m11-bloqueo.png`,
+  `liquid-glass-m11-bloqueo-deslizando.png`), fondo perfectisimo
+  fuera de la franja y gesto de desbloqueo reverificado
+  (`--swipe 104,1320,620,1320`: desbloqueado). Test nuevo
+  `full_strip_is_cylindrical_no_horizontal_shift` en el crate y
+  parseo VM con la franja completa. Sin verificar en hardware
+  M11/S3 mini; no se firma OTA sin orden de Raul.
+
 ## Compilar, ejecutar y reproducir
 
 Material y demo de escritorio (captura + mediciones):

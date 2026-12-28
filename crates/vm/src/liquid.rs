@@ -15,8 +15,11 @@
 //! `ox=<dp>`/`ow=<dp>`/`oy=<dp>`/`oh=<dp>` desplazan/ensanchan la
 //! geometría del cristal respecto a la vista (tiradores pegados al
 //! borde de pantalla: el cristal se extiende fuera para que el lado
-//! del borde sea recto; slider de bloqueo: lente completa grande
-//! centrada en el tirador, orden de Raúl 2026-12-28).
+//! del borde sea recto).
+//! `strip=1` marca una franja completa de lado a lado (slider de
+//! bloqueo entero, forma completa sin pildora, orden de Raul
+//! 2026-12-28): lente cilindrica, lupa solo en vertical, sin
+//! desplazar el fondo ni el icono en horizontal.
 //! Marca de máscara para texto: `asteroid:liquid-glass-mask` con
 //! `tint=0xAARRGGBB` opcional; el cristal vive dentro de la forma
 //! real de los glifos renderizados (reloj de bloqueo), no en un
@@ -123,6 +126,8 @@ fn parse_tag(tag: &str, bounds: (i32, i32, i32, i32), density: f32, pressed: boo
             // Panel grande (cortina): sin lupa gigante, borde
             // inferior redondeado, blur reducido.
             ("panel", v) => el.panel = v == "1" || v == "true",
+            // Franja completa lado a lado: lente cilindrica.
+            ("strip", v) => el.strip = v == "1" || v == "true",
             // Gaussiano ligero opt-in sobre el cristal (dp -> px).
             ("blur", v) => {
                 if let Ok(dp) = v.parse::<f32>() {
@@ -725,13 +730,16 @@ mod tests {
             "asteroid:liquid-glass;shape=rounded;radius=40;ox=-40;ow=40",
             (0, 1250, 208, 160), 2.0, false).unwrap();
         assert_eq!((el.x, el.w, el.radius), (-80.0, 288.0, 80.0));
-        // Lente completa del slider de bloqueo: 168x120 dp centrada
-        // en el tirador de 104x80, no una pildora pequena.
+        // Slider de bloqueo entero de cristal: la franja completa
+        // del SlidingTab (688x160 px en el M11) extendida fuera de
+        // pantalla por ambos lados, radio 1 dp y lente cilindrica:
+        // forma completa sin pildora (orden de Raul 2026-12-28).
         let el = parse_tag(
-            "asteroid:liquid-glass;shape=rounded;radius=60;ox=-32;ow=64;oy=-20;oh=40",
-            (0, 1250, 208, 160), 2.0, false).unwrap();
+            "asteroid:liquid-glass;shape=rounded;radius=1;interactive=1;clean=1;strip=1;ox=-40;ow=80",
+            (16, 1240, 688, 160), 2.0, false).unwrap();
         assert_eq!((el.x, el.y, el.w, el.h, el.radius),
-                   (-64.0, 1210.0, 336.0, 240.0, 120.0));
+                   (-64.0, 1240.0, 848.0, 160.0, 2.0));
+        assert!(el.strip && el.clean && el.interactive);
         // Marca de máscara de texto (reloj de bloqueo).
         assert_eq!(parse_mask_tag("asteroid:liquid-glass-mask;tint=0xff004c6c"),
             Some((0xff00_4c6c, None)));

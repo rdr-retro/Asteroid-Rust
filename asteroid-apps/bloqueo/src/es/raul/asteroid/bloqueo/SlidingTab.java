@@ -78,7 +78,7 @@ public class SlidingTab extends ViewGroup {
     private int mOrientation;
 
     private boolean mLiquidGlass;
-    private boolean mGlassLens;
+    private boolean mGlassFullStrip;
     private Slider mLeftSlider;
     private Slider mRightSlider;
     private Slider mCurrentSlider;
@@ -797,15 +797,17 @@ public class SlidingTab extends ViewGroup {
     }
 
     /**
-     * Como setLiquidGlass, pero con la forma completa de lente
-     * grande que pide Raul para el slider de bloqueo (2026-12-28:
-     * «la forma del slider debe ser completa como lentisima no una
-     * pildora pequena»): lente de 168x120 dp centrada en el
-     * tirador de 104x80, en reposo y deslizando. La llamada sigue
-     * con la forma de siempre.
+     * Como setLiquidGlass, pero el slider de bloqueo entero es
+     * cristal con su forma completa (correccion de Raul
+     * 2026-12-28: «Fatal el slider completo con forma completa sin
+     * pildora»; la lente grande anterior tambien estaba mal). La
+     * zona del slider es la franja inferior de lado a lado
+     * (match_parent x 80dp): esa franja entera es el cristal, sin
+     * ovalo ni pildora encima, en reposo y deslizando. La llamada
+     * sigue con la forma de siempre.
      */
-    public void setLiquidGlass(boolean on, boolean bigLens) {
-        mGlassLens = bigLens;
+    public void setLiquidGlass(boolean on, boolean fullStrip) {
+        mGlassFullStrip = fullStrip;
         mLiquidGlass = on && getContext().getPackageManager()
                 .hasSystemFeature("es.raul.asteroid.liquid_glass");
         if (!mLiquidGlass) return;
@@ -836,17 +838,23 @@ public class SlidingTab extends ViewGroup {
      */
     private void updateGlassTags() {
         if (!mLiquidGlass) return;
-        if (mGlassLens) {
-            // Lente completa: geometria expandida y centrada en el
-            // tirador en todo el recorrido; pegada al borde la
-            // lente sale de pantalla como una lente de verdad, sin
-            // encogerse a pildora ni perder la forma al deslizar.
-            final String lens = "asteroid:liquid-glass;shape=rounded;radius=60"
-                    + ";interactive=1;clean=1;ox=-32;ow=64;oy=-20;oh=40";
-            mLeftSlider.tab.setTag(lens);
-            mRightSlider.tab.setTag(lens);
+        if (mGlassFullStrip) {
+            // Franja completa: la marca va en el SlidingTab entero
+            // (match_parent x 80dp), no en cada pestana. Sin
+            // pildora: radio minimo y geometria extendida fuera de
+            // pantalla por los lados para que no haya esquinas ni
+            // extremos redondeados visibles; solo quedan los filos
+            // superior e inferior de la franja, de borde a borde.
+            // strip=1: lente cilindrica, lupa solo en vertical;
+            // el icono no sale duplicado ni hacen falta huecos que
+            // dejaban discos visibles sobre el fondo.
+            mLeftSlider.tab.setTag(null);
+            mRightSlider.tab.setTag(null);
+            setTag("asteroid:liquid-glass;shape=rounded;radius=1"
+                    + ";interactive=1;clean=1;strip=1;ox=-40;ow=80");
             return;
         }
+        setTag(null);
         final float leftExt = Math.max(0, Math.min(40,
                 40 - mLeftSlider.tab.getLeft() / mDensity));
         mLeftSlider.tab.setTag("asteroid:liquid-glass;shape=rounded;radius=40"

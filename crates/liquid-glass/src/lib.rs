@@ -97,11 +97,18 @@ pub struct GlassElement {
     /// la gota a pantalla completa. Sin `panel`, la salida aprobada
     /// de demo y dock es idéntica píxel a píxel.
     pub panel: bool,
+    /// Franja completa de lado a lado (slider de bloqueo entero,
+    /// orden de Raul 2026-12-28: forma completa sin pildora):
+    /// lente cilindrica, lupa solo en vertical. Sin esto la lupa
+    /// esferica desplazaba el fondo decenas de px en horizontal y
+    /// el icono del tirador salia duplicado/fantasma o hacian falta
+    /// huecos que dejaban discos visibles sobre el fondo.
+    pub strip: bool,
 }
 
 impl GlassElement {
     pub fn capsule(x: f32, y: f32, w: f32, h: f32) -> Self {
-        GlassElement { x, y, w, h, radius: h / 2.0, tint: 0, interactive: false, blur: 0.0, holes: [(0.0, 0.0, 0.0); 4], holes_n: 0, alpha: 1.0, clean: false, panel: false }
+        GlassElement { x, y, w, h, radius: h / 2.0, tint: 0, interactive: false, blur: 0.0, holes: [(0.0, 0.0, 0.0); 4], holes_n: 0, alpha: 1.0, clean: false, panel: false, strip: false }
     }
 }
 
@@ -184,6 +191,7 @@ impl GlassContainer {
             eat(e.alpha.to_bits() as u64);
             eat(e.clean as u64);
             eat(e.panel as u64);
+            eat(e.strip as u64);
             eat(e.holes_n as u64);
             for (hx, hy, hr) in e.holes {
                 eat(hx.to_bits() as u64);
@@ -696,6 +704,8 @@ fn draw_element(
     };
     let (cx, cy) = (e.x + e.w / 2.0, e.y + e.h / 2.0);
     let mag_k = 1.0 - 1.0 / magnify;
+    // Franja completa: sin lupa horizontal (lente cilindrica).
+    let mag_kx = if e.strip { 0.0 } else { mag_k };
 
     let (x0, y0) = (e.x.floor() as i32 - 2, e.y.floor() as i32 - 2);
     let (x1, y1) = ((e.x + e.w).ceil() as i32 + 2, (e.y + e.h).ceil() as i32 + 2);
@@ -735,7 +745,7 @@ fn draw_element(
                 // (clean_hole_backdrop), así que apagarla o recortarla
                 // aquí solo dibujaba arcos rodeando el icono.
                 let lf = 1.0;
-                let (sx, sy) = (px - (px - cx) * mag_k * lf,
+                let (sx, sy) = (px - (px - cx) * mag_kx * lf,
                                 py - (py - cy) * mag_k * lf);
                 let (r, g, b) = sample_rgb(src, sx, sy);
                 // Dock (elemento con huecos de iconos): cristal limpio,
@@ -823,7 +833,7 @@ fn draw_element(
                     let disp = (lens * 1.6).min(1.6)
                         * if (e.clean || e.holes_n > 0) { 0.0 }
                           else if e.blur > 0.0 { 0.55 } else { 1.0 };
-                    let (mx, my) = ((px - cx) * mag_k * lf, (py - cy) * mag_k * lf);
+                    let (mx, my) = ((px - cx) * mag_kx * lf, (py - cy) * mag_k * lf);
                     let at = |s: f32, sh: u32| {
                         sample_chan(src, px - mx - nx * s, py - my - ny * s, sh)
                     };
@@ -2341,6 +2351,41 @@ mod tests {
                 "lente plegada en y={y}: {prev} -> {v} (fondo monotono)");
             prev = v;
         }
+    }
+
+    #[test]
+    fn full_strip_is_cylindrical_no_horizontal_shift() {
+        // Slider de bloqueo entero (Raul 2026-12-28): franja de lado
+        // a lado con forma completa sin pildora. La lupa es solo
+        // vertical: una linea vertical del fondo no se desplaza en
+        // horizontal (el icono del tirador no sale fantasma) y una
+        // horizontal si se amplia en vertical como en el dock.
+        let (w, h) = (720, 400);
+        let mut bg = vec![0xfff2_f2f2; w * h];
+        for y in 0..h { bg[y * w + 100] = 0xff10_1010; }
+        for x in 0..w { bg[220 * w + x] = 0xff10_1010; }
+        let mut strip = GlassElement::capsule(-80.0, 100.0, 880.0, 160.0);
+        strip.radius = 2.0;
+        strip.clean = true;
+        strip.interactive = true;
+        strip.strip = true;
+        let mut surface = bg.clone();
+        let mut c = GlassContainer::new(Quality::Full);
+        c.set_elements(vec![strip]);
+        c.render(&mut surface, &bg, w, h, 1);
+        let lum = |p: u32| (p >> 16 & 255) + (p >> 8 & 255) + (p & 255);
+        let darkest_x = (40..300).min_by_key(|&x| lum(surface[180 * w + x])).unwrap();
+        assert!((98..=102).contains(&darkest_x),
+            "franja desplaza en horizontal: linea en x={darkest_x}, esperaba 100");
+        let darkest_y = (190..255).min_by_key(|&y| lum(surface[y * w + 360])).unwrap();
+        assert!((228..=236).contains(&darkest_y),
+            "franja sin lupa vertical: linea en y={darkest_y}, esperaba ~232");
+        // Forma completa: cristal hasta los bordes de pantalla, sin
+        // esquinas de pildora; fuera de la franja no se toca nada.
+        assert_ne!(surface[180 * w], bg[180 * w]);
+        assert_ne!(surface[180 * w + 719], bg[180 * w + 719]);
+        assert_eq!(surface[90 * w + 360], bg[90 * w + 360]);
+        assert_eq!(surface[270 * w + 360], bg[270 * w + 360]);
     }
 
     #[test]
