@@ -14,10 +14,13 @@
 //! `alpha=<0..1>` funde el cristal al retirar el elemento.
 //! `fg=<cx>,<cy>,<r>` redibuja el icono (src) de la vista POR ENCIMA
 //! del cristal ya compuesto, nitido y sin que el material le afecte
-//! (iconos de las pildoras de bloqueo, orden de Raul 2026-12-28):
-//! el disco se limpia del fondo muestreado para que el icono
-//! original no salga refractado debajo, y el cristal lo cubre sin
-//! dejar el circulo sin material de un `hole`.
+//! (iconos de las pildoras de bloqueo, orden de Raul 2026-12-28).
+//! El icono NO se dibuja en la primera pasada (`take_fg_src` lo
+//! retira antes de pintar el arbol y lo restaura despues): el fondo
+//! muestreado es el fondo real puro, sin disco limpiado por difusion
+//! bajo el icono, que se veia como una sombra difuminada (correccion
+//! de Raul 2026-12-28: «debajo de los iconos hay una sombra con
+//! desenfoque quitala»).
 //! `ox=<dp>`/`ow=<dp>`/`oy=<dp>`/`oh=<dp>` desplazan/ensanchan la
 //! geometría del cristal respecto a la vista (tiradores pegados al
 //! borde de pantalla: el cristal se extiende fuera para que el lado
@@ -313,6 +316,78 @@ pub(crate) fn tree_has_glass(vm: &Vm) -> bool {
     vm.content_view.as_ref().is_some_and(|root| walk(vm, root))
 }
 
+/// Retira el src (icono) de las vistas marcadas `fg=` antes de
+/// pintar el árbol: así el fondo que muestrea el cristal es el
+/// fondo real, sin el icono refractado debajo ni disco limpiado
+/// por difusión que se veía como sombra difuminada bajo el icono.
+/// Devuelve (handle, imagen) para restaurarlo tras pintar; el
+/// compositor lo redibuja por encima del cristal.
+pub(crate) fn take_fg_src(vm: &mut Vm) -> Vec<(u32, crate::gui::GuiImage)> {
+    fn handles(vm: &Vm, node: &ViewNode, out: &mut Vec<u32>) {
+        if node.visibility != 0 {
+            return;
+        }
+        let mut tag = node.tag.clone();
+        if !tag.starts_with(TAG_PREFIX) && node.handle != 0 {
+            let h = vm.obj_field(node.handle, "Landroid/view/View;", "mTag", "Ljava/lang/Object;");
+            if h != 0 {
+                if let Some(s) = vm.string_value(h) {
+                    tag = s.to_string();
+                }
+            }
+        }
+        if tag.starts_with(TAG_PREFIX) && tag.contains(";fg=") && node.src_image.is_some() {
+            out.push(node.handle);
+        }
+        for child in &node.children {
+            handles(vm, child, out);
+        }
+    }
+    fn take(node: &mut ViewNode, want: &[u32], out: &mut Vec<(u32, crate::gui::GuiImage)>) {
+        if want.contains(&node.handle) {
+            if let Some(img) = node.src_image.take() {
+                out.push((node.handle, img));
+            }
+        }
+        for child in &mut node.children {
+            take(child, want, out);
+        }
+    }
+    let mut want = Vec::new();
+    if let Some(root) = vm.content_view.as_ref() {
+        handles(vm, root, &mut want);
+    }
+    let mut taken = Vec::new();
+    if !want.is_empty() {
+        if let Some(root) = vm.content_view.as_mut() {
+            take(root, &want, &mut taken);
+        }
+    }
+    taken
+}
+
+/// Restaura los src retirados por `take_fg_src` (tras pintar el
+/// árbol, antes de componer: el compositor los necesita para
+/// redibujar el icono por encima del cristal).
+pub(crate) fn restore_fg_src(vm: &mut Vm, taken: Vec<(u32, crate::gui::GuiImage)>) {
+    fn put(node: &mut ViewNode, taken: &mut Vec<(u32, crate::gui::GuiImage)>) {
+        if let Some(i) = taken.iter().position(|(h, _)| *h == node.handle) {
+            let (_, img) = taken.swap_remove(i);
+            node.src_image = Some(img);
+        }
+        for child in &mut node.children {
+            put(child, taken);
+        }
+    }
+    if taken.is_empty() {
+        return;
+    }
+    let mut taken = taken;
+    if let Some(root) = vm.content_view.as_mut() {
+        put(root, &mut taken);
+    }
+}
+
 /// Rellena con cristal los elementos marcados de la app en ejecución.
 /// `generation` es la huella del frame: si el fondo no cambió, el
 /// backdrop compartido se reusa.
@@ -338,7 +413,14 @@ pub(crate) fn composite(vm: &mut Vm, fb: &mut Framebuffer, generation: u64, shad
         return;
     }
     let (w, h) = (fb.width, fb.height);
-    let Some(quality) = pick_quality(w * h) else { return };
+    let Some(quality) = pick_quality(w * h) else {
+        // Cristal apagado: el icono fg no se pintó en la primera
+        // pasada, hay que dibujarlo igualmente (sin cristal).
+        for (node, alpha) in &foreground {
+            crate::gui::redraw_node_src(fb, node, *alpha);
+        }
+        return;
+    };
     // Cristal en la fuente: máscara real de los glifos del nodo.
     // Con `canvas=<alfa>`, máscara del alfa del lienzo propio de la
     // vista (la forma que morfea de la llamada): el cristal sigue

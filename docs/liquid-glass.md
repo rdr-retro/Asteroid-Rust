@@ -1027,6 +1027,24 @@ No verificado:
   Sin verificar en hardware M11/S3 mini; no se firma OTA sin
   orden de Raul.
 
+- Sombra difuminada bajo los iconos de bloqueo (correccion de
+  Raul 2026-12-28: «debajo de los iconos hay una sombra con
+  desenfoque quitala»). Causa: el disco `fg` se limpiaba del
+  fondo muestreado por difusion suave (Laplace), y ese disco
+  liso se veia como sombra difuminada bajo el icono. Arreglo
+  de raiz: el icono `fg` ya no se dibuja en la primera pasada
+  (`take_fg_src`/`restore_fg_src` en la VM), el cristal
+  muestrea el fondo real puro y el crate ya no limpia los
+  discos `fg` (solo los huecos del dock). El icono se sigue
+  redibujando por encima, nitido; con el cristal apagado
+  tambien se dibuja. Verificado en escritorio parametros M11
+  720x1560: reposo y deslizando revisados ampliados x4, cero
+  sombra, textura real bajo el icono, gesto de desbloqueo
+  reverificado. Tests crate 28/28 (nuevo
+  `fg_disc_is_not_cleaned_into_a_blurred_shadow`) y parseo VM
+  1/1. Sin verificar en hardware M11/S3 mini; no se firma OTA
+  sin orden de Raul.
+
 ## Compilar, ejecutar y reproducir
 
 Material y demo de escritorio (captura + mediciones):

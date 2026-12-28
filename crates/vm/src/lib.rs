@@ -3835,7 +3835,14 @@ impl Vm {
         let t=std::time::Instant::now();
         let spare = self.old_frames.iter().position(|f| Arc::strong_count(f) == 1)
             .and_then(|i| Arc::into_inner(self.old_frames.swap_remove(i))).map_or_else(Vec::new, |f| f.pixels);
+        // Iconos fg (píldoras de bloqueo): fuera de la primera
+        // pasada para que el cristal muestree el fondo real, sin
+        // disco limpiado que se veía como sombra difuminada bajo
+        // el icono (Raúl, 2026-12-28). Se restauran tras pintar;
+        // el compositor los redibuja por encima del cristal.
+        let fg_src = liquid::take_fg_src(self);
         let Some(root) = self.content_view.as_ref() else {
+            liquid::restore_fg_src(self, fg_src);
             return FrameState::NoContent;
         };
         let mut fb = gui::draw_system(
@@ -3843,6 +3850,7 @@ impl Vm {
             status_bar, &items, shade, &status_state,
             nav_bar, recents_items.as_deref(), &mut canvases, spare,
         );
+        liquid::restore_fg_src(self, fg_src);
         if let Some(d) = self.drawer_drag {
             let content = self.obj_field(d.owner, "Landroid/widget/SlidingDrawer;", "mContent", "Landroid/view/View;");
             if let Some(img) = canvases.remove(&content).filter(|img| img.pixels.len() <= Self::MAX_DRAWER_CANVAS) {

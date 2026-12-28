@@ -81,10 +81,11 @@ pub struct GlassElement {
     pub holes_n: u8,
     /// Discos de contenido que va POR ENCIMA del cristal y se
     /// redibuja tras componer (iconos de bloqueo, orden de Raul
-    /// 2026-12-28): se limpian del fondo muestreado como los
-    /// huecos, para que el icono original no salga refractado
-    /// bajo el cristal, pero el cristal SI cubre el disco, sin
-    /// dejar el circulo sin material de un `hole`.
+    /// 2026-12-28). NO se limpian del fondo muestreado: el icono
+    /// no se dibuja en la primera pasada, el fondo es el real
+    /// puro. Limpiarlos por difusion dejaba un disco suave bajo
+    /// el icono, una sombra difuminada (correccion de Raul
+    /// 2026-12-28). Quedan en la huella del elemento.
     pub fg_holes: [(f32, f32, f32); 4],
     pub fg_holes_n: u8,
     /// Opacidad del cristal 0..1 (1 = aspecto aprobado). Para fundir
@@ -246,7 +247,7 @@ impl GlassContainer {
         // borde gris): el halo oscuro desplazado se leía como un
         // contorno grisáceo dibujado alrededor de cada elemento.
         // El cristal se define solo con su filo luminoso fino.
-        let has_holes = self.elements.iter().any(|e| e.holes_n > 0 || e.fg_holes_n > 0);
+        let has_holes = self.elements.iter().any(|e| e.holes_n > 0);
         let mut hole_scratch = std::mem::take(&mut self.hole_scratch);
         if has_holes {
             hole_scratch.clear();
@@ -564,8 +565,9 @@ fn clean_hole_backdrop(pixels: &mut [u32], w: usize, h: usize,
                        ox: i32, oy: i32, elements: &[GlassElement]) {
     if w == 0 || h == 0 || pixels.len() < w * h { return; }
     for e in elements {
-        for &(hx, hy, hr) in e.holes[..(e.holes_n as usize).min(4)].iter()
-            .chain(e.fg_holes[..(e.fg_holes_n as usize).min(4)].iter()) {
+        // Solo huecos del dock: los fg NO se limpian (el icono no
+        // va en el fondo; limpiarlos era la sombra difuminada).
+        for &(hx, hy, hr) in e.holes[..(e.holes_n as usize).min(4)].iter() {
             if hr <= 0.0 { continue; }
             let rr = hr + 1.0;
             // Rejilla gruesa (paso 4) sobre el disco + margen: fuera
@@ -2694,5 +2696,36 @@ mod tests {
             "noshade no aclara el rim inferior: {} vs {}", lum(&plain), lum(&shaded));
         // Fuera de la forma intacto en ambos.
         assert_eq!(plain[10 * w + 10], bg[10 * w + 10]);
+    }
+
+    #[test]
+    fn fg_disc_is_not_cleaned_into_a_blurred_shadow() {
+        // Iconos de bloqueo (correccion de Raul 2026-12-28: sombra
+        // difuminada bajo el icono): el disco fg no se limpia por
+        // difusion; la textura del fondo bajo el icono se conserva
+        // (el icono no va en el fondo, se redibuja encima).
+        let (w, h) = (400, 300);
+        // Fondo con textura fina: tablero de 4 px.
+        let mut bg = vec![0u32; w * h];
+        for y in 0..h { for x in 0..w {
+            bg[y * w + x] = if (x / 4 + y / 4) % 2 == 0 { 0xff20_60c0 } else { 0xffc0_e8ff };
+        } }
+        let render = |fg: bool| {
+            let mut surface = bg.clone();
+            let mut c = GlassContainer::new(Quality::Full);
+            let mut e = GlassElement::capsule(100.0, 100.0, 200.0, 80.0);
+            e.clean = true;
+            e.no_shade = true;
+            if fg {
+                e.fg_holes[0] = (228.0, 140.0, 44.0);
+                e.fg_holes_n = 1;
+            }
+            c.set_elements(vec![e]);
+            c.render_in_place(&mut surface, w, h, 1);
+            surface
+        };
+        // Con fg y sin fg, el cristal sobre el disco es identico:
+        // nada se difumina bajo el icono.
+        assert_eq!(render(true), render(false));
     }
 }
