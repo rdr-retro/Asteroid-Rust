@@ -111,8 +111,13 @@ El `blur` es un desenfoque gaussiano ligero POR ENCIMA del cristal ya
 pintado, opt-in por elemento (orden de Raúl: el mismo botón con el
 mismo glass y gaussiano ligero encima, sin perder el glass). Se
 aplica tras la refracción/lupa/RGB, separable y enmascarado a la forma
-del elemento, con buffer reutilizado solo de su caja; la banda RGB del
-filo se repurifica tras el gaussiano para que no salgan marrones. Sin
+del elemento, con buffer reutilizado solo de su caja. Con `blur` la
+dispersión RGB nace más suave (separación al 55 % y purificación
+suave) y queda BAJO el gaussiano, integrada en el cristal
+desenfocado; tras el gaussiano solo hay un empujón muy suave y
+supresión del canal intermedio contra marrones, sin posterizar
+(corrección de Raúl: antes la repurificación completa dejaba el RGB
+nítido sobresaliendo sobre el desenfoque). Sin
 `blur` el aspecto es exactamente el aprobado (refracción limpia, lupa
 1,30, RGB puro). En nivel `Fake` el blur se ignora (cero buffers).
 
@@ -276,6 +281,16 @@ No verificado:
   apagado junto al contorno antes de purificar (sin motas RGB
   sueltas sobre la línea ni banda blanca dura), sin difuminar la
   refracción ni mezclar el RGB interior.
+
+- Corrección «RGB sobresale sobre el desenfoque»: en el botón con
+  blur la separación RGB quedaba nítida por encima del gaussiano
+  (repurificación completa tras el blur). Ahora con blur la
+  dispersión nace al 55 % con purificación suave y queda bajo el
+  gaussiano; tras él solo empujón muy suave y supresión del canal
+  intermedio contra marrones, sin posterizar. Botón normal intacto,
+  RGB puro nítido. Test nuevo: filo con blur medido más suave que el
+  normal (menos píxeles saturados), RGB presente y sin marrones;
+  contención sin blanco fuera intacta.
 
 ## Compilar, ejecutar y reproducir
 

@@ -583,7 +583,13 @@ fn draw_element(
                     // purificación de canales de abajo evita los marrones
                     // que salían al mezclar canales a media tinta.
                     let shift = refract * lens;
-                    let disp = (lens * 1.8).min(1.8);
+                    // Con blur opt-in la dispersión nace más suave: el
+                    // gaussiano de encima la integra en el cristal
+                    // desenfocado en vez de dejar franjas duras
+                    // sobresaliendo (corrección de Raúl). Sin blur,
+                    // separación completa, RGB puro nítido.
+                    let disp = (lens * 1.8).min(1.8)
+                        * if e.blur > 0.0 { 0.55 } else { 1.0 };
                     let (mx, my) = ((px - cx) * mag_k, (py - cy) * mag_k);
                     let at = |s: f32, sh: u32| {
                         sample_chan(src,
@@ -655,7 +661,12 @@ fn draw_element(
                 let p = surface[i];
                 let (pr, pg, pb) = (p >> 16 & 255, p >> 8 & 255, p & 255);
                 let chroma = pr.max(pg).max(pb) - pr.min(pg).min(pb);
-                let k = 1.0 + 20.0 * ((chroma as f32 - 8.0) / 30.0).clamp(0.0, 1.0);
+                // Con blur, purificación suave desde el nacimiento: el
+                // RGB queda bajo el gaussiano, integrado y sin marrones
+                // (el pase de blur tira del canal intermedio), sin
+                // posterizar. Sin blur, purificación completa.
+                let strength = if e.blur > 0.0 { 2.0 } else { 20.0 };
+                let k = 1.0 + strength * ((chroma as f32 - 8.0) / 30.0).clamp(0.0, 1.0);
                 let purify = |c: u32| {
                     (128.0 + (c as f32 - 128.0) * k).clamp(0.0, 255.0) as u32
                 };
@@ -754,17 +765,43 @@ fn blur_over_glass(
             }
             let i = (y0 + y as i32) as usize * w + (x0 + x as i32) as usize;
             surface[i] = blend(surface[i], r, g, b, cover);
-            // El gaussiano mezcla las franjas RGB del filo: se repurifica
-            // la banda de dispersión para que sigan puras, sin marrones.
-            // Solo dentro de la forma: el blur no sale por fuera.
+            // El RGB ya venía purificado de draw_element y queda BAJO el
+            // gaussiano: el desenfoque lo suaviza integrado en el cristal.
+            // Antes se repurificaba aquí con la misma fuerza que sin blur
+            // y las franjas sobresalían nítidas sobre el cristal
+            // suavizado (corrección de Raúl). Ahora solo un empujón muy
+            // suave contra marrones, sin posterizar: el filo con blur se
+            // ve desenfocado como el resto. Solo dentro de la forma.
             if d > -rim && d < 0.0 {
                 let p = surface[i];
                 let (pr, pg, pb) = (p >> 16 & 255, p >> 8 & 255, p & 255);
                 let chroma = pr.max(pg).max(pb) - pr.min(pg).min(pb);
                 if chroma > 8 {
-                    let k = 1.0 + 20.0 * ((chroma as f32 - 8.0) / 30.0).clamp(0.0, 1.0);
+                    let k = 1.0 + 1.2 * ((chroma as f32 - 8.0) / 30.0).clamp(0.0, 1.0);
                     let purify = |c: u32| (128.0 + (c as f32 - 128.0) * k).clamp(0.0, 255.0) as u32;
-                    surface[i] = 0xff00_0000 | purify(pr) << 16 | purify(pg) << 8 | purify(pb);
+                    let (mut r, mut g, mut b) = (purify(pr), purify(pg), purify(pb));
+                    // Sin marrones sin endurecer: el gaussiano mezcla
+                    // franjas vecinas y el canal intermedio a media
+                    // tinta crea marrones/olivas. Se tira del canal
+                    // intermedio hacia el mínimo (hue limpio) de forma
+                    // proporcional: el degradado sigue suave, sin
+                    // posterizar ni sobresalir del desenfoque.
+                    let lo = r.min(g).min(b) as f32;
+                    let pull = |c: u32| (lo + (c as f32 - lo) * 0.35 + 0.5) as u32;
+                    if r >= g && g >= b {
+                        g = pull(g);
+                    } else if r >= b && b >= g {
+                        b = pull(b);
+                    } else if g >= r && r >= b {
+                        r = pull(r);
+                    } else if g >= b && b >= r {
+                        b = pull(b);
+                    } else if b >= r && r >= g {
+                        r = pull(r);
+                    } else {
+                        g = pull(g);
+                    }
+                    surface[i] = 0xff00_0000 | r << 16 | g << 8 | b;
                 }
                 surface[i] = fade_chroma(surface[i], fringe_fade(d));
             }
@@ -1068,6 +1105,65 @@ mod tests {
         // Y dentro del filo la dispersión sigue existiendo.
         let inside = (120..280).map(|y| (54..86).map(|x| chroma(x, y)).max().unwrap()).max().unwrap();
         assert!(inside > 90, "se perdió el RGB del filo: {inside}");
+    }
+
+    #[test]
+    fn blurred_rim_rgb_is_soft_not_sticking_out() {
+        // Corrección de Raúl: en el botón con desenfoque la separación
+        // RGB sobresalía sobre el gaussiano, nítida, y quedaba mal. La
+        // repurificación tras el blur la dejaba dura. Ahora el RGB del
+        // filo con blur debe medirse más suave que en el botón normal
+        // (menos píxeles saturados puros), seguir presente y sin
+        // marrones. El botón normal no cambia: RGB puro nítido.
+        let (w, h) = (400, 400);
+        let bg = striped(w, h);
+        let render = |blur: f32| {
+            let mut surface = bg.clone();
+            let mut el = GlassElement::capsule(50.0, 150.0, 300.0, 92.0);
+            el.blur = blur;
+            el.interactive = true;
+            let mut c = GlassContainer::new(Quality::Full);
+            c.set_elements(vec![el]);
+            c.render(&mut surface, &bg, w, h, 1);
+            (surface, el)
+        };
+        let metrics = |surface: &[u32], e: &GlassElement| {
+            let rim = (e.h * 0.16).clamp(10.0, 42.0);
+            let (mut saturated, mut colored, mut brown) = (0usize, 0usize, 0usize);
+            for y in 0..h {
+                for x in 0..w {
+                    let (d, _, _) = sdf(e, x as f32 + 0.5, y as f32 + 0.5);
+                    if d <= -rim || d >= -2.0 {
+                        continue;
+                    }
+                    let p = surface[y * w + x];
+                    let (r, g, b) = (p >> 16 & 255, p >> 8 & 255, p & 255);
+                    let chroma = r.max(g).max(b) - r.min(g).min(b);
+                    if chroma > 60 {
+                        colored += 1;
+                    }
+                    if chroma > 180 {
+                        saturated += 1;
+                    }
+                    // Marrón: rojo medio dominante, verde intermedio,
+                    // azul bajo (mezcla sucia de canales a media tinta).
+                    if (60..210).contains(&r) && r > g + 25 && g > b + 15 {
+                        brown += 1;
+                    }
+                }
+            }
+            (saturated, colored, brown)
+        };
+        let (plain, el) = render(0.0);
+        let (blurred, _) = render(4.0);
+        let (sat_p, col_p, brown_p) = metrics(&plain, &el);
+        let (sat_b, col_b, brown_b) = metrics(&blurred, &el);
+        assert!(sat_p > 0 && col_p > 0, "sin RGB en el botón normal: {sat_p}/{col_p}");
+        assert!(col_b > 0, "el blur se comió el RGB del filo");
+        assert!(sat_b * 2 < sat_p,
+            "RGB con blur sigue duro: saturados {sat_b} vs normal {sat_p}");
+        assert!(brown_b <= brown_p + 20,
+            "marrones con blur: {brown_b} vs normal {brown_p}");
     }
 
     #[test]
