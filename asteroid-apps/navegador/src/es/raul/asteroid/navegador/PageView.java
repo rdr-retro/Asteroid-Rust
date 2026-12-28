@@ -77,6 +77,7 @@ public class PageView extends View {
         final float[] margin = new float[4], padding = new float[4];
         float w = -1, h = -1, wp = -1, hp = -1, minw = 0, maxw = -1, maxp = -1;
         float radius = 0, bw = 0, minh = 0, maxh = -99999f, minPct = -99999f;
+        final float[] bws = new float[4]; // borde por lado [t,r,b,l]
         int justify = 0, items = 0, valign = 0, form = -1;
         final float[] view = {0, 0, 24, 24};
         // paths: cada entrada [fillArgb, subpaths], subpath = [x,y,x,y...]
@@ -111,6 +112,7 @@ public class PageView extends View {
                 minw = Math.max(0, dim(d, 4)); maxw = dim(d, 5); maxp = dim(d, 6);
                 radius = Math.max(0, dim(d, 7)); line = dim(d, 8);
                 bw = Math.max(0, dim(d, 9)); gap = Math.max(0, dim(d, 10));
+                for (int i = 0; i < 4; i++) bws[i] = bw;
                 minh = Math.max(0, dim(d, 11));
             }
             justify = (int) num(p, 15, 0);
@@ -161,6 +163,11 @@ public class PageView extends View {
                 translatePctX = edim(e, 23, 0); translatePctY = edim(e, 24, 0);
                 wrap = edim(e, 25, 0) == 1;
                 minPct = edim(e, 26, -99999);
+                // Borde por lado si el motor lo serializa (extra 27-30):
+                // border-width:12px 0 no estrecha el contenido.
+                if (e.length() > 30)
+                    for (int i = 0; i < 4; i++)
+                        bws[i] = Math.max(0, edim(e, 27 + i, bw));
             }
             shadowColor = color(p, 27);
             bgImage = str(p, 28);
@@ -195,6 +202,9 @@ public class PageView extends View {
         final String text;
         final List<Frag> children = new ArrayList<>();
         float x, y, left, top, w, h, cw, ch;
+        // Espaciado efectivo del layout (puede venir comprimido en
+        // filas flex estrechas); el pintado usa esto, no el CSS crudo.
+        final float[] mar = new float[4], pad = new float[4], bws = new float[4];
         Frag(Node node) { this(node, null); }
         Frag(Node node, String text) { this.node = node; this.text = text; }
         Frag(Node node, float w, float h, String text) {
@@ -237,6 +247,7 @@ public class PageView extends View {
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint bitmapPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private int boxes, fragments;
+    private float spacingScale = 1f;
     private float downX, downY;
     private long downTime;
 
@@ -504,9 +515,11 @@ public class PageView extends View {
     private Frag layout(Node n, float available, boolean shrink,
                         Float forced, Float forcedH, Float parentH) {
         if (++boxes > 75000) throw new IllegalStateException("Demasiadas cajas");
-        float mt = n.margin[0], mr = n.margin[1], mb = n.margin[2], ml = n.margin[3];
-        float pt = n.padding[0] + n.bw, pr = n.padding[1] + n.bw;
-        float pb = n.padding[2] + n.bw, pl = n.padding[3] + n.bw;
+        float sc = spacingScale;
+        float mt = n.margin[0] * sc, mr = n.margin[1] * sc;
+        float mb = n.margin[2] * sc, ml = n.margin[3] * sc;
+        float pt = (n.padding[0] + n.bws[0]) * sc, pr = (n.padding[1] + n.bws[1]) * sc;
+        float pb = (n.padding[2] + n.bws[2]) * sc, pl = (n.padding[3] + n.bws[3]) * sc;
         float dx = pl + pr, dy = pt + pb;
         float extent = Math.max(1, available - ml - mr - dx);
         float constraint = n.maxp < 0 ? n.maxw : available * n.maxp / 100;
@@ -581,6 +594,11 @@ public class PageView extends View {
             box.ch = Math.min(box.ch, Math.max(0, n.maxh - (n.borderBox ? dy : 0)));
         box.left = ml + pl;
         box.top = mt + pt;
+        for (int i = 0; i < 4; i++) {
+            box.mar[i] = n.margin[i] * sc;
+            box.pad[i] = n.padding[i] * sc;
+            box.bws[i] = n.bws[i] * sc;
+        }
         box.w = Math.max(0, box.cw + dx + ml + mr);
         box.h = Math.max(0, box.ch + dy + mt + mb);
         return box;
@@ -794,6 +812,70 @@ public class PageView extends View {
         return out.toString().trim();
     }
 
+    /**
+     * Suelo min-content recursivo: lo más estrecho que una caja puede
+     * encoger sin recortar texto ni iconos. El shrink flex para aquí.
+     * Port de web_floor del glue de Asteroid.
+     */
+    private float floorOf(Node n, float scale) {
+        if (n.gone()) return 0;
+        float spacing = (n.padding[1] + n.padding[3] + n.bws[1] + n.bws[3]
+            + Math.max(0, n.margin[1]) + Math.max(0, n.margin[3])) * scale;
+        float inner;
+        if (n.isControl()) {
+            if ("hidden".equals(n.kind)) return 0;
+            if (n.isCheckable()) inner = 16;
+            else if ("select".equals(n.tag)) {
+                float widest = 0;
+                for (Choice c : n.choices) widest = Math.max(widest, measure(n, c.label));
+                inner = widest + 32;
+            } else {
+                String text = !n.label.isEmpty() ? n.label : n.value;
+                inner = !text.isEmpty()
+                    ? measure(n, text) + (n.isButton() ? 0 : n.size * 1.5f)
+                    : childrenFloor(n, scale);
+            }
+        } else if ("svg".equals(n.tag) || "img".equals(n.tag) || "video".equals(n.tag)) {
+            inner = n.w >= 0 ? n.w : "svg".equals(n.tag) ? n.view[2] : 24;
+        } else {
+            inner = childrenFloor(n, scale);
+        }
+        return inner + spacing;
+    }
+
+    private float childrenFloor(Node n, float scale) {
+        float sum = 0, max = 0;
+        boolean anyBlock = false;
+        for (Object c : n.children) {
+            float f;
+            if (c instanceof String) {
+                String text = ((String) c).trim();
+                f = text.isEmpty() ? 0 : measure(n, text);
+            } else {
+                Node child = (Node) c;
+                if (child.absolute()) continue;
+                anyBlock |= child.block();
+                f = floorOf(child, scale);
+            }
+            sum += f;
+            max = Math.max(max, f);
+        }
+        boolean row = ("Flex".equals(n.display) || "InlineFlex".equals(n.display))
+            && !n.column;
+        return row || !anyBlock ? sum : max;
+    }
+
+    /** Espaciado horizontal recursivo (márgenes+padding+borde). */
+    private float spacingOf(Node n, float scale) {
+        if (n.gone()) return 0;
+        float total = (Math.max(0, n.margin[1]) + Math.max(0, n.margin[3])
+            + n.padding[1] + n.padding[3] + n.bws[1] + n.bws[3]) * scale;
+        for (Object c : n.children)
+            if (c instanceof Node && !((Node) c).absolute())
+                total += spacingOf((Node) c, scale);
+        return total;
+    }
+
     /** Flex fila/columna, grid simple y filas de tabla (port de Layout.flex). */
     private float[] flex(Frag box, float cap, Float height, boolean fit) {
         Node n = box.node;
@@ -844,8 +926,9 @@ public class PageView extends View {
             }
         }
         if (frags.isEmpty()) { placeAbsolutes(box, cap, height); return new float[]{0, 0}; }
-        float gap = n.gap;
+        float gap = n.gap * spacingScale;
         float gaps = gap * (frags.size() - 1);
+        float savedScale = spacingScale;
         if (row) {
             // Reparte el espacio restante entre celdas con porcentaje; en
             // ventanas estrechas protege su texto encogiendo también las
@@ -870,6 +953,28 @@ public class PageView extends View {
                 }
             }
         }
+        if (!row && !n.column && !n.wrap && !fit && spacingScale > 0.25f) {
+            float total0 = gaps;
+            for (Frag f : frags) if (f != null) total0 += f.w;
+            if (total0 > cap) {
+                float spacing = 0;
+                for (Object c : children)
+                    if (c instanceof Node) spacing += spacingOf((Node) c, spacingScale);
+                if (spacing > 0) {
+                    float factor = Math.max(0.25f / spacingScale,
+                        Math.min(1f, 1f - (total0 - cap) / spacing));
+                    if (factor < 0.999f) {
+                        spacingScale *= factor;
+                        for (int i = 0; i < children.size(); i++) {
+                            Object c = children.get(i);
+                            if (c instanceof Node && frags.get(i) != null)
+                                frags.set(i, layout((Node) c, cap,
+                                    !n.column || n.items != 0, null, null, height));
+                        }
+                    }
+                }
+            }
+        }
         if (!row && !n.column && n.wrap && !fit) {
             // Antes de partir en líneas, encoger como en nowrap si los
             // suelos min-content caben en una línea: la medida de texto
@@ -884,26 +989,21 @@ public class PageView extends View {
                     Object c = children.get(i);
                     if (c instanceof Node && ((Node) c).shrink > 0) {
                         Node node = (Node) c;
-                        String text = !node.label.isEmpty() ? node.label
-                            : descendantText(node);
-                        float pad = node.padding[1] + node.padding[3]
-                            + 2 * node.bw;
-                        float mar = node.margin[1] + node.margin[3];
-                        floor[i] = Math.max(node.minw,
-                            measure(node, text) + pad + mar);
-                        shrinkable += frags.get(i).w;
+                        floor[i] = Math.max(node.minw, floorOf(node, spacingScale));
+                        shrinkable += Math.max(0, frags.get(i).w - floor[i]);
                     } else {
                         floor[i] = frags.get(i).w;
                     }
                     floors += floor[i];
                 }
-                if (shrinkable > 0 && floors <= cap) {
+                if (shrinkable > 0 && floors <= cap + 1) {
                     float excess = totalW - cap;
                     for (int i = 0; i < frags.size(); i++) {
                         Object c = children.get(i);
                         if (!(c instanceof Node) || ((Node) c).shrink <= 0)
                             continue;
-                        float cut = excess * frags.get(i).w / shrinkable;
+                        float cut = excess * Math.max(0, frags.get(i).w - floor[i])
+                            / shrinkable;
                         float size = Math.max(floor[i], frags.get(i).w - cut);
                         if (size < frags.get(i).w)
                             frags.set(i, layout((Node) c, size, false, size,
@@ -915,7 +1015,7 @@ public class PageView extends View {
             List<Integer> line = new ArrayList<>();
             float used = 0;
             for (int i = 0; i < frags.size(); i++) {
-                if (!line.isEmpty() && used + gap + frags.get(i).w > cap) {
+                if (!line.isEmpty() && used + gap + frags.get(i).w > cap + 1) {
                     lines.add(line); line = new ArrayList<>(); used = 0;
                 }
                 if (!line.isEmpty()) used += gap;
@@ -972,27 +1072,51 @@ public class PageView extends View {
                 for (Frag f : frags) total += f.w;
             }
             if (total + gaps > cap && total > 0) {
-                // Solo encogen los items con flex-shrink>0, nunca bajo su
-                // suelo min-content (texto + padding + márgenes).
-                float shrinkable = 0;
+                float excess = total + gaps - cap;
+                // Primero absorben los items con flex-grow: son la parte
+                // flexible de la fila (el centro de la píldora de
+                // Google), no los iconos fijos de los lados.
+                float growWidth = 0;
                 for (int i = 0; i < frags.size(); i++)
                     if (children.get(i) instanceof Node
+                            && ((Node) children.get(i)).grow > 0
                             && ((Node) children.get(i)).shrink > 0)
-                        shrinkable += frags.get(i).w;
-                float excess = total + gaps - cap;
-                if (shrinkable > 0) {
+                        growWidth += frags.get(i).w;
+                if (growWidth > 0 && excess > 0) {
+                    for (int i = 0; i < frags.size() && excess > 0; i++) {
+                        if (!(children.get(i) instanceof Node)) continue;
+                        Node c = (Node) children.get(i);
+                        if (c.grow <= 0 || c.shrink <= 0) continue;
+                        float cut = Math.min(excess,
+                            excess * frags.get(i).w / growWidth);
+                        float size = Math.max(0, frags.get(i).w - cut);
+                        if (size < frags.get(i).w) {
+                            frags.set(i, layout(c, size, false, size, null, height));
+                            excess -= cut;
+                        }
+                    }
+                }
+                // El resto encoge en proporción a su holgura sobre el
+                // suelo min-content recursivo, nunca recortando texto.
+                float slack = 0;
+                float[] floors = new float[frags.size()];
+                for (int i = 0; i < frags.size(); i++) {
+                    if (!(children.get(i) instanceof Node)) continue;
+                    Node c = (Node) children.get(i);
+                    floors[i] = Math.max(c.minw, floorOf(c, spacingScale));
+                    if (c.minPct > -99999)
+                        floors[i] = Math.max(floors[i], cap * c.minPct / 100);
+                    if (c.shrink > 0 && c.grow <= 0)
+                        slack += Math.max(0, frags.get(i).w - floors[i]);
+                }
+                if (slack > 0 && excess > 0) {
                     for (int i = 0; i < frags.size(); i++) {
                         if (!(children.get(i) instanceof Node)) continue;
                         Node c = (Node) children.get(i);
-                        if (c.shrink <= 0) continue;
-                        String text = !c.label.isEmpty() ? c.label : descendantText(c);
-                        float pad = c.padding[1] + c.padding[3] + 2 * c.bw;
-                        float mar = c.margin[1] + c.margin[3];
-                        float floor = Math.max(c.minw, measure(c, text) + pad + mar);
-                        if (c.minPct > -99999)
-                            floor = Math.max(floor, cap * c.minPct / 100);
-                        float cut = excess * frags.get(i).w / shrinkable;
-                        float size = Math.max(floor, frags.get(i).w - cut);
+                        if (c.shrink <= 0 || c.grow > 0) continue;
+                        float cut = excess
+                            * Math.max(0, frags.get(i).w - floors[i]) / slack;
+                        float size = Math.max(floors[i], frags.get(i).w - cut);
                         if (size < frags.get(i).w)
                             frags.set(i, layout(c, size, false, size, null, height));
                     }
@@ -1051,6 +1175,7 @@ public class PageView extends View {
                 pos += f.w + gap;
             }
         }
+        spacingScale = savedScale;
         placeAbsolutes(box, cap, height);
         return new float[]{w, h};
     }
@@ -1135,9 +1260,9 @@ public class PageView extends View {
         if (box.text != null) return;
         x += shiftX(n, box);
         y += shiftY(n, box);
-        float left = x + n.margin[3], top = y + n.margin[0];
-        float w = box.w - n.margin[3] - n.margin[1];
-        float h = box.h - n.margin[0] - n.margin[2];
+        float left = x + box.mar[3], top = y + box.mar[0];
+        float w = box.w - box.mar[3] - box.mar[1];
+        float h = box.h - box.mar[0] - box.mar[2];
         bottom[0] = Math.max(bottom[0], top + h);
         boolean link = "a".equals(n.tag) && !n.url.isEmpty();
         if ((link || n.isControl()) && w > 0 && h > 0 && !"hidden".equals(n.kind)) {
@@ -1185,20 +1310,17 @@ public class PageView extends View {
         Canvas canvas = currentCanvas;
         float x = parentX + box.x + shiftX(n, box);
         float y = parentY + box.y + shiftY(n, box);
-        float left = x + n.margin[3], top = y + n.margin[0];
-        float w = box.w - n.margin[3] - n.margin[1];
-        float h = box.h - n.margin[0] - n.margin[2];
+        float left = x + box.mar[3], top = y + box.mar[0];
+        float w = box.w - box.mar[3] - box.mar[1];
+        float h = box.h - box.mar[0] - box.mar[2];
         float contentX = x + box.left, contentY = y + box.top;
         boolean control = n.isControl();
         boolean iconButton = control && n.isButton() && !box.children.isEmpty();
 
         if (w > 0 && h > 0) {
             int bg = n.bg;
-            float bw = n.bw;
-            if (control && !iconButton) {
-                if ((bg >>> 24) == 0) bg = n.isButton() ? 0xfff3f5f8 : Color.WHITE;
-                if (bw <= 0 && !n.isCheckable()) bw = 1;
-            }
+            if (control && !iconButton && (bg >>> 24) == 0)
+                bg = n.isButton() ? 0xfff3f5f8 : Color.WHITE;
             // Sombra suave: rectángulos redondeados expandidos con alfa
             // decreciente, como en el pintor de escritorio.
             if ((n.shadowColor >>> 24) != 0) {
@@ -1265,15 +1387,35 @@ public class PageView extends View {
             if (save >= 0) canvas.restoreToCount(save);
         }
 
-        float bw = n.bw;
-        if (control && !iconButton && bw <= 0 && !n.isCheckable()) bw = 1;
-        if (bw > 0 && w > 0 && h > 0 && !n.isCheckable()) {
-            strokePaint.setStyle(Paint.Style.STROKE);
-            strokePaint.setStrokeWidth(bw);
-            strokePaint.setColor((n.border >>> 24) != 0 ? n.border : 0xffb9c0cc);
-            float inset = bw / 2;
-            drawRound(canvas, left + inset, top + inset,
-                w - bw, h - bw, Math.max(0, n.radius - inset), strokePaint);
+        float bw = Math.max(Math.max(box.bws[0], box.bws[1]),
+            Math.max(box.bws[2], box.bws[3]));
+        if (bw > 0 && w > 0 && h > 0 && !n.isCheckable()
+                && (n.border >>> 24) != 0) {
+            if (box.bws[0] == box.bws[1] && box.bws[1] == box.bws[2]
+                    && box.bws[2] == box.bws[3]) {
+                strokePaint.setStyle(Paint.Style.STROKE);
+                strokePaint.setStrokeWidth(bw);
+                strokePaint.setColor(n.border);
+                float inset = bw / 2;
+                drawRound(canvas, left + inset, top + inset,
+                    w - bw, h - bw, Math.max(0, n.radius - inset), strokePaint);
+            } else {
+                // Borde por lados: solo los lados con ancho (p. ej. el
+                // subrayado azul de la pestaña TODO de Google, que no
+                // es un rectángulo entero).
+                fillPaint.setStyle(Paint.Style.FILL);
+                fillPaint.setColor(n.border);
+                if (box.bws[0] > 0)
+                    canvas.drawRect(left, top, left + w, top + box.bws[0], fillPaint);
+                if (box.bws[2] > 0)
+                    canvas.drawRect(left, top + h - box.bws[2], left + w,
+                        top + h, fillPaint);
+                if (box.bws[3] > 0)
+                    canvas.drawRect(left, top, left + box.bws[3], top + h, fillPaint);
+                if (box.bws[1] > 0)
+                    canvas.drawRect(left + w - box.bws[1], top, left + w,
+                        top + h, fillPaint);
+            }
         }
     }
 
@@ -1467,14 +1609,21 @@ public class PageView extends View {
             String text = placeholder ? n.label : value;
             if (placeholder) textPaint.setColor(0xff757575);
             if (placeholder) {
-                // Placeholder de una línea, centrado y recortado con
-                // elipsis: partirlo en dos líneas lo dejaba cortado por
-                // el borde inferior de la caja (buscador de Google).
+                // Placeholder de una línea: centrado si cabe entero
+                // («Preguntarle a Google»), con elipsis si no. Partirlo
+                // en dos líneas lo dejaba cortado por el borde inferior.
                 Paint.FontMetrics fm = textPaint.getFontMetrics();
-                canvas.drawText(ellipsize(n, text, Math.max(0, box.cw - 4)),
-                    contentX + 2,
-                    contentY + box.ch / 2 - (fm.ascent + fm.descent) / 2,
-                    textPaint);
+                float textW = measure(n, text);
+                if (textW <= box.cw - 4) {
+                    canvas.drawText(text, contentX + (box.cw - textW) / 2,
+                        contentY + box.ch / 2 - (fm.ascent + fm.descent) / 2,
+                        textPaint);
+                } else {
+                    canvas.drawText(ellipsize(n, text, Math.max(0, box.cw - 4)),
+                        contentX + 2,
+                        contentY + box.ch / 2 - (fm.ascent + fm.descent) / 2,
+                        textPaint);
+                }
                 canvas.restoreToCount(save);
                 return;
             }

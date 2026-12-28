@@ -138,6 +138,7 @@ impl Style {
                 self.background = Some(if btn { 0xfff3f5f8 } else { 0xffffffff });
                 self.border_style = true;
                 self.border_width = d;
+                self.border_widths = [d; 4];
                 self.border_color = 0xffc0c8d3;
                 // UA fiel: botón 1px 6px, campo 1px 2px, radio pequeño.
                 self.padding = if btn {
@@ -386,17 +387,50 @@ impl Style {
                     }
                 }
             }
-            "border" | "border-width" | "border-style" | "border-color" => {
-                let w = words().find_map(positive);
+            "border" | "border-width" | "border-style" | "border-color"
+            | "border-top" | "border-right" | "border-bottom" | "border-left"
+            | "border-top-width" | "border-right-width" | "border-bottom-width"
+            | "border-left-width" => {
+                // border-width admite shorthand de 1-4 valores por lado
+                // (12px 0 en el textarea de Google: vertical sí,
+                // horizontal no); el resto toma el primer ancho.
+                let side = match k {
+                    "border-top" | "border-top-width" => Some(0),
+                    "border-right" | "border-right-width" => Some(1),
+                    "border-bottom" | "border-bottom-width" => Some(2),
+                    "border-left" | "border-left-width" => Some(3),
+                    _ => None,
+                };
+                let widths: Vec<f32> = words()
+                    .filter_map(|a| match a {
+                        "thin" => Some(d),
+                        "medium" => Some(3. * d),
+                        "thick" => Some(5. * d),
+                        _ => positive(a),
+                    })
+                    .collect();
+                let w = widths.first().copied();
                 if let Some(c) = words().find_map(color) {
                     self.border_color = c
                 } else if k == "border" {
                     self.border_color = self.color
                 }
-                if let Some(n) = w {
-                    self.border_width = n;
+                if k == "border-width" {
+                    if let Some(values) = quad(&widths) {
+                        self.border_widths = values;
+                    }
+                } else if let (Some(i), Some(n)) = (side, w) {
+                    self.border_widths[i] = n;
+                } else if let Some(n) = w {
+                    self.border_widths = [n; 4];
                 }
-                if matches!(k, "border" | "border-style") {
+                self.border_width = self
+                    .border_widths
+                    .into_iter()
+                    .fold(0., f32::max);
+                if matches!(k, "border" | "border-style")
+                    || side.is_some() && !k.ends_with("-width")
+                {
                     self.border_style = words().any(|a| {
                         matches!(
                             a,
@@ -405,6 +439,7 @@ impl Style {
                     });
                     if self.border_style && w.is_none() && self.border_width == 0. {
                         self.border_width = 3. * d;
+                        self.border_widths = [3. * d; 4];
                     }
                 }
             }

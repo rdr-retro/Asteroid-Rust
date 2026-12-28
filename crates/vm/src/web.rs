@@ -493,6 +493,9 @@ pub(crate) struct Style {
     pub(crate) margin: [f32; 4],
     pub(crate) padding: [f32; 4],
     pub(crate) border_width: f32,
+    /// Ancho de borde por lado [top, right, bottom, left]:
+    /// border-width:12px 0 no debe estrechar el contenido.
+    pub(crate) border_widths: [f32; 4],
     pub(crate) border_color: u32,
     pub(crate) border_style: bool,
     pub(crate) width: Option<f32>,
@@ -517,6 +520,7 @@ impl Default for Style {
             margin: [0.; 4],
             padding: [0.; 4],
             border_width: 0.,
+            border_widths: [0.; 4],
             border_color: 0xff000000,
             border_style: false,
             width: None,
@@ -4429,6 +4433,21 @@ mod tests {
             "<meta name=viewport content='width=device-width, initial-scale=1'><p>x</p>",
             "", 2., false, (360., 780.));
         assert_eq!(device.density, 2.);
+    }
+
+    #[test]
+    fn border_width_shorthand_is_per_side() {
+        // El textarea de Google: border-width:12px 0 con borde
+        // transparente. El horizontal es 0 y no estrecha el
+        // contenido; el vertical da la altura de la píldora.
+        let html = "<style>textarea{border-color:transparent;border-style:solid;            border-width:12px 0;width:100%}</style><textarea placeholder='Preguntarle a Google'></textarea>";
+        let page = render_with_scripts_viewport(html, "", 1., false, (360., 780.));
+        let area = page.visuals.iter().find_map(|v| match v {
+            Visual::Box { tag, style, .. } if tag == "textarea" => Some(style),
+            _ => None,
+        }).unwrap();
+        assert_eq!(area.border_widths, [12., 0., 12., 0.]);
+        assert_eq!(area.border_color >> 24, 0);
     }
 
     #[test]
