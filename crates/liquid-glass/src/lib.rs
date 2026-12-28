@@ -473,7 +473,8 @@ fn hole_factor(e: &GlassElement, px: f32, py: f32) -> f32 {
 
 /// Cuánto lupa/refracción se aplica según la cercanía a un hueco:
 /// pegado al icono 0 (se muestrea el propio píxel, fondo real sin
-/// duplicar el icono), lejos 1. Antes la muestra que caía en el
+/// duplicar el icono), a 18 px ya 1 (con 60 px la lente quedaba
+/// apagada en casi todo el alto del dock y no se notaba la lupa). Antes la muestra que caía en el
 /// hueco se empujaba fuera y el cruce dibujaba líneas diagonales
 /// blancas desde las esquinas del dock hasta el icono (corrección
 /// de Raúl); apagando la lente suave junto al hueco no hay cruce.
@@ -482,7 +483,7 @@ fn hole_lens_fade(e: &GlassElement, px: f32, py: f32) -> f32 {
     for &(hx, hy, hr) in &e.holes[..(e.holes_n as usize).min(4)] {
         if hr <= 0.0 { continue; }
         let hd = ((px - hx) * (px - hx) + (py - hy) * (py - hy)).sqrt() - hr;
-        f = f.min(smooth01(hd / 60.0));
+        f = f.min(smooth01(hd / 18.0));
     }
     f
 }
@@ -609,7 +610,15 @@ fn draw_element(
 
     // Grosor óptico del borde: donde la refracción dobla el fondo.
     let rim = (e.h * 0.16).clamp(10.0, 42.0);
+    // Dock limpio (clean/huecos): la misma lupa 1,30 de la demo, pero
+    // el doblez del rim a plena fuerza (0,62 x rim, como la gota
+    // aprobada). Con 0,34 y la lente apagándose 60 px junto al icono,
+    // sobre el degradado del fondo de pantalla el dock se veía plano,
+    // sin lupa (corrección de Raúl). Solo cambia el camino clean:
+    // la demo aprobada queda idéntica píxel a píxel.
     let refract = match quality {
+        Quality::Full if e.clean || e.holes_n > 0 => rim * 0.85,
+        Quality::Reduced if e.clean || e.holes_n > 0 => rim * 0.65,
         Quality::Full => rim * 0.34,
         Quality::Reduced => rim * 0.28,
         Quality::Fake => 0.0,
@@ -619,7 +628,12 @@ fn draw_element(
     // muestra = centro + (p-centro)/M) hace el texto bajo la gota más
     // grande y enlaza con la refracción del borde, que también muestrea
     // hacia dentro. Por eso `refract` baja: lupa y borde suman.
+    // Dock limpio: lupa algo más fuerte que la gota (1,45) porque el
+    // dock es ancho y bajo y sobre el degradado del fondo la de 1,30
+    // no se notaba; es la misma lente, solo más aumento en clean.
     let magnify = match quality {
+        Quality::Full if e.clean || e.holes_n > 0 => 1.45,
+        Quality::Reduced if e.clean || e.holes_n > 0 => 1.30,
         Quality::Full => 1.30,
         Quality::Reduced => 1.18,
         Quality::Fake => 1.0,
@@ -813,7 +827,7 @@ fn draw_element(
             // Con huecos (dock) la sombra del rim casi desaparece:
             // era la banda azul oscuro gruesa que rodeaba el
             // rectángulo interior sobre el fondo oscuro.
-            let shade_scale = if (e.clean || e.holes_n > 0) { 0.12 } else { 1.0 };
+            let shade_scale = if (e.clean || e.holes_n > 0) { 0.45 } else { 1.0 };
             let shade = ((bottom_shade + edge_define) * shade_scale
                 + rim_thickness).min(0.50);
             r *= 1.0 - shade;
@@ -1538,5 +1552,50 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn dock_loupe_is_visible_like_the_demo() {
+        // Corrección de Raúl: en el dock no se notaba la lupa, no era
+        // el mismo efecto de la demo aprobada. Lupa del dock M=1,45
+        // (algo más que la gota: dock ancho y bajo sobre degradado):
+        // línea oscura a 40 px bajo el centro debe verse a ~58 px,
+        // lejos del hueco del icono, con clean=1.
+        let (w, h) = (720, 400);
+        let mut bg = vec![0xfff2_f2f2; w * h];
+        for x in 0..w { bg[220 * w + x] = 0xff10_1010; }
+        // Placa blanca del icono dentro del hueco.
+        for y in 124..236 { for x in 52..164 {
+            let (dx, dy) = (x as f32 - 108.0, y as f32 - 180.0);
+            if dx * dx + dy * dy < 56.0 * 56.0 { bg[y * w + x] = 0xffff_ffff; }
+        } }
+        let mut dock = GlassElement::capsule(16.0, 100.0, 688.0, 160.0);
+        dock.radius = 56.0;
+        dock.clean = true;
+        dock.interactive = true;
+        dock.holes[0] = (108.0, 180.0, 56.0);
+        dock.holes_n = 1;
+        let mut surface = bg.clone();
+        let mut c = GlassContainer::new(Quality::Full);
+        c.set_elements(vec![dock]);
+        c.render(&mut surface, &bg, w, h, 1);
+        let lum = |p: u32| (p >> 16 & 255) + (p >> 8 & 255) + (p & 255);
+        let darkest = (190..255).min_by_key(|&y| lum(surface[y * w + 360])).unwrap();
+        assert!((234..=244).contains(&darkest),
+            "lupa del dock: línea en y={darkest}, esperaba ~238 (M=1,45)");
+        // Y el doblez del rim superior muestrea hacia dentro: sobre
+        // degradado vertical el borde superior se oscurece como la
+        // gota, no queda plano.
+        let mut grad = vec![0u32; w * h];
+        for y in 0..h { let v = 240 - (y * 160 / h) as u32;
+            for x in 0..w { grad[y * w + x] = 0xff00_0000 | v << 16 | v << 8 | v; } }
+        let mut surface = grad.clone();
+        let mut c = GlassContainer::new(Quality::Full);
+        c.set_elements(vec![dock]);
+        c.render(&mut surface, &grad, w, h, 1);
+        let top = lum(surface[106 * w + 360]) as i32;
+        let flat = lum(grad[106 * w + 360]) as i32;
+        assert!(flat - top > 30,
+            "rim del dock plano: borde {top} contra fondo {flat}");
     }
 }

@@ -186,9 +186,18 @@ app ni elemento.
   azul refractado a través del dock, con el icono nítido encima.
   Cristal limpio (`clean=1`, corrección de Raúl «que no tenga nada
   dentro ese rectángulo ni líneas en las esquinas»): adaptativo
-  uniforme interior/rim, sombra del rim casi a cero, sin dispersión
+  uniforme interior/rim, sombra del rim reducida, sin dispersión
   ni purificación RGB sobre el fondo de color y lente que se apaga
   suave junto a los huecos sin muestrear nunca la placa del icono.
+  Lupa del dock visible (corrección de Raúl «no se nota el efecto
+  lupa»): en `clean`/huecos la lupa es M=1,45 en Full (1,30 en
+  Reduced), el doblez del rim va a 0,85 x rim y la lente solo se
+  apaga a 18 px del icono (antes 60 px y doblez 0,34: sobre el
+  degradado del fondo el dock se veía plano). Es la misma lente de
+  la demo aprobada, solo más aumento en el dock ancho y bajo; la
+  demo sin `clean` queda idéntica píxel a píxel. Captura de prueba
+  `liquid-glass-dock-lupa.png`: el dock real sobre Lorem ipsum
+  (fondo de prueba etiquetado) con el texto ampliado y doblado.
   Antes salían un rectángulo interior claro con borde duro, una
   banda azul oscuro del rim y líneas diagonales blancas/cian desde
   las esquinas hasta el icono. Sobre fondo neutro/texto sin `clean`
@@ -384,6 +393,11 @@ No verificado:
   cristal) y `alpha` (fundido), lente que no muestrea los huecos y
   purificación RGB apagada sobre fondo de color. Tests 17/17 con la
   identidad aprobada intacta.
+- Dock con lupa visible: M=1,45 y doblez de rim 0,85 en
+  `clean`/huecos, lente activa desde 18 px del icono. Test nuevo
+  `dock_loupe_is_visible_like_the_demo` (línea a 40 px del centro
+  vista a ~58 y rim no plano sobre degradado); tests 19/19,
+  identidad aprobada intacta, toque del dock reverificado.
 - Dock limpio: parámetro `clean=1` (también automático con huecos):
   nada dentro del rectángulo ni líneas en las esquinas. Causas
   corregidas: salto de adaptativo interior/rim, sombra y
