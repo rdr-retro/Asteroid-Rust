@@ -934,6 +934,28 @@ No verificado:
   desbloqueo reverificado. Tests crate 26/26. Sin verificar en
   hardware M11/S3 mini; no se firma OTA sin orden de Raul.
 
+- Pildoras de bloqueo sin skins grises y mas separadas en
+  reposo (correccion de Raul 2026-12-28: «Al deslizar le salen
+  skinss grises y estan demasiado cerca en modo estaticos
+  alejalos mas»). Las skins eran el velo de pulsado: al agarrar,
+  `setState(STATE_PRESSED)` marcaba pressed la pestana y el
+  texto, y el dibujo moderno pinta un velo oscuro sobre los
+  bounds sin fondo; la barra de texto (ancha como la pantalla)
+  entraba en pantalla como un rectangulo gris tras el texto y
+  la pildora se veia grisacea bajo el cristal. Arreglo solo en
+  la pildora alargada de bloqueo: no se marca pressed en tab ni
+  texto (el cristal ya muestra el agarre; la llamada conserva
+  su pressed). En reposo cada pildora sale 24 dp por su borde:
+  el hueco central pasa de 40 dp a 88 dp en pantalla de 360 dp,
+  con mas aire en el centro. Sin solaparse al deslizar, como
+  quedo: la otra se funde y desaparece antes de tocarse.
+  Verificado en escritorio parametros M11 720x1560: reposo y
+  deslizando en pasos en ambos sentidos, sin skins grises
+  (`liquid-glass-m11-bloqueo.png`,
+  `liquid-glass-m11-bloqueo-deslizando.png`), gesto de
+  desbloqueo reverificado. Tests crate 26/26. Sin verificar en
+  hardware M11/S3 mini; no se firma OTA sin orden de Raul.
+
 ## Compilar, ejecutar y reproducir
 
 Material y demo de escritorio (captura + mediciones):

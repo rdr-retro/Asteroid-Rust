@@ -299,8 +299,17 @@ public class SlidingTab extends ViewGroup {
         }
 
         void setState(int state) {
-            text.setPressed(state == STATE_PRESSED);
-            tab.setPressed(state == STATE_PRESSED);
+            // Pildora alargada de bloqueo: sin estado pressed en
+            // tab ni texto. En Asteroid el velo de pulsado se
+            // pinta sobre los bounds sin fondo y salian las
+            // «skins» grises al deslizar (rectangulo de la barra
+            // de texto entrando en pantalla y pildora grisacea
+            // bajo el cristal, correccion de Raul 2026-12-28).
+            // El cristal ya muestra el agarre; la llamada y el
+            // resto conservan su pressed de siempre.
+            final boolean pressed = state == STATE_PRESSED && !glassElongatedPill;
+            text.setPressed(pressed);
+            tab.setPressed(pressed);
             text.setActivated(state == STATE_ACTIVE);
             tab.setActivated(state == STATE_ACTIVE);
             text.setTextAppearance(state == STATE_ACTIVE ? R.style.TextAppearance_SlidingTabActive
@@ -399,18 +408,29 @@ public class SlidingTab extends ViewGroup {
                 final int targetBottom = targetTop + targetHeight;
                 final int top = (parentHeight - handleHeight) / 2;
                 final int bottom = (parentHeight + handleHeight) / 2;
+                // Pildoras de bloqueo mas alejadas en reposo
+                // (correccion de Raul 2026-12-28: «estan demasiado
+                // cerca en modo estatico alejalos mas»): cada una
+                // sale 24dp por su borde, asi el hueco central
+                // pasa de 40dp a 88dp en una pantalla de 360dp.
+                final int restOut = glassElongatedPill
+                        ? (int) (24 * tab.getResources()
+                                .getDisplayMetrics().density)
+                        : 0;
                 if (alignment == ALIGN_LEFT) {
-                    tab.layout(0, top, handleWidth, bottom);
-                    text.layout(0 - parentWidth, top, 0, bottom);
+                    tab.layout(-restOut, top, handleWidth - restOut, bottom);
+                    text.layout(-restOut - parentWidth, top, -restOut, bottom);
                     text.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
                     target.layout(leftTarget, targetTop, leftTarget + targetWidth, targetBottom);
-                    alignment_value = l;
+                    alignment_value = l - restOut;
                 } else {
-                    tab.layout(parentWidth - handleWidth, top, parentWidth, bottom);
-                    text.layout(parentWidth, top, parentWidth + parentWidth, bottom);
+                    tab.layout(parentWidth - handleWidth + restOut, top,
+                            parentWidth + restOut, bottom);
+                    text.layout(parentWidth + restOut, top,
+                            parentWidth + restOut + parentWidth, bottom);
                     target.layout(rightTarget, targetTop, rightTarget + targetWidth, targetBottom);
                     text.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
-                    alignment_value = r;
+                    alignment_value = r + restOut;
                 }
             } else {
                 // vertical
