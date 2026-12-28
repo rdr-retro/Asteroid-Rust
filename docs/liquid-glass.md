@@ -573,6 +573,22 @@ No verificado:
   demo Lorem ipsum: abajo del todo no se ve el texto, solo el
   fondo; `liquid-glass-cortina-media.png` a media subida sí se ve
   la app tras el cristal. Gesto y tile Bluetooth reverificados.
+- Esquinas blancas de la cortina (orden de Raúl: «Y las esquinas
+  esas blancas», con aclaración: «la parte de abajo donde todavía
+  se ve el contenido real que no se opaque»): el triángulo fuera
+  del borde redondeado quedaba con la app blanca tal cual contra
+  el velo oscuro de debajo, como dos esquinas blancas. Arreglo:
+  debajo del borde ya no hay velo oscuro ni opaco, el contenido
+  real se ve nítido tal cual, y las esquinas restauran ese mismo
+  contenido original sin oscurecer (`save_shade_corners`/
+  `restore_shade_corners` en `crates/vm/src/liquid.rs`, enganchado
+  en `gui::draw_system`), continuo con lo de debajo en todo el
+  recorrido. Test nuevo `shade_corners_have_no_white_triangles`;
+  tests crate 20/20 y VM liquid 4/4, identidad demo/dock intacta,
+  gesto y tile Bluetooth reverificados, esquinas revisadas
+  ampliadas en `liquid-glass-cortina.png` (abajo del todo, solo
+  fondo) y `liquid-glass-cortina-media.png` (media subida,
+  contenido real nítido debajo).
 
 ## Compilar, ejecutar y reproducir
 

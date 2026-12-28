@@ -275,6 +275,86 @@ pub(crate) fn blend_to_wallpaper(dst: &mut [u32], wallpaper: &[u32], mix: f32) {
     }
 }
 
+/// Esquinas inferiores de la cortina guardadas antes de componer
+/// el cristal (orden de Raúl 2026-12-28: «Y las esquinas esas
+/// blancas», con aclaración: «la parte de abajo donde todavía se
+/// ve el contenido real que no se opaque»). El triángulo fuera
+/// del borde redondeado quedaba con la app blanca tal cual contra
+/// el velo oscuro de debajo, como dos esquinas blancas. Debajo
+/// del borde ya no hay velo: el contenido real se ve nítido, y
+/// las esquinas restauran ese mismo contenido original sin
+/// oscurecer, continuo con lo de debajo.
+pub(crate) struct ShadeCorners {
+    radius: i32,
+    reveal: i32,
+    left: Vec<u32>,
+    right: Vec<u32>,
+}
+
+pub(crate) fn save_shade_corners(
+    pixels: &[u32],
+    width: usize,
+    reveal: i32,
+    shade_h: i32,
+    density: f32,
+) -> Option<ShadeCorners> {
+    let radius = shade_radius(reveal, shade_h, density).ceil() as i32;
+    if radius <= 0 || reveal <= 0 || width == 0 || pixels.len() < width * reveal as usize {
+        return None;
+    }
+    let r = radius.min(width as i32 / 2).min(reveal);
+    let y0 = reveal - r;
+    let mut left = Vec::with_capacity((r * r) as usize);
+    let mut right = Vec::with_capacity((r * r) as usize);
+    for y in y0..reveal {
+        let row = y as usize * width;
+        left.extend_from_slice(&pixels[row..row + r as usize]);
+        right.extend_from_slice(&pixels[row + width - r as usize..row + width]);
+    }
+    Some(ShadeCorners { radius: r, reveal, left, right })
+}
+
+/// Restaura las esquinas guardadas fuera de la forma redondeada
+/// oscurecidas con `scrim_alpha` (el velo de debajo de la
+/// cortina), sin tocar el cristal ni el contenido de dentro.
+pub(crate) fn restore_shade_corners(
+    pixels: &mut [u32],
+    width: usize,
+    corners: &ShadeCorners,
+    scrim_alpha: u32,
+) {
+    let (r, reveal) = (corners.radius, corners.reveal);
+    if r <= 0 || width == 0 || pixels.len() < width * reveal as usize {
+        return;
+    }
+    let keep = 255 - scrim_alpha.min(255);
+    let darken = |p: u32| {
+        let r = (p >> 16 & 255) * keep / 255;
+        let g = (p >> 8 & 255) * keep / 255;
+        let b = (p & 255) * keep / 255;
+        0xff00_0000 | r << 16 | g << 8 | b
+    };
+    let rf = r as f32;
+    for dy in 0..r {
+        let y = reveal - r + dy;
+        // Centro de la esquina en (r, reveal-r): fuera de la forma
+        // si la distancia al centro supera el radio.
+        let cy = dy as f32 + 0.5;
+        for dx in 0..r {
+            // dx se mide desde el borde lateral hacia dentro.
+            let cx = rf - dx as f32 - 0.5;
+            if cx * cx + cy * cy <= rf * rf {
+                continue;
+            }
+            let row = y as usize * width;
+            pixels[row + dx as usize] =
+                darken(corners.left[(dy * r + dx) as usize]);
+            pixels[row + width - 1 - dx as usize] =
+                darken(corners.right[(dy * r + (r - 1 - dx)) as usize]);
+        }
+    }
+}
+
 /// Cortina de notificaciones Liquid Glass (orden de Raúl
 /// 2026-12-28): variante con desenfoque gaussiano ligero y borde
 /// inferior redondeado. El panel va a ras de pantalla por arriba
@@ -435,5 +515,44 @@ mod tests {
             let (r, g, b) = (p >> 16 & 255, p >> 8 & 255, p & 255);
             r > 0 && r < 255 && g > 0x40 && g < 255 && b > 0x80 && b < 255
         }), "mezcla intermedia: {dst:08x?}");
+    }
+
+    #[test]
+    fn shade_corners_have_no_white_triangles() {
+        // App blanca detrás, cortina a media subida (radio
+        // completo) y casi abajo (radio parcial): el triángulo
+        // fuera del borde redondeado queda con el velo de debajo,
+        // sin píxeles blancos, y el interior no se toca.
+        let (w, shade_h, density) = (720usize, 1464, 2.0);
+        for reveal in [760, 1200, shade_h - 28, shade_h - 4] {
+            let mut px = vec![0xffff_ffffu32; w * reveal as usize];
+            let corners = save_shade_corners(&px, w, reveal, shade_h, density)
+                .expect("con radio hay esquinas que guardar");
+            // Cristal + contenido pintan oscuro todo el panel.
+            px.iter_mut().for_each(|p| *p = 0xff20_2020);
+            let alpha = (0xb3 as f32 * reveal as f32 / shade_h as f32) as u32;
+            restore_shade_corners(&mut px, w, &corners, alpha);
+            let r = corners.radius;
+            for dy in 0..r {
+                let y = (reveal - r + dy) as usize;
+                for dx in 0..r {
+                    let cx = r as f32 - dx as f32 - 0.5;
+                    let cy = dy as f32 + 0.5;
+                    if cx * cx + cy * cy <= (r as f32) * (r as f32) {
+                        continue;
+                    }
+                    for x in [dx as usize, w - 1 - dx as usize] {
+                        let p = px[y * w + x];
+                        assert!(p != 0xffff_ffff && (p >> 16 & 255) < 200,
+                            "esquina blanca en reveal {reveal} x {x} y {y}: {p:08x}");
+                    }
+                }
+            }
+            // El centro del borde sigue siendo cristal/contenido.
+            assert_eq!(px[(reveal as usize - 1) * w + w / 2], 0xff20_2020);
+        }
+        // Abajo del todo no hay radio ni esquinas que restaurar.
+        let px = vec![0xffff_ffffu32; w * shade_h as usize];
+        assert!(save_shade_corners(&px, w, shade_h, shade_h, density).is_none());
     }
 }

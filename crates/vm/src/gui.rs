@@ -7702,6 +7702,15 @@ pub(crate) fn draw_system(
             } else {
                 Vec::new()
             };
+            // Esquinas del borde redondeado: se guarda la app
+            // original para restaurar el triángulo de fuera con
+            // el contenido real de debajo, sin esquinas blancas
+            // (orden de Raúl 2026-12-28).
+            let corners = if reveal < shade_h {
+                crate::liquid::save_shade_corners(&fb.pixels, width, reveal, shade_h, density())
+            } else {
+                None
+            };
             // Bajada del todo, tras el cristal solo se ve el fondo
             // de pantalla, no la app de detrás (orden de Raúl
             // 2026-12-28). En el último tramo del arrastre el
@@ -7728,8 +7737,14 @@ pub(crate) fn draw_system(
                 // El contenido no se sale del panel revelado.
                 fb.pixels[reveal as usize * width..shade_h as usize * width]
                     .copy_from_slice(&below);
-                let alpha = (0xb3 as f32 * shade_fraction.clamp(0.0, 1.0)) as u32;
-                fb.fill_rect(0, reveal, width as i32, shade_h - reveal, alpha << 24);
+                // Debajo del borde se sigue viendo el contenido
+                // real, nítido y sin velo oscuro ni opaco (orden
+                // de Raúl 2026-12-28). Las esquinas restauran ese
+                // mismo contenido sin oscurecer: dejan de ser
+                // triángulos blancos contra un fondo velado.
+                if let Some(corners) = &corners {
+                    crate::liquid::restore_shade_corners(&mut fb.pixels, width, corners, 0);
+                }
                 let hw = dp(32.0);
                 systemui17::fill_round(&mut fb, ((width as i32 - hw) / 2, reveal - dp(10.0), hw, dp(4.0)), dp(2.0), 0xff8e_9099);
                 // Si el cristal aún no tapa toda la barra, la
