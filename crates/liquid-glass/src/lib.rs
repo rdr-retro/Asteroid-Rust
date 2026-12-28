@@ -82,11 +82,16 @@ pub struct GlassElement {
     /// Opacidad del cristal 0..1 (1 = aspecto aprobado). Para fundir
     /// el elemento cuando la app lo retira (dock al abrir el cajón).
     pub alpha: f32,
+    /// Cristal limpio para superficies del sistema sobre fondo de
+    /// color (dock): sin rectángulo interior, sin banda oscura del
+    /// rim, sin dispersión ni purificación RGB. Solo fondo refractado
+    /// y filo. También se activa solo si hay huecos de iconos.
+    pub clean: bool,
 }
 
 impl GlassElement {
     pub fn capsule(x: f32, y: f32, w: f32, h: f32) -> Self {
-        GlassElement { x, y, w, h, radius: h / 2.0, tint: 0, interactive: false, blur: 0.0, holes: [(0.0, 0.0, 0.0); 4], holes_n: 0, alpha: 1.0 }
+        GlassElement { x, y, w, h, radius: h / 2.0, tint: 0, interactive: false, blur: 0.0, holes: [(0.0, 0.0, 0.0); 4], holes_n: 0, alpha: 1.0, clean: false }
     }
 }
 
@@ -161,6 +166,7 @@ impl GlassContainer {
             eat(e.interactive as u64);
             eat(e.blur.to_bits() as u64);
             eat(e.alpha.to_bits() as u64);
+            eat(e.clean as u64);
             eat(e.holes_n as u64);
             for (hx, hy, hr) in e.holes {
                 eat(hx.to_bits() as u64);
@@ -465,25 +471,44 @@ fn hole_factor(e: &GlassElement, px: f32, py: f32) -> f32 {
     f
 }
 
-/// La lente no debe muestrear el contenido de los huecos (iconos):
-/// si el punto de muestreo cae dentro de un hueco, se empuja fuera
-/// en la dirección del píxel que se pinta, donde está el fondo real
-/// junto al icono. Sin esto el icono se duplica ampliado junto a su
-/// placa (visto en el dock sobre el fondo azul).
-fn avoid_holes(e: &GlassElement, sx: f32, sy: f32, px: f32, py: f32) -> (f32, f32) {
-    let (mut sx, mut sy) = (sx, sy);
+/// Cuánto lupa/refracción se aplica según la cercanía a un hueco:
+/// pegado al icono 0 (se muestrea el propio píxel, fondo real sin
+/// duplicar el icono), lejos 1. Antes la muestra que caía en el
+/// hueco se empujaba fuera y el cruce dibujaba líneas diagonales
+/// blancas desde las esquinas del dock hasta el icono (corrección
+/// de Raúl); apagando la lente suave junto al hueco no hay cruce.
+fn hole_lens_fade(e: &GlassElement, px: f32, py: f32) -> f32 {
+    let mut f = 1.0f32;
     for &(hx, hy, hr) in &e.holes[..(e.holes_n as usize).min(4)] {
         if hr <= 0.0 { continue; }
-        let (dx, dy) = (sx - hx, sy - hy);
-        if dx * dx + dy * dy < hr * hr {
-            let (mut ux, mut uy) = (px - hx, py - hy);
-            let len = (ux * ux + uy * uy).sqrt();
-            if len < 0.001 { ux = 1.0; uy = 0.0; } else { ux /= len; uy /= len; }
-            sx = hx + ux * (hr + 2.0);
-            sy = hy + uy * (hr + 2.0);
-        }
+        let hd = ((px - hx) * (px - hx) + (py - hy) * (py - hy)).sqrt() - hr;
+        f = f.min(smooth01(hd / 60.0));
     }
-    (sx, sy)
+    f
+}
+
+/// Reduce el factor de lente hasta que el punto de muestreo quede
+/// fuera de todos los huecos (+2 px): la garantía de que la placa
+/// blanca del icono nunca entra en la lente (salía una media luna
+/// blanca en el borde izquierdo del dock). Bisección corta, solo
+/// con huecos; sin huecos devuelve el factor tal cual.
+fn clamp_lens_outside_holes(e: &GlassElement, px: f32, py: f32,
+                            vx: f32, vy: f32, lf: f32) -> f32 {
+    if e.holes_n == 0 || lf <= 0.0 { return lf; }
+    let inside = |f: f32| {
+        let (sx, sy) = (px - vx * f, py - vy * f);
+        e.holes[..(e.holes_n as usize).min(4)].iter().any(|&(hx, hy, hr)| {
+            hr > 0.0 && (sx - hx) * (sx - hx) + (sy - hy) * (sy - hy)
+                < (hr + 2.0) * (hr + 2.0)
+        })
+    };
+    if !inside(lf) { return lf; }
+    let (mut lo, mut hi) = (0.0f32, lf);
+    for _ in 0..10 {
+        let mid = (lo + hi) / 2.0;
+        if inside(mid) { hi = mid; } else { lo = mid; }
+    }
+    lo
 }
 
 fn fringe_fade(d: f32) -> f32 {
@@ -635,10 +660,22 @@ fn draw_element(
                 // Interior de la gota: lupa nítida. Se muestrea el fondo
                 // hacia el centro, así el texto de debajo se ve ampliado
                 // (M=1,30) sin difuminar ni dispersar color.
-                let (sx, sy) = avoid_holes(e,
-                    px - (px - cx) * mag_k, py - (py - cy) * mag_k, px, py);
+                let lf = clamp_lens_outside_holes(e, px, py,
+                    (px - cx) * mag_k, (py - cy) * mag_k,
+                    hole_lens_fade(e, px, py));
+                let (sx, sy) = (px - (px - cx) * mag_k * lf,
+                                py - (py - cy) * mag_k * lf);
                 let (r, g, b) = sample_rgb(src, sx, sy);
-                let adapt = if lum > 0.6 { -6.0 } else { 22.0 };
+                // Dock (elemento con huecos de iconos): cristal limpio,
+                // sin nada dentro. El adaptativo interior (+22) contra
+                // el rim sin adaptativo y con sombra dibujaba un
+                // rectángulo claro interior con borde duro y una banda
+                // oscura alrededor (corrección de Raúl). Con huecos el
+                // adaptativo es el mismo en interior y rim, y la sombra
+                // del rim casi desaparece: solo queda el fondo
+                // refractado y el filo.
+                let adapt = if lum > 0.6 { -6.0 }
+                    else if (e.clean || e.holes_n > 0) { 10.0 } else { 22.0 };
                 let (mut r, mut g, mut b) = (r + adapt, g + adapt, b + adapt);
                 // Tinte de la app también en el interior (botón
                 // prominente, pista de interruptor): sin él solo se
@@ -695,27 +732,34 @@ fn draw_element(
                     // RGB limpias en el filo y cero en el centro. La
                     // purificación de canales de abajo evita los marrones
                     // que salían al mezclar canales a media tinta.
-                    let shift = refract * lens;
+                    let lf = clamp_lens_outside_holes(e, px, py,
+                        (px - cx) * mag_k + nx * refract * lens,
+                        (py - cy) * mag_k + ny * refract * lens,
+                        hole_lens_fade(e, px, py));
+                    let shift = refract * lens * lf;
                     // Con blur opt-in la dispersión nace más suave: el
                     // gaussiano de encima la integra en el cristal
                     // desenfocado en vez de dejar franjas duras
                     // sobresaliendo (corrección de Raúl). Sin blur,
                     // separación completa, RGB puro nítido.
+                    // Con huecos (dock) sin dispersión: cada canal
+                    // evitaba el hueco del icono por su lado y junto a
+                    // la placa blanca salían líneas cian en las
+                    // esquinas. El dock va sobre fondo de color, no
+                    // sobre texto: cristal limpio sin franjas.
                     let disp = (lens * 1.8).min(1.8)
-                        * if e.blur > 0.0 { 0.55 } else { 1.0 };
-                    let (mx, my) = ((px - cx) * mag_k, (py - cy) * mag_k);
+                        * if (e.clean || e.holes_n > 0) { 0.0 }
+                          else if e.blur > 0.0 { 0.55 } else { 1.0 };
+                    let (mx, my) = ((px - cx) * mag_k * lf, (py - cy) * mag_k * lf);
                     let at = |s: f32, sh: u32| {
-                        let (sx, sy) = avoid_holes(e,
-                            px - mx - nx * s, py - my - ny * s, px, py);
-                        sample_chan(src, sx, sy, sh)
+                        sample_chan(src, px - mx - nx * s, py - my - ny * s, sh)
                     };
                     // Croma natural del fondo en el punto central: si
                     // el fondo ya es de color (fondo de pantalla azul
                     // del dock), purificar lo vuelve azul eléctrico o
                     // negro; la purificación es para franjas sobre
                     // fondo neutro (texto), como pidió Raúl.
-                    let (nsx, nsy) = avoid_holes(e,
-                        px - mx - nx * shift, py - my - ny * shift, px, py);
+                    let (nsx, nsy) = (px - mx - nx * shift, py - my - ny * shift);
                     let (nr, ng, nb) = sample_rgb(src, nsx, nsy);
                     natural_chroma = nr.max(ng).max(nb) - nr.min(ng).min(nb);
                     (at(shift + disp, 16), at(shift, 8), at(shift - disp, 0))
@@ -726,7 +770,15 @@ fn draw_element(
             // dispersión: mezclar color ahí ensucia las franjas RGB y
             // crea marrones (corrección v4 de Raúl: solo RGB, sin mezclas).
             let clean = if quality == Quality::Fake { 0.0 } else { lens };
-            let adapt = (if lum > 0.6 { -6.0 } else { 22.0 }) * (1.0 - clean);
+            // Con huecos (dock) el adaptativo no se apaga en el rim:
+            // mismo valor que el interior, sin salto en d=-rim que
+            // dibuje el rectángulo interior. Sumar una constante a los
+            // tres canales no crea marrones.
+            let adapt = if (e.clean || e.holes_n > 0) && quality != Quality::Fake {
+                if lum > 0.6 { -6.0 } else { 10.0 }
+            } else {
+                (if lum > 0.6 { -6.0 } else { 22.0 }) * (1.0 - clean)
+            };
             r += adapt;
             g += adapt;
             b += adapt;
@@ -758,7 +810,12 @@ fn draw_element(
             // claro: sin este gris la banda muestrea blanco puro y se
             // lee como blanco saliéndose de la forma.
             let rim_thickness = if lum > 0.6 { lens * 0.14 } else { 0.0 };
-            let shade = (bottom_shade + edge_define + rim_thickness).min(0.50);
+            // Con huecos (dock) la sombra del rim casi desaparece:
+            // era la banda azul oscuro gruesa que rodeaba el
+            // rectángulo interior sobre el fondo oscuro.
+            let shade_scale = if (e.clean || e.holes_n > 0) { 0.12 } else { 1.0 };
+            let shade = ((bottom_shade + edge_define) * shade_scale
+                + rim_thickness).min(0.50);
             r *= 1.0 - shade;
             g *= 1.0 - shade;
             b *= 1.0 - shade;
@@ -790,8 +847,14 @@ fn draw_element(
                 // RGB queda bajo el gaussiano, integrado y sin marrones
                 // (el pase de blur tira del canal intermedio), sin
                 // posterizar. Sin blur, purificación completa.
+                // Con huecos (dock sobre fondo de pantalla de color)
+                // purificación cero: incluso al 3 % de fuerza 20 el
+                // factor k≈1,6 empujaba el azul del rim a azul oscuro
+                // saturado, la banda que rodeaba el dock. La
+                // purificación es para franjas sobre texto neutro.
                 let strength = (if e.blur > 0.0 { 2.0 } else { 20.0 }) * cover
-                    * if natural_chroma > 40.0 { 0.03 } else { 1.0 };
+                    * if (e.clean || e.holes_n > 0) { 0.0 }
+                      else if natural_chroma > 40.0 { 0.03 } else { 1.0 };
                 let k = 1.0 + strength * ((chroma as f32 - 8.0) / 30.0).clamp(0.0, 1.0);
                 let purify = |c: u32| {
                     (128.0 + (c as f32 - 128.0) * k).clamp(0.0, 255.0) as u32
@@ -1419,5 +1482,61 @@ mod tests {
         c.set_elements(vec![gone]);
         c.render(&mut surface, &bg, w, h, 1);
         assert_eq!(surface, bg);
+    }
+
+    #[test]
+    fn dock_glass_is_clean_inside_and_corners_have_no_lines() {
+        // Corrección de Raúl: nada dentro del rectángulo del dock ni
+        // líneas en las esquinas. Sobre fondo azul oscuro uniforme con
+        // placa blanca de icono en el hueco: sin rectángulo interior
+        // claro (salto de luminancia en d=-rim), sin banda oscura del
+        // rim y sin píxeles cian saturados en las esquinas.
+        let (w, h) = (720, 400);
+        let mut bg = vec![0xff0a_4d7a; w * h];
+        for y in 124..236 {
+            for x in 52..164 {
+                let (dx, dy) = (x as f32 - 108.0, y as f32 - 180.0);
+                if dx * dx + dy * dy < 56.0 * 56.0 {
+                    bg[y * w + x] = 0xffff_ffff;
+                }
+            }
+        }
+        let mut dock = GlassElement::capsule(16.0, 100.0, 688.0, 160.0);
+        dock.radius = 56.0;
+        dock.interactive = true;
+        dock.holes[0] = (108.0, 180.0, 56.0);
+        dock.holes_n = 1;
+        let mut surface = bg.clone();
+        let mut c = GlassContainer::new(Quality::Full);
+        c.set_elements(vec![dock]);
+        c.render(&mut surface, &bg, w, h, 1);
+        let lum = |p: u32| 0.299 * (p >> 16 & 255) as f32
+            + 0.587 * (p >> 8 & 255) as f32 + 0.114 * (p & 255) as f32;
+        // Columna central: interior (y=180) contra rim inferior
+        // (y=248, d≈-12) y contra justo dentro del borde interior
+        // (y=232, d≈-28): sin salto de rectángulo ni banda oscura.
+        let inside = lum(surface[180 * w + 360]);
+        for y in [232usize, 240, 248] {
+            let v = lum(surface[y * w + 360]);
+            assert!((v - inside).abs() < 14.0,
+                "salto interior/rim en y={y}: {v} contra {inside}");
+        }
+        // Esquinas: ningún píxel cian/verde saturado (la línea
+        // diagonal salía cian sobre el azul).
+        for y in 100..260 {
+            for x in 16..220 {
+                let p = surface[y * w + x];
+                let (r, g, b) = (p >> 16 & 255, p >> 8 & 255, p & 255);
+                assert!(!(g > 170 && b > 170 && r < 120),
+                    "línea cian en esquina ({x},{y}): {p:08x}");
+                // Ni líneas blancas diagonales fuera de la placa.
+                let hd = ((x as f32 - 108.0).powi(2)
+                    + (y as f32 - 180.0).powi(2)).sqrt();
+                if hd > 58.0 {
+                    assert!(lum(p) < 190.0,
+                        "línea blanca en esquina ({x},{y}): {p:08x}");
+                }
+            }
+        }
     }
 }

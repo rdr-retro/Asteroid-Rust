@@ -102,6 +102,8 @@ fn parse_tag(tag: &str, bounds: (i32, i32, i32, i32), density: f32, pressed: boo
                 }
             }
             ("interactive", v) => el.interactive = v == "1" || v == "true",
+            // Cristal limpio del dock: nada dentro ni líneas en esquinas.
+            ("clean", v) => el.clean = v == "1" || v == "true",
             // Gaussiano ligero opt-in sobre el cristal (dp -> px).
             ("blur", v) => {
                 if let Ok(dp) = v.parse::<f32>() {

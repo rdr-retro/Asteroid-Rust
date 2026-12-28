@@ -430,7 +430,7 @@ class HomeView extends View {
         final float left = mDockSide;
         final float top = mDockY - 12 * mDp;
         final StringBuilder tag = new StringBuilder(
-                "asteroid:liquid-glass;shape=rounded;radius=28;interactive=1;alpha=");
+                "asteroid:liquid-glass;shape=rounded;radius=28;interactive=1;clean=1;alpha=");
         tag.append(alpha);
         for (int i = 0; i < mApps.items.size(); i++) {
             final Apps.Item item = mApps.items.get(i);

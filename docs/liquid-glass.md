@@ -164,7 +164,7 @@ app ni elemento.
   pantalla de inicio vigente. El dock lo dibujaba `HomeView` en su
   lienzo como caja translúcida pintada; ahora, si la feature existe,
   `HomeLayout` coloca una vista transparente marcada sobre la caja
-  del dock (`shape=rounded;radius=28;interactive=1`, sin gaussiano)
+  del dock (`shape=rounded;radius=28;interactive=1;clean=1`, sin gaussiano)
   y Asteroid compone el cristal. Sin feature (Android normal) se
   pinta la caja de siempre: fallback intacto.
 - Iconos sobre el cristal: un `hole` circular por icono del dock
@@ -184,12 +184,16 @@ app ni elemento.
   escritorio, solo Teléfono instalado en el dock). Antes era una
   caja blanca translúcida opaca sobre el fondo; ahora se ve el fondo
   azul refractado a través del dock, con el icono nítido encima.
-  Defecto exacto: sobre fondo oscuro la banda del rim se ve azul
-  oscuro gruesa y el interior más plano que el frost de Apple; la
-  purificación RGB se apaga casi del todo sobre fondo de color
-  (croma natural > 40) porque si no el rim salía azul eléctrico o
-  negro. Sobre fondo neutro/texto la purificación sigue completa y
-  la salida aprobada es idéntica píxel a píxel (test de hashes).
+  Cristal limpio (`clean=1`, corrección de Raúl «que no tenga nada
+  dentro ese rectángulo ni líneas en las esquinas»): adaptativo
+  uniforme interior/rim, sombra del rim casi a cero, sin dispersión
+  ni purificación RGB sobre el fondo de color y lente que se apaga
+  suave junto a los huecos sin muestrear nunca la placa del icono.
+  Antes salían un rectángulo interior claro con borde duro, una
+  banda azul oscuro del rim y líneas diagonales blancas/cian desde
+  las esquinas hasta el icono. Sobre fondo neutro/texto sin `clean`
+  la purificación sigue completa y la salida aprobada es idéntica
+  píxel a píxel (test de hashes).
 - Rendimiento del dock (host compartido, release, solo cristal,
   688×160 con 4 huecos in-place, 120 frames, restaurando solo la
   caja): Full ~11,9 ms/frame, Reduced ~11,6, Fake ~7,2; snapshot
@@ -262,7 +266,7 @@ Método: `cargo run --release -p asteroid-liquid-glass --example demo`,
   ningún píxel lo leía).
 - Snapshot in-place: caja exacta del elemento; para la gota
   580×300, 580×300×4 = 696.000 bytes reutilizados, no por frame.
-- Tests: 17/17 en el crate (nuevo: huecos dejan el contenido
+- Tests: 18/18 en el crate (nuevo: huecos dejan el contenido
   intacto y `alpha=0` no toca ni la sombra) (incluye identidad píxel a píxel tras
   optimizar y acabado del borde sin motas
   RGB sobre el contorno, corrección de Raúl) (refracción, nitidez sin blur, gaussiano
@@ -380,6 +384,13 @@ No verificado:
   cristal) y `alpha` (fundido), lente que no muestrea los huecos y
   purificación RGB apagada sobre fondo de color. Tests 17/17 con la
   identidad aprobada intacta.
+- Dock limpio: parámetro `clean=1` (también automático con huecos):
+  nada dentro del rectángulo ni líneas en las esquinas. Causas
+  corregidas: salto de adaptativo interior/rim, sombra y
+  purificación tiñendo la banda del rim sobre azul, y la lente
+  muestreando la placa blanca del icono al cruzar el hueco. Test
+  nuevo de dock limpio sin líneas; tests 18/18, identidad aprobada
+  intacta, toque del dock reverificado en escritorio.
 
 ## Compilar, ejecutar y reproducir
 
@@ -414,6 +425,7 @@ Dock de inicio en escritorio:
 ```bash
 asteroid-apps/inicio/build.sh /tmp/inicio-glass.apk
 ./target/debug/apk-run /tmp/inicio-glass.apk \
+  --data-dir /tmp/asteroid-dock-data \
   --install crates/apk/assets/telefono.apk \
   --size 720x1560 --density 2 --screenshot liquid-glass-dock.png
 # toque del dock: --click 108,1450 abre Teléfono
