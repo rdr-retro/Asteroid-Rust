@@ -2,80 +2,254 @@
 
 Orden de Raúl (2026-12-28): el cristal vive dentro de Asteroid, como en
 Apple; la app solo lo pide. La misma app en Android normal (Xperia) cae a
-Material Design.
+Material Design. Este documento lo cubre todo: arquitectura, API,
+fallback, rendimiento medido, verificación, historial y reproducción.
 
-## Dónde vive
+## Qué es
 
-- `crates/liquid-glass` (`asteroid-liquid-glass`, sin dependencias): el
-  material del sistema. `GlassContainer` agrupa elementos y comparte UNA
-  región muestreada del fondo (backdrop reducido a 1/4 o 1/8, solo
-  para tinte adaptativo), igual que `GlassEffectContainer` de Apple comparte la
-  región de muestreo. Nunca una captura por botón.
-- Refracción por SDF de rectángulo redondeado: cerca del borde se muestrea
-  el fondo a resolución completa desplazado hacia dentro (lente gruesa),
-  distorsión real y nítida sin difuminado — corrección de Raúl tras la v1,
-  que parecía difuminada en el borde —, centro nítido, filo especular
-  estrecho en el borde superior, sombra
-  interior abajo, sombra suave exterior y tinte adaptativo según la
-  luminancia de debajo (legibilidad).
-- Efecto lupa (v4, aumentado en v5 por orden de Raúl): el interior
-  muestrea el fondo hacia el centro (M=1,30 en `Full`, 1,18 en
-  `Reduced`, sin lupa en `Fake`), así el texto bajo la
-  gota se ve ampliado como con una lente y enlaza con el doblez del borde.
-- RGB puro sin marrones (v4): la dispersión separa los canales en el filo
-  y una purificación posterior empuja cada canal con color lejos del gris
-  medio; el tinte se apaga en esa banda. Franjas rojo/verde/azul limpias,
-  sin secundarios sucios ni marrones de canales a media tinta mezclados.
-  El blanco/gris y el especular no se posterizan.
-- Bajo consumo: si la generación del fondo y los elementos no cambian no
-  se redibuja nada; mover un elemento reusa el backdrop. Degradación
-  automática e invisible por RAM/pantalla: `Full` / `Reduced` / `Fake`
-  (cristal falso sin buffers, para hardware débil tipo S3 mini sin GPU).
-- Asteroid anuncia la feature `es.raul.asteroid.liquid_glass` por
+Liquid Glass es el material de cristal del sistema de Asteroid:
+refracción real y nítida en los bordes (el fondo se dobla como en una
+lente gruesa, sin difuminado), efecto lupa en el interior, separación
+RGB pura en el filo sin marrones ni mezclas, filo especular estrecho,
+sombra suave y tinte adaptativo según la luminancia de debajo para que
+el contenido siga legible.
+
+No es una librería dentro de cada app. El material y el compositor
+viven en el sistema; la app marca qué elemento quiere de cristal y
+Asteroid lo compone sobre el fondo ya dibujado. Es la misma
+arquitectura que Apple: `GlassEffectContainer` agrupa los elementos y
+comparten una región muestreada del fondo; aquí todos los elementos
+marcados del árbol forman un único contenedor con un único backdrop.
+
+## Arquitectura
+
+- `crates/liquid-glass` (`asteroid-liquid-glass`, sin dependencias):
+  el material. `GlassContainer` agrupa `GlassElement` y comparte UNA
+  región muestreada del fondo (backdrop reducido a 1/4 o 1/8 para el
+  tinte adaptativo). Nunca una captura por botón.
+  - `render(surface, backdrop_src, w, h, generation)`: fondo separado;
+    si ni el fondo ni los elementos cambian, salta el frame entero.
+  - `render_in_place(surface, w, h, generation)`: el camino del
+    compositor. La superficie ya contiene lo dibujado por la app; se
+    copia solo la caja unión de los elementos (+40 px de margen de
+    sombra) a un snapshot reutilizado y la lente muestrea de ahí,
+    nunca píxeles ya cristalizados ni la pantalla entera. No salta
+    frames porque la superficie llega fresca en cada frame dibujado;
+    el frame quieto lo salta la VM antes (`render_gui_if_needed`
+    devuelve `Unchanged`). El backdrop compartido se reusa mientras la
+    generación (huella del frame) no cambie. Un test prueba que
+    `render_in_place` da píxel a píxel lo mismo que `render`.
+- `crates/vm/src/liquid.rs`: el compositor. Tras dibujar el árbol de
+  la app (`gui::draw_system`) y antes de los overlays del sistema
+  (diálogos, cortina, recientes, navegación, que quedan encima del
+  cristal), recoge las vistas marcadas visibles con sus bounds ya
+  calculados y las compone en un solo contenedor. La primera vez deja
+  constancia en el log del framework con nivel y buffers.
+- Feature del sistema: Asteroid anuncia
+  `es.raul.asteroid.liquid_glass` por
   `PackageManager.hasSystemFeature` (gancho en
-  `crates/vm/src/camera.rs::camera_feature`, único sitio que responde sin
-  tocar `android.rs`).
+  `crates/vm/src/camera.rs::camera_feature`).
+- Bajo consumo, por diseño:
+  - Un solo backdrop compartido reducido para todos los elementos.
+  - La refracción muestrea a resolución completa con desplazamiento:
+    distorsión limpia sin blur (el blur de la v1 se eliminó; salía más
+    caro y difuminaba, corrección de Raúl).
+  - Frame quieto: 0 ms, no se redibuja nada.
+  - Snapshot in-place solo de la caja de los elementos, reutilizado.
+  - Degradación automática e invisible por RAM y píxeles de pantalla
+    (RAM leída de `/proc/meminfo`; si no se puede leer, `Reduced`):
+    - `Full`: RAM ≥ 2 GB y pantalla ≤ 2,5 Mpx. Lupa M=1,30,
+      backdrop 1/4, refracción completa, RGB puro.
+    - `Reduced`: RAM 1–2 GB o pantalla grande. Lupa M=1,18,
+      backdrop 1/8, refracción algo más corta.
+    - `Fake`: RAM < 1 GB (hardware débil tipo S3 mini sin GPU).
+      Cristal falso: tinte translúcido, borde luminoso y sombra, sin
+      backdrop ni lupa ni buffers de fondo.
+  - Pruebas: `ASTEROID_LIQUID_GLASS=full|reduced|fake|off` fuerza el
+    nivel o apaga el cristal.
 
-## Cómo lo pide una app
+## API para apps
 
-La app declara `<uses-feature android:name="es.raul.asteroid.liquid_glass"
-android:required="false"/>` y en runtime:
+### 1. Declarar la feature (opcional, instala en todas partes)
+
+```xml
+<uses-feature android:name="es.raul.asteroid.liquid_glass"
+              android:required="false" />
+```
+
+### 2. Detectar el sistema
 
 ```java
 boolean glass = getPackageManager()
         .hasSystemFeature("es.raul.asteroid.liquid_glass");
 ```
 
-Si está, marca el elemento y el sistema lo compone. Si no está (Xperia),
-dibuja Material Design. Ejemplo completo:
-`asteroid-apps/liquid-glass-demo` (demo hecha por Muse).
+### 3. Marcar el elemento
 
-## Demo y medición (escritorio, 2026-12-28)
+La app crea una `View` (normalmente transparente) con el tamaño y la
+posición del elemento de cristal y la marca con un tag. En código:
 
-`cargo run --release -p asteroid-liquid-glass --example demo -- salida.png`
-Pantalla 720×1280 llena de Lorem ipsum y una gota cápsula 580×300 encima.
-Medido en host compartido, release, solo el cristal:
+```java
+View drop = new View(this);
+drop.setTag("asteroid:liquid-glass;interactive=1");
+```
 
-- Gota grande en movimiento y píldora 320×88: ver salida de la demo
-  (v5: lupa M=1,30 en `Full` y RGB puro en el filo; gota ~25,8
-  ms/frame y píldora ~5,2 ms/frame en host compartido).
+O en XML, con `android:tag="asteroid:liquid-glass"`.
+
+Parámetros opcionales, separados por `;`:
+
+| Parámetro | Valores | Defecto |
+|---|---|---|
+| `shape` | `capsule` \| `rounded` | `capsule` (radio = alto/2) |
+| `radius` | dp, p. ej. `radius=24` | cápsula, o 16 dp si `rounded` |
+| `tint` | ARGB hex, p. ej. `tint=0x3366ccff` | neutro adaptativo |
+| `interactive` | `1` \| `0` | `0`; con `1` el especular se refuerza |
+
+Ejemplo completo de marca:
+`asteroid:liquid-glass;shape=rounded;radius=24;tint=0x3366ccff;interactive=1`
+
+Reglas que importan:
+
+- La geometría es la de la vista marcada: bounds tras el layout. Si la
+  vista se mueve o cambia de tamaño, el cristal la sigue solo.
+- Todos los elementos marcados de la pantalla comparten contenedor y
+  backdrop automáticamente; no hay que agruparlos a mano.
+- El contenido dentro de la vista marcada queda bajo el cristal (se
+  refracta y amplía). Etiquetas e iconos van como vistas hermanas
+  encima, igual que en Apple el contenido va sobre el material.
+- Vistas invisibles (`INVISIBLE`/`GONE`) no componen cristal.
+- La app no dibuja el cristal ni lleva código de render: solo pide.
+
+### Ejemplo mínimo funcionando
+
+`asteroid-apps/liquid-glass-demo` (demo hecha por Muse): pantalla
+llena de Lorem ipsum, una gota marcada con
+`setTag("asteroid:liquid-glass;interactive=1")` y etiqueta hermana
+encima. En Asteroid la gota la compone el sistema; en Android normal
+la misma app dibuja la tarjeta Material.
+
+## Fallback Material Design (Android normal / Xperia)
+
+1. La app declara la feature con `required="false"`: instala igual.
+2. En runtime, `hasSystemFeature("es.raul.asteroid.liquid_glass")`
+   devuelve `false` fuera de Asteroid.
+3. La app no marca ningún elemento y dibuja su interfaz Material
+   Design normal (en la demo: tarjeta elevada blanca y botón relleno
+   morado sobre el mismo Lorem ipsum).
+4. No hay código de cristal en la app que pueda fallar: sin feature,
+   ni se crea la vista marcada.
+
+Cómo se comprueba: instalar el APK demo en el Xperia y abrirlo; debe
+verse «Material Design (sin Liquid Glass en este sistema)» y la
+tarjeta, sin gota. En Asteroid debe verse «Liquid Glass de Asteroid
+(lo pone el sistema)» y la gota refractando el texto. La comprobación
+en el Xperia real está pendiente (ver verificación).
+
+## Rendimiento medido
+
+Host compartido, build release, solo el cristal (sin dibujar la app).
+Método: `cargo run --release -p asteroid-liquid-glass --example demo`,
+120 frames por medición, pantalla 720×1280 llena de Lorem ipsum.
+
+- Gota grande 580×300 en movimiento: ~29,0 ms/frame (hito 2; en v5
+  se midieron ~25,8 en el mismo host, la variación es del host
+  compartido, no del material: el aspecto no cambió).
+- Píldora de control 320×88 en movimiento: ~5,6 ms/frame.
+- Gota in-place (camino del compositor, superficie fresca):
+  ~29,9 ms/frame incluyendo restaurar la superficie de prueba en
+  cada frame, que en la VM ya viene dibujada por la app; el coste
+  extra del in-place frente a `render` es el snapshot de la caja.
 - Frame sin cambios: 0 ms (saltado entero).
-- Buffer compartido: 230.400 bytes (180×320) para 720×1280; en `Fake`, 0.
-- Tests: 10/10 (`cargo test --release -p asteroid-liquid-glass`),
-  incluidos dispersión RGB en el filo y ausencia en el centro, lupa
-  interior (línea a 40 px del centro se ve a ~52) y pureza de franjas
-  (≥85 % de píxeles con color con cada canal cerca de un extremo).
+- Buffer backdrop compartido: 230.400 bytes (180×320) para 720×1280
+  en `Full`; en `Fake`, 0.
+- Snapshot in-place: caja del elemento + 80 px; para la gota
+  580×300, 660×380×4 = 1.003.200 bytes reutilizados, no por frame.
+- Tests: 11/11 en el crate (refracción, nitidez sin blur, dispersión
+  RGB en el filo y ausencia en el centro, pureza de franjas ≥85 %,
+  lupa M=1,30, backdrop único compartido, frame quieto saltado,
+  `Fake` sin buffers, especular superior, `render_in_place` idéntico
+  a `render` y reuso de backdrop) y test de parseo de la marca en la
+  VM (`crates/vm/src/liquid.rs`).
 
-APK demo compilado y firmado (debug, esquemas v2+v3 verificados):
-`es.raul.asteroid.liquidglassdemo` 1.0, minSdk 26, targetSdk 37.
+Límites de la medición: host compartido con CPU limitada, no hardware
+real; los ms absolutos no se trasladan al M11 ni al S3 mini. Lo que sí
+vale en cualquier sitio: frame quieto gratis, un solo backdrop, coste
+proporcional al área del cristal y cero buffers en `Fake`.
 
-## Qué falta (hito 2)
+## Verificado y no verificado
 
-- Que el compositor de la VM intercepte los elementos marcados por apps
-  reales y los componga con este material (hoy la demo de escritorio
-  prueba el render del sistema; la app demo marca el hueco y en Asteroid
-  aún no se rellena solo).
-- Verificación en hardware: M11, S3 mini y Xperia sin probar.
-- Defectos visuales conocidos frente a Apple: sin luz según
-  giroscopio/toque y el centro es cristal claro casi sin velo (Apple mete
-  un punto más de frost/tinte adaptativo según el fondo).
+Verificado en escritorio (2026-12-28):
+
+- Material v1–v5 con capturas reales y correcciones de Raúl
+  (distorsión limpia, RGB puro sin marrones, lupa 1,30).
+- Hito 2: la app demo corriendo dentro de Asteroid en escritorio con
+  la gota marcada compuesta por el compositor del sistema sobre el
+  Lorem ipsum de la propia app (captura
+  `liquid-glass-hito2.png`, demo hecha por Muse).
+- APK demo 1.1 (`es.raul.asteroid.liquidglassdemo`, versionCode 2,
+  minSdk 26, targetSdk 37, firma debug esquemas v2+v3 verificados).
+
+No verificado:
+
+- Hardware real: Galaxy M11, Galaxy S3 mini y Xperia sin probar. En
+  el S3 mini el nivel esperado es `Fake` o `Reduced` por RAM, sin
+  medir. En el Xperia el fallback Material está implementado pero no
+  comprobado en el teléfono.
+- Frente a Apple: sin luz según giroscopio/toque (solo refuerzo de
+  especular con `interactive`), sin morphing entre elementos del
+  contenedor, centro cristal claro casi sin velo (Apple mete un punto
+  más de frost/tinte adaptativo según el fondo) y franjas RGB más
+  saturadas que las de Apple, precio del «sin mezclas» pedido.
+- Elementos marcados dentro de listas con scroll, diálogos o
+  ventanas secundarias: el compositor recorre el árbol de contenido
+  principal; lo demás no está probado.
+- Modo grabación de órdenes del framebuffer (`rec`): sin píxeles, el
+  cristal se omite a propósito.
+
+## Historial
+
+- v1 `d24035d`: material interno, contenedor con backdrop compartido,
+  feature del sistema, demo Lorem ipsum + gota, APK demo con fallback
+  Material. El borde difuminaba (backdrop reducido con blur).
+- v2 `3abfa5d`: distorsión real y limpia. Refracción a resolución
+  completa sin blur; más barato que la v1. Raúl: «Perfecta genial».
+- v3 `2d4a4d0`: separación RGB ligera en el filo.
+- v4 `de90166`: efecto lupa interior (M=1,10) y RGB puro sin
+  marrones (purificación de canales, tinte apagado en la banda).
+- v5 `f840c7b`: lupa aumentada a M=1,30 en `Full` (1,18 `Reduced`,
+  sin lupa en `Fake`), RGB puro intacto.
+- Hito 2 (este cambio): API de marca por tag, compositor de la VM que
+  rellena los elementos de apps reales (`crates/vm/src/liquid.rs`),
+  `render_in_place` con snapshot de la caja de elementos, demo 1.1
+  marcando la gota de verdad y esta documentación completa.
+
+## Compilar, ejecutar y reproducir
+
+Material y demo de escritorio (captura + mediciones):
+
+```bash
+cargo test --release -p asteroid-liquid-glass
+cargo run --release -p asteroid-liquid-glass --example demo -- salida.png
+```
+
+APK demo (aapt2 + javac + d8 + zipalign + apksigner, firma debug):
+
+```bash
+asteroid-apps/liquid-glass-demo/build.sh liquid-glass-demo.apk
+```
+
+Demo dentro de Asteroid en escritorio (captura del hito 2):
+
+```bash
+cargo build -p asteroid-apk --bin apk-run
+./target/debug/apk-run liquid-glass-demo.apk \
+  --size 720x1280 --density 2 --screenshot liquid-glass-hito2.png
+```
+
+(Perfil dev en esta máquina: el release con LTO de la VM completa
+murió por memoria en el host compartido; el cristal medido arriba sí
+es release. El log debe decir «Liquid Glass: 1 elemento(s) de la app
+compuestos por el sistema».)
+
+Con `ASTEROID_LIQUID_GLASS=fake|reduced|full|off` se fuerza el nivel
+para comparar o medir el coste en hardware débil simulado.

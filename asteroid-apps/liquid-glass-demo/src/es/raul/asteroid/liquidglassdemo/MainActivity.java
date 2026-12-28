@@ -10,25 +10,61 @@ import android.os.Bundle;
 import android.text.Layout;
 import android.text.StaticLayout;
 import android.text.TextPaint;
+import android.view.Gravity;
 import android.view.View;
+import android.widget.FrameLayout;
+import android.widget.TextView;
 
 /**
  * Demo hecha por Muse. La app NO lleva Liquid Glass dentro: solo lo pide.
  *
  * - En Asteroid, el sistema anuncia la feature
- *   {@code es.raul.asteroid.liquid_glass} y renderiza el cristal él mismo
- *   (crates/liquid-glass, contenedor con backdrop compartido).
+ *   {@code es.raul.asteroid.liquid_glass}; la app marca la gota con
+ *   {@code setTag("asteroid:liquid-glass;interactive=1")} y el compositor
+ *   del sistema la rellena con su material (refracción, lupa, RGB puro).
  * - En Android normal (Xperia) la feature no existe y la misma app cae a
  *   Material Design: tarjeta y botón Material, sin cristal.
  */
 public class MainActivity extends Activity {
     static final String FEATURE = "es.raul.asteroid.liquid_glass";
+    static final String GLASS_TAG = "asteroid:liquid-glass;interactive=1";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         boolean asteroidGlass = getPackageManager().hasSystemFeature(FEATURE);
-        setContentView(new DemoView(this, asteroidGlass));
+        float density = getResources().getDisplayMetrics().density;
+
+        FrameLayout root = new FrameLayout(this);
+        root.addView(new DemoView(this, asteroidGlass),
+                new FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT));
+
+        if (asteroidGlass) {
+            // La gota: una View transparente marcada. Asteroid la compone.
+            View drop = new View(this);
+            drop.setTag(GLASS_TAG);
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                    (int) (getResources().getDisplayMetrics().widthPixels * 0.80f),
+                    (int) (150 * density));
+            lp.gravity = Gravity.CENTER_HORIZONTAL;
+            lp.topMargin = (int) (getResources().getDisplayMetrics().heightPixels * 0.37f);
+            root.addView(drop, lp);
+
+            // Etiqueta como hermana encima: el contenido dentro de la
+            // vista marcada quedaría bajo el cristal.
+            TextView label = new TextView(this);
+            label.setText("gota Liquid Glass (sistema)");
+            label.setTextSize(14);
+            label.setTextColor(Color.rgb(85, 85, 85));
+            label.setGravity(Gravity.CENTER);
+            FrameLayout.LayoutParams llp = new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, (int) (24 * density));
+            llp.topMargin = lp.topMargin - (int) (28 * density);
+            root.addView(label, llp);
+        }
+        setContentView(root);
     }
 
     static class DemoView extends View {
@@ -82,23 +118,11 @@ public class MainActivity extends Activity {
             layout.draw(canvas);
             canvas.restore();
 
-            float w = getWidth();
-            float h = getHeight();
-            RectF drop = new RectF(w * 0.10f, h * 0.37f, w * 0.90f, h * 0.37f + 150 * density);
-            if (asteroidGlass) {
-                // Petición al sistema: la app marca el elemento y Asteroid
-                // lo compone con su material. Aquí solo se dibuja el hueco
-                // que el compositor rellena; sin fingir el efecto en la app.
-                paint.setStyle(Paint.Style.STROKE);
-                paint.setStrokeWidth(1.5f * density);
-                paint.setColor(Color.argb(90, 120, 140, 160));
-                canvas.drawRoundRect(drop, drop.height() / 2, drop.height() / 2, paint);
-                text.setTextSize(14 * density);
-                text.setColor(Color.rgb(85, 85, 85));
-                canvas.drawText("gota Liquid Glass (sistema)",
-                        drop.centerX() - 80 * density, drop.centerY(), text);
-            } else {
+            if (!asteroidGlass) {
                 // Fallback Material Design: tarjeta elevada y botón relleno.
+                float w = getWidth();
+                float h = getHeight();
+                RectF drop = new RectF(w * 0.10f, h * 0.37f, w * 0.90f, h * 0.37f + 150 * density);
                 paint.setStyle(Paint.Style.FILL);
                 paint.setShadowLayer(8 * density, 0, 3 * density, Color.argb(70, 0, 0, 0));
                 paint.setColor(Color.WHITE);
@@ -117,9 +141,12 @@ public class MainActivity extends Activity {
                         button.centerY() + 6 * density, text);
             }
 
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(Color.rgb(247, 247, 245));
+            canvas.drawRect(0, getHeight() - 34 * density, getWidth(), getHeight(), paint);
             text.setTextSize(13 * density);
             text.setColor(Color.rgb(51, 51, 51));
-            canvas.drawText("Demo hecha por Muse", margin, h - 20 * density, text);
+            canvas.drawText("Demo hecha por Muse", margin, getHeight() - 14 * density, text);
         }
     }
 }

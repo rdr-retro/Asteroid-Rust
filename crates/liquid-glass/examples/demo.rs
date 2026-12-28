@@ -213,4 +213,18 @@ fn main() {
     let pill = start.elapsed().as_secs_f64() * 1000.0 / frames as f64;
     println!("píldora 320x88 en movimiento: {pill:.2} ms/frame");
     println!("buffer compartido: {} bytes para {}x{}", stats.buffer_bytes, W, H);
+    // Camino del compositor de la VM (hito 2): superficie fresca con el
+    // fondo ya dibujado por la app, cristal compuesto encima in-place.
+    let start = Instant::now();
+    let mut last = None;
+    for _ in 0..frames {
+        let mut fresh = bg.clone();
+        container.set_elements(vec![drop]);
+        last = Some(container.render_in_place(&mut fresh, W, H, 1));
+    }
+    let inplace = start.elapsed().as_secs_f64() * 1000.0 / frames as f64;
+    let last = last.unwrap();
+    println!("gota in-place (compositor; incluye restaurar la superficie de prueba, que en la VM ya viene dibujada): {inplace:.2} ms/frame");
+    println!("snapshot caja elemento: {} bytes; backdrop reusado: {}",
+        last.scratch_bytes, !last.backdrop_rebuilt);
 }

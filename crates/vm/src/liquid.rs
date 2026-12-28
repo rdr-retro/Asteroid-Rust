@@ -1,0 +1,199 @@
+//! Compositor Liquid Glass de Asteroid (hito 2, 2026-12-28).
+//!
+//! La app solo marca el elemento; el sistema lo rellena. Marca:
+//! `view.setTag("asteroid:liquid-glass")` o `android:tag` en XML, con
+//! parámetros opcionales separados por `;`:
+//! `asteroid:liquid-glass;shape=capsule;radius=24;tint=0x3366ccff;interactive=1`
+//! (`radius` en dp; `shape=rounded` usa el radio, por defecto cápsula).
+//!
+//! Todos los elementos marcados del árbol forman UN `GlassContainer`
+//! con backdrop compartido, como `GlassEffectContainer` de Apple.
+//! Se compone tras dibujar la app y antes de los overlays del sistema
+//! (diálogos, cortina, navegación quedan encima del cristal).
+//! El frame quieto no llega aquí: `render_gui_if_needed` devuelve
+//! `Unchanged` y no se redibuja nada. En Android normal la feature
+//! `es.raul.asteroid.liquid_glass` no existe y la app usa Material
+//! Design; ver `docs/liquid-glass.md`.
+
+use crate::gui::{Framebuffer, ViewNode};
+use crate::Vm;
+use asteroid_liquid_glass::{GlassContainer, GlassElement, Quality};
+use std::cell::RefCell;
+
+pub(crate) const TAG_PREFIX: &str = "asteroid:liquid-glass";
+
+struct Compositor {
+    container: GlassContainer,
+    quality: Quality,
+    logged: bool,
+}
+
+thread_local! {
+    static COMPOSITOR: RefCell<Option<Compositor>> = const { RefCell::new(None) };
+}
+
+/// RAM total en MB desde /proc/meminfo (0 si no se puede leer: el
+/// nivel cae a Reduced, nunca a Full a ciegas).
+fn ram_mb() -> u32 {
+    let text = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("MemTotal:") {
+            if let Some(kb) = rest.split_whitespace().next() {
+                return (kb.parse::<u64>().unwrap_or(0) / 1024) as u32;
+            }
+        }
+    }
+    0
+}
+
+/// Nivel automático e invisible; `ASTEROID_LIQUID_GLASS` lo fuerza
+/// para pruebas (`full|reduced|fake|off`).
+fn pick_quality(pixels: usize) -> Option<Quality> {
+    match std::env::var("ASTEROID_LIQUID_GLASS").ok().as_deref() {
+        Some("off") => None,
+        Some("full") => Some(Quality::Full),
+        Some("reduced") => Some(Quality::Reduced),
+        Some("fake") => Some(Quality::Fake),
+        _ => {
+            let ram = ram_mb();
+            Some(if ram == 0 {
+                Quality::Reduced
+            } else {
+                Quality::auto(ram, pixels)
+            })
+        }
+    }
+}
+
+/// Parsea la marca de una vista. `None` si no es Liquid Glass.
+fn parse_tag(tag: &str, bounds: (i32, i32, i32, i32), density: f32, pressed: bool)
+    -> Option<GlassElement>
+{
+    let rest = tag.trim().strip_prefix(TAG_PREFIX)?;
+    if !rest.is_empty() && !rest.starts_with(';') {
+        return None;
+    }
+    let (x, y, w, h) = bounds;
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let mut el = GlassElement::capsule(x as f32, y as f32, w as f32, h as f32);
+    for part in rest.split(';').skip(1) {
+        let Some((k, v)) = part.split_once('=') else { continue };
+        match (k.trim(), v.trim()) {
+            ("shape", "rounded") => el.radius = 16.0 * density,
+            ("shape", "capsule") => el.radius = h as f32 / 2.0,
+            ("radius", v) => {
+                if let Ok(dp) = v.parse::<f32>() {
+                    el.radius = dp * density;
+                }
+            }
+            ("tint", v) => {
+                let hex = v.strip_prefix("0x").unwrap_or(v);
+                if let Ok(t) = u32::from_str_radix(hex, 16) {
+                    el.tint = t;
+                }
+            }
+            ("interactive", v) => el.interactive = v == "1" || v == "true",
+            _ => {}
+        }
+    }
+    // Pulsado + interactivo: el especular se refuerza, como Apple.
+    if pressed && el.interactive {
+        el.interactive = true;
+    }
+    Some(el)
+}
+
+fn collect(vm: &Vm, node: &ViewNode, density: f32, out: &mut Vec<GlassElement>) {
+    if node.visibility != 0 {
+        return;
+    }
+    // Marca XML (node.tag) o setTag en runtime (campo mTag de la vista).
+    let mut tag = node.tag.clone();
+    if !tag.starts_with(TAG_PREFIX) && node.handle != 0 {
+        let h = vm.obj_field(node.handle, "Landroid/view/View;", "mTag", "Ljava/lang/Object;");
+        if h != 0 {
+            if let Some(s) = vm.string_value(h) {
+                tag = s.to_string();
+            }
+        }
+    }
+    if let Some(el) = parse_tag(&tag, node.bounds, density, node.pressed) {
+        out.push(el);
+    }
+    for child in &node.children {
+        collect(vm, child, density, out);
+    }
+}
+
+/// Rellena con cristal los elementos marcados de la app en ejecución.
+/// `generation` es la huella del frame: si el fondo no cambió, el
+/// backdrop compartido se reusa.
+pub(crate) fn composite(vm: &mut Vm, fb: &mut Framebuffer, generation: u64) {
+    if fb.rec.is_some() || fb.pixels.len() != fb.width * fb.height {
+        return; // modo grabación de órdenes: no hay píxeles que componer
+    }
+    let Some(root) = vm.content_view.as_ref() else { return };
+    let mut elements = Vec::new();
+    collect(vm, root, vm.density, &mut elements);
+    if elements.is_empty() {
+        return;
+    }
+    let (w, h) = (fb.width, fb.height);
+    let Some(quality) = pick_quality(w * h) else { return };
+    let mut log_line = None;
+    COMPOSITOR.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let comp = slot.get_or_insert_with(|| Compositor {
+            container: GlassContainer::new(quality),
+            quality,
+            logged: false,
+        });
+        if comp.quality != quality {
+            comp.container = GlassContainer::new(quality);
+            comp.quality = quality;
+        }
+        comp.container.set_elements(elements);
+        let stats = comp.container.render_in_place(&mut fb.pixels, w, h, generation);
+        if !comp.logged {
+            comp.logged = true;
+            log_line = Some(format!(
+                "Liquid Glass: {} elemento(s) de la app compuestos por el sistema \
+                 ({quality:?}, backdrop {} bytes, snapshot {} bytes)",
+                comp.container.elements().len(),
+                stats.buffer_bytes,
+                stats.scratch_bytes,
+            ));
+        }
+    });
+    if let Some(line) = log_line {
+        vm.log_framework(line);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_marks() {
+        let b = (70, 470, 580, 300);
+        let el = parse_tag("asteroid:liquid-glass", b, 2.0, false).unwrap();
+        assert_eq!(el.radius, 150.0);
+        assert_eq!(el.tint, 0);
+        let el = parse_tag(
+            "asteroid:liquid-glass;shape=rounded;radius=24;tint=0x3366ccff;interactive=1",
+            b, 2.0, false,
+        ).unwrap();
+        assert_eq!(el.radius, 48.0);
+        assert_eq!(el.tint, 0x3366_ccff);
+        assert!(el.interactive);
+        // No es marca nuestra: no se toca.
+        assert!(parse_tag("otra-cosa", b, 2.0, false).is_none());
+        assert!(parse_tag("asteroid:liquid-glassx", b, 2.0, false).is_none());
+        assert!(parse_tag("", b, 2.0, false).is_none());
+        // Sin tamaño no hay cristal.
+        assert!(parse_tag("asteroid:liquid-glass", (0, 0, 0, 10), 1.0, false).is_none());
+    }
+}

@@ -300,6 +300,7 @@ pub mod crash;
 pub mod elems;
 mod gestures17;
 pub mod camera;
+mod liquid;
 mod dialogs17;
 mod layoutwatch17;
 mod photos17;
@@ -3827,6 +3828,10 @@ impl Vm {
         }
         self.recycle_canvases(canvases);
         self.profile("render tree",t);
+        // Liquid Glass interno: el sistema rellena los elementos que la
+        // app marcó (setTag "asteroid:liquid-glass") sobre el fondo ya
+        // dibujado, antes de los overlays del sistema.
+        liquid::composite(self, &mut fb, fingerprint);
         gui::draw_overlays_inset(
             &mut fb,
             dialog_item.as_ref(),
