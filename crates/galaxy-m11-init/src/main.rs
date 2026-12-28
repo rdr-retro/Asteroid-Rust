@@ -1377,11 +1377,17 @@ fn dirty_rect(
 
 // ---- Táctil evdev ----
 
+// struct input_event del kernel: timeval + type/code/value.
+// En arm64 (M11) timeval son 16 bytes -> evento de 24. En
+// armv7 (S3 mini golden, kernel 3.0) timeval son 8 bytes ->
+// evento de 16. Usar i64 en golden desalineaba TODO evento:
+// tacto, teclas y power se parseaban como basura (v2.4 foto:
+// interfaz pintada pero sin respuesta alguna).
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
 struct InputEvent {
-    sec: i64,
-    usec: i64,
+    sec: isize,
+    usec: isize,
     type_: u16,
     code: u16,
     value: i32,
@@ -1636,7 +1642,7 @@ impl Touch {
                 out.push(TouchEvent::Move(self.sx(s.x, fb_w), self.sy(s.y, fb_h)));
             }
         }
-        if !self.has_mt && self.single_pending != 0 {
+        if self.primary.is_none() && self.single_pending != 0 {
             let (x, y) = (self.sx(self.single_x, fb_w), self.sy(self.single_y, fb_h));
             out.push(if self.single_pending == 1 {
                 TouchEvent::Down(x, y)
@@ -1644,7 +1650,7 @@ impl Touch {
                 TouchEvent::Up(x, y)
             });
             self.single_pending = 0;
-        } else if !self.has_mt && self.single_down {
+        } else if self.primary.is_none() && self.single_down {
             out.push(TouchEvent::Move(
                 self.sx(self.single_x, fb_w),
                 self.sy(self.single_y, fb_h),
@@ -1679,8 +1685,8 @@ impl Touch {
                                 self.cur_slot = ev.value as usize;
                             }
                         }
-                        (EV_ABS, ABS_MT_POSITION_X) => self.slots[self.cur_slot].x = ev.value,
-                        (EV_ABS, ABS_MT_POSITION_Y) => self.slots[self.cur_slot].y = ev.value,
+                        (EV_ABS, ABS_MT_POSITION_X) => { self.slots[self.cur_slot].x = ev.value; self.single_x = ev.value; }
+                        (EV_ABS, ABS_MT_POSITION_Y) => { self.slots[self.cur_slot].y = ev.value; self.single_y = ev.value; }
                         (EV_ABS, ABS_MT_TRACKING_ID) => {
                             let slot = &mut self.slots[self.cur_slot];
                             if ev.value >= 0 && slot.tracking_id < 0 {
@@ -1693,7 +1699,7 @@ impl Touch {
                         }
                         (EV_ABS, ABS_X) => self.single_x = ev.value,
                         (EV_ABS, ABS_Y) => self.single_y = ev.value,
-                        (EV_KEY, BTN_TOUCH) if !self.has_mt => {
+                        (EV_KEY, BTN_TOUCH) => {
                             if ev.value == 1 && !self.single_down {
                                 self.single_down = true;
                                 self.single_pending = 1;
@@ -1708,6 +1714,9 @@ impl Touch {
                         (EV_KEY, KEY_POWER) if ev.value == 1 => out.push(TouchEvent::PowerDown),
                         (EV_KEY, KEY_POWER) if ev.value == 0 => out.push(TouchEvent::PowerUp),
                         (EV_SYN, SYN_REPORT) => self.flush(fb_w, fb_h, &mut out),
+                        (EV_KEY, code) if ev.value == 1 => {
+                            log(&format!("tecla evdev sin mapear code={code}"));
+                        }
                         _ => {}
                     }
                 }
@@ -1719,6 +1728,62 @@ impl Touch {
         // Drivers sin SYN_REPORT en el lote: publicar igual.
         self.flush(fb_w, fb_h, &mut out);
         out
+    }
+}
+
+
+/// Fecha/hora (v2.5 S3 mini): golden arranca con RTC en 2012
+/// si la pila interna no guarda hora. Se restaura el mayor de:
+/// RTC /dev/rtc0 y la ultima hora guardada en cache/SD (se
+/// guarda cada minuto en el bucle). Nunca hacia atras.
+fn restaurar_hora() {
+    fn epoch_guardado() -> i64 {
+        ["/cache/android2rust/time-epoch", "/external_sd/asteroid-time-epoch"]
+            .iter()
+            .filter_map(|p| std::fs::read_to_string(p).ok())
+            .filter_map(|t| t.trim().parse::<i64>().ok())
+            .max()
+            .unwrap_or(0)
+    }
+    fn epoch_rtc() -> i64 {
+        #[repr(C)]
+        #[derive(Default)]
+        struct RtcTime { tm_sec: i32, tm_min: i32, tm_hour: i32, tm_mday: i32,
+            tm_mon: i32, tm_year: i32, tm_wday: i32, tm_yday: i32, tm_isdst: i32 }
+        let Ok(f) = std::fs::File::open("/dev/rtc0") else { return 0 };
+        let mut t = RtcTime::default();
+        // RTC_RD_TIME = _IOR('p', 0x09, struct rtc_time)
+        let req = (0x8000_0000u32 | ((std::mem::size_of::<RtcTime>() as u32) << 16)
+            | (0x70 << 8) | 0x09) as libc::c_ulong;
+        if unsafe { libc::ioctl(f.as_raw_fd(), req as _, &mut t) } != 0 { return 0; }
+        // dias desde epoch (algoritmo civil, sin libc mktime/TZ)
+        let (y, m, d) = (t.tm_year as i64 + 1900, t.tm_mon as i64 + 1, t.tm_mday as i64);
+        let yy = if m <= 2 { y - 1 } else { y };
+        let era = yy.div_euclid(400);
+        let yoe = yy - era * 400;
+        let mp = (m + 9) % 12;
+        let doy = (153 * mp + 2) / 5 + d - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        let dias = era * 146097 + doe - 719468;
+        dias * 86400 + t.tm_hour as i64 * 3600 + t.tm_min as i64 * 60 + t.tm_sec as i64
+    }
+    let ahora = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let candidato = epoch_rtc().max(epoch_guardado());
+    // Solo si es claramente posterior (RTC 2012 no gana a nada
+    // guardado) y no es un valor corrupto futuro lejano.
+    if candidato > ahora + 60 && candidato < 4_102_444_800 {
+        let tv = libc::timeval { tv_sec: candidato as _, tv_usec: 0 };
+        let rc = unsafe { libc::settimeofday(&tv, std::ptr::null()) };
+        log(&format!("hora restaurada a epoch {candidato} (antes {ahora}) rc={rc}"));
+    } else {
+        log(&format!("hora sin restaurar: sistema {ahora} candidato {candidato}"));
+    }
+}
+
+fn guardar_hora() {
+    if let Ok(d) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+        let _ = std::fs::write("/cache/android2rust/time-epoch", format!("{}\n", d.as_secs()));
     }
 }
 
@@ -2061,7 +2126,7 @@ fn boot(
     vm.perform_activity_lifecycle(act, "onResume", 0)
         .map_err(|e| describe(&vm, &e))?;
     let _ = vm.refresh_adapters();
-    log("Launcher Éclair 2.0 arrancado en el Galaxy M11 (interactivo; runtimes en fondo)");
+    log("Launcher arrancado (interactivo; runtimes en fondo)");
     Ok((vm, rx, pending_total))
 }
 
@@ -2189,7 +2254,7 @@ fn reap_zombies() {
 }
 
 fn run() {
-    log("asteroid-rust init v26 para Galaxy M11 SM-M115F (PID 1 vivo)");
+    log("asteroid-rust init (PID 1 vivo)");
     basic_mounts();
     start_firmware_helper();
     refresh_mount_cache();
@@ -2536,7 +2601,8 @@ fn run_launcher(fb: &mut Framebuffer) {
         });
     }
     marker("04-cargando-launcher");
-    let mut touch = Touch::open();
+    restaurar_hora();
+        let mut touch = Touch::open();
     let bridge = start_bridge();
     // Bootanimation Froyo mientras boot() termina de arrancar;
     // se para y se espera (join) antes de pintar escritorio o
@@ -2834,6 +2900,15 @@ fn run_launcher(fb: &mut Framebuffer) {
                         inc.reply(response);
                     }
                 }
+            }
+        }
+        {
+            static ULTIMA: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let seg = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs()).unwrap_or(0);
+            if seg > ULTIMA.load(std::sync::atomic::Ordering::Relaxed) + 60 {
+                ULTIMA.store(seg, std::sync::atomic::Ordering::Relaxed);
+                guardar_hora();
             }
         }
         let mut events = touch.poll(fb.width, fb.height);
