@@ -1039,6 +1039,7 @@ struct Framebuffer {
     var: FbVarScreeninfo,
     commit_ok: bool,
     commit_logged: bool,
+    msm_commit: bool,
 }
 
 impl Framebuffer {
@@ -1077,6 +1078,13 @@ impl Framebuffer {
     /// cuando este kernel presentaría por pan/deferred-io.
     fn commit(&mut self) {
         let fd = self.file.as_raw_fd();
+        if !self.msm_commit {
+            // MCDE STE (S3 mini golden) y otros fbdev: nada de
+            // ioctl MSMFB de Qualcomm, solo FBIOPAN_DISPLAY como
+            // el init nostdlib v1.2 que pinto ETAPA 5.
+            unsafe { libc::ioctl(fd, FBIOPAN_DISPLAY as _, &self.var); }
+            return;
+        }
         unsafe {
             let commit = MsmfbDisplayCommit {
                 flags: MSMFB_COMMIT_PRESENT,
@@ -1211,6 +1219,8 @@ impl Framebuffer {
             var,
             commit_ok: true,
             commit_logged: false,
+            msm_commit: id.to_ascii_lowercase().contains("msm")
+                || id.to_ascii_lowercase().contains("mdss"),
         })
     }
 
