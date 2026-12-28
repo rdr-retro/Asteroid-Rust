@@ -691,6 +691,18 @@ No verificado:
   nítidos; gesto de desbloqueo reverificado y tests crate 21/21
   (identidad demo/dock/cortina intacta). Sin verificar en
   hardware M11/S3 mini.
+- Fondo de pantalla nuevo elegido por Raúl (2026-12-28, océano
+  azul con esfera de cristal, peces y ciudad). Sustituye a
+  `crates/vm/assets/wallpaper/default_wallpaper.png`, la fuente
+  que usan el inicio y la cortina al bajar del todo. Original
+  944×2048 JPEG (351.431 bytes, sha256 `6d4958e9…`) adaptado sin
+  deformar: recorte central a proporción 720×1560 y escala a
+  720×1560 PNG (1.331.659 bytes, sha256 `732e4753…`); el sistema
+  lo recorta tipo cover a cada pantalla, 480×800 del S3 mini
+  incluido, sin estirarlo. Dock, cortina, bloqueo y dígitos sin
+  tocar; su cristal sigue sobre el nuevo fondo. La imagen es
+  binario local y no viaja en pushes de texto; detalle en
+  `crates/vm/assets/wallpaper/NOTICE`.
 
 ## Compilar, ejecutar y reproducir
 
