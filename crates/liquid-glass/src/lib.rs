@@ -1,0 +1,560 @@
+//! Liquid Glass interno de Asteroid.
+//!
+//! El material vive en el sistema (compositor), no en cada app: la app solo
+//! pide el elemento (`GlassElement` dentro de un `GlassContainer`) y Asteroid
+//! lo renderiza sobre la superficie ya compuesta. Misma arquitectura que
+//! Apple: el contenedor agrupa los elementos y todos comparten UNA región
+//! muestreada del fondo, reducida y difuminada una sola vez.
+//!
+//! Bajo consumo, por diseño:
+//! - Un solo backdrop compartido a 1/4 (o 1/8) de resolución para todos los
+//!   elementos del contenedor; nunca una captura por botón.
+//! - Si la generación del fondo y los elementos no cambian, no se redibuja
+//!   nada (`Stats::skipped`).
+//! - Degradación automática: hardware débil o poca RAM -> `Quality::Fake`,
+//!   cristal falso (tinte + borde luminoso + sombra) sin buffers de fondo.
+//!
+//! En Android normal la app detecta la ausencia de la feature
+//! [`SYSTEM_FEATURE`] y cae a Material Design; ver
+//! `asteroid-apps/liquid-glass-demo` y `docs/liquid-glass.md`.
+
+/// Feature que Asteroid anuncia por `PackageManager.hasSystemFeature`.
+/// Si no está (Xperia con Android normal), la app usa Material Design.
+pub const SYSTEM_FEATURE: &str = "es.raul.asteroid.liquid_glass";
+
+/// Nivel de calidad elegido según hardware. Automático e invisible.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Quality {
+    /// Refracción en bordes + blur del backdrop compartido a 1/4.
+    Full,
+    /// Backdrop a 1/8, refracción más corta. Para pantallas grandes o
+    /// RAM justa.
+    Reduced,
+    /// Sin backdrop: tinte translúcido, borde luminoso y sombra. Cero
+    /// buffers grandes; para hardware débil (p. ej. S3 mini sin GPU).
+    Fake,
+}
+
+impl Quality {
+    /// Elige nivel por RAM total y píxeles de pantalla. Conservador:
+    /// la estabilidad manda sobre el efecto.
+    pub fn auto(ram_mb: u32, screen_pixels: usize) -> Quality {
+        if ram_mb < 1024 {
+            Quality::Fake
+        } else if ram_mb < 2048 || screen_pixels > 2_500_000 {
+            Quality::Reduced
+        } else {
+            Quality::Full
+        }
+    }
+
+    fn downsample(self) -> usize {
+        match self {
+            Quality::Full => 4,
+            Quality::Reduced => 8,
+            Quality::Fake => 0,
+        }
+    }
+}
+
+/// Un elemento de cristal que pide la app: geometría y tinte, nada más.
+/// El render lo hace el sistema.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GlassElement {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    /// Radio de esquina; `h / 2` = cápsula/gota.
+    pub radius: f32,
+    /// Tinte ARGB opcional (0 = cristal neutro adaptativo).
+    pub tint: u32,
+    /// Reacciona al toque (brillo más fuerte), como `interactive` de Apple.
+    pub interactive: bool,
+}
+
+impl GlassElement {
+    pub fn capsule(x: f32, y: f32, w: f32, h: f32) -> Self {
+        GlassElement { x, y, w, h, radius: h / 2.0, tint: 0, interactive: false }
+    }
+}
+
+/// Medición de un render: qué costó y qué memoria retiene el contenedor.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Stats {
+    /// Nada cambió: no se tocó ni un píxel.
+    pub skipped: bool,
+    /// El backdrop compartido se reconstruyó en este frame.
+    pub backdrop_rebuilt: bool,
+    /// Bytes del buffer de fondo compartido (0 en `Fake`).
+    pub buffer_bytes: usize,
+    /// Píxeles escritos en la superficie.
+    pub pixels_touched: usize,
+}
+
+/// Backdrop compartido: fondo reducido y difuminado, una sola vez para
+/// todos los elementos del contenedor.
+struct Backdrop {
+    w: usize,
+    h: usize,
+    factor: usize,
+    /// ARGB reducido, ya con blur (box blur sobre la imagen pequeña).
+    pixels: Vec<u32>,
+    generation: u64,
+}
+
+impl Backdrop {
+    fn build(src: &[u32], sw: usize, sh: usize, factor: usize, generation: u64) -> Backdrop {
+        let w = (sw + factor - 1) / factor;
+        let h = (sh + factor - 1) / factor;
+        let mut pixels = vec![0u32; w * h];
+        // Media por bloque: reduce y hace de primer blur a la vez.
+        for by in 0..h {
+            for bx in 0..w {
+                let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
+                for dy in 0..factor {
+                    let y = by * factor + dy;
+                    if y >= sh { break; }
+                    for dx in 0..factor {
+                        let x = bx * factor + dx;
+                        if x >= sw { break; }
+                        let p = src[y * sw + x];
+                        r += p >> 16 & 255;
+                        g += p >> 8 & 255;
+                        b += p & 255;
+                        n += 1;
+                    }
+                }
+                let n = n.max(1);
+                pixels[by * w + bx] =
+                    0xff00_0000 | (r / n) << 16 | (g / n) << 8 | (b / n);
+            }
+        }
+        // Dos pasadas de box blur 3x3 sobre la imagen pequeña: blur suave
+        // casi gratis comparado con difuminar a resolución completa.
+        for _ in 0..2 {
+            let old = pixels.clone();
+            for y in 0..h {
+                for x in 0..w {
+                    let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
+                    for dy in -1i32..=1 {
+                        for dx in -1i32..=1 {
+                            let (xx, yy) = (x as i32 + dx, y as i32 + dy);
+                            if xx < 0 || yy < 0 || xx >= w as i32 || yy >= h as i32 { continue; }
+                            let p = old[yy as usize * w + xx as usize];
+                            r += p >> 16 & 255;
+                            g += p >> 8 & 255;
+                            b += p & 255;
+                            n += 1;
+                        }
+                    }
+                    pixels[y * w + x] =
+                        0xff00_0000 | (r / n) << 16 | (g / n) << 8 | (b / n);
+                }
+            }
+        }
+        Backdrop { w, h, factor, pixels, generation }
+    }
+
+    /// Muestra bilineal en coordenadas de pantalla.
+    fn sample(&self, x: f32, y: f32) -> (f32, f32, f32) {
+        let fx = (x / self.factor as f32 - 0.5).clamp(0.0, (self.w - 1) as f32);
+        let fy = (y / self.factor as f32 - 0.5).clamp(0.0, (self.h - 1) as f32);
+        let (x0, y0) = (fx as usize, fy as usize);
+        let (x1, y1) = ((x0 + 1).min(self.w - 1), (y0 + 1).min(self.h - 1));
+        let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+        let chan = |p: u32, s: u32| (p >> s & 255) as f32;
+        let mix = |s: u32| {
+            let top = chan(self.pixels[y0 * self.w + x0], s) * (1.0 - tx)
+                + chan(self.pixels[y0 * self.w + x1], s) * tx;
+            let bot = chan(self.pixels[y1 * self.w + x0], s) * (1.0 - tx)
+                + chan(self.pixels[y1 * self.w + x1], s) * tx;
+            top * (1.0 - ty) + bot * ty
+        };
+        (mix(16), mix(8), mix(0))
+    }
+}
+
+/// Contenedor de cristal: agrupa elementos y comparte el backdrop, como
+/// `GlassEffectContainer` de Apple. Es del sistema, no de la app.
+pub struct GlassContainer {
+    pub quality: Quality,
+    elements: Vec<GlassElement>,
+    backdrop: Option<Backdrop>,
+    last_key: Option<u64>,
+}
+
+impl GlassContainer {
+    pub fn new(quality: Quality) -> Self {
+        GlassContainer { quality, elements: Vec::new(), backdrop: None, last_key: None }
+    }
+
+    pub fn set_elements(&mut self, elements: Vec<GlassElement>) {
+        self.elements = elements;
+    }
+
+    pub fn elements(&self) -> &[GlassElement] {
+        &self.elements
+    }
+
+    /// Bytes retenidos por el backdrop compartido.
+    pub fn buffer_bytes(&self) -> usize {
+        self.backdrop.as_ref().map_or(0, |b| b.pixels.len() * 4)
+    }
+
+    fn key(&self, generation: u64, w: usize, h: usize) -> u64 {
+        // FNV-1a sobre generación, tamaño y geometría de los elementos.
+        let mut k = 0xcbf2_9ce4_8422_2325u64;
+        let mut eat = |v: u64| {
+            k ^= v;
+            k = k.wrapping_mul(0x0000_0100_0000_01b3);
+        };
+        eat(generation);
+        eat(w as u64);
+        eat(h as u64);
+        eat(self.quality as u64);
+        for e in &self.elements {
+            for v in [e.x, e.y, e.w, e.h, e.radius] {
+                eat(v.to_bits() as u64);
+            }
+            eat(e.tint as u64);
+            eat(e.interactive as u64);
+        }
+        k
+    }
+
+    /// Renderiza los elementos sobre `surface` (ARGB, `w`×`h`), muestreando
+    /// el fondo desde `backdrop_src` (lo que hay debajo, ya compuesto por
+    /// el sistema). `generation` sube cuando el fondo cambia; si ni el
+    /// fondo ni los elementos cambiaron, no se redibuja nada.
+    pub fn render(
+        &mut self,
+        surface: &mut [u32],
+        backdrop_src: &[u32],
+        w: usize,
+        h: usize,
+        generation: u64,
+    ) -> Stats {
+        let key = self.key(generation, w, h);
+        if self.last_key == Some(key) {
+            return Stats { skipped: true, buffer_bytes: self.buffer_bytes(), ..Stats::default() };
+        }
+        self.last_key = Some(key);
+
+        let mut stats = Stats::default();
+        let factor = self.quality.downsample();
+        if factor > 0 {
+            let stale = self.backdrop.as_ref().map_or(true, |b| {
+                b.generation != generation || b.factor != factor
+                    || b.w != (w + factor - 1) / factor
+                    || b.h != (h + factor - 1) / factor
+            });
+            if stale {
+                self.backdrop = Some(Backdrop::build(backdrop_src, w, h, factor, generation));
+                stats.backdrop_rebuilt = true;
+            }
+        } else {
+            self.backdrop = None;
+        }
+        stats.buffer_bytes = self.buffer_bytes();
+
+        // Sombras primero, cristal después: los elementos se funden entre
+        // sí sin que la sombra de uno tape el cristal de otro.
+        for e in &self.elements {
+            stats.pixels_touched += draw_shadow(surface, w, h, e);
+        }
+        // Copia para no retener el préstamo mientras se escribe la superficie.
+        let elements = self.elements.clone();
+        for e in &elements {
+            stats.pixels_touched +=
+                draw_element(surface, backdrop_src, w, h, e, self.quality, self.backdrop.as_ref());
+        }
+        stats
+    }
+}
+
+/// Distancia con signo a un rectángulo redondeado (negativa dentro) y
+/// normal aproximada del borde.
+fn sdf(e: &GlassElement, px: f32, py: f32) -> (f32, f32, f32) {
+    let (cx, cy) = (e.x + e.w / 2.0, e.y + e.h / 2.0);
+    let r = e.radius.min(e.w / 2.0).min(e.h / 2.0).max(0.0);
+    let (qx, qy) = ((px - cx).abs() - (e.w / 2.0 - r), (py - cy).abs() - (e.h / 2.0 - r));
+    let (ax, ay) = (qx.max(0.0), qy.max(0.0));
+    let outside = (ax * ax + ay * ay).sqrt();
+    let inside = qx.max(qy).min(0.0);
+    let d = outside + inside - r;
+    // Normal: dirección desde el punto más cercano del núcleo al píxel.
+    let core_x = px.clamp(e.x + r, e.x + e.w - r);
+    let core_y = py.clamp(e.y + r, e.y + e.h - r);
+    let (mut nx, mut ny) = (px - core_x, py - core_y);
+    let len = (nx * nx + ny * ny).sqrt();
+    if len > 0.001 {
+        nx /= len;
+        ny /= len;
+    } else {
+        // Centro: normal hacia arriba, el especular no se usa aquí.
+        nx = 0.0;
+        ny = -1.0;
+    }
+    (d, nx, ny)
+}
+
+fn blend(dst: u32, r: f32, g: f32, b: f32, a: f32) -> u32 {
+    let a = a.clamp(0.0, 1.0);
+    let mix = |d: u32, s: f32| (d as f32 * (1.0 - a) + s.clamp(0.0, 255.0) * a + 0.5) as u32;
+    0xff00_0000
+        | mix(dst >> 16 & 255, r) << 16
+        | mix(dst >> 8 & 255, g) << 8
+        | mix(dst & 255, b)
+}
+
+fn draw_shadow(surface: &mut [u32], w: usize, h: usize, e: &GlassElement) -> usize {
+    // Sombra suave desplazada hacia abajo, como la gota de Apple flotando
+    // sobre el contenido. Solo se toca la caja del elemento + margen.
+    let soft = 26.0;
+    let (x0, y0) = ((e.x - soft) as i32, (e.y - soft + 10.0) as i32);
+    let (x1, y1) = ((e.x + e.w + soft) as i32, (e.y + e.h + soft + 10.0) as i32);
+    let mut touched = 0;
+    for y in y0.max(0)..y1.min(h as i32) {
+        for x in x0.max(0)..x1.min(w as i32) {
+            let shifted = GlassElement { y: e.y + 10.0, ..*e };
+            let (d, _, _) = sdf(&shifted, x as f32 + 0.5, y as f32 + 0.5);
+            if d > soft || d < -2.0 {
+                continue; // interior: lo cubre el cristal, no se pinta
+            }
+            let a = 0.16 * (1.0 - d.max(0.0) / soft).powi(2);
+            let i = y as usize * w + x as usize;
+            surface[i] = blend(surface[i], 20.0, 24.0, 34.0, a);
+            touched += 1;
+        }
+    }
+    touched
+}
+
+fn draw_element(
+    surface: &mut [u32],
+    backdrop_src: &[u32],
+    w: usize,
+    h: usize,
+    e: &GlassElement,
+    quality: Quality,
+    backdrop: Option<&Backdrop>,
+) -> usize {
+    // Luminancia media bajo el elemento -> tinte adaptativo (legibilidad):
+    // sobre fondo claro el cristal oscurece un poco; sobre oscuro, aclara.
+    let mut lum = 0.0f32;
+    let mut samples = 0u32;
+    let step = 16usize;
+    let mut sy = e.y.max(0.0) as usize;
+    while sy < ((e.y + e.h) as usize).min(h) {
+        let mut sx = e.x.max(0.0) as usize;
+        while sx < ((e.x + e.w) as usize).min(w) {
+            let p = backdrop_src[sy * w + sx];
+            lum += 0.299 * (p >> 16 & 255) as f32
+                + 0.587 * (p >> 8 & 255) as f32
+                + 0.114 * (p & 255) as f32;
+            samples += 1;
+            sx += step;
+        }
+        sy += step;
+    }
+    let lum = if samples > 0 { lum / samples as f32 / 255.0 } else { 1.0 };
+
+    // Grosor óptico del borde: donde la refracción dobla el fondo.
+    let rim = (e.h * 0.16).clamp(10.0, 42.0);
+    let refract = match quality {
+        Quality::Full => rim * 0.85,
+        Quality::Reduced => rim * 0.5,
+        Quality::Fake => 0.0,
+    };
+
+    let (x0, y0) = (e.x.floor() as i32 - 2, e.y.floor() as i32 - 2);
+    let (x1, y1) = ((e.x + e.w).ceil() as i32 + 2, (e.y + e.h).ceil() as i32 + 2);
+    let mut touched = 0;
+    for y in y0.max(0)..y1.min(h as i32) {
+        for x in x0.max(0)..x1.min(w as i32) {
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let (d, nx, ny) = sdf(e, px, py);
+            if d > 1.5 {
+                continue;
+            }
+            // Cobertura antialias del borde.
+            let cover = (0.5 - d).clamp(0.0, 1.0);
+            if cover <= 0.0 {
+                continue;
+            }
+            if d < -rim && quality != Quality::Fake {
+                // Interior de la gota: fondo nítido con un velo leve, sin
+                // refracción ni especular. Es la mayoría de los píxeles.
+                let sharp = backdrop_src[y as usize * w + x as usize];
+                let adapt = if lum > 0.6 { -6.0 } else { 22.0 };
+                let i = y as usize * w + x as usize;
+                surface[i] = blend(surface[i],
+                    (sharp >> 16 & 255) as f32 + adapt,
+                    (sharp >> 8 & 255) as f32 + adapt,
+                    (sharp & 255) as f32 + adapt, cover);
+                touched += 1;
+                continue;
+            }
+            // 0 en el centro, 1 en el borde: curva de lente.
+            let edge = (1.0 + d / rim).clamp(0.0, 1.0);
+            let lens = edge * edge * (3.0 - 2.0 * edge);
+
+            let (mut r, mut g, mut b) = match (quality, backdrop) {
+                (Quality::Fake, _) | (_, None) => {
+                    // Cristal falso: tinte translúcido sobre lo que haya,
+                    // sin muestrear fondo ni buffers.
+                    let base = surface[y as usize * w + x as usize];
+                    let lift = if lum > 0.6 { 235.0 } else { 90.0 };
+                    let mix = |c: u32| c as f32 * 0.55 + lift * 0.45;
+                    (mix(base >> 16 & 255), mix(base >> 8 & 255), mix(base & 255))
+                }
+                (_, Some(bd)) => {
+                    // Refracción: cerca del borde se muestrea el fondo
+                    // desplazado hacia dentro, como una lente gruesa; el
+                    // texto bajo el borde se dobla y se desplaza.
+                    let shift = refract * lens;
+                    let (sx, sy) = (px - nx * shift, py - ny * shift);
+                    let (br, bg, bb) = bd.sample(sx, sy);
+                    // Centro más claro y nítido (variante clear de Apple):
+                    // mezcla el fondo real sin difuminar en el interior.
+                    let sharp = backdrop_src[y as usize * w + x as usize];
+                    let clear = (1.0 - lens) * 0.72;
+                    (
+                        br * (1.0 - clear) + (sharp >> 16 & 255) as f32 * clear,
+                        bg * (1.0 - clear) + (sharp >> 8 & 255) as f32 * clear,
+                        bb * (1.0 - clear) + (sharp & 255) as f32 * clear,
+                    )
+                }
+            };
+
+            // Tinte adaptativo de legibilidad + tinte pedido por la app.
+            let adapt = if lum > 0.6 { -6.0 } else { 22.0 };
+            r += adapt;
+            g += adapt;
+            b += adapt;
+            if e.tint != 0 {
+                let ta = (e.tint >> 24 & 255) as f32 / 255.0 * 0.45;
+                r = r * (1.0 - ta) + (e.tint >> 16 & 255) as f32 * ta;
+                g = g * (1.0 - ta) + (e.tint >> 8 & 255) as f32 * ta;
+                b = b * (1.0 - ta) + (e.tint & 255) as f32 * ta;
+            }
+
+            // Especular: brillo en el borde superior (luz desde arriba) y
+            // filo luminoso en todo el contorno; sombra interior abajo.
+            let top_light = (-ny).max(0.0).powi(2);
+            let spec = lens * (0.14 + 0.44 * top_light) * if e.interactive { 1.25 } else { 1.0 };
+            r += (255.0 - r) * spec;
+            g += (255.0 - g) * spec;
+            b += (255.0 - b) * spec;
+            let bottom_shade = ny.max(0.0).powi(2) * lens * 0.16;
+            r *= 1.0 - bottom_shade;
+            g *= 1.0 - bottom_shade;
+            b *= 1.0 - bottom_shade;
+
+            let i = y as usize * w + x as usize;
+            surface[i] = blend(surface[i], r, g, b, cover);
+            touched += 1;
+        }
+    }
+    touched
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn striped(w: usize, h: usize) -> Vec<u32> {
+        // Franjas verticales blanco/negro: la refracción se mide.
+        (0..w * h)
+            .map(|i| if (i % w / 8) % 2 == 0 { 0xffff_ffff } else { 0xff00_0000 })
+            .collect()
+    }
+
+    #[test]
+    fn tiers_by_hardware() {
+        assert_eq!(Quality::auto(512, 480 * 800), Quality::Fake);
+        assert_eq!(Quality::auto(1024, 480 * 800), Quality::Reduced);
+        assert_eq!(Quality::auto(4096, 720 * 1560), Quality::Full);
+        assert_eq!(Quality::auto(8192, 1440 * 3200), Quality::Reduced);
+    }
+
+    #[test]
+    fn one_shared_backdrop_for_all_elements() {
+        let (w, h) = (720, 1280);
+        let bg = striped(w, h);
+        let mut surface = bg.clone();
+        let mut c = GlassContainer::new(Quality::Full);
+        c.set_elements(vec![
+            GlassElement::capsule(60.0, 200.0, 600.0, 240.0),
+            GlassElement::capsule(60.0, 900.0, 180.0, 80.0),
+            GlassElement::capsule(480.0, 900.0, 180.0, 80.0),
+        ]);
+        let s = c.render(&mut surface, &bg, w, h, 1);
+        assert!(s.backdrop_rebuilt);
+        // Un solo buffer 180x320x4, no uno por elemento ni pantalla entera.
+        assert_eq!(s.buffer_bytes, 180 * 320 * 4);
+        assert!(s.buffer_bytes < w * h * 4 / 10);
+    }
+
+    #[test]
+    fn unchanged_frame_is_skipped() {
+        let (w, h) = (360, 640);
+        let bg = striped(w, h);
+        let mut surface = bg.clone();
+        let mut c = GlassContainer::new(Quality::Full);
+        c.set_elements(vec![GlassElement::capsule(40.0, 200.0, 280.0, 160.0)]);
+        assert!(!c.render(&mut surface, &bg, w, h, 7).skipped);
+        let again = c.render(&mut surface, &bg, w, h, 7);
+        assert!(again.skipped && again.pixels_touched == 0 && !again.backdrop_rebuilt);
+        // Mover el elemento redibuja el cristal pero reusa el backdrop.
+        c.set_elements(vec![GlassElement::capsule(40.0, 220.0, 280.0, 160.0)]);
+        let moved = c.render(&mut surface, &bg, w, h, 7);
+        assert!(!moved.skipped && !moved.backdrop_rebuilt && moved.pixels_touched > 0);
+    }
+
+    #[test]
+    fn edge_refracts_background() {
+        let (w, h) = (400, 400);
+        let bg = striped(w, h);
+        let mut surface = bg.clone();
+        let mut c = GlassContainer::new(Quality::Full);
+        c.set_elements(vec![GlassElement::capsule(50.0, 100.0, 300.0, 200.0)]);
+        c.render(&mut surface, &bg, w, h, 1);
+        // En el borde izquierdo el fondo muestreado viene desplazado:
+        // el píxel ya no es la franja que había debajo sin cristal.
+        let edge_px = surface[200 * w + 54];
+        let under = bg[200 * w + 54];
+        assert_ne!(edge_px & 0x00ff_ffff, under & 0x00ff_ffff);
+        // El centro conserva estructura del fondo (no es un velo plano).
+        let centre: Vec<u32> = (150..250).map(|x| surface[200 * w + x] >> 16 & 255).collect();
+        let (min, max) = (*centre.iter().min().unwrap(), *centre.iter().max().unwrap());
+        assert!(max - min > 60, "centro plano: {min}..{max}");
+    }
+
+    #[test]
+    fn fake_quality_allocates_no_backdrop() {
+        let (w, h) = (480, 800);
+        let bg = striped(w, h);
+        let mut surface = bg.clone();
+        let mut c = GlassContainer::new(Quality::Fake);
+        c.set_elements(vec![GlassElement::capsule(40.0, 300.0, 400.0, 180.0)]);
+        let s = c.render(&mut surface, &bg, w, h, 1);
+        assert_eq!(s.buffer_bytes, 0);
+        assert!(!s.backdrop_rebuilt);
+        assert!(s.pixels_touched > 0);
+    }
+
+    #[test]
+    fn specular_brightens_top_rim() {
+        let (w, h) = (400, 400);
+        let bg = vec![0xff80_8080; w * h];
+        let mut surface = bg.clone();
+        let mut c = GlassContainer::new(Quality::Full);
+        c.set_elements(vec![GlassElement::capsule(50.0, 100.0, 300.0, 200.0)]);
+        c.render(&mut surface, &bg, w, h, 1);
+        let top = surface[103 * w + 200] >> 16 & 255;
+        let bottom = surface[297 * w + 200] >> 16 & 255;
+        assert!(top > bottom + 30, "arriba {top}, abajo {bottom}");
+    }
+}
