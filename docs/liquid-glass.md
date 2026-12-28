@@ -621,6 +621,19 @@ No verificado:
   (media bajada, contenido desplazado y recortado por arriba,
   contenido real nítido debajo) y `liquid-glass-cortina.png`
   (abajo del todo, todo en su sitio, solo fondo tras el cristal).
+- Batería que sube con la cortina (orden de Raúl: «Pero al subir
+  la cortina si debe de subir la batería»): `shade_status_offset`
+  solo recorría media altura de barra y la batería parecía
+  quedarse pegada al cerrar; ahora recorre la altura entera,
+  simétrico bajar/subir (el offset solo depende del reveal),
+  monótono píxel a píxel sin saltos, y cerrada del todo la barra
+  vuelve a su aspecto normal en su sitio. Test de simetría en
+  `shade_content_descends_to_its_normal_position`; tests crate
+  20/20 y VM shade/glass/liquid/brightness 12/12, identidad
+  demo/dock intacta, gesto y tile Bluetooth reverificados,
+  capturas `liquid-glass-cortina-media.png` (media subida,
+  batería visiblemente desplazada hacia arriba con la cortina) y
+  `liquid-glass-cortina.png` (abajo del todo, posición normal).
 
 ## Compilar, ejecutar y reproducir
 

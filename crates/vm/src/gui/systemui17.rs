@@ -347,7 +347,7 @@ fn raster_vector(fb: &mut Framebuffer, paths: &[(&str, u32)], vw: f32, vh: f32, 
 
 /// Average colour of row `y` (the app content next to a bar) and
 /// whether it is light (then the bar uses dark icons).
-pub(crate) fn content_tone(fb: &mut Framebuffer, y: i32) -> (u32, bool) {
+fn content_tone(fb: &mut Framebuffer, y: i32) -> (u32, bool) {
     let w = fb.width;
     if w == 0 || y < 0 || y as usize >= fb.height {
         return (0xff00_0000, false);
@@ -402,14 +402,19 @@ pub fn shade_content_offset(reveal: i32, shade_h: i32) -> i32 {
 }
 
 /// Desplazamiento de los glifos de la barra (hora, batería, señal,
-/// wifi): entran desde justo encima de la barra y bajan hasta su
-/// posición normal al completarse el recorrido.
+/// wifi): bajan con la cortina hasta su posición normal al
+/// completarse el recorrido y, al subirla, suben con ella (orden
+/// de Raúl 2026-12-28: «al subir la cortina si debe de subir la
+/// batería»). Recorrido completo de la altura de la barra, no
+/// media: con media apenas se notaba y la batería parecía quedarse
+/// pegada mientras el panel se iba. Simétrico bajar/subir: el
+/// offset solo depende del reveal, monótono píxel a píxel.
 fn shade_status_offset(reveal: i32, shade_h: i32) -> i32 {
     if shade_h <= 0 {
         return 0;
     }
     let f = (reveal as f32 / shade_h as f32).clamp(0.0, 1.0);
-    -((1.0 - f) * status_bar_h() as f32 / 2.0).round() as i32
+    -((1.0 - f) * status_bar_h() as f32).round() as i32
 }
 
 fn draw_status_bar_17_inner(fb: &mut Framebuffer, width: i32, notifications: &[NotificationItem], state: &StatusBarState, glass_reveal: Option<(i32, i32)>) {
@@ -579,7 +584,21 @@ mod tests {
         // A media bajada: todo desplazado hacia arriba.
         let medio = shade_content_offset(shade_h / 2, shade_h);
         assert!(medio < -200, "contenido a medio camino: {medio}");
-        assert!(shade_status_offset(shade_h / 2, shade_h) < 0);
+        // La batería sube con la cortina (orden de Raúl): a media
+        // subida va desplazada media barra hacia arriba, no pegada
+        // en su sitio; simétrico bajar/subir y monótono sin saltos.
+        let bar_h = status_bar_h();
+        assert_eq!(shade_status_offset(shade_h / 2, shade_h), -bar_h / 2);
+        assert_eq!(shade_status_offset(0, shade_h), -bar_h);
+        for reveal in 0..=shade_h {
+            let o = shade_status_offset(reveal, shade_h);
+            let espejo = shade_status_offset(shade_h - reveal, shade_h);
+            assert!((o + espejo + bar_h).abs() <= 1, "asimetría en {reveal}: {o} / {espejo}");
+            if reveal > 0 {
+                let prev = shade_status_offset(reveal - 1, shade_h);
+                assert!(o >= prev && o - prev <= 1, "salto barra en {reveal}: {prev} -> {o}");
+            }
+        }
         // Monótono con el dedo, sin saltos: cada píxel de
         // recorrido mueve el contenido como mucho 1 px.
         let mut prev = shade_content_offset(0, shade_h);
