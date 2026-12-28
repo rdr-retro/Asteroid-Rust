@@ -105,6 +105,8 @@ Parámetros opcionales, separados por `;`:
 | `interactive` | `1` \| `0` | `0`; con `1` el especular se refuerza |
 | `blur` | dp 0–12, p. ej. `blur=2` | `0` (sin blur, aspecto aprobado) |
 | `frost` | `light` \| `none` | alias: `light` = `blur=3`, `none` = `blur=0` |
+| `hole` | `cx,cy,r` en dp relativos al elemento, repetible (máx. 4) | sin huecos; círculo sin cristal para contenido sobre el material (iconos del dock) |
+| `alpha` | `0..1` | `1`; funde el cristal al retirar el elemento |
 
 El `blur` es un desenfoque gaussiano ligero POR ENCIMA del cristal ya
 pintado, opt-in por elemento (orden de Raúl: el mismo botón con el
@@ -130,8 +132,11 @@ Reglas que importan:
 - Todos los elementos marcados de la pantalla comparten contenedor y
   pase automáticamente; no hay que agruparlos a mano.
 - El contenido dentro de la vista marcada queda bajo el cristal (se
-  refracta y amplía). Etiquetas e iconos van como vistas hermanas
-  encima, igual que en Apple el contenido va sobre el material.
+  refracta y amplía). Para contenido que va SOBRE el material
+  (iconos del dock), se declara un `hole` circular por icono: dentro
+  del círculo no se pinta cristal y la lente tampoco muestrea ese
+  contenido (si no, el icono se duplica ampliado junto a su placa).
+  Iconos circulares opacos, como los del inicio, tapan la costura.
 - Vistas invisibles (`INVISIBLE`/`GONE`) no componen cristal.
 - La app no dibuja el cristal ni lleva código de render: solo pide.
 
@@ -148,6 +153,49 @@ Raúl, marcados con tag y compuestos por el sistema en Asteroid:
 
 En Android normal la misma app dibuja los dos botones en Material
 Design, sin cristal.
+
+## Primera app del sistema: dock de la pantalla de inicio
+
+Orden de Raúl (2026-12-28): implementarlo en apps del sistema, la
+primera el dock de la pantalla de inicio. Solo el dock; ninguna otra
+app ni elemento.
+
+- Dónde: `asteroid-apps/inicio` (`es.raul.asteroid.inicio`), la
+  pantalla de inicio vigente. El dock lo dibujaba `HomeView` en su
+  lienzo como caja translúcida pintada; ahora, si la feature existe,
+  `HomeLayout` coloca una vista transparente marcada sobre la caja
+  del dock (`shape=rounded;radius=28;interactive=1`, sin gaussiano)
+  y Asteroid compone el cristal. Sin feature (Android normal) se
+  pinta la caja de siempre: fallback intacto.
+- Iconos sobre el cristal: un `hole` circular por icono del dock
+  (radio = medio icono, 0,9 al pulsar), actualizado por `HomeView`
+  al dibujar; el icono arrastrado también lleva hueco. La lente no
+  muestrea dentro de los huecos. Máximo 4 huecos: arrastrar un icono
+  de la página con el dock lleno deja el arrastrado sin hueco
+  mientras pasa sobre el dock.
+- Cajón de apps: al abrirlo, `alpha` funde el cristal antes de que
+  la hoja llegue al dock; con el cajón abierto no hay cristal
+  flotando (verificado en escritorio).
+- Toque: la vista de cristal no es clicable y `HomeLayout` intercepta
+  el dedo como antes; verificado en escritorio tocando el icono de
+  Teléfono del dock: `PhoneActivity` en primer plano, igual que
+  antes del cristal.
+- Captura: `liquid-glass-dock.png` (720×1560, densidad 2, Asteroid
+  escritorio, solo Teléfono instalado en el dock). Antes era una
+  caja blanca translúcida opaca sobre el fondo; ahora se ve el fondo
+  azul refractado a través del dock, con el icono nítido encima.
+  Defecto exacto: sobre fondo oscuro la banda del rim se ve azul
+  oscuro gruesa y el interior más plano que el frost de Apple; la
+  purificación RGB se apaga casi del todo sobre fondo de color
+  (croma natural > 40) porque si no el rim salía azul eléctrico o
+  negro. Sobre fondo neutro/texto la purificación sigue completa y
+  la salida aprobada es idéntica píxel a píxel (test de hashes).
+- Rendimiento del dock (host compartido, release, solo cristal,
+  688×160 con 4 huecos in-place, 120 frames, restaurando solo la
+  caja): Full ~11,9 ms/frame, Reduced ~11,6, Fake ~7,2; snapshot
+  reutilizado 440.320 bytes, backdrop 0. El frame quieto lo salta la
+  VM (0 ms): el dock solo cuesta cuando el inicio se redibuja.
+  Sin medir en M11 ni S3 mini.
 
 ## Fallback Material Design (Android normal / Xperia)
 
@@ -214,7 +262,8 @@ Método: `cargo run --release -p asteroid-liquid-glass --example demo`,
   ningún píxel lo leía).
 - Snapshot in-place: caja exacta del elemento; para la gota
   580×300, 580×300×4 = 696.000 bytes reutilizados, no por frame.
-- Tests: 16/16 en el crate (incluye identidad píxel a píxel tras
+- Tests: 17/17 en el crate (nuevo: huecos dejan el contenido
+  intacto y `alpha=0` no toca ni la sombra) (incluye identidad píxel a píxel tras
   optimizar y acabado del borde sin motas
   RGB sobre el contorno, corrección de Raúl) (refracción, nitidez sin blur, gaussiano
   ligero que suaviza sin comerse el glass y sin manchar fuera, dispersión
@@ -241,6 +290,11 @@ Verificado en escritorio (2026-12-28):
   `liquid-glass-hito2.png`, demo hecha por Muse).
 - APK demo 1.1 (`es.raul.asteroid.liquidglassdemo`, versionCode 2,
   minSdk 26, targetSdk 37, firma debug esquemas v2+v3 verificados).
+- Dock de inicio con cristal en Asteroid escritorio (captura
+  `liquid-glass-dock.png`): 1 elemento compuesto por el sistema
+  (Full, snapshot 440.320 bytes), icono de Teléfono nítido sobre el
+  cristal y toque verificado abriendo Teléfono; cajón abierto sin
+  cristal flotando. Sin verificar en hardware.
 - Botón + blur ligero: demo 1.4 (versionCode 5, firma debug v2+v3
   verificada) corriendo en Asteroid escritorio, 2 elementos
   compuestos por el sistema (log del compositor), captura
@@ -321,6 +375,12 @@ No verificado:
   probada con hashes antes/después y test permanente. Medido A/B:
   gota -31 %, píldora -23 %, dos botones -22 %, blur -6 %.
 
+- Dock de inicio: primera app del sistema con Liquid Glass (solo el
+  dock, orden de Raúl). Parámetros nuevos `hole` (contenido sobre el
+  cristal) y `alpha` (fundido), lente que no muestrea los huecos y
+  purificación RGB apagada sobre fondo de color. Tests 17/17 con la
+  identidad aprobada intacta.
+
 ## Compilar, ejecutar y reproducir
 
 Material y demo de escritorio (captura + mediciones):
@@ -348,6 +408,16 @@ cargo build -p asteroid-apk --bin apk-run
 murió por memoria en el host compartido; el cristal medido arriba sí
 es release. El log debe decir «Liquid Glass: 2 elemento(s) de la app
 compuestos por el sistema».)
+
+Dock de inicio en escritorio:
+
+```bash
+asteroid-apps/inicio/build.sh /tmp/inicio-glass.apk
+./target/debug/apk-run /tmp/inicio-glass.apk \
+  --install crates/apk/assets/telefono.apk \
+  --size 720x1560 --density 2 --screenshot liquid-glass-dock.png
+# toque del dock: --click 108,1450 abre Teléfono
+```
 
 Con `ASTEROID_LIQUID_GLASS=fake|reduced|full|off` se fuerza el nivel
 para comparar o medir el coste en hardware débil simulado.

@@ -8,6 +8,10 @@
 //! `blur=<dp>` añade un desenfoque gaussiano ligero POR ENCIMA del
 //! cristal sin perderlo (`frost=light` = `blur=3`); sin él, el aspecto
 //! aprobado nítido. En nivel Fake el blur se ignora.
+//! `hole=<cx>,<cy>,<r>` (dp relativos a la esquina del elemento,
+//! repetible, máx. 4) deja un círculo sin cristal para el contenido
+//! que va SOBRE el material (iconos del dock, nítidos sin lupa).
+//! `alpha=<0..1>` funde el cristal al retirar el elemento.
 //!
 //! Todos los elementos marcados del árbol forman UN `GlassContainer`
 //! con backdrop compartido, como `GlassEffectContainer` de Apple.
@@ -106,6 +110,21 @@ fn parse_tag(tag: &str, bounds: (i32, i32, i32, i32), density: f32, pressed: boo
             }
             ("frost", "light") => el.blur = 3.0 * density,
             ("frost", "none") => el.blur = 0.0,
+            ("alpha", v) => {
+                if let Ok(a) = v.parse::<f32>() {
+                    el.alpha = a.clamp(0.0, 1.0);
+                }
+            }
+            ("hole", v) => {
+                let n: Vec<f32> = v.split(',').filter_map(|t| t.trim().parse().ok()).collect();
+                if n.len() == 3 && (el.holes_n as usize) < 4 {
+                    let i = el.holes_n as usize;
+                    el.holes[i] = (x as f32 + n[0] * density,
+                                   y as f32 + n[1] * density,
+                                   n[2] * density);
+                    el.holes_n += 1;
+                }
+            }
             _ => {}
         }
     }
@@ -208,6 +227,14 @@ mod tests {
         assert_eq!(el.blur, 6.0);
         let el = parse_tag("asteroid:liquid-glass;blur=99", b, 2.0, false).unwrap();
         assert_eq!(el.blur, 24.0);
+        // Huecos de contenido (dock) y alpha de fundido.
+        let el = parse_tag(
+            "asteroid:liquid-glass;shape=rounded;radius=28;alpha=0.5;hole=46,40,28;hole=138,40,28",
+            (16, 1370, 688, 160), 2.0, false).unwrap();
+        assert_eq!(el.alpha, 0.5);
+        assert_eq!(el.holes_n, 2);
+        assert_eq!(el.holes[0], (16.0 + 92.0, 1370.0 + 80.0, 56.0));
+        assert_eq!(el.holes[1], (16.0 + 276.0, 1370.0 + 80.0, 56.0));
         // No es marca nuestra: no se toca.
         assert!(parse_tag("otra-cosa", b, 2.0, false).is_none());
         assert!(parse_tag("asteroid:liquid-glassx", b, 2.0, false).is_none());

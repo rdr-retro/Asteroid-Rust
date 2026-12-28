@@ -72,11 +72,21 @@ pub struct GlassElement {
     /// aplica tras pintar el cristal, enmascarado a su forma, sin perder
     /// la lente de debajo. En `Quality::Fake` se ignora (cero buffers).
     pub blur: f32,
+    /// Huecos circulares (cx, cy, r) en px de superficie donde NO se
+    /// pinta cristal: el contenido de la app que va SOBRE el material
+    /// (iconos del dock) queda nítido, sin lupa ni refracción, como en
+    /// Apple el contenido va sobre el cristal. Máximo 4; el resto de
+    /// `holes` se ignora según `holes_n`.
+    pub holes: [(f32, f32, f32); 4],
+    pub holes_n: u8,
+    /// Opacidad del cristal 0..1 (1 = aspecto aprobado). Para fundir
+    /// el elemento cuando la app lo retira (dock al abrir el cajón).
+    pub alpha: f32,
 }
 
 impl GlassElement {
     pub fn capsule(x: f32, y: f32, w: f32, h: f32) -> Self {
-        GlassElement { x, y, w, h, radius: h / 2.0, tint: 0, interactive: false, blur: 0.0 }
+        GlassElement { x, y, w, h, radius: h / 2.0, tint: 0, interactive: false, blur: 0.0, holes: [(0.0, 0.0, 0.0); 4], holes_n: 0, alpha: 1.0 }
     }
 }
 
@@ -150,6 +160,13 @@ impl GlassContainer {
             eat(e.tint as u64);
             eat(e.interactive as u64);
             eat(e.blur.to_bits() as u64);
+            eat(e.alpha.to_bits() as u64);
+            eat(e.holes_n as u64);
+            for (hx, hy, hr) in e.holes {
+                eat(hx.to_bits() as u64);
+                eat(hy.to_bits() as u64);
+                eat(hr.to_bits() as u64);
+            }
         }
         k
     }
@@ -434,6 +451,41 @@ fn cover_of(d: f32) -> f32 {
 /// La dispersión RGB se apaga en los últimos ~4 px antes del contorno:
 /// las franjas viven dentro del filo, no como motas sueltas sobre la
 /// línea del borde. Dentro sigue pura, sin mezclas ni marrones.
+/// Factor de cristal según los huecos de contenido: 0 dentro del
+/// círculo (icono nítido sobre el cristal), 1 fuera, con 1,5 px de
+/// transición en el borde del círculo para que no haya costura dura.
+fn hole_factor(e: &GlassElement, px: f32, py: f32) -> f32 {
+    let mut f = 1.0f32;
+    for &(hx, hy, hr) in &e.holes[..(e.holes_n as usize).min(4)] {
+        if hr <= 0.0 { continue; }
+        let hd = ((px - hx) * (px - hx) + (py - hy) * (py - hy)).sqrt() - hr;
+        f = f.min(smooth01((hd + 0.75) / 1.5));
+        if f <= 0.0 { return 0.0; }
+    }
+    f
+}
+
+/// La lente no debe muestrear el contenido de los huecos (iconos):
+/// si el punto de muestreo cae dentro de un hueco, se empuja fuera
+/// en la dirección del píxel que se pinta, donde está el fondo real
+/// junto al icono. Sin esto el icono se duplica ampliado junto a su
+/// placa (visto en el dock sobre el fondo azul).
+fn avoid_holes(e: &GlassElement, sx: f32, sy: f32, px: f32, py: f32) -> (f32, f32) {
+    let (mut sx, mut sy) = (sx, sy);
+    for &(hx, hy, hr) in &e.holes[..(e.holes_n as usize).min(4)] {
+        if hr <= 0.0 { continue; }
+        let (dx, dy) = (sx - hx, sy - hy);
+        if dx * dx + dy * dy < hr * hr {
+            let (mut ux, mut uy) = (px - hx, py - hy);
+            let len = (ux * ux + uy * uy).sqrt();
+            if len < 0.001 { ux = 1.0; uy = 0.0; } else { ux /= len; uy /= len; }
+            sx = hx + ux * (hr + 2.0);
+            sy = hy + uy * (hr + 2.0);
+        }
+    }
+    (sx, sy)
+}
+
 fn fringe_fade(d: f32) -> f32 {
     smooth01((-d - 0.5) / 6.0)
 }
@@ -490,7 +542,7 @@ fn draw_shadow(surface: &mut [u32], w: usize, h: usize, e: &GlassElement) -> usi
                 // intensidad: antes se saltaba y quedaba una franja de
                 // fondo blanco entre el botón y su sombra, que se leía
                 // como blanco saliéndose (corrección de Raúl).
-                let a = 0.11 * (1.0 - d.max(0.0) / soft).powi(2);
+                let a = 0.11 * e.alpha.clamp(0.0, 1.0) * (1.0 - d.max(0.0) / soft).powi(2);
                 let i = x as usize;
                 row[i] = blend(row[i], 20.0, 24.0, 34.0, a);
                 touched += 1;
@@ -573,8 +625,9 @@ fn draw_element(
             if d > 1.5 {
                 continue;
             }
-            // Cobertura antialias suave del borde.
-            let cover = cover_of(d);
+            // Cobertura antialias suave del borde, por alpha del
+            // elemento y huecos de contenido (iconos sobre el cristal).
+            let cover = cover_of(d) * e.alpha.clamp(0.0, 1.0) * hole_factor(e, px, py);
             if cover <= 0.0 {
                 continue;
             }
@@ -582,8 +635,9 @@ fn draw_element(
                 // Interior de la gota: lupa nítida. Se muestrea el fondo
                 // hacia el centro, así el texto de debajo se ve ampliado
                 // (M=1,30) sin difuminar ni dispersar color.
-                let (r, g, b) = sample_rgb(src,
-                    px - (px - cx) * mag_k, py - (py - cy) * mag_k);
+                let (sx, sy) = avoid_holes(e,
+                    px - (px - cx) * mag_k, py - (py - cy) * mag_k, px, py);
+                let (r, g, b) = sample_rgb(src, sx, sy);
                 let adapt = if lum > 0.6 { -6.0 } else { 22.0 };
                 let (mut r, mut g, mut b) = (r + adapt, g + adapt, b + adapt);
                 // Tinte de la app también en el interior (botón
@@ -595,13 +649,17 @@ fn draw_element(
                     g = g * (1.0 - ta) + (e.tint >> 8 & 255) as f32 * ta;
                     b = b * (1.0 - ta) + (e.tint & 255) as f32 * ta;
                 }
-                // cover vale 1 exacto aquí (d < -rim <= -10): empaquetar
-                // directo da el mismo píxel que blend(..., 1.0).
-                let _ = cover;
-                row[x as usize] = 0xff00_0000
-                    | (r.clamp(0.0, 255.0) + 0.5) as u32 * 65536
-                    | (g.clamp(0.0, 255.0) + 0.5) as u32 * 256
-                    | (b.clamp(0.0, 255.0) + 0.5) as u32;
+                // cover vale 1 exacto aquí sin alpha ni huecos
+                // (d < -rim <= -10): empaquetar directo da el mismo
+                // píxel que blend(..., 1.0). Con alpha/hueco se mezcla.
+                if cover >= 1.0 {
+                    row[x as usize] = 0xff00_0000
+                        | (r.clamp(0.0, 255.0) + 0.5) as u32 * 65536
+                        | (g.clamp(0.0, 255.0) + 0.5) as u32 * 256
+                        | (b.clamp(0.0, 255.0) + 0.5) as u32;
+                } else {
+                    row[x as usize] = blend(row[x as usize], r, g, b, cover);
+                }
                 touched += 1;
                 continue;
             }
@@ -613,6 +671,7 @@ fn draw_element(
             let lens = edge.powf(2.0);
             let (nx, ny) = sdf_n(&g, px, py);
 
+            let mut natural_chroma = 0.0f32;
             let (mut r, mut g, mut b) = match (quality, has_backdrop) {
                 (Quality::Fake, _) | (_, false) => {
                     // Cristal falso: tinte translúcido sobre lo que haya,
@@ -646,9 +705,19 @@ fn draw_element(
                         * if e.blur > 0.0 { 0.55 } else { 1.0 };
                     let (mx, my) = ((px - cx) * mag_k, (py - cy) * mag_k);
                     let at = |s: f32, sh: u32| {
-                        sample_chan(src,
-                            px - mx - nx * s, py - my - ny * s, sh)
+                        let (sx, sy) = avoid_holes(e,
+                            px - mx - nx * s, py - my - ny * s, px, py);
+                        sample_chan(src, sx, sy, sh)
                     };
+                    // Croma natural del fondo en el punto central: si
+                    // el fondo ya es de color (fondo de pantalla azul
+                    // del dock), purificar lo vuelve azul eléctrico o
+                    // negro; la purificación es para franjas sobre
+                    // fondo neutro (texto), como pidió Raúl.
+                    let (nsx, nsy) = avoid_holes(e,
+                        px - mx - nx * shift, py - my - ny * shift, px, py);
+                    let (nr, ng, nb) = sample_rgb(src, nsx, nsy);
+                    natural_chroma = nr.max(ng).max(nb) - nr.min(ng).min(nb);
                     (at(shift + disp, 16), at(shift, 8), at(shift - disp, 0))
                 }
             };
@@ -721,7 +790,8 @@ fn draw_element(
                 // RGB queda bajo el gaussiano, integrado y sin marrones
                 // (el pase de blur tira del canal intermedio), sin
                 // posterizar. Sin blur, purificación completa.
-                let strength = if e.blur > 0.0 { 2.0 } else { 20.0 };
+                let strength = (if e.blur > 0.0 { 2.0 } else { 20.0 }) * cover
+                    * if natural_chroma > 40.0 { 0.03 } else { 1.0 };
                 let k = 1.0 + strength * ((chroma as f32 - 8.0) / 30.0).clamp(0.0, 1.0);
                 let purify = |c: u32| {
                     (128.0 + (c as f32 - 128.0) * k).clamp(0.0, 255.0) as u32
@@ -823,7 +893,7 @@ fn blur_over_glass(
         for x in (sx0 - x0).max(0) as usize..(sx1 - x0).min(bw as i32).max(0) as usize {
             let (px, py) = ((x0 + x as i32) as f32 + 0.5, (y0 + y) as f32 + 0.5);
             let d = sdf_d(&g, px, py);
-            let cover = cover_of(d);
+            let cover = cover_of(d) * e.alpha.clamp(0.0, 1.0) * hole_factor(e, px, py);
             if cover <= 0.0 {
                 continue;
             }
@@ -1319,5 +1389,35 @@ mod tests {
             c.render(&mut surface, &bg, w, h, 1);
             assert_eq!(hash(&surface), expected, "salida distinta en {q:?}");
         }
+    }
+
+    #[test]
+    fn holes_keep_content_crisp_and_alpha_fades() {
+        // Dock: el icono va SOBRE el cristal. Dentro del hueco el
+        // píxel queda intacto (sin lupa); fuera hay cristal. Con
+        // alpha=0 no se toca nada, ni la sombra.
+        let (w, h) = (720, 400);
+        let bg = striped(w, h);
+        let mut dock = GlassElement::capsule(16.0, 100.0, 688.0, 160.0);
+        dock.radius = 56.0;
+        dock.holes[0] = (108.0, 180.0, 56.0);
+        dock.holes_n = 1;
+        let mut surface = bg.clone();
+        let mut c = GlassContainer::new(Quality::Full);
+        c.set_elements(vec![dock]);
+        c.render(&mut surface, &bg, w, h, 1);
+        // Centro del hueco y un punto interior: intactos.
+        assert_eq!(surface[180 * w + 108], bg[180 * w + 108]);
+        assert_eq!(surface[180 * w + 140], bg[180 * w + 140]);
+        // Centro del dock, fuera del hueco: cristal (difiere del fondo).
+        assert_ne!(surface[180 * w + 360], bg[180 * w + 360]);
+        // alpha=0: superficie entera intacta.
+        let mut gone = dock;
+        gone.alpha = 0.0;
+        let mut surface = bg.clone();
+        let mut c = GlassContainer::new(Quality::Full);
+        c.set_elements(vec![gone]);
+        c.render(&mut surface, &bg, w, h, 1);
+        assert_eq!(surface, bg);
     }
 }

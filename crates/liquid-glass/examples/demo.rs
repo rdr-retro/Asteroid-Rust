@@ -238,4 +238,39 @@ fn main() {
     println!("gota in-place (compositor; incluye restaurar la superficie de prueba, que en la VM ya viene dibujada): {inplace:.2} ms/frame");
     println!("snapshot caja elemento: {} bytes; backdrop reusado: {}",
         last.scratch_bytes, !last.backdrop_rebuilt);
+    // Dock de la pantalla de inicio (primera app del sistema):
+    // 688x160 radio 56 con 4 huecos de icono, in-place como lo
+    // compone la VM; cada frame se restaura solo la caja del dock.
+    let mut dock = GlassElement::capsule(16.0, 1100.0, 688.0, 160.0);
+    dock.radius = 56.0;
+    dock.interactive = true;
+    for i in 0..4 {
+        dock.holes[i] = (108.0 + i as f32 * 168.0, 1180.0, 56.0);
+    }
+    dock.holes_n = 4;
+    let start = Instant::now();
+    let mut last = None;
+    for _ in 0..frames {
+        for y in 1100..1260 {
+            s[y * W + 16..y * W + 704].copy_from_slice(&bg[y * W + 16..y * W + 704]);
+        }
+        container.set_elements(vec![dock]);
+        last = Some(container.render_in_place(&mut s, W, H, 1));
+    }
+    let dock_ms = start.elapsed().as_secs_f64() * 1000.0 / frames as f64;
+    println!("dock inicio 688x160 con 4 huecos in-place: {dock_ms:.2} ms/frame; snapshot {} bytes",
+        last.unwrap().scratch_bytes);
+    for q in [Quality::Reduced, Quality::Fake] {
+        let mut c = GlassContainer::new(q);
+        let start = Instant::now();
+        for _ in 0..frames {
+            for y in 1100..1260 {
+                s[y * W + 16..y * W + 704].copy_from_slice(&bg[y * W + 16..y * W + 704]);
+            }
+            c.set_elements(vec![dock]);
+            c.render_in_place(&mut s, W, H, 1);
+        }
+        println!("dock inicio {q:?}: {:.2} ms/frame",
+            start.elapsed().as_secs_f64() * 1000.0 / frames as f64);
+    }
 }
