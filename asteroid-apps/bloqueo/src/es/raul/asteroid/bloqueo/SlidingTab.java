@@ -247,6 +247,7 @@ public class SlidingTab extends ViewGroup {
         }
 
         boolean glass;
+        boolean glassFullStrip;
 
         void setBarBackgroundResource(int barId) {
             // Con cristal, sin barra blanca tras el tirador: la lente
@@ -313,6 +314,16 @@ public class SlidingTab extends ViewGroup {
         }
 
         void showTarget() {
+            // Con la franja completa de cristal sobra la punta: el
+            // ovalo blanco con la flecha del target clasico dentro
+            // de la franja (correccion de Raul 2026-12-28: «Y la
+            // punta»). Queda la franja uniforme, icono y texto; el
+            // gesto y el umbral no cambian. La llamada, sin franja
+            // completa, conserva su target.
+            if (glassFullStrip) {
+                target.setVisibility(View.INVISIBLE);
+                return;
+            }
             AlphaAnimation alphaAnim = new AlphaAnimation(0.0f, 1.0f);
             alphaAnim.setDuration(ANIM_TARGET_TIME);
             target.startAnimation(alphaAnim);
@@ -813,6 +824,12 @@ public class SlidingTab extends ViewGroup {
         if (!mLiquidGlass) return;
         mLeftSlider.glass = true;
         mRightSlider.glass = true;
+        mLeftSlider.glassFullStrip = fullStrip;
+        mRightSlider.glassFullStrip = fullStrip;
+        if (fullStrip) {
+            mLeftSlider.hideTarget();
+            mRightSlider.hideTarget();
+        }
         mLeftSlider.tab.setBackground(null);
         mRightSlider.tab.setBackground(null);
         // Cristal limpio como el dock aprobado (corrección de Raúl

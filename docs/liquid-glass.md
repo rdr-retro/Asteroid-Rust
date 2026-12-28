@@ -880,6 +880,22 @@ No verificado:
   parseo VM con la franja completa. Sin verificar en hardware
   M11/S3 mini; no se firma OTA sin orden de Raul.
 
+- Sin la punta en el slider de bloqueo (correccion de Raul
+  2026-12-28: «Y la punta»). La punta era el target clasico del
+  `SlidingTab` (`jog_tab_target_*`): el ovalo blanco con la
+  flecha que aparece al agarrar el tirador, dentro de la franja
+  de cristal. Con la franja completa (`strip=1`) ya no se
+  muestra (`Slider.showTarget` lo oculta solo en ese modo, para
+  bloqueo y su gemelo de sonido): queda la franja uniforme de
+  lado a lado, icono de candado nitido y texto como estaban, y
+  el gesto y el umbral no cambian. La llamada, sin franja
+  completa, conserva su target. Verificado en escritorio con
+  parametros M11 720x1560: bloqueo en reposo y deslizando sin
+  punta (`liquid-glass-m11-bloqueo.png`,
+  `liquid-glass-m11-bloqueo-deslizando.png`) y gesto de
+  desbloqueo reverificado. Sin verificar en hardware M11/S3
+  mini; no se firma OTA sin orden de Raul.
+
 ## Compilar, ejecutar y reproducir
 
 Material y demo de escritorio (captura + mediciones):
