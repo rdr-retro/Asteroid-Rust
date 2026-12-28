@@ -78,6 +78,7 @@ public class SlidingTab extends ViewGroup {
     private int mOrientation;
 
     private boolean mLiquidGlass;
+    private boolean mGlassLens;
     private Slider mLeftSlider;
     private Slider mRightSlider;
     private Slider mCurrentSlider;
@@ -792,6 +793,19 @@ public class SlidingTab extends ViewGroup {
      * (orden de Raúl 2026-12-28).
      */
     public void setLiquidGlass(boolean on) {
+        setLiquidGlass(on, false);
+    }
+
+    /**
+     * Como setLiquidGlass, pero con la forma completa de lente
+     * grande que pide Raul para el slider de bloqueo (2026-12-28:
+     * «la forma del slider debe ser completa como lentisima no una
+     * pildora pequena»): lente de 168x120 dp centrada en el
+     * tirador de 104x80, en reposo y deslizando. La llamada sigue
+     * con la forma de siempre.
+     */
+    public void setLiquidGlass(boolean on, boolean bigLens) {
+        mGlassLens = bigLens;
         mLiquidGlass = on && getContext().getPackageManager()
                 .hasSystemFeature("es.raul.asteroid.liquid_glass");
         if (!mLiquidGlass) return;
@@ -822,6 +836,17 @@ public class SlidingTab extends ViewGroup {
      */
     private void updateGlassTags() {
         if (!mLiquidGlass) return;
+        if (mGlassLens) {
+            // Lente completa: geometria expandida y centrada en el
+            // tirador en todo el recorrido; pegada al borde la
+            // lente sale de pantalla como una lente de verdad, sin
+            // encogerse a pildora ni perder la forma al deslizar.
+            final String lens = "asteroid:liquid-glass;shape=rounded;radius=60"
+                    + ";interactive=1;clean=1;ox=-32;ow=64;oy=-20;oh=40";
+            mLeftSlider.tab.setTag(lens);
+            mRightSlider.tab.setTag(lens);
+            return;
+        }
         final float leftExt = Math.max(0, Math.min(40,
                 40 - mLeftSlider.tab.getLeft() / mDensity));
         mLeftSlider.tab.setTag("asteroid:liquid-glass;shape=rounded;radius=40"

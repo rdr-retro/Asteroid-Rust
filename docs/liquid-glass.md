@@ -109,7 +109,7 @@ Parámetros opcionales, separados por `;`:
 | `alpha` | `0..1` | `1`; funde el cristal al retirar el elemento |
 | `clean` | `1` \| `0` | `0`; cristal limpio sobre fondo de color (dock) |
 | `panel` | `1` \| `0` | `0`; panel grande del sistema (cortina): lupa con desplazamiento saturado, borde inferior redondeado, blur reducido a 1/4 |
-| `ox` / `ow` | dp, p. ej. `ox=-40;ow=40` | `0`; desplaza/ensancha la geometría del cristal respecto a la vista (tiradores pegados al borde: lado recto a ras de pantalla) |
+| `ox` / `ow` / `oy` / `oh` | dp, p. ej. `ox=-32;ow=64;oy=-20;oh=40` | `0`; desplaza/ensancha la geometría del cristal respecto a la vista (tiradores pegados al borde: lado recto a ras de pantalla; slider de bloqueo: lente completa grande centrada en el tirador) |
 
 ### 3b. Cristal en la fuente de un texto (máscara de glifos)
 
@@ -830,6 +830,29 @@ No verificado:
   completo 720x1560: inicio ~74 ms, cortina ~163 ms, bloqueo
   ~83 ms (solo en frames dibujados; quieto no se redibuja). Sin
   verificar en hardware M11 real hasta que Raúl pruebe la v98.
+
+- Slider de bloqueo con forma completa de lente grande (orden de
+  Raúl 2026-12-28: «No, la forma del slider debe ser completa
+  como lentísima no una píldora pequeña», sobre la captura
+  deslizando tras el arreglo de bugs v98; no se prepara OTA v99
+  todavía). Solo forma del slider de bloqueo y su gemelo de
+  sonido; dock, cortina, llamada, dígitos y fondo intactos, sin
+  velo blanquecino. El tirador de 104x80 dp marcaba cristal de su
+  mismo tamaño con radio 40: píldora pequeña. Ahora
+  `LockScreen` pide `setLiquidGlass(true, true)` y la geometría
+  del cristal es una lente completa de 168x120 dp (336x240 px a
+  densidad 2) con radio 60, centrada en el tirador con los
+  parámetros nuevos `oy`/`oh` de la API
+  (`ox=-32;ow=64;oy=-20;oh=40`), en reposo pegada al borde
+  (la lente sale de pantalla como una lente de verdad) y
+  deslizando, sin encogerse ni perder la forma; icono nítido
+  encima y cristal uniforme. La llamada sigue con la forma de
+  siempre. Verificado en modo grabación simulado M11 720x1560:
+  bloqueo en reposo y deslizando (`liquid-glass-m11-bloqueo.png`,
+  `liquid-glass-m11-bloqueo-deslizando.png`), fondo
+  perfectísimo y gesto de desbloqueo reverificado. Tests crate
+  25/25 y parseo VM con la lente 168x120. Sin verificar en
+  hardware M11/S3 mini; no se firma OTA sin orden de Raúl.
 
 ## Compilar, ejecutar y reproducir
 

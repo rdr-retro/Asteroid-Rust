@@ -12,9 +12,11 @@
 //! repetible, máx. 4) deja un círculo sin cristal para el contenido
 //! que va SOBRE el material (iconos del dock, nítidos sin lupa).
 //! `alpha=<0..1>` funde el cristal al retirar el elemento.
-//! `ox=<dp>`/`ow=<dp>` desplazan/ensanchan la geometría del cristal
-//! respecto a la vista (tiradores pegados al borde de pantalla: el
-//! cristal se extiende fuera para que el lado del borde sea recto).
+//! `ox=<dp>`/`ow=<dp>`/`oy=<dp>`/`oh=<dp>` desplazan/ensanchan la
+//! geometría del cristal respecto a la vista (tiradores pegados al
+//! borde de pantalla: el cristal se extiende fuera para que el lado
+//! del borde sea recto; slider de bloqueo: lente completa grande
+//! centrada en el tirador, orden de Raúl 2026-12-28).
 //! Marca de máscara para texto: `asteroid:liquid-glass-mask` con
 //! `tint=0xAARRGGBB` opcional; el cristal vive dentro de la forma
 //! real de los glifos renderizados (reloj de bloqueo), no en un
@@ -139,6 +141,16 @@ fn parse_tag(tag: &str, bounds: (i32, i32, i32, i32), density: f32, pressed: boo
             ("ow", v) => {
                 if let Ok(dp) = v.parse::<f32>() {
                     el.w += dp * density;
+                }
+            }
+            ("oy", v) => {
+                if let Ok(dp) = v.parse::<f32>() {
+                    el.y += dp * density;
+                }
+            }
+            ("oh", v) => {
+                if let Ok(dp) = v.parse::<f32>() {
+                    el.h += dp * density;
                 }
             }
             ("alpha", v) => {
@@ -713,6 +725,13 @@ mod tests {
             "asteroid:liquid-glass;shape=rounded;radius=40;ox=-40;ow=40",
             (0, 1250, 208, 160), 2.0, false).unwrap();
         assert_eq!((el.x, el.w, el.radius), (-80.0, 288.0, 80.0));
+        // Lente completa del slider de bloqueo: 168x120 dp centrada
+        // en el tirador de 104x80, no una pildora pequena.
+        let el = parse_tag(
+            "asteroid:liquid-glass;shape=rounded;radius=60;ox=-32;ow=64;oy=-20;oh=40",
+            (0, 1250, 208, 160), 2.0, false).unwrap();
+        assert_eq!((el.x, el.y, el.w, el.h, el.radius),
+                   (-64.0, 1210.0, 336.0, 240.0, 120.0));
         // Marca de máscara de texto (reloj de bloqueo).
         assert_eq!(parse_mask_tag("asteroid:liquid-glass-mask;tint=0xff004c6c"),
             Some((0xff00_4c6c, None)));
