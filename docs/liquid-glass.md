@@ -956,6 +956,19 @@ No verificado:
   desbloqueo reverificado. Tests crate 26/26. Sin verificar en
   hardware M11/S3 mini; no se firma OTA sin orden de Raul.
 
+- Pildoras de bloqueo aun mas separadas en reposo (correccion
+  de Raul 2026-12-28: «Mas separados»). Cada pildora sale
+  56 dp por su borde (antes 24 dp): quedan 104 dp visibles
+  por lado con el icono dentro y agarrrable, y el hueco
+  central pasa de 88 dp a 152 dp en pantalla de 360 dp. Sin
+  skins grises y sin solaparse al deslizar, como quedo.
+  Verificado en escritorio parametros M11 720x1560: reposo
+  y deslizando, gesto de desbloqueo reverificado
+  (`liquid-glass-m11-bloqueo.png`,
+  `liquid-glass-m11-bloqueo-deslizando.png`). Tests crate
+  26/26. Sin verificar en hardware M11/S3 mini; no se firma
+  OTA sin orden de Raul.
+
 ## Compilar, ejecutar y reproducir
 
 Material y demo de escritorio (captura + mediciones):

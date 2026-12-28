@@ -409,12 +409,14 @@ public class SlidingTab extends ViewGroup {
                 final int top = (parentHeight - handleHeight) / 2;
                 final int bottom = (parentHeight + handleHeight) / 2;
                 // Pildoras de bloqueo mas alejadas en reposo
-                // (correccion de Raul 2026-12-28: «estan demasiado
-                // cerca en modo estatico alejalos mas»): cada una
-                // sale 24dp por su borde, asi el hueco central
-                // pasa de 40dp a 88dp en una pantalla de 360dp.
+                // (correcciones de Raul 2026-12-28: «estan
+                // demasiado cerca en modo estatico alejalos mas»
+                // y despues «Mas separados»): cada una sale 56dp
+                // por su borde, quedan 104dp visibles por lado
+                // con el icono dentro, y el hueco central pasa
+                // a 152dp en una pantalla de 360dp (antes 88dp).
                 final int restOut = glassElongatedPill
-                        ? (int) (24 * tab.getResources()
+                        ? (int) (56 * tab.getResources()
                                 .getDisplayMetrics().density)
                         : 0;
                 if (alignment == ALIGN_LEFT) {
