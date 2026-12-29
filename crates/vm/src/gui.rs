@@ -4331,6 +4331,15 @@ impl Canvas2D {
     pub fn draw_path(&self, img: &mut GuiImage, path: &PathData, paint: &PaintData) {
         self.draw_subpaths(img, &path.flatten(), path.fill_type, paint);
     }
+    /// El color, si pintar ese rectángulo deja la imagen entera de un color.
+    pub(crate) fn covers_all(&self, (l, t, r, b): (f32, f32, f32, f32), area: (f32, f32, f32, f32), paint: &PaintData) -> Option<u32> {
+        let m = self.matrix;
+        let whole = m == Matrix2D::translate(m.e, m.f) && self.clip.parts.is_empty()
+            && l + m.e <= area.0 && t + m.f <= area.1 && r + m.e >= area.2 && b + m.f >= area.3;
+        let flat = matches!(paint.style, PaintStyle::Fill) && paint.color >> 24 == 0xff && paint.mode() == PorterDuffMode::SrcOver
+            && paint.shader.is_none() && paint.color_filter.is_none() && paint.mask_filter.is_none() && paint.path_effect.is_none();
+        (whole && flat).then_some(paint.color)
+    }
     pub fn draw_rect(&self, img: &mut GuiImage, l: f32, t: f32, r: f32, b: f32, paint: &PaintData) {
         if crate::record::canvas_round(img, self, (l, t, r, b), (0.0, 0.0), paint) { return; }
         let mut path = PathData::new();
@@ -7479,6 +7488,50 @@ pub(crate) fn wallpaper_top(fb: &mut Framebuffer, rows: usize) {
     if let Some(wall) = wallpaper(fb.width, fb.height) { fb.pixels[..n].copy_from_slice(&wall.pixels[..n]); }
 }
 
+/// Lo que hay debajo de una vista que ocupa toda la pantalla.
+#[derive(Clone)]
+pub(crate) enum Paper { Wall(std::sync::Arc<GuiImage>), Color(u32) }
+
+/// Si `handle` es lo primero que se pinta y va de lado a lado hasta abajo, lo
+/// que tiene debajo: entonces puede dibujar directamente sobre la pantalla.
+pub(crate) fn paper_under(root: &ViewNode, handle: u32, (w, top, h): (i32, i32, i32), title: &str, status_bar: bool) -> Option<Paper> {
+    fn find(n: &ViewNode, handle: u32, area: (i32, i32, i32), color: &mut Option<u32>) -> bool {
+        let still = n.visibility == 0 && n.turn.is_none() && n.anim_alpha >= 0.999 && n.anim_dx == 0.0 && n.anim_dy == 0.0
+            && n.anim_sx == 1.0 && n.anim_sy == 1.0 && n.anim_rotate_deg == 0.0 && (n.scroll_x, n.scroll_y) == (0, 0);
+        let name = n.simple_name();
+        let bare = n.background_image.is_none() && n.background_states.is_empty() && n.src_image.is_none() && n.surface_image.is_none()
+            && n.live.is_none() && n.text.is_empty() && n.hint.is_empty() && n.widget.is_none() && n.tabs.is_empty() && n.clip_outline.is_none()
+            && n.elevation <= 0.5 && !n.view_animator && n.compound_drawables.iter().all(Option::is_none)
+            && !["ListView", "GridView", "Drawer", "Clock", "Progress", "Seek", "Rating", "Tab"].iter().any(|k| name.contains(k));
+        if !still || !bare { return false; }
+        let whole = n.bounds == (0, area.1, area.0, area.2);
+        match n.background {
+            Some(c) if c >> 24 == 0xff && whole => *color = Some(c),
+            Some(c) if c >> 24 != 0 => return false,
+            _ => {}
+        }
+        if n.handle == handle { return whole; }
+        n.children.iter().find(|c| c.visibility == 0).is_some_and(|c| find(c, handle, area, color))
+    }
+    if system_insets(title, status_bar) != (top, 0) { return None; }
+    let mut color = None;
+    if !find(root, handle, (w, top, h), &mut color) { return None; }
+    if let Some(c) = color { return Some(Paper::Color(c)); }
+    let wall = if title.is_empty() && status_bar { wallpaper(w as usize, (top + h) as usize) } else { None };
+    Some(wall.map_or(Paper::Color(COLOR_WINDOW_BG), Paper::Wall))
+}
+
+/// Lo que va encima de `handle`, ya pintada en la pantalla: sus hijos y lo que
+/// viene detrás de ella en el árbol.
+fn draw_over(fb: &mut Framebuffer, node: &ViewNode, handle: u32, clip: (i32, i32, i32, i32)) -> bool {
+    let found = node.handle == handle;
+    let mut seen = found;
+    for c in &node.children {
+        if seen { draw_node_off(fb, c, clip, (0, 0)); } else if c.visibility == 0 { seen = draw_over(fb, c, handle, clip); }
+    }
+    seen
+}
+
 /// Lo que hay debajo de las vistas cuando se dibujan por franjas.
 enum Back { Ready, Image(std::sync::Arc<GuiImage>), Covered }
 
@@ -7603,7 +7656,7 @@ pub fn render_system_full(
     let mut canvases = std::collections::HashMap::new();
     let mut fb = draw_system(
         root, width, height, title, toast, status_bar, notifications,
-        if shade_open { 1.0 } else { 0.0 }, state, &mut canvases, Vec::new(),
+        if shade_open { 1.0 } else { 0.0 }, state, &mut canvases, Vec::new(), None,
     );
     if nav_bar { draw_nav_bar(&mut fb, None); }
     fb
@@ -7688,7 +7741,8 @@ pub(crate) fn layout_system(root: &mut ViewNode, width: usize, height: usize, ti
 }
 
 /// Dibuja un árbol ya colocado. `canvases` lleva lo que pintó cada vista
-/// propia; `pixels` es un búfer que se reaprovecha.
+/// propia; `pixels` es un búfer que se reaprovecha o, con `drawn`, la pantalla
+/// en la que esa vista ya ha dibujado.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_system(
     root: &ViewNode,
@@ -7702,6 +7756,7 @@ pub(crate) fn draw_system(
     state: &StatusBarState,
     canvases: &mut std::collections::HashMap<u32, GuiImage>,
     mut pixels: Vec<u32>,
+    drawn: Option<u32>,
 ) -> Framebuffer {
     // HOME starts from the owned copy of the cached Froyo wallpaper
     // (framework-res Android 2.2, see assets/wallpaper/NOTICE).
@@ -7712,6 +7767,8 @@ pub(crate) fn draw_system(
     if crate::record::recording() {
         // Nada que rellenar: se anota más abajo.
         pixels.clear();
+    } else if drawn.is_some() {
+        // Ya está todo lo de debajo.
     } else {
         let (status_h, title_h) = system_insets(title, status_bar);
         let top = status_h + title_h;
@@ -7757,7 +7814,15 @@ pub(crate) fn draw_system(
         );
     }
     crate::shade_glass::mark("árbol fondo", &mut t);
-    draw_tree(&mut fb, root, (top, height as i32 - top), canvases, crate::pool::cores(), back);
+    if let Some(handle) = drawn {
+        let shared: Canvases = std::sync::Arc::new(std::mem::take(canvases));
+        OWN_CANVAS.set(shared.clone());
+        draw_over(&mut fb, root, handle, (0, top, width as i32, height as i32 - top));
+        OWN_CANVAS.take();
+        *canvases = std::sync::Arc::into_inner(shared).unwrap_or_default();
+    } else {
+        draw_tree(&mut fb, root, (top, height as i32 - top), canvases, crate::pool::cores(), back);
+    }
     crate::shade_glass::mark("árbol vistas", &mut t);
     if let Some(text) = toast { draw_toast(&mut fb, text); }
     if status_bar {
@@ -8532,6 +8597,23 @@ mod fast_raster_tests {
     }
 
     /// La mezcla de cuatro vecinos, con la fórmula de siempre.
+    #[test]
+    fn a_full_screen_view_knows_what_is_under_it() {
+        set_density(1.0);
+        let mut view = ViewNode::new("Lapp/Home;");
+        (view.handle, view.bounds) = (7, (0, 0, 40, 60));
+        let mut root = ViewNode::new("Landroid/widget/FrameLayout;");
+        (root.handle, root.bounds, root.background) = (1, (0, 0, 40, 60), Some(0xff10_2030));
+        root.children.push(view);
+        let under = |r: &ViewNode| paper_under(r, 7, (40, 0, 60), "\u{0}", false);
+        assert!(matches!(under(&root), Some(Paper::Color(0xff10_2030))));
+        root.children[0].turn = Some(Turn { alpha: 1.0, dx: 5.0, dy: 0.0, sx: 1.0, sy: 1.0, degrees: 0.0, px: 0.0, py: 0.0 });
+        assert!(under(&root).is_none(), "una vista movida necesita su lienzo");
+        root.children[0].turn = None;
+        root.children[0].bounds.3 = 50;
+        assert!(under(&root).is_none(), "no llega hasta abajo");
+    }
+
     #[test]
     fn bilinear_matches_the_plain_formula() {
         let mut d = Dice(3);

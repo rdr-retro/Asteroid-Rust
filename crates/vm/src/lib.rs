@@ -794,6 +794,9 @@ thread_local! { static TRACE_DEPTH: std::cell::Cell<usize> = const { std::cell::
 #[derive(Clone, Copy)]
 struct ViewTraits { draw: Option<&'static str>, layout: bool, size: bool, measure: bool, scroll: bool, app_measure: bool }
 
+/// Un lienzo que empieza `top` filas más abajo de la imagen en la que pinta.
+struct ScreenCanvas { canvas: u32, bitmap: u32, top: i32, height: usize, paper: gui::Paper, mixed: bool }
+
 /// Arrastre del cajón de Android 2.
 #[derive(Clone, Copy)]
 struct DrawerDrag {
@@ -883,6 +886,12 @@ pub struct Vm {
     /// seconds on the M11.
     /// Por cada DEX, el primero de su app (ver spaces.rs).
     dex_groups: Vec<usize>,
+    /// El lienzo que es la propia pantalla (`paper_under`).
+    screen_canvas: Option<ScreenCanvas>,
+    /// Lo que ha dejado pintado en ella una vista, y cuál.
+    screen_drawn: Option<(u32, gui::GuiImage)>,
+    /// Clases que borran o mezclan de otra manera: necesitan lienzo aparte.
+    own_canvas_only: object::FxMap<String, ()>,
     /// Respuestas de `class_is`: (generación, clase, buscada, sí o no).
     class_is_cache: std::cell::RefCell<Vec<(u64, Box<str>, Box<str>, bool)>>,
     /// Lo que redefine cada clase de vista (`view_traits`).
@@ -1434,6 +1443,9 @@ impl Vm {
             pending_trace: None,
             framework_log: Vec::new(),
             dex_groups: Vec::new(),
+            screen_canvas: None,
+            screen_drawn: None,
+            own_canvas_only: Default::default(),
             class_is_cache: Default::default(),
             view_traits_cache: Default::default(),
             method_cache: Default::default(),
@@ -3469,11 +3481,13 @@ impl Vm {
                     // Dentro de un fotograma basta con saber si es otra imagen;
                     // si alguien pinta encima, lo ve el fotograma siguiente.
                     if !dirty { return mix(h, img.pixels.as_ptr() as u64); }
+                    // 128 puntos: en una memoria lenta cada uno es una espera, y
+                    // quien repinta su imagen además lo pide con invalidate().
                     // Sampled checksum: full hash of a wallpaper-
                     // sized bitmap would cost more than it saves; only
                     // tiny icons are hashed fully.
                     // Paso impar: que no caiga siempre en las mismas columnas.
-                    let step = if img.pixels.len() <= 512 { 1 } else { (img.pixels.len() / 512) | 1 };
+                    let step = if img.pixels.len() <= 128 { 1 } else { (img.pixels.len() / 128) | 1 };
                     let mut lanes = [0u64; 4];
                     if step == 1 {
                         // Un icono: dos píxeles por vuelta en cada carril.
@@ -3915,17 +3929,23 @@ impl Vm {
         // Lo que una vista pide repintar mientras se dibuja es para el
         // fotograma siguiente: solo se repite si ha cambiado el árbol.
         let before = self.fingerprints(false).0;
-        let (custom_draw, mut canvases) = self.dispatch_custom_on_draw(screen);
+        let (custom_draw, mut canvases) = self.dispatch_custom_on_draw(screen, (&title, status_bar));
         if custom_draw && self.fingerprints(false).0 != before {
             self.drawer_canvas = None;
             place(self);
             self.recycle_canvases(canvases);
-            canvases = self.dispatch_custom_on_draw(screen).1;
+            canvases = self.dispatch_custom_on_draw(screen, (&title, status_bar)).1;
         }
         self.profile("render custom_on_draw",t);
         let t=std::time::Instant::now();
-        let spare = self.old_frames.iter().position(|f| Arc::strong_count(f) == 1)
+        let mut spare = self.old_frames.iter().position(|f| Arc::strong_count(f) == 1)
             .and_then(|i| Arc::into_inner(self.old_frames.swap_remove(i))).map_or_else(Vec::new, |f| f.pixels);
+        // La vista que ha pintado en la pantalla: su lienzo es ya el fotograma.
+        let drawn = self.screen_drawn.take().map(|(handle, img)| {
+            let free = std::mem::replace(&mut spare, img.pixels);
+            if free.capacity() > 0 { self.canvas_pool.push(free); }
+            handle
+        });
         // Iconos fg (píldoras de bloqueo): fuera de la primera
         // pasada para que el cristal muestree el fondo real, sin
         // disco limpiado que se veía como sombra difuminada bajo
@@ -3941,7 +3961,7 @@ impl Vm {
         let mut fb = gui::draw_system(
             root, width, height, &title, toast.as_deref(),
             status_bar, &items, shade, &status_state,
-            &mut canvases, spare,
+            &mut canvases, spare, drawn,
         );
         liquid::restore_fg_src(self, fg_src);
         liquid::restore_ink(self, inked);

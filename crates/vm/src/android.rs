@@ -8926,6 +8926,13 @@ impl Vm {
         // Los píxeles se piden al dibujar por primera vez (`draw_target`).
         let mut blank = gui::GuiImage::new(0, 0, 0);
         (blank.width, blank.height) = (w, h);
+        if let Some(screen) = self.screen_canvas.as_mut().filter(|c| c.canvas == 0) {
+            (screen.canvas, screen.bitmap) = (canvas, bitmap);
+            blank.height += screen.top as usize;
+            let mut state = gui::Canvas2D::new();
+            state.translate(0.0, screen.top as f32);
+            self.canvas_states.insert(canvas, state);
+        }
         self.bitmaps.insert(bitmap, blank);
         self.canvas_targets.insert(canvas, bitmap);
         let recorded = std::mem::take(&mut self.record_canvas) && w * h > 0;
@@ -8959,6 +8966,28 @@ impl Vm {
         image
     }
 
+    /// La vista dibuja en la propia pantalla, sobre lo que ya tiene debajo.
+    /// `None`: ha borrado o mezclado de otra forma y necesita su lienzo.
+    fn draw_on_screen(&mut self, handle: u32, class: &str, draw_method: &str, w: usize, h: usize, top: i32, paper: gui::Paper) -> Option<gui::GuiImage> {
+        self.screen_canvas = Some(ScreenCanvas { canvas: 0, bitmap: 0, top, height: h, paper, mixed: false });
+        let img = self.draw_on_lazy_canvas(handle, class, draw_method, "(Landroid/graphics/Canvas;)V", &[], w, h);
+        if self.screen_canvas.take().is_some_and(|c| c.mixed) {
+            if let Some(img) = img { self.canvas_pool.push(img.pixels); }
+            self.own_canvas_only.insert(class.to_string(), ());
+            return None;
+        }
+        Some(img.unwrap_or_else(|| gui::GuiImage::new(0, 0, 0)))
+    }
+
+    fn note_mix(&mut self, canvas: u32) {
+        if let Some(c) = self.screen_canvas.as_mut().filter(|c| c.canvas == canvas) { c.mixed = true; }
+    }
+
+    /// Filas que hay por encima de `canvas` en la imagen donde pinta.
+    fn canvas_top(&self, canvas: u32) -> i32 {
+        self.screen_canvas.as_ref().filter(|c| c.canvas == canvas && canvas != 0).map_or(0, |c| c.top)
+    }
+
     /// Lienzo máximo que se guarda mientras se arrastra el cajón.
     pub(crate) const MAX_DRAWER_CANVAS: usize = 1_200_000;
 
@@ -8974,6 +9003,32 @@ impl Vm {
             keep
         });
         self.canvas_pool = images;
+    }
+
+    /// `n` píxeles con lo que hubiera en ellos: hay que escribirlos todos.
+    fn used_pixels(&mut self, n: usize) -> Vec<u32> {
+        match self.canvas_pool.iter().position(|p| p.len() == n) {
+            Some(i) => self.canvas_pool.swap_remove(i),
+            None => vec![0; n],
+        }
+    }
+
+    fn plain_pixels(&mut self, n: usize, color: u32) -> Vec<u32> {
+        let mut p = self.used_pixels(n);
+        gui::in_bands(&mut p, 480, |_, rows| rows.fill(color));
+        p
+    }
+
+    /// Si lo primero que se pinta en un lienzo lo tapa entero, no hace falta
+    /// preparar antes lo de debajo.
+    fn first_fill(&mut self, canvas: u32, rect: (f32, f32, f32, f32), paint: &gui::PaintData) -> bool {
+        let target = self.canvas_targets.get(&canvas).copied().unwrap_or(0);
+        let Some((w, h)) = self.bitmaps.get(&target).filter(|i| i.pixels.is_empty() && i.width * i.height > 0 && !crate::record::is_canvas(i)).map(|i| (i.width, i.height)) else { return false };
+        let area = (0.0, self.canvas_top(canvas) as f32, w as f32, h as f32);
+        let Some(color) = self.canvas_states.get(&canvas).cloned().unwrap_or_default().covers_all(rect, area, paint) else { return false };
+        let pixels = self.plain_pixels(w * h, color);
+        if let Some(img) = self.bitmaps.get_mut(&target) { img.pixels = pixels; }
+        true
     }
 
     /// Lienzo transparente, reutilizando memoria si hay una a medida.
@@ -8996,7 +9051,16 @@ impl Vm {
     pub(crate) fn draw_target(&mut self, canvas: u32) -> u32 {
         let target = self.canvas_targets.get(&canvas).copied().unwrap_or(0);
         if let Some(n) = self.bitmaps.get(&target).filter(|i| i.pixels.is_empty()).map(|i| i.width * i.height) {
-            let blank = self.blank_pixels(n);
+            let blank = match self.screen_canvas.as_ref().filter(|c| c.bitmap == target).map(|c| c.paper.clone()) {
+                Some(gui::Paper::Color(color)) => self.plain_pixels(n, color),
+                Some(gui::Paper::Wall(wall)) if wall.pixels.len() == n => {
+                    let mut p = self.used_pixels(n);
+                    let w = wall.width;
+                    crate::shade_glass::rows(&mut p, w, n / w, &|y, row| row.copy_from_slice(&wall.pixels[y * w..][..w]));
+                    p
+                }
+                _ => self.blank_pixels(n),
+            };
             if let Some(img) = self.bitmaps.get_mut(&target) {
                 // Quien pide los píxeles los quiere de verdad.
                 crate::record::give_up(img);
@@ -9008,7 +9072,7 @@ impl Vm {
 
     /// Llama al onDraw de las vistas propias visibles. Devuelve si alguna
     /// se ha ejecutado y lo que pintó cada una.
-    pub(crate) fn dispatch_custom_on_draw(&mut self, screen: (i32, i32)) -> (bool, HashMap<u32, gui::GuiImage>) {
+    pub(crate) fn dispatch_custom_on_draw(&mut self, screen: (i32, i32), (title, status_bar): (&str, bool)) -> (bool, HashMap<u32, gui::GuiImage>) {
         fn collect(
             node: &gui::ViewNode,
             off: (i32, i32),
@@ -9043,6 +9107,7 @@ impl Vm {
         });
         let mut changed = false;
         let mut canvases = HashMap::new();
+        if let Some((_, old)) = self.screen_drawn.take() { self.canvas_pool.push(old.pixels); }
         crate::record::clear_views();
         for (handle, class, bounds) in views {
             // Botones y casillas de biblioteca: ya los pinta material.rs;
@@ -9069,6 +9134,17 @@ impl Vm {
             let image = cached.or_else(|| {
                 changed = true;
                 self.record_canvas = crate::record::recording();
+                let paper = if !gui::modern() || self.record_canvas || drawer_content != 0 || self.screen_drawn.is_some() || bounds.0 != 0 || bounds.2 != screen.0
+                    || bounds.1 + bounds.3 != screen.1 || self.own_canvas_only.contains_key(&class) || crate::liquid::is_tagged(self, handle) { None }
+                    else { self.content_view.as_ref().and_then(|r| gui::paper_under(r, handle, (bounds.2, bounds.1, bounds.3), title, status_bar)) };
+                if let Some(paper) = paper {
+                    let img = self.draw_on_screen(handle, &class, draw_method, w, h, bounds.1, paper);
+                    if let Some(img) = img {
+                        if !img.pixels.is_empty() { self.screen_drawn = Some((handle, img)); }
+                        return None;
+                    }
+                    self.record_canvas = false;
+                }
                 self.draw_on_lazy_canvas(handle, &class, draw_method, "(Landroid/graphics/Canvas;)V", &[], w, h)
             });
             if let (Some(img), true) = (image.as_ref(), crate::env_set!("A2_CANVAS_STATS")) {
@@ -16403,6 +16479,15 @@ impl Vm {
     ) -> Option<Result<Outcome, VmError>> {
         let f = |i: usize| f32::from_bits(args.get(i).copied().unwrap_or(0));
         let ok = |o: Outcome| Some(Ok(o));
+        if self.canvas_top(recv) != 0 || self.screen_canvas.as_ref().is_some_and(|c| c.canvas == recv) {
+            // Mezclas que miran lo que ya hay en el lienzo: sobre la pantalla
+            // no darían lo mismo que en uno vacío.
+            let mix = name.starts_with("draw") && args.last().is_some_and(|p| {
+                let x = self.paint_field(*p, "paintXfermode", "Landroid/graphics/Xfermode;");
+                self.xfermodes.get(&x).is_some_and(|m| *m != gui::PorterDuffMode::SrcOver)
+            });
+            if mix || name.starts_with("saveLayer") { self.note_mix(recv); }
+        }
         match name {
             "<init>" => {
                 if sig == "(Landroid/graphics/Bitmap;)V" {
@@ -16422,8 +16507,8 @@ impl Vm {
                 let target = self.canvas_targets.get(&recv).copied().unwrap_or(0);
                 let size = self.bitmaps.get(&target).map(|img| {
                     if name == "getWidth" { img.width } else { img.height }
-                }).unwrap_or(0);
-                ok(Outcome::ReturnInt(size as i32))
+                }).unwrap_or(0) as i32;
+                ok(Outcome::ReturnInt(if name == "getWidth" { size } else { size - self.canvas_top(recv) }))
             }
             "isOpaque" => {
                 let target = self.draw_target(recv);
@@ -16495,6 +16580,7 @@ impl Vm {
                         } else {
                             self.matrix_of(m)
                         });
+                        state.matrix = gui::Matrix2D::translate(0.0, self.canvas_top(recv) as f32).multiply(state.matrix);
                     }
                 }
                 self.canvas_states.insert(recv, state);
@@ -16504,7 +16590,7 @@ impl Vm {
                 let state = self.canvas_states.get(&recv).cloned().unwrap_or_default();
                 let m = args.get(1).copied().unwrap_or(0);
                 if m != 0 {
-                    self.matrices.insert(m, state.matrix);
+                    self.matrices.insert(m, gui::Matrix2D::translate(0.0, -self.canvas_top(recv) as f32).multiply(state.matrix));
                 }
                 ok(Outcome::ReturnVoid)
             }
@@ -16570,7 +16656,9 @@ impl Vm {
                 let (w, h) = self.bitmaps.get(&target)
                     .map(|img| (img.width as i32, img.height as i32))
                     .unwrap_or((0, 0));
+                let top = self.canvas_top(recv);
                 let bounds = state.clip_bounds(w, h);
+                let bounds = (bounds.0, bounds.1.max(top) - top, bounds.2, bounds.3 - top);
                 if sig == "()Landroid/graphics/Rect;" {
                     match self.alloc_object("Landroid/graphics/Rect;") {
                         Ok(rect) => {
@@ -16626,6 +16714,7 @@ impl Vm {
                 } else {
                     gui::PorterDuffMode::SrcOver
                 };
+                if mode_arg != gui::PorterDuffMode::SrcOver { self.note_mix(recv); }
                 if let Some(img) = self.bitmaps.get_mut(&target) {
                     match name {
                         "drawPaint" => {
@@ -16660,9 +16749,13 @@ impl Vm {
             }
             "drawRect" | "drawRoundRect" | "drawOval" | "drawCircle" | "drawArc"
             | "drawPath" | "drawLine" | "drawLines" | "drawPoint" | "drawPoints" => {
-                let (target, state) = self.canvas_draw_target(recv);
                 let paint_handle = *args.last().unwrap_or(&0);
                 let paint = self.paint_data(paint_handle);
+                if name == "drawRect" {
+                    let r = if sig.starts_with("(FFFF") { (f(1), f(2), f(3), f(4)) } else { self.rect_f_of(args.get(1).copied().unwrap_or(0)) };
+                    if self.first_fill(recv, r, &paint) { return ok(Outcome::ReturnVoid); }
+                }
+                let (target, state) = self.canvas_draw_target(recv);
                 let rect_arg = self.rect_f_of(args.get(1).copied().unwrap_or(0));
                 let path_arg = self.paths
                     .get(&args.get(1).copied().unwrap_or(0))
@@ -39191,7 +39284,7 @@ fn draw_callback_releases_temporaries_even_on_exception() {
         let counts = |v: &Vm| (v.bitmaps.len(), v.canvas_targets.len(), v.canvas_states.len());
         let initial = counts(&vm);
         for _ in 0..10 {
-            let canvases = vm.dispatch_custom_on_draw((80, 120)).1;
+            let canvases = vm.dispatch_custom_on_draw((80, 120), ("", false)).1;
             vm.recycle_canvases(canvases);
             assert_eq!(counts(&vm), initial);
         }
