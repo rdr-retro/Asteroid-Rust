@@ -1,7 +1,7 @@
 //! Qué código gasta el procesador, medido en el propio aparato
 //! (`asteroid-ctl profile`): muestrea durante un rato y da direcciones
 //! relativas al ejecutable, que se traducen a nombres en el PC.
-#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "arm")))]
 pub fn run(time: std::time::Duration) -> String {
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -15,6 +15,8 @@ pub fn run(time: std::time::Duration) -> String {
         let pc = context.gregs[libc::REG_RIP as usize] as u64;
         #[cfg(target_arch = "aarch64")]
         let pc = context.pc as u64;
+        #[cfg(target_arch = "arm")]
+        let pc = context.arm_pc as u64;
         let Some(s) = SAMPLES.get(NEXT.fetch_add(1, Ordering::Relaxed)) else { return };
         s[0].store(pc, Ordering::Relaxed);
         s[1].store(libc::syscall(libc::SYS_gettid) as u64, Ordering::Relaxed);
@@ -56,5 +58,5 @@ pub fn run(time: std::time::Duration) -> String {
     out
 }
 
-#[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
+#[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "arm"))))]
 pub fn run(_time: std::time::Duration) -> String { "este sistema no lo admite\n".into() }

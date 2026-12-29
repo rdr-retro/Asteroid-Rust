@@ -4092,8 +4092,12 @@ fn first_signal() {
 /// Prueba en seco fuera del móvil (el mismo binario, sin pantalla ni
 /// montajes): `A2R_PRUEBA="esperar 5;abrir com.x;tocar 10 20;foto f.png"`.
 /// El sistema tiene que estar en /android2rust.
+fn heartbeat_idle(vm: &mut Vm) { vm.idle(Duration::from_millis(8)); }
+
 fn dry_run(script: &str) {
-    let (w, h) = (720, 1560);
+    // `A2R_PANTALLA=480x800`: el tamaño del S3 mini.
+    let (w, h) = std::env::var("A2R_PANTALLA").ok()
+        .and_then(|s| { let (w, h) = s.split_once('x')?; Some((w.parse().ok()?, h.parse().ok()?)) }).unwrap_or((720, 1560));
     set_local_time();
     let start = std::time::Instant::now();
     let (mut vm, rx, total) = match boot(w, h) {
@@ -4104,7 +4108,7 @@ fn dry_run(script: &str) {
         }
     };
     vm.enable_threads();
-    ota::start();
+    if std::env::var_os("A2R_BANCO").is_some() { vm.set_data_dir(PathBuf::from("/tmp/pruebas/datos")); } else { ota::start(); }
     let mem = || std::fs::read_to_string("/proc/self/status").ok()
         .and_then(|s| Some(s.lines().find(|l| l.starts_with("VmRSS"))?.split_whitespace().nth(1)?.parse::<u64>().ok()? / 1024))
         .unwrap_or(0);
@@ -4199,6 +4203,42 @@ fn dry_run(script: &str) {
                 }
                 Ok(format!("bloqueado={}", vm.is_locked()))
             }
+            // `medir casa|lista|cortina X0 Y0 X1 Y1 [VUELTAS]`: el dedo va y
+            // vuelve, y dice lo que cuesta cada fotograma.
+            "medir" => {
+                let (x0, y0, x1, y1) = (number(2), number(3), number(4), number(5));
+                let mut times = Vec::new();
+                // Con `A2R_PERFIL=fichero`, qué código gasta el tiempo.
+                let profile = std::env::var("A2R_PERFIL").ok().map(|file| {
+                    let time = Duration::from_millis(number(6).max(2) as u64 * 500);
+                    std::thread::spawn(move || { let _ = std::fs::write(file, asteroid_vm::profiler::run(time)); })
+                });
+                for round in 0..number(6).max(2) {
+                    let ((ax, ay), (bx, by)) = if round % 2 == 0 { ((x0, y0), (x1, y1)) } else { ((x1, y1), (x0, y0)) };
+                    let mut y = ay;
+                    match words[1] { "casa" => { vm.home_touch(0, ax, ay); } "cortina" => { vm.shade_touch(0, ax, ay); } _ => vm.touch_began() }
+                    for i in 1..=30 {
+                        let (nx, ny) = (ax + (bx - ax) * i / 30, ay + (by - ay) * i / 30);
+                        let one = std::time::Instant::now();
+                        match words[1] { "casa" => { vm.home_touch(1, nx, ny); } "cortina" => { vm.shade_touch(1, nx, ny); } _ => { vm.scroll_at(ax, ay, y - ny); } }
+                        y = ny;
+                        if matches!(vm.render_gui_if_needed(w, h), asteroid_vm::FrameState::Drawn(_)) { times.push(one.elapsed().as_secs_f64() * 1000.0); }
+                    }
+                    match words[1] { "casa" => { vm.home_touch(2, bx, by); } "cortina" => { vm.shade_touch(2, bx, by); } _ => {} }
+                    let until = std::time::Instant::now() + Duration::from_millis(500);
+                    while std::time::Instant::now() < until {
+                        let one = std::time::Instant::now();
+                        if matches!(vm.render_gui_if_needed(w, h), asteroid_vm::FrameState::Drawn(_)) { times.push(one.elapsed().as_secs_f64() * 1000.0); }
+                        heartbeat_idle(&mut vm);
+                    }
+                }
+                if let Some(p) = profile { let _ = p.join(); }
+                times.sort_by(f64::total_cmp);
+                Ok(if times.is_empty() { "sin fotogramas".into() } else {
+                    format!("{} fotogramas, medio {:.1} ms, mediana {:.1}, p95 {:.1}, peor {:.1}", times.len(), times.iter().sum::<f64>() / times.len() as f64,
+                        times[times.len() / 2], times[times.len() * 95 / 100], times[times.len() - 1])
+                })
+            }
             // Qué vistas hay, dónde y cuáles se pueden tocar.
             "arbol" => {
                 println!("{}", vm.view_tree());
@@ -4252,8 +4292,19 @@ fn dry_run(script: &str) {
 }
 
 fn main() {
+    // `--prueba 480x800 GUION FICHERO`: lo mismo que A2R_PRUEBA, para mandarlo
+    // al teléfono con `asteroid-ctl run` y medir allí sin instalar nada.
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|a| a == "--prueba") {
+        std::env::set_var("A2R_BANCO", "1");
+        std::env::set_var("A2R_PANTALLA", args.get(2).map_or("480x800", |s| s));
+        std::env::set_var("A2R_PRUEBA", args.get(3).map_or(String::new(), |s| s.replace('_', " ").replace('+', ";")));
+        if args.get(4).is_some_and(|a| a == "fases") { std::env::set_var("A2_PROFILE", "1"); }
+        else if let Some(f) = args.get(4) { std::env::set_var("A2R_PERFIL", f); }
+    }
     if std::process::id() != 1 || std::env::var_os("A2R_PRUEBA").is_some() {
-        if std::env::var_os("A2R_PRUEBA").is_some() { ota::relay(); camera::rehearse(); }
+        // En el banco no se tocan las versiones instaladas ni los datos.
+        if std::env::var_os("A2R_PRUEBA").is_some() && std::env::var_os("A2R_BANCO").is_none() { ota::relay(); camera::rehearse(); }
         if let Ok(script) = std::env::var("A2R_PRUEBA") {
             if std::process::id() == 1 { rescue::install(); }
             let _ = std::thread::Builder::new()

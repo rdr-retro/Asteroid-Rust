@@ -1715,6 +1715,19 @@ pub fn wrap_text(text: &str, max_width: i32, text_size_sp: f32, bold: bool) -> V
 }
 
 impl LabelMask {
+    fn runs(&self) -> &[TextSpan] {
+        self.runs.get_or_init(|| {
+            let mut out: Vec<TextSpan> = Vec::new();
+            for (i, &(x, y, _)) in self.pixels.iter().enumerate() {
+                match out.last_mut() {
+                    Some(r) if r.y == y && r.x + r.len as i32 == x => r.len += 1,
+                    _ => out.push(TextSpan { y, x, at: i as u32, len: 1 }),
+                }
+            }
+            out
+        })
+    }
+
     /// La cobertura difuminada; solo con algo escrito.
     fn shadow_mask(&self, blur: f32) -> std::cell::RefMut<'_, Option<ShadowMask>> {
         let (coverage, radius) = (&self.pixels, blur.to_bits());
@@ -1760,10 +1773,15 @@ impl LabelMask {
     }
 }
 
+/// `len` puntos seguidos de una fila; el primero es `pixels[at]`.
+struct TextSpan { y: i32, x: i32, at: u32, len: u32 }
+
 /// Glyphs are relative to the label origin. Keep the same mask when
 /// scrolling. Bound both the number of strings and the total coverage size.
 struct LabelMask {
     pixels: Vec<(i32, i32, f32)>,
+    /// `pixels` por tramos seguidos de una fila.
+    runs: std::cell::OnceCell<Vec<TextSpan>>,
     /// La misma cobertura como imagen, con su esquina, para la GPU.
     texture: std::cell::OnceCell<(std::sync::Arc<crate::record::Texture>, i32, i32)>,
     shadow: std::cell::RefCell<Option<ShadowMask>>,
@@ -1796,6 +1814,7 @@ fn text_coverage(text: &str, size: f32, bold: bool) -> std::rc::Rc<LabelMask> {
         if let Some(hit) = cache.borrow().0.get(&key) { return hit.clone(); }
         let mask = std::rc::Rc::new(LabelMask {
             pixels: text_coverage_uncached(0, 0, text, size, bold),
+            runs: Default::default(),
             texture: Default::default(),
             shadow: Default::default(),
         });
@@ -1865,13 +1884,20 @@ pub(crate) fn draw_text(
         return;
     }
     let base_alpha = (color >> 24) & 0xff;
-    for &(gx, gy, coverage) in &text_coverage(text, text_size_sp, bold).pixels {
-        let (px, py) = (x + gx, y + gy);
-        if in_clip(clip, px, py) {
-            let a = (coverage * base_alpha as f32).round() as u32;
-            if a > 0 {
-                fb.blend_pixel(px, py, (a.min(255) << 24) | (color & 0x00ff_ffff));
-            }
+    let (left, top) = (clip.0.max(0), clip.1.max(0));
+    let (right, bottom) = ((clip.0 + clip.2).min(fb.width as i32), (clip.1 + clip.3).min(fb.height as i32));
+    if base_alpha == 0 || left >= right || top >= bottom { return; }
+    let (mask, ink) = (text_coverage(text, text_size_sp, bold), color & 0x00ff_ffff);
+    for run in mask.runs() {
+        let (py, px) = (y + run.y, x + run.x);
+        let (from, to) = (left.max(px), right.min(px + run.len as i32));
+        if py < top || py >= bottom || from >= to { continue; }
+        let cover = &mask.pixels[run.at as usize..][(from - px) as usize..(to - px) as usize];
+        let row = &mut fb.pixels[py as usize * fb.width..][from as usize..to as usize];
+        for (d, &(_, _, coverage)) in row.iter_mut().zip(cover) {
+            // La cobertura es positiva: sumar medio y cortar es redondear.
+            let a = ((coverage * base_alpha as f32 + 0.5) as u32).min(255);
+            if a > 0 { *d = blend_over(a << 24 | ink, *d); }
         }
     }
 }
@@ -3541,11 +3567,21 @@ fn raster_fill(
             let oy = if paint.anti_alias { ((py as f32 + 1.0).min(b) - (py as f32).max(t)).clamp(0.0, 1.0) } else { (fy >= t && fy < b) as u8 as f32 };
             if oy == 0.0 && !inverse { continue; }
             rows.clip_spans(clip, fy);
+            // Entre estas dos columnas la cobertura no cambia: van de una vez.
+            let whole = ((l.ceil() as i32 - x0).max(0) as u32, (r.floor() as i32 - x0).max(0) as u32);
             for &(from, to) in &rows.clip {
-                for i in from..to {
+                let mut i = from;
+                while i < to {
+                    if i >= whole.0 && i < whole.1 {
+                        let end = whole.1.min(to);
+                        push_run(&mut runs, i, end, if inverse { 1.0 - oy } else { oy });
+                        i = end;
+                        continue;
+                    }
                     let px = (x0 + i as i32) as f32;
                     let ox = if paint.anti_alias { ((px + 1.0).min(r) - px.max(l)).clamp(0.0, 1.0) } else { (px + 0.5 >= l && px + 0.5 < r) as u8 as f32 };
                     push_run(&mut runs, i, i + 1, if inverse { 1.0 - ox * oy } else { ox * oy });
+                    i += 1;
                 }
             }
         } else {
@@ -3703,16 +3739,19 @@ struct RowCover {
     /// Muestras sueltas por píxel, y píxeles enteros como diferencias.
     hits: Vec<i32>,
     whole: Vec<i32>,
+    /// Píxeles de `hits` y `whole` escritos en esta fila: en una figura ancha
+    /// son los bordes, y lo de en medio no hace falta mirarlo.
+    marks: Vec<u32>,
 }
 
 impl RowCover {
     fn new(x0: i32, w: usize, ss: u32) -> RowCover {
-        RowCover { x0, w, ss, shape: Vec::new(), clip: Vec::new(), part: Vec::new(), joined: Vec::new(), cross: Vec::new(), hits: vec![0; w + 1], whole: vec![0; w + 1] }
+        RowCover { x0, w, ss, shape: Vec::new(), clip: Vec::new(), part: Vec::new(), joined: Vec::new(), cross: Vec::new(), hits: vec![0; w + 1], whole: vec![0; w + 1], marks: Vec::new() }
     }
     fn samples(&self) -> u32 { self.w as u32 * self.ss }
     fn begin(&mut self) {
-        self.hits.fill(0);
-        self.whole.fill(0);
+        for &m in &self.marks { (self.hits[m as usize], self.whole[m as usize]) = (0, 0); }
+        self.marks.clear();
     }
     fn shape_spans(&mut self, edges: &Edges, y: f32, even_odd: bool, inverse: bool) {
         let n = self.samples();
@@ -3761,9 +3800,11 @@ impl RowCover {
         let ss = self.ss;
         for &(a, b) in &self.shape {
             let (p, q) = ((a / ss) as usize, (b / ss) as usize);
+            self.marks.extend([p as u32, q as u32]);
             if p == q {
                 self.hits[p] += (b - a) as i32;
             } else {
+                self.marks.push(p as u32 + 1);
                 self.hits[p] += (ss - a % ss) as i32;
                 self.hits[q] += (b % ss) as i32;
                 self.whole[p + 1] += ss as i32;
@@ -3771,19 +3812,17 @@ impl RowCover {
             }
         }
     }
-    fn finish(&self, runs: &mut Vec<Run>) {
-        let (mut whole, all) = (0, (self.ss * self.ss) as f32);
-        let (mut from, mut cover) = (0, 0);
-        for (i, (&step, &loose)) in self.whole[..self.w].iter().zip(&self.hits).enumerate() {
-            // Casi todos los píxeles son como el anterior.
-            if step | loose == 0 && cover == whole { continue; }
-            whole += step;
-            if whole + loose != cover {
-                push_run(runs, from, i as u32, cover as f32 / all);
-                (from, cover) = (i as u32, whole + loose);
-            }
+    fn finish(&mut self, runs: &mut Vec<Run>) {
+        let (mut whole, all, w) = (0, (self.ss * self.ss) as f32, self.w as u32);
+        self.marks.sort_unstable();
+        self.marks.dedup();
+        for (n, &m) in self.marks.iter().enumerate() {
+            if m >= w { break; }
+            whole += self.whole[m as usize];
+            push_run(runs, m, m + 1, (whole + self.hits[m as usize]) as f32 / all);
+            let next = self.marks.get(n + 1).map_or(w, |&x| x.min(w));
+            push_run(runs, m + 1, next, whole as f32 / all);
         }
-        push_run(runs, from, self.w as u32, cover as f32 / all);
     }
 }
 
@@ -3808,6 +3847,21 @@ fn src_over(src: u32, dst: u32) -> u32 {
         0xff => src,
         _ if dst >> 24 == 0xff => over_opaque(src, dst),
         _ => porter_duff_composite(src, dst, PorterDuffMode::SrcOver),
+    }
+}
+
+/// `src_over` de una fila entera: lo vacío se salta y lo opaco se copia.
+fn src_over_row(dst: &mut [u32], src: &[u32]) {
+    for (d, s) in dst.chunks_mut(32).zip(src.chunks(32)) {
+        let (all, any) = s.iter().fold((u32::MAX, 0), |(all, any), &p| (all & p, any | p));
+        if any >> 24 == 0 { continue; }
+        if all >> 24 == 0xff {
+            d.copy_from_slice(s);
+        } else if d.iter().fold(u32::MAX, |all, &p| all & p) >> 24 == 0xff {
+            for (d, &s) in d.iter_mut().zip(s) { *d = over_opaque(s, *d); }
+        } else {
+            for (d, &s) in d.iter_mut().zip(s) { if s >> 24 != 0 { *d = src_over(s, *d); } }
+        }
     }
 }
 
@@ -4530,6 +4584,8 @@ impl Canvas2D {
         let columns: Vec<_> = (x0..x1).map(|px| split(inv.map(px as f32 + 0.5, 0.0).0, sw)).collect();
         let mode = paint.mode();
         let paint_alpha = paint.color >> 24;
+        // Un icono a su tamaño: tramos seguidos, sin mirar columna a columna.
+        let plain = !filter && inv.a == 1.0 && paint_alpha == 0xff && paint.color_filter.is_none() && mode == PorterDuffMode::SrcOver;
         let width = img.width;
         in_bands(&mut img.pixels[y0 as usize * width..y1 as usize * width], width, |top, pixels| {
         let mut rows = RowCover::new(x0, w, ss);
@@ -4553,6 +4609,11 @@ impl Canvas2D {
             let out = &mut line[x0 as usize..][..w];
             for &(from, to, cov) in &runs {
                 let span = from as usize..to as usize;
+                if plain && cov >= 1.0 {
+                    let at = columns[span.start].0;
+                    src_over_row(&mut out[span.clone()], &top[at..at + span.len()]);
+                    continue;
+                }
                 for (d, &(c0, c1, fx)) in out[span.clone()].iter_mut().zip(&columns[span]) {
                     let mut color = if filter { bilinear([top[c0], low[c0], top[c1], low[c1]], fx, fy) } else { top[c0] };
                     if paint_alpha != 0xff { color = ((color >> 24) * paint_alpha / 255) << 24 | color & 0x00ff_ffff; }
@@ -7581,26 +7642,27 @@ fn draw_tree(fb: &mut Framebuffer, root: &ViewNode, (top, height): (i32, i32), c
             one.pixels
         };
         let density = DENSITY.get();
-        let band = (height as usize).div_ceil(parts);
+        // Con dos franjas, la que acaba antes espera a la otra; con el doble,
+        // el núcleo libre coge la siguiente.
+        let band = (height as usize).div_ceil(parts * 2);
         let area = &mut fb.pixels[top as usize * width..(top + height) as usize * width];
         let bands: Vec<_> = area.chunks_mut(band * width).map(std::sync::Mutex::new).collect();
         crate::pool::run(bands.len(), &|n| {
-            thread_local! { static ROWS: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) }; }
             let before = DENSITY.replace(density);
             OWN_CANVAS.set(shared.clone());
             let mut rows = bands[n].lock().unwrap();
-            let mut pixels = ROWS.take();
-            match &back {
-                Back::Ready => { pixels.clear(); pixels.extend_from_slice(&rows); }
-                Back::Image(img) => { pixels.clear(); pixels.extend_from_slice(&img.pixels[(top as usize + n * band) * width..][..rows.len()]); }
-                Back::Covered => pixels.resize(rows.len(), 0),
-            }
-            let mut part = Framebuffer { width, height: rows.len() / width, pixels, rec: None };
+            let size = rows.len();
+            if let Back::Image(img) = &back { rows.copy_from_slice(&img.pixels[(top as usize + n * band) * width..][..size]); }
+            // La franja se pinta en su sitio de la pantalla, sin copiarla. El
+            // vector es prestado: nunca se suelta ni cambia de tamaño.
+            let (at, len) = (rows.as_mut_ptr(), rows.len());
+            // SAFETY: `rows` es de este trozo y vive hasta el final; ManuallyDrop
+            // evita que se libere memoria que no es del vector.
+            let mut part = std::mem::ManuallyDrop::new(Framebuffer { width, height: len / width, pixels: unsafe { Vec::from_raw_parts(at, len, len) }, rec: None });
             let _family = FamilyScope::new(0);
             let clip = (0, 0, width as i32, part.height as i32);
             draw_node_off(&mut part, root, clip, (0, -(top + (n * band) as i32)));
-            rows.copy_from_slice(&part.pixels);
-            ROWS.set(part.pixels);
+            assert!(part.pixels.as_ptr() == at.cast_const() && part.pixels.len() == len, "la franja ha cambiado de sitio");
             OWN_CANVAS.take();
             DENSITY.set(before);
         });

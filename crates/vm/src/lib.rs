@@ -792,6 +792,10 @@ pub(crate) struct MediaPlayerState {
 thread_local! { static TRACE_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 #[derive(Clone, Copy)]
+struct ViewTraits { draw: Option<&'static str>, layout: bool, size: bool, measure: bool, scroll: bool, app_measure: bool }
+
+/// Arrastre del cajón de Android 2.
+#[derive(Clone, Copy)]
 struct DrawerDrag {
     owner: u32,
     grab: i32,
@@ -879,6 +883,10 @@ pub struct Vm {
     /// seconds on the M11.
     /// Por cada DEX, el primero de su app (ver spaces.rs).
     dex_groups: Vec<usize>,
+    /// Respuestas de `class_is`: (generación, clase, buscada, sí o no).
+    class_is_cache: std::cell::RefCell<Vec<(u64, Box<str>, Box<str>, bool)>>,
+    /// Lo que redefine cada clase de vista (`view_traits`).
+    view_traits_cache: std::cell::RefCell<(Option<(u64, ApiProfile)>, object::FxMap<String, ViewTraits>)>,
     method_cache: std::cell::RefCell<object::FxMap<u64, Vec<((String, String, String), Option<(String, MethodInfo)>)>>>,
     /// DEX-declared interfaces by class (is_instance / default methods).
     dex_interfaces: object::FxMap<String, Vec<String>>,
@@ -1195,7 +1203,7 @@ pub struct Vm {
     decor_view: u32,
     content_frame: u32,
     /// Views already dispatched onAttachedToWindow (modern profile).
-    attached_views: std::collections::HashSet<u32>,
+    attached_views: std::collections::HashSet<u32, object::FxBuild>,
     /// Choreographer frame callbacks: (due, callback handle).
     frame_callbacks: Vec<(std::time::Instant, u32)>,
     /// Framework methods auto-registered from DEX refs (Android 17).
@@ -1426,6 +1434,8 @@ impl Vm {
             pending_trace: None,
             framework_log: Vec::new(),
             dex_groups: Vec::new(),
+            class_is_cache: Default::default(),
+            view_traits_cache: Default::default(),
             method_cache: Default::default(),
             dex_interfaces: Default::default(),
             parked_tasks: Vec::new(),
@@ -2785,7 +2795,7 @@ impl Vm {
 
     /// Foreground activity descriptor, if the stack is known.
     fn tree_has_unattached_views(&self) -> bool {
-        fn any(node: &gui::ViewNode, seen: &std::collections::HashSet<u32>) -> bool {
+        fn any(node: &gui::ViewNode, seen: &std::collections::HashSet<u32, object::FxBuild>) -> bool {
             (node.handle != 0 && !seen.contains(&node.handle))
                 || node.children.iter().any(|c| any(c, seen))
         }
@@ -3449,18 +3459,21 @@ impl Vm {
             for w in &mut words { mix(h, u64::from_le_bytes(w.try_into().unwrap())); }
             for b in words.remainder() { mix(h, *b as u64); }
         }
-        fn mix_img(h: &mut u64, img: &Option<gui::GuiImage>) {
+        fn mix_img(h: &mut u64, img: &Option<gui::GuiImage>, dirty: bool) {
             match img {
                 None => mix(h, 0),
                 Some(img) => {
                     mix(h, img.width as u64);
                     mix(h, img.height as u64);
                     mix(h, img.nine_patch as u64);
+                    // Dentro de un fotograma basta con saber si es otra imagen;
+                    // si alguien pinta encima, lo ve el fotograma siguiente.
+                    if !dirty { return mix(h, img.pixels.as_ptr() as u64); }
                     // Sampled checksum: full hash of a wallpaper-
                     // sized bitmap would cost more than it saves; only
                     // tiny icons are hashed fully.
                     // Paso impar: que no caiga siempre en las mismas columnas.
-                    let step = if img.pixels.len() <= 1024 { 1 } else { (img.pixels.len() / 1024) | 1 };
+                    let step = if img.pixels.len() <= 512 { 1 } else { (img.pixels.len() / 512) | 1 };
                     let mut lanes = [0u64; 4];
                     if step == 1 {
                         // Un icono: dos píxeles por vuelta en cada carril.
@@ -3487,7 +3500,8 @@ impl Vm {
             }
         }
         fn walk(h: &mut u64, node: &gui::ViewNode, dirty: bool) {
-            mix_str(h, &node.class);
+            // Una vista con objeto Java es siempre de la misma clase.
+            if node.handle == 0 { mix_str(h, &node.class); }
             for v in [
                 node.id, node.visibility, node.layout_width, node.layout_height,
                 node.gravity, node.layout_gravity, node.min_width, node.min_height,
@@ -3497,13 +3511,13 @@ impl Vm {
                 node.divider_height, node.scale_type, node.compound_padding,
                 node.cell_x, node.cell_y, node.cell_span_x, node.cell_span_y,
                 node.selection_start, node.selection_end,
-            ] { mix(h, v as i64 as u64); }
-            for v in node.padding.iter().chain(node.margin.iter()) { mix(h, *v as i64 as u64); }
-            for b in [node.enabled, node.clickable, node.bold, node.orientation_vertical,
-                      node.focused, node.pressed, node.selected, node.checked,
-                      node.single_line, node.manual_bounds, node.custom_on_draw] {
-                mix(h, b as u64);
+            ].chunks(2).chain(node.padding.chunks(2)).chain(node.margin.chunks(2)) {
+                mix(h, v[0] as u32 as u64 | (v.get(1).copied().unwrap_or(0) as u32 as u64) << 32);
             }
+            mix(h, [node.enabled, node.clickable, node.bold, node.orientation_vertical,
+                    node.focused, node.pressed, node.selected, node.checked,
+                    node.single_line, node.manual_bounds, node.custom_on_draw]
+                .iter().fold(1, |all, b| all << 1 | *b as u64));
             if node.manual_bounds {
                 for v in [node.bounds.0, node.bounds.1, node.bounds.2, node.bounds.3] {
                     mix(h, v as i64 as u64);
@@ -3529,14 +3543,14 @@ impl Vm {
                       node.anim_sy, node.anim_rotate_deg] {
                 mix(h, v.to_bits() as u64);
             }
-            mix_img(h, &node.background_image);
-            mix_img(h, &node.src_image);
-            mix_img(h, &node.surface_image);
+            mix_img(h, &node.background_image, dirty);
+            mix_img(h, &node.src_image, dirty);
+            mix_img(h, &node.surface_image, dirty);
             if let Some(l) = &node.live {
                 mix(h, l.frame as u64 + 1);
                 for v in l.matrix { mix(h, v.to_bits() as u64); }
             }
-            for img in &node.compound_drawables { mix_img(h, img); }
+            for img in &node.compound_drawables { mix_img(h, img, dirty); }
             mix(h, node.children.len() as u64);
             for child in &node.children { walk(h, child, dirty); }
         }

@@ -1598,7 +1598,7 @@ impl Vm {
     }
 
     fn has_attached_parent(&self, view: u32) -> bool {
-        fn find(n: &crate::gui::ViewNode, view: u32, up: bool, seen: &std::collections::HashSet<u32>) -> Option<bool> {
+        fn find(n: &crate::gui::ViewNode, view: u32, up: bool, seen: &std::collections::HashSet<u32, crate::object::FxBuild>) -> Option<bool> {
             if n.handle == view { return Some(up); }
             let up = up || seen.contains(&n.handle);
             n.children.iter().find_map(|c| find(c, view, up, seen))

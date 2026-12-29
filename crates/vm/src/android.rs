@@ -119,6 +119,10 @@ const PLATFORM_SERVICES: &[(&str, &str)] = &[
 /// Entre dos AsyncTask de apps que no se ven.
 const HIDDEN_ASYNC_GAP: std::time::Duration = std::time::Duration::from_millis(500);
 
+/// ¿Alguna vista de OpenGL ha puesto su motor? Casi ninguna app lo hace, y
+/// preguntarlo vista a vista en cada fotograma cuesta.
+static GL_USED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 impl Vm {
     pub(super) fn register_android_framework(&mut self) {
         // android.content.Context: abstract base. Only the constructor
@@ -7889,11 +7893,7 @@ impl Vm {
 
     pub(crate) fn obj_field(&self, recv: u32, class: &str, name: &str, ty: &str) -> u32 {
         self.object(recv)
-            .and_then(|o| {
-                o.fields
-                    .get(&(class.to_string(), name.to_string(), ty.to_string()))
-            })
-            .copied()
+            .and_then(|o| o.fields.read(class, name, ty))
             .unwrap_or(0)
     }
 
@@ -7902,8 +7902,8 @@ impl Vm {
     /// keys framework fields by the referencing class).
     pub(crate) fn obj_field_loose(&self, recv: u32, class: &str, name: &str, ty: &str) -> u32 {
         let Some(o) = self.object(recv) else { return 0 };
-        if let Some(v) = o.fields.get(&(class.to_string(), name.to_string(), ty.to_string())) {
-            return *v;
+        if let Some(v) = o.fields.read(class, name, ty) {
+            return v;
         }
         o.fields.iter().find(|((_, n, t), _)| n == name && t == ty).map(|(_, v)| *v).unwrap_or(0)
     }
@@ -7944,8 +7944,7 @@ impl Vm {
             return;
         }
         if let Some(o) = self.heap.get_mut((recv - 1) as usize) {
-            o.fields
-                .insert((class.to_string(), name.to_string(), ty.to_string()), value);
+            o.fields.write(class, name, ty, value);
         }
     }
 
@@ -8247,6 +8246,55 @@ impl Vm {
     /// override them (CalculatorDisplay starts its result scroll
     /// from onLayout). Only when bounds actually changed since
     /// the last dispatch, like a real layout pass.
+    /// Lo que redefine la clase de una vista. Se pregunta por cada vista en
+    /// cada fotograma: se recuerda mientras no cambien las clases.
+    pub(crate) fn view_traits(&self, class: &str) -> ViewTraits {
+        let now = (self.classes.generation, self.api_profile);
+        {
+            let mut cache = self.view_traits_cache.borrow_mut();
+            if cache.0 != Some(now) { *cache = (Some(now), Default::default()); }
+            if let Some(t) = cache.1.get(class) { return *t; }
+        }
+        let has_code = |name: &str| self.find_method_declaring(class, name, "(Landroid/graphics/Canvas;)V")
+            .is_some_and(|(decl, m)| !crate::spaces::system_class(&decl) && matches!(m.kind, crate::object::MethodKind::Code { .. }));
+        // Custom views may override onDraw or draw itself (ESRootView.draw
+        // triggers its first file window).
+        let modern = self.api_profile == crate::profile::ApiProfile::Android17;
+        let (draw, on_draw, dispatch) = (has_code("draw"), has_code("onDraw"), has_code("dispatchDraw"));
+        let own = |name: &str, sig: &str| {
+            let mut cur = Some(class);
+            while let Some(info) = cur.and_then(|c| self.classes.get(c)) {
+                if info.methods.iter().any(|m| m.name == name && m.signature == sig && matches!(m.kind, crate::object::MethodKind::Code { .. })) { return true; }
+                cur = info.superclass.as_deref();
+            }
+            false
+        };
+        let traits = ViewTraits {
+            draw: if modern && (draw || on_draw && dispatch) { Some("draw") }
+                else if dispatch { Some("dispatchDraw") }
+                else if draw { Some("draw") }
+                else if on_draw { Some("onDraw") }
+                else { None },
+            layout: own("onLayout", "(ZIIII)V"),
+            size: own("onSizeChanged", "(IIII)V"),
+            measure: own("onMeasure", "(II)V"),
+            scroll: own("computeScroll", "()V"),
+            app_measure: {
+                let mut cur = Some(class).filter(|c| !crate::spaces::system_class(c));
+                let mut found = false;
+                while let Some(info) = cur.and_then(|c| self.classes.get(c)) {
+                    found = info.methods.iter().any(|m| m.name == "onMeasure" && m.signature == "(II)V" && matches!(m.kind, crate::object::MethodKind::Code { .. }));
+                    if found { break; }
+                    cur = info.superclass.as_deref().filter(|c| !crate::spaces::system_class(c));
+                }
+                found
+            },
+        };
+        // Preguntar puede montar clases: solo vale si nada ha cambiado.
+        if self.classes.generation == now.0 { self.view_traits_cache.borrow_mut().1.insert(class.to_string(), traits); }
+        traits
+    }
+
     pub(crate) fn dispatch_custom_layout(&mut self) -> bool {
         fn collect(
             node: &gui::ViewNode,
@@ -8284,6 +8332,12 @@ impl Vm {
         self.services.layout_requested = false;
         let modern = self.api_profile == crate::profile::ApiProfile::Android17;
         for (handle, class, bounds, parent) in views {
+            // Overrides may live in a superclass (ES ar extends
+            // ThumbContentViewSwitcher -> RealViewSwitcher, which
+            // defines onMeasure/onLayout): view_traits walks the chain.
+            let traits = self.view_traits(&class);
+            let (mut has_layout, has_size, has_measure) = (traits.layout, traits.size, traits.measure);
+            if !has_layout && !has_size && !has_measure { continue; }
             // Bounds may have moved since the snapshot (an ancestor's
             // onLayout ran earlier in this loop): use the live ones.
             let (bounds, parent) = if modern {
@@ -8303,36 +8357,10 @@ impl Vm {
             } else {
                 (bounds, parent)
             };
-            // Overrides may live in a superclass (ES ar extends
-            // ThumbContentViewSwitcher -> RealViewSwitcher, which
-            // defines onMeasure/onLayout): walk the chain.
-            let has = |n: &str, sig: &str| {
-                let mut cur = Some(class.clone());
-                while let Some(c) = cur {
-                    let Some(info) = self.classes.get(&c) else { break };
-                    if info.methods.iter().any(|m| {
-                        m.name == n
-                            && m.signature == sig
-                            && matches!(m.kind, crate::object::MethodKind::Code { .. })
-                    }) {
-                        return true;
-                    }
-                    cur = info.superclass.clone();
-                }
-                false
-            };
-            let (mut has_layout, has_size, has_measure) = (
-                has("onLayout", "(ZIIII)V"),
-                has("onSizeChanged", "(IIII)V"),
-                has("onMeasure", "(II)V"),
-            );
             // FrameLayout subclasses (CardView) lay their children
             // out with the framework FrameLayout.onLayout.
             if modern && has_measure && !has_layout && self.class_is(&class, "Landroid/widget/FrameLayout;") {
                 has_layout = true;
-            }
-            if !has_layout && !has_size && !has_measure {
-                continue;
             }
             let last = (
                 self.obj_field(handle, &class, "view:lastL", "I") as i32 - 1,
@@ -8550,10 +8578,8 @@ impl Vm {
     pub(crate) fn sync_view_visibility(&mut self) {
         fn sync(node: &mut gui::ViewNode, heap: &[Object]) {
             if let Some(obj) = node.handle.checked_sub(1).and_then(|i| heap.get(i as usize)) {
-                if let Some((_, &vis)) = obj.fields.iter().find(|((class, name, ty), _)| {
-                    name == "view:visibility" && ty == "I" && class == &node.class
-                }) {
-                    if vis != 0 { node.visibility = vis as i32 - 1; }
+                if let Some(vis) = obj.fields.read(&node.class, "view:visibility", "I").filter(|v| *v != 0) {
+                    node.visibility = vis as i32 - 1;
                 }
             }
             for child in &mut node.children { sync(child, heap); }
@@ -8577,20 +8603,7 @@ impl Vm {
             collect(root, &mut views);
         }
         for (handle, class) in views {
-            let mut cur = Some(class.clone());
-            let mut has = false;
-            while let Some(c) = cur {
-                let Some(info) = self.classes.get(&c) else { break };
-                if info.methods.iter().any(|m| {
-                    m.name == "computeScroll"
-                        && m.signature == "()V"
-                        && matches!(m.kind, crate::object::MethodKind::Code { .. })
-                }) {
-                    has = true;
-                    break;
-                }
-                cur = info.superclass.clone();
-            }
+            let has = self.view_traits(&class).scroll;
             if !has { continue; }
             if let Err(e) = self.call_instance(handle, "computeScroll", "()V", &[handle]) {
                 let detail = match e {
@@ -8615,27 +8628,14 @@ impl Vm {
         const AT: u32 = 0x8000_0000;
         fn sig(node: &gui::ViewNode, h: &mut u64) {
             use std::hash::{Hash, Hasher};
-            let mut s = std::collections::hash_map::DefaultHasher::new();
+            let mut s = crate::object::FxHasher::default();
             (*h, node.handle, node.visibility, node.layout_width, node.layout_height, &node.text, node.children.len()).hash(&mut s);
             *h = s.finish();
             for c in &node.children { sig(c, h); }
         }
         let mut todo: Vec<(u32, String, u32, u32, u64)> = Vec::new();
         {
-            let classes = &self.classes;
-            let own_measure = |class: &str| -> bool {
-                let mut cur = Some(class.to_string());
-                while let Some(c) = cur {
-                    if crate::spaces::system_class(&c) { return false; }
-                    let Some(info) = classes.get(&c) else { return false };
-                    if info.methods.iter().any(|m| m.name == "onMeasure" && m.signature == "(II)V"
-                        && matches!(m.kind, crate::object::MethodKind::Code { .. })) {
-                        return true;
-                    }
-                    cur = info.superclass.clone();
-                }
-                false
-            };
+            let own_measure = |class: &str| self.view_traits(class).app_measure;
             fn walk(node: &gui::ViewNode, avail_w: i32, avail_h: i32, unbounded: bool,
                     own: &dyn Fn(&str) -> bool, out: &mut Vec<(u32, String, u32, u32, u64)>) {
                 for c in &node.children {
@@ -9051,20 +9051,7 @@ impl Vm {
                 && self.find_view_node_mut(handle).is_some_and(|n| n.widget.is_some()) { continue; }
             // Custom views may override onDraw or draw itself
             // (ESRootView.draw triggers its first file window).
-            let draw_method = {
-                let has_code = |vm: &Self, name: &str| {
-                    vm.find_method_declaring(&class, name, "(Landroid/graphics/Canvas;)V")
-                        .map(|(decl, m)| !crate::spaces::system_class(&decl)
-                            && matches!(m.kind, crate::object::MethodKind::Code { .. }))
-                        .unwrap_or(false)
-                };
-                let modern = self.api_profile == crate::profile::ApiProfile::Android17;
-                if modern && (has_code(self, "draw") || has_code(self, "onDraw") && has_code(self, "dispatchDraw")) { Some("draw") }
-                else if has_code(self, "dispatchDraw") { Some("dispatchDraw") }
-                else if has_code(self, "draw") { Some("draw") }
-                else if has_code(self, "onDraw") { Some("onDraw") }
-                else { None }
-            };
+            let draw_method = self.view_traits(&class).draw;
             let Some(draw_method) = draw_method else { continue };
             if crate::env_set!("A2_TRACE") {
                 eprintln!("[draw] {draw_method} {class} handle={handle} bounds={bounds:?}");
@@ -15650,15 +15637,35 @@ impl Vm {
     // matrices / canvas matrix+clip. Drawing rasterises through
     // gui::Canvas2D into the Bitmap behind the Canvas.
 
+    /// ¿Es `class` la clase `target` o hereda de ella? Se pregunta decenas de
+    /// veces en cada llamada de una app al sistema: las respuestas se guardan
+    /// mientras no cambien las clases.
     pub(crate) fn class_is(&self, class: &str, target: &str) -> bool {
-        let mut cur = Some(class);
+        if class == target { return true; }
+        if class.is_empty() { return false; }
+        // Las mismas dos preguntas caen en el mismo sitio; el texto confirma.
+        let tail = |s: &str| {
+            let b = s.as_bytes();
+            let mut end = [0u8; 8];
+            let n = b.len().min(9) - 1;
+            end[..n].copy_from_slice(&b[b.len() - 1 - n..b.len() - 1]);
+            u64::from_le_bytes(end) ^ (b.len() as u64) << 56
+        };
+        let at = (tail(class) ^ if target.is_empty() { 0 } else { tail(target) }.rotate_left(29)).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 54;
+        let now = self.classes.generation;
+        let mut cache = self.class_is_cache.borrow_mut();
+        if cache.is_empty() { cache.resize_with(1024, Default::default); }
+        let slot = &mut cache[at as usize];
+        if slot.0 == now && &*slot.1 == class && &*slot.2 == target { return slot.3; }
+        let mut cur = self.classes.get(class).and_then(|info| info.superclass.as_deref());
         while let Some(c) = cur {
-            if c == target {
-                return true;
-            }
+            if c == target { break; }
             cur = self.classes.get(c).and_then(|info| info.superclass.as_deref());
         }
-        false
+        let is = cur.is_some();
+        // Preguntar puede montar clases: solo vale si nada ha cambiado.
+        if self.classes.generation == now { *slot = (now, class.into(), target.into(), is); }
+        is
     }
 
     fn enum_names(class: &str) -> &'static [&'static str] {
@@ -18502,7 +18509,7 @@ impl Vm {
             if node.handle != 0 {
                 let gl = "Landroid/opengl/GLSurfaceView;";
                 let field = |key| vm.obj_field(node.handle, gl, key, "I");
-                if vm.object(node.handle).is_some_and(|o| o.fields.keys().any(|k| k.1 == "gl:renderer"))
+                if GL_USED.load(std::sync::atomic::Ordering::Relaxed)
                     && vm.obj_field(node.handle, gl, "gl:renderer", "Landroid/opengl/GLSurfaceView$Renderer;") != 0
                     && field("gl:paused") == 0
                     && (field("gl:created") == 0 || field("gl:requestRender") != 0
@@ -19476,6 +19483,7 @@ impl Vm {
             if let Some(r) = self.gl_view_call(recv, args, sig, name) { return Some(r); }
             return match name {
                 "setRenderer" => {
+                    GL_USED.store(true, std::sync::atomic::Ordering::Relaxed);
                     self.set_obj_field(
                         recv, "Landroid/opengl/GLSurfaceView;", "gl:renderer",
                         "Landroid/opengl/GLSurfaceView$Renderer;",
@@ -19867,7 +19875,7 @@ impl Vm {
             collect(root, &mut views);
         }
         for (handle, bounds) in views {
-            if !self.object(handle).is_some_and(|o| o.fields.keys().any(|k| k.1 == "gl:renderer")) { continue; }
+            if !GL_USED.load(std::sync::atomic::Ordering::Relaxed) { break; }
             let renderer = self.obj_field(
                 handle, "Landroid/opengl/GLSurfaceView;", "gl:renderer",
                 "Landroid/opengl/GLSurfaceView$Renderer;",
