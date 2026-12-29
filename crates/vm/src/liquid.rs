@@ -806,8 +806,7 @@ pub(crate) fn restore_shade_corners(
 /// Cortina de notificaciones Liquid Glass (orden de Raúl
 /// 2026-12-28): variante con desenfoque gaussiano ligero y borde
 /// inferior redondeado. El panel va a ras de pantalla por arriba
-/// y los lados (radio solo visible abajo), con tinte oscuro para
-/// que el contenido claro se lea. `reveal` es cuánto ha bajado la
+/// y los lados (radio solo visible abajo), sin tinte. `reveal` es cuánto ha bajado la
 /// cortina siguiendo al dedo y `shade_h` su recorrido completo
 /// (hasta la barra de navegación): abajo del todo el borde
 /// redondeado desaparece (ver `shade_radius`). Devuelve false si
@@ -829,8 +828,9 @@ pub(crate) fn composite_shade(fb: &mut Framebuffer, reveal: i32, shade_h: i32) -
     );
     el.radius = radius;
     el.blur = 3.0 * density;
-    // Tinte oscuro de la cortina: alfa = fuerza de mezcla (55 %).
-    el.tint = 0x8c0f_1013;
+    // Sin tinte (orden de Raúl 2026-12-29): alfa 0 = mezcla cero. El
+    // texto se lee porque su tinta se elige según lo que tiene detrás.
+    el.tint = 0x00ff_ffff;
     el.panel = true;
     let mut log_line = None;
     SHADE_COMPOSITOR.with(|cell| {
@@ -860,6 +860,38 @@ pub(crate) fn composite_shade(fb: &mut Framebuffer, reveal: i32, shade_h: i32) -
             *g = Some(line);
         }
     }
+    true
+}
+
+thread_local! {
+    static BUTTONS_COMPOSITOR: RefCell<Option<Compositor>> = const { RefCell::new(None) };
+}
+
+/// Botones y tarjetas de la cortina: (x, y, ancho, alto) y radio. Mismo
+/// material limpio que el dock, sobre el panel ya desenfocado. Falso si
+/// no hay cristal: el llamador pinta los botones sólidos.
+pub(crate) fn composite_shade_buttons(fb: &mut Framebuffer, shapes: &[((i32, i32, i32, i32), i32)]) -> bool {
+    if fb.rec.is_some() || fb.pixels.len() != fb.width * fb.height { return false; }
+    let (w, h) = (fb.width, fb.height);
+    let Some(quality) = pick_quality(w * h) else { return false };
+    let elements = shapes.iter().filter(|(r, _)| r.1 + r.3 > 0 && r.1 < h as i32).map(|&(r, radius)| {
+        let mut el = GlassElement::capsule(r.0 as f32, r.1 as f32, r.2 as f32, r.3 as f32);
+        el.radius = (radius as f32).min(el.h / 2.0);
+        el.clean = true;
+        el.no_shade = true;
+        el.interactive = true;
+        el
+    }).collect::<Vec<_>>();
+    if elements.is_empty() { return true; }
+    BUTTONS_COMPOSITOR.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.as_ref().is_none_or(|c| c.quality != quality) {
+            *slot = Some(Compositor { container: GlassContainer::new(quality), quality, logged: true });
+        }
+        let Some(comp) = slot.as_mut() else { return };
+        comp.container.set_elements(elements);
+        comp.container.render_in_place(&mut fb.pixels, w, h, 0);
+    });
     true
 }
 

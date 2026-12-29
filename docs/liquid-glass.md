@@ -247,6 +247,16 @@ app ni elemento.
 
 ## Segunda superficie del sistema: cortina de notificaciones
 
+> **Desde el 2026-12-29 (orden de Raúl): sin tinte oscuro.** El panel
+> usa `tint=0x00ffffff` (mezcla cero): solo desenfoque y lupa. Los
+> botones apagados, la barra de brillo y las tarjetas son elementos
+> `clean` + `no_shade` con un velo blanco del 20 %
+> (`composite_shade_buttons`); los encendidos siguen en azul claro. Como
+> nada oscurece el fondo, cada texto elige tinta clara u oscura según la
+> luminancia que tiene detrás (`ink_over`). Lo que se dice abajo del
+> tinte oscuro es historia. Sin cristal (grabación u `off`), el panel
+> sigue siendo el oscuro opaco.
+
 Orden de Raúl (2026-12-28): «la otra variante con desenfoque para la
 cortina de la barra de notificaciones que tenga el borde redondeado».
 El dock queda como estaba, sin tocar.

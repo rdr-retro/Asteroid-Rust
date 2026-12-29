@@ -634,9 +634,9 @@ fn shade_hit_android2(x: i32, y: i32, width: i32, count: usize) -> Option<ShadeH
 /// overlapping rectangles). It is NOT a system APK: the port has
 /// no system-APK/SystemUI process, so it lives here next to the
 /// status bar/shade and the host (galaxy-m11-init) enables it.
-/// The bar reserves its height: app content is laid out above it,
-/// never underneath.
-pub const NAV_BAR_H: i32 = systemui17::NAV_BAR_17_DP; // AOSP navigation_bar_height
+/// Desde el 2026-12-29 (orden de Raúl) no hay barra: es solo la zona
+/// de gestos. La app ocupa toda la pantalla y la línea flota encima.
+pub const NAV_BAR_H: i32 = systemui17::NAV_BAR_17_DP;
 pub fn nav_bar_h() -> i32 {
     dp(NAV_BAR_H as f32)
 }
@@ -7135,15 +7135,14 @@ fn fill_disc(fb: &mut Framebuffer, cx: f32, cy: f32, r: f32, color: u32) {
 /// classic Android MENU key (three lines). A held button shows a
 /// soft round highlight, like a touch ripple. Recent apps: long
 /// press on home.
-/// Navigation bar: the Android 17 SystemUI one (AOSP glyphs),
-/// replacing the Android 2.0 bar.
+/// Hoy: solo la línea de gestos, flotando sobre la app.
 pub fn draw_nav_bar(fb: &mut Framebuffer, pressed: Option<NavButton>) {
-    let top = fb.height as i32 - nav_bar_h();
-    let (bg, light) = systemui17::content_tone(fb, top - 1);
-    fb.fill_rect(0, top, fb.width as i32, nav_bar_h(), bg);
     let w = dp(108.0);
     let h = dp(if pressed.is_some() { 6.0 } else { 5.0 });
-    systemui17::fill_round(fb, ((fb.width as i32 - w)/2, top + (nav_bar_h()-h)/2, w, h), h/2, if light { 0xff20_2020 } else { 0xfff7_f7f7 });
+    let top = fb.height as i32 - (nav_bar_h() + h) / 2;
+    // Sin fondo: clara u oscura según lo que tenga debajo.
+    let (_, light) = systemui17::content_tone(fb, top + h / 2);
+    systemui17::fill_round(fb, ((fb.width as i32 - w)/2, top, w, h), h/2, if light { 0xff20_2020 } else { 0xfff7_f7f7 });
 }
 
 /// Former Android 2.0-style navigation bar (kept for reference).
@@ -7193,7 +7192,7 @@ fn draw_nav_bar_android2(fb: &mut Framebuffer, pressed: Option<NavButton>) {
 pub fn draw_recents(fb: &mut Framebuffer, items: &[RecentItem]) {
     let w = fb.width as i32;
     let h = fb.height as i32;
-    fb.fill_rect(0, 0, w, h-nav_bar_h(), 0xcc0b_1220);
+    fb.fill_rect(0, 0, w, h, 0xcc0b_1220);
     let count = items.len().min(3);
     if count == 0 {
         let msg = "Sin apps recientes";
@@ -7558,10 +7557,9 @@ pub fn render_system_with_state(
 }
 
 /// Full SystemUI frame: status bar + shade + navigation bar +
-/// recents panel. With `nav_bar` on, app content (and toast) is
-/// laid out above the bar: the bar reserves its 48dp, it does not
-/// cover the app. `recents` Some(items) draws the recents panel
-/// above the bar; the bar itself is always drawn last, on top.
+/// recents panel. With `nav_bar` on, the gesture line floats over
+/// the app, drawn last; it reserves no space. `recents`
+/// Some(items) draws the recents panel.
 #[allow(clippy::too_many_arguments)]
 pub fn render_system_full(
     root: &mut ViewNode,
@@ -7576,12 +7574,14 @@ pub fn render_system_full(
     nav_bar: bool,
     recents: Option<&[RecentItem]>,
 ) -> Framebuffer {
-    layout_system(root, width, height, title, status_bar, nav_bar);
+    layout_system(root, width, height, title, status_bar);
     let mut canvases = std::collections::HashMap::new();
-    draw_system(
+    let mut fb = draw_system(
         root, width, height, title, toast, status_bar, notifications,
-        if shade_open { 1.0 } else { 0.0 }, state, nav_bar, recents, &mut canvases, Vec::new(),
-    )
+        if shade_open { 1.0 } else { 0.0 }, state, recents, &mut canvases, Vec::new(),
+    );
+    if nav_bar { draw_nav_bar(&mut fb, None); }
+    fb
 }
 
 thread_local! {
@@ -7644,18 +7644,18 @@ fn draw_tree(fb: &mut Framebuffer, root: &ViewNode, (top, height): (i32, i32), c
     *canvases = std::sync::Arc::into_inner(shared).unwrap_or_default();
 }
 
-/// Alto de las barras superiores y de la de navegación.
-fn system_insets(title: &str, status_bar: bool, nav_bar: bool) -> (i32, i32, i32) {
+/// Alto de las barras superiores. La línea de gestos no reserva sitio.
+fn system_insets(title: &str, status_bar: bool) -> (i32, i32) {
     let status_h = if status_bar { status_bar_h() } else { 0 };
     let title_h = if title.is_empty() || title == "\u{0}" { 0 } else { dp(25.0) };
-    (status_h, title_h, if nav_bar { nav_bar_h() } else { 0 })
+    (status_h, title_h)
 }
 
 /// Coloca el árbol en la zona que dejan las barras, sin dibujar.
-pub(crate) fn layout_system(root: &mut ViewNode, width: usize, height: usize, title: &str, status_bar: bool, nav_bar: bool) {
-    let (status_h, title_h, nav_h) = system_insets(title, status_bar, nav_bar);
+pub(crate) fn layout_system(root: &mut ViewNode, width: usize, height: usize, title: &str, status_bar: bool) {
+    let (status_h, title_h) = system_insets(title, status_bar);
     let top = status_h + title_h;
-    layout(root, 0, top, width as i32, height as i32 - top - nav_h);
+    layout(root, 0, top, width as i32, height as i32 - top);
 }
 
 /// Dibuja un árbol ya colocado. `canvases` lleva lo que pintó cada vista
@@ -7671,7 +7671,6 @@ pub(crate) fn draw_system(
     notifications: &[NotificationItem],
     shade_fraction: f32,
     state: &StatusBarState,
-    nav_bar: bool,
     recents: Option<&[RecentItem]>,
     canvases: &mut std::collections::HashMap<u32, GuiImage>,
     mut pixels: Vec<u32>,
@@ -7691,7 +7690,7 @@ pub(crate) fn draw_system(
     } else {
         Framebuffer { width, height, pixels, rec: None }
     };
-    let (status_h, title_h, nav_h) = system_insets(title, status_bar, nav_bar);
+    let (status_h, title_h) = system_insets(title, status_bar);
     let top = status_h + title_h;
     if title_h > 0 {
         fb.fill_rect(0, status_h, width as i32, title_h, 0xff2a_2a2a);
@@ -7707,13 +7706,13 @@ pub(crate) fn draw_system(
             COLOR_TEXT,
         );
     }
-    draw_tree(&mut fb, root, (top, height as i32 - top - nav_h), canvases, crate::pool::cores());
-    if let Some(text) = toast { draw_toast(&mut fb, text, nav_h); }
+    draw_tree(&mut fb, root, (top, height as i32 - top), canvases, crate::pool::cores());
+    if let Some(text) = toast { draw_toast(&mut fb, text); }
     if status_bar {
         // La cortina sigue al dedo: se revela hasta donde llega el
         // arrastre (fracción de la pantalla), no de golpe. Abierta del
-        // todo llega hasta abajo (hasta la barra de navegación si la hay).
-        let shade_h = height as i32 - nav_h;
+        // todo llega hasta abajo.
+        let shade_h = height as i32;
         let reveal = (shade_fraction.clamp(0.0, 1.0) * shade_h as f32).round() as i32;
         // Con la cortina bajando, la barra no se pinta opaca antes
         // del cristal: sería el fondo que el cristal muestrea y
@@ -7722,6 +7721,11 @@ pub(crate) fn draw_system(
         // la cortina, una sola pieza. Cerrada, aspecto normal.
         if reveal == 0 || fb.recorded() {
             draw_status_bar(&mut fb, width as i32, notifications, state);
+        } else if !title.is_empty() {
+            // En una app, detrás del cristal va el color de su barra: sin
+            // él asomaba el negro de la ventana. El inicio ya tiene fondo.
+            let (bg, _) = systemui17::content_tone(&mut fb, status_h);
+            fb.fill_rect(0, 0, width as i32, status_h, bg);
         }
         if reveal > 0 && fb.recorded() {
             // Grabación de órdenes: sin píxeles que componer, panel
@@ -7800,7 +7804,7 @@ pub(crate) fn draw_system(
                 // lo no tapado). Si ya la tapa entera, los glifos
                 // del contenido quedan tal cual, sin repintar.
                 if reveal < status_h {
-                    draw_status_bar_17_glass(&mut fb, width as i32, notifications, state, reveal, shade_h);
+                    draw_status_bar_17_glass(&mut fb, width as i32, notifications, state, reveal);
                 }
             }
         }
@@ -7808,21 +7812,18 @@ pub(crate) fn draw_system(
     if let Some(items) = recents {
         draw_recents(&mut fb, items);
     }
-    if nav_bar {
-        draw_nav_bar(&mut fb, None);
-    }
     apply_brightness(&mut fb);
     fb
 }
 
 /// El aviso de abajo como en Android 17: una píldora con los colores del tema.
-fn draw_toast(fb: &mut Framebuffer, text: &str, nav_h: i32) {
+fn draw_toast(fb: &mut Framebuffer, text: &str) {
     let (width, size) = (fb.width as i32, sp(14.0));
     let (back, edge, ink) = if crate::material::dark() { (0xff2b_2f34, 0xff43_484e, 0xffe3_e6ea) } else { (0xfff7_f9fd, 0xffcf_d5de, 0xff1a_1c1e) };
     let lines = wrap_text(text, width - dp(80.0), size, false);
     let wide = lines.iter().map(|l| measure_text(l, size, false)).max().unwrap_or(0);
     let (w, h) = (wide + dp(48.0), lines.len() as i32 * line_height(size) + dp(28.0));
-    let (x, y) = ((width - w) / 2, fb.height as i32 - nav_h - h - dp(24.0));
+    let (x, y) = ((width - w) / 2, fb.height as i32 - h - dp(48.0));
     let line = dp(1.0).max(1);
     // Con varias líneas, las esquinas se quedan en 24 dp.
     let round = dp(24.0).min(h / 2);
@@ -8094,7 +8095,8 @@ pub fn draw_overlays_inset(
     let height = fb.height as i32 - bottom_inset.max(0);
     if keyboard {
         let top = height - keyboard_h();
-        fb.fill_rect(0, top, width, keyboard_h(), 0xff1c_1c1c);
+        // Hasta el borde: debajo de las teclas va la línea de gestos.
+        fb.fill_rect(0, top, width, fb.height as i32 - top, 0xff1c_1c1c);
         for (key, label, (x, y, kw, kh)) in keys(width, height) {
             let plain = matches!(key, KeyHit::Char(_) | KeyHit::Space);
             fb.fill_rect(x + dp(2.0), y + dp(3.0), kw - dp(4.0), kh - dp(6.0), if plain { 0xff3a_3a3a } else { 0xff55_5555 });

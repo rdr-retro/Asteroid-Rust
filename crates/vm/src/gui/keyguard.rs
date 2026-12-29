@@ -750,7 +750,9 @@ mod tests {
         let _turn = crate::profile_turn();
         set_density(2.0);
         let _text = ModernText::on();
-        let (w, bg) = (360usize, 0xff00_0000u32);
+        // Ancho de sobra: con 360 el final de la hora entraba en el recorte
+        // de los iconos y la prueba fallaba según qué hora fuera.
+        let (w, bg) = (720usize, 0xff00_0000u32);
         let h = status_bar_h() as usize;
         let mut sheet = Vec::new();
         for (battery_percent, charging, fill) in [(75, false, 0xffff_ffff), (40, true, 0xff1e_cb4f), (8, false, 0xffd9_3025)] {

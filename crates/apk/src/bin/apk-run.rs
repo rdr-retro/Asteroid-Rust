@@ -11,6 +11,7 @@ use asteroid_apk::layout::ApkResources;
 use asteroid_apk::Apk;
 use asteroid_apk::install::{legacy_icon, HostPackageInstaller};
 use asteroid_vm::{ApiProfile, InstalledPackage, PackageActivity, Vm, VmError};
+use asteroid_vm::gui;
 
 const WIDTH: usize = 320;
 const HEIGHT: usize = 480;
@@ -119,6 +120,7 @@ fn real_main() -> i32 {
     let mut actions: Vec<Action> = Vec::new();
     let mut bridge_socket: Option<std::path::PathBuf> = None;
     let mut shade = false;
+    let mut shade_at = None;
     let mut record = false;
     let mut lock_dark: Option<bool> = None;
     let mut nav = false;
@@ -243,6 +245,8 @@ fn real_main() -> i32 {
             "--lock" => { actions.push(Action::Lock); i += 1; }
             "--lock-dark" | "--lock-light" => { lock_dark = Some(args[i] == "--lock-dark"); i += 1; }
             "--recents" => { actions.push(Action::Recents); i += 1; }
+            // Cortina a medio bajar, con el dedo quieto en esa Y.
+            "--shade-at" => { shade_at = args.get(i + 1).and_then(|v| v.parse::<i32>().ok()); i += 2; }
             "--shade" => {
                 shade = true;
                 i += 1;
@@ -779,6 +783,10 @@ fn real_main() -> i32 {
     }
     if shade {
         vm.set_shade_open(true);
+    }
+    if let Some(y) = shade_at {
+        vm.shade_touch(0, width as i32 / 2, 4);
+        for step in 1..=8 { vm.shade_touch(1, width as i32 / 2, 4 + (y - 4) * step / 8); }
     }
     if record {
         asteroid_vm::record::set_recording(true);
@@ -1344,6 +1352,7 @@ fn run_window(vm: &mut Vm, width: usize, height: usize, mut bridge: Option<&mut 
     let mut scaler = asteroid_apk::window::Scaler::default();
     let mut was_down = false;
     let mut nav_held = false;
+    let mut nav_start: Option<(i32, i32, Instant)> = None;
     let mut home_held = false;
     let mut press: Option<Press> = None;
     let fb = vm.render_gui(width, height).ok_or("sin content view que mostrar")?;
@@ -1420,10 +1429,12 @@ fn run_window(vm: &mut Vm, width: usize, height: usize, mut bridge: Option<&mut 
         if down && !was_down {
             press = pos.map(Press::new);
             // Navigation bar: tap on release, long press on Home
-            // (recent apps) while held.
+            // (recent apps) while held; swipe up from the bar =
+            // gesture navigation (home / recents / back).
             if let Some((x, y)) = pos {
                 if vm.nav_touch_down(x, y) {
                     nav_held = true;
+                    nav_start = Some((x, y, Instant::now()));
                 }
             }
         }
@@ -1433,7 +1444,15 @@ fn run_window(vm: &mut Vm, width: usize, height: usize, mut bridge: Option<&mut 
             }
             if !down {
                 nav_held = false;
-                match vm.nav_touch_up() {
+                let (end_x, end_y) = pos.unwrap_or_default();
+                let (_, sy, since) = nav_start.take().unwrap_or((0, 0, Instant::now()));
+                let dy = sy - end_y;
+                let action = if dy > gui::dp(35.0) as i32 {
+                    vm.nav_gesture_up(sy, end_x, end_y, since.elapsed().as_millis()).map(Some)
+                } else {
+                    vm.nav_touch_up()
+                };
+                match action {
                     Ok(Some(what)) => println!("click ventana: {what}"),
                     Ok(None) => {}
                     Err(e) => println!("navegación bloqueada: {e:?}"),

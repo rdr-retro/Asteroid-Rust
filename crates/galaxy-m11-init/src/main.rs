@@ -3216,7 +3216,7 @@ fn run_launcher(mut fb: Framebuffer) {
     let status_h = 35.0 * density_for_width(fb.width); // v26 wider UI bar
     // Barra de navegación: 64dp reservados abajo (v26, más
     // ancha); un arrastre que empieza en ella no hace scroll.
-    let nav_top = fb.height as f32 - 64.0 * density_for_width(fb.width);
+    let nav_top = fb.height as f32 - 24.0 * density_for_width(fb.width);
     // Batería real (v24): primer estado antes del primer frame
     // y refresco cada 2 s en el bucle.
     let mut battery_state: Option<Option<(u8, bool)>> = None;
@@ -3602,7 +3602,15 @@ fn run_launcher(mut fb: Framebuffer) {
                     let dy=nav_start.1-end_y;
                     let action=if dy>35.0*density_for_width(fb.width) {
                         vm.nav_gesture_up(nav_start.1 as i32,end_x as i32,end_y as i32,nav_start.2.elapsed().as_millis()).map(Some)
-                    } else { vm.nav_touch_up() };
+                    } else {
+                        // Un toque en la zona de gestos es de la app: si
+                        // panica, se vuelve al Launcher como en click_at.
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| vm.nav_touch_up())).unwrap_or_else(|_| {
+                            log_sync("PANIC en un toque de abajo: recuperando al Launcher");
+                            let _ = vm.press_home();
+                            Ok(None)
+                        })
+                    };
                     match action {
                         Ok(Some(what)) => log_fast(&format!("navegación: {what}")),
                         Ok(None) => {}

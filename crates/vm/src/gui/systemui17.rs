@@ -42,8 +42,8 @@ const BATTERY_BODY: &str = "M2.75,3C2.75,1.757 3.757,0.75 5,0.75H20C21.795,0.75 
 /// 2026-12-25: 28dp → 30dp para bajar un poco más el contenido de la
 /// barra sin que toque el borde inferior.
 pub const STATUS_BAR_17_DP: i32 = 30;
-/// AOSP navigation_bar_height.
-pub const NAV_BAR_17_DP: i32 = 48;
+/// Franja de gestos de abajo: no reserva sitio, flota sobre la app.
+pub const NAV_BAR_17_DP: i32 = 24;
 
 // ---- SVG path data -> PathData ----
 
@@ -372,21 +372,15 @@ fn with_alpha(color: u32, a: u32) -> u32 {
 /// Android 17 status bar: clock (and notification icons) on the left,
 /// wifi, mobile signal and the unified battery on the right.
 pub fn draw_status_bar_17(fb: &mut Framebuffer, width: i32, notifications: &[NotificationItem], state: &StatusBarState) {
-    draw_status_bar_17_inner(fb, width, notifications, state, None);
+    draw_status_bar_17_inner(fb, width, notifications, state, 0);
 }
 
-/// Barra de estado en modo Liquid (orden de Raúl 2026-12-28): al
-/// bajar la cortina, la barra es la misma pieza de cristal que el
-/// panel, sin corte entre batería/señal/hora y la cortina. No se
-/// pinta fondo opaco sobre el cristal ya compuesto (eso era el
-/// corte: una franja plana sobre el panel); solo los glifos encima.
-/// `reveal` es cuánto ha bajado la cortina siguiendo al dedo: la
-/// parte de la barra aún sin tapar conserva su fondo normal y la
-/// tinta se funde a blanco según el cristal oscuro la cubre, sin
-/// salto en ningún punto del arrastre. Al cerrar (reveal 0) no se
-/// llama aquí: la barra vuelve a su aspecto normal de siempre.
-pub fn draw_status_bar_17_glass(fb: &mut Framebuffer, width: i32, notifications: &[NotificationItem], state: &StatusBarState, reveal: i32, shade_h: i32) {
-    draw_status_bar_17_inner(fb, width, notifications, state, Some((reveal, shade_h)));
+/// La barra normal mientras la cortina empieza a taparla: solo se pinta
+/// lo que el cristal aún no cubre y los iconos se desvanecen. Los de la
+/// cortina son parte de su contenido y bajan con él, en una sola pieza
+/// (orden de Raúl 2026-12-29: no pueden ir por libre).
+pub fn draw_status_bar_17_glass(fb: &mut Framebuffer, width: i32, notifications: &[NotificationItem], state: &StatusBarState, reveal: i32) {
+    draw_status_bar_17_inner(fb, width, notifications, state, reveal);
 }
 
 /// Desplazamiento del contenido de la cortina según el recorrido
@@ -401,47 +395,22 @@ pub fn shade_content_offset(reveal: i32, shade_h: i32) -> i32 {
     -((shade_h - reveal).max(0) / 3)
 }
 
-/// Desplazamiento de los glifos de la barra (hora, batería, señal,
-/// wifi): bajan con la cortina hasta su posición normal al
-/// completarse el recorrido y, al subirla, suben con ella (orden
-/// de Raúl 2026-12-28: «al subir la cortina si debe de subir la
-/// batería»). Recorrido completo de la altura de la barra, no
-/// media: con media apenas se notaba y la batería parecía quedarse
-/// pegada mientras el panel se iba. Simétrico bajar/subir: el
-/// offset solo depende del reveal, monótono píxel a píxel.
-fn shade_status_offset(reveal: i32, shade_h: i32) -> i32 {
-    if shade_h <= 0 {
-        return 0;
-    }
-    let f = (reveal as f32 / shade_h as f32).clamp(0.0, 1.0);
-    -((1.0 - f) * status_bar_h() as f32).round() as i32
-}
-
-fn draw_status_bar_17_inner(fb: &mut Framebuffer, width: i32, notifications: &[NotificationItem], state: &StatusBarState, glass_reveal: Option<(i32, i32)>) {
+fn draw_status_bar_17_inner(fb: &mut Framebuffer, width: i32, notifications: &[NotificationItem], state: &StatusBarState, covered: i32) {
     let bar_h = status_bar_h();
     let (bg, light) = content_tone(fb, bar_h);
-    let normal_ink = if light { 0xff1f_1f1f } else { 0xffff_ffff };
-    let dy = glass_reveal.map_or(0, |(reveal, shade_h)| shade_status_offset(reveal, shade_h));
-    let ink = match glass_reveal {
-        None => {
-            fb.fill_rect(0, 0, width, bar_h, bg);
-            normal_ink
-        }
-        Some((reveal, _)) => {
-            if reveal < bar_h {
-                // Lo que el cristal aún no tapa: fondo normal.
-                fb.fill_rect(0, reveal.max(0), width, bar_h - reveal.max(0), bg);
-            }
-            // Tinta fundida a blanco (el tinte de la cortina es
-            // oscuro) en proporción a la barra ya cubierta.
-            let k = (reveal as f32 / bar_h.max(1) as f32).clamp(0.0, 1.0);
-            let mix = |c: u32| {
-                let v = (c & 0xff) as f32;
-                (v + (255.0 - v) * k).round() as u32
-            };
-            0xff00_0000 | (mix(normal_ink >> 16) << 16) | (mix(normal_ink >> 8) << 8) | mix(normal_ink)
-        }
-    };
+    let ink = if light { 0xff1f_1f1f } else { 0xffff_ffff };
+    let covered = covered.clamp(0, bar_h);
+    if covered >= bar_h { return; }
+    // Lo que el cristal aún no tapa: fondo normal.
+    fb.fill_rect(0, covered, width, bar_h - covered, bg);
+    let left = 255 * (bar_h - covered) / bar_h.max(1);
+    draw_status_glyphs(fb, width, notifications, state, with_alpha(ink, left as u32), 0);
+}
+
+/// Hora, avisos, wifi, señal y batería, desplazados `dy`.
+fn draw_status_glyphs(fb: &mut Framebuffer, width: i32, notifications: &[NotificationItem], state: &StatusBarState, ink: u32, dy: i32) {
+    let bar_h = status_bar_h();
+    if dy <= -bar_h { return; }
     // Clock, left, con el margen lateral común de la barra.
     let (clock, _) = host_clock();
     let size = sp(14.0);
@@ -550,7 +519,7 @@ mod tests {
         }
         let before = fb.pixels.clone();
         let bar_h = status_bar_h();
-        draw_status_bar_17_glass(&mut fb, 720, &[], &StatusBarState::default(), 400, 400);
+        draw_status_bar_17_glass(&mut fb, 720, &[], &StatusBarState::default(), 400);
         // Sin franja opaca: la inmensa mayoría de la barra sigue
         // siendo el cristal de debajo (solo cambian los glifos) y
         // la fila del corte antiguo continúa el degradado.
@@ -560,7 +529,7 @@ mod tests {
         assert_eq!(fb.pixels[bar_h as usize * 720 + 360], before[bar_h as usize * 720 + 360]);
         // Arrastre parcial: fondo normal solo bajo el reveal.
         let mut fb = Framebuffer::new(720, 400, 0xff20_3040);
-        draw_status_bar_17_glass(&mut fb, 720, &[], &StatusBarState::default(), bar_h / 2, 400);
+        draw_status_bar_17_glass(&mut fb, 720, &[], &StatusBarState::default(), bar_h / 2);
         assert_eq!(fb.pixels[360], 0xff20_3040, "cristal intacto arriba");
     }
 
@@ -580,25 +549,9 @@ mod tests {
         let shade_h = 1464;
         // Abajo del todo: posición normal, sin desplazamiento.
         assert_eq!(shade_content_offset(shade_h, shade_h), 0);
-        assert_eq!(shade_status_offset(shade_h, shade_h), 0);
         // A media bajada: todo desplazado hacia arriba.
         let medio = shade_content_offset(shade_h / 2, shade_h);
         assert!(medio < -200, "contenido a medio camino: {medio}");
-        // La batería sube con la cortina (orden de Raúl): a media
-        // subida va desplazada media barra hacia arriba, no pegada
-        // en su sitio; simétrico bajar/subir y monótono sin saltos.
-        let bar_h = status_bar_h();
-        assert_eq!(shade_status_offset(shade_h / 2, shade_h), -bar_h / 2);
-        assert_eq!(shade_status_offset(0, shade_h), -bar_h);
-        for reveal in 0..=shade_h {
-            let o = shade_status_offset(reveal, shade_h);
-            let espejo = shade_status_offset(shade_h - reveal, shade_h);
-            assert!((o + espejo + bar_h).abs() <= 1, "asimetría en {reveal}: {o} / {espejo}");
-            if reveal > 0 {
-                let prev = shade_status_offset(reveal - 1, shade_h);
-                assert!(o >= prev && o - prev <= 1, "salto barra en {reveal}: {prev} -> {o}");
-            }
-        }
         // Monótono con el dedo, sin saltos: cada píxel de
         // recorrido mueve el contenido como mucho 1 px.
         let mut prev = shade_content_offset(0, shade_h);
@@ -651,6 +604,8 @@ const QS_SETTINGS: &str = "M433,880Q406,880 386.5,862Q367,844 363,818L354,752Q34
 const QS_BRIGHTNESS: &str = "M346,800L240,800Q207,800 183.5,776.5Q160,753 160,720L160,614L83,536Q72,524 66,509.5Q60,495 60,480Q60,465 66,450.5Q72,436 83,424L160,346L160,240Q160,207 183.5,183.5Q207,160 240,160L346,160L424,83Q436,72 450.5,66Q465,60 480,60Q495,60 509.5,66Q524,72 536,83L614,160L720,160Q753,160 776.5,183.5Q800,207 800,240L800,346L877,424Q888,436 894,450.5Q900,465 900,480Q900,495 894,509.5Q888,524 877,536L800,614L800,720Q800,753 776.5,776.5Q753,800 720,800L614,800L536,877Q524,888 509.5,894Q495,900 480,900Q465,900 450.5,894Q436,888 424,877L346,800ZM480,680Q563,680 621.5,621.5Q680,563 680,480Q680,397 621.5,338.5Q563,280 480,280Q397,280 338.5,338.5Q280,397 280,480Q280,563 338.5,621.5Q397,680 480,680ZM480,600Q430,600 395,565Q360,530 360,480Q360,430 395,395Q430,360 480,360Q530,360 565,395Q600,430 600,480Q600,530 565,565Q530,600 480,600Z";
 
 // Material 3 dark system palette (SystemUI shade on Android 16/17).
+/// Velo de los botones de cristal: claro, nunca oscuro.
+const GLASS_VEIL: u32 = 0x33ff_ffff;
 const SHADE_SCRIM: u32 = 0xff0f_1013;
 const TILE_OFF: u32 = 0xff33_3438;
 const TILE_ON: u32 = 0xffa8_c7fa;
@@ -904,28 +859,43 @@ pub(super) fn spanish_date() -> String {
 /// Panel opaco: modo grabación y comparación sin cristal.
 pub fn draw_shade_17(fb: &mut Framebuffer, width: i32, height: i32, notifications: &[NotificationItem], state: &StatusBarState) {
     fb.fill_rect(0, 0, width, height, SHADE_SCRIM);
-    draw_shade_17_content(fb, width, height, notifications, state, height);
+    shade_content(fb, width, height, notifications, state, height, false);
 }
+
+/// Tintas (principal y secundaria) que se leen sobre lo que hay en `r`.
+fn ink_over(fb: &Framebuffer, r: R) -> (u32, u32) {
+    let (w, h) = (fb.width as i32, fb.height as i32);
+    let (mut sum, mut n) = (0u64, 0u64);
+    for iy in 0..6 {
+        let y = r.1 + (r.3 * (2 * iy + 1)) / 12;
+        if y < 0 || y >= h { continue; }
+        for ix in 0..12 {
+            let x = (r.0 + (r.2 * (2 * ix + 1)) / 24).clamp(0, w - 1);
+            let p = fb.pixels[(y * w + x) as usize];
+            sum += ((p >> 16 & 255) * 299 + (p >> 8 & 255) * 587 + (p & 255) * 114) as u64 / 1000;
+            n += 1;
+        }
+    }
+    if n > 0 && sum / n > GLASS_LIGHT { (0xff10_1418, 0xff2b_3138) } else { (0xffff_ffff, 0xffe8_ecf0) }
+}
+/// A partir de esta luminancia se lee mejor la tinta oscura.
+const GLASS_LIGHT: u64 = 125;
 
 /// Contenido de la cortina SIN fondo: se dibuja encima del cristal
 /// Liquid Glass con desenfoque (orden de Raúl 2026-12-28) que pone
 /// el compositor en `gui::draw_system`. `panel_bottom` es donde
 /// acaba el panel revelado (sigue al dedo): ahí va el tirador.
 pub fn draw_shade_17_content(fb: &mut Framebuffer, width: i32, height: i32, notifications: &[NotificationItem], state: &StatusBarState, panel_bottom: i32) {
+    shade_content(fb, width, height, notifications, state, panel_bottom, true);
+}
+
+fn shade_content(fb: &mut Framebuffer, width: i32, height: i32, notifications: &[NotificationItem], state: &StatusBarState, panel_bottom: i32, glass: bool) {
     let qs = qs_state();
     let mut l = shade_layout(width, notifications.len());
     // Todo el contenido baja con el dedo hasta su posición
     // normal (como en iOS): desplazado hacia arriba mientras la
     // cortina no llega abajo, offset 0 al asentarse.
     let dy = shade_content_offset(panel_bottom, height);
-    // El contenido se desliza por debajo de la barra de estado:
-    // se guarda el cristal de la franja superior y se restaura
-    // antes de pintar los glifos, sin solapes.
-    let top_saved: Vec<u32> = if dy != 0 && !fb.recorded() && width as usize == fb.width {
-        fb.pixels[..(status_bar_h() as usize * fb.width).min(fb.pixels.len())].to_vec()
-    } else {
-        Vec::new()
-    };
     if dy != 0 {
         let shift = |r: &mut R| r.1 += dy;
         l.clock.1 += dy;
@@ -947,26 +917,48 @@ pub fn draw_shade_17_content(fb: &mut Framebuffer, width: i32, height: i32, noti
         }
         l.bottom += dy;
     }
+    // Botones apagados, barra de brillo y tarjetas: de cristal, con un
+    // velo claro (orden de Raúl 2026-12-29: sin tinte oscuro).
+    let last = l.rows.len().saturating_sub(1);
+    let row_radius = |i: usize| if i == 0 || i == last { dp(24.0) } else { dp(6.0) };
+    let mut shapes = vec![(l.settings, l.settings.2 / 2), (l.power, l.power.2 / 2), (l.brightness, l.brightness.3 / 2)];
+    if !lock_dark() { shapes.push((l.theme, l.theme.2 / 2)); }
+    shapes.extend(l.tiles.iter().enumerate().filter(|(i, _)| !tile_on(*i, state, &qs)).map(|(_, t)| (*t, dp(20.0))));
+    shapes.extend(l.rows.iter().enumerate().map(|(i, r)| (*r, row_radius(i))));
+    shapes.extend(l.clear.map(|c| (c, c.3 / 2)));
+    let glass = glass && crate::liquid::composite_shade_buttons(fb, &shapes);
+    if glass {
+        for (r, radius) in &shapes { fill_round(fb, *r, *radius, GLASS_VEIL); }
+    }
+    let inks = |fb: &Framebuffer, r: R| if glass { ink_over(fb, r) } else { (TEXT_PRIMARY, TEXT_SECONDARY) };
+    let solid = |fb: &mut Framebuffer, r: R, radius: i32, color: u32| if !glass { fill_round(fb, r, radius, color) };
     // Header.
     let (clock, _) = host_clock();
-    draw_text(fb, (0, l.clock.1, width, dp(64.0)), l.clock.0, l.clock.1, &clock, sp(34.0), false, TEXT_PRIMARY);
+    let head = inks(fb, (l.clock.0, l.clock.1, dp(140.0), dp(60.0)));
+    draw_text(fb, (0, l.clock.1, width, dp(64.0)), l.clock.0, l.clock.1, &clock, sp(34.0), false, head.0);
     let date = spanish_date();
-    draw_text(fb, (0, l.clock.1, width, dp(64.0)), l.clock.0 + dp(2.0), l.clock.1 + line_height(sp(34.0)), &date, sp(14.0), false, TEXT_SECONDARY);
+    draw_text(fb, (0, l.clock.1, width, dp(64.0)), l.clock.0 + dp(2.0), l.clock.1 + line_height(sp(34.0)), &date, sp(14.0), false, head.1);
     // Luna: encendida cuando el bloqueo va en oscuro.
-    let (bg, fg) = if lock_dark() { (TILE_ON, ON_TILE_ON) } else { (TILE_OFF, TEXT_PRIMARY) };
-    fill_round(fb, l.theme, l.theme.2 / 2, bg);
+    let fg = if lock_dark() {
+        fill_round(fb, l.theme, l.theme.2 / 2, TILE_ON);
+        ON_TILE_ON
+    } else {
+        solid(fb, l.theme, l.theme.2 / 2, TILE_OFF);
+        inks(fb, l.theme).0
+    };
     let s = dp(20.0) as f32;
     let at = (l.theme.0 as f32 + (l.theme.2 as f32 - s) / 2.0, l.theme.1 as f32 + (l.theme.3 as f32 - s) / 2.0, s, s);
     draw_vector(fb, &[("M12,3A9,9 0 1 0 21,12C21,11.5 21,11.1 20.9,10.6A5.4,5.4 0 0 1 13.4,3.1C12.9,3 12.5,3 12,3Z", fg)], 24.0, 24.0, at, false);
     for (r, d) in [(l.settings, QS_SETTINGS), (l.power, QS_POWER)] {
-        fill_round(fb, r, r.2 / 2, TILE_OFF);
+        solid(fb, r, r.2 / 2, TILE_OFF);
+        let ink = inks(fb, r).0;
         let s = dp(20.0) as f32;
         let (cx, cy) = (r.0 as f32 + r.2 as f32 / 2.0, r.1 as f32 + r.3 as f32 / 2.0);
-        draw_vector(fb, &[(d, TEXT_PRIMARY)], 960.0, 960.0, (cx - s / 2.0, cy - s / 2.0, s, s), false);
+        draw_vector(fb, &[(d, ink)], 960.0, 960.0, (cx - s / 2.0, cy - s / 2.0, s, s), false);
     }
     // Brightness slider (track + level fill + sun icon).
     let b = l.brightness;
-    fill_round(fb, b, b.3 / 2, TILE_OFF);
+    solid(fb, b, b.3 / 2, TILE_OFF);
     let fw = (b.3 as f32 + (b.2 - b.3) as f32 * (qs.bar as f32 / crate::brightness17::BAR)).round() as i32;
     fill_round(fb, (b.0, b.1, fw, b.3), b.3 / 2, TILE_ON);
     let s = dp(24.0) as f32;
@@ -974,8 +966,13 @@ pub fn draw_shade_17_content(fb: &mut Framebuffer, width: i32, height: i32, noti
     // Tiles.
     for (i, t) in l.tiles.iter().enumerate() {
         let on = tile_on(i, state, &qs);
-        let (bg, fg, fg2) = if on { (TILE_ON, ON_TILE_ON, ON_TILE_ON) } else { (TILE_OFF, TEXT_PRIMARY, TEXT_SECONDARY) };
-        fill_round(fb, *t, dp(20.0), bg);
+        let (fg, fg2) = if on {
+            fill_round(fb, *t, dp(20.0), TILE_ON);
+            (ON_TILE_ON, ON_TILE_ON)
+        } else {
+            solid(fb, *t, dp(20.0), TILE_OFF);
+            inks(fb, *t)
+        };
         let s = dp(24.0) as f32;
         tile_icon(fb, i, on, (t.0 as f32 + dp(16.0) as f32, t.1 as f32 + (t.3 as f32 - s) / 2.0, s, s), fg);
         let tx = t.0 + dp(52.0);
@@ -994,42 +991,40 @@ pub fn draw_shade_17_content(fb: &mut Framebuffer, width: i32, height: i32, noti
     if let Some(e) = l.empty {
         let msg = "Sin notificaciones";
         let mw = measure_text(msg, sp(14.0), false);
-        draw_text(fb, e, e.0 + (e.2 - mw) / 2, e.1 + dp(16.0), msg, sp(14.0), false, TEXT_SECONDARY);
+        let ink = inks(fb, (e.0 + (e.2 - mw) / 2, e.1 + dp(12.0), mw, dp(28.0))).1;
+        draw_text(fb, e, e.0 + (e.2 - mw) / 2, e.1 + dp(16.0), msg, sp(14.0), false, ink);
     }
-    let last = l.rows.len().saturating_sub(1);
     for (i, (r, n)) in l.rows.iter().zip(notifications).enumerate() {
         // Grouped cards: large radius on the outer corners of the stack.
-        let radius = if i == 0 || i == last { dp(24.0) } else { dp(6.0) };
-        fill_round(fb, *r, radius, CARD);
+        solid(fb, *r, row_radius(i), CARD);
+        let ink = inks(fb, *r);
         draw_notification_icon(fb, r.0 + dp(16.0), r.1 + dp(18.0), dp(36.0), &n.app_label);
         let tx = r.0 + dp(64.0);
         let maxw = r.2 - dp(64.0) - dp(16.0);
         let when_w = if n.when_label.is_empty() { 0 } else { measure_text(&n.when_label, sp(12.0), false) + dp(8.0) };
         let title_raw = if n.title.is_empty() { &n.app_label } else { &n.title };
         let title = truncate_text(title_raw, maxw - when_w, sp(15.0), true);
-        draw_text(fb, *r, tx, r.1 + dp(14.0), &title, sp(15.0), true, TEXT_PRIMARY);
+        draw_text(fb, *r, tx, r.1 + dp(14.0), &title, sp(15.0), true, ink.0);
         if !n.when_label.is_empty() {
-            draw_text(fb, *r, r.0 + r.2 - dp(16.0) - when_w + dp(8.0), r.1 + dp(16.0), &n.when_label, sp(12.0), false, TEXT_SECONDARY);
+            draw_text(fb, *r, r.0 + r.2 - dp(16.0) - when_w + dp(8.0), r.1 + dp(16.0), &n.when_label, sp(12.0), false, ink.1);
         }
         if !n.text.is_empty() {
             let text = truncate_text(&n.text, maxw, sp(14.0), false);
-            draw_text(fb, *r, tx, r.1 + dp(38.0), &text, sp(14.0), false, TEXT_SECONDARY);
+            draw_text(fb, *r, tx, r.1 + dp(38.0), &text, sp(14.0), false, ink.1);
         }
     }
     if let Some(c) = l.clear {
-        fill_round(fb, c, c.3 / 2, CARD);
+        solid(fb, c, c.3 / 2, CARD);
+        let ink = inks(fb, c).0;
         let lw = measure_text("Borrar todo", sp(14.0), true);
-        draw_text(fb, c, c.0 + (c.2 - lw) / 2, c.1 + (c.3 - line_height(sp(14.0))) / 2, "Borrar todo", sp(14.0), true, TEXT_PRIMARY);
+        draw_text(fb, c, c.0 + (c.2 - lw) / 2, c.1 + (c.3 - line_height(sp(14.0))) / 2, "Borrar todo", sp(14.0), true, ink);
     }
     // Drag handle at the panel's bottom edge.
     let hw = dp(32.0);
     fill_round(fb, ((width - hw) / 2, panel_bottom - dp(10.0), hw, dp(4.0)), dp(2.0), 0xff8e_9099);
-    if !top_saved.is_empty() {
-        fb.pixels[..top_saved.len()].copy_from_slice(&top_saved);
-    }
-    // La barra de estado es la misma pieza de cristal que la
-    // cortina (modo liquid, sin corte): glifos sobre el panel.
-    draw_status_bar_17_glass(fb, width, notifications, state, panel_bottom, height);
+    // Hora, wifi y batería: parte de la misma hoja, al mismo paso.
+    let ink = if glass { ink_over(fb, (0, dy, width, status_bar_h())).0 } else { 0xffff_ffff };
+    draw_status_glyphs(fb, width, notifications, state, ink, dy);
 }
 
 /// Software brightness when no backlight driver took the level:

@@ -1373,9 +1373,6 @@ fn draw_panel(
                     b += (255.0 - b) * spec;
                 }
                 row[i] = blend(row[i], r, gch, b, cover);
-                if d < 0.0 && d > -2.0 {
-                    row[i] = fade_chroma(row[i], fringe_fade(d));
-                }
                 touched += 1;
             }
         }
@@ -1572,7 +1569,6 @@ fn blur_panel(
                         + (p1 >> sh_ & 255) as f32 * ty;
                 }
             }
-            let near_bottom = y as f32 + 0.5 > e.y + e.h - rim - 2.0;
             for x in sx0.max(x0)..sx1.min(x1) {
                 let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
                 // Interior lejos de bordes: cobertura 1 sin SDF.
@@ -1600,30 +1596,6 @@ fn blur_panel(
                         | (chan(2) + 0.5) as u32;
                 } else {
                     row[i] = blend(row[i], chan(0), chan(1), chan(2), cover);
-                }
-                // RGB integrado bajo el blur en el rim inferior:
-                // empujón suave anti-marrones, sin posterizar.
-                if near_bottom && d > -rim && d < 0.0 {
-                    let p = row[i];
-                    let (pr, pg, pb) = (p >> 16 & 255, p >> 8 & 255, p & 255);
-                    let chroma = pr.max(pg).max(pb) - pr.min(pg).min(pb);
-                    if chroma > 8 {
-                        let k = 1.0 + 1.2 * ((chroma as f32 - 8.0) / 30.0).clamp(0.0, 1.0);
-                        let purify = |c: u32| (128.0 + (c as f32 - 128.0) * k).clamp(0.0, 255.0) as u32;
-                        let (mut r, mut gch, mut b) = (purify(pr), purify(pg), purify(pb));
-                        let lo = r.min(gch).min(b) as f32;
-                        let pull = |c: u32| (lo + (c as f32 - lo) * 0.35 + 0.5) as u32;
-                        if r >= gch && gch >= b { gch = pull(gch); }
-                        else if r >= b && b >= gch { b = pull(b); }
-                        else if gch >= r && r >= b { r = pull(r); }
-                        else if gch >= b && b >= r { b = pull(b); }
-                        else if b >= r && r >= gch { r = pull(r); }
-                        else { gch = pull(gch); }
-                        row[i] = 0xff00_0000 | r << 16 | gch << 8 | b;
-                    }
-                    if d > -2.0 {
-                        row[i] = fade_chroma(row[i], fringe_fade(d));
-                    }
                 }
                 touched += 1;
             }
@@ -2563,6 +2535,37 @@ mod tests {
         } }
         assert!(sum / n.max(1) < 10 && max < 48,
             "cerco alrededor del icono: media {} max {max}", sum / n.max(1));
+    }
+
+    #[test]
+    fn shade_fully_open_has_no_black_strip() {
+        // Raúl, 2026-12-29: sin barra de navegación la cortina llega al
+        // borde, y sobre un fondo azul oscuro salía una franja negra.
+        let (w, h) = (320usize, 640usize);
+        let mut px = vec![0xff06_4a7a_u32; w * h];
+        let mut el = GlassElement::capsule(0.0, 0.0, w as f32, h as f32);
+        el.radius = 0.0;
+        el.blur = 6.0;
+        el.tint = 0x8c0f_1013;
+        el.panel = true;
+        let mut c = GlassContainer::new(Quality::Full);
+        c.set_elements(vec![el]);
+        c.render_in_place(&mut px, w, h, 0);
+        let blue = |y: usize| px[y * w + w / 2] & 255;
+        assert!(blue(h - 20).abs_diff(blue(h / 2)) < 12, "{} {}", blue(h - 20), blue(h / 2));
+
+        // A media bajada tampoco hay línea oscura en el borde redondeado.
+        let mut px = vec![0xff06_4a7a_u32; w * h];
+        el.y = -56.0;
+        el.h = 456.0;
+        el.radius = 56.0;
+        el.tint = 0x00ff_ffff;
+        c.set_elements(vec![el]);
+        c.render_in_place(&mut px, w, h, 0);
+        for y in 300..400 {
+            let b = px[y * w + w / 2] & 255;
+            assert!((0x70..0xa0).contains(&b), "fila {y}: azul {b}");
+        }
     }
 
     #[test]

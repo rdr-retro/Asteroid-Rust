@@ -999,6 +999,8 @@ pub struct Vm {
     /// Navigation button under the finger: (button, press time,
     /// long press already fired).
     nav_press: Option<(gui::NavButton, std::time::Instant, bool)>,
+    /// Dónde se puso el dedo en la zona de gestos.
+    nav_press_at: (i32, i32),
     /// Recents panel currently open above the navigation bar.
     recents_open: bool,
     /// Android 2 power menu (long press on Power) and its choice.
@@ -1458,6 +1460,7 @@ impl Vm {
             brightness_held: false,
             nav_bar: false,
             nav_press: None,
+            nav_press_at: (0, 0),
             recents_open: false,
             power_menu: false,
             power_action: None,
@@ -2993,10 +2996,8 @@ impl Vm {
         self.switch_api_profile(self.api_profile.other())
     }
 
-    /// Enable the white navigation bar (back/home/recents) at the
-    /// bottom. SystemUI component of the port, enabled by the
-    /// host (galaxy-m11-init on the M11); app content is laid out
-    /// above it, never covered by it.
+    /// Enable gesture navigation: a line floating over the app at the
+    /// bottom, hidden on the launcher. It reserves no space.
     pub fn set_nav_bar(&mut self, on: bool) {
         self.nav_bar = on;
         if !on {
@@ -3007,6 +3008,11 @@ impl Vm {
 
     pub fn nav_bar(&self) -> bool {
         self.nav_bar
+    }
+
+    /// Sitio que se deja abajo a la línea de gestos: solo bajo el teclado.
+    pub(crate) fn nav_inset(&self) -> i32 {
+        if self.nav_bar && self.keyboard_open() { gui::nav_bar_h() } else { 0 }
     }
 
     pub fn recents_open(&self) -> bool {
@@ -3081,6 +3087,7 @@ impl Vm {
         match gui::nav_hit(x, y, self.last_render_width, height) {
             Some(btn) => {
                 self.nav_press = Some((btn, std::time::Instant::now(), false));
+                self.nav_press_at = (x, y);
                 self.force_render = true;
                 true
             }
@@ -3114,16 +3121,18 @@ impl Vm {
         Some(format!("inicio mantenido: recientes ({} apps)", self.recent_tasks.len()))
     }
 
-    /// Finger up: the tap action, unless a long press already ran.
+    /// Finger up without a swipe: the line floats over the app, so
+    /// the tap belongs to whatever is underneath.
     pub fn nav_touch_up(&mut self) -> Result<Option<String>, VmError> {
-        let Some((btn, _, fired)) = self.nav_press.take() else {
+        let Some((_, _, fired)) = self.nav_press.take() else {
             return Ok(None);
         };
         self.force_render = true;
         if fired {
             return Ok(Some("inicio mantenido: soltado".into()));
         }
-        self.press_nav_button(btn).map(Some)
+        let (x, y) = self.nav_press_at;
+        self.click_at(x, y)
     }
 
     /// Close the pending launch timing once a frame was drawn.
@@ -3788,7 +3797,7 @@ impl Vm {
         // el árbol ya definitivo y lo que pintó cada vista en su sitio.
         let place = |vm: &mut Self| {
             if let Some(root) = vm.content_view.as_mut() {
-                gui::layout_system(root, width, height, &title, status_bar, nav_bar);
+                gui::layout_system(root, width, height, &title, status_bar);
             }
         };
         let t=std::time::Instant::now(); place(self); self.profile("render layout",t);
@@ -3848,7 +3857,7 @@ impl Vm {
         let mut fb = gui::draw_system(
             root, width, height, &title, toast.as_deref(),
             status_bar, &items, shade, &status_state,
-            nav_bar, recents_items.as_deref(), &mut canvases, spare,
+            recents_items.as_deref(), &mut canvases, spare,
         );
         liquid::restore_fg_src(self, fg_src);
         if let Some(d) = self.drawer_drag {
@@ -3864,8 +3873,7 @@ impl Vm {
         // propios se reciclan después: la máscara de la forma que
         // morfea (llamada) sale del alfa de su lienzo de este frame.
         let shade_reveal = if status_bar && shade > 0.001 {
-            let nav_h = if nav_bar { gui::nav_bar_h() } else { 0 };
-            (shade.clamp(0.0, 1.0) * (height as i32 - nav_h) as f32).round() as i32
+            (shade.clamp(0.0, 1.0) * height as f32).round() as i32
         } else {
             0
         };
@@ -3879,7 +3887,7 @@ impl Vm {
             dialog_item.as_ref(),
             menu_panel.as_ref(),
             keyboard,
-            if nav_bar { gui::nav_bar_h() } else { 0 },
+            if nav_bar { self.nav_inset() } else { 0 },
         );
         if let Some(q) = &search_query {
             gui::draw_search_bar(&mut fb, q);
@@ -3889,7 +3897,9 @@ impl Vm {
         if let Some(items) = &recents_items {
             gui::draw_recents(&mut fb, items);
         }
-        if nav_bar {
+        // En el inicio no se ve, para no molestar al dock; con la cortina
+        // tampoco, que tiene su propio tirador abajo.
+        if nav_bar && shade <= 0.001 && (!self.home_on_top() || self.recents_open) {
             gui::draw_nav_bar(&mut fb, self.nav_press.map(|(b, _, _)| b));
         }
         if locked {
@@ -4016,7 +4026,7 @@ impl Vm {
     }
 
     fn shade_height_px(&self) -> i32 {
-        (self.display_height - if self.nav_bar { gui::nav_bar_h() } else { 0 }).max(1)
+        self.display_height.max(1)
     }
 
     /// Asentarse abierta o cerrada desde donde esté (al soltar el dedo
@@ -4385,12 +4395,8 @@ impl Vm {
         } else {
             self.display_height
         };
-        // Menu/keyboard/dialog live above the navigation bar.
-        let height = if self.nav_bar {
-            full_height - gui::nav_bar_h()
-        } else {
-            full_height
-        };
+        // Con el teclado abierto, las teclas dejan sitio a la línea de gestos.
+        let height = full_height - self.nav_inset();
         if self.search_dialog.is_some() {
             if gui::search_go_hit(x, y, width) {
                 return self.submit_search();
@@ -4562,17 +4568,13 @@ impl Vm {
                 None => "menú de apagado: título".to_string(),
             }));
         }
-        // Navigation bar first: back/home/recents work over
-        // dialogs, menus, keyboard, shade and the recents panel.
+        // La zona de gestos no se queda los toques: ver nav_touch_up.
         if self.nav_bar {
             let height = if self.services.last_render_height > 0 {
                 self.services.last_render_height
             } else {
                 self.display_height
             };
-            if let Some(btn) = gui::nav_hit(x, y, self.last_render_width, height) {
-                return Ok(Some(self.press_nav_button(btn)?));
-            }
             if self.recents_open {
                 match gui::recents_hit(x, y, self.last_render_width, height, self.recent_tasks.len()) {
                     Some(gui::RecentsHit::Row(i)) => {
