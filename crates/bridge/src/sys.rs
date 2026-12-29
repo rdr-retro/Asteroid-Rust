@@ -129,7 +129,10 @@ pub fn find_usb_ports() -> Vec<UsbPort> {
         // Samsung phone uses 04e8:*, never 1d6b:0104.
         let ours = read_trim(usb.join("manufacturer")).as_deref() == Some("ASTEROID")
             || (read_trim(usb.join("idVendor")).as_deref() == Some("1d6b")
-                && read_trim(usb.join("idProduct")).as_deref() == Some("0104"));
+                && read_trim(usb.join("idProduct")).as_deref() == Some("0104"))
+            // HTC One M7: the kernel keeps HTC's ids and strings.
+            || (read_trim(usb.join("idVendor")).as_deref() == Some("0bb4")
+                && read_trim(usb.join("idProduct")).as_deref() == Some("0ff4"));
         if !ours {
             continue;
         }

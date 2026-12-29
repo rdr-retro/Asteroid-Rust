@@ -6,3 +6,6 @@
 # órdenes AT al puerto al conectarlo).
 SUBSYSTEM=="usb", ATTR{idVendor}=="1d6b", ATTR{idProduct}=="0104", ENV{ID_MM_DEVICE_IGNORE}="1"
 SUBSYSTEM=="tty", ATTRS{idVendor}=="1d6b", ATTRS{idProduct}=="0104", MODE="0666", TAG+="uaccess", SYMLINK+="asteroid", ENV{ID_MM_DEVICE_IGNORE}="1"
+# HTC One M7: su núcleo pone sus propios ids cuando el USB es solo un puerto serie.
+SUBSYSTEM=="usb", ATTR{idVendor}=="0bb4", ATTR{idProduct}=="0ff4", ENV{ID_MM_DEVICE_IGNORE}="1"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0bb4", ATTRS{idProduct}=="0ff4", MODE="0666", TAG+="uaccess", SYMLINK+="asteroid", ENV{ID_MM_DEVICE_IGNORE}="1"

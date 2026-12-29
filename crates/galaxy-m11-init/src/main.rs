@@ -66,13 +66,13 @@ macro_rules! version { () => { "106" } }
 #[cfg(feature = "s3mini")]
 macro_rules! version { () => { "34" } }
 #[cfg(feature = "m7")]
-macro_rules! version { () => { "2" } }
+macro_rules! version { () => { "3" } }
 #[cfg(feature = "s3mini")]
 #[used]
 static BUILD_ID: &str = "ASTEROID_S3MINI_VERSION=34";
 #[cfg(feature = "m7")]
 #[used]
-static BUILD_ID: &str = "ASTEROID_M7_VERSION=2";
+static BUILD_ID: &str = "ASTEROID_M7_VERSION=3";
 #[cfg(all(feature = "s3mini", feature = "m7"))]
 compile_error!("un programa es para un solo teléfono: s3mini o m7");
 /// Teléfonos en los que el primer proceso es un supervisor que vive en el
@@ -2904,39 +2904,53 @@ fn boot_end(tick: usize, intro: usize, total: usize) -> usize {
     if tick <= total { total } else { base + (tick - base).div_ceil(cycle) * cycle }
 }
 
-/// Pinta el logo a `lw`x`lh` sobre negro. Los fotogramas ya vienen a la medida
-/// del panel del M11 y pasan tal cual; en otra medida se mezclan los vecinos.
-fn boot_logo(img: &asteroid_vm::png::PngImage, lw: usize, lh: usize, mut put: impl FnMut(usize, usize, u32)) {
-    if (img.width, img.height) == (lw, lh) {
-        for y in 0..lh { for x in 0..lw {
-            let p = img.pixels[y * lw + x];
-            let a = p >> 24;
-            let channel = |shift| ((p >> shift & 255u32) * a + 127u32) / 255u32;
-            put(x, y, 0xff00_0000u32 | channel(16) << 16 | channel(8) << 8 | channel(0));
-        }}
-        return;
-    }
+/// Mezcla dos píxeles opacos: `k` de 256 partes del segundo.
+#[inline(always)]
+fn blend(a: u32, b: u32, k: u32) -> u32 {
+    let rb = ((a & 0x00ff_00ff) * (256 - k) + (b & 0x00ff_00ff) * k + 0x0080_0080) >> 8 & 0x00ff_00ff;
+    let g = ((a >> 8 & 0xff) * (256 - k) + (b >> 8 & 0xff) * k + 0x80) & 0xff00;
+    0xff00_0000 | rb | g
+}
+
+/// Pinta el logo a `lw`x`lh` sobre negro, en `frame` (de `width` de ancho) con
+/// la esquina en `x0`, `y0`. Los fotogramas ya vienen a la medida del panel del
+/// M11 y pasan tal cual; en otra medida se mezclan los vecinos, con enteros y
+/// entre todos los núcleos: con decimales y en uno, el M7 daba 2 por segundo.
+fn boot_logo(img: &asteroid_vm::png::PngImage, (lw, lh): (usize, usize), frame: &mut [u32], width: usize, (x0, y0): (usize, usize)) {
+    // Lo transparente se funde con el negro de debajo.
+    let solid = |p: u32| {
+        let a = p >> 24;
+        if a == 255 { return p; }
+        let channel = |shift: u32| ((p >> shift & 255) * a + 127) / 255;
+        0xff00_0000 | channel(16) << 16 | channel(8) << 8 | channel(0)
+    };
     let axis = |n: usize, out: usize, max: usize| {
         let at = ((n as f32 + 0.5) * max as f32 / out as f32 - 0.5).clamp(0.0, (max - 1) as f32);
-        (at as usize, (at as usize + 1).min(max - 1), at.fract())
+        (at as usize, (at as usize + 1).min(max - 1), (at.fract() * 256.0) as u32)
     };
     let same = (img.width, img.height) == (lw, lh);
     let columns: Vec<_> = (0..lw).map(|x| axis(x, lw, img.width)).collect();
-    for y in 0..lh {
-        let (r0, r1, v) = axis(y, lh, img.height);
-        for (x, &(c0, c1, u)) in columns.iter().enumerate() {
-            let at = |r: usize, c: usize| img.pixels[r * img.width + c];
-            if same && at(y, x) >> 24 == 0xff {
-                put(x, y, at(y, x));
+    let wide = |r: usize, out: &mut [u32]| {
+        let row = &img.pixels[r * img.width..(r + 1) * img.width];
+        for (o, &(c0, c1, u)) in out.iter_mut().zip(&columns) { *o = blend(solid(row[c0]), solid(row[c1]), u); }
+    };
+    asteroid_vm::pool::in_bands(&mut frame[y0 * width..(y0 + lh) * width], width, |first, rows| {
+        // Las dos filas de origen, ya ensanchadas: sirven para varias seguidas.
+        let (mut above, mut below) = ((usize::MAX, vec![0; lw]), (usize::MAX, vec![0; lw]));
+        for (n, row) in rows.chunks_mut(width).enumerate() {
+            let (y, out) = (first + n, &mut row[x0..x0 + lw]);
+            if same {
+                for (o, &p) in out.iter_mut().zip(&img.pixels[y * lw..]) { *o = solid(p); }
                 continue;
             }
-            let corners = [(at(r0, c0), (1.0 - u) * (1.0 - v)), (at(r0, c1), u * (1.0 - v)), (at(r1, c0), (1.0 - u) * v), (at(r1, c1), u * v)];
-            let channel = |shift: u32| {
-                corners.iter().map(|(p, k)| ((p >> shift & 0xff) * (p >> 24)) as f32 / 255.0 * k).sum::<f32>().round() as u32
-            };
-            put(x, y, 0xff00_0000 | channel(16) << 16 | channel(8) << 8 | channel(0));
+            let (r0, r1, v) = axis(y, lh, img.height);
+            if below.0 == r0 { std::mem::swap(&mut above, &mut below); }
+            for (have, want) in [(&mut above, r0), (&mut below, r1)] {
+                if have.0 != want { wide(want, &mut have.1); have.0 = want; }
+            }
+            for ((o, &a), &b) in out.iter_mut().zip(&above.1).zip(&below.1) { *o = blend(a, b, v); }
         }
-    }
+    });
 }
 
 fn boot_animation_loop(
@@ -2971,7 +2985,7 @@ fn boot_animation_loop(
         BOOT_INTRO_FRAMES.min(BOOT_FRAMES.len())
     ));
     let start = std::time::Instant::now();
-    let mut last_idx = usize::MAX;
+    let (mut last_idx, mut shown) = (usize::MAX, 0u32);
     let mut end = None;
     loop {
         let tick = (start.elapsed().as_millis() / frame_ms) as usize;
@@ -2981,7 +2995,7 @@ fn boot_animation_loop(
             BOOT_ANIM_ABORT => break,
             _ => {
                 if tick >= *end.get_or_insert_with(|| boot_end(tick, intro, BOOT_FRAMES.len())) {
-                    log(&format!("bootanimation completa: {} fotogramas de tiempo", tick));
+                    log(&format!("bootanimation completa: {tick} fotogramas de tiempo, {shown} vistos, {:.1} por segundo", shown as f32 / start.elapsed().as_secs_f32()));
                     break;
                 }
             }
@@ -2989,8 +3003,9 @@ fn boot_animation_loop(
         let idx = boot_frame(tick, intro, BOOT_FRAMES.len());
         if idx != last_idx {
             last_idx = idx;
+            shown += 1;
             let img = asteroid_vm::png::decode_png(BOOT_FRAMES[idx])?;
-            boot_logo(&img, lw, lh, |x, y, c| frame[(y0 + y) * width + x0 + x] = c);
+            boot_logo(&img, (lw, lh), &mut frame, width, (x0, y0));
             fb.blit_rect(&frame, (x0, y0, x0 + lw, y0 + lh));
         }
         std::thread::sleep(Duration::from_millis(if width <= 480 { 8 } else { 16 }));
@@ -4453,13 +4468,39 @@ mod tests {
         let first = asteroid_vm::png::decode_png(super::BOOT_FRAMES[100]).unwrap();
         assert_eq!((first.width, first.height), (648, 648), "el 90 % de los 720 del panel");
         let mut out = vec![0; 648 * 648];
-        super::boot_logo(&first, 648, 648, |x, y, c| out[y * 648 + x] = c);
+        super::boot_logo(&first, (648, 648), &mut out, 648, (0, 0));
         assert!(out == first.pixels, "a su medida no se toca ningún píxel");
         // En otra medida, un escalón se convierte en tonos intermedios.
         let step = asteroid_vm::png::PngImage { width: 2, height: 1, pixels: vec![0xff00_0000, 0xffff_ffff], nine_patch: None };
         let mut row = vec![0; 8];
-        super::boot_logo(&step, 8, 1, |x, _, c| row[x] = c & 0xff);
+        super::boot_logo(&step, (8, 1), &mut row, 8, (0, 0));
+        row.iter_mut().for_each(|c| *c &= 0xff);
         assert!(row.windows(2).all(|w| w[0] <= w[1]) && row.iter().any(|&c| c > 0x20 && c < 0xe0), "{row:x?}");
+    }
+
+    /// Lo mismo que la cuenta exacta, con decimales, a la medida del HTC One M7.
+    #[test]
+    fn the_enlarged_boot_logo_matches_the_exact_sum() {
+        let img = asteroid_vm::png::decode_png(super::BOOT_FRAMES[100]).unwrap();
+        let (lw, width) = (972usize, 1000usize);
+        let mut out = vec![1; width * (lw + 5)];
+        let started = std::time::Instant::now();
+        super::boot_logo(&img, (lw, lw), &mut out, width, (20, 5));
+        println!("logo ampliado en {:?}", started.elapsed());
+        assert!(out[..5 * width].iter().all(|&p| p == 1) && out[5 * width + 19] == 1 && out[5 * width + 20 + lw] == 1, "fuera del logo no se toca");
+        let axis = |n: usize| {
+            let at = ((n as f32 + 0.5) * 648.0 / lw as f32 - 0.5).clamp(0.0, 647.0);
+            (at as usize, (at as usize + 1).min(647), at.fract())
+        };
+        for (x, y) in (0..lw * lw).step_by(97).map(|i| (i % lw, i / lw)) {
+            let ((c0, c1, u), (r0, r1, v)) = (axis(x), axis(y));
+            for shift in [0, 8, 16] {
+                let at = |r: usize, c: usize| (img.pixels[r * 648 + c] >> shift & 255) as f32;
+                let exact = (at(r0, c0) * (1.0 - u) + at(r0, c1) * u) * (1.0 - v) + (at(r1, c0) * (1.0 - u) + at(r1, c1) * u) * v;
+                let got = (out[(5 + y) * width + 20 + x] >> shift & 255) as f32;
+                assert!((exact - got).abs() <= 3.0, "{x},{y}: {got} y debía ser {exact}");
+            }
+        }
     }
 
     #[test]
