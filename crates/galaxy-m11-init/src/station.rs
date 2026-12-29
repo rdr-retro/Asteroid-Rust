@@ -55,7 +55,7 @@ fn start_program() -> io::Result<std::process::Child> {
     let _ = fs::remove_file(format!("{DIR}/{CARD}"));
     let (program, _open) = program()?;
     let mut child = std::process::Command::new(program)
-        .args(["-i", CARD, "-D", if cfg!(feature = "s3mini") { "nl80211,wext" } else { "nl80211" }, "-c", &saved])
+        .args(["-i", CARD, "-D", if crate::SUPERVISED { "nl80211,wext" } else { "nl80211" }, "-c", &saved])
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null())
         .spawn()?;
     if let Some(out) = child.stdout.take() {

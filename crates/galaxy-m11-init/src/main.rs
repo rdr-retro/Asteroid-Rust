@@ -61,13 +61,23 @@ mod super_camera;
 /// Densidad para un ancho de panel: lógico ~360dp de ancho
 /// (720px -> 2.0 exacto en el M11), acotada 1.0..=3.0.
 /// Número de esta versión: el de la ROM y el de la actualización.
-#[cfg(not(feature = "s3mini"))]
-macro_rules! version { () => { "105" } }
+#[cfg(not(any(feature = "s3mini", feature = "m7")))]
+macro_rules! version { () => { "106" } }
 #[cfg(feature = "s3mini")]
 macro_rules! version { () => { "34" } }
+#[cfg(feature = "m7")]
+macro_rules! version { () => { "1" } }
 #[cfg(feature = "s3mini")]
 #[used]
-static S3MINI_BUILD_ID: &str = "ASTEROID_S3MINI_VERSION=34";
+static BUILD_ID: &str = "ASTEROID_S3MINI_VERSION=34";
+#[cfg(feature = "m7")]
+#[used]
+static BUILD_ID: &str = "ASTEROID_M7_VERSION=1";
+#[cfg(all(feature = "s3mini", feature = "m7"))]
+compile_error!("un programa es para un solo teléfono: s3mini o m7");
+/// Teléfonos en los que el primer proceso es un supervisor que vive en el
+/// arranque y el sistema está en `/cache` (Galaxy S3 mini, HTC One M7).
+const SUPERVISED: bool = cfg!(any(feature = "s3mini", feature = "m7"));
 pub(crate) use version;
 
 fn density_for_width(width: usize) -> f32 {
@@ -135,13 +145,13 @@ fn read_battery() -> Option<(u8, bool)> {
 
 const SYSTEM_DIR: &str = "/android2rust";
 /// ¿Corre en el teléfono y no en una prueba? En el M11 es el primer proceso;
-/// en el S3 mini lo lanza el supervisor.
+/// en el S3 mini y el HTC One M7 lo lanza el supervisor.
 fn on_device() -> bool {
-    std::process::id() == 1 || cfg!(all(feature = "s3mini", target_arch = "arm")) && std::env::var_os("A2R_PRUEBA").is_none()
+    std::process::id() == 1 || SUPERVISED && cfg!(target_arch = "arm") && std::env::var_os("A2R_PRUEBA").is_none()
 }
 /// Donde se guarda lo del equipo (redes, marcas de seguridad). El S3 mini
 /// tiene el sistema en `/cache`, y su `/data` puede no ser nuestra.
-const STATE_DIR: &str = if cfg!(feature = "s3mini") { SYSTEM_DIR } else { "/data/android2rust" };
+const STATE_DIR: &str = if SUPERVISED { SYSTEM_DIR } else { "/data/android2rust" };
 const DATA_DIR: &str = "/android2rust/data";
 
 /// Rutas de log persistente. El v4 solo escribía en
@@ -1062,7 +1072,7 @@ fn discover_storage() -> Option<String> {
     // PARTNAME. Tabla golden: boot p20, system p22, cache p23
     // (826 MB), data p25. Solo como reserva si no se encontro
     // cache por nombre; el supervisor nostdlib ya la monta.
-    if cache_devs.is_empty() && Path::new("/sys/class/block/mmcblk0p23").exists() {
+    if cfg!(feature = "s3mini") && cache_devs.is_empty() && Path::new("/sys/class/block/mmcblk0p23").exists() {
         cache_devs.push(ensure_block_node("mmcblk0p23"));
     }
     sd_devs.sort();
@@ -1086,7 +1096,10 @@ fn discover_storage() -> Option<String> {
     // se lista en el log para saber qué se ve de verdad.
     let _ = std::fs::create_dir_all("/data");
     let mut data_mounted = is_mounted("/data");
-    if !data_mounted {
+    // En el M7 `/data` es del Android que ya tenía el teléfono: ni se monta.
+    if cfg!(feature = "m7") {
+        log("userdata: es de Android, no se monta");
+    } else if !data_mounted {
         for dev in &userdata_devs {
             if try_mount_keep(dev, "/data", &["f2fs", "ext4"]).is_some() {
                 data_mounted = true;
@@ -1793,6 +1806,8 @@ const BTN_TOUCH: u16 = 0x14a;
 const KEY_BACK: u16 = 158;
 const KEY_MENU: u16 = 139;
 const KEY_HOME: u16 = 172;
+/// El «inicio» de un teclado; así llama el HTC One M7 a su tecla.
+const KEY_HOME_PC: u16 = 102;
 const KEY_POWER: u16 = 116;
 const MAX_SLOTS: usize = 10;
 
@@ -1805,6 +1820,18 @@ fn map_axis(value: i32, min: i32, max: i32, size: usize) -> f32 {
     }
     let v = value.clamp(min, max);
     ((v - min) as f32 * (size - 1) as f32 / (max - min) as f32).round()
+}
+
+/// Teclas pintadas bajo la pantalla que el táctil cuenta como un dedo más
+/// abajo del borde (HTC One M7): atrás a la izquierda, inicio a la derecha y
+/// el logotipo, en medio, para el menú.
+fn key_below(x: i32, y: i32, (x0, x1): (i32, i32), (y0, y1): (i32, i32)) -> Option<TouchEvent> {
+    if y <= y1 + (y1 - y0) / 100 || x1 <= x0 { return None; }
+    Some(match (x - x0) * 100 / (x1 - x0) {
+        ..=36 => TouchEvent::Back,
+        37..=63 => TouchEvent::Menu,
+        _ => TouchEvent::Home,
+    })
 }
 
 #[derive(Clone, Copy, Default)]
@@ -1912,6 +1939,7 @@ impl Touch {
                 has_code(fd, EV_ABS, ABS_MT_POSITION_X) && has_code(fd, EV_ABS, ABS_MT_POSITION_Y);
             let keys = has_code(fd, EV_KEY, KEY_BACK)
                 || has_code(fd, EV_KEY, KEY_HOME)
+                || has_code(fd, EV_KEY, KEY_HOME_PC)
                 || has_code(fd, EV_KEY, KEY_MENU)
                 || has_code(fd, EV_KEY, KEY_POWER)
                 || has_code(fd, EV_KEY, BTN_TOUCH);
@@ -1999,6 +2027,10 @@ impl Touch {
             let slot = self.slots[idx];
             if slot.pending == 1 {
                 self.slots[idx].pending = 0;
+                if let Some(key) = key_below(slot.x, slot.y, (self.min_x, self.max_x), (self.min_y, self.max_y)) {
+                    out.push(key);
+                    continue;
+                }
                 if self.primary.is_none() {
                     self.primary = Some(idx);
                     out.push(TouchEvent::Down(
@@ -2095,7 +2127,7 @@ impl Touch {
                             }
                         }
                         (EV_KEY, KEY_BACK) if ev.value == 1 => out.push(TouchEvent::Back),
-                        (EV_KEY, KEY_HOME) if ev.value == 1 => out.push(TouchEvent::Home),
+                        (EV_KEY, KEY_HOME | KEY_HOME_PC) if ev.value == 1 => out.push(TouchEvent::Home),
                         (EV_KEY, KEY_MENU) if ev.value == 1 => out.push(TouchEvent::Menu),
                         (EV_KEY, KEY_POWER) if ev.value == 1 => out.push(TouchEvent::PowerDown),
                         (EV_KEY, KEY_POWER) if ev.value == 0 => out.push(TouchEvent::PowerUp),
@@ -2726,13 +2758,13 @@ fn save_last_kernel_log() {
 }
 
 fn ota_relay_root(root: Option<&str>) -> bool {
-    root == Some("/data") || (cfg!(feature = "s3mini") && root == Some("/cache"))
+    root == Some("/data") || (SUPERVISED && root == Some("/cache"))
 }
 
 fn run() {
     log("asteroid-rust init (PID 1 vivo)");
-    #[cfg(feature = "s3mini")]
-    log(S3MINI_BUILD_ID);
+    #[cfg(any(feature = "s3mini", feature = "m7"))]
+    log(BUILD_ID);
     basic_mounts();
     start_firmware_helper();
     refresh_mount_cache();
@@ -4363,14 +4395,27 @@ mod tests {
     #[test]
     fn ota_relay_uses_the_right_storage() {
         assert!(super::ota_relay_root(Some("/data")));
-        assert_eq!(super::ota_relay_root(Some("/cache")), cfg!(feature = "s3mini"));
+        assert_eq!(super::ota_relay_root(Some("/cache")), super::SUPERVISED);
         assert!(!super::ota_relay_root(Some("/external_sd")));
     }
 
-    #[cfg(feature = "s3mini")]
+    #[cfg(any(feature = "s3mini", feature = "m7"))]
     #[test]
     fn ota_version_matches_the_binary_marker() {
-        assert_eq!(super::S3MINI_BUILD_ID, format!("ASTEROID_S3MINI_VERSION={}", super::version!()));
+        let phone = if cfg!(feature = "m7") { "M7" } else { "S3MINI" };
+        assert_eq!(super::BUILD_ID, format!("ASTEROID_{phone}_VERSION={}", super::version!()));
+    }
+
+    #[test]
+    fn keys_drawn_below_the_screen() {
+        use super::TouchEvent;
+        // Medidas del táctil del M7: 1620x2880 para 1080x1920; teclas a 2010.
+        let key = |x: i32, y: i32| super::key_below(x * 3 / 2, y * 3 / 2, (0, 1620), (0, 2880));
+        assert_eq!(key(157, 2010), Some(TouchEvent::Back));
+        assert_eq!(key(540, 2010), Some(TouchEvent::Menu));
+        assert_eq!(key(923, 2010), Some(TouchEvent::Home));
+        assert_eq!(key(540, 1919), None);
+        assert_eq!(key(540, 1920), None, "el borde sigue siendo pantalla");
     }
 
     #[test]

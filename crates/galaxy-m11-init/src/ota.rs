@@ -15,10 +15,12 @@ use std::time::{Duration, Instant};
 
 /// Versión del arranque que cedió el paso a la que corre.
 const BOOT_VERSION: &str = "A2R_ARRANQUE";
-#[cfg(not(feature = "s3mini"))]
+#[cfg(not(any(feature = "s3mini", feature = "m7")))]
 const RELEASES: &str = "https://api.github.com/repos/rdr-retro/galaxy-m11-init/releases?per_page=100";
 #[cfg(feature = "s3mini")]
 const RELEASES: &str = "https://api.github.com/repos/rdr-retro/galaxy-s3mini-init/releases?per_page=100";
+#[cfg(feature = "m7")]
+const RELEASES: &str = "https://api.github.com/repos/rdr-retro/Htconem7-init/releases?per_page=100";
 
 #[cfg(test)]
 mod channel_tests {
@@ -30,6 +32,10 @@ mod channel_tests {
             assert!(RELEASES.contains("/galaxy-s3mini-init/"));
             assert_eq!(asteroid_ota::DEVICE, "galaxy-s3mini");
             assert_eq!(asteroid_ota::PREFIX, "asteroid-ota-galaxy-s3mini-v");
+        } else if cfg!(feature = "m7") {
+            assert!(RELEASES.contains("/Htconem7-init/"));
+            assert_eq!(asteroid_ota::DEVICE, "htc-m7");
+            assert_eq!(asteroid_ota::PREFIX, "asteroid-ota-htc-m7-v");
         } else {
             assert!(RELEASES.contains("/galaxy-m11-init/"));
             assert_eq!(asteroid_ota::DEVICE, "galaxy-m11");

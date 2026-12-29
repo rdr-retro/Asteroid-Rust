@@ -29,7 +29,7 @@ fn main() {
     let output_dir = Path::new(&std::env::var("OUT_DIR").unwrap()).to_path_buf();
     // S3 mini: prefiltrar a la medida real del logo con Lanczos. El teléfono
     // decodifica 432² píxeles por fotograma y evita escalar 648² a 24 fps.
-    if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("arm") {
+    if std::env::var_os("CARGO_FEATURE_S3MINI").is_some() {
         let small = output_dir.join("boot_s3mini");
         std::fs::create_dir_all(&small).unwrap();
         frames = frames.iter().map(|src| {

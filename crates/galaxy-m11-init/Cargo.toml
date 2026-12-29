@@ -36,3 +36,5 @@ tls = ["asteroid-vm/tls"]
 sqlite = ["asteroid-vm/sqlite"]
 # Canal OTA exclusivo del Galaxy S3 Mini (repositorio y clave propios).
 s3mini = ["asteroid-ota/s3mini"]
+# HTC One M7: canal OTA propio, Wi-Fi BCM4335 y teclas bajo la pantalla.
+m7 = ["asteroid-ota/m7"]

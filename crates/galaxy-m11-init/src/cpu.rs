@@ -13,7 +13,10 @@ fn read(path: PathBuf) -> String { std::fs::read_to_string(path).map(|s| s.trim(
 /// El mejor gobernador que haya para la pantalla encendida o apagada.
 fn pick_governor(available: &str, awake: bool) -> Option<&'static str> {
     let rising = ["schedutil", "interactive", "ondemand", "conservative"];
-    let order = if awake { ["performance"].into_iter().chain(rising).collect::<Vec<_>>() } else { rising.to_vec() };
+    // El M7 se queda sin el programa de HTC que vigila la temperatura: a tope
+    // fijo se calentaría.
+    let order = if cfg!(feature = "m7") { vec!["ondemand", "interactive", "conservative"] }
+        else if awake { ["performance"].into_iter().chain(rising).collect::<Vec<_>>() } else { rising.to_vec() };
     order.into_iter().find(|g| available.split_whitespace().any(|a| a == *g))
 }
 
@@ -61,6 +64,7 @@ impl Cpu {
 mod tests {
     use super::*;
 
+    #[cfg(not(feature = "m7"))]
     #[test]
     fn a_tope_encendida_y_tranquilo_apagada() {
         let root = std::env::temp_dir().join(format!("a2r-cpu-{}", std::process::id()));

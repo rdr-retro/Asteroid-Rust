@@ -15,6 +15,9 @@ const DRIVER: &str = "/vendor/lib/modules/pronto_wlan.ko";
 #[cfg(any(feature = "s3mini", test))]
 #[path = "wifi_s3.rs"]
 mod s3;
+#[cfg(any(feature = "m7", test))]
+#[path = "wifi_m7.rs"]
+mod m7;
 
 fn say(msg: &str) { crate::log_sync(&format!("wifi: {msg}")); }
 
@@ -43,6 +46,10 @@ pub(super) fn partition(blocks: &Path, name: &str) -> Option<PathBuf> {
 pub(super) fn mount_ro(name: &str, target: &str, fstype: &str, options: &str) -> io::Result<()> {
     if crate::is_mounted(target) { return Ok(()); }
     let dir = partition(Path::new("/sys/class/block"), name).ok_or_else(|| io::Error::other("no existe la partición"))?;
+    mount_block_ro(&dir, name, target, fstype, options)
+}
+
+fn mount_block_ro(dir: &Path, name: &str, target: &str, fstype: &str, options: &str) -> io::Result<()> {
     let device = format!("/dev/block-{name}");
     node(&device, libc::S_IFBLK, &dir.join("dev"))?;
     let _ = fs::create_dir_all(target);
@@ -63,7 +70,7 @@ fn load_driver() -> io::Result<()> {
 }
 
 /// En el S3 mini un atasco deja sin botones: al siguiente arranque no se repite.
-const CHANCES: u32 = if cfg!(feature = "s3mini") { 1 } else { 2 };
+const CHANCES: u32 = if crate::SUPERVISED { 1 } else { 2 };
 
 /// Enciende el chip. Tarda unos segundos: va en su propio hilo, con
 /// `/vendor` ya montado.
@@ -79,7 +86,9 @@ pub(super) fn start() {
     };
     #[cfg(feature = "s3mini")]
     let ready = s3::bring_up();
-    #[cfg(not(feature = "s3mini"))]
+    #[cfg(feature = "m7")]
+    let ready = m7::bring_up();
+    #[cfg(not(any(feature = "s3mini", feature = "m7")))]
     let ready = bring_up();
     if !ready { return trial.passed(); }
     // Buscar redes también es parte de la prueba.

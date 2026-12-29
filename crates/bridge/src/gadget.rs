@@ -69,7 +69,8 @@ pub fn usb_inventory() -> String {
 }
 
 /// Kernels older than configfs gadgets (Galaxy S3 mini, 3.0): Android's own
-/// `android_usb` composite device, with its ACM serial function.
+/// `android_usb` composite device, with its ACM serial function. The HTC One M7
+/// (3.4) is alike; Qualcomm kernels also want to know where the port ends.
 const ANDROID_USB: &str = "/sys/class/android_usb/android0";
 const PHY_GATE: &str = "/sys/bus/platform/devices/ab8500-usb.0/boot_time_device";
 
@@ -82,7 +83,7 @@ fn setup_android_usb(serial: &str, log: &dyn Fn(&str)) -> Result<PathBuf, String
     write(d.join("idProduct"), &format!("{PRODUCT_ID:04x}"))?;
     // Decimal here: 0xEF/2/1, misc device with an interface association.
     for (name, value) in [("bDeviceClass", "239"), ("bDeviceSubClass", "2"), ("bDeviceProtocol", "1"),
-        ("iManufacturer", "ASTEROID"), ("iProduct", "ASTEROID bridge"), ("iSerial", serial), ("f_acm/instances", "1")] {
+        ("iManufacturer", "ASTEROID"), ("iProduct", "ASTEROID bridge"), ("iSerial", serial), ("f_acm/instances", "1"), ("f_acm/acm_transports", "tty")] {
         let _ = fs::write(d.join(name), value);
     }
     write(d.join("functions"), "acm")?;
