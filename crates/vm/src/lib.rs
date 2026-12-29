@@ -3967,7 +3967,9 @@ impl Vm {
         } else {
             0
         };
+        let t=std::time::Instant::now();
         liquid::composite(self, &mut fb, fingerprint, shade_reveal, &canvases);
+        self.profile("render glass",t);
         self.recycle_canvases(canvases);
         if let Some(line) = liquid::take_shade_log() {
             self.log_framework(line);
