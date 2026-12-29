@@ -66,13 +66,13 @@ macro_rules! version { () => { "106" } }
 #[cfg(feature = "s3mini")]
 macro_rules! version { () => { "34" } }
 #[cfg(feature = "m7")]
-macro_rules! version { () => { "1" } }
+macro_rules! version { () => { "2" } }
 #[cfg(feature = "s3mini")]
 #[used]
 static BUILD_ID: &str = "ASTEROID_S3MINI_VERSION=34";
 #[cfg(feature = "m7")]
 #[used]
-static BUILD_ID: &str = "ASTEROID_M7_VERSION=1";
+static BUILD_ID: &str = "ASTEROID_M7_VERSION=2";
 #[cfg(all(feature = "s3mini", feature = "m7"))]
 compile_error!("un programa es para un solo teléfono: s3mini o m7");
 /// Teléfonos en los que el primer proceso es un supervisor que vive en el
@@ -1300,6 +1300,18 @@ type Rect = (usize, usize, usize, usize);
 
 fn join(a: Rect, b: Rect) -> Rect { (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)) }
 
+/// Dónde va cada color de verdad. El controlador antiguo de Qualcomm
+/// (`msmfb…`, HTC One M7) declara su RGBA contando desde el otro extremo: rojo
+/// 24, verde 16, azul 8 y opacidad 0, cuando en memoria el rojo es el primer
+/// byte. Tomado al pie de la letra, la opacidad caía en el rojo y todo salía
+/// rojo (v1 del M7, 2026-12-29).
+fn true_colors(id: &str, mut var: FbVarScreeninfo) -> FbVarScreeninfo {
+    if id.starts_with("msmfb") && var.bits_per_pixel == 32 && (var.red.offset, var.green.offset, var.blue.offset) == (24, 16, 8) {
+        (var.red.offset, var.green.offset, var.blue.offset, var.transp.offset) = (0, 8, 16, 24);
+    }
+    var
+}
+
 /// De 0xAARRGGBB a opaco con el rojo en el byte bajo.
 #[inline(always)]
 fn swap_red_blue(p: u32) -> u32 { 0xff00_0000 | (p & 0xff00) | (p >> 16 & 0xff) | (p & 0xff) << 16 }
@@ -1444,6 +1456,11 @@ impl Framebuffer {
                 *libc::__errno_location()
             }));
         }
+        // Lo que se le devuelve al núcleo (`var`) va como él lo dio.
+        let colors = true_colors(&id, var);
+        if colors.red.offset != var.red.offset {
+            log(&format!("colores: el controlador dice rojo {} pero es {}", var.red.offset, colors.red.offset));
+        }
         Ok(Framebuffer {
             file,
             ptr: ptr as *mut u8,
@@ -1452,10 +1469,10 @@ impl Framebuffer {
             height: var.yres as usize,
             stride,
             bpp,
-            red_off: var.red.offset,
-            green_off: var.green.offset,
-            blue_off: var.blue.offset,
-            transp_off: var.transp.offset,
+            red_off: colors.red.offset,
+            green_off: colors.green.offset,
+            blue_off: colors.blue.offset,
+            transp_off: colors.transp.offset,
             transp_len: var.transp.length,
             double: var.yres_virtual >= 2 * var.yres && len >= 2 * need,
             front: if var.yoffset >= var.yres { var.yres as usize } else { 0 },
@@ -4404,6 +4421,19 @@ mod tests {
     fn ota_version_matches_the_binary_marker() {
         let phone = if cfg!(feature = "m7") { "M7" } else { "S3MINI" };
         assert_eq!(super::BUILD_ID, format!("ASTEROID_{phone}_VERSION={}", super::version!()));
+    }
+
+    #[test]
+    fn old_qualcomm_screens_count_colours_backwards() {
+        let with = |r, g, b, a| {
+            let mut v = super::FbVarScreeninfo { bits_per_pixel: 32, ..Default::default() };
+            (v.red.offset, v.green.offset, v.blue.offset, v.transp.offset) = (r, g, b, a);
+            v
+        };
+        let read = |id, v| { let v = super::true_colors(id, v); (v.red.offset, v.green.offset, v.blue.offset, v.transp.offset) };
+        assert_eq!(read("msmfb44_90301", with(24, 16, 8, 0)), (0, 8, 16, 24));
+        assert_eq!(read("msmfb44_90301", with(16, 8, 0, 24)), (16, 8, 0, 24));
+        assert_eq!(read("mdssfb_80000", with(24, 16, 8, 0)), (24, 16, 8, 0), "otros controladores, como digan");
     }
 
     #[test]

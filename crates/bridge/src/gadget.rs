@@ -74,8 +74,36 @@ pub fn usb_inventory() -> String {
 const ANDROID_USB: &str = "/sys/class/android_usb/android0";
 const PHY_GATE: &str = "/sys/bus/platform/devices/ab8500-usb.0/boot_time_device";
 
+/// HTC kernels (One M7, 3.4) have no `enable` nor `functions`: one number, a
+/// bit per function, turns them all on at once. 1 is storage, 2 adb, 16 HTC's
+/// own serial, 128 MTP and 1024 CDC-ACM (HTC's init scripts and kernel image).
+const HTC_SWITCH: &str = "/sys/devices/platform/android_usb/usb_function_switch";
+const HTC_ACM: &str = "1024";
+
+fn setup_htc(serial: &str, log: &dyn Fn(&str)) -> Result<PathBuf, String> {
+    let d = Path::new(ANDROID_USB);
+    // Whatever of this the kernel lets change; the rest stays HTC's.
+    let set: Vec<&str> = [("iManufacturer", "ASTEROID"), ("iProduct", "ASTEROID bridge"), ("iSerial", serial)]
+        .into_iter().filter(|(name, value)| d.join(name).exists() && fs::write(d.join(name), value).is_ok()).map(|(name, _)| name).collect();
+    write(HTC_SWITCH, HTC_ACM)?;
+    let tty = PathBuf::from("/dev/ttyGS0");
+    ensure_tty_node(&tty, 0);
+    let names = |p: &str| {
+        let mut v: Vec<String> = fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        v.sort();
+        v.join(" ")
+    };
+    let now = fs::read_to_string(HTC_SWITCH).unwrap_or_default().trim().replace('\n', " ");
+    log(&format!("puente usb: HTC, funciones {now:?}, textos {set:?}, android0=[{}], plataforma=[{}]",
+        names(ANDROID_USB), names("/sys/devices/platform/android_usb")));
+    if !tty.exists() { return Err("el núcleo de HTC no ha creado ttyGS0".into()); }
+    log(&format!("puente usb: puerto {}", tty.display()));
+    Ok(tty)
+}
+
 fn setup_android_usb(serial: &str, log: &dyn Fn(&str)) -> Result<PathBuf, String> {
     let d = Path::new(ANDROID_USB);
+    if !d.join("enable").exists() && Path::new(HTC_SWITCH).exists() { return setup_htc(serial, log); }
     // Its ids and functions only change while it is off.
     write(d.join("enable"), "0")?;
     std::thread::sleep(std::time::Duration::from_millis(300));
