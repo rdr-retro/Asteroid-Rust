@@ -1045,6 +1045,33 @@ No verificado:
   1/1. Sin verificar en hardware M11/S3 mini; no se firma OTA
   sin orden de Raul.
 
+- Pildoras de bloqueo alargadas hasta el texto (orden de Raul
+  2026-12-29: «la pildora es muy corta por detras hay un texto
+  que pone desbloquear alargarlo los dos hasta el texto»). Las
+  dos pildoras pasan de 160x80 dp a 350x80 dp creciendo hacia
+  atras (190 dp mas, fuera de pantalla en reposo: sale 246 dp
+  por su borde), para cubrir el texto mas largo («Desactivar
+  sonido» 176 dp medidos en Roboto Medium 22sp;
+  «Desbloquear» 124 dp). La punta visible en reposo no cambia
+  (104 dp por lado, hueco central 152 dp, iconos a 46 dp de la
+  punta por encima del cristal sin sombra), y el texto se
+  ancla a 16 dp fuera: oculto en reposo y dentro del cristal
+  al deslizar, no detras fuera de la pildora. La geometria del
+  cristal no sale mas de 96 dp por el borde (la de reposo
+  aprobada) y crece con la pildora al deslizar; con los 350 dp
+  enteros fuera, el centro de la lente quedaba fuera de
+  pantalla y el muestreo se pegaba a la columna del borde
+  (franjas oscuras en reposo). El ancla del arrastre es el
+  icono, no el centro de la pildora, y la vista no mide mas
+  que su padre. Sin solaparse, como quedo. Verificado en modo
+  grabacion simulado M11 720x1560: reposo identico al aprobado
+  y deslizando en ambos sentidos con el texto dentro del
+  cristal (`liquid-glass-m11-bloqueo.png`,
+  `liquid-glass-m11-bloqueo-deslizando.png`), gesto de
+  desbloqueo reverificado. Tests crate 28/28 y parseo VM 1/1.
+  Sin verificar en hardware M11/S3 mini; no se firma OTA sin
+  orden de Raul (la v99 sigue sin probar en el M11).
+
 ## Compilar, ejecutar y reproducir
 
 Material y demo de escritorio (captura + mediciones):
