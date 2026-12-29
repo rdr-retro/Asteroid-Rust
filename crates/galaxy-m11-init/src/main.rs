@@ -64,10 +64,10 @@ mod super_camera;
 #[cfg(not(feature = "s3mini"))]
 macro_rules! version { () => { "105" } }
 #[cfg(feature = "s3mini")]
-macro_rules! version { () => { "29" } }
+macro_rules! version { () => { "30" } }
 #[cfg(feature = "s3mini")]
 #[used]
-static S3MINI_BUILD_ID: &str = "ASTEROID_S3MINI_VERSION=29";
+static S3MINI_BUILD_ID: &str = "ASTEROID_S3MINI_VERSION=30";
 pub(crate) use version;
 
 fn density_for_width(width: usize) -> f32 {

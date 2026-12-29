@@ -59,6 +59,28 @@ fn first(dirs: &[&str], names: &[&str]) -> Option<PathBuf> {
     dirs.iter().flat_map(|d| names.iter().map(move |n| Path::new(d).join(n))).find(|p| p.is_file())
 }
 
+/// El nombre del firmware como lo quiere el controlador: SIN la revisión del
+/// chip. Él la mira y añade `_b0`, `_b1` o `_b2`; dársela ya puesta hace que
+/// busque `…_b2_b2`, no lo encuentre y se quede atascado en el núcleo, y con
+/// él los botones del teléfono (v29, 2026-12-29).
+fn firmware_name(dirs: &[&str]) -> Option<PathBuf> {
+    ["bcmdhd_sta.bin", "fw_bcmdhd.bin"].iter().flat_map(|n| dirs.iter().map(move |d| format!("{d}/{n}")))
+        .find(|base| ["_b2", "_b1", "_b0"].iter().any(|r| Path::new(&format!("{base}{r}")).is_file()))
+        .map(PathBuf::from)
+}
+
+/// Lo que cuenta el núcleo del chip. Sin las líneas con direcciones de red.
+fn kernel_says() {
+    let mut text = vec![0u8; 256 << 10];
+    let n = unsafe { libc::klogctl(3, text.as_mut_ptr().cast(), text.len() as _) };
+    if n <= 0 { return; }
+    let text = String::from_utf8_lossy(&text[..n as usize]).into_owned();
+    let lines: Vec<&str> = text.lines()
+        .filter(|l| ["dhd", "bcmsdh", "wlan", "CHIP", "firmware", "nvram", "mmc", "sdio", "hung"].iter().any(|w| l.contains(w)))
+        .filter(|l| !l.contains("MAC") && !l.contains("ether")).collect();
+    for l in &lines[lines.len().saturating_sub(60)..] { say(&format!("núcleo: {l}")); }
+}
+
 /// El núcleo 3.0 no tiene `finit_module`: se le pasa el archivo ya leído.
 fn load(driver: &Path, options: &str) -> io::Result<()> {
     let code = fs::read(driver)?;
@@ -105,7 +127,7 @@ pub(super) fn bring_up() -> bool {
         MODULES.into_iter().for_each(list);
         return false;
     }
-    let firmware = first(&FIRMWARE, &["bcmdhd_sta.bin", "bcmdhd_sta.bin_b2", "fw_bcmdhd.bin"]);
+    let firmware = firmware_name(&FIRMWARE);
     let settings = first(&FIRMWARE, &["nvram_net.txt", "bcmdhd.cal", "nvram_net.txt_murata"]);
     let (Some(firmware), Some(settings)) = (firmware, settings) else {
         say("falta el firmware del chip o su calibración");
@@ -113,6 +135,14 @@ pub(super) fn bring_up() -> bool {
         return false;
     };
     let options = format!("firmware_path={} nvram_path={}", firmware.display(), settings.display());
+    // Si se atasca, que quede escrito por qué: la carga no volvería nunca.
+    let (done, waiting) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        if waiting.recv_timeout(Duration::from_secs(40)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            say("el controlador lleva 40 s sin terminar de cargar");
+            kernel_says();
+        }
+    });
     let loaded = drivers.iter().any(|driver| {
         say(&format!("{} {options}", driver.display()));
         match load(driver, &options) {
@@ -126,12 +156,14 @@ pub(super) fn bring_up() -> bool {
             }
         }
     });
+    let _ = done.send(());
     if !loaded {
+        kernel_says();
         say(&fs::read_to_string("/proc/version").unwrap_or_default());
         return false;
     }
     let ready = wait_card(Duration::from_secs(20));
-    if !ready { say("wlan0 no aparece tras 20 s"); }
+    if !ready { say("wlan0 no aparece tras 20 s"); kernel_says(); }
     ready
 }
 
@@ -148,6 +180,12 @@ mod tests {
         let dirs = [a.to_str().unwrap(), b.to_str().unwrap()];
         assert_eq!(first(&dirs, &["bcmdhd.ko", "dhd.ko"]), Some(b.join("dhd.ko")));
         assert_eq!(first(&dirs, &["otro.ko"]), None);
+        // Con la revisión en el nombre del archivo, se da el nombre sin ella.
+        assert_eq!(firmware_name(&dirs), None);
+        fs::write(a.join("bcmdhd_sta.bin"), "x").unwrap();
+        assert_eq!(firmware_name(&dirs), None, "sin revisión no lo encontraría");
+        fs::write(b.join("bcmdhd_sta.bin_b2"), "x").unwrap();
+        assert_eq!(firmware_name(&dirs), Some(b.join("bcmdhd_sta.bin")));
         fs::remove_dir_all(&root).unwrap();
     }
 }

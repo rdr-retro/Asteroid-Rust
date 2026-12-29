@@ -62,15 +62,18 @@ fn load_driver() -> io::Result<()> {
     Ok(())
 }
 
+/// En el S3 mini un atasco deja sin botones: al siguiente arranque no se repite.
+const CHANCES: u32 = if cfg!(feature = "s3mini") { 1 } else { 2 };
+
 /// Enciende el chip. Tarda unos segundos: va en su propio hilo, con
 /// `/vendor` ya montado.
 pub(super) fn start() {
-    let trial = match crate::trial::begin("wifi", 2) {
+    let trial = match crate::trial::begin("wifi", CHANCES) {
         Ok(Some(t)) => t,
         Ok(None) => {
-            say("dos intentos seguidos no terminaron: espera a que se encienda en Ajustes");
+            say("el último intento no terminó: espera a que se encienda en Ajustes");
             crate::station::wait_for_switch();
-            match crate::trial::begin("wifi", 2) { Ok(Some(t)) => t, _ => return say("no se enciende") }
+            match crate::trial::begin("wifi", CHANCES) { Ok(Some(t)) => t, _ => return say("no se enciende") }
         }
         Err(e) => return say(&format!("sin sitio para la marca de seguridad ({e}): no se enciende")),
     };
