@@ -105,7 +105,8 @@ Parámetros opcionales, separados por `;`:
 | `interactive` | `1` \| `0` | `0`; con `1` el especular se refuerza |
 | `blur` | dp 0–12, p. ej. `blur=2` | `0` (sin blur, aspecto aprobado) |
 | `frost` | `light` \| `none` | alias: `light` = `blur=3`, `none` = `blur=0` |
-| `hole` | `cx,cy,r` en dp relativos al elemento, repetible (máx. 4) | sin huecos; círculo sin cristal para contenido sobre el material (iconos del dock) |
+| `hole` | `cx,cy,r` en dp relativos al elemento, repetible (máx. 4) | sin huecos; círculo sin cristal para contenido sobre el material (el dock ya no lo usa: ver `fg`) |
+| `fg` | `cx,cy,r` en dp relativos al elemento, repetible (máx. 4) | sin iconos fg; el icono se redibuja nítido por encima del cristal y la lente muestrea el fondo real, sin disco difuminado debajo (píldoras de bloqueo y cada app del dock) |
 | `alpha` | `0..1` | `1`; funde el cristal al retirar el elemento |
 | `clean` | `1` \| `0` | `0`; cristal limpio sobre fondo de color (dock) |
 | `noshade` | `1` \| `0` | `0`; sin sombra interior del rim (píldoras de bloqueo) |
@@ -162,10 +163,11 @@ Reglas que importan:
   pase automáticamente; no hay que agruparlos a mano.
 - El contenido dentro de la vista marcada queda bajo el cristal (se
   refracta y amplía). Para contenido que va SOBRE el material
-  (iconos del dock), se declara un `hole` circular por icono: dentro
-  del círculo no se pinta cristal y la lente tampoco muestrea ese
-  contenido (si no, el icono se duplica ampliado junto a su placa).
-  Iconos circulares opacos, como los del inicio, tapan la costura.
+  (iconos del dock), se declara un disco `fg` circular por icono: el
+  sistema guarda el icono, la lente muestrea el fondo real y el icono
+  se restaura nítido por encima del cristal (con `hole` el disco bajo
+  el icono se limpiaba por difusión y se veía una sombra difuminada
+  debajo de cada app, corrección de Raúl 2026-12-29).
 - Vistas invisibles (`INVISIBLE`/`GONE`) no componen cristal.
 - La app no dibuja el cristal ni lleva código de render: solo pide.
 
@@ -196,12 +198,14 @@ app ni elemento.
   del dock (`shape=rounded;radius=28;interactive=1;clean=1`, sin gaussiano)
   y Asteroid compone el cristal. Sin feature (Android normal) se
   pinta la caja de siempre: fallback intacto.
-- Iconos sobre el cristal: un `hole` circular por icono del dock
+- Iconos sobre el cristal: un disco `fg` circular por icono del dock
   (radio = medio icono, 0,9 al pulsar), actualizado por `HomeView`
-  al dibujar; el icono arrastrado también lleva hueco. La lente no
-  muestrea dentro de los huecos. Máximo 4 huecos: arrastrar un icono
-  de la página con el dock lleno deja el arrastrado sin hueco
-  mientras pasa sobre el dock.
+  al dibujar; el icono arrastrado también lleva disco. El compositor
+  guarda cada icono, rellena con el fondo de pantalla real antes de
+  componer (la lente muestrea textura real, sin disco difuminado
+  debajo de cada app) y restaura el icono nítido por encima.
+  Máximo 4 discos: arrastrar un icono de la página con el dock lleno
+  deja el arrastrado sin disco mientras pasa sobre el dock.
 - Cajón de apps: al abrirlo, `alpha` funde el cristal antes de que
   la hoja llegue al dock; con el cajón abierto no hay cristal
   flotando (verificado en escritorio).
@@ -1071,6 +1075,28 @@ No verificado:
   desbloqueo reverificado. Tests crate 28/28 y parseo VM 1/1.
   Sin verificar en hardware M11/S3 mini; no se firma OTA sin
   orden de Raul (la v99 sigue sin probar en el M11).
+
+- Sombra difuminada bajo cada app del dock (correccion de Raul
+  2026-12-29: «en el dock debajo de cada app hay una sombra con
+  desenfoque quitala»). Misma causa que en bloqueo: el dock
+  declaraba `hole` por icono y `clean_hole_backdrop` limpiaba el
+  disco bajo cada icono por difusion Laplace en el fondo
+  muestreado; la lente muestreaba ese disco liso alrededor del
+  icono y se veia una sombra difuminada debajo de cada app.
+  Arreglo: el dock declara `fg` por icono (como las pildoras de
+  bloqueo); como sus iconos van pintados en el lienzo y no son el
+  src de una vista, el compositor guarda el disco de cada icono
+  del frame, rellena su zona con el fondo de pantalla real antes
+  de componer y restaura el icono nitido por encima del cristal
+  tras componer (`take_fg_discs`/`restore_fg_discs` en la VM).
+  Forma, lupa, posicion de iconos y sin cerco intactos.
+  Verificado en modo grabacion simulado M11 720x1560 con apps en
+  el dock, recorte ampliado x4 sin sombra y textura real bajo los
+  iconos (`liquid-glass-m11-inicio.png`), toque de icono del dock
+  reverificado. Tests crate 28/28 y VM liquid 6/6 (nuevo
+  `fg_disc_restore_puts_icon_over_glass_without_touching_outside`).
+  Sin verificar en hardware M11/S3 mini; no se firma OTA sin
+  orden de Raul.
 
 ## Compilar, ejecutar y reproducir
 

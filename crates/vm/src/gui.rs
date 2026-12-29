@@ -7472,7 +7472,7 @@ fn wallpaper_screen(width: usize, height: usize, wallpaper: bool, color: u32) ->
 /// height), cached per size per thread. None if the bundled PNG
 /// fails to decode (then the window background shows, as before).
 /// Añade el fondo de pantalla a `out`; false si no se puede leer.
-fn wallpaper_frame(width: usize, height: usize, out: &mut Vec<u32>) -> bool {
+pub(crate) fn wallpaper_frame(width: usize, height: usize, out: &mut Vec<u32>) -> bool {
     thread_local! {
         static WALLPAPER: std::cell::RefCell<Option<(usize, usize, GuiImage)>> =
             const { std::cell::RefCell::new(None) };

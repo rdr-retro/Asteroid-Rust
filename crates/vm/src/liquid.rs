@@ -10,17 +10,22 @@
 //! aprobado nítido. En nivel Fake el blur se ignora.
 //! `hole=<cx>,<cy>,<r>` (dp relativos a la esquina del elemento,
 //! repetible, máx. 4) deja un círculo sin cristal para el contenido
-//! que va SOBRE el material (iconos del dock, nítidos sin lupa).
+//! que va SOBRE el material. El dock ya no lo usa: el disco bajo
+//! cada icono se limpiaba por difusión y se veía una sombra
+//! difuminada debajo de cada app (Raúl, 2026-12-29); usa `fg=`.
 //! `alpha=<0..1>` funde el cristal al retirar el elemento.
-//! `fg=<cx>,<cy>,<r>` redibuja el icono (src) de la vista POR ENCIMA
-//! del cristal ya compuesto, nitido y sin que el material le afecte
-//! (iconos de las pildoras de bloqueo, orden de Raul 2026-12-28).
-//! El icono NO se dibuja en la primera pasada (`take_fg_src` lo
-//! retira antes de pintar el arbol y lo restaura despues): el fondo
-//! muestreado es el fondo real puro, sin disco limpiado por difusion
-//! bajo el icono, que se veia como una sombra difuminada (correccion
-//! de Raul 2026-12-28: «debajo de los iconos hay una sombra con
-//! desenfoque quitala»).
+//! `fg=<cx>,<cy>,<r>` redibuja el icono POR ENCIMA del cristal ya
+//! compuesto, nitido y sin que el material le afecte (iconos de las
+//! pildoras de bloqueo y de cada app del dock, ordenes de Raul
+//! 2026-12-28/29). El fondo muestreado es el fondo real puro, sin
+//! disco limpiado por difusion bajo el icono, que se veia como una
+//! sombra difuminada (correccion de Raul: «debajo de los iconos hay
+//! una sombra con desenfoque quitala»). Si el icono es el src de la
+//! vista no se dibuja en la primera pasada (`take_fg_src` lo retira
+//! antes de pintar el arbol y lo restaura despues); si va pintado en
+//! el lienzo de la vista (dock) el compositor guarda su disco,
+//! rellena con el fondo de pantalla real antes de componer y lo
+//! restaura encima tras el cristal.
 //! `ox=<dp>`/`ow=<dp>`/`oy=<dp>`/`oh=<dp>` desplazan/ensanchan la
 //! geometría del cristal respecto a la vista (tiradores pegados al
 //! borde de pantalla: el cristal se extiende fuera para que el lado
@@ -267,7 +272,7 @@ fn canvas_mask(node: &ViewNode, img: &crate::gui::GuiImage, alpha: u8,
 
 fn collect(vm: &Vm, node: &ViewNode, density: f32, out: &mut Vec<GlassElement>,
            masks: &mut Vec<(ViewNode, u32, Option<u8>)>,
-           foreground: &mut Vec<(ViewNode, f32)>) {
+           foreground: &mut Vec<(ViewNode, f32, Vec<(f32, f32, f32)>)>) {
     if node.visibility != 0 {
         return;
     }
@@ -285,7 +290,8 @@ fn collect(vm: &Vm, node: &ViewNode, density: f32, out: &mut Vec<GlassElement>,
         masks.push((node.clone(), tint, canvas));
     } else if let Some(el) = parse_tag(&tag, node.bounds, density, node.pressed) {
         if el.fg_holes_n > 0 {
-            foreground.push((node.clone(), el.alpha));
+            let discs = el.fg_holes[..(el.fg_holes_n as usize).min(4)].to_vec();
+            foreground.push((node.clone(), el.alpha, discs));
         }
         out.push(el);
     }
@@ -388,6 +394,124 @@ pub(crate) fn restore_fg_src(vm: &mut Vm, taken: Vec<(u32, crate::gui::GuiImage)
     }
 }
 
+/// Disco de icono fg guardado del frame (dock): centro, radio,
+/// alpha del elemento y píxeles originales de su caja.
+struct SavedDisc {
+    cx: f32,
+    cy: f32,
+    r: f32,
+    alpha: f32,
+    x0: i32,
+    y0: i32,
+    w: usize,
+    pixels: Vec<u32>,
+}
+
+/// Guarda los discos fg de vistas sin src (iconos del dock
+/// pintados en el lienzo) y rellena su zona con el fondo de
+/// pantalla real (con margen para lo que la lente desplaza), de
+/// modo que el cristal muestrea textura real bajo y alrededor del
+/// icono. Sin fondo legible no se toca nada.
+fn take_fg_discs(pixels: &mut [u32], w: usize, h: usize,
+                 foreground: &[(ViewNode, f32, Vec<(f32, f32, f32)>)])
+                 -> Vec<SavedDisc> {
+    let mut discs: Vec<(f32, f32, f32, f32)> = Vec::new();
+    for (node, alpha, ds) in foreground {
+        if node.src_image.is_some() {
+            continue; // icono src: ya va por take_fg_src
+        }
+        for &(cx, cy, r) in ds {
+            if r > 0.0 {
+                discs.push((cx, cy, r, *alpha));
+            }
+        }
+    }
+    if discs.is_empty() {
+        return Vec::new();
+    }
+    let mut wallpaper = Vec::new();
+    if !crate::gui::wallpaper_frame(w, h, &mut wallpaper)
+        || wallpaper.len() != w * h
+    {
+        return Vec::new();
+    }
+    let mut saved = Vec::new();
+    for (cx, cy, r, alpha) in discs {
+        let x0 = ((cx - r).floor() as i32).max(0);
+        let y0 = ((cy - r).floor() as i32).max(0);
+        let x1 = ((cx + r).ceil() as i32).min(w as i32);
+        let y1 = ((cy + r).ceil() as i32).min(h as i32);
+        if x1 <= x0 || y1 <= y0 {
+            continue;
+        }
+        let bw = (x1 - x0) as usize;
+        let mut orig = Vec::with_capacity(bw * (y1 - y0) as usize);
+        for y in y0..y1 {
+            let row = y as usize * w;
+            orig.extend_from_slice(&pixels[row + x0 as usize..row + x1 as usize]);
+        }
+        saved.push(SavedDisc { cx, cy, r, alpha, x0, y0, w: bw, pixels: orig });
+        // Relleno con fondo real hasta donde la lente puede
+        // muestrear alrededor del icono.
+        let fr = r + 28.0;
+        let fx0 = ((cx - fr).floor() as i32).max(0);
+        let fy0 = ((cy - fr).floor() as i32).max(0);
+        let fx1 = ((cx + fr).ceil() as i32).min(w as i32);
+        let fy1 = ((cy + fr).ceil() as i32).min(h as i32);
+        for y in fy0..fy1 {
+            for x in fx0..fx1 {
+                let d = ((x as f32 + 0.5 - cx).powi(2)
+                    + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+                if d <= fr {
+                    pixels[y as usize * w + x as usize] =
+                        wallpaper[y as usize * w + x as usize];
+                }
+            }
+        }
+    }
+    saved
+}
+
+/// Restaura los iconos fg guardados por encima del cristal ya
+/// compuesto: dentro del círculo el icono original nítido, con
+/// 1 px de antialias en el borde; fuera no se toca el cristal.
+fn restore_fg_discs(pixels: &mut [u32], w: usize, h: usize, saved: &[SavedDisc]) {
+    for disc in saved {
+        let rows = disc.pixels.len() / disc.w.max(1);
+        for row in 0..rows {
+            let y = disc.y0 + row as i32;
+            if y < 0 || y >= h as i32 {
+                continue;
+            }
+            for col in 0..disc.w {
+                let x = disc.x0 + col as i32;
+                if x < 0 || x >= w as i32 {
+                    continue;
+                }
+                let d = ((x as f32 + 0.5 - disc.cx).powi(2)
+                    + (y as f32 + 0.5 - disc.cy).powi(2)).sqrt();
+                let a = ((disc.r - d) + 0.5).clamp(0.0, 1.0) * disc.alpha;
+                if a <= 0.0 {
+                    continue;
+                }
+                let src = disc.pixels[row * disc.w + col];
+                let dst = &mut pixels[y as usize * w + x as usize];
+                if a >= 0.999 {
+                    *dst = src;
+                } else {
+                    let mix = |s: u32, t: u32| {
+                        (s as f32 * a + t as f32 * (1.0 - a) + 0.5) as u32
+                    };
+                    *dst = 0xff00_0000
+                        | mix(src >> 16 & 255, *dst >> 16 & 255) << 16
+                        | mix(src >> 8 & 255, *dst >> 8 & 255) << 8
+                        | mix(src & 255, *dst & 255);
+                }
+            }
+        }
+    }
+}
+
 /// Rellena con cristal los elementos marcados de la app en ejecución.
 /// `generation` es la huella del frame: si el fondo no cambió, el
 /// backdrop compartido se reusa.
@@ -407,7 +531,7 @@ pub(crate) fn composite(vm: &mut Vm, fb: &mut Framebuffer, generation: u64, shad
     if shade_reveal > 0 {
         elements.retain(|e| e.y >= shade_reveal as f32);
         masks.retain(|(n, _, _)| n.bounds.1 >= shade_reveal);
-        foreground.retain(|(n, _)| n.bounds.1 >= shade_reveal);
+        foreground.retain(|(n, _, _)| n.bounds.1 >= shade_reveal);
     }
     if elements.is_empty() && masks.is_empty() {
         return;
@@ -416,11 +540,17 @@ pub(crate) fn composite(vm: &mut Vm, fb: &mut Framebuffer, generation: u64, shad
     let Some(quality) = pick_quality(w * h) else {
         // Cristal apagado: el icono fg no se pintó en la primera
         // pasada, hay que dibujarlo igualmente (sin cristal).
-        for (node, alpha) in &foreground {
+        for (node, alpha, _) in &foreground {
             crate::gui::redraw_node_src(fb, node, *alpha);
         }
         return;
     };
+    // Iconos fg pintados en el lienzo (dock): guarda su disco y
+    // rellena con el fondo de pantalla real, para que la lente
+    // muestree textura real y no un disco limpiado por difusión
+    // (sombra difuminada bajo cada app, Raúl 2026-12-29). Tras
+    // componer se restaura el icono nítido por encima.
+    let saved_discs = take_fg_discs(&mut fb.pixels, w, h, &foreground);
     // Cristal en la fuente: máscara real de los glifos del nodo.
     // Con `canvas=<alfa>`, máscara del alfa del lienzo propio de la
     // vista (la forma que morfea de la llamada): el cristal sigue
@@ -469,7 +599,8 @@ pub(crate) fn composite(vm: &mut Vm, fb: &mut Framebuffer, generation: u64, shad
     }
     // Iconos por encima del cristal (fg): se redibujan despues de
     // componer, nitidos, sin refraccion, lupa, RGB ni tinte.
-    for (node, alpha) in &foreground {
+    restore_fg_discs(&mut fb.pixels, w, h, &saved_discs);
+    for (node, alpha, _) in &foreground {
         crate::gui::redraw_node_src(fb, node, *alpha);
     }
 }
@@ -879,6 +1010,26 @@ mod tests {
         assert!(parse_tag("", b, 2.0, false).is_none());
         // Sin tamaño no hay cristal.
         assert!(parse_tag("asteroid:liquid-glass", (0, 0, 0, 10), 1.0, false).is_none());
+    }
+
+    #[test]
+    fn fg_disc_restore_puts_icon_over_glass_without_touching_outside() {
+        // Dock (Raúl 2026-12-29): el icono se restaura nítido sobre
+        // el cristal y fuera del círculo no queda disco ni sombra.
+        let (w, h) = (200usize, 200usize);
+        let glass = 0xff10_4060u32;
+        let mut pixels = vec![glass; w * h];
+        let icon = 0xffff_ffffu32;
+        let saved = vec![SavedDisc {
+            cx: 100.0, cy: 100.0, r: 40.0, alpha: 1.0,
+            x0: 60, y0: 60, w: 80, pixels: vec![icon; 80 * 80],
+        }];
+        restore_fg_discs(&mut pixels, w, h, &saved);
+        assert_eq!(pixels[100 * w + 100], icon, "centro: icono");
+        assert_eq!(pixels[100 * w + 138], icon, "dentro del borde: icono");
+        assert_eq!(pixels[100 * w + 145], glass, "fuera: cristal intacto");
+        assert_eq!(pixels[145 * w + 100], glass, "debajo: sin sombra");
+        assert_eq!(pixels[62 * w + 62], glass, "esquina de la caja: cristal");
     }
 
     #[test]

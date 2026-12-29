@@ -415,8 +415,11 @@ class HomeView extends View {
 
     /**
      * Marca el dock como Liquid Glass del sistema: Asteroid compone el
-     * cristal y los iconos quedan sobre él, nítidos, mediante huecos
-     * circulares. Al abrir el cajón el cristal se funde antes de que
+     * cristal muestreando el fondo real y los iconos quedan sobre él,
+     * nítidos, mediante discos fg (con huecos hole el disco bajo cada
+     * icono se limpiaba por difusión y se veía una sombra difuminada
+     * debajo de cada app, corrección de Raúl 2026-12-29). Al abrir el
+     * cajón el cristal se funde antes de que
      * la hoja llegue al dock. Sin la feature no se marca nada y el
      * dock se pinta como siempre (Android normal).
      */
@@ -436,17 +439,17 @@ class HomeView extends View {
             final Apps.Item item = mApps.items.get(i);
             if (item.page != Apps.DOCK) continue;
             final float r = mIcon / 2 * (item == mPressedItem ? 0.9f : 1);
-            hole(tag, cellX(item.page, item.cell) - left,
+            fg(tag, cellX(item.page, item.cell) - left,
                     cellY(item.page, item.cell) + up - top, r);
         }
         if (mDragApp != null) {
-            hole(tag, mX - left, mY - 12 * mDp - top, mIcon * 1.15f / 2);
+            fg(tag, mX - left, mY - 12 * mDp - top, mIcon * 1.15f / 2);
         }
         mHost.setDockGlass(tag.toString(), true);
     }
 
-    private void hole(StringBuilder tag, float cx, float cy, float r) {
-        tag.append(";hole=")
+    private void fg(StringBuilder tag, float cx, float cy, float r) {
+        tag.append(";fg=")
                 .append(Math.round(cx / mDp * 2) / 2f).append(',')
                 .append(Math.round(cy / mDp * 2) / 2f).append(',')
                 .append(Math.round(r / mDp * 2) / 2f);
