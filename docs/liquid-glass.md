@@ -1120,6 +1120,25 @@ No verificado:
   Tests crate 29/29 y VM liquid 6/6. Sin verificar en hardware
   M11/S3 mini; no se firma OTA sin orden de Raúl.
 
+- Tiradores de llamada con el estilo de bloqueo (orden de Raúl
+  2026-12-29: «En los tiradores de la pantalla de bloqueo vas a
+  poner el mismo estilo de tiradores a la pantalla de llamada»).
+  Solo contestar/rechazar: `CallActivity` pide
+  `setLiquidGlass(true, true)`, la misma píldora alargada
+  350x80 dp hasta el texto («Coger» / «Colgar» dentro del
+  cristal al deslizar), gaussiano ligero `blur=3`, iconos a
+  46 dp de la punta y texto por encima nítidos sin sombra, sin
+  punta óvalo, sin skins grises y sin solaparse (la otra se
+  funde antes de tocarse). Morph, dock, cortina, bloqueo y
+  dígitos intactos. Verificado con llamada entrante simulada
+  (`phone::set_call` Ringing en el test `lock_screen.rs`, sin
+  llamada real), capturas reposo y deslizando
+  (`liquid-glass-llamada.png`,
+  `liquid-glass-llamada-deslizando.png`, con `CALL_PNG`),
+  gesto contestar/rechazar reverificado (órdenes
+  Answer/HangUp). Sin verificar llamada real ni hardware
+  M11/S3 mini; no se firma OTA sin orden de Raúl.
+
 ## Compilar, ejecutar y reproducir
 
 Material y demo de escritorio (captura + mediciones):

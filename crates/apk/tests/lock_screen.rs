@@ -28,6 +28,15 @@ fn home() -> Vm {
     vm
 }
 
+/// Capturas de llamada simulada (sin llamada real) si CALL_PNG
+/// apunta a una carpeta: reposo y deslizando.
+fn shot(vm: &mut Vm, name: &str) {
+    let f = vm.render_gui(W, H).unwrap();
+    if let Ok(dir) = std::env::var("CALL_PNG") {
+        std::fs::write(format!("{dir}/{name}.png"), f.to_png()).unwrap();
+    }
+}
+
 fn run_for(vm: &mut Vm, ms: u64) {
     let end = Instant::now() + Duration::from_millis(ms);
     while Instant::now() < end && vm.render_gui(W, H).is_some() {}
@@ -107,6 +116,9 @@ fn a_call_opens_over_anything_and_goes_away() {
     assert!(vm.framework_log_tail(400).iter().any(|l|
         l.contains("Liquid Glass: 2 elemento(s) y 1 máscara(s)")),
         "{:#?}", vm.framework_log_tail(12));
+    // Mismo estilo que bloqueo (orden de Raúl 2026-12-29):
+    // píldora alargada con gaussiano; captura en reposo.
+    shot(&mut vm, "liquid-glass-llamada");
     drag(&mut vm, 660, 120, true);
     assert_eq!(orders.try_iter().collect::<Vec<_>>(), [Order::HangUp(1)]);
     phone::set_call(None);
@@ -121,7 +133,18 @@ fn a_call_opens_over_anything_and_goes_away() {
     ring(2, CallState::Ringing);
     assert!(vm.call_tick());
     vm.render_gui(W, H).unwrap();
-    drag(&mut vm, 60, 600, true);
+    // Deslizando a mitad: captura y sigue hasta contestar.
+    vm.keyguard_touch(0, 60, 1320);
+    for i in 1..=4 {
+        vm.keyguard_touch(1, 60 + 300 * i / 4, 1320);
+        vm.render_gui(W, H);
+    }
+    shot(&mut vm, "liquid-glass-llamada-deslizando");
+    for i in 1..=4 {
+        vm.keyguard_touch(1, 360 + 240 * i / 4, 1320);
+        vm.render_gui(W, H);
+    }
+    vm.keyguard_touch(2, 600, 1320);
     assert_eq!(orders.try_iter().collect::<Vec<_>>(), [Order::Answer(2)]);
     ring(2, CallState::Talking);
     assert!(!vm.call_tick());

@@ -305,8 +305,10 @@ public class SlidingTab extends ViewGroup {
             // «skins» grises al deslizar (rectangulo de la barra
             // de texto entrando en pantalla y pildora grisacea
             // bajo el cristal, correccion de Raul 2026-12-28).
-            // El cristal ya muestra el agarre; la llamada y el
-            // resto conservan su pressed de siempre.
+            // El cristal ya muestra el agarre; el resto
+            // conserva su pressed de siempre. La llamada usa
+            // la misma pildora alargada (orden de Raul
+            // 2026-12-29), asi que tampoco lleva skins.
             final boolean pressed = state == STATE_PRESSED && !glassElongatedPill;
             text.setPressed(pressed);
             tab.setPressed(pressed);
@@ -333,7 +335,8 @@ public class SlidingTab extends ViewGroup {
             // el ovalo blanco con la flecha del target clasico
             // (correccion de Raul 2026-12-28: «Y la punta»). Queda
             // la pildora, icono y texto; el gesto y el umbral no
-            // cambian. La llamada conserva su target.
+            // cambian. La llamada, con el mismo estilo desde
+            // 2026-12-29, tampoco muestra la punta.
             if (glassElongatedPill) {
                 target.setVisibility(View.INVISIBLE);
                 return;
@@ -875,8 +878,9 @@ public class SlidingTab extends ViewGroup {
      * misma altura y estilo, punta visible en reposo igual
      * (104dp, hueco central 152dp) y deslizando sin
      * encogerse, con «Desbloquear» / «Desactivar sonido»
-     * dentro del cristal. La llamada sigue con la pildora de
-     * siempre (104x80dp).
+     * dentro del cristal. La llamada usa el mismo estilo
+     * desde 2026-12-29 (orden de Raul: «vas a poner el mismo
+     * estilo de tiradores a la pantalla de llamada»).
      */
     public void setLiquidGlass(boolean on, boolean elongatedPill) {
         mGlassElongatedPill = elongatedPill;
@@ -928,8 +932,8 @@ public class SlidingTab extends ViewGroup {
             slider.text.setTextColor(0xFFFFFFFF);
             // Sin sombra ni gaussiano en la pildora de bloqueo
             // (orden de Raul 2026-12-28: «que no tenga sombra con
-            // gusiano nada»): ni sombra del texto; la llamada la
-            // conserva.
+            // gusiano nada»): ni sombra del texto; la llamada,
+            // con el mismo estilo, tampoco la lleva.
             if (mGlassElongatedPill) {
                 slider.text.setShadowLayer(0, 0, 0, 0);
                 // Texto por encima del cristal con gaussiano:
@@ -961,7 +965,7 @@ public class SlidingTab extends ViewGroup {
         // deslizar. La otra píldora se funde según la distancia
         // entre ambas y llega a alpha 0 antes de tocarse: nunca
         // hay cristal sobre cristal. Solo píldora alargada de
-        // bloqueo; la llamada conserva su comportamiento.
+        // bloqueo y llamada, mismo estilo.
         float leftAlpha = 1.0f;
         float rightAlpha = 1.0f;
         if (mGlassElongatedPill && (mTracking || mAnimating)
@@ -1013,11 +1017,11 @@ public class SlidingTab extends ViewGroup {
         // la punta: 304dp en la izquierda de 350dp, 46dp en la
         // derecha; radio 22dp) y el sistema lo redibuja despues
         // de componer el cristal, nitido y sin disco. La
-        // llamada no lo lleva.
+        // llamada lo lleva igual, mismo estilo.
         // Variante con desenfoque gaussiano ligero blur=3dp en
         // los tiradores de bloqueo (orden de Raul 2026-12-29),
         // como el boton con blur aprobado. Solo pildora
-        // alargada: la llamada sigue nitida. Icono fg y texto
+        // alargada, bloqueo y llamada. Icono fg y texto
         // (marca liquid-glass-fg) van por encima, nitidos y
         // sin sombra, sin que el gaussiano les afecte.
         final String leftFg = mGlassElongatedPill ? ";fg=304,40,22;noshade=1;blur=3" : "";
