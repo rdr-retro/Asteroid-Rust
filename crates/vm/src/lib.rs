@@ -301,6 +301,8 @@ pub mod elems;
 mod gestures17;
 pub mod camera;
 mod liquid;
+pub mod shade_glass;
+mod recents;
 mod dialogs17;
 mod layoutwatch17;
 mod photos17;
@@ -405,6 +407,11 @@ mod thread;
 mod executor17;
 mod fd17;
 mod uri17;
+
+fn clear_dirty(node: &mut gui::ViewNode) {
+    node.dirty_rect = None;
+    for child in &mut node.children { clear_dirty(child); }
+}
 
 /// Las pruebas que cambian el perfil, global en el proceso, van por turnos.
 #[cfg(test)]
@@ -583,7 +590,10 @@ pub(crate) struct RecentTask {
     pub package: String,
     pub descriptor: String,
     pub label: String,
+    /// Su última imagen, a tamaño de tarjeta.
     pub preview: Option<std::sync::Arc<gui::GuiImage>>,
+    /// El fotograma del que sacarla cuando haga falta.
+    pub frame: Option<Arc<gui::Framebuffer>>,
 }
 
 /// Options/context menu currently open.
@@ -999,8 +1009,11 @@ pub struct Vm {
     /// Navigation button under the finger: (button, press time,
     /// long press already fired).
     nav_press: Option<(gui::NavButton, std::time::Instant, bool)>,
+    /// Dónde se puso el dedo en la zona de gestos.
+    nav_press_at: (i32, i32),
     /// Recents panel currently open above the navigation bar.
     recents_open: bool,
+    recents: recents::Recents,
     /// Android 2 power menu (long press on Power) and its choice.
     power_menu: bool,
     power_action: Option<gui::PowerAction>,
@@ -1067,6 +1080,19 @@ pub struct Vm {
     last_frame_fingerprint: Option<u64>,
     last_frame_size: (usize, usize, u32),
     force_render: bool,
+    /// Último fotograma pintado en CPU por llevar cristal visible:
+    /// si el modo cambia, hay que redibujar aunque la huella no.
+    last_glass_cpu: bool,
+    /// Cortina de cristal: lo preparado y la huella de la app de debajo.
+    shade_glass: shade_glass::ShadeGlass,
+    shade_base_print: u64,
+    /// La app de debajo ya vale para lo que queda de gesto.
+    shade_base_ready: bool,
+    /// Se está dibujando la app sin cortina, para ponerla debajo.
+    shade_base_pass: bool,
+    /// Huella de la app en `last_frame`, si es una pantalla limpia.
+    plain_frame_print: Option<u64>,
+    shade_frames: Vec<Arc<gui::Framebuffer>>,
     /// `postInvalidateOnAnimation` dentro de `onDraw`: otro fotograma
     /// después del que se está dibujando.
     next_frame: bool,
@@ -1455,7 +1481,9 @@ impl Vm {
             brightness_held: false,
             nav_bar: false,
             nav_press: None,
+            nav_press_at: (0, 0),
             recents_open: false,
+            recents: Default::default(),
             power_menu: false,
             power_action: None,
             keyguard: None,
@@ -1496,6 +1524,13 @@ impl Vm {
             drawer_drag: None,
             drawer_canvas: None,
             force_render: true,
+            last_glass_cpu: false,
+            shade_glass: Default::default(),
+            shade_base_print: 0,
+            shade_base_ready: false,
+            shade_base_pass: false,
+            plain_frame_print: None,
+            shade_frames: Vec::new(),
             next_frame: false,
             last_frame: None,
             fade_base: None,
@@ -2989,10 +3024,8 @@ impl Vm {
         self.switch_api_profile(self.api_profile.other())
     }
 
-    /// Enable the white navigation bar (back/home/recents) at the
-    /// bottom. SystemUI component of the port, enabled by the
-    /// host (galaxy-m11-init on the M11); app content is laid out
-    /// above it, never covered by it.
+    /// Enable gesture navigation: a line floating over the app at the
+    /// bottom, hidden on the launcher. It reserves no space.
     pub fn set_nav_bar(&mut self, on: bool) {
         self.nav_bar = on;
         if !on {
@@ -3003,6 +3036,11 @@ impl Vm {
 
     pub fn nav_bar(&self) -> bool {
         self.nav_bar
+    }
+
+    /// Sitio que se deja abajo a la línea de gestos: solo bajo el teclado.
+    pub(crate) fn nav_inset(&self) -> i32 {
+        if self.nav_bar && self.keyboard_open() { gui::nav_bar_h() } else { 0 }
     }
 
     pub fn recents_open(&self) -> bool {
@@ -3021,34 +3059,10 @@ impl Vm {
                 descriptor: descriptor.to_string(),
                 label: label.to_string(),
                 preview: None,
+                frame: None,
             },
         );
         self.recent_tasks.truncate(12);
-    }
-
-    /// Recents panel items, most recent first, with the real
-    /// package icon/label when the package is installed.
-    pub fn recent_items(&self) -> Vec<gui::RecentItem> {
-        let fg = self.activity_stack.last();
-        self.recent_tasks
-            .iter()
-            .map(|r| {
-                let installed = self.installed_packages.iter().find(|p| p.package == r.package);
-                gui::RecentItem {
-                    label: if r.label.is_empty() {
-                        installed.map(|p| p.label.clone()).unwrap_or_else(|| r.package.clone())
-                    } else {
-                        r.label.clone()
-                    },
-                    detail: r.package.clone(),
-                    icon: installed.and_then(|p| p.icon.clone()),
-                    preview: r.preview.clone(),
-                    foreground: fg
-                        .map(|f| f.package == r.package && f.descriptor == r.descriptor)
-                        .unwrap_or(false),
-                }
-            })
-            .collect()
     }
 
     /// Recents button: toggle the recents panel.
@@ -3077,6 +3091,7 @@ impl Vm {
         match gui::nav_hit(x, y, self.last_render_width, height) {
             Some(btn) => {
                 self.nav_press = Some((btn, std::time::Instant::now(), false));
+                self.nav_press_at = (x, y);
                 self.force_render = true;
                 true
             }
@@ -3110,16 +3125,18 @@ impl Vm {
         Some(format!("inicio mantenido: recientes ({} apps)", self.recent_tasks.len()))
     }
 
-    /// Finger up: the tap action, unless a long press already ran.
+    /// Finger up without a swipe: the line floats over the app, so
+    /// the tap belongs to whatever is underneath.
     pub fn nav_touch_up(&mut self) -> Result<Option<String>, VmError> {
-        let Some((btn, _, fired)) = self.nav_press.take() else {
+        let Some((_, _, fired)) = self.nav_press.take() else {
             return Ok(None);
         };
         self.force_render = true;
         if fired {
             return Ok(Some("inicio mantenido: soltado".into()));
         }
-        self.press_nav_button(btn).map(Some)
+        let (x, y) = self.nav_press_at;
+        self.click_at(x, y)
     }
 
     /// Close the pending launch timing once a frame was drawn.
@@ -3308,19 +3325,10 @@ impl Vm {
         self.force_render = true;
         self.recents_open = !self.recents_open;
         if self.recents_open {
-            if let (Some(frame), Some(fg)) = (self.last_frame.as_ref(), self.activity_stack.last()) {
-                if frame.pixels.len() == frame.width*frame.height && frame.width>0 && frame.height>0 {
-                if let Some(task)=self.recent_tasks.iter_mut().find(|r|r.package==fg.package && r.descriptor==fg.descriptor) {
-                    let (tw,th)=(180usize,390usize);
-                    let mut img=gui::GuiImage::new(tw,th,0xff00_0000);
-                    for y in 0..th { for x in 0..tw { img.pixels[y*tw+x]=frame.pixels[(y*frame.height/th)*frame.width+x*frame.width/tw]; } }
-                    task.preview=Some(std::sync::Arc::new(img));
-                }
-                }
-            }
+            self.recents_begin();
             self.set_shade_open(false);
         }
-        let n = self.recent_tasks.len();
+        let n = self.recent_names().len();
         self.log_framework(format!(
             "recientes: panel {} ({n} apps)",
             if self.recents_open { "abierto" } else { "cerrado" }
@@ -3371,7 +3379,8 @@ impl Vm {
             return Ok(format!("recientes: vuelta a {}", task.label));
         }
         // La tarea guardada en la que está, entera; si ya no vive, se abre de nuevo.
-        if let Some(parked) = self.parked_tasks.iter().rev().find(|r| r.package == task.package && r.descriptor == task.descriptor).map(|r| r.task) {
+        let parked = |exact: bool| self.parked_tasks.iter().rev().find(|r| r.package == task.package && (!exact || r.descriptor == task.descriptor)).map(|r| r.task);
+        if let Some(parked) = parked(true).or_else(|| parked(false)) {
             self.park_above(1);
             self.bring_task(parked);
             return Ok(format!("recientes: vuelta a {}", task.label));
@@ -3425,7 +3434,10 @@ impl Vm {
     /// battery charge animation runs). Cheap walk, no drawing:
     /// this is what lets an idle desktop skip rendering entirely
     /// instead of repainting 720x1560 every 16ms on the M11.
-    fn frame_fingerprint(&self) -> u64 {
+    fn frame_fingerprints(&self) -> (u64, u64) { self.fingerprints(true) }
+
+    /// `dirty`: si cuenta también lo que se ha pedido repintar.
+    fn fingerprints(&self, dirty: bool) -> (u64, u64) {
         fn mix(h: &mut u64, v: u64) {
             *h ^= v.wrapping_add(0x9e37_79b9_7f4a_7c15);
             *h = (*h).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -3474,7 +3486,7 @@ impl Vm {
                 }
             }
         }
-        fn walk(h: &mut u64, node: &gui::ViewNode) {
+        fn walk(h: &mut u64, node: &gui::ViewNode, dirty: bool) {
             mix_str(h, &node.class);
             for v in [
                 node.id, node.visibility, node.layout_width, node.layout_height,
@@ -3507,7 +3519,7 @@ impl Vm {
             mix(h, node.secret as u64);
             mix_str(h, &node.tag);
             for t in &node.tabs { mix_str(h, t); }
-            if let Some((l, t, r, b)) = node.dirty_rect {
+            if let Some((l, t, r, b)) = node.dirty_rect.filter(|_| dirty) {
                 for v in [l, t, r, b] { mix(h, v as i64 as u64); }
             }
             if let Some(t) = &node.turn {
@@ -3526,13 +3538,12 @@ impl Vm {
             }
             for img in &node.compound_drawables { mix_img(h, img); }
             mix(h, node.children.len() as u64);
-            for child in &node.children { walk(h, child); }
+            for child in &node.children { walk(h, child, dirty); }
         }
         let mut h = 0xcbf2_9ce4_8422_2325u64;
         mix_str(&mut h, &self.window_title);
         mix_str(&mut h, self.toast_text.as_deref().unwrap_or(""));
-        for b in [self.status_bar, self.shade_open, self.keyboard_open, self.nav_bar, self.recents_open] { mix(&mut h, b as u64); }
-        mix(&mut h, self.shade_fraction.to_bits() as u64);
+        for b in [self.status_bar, self.keyboard_open, self.nav_bar, self.recents_open] { mix(&mut h, b as u64); }
         mix(&mut h, self.recent_tasks.len() as u64);
         for r in &self.recent_tasks {
             mix_str(&mut h, &r.package);
@@ -3573,8 +3584,76 @@ impl Vm {
             mix_str(&mut h, &m.panel.title);
             for i in &m.panel.items { mix_str(&mut h, i); }
         }
-        if let Some(root) = &self.content_view { walk(&mut h, root); }
-        h
+        if let Some(root) = &self.content_view { walk(&mut h, root, dirty); }
+        let app = h;
+        mix(&mut h, self.shade_open as u64);
+        mix(&mut h, self.shade_fraction.to_bits() as u64);
+        (app, h)
+    }
+
+    fn frame_fingerprint(&self) -> u64 { self.frame_fingerprints().1 }
+
+    /// Fotograma con la cortina a la vista. La app de debajo se dibuja una
+    /// vez al empezar el gesto; abierta del todo ni se ve. `None`: que lo
+    /// haga el camino general.
+    fn shade_frame(&mut self, width: usize, height: usize, app: u64, print: u64, locked: bool) -> Option<FrameState> {
+        if self.shade_base_pass { return None; }
+        if self.shade_fraction <= 0.001 || !self.status_bar || locked || self.recents_open || self.power_menu
+            || self.active_dialog.is_some() || self.active_menu.is_some() || self.search_dialog.is_some() || self.keyboard_open()
+            || self.transition.is_some() || self.overlay_since.is_some() || gui::software_dim() || !liquid::shade_glass_on()
+            || !self.shade_glass.prepare(width, height, self.density)
+        {
+            self.shade_base_ready = false;
+            return None;
+        }
+        let open = self.shade_fraction >= 0.9999;
+        if open {
+            self.shade_base_ready = false;
+            // La app ha cambiado sin verse: ya se dibujará al subir.
+            if self.services.layout_requested { self.shade_base(width, height); }
+            if self.tree_has_dirty_rect() {
+                self.shade_glass.forget_base();
+                if let Some(root) = self.content_view.as_mut() { clear_dirty(root); }
+            }
+        } else if !self.shade_base_ready || !self.shade_glass.has_base() {
+            if !self.shade_glass.has_base() || self.shade_base_print != app {
+                let ready = self.last_frame.clone().filter(|f| self.plain_frame_print == Some(app)
+                    && (f.width, f.height) == (width, height) && f.pixels.len() == width * height);
+                match ready {
+                    Some(frame) => self.shade_glass.set_base(frame, self.density),
+                    None => if !self.shade_base(width, height) { return None; },
+                }
+                self.shade_base_print = app;
+            }
+            self.shade_base_ready = true;
+        }
+        let items: Vec<gui::NotificationItem> = self.notifications.iter().map(|n| n.item.clone()).collect();
+        let spare = self.shade_frames.iter().position(|f| Arc::strong_count(f) == 1)
+            .and_then(|i| Arc::into_inner(self.shade_frames.swap_remove(i))).map_or_else(Vec::new, |f| f.pixels);
+        let mut fb = gui::draw_shade_glass(&mut self.shade_glass, spare, width, height, &items, &self.status_state, self.shade_fraction);
+        fb.seal();
+        let fb = Arc::new(fb);
+        if self.shade_frames.len() == 3 { self.shade_frames.remove(0); }
+        self.shade_frames.push(fb.clone());
+        self.last_frame_fingerprint = Some(print);
+        self.last_frame_size = (width, height, self.density.to_bits());
+        self.force_render = std::mem::take(&mut self.next_frame);
+        Some(FrameState::Drawn(fb))
+    }
+
+    /// Dibuja la app como si no hubiera cortina y la deja debajo del cristal.
+    fn shade_base(&mut self, width: usize, height: usize) -> bool {
+        let kept = (self.shade_fraction, self.shade_open, self.shade_anim.take());
+        (self.shade_fraction, self.shade_open, self.shade_base_pass) = (0.0, false, true);
+        let out = self.render_gui_inner_timed(width, height, true);
+        self.shade_base_pass = false;
+        (self.shade_fraction, self.shade_open, self.shade_anim) = kept;
+        crate::record::set_glass_cpu_frame(true);
+        self.last_glass_cpu = true;
+        match out {
+            FrameState::Drawn(fb) if fb.pixels.len() == width * height => { self.shade_glass.set_base(fb, self.density); true }
+            _ => false,
+        }
     }
 
     fn tree_has_dirty_rect(&self) -> bool {
@@ -3593,7 +3672,7 @@ impl Vm {
     pub fn has_system_animation(&self) -> bool {
         let t = self.transition.as_ref().map(|(_, since, _)| since.elapsed().as_millis() < 220).unwrap_or(false);
         let o = self.overlay_since.map(|since| since.elapsed().as_millis() < 180).unwrap_or(false);
-        t || o || self.shade_anim.is_some()
+        t || o || self.shade_anim.is_some() || self.recents_moving()
     }
 
     pub fn render_gui(&mut self, width: usize, height: usize) -> Option<gui::Framebuffer> {
@@ -3618,8 +3697,10 @@ impl Vm {
 
     fn render_gui_inner(&mut self, width: usize, height: usize, force: bool) -> FrameState {
         let render_started = std::time::Instant::now();
+        let prev_glass_cpu = crate::record::glass_cpu_frame();
         let out = if !force && (self.power_covers(width, height) || self.charging_covers(width, height)) { FrameState::Unchanged }
             else { self.render_gui_inner_timed(width, height, force) };
+        crate::record::set_glass_cpu_frame(prev_glass_cpu);
         let out = self.overlay_charging(out);
         let out = self.overlay_power(out);
         self.profile("render_gui", render_started);
@@ -3640,6 +3721,9 @@ impl Vm {
         gui::set_density(self.density);
         self.advance_shade();
         if self.keyguard.is_some() {
+            // Bloqueo de reserva con cristal (reloj y tirador): CPU.
+            crate::record::set_glass_cpu_frame(true);
+            if !self.last_glass_cpu { self.force_render = true; self.last_glass_cpu = true; }
             // Lock screen over everything; background work keeps going.
             let _ = self.poll_system_services();
             self.last_render_width = width as i32;
@@ -3651,6 +3735,9 @@ impl Vm {
                 return FrameState::Unchanged;
             }
             let mut fb = gui::render_keyguard(width, height, kg, &self.status_state, &cards, dark);
+            if let Some(line) = liquid::take_lock_log() {
+                self.log_framework(line);
+            }
             fb.seal();
             self.keyguard_key = key;
             self.force_render = false;
@@ -3665,6 +3752,17 @@ impl Vm {
         material::set_dark(gui::lock_dark() && self.resource_provider.as_ref().and_then(|p| p.window_background_color())
             .is_some_and(|c| (c >> 16 & 0xff) + (c >> 8 & 0xff) + (c & 0xff) < 384));
         self.sync_screen();
+        // Cristal visible (dock, cortina, bloqueo, llamada, demo):
+        // este fotograma se pinta en CPU con píxeles y se presenta
+        // como imagen; sin cristal, la ruta GPU de órdenes de
+        // siempre, sin coste. En el M11 v97 el cristal se saltaba
+        // en grabación y el dock desaparecía (Raúl, 2026-12-28).
+        let glass_cpu = self.recents_open || self.shade_base_pass || self.shade_fraction > 0.001 || liquid::tree_has_glass(self);
+        crate::record::set_glass_cpu_frame(glass_cpu);
+        if glass_cpu != self.last_glass_cpu {
+            self.last_glass_cpu = glass_cpu;
+            self.force_render = true;
+        }
         // Si la pantalla acaba de girar, el tamaño del anfitrión es el de antes.
         let (width, height) = if self.screen_rotated() { (self.display_width as usize, self.display_height as usize) } else { (width, height) };
         let locked = self.lock_app_shown();
@@ -3698,7 +3796,7 @@ impl Vm {
         }
         self.sync_windows();
         self.sync_view_visibility();
-        let t=std::time::Instant::now(); let fingerprint = self.frame_fingerprint(); self.profile("render fingerprint",t);
+        let t=std::time::Instant::now(); let (app_print, fingerprint) = self.frame_fingerprints(); self.profile("render fingerprint",t);
         let size_key = (width, height, self.density.to_bits());
         if self.drawer_canvas.is_some() && (self.drawer_drag.is_none() || executed
             || self.services.layout_requested || self.tree_has_dirty_rect()
@@ -3719,6 +3817,10 @@ impl Vm {
         {
             return FrameState::Unchanged;
         }
+        if self.recents_open && !locked {
+            if let Some(frame) = self.recents_frame(width, height, fingerprint) { return frame; }
+        }
+        if let Some(frame) = self.shade_frame(width, height, app_print, fingerprint, locked) { return frame; }
         // Modern themes (AppCompat/Material, android:windowNoTitle)
         // have no framework title bar: the app draws its own toolbar.
         // "\u{0}" tells the renderer: no title bar, but not the HOME
@@ -3734,11 +3836,6 @@ impl Vm {
         let shade = self.shade_fraction;
         let status_bar = self.status_bar;
         let nav_bar = self.nav_bar && !locked;
-        let recents_items = if self.recents_open {
-            Some(self.recent_items())
-        } else {
-            None
-        };
         let status_state = self.status_state;
         self.sync_dialogs();
         let dialog_item = self.active_dialog.as_ref().map(|d| d.item.clone());
@@ -3765,7 +3862,7 @@ impl Vm {
         // el árbol ya definitivo y lo que pintó cada vista en su sitio.
         let place = |vm: &mut Self| {
             if let Some(root) = vm.content_view.as_mut() {
-                gui::layout_system(root, width, height, &title, status_bar, nav_bar);
+                gui::layout_system(root, width, height, &title, status_bar);
             }
         };
         let t=std::time::Instant::now(); place(self); self.profile("render layout",t);
@@ -3801,8 +3898,11 @@ impl Vm {
         // onDraw; if that changed the tree, ask them once more.
         let t=std::time::Instant::now();
         let screen = (width as i32, height as i32);
+        // Lo que una vista pide repintar mientras se dibuja es para el
+        // fotograma siguiente: solo se repite si ha cambiado el árbol.
+        let before = self.fingerprints(false).0;
         let (custom_draw, mut canvases) = self.dispatch_custom_on_draw(screen);
-        if custom_draw && self.frame_fingerprint() != fingerprint {
+        if custom_draw && self.fingerprints(false).0 != before {
             self.drawer_canvas = None;
             place(self);
             self.recycle_canvases(canvases);
@@ -3812,42 +3912,62 @@ impl Vm {
         let t=std::time::Instant::now();
         let spare = self.old_frames.iter().position(|f| Arc::strong_count(f) == 1)
             .and_then(|i| Arc::into_inner(self.old_frames.swap_remove(i))).map_or_else(Vec::new, |f| f.pixels);
+        // Iconos fg (píldoras de bloqueo): fuera de la primera
+        // pasada para que el cristal muestree el fondo real, sin
+        // disco limpiado que se veía como sombra difuminada bajo
+        // el icono (Raúl, 2026-12-28). Se restauran tras pintar;
+        // el compositor los redibuja por encima del cristal.
+        let fg_src = liquid::take_fg_src(self);
+        let inked = liquid::auto_ink(self, width, height);
         let Some(root) = self.content_view.as_ref() else {
+            liquid::restore_fg_src(self, fg_src);
+            liquid::restore_ink(self, inked);
             return FrameState::NoContent;
         };
         let mut fb = gui::draw_system(
             root, width, height, &title, toast.as_deref(),
             status_bar, &items, shade, &status_state,
-            nav_bar, recents_items.as_deref(), &mut canvases, spare,
+            &mut canvases, spare,
         );
+        liquid::restore_fg_src(self, fg_src);
+        liquid::restore_ink(self, inked);
         if let Some(d) = self.drawer_drag {
             let content = self.obj_field(d.owner, "Landroid/widget/SlidingDrawer;", "mContent", "Landroid/view/View;");
             if let Some(img) = canvases.remove(&content).filter(|img| img.pixels.len() <= Self::MAX_DRAWER_CANVAS) {
                 self.drawer_canvas = Some((content, img));
             }
         }
-        self.recycle_canvases(canvases);
         self.profile("render tree",t);
         // Liquid Glass interno: el sistema rellena los elementos que la
         // app marcó (setTag "asteroid:liquid-glass") sobre el fondo ya
-        // dibujado, antes de los overlays del sistema.
-        liquid::composite(self, &mut fb, fingerprint);
+        // dibujado, antes de los overlays del sistema. Los lienzos
+        // propios se reciclan después: la máscara de la forma que
+        // morfea (llamada) sale del alfa de su lienzo de este frame.
+        let shade_reveal = if status_bar && shade > 0.001 {
+            (shade.clamp(0.0, 1.0) * height as f32).round() as i32
+        } else {
+            0
+        };
+        let t=std::time::Instant::now();
+        liquid::composite(self, &mut fb, fingerprint, shade_reveal, &canvases);
+        self.profile("render glass",t);
+        self.recycle_canvases(canvases);
+        if let Some(line) = liquid::take_shade_log() {
+            self.log_framework(line);
+        }
         gui::draw_overlays_inset(
             &mut fb,
             dialog_item.as_ref(),
             menu_panel.as_ref(),
             keyboard,
-            if nav_bar { gui::nav_bar_h() } else { 0 },
+            if nav_bar { self.nav_inset() } else { 0 },
         );
         if let Some(q) = &search_query {
             gui::draw_search_bar(&mut fb, q);
         }
-        // Recents + navigation bar always on top: custom onDraw
-        // views paint over the whole frame, panel included.
-        if let Some(items) = &recents_items {
-            gui::draw_recents(&mut fb, items);
-        }
-        if nav_bar {
+        // En el inicio no se ve, para no molestar al dock; con la cortina
+        // tampoco, que tiene su propio tirador abajo.
+        if nav_bar && shade <= 0.001 && !self.home_on_top() {
             gui::draw_nav_bar(&mut fb, self.nav_press.map(|(b, _, _)| b));
         }
         if locked {
@@ -3863,16 +3983,11 @@ impl Vm {
         if !self.last_foreground.is_empty() && fg != self.last_foreground {
             if let Some(prev) = self.last_frame.take() {
                 if prev.width == width && prev.height == height {
-                    if prev.pixels.len() == width*height && width>0 && height>0 {
                     if let Some(task) = self.recent_tasks.iter_mut().find(|r| format!("{}/{}",r.package,r.descriptor)==self.last_foreground) {
-                        let (tw, th) = (180usize, 390usize);
-                        let mut img=gui::GuiImage::new(tw,th,0xff00_0000);
-                        for y in 0..th { for x in 0..tw {
-                            img.pixels[y*tw+x]=prev.pixels[(y*prev.height/th)*prev.width+x*prev.width/tw];
-                        }}
-                        task.preview=Some(std::sync::Arc::new(img));
+                        // Solo se apunta: la tarjeta se hace al abrir recientes.
+                        (task.frame, task.preview) = (Some(prev.clone()), None);
                     }
-                    }
+                    for old in self.recent_tasks.iter_mut().skip(8) { old.frame = None; }
                     let opening = self.activity_stack.len() > 1;
                     self.transition = Some((prev, std::time::Instant::now(), opening));
                 }
@@ -3882,11 +3997,11 @@ impl Vm {
         self.finish_launch_timing();
         let overlay_now = format!("d{}m{}s{}r{}k{}",
             dialog_item.is_some() as u8, menu_panel.is_some() as u8,
-            0, recents_items.is_some() as u8, keyboard as u8);
+            0, 0, keyboard as u8);
         if overlay_now != self.overlay_key {
             let was_none = self.overlay_key.is_empty() || self.overlay_key == "d0m0s0r0k0";
             self.overlay_key = overlay_now;
-            if !was_none || dialog_item.is_some() || menu_panel.is_some() || recents_items.is_some() || keyboard {
+            if !was_none || dialog_item.is_some() || menu_panel.is_some() || keyboard {
                 if self.last_frame.is_some() {
                     self.overlay_since = Some(std::time::Instant::now());
                 }
@@ -3919,6 +4034,9 @@ impl Vm {
         }
         if self.overlay_since.is_none() { self.fade_base = None; }
         fb.seal();
+        // Lo que ya está en pantalla vale de fondo si baja la cortina.
+        self.plain_frame_print = (shade <= 0.001 && !fb.recorded() && self.transition.is_none() && self.overlay_since.is_none())
+            .then_some(app_print);
         let fb = std::sync::Arc::new(fb);
         if let Some(old) = self.last_frame.replace(fb.clone()) {
             if self.old_frames.len() == 4 { self.old_frames.remove(0); }
@@ -3928,10 +4046,6 @@ impl Vm {
             self.drawer_canvas = None;
         }
         // The frame honoured every invalidate(): dirty rects clear.
-        fn clear_dirty(node: &mut gui::ViewNode) {
-            node.dirty_rect = None;
-            for child in &mut node.children { clear_dirty(child); }
-        }
         if let Some(root) = self.content_view.as_mut() {
             clear_dirty(root);
         }
@@ -3974,7 +4088,7 @@ impl Vm {
     }
 
     fn shade_height_px(&self) -> i32 {
-        (self.display_height - if self.nav_bar { gui::nav_bar_h() } else { 0 }).max(1)
+        self.display_height.max(1)
     }
 
     /// Asentarse abierta o cerrada desde donde esté (al soltar el dedo
@@ -4013,6 +4127,8 @@ impl Vm {
     /// suyo; un toque sin arrastre no lo captura (vale el clic).
     pub fn shade_touch(&mut self, phase: u8, x: i32, y: i32) -> bool {
         gui::set_density(self.density);
+        // Las tarjetas de recientes también siguen al dedo.
+        if self.recents_open && !self.is_locked() && !self.power_menu { return self.recents_touch(phase, x, y); }
         if !self.status_bar || self.is_locked() || self.power_menu || self.recents_open {
             if phase == 2 { self.shade_drag = None; }
             return false;
@@ -4132,7 +4248,7 @@ impl Vm {
     /// scroll or drag with it.
     pub fn touch_is_shade_gesture(&self, from_y: i32) -> bool {
         gui::set_density(self.density);
-        self.status_bar && (self.shade_open || self.shade_fraction > 0.001 || from_y < gui::status_bar_h())
+        self.recents_open || self.status_bar && (self.shade_open || self.shade_fraction > 0.001 || from_y < gui::status_bar_h())
     }
 
     pub fn swipe_vertical(&mut self, from_y: i32, to_y: i32) -> bool {
@@ -4343,12 +4459,8 @@ impl Vm {
         } else {
             self.display_height
         };
-        // Menu/keyboard/dialog live above the navigation bar.
-        let height = if self.nav_bar {
-            full_height - gui::nav_bar_h()
-        } else {
-            full_height
-        };
+        // Con el teclado abierto, las teclas dejan sitio a la línea de gestos.
+        let height = full_height - self.nav_inset();
         if self.search_dialog.is_some() {
             if gui::search_go_hit(x, y, width) {
                 return self.submit_search();
@@ -4520,28 +4632,10 @@ impl Vm {
                 None => "menú de apagado: título".to_string(),
             }));
         }
-        // Navigation bar first: back/home/recents work over
-        // dialogs, menus, keyboard, shade and the recents panel.
+        // La zona de gestos no se queda los toques: ver nav_touch_up.
         if self.nav_bar {
-            let height = if self.services.last_render_height > 0 {
-                self.services.last_render_height
-            } else {
-                self.display_height
-            };
-            if let Some(btn) = gui::nav_hit(x, y, self.last_render_width, height) {
-                return Ok(Some(self.press_nav_button(btn)?));
-            }
             if self.recents_open {
-                match gui::recents_hit(x, y, self.last_render_width, height, self.recent_tasks.len()) {
-                    Some(gui::RecentsHit::Row(i)) => {
-                        return Ok(Some(self.switch_to_recent(i)?));
-                    }
-                    Some(gui::RecentsHit::Close) => {
-                        self.recents_open = false;
-                        return Ok(Some("recientes: cerrado".into()));
-                    }
-                    None => return Ok(Some("recientes: zona no clicable".into())),
-                }
+                return self.recents_click(x, y).map(Some);
             }
         }
         if let Some(what) = self.overlay_click(x, y)? {

@@ -149,7 +149,7 @@ pub(super) fn start() {
 }
 
 fn online() -> Result<(), String> {
-    if !matches!(wifi::state().link, Link::Up { .. }) && std::process::id() == 1 { return Err("Conéctate antes a una red Wi-Fi".into()); }
+    if !matches!(wifi::state().link, Link::Up { .. }) && crate::on_device() { return Err("Conéctate antes a una red Wi-Fi".into()); }
     // Con la hora mal, ningún certificado parece válido.
     crate::clock::sync();
     Ok(())

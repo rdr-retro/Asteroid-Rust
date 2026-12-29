@@ -12,6 +12,10 @@ use std::time::{Duration, Instant};
 
 const DRIVER: &str = "/vendor/lib/modules/pronto_wlan.ko";
 
+#[cfg(any(feature = "s3mini", test))]
+#[path = "wifi_s3.rs"]
+mod s3;
+
 fn say(msg: &str) { crate::log_sync(&format!("wifi: {msg}")); }
 
 fn numbers(dev: &Path) -> Option<(u32, u32)> {
@@ -70,7 +74,11 @@ pub(super) fn start() {
         }
         Err(e) => return say(&format!("sin sitio para la marca de seguridad ({e}): no se enciende")),
     };
-    if !bring_up() { return trial.passed(); }
+    #[cfg(feature = "s3mini")]
+    let ready = s3::bring_up();
+    #[cfg(not(feature = "s3mini"))]
+    let ready = bring_up();
+    if !ready { return trial.passed(); }
     // Buscar redes también es parte de la prueba.
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(8));

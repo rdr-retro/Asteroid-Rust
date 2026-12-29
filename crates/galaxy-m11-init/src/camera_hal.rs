@@ -306,6 +306,12 @@ fn spawn_service(out: &mut String, label: &str, path: &str, children: &mut Vec<(
 /// Arranque completo de la mini-capa. Bloquea unos segundos en su hilo.
 pub(super) fn start() {
     let mut out = String::from("camera-hal v43: mini-capa vendor real\n");
+    // En el S3 mini esto no es el primer proceso (lo lanza el supervisor) y no
+    // hay nada de Qualcomm que montar: solo su Wi-Fi.
+    if cfg!(feature = "s3mini") {
+        std::thread::Builder::new().name("wifi".into()).spawn(crate::wifi::start).ok();
+        return;
+    }
     if std::process::id() != 1 {
         return;
     }

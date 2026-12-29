@@ -62,12 +62,12 @@ mod super_camera;
 /// (720px -> 2.0 exacto en el M11), acotada 1.0..=3.0.
 /// Número de esta versión: el de la ROM y el de la actualización.
 #[cfg(not(feature = "s3mini"))]
-macro_rules! version { () => { "96" } }
+macro_rules! version { () => { "105" } }
 #[cfg(feature = "s3mini")]
-macro_rules! version { () => { "28" } }
+macro_rules! version { () => { "29" } }
 #[cfg(feature = "s3mini")]
 #[used]
-static S3MINI_BUILD_ID: &str = "ASTEROID_S3MINI_VERSION=28";
+static S3MINI_BUILD_ID: &str = "ASTEROID_S3MINI_VERSION=29";
 pub(crate) use version;
 
 fn density_for_width(width: usize) -> f32 {
@@ -134,6 +134,14 @@ fn read_battery() -> Option<(u8, bool)> {
 }
 
 const SYSTEM_DIR: &str = "/android2rust";
+/// ¿Corre en el teléfono y no en una prueba? En el M11 es el primer proceso;
+/// en el S3 mini lo lanza el supervisor.
+fn on_device() -> bool {
+    std::process::id() == 1 || cfg!(all(feature = "s3mini", target_arch = "arm")) && std::env::var_os("A2R_PRUEBA").is_none()
+}
+/// Donde se guarda lo del equipo (redes, marcas de seguridad). El S3 mini
+/// tiene el sistema en `/cache`, y su `/data` puede no ser nuestra.
+const STATE_DIR: &str = if cfg!(feature = "s3mini") { SYSTEM_DIR } else { "/data/android2rust" };
 const DATA_DIR: &str = "/android2rust/data";
 
 /// Rutas de log persistente. El v4 solo escribía en
@@ -3240,7 +3248,7 @@ fn run_launcher(mut fb: Framebuffer) {
     let status_h = 35.0 * density_for_width(fb.width); // v26 wider UI bar
     // Barra de navegación: 64dp reservados abajo (v26, más
     // ancha); un arrastre que empieza en ella no hace scroll.
-    let nav_top = fb.height as f32 - 64.0 * density_for_width(fb.width);
+    let nav_top = fb.height as f32 - 24.0 * density_for_width(fb.width);
     // Batería real (v24): primer estado antes del primer frame
     // y refresco cada 2 s en el bucle.
     let mut battery_state: Option<Option<(u8, bool)>> = None;
@@ -3626,7 +3634,15 @@ fn run_launcher(mut fb: Framebuffer) {
                     let dy=nav_start.1-end_y;
                     let action=if dy>35.0*density_for_width(fb.width) {
                         vm.nav_gesture_up(nav_start.1 as i32,end_x as i32,end_y as i32,nav_start.2.elapsed().as_millis()).map(Some)
-                    } else { vm.nav_touch_up() };
+                    } else {
+                        // Un toque en la zona de gestos es de la app: si
+                        // panica, se vuelve al Launcher como en click_at.
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| vm.nav_touch_up())).unwrap_or_else(|_| {
+                            log_sync("PANIC en un toque de abajo: recuperando al Launcher");
+                            let _ = vm.press_home();
+                            Ok(None)
+                        })
+                    };
                     match action {
                         Ok(Some(what)) => log_fast(&format!("navegación: {what}")),
                         Ok(None) => {}
@@ -3634,7 +3650,7 @@ fn run_launcher(mut fb: Framebuffer) {
                     }
                 }
                 TouchEvent::Move(x,y) if nav_held => { nav_end=(x,y); }
-                TouchEvent::Down(x,y) if x < 24.0*density_for_width(fb.width) && y>status_h && y<nav_top => {
+                TouchEvent::Down(x,y) if x < 24.0*density_for_width(fb.width) && y>status_h && y<nav_top && !vm.recents_open() => {
                     edge_start=Some((x,y));
                     press=None;
                 }
@@ -3671,6 +3687,8 @@ fn run_launcher(mut fb: Framebuffer) {
                 }
                 TouchEvent::Up(x, y) if shade_held => {
                     shade_held = false;
+                    // Si al levantar no llega el sitio, vale el último.
+                    let (x, y) = if x == 0.0 && y == 0.0 { last } else { (x, y) };
                     press = None;
                     if vm.shade_touch(2, x as i32, y as i32) {
                         log_fast("cortina asentada tras arrastre");
@@ -3906,7 +3924,10 @@ fn run_launcher(mut fb: Framebuffer) {
             continue;
         }
         // Con el motor en marcha, la interfaz solo anota órdenes.
-        if gpu::ready() != asteroid_vm::record::recording() {
+        // host_recording, no recording: la VM puede pintar un
+        // fotograma en CPU si lleva Liquid Glass visible, y eso
+        // no es que el motor GPU se haya parado.
+        if gpu::ready() != asteroid_vm::record::host_recording() {
             asteroid_vm::record::set_recording(gpu::ready());
             vm.redraw();
         }
@@ -4185,11 +4206,20 @@ fn dry_run(script: &str) {
                 match (cpu, gpu) {
                     (Some(a), Some(b)) => {
                         let mut wire = Vec::new();
-                        let scene = b.scene().expect("anotado");
-                        let _ = record::Wire::default().frame(scene, &mut wire);
-                        let ok = [("", a.to_png()), ("-r", b.to_png())].iter().all(|(s, png)| std::fs::write(format!("{}{s}.png", words[1]), png).is_ok());
-                        let ok = ok && std::fs::write(format!("{}.ordenes", words[1]), &wire).is_ok();
-                        Ok(format!("{ok}: {} órdenes, {} capas, {} imágenes, {} KB", scene.ops.len(), scene.layers.len(), scene.textures.len(), wire.len() / 1024))
+                        // Con cristal visible no hay escena: el
+                        // fotograma va en CPU como imagen (v98).
+                        match b.scene() {
+                            None => {
+                                let ok = std::fs::write(format!("{}.png", words[1]), b.to_png()).is_ok();
+                                Ok(format!("{ok}: cristal en CPU, sin órdenes"))
+                            }
+                            Some(scene) => {
+                                let _ = record::Wire::default().frame(scene, &mut wire);
+                                let ok = [("", a.to_png()), ("-r", b.to_png())].iter().all(|(s, png)| std::fs::write(format!("{}{s}.png", words[1]), png).is_ok());
+                                let ok = ok && std::fs::write(format!("{}.ordenes", words[1]), &wire).is_ok();
+                                Ok(format!("{ok}: {} órdenes, {} capas, {} imágenes, {} KB", scene.ops.len(), scene.layers.len(), scene.textures.len(), wire.len() / 1024))
+                            }
+                        }
                     }
                     _ => Err("sin contenido".into()),
                 }

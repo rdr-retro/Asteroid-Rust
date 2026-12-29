@@ -66,7 +66,9 @@ public class MainActivity extends Activity {
             label.setText(labels[i]);
             label.setTextSize(13);
             label.setTextColor(Color.rgb(60, 60, 60));
-            label.setBackgroundColor(Color.argb(205, 247, 247, 245));
+            // Sin fondo: el rectángulo casi blanco borraba el Lorem
+            // ipsum sobre los botones y se leía como blanco saliéndose
+            // del cristal (corrección de Raúl).
             FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                     (int) (170 * density), (int) (20 * density));
             lp.leftMargin = (int) (labelPos[i][0] * density);

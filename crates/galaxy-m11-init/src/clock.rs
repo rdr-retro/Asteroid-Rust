@@ -37,7 +37,7 @@ fn ask(server: &str) -> Option<Duration> {
 
 /// Pone el reloj en hora si va mal. Solo en el teléfono.
 pub(super) fn sync() {
-    if std::process::id() != 1 { return; }
+    if !crate::on_device() { return; }
     let Some(now) = SERVERS.iter().find_map(|s| ask(s)) else { return crate::log("reloj: ningún servidor de hora contesta") };
     let mine = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     let off = now.as_secs_f64() - mine.as_secs_f64();

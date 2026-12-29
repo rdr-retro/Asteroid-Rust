@@ -4,7 +4,7 @@ use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 
-const DIR: &str = "/data/android2rust";
+const DIR: &str = crate::STATE_DIR;
 const PARTS: [&str; 5] = ["wifi", "audio", "gpu", "camara", "modem"];
 
 pub(super) struct Trial(PathBuf);

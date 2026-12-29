@@ -634,9 +634,9 @@ fn shade_hit_android2(x: i32, y: i32, width: i32, count: usize) -> Option<ShadeH
 /// overlapping rectangles). It is NOT a system APK: the port has
 /// no system-APK/SystemUI process, so it lives here next to the
 /// status bar/shade and the host (galaxy-m11-init) enables it.
-/// The bar reserves its height: app content is laid out above it,
-/// never underneath.
-pub const NAV_BAR_H: i32 = systemui17::NAV_BAR_17_DP; // AOSP navigation_bar_height
+/// Desde el 2026-12-29 (orden de Raúl) no hay barra: es solo la zona
+/// de gestos. La app ocupa toda la pantalla y la línea flota encima.
+pub const NAV_BAR_H: i32 = systemui17::NAV_BAR_17_DP;
 pub fn nav_bar_h() -> i32 {
     dp(NAV_BAR_H as f32)
 }
@@ -657,75 +657,17 @@ pub fn nav_hit(x: i32, y: i32, width: i32, height: i32) -> Option<NavButton> {
     Some(NavButton::Home)
 }
 
-/// One entry of the recents panel: a real activity the user
-/// opened (label/icon from its installed package), most recent
-/// first. Tapping it brings that activity back to the front.
-#[derive(Debug, Clone, PartialEq)]
-pub struct RecentItem {
-    pub label: String,
-    /// Secondary line: package / activity, as recorded.
-    pub detail: String,
-    pub icon: Option<GuiImage>,
-    pub preview: Option<std::sync::Arc<GuiImage>>,
-    /// True for the activity currently in the foreground.
-    pub foreground: bool,
-}
-
-pub const RECENTS_HEADER_H: i32 = 44;
-pub const RECENTS_ROW_H: i32 = 64;
-pub fn recents_header_h() -> i32 {
-    dp(RECENTS_HEADER_H as f32)
-}
-pub fn recents_row_h() -> i32 {
-    dp(RECENTS_ROW_H as f32)
-}
-/// Panel height for `count` recents (capped so it never covers
-/// the status bar; extra entries are not shown).
-pub fn recents_panel_h(count: usize, height: i32) -> i32 {
-    let rows = count.clamp(1, 8) as i32;
-    let want = recents_header_h() + rows * recents_row_h() + dp(8.0);
-    want.min((height - nav_bar_h() - status_bar_h()).max(dp(80.0)))
-}
-pub fn recents_visible_rows(count: usize, height: i32) -> usize {
-    let panel = recents_panel_h(count, height);
-    let rows = (panel - recents_header_h() - dp(8.0)) / recents_row_h().max(1);
-    (rows.max(0) as usize).min(count)
-}
-
 mod charging;
 mod keyguard;
 mod power_menu;
 mod systemui17;
 pub use charging::ChargeAnim;
 pub use power_menu::{power_menu_hit, PowerAction, PowerMenuHit, PowerPanel, POWER_MENU};
-pub use systemui17::{apply_brightness, brightness_position, draw_nav_bar_17, draw_shade_17, draw_status_bar_17, parse_path_data, qs_state, set_lock_dark, lock_dark, set_qs_state, shade_layout, QsState, QS_TILES, QS_TILE_LABELS};
+pub use systemui17::{apply_brightness, brightness_position, draw_nav_bar_17, draw_shade_17, draw_shade_17_content, draw_status_bar_17, draw_status_bar_17_glass, parse_path_data, qs_state, set_lock_dark, lock_dark, set_qs_state, shade_layout, QsState, QS_TILES, QS_TILE_LABELS};
 #[cfg(test)]
 pub(crate) use systemui17::draw_vector;
-pub(crate) use systemui17::fill_round;
+pub(crate) use systemui17::{fill_round, software_dim};
 pub use keyguard::{draw_lock_bar, render_keyguard, Keyguard, KeyguardEvent, LockCard};
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum RecentsHit {
-    Row(usize),
-    /// Tap on the dimmed area above the panel: close it.
-    Close,
-}
-
-/// Hit-test the open recents panel at framebuffer coordinates.
-/// The navigation bar itself is not part of the panel (nav_hit
-/// wins there, so recents toggles and back/home still work).
-pub fn recents_hit(x: i32, y: i32, width: i32, height: i32, count: usize) -> Option<RecentsHit> {
-    if y >= height-nav_bar_h() { return None; }
-    let n=count.min(3) as i32;
-    if n==0 { return Some(RecentsHit::Close); }
-    let gap=dp(8.0); let margin=dp(12.0);
-    let cw=(width-2*margin-gap*(n-1))/n;
-    let top=status_bar_h()+dp(50.0);
-    let ch=(height-nav_bar_h()-status_bar_h()-dp(115.0)).max(dp(150.0));
-    if y<top || y>=top+ch { return Some(RecentsHit::Close); }
-    for i in 0..n { let left=margin+i*(cw+gap); if x>=left && x<left+cw { return Some(RecentsHit::Row(i as usize)); } }
-    Some(RecentsHit::Close)
-}
 
 /// Paint/TextView shadow layer: blurred copy of the text alpha
 /// mask offset by (dx, dy), as Android's setShadowLayer.
@@ -1908,7 +1850,7 @@ fn in_clip(clip: (i32, i32, i32, i32), px: i32, py: i32) -> bool {
 
 /// Draw text with its top at `y` (callers position by line box, as
 /// before); the baseline sits at y + ascent.
-fn draw_text(
+pub(crate) fn draw_text(
     fb: &mut Framebuffer,
     clip: (i32, i32, i32, i32),
     x: i32,
@@ -3549,7 +3491,7 @@ fn raster_fill(
     inv_matrix: Option<Matrix2D>,
 ) {
     if img.width == 0 || img.height == 0 { return; }
-    let subs: Vec<SubPath> = polys.iter().map(|p| (p.clone(), true)).collect();
+    let mut edges = Edges::new(polys);
     let inverse = fill_type.is_inverse();
     let even_odd = matches!(fill_type, FillType::EvenOdd | FillType::InverseEvenOdd);
     // Bounding box in device space.
@@ -3608,9 +3550,10 @@ fn raster_fill(
             }
         } else {
             rows.begin();
+            edges.row(py);
             for sy in 0..ss {
                 let fy = py as f32 + (sy as f32 + 0.5) / ss as f32;
-                rows.shape_spans(&subs, fy, even_odd, inverse);
+                rows.shape_spans(&edges, fy, even_odd, inverse);
                 rows.add(clip, fy);
             }
             rows.finish(&mut runs);
@@ -3686,7 +3629,6 @@ fn combine_spans(a: &[Span], b: &[Span], n: u32, op: impl Fn(bool, bool) -> bool
 /// Muestras de una fila dentro de los contornos, con las reglas de
 /// `winding_contains`. La muestra k está en x0 + (k + 0,5) / ss.
 fn scan_spans(subs: &[SubPath], y: f32, x0: i32, n: u32, ss: u32, even_odd: bool, cross: &mut Vec<(f32, i32)>, out: &mut Vec<Span>) {
-    out.clear();
     cross.clear();
     for (pts, _) in subs {
         let Some(&(mut ax, mut ay)) = pts.last().filter(|_| pts.len() >= 2) else { continue };
@@ -3697,6 +3639,12 @@ fn scan_spans(subs: &[SubPath], y: f32, x0: i32, n: u32, ss: u32, even_odd: bool
             (ax, ay) = (bx, by);
         }
     }
+    cross_spans(x0, n, ss, even_odd, cross, out);
+}
+
+/// Tramos de dentro a partir de los cruces de una fila con los contornos.
+fn cross_spans(x0: i32, n: u32, ss: u32, even_odd: bool, cross: &mut [(f32, i32)], out: &mut Vec<Span>) {
+    out.clear();
     if cross.len() < 2 { return; }
     cross.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
     let total: i32 = cross.iter().map(|e| e.1).sum();
@@ -3713,6 +3661,32 @@ fn scan_spans(subs: &[SubPath], y: f32, x0: i32, n: u32, ss: u32, even_odd: bool
         }
         below += dir;
         from = to;
+    }
+}
+
+/// Los lados de una figura, para mirar en cada fila solo los que la cruzan.
+struct Edges { all: Vec<(Pt, Pt)>, next: usize, active: Vec<(Pt, Pt)> }
+
+impl Edges {
+    fn new(polys: &[Vec<Pt>]) -> Edges {
+        let mut all = Vec::new();
+        for pts in polys.iter().filter(|p| p.len() >= 2) {
+            let mut a = pts[pts.len() - 1];
+            for &b in pts {
+                if a.1 != b.1 { all.push((a, b)); }
+                a = b;
+            }
+        }
+        all.sort_unstable_by(|a, b| a.0.1.min(a.1.1).total_cmp(&b.0.1.min(b.1.1)));
+        Edges { all, next: 0, active: Vec::new() }
+    }
+    /// Prepara la fila de píxeles `y`; van de arriba abajo.
+    fn row(&mut self, y: i32) {
+        self.active.retain(|(a, b)| a.1.max(b.1) >= y as f32);
+        while let Some(e) = self.all.get(self.next).filter(|(a, b)| a.1.min(b.1) <= (y + 1) as f32) {
+            if e.0.1.max(e.1.1) >= y as f32 { self.active.push(*e); }
+            self.next += 1;
+        }
     }
 }
 
@@ -3740,9 +3714,15 @@ impl RowCover {
         self.hits.fill(0);
         self.whole.fill(0);
     }
-    fn shape_spans(&mut self, subs: &[SubPath], y: f32, even_odd: bool, inverse: bool) {
+    fn shape_spans(&mut self, edges: &Edges, y: f32, even_odd: bool, inverse: bool) {
         let n = self.samples();
-        scan_spans(subs, y, self.x0, n, self.ss, even_odd, &mut self.cross, &mut self.shape);
+        self.cross.clear();
+        for &((ax, ay), (bx, by)) in &edges.active {
+            if (ay <= y) != (by <= y) {
+                self.cross.push((ax + (y - ay) / (by - ay) * (bx - ax), if ay <= y { 1 } else { -1 }));
+            }
+        }
+        cross_spans(self.x0, n, self.ss, even_odd, &mut self.cross, &mut self.shape);
         if inverse {
             combine_spans(&self.shape, &[], n, |a, _| !a, &mut self.joined);
             std::mem::swap(&mut self.shape, &mut self.joined);
@@ -6176,6 +6156,35 @@ fn draw_image_scale_type(fb: &mut Framebuffer, clip: (i32, i32, i32, i32), img: 
     draw_image(fb, clip, img, dx, dy, dw, dh, true);
 }
 
+/// Redibuja el src de una ImageView encima de lo ya compuesto
+/// (Liquid Glass fg: el icono va por encima del cristal, orden
+/// de Raul 2026-12-28), en su caja de contenido con su ScaleType
+/// y fundido con `alpha` como el cristal que lo acompana.
+pub(crate) fn redraw_node_src(fb: &mut Framebuffer, node: &ViewNode, alpha: f32) {
+    let Some(img) = &node.src_image else { return };
+    if alpha <= 0.001 {
+        return;
+    }
+    let (x, y, w, h) = node.bounds;
+    let (cx, cy) = (x + node.padding[0], y + node.padding[1]);
+    let cw = w - node.padding[0] - node.padding[2];
+    let ch = h - node.padding[1] - node.padding[3];
+    if cw <= 0 || ch <= 0 {
+        return;
+    }
+    let clip = (cx, cy, cw, ch);
+    if alpha >= 0.999 {
+        draw_image_scale_type(fb, clip, img, cx, cy, cw, ch, node.scale_type);
+        return;
+    }
+    let mut faded = img.clone();
+    for p in &mut faded.pixels {
+        let a = ((*p >> 24) as f32 * alpha) as u32;
+        *p = (a << 24) | (*p & 0x00ff_ffff);
+    }
+    draw_image_scale_type(fb, clip, &faded, cx, cy, cw, ch, node.scale_type);
+}
+
 fn draw_image(fb: &mut Framebuffer, clip: (i32, i32, i32, i32), img: &GuiImage, x: i32, y: i32, w: i32, h: i32, stretch: bool) {
     if img.shape.is_some() && w > 0 && h > 0 {
         // Vector drawable: bounds are the whole box when stretched or
@@ -6288,6 +6297,24 @@ pub(crate) fn tree_text(node: &ViewNode, depth: usize, out: &mut String) {
 pub fn draw_subtree(fb: &mut Framebuffer, node: &ViewNode) {
     let clip = (0, 0, fb.width as i32, fb.height as i32);
     draw_node(fb, node, clip);
+}
+
+/// Máscara de cobertura de un nodo de texto: se renderiza solo ese
+/// nodo, en blanco sobre transparente y sin fondo ni hijos, y se
+/// lee su alfa. Es la forma real de los glifos (misma fuente,
+/// tamaño y posición que en pantalla) para el Liquid Glass en la
+/// fuente del reloj de bloqueo (orden de Raúl 2026-12-28).
+pub(crate) fn render_node_mask(node: &ViewNode, width: usize, height: usize) -> Vec<u8> {
+    let mut only = node.clone();
+    only.children.clear();
+    only.background = None;
+    only.background_image = None;
+    only.src_image = None;
+    only.text_color = Some(0xffff_ffff);
+    only.text_color_states.clear();
+    let mut fb = Framebuffer::new(width, height, 0);
+    draw_node(&mut fb, &only, (0, 0, width as i32, height as i32));
+    fb.pixels.iter().map(|p| (p >> 24) as u8).collect()
 }
 
 fn draw_node_off(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i32), off: (i32, i32)) {
@@ -6883,7 +6910,7 @@ fn host_clock() -> (String, String) {
 
 
 /// Truncate to fit `max_w` px, ending with ".." when cut.
-fn truncate_text(text: &str, max_w: i32, size: f32, bold: bool) -> String {
+pub(crate) fn truncate_text(text: &str, max_w: i32, size: f32, bold: bool) -> String {
     ellipsize_text(text, max_w, size, bold, 3)
 }
 pub fn ellipsize_text(text: &str, max_w: i32, size: f32, bold: bool, mode: i32) -> String {
@@ -7088,15 +7115,14 @@ fn fill_disc(fb: &mut Framebuffer, cx: f32, cy: f32, r: f32, color: u32) {
 /// classic Android MENU key (three lines). A held button shows a
 /// soft round highlight, like a touch ripple. Recent apps: long
 /// press on home.
-/// Navigation bar: the Android 17 SystemUI one (AOSP glyphs),
-/// replacing the Android 2.0 bar.
+/// Hoy: solo la línea de gestos, flotando sobre la app.
 pub fn draw_nav_bar(fb: &mut Framebuffer, pressed: Option<NavButton>) {
-    let top = fb.height as i32 - nav_bar_h();
-    let (bg, light) = systemui17::content_tone(fb, top - 1);
-    fb.fill_rect(0, top, fb.width as i32, nav_bar_h(), bg);
     let w = dp(108.0);
     let h = dp(if pressed.is_some() { 6.0 } else { 5.0 });
-    systemui17::fill_round(fb, ((fb.width as i32 - w)/2, top + (nav_bar_h()-h)/2, w, h), h/2, if light { 0xff20_2020 } else { 0xfff7_f7f7 });
+    let top = fb.height as i32 - (nav_bar_h() + h) / 2;
+    // Sin fondo: clara u oscura según lo que tenga debajo.
+    let (_, light) = systemui17::content_tone(fb, top + h / 2);
+    systemui17::fill_round(fb, ((fb.width as i32 - w)/2, top, w, h), h/2, if light { 0xff20_2020 } else { 0xfff7_f7f7 });
 }
 
 /// Former Android 2.0-style navigation bar (kept for reference).
@@ -7137,51 +7163,6 @@ fn draw_nav_bar_android2(fb: &mut Framebuffer, pressed: Option<NavButton>) {
             let y = cy + dy * u;
             stroke_segment(fb, cx - 8.0 * u, y, cx + 8.0 * u, y, stroke, ink);
         }
-    }
-}
-
-/// Recents panel above the navigation bar: dimmed content, white
-/// panel, one row per recent activity (icon + label + detail).
-/// Honest empty state when nothing was opened yet.
-pub fn draw_recents(fb: &mut Framebuffer, items: &[RecentItem]) {
-    let w = fb.width as i32;
-    let h = fb.height as i32;
-    fb.fill_rect(0, 0, w, h-nav_bar_h(), 0xcc0b_1220);
-    let count = items.len().min(3);
-    if count == 0 {
-        let msg = "Sin apps recientes";
-        let tw = measure_text(msg, sp(17.0), false);
-        draw_text(fb, (0, h/2, w, dp(36.0)), (w-tw)/2, h/2, msg, sp(17.0), false, 0xffff_ffff);
-        return;
-    }
-    let gap = dp(8.0);
-    let margin = dp(12.0);
-    let card_w = (w-2*margin-gap*(count as i32-1))/count as i32;
-    let card_h = (h-nav_bar_h()-status_bar_h()-dp(115.0)).max(dp(150.0));
-    let top = status_bar_h()+dp(50.0);
-    for (i,item) in items.iter().take(count).enumerate() {
-        let x = margin+i as i32*(card_w+gap);
-        systemui17::fill_round(fb,(x,top,card_w,card_h),dp(18.0),0xfff4_f5f8);
-        if let Some(preview) = &item.preview {
-            let inset=dp(3.0);
-            let pw=card_w-2*inset;
-            let ph=card_h-dp(56.0);
-            preview.blit(fb,(x+inset,top+inset,pw,ph),x+inset,top+inset,pw,ph);
-            // Rounded corners cover the square corners of the preview.
-            for yy in 0..dp(15.0) {
-                for xx in 0..dp(15.0) {
-                    let r=dp(15.0) as f32;
-                    if ((r-xx as f32).powi(2)+(r-yy as f32).powi(2)).sqrt()>r {
-                        fb.fill_rect(x+xx,top+yy,1,1,0xff0b_1220);
-                        fb.fill_rect(x+card_w-1-xx,top+yy,1,1,0xff0b_1220);
-                    }
-                }
-            }
-        }
-        let icon=dp(24.0);
-        if let Some(img)=&item.icon { img.blit(fb,(x,top+card_h-dp(46.0),card_w,dp(40.0)),x+dp(8.0),top+card_h-dp(43.0),icon,icon); }
-        let label=truncate_text(&item.label,card_w-icon-dp(20.0),sp(14.0),true);
-        draw_text(fb,(x+icon+dp(10.0),top+card_h-dp(46.0),card_w-icon-dp(10.0),dp(40.0)),x+icon+dp(10.0),top+card_h-dp(38.0),&label,sp(14.0),true,0xff22_2222);
     }
 }
 
@@ -7421,19 +7402,48 @@ fn wallpaper_screen(width: usize, height: usize, wallpaper: bool, color: u32) ->
     fb
 }
 
+thread_local! {
+    static WALLPAPER: std::cell::RefCell<Option<(usize, usize, std::sync::Arc<GuiImage>)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// El fondo de pantalla a ese tamaño, sin copiarlo.
+pub(crate) fn wallpaper(w: usize, h: usize) -> Option<std::sync::Arc<GuiImage>> {
+    let kept = || WALLPAPER.with_borrow(|c| c.as_ref().filter(|c| (c.0, c.1) == (w, h)).map(|c| c.2.clone()));
+    kept().or_else(|| if wallpaper_frame(w, h, &mut Vec::new()) { kept() } else { None })
+}
+
+/// Pone en las primeras `rows` filas de `fb` las del fondo de pantalla.
+pub(crate) fn wallpaper_top(fb: &mut Framebuffer, rows: usize) {
+    let n = (rows * fb.width).min(fb.pixels.len());
+    if let Some(wall) = wallpaper(fb.width, fb.height) { fb.pixels[..n].copy_from_slice(&wall.pixels[..n]); }
+}
+
+/// Lo que hay debajo de las vistas cuando se dibujan por franjas.
+enum Back { Ready, Image(std::sync::Arc<GuiImage>), Covered }
+
+/// ¿Alguna vista tapa toda la zona con un color opaco?
+fn covers(node: &ViewNode, (w, top, h): (i32, i32, i32)) -> bool {
+    let b = node.bounds;
+    if node.visibility != 0 || b.0 > 0 || b.1 > top || b.0 + b.2 < w || b.1 + b.3 < top + h { return false; }
+    node.background.is_some_and(|c| c >> 24 == 255) || node.children.first().is_some_and(|c| covers(c, (w, top, h)))
+}
+
 /// Default Froyo wallpaper cover-cropped to exactly (width,
 /// height), cached per size per thread. None if the bundled PNG
 /// fails to decode (then the window background shows, as before).
 /// Añade el fondo de pantalla a `out`; false si no se puede leer.
-fn wallpaper_frame(width: usize, height: usize, out: &mut Vec<u32>) -> bool {
-    thread_local! {
-        static WALLPAPER: std::cell::RefCell<Option<(usize, usize, GuiImage)>> =
-            const { std::cell::RefCell::new(None) };
-    }
+pub(crate) fn wallpaper_frame(width: usize, height: usize, out: &mut Vec<u32>) -> bool {
+    // A un búfer que ya mide lo justo se copia entre todos los núcleos.
+    let ready = out.len() == width * height && !out.is_empty();
     WALLPAPER.with(|cache| {
         if let Some((w, h, img)) = &*cache.borrow() {
             if *w == width && *h == height {
-                out.extend_from_slice(&img.pixels);
+                if ready {
+                    crate::shade_glass::rows(out, width, height, &|y, row| row.copy_from_slice(&img.pixels[y * width..][..width]));
+                } else {
+                    out.clear();
+                    out.extend_from_slice(&img.pixels);
+                }
                 return true;
             }
         }
@@ -7451,8 +7461,9 @@ fn wallpaper_frame(width: usize, height: usize, out: &mut Vec<u32>) -> bool {
         let mut pixels = vec![0u32; width * height];
         if wp.width <= dw && wp.height <= dh {
             enlarge_opaque(wp, (dw, dh), (ox, oy), width, &mut pixels);
+            out.clear();
             out.extend_from_slice(&pixels);
-            *cache.borrow_mut() = Some((width, height, GuiImage { width, height, pixels, nine_patch: false, shape: None }));
+            *cache.borrow_mut() = Some((width, height, std::sync::Arc::new(GuiImage { width, height, pixels, nine_patch: false, shape: None })));
             return true;
         }
         // Como `resized`, pero solo lo que se ve y repartido entre núcleos.
@@ -7472,8 +7483,9 @@ fn wallpaper_frame(width: usize, height: usize, out: &mut Vec<u32>) -> bool {
             }
         });
         let frame = GuiImage { width, height, pixels, nine_patch: false, shape: None };
+        out.clear();
         out.extend_from_slice(&frame.pixels);
-        *cache.borrow_mut() = Some((width, height, frame));
+        *cache.borrow_mut() = Some((width, height, frame.into()));
         true
     })
 }
@@ -7507,14 +7519,12 @@ pub fn render_system_with_state(
     shade_open: bool,
     state: &StatusBarState,
 ) -> Framebuffer {
-    render_system_full(root, width, height, title, toast, status_bar, notifications, shade_open, state, false, None)
+    render_system_full(root, width, height, title, toast, status_bar, notifications, shade_open, state, false)
 }
 
 /// Full SystemUI frame: status bar + shade + navigation bar +
-/// recents panel. With `nav_bar` on, app content (and toast) is
-/// laid out above the bar: the bar reserves its 48dp, it does not
-/// cover the app. `recents` Some(items) draws the recents panel
-/// above the bar; the bar itself is always drawn last, on top.
+/// recents panel. With `nav_bar` on, the gesture line floats over
+/// the app, drawn last; it reserves no space.
 #[allow(clippy::too_many_arguments)]
 pub fn render_system_full(
     root: &mut ViewNode,
@@ -7527,14 +7537,15 @@ pub fn render_system_full(
     shade_open: bool,
     state: &StatusBarState,
     nav_bar: bool,
-    recents: Option<&[RecentItem]>,
 ) -> Framebuffer {
-    layout_system(root, width, height, title, status_bar, nav_bar);
+    layout_system(root, width, height, title, status_bar);
     let mut canvases = std::collections::HashMap::new();
-    draw_system(
+    let mut fb = draw_system(
         root, width, height, title, toast, status_bar, notifications,
-        if shade_open { 1.0 } else { 0.0 }, state, nav_bar, recents, &mut canvases, Vec::new(),
-    )
+        if shade_open { 1.0 } else { 0.0 }, state, &mut canvases, Vec::new(),
+    );
+    if nav_bar { draw_nav_bar(&mut fb, None); }
+    fb
 }
 
 thread_local! {
@@ -7553,7 +7564,7 @@ fn has_transform(node: &ViewNode) -> bool {
 
 /// Dibuja el árbol en franjas horizontales, una por núcleo. Cada franja es
 /// una pantalla más baja con el árbol subido: el resultado es el mismo.
-fn draw_tree(fb: &mut Framebuffer, root: &ViewNode, (top, height): (i32, i32), canvases: &mut std::collections::HashMap<u32, GuiImage>, parts: usize) {
+fn draw_tree(fb: &mut Framebuffer, root: &ViewNode, (top, height): (i32, i32), canvases: &mut std::collections::HashMap<u32, GuiImage>, parts: usize, back: Back) {
     let shared: Canvases = std::sync::Arc::new(std::mem::take(canvases));
     let width = fb.width;
     if fb.recorded() || parts < 2 || height < 2 || has_transform(root) {
@@ -7579,8 +7590,11 @@ fn draw_tree(fb: &mut Framebuffer, root: &ViewNode, (top, height): (i32, i32), c
             OWN_CANVAS.set(shared.clone());
             let mut rows = bands[n].lock().unwrap();
             let mut pixels = ROWS.take();
-            pixels.clear();
-            pixels.extend_from_slice(&rows);
+            match &back {
+                Back::Ready => { pixels.clear(); pixels.extend_from_slice(&rows); }
+                Back::Image(img) => { pixels.clear(); pixels.extend_from_slice(&img.pixels[(top as usize + n * band) * width..][..rows.len()]); }
+                Back::Covered => pixels.resize(rows.len(), 0),
+            }
             let mut part = Framebuffer { width, height: rows.len() / width, pixels, rec: None };
             let _family = FamilyScope::new(0);
             let clip = (0, 0, width as i32, part.height as i32);
@@ -7597,18 +7611,18 @@ fn draw_tree(fb: &mut Framebuffer, root: &ViewNode, (top, height): (i32, i32), c
     *canvases = std::sync::Arc::into_inner(shared).unwrap_or_default();
 }
 
-/// Alto de las barras superiores y de la de navegación.
-fn system_insets(title: &str, status_bar: bool, nav_bar: bool) -> (i32, i32, i32) {
+/// Alto de las barras superiores. La línea de gestos no reserva sitio.
+fn system_insets(title: &str, status_bar: bool) -> (i32, i32) {
     let status_h = if status_bar { status_bar_h() } else { 0 };
     let title_h = if title.is_empty() || title == "\u{0}" { 0 } else { dp(25.0) };
-    (status_h, title_h, if nav_bar { nav_bar_h() } else { 0 })
+    (status_h, title_h)
 }
 
 /// Coloca el árbol en la zona que dejan las barras, sin dibujar.
-pub(crate) fn layout_system(root: &mut ViewNode, width: usize, height: usize, title: &str, status_bar: bool, nav_bar: bool) {
-    let (status_h, title_h, nav_h) = system_insets(title, status_bar, nav_bar);
+pub(crate) fn layout_system(root: &mut ViewNode, width: usize, height: usize, title: &str, status_bar: bool) {
+    let (status_h, title_h) = system_insets(title, status_bar);
     let top = status_h + title_h;
-    layout(root, 0, top, width as i32, height as i32 - top - nav_h);
+    layout(root, 0, top, width as i32, height as i32 - top);
 }
 
 /// Dibuja un árbol ya colocado. `canvases` lleva lo que pintó cada vista
@@ -7624,8 +7638,6 @@ pub(crate) fn draw_system(
     notifications: &[NotificationItem],
     shade_fraction: f32,
     state: &StatusBarState,
-    nav_bar: bool,
-    recents: Option<&[RecentItem]>,
     canvases: &mut std::collections::HashMap<u32, GuiImage>,
     mut pixels: Vec<u32>,
 ) -> Framebuffer {
@@ -7633,18 +7645,40 @@ pub(crate) fn draw_system(
     // (framework-res Android 2.2, see assets/wallpaper/NOTICE).
     // Filling another framebuffer and copying the pixels again would
     // touch the entire screen twice before drawing the first view.
-    pixels.clear();
+    let mut t = std::time::Instant::now();
+    let mut back = Back::Ready;
     if crate::record::recording() {
         // Nada que rellenar: se anota más abajo.
-    } else if !(title.is_empty() && status_bar && wallpaper_frame(width, height, &mut pixels)) {
-        pixels.resize(width * height, COLOR_WINDOW_BG);
+        pixels.clear();
+    } else {
+        let (status_h, title_h) = system_insets(title, status_bar);
+        let top = status_h + title_h;
+        // Si las franjas ponen ellas el fondo, aquí solo hace falta lo de arriba.
+        let banded = crate::pool::cores() >= 2 && height as i32 - top >= 2 && !has_transform(root);
+        let wall = if title.is_empty() && status_bar { wallpaper(width, height) } else { None };
+        if banded && covers(root, (width as i32, top, height as i32 - top)) { back = Back::Covered; }
+        else if let Some(wall) = wall.clone().filter(|_| banded) { back = Back::Image(wall); }
+        // En las pruebas se prepara entero, para comparar.
+        if matches!(back, Back::Ready) || cfg!(test) {
+            if wall.is_none() || !wallpaper_frame(width, height, &mut pixels) {
+                pixels.clear();
+                pixels.resize(width * height, COLOR_WINDOW_BG);
+            }
+        } else {
+            pixels.resize(width * height, 0);
+            let n = (top.max(0) as usize * width).min(pixels.len());
+            match &wall {
+                Some(wall) => pixels[..n].copy_from_slice(&wall.pixels[..n]),
+                None => pixels[..n].fill(COLOR_WINDOW_BG),
+            }
+        }
     }
     let mut fb = if crate::record::recording() {
         wallpaper_screen(width, height, title.is_empty() && status_bar, COLOR_WINDOW_BG)
     } else {
         Framebuffer { width, height, pixels, rec: None }
     };
-    let (status_h, title_h, nav_h) = system_insets(title, status_bar, nav_bar);
+    let (status_h, title_h) = system_insets(title, status_bar);
     let top = status_h + title_h;
     if title_h > 0 {
         fb.fill_rect(0, status_h, width as i32, title_h, 0xff2a_2a2a);
@@ -7660,55 +7694,138 @@ pub(crate) fn draw_system(
             COLOR_TEXT,
         );
     }
-    draw_tree(&mut fb, root, (top, height as i32 - top - nav_h), canvases, crate::pool::cores());
-    if let Some(text) = toast { draw_toast(&mut fb, text, nav_h); }
+    crate::shade_glass::mark("árbol fondo", &mut t);
+    draw_tree(&mut fb, root, (top, height as i32 - top), canvases, crate::pool::cores(), back);
+    crate::shade_glass::mark("árbol vistas", &mut t);
+    if let Some(text) = toast { draw_toast(&mut fb, text); }
     if status_bar {
-        draw_status_bar(&mut fb, width as i32, notifications, state);
         // La cortina sigue al dedo: se revela hasta donde llega el
         // arrastre (fracción de la pantalla), no de golpe. Abierta del
-        // todo llega hasta abajo (hasta la barra de navegación si la hay).
-        let shade_h = height as i32 - nav_h;
+        // todo llega hasta abajo.
+        let shade_h = height as i32;
         let reveal = (shade_fraction.clamp(0.0, 1.0) * shade_h as f32).round() as i32;
-        if reveal >= shade_h {
-            draw_shade_17(&mut fb, width as i32, shade_h, notifications, state);
-        } else if reveal > 0 {
-            if fb.recorded() {
+        // Con la cortina bajando, la barra no se pinta opaca antes
+        // del cristal: sería el fondo que el cristal muestrea y
+        // luego una franja plana con corte sobre el panel. La
+        // barra se dibuja en modo liquid dentro del contenido de
+        // la cortina, una sola pieza. Cerrada, aspecto normal.
+        if reveal == 0 || fb.recorded() {
+            draw_status_bar(&mut fb, width as i32, notifications, state);
+        } else if !title.is_empty() {
+            // En una app, detrás del cristal va el color de su barra: sin
+            // él asomaba el negro de la ventana. El inicio ya tiene fondo.
+            let (bg, _) = systemui17::content_tone(&mut fb, status_h);
+            fb.fill_rect(0, 0, width as i32, status_h, bg);
+        }
+        if reveal > 0 && fb.recorded() {
+            // Grabación de órdenes: sin píxeles que componer, panel
+            // opaco como antes (el cristal no se finge).
+            if reveal >= shade_h {
+                draw_shade_17(&mut fb, width as i32, shade_h, notifications, state);
+            } else {
                 fb.begin_layer();
                 draw_shade_17(&mut fb, width as i32, shade_h, notifications, state);
                 fb.end_layer([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], (0, 0, width as i32, reveal), (0, 0, width as i32, reveal), 1.0);
-            } else {
-                let mut layer = Framebuffer { width, height, pixels: fb.pixels.clone(), rec: None };
-                draw_shade_17(&mut layer, width as i32, shade_h, notifications, state);
-                let rows = (reveal as usize * width).min(fb.pixels.len());
-                fb.pixels[..rows].copy_from_slice(&layer.pixels[..rows]);
+                let alpha = (0xb3 as f32 * shade_fraction.clamp(0.0, 1.0)) as u32;
+                fb.fill_rect(0, reveal, width as i32, shade_h - reveal, alpha << 24);
+                let hw = dp(32.0);
+                systemui17::fill_round(&mut fb, ((width as i32 - hw) / 2, reveal - dp(10.0), hw, dp(4.0)), dp(2.0), 0xff8e_9099);
+                draw_status_bar(&mut fb, width as i32, notifications, state);
             }
-            // Velo sobre lo que aún no tapa, en proporción a lo bajada,
-            // y el tirador en el borde que sigue al dedo.
-            let alpha = (0xb3 as f32 * shade_fraction.clamp(0.0, 1.0)) as u32;
-            fb.fill_rect(0, reveal, width as i32, shade_h - reveal, alpha << 24);
-            let hw = dp(32.0);
-            systemui17::fill_round(&mut fb, ((width as i32 - hw) / 2, reveal - dp(10.0), hw, dp(4.0)), dp(2.0), 0xff8e_9099);
-            draw_status_bar(&mut fb, width as i32, notifications, state);
+        } else if reveal > 0 {
+            // Cortina Liquid Glass con desenfoque y borde inferior
+            // redondeado (orden de Raúl 2026-12-28): el cristal se
+            // compone sobre el contenido de la app y el contenido de
+            // la cortina va encima, legible y tocable. El gesto no
+            // cambia: el panel revelado sigue al dedo (reveal).
+            let below: Vec<u32> = if reveal < shade_h {
+                fb.pixels[reveal as usize * width..shade_h as usize * width].to_vec()
+            } else {
+                Vec::new()
+            };
+            // Esquinas del borde redondeado: se guarda la app
+            // original para restaurar el triángulo de fuera con
+            // el contenido real de debajo, sin esquinas blancas
+            // (orden de Raúl 2026-12-28).
+            let corners = if reveal < shade_h {
+                crate::liquid::save_shade_corners(&fb.pixels, width, reveal, shade_h, density())
+            } else {
+                None
+            };
+            // Bajada del todo, tras el cristal solo se ve el fondo
+            // de pantalla, no la app de detrás (orden de Raúl
+            // 2026-12-28). En el último tramo del arrastre el
+            // backdrop se mezcla hacia el fondo del sistema (el
+            // mismo `default_wallpaper.png` que usa el inicio; no
+            // hay otro fondo accesible en el sistema) y al subir
+            // lo de detrás reaparece progresivo. Si el fondo no
+            // se puede leer, se deja lo de detrás tal cual, sin
+            // fingir otro fondo.
+            let mix = crate::liquid::shade_wallpaper_mix(reveal, shade_h);
+            if mix > 0.0 && std::env::var("ASTEROID_LIQUID_GLASS").ok().as_deref() != Some("off") {
+                let mut wp = Vec::new();
+                if wallpaper_frame(width, height, &mut wp) && wp.len() == width * height {
+                    let rows = reveal as usize * width;
+                    crate::liquid::blend_to_wallpaper(&mut fb.pixels[..rows], &wp[..rows], mix);
+                }
+            }
+            if !crate::liquid::composite_shade(&mut fb, reveal, shade_h) {
+                // Cristal apagado por diagnóstico: panel opaco.
+                fb.fill_rect(0, 0, width as i32, reveal, 0xff0f_1013);
+            }
+            draw_shade_17_content(&mut fb, width as i32, shade_h, notifications, state, reveal);
+            if reveal < shade_h {
+                // El contenido no se sale del panel revelado.
+                fb.pixels[reveal as usize * width..shade_h as usize * width]
+                    .copy_from_slice(&below);
+                // Debajo del borde se sigue viendo el contenido
+                // real, nítido y sin velo oscuro ni opaco (orden
+                // de Raúl 2026-12-28). Las esquinas restauran ese
+                // mismo contenido sin oscurecer: dejan de ser
+                // triángulos blancos contra un fondo velado.
+                if let Some(corners) = &corners {
+                    crate::liquid::restore_shade_corners(&mut fb.pixels, width, corners, 0);
+                }
+                let hw = dp(32.0);
+                systemui17::fill_round(&mut fb, ((width as i32 - hw) / 2, reveal - dp(10.0), hw, dp(4.0)), dp(2.0), 0xff8e_9099);
+                // Si el cristal aún no tapa toda la barra, la
+                // restauración de abajo se llevó su parte inferior:
+                // se redibuja en modo liquid (fondo normal solo en
+                // lo no tapado). Si ya la tapa entera, los glifos
+                // del contenido quedan tal cual, sin repintar.
+                if reveal < status_h {
+                    draw_status_bar_17_glass(&mut fb, width as i32, notifications, state, reveal);
+                }
+            }
         }
-    }
-    if let Some(items) = recents {
-        draw_recents(&mut fb, items);
-    }
-    if nav_bar {
-        draw_nav_bar(&mut fb, None);
     }
     apply_brightness(&mut fb);
     fb
 }
 
+/// La cortina a `fraction` de su recorrido sobre lo preparado en `glass`:
+/// ni la app ni su desenfoque se vuelven a hacer.
+pub(crate) fn draw_shade_glass(glass: &mut crate::shade_glass::ShadeGlass, mut pixels: Vec<u32>, width: usize, height: usize,
+    notifications: &[NotificationItem], state: &StatusBarState, fraction: f32) -> Framebuffer {
+    pixels.resize(width * height, 0);
+    let tall = height as i32;
+    let reveal = (fraction.clamp(0.0, 1.0) * tall as f32).round() as i32;
+    let radius = crate::liquid::shade_radius(reveal, tall, density());
+    glass.panel(&mut pixels, reveal, radius, crate::liquid::shade_wallpaper_mix(reveal, tall));
+    let mut fb = Framebuffer { width, height, pixels, rec: None };
+    draw_shade_17_content(&mut fb, width as i32, tall, notifications, state, reveal);
+    glass.close_bottom(&mut fb.pixels, reveal, radius);
+    fb
+}
+
 /// El aviso de abajo como en Android 17: una píldora con los colores del tema.
-fn draw_toast(fb: &mut Framebuffer, text: &str, nav_h: i32) {
+fn draw_toast(fb: &mut Framebuffer, text: &str) {
     let (width, size) = (fb.width as i32, sp(14.0));
     let (back, edge, ink) = if crate::material::dark() { (0xff2b_2f34, 0xff43_484e, 0xffe3_e6ea) } else { (0xfff7_f9fd, 0xffcf_d5de, 0xff1a_1c1e) };
     let lines = wrap_text(text, width - dp(80.0), size, false);
     let wide = lines.iter().map(|l| measure_text(l, size, false)).max().unwrap_or(0);
     let (w, h) = (wide + dp(48.0), lines.len() as i32 * line_height(size) + dp(28.0));
-    let (x, y) = ((width - w) / 2, fb.height as i32 - nav_h - h - dp(24.0));
+    let (x, y) = ((width - w) / 2, fb.height as i32 - h - dp(48.0));
     let line = dp(1.0).max(1);
     // Con varias líneas, las esquinas se quedan en 24 dp.
     let round = dp(24.0).min(h / 2);
@@ -7980,7 +8097,8 @@ pub fn draw_overlays_inset(
     let height = fb.height as i32 - bottom_inset.max(0);
     if keyboard {
         let top = height - keyboard_h();
-        fb.fill_rect(0, top, width, keyboard_h(), 0xff1c_1c1c);
+        // Hasta el borde: debajo de las teclas va la línea de gestos.
+        fb.fill_rect(0, top, width, fb.height as i32 - top, 0xff1c_1c1c);
         for (key, label, (x, y, kw, kh)) in keys(width, height) {
             let plain = matches!(key, KeyHit::Char(_) | KeyHit::Space);
             fb.fill_rect(x + dp(2.0), y + dp(3.0), kw - dp(4.0), kh - dp(6.0), if plain { 0xff3a_3a3a } else { 0xff55_5555 });
