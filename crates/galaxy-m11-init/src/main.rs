@@ -66,13 +66,13 @@ macro_rules! version { () => { "106" } }
 #[cfg(feature = "s3mini")]
 macro_rules! version { () => { "34" } }
 #[cfg(feature = "m7")]
-macro_rules! version { () => { "3" } }
+macro_rules! version { () => { "4" } }
 #[cfg(feature = "s3mini")]
 #[used]
 static BUILD_ID: &str = "ASTEROID_S3MINI_VERSION=34";
 #[cfg(feature = "m7")]
 #[used]
-static BUILD_ID: &str = "ASTEROID_M7_VERSION=3";
+static BUILD_ID: &str = "ASTEROID_M7_VERSION=4";
 #[cfg(all(feature = "s3mini", feature = "m7"))]
 compile_error!("un programa es para un solo teléfono: s3mini o m7");
 /// Teléfonos en los que el primer proceso es un supervisor que vive en el

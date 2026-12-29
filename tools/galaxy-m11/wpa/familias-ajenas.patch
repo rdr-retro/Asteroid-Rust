@@ -1,0 +1,57 @@
+--- a/src/drivers/driver_nl80211.c
++++ b/src/drivers/driver_nl80211.c
+@@ -2013,28 +2013,36 @@
+ 	}
+ 
+ 	/* Resolve maxattr for kernel support checks */
+-	ret = genl_ctrl_alloc_cache(global->nl, &cache);
+-	if (ret < 0) {
+-		wpa_printf(MSG_DEBUG,
+-			   "nl80211: Could not allocate genl cache: %d (%s)",
+-			   ret, nl_geterror(ret));
+-		goto err;
+-	}
++	/*
++	 * ASTEROID: the cache asks for every generic netlink family. One that
++	 * libnl rejects (HTC's 3.4 kernel has it) stops the reading half way,
++	 * and what is left unread would make every later answer on that socket
++	 * be taken for the next question. So it gets a socket of its own, and
++	 * failing is not the end: assume an old kernel then.
++	 */
++	{
++		struct nl_sock *probe = nl_socket_alloc();
+ 
+-	family = genl_ctrl_search(cache, global->nl80211_id);
+-	if (!family) {
++		cache = NULL;
++		family = NULL;
++		if (probe && genl_connect(probe) == 0 &&
++		    genl_ctrl_alloc_cache(probe, &cache) == 0)
++			family = genl_ctrl_search(cache, global->nl80211_id);
++		global->nl80211_maxattr = family ?
++			(unsigned int) genl_family_get_maxattr(family) :
++			NL80211_ATTR_CQM;
+ 		wpa_printf(MSG_DEBUG,
+-			   "nl80211: Could not get nl80211 family from cache: %d (%s)",
+-			   ret, nl_geterror(ret));
+-		goto err;
++			   "nl80211: Maximum supported attribute ID: %u%s",
++			   global->nl80211_maxattr,
++			   family ? "" : " (assumed)");
++		if (family)
++			genl_family_put(family);
++		if (cache)
++			nl_cache_free(cache);
++		if (probe)
++			nl_socket_free(probe);
+ 	}
+ 
+-	global->nl80211_maxattr = genl_family_get_maxattr(family);
+-	wpa_printf(MSG_DEBUG, "nl80211: Maximum supported attribute ID: %u",
+-		   global->nl80211_maxattr);
+-	genl_family_put(family);
+-	nl_cache_free(cache);
+-
+ 	nl_cb_set(global->nl_cb, NL_CB_SEQ_CHECK, NL_CB_CUSTOM,
+ 		  no_seq_check, NULL);
+ 	nl_cb_set(global->nl_cb, NL_CB_VALID, NL_CB_CUSTOM,
