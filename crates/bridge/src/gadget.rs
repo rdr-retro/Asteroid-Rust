@@ -68,11 +68,38 @@ pub fn usb_inventory() -> String {
     out
 }
 
+/// Kernels older than configfs gadgets (Galaxy S3 mini, 3.0): Android's own
+/// `android_usb` composite device, with its ACM serial function.
+const ANDROID_USB: &str = "/sys/class/android_usb/android0";
+
+fn setup_android_usb(serial: &str, log: &dyn Fn(&str)) -> Result<PathBuf, String> {
+    let d = Path::new(ANDROID_USB);
+    // Its ids and functions only change while it is off.
+    write(d.join("enable"), "0")?;
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    write(d.join("idVendor"), &format!("{VENDOR_ID:04x}"))?;
+    write(d.join("idProduct"), &format!("{PRODUCT_ID:04x}"))?;
+    // Decimal here: 0xEF/2/1, misc device with an interface association.
+    for (name, value) in [("bDeviceClass", "239"), ("bDeviceSubClass", "2"), ("bDeviceProtocol", "1"),
+        ("iManufacturer", "ASTEROID"), ("iProduct", "ASTEROID bridge"), ("iSerial", serial), ("f_acm/instances", "1")] {
+        let _ = fs::write(d.join(name), value);
+    }
+    write(d.join("functions"), "acm")?;
+    write(d.join("enable"), "1")?;
+    let tty = PathBuf::from("/dev/ttyGS0");
+    ensure_tty_node(&tty, 0);
+    let now = |name: &str| fs::read_to_string(d.join(name)).unwrap_or_default().trim().to_string();
+    if !tty.exists() { return Err(format!("android_usb sin ttyGS0; funciones={:?}", now("functions"))); }
+    log(&format!("puente usb: android_usb con {}, estado {}, puerto {}", now("functions"), now("state"), tty.display()));
+    Ok(tty)
+}
+
 /// Create (or reuse) the ASTEROID gadget with one ACM function,
 /// bind it to the first UDC and return the tty the phone serves.
 pub fn setup_acm(serial: &str, log: &dyn Fn(&str)) -> Result<PathBuf, String> {
     mount_configfs(log);
     let root = Path::new(CONFIGFS).join("usb_gadget");
+    if !root.is_dir() && Path::new(ANDROID_USB).is_dir() { return setup_android_usb(serial, log); }
     if !root.is_dir() {
         return Err(format!("sin usb_gadget en configfs (kernel sin CONFIG_USB_CONFIGFS); {}", usb_inventory()));
     }

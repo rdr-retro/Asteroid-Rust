@@ -77,8 +77,18 @@ fn kernel_says() {
     let text = String::from_utf8_lossy(&text[..n as usize]).into_owned();
     let lines: Vec<&str> = text.lines()
         .filter(|l| ["dhd", "bcmsdh", "wlan", "CHIP", "firmware", "nvram", "mmc", "sdio", "hung"].iter().any(|w| l.contains(w)))
-        .filter(|l| !l.contains("MAC") && !l.contains("ether")).collect();
+        .filter(|l| !["MAC", "ether", "cmdline", "[android2rust-init]"].iter().any(|w| l.contains(w))).collect();
     for l in &lines[lines.len().saturating_sub(60)..] { say(&format!("núcleo: {l}")); }
+}
+
+/// Los parámetros del controlador. En esta placa el núcleo espera el aviso del
+/// chip como un flanco de bajada y el controlador le pide al chip un nivel
+/// alto: con el aviso ya puesto no hay flanco, nadie lee la respuesta y el
+/// primer mensaje caduca («INT status=0x208000C0», v30, 2026-12-29). Con
+/// `dhd_poll` el controlador mira al chip cada 10 ms, haya aviso o no; solo lo
+/// hace si no duerme el bus por su cuenta, de ahí `dhd_slpauto=0`.
+fn options(firmware: &Path, settings: &Path) -> String {
+    format!("firmware_path={} nvram_path={} dhd_poll=1 dhd_slpauto=0", firmware.display(), settings.display())
 }
 
 /// El núcleo 3.0 no tiene `finit_module`: se le pasa el archivo ya leído.
@@ -134,7 +144,7 @@ pub(super) fn bring_up() -> bool {
         FIRMWARE.into_iter().for_each(list);
         return false;
     };
-    let options = format!("firmware_path={} nvram_path={}", firmware.display(), settings.display());
+    let options = options(&firmware, &settings);
     // Si se atasca, que quede escrito por qué: la carga no volvería nunca.
     let (done, waiting) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || {
@@ -163,13 +173,20 @@ pub(super) fn bring_up() -> bool {
         return false;
     }
     let ready = wait_card(Duration::from_secs(20));
-    if !ready { say("wlan0 no aparece tras 20 s"); kernel_says(); }
+    if !ready { say("wlan0 no aparece tras 20 s"); }
+    kernel_says();
     ready
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn el_controlador_mira_al_chip_sin_esperar_el_aviso() {
+        assert_eq!(options(Path::new("/a/f.bin"), Path::new("/a/n.txt")),
+            "firmware_path=/a/f.bin nvram_path=/a/n.txt dhd_poll=1 dhd_slpauto=0");
+    }
 
     #[test]
     fn elige_el_primer_archivo_que_existe() {

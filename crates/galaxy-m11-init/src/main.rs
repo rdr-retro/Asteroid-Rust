@@ -64,10 +64,10 @@ mod super_camera;
 #[cfg(not(feature = "s3mini"))]
 macro_rules! version { () => { "105" } }
 #[cfg(feature = "s3mini")]
-macro_rules! version { () => { "30" } }
+macro_rules! version { () => { "31" } }
 #[cfg(feature = "s3mini")]
 #[used]
-static S3MINI_BUILD_ID: &str = "ASTEROID_S3MINI_VERSION=30";
+static S3MINI_BUILD_ID: &str = "ASTEROID_S3MINI_VERSION=31";
 pub(crate) use version;
 
 fn density_for_width(width: usize) -> f32 {
@@ -2709,6 +2709,22 @@ fn saved_time_zone(data: &[u8]) -> Option<String> {
     (data[at] == 0x12).then(|| String::from_utf8(data.get(at + 2..at + 2 + len)?.to_vec()).ok())?
 }
 
+/// Si el arranque anterior acabó en un pánico del núcleo, lo que escribió al
+/// caer sigue en memoria hasta que se corta la corriente: se guarda.
+fn save_last_kernel_log() {
+    let Some(text) = ["/proc/last_kmsg", "/sys/fs/pstore/console-ramoops"].iter().find_map(|p| std::fs::read(p).ok()).filter(|t| !t.is_empty()) else { return };
+    let text = String::from_utf8_lossy(&text);
+    let signs = ["Kernel panic", "Unable to handle kernel", "Internal error", "Oops", "BUG:", "PC is at", "LR is at", "Out of memory", "EXT4-fs error", "hung_task"];
+    let bad: Vec<&str> = text.lines().filter(|l| signs.iter().any(|s| l.contains(s))).collect();
+    if bad.is_empty() { return; }
+    for l in &bad[bad.len().saturating_sub(12)..] { log(&format!("arranque anterior: {l}")); }
+    let mut from = text.len().saturating_sub(300_000);
+    while !text.is_char_boundary(from) { from += 1; }
+    for dir in [SYSTEM_DIR, "/external_sd"] {
+        if Path::new(dir).is_dir() { let _ = std::fs::write(format!("{dir}/ultimo-nucleo.txt"), &text[from..]); }
+    }
+}
+
 fn ota_relay_root(root: Option<&str>) -> bool {
     root == Some("/data") || (cfg!(feature = "s3mini") && root == Some("/cache"))
 }
@@ -2727,6 +2743,7 @@ fn run() {
     // Si hay una versión descargada más nueva, sigue ella.
     if ota_relay_root(found_root.as_deref()) { ota::relay(); }
     if std::process::id() == 1 { rescue::install(); }
+    save_last_kernel_log();
     set_local_time();
     enable_zram();
     watch_memory();
@@ -3085,7 +3102,8 @@ fn serve_boot_error(bridge: &asteroid_bridge::Bridge, error: &str, px: &[u32], w
     while let Some(inc) = bridge.try_recv() {
         let response = match &inc.request {
             Request::Hello => Response::text(format!(
-                "sistema: ASTEROID asteroid-rust\ndispositivo: galaxy-m11\npantalla: {width}x{height}\nestado: ARRANQUE FALLIDO: {error}\n{}",
+                "sistema: ASTEROID asteroid-rust\ndispositivo: {}\npantalla: {width}x{height}\nestado: ARRANQUE FALLIDO: {error}\n{}",
+                asteroid_ota::DEVICE,
                 asteroid_bridge::sys::proc_report()
             )),
             Request::Screenshot => Response::png(width, height, px.to_vec()),
@@ -3443,7 +3461,7 @@ fn run_launcher(mut fb: Framebuffer) {
                     Request::Errors(n) => inc.reply(Response::text(bridge_log(Some(&vm), n, true))),
                     other => {
                         let info = asteroid_bridge::vmq::HostInfo {
-                            device: "galaxy-m11",
+                            device: asteroid_ota::DEVICE,
                             width: fb.width,
                             height: fb.height,
                             density: density_for_width(fb.width),
