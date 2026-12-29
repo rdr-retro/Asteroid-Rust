@@ -77,7 +77,7 @@ fn kernel_says() {
     let text = String::from_utf8_lossy(&text[..n as usize]).into_owned();
     let lines: Vec<&str> = text.lines()
         .filter(|l| ["dhd", "bcmsdh", "wlan", "CHIP", "firmware", "nvram", "mmc", "sdio", "hung"].iter().any(|w| l.contains(w)))
-        .filter(|l| !["MAC", "ether", "cmdline", "[android2rust-init]"].iter().any(|w| l.contains(w))).collect();
+        .filter(|l| !["MAC", "mac=", "ether", "CMD TIMEOUT", "cmdline", "[android2rust-init]"].iter().any(|w| l.contains(w))).collect();
     for l in &lines[lines.len().saturating_sub(60)..] { say(&format!("núcleo: {l}")); }
 }
 

@@ -71,6 +71,7 @@ pub fn usb_inventory() -> String {
 /// Kernels older than configfs gadgets (Galaxy S3 mini, 3.0): Android's own
 /// `android_usb` composite device, with its ACM serial function.
 const ANDROID_USB: &str = "/sys/class/android_usb/android0";
+const PHY_GATE: &str = "/sys/bus/platform/devices/ab8500-usb.0/boot_time_device";
 
 fn setup_android_usb(serial: &str, log: &dyn Fn(&str)) -> Result<PathBuf, String> {
     let d = Path::new(ANDROID_USB);
@@ -86,11 +87,15 @@ fn setup_android_usb(serial: &str, log: &dyn Fn(&str)) -> Result<PathBuf, String
     }
     write(d.join("functions"), "acm")?;
     write(d.join("enable"), "1")?;
+    // The AB8505 USB transceiver ignores the cable until userspace says it
+    // has booted; without this the phone never shows up on the host (v31).
+    if Path::new(PHY_GATE).exists() { write(PHY_GATE, "0")?; }
     let tty = PathBuf::from("/dev/ttyGS0");
     ensure_tty_node(&tty, 0);
     let now = |name: &str| fs::read_to_string(d.join(name)).unwrap_or_default().trim().to_string();
     if !tty.exists() { return Err(format!("android_usb sin ttyGS0; funciones={:?}", now("functions"))); }
-    log(&format!("puente usb: android_usb con {}, estado {}, puerto {}", now("functions"), now("state"), tty.display()));
+    let gate = fs::read_to_string(PHY_GATE).map_or("no existe".into(), |v| v.trim().to_string());
+    log(&format!("puente usb: android_usb con {}, estado {}, puerto {}, espera del cable {gate}", now("functions"), now("state"), tty.display()));
     Ok(tty)
 }
 
