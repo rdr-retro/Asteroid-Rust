@@ -591,6 +591,7 @@ pub(crate) fn composite(vm: &mut Vm, fb: &mut Framebuffer, generation: u64, shad
     // vista (la forma que morfea de la llamada): el cristal sigue
     // la forma de este frame, sin saltos ni recortes.
     let mut mask_pixels = 0usize;
+    let t = std::time::Instant::now();
     for (node, tint, canvas) in &masks {
         if let Some((alpha, img)) = canvas.and_then(|a| canvases.get(&node.handle).map(|img| (a, img))) {
             mask_pixels += crate::shade_glass::shape(fb, (node.bounds.0, node.bounds.1), img, alpha, *tint);
@@ -608,6 +609,8 @@ pub(crate) fn composite(vm: &mut Vm, fb: &mut Framebuffer, generation: u64, shad
             });
         });
     }
+    vm.profile("glass formas", t);
+    let t = std::time::Instant::now();
     let (pills, elements): (Vec<_>, Vec<_>) = elements.into_iter().partition(crate::shade_glass::is_pill);
     let count = pills.len() + elements.len();
     let mut stats = asteroid_liquid_glass::Stats::default();
@@ -623,6 +626,7 @@ pub(crate) fn composite(vm: &mut Vm, fb: &mut Framebuffer, generation: u64, shad
         });
     }
     for e in &pills { crate::shade_glass::pill(fb, e); }
+    vm.profile("glass píldoras", t);
     let log_line = (LOGGED.replace((count, masks.len())) != (count, masks.len())).then(|| format!(
         "Liquid Glass: {count} elemento(s) y {} máscara(s) de la app \
          compuestos por el sistema ({quality:?}, backdrop {} bytes, \

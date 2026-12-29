@@ -14,6 +14,15 @@ const SMALL: usize = 4;
 /// Lo que queda del fondo bajo el velo claro de los botones (de 256).
 const VEIL_LEFT: f32 = 200.0;
 
+/// Con `A2_PROFILE`, dice lo que ha tardado una fase y empieza la siguiente.
+pub(crate) fn mark(phase: &str, t: &mut std::time::Instant) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ON.get_or_init(|| std::env::var_os("A2_PROFILE").is_some()) {
+        eprintln!("profile: {phase} {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
+        *t = std::time::Instant::now();
+    }
+}
+
 /// Píxeles que varios núcleos escriben a la vez, cada uno en su zona.
 struct Shared(*mut u32, usize);
 // SAFETY: quien lo usa reparte zonas que no se pisan.
@@ -28,7 +37,7 @@ impl Shared {
 }
 
 /// Reparte las filas `0..rows` de `out` (ancho `w`) entre los núcleos.
-fn rows(out: &mut [u32], w: usize, rows: usize, work: &(dyn Fn(usize, &mut [u32]) + Sync)) {
+pub(crate) fn rows(out: &mut [u32], w: usize, rows: usize, work: &(dyn Fn(usize, &mut [u32]) + Sync)) {
     const BAND: usize = 32;
     let all = Shared(out.as_mut_ptr(), out.len());
     crate::pool::run(rows.div_ceil(BAND), &|n| {
@@ -108,9 +117,9 @@ impl Lens {
         for y in 0..h { for x in 0..w {
             let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
             let (qx, qy) = ((px - cx).abs() - (cx - r), (py - cy).abs() - (cy - r));
-            let d = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r;
+            let d = length(qx.max(0.0), qy.max(0.0)) + qx.max(qy).min(0.0) - r;
             let (nx, ny) = (px - px.clamp(r, fw - r), py - py.clamp(r, fh - r));
-            let len = nx.hypot(ny);
+            let len = length(nx, ny);
             let (nx, ny) = if len > 0.001 { (nx / len, ny / len) } else { (0.0, 0.0) };
             let shift = bend * rim * smooth(1.0 + d / rim);
             let sx = (px - (px - cx) * pull - nx * shift).clamp(0.0, fw - 1.0) as usize;
@@ -315,7 +324,7 @@ impl ShadeGlass {
             let dy = (y as f32 + 0.5 - (reveal as f32 - radius)).max(0.0);
             for i in 0..radius.ceil() as usize {
                 let dx = radius - (i as f32 + 0.5);
-                let inside = radius - dx.max(0.0).hypot(dy);
+                let inside = radius - length(dx.max(0.0), dy);
                 if inside >= 1.25 { break; }
                 let t = (inside.clamp(0.0, 1.25) / 1.25 * 256.0) as u32;
                 for x in [i, w - 1 - i] { out[y * w + x] = lerp(base.pixels[y * w + x], out[y * w + x], t); }
@@ -326,6 +335,9 @@ impl ShadeGlass {
         rows(all, w, h - shown, &|y, row| row.copy_from_slice(&below[y * w..][..w]));
     }
 }
+
+/// Como `hypot`, que en ARM es una función lenta.
+fn length(x: f32, y: f32) -> f32 { (x * x + y * y).sqrt() }
 
 fn smooth(t: f32) -> f32 { let t = t.clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) }
 
@@ -401,10 +413,10 @@ pub(crate) fn pill(fb: &mut Framebuffer, e: &GlassElement) {
         for x in (x0..flat.start).chain(flat.end.max(flat.start)..x1) {
             let px = x as f32 + 0.5;
             let qx = (px - cx).abs() - hw;
-            let d = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r;
+            let d = length(qx.max(0.0), qy.max(0.0)) + qx.max(qy).min(0.0) - r;
             if d >= 0.0 { continue; }
             let (nx, ny) = (px - px.clamp(cx - hw, cx + hw), py - py.clamp(cy - hh, cy + hh));
-            let len = nx.hypot(ny);
+            let len = length(nx, ny);
             let (nx, ny) = if len > 0.001 { (nx / len, ny / len) } else { (0.0, 0.0) };
             let shift = bend * smooth(1.0 + d / rim);
             let (ix, tx) = place(px - (px - cx) * pull - nx * shift, x0, sw);
@@ -437,6 +449,7 @@ pub(crate) fn shape(fb: &mut Framebuffer, at: (i32, i32), img: &crate::gui::GuiI
     let (fx, fy) = ((-at.0).max(0), (-at.1).max(0));
     let (tx, ty) = ((w - at.0).min(iw), (h - at.1).min(ih));
     if tx <= fx || ty <= fy || ink == 0 { return 0; }
+    let mut t = std::time::Instant::now();
     // Caja de lo pintado.
     let line = |y: i32| &img.pixels[(y * iw + fx) as usize..(y * iw + tx) as usize];
     let (mut left, mut right, mut top, mut bottom) = (tx, fx, ty, fy);
@@ -452,6 +465,7 @@ pub(crate) fn shape(fb: &mut Framebuffer, at: (i32, i32), img: &crate::gui::GuiI
     let (x0, y0) = ((at.0 + left - 2).max(0), (at.1 + top - 2).max(0));
     let (x1, y1) = ((at.0 + right + 2).min(w), (at.1 + bottom + 2).min(h));
     let (bw, bh) = ((x1 - x0) as usize, (y1 - y0) as usize);
+    mark("forma caja", &mut t);
     // Cobertura de la forma, de una vez: alfa pintado a 0..=255.
     let full: Vec<u32> = (0..256).map(|a| (a * 255 / ink as u32).min(255)).collect();
     let mut cover = vec![0u32; bw * bh];
@@ -489,6 +503,7 @@ pub(crate) fn shape(fb: &mut Framebuffer, at: (i32, i32), img: &crate::gui::GuiI
         let (i, tx, ty) = (y as usize * bw + x as usize, (x.fract() * 256.0) as u32, (y.fract() * 256.0) as u32);
         lerp(lerp(under[i], under[i + 1], tx), lerp(under[i + bw], under[i + bw + 1], tx), ty)
     };
+    mark("forma fondo", &mut t);
     // La distancia al borde solo importa hasta `rim`: cada franja la calcula
     // por su cuenta, mirando `rim` filas más arriba y más abajo.
     let reach = rim.ceil() as usize + 2;
@@ -555,7 +570,7 @@ pub(crate) fn shape(fb: &mut Framebuffer, at: (i32, i32), img: &crate::gui::GuiI
                 let at = |x: usize, y: usize| dist[(y - first) * bw + x].min(FAR) as f32;
                 let gx = at((x + 1).min(bw - 1), y) - at(x.saturating_sub(1), y);
                 let gy = at(x, (y + 1).min(end - 1)) - at(x, y.saturating_sub(1).max(first));
-                let len = gx.hypot(gy);
+                let len = length(gx, gy);
                 let (nx, ny) = if len > 0.01 { (-gx / len, -gy / len) } else { (0.0, -1.0) };
                 let (d, px) = (d as f32 / 10.0, x as f32 + 0.5);
                 let lens = (1.0 - d / rim).clamp(0.0, 1.0).powi(2);
@@ -572,6 +587,7 @@ pub(crate) fn shape(fb: &mut Framebuffer, at: (i32, i32), img: &crate::gui::GuiI
             }
         }
     });
+    mark("forma cristal", &mut t);
     bw * bh
 }
 

@@ -17,6 +17,8 @@ fn main() {
             libc::sched_setaffinity(0, std::mem::size_of_val(&set), &set);
         }
     }
+    // Con `perfil` de último argumento, lo que tarda cada fase va a la salida de errores.
+    if args.last().is_some_and(|a| a == "perfil") { std::env::set_var("A2_PROFILE", "1"); }
     let size = (at(1, 720.0) as usize, at(2, 1560.0) as usize, at(3, 2.0));
     let apk = asteroid_apk::Apk::open(include_bytes!("../assets/bloqueo.apk")).expect("apk de bloqueo");
     let mut vm = Vm::new(apk.dex);
@@ -34,10 +36,10 @@ fn main() {
     vm.render_gui(size.0, size.1).expect("inicio");
     let _orders = phone::offer();
     vm.lock_screen();
-    measure(&mut vm, "bloqueo", size, args.get(4));
+    measure(&mut vm, "bloqueo", size, args.get(4).filter(|a| *a != "perfil"));
     phone::set_call(Some(Call { id: 1, state: CallState::Ringing, number: Some("600000000".into()) }));
     vm.call_tick();
-    measure(&mut vm, "llamada", size, args.get(4));
+    measure(&mut vm, "llamada", size, args.get(4).filter(|a| *a != "perfil"));
 }
 
 fn measure(vm: &mut Vm, name: &str, (w, h, density): (usize, usize, f32), shots: Option<&String>) {
@@ -55,12 +57,13 @@ fn measure(vm: &mut Vm, name: &str, (w, h, density): (usize, usize, f32), shots:
         for i in 0..20 {
             vm.keyguard_touch(1, from + (to - from) * i / 20, y);
             let t = Instant::now();
-            vm.render_gui(w, h);
+            vm.redraw();
+            let _ = vm.render_gui_if_needed(w, h);
             times.push(t.elapsed().as_secs_f64() * 1000.0);
             if round == 3 && i == 15 { save(vm, "arrastre"); }
         }
         vm.keyguard_touch(2, from, y);
-        for _ in 0..6 { vm.render_gui(w, h); }
+        for _ in 0..6 { vm.redraw(); let _ = vm.render_gui_if_needed(w, h); }
     }
     times.sort_by(f64::total_cmp);
     println!("{name}: medio {:.1} ms, mediana {:.1}, p95 {:.1}, peor {:.1}",
