@@ -54,6 +54,11 @@
 //! `Unchanged` y no se redibuja nada. En Android normal la feature
 //! `es.raul.asteroid.liquid_glass` no existe y la app usa Material
 //! Design; ver `docs/liquid-glass.md`.
+//! Marca `asteroid:liquid-glass-fg` en una vista de texto: va POR
+//! ENCIMA del cristal (texto de las píldoras de bloqueo con
+//! gaussiano, orden de Raúl 2026-12-29): se retira de la primera
+//! pasada y el compositor la redibuja tras componer, nítida y sin
+//! que el desenfoque le afecte.
 
 use crate::gui::{Framebuffer, ViewNode};
 use crate::Vm;
@@ -61,6 +66,21 @@ use asteroid_liquid_glass::{GlassContainer, GlassElement, Quality};
 use std::cell::RefCell;
 
 pub(crate) const TAG_PREFIX: &str = "asteroid:liquid-glass";
+pub(crate) const FG_TAG: &str = "asteroid:liquid-glass-fg";
+
+/// Marca de una vista: XML (node.tag) o setTag en runtime (mTag).
+fn node_tag(vm: &Vm, node: &ViewNode) -> String {
+    let mut tag = node.tag.clone();
+    if !tag.starts_with(TAG_PREFIX) && node.handle != 0 {
+        let h = vm.obj_field(node.handle, "Landroid/view/View;", "mTag", "Ljava/lang/Object;");
+        if h != 0 {
+            if let Some(s) = vm.string_value(h) {
+                tag = s.to_string();
+            }
+        }
+    }
+    tag
+}
 
 struct Compositor {
     container: GlassContainer,
@@ -272,7 +292,8 @@ fn canvas_mask(node: &ViewNode, img: &crate::gui::GuiImage, alpha: u8,
 
 fn collect(vm: &Vm, node: &ViewNode, density: f32, out: &mut Vec<GlassElement>,
            masks: &mut Vec<(ViewNode, u32, Option<u8>)>,
-           foreground: &mut Vec<(ViewNode, f32, Vec<(f32, f32, f32)>)>) {
+           foreground: &mut Vec<(ViewNode, f32, Vec<(f32, f32, f32)>)>,
+           foreground_text: &mut Vec<ViewNode>) {
     if node.visibility != 0 {
         return;
     }
@@ -286,7 +307,9 @@ fn collect(vm: &Vm, node: &ViewNode, density: f32, out: &mut Vec<GlassElement>,
             }
         }
     }
-    if let Some((tint, canvas)) = parse_mask_tag(&tag) {
+    if tag == FG_TAG {
+        foreground_text.push(node.clone());
+    } else if let Some((tint, canvas)) = parse_mask_tag(&tag) {
         masks.push((node.clone(), tint, canvas));
     } else if let Some(el) = parse_tag(&tag, node.bounds, density, node.pressed) {
         if el.fg_holes_n > 0 {
@@ -296,7 +319,7 @@ fn collect(vm: &Vm, node: &ViewNode, density: f32, out: &mut Vec<GlassElement>,
         out.push(el);
     }
     for child in &node.children {
-        collect(vm, child, density, out, masks, foreground);
+        collect(vm, child, density, out, masks, foreground, foreground_text);
     }
 }
 
@@ -328,7 +351,12 @@ pub(crate) fn tree_has_glass(vm: &Vm) -> bool {
 /// por difusión que se veía como sombra difuminada bajo el icono.
 /// Devuelve (handle, imagen) para restaurarlo tras pintar; el
 /// compositor lo redibuja por encima del cristal.
-pub(crate) fn take_fg_src(vm: &mut Vm) -> Vec<(u32, crate::gui::GuiImage)> {
+pub(crate) struct FgTaken {
+    src: Vec<(u32, crate::gui::GuiImage)>,
+    hidden: Vec<(u32, i32)>,
+}
+
+pub(crate) fn take_fg_src(vm: &mut Vm) -> FgTaken {
     fn handles(vm: &Vm, node: &ViewNode, out: &mut Vec<u32>) {
         if node.visibility != 0 {
             return;
@@ -345,18 +373,27 @@ pub(crate) fn take_fg_src(vm: &mut Vm) -> Vec<(u32, crate::gui::GuiImage)> {
         if tag.starts_with(TAG_PREFIX) && tag.contains(";fg=") && node.src_image.is_some() {
             out.push(node.handle);
         }
+        if tag == FG_TAG {
+            out.push(node.handle);
+        }
         for child in &node.children {
             handles(vm, child, out);
         }
     }
-    fn take(node: &mut ViewNode, want: &[u32], out: &mut Vec<(u32, crate::gui::GuiImage)>) {
+    fn take(node: &mut ViewNode, want: &[u32], out: &mut Vec<(u32, crate::gui::GuiImage)>,
+            hidden: &mut Vec<(u32, i32)>) {
         if want.contains(&node.handle) {
-            if let Some(img) = node.src_image.take() {
+            if node.tag == FG_TAG || (node.src_image.is_none() && !node.text.is_empty()) {
+                // Texto fg: fuera de la primera pasada; el
+                // compositor lo redibuja sobre el cristal.
+                hidden.push((node.handle, node.visibility));
+                node.visibility = 4;
+            } else if let Some(img) = node.src_image.take() {
                 out.push((node.handle, img));
             }
         }
         for child in &mut node.children {
-            take(child, want, out);
+            take(child, want, out, hidden);
         }
     }
     let mut want = Vec::new();
@@ -364,33 +401,39 @@ pub(crate) fn take_fg_src(vm: &mut Vm) -> Vec<(u32, crate::gui::GuiImage)> {
         handles(vm, root, &mut want);
     }
     let mut taken = Vec::new();
+    let mut hidden = Vec::new();
     if !want.is_empty() {
         if let Some(root) = vm.content_view.as_mut() {
-            take(root, &want, &mut taken);
+            take(root, &want, &mut taken, &mut hidden);
         }
     }
-    taken
+    FgTaken { src: taken, hidden }
 }
 
 /// Restaura los src retirados por `take_fg_src` (tras pintar el
 /// árbol, antes de componer: el compositor los necesita para
 /// redibujar el icono por encima del cristal).
-pub(crate) fn restore_fg_src(vm: &mut Vm, taken: Vec<(u32, crate::gui::GuiImage)>) {
-    fn put(node: &mut ViewNode, taken: &mut Vec<(u32, crate::gui::GuiImage)>) {
+pub(crate) fn restore_fg_src(vm: &mut Vm, taken: FgTaken) {
+    fn put(node: &mut ViewNode, taken: &mut Vec<(u32, crate::gui::GuiImage)>,
+           hidden: &mut Vec<(u32, i32)>) {
         if let Some(i) = taken.iter().position(|(h, _)| *h == node.handle) {
             let (_, img) = taken.swap_remove(i);
             node.src_image = Some(img);
         }
+        if let Some(i) = hidden.iter().position(|(h, _)| *h == node.handle) {
+            let (_, vis) = hidden.swap_remove(i);
+            node.visibility = vis;
+        }
         for child in &mut node.children {
-            put(child, taken);
+            put(child, taken, hidden);
         }
     }
-    if taken.is_empty() {
+    let FgTaken { src: mut taken, hidden: mut hidden } = taken;
+    if taken.is_empty() && hidden.is_empty() {
         return;
     }
-    let mut taken = taken;
     if let Some(root) = vm.content_view.as_mut() {
-        put(root, &mut taken);
+        put(root, &mut taken, &mut hidden);
     }
 }
 
@@ -524,7 +567,9 @@ pub(crate) fn composite(vm: &mut Vm, fb: &mut Framebuffer, generation: u64, shad
     let mut elements = Vec::new();
     let mut masks = Vec::new();
     let mut foreground = Vec::new();
-    collect(vm, root, vm.density, &mut elements, &mut masks, &mut foreground);
+    let mut foreground_text = Vec::new();
+    collect(vm, root, vm.density, &mut elements, &mut masks, &mut foreground,
+            &mut foreground_text);
     // Con la cortina bajada, el cristal de la app que queda bajo
     // ella (p. ej. el dock) no se compone encima de la cortina;
     // lo que asoma por debajo del borde revelado sí conserva el suyo.
@@ -532,8 +577,12 @@ pub(crate) fn composite(vm: &mut Vm, fb: &mut Framebuffer, generation: u64, shad
         elements.retain(|e| e.y >= shade_reveal as f32);
         masks.retain(|(n, _, _)| n.bounds.1 >= shade_reveal);
         foreground.retain(|(n, _, _)| n.bounds.1 >= shade_reveal);
+        foreground_text.retain(|n| n.bounds.1 >= shade_reveal);
     }
     if elements.is_empty() && masks.is_empty() {
+        for node in &foreground_text {
+            crate::gui::draw_subtree(fb, node);
+        }
         return;
     }
     let (w, h) = (fb.width, fb.height);
@@ -542,6 +591,9 @@ pub(crate) fn composite(vm: &mut Vm, fb: &mut Framebuffer, generation: u64, shad
         // pasada, hay que dibujarlo igualmente (sin cristal).
         for (node, alpha, _) in &foreground {
             crate::gui::redraw_node_src(fb, node, *alpha);
+        }
+        for node in &foreground_text {
+            crate::gui::draw_subtree(fb, node);
         }
         return;
     };
@@ -602,6 +654,10 @@ pub(crate) fn composite(vm: &mut Vm, fb: &mut Framebuffer, generation: u64, shad
     restore_fg_discs(&mut fb.pixels, w, h, &saved_discs);
     for (node, alpha, _) in &foreground {
         crate::gui::redraw_node_src(fb, node, *alpha);
+    }
+    // Texto fg por encima del cristal con gaussiano, nítido.
+    for node in &foreground_text {
+        crate::gui::draw_subtree(fb, node);
     }
 }
 
@@ -973,6 +1029,14 @@ mod tests {
         assert_eq!(el.holes_n, 0);
         assert_eq!(el.fg_holes_n, 1);
         assert_eq!(el.fg_holes[0], (228.0, 1320.0, 44.0));
+        // Dock y tiradores de bloqueo con gaussiano ligero
+        // (orden de Raúl 2026-12-29): blur=3 en la marca clean
+        // y texto fg que no es un elemento de cristal.
+        let el = parse_tag(
+            "asteroid:liquid-glass;shape=rounded;radius=40;clean=1;fg=304,40,22;noshade=1;blur=3",
+            (0, 1240, 700, 160), 2.0, false).unwrap();
+        assert!(el.clean && el.no_shade && el.blur == 6.0);
+        assert!(parse_tag(FG_TAG, b, 2.0, false).is_none());
         // Panel de cortina: blur + panel en la marca.
         let el = parse_tag(
             "asteroid:liquid-glass;shape=rounded;radius=28;blur=3;panel=1",

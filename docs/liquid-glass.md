@@ -111,6 +111,7 @@ Parámetros opcionales, separados por `;`:
 | `clean` | `1` \| `0` | `0`; cristal limpio sobre fondo de color (dock) |
 | `noshade` | `1` \| `0` | `0`; sin sombra interior del rim (píldoras de bloqueo) |
 | `panel` | `1` \| `0` | `0`; panel grande del sistema (cortina): lupa con desplazamiento saturado, borde inferior redondeado, blur reducido a 1/4 |
+| marca `asteroid:liquid-glass-fg` | en un `TextView` | texto por encima del cristal: se retira de la primera pasada y se redibuja nítido tras componer (texto de las píldoras de bloqueo con gaussiano) |
 | `ox` / `ow` / `oy` / `oh` | dp, p. ej. `ox=-32;ow=64;oy=-20;oh=40` | `0`; desplaza/ensancha la geometría del cristal respecto a la vista (tiradores pegados al borde: lado recto a ras de pantalla; slider de bloqueo: lente completa grande centrada en el tirador) |
 
 ### 3b. Cristal en la fuente de un texto (máscara de glifos)
@@ -195,7 +196,8 @@ app ni elemento.
   pantalla de inicio vigente. El dock lo dibujaba `HomeView` en su
   lienzo como caja translúcida pintada; ahora, si la feature existe,
   `HomeLayout` coloca una vista transparente marcada sobre la caja
-  del dock (`shape=rounded;radius=28;interactive=1;clean=1`, sin gaussiano)
+  del dock (`shape=rounded;radius=28;interactive=1;clean=1;blur=3`,
+  variante con desenfoque gaussiano ligero desde 2026-12-29)
   y Asteroid compone el cristal. Sin feature (Android normal) se
   pinta la caja de siempre: fallback intacto.
 - Iconos sobre el cristal: un disco `fg` circular por icono del dock
@@ -1097,6 +1099,26 @@ No verificado:
   `fg_disc_restore_puts_icon_over_glass_without_touching_outside`).
   Sin verificar en hardware M11/S3 mini; no se firma OTA sin
   orden de Raul.
+
+- Dock y tiradores de bloqueo con gaussiano (orden de Raúl
+  2026-12-29: «Ahora el glass del dock va a ser la variante con
+  desenfoque gusiano y al de la pantalla de bloqueo también los
+  tiradores»). Solo dock y píldoras de bloqueo: `blur=3` en sus
+  marcas `clean`, la variante del botón con blur aprobado;
+  cortina, llamada, dígitos y demo intactos. Iconos `fg` por
+  encima nítidos sin sombra difuminada debajo (no regresa el
+  disco limpiado) y texto de la píldora por encima con la marca
+  nueva `asteroid:liquid-glass-fg` (fuera de la primera pasada,
+  redibujado tras componer, sin que el gaussiano le afecte).
+  La purificación RGB del pase de blur se salta en `clean`:
+  posterizaba el filo sobre el fondo azul a azul eléctrico con
+  motas de verde puro (test nuevo
+  `clean_blur_rim_is_not_posterized`). Verificado en modo
+  grabación simulado M11 720x1560: inicio, bloqueo en reposo y
+  deslizando con desenfoque visible y cristal presente, toque
+  del dock abre Teléfono y gesto de desbloqueo reverificado.
+  Tests crate 29/29 y VM liquid 6/6. Sin verificar en hardware
+  M11/S3 mini; no se firma OTA sin orden de Raúl.
 
 ## Compilar, ejecutar y reproducir
 

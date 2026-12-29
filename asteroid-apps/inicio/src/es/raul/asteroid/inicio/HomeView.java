@@ -418,7 +418,11 @@ class HomeView extends View {
      * cristal muestreando el fondo real y los iconos quedan sobre él,
      * nítidos, mediante discos fg (con huecos hole el disco bajo cada
      * icono se limpiaba por difusión y se veía una sombra difuminada
-     * debajo de cada app, corrección de Raúl 2026-12-29). Al abrir el
+     * debajo de cada app, corrección de Raúl 2026-12-29). Variante
+     * con desenfoque gaussiano ligero blur=3dp (orden de Raúl
+     * 2026-12-29), como el botón con blur aprobado: cristal con
+     * gaussiano encima sin perderlo, iconos fg nítidos por encima.
+     * Al abrir el
      * cajón el cristal se funde antes de que
      * la hoja llegue al dock. Sin la feature no se marca nada y el
      * dock se pinta como siempre (Android normal).
@@ -433,7 +437,7 @@ class HomeView extends View {
         final float left = mDockSide;
         final float top = mDockY - 12 * mDp;
         final StringBuilder tag = new StringBuilder(
-                "asteroid:liquid-glass;shape=rounded;radius=28;interactive=1;clean=1;alpha=");
+                "asteroid:liquid-glass;shape=rounded;radius=28;interactive=1;clean=1;blur=3;alpha=");
         tag.append(alpha);
         for (int i = 0; i < mApps.items.size(); i++) {
             final Apps.Item item = mApps.items.get(i);

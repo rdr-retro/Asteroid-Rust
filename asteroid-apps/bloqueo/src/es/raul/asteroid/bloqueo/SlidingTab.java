@@ -932,6 +932,10 @@ public class SlidingTab extends ViewGroup {
             // conserva.
             if (mGlassElongatedPill) {
                 slider.text.setShadowLayer(0, 0, 0, 0);
+                // Texto por encima del cristal con gaussiano:
+                // el sistema lo retira de la primera pasada y
+                // lo redibuja tras componer, nitido.
+                slider.text.setTag("asteroid:liquid-glass-fg");
             } else {
                 slider.text.setShadowLayer(3 * mDensity, 0, mDensity, 0x99000000);
             }
@@ -1010,8 +1014,14 @@ public class SlidingTab extends ViewGroup {
         // derecha; radio 22dp) y el sistema lo redibuja despues
         // de componer el cristal, nitido y sin disco. La
         // llamada no lo lleva.
-        final String leftFg = mGlassElongatedPill ? ";fg=304,40,22;noshade=1" : "";
-        final String rightFg = mGlassElongatedPill ? ";fg=46,40,22;noshade=1" : "";
+        // Variante con desenfoque gaussiano ligero blur=3dp en
+        // los tiradores de bloqueo (orden de Raul 2026-12-29),
+        // como el boton con blur aprobado. Solo pildora
+        // alargada: la llamada sigue nitida. Icono fg y texto
+        // (marca liquid-glass-fg) van por encima, nitidos y
+        // sin sombra, sin que el gaussiano les afecte.
+        final String leftFg = mGlassElongatedPill ? ";fg=304,40,22;noshade=1;blur=3" : "";
+        final String rightFg = mGlassElongatedPill ? ";fg=46,40,22;noshade=1;blur=3" : "";
         mLeftSlider.tab.setTag("asteroid:liquid-glass;shape=rounded;radius=40"
                 + ";interactive=1;clean=1;alpha=" + leftAlpha
                 + ";ox=" + leftOx + ";ow=" + leftOw + leftFg);

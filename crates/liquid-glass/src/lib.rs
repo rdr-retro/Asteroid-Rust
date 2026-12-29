@@ -1740,7 +1740,13 @@ fn blur_over_glass(
             // suavizado (corrección de Raúl). Ahora solo un empujón muy
             // suave contra marrones, sin posterizar: el filo con blur se
             // ve desenfocado como el resto. Solo dentro de la forma.
-            if d > -rim && d < 0.0 {
+            // En clean (dock/tiradores con gaussiano, orden de
+            // Raúl 2026-12-29) no hay RGB que purificar: la
+            // purificación empujaba el azul del fondo a azul
+            // eléctrico y el verde intermedio a verde puro en
+            // todo el filo, posterizado. Cristal limpio: el
+            // gaussiano suaviza el color natural y ya.
+            if d > -rim && d < 0.0 && !e.clean {
                 let p = row[i];
                 let (pr, pg, pb) = (p >> 16 & 255, p >> 8 & 255, p & 255);
                 let chroma = pr.max(pg).max(pb) - pr.min(pg).min(pb);
@@ -1774,6 +1780,8 @@ fn blur_over_glass(
                 if d > -2.0 {
                     row[i] = fade_chroma(row[i], fringe_fade(d));
                 }
+            } else if e.clean && d > -2.0 && d < 0.0 {
+                row[i] = fade_chroma(row[i], fringe_fade(d));
             }
             touched += 1;
         }
@@ -2167,6 +2175,53 @@ mod tests {
             "RGB con blur sigue duro: saturados {sat_b} vs normal {sat_p}");
         assert!(brown_b <= brown_p + 20,
             "marrones con blur: {brown_b} vs normal {brown_p}");
+    }
+
+    #[test]
+    fn clean_blur_rim_is_not_posterized() {
+        // Dock y tiradores de bloqueo con gaussiano (orden de
+        // Raúl 2026-12-29): clean + blur sobre fondo azul de
+        // pantalla. La purificación RGB del pase de blur
+        // posterizaba el filo a azul eléctrico con motas de
+        // verde puro; en clean no hay RGB que purificar.
+        let (w, h) = (720, 480);
+        let bg: Vec<u32> = (0..w * h)
+            .map(|i| {
+                let (x, y) = (i % w, i / w);
+                let r = 20 + (x * 40 / w) as u32;
+                let g = 80 + (y * 60 / h) as u32;
+                let b = 170 + (x * 50 / w) as u32;
+                0xff00_0000 | r << 16 | g << 8 | b
+            })
+            .collect();
+        let mut el = GlassElement::capsule(60.0, 160.0, 600.0, 160.0);
+        el.radius = 56.0;
+        el.clean = true;
+        el.interactive = true;
+        el.blur = 6.0;
+        let mut surface = bg.clone();
+        let mut c = GlassContainer::new(Quality::Full);
+        c.set_elements(vec![el]);
+        c.render_in_place(&mut surface, w, h, 1);
+        let (mut max_chroma, mut pure_green) = (0u32, 0usize);
+        for y in 0..h {
+            for x in 0..w {
+                let (d, _, _) = sdf(&el, x as f32 + 0.5, y as f32 + 0.5);
+                if d >= 0.0 {
+                    // Fuera de la forma: intacto, nada se sale.
+                    assert_eq!(surface[y * w + x], bg[y * w + x]);
+                    continue;
+                }
+                let p = surface[y * w + x];
+                let (r, g, b) = (p >> 16 & 255, p >> 8 & 255, p & 255);
+                max_chroma = max_chroma.max(r.max(g).max(b) - r.min(g).min(b));
+                if g > 180 && r < 80 && b < 120 {
+                    pure_green += 1;
+                }
+            }
+        }
+        assert!(max_chroma <= 175, "filo clean+blur posterizado: croma {max_chroma}");
+        assert_eq!(pure_green, 0, "motas de verde puro en el filo clean+blur");
     }
 
     #[test]
