@@ -69,7 +69,7 @@ if [[ -z ${1:-} || $1 == eclair ]]; then
     classic=()
     if [[ ${1:-} == eclair ]]; then
         apk="$base/android-2.0-local/apps/Launcher.apk"
-        classic=(Calculator Settings Music AlarmClock Browser Contacts Camera Mms)
+        classic=(Calculator Settings Music AlarmClock Contacts Camera Mms)
     fi
     storage="$base/froyo-local/sdcard"
     for name in "${classic[@]}"; do

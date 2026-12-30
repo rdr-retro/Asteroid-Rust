@@ -16,7 +16,9 @@ tiny-skia = { version = "0.11", default-features = false, features = ["std", "si
 mimalloc = { version = "=0.1.52", default-features = false, optional = true }
 
 [features]
-default = ["window", "sqlite", "tls", "fastalloc"]
+default = ["window", "sqlite", "tls", "fastalloc", "toby"]
+# Toby nav, el navegador.
+toby = ["asteroid-vm/toby"]
 # Reservas de memoria rápidas (mimalloc): las del sistema, sobre todo en
 # musl, frenan una VM que crea objetos sin parar. Necesita compilador de C.
 fastalloc = ["dep:mimalloc"]

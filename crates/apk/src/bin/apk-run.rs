@@ -1525,7 +1525,8 @@ fn run_window(vm: &mut Vm, width: usize, height: usize, mut bridge: Option<&mut 
         }
         if !down && !was_down {
             if let (Some((x, y)), Some((_, delta))) = (pos, win.get_scroll_wheel()) {
-                scroll_window(vm, x, y, (-48.0 * delta).round() as i32);
+                let dy = (-48.0 * delta).round() as i32;
+                if !vm.toby_wheel(x, y, dy) { scroll_window(vm, x, y, dy); }
             }
         }
         if !down || pos.is_none() {

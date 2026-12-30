@@ -240,6 +240,7 @@ impl Vm {
 
     /// Texto del teclado para la página. `None`: no lo está editando ella.
     pub(crate) fn web_text(&mut self, text: &str) -> Option<String> {
+        if let Some(t) = self.toby_text(text) { return Some(t); }
         if self.text_served == 0 || !self.has_own_editor(self.focused_view) { return None; }
         self.force_render = true;
         let ok = match text {
@@ -395,24 +396,26 @@ impl Vm {
     }
 
     /// Vista web bajo el dedo, si no hay nada del sistema delante.
-    fn web_view_at(&self, x: i32, y: i32) -> u32 {
-        if !self.web_layer || self.is_locked() || self.power_menu || self.recents_open || self.shade_open
+    pub(crate) fn web_view_at(&self, x: i32, y: i32) -> u32 {
+        let toby = self.toby_view();
+        if (!self.web_layer && toby == 0) || self.is_locked() || self.power_menu || self.recents_open || self.shade_open
             || self.active_dialog.is_some() || self.active_menu.is_some() || self.search_dialog.is_some() { return 0; }
         let height = if self.services.last_render_height > 0 { self.services.last_render_height } else { self.display_height };
         let nav = self.nav_inset();
         let keys = if self.keyboard_open() { gui::keyboard_h() } else { 0 };
         if (self.status_bar && y < gui::status_bar_h()) || y >= height - nav - keys { return 0; }
-        fn walk(vm: &Vm, n: &gui::ViewNode, x: i32, y: i32) -> Option<u32> {
+        fn walk(vm: &Vm, n: &gui::ViewNode, x: i32, y: i32, toby: u32) -> Option<u32> {
             let b = n.bounds;
             if n.visibility != 0 || x < b.0 || y < b.1 || x >= b.0 + b.2 || y >= b.1 + b.3 { return None; }
+            if n.handle != 0 && n.handle == toby { return Some(n.handle); }
             if n.handle != 0 && vm.object_class(n.handle).is_some_and(|c| vm.class_is(c, crate::web17::VIEW)) { return Some(n.handle); }
             // Lo de delante tapa a lo de detrás.
             n.children.iter().rev().find(|c| {
                 let b = c.bounds;
                 c.visibility == 0 && x >= b.0 && y >= b.1 && x < b.0 + b.2 && y < b.1 + b.3
-            }).and_then(|c| walk(vm, c, x, y))
+            }).and_then(|c| walk(vm, c, x, y, toby))
         }
-        self.content_view.as_ref().and_then(|root| walk(self, root, x, y)).unwrap_or(0)
+        self.content_view.as_ref().and_then(|root| walk(self, root, x, y, toby)).unwrap_or(0)
     }
 
     /// El dedo se ha puesto: cuándo, para medir luego su velocidad.

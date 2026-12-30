@@ -15,9 +15,12 @@ sqlite = ["dep:rusqlite"]
 # Optional so the M11 init can stay lean until it opts in;
 # host apk-run enables it through asteroid-apk default features.
 tls = ["dep:rustls", "dep:webpki-roots"]
+# Toby nav, el navegador del sistema. Usa el `curl` del equipo, así que solo en PC.
+toby = ["dep:toby-nav"]
 
 [dependencies]
 ab_glyph = "0.2"
+toby-nav = { git = "https://github.com/rdr-retro/Toby-webkit", rev = "2c1499c8021614201675060a2227008060c0e3f7", optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 webpki-roots = { version = "0.26", optional = true }
 rusqlite = { version = "0.32", features = ["bundled", "collation"], optional = true }
