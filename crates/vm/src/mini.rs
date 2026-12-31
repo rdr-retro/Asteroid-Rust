@@ -102,6 +102,11 @@ const MESSAGE: &str = "Landroid/os/Message;";
 const LOCAL: &str = "Landroid/app/LocalActivityManager;";
 const ACTIVITY: &str = "Landroid/app/Activity;";
 const WINDOW: &str = "Landroid/view/Window;";
+const RELATIVE: &str = "Landroid/widget/RelativeLayout;";
+const RAF: &str = "Ljava/io/RandomAccessFile;";
+const TIME: &str = "Landroid/text/format/Time;";
+const DATES: &str = "Landroid/text/format/DateUtils;";
+const SWITCHER: &str = "Landroid/widget/ViewSwitcher;";
 const EXACTLY: u32 = 0x4000_0000;
 const AT_MOST: u32 = 0x8000_0000;
 const MODE: u32 = 0xc000_0000;
@@ -153,7 +158,9 @@ impl Vm {
                     .or_insert_with(|| Arc::new(crate::classmap::build(&self.dexes[d], n, d))).clone();
                 if let Some(m) = info.methods.iter().find(|m| m.name == name && m.signature == sig && matches!(m.kind, MethodKind::Code { .. })) {
                     // Un `...Manager` solo habla con su servicio, que aquí no está.
-                    let service = c.starts_with("Landroid/") && c.ends_with("Manager;") && m.access_flags & 8 == 0;
+                    let service = (c.starts_with("Landroid/") && c.ends_with("Manager;") || c.starts_with("Landroid/webkit/Web")) && m.access_flags & 8 == 0;
+                    // Sin administrador del equipo, todo está permitido.
+                    if service && name.starts_with("getAllow") { return Some((c, MethodInfo { kind: MethodKind::Native(NativeFn::MiniFn), ..m.clone() })); }
                     return Some((c, if service { MethodInfo { kind: MethodKind::Native(NativeFn::MiniDefault), ..m.clone() } } else { m.clone() }));
                 }
             }
@@ -334,6 +341,30 @@ impl Vm {
             ("Landroid/opengl/Matrix;", "multiplyMM", "([FI[FI[FI)V", 9),
             ("Landroid/opengl/Matrix;", "multiplyMV", "([FI[FI[FI)V", 9),
             ("Landroid/util/EventLog;", "writeEvent", "(II)I", 9),
+            ("Ljava/util/Calendar;", "getFirstDayOfWeek", "()I", 1),
+            (ALERT, "setSingleChoiceItems", "(IILandroid/content/DialogInterface$OnClickListener;)Landroid/app/AlertDialog$Builder;", 1),
+            (ALERT, "setSingleChoiceItems", "([Ljava/lang/CharSequence;ILandroid/content/DialogInterface$OnClickListener;)Landroid/app/AlertDialog$Builder;", 1),
+            (ALERT, "setSingleChoiceItems", "(Landroid/widget/ListAdapter;ILandroid/content/DialogInterface$OnClickListener;)Landroid/app/AlertDialog$Builder;", 1),
+            (TEXT, "onKeyDown", "(ILandroid/view/KeyEvent;)Z", 1),
+            (SWITCHER, "setFactory", "(Landroid/widget/ViewSwitcher$ViewFactory;)V", 1),
+            (SWITCHER, "getCurrentView", "()Landroid/view/View;", 1),
+            (SWITCHER, "getNextView", "()Landroid/view/View;", 1),
+            ("Landroid/media/ToneGenerator;", "setVolume", "(F)V", 1),
+            (DATES, "getDayOfWeekString", "(II)Ljava/lang/String;", 9), (DATES, "getMonthString", "(II)Ljava/lang/String;", 9),
+            (DATES, "getAMPMString", "(I)Ljava/lang/String;", 9), (DATES, "isToday", "(J)Z", 9),
+            (DATES, "formatDateTime", "(Landroid/content/Context;JI)Ljava/lang/String;", 9),
+            (DATES, "formatDateRange", "(Landroid/content/Context;JJI)Ljava/lang/String;", 9),
+            (TIME, "normalize", "(Z)J", 1), (TIME, "toMillis", "(Z)J", 1), (TIME, "set", "(J)V", 1), (TIME, "setToNow", "()V", 1),
+            (TIME, "before", "(Landroid/text/format/Time;)Z", 1), (TIME, "after", "(Landroid/text/format/Time;)Z", 1),
+            (TIME, "parse", "(Ljava/lang/String;)Z", 1), (TIME, "format2445", "()Ljava/lang/String;", 1), (TIME, "switchTimezone", "(Ljava/lang/String;)V", 1),
+            ("Landroid/media/AudioManager;", "getParameters", "(Ljava/lang/String;)Ljava/lang/String;", 1),
+            ("Landroid/content/SharedPreferences;", "registerOnSharedPreferenceChangeListener", "(Landroid/content/SharedPreferences$OnSharedPreferenceChangeListener;)V", 1),
+            ("Landroid/content/SharedPreferences;", "unregisterOnSharedPreferenceChangeListener", "(Landroid/content/SharedPreferences$OnSharedPreferenceChangeListener;)V", 1),
+            ("Landroid/app/ActivityManager;", "getRunningTasks", "(I)Ljava/util/List;", 1),
+            (RAF, "seek", "(J)V", 1), (RAF, "getFilePointer", "()J", 1), (RAF, "read", "([B)I", 1), (RAF, "read", "([BII)I", 1),
+            (RAF, "readFully", "([B)V", 1), (RAF, "readFully", "([BII)V", 1), (RAF, "write", "([B)V", 1), (RAF, "write", "([BII)V", 1),
+            ("Landroid/app/Activity;", "getCallingPackage", "()Ljava/lang/String;", 1),
+            ("Landroid/app/admin/DevicePolicyManager;", "getAllowCamera", "(Landroid/content/ComponentName;)Z", 1),
             ("Landroid/util/EventLog;", "writeEvent", "(IJ)I", 9),
             ("Landroid/util/EventLog;", "writeEvent", "(ILjava/lang/String;)I", 9),
             ("Landroid/util/EventLog;", "writeEvent", "(I[Ljava/lang/Object;)I", 9),
@@ -618,6 +649,18 @@ impl Vm {
             }
             "getDecorView" => {
                 let own = self.obj_field(me, WINDOW, "mini:decor", VIEW);
+                // Hay apps que cuelgan sus vistas de la ventana sin setContentView.
+                if own == 0 && self.content_view.is_none() {
+                    const FRAME: &str = "Landroid/widget/FrameLayout;";
+                    let mut root = ViewNode::new(FRAME);
+                    root.handle = self.alloc_object(FRAME)?;
+                    root.id = 0x0102_0002;
+                    (root.layout_width, root.layout_height) = (gui::MATCH_PARENT, gui::MATCH_PARENT);
+                    let h = root.handle;
+                    self.set_obj_field(h, VIEW, "mId", "I", 0x0102_0002);
+                    self.content_view = Some(root);
+                    return Ok(Outcome::ReturnObject(h));
+                }
                 if own != 0 { Ok(Outcome::ReturnObject(own)) } else { self.native_android_framework_fn(declaring, args, sig, name, pc) }
             }
             "getParent" if declaring == ACTIVITY => Ok(Outcome::ReturnObject(self.obj_field(me, ACTIVITY, "mini:parent", ACTIVITY))),
@@ -654,6 +697,96 @@ impl Vm {
                 Outcome::ReturnInt(v) if v != 0 => self.native_android_framework_fn(declaring, args, sig, name, pc),
                 _ => Ok(Outcome::ReturnObject(0)),
             },
+            n if n.starts_with("getAllow") => int(1),
+            "seek" | "getFilePointer" | "read" | "readFully" | "write" if declaring == RAF => {
+                use crate::object::ObjectKind;
+                let bytes = a(1);
+                let whole = sig.starts_with("([B)");
+                let (from, len) = if name == "seek" || name == "getFilePointer" { (0, 0) } else if whole { (0, self.array_len(bytes).unwrap_or(0)) } else { (a(2) as usize, a(3) as usize) };
+                let given: Vec<u8> = if name == "write" { (0..len).map(|i| self.array_get_at(bytes, from + i).unwrap_or(0) as u8).collect() } else { vec![] };
+                let Some(ObjectKind::RustRandomAccessFile { data, pos, .. }) = self.heap.get_mut((me as usize).wrapping_sub(1)).map(|o| &mut o.kind) else { return Err(VmError::Io("archivo cerrado".into())) };
+                match name {
+                    "seek" => { *pos = (u64::from(a(1)) | u64::from(a(2)) << 32) as usize; return void; }
+                    "getFilePointer" => return Ok(Outcome::ReturnWide(*pos as i64)),
+                    "write" => {
+                        if data.len() < *pos + len { data.resize(*pos + len, 0); }
+                        data[*pos..*pos + len].copy_from_slice(&given);
+                        *pos += len;
+                        return void;
+                    }
+                    _ => {}
+                }
+                let got: Vec<u8> = data.get(*pos..).unwrap_or(&[]).iter().take(len).copied().collect();
+                *pos += got.len();
+                if name == "readFully" && got.len() < len { return Err(VmError::Throw("Ljava/io/EOFException;".into(), String::new())); }
+                for (i, b) in got.iter().enumerate() { self.array_set_at(bytes, from + i, *b as i8 as i64 as u64)?; }
+                if name == "readFully" { void } else { int(if got.is_empty() && len > 0 { -1 } else { got.len() as i32 }) }
+            }
+            "getRunningTasks" => {
+                const TASK: &str = "Landroid/app/ActivityManager$RunningTaskInfo;";
+                let list = self.alloc_object("Ljava/util/ArrayList;")?;
+                self.local_roots.push(list);
+                self.call_instance(list, "<init>", "()V", &[list])?;
+                let open: Vec<(String, String)> = self.activity_stack.iter().rev().take(a(1) as i32 as usize).map(|r| (r.package.clone(), r.descriptor.clone())).collect();
+                for (i, (package, class)) in open.into_iter().enumerate() {
+                    let t = self.alloc_object(TASK)?;
+                    self.local_roots.push(t);
+                    let c = self.make_component_name(&package, &class)?;
+                    for f in ["baseActivity", "topActivity"] { self.set_obj_field(t, TASK, f, COMPONENT, c); }
+                    for (f, v) in [("id", i as u32), ("numActivities", 1), ("numRunning", 1)] { self.set_obj_field(t, TASK, f, "I", v); }
+                    self.call_instance(list, "add", "(Ljava/lang/Object;)Z", &[list, t])?;
+                }
+                Ok(Outcome::ReturnObject(list))
+            }
+            _ if declaring == TIME || declaring == DATES => match self.time_call(declaring, me, args, sig, name) {
+                Some(r) => r,
+                None => self.mini_default(sig),
+            },
+            // El volumen de los tonos: el normal.
+            "getParameters" => Ok(Outcome::ReturnObject(self.alloc_string("1.0"))),
+            // Las teclas escriben en el campo, como con un teclado de verdad.
+            "onKeyDown" if declaring == TEXT => {
+                if !self.mini_is(me, "Landroid/widget/EditText;") { return int(0); }
+                let key = a(1);
+                let typed = match key {
+                    7..=16 => char::from_digit(key - 7, 10),
+                    17 => Some('*'), 18 => Some('#'), 55 => Some(','), 56 => Some('.'), 62 => Some(' '), 81 => Some('+'),
+                    29..=54 => char::from_u32('a' as u32 + key - 29),
+                    67 => None,
+                    _ => return int(0),
+                };
+                let mut text = self.find_view_node_mut(me).map(|n| n.text.clone()).unwrap_or_default();
+                match typed { Some(c) => text.push(c), None => { text.pop(); } }
+                let t = self.alloc_string(&text);
+                self.call_instance(me, "setText", "(Ljava/lang/CharSequence;)V", &[me, t])?;
+                int(1)
+            }
+            "setFactory" => {
+                for _ in 0..2 {
+                    if let Outcome::ReturnObject(v @ 1..) = self.call_instance(a(1), "makeView", "()Landroid/view/View;", &[a(1)])? {
+                        self.call_instance(me, "addView", "(Landroid/view/View;)V", &[me, v])?;
+                    }
+                }
+                void
+            }
+            "getCurrentView" | "getNextView" if declaring == SWITCHER => {
+                let v = self.find_view_node_mut(me).map_or(0, |n| {
+                    let at = n.displayed_child.max(0) as usize;
+                    n.children.get(if name == "getCurrentView" { at } else { 1 - at.min(1) }).map_or(0, |c| c.handle)
+                });
+                Ok(Outcome::ReturnObject(v))
+            }
+            // En España la semana empieza en lunes (Calendar.MONDAY).
+            "getFirstDayOfWeek" => int(2),
+            // De momento sin la marca de la opción elegida.
+            "setSingleChoiceItems" => {
+                let kind = sig.split(['I', ';']).next().unwrap_or("");
+                match kind {
+                    "(" => self.call_instance(me, "setItems", "(ILandroid/content/DialogInterface$OnClickListener;)Landroid/app/AlertDialog$Builder;", &[me, a(1), a(3)]),
+                    k if k.starts_with("([") => self.call_instance(me, "setItems", "([Ljava/lang/CharSequence;Landroid/content/DialogInterface$OnClickListener;)Landroid/app/AlertDialog$Builder;", &[me, a(1), a(3)]),
+                    _ => self.call_instance(me, "setAdapter", "(Landroid/widget/ListAdapter;Landroid/content/DialogInterface$OnClickListener;)Landroid/app/AlertDialog$Builder;", &[me, a(1), a(3)]),
+                }
+            }
             "getInteger" => self.call_instance(me, "getInt", "(II)I", args),
             "measure" if self.mini_home_on_top() => { self.mini_measure(me, a(1), a(2))?; void }
             "onMeasure" if self.mini_home_on_top() => { self.mini_on_measure(me, a(1), a(2))?; void }
@@ -943,14 +1076,20 @@ impl Vm {
         let (pad, least, vertical) = (n.padding, (n.min_width, n.min_height), n.orientation_vertical);
         let across = pad[0] + pad[2];
         let down = pad[1] + pad[3];
-        if self.mini_is(view, LINEAR) {
+        if self.mini_is(view, RELATIVE) {
+            let (w, h) = self.mini_relative(view, ws, hs)?;
+            self.mini_set_measured(view, resolve(w.max(least.0), ws), resolve(h.max(least.1), hs));
+        } else if self.mini_is(view, LINEAR) && !self.mini_is(view, "Landroid/widget/TableLayout;") {
             let kids = self.mini_kids(view);
             let (mut used, mut wide, mut weights) = (0, 0, 0.0);
             for k in &kids {
                 let (mw, mh) = (k.margin[0] + k.margin[2], k.margin[1] + k.margin[3]);
                 weights += k.weight;
-                let (cw, ch) = if vertical { (child_spec(ws, across + mw, k.w), child_spec(hs, down + mh + used, k.h)) }
-                    else { (child_spec(ws, across + mw + used, k.w), child_spec(hs, down + mh, k.h)) };
+                // Desde el primer hijo con peso, cada uno se mide con todo el
+                // sitio: el reparto de después quita lo que sobre.
+                let before = if weights == 0.0 { used } else { 0 };
+                let (cw, ch) = if vertical { (child_spec(ws, across + mw, k.w), child_spec(hs, down + mh + before, k.h)) }
+                    else { (child_spec(ws, across + mw + before, k.w), child_spec(hs, down + mh, k.h)) };
                 self.mini_measure(k.view, cw, ch)?;
                 let m = self.mini_measured(k.view);
                 if vertical { used += m.1 + mh; wide = wide.max(m.0 + mw); } else { used += m.0 + mw; wide = wide.max(m.1 + mh); }
@@ -971,6 +1110,16 @@ impl Vm {
                     }
                 }
                 used = (main & !MODE) as i32 - pads;
+            }
+            // Quien pide MATCH_PARENT en un grupo que se ajusta toma el tamaño del mayor.
+            let (cross, pads) = if vertical { (ws, across) } else { (hs, down) };
+            if cross & MODE != EXACTLY {
+                let full = resolve(wide + pads, cross) - pads;
+                for k in kids.iter().filter(|k| if vertical { k.w == -1 } else { k.h == -1 }) {
+                    let m = self.mini_measured(k.view);
+                    if vertical { self.mini_measure(k.view, EXACTLY | (full - k.margin[0] - k.margin[2]).max(0) as u32, EXACTLY | m.1 as u32)?; }
+                    else { self.mini_measure(k.view, EXACTLY | m.0 as u32, EXACTLY | (full - k.margin[1] - k.margin[3]).max(0) as u32)?; }
+                }
             }
             let (w, h) = if vertical { (wide, used) } else { (used, wide) };
             self.mini_set_measured(view, resolve((w + across).max(least.0), ws), resolve((h + down).max(least.1), hs));
@@ -1002,6 +1151,80 @@ impl Vm {
             self.mini_set_measured(view, w, h);
         }
         Ok(())
+    }
+
+    /// `RelativeLayout`: mide y sitúa a los hijos según sus reglas, primero
+    /// aquellos de los que dependen otros. Devuelve el tamaño del contenido.
+    fn mini_relative(&mut self, view: u32, ws: u32, hs: u32) -> Result<(i32, i32), VmError> {
+        struct Child { view: u32, id: i32, size: (i32, i32), margin: [i32; 4], rules: Vec<(String, i32)>, gone: bool, at: Option<[i32; 4]> }
+        let Some(n) = self.find_view_node_mut(view) else { return Ok((0, 0)) };
+        let (pad, gravity) = (n.padding, n.gravity.max(0));
+        let mut kids: Vec<Child> = n.children.iter().filter(|c| c.handle != 0).map(|c| Child { view: c.handle, id: c.id, size: (c.layout_width, c.layout_height),
+            margin: c.margin, rules: c.relative_rules.clone(), gone: c.visibility == 8, at: None }).collect();
+        // Con AT_MOST hay un tope, pero aún no un tamaño contra el que centrar.
+        let size = |s: u32| (s & MODE == EXACTLY).then_some((s & !MODE) as i32);
+        let limit = |s: u32| (s & MODE != 0).then_some((s & !MODE) as i32);
+        let (w, h) = (size(ws), size(hs));
+        for _ in 0..=kids.len() {
+            let mut waiting = false;
+            for i in 0..kids.len() {
+                if kids[i].at.is_some() { continue; }
+                // Un ancla en GONE no cuenta; una sin colocar, hay que esperarla.
+                let find = |name: &str| kids[i].rules.iter().find(|r| r.0 == name).and_then(|r| kids.iter().find(|k| k.id == r.1 && k.id > 0 && !k.gone)).map(|k| k.at);
+                let yes = |name: &str| kids[i].rules.iter().any(|r| r.0 == name && r.1 != 0);
+                const ANCHORS: [&str; 9] = ["layout_toLeftOf", "layout_toRightOf", "layout_above", "layout_below", "layout_alignLeft", "layout_alignRight", "layout_alignTop", "layout_alignBottom", "layout_alignBaseline"];
+                if ANCHORS.iter().any(|a| find(a) == Some(None)) { waiting = true; continue; }
+                let anchor = |name: &str| find(name).flatten();
+                let m = kids[i].margin;
+                let left = anchor("layout_toRightOf").map(|a| a[2]).or(anchor("layout_alignLeft").map(|a| a[0])).or(yes("layout_alignParentLeft").then_some(pad[0])).map(|v| v + m[0]);
+                let right = anchor("layout_toLeftOf").map(|a| a[0]).or(anchor("layout_alignRight").map(|a| a[2])).or(w.filter(|_| yes("layout_alignParentRight")).map(|w| w - pad[2])).map(|v| v - m[2]);
+                let top = anchor("layout_below").map(|a| a[3]).or(anchor("layout_alignTop").or(anchor("layout_alignBaseline")).map(|a| a[1])).or(yes("layout_alignParentTop").then_some(pad[1])).map(|v| v + m[1]);
+                let bottom = anchor("layout_above").map(|a| a[1]).or(anchor("layout_alignBottom").map(|a| a[3])).or(h.filter(|_| yes("layout_alignParentBottom")).map(|h| h - pad[3])).map(|v| v - m[3]);
+                let spec = |start: Option<i32>, end: Option<i32>, own: i32, room: Option<i32>, fixed: bool, p: (i32, i32), m: (i32, i32)| match (start, end) {
+                    (Some(a), Some(b)) => EXACTLY | (b - a).max(0) as u32,
+                    _ if own >= 0 => EXACTLY | own as u32,
+                    _ => match room {
+                        None => 0,
+                        Some(r) => {
+                            let free = (end.unwrap_or(r - p.1 - m.1) - start.unwrap_or(p.0 + m.0)).max(0) as u32;
+                            if own == -1 && fixed { EXACTLY | free } else { AT_MOST | free }
+                        }
+                    },
+                };
+                let (cw, ch) = (spec(left, right, kids[i].size.0, limit(ws), w.is_some(), (pad[0], pad[2]), (m[0], m[2])), spec(top, bottom, kids[i].size.1, limit(hs), h.is_some(), (pad[1], pad[3]), (m[1], m[3])));
+                let (centre_x, centre_y) = (yes("layout_centerHorizontal") || yes("layout_centerInParent"), yes("layout_centerVertical") || yes("layout_centerInParent"));
+                let v = kids[i].view;
+                self.mini_measure(v, cw, ch)?;
+                let (mw, mh) = self.mini_measured(v);
+                let put = |start: Option<i32>, end: Option<i32>, size: i32, room: Option<i32>, centre: bool, first: i32| match (start, end) {
+                    (Some(a), _) => a,
+                    (None, Some(b)) => b - size,
+                    _ if centre && room.is_some() => (room.unwrap_or(0) - size) / 2,
+                    _ => first,
+                };
+                let (x, y) = (put(left, right, mw, w, centre_x, pad[0] + m[0]), put(top, bottom, mh, h, centre_y, pad[1] + m[1]));
+                kids[i].at = Some([x, y, x + mw, y + mh]);
+            }
+            if !waiting { break; }
+        }
+        let shown: Vec<[i32; 4]> = kids.iter().filter(|k| !k.gone).filter_map(|k| k.at.map(|a| [a[0] - k.margin[0], a[1] - k.margin[1], a[2] + k.margin[2], a[3] + k.margin[3]])).collect();
+        let used = shown.iter().fold((0, 0), |u, a| (u.0.max(a[2]), u.1.max(a[3])));
+        // gravity mueve el conjunto entero.
+        let first = shown.iter().fold((i32::MAX, i32::MAX), |u, a| (u.0.min(a[0]), u.1.min(a[1])));
+        let move_by = |g: i32, room: Option<i32>, lo: i32, hi: i32, p: (i32, i32)| match (room, g) {
+            (Some(r), 1) => (r - p.0 - p.1 - (hi - lo)) / 2 + p.0 - lo,
+            (Some(r), 5) => r - p.1 - hi,
+            _ => 0,
+        };
+        let full = |k: &Child, names: &[&str]| k.rules.iter().any(|r| names.contains(&r.0.as_str()) && r.1 != 0);
+        let (dx, dy) = if shown.is_empty() { (0, 0) } else { (move_by(gravity & 7, w, first.0, used.0, (pad[0], pad[2])), move_by(gravity >> 4 & 7, h, first.1, used.1, (pad[1], pad[3]))) };
+        for k in &kids {
+            let Some(a) = k.at else { continue };
+            // El centrado horizontal ya está hecho; gravity no lo repite.
+            let dx = if full(k, &["layout_centerHorizontal", "layout_centerInParent"]) { 0 } else { dx };
+            for (f, v) in ["mini:rl", "mini:rt", "mini:rr", "mini:rb"].into_iter().zip([a[0] + dx, a[1] + dy, a[2] + dx, a[3] + dy]) { self.set_obj_field(k.view, VIEW, f, "I", v as u32); }
+        }
+        Ok((used.0 + pad[2], used.1 + pad[3]))
     }
 
     /// `View.layout`: sitio nuevo, y `onLayout` para los hijos.
@@ -1039,7 +1262,14 @@ impl Vm {
             5 => end - size - m.1,
             _ => start + m.0,
         };
-        if self.mini_is(view, LINEAR) {
+        if self.mini_is(view, RELATIVE) {
+            // Ya sabe el tamaño final: se coloca con él.
+            self.mini_relative(view, EXACTLY | w as u32, EXACTLY | h as u32)?;
+            for k in self.mini_kids(view) {
+                let at = ["mini:rl", "mini:rt", "mini:rr", "mini:rb"].map(|f| self.obj_field(k.view, VIEW, f, "I") as i32);
+                self.mini_layout(k.view, at)?;
+            }
+        } else if self.mini_is(view, LINEAR) && !self.mini_is(view, "Landroid/widget/TableLayout;") {
             let kids = self.mini_kids(view);
             let mut sizes = vec![];
             for k in &kids { sizes.push(self.mini_measured(k.view)); }
@@ -1367,7 +1597,18 @@ impl Vm {
         let mut call = |vm: &mut Vm, h: u32, name: &str, sig: &str, args: &[u32]| match vm.call_instance(h, name, sig, args) {
             Ok(Outcome::ReturnInt(v)) => v != 0,
             Ok(_) => false,
-            Err(e) => { let why = vm.describe_error(&e); vm.log_framework(format!("TouchWiz: {name} falló: {why}")); false }
+            Err(e) => {
+                let why = vm.describe_error(&e);
+                vm.log_framework(format!("TouchWiz: {name} falló: {why}"));
+                // Un toque que acaba en error casi siempre es una app que no arranca.
+                if action == 1 {
+                    println!("la app no ha podido abrirse: {why}");
+                    vm.toast_text = Some("Esta aplicación todavía no puede abrirse".into());
+                    vm.toast_until = Some((0, std::time::Instant::now() + std::time::Duration::from_millis(3500)));
+                    vm.force_render = true;
+                }
+                false
+            }
         };
         (listener != 0 && call(self, listener, "onTouch", "(Landroid/view/View;Landroid/view/MotionEvent;)Z", &[listener, view, event]))
             || call(self, view, "onTouchEvent", TOUCH, &[view, event])

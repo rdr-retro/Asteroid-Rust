@@ -126,7 +126,7 @@ pub fn load_mini_system(vm: &mut Vm, dir: &Path) {
         }
     }
     vm.mini_before_system();
-    vm.load_main_dexes(dexes);
+    vm.load_system_dexes(dexes);
     vm.mini_after_system();
 }
 

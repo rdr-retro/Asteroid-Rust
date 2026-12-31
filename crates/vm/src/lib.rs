@@ -7601,6 +7601,9 @@ impl Vm {
         self.load_dexes_of(0, dexes);
     }
 
+    /// Bibliotecas del sistema, visibles para todas las apps.
+    pub fn load_system_dexes(&mut self, dexes: Vec<DexFile>) { self.load_dexes_of(spaces::SYSTEM_GROUP, dexes); }
+
     fn load_dexes_of(&mut self, group: usize, dexes: Vec<DexFile>) -> usize {
         self.method_cache.borrow_mut().clear();
         let id = self.dexes.len();

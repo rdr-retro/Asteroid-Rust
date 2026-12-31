@@ -114,7 +114,7 @@ impl Vm {
     /// siempre, como en el cargador padre de Android.
     pub(crate) fn isolate_dexes(&self, dexes: &[DexFile], group: usize) {
         let (classes, groups) = (&self.classes, &self.dex_groups);
-        let other = |id: usize| groups.get(id).copied().unwrap_or(id) != group;
+        let other = |id: usize| { let g = groups.get(id).copied().unwrap_or(id); g != group && g != SYSTEM_GROUP };
         let mut names: HashMap<String, String> = crate::each_dex(dexes, |_, dex| {
             (0..dex.types.len()).filter_map(|n| dex.peek_type(n))
                 .filter(|t| t.starts_with('L') && classes.dex_id(t).is_some_and(other))
@@ -318,6 +318,9 @@ pub(crate) fn tagged(desc: &str, group: usize) -> String {
 
 /// ¿Es del sistema? Las bibliotecas `android.support` y `android.arch` se
 /// llaman como él, pero las trae cada app con su propio código.
+/// Grupo de los DEX del propio sistema: los ven todas las apps.
+pub(crate) const SYSTEM_GROUP: usize = usize::MAX;
+
 pub(crate) fn system_class(desc: &str) -> bool {
     desc.starts_with("Landroid/") && !desc.starts_with("Landroid/support/") && !desc.starts_with("Landroid/arch/")
 }

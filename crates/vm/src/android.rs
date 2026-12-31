@@ -8145,6 +8145,8 @@ impl Vm {
     /// Estado guardado de una actividad que se abre por primera vez: null,
     /// como en Android. El perfil 2.0 sigue recibiendo un Bundle vacío.
     pub fn first_saved_state(&mut self) -> Result<u32, VmError> {
+        // En un arranque nuevo Android pasa null, y hay apps que lo miran.
+        if self.mini() { return Ok(0); }
         if self.api_profile == crate::profile::ApiProfile::Android17 {
             return Ok(0);
         }
