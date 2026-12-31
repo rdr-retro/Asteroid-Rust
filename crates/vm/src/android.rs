@@ -34770,6 +34770,7 @@ impl Vm {
                         return r;
                     }
                 }
+                if let Some((decl, m)) = self.mini_borrowed(declaring, name, sig) { return self.exec_method(&decl, &m, sig, args, 0); }
                 let rc = self.object_class(recv).unwrap_or("?").to_string();
                 self.log_framework(format!("framework sin implementar: {declaring}{name}{sig} (receptor {rc})"));
                 Err(VmError::NoSuchMethod(format!(

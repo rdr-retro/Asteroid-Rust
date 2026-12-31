@@ -1759,7 +1759,7 @@ impl Vm {
                             self.dex_interfaces.entry(descriptor).or_insert(c.interfaces);
                         }
                     }
-                    self.load_statics(dex, n);
+                    self.load_statics_of(dex, n, true);
                     continue;
                 }
                 // El resto se monta al usarla (como ClassLinker::DefineClass).
@@ -1785,11 +1785,16 @@ impl Vm {
         }
     }
 
-    fn load_statics(&mut self, dex: &Arc<DexFile>, n: usize) {
+    fn load_statics(&mut self, dex: &Arc<DexFile>, n: usize) { self.load_statics_of(dex, n, false); }
+
+    /// `shadow`: la clase ya la trae el motor; en el Mini solo se añaden las
+    /// constantes que él no tenga (un campo a null taparía `Boolean.TYPE`).
+    fn load_statics_of(&mut self, dex: &Arc<DexFile>, n: usize, shadow: bool) {
+        let keep = shadow && self.mini();
         let Ok(cdef) = dex.peek_class(n, false) else { return };
         let Some(cd) = &cdef.class_data else { return };
         for ef in &cd.static_fields {
-            if let Some(f) = dex.peek_field(ef.field_index) {
+            if let Some(f) = dex.peek_field(ef.field_index).filter(|_| !keep) {
                 self.statics.entry((cdef.class_descriptor.clone(), f.name, f.field_type)).or_insert(0);
             }
         }
@@ -1798,6 +1803,7 @@ impl Vm {
         for (ef, value) in cd.static_fields.iter().zip(cdef.static_values.iter()) {
             let Some(f) = dex.peek_field(ef.field_index) else { continue };
             let key = (cdef.class_descriptor.clone(), f.name.clone(), f.field_type.clone());
+            if keep && (matches!(value, EncodedValue::Null) || self.statics.contains_key(&key)) { continue; }
             match value {
                 EncodedValue::Int(v) => {
                     self.statics.insert(key.clone(), *v as u32);
@@ -3935,7 +3941,11 @@ impl Vm {
         };
         let classic = classic.map(|img| {
             let mut n = gui::ViewNode::new("Landroid/view/View;");
-            n.bounds = (0, 0, width as i32, height as i32);
+            let top = if title.is_empty() { 0 } else { self.mini_top() };
+            n.bounds = (0, top, width as i32, height as i32 - top);
+            let mut img: gui::GuiImage = img;
+            img.pixels.drain(..top as usize * width);
+            img.height -= top as usize;
             n.surface_image = Some(img);
             n
         });
@@ -5971,7 +5981,9 @@ impl Vm {
         let found = receiver_class
             .as_deref()
             .and_then(|c| self.find_method_declaring(c, &mref.name, &sig))
-            .or_else(|| self.find_method_declaring(&mref.class_type, &mref.name, &sig));
+            .or_else(|| self.find_method_declaring(&mref.class_type, &mref.name, &sig))
+            .or_else(|| receiver_class.as_deref().and_then(|c| self.mini_borrowed(c, &mref.name, &sig)))
+            .or_else(|| self.mini_borrowed(&mref.class_type, &mref.name, &sig));
         // Un método privado, o de paquete en otro paquete, no redefine al
         // que nombra la llamada aunque se llame igual.
         let found = match (&receiver_class, found) {
@@ -6130,6 +6142,7 @@ impl Vm {
                     other => other,
                 }
             }
+            MethodKind::Native(NativeFn::MiniDefault) => Ok(self.mini_default(sig)?),
             MethodKind::Native(NativeFn::MiniFn) => {
                 self.native_mini_fn(declaring, args, sig, &method.name, pc)
             }
@@ -7350,6 +7363,7 @@ impl Vm {
                     None
                 }
             })
+            .or_else(|| self.mini_borrowed(&class, name, sig))
             .ok_or_else(|| VmError::NoSuchMethod(format!("{class}->{name}{sig}")))?;
         if matches!(method.kind, MethodKind::Code { .. }) {
             self.pending_trace = Some(TraceFrame::new(&declaring, &name, &sig));
@@ -7526,6 +7540,7 @@ impl Vm {
             .iter()
             .find(|m| m.name == name && (sig.is_empty() || m.signature == sig))
             .cloned()
+            .or_else(|| self.mini_borrowed(class, name, sig).map(|(_, m)| m))
             .ok_or_else(|| VmError::NoSuchMethod(format!("{class}->{name}{sig}")))?;
         if name != "<clinit>" {
             self.ensure_initialized(class)?;

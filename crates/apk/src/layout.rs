@@ -43,6 +43,18 @@ pub struct ApkResources {
 
 type BagEntry = std::sync::Arc<(u32, Vec<(u32, res::TypedValue)>)>;
 
+/// Recursos del propio Galaxy Mini: 1 `framework-res`, 2 `twframework-res`.
+static MINI_SYSTEM: std::sync::OnceLock<[Option<ApkResources>; 2]> = std::sync::OnceLock::new();
+
+pub fn set_mini_system(dir: &std::path::Path) {
+    let open = |n: &str| Apk::open_resources(&dir.join(n)).ok().map(|a| ApkResources::from_apk(&a));
+    let _ = MINI_SYSTEM.set([open("framework-res.apk"), open("twframework-res.apk")]);
+}
+
+fn mini_system(package: u32) -> Option<&'static ApkResources> {
+    MINI_SYSTEM.get()?.get((package as usize).checked_sub(1)?)?.as_ref()
+}
+
 impl ApkResources {
     pub fn from_apk(apk: &Apk) -> ApkResources {
         ApkResources {
@@ -104,6 +116,10 @@ impl ApkResources {
     }
 
     fn entry_bytes(&self, name: &str) -> Option<Vec<u8>> {
+        // Un archivo del framework del Mini lleva delante su paquete.
+        if let Some((pkg @ ("1" | "2"), rest)) = name.split_once(':') {
+            return mini_system(pkg.parse().ok()?)?.entry_bytes(rest);
+        }
         let entry = self.entries.iter().find(|e| e.name == name)?;
         zip_extract((*self.data).as_ref(), entry).ok()
     }
@@ -480,9 +496,12 @@ impl ApkResources {
         if self.modern && res_id >> 24 == 1 {
             return framework_value(res_id, self.value_cfg().night);
         }
-        let bytes: &[u8] = (**self.arsc_bytes.as_ref()?).as_ref();
+        let system = mini_system(res_id >> 24);
+        let bytes: &[u8] = (**system.unwrap_or(self).arsc_bytes.as_ref()?).as_ref();
         let cfg = self.value_cfg();
         let mut v = res::resolve_value_cfg(bytes, res_id, &cfg)?;
+        // Una app puede apuntar a un recurso del sistema.
+        if res::mini() && v.data_type == 0x01 && v.data != 0 && v.data >> 24 != res_id >> 24 { return self.resolve_value_uncached(v.data).or(Some(v)); }
         // Follow @references (TYPE_REFERENCE) as AssetManager does; apps
         // alias values across types (e.g. a "dimen" pointing at a string).
         for _ in 0..8 {
@@ -497,6 +516,9 @@ impl ApkResources {
                 None => break,
             }
         }
+        if system.is_some() {
+            if let Some(path) = v.string.as_mut().filter(|s| s.starts_with("res/")) { *path = format!("{}:{path}", res_id >> 24); }
+        }
         Some(v)
     }
 
@@ -510,11 +532,18 @@ impl ApkResources {
     fn drawable(&self, res_id: u32) -> Result<Drawable, String> {
         if res_id >> 24 == 0x01 {
             // El Mini usa las imágenes de su propio framework-res.
+            if res::mini() && self.resolve_value(res_id).is_some() {
+                if let Ok(d) = self.resolved_drawable(res_id) { return Ok(d); }
+            }
             if let Some(img) = asteroid_vm::gui::framework_art(res_id).filter(|_| res::mini()) { return Ok(Drawable::Image((*img).clone())); }
             return framework_drawable(res_id).ok_or_else(|| {
                 format!("drawable del framework android: 0x{res_id:08x} no implementado todavía")
             });
         }
+        self.resolved_drawable(res_id)
+    }
+
+    fn resolved_drawable(&self, res_id: u32) -> Result<Drawable, String> {
         let value = self
             .resolve_value(res_id)
             .ok_or_else(|| format!("recurso 0x{res_id:08x} no resuelto en resources.arsc"))?;
@@ -984,7 +1013,7 @@ impl ApkResources {
         if let Some(hit) = self.bag_cache.lock().ok().and_then(|c| c.get(&key).cloned()) {
             return hit;
         }
-        let bag = self
+        let bag = mini_system(res_id >> 24).unwrap_or(self)
             .arsc_bytes.as_ref().map(|b| -> &[u8] { (**b).as_ref() })
             .and_then(|bytes| {
                 if self.modern {

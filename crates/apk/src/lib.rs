@@ -622,7 +622,7 @@ impl Apk {
         // Una app solo nativa (hasCode="false") no lleva DEX.
         let native_only = entries.iter().any(|e| e.name.starts_with("lib/") && e.name.ends_with(".so"));
         let dex_entry = match find("classes.dex") {
-            None if !native_only => return Err(ApkError::MissingEntry("classes.dex")),
+            None if !native_only && parse_dex => return Err(ApkError::MissingEntry("classes.dex")),
             e => e,
         };
         let dex_size = dex_entry.map_or(0, |e| e.size);
@@ -673,6 +673,11 @@ impl Apk {
 
     pub fn open_path(path: &std::path::Path) -> Result<Apk, ApkError> {
         Self::open_inner(file_bytes(path).map_err(ApkError::Io)?, true, codecache::CodeCache::for_apk(path))
+    }
+
+    /// Solo los recursos: un `framework-res.apk` no trae código.
+    pub fn open_resources(path: &std::path::Path) -> Result<Apk, ApkError> {
+        Self::open_inner(file_bytes(path).map_err(ApkError::Io)?, false, None)
     }
 
     /// Extract any entry by name (layout, drawable, asset...).

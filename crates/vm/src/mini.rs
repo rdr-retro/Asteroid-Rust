@@ -71,6 +71,12 @@ pub(crate) struct Mini {
     /// Desplazamiento del fondo, de 0 a 1.
     wallpaper: f32,
     wallpaper_hidden: bool,
+    /// La actividad de delante usa vistas de Samsung.
+    classic: bool,
+    /// Clases del framework del teléfono de las que se toman métodos.
+    borrowed: std::cell::RefCell<HashMap<String, Arc<ClassInfo>>>,
+    /// Tamaño y vista raíz de la última colocación.
+    root: u32,
     /// Tamaño de la última colocación.
     size: (usize, usize),
     /// Nombre e icono propios de cada actividad, por paquete y clase.
@@ -93,6 +99,9 @@ const ON_SHOW: &str = "Landroid/content/DialogInterface$OnShowListener;";
 const MAX_CELL: i32 = 7;
 const ALERT: &str = "Landroid/app/AlertDialog$Builder;";
 const MESSAGE: &str = "Landroid/os/Message;";
+const LOCAL: &str = "Landroid/app/LocalActivityManager;";
+const ACTIVITY: &str = "Landroid/app/Activity;";
+const WINDOW: &str = "Landroid/view/Window;";
 const EXACTLY: u32 = 0x4000_0000;
 const AT_MOST: u32 = 0x8000_0000;
 const MODE: u32 = 0xc000_0000;
@@ -125,8 +134,32 @@ fn method(name: &str, sig: &str, flags: u32) -> MethodInfo {
 impl Vm {
     pub fn mini(&self) -> bool { self.mini.on }
 
+    /// ¿Lo que hay delante se mide, dibuja y toca como en Android 2.2? TouchWiz
+    /// siempre; las demás apps, si usan vistas de Samsung.
     pub(crate) fn mini_home_on_top(&self) -> bool {
-        self.mini.on && self.activity_stack.last().is_some_and(|r| r.package == TOUCHWIZ)
+        self.mini.on && (self.mini.classic || self.activity_stack.last().is_some_and(|r| r.package == TOUCHWIZ))
+    }
+
+    /// Un método que el motor no tiene en una de sus clases: el del framework
+    /// del teléfono, que trabaja con los mismos campos.
+    pub(crate) fn mini_borrowed(&self, class: &str, name: &str, sig: &str) -> Option<(String, MethodInfo)> {
+        if !self.mini.on { return None; }
+        let mut cur = Some(class.to_string());
+        while let Some(c) = cur {
+            // Las colecciones guardan sus datos en Rust: su código Java no los vería.
+            let ours = c.starts_with("Ljava/util/") || c.starts_with("Ljava/io/RandomAccessFile");
+            if let Some((d, n)) = self.shadowed.get(&c).copied().filter(|_| !ours) {
+                let info = self.mini.borrowed.borrow_mut().entry(c.clone())
+                    .or_insert_with(|| Arc::new(crate::classmap::build(&self.dexes[d], n, d))).clone();
+                if let Some(m) = info.methods.iter().find(|m| m.name == name && m.signature == sig && matches!(m.kind, MethodKind::Code { .. })) {
+                    // Un `...Manager` solo habla con su servicio, que aquí no está.
+                    let service = c.starts_with("Landroid/") && c.ends_with("Manager;") && m.access_flags & 8 == 0;
+                    return Some((c, if service { MethodInfo { kind: MethodKind::Native(NativeFn::MiniDefault), ..m.clone() } } else { m.clone() }));
+                }
+            }
+            cur = self.classes.get(&c).and_then(|i| i.superclass.clone());
+        }
+        None
     }
 
     /// Modo Galaxy Mini: SystemUI de `art` y vistas clásicas.
@@ -192,6 +225,7 @@ impl Vm {
             ("Landroid/content/ContentProvider;", "getContext", "()Landroid/content/Context;"),
             ("Landroid/content/pm/ComponentInfo;", "getIconResource", "()I"),
             ("Landroid/content/res/TypedArray;", "getInteger", "(II)I"),
+            ("Landroid/content/res/TypedArray;", "getTextArray", "(I)[Ljava/lang/CharSequence;"),
             (COMPONENT, "equals", "(Ljava/lang/Object;)Z"),
             (COMPONENT, "hashCode", "()I"),
             (VIEW, "isInTouchMode", "()Z"),
@@ -286,6 +320,127 @@ impl Vm {
         let act = if act != 0 { act } else { info };
         let text = |f| self.string_value(self.obj_field(act, ITEM, f, STR)).map(str::to_string);
         self.mini.faces.get(&(text("packageName")?, text("name")?))
+    }
+
+    /// Las conexiones HTTP del teléfono son código Java completo: mejor que
+    /// las piezas sueltas del motor.
+    pub fn mini_before_system(&mut self) {
+        self.classes.drop_native(|c| c.starts_with("Lorg/apache/http/") || c.starts_with("Landroid/net/http/AndroidHttpClient"));
+    }
+
+    /// Lo que el framework del teléfono pide a servicios o a código nativo.
+    pub fn mini_after_system(&mut self) {
+        for (class, name, sig, flags) in [
+            ("Landroid/opengl/Matrix;", "multiplyMM", "([FI[FI[FI)V", 9),
+            ("Landroid/opengl/Matrix;", "multiplyMV", "([FI[FI[FI)V", 9),
+            ("Landroid/util/EventLog;", "writeEvent", "(II)I", 9),
+            ("Landroid/util/EventLog;", "writeEvent", "(IJ)I", 9),
+            ("Landroid/util/EventLog;", "writeEvent", "(ILjava/lang/String;)I", 9),
+            ("Landroid/util/EventLog;", "writeEvent", "(I[Ljava/lang/Object;)I", 9),
+            ("Landroid/app/StatusBarManager;", "disable", "(I)V", 1),
+            ("Landroid/app/StatusBarManager;", "expand", "()V", 1),
+            ("Landroid/app/StatusBarManager;", "collapse", "()V", 1),
+            ("Landroid/app/SearchManager;", "getSearchablesInGlobalSearch", "()Ljava/util/List;", 1),
+            ("Landroid/app/SearchManager;", "getSearchablesForWebSearch", "()Ljava/util/List;", 1),
+            ("Landroid/graphics/drawable/BitmapDrawable;", "start", "()V", 1),
+            ("Landroid/graphics/drawable/BitmapDrawable;", "stop", "()V", 1),
+            ("Landroid/graphics/drawable/BitmapDrawable;", "isRunning", "()Z", 1),
+            ("Landroid/app/Activity;", "setContentView", "(I)V", 1),
+            ("Landroid/app/Activity;", "setContentView", "(Landroid/view/View;)V", 1),
+            ("Landroid/app/Activity;", "setContentView", "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V", 1),
+            ("Landroid/app/Activity;", "findViewById", "(I)Landroid/view/View;", 1),
+            ("Landroid/app/Activity;", "getParent", "()Landroid/app/Activity;", 1),
+            ("Landroid/app/Activity;", "isChild", "()Z", 1),
+            ("Landroid/view/Window;", "getDecorView", "()Landroid/view/View;", 1),
+            (LOCAL, "startActivity", "(Ljava/lang/String;Landroid/content/Intent;)Landroid/view/Window;", 1),
+            (LOCAL, "destroyActivity", "(Ljava/lang/String;Z)Landroid/view/Window;", 1),
+            (LOCAL, "getActivity", "(Ljava/lang/String;)Landroid/app/Activity;", 1),
+            (LOCAL, "getCurrentActivity", "()Landroid/app/Activity;", 1),
+            (LOCAL, "getCurrentId", "()Ljava/lang/String;", 1),
+            ("Landroid/app/ActivityGroup;", "getCurrentActivity", "()Landroid/app/Activity;", 1),
+        ] {
+            self.mini_add(class, name, sig, flags);
+        }
+        // Un drawable animado llega como mapa de bits: se deja arrancar y parar.
+        self.dex_interfaces.entry("Landroid/graphics/drawable/BitmapDrawable;".into()).or_default().push("Landroid/graphics/drawable/Animatable;".into());
+        // build.prop del GT-S5570.
+        for (class, field, value) in [
+            ("Landroid/os/Build;", "BOARD", "GT-S5570"), ("Landroid/os/Build;", "BRAND", "Samsung"), ("Landroid/os/Build;", "CPU_ABI", "armeabi"),
+            ("Landroid/os/Build;", "CPU_ABI2", "unknown"), ("Landroid/os/Build;", "BOOTLOADER", "unknown"), ("Landroid/os/Build;", "RADIO", "unknown"),
+            ("Landroid/os/Build;", "HARDWARE", "gt-s5570"), ("Landroid/os/Build;", "HOST", "DELL106"), ("Landroid/os/Build;", "ID", "FROYO"),
+            ("Landroid/os/Build;", "DEVICE", "GT-S5570"), ("Landroid/os/Build;", "DISPLAY", "FROYO.XWKAB"), ("Landroid/os/Build;", "MANUFACTURER", "Samsung"),
+            ("Landroid/os/Build;", "MODEL", "GT-S5570"), ("Landroid/os/Build;", "PRODUCT", "GT-S5570"), ("Landroid/os/Build;", "TAGS", "release-keys"),
+            ("Landroid/os/Build;", "TYPE", "user"), ("Landroid/os/Build;", "USER", "root"),
+            ("Landroid/os/Build;", "FINGERPRINT", "Samsung/GT-S5570/GT-S5570/GT-S5570:2.2.1/FROYO/XWKAB:user/release-keys"),
+            ("Landroid/os/Build$VERSION;", "RELEASE", "2.2.1"), ("Landroid/os/Build$VERSION;", "SDK", "8"),
+            ("Landroid/os/Build$VERSION;", "INCREMENTAL", "XWKAB"), ("Landroid/os/Build$VERSION;", "CODENAME", "REL"),
+        ] {
+            let h = self.alloc_string(value);
+            self.statics.insert((class.into(), field.into(), STR.into()), h);
+        }
+        // Hashtable guarda lo mismo que HashMap: le valen sus métodos.
+        let extra: Vec<MethodInfo> = self.classes.get("Ljava/util/HashMap;").map(|c| c.methods.clone()).unwrap_or_default();
+        if let Some(t) = self.classes.get_mut("Ljava/util/Hashtable;") {
+            for m in extra { if m.name != "<init>" && !t.methods.iter().any(|o| o.name == m.name && o.signature == m.signature) { t.methods.push(m); } }
+        }
+        self.method_cache.borrow_mut().clear();
+    }
+
+    /// `LocalActivityManager.startActivity`: la actividad de una pestaña vive
+    /// dentro de otra. Se crea aparte y su contenido queda como una vista más.
+    fn mini_local_start(&mut self, manager: u32, id: &str, intent: u32) -> Result<u32, VmError> {
+        let (act_key, win_key) = (format!("mini:act:{id}"), format!("mini:win:{id}"));
+        let name = self.alloc_string(id);
+        self.set_obj_field(manager, LOCAL, "mini:current", STR, name);
+        let open = self.obj_field(manager, LOCAL, &win_key, WINDOW);
+        if open != 0 { return Ok(open); }
+        let Some((package, class)) = self.resolve_intent_activity(intent) else {
+            return Err(VmError::Throw("Landroid/content/ActivityNotFoundException;".into(), "Unable to find explicit activity class".into()));
+        };
+        let parent = self.activity_stack.last().map_or(0, |r| r.handle);
+        let saved = (self.content_view.take(), std::mem::take(&mut self.window_title), std::mem::take(&mut self.window_object));
+        let depth = self.activity_stack.len();
+        let made = self.as_package(&package, |vm| {
+            let app = vm.ensure_application(&package)?;
+            let act = vm.alloc_object(&vm.class_in_app(&package, &class))?;
+            vm.set_obj_field(manager, LOCAL, &act_key, ACTIVITY, act);
+            vm.set_obj_field(act, ACTIVITY, "mini:parent", ACTIVITY, parent);
+            vm.call_instance(act, "<init>", "()V", &[act])?;
+            let record = ActivityStackRecord {
+                handle: act, package: package.clone(), descriptor: class.clone(), content_view: None, window: [0; 3], window_title: String::new(),
+                resources: None, request_code: -1, result_code: 0, result_data: 0, finishing: false, task: 0, night: false,
+            };
+            vm.activity_stack.push(record);
+            let run = (|| {
+                vm.call_instance(act, "attachBaseContext", "(Landroid/content/Context;)V", &[act, app])?;
+                vm.call_instance(act, "setIntent", "(Landroid/content/Intent;)V", &[act, intent])?;
+                for step in ["onCreate", "onStart", "onResume"] { vm.perform_activity_lifecycle(act, step, 0)?; }
+                Ok(act)
+            })();
+            vm.activity_stack.truncate(depth);
+            run
+        });
+        self.activity_stack.truncate(depth);
+        let tree = self.content_view.take();
+        (self.content_view, self.window_title, self.window_object) = saved;
+        let act = match made {
+            Ok(a) => a,
+            Err(e) => { self.set_obj_field(manager, LOCAL, &act_key, ACTIVITY, 0); return Err(e); }
+        };
+        let mut tree = match tree { Some(t) => t, None => {
+            let mut t = ViewNode::new("Landroid/widget/FrameLayout;");
+            t.handle = self.alloc_object("Landroid/widget/FrameLayout;")?;
+            t
+        } };
+        (tree.layout_width, tree.layout_height) = (gui::MATCH_PARENT, gui::MATCH_PARENT);
+        let decor = tree.handle;
+        self.detached_views.push(tree);
+        self.set_obj_field(act, ACTIVITY, "mini:decor", VIEW, decor);
+        let window = self.alloc_object(WINDOW)?;
+        self.set_obj_field(window, WINDOW, "mini:decor", VIEW, decor);
+        self.set_obj_field(manager, LOCAL, &win_key, WINDOW, window);
+        self.log_framework(format!("actividad {class} abierta dentro de otra ({id})"));
+        Ok(window)
     }
 
     fn mini_add(&mut self, class: &str, name: &str, sig: &str, flags: u32) {
@@ -444,6 +599,61 @@ impl Vm {
                 }
                 self.call_instance(me, "setItems", "([Ljava/lang/CharSequence;Landroid/content/DialogInterface$OnClickListener;)Landroid/app/AlertDialog$Builder;", &[me, list, a(2)])
             }
+            "startActivity" if declaring == LOCAL => {
+                let id = self.string_value(a(1)).unwrap_or("").to_string();
+                Ok(Outcome::ReturnObject(self.mini_local_start(me, &id, a(2))?))
+            }
+            "getActivity" | "getCurrentActivity" | "getCurrentId" | "destroyActivity" if matches!(declaring, LOCAL | "Landroid/app/ActivityGroup;") => {
+                let manager = if declaring == LOCAL { me } else { self.obj_field(me, "Landroid/app/ActivityGroup;", "mLocalActivityManager", LOCAL) };
+                let current = self.obj_field(manager, LOCAL, "mini:current", STR);
+                if name == "getCurrentId" { return Ok(Outcome::ReturnObject(current)); }
+                let id = self.string_value(if name == "getCurrentActivity" { current } else { a(1) }).unwrap_or("").to_string();
+                let act = self.obj_field(manager, LOCAL, &format!("mini:act:{id}"), ACTIVITY);
+                if name != "destroyActivity" { return Ok(Outcome::ReturnObject(act)); }
+                let window = self.obj_field(manager, LOCAL, &format!("mini:win:{id}"), WINDOW);
+                if act != 0 { self.perform_activity_lifecycle(act, "onDestroy", 0)?; }
+                self.set_obj_field(manager, LOCAL, &format!("mini:act:{id}"), ACTIVITY, 0);
+                self.set_obj_field(manager, LOCAL, &format!("mini:win:{id}"), WINDOW, 0);
+                Ok(Outcome::ReturnObject(window))
+            }
+            "getDecorView" => {
+                let own = self.obj_field(me, WINDOW, "mini:decor", VIEW);
+                if own != 0 { Ok(Outcome::ReturnObject(own)) } else { self.native_android_framework_fn(declaring, args, sig, name, pc) }
+            }
+            "getParent" if declaring == ACTIVITY => Ok(Outcome::ReturnObject(self.obj_field(me, ACTIVITY, "mini:parent", ACTIVITY))),
+            "isChild" => int((self.obj_field(me, ACTIVITY, "mini:parent", ACTIVITY) != 0) as i32),
+            "findViewById" => {
+                let own = self.obj_field(me, ACTIVITY, "mini:decor", VIEW);
+                if own != 0 { return self.call_instance(own, "findViewById", sig, &[own, a(1)]); }
+                self.native_android_framework_fn(declaring, args, sig, name, pc)
+            }
+            "setContentView" => {
+                let r = self.native_android_framework_fn(declaring, args, sig, name, pc)?;
+                if self.mini_own(me, "onContentChanged", "()V") { self.call_instance(me, "onContentChanged", "()V", &[me])?; }
+                Ok(r)
+            }
+            "expand" | "collapse" => { self.set_shade_open(name == "expand"); void }
+            "getSearchablesInGlobalSearch" | "getSearchablesForWebSearch" => {
+                let l = self.alloc_object("Ljava/util/ArrayList;")?;
+                self.call_instance(l, "<init>", "()V", &[l])?;
+                Ok(Outcome::ReturnObject(l))
+            }
+            // Matrices de OpenGL ES 1, por columnas.
+            "multiplyMM" | "multiplyMV" => {
+                let get = |vm: &Vm, h: u32, at: u32, i: usize| vm.array_get_at(h, at as usize + i).map(|v| f32::from_bits(v as u32));
+                let columns = if name == "multiplyMM" { 4 } else { 1 };
+                let mut out = [0f32; 16];
+                for c in 0..columns { for r in 0..4 { for k in 0..4 {
+                    out[c * 4 + r] += get(self, a(2), a(3), k * 4 + r)? * get(self, a(4), a(5), c * 4 + k)?;
+                } } }
+                for (i, v) in out[..columns * 4].iter().enumerate() { self.array_set_at(a(0), a(1) as usize + i, v.to_bits() as u64)?; }
+                void
+            }
+            // Sin ese atributo, null: una lista no debe creerse que trae filas.
+            "getTextArray" => match self.call_instance(me, "hasValue", "(I)Z", &[me, a(1)])? {
+                Outcome::ReturnInt(v) if v != 0 => self.native_android_framework_fn(declaring, args, sig, name, pc),
+                _ => Ok(Outcome::ReturnObject(0)),
+            },
             "getInteger" => self.call_instance(me, "getInt", "(II)I", args),
             "measure" if self.mini_home_on_top() => { self.mini_measure(me, a(1), a(2))?; void }
             "onMeasure" if self.mini_home_on_top() => { self.mini_on_measure(me, a(1), a(2))?; void }
@@ -587,6 +797,21 @@ impl Vm {
         self.drawable_image_of(d)
     }
 
+    /// Respuesta vacía según lo que devuelve el método.
+    pub(crate) fn mini_default(&mut self, sig: &str) -> Result<Outcome, VmError> {
+        Ok(match sig.rsplit(')').next().unwrap_or("V") {
+            "V" => Outcome::ReturnVoid,
+            "J" | "D" => Outcome::ReturnWide(0),
+            "Ljava/util/List;" | "Ljava/util/ArrayList;" | "Ljava/util/Collection;" => {
+                let l = self.alloc_object("Ljava/util/ArrayList;")?;
+                self.call_instance(l, "<init>", "()V", &[l])?;
+                Outcome::ReturnObject(l)
+            }
+            r if r.starts_with(['L', '[']) => Outcome::ReturnObject(0),
+            _ => Outcome::ReturnInt(0),
+        })
+    }
+
     fn mini_rect(&mut self, r: u32, v: (i32, i32, i32, i32)) {
         for (f, v) in [("left", v.0), ("top", v.1), ("right", v.2), ("bottom", v.3)] { self.set_obj_field(r, RECT, f, "I", v as u32); }
     }
@@ -644,12 +869,13 @@ impl Vm {
     /// Una pasada como la de ViewRoot, cuando algo la ha pedido.
     pub(crate) fn mini_layout_pass(&mut self, w: usize, h: usize) {
         for _ in 0..3 {
-            if !self.services.layout_requested && self.mini.size == (w, h) { return; }
             let Some(root) = self.content_view.as_ref().map(|n| n.handle) else { return };
+            if !self.services.layout_requested && self.mini.size == (w, h) && self.mini.root == root { return; }
+            self.mini.root = root;
             self.services.layout_requested = false;
             self.services.layout_dirty.clear();
             self.mini.size = (w, h);
-            let top = if self.status_bar { gui::status_bar_h() } else { 0 };
+            let top = self.mini_top();
             let r = self.mini_measure(root, EXACTLY | w as u32, EXACTLY | (h as i32 - top) as u32)
                 .and_then(|_| self.mini_layout(root, [0, top, w as i32, h as i32]));
             if let Err(e) = r {
@@ -675,6 +901,12 @@ impl Vm {
             (n.scroll_x, n.scroll_y) = (at[0], at[1]);
             for (f, v) in ["mScrollX", "mScrollY"].into_iter().zip(at) { self.set_obj_field(h, &class, f, "I", v as u32); }
         }
+    }
+
+    /// Dónde empieza la app: bajo la barra y, si lo hay, el título.
+    pub(crate) fn mini_top(&self) -> i32 {
+        let title = if self.window_title.is_empty() || self.window_title == "\u{0}" { 0 } else { gui::dp(25.0) };
+        title + if self.status_bar { gui::status_bar_h() } else { 0 }
     }
 
     fn mini_measured(&self, view: u32) -> (i32, i32) {
@@ -859,7 +1091,8 @@ impl Vm {
     pub(crate) fn mini_paint(&mut self, w: usize, h: usize) -> Option<GuiImage> {
         let root = self.content_view.as_ref()?.handle;
         let mut img = GuiImage::new(w, h, 0xff00_0000);
-        if let Some(wall) = self.mini_wallpaper(h).filter(|_| !self.mini.wallpaper_hidden) {
+        let home = self.activity_stack.last().is_some_and(|r| r.package == TOUCHWIZ);
+        if let Some(wall) = self.mini_wallpaper(h).filter(|_| home && !self.mini.wallpaper_hidden) {
             let off = (wall.width.saturating_sub(w) as f32 * self.mini.wallpaper).round() as usize;
             let n = w.min(wall.width);
             for y in 0..h.min(wall.height) { img.pixels[y * w..y * w + n].copy_from_slice(&wall.pixels[y * wall.width + off..][..n]); }
@@ -980,7 +1213,8 @@ impl Vm {
 
     /// `ViewGroup.drawChild`: dice si el hijo sigue moviéndose.
     fn mini_child(&mut self, canvas: u32, parent: u32, child: u32) -> Result<bool, VmError> {
-        let Some(from) = self.find_view_node_mut(parent).map(|n| n.bounds) else { return Ok(false) };
+        // Las filas de una lista no se salen de ella.
+        let Some((from, clips)) = self.find_view_node_mut(parent).map(|n| (n.bounds, n.adapter_view || n.class.ends_with("ScrollView;"))) else { return Ok(false) };
         let Some(n) = self.find_view_node_mut(child) else { return Ok(false) };
         let (b, s) = (n.bounds, (n.scroll_x, n.scroll_y));
         let moves = n.anim_dx != 0.0 || n.anim_dy != 0.0 || n.anim_sx != 1.0 || n.anim_sy != 1.0 || n.anim_rotate_deg != 0.0;
@@ -996,6 +1230,7 @@ impl Vm {
         let Some(size) = self.bitmaps.get(&target).map(|i| (i.width, i.height)) else { return Ok(running) };
         let state = self.canvas_states.entry(canvas).or_default();
         let count = state.save();
+        if clips { state.clip_rect(0.0, 0.0, from.2 as f32, from.3 as f32, gui::RegionOp::Intersect); }
         state.translate((b.0 - from.0) as f32, (b.1 - from.1) as f32);
         if let Some(m) = m { state.concat(m); }
         // Fuera del lienzo no hay nada que pintar (páginas vecinas).
@@ -1182,6 +1417,11 @@ impl Vm {
 
     /// En cada vuelta: la pulsación larga salta sola con el dedo quieto.
     pub(crate) fn mini_tick(&mut self) {
+        if self.mini.on {
+            fn samsung(n: &ViewNode) -> bool { n.class.starts_with("Lcom/sec/android/touchwiz/") || n.children.iter().any(samsung) }
+            let classic = self.content_view.as_ref().is_some_and(samsung);
+            if classic != self.mini.classic { self.mini.classic = classic; self.services.layout_requested = true; }
+        }
         if let Some(d) = self.active_dialog.as_ref().map(|d| d.handle).filter(|d| self.mini.on && *d != 0) {
             let l = self.obj_field(d, DIALOG, "mini:onShow", ON_SHOW);
             if l != 0 {

@@ -376,7 +376,7 @@ fn real_main() -> i32 {
         println!("multidex: {} DEX extra", extra_dexes.len());
         vm.load_main_dexes(extra_dexes);
     }
-    if let Some(art) = &mini { vm.enable_mini(art.clone()); }
+    if let Some(art) = &mini { vm.enable_mini(art.clone()); asteroid_apk::install::load_mini_system(&mut vm, &art.join("marco")); }
     // Display before install/boot so DisplayMetrics, dimens and
     // layout inflation agree (M11: --size 720x1560 --density 2).
     vm.set_display(width as i32, height as i32, density);

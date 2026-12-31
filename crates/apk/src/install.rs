@@ -113,6 +113,23 @@ pub(crate) fn own_icon(apk: &Apk, density: f32) -> Option<asteroid_vm::gui::GuiI
     Some(asteroid_vm::gui::GuiImage { width: img.width, height: img.height, pixels: img.pixels, nine_patch: false, shape: None }.resized(side, side))
 }
 
+/// Bibliotecas del Galaxy Mini (`marco/*.dex`) y sus recursos: el motor las
+/// usa para las clases y métodos que no trae él.
+pub fn load_mini_system(vm: &mut Vm, dir: &Path) {
+    crate::layout::set_mini_system(dir);
+    let mut dexes = Vec::new();
+    for name in ["framework", "twframework", "ext", "sec_feature", "seccamera", "com.google.android.maps", "com.samsung.android.sec_platform_library", "android.policy", "core"] {
+        let Ok(bytes) = std::fs::read(dir.join(format!("{name}.dex"))) else { continue };
+        match asteroid_dex::DexFile::open(std::sync::Arc::new(bytes)) {
+            Ok(d) => dexes.push(d),
+            Err(e) => eprintln!("{name}.dex: {e:?}"),
+        }
+    }
+    vm.mini_before_system();
+    vm.load_main_dexes(dexes);
+    vm.mini_after_system();
+}
+
 /// Nombre e icono propios de cada entrada del lanzador: una app puede tener
 /// varias (Maps, Latitude, Places...).
 pub fn register_faces(vm: &mut Vm, apk: &Apk) {

@@ -93,6 +93,11 @@ impl ClassMap {
         self.generation += 1;
         self.map.retain(|k, s| s.lazy.is_none() || !f(k));
     }
+    /// Quita clases del motor para que valgan las del teléfono.
+    pub(crate) fn drop_native(&mut self, f: impl Fn(&str) -> bool) {
+        self.generation += 1;
+        self.map.retain(|k, s| s.lazy.is_some() || !f(k));
+    }
     pub(crate) fn reserve(&mut self, n: usize) { self.map.reserve(n); }
     pub(crate) fn insert_lazy(&mut self, k: String, dex: &Arc<DexFile>, n: usize, id: usize) {
         self.generation += 1;

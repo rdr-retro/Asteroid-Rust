@@ -742,6 +742,8 @@ pub enum NativeFn {
     EclairFn,
     /// Vistas clásicas del Galaxy Mini (mini.rs).
     MiniFn,
+    /// Llamada a un servicio de Android 2.2 que aquí no existe.
+    MiniDefault,
     /// Package installation (installer.rs).
     InstallerFn,
     PrintStreamPrint,
