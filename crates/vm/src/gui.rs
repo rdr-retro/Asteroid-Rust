@@ -97,6 +97,7 @@ pub fn sp(v: f32) -> f32 {
 }
 /// Status bar height in px at the current density (25dp).
 pub fn status_bar_h() -> i32 {
+    if mini() { return dp(mini::BAR_DP); }
     dp(STATUS_BAR_H as f32)
 }
 
@@ -462,10 +463,15 @@ pub fn dialog_hit(x: i32, y: i32, width: i32, height: i32, d: &DialogItem) -> Di
 
 /// Options/context menu panel (classic Android 2 bottom panel).
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct MenuPanel { pub title: String, pub items: Vec<String> }
+pub struct MenuPanel {
+    pub title: String,
+    pub items: Vec<String>,
+    /// Iconos de cada entrada (solo los dibuja el Galaxy Mini).
+    pub icons: Vec<Option<GuiImage>>,
+}
 /// Menu row height in dp.
 pub const MENU_ROW_H: i32 = 52;
-pub fn menu_row_h() -> i32 { dp(MENU_ROW_H as f32) }
+pub fn menu_row_h() -> i32 { if mini() { dp(66.0) } else { dp(MENU_ROW_H as f32) } }
 pub fn menu_height(m: &MenuPanel) -> i32 {
     let rows = (m.items.len() as i32).clamp(1, 6);
     let cols = if m.items.len() > 3 { 3 } else { m.items.len().max(1) as i32 };
@@ -659,6 +665,8 @@ pub fn nav_hit(x: i32, y: i32, width: i32, height: i32) -> Option<NavButton> {
 
 mod charging;
 mod keyguard;
+pub(crate) mod mini;
+pub use mini::{framework_art, mini, mini_keys, set_mini};
 mod power_menu;
 mod systemui17;
 pub use charging::ChargeAnim;
@@ -6634,7 +6642,7 @@ fn draw_node_body(fb: &mut Framebuffer, node: &ViewNode, clip: (i32, i32, i32, i
                 if name == "CheckBox" || name == "RadioButton" {
                     tx = x + dp(30.0);
                 } else if node.text_gravity() & 0x07 == 0x01 || (name != "TextView" && node.text_gravity() == 0) {
-                    tx = x + compound_left_w + if modern() { node.padding[0] } else { 0 } + ((avail_w - tw) / 2).max(0);
+                    tx = x + compound_left_w + if modern() || mini() { node.padding[0] } else { 0 } + ((avail_w - tw) / 2).max(0);
                 } else if node.text_gravity() & 0x07 == 0x05 && (!modern() || node.text_gravity() & 0x07 != 0x07) {
                     tx = x + w - node.padding[2] - compound_right_w - tw;
                 }
@@ -7174,6 +7182,7 @@ fn draw_nav_bar_android2(fb: &mut Framebuffer, pressed: Option<NavButton>) {
 /// left with the latest ticker text, like the original ticker.
 /// Status bar: the Android 17 SystemUI one, replacing Android 2.0's.
 fn draw_status_bar(fb: &mut Framebuffer, width: i32, notifications: &[NotificationItem], state: &StatusBarState) {
+    if mini() { return mini::draw_bar(fb, width, notifications, state); }
     draw_status_bar_17(fb, width, notifications, state)
 }
 
@@ -7449,6 +7458,7 @@ pub(crate) fn wallpaper_frame(width: usize, height: usize, out: &mut Vec<u32>) -
         }
         static SOURCE: std::sync::OnceLock<Option<GuiImage>> = std::sync::OnceLock::new();
         let source = SOURCE.get_or_init(|| {
+            if let Some(own) = mini::wallpaper_art() { return Some((*own).clone()); }
             let img = crate::png::decode_png(include_bytes!("../assets/wallpaper/default_wallpaper.png")).ok()?;
             Some(GuiImage { width: img.width, height: img.height, pixels: img.pixels, nine_patch: false, shape: None })
         });
@@ -7709,7 +7719,10 @@ pub(crate) fn draw_system(
         // luego una franja plana con corte sobre el panel. La
         // barra se dibuja en modo liquid dentro del contenido de
         // la cortina, una sola pieza. Cerrada, aspecto normal.
-        if reveal == 0 || fb.recorded() {
+        if mini() {
+            if reveal > 0 { mini::draw_shade(&mut fb, reveal, notifications, state); }
+            draw_status_bar(&mut fb, width as i32, notifications, state);
+        } else if reveal == 0 || fb.recorded() {
             draw_status_bar(&mut fb, width as i32, notifications, state);
         } else if !title.is_empty() {
             // En una app, detrás del cristal va el color de su barra: sin
@@ -7717,7 +7730,9 @@ pub(crate) fn draw_system(
             let (bg, _) = systemui17::content_tone(&mut fb, status_h);
             fb.fill_rect(0, 0, width as i32, status_h, bg);
         }
-        if reveal > 0 && fb.recorded() {
+        if mini() {
+            // Ya está pintada.
+        } else if reveal > 0 && fb.recorded() {
             // Grabación de órdenes: sin píxeles que componer, panel
             // opaco como antes (el cristal no se finge).
             if reveal >= shade_h {
@@ -8107,6 +8122,11 @@ pub fn draw_overlays_inset(
             let tw = measure_text(&label, size, !plain);
             draw_text(fb, (x, y, kw, kh), x + (kw - tw) / 2, y + dp(if plain { 7.0 } else { 9.0 }), &label, size, !plain, 0xffff_ffff);
         }
+    }
+    if mini() {
+        if let Some(m) = menu { mini::draw_menu(fb, m, width, height); }
+        if let Some(d) = dialog { mini::draw_dialog(fb, d, width, height); }
+        return;
     }
     if let Some(m) = menu {
         let mh = menu_height(m);

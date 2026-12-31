@@ -740,6 +740,8 @@ pub enum NativeFn {
     AndroidFrameworkFn,
     /// ASTEROID Éclair compatibility classes (eclair.rs).
     EclairFn,
+    /// Vistas clásicas del Galaxy Mini (mini.rs).
+    MiniFn,
     /// Package installation (installer.rs).
     InstallerFn,
     PrintStreamPrint,

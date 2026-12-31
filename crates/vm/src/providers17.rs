@@ -54,7 +54,7 @@ pub struct ProviderDecl {
 }
 
 /// Proveedor ya creado; `ready` cuando ha terminado su `onCreate`.
-pub(crate) struct Running { pub handle: u32, ready: bool, thread: u32 }
+pub(crate) struct Running { pub handle: u32, pub ready: bool, pub thread: u32 }
 
 /// `ContentResolver.registerContentObserver`.
 pub(crate) struct Observing { uri: Vec<String>, below: bool, pub observer: u32 }

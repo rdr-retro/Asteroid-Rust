@@ -8248,6 +8248,7 @@ impl Vm {
     /// from onLayout). Only when bounds actually changed since
     /// the last dispatch, like a real layout pass.
     pub(crate) fn dispatch_custom_layout(&mut self) -> bool {
+        if self.mini_home_on_top() { return false; }
         fn collect(
             node: &gui::ViewNode,
             parent: (i32, i32),
@@ -11788,7 +11789,9 @@ impl Vm {
                             }
                             // Lo que el constructor añadió con addView va
                             // delante de los hijos del XML.
-                            if self.api_profile == crate::profile::ApiProfile::Android17 {
+                            if self.mini() && self.api_profile != crate::profile::ApiProfile::Android17 {
+                                built = d.children;
+                            } else if self.api_profile == crate::profile::ApiProfile::Android17 {
                                 built = d.children;
                                 node.orientation_vertical |= d.orientation_vertical;
                                 // El estilo por defecto que aplicó el constructor;
@@ -15636,7 +15639,8 @@ impl Vm {
             self.log_framework("menú de opciones vacío".into());
             return Ok("menú vacío".into());
         }
-        let panel = gui::MenuPanel { title: String::new(), items: items.iter().map(|(_, _, t)| t.clone()).collect() };
+        let icons = items.iter().map(|(h, _, _)| self.mini_menu_icon(*h)).collect();
+        let panel = gui::MenuPanel { icons, title: String::new(), items: items.iter().map(|(_, _, t)| t.clone()).collect() };
         self.log_framework(format!("menú de opciones abierto: {:?}", panel.items));
         self.active_menu = Some(ActiveMenu { panel, item_handles: items.iter().map(|(h, _, _)| *h).collect(), activity });
         let _ = self.call_instance(activity, "onMenuOpened", "(ILandroid/view/Menu;)Z", &[activity, 0, menu]);
@@ -16394,6 +16398,10 @@ impl Vm {
         sig: &str,
         name: &str,
     ) -> Option<Result<Outcome, VmError>> {
+        if crate::env_set!("A2_CANVAS_OPS") {
+            let nums: Vec<String> = args.iter().skip(1).map(|a| if a >> 24 == 0 { format!("#{a}") } else { format!("{:.1}", f32::from_bits(*a)) }).collect();
+            eprintln!("[op] {}{} {name} {}", recv, self.canvas_states.get(&recv).map_or(String::new(), |c| format!(" m={:?}", c.matrix)), nums.join(" "));
+        }
         let f = |i: usize| f32::from_bits(args.get(i).copied().unwrap_or(0));
         let ok = |o: Outcome| Some(Ok(o));
         match name {
@@ -18612,6 +18620,8 @@ impl Vm {
         name: &str,
     ) -> Option<Result<Outcome, VmError>> {
         let class = self.object_class(recv).unwrap_or("").to_string();
+        // Una animación propia de la app responde como la del sistema que amplía.
+        let class = if self.mini() && self.class_is(&class, "Landroid/view/animation/Animation;") { self.framework_ancestor(&class) } else { class };
         let f = |i: usize| f32::from_bits(args.get(i).copied().unwrap_or(0));
         let ok = |o: Outcome| Some(Ok(o));
         // AnimationUtils statics.
@@ -22584,7 +22594,7 @@ impl Vm {
                 // Android 17 apps always call setContentView: a tree
                 // inflated before it (AppCompat toolbar, subdecor) is
                 // the app's, not the window content.
-                if self.content_view.is_none() && self.api_profile != crate::profile::ApiProfile::Android17 {
+                if self.content_view.is_none() && self.api_profile != crate::profile::ApiProfile::Android17 && !self.mini() {
                     self.apply_window_background(&mut tree);
                     self.content_view = Some(tree);
                 } else {
@@ -25390,7 +25400,7 @@ impl Vm {
                         if let Some(node) = self.ensure_view_node(recv) {
                             if name == "setBackgroundResource" {
                                 // Content padding of a shape/nine-patch background.
-                                if let Some(pad) = img.nine_patch_padding().map(|p| p.map(|v| (v as f32 * crate::gui::density()).round() as i32)).or_else(|| img.shape_padding()) {
+                                if let Some(pad) = img.nine_patch_padding().map(|p| p.map(|v| if crate::gui::mini() { v } else { (v as f32 * crate::gui::density()).round() as i32 })).or_else(|| img.shape_padding()) {
                                     if node.padding == [0; 4] { node.padding = pad; }
                                 }
                                 node.background_image = Some(img);
@@ -29182,13 +29192,22 @@ impl Vm {
                 let h = self.obj_field(recv, "Landroid/net/Uri;", "mUri", "Ljava/lang/String;");
                 let uri = self.string_value(h).unwrap_or("").to_string();
                 let path = uri.split("://").nth(1).and_then(|r| r.find('/').map(|i| &r[i..])).unwrap_or("");
+                let path = path.split(['?', '#']).next().unwrap_or("");
                 for seg in path.split('/').filter(|s| !s.is_empty()) {
                     let sh = self.alloc_string(seg);
                     let _ = self.call_instance(list, "add", "(Ljava/lang/Object;)Z", &[list, sh]);
                 }
                 Ok(Outcome::ReturnObject(list))
             }
-            ("getQueryParameter", _) => Ok(Outcome::ReturnObject(0)),
+            ("getQueryParameter", _) => {
+                let h = self.obj_field(recv, "Landroid/net/Uri;", "mUri", "Ljava/lang/String;");
+                let uri = self.string_value(h).unwrap_or("").to_string();
+                let key = self.string_value(args.get(1).copied().unwrap_or(0)).unwrap_or("").to_string();
+                let query = uri.split('#').next().and_then(|u| u.split_once('?')).map_or("", |q| q.1);
+                let found = query.split('&').map(|p| p.split_once('=').unwrap_or((p, ""))).find(|p| crate::eclair::percent_decode(p.0) == key);
+                let v = found.map(|p| crate::eclair::percent_decode(&p.1.replace('+', " ")));
+                Ok(Outcome::ReturnObject(v.map_or(0, |v| self.alloc_string(&v))))
+            }
             ("isAbsolute", _) => Ok(Outcome::ReturnInt(1)),
             ("isRelative", _) | ("isOpaque", _) => Ok(Outcome::ReturnInt(0)),
             ("isHierarchical", _) => Ok(Outcome::ReturnInt(1)),
@@ -31184,7 +31203,7 @@ impl Vm {
                 let b = self.obj_field(recv, "Landroid/graphics/drawable/Drawable;", "boundsBottom", "I") as i32;
                 // Un lienzo trasladado, girado o recortado también mueve el drawable.
                 let state = self.canvas_states.get(&canvas).cloned()
-                    .filter(|_| self.api_profile == crate::profile::ApiProfile::Android17);
+                    .filter(|_| self.api_profile == crate::profile::ApiProfile::Android17 || self.mini_home_on_top());
                 if let (Some(state), Some(src_img), true) = (state, &src_img, r > l && b > t && r - l <= 4096 && b - t <= 4096) {
                     let (dw, dh) = (r - l, b - t);
                     let mut fb = gui::Framebuffer { width: dw as usize, height: dh as usize, pixels: vec![0; (dw * dh) as usize], rec: None };

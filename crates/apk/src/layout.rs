@@ -509,6 +509,8 @@ impl ApkResources {
     /// Drawable resource -> decoded image or solid color.
     fn drawable(&self, res_id: u32) -> Result<Drawable, String> {
         if res_id >> 24 == 0x01 {
+            // El Mini usa las imágenes de su propio framework-res.
+            if let Some(img) = asteroid_vm::gui::framework_art(res_id).filter(|_| res::mini()) { return Ok(Drawable::Image((*img).clone())); }
             return framework_drawable(res_id).ok_or_else(|| {
                 format!("drawable del framework android: 0x{res_id:08x} no implementado todavía")
             });
@@ -548,6 +550,7 @@ impl ApkResources {
             // Android. Nine-patch borders must not be resampled
             // naively; they stretch to bounds at draw time and
             // their content padding scales in convert().
+            if base.nine_patch && res::mini() { return Ok(Drawable::Image(base.scaled_nine(factor))); }
             return Ok(Drawable::Image(if base.nine_patch { base } else { scale_image_factor(base, factor) }));
         }
         if path.ends_with(".webp") {
@@ -1680,7 +1683,7 @@ impl ApkResources {
                 // Nine-patch marks are in source px; <shape> padding
                 // is already resolved to px.
                 img.nine_patch_padding()
-                    .map(|p| p.map(|v| (v as f32 * density).round() as i32))
+                    .map(|p| p.map(|v| if res::mini() { v } else { (v as f32 * density).round() as i32 }))
                     .or_else(|| img.shape_padding())
             }) {
                 node.padding = pad;

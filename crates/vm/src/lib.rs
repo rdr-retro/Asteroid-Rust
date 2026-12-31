@@ -314,6 +314,7 @@ pub mod power;
 mod screen;
 pub use lock::{DIALER_PACKAGE, LOCK_PACKAGE};
 mod home;
+mod mini;
 pub use home::{follows_system_theme, HOME_PACKAGE, BROWSER_PACKAGE};
 mod sysapps;
 pub mod spaces;
@@ -1029,6 +1030,7 @@ pub struct Vm {
     ongoing_call: Option<calls17::Ongoing>,
     /// Vista del launcher que tiene el dedo, y si le falta saber el tema.
     home_target: u32,
+    mini: mini::Mini,
     /// Vista que lleva el dedo arrastrado y las que tiene por encima.
     drag_target: (u32, Vec<u32>),
     /// Vistas a las que se ha pedido no quitar el dedo durante este gesto.
@@ -1494,6 +1496,7 @@ impl Vm {
             call_seen: None,
             ongoing_call: None,
             home_target: 0,
+            mini: Default::default(),
             drag_target: Default::default(),
             drag_kept: Default::default(),
             gestures: Default::default(),
@@ -3598,7 +3601,7 @@ impl Vm {
     /// vez al empezar el gesto; abierta del todo ni se ve. `None`: que lo
     /// haga el camino general.
     fn shade_frame(&mut self, width: usize, height: usize, app: u64, print: u64, locked: bool) -> Option<FrameState> {
-        if self.shade_base_pass { return None; }
+        if self.shade_base_pass || gui::mini() { return None; }
         if self.shade_fraction <= 0.001 || !self.status_bar || locked || self.recents_open || self.power_menu
             || self.active_dialog.is_some() || self.active_menu.is_some() || self.search_dialog.is_some() || self.keyboard_open()
             || self.transition.is_some() || self.overlay_since.is_some() || gui::software_dim() || !liquid::shade_glass_on()
@@ -3748,6 +3751,7 @@ impl Vm {
         self.sync_lock_app();
         self.lock_app_tick();
         self.home_tick();
+        self.mini_tick();
         self.theme_tick();
         // Una app sin versión oscura sigue clara, y sus controles también.
         material::set_dark(gui::lock_dark() && self.resource_provider.as_ref().and_then(|p| p.window_background_color())
@@ -3862,6 +3866,7 @@ impl Vm {
         // Primero se mide y se llama a la app; se dibuja una sola vez, con
         // el árbol ya definitivo y lo que pintó cada vista en su sitio.
         let place = |vm: &mut Self| {
+            if vm.mini_home_on_top() { return vm.mini_layout_pass(width, height); }
             if let Some(root) = vm.content_view.as_mut() {
                 gui::layout_system(root, width, height, &title, status_bar);
             }
@@ -3871,6 +3876,7 @@ impl Vm {
         // move/hide views, so measure again after dispatching.
         let t=std::time::Instant::now();
         self.dispatch_compute_scroll();
+        if self.mini_home_on_top() { self.mini_sync_scroll(); }
         let mut custom_layout = self.dispatch_custom_layout();
         // Tras cambiar el tamaño, todas las pasadas antes de dibujar: que no
         // se vea ningún fotograma a medio colocar.
@@ -3902,7 +3908,9 @@ impl Vm {
         // Lo que una vista pide repintar mientras se dibuja es para el
         // fotograma siguiente: solo se repite si ha cambiado el árbol.
         let before = self.fingerprints(false).0;
-        let (custom_draw, mut canvases) = self.dispatch_custom_on_draw(screen);
+        // TouchWiz se pinta entero en su lienzo, como en Android 2.2.
+        let classic = if self.mini_home_on_top() { self.mini_paint(width, height) } else { None };
+        let (custom_draw, mut canvases) = if classic.is_some() { (false, HashMap::new()) } else { self.dispatch_custom_on_draw(screen) };
         if custom_draw && self.fingerprints(false).0 != before {
             self.drawer_canvas = None;
             place(self);
@@ -3925,6 +3933,13 @@ impl Vm {
             liquid::restore_ink(self, inked);
             return FrameState::NoContent;
         };
+        let classic = classic.map(|img| {
+            let mut n = gui::ViewNode::new("Landroid/view/View;");
+            n.bounds = (0, 0, width as i32, height as i32);
+            n.surface_image = Some(img);
+            n
+        });
+        let root = classic.as_ref().unwrap_or(root);
         let mut fb = gui::draw_system(
             root, width, height, &title, toast.as_deref(),
             status_bar, &items, shade, &status_state,
@@ -4321,7 +4336,10 @@ impl Vm {
         if self.shade_fraction < 0.999 {
             return Ok(Some("cortina en movimiento".into()));
         }
-        match gui::shade_hit(x, y, self.last_render_width, self.notifications.len()) {
+        let hit = if gui::mini() {
+            gui::mini::hit(x, y, self.last_render_width, self.display_height, &self.notification_items())
+        } else { gui::shade_hit(x, y, self.last_render_width, self.notifications.len()) };
+        match hit {
             Some(gui::ShadeHit::Tile(i)) => Ok(Some(self.toggle_qs_tile(i))),
             Some(gui::ShadeHit::Brightness(level)) => {
                 self.move_brightness(level as f32 / 255.0);
@@ -6111,6 +6129,9 @@ impl Vm {
                     }
                     other => other,
                 }
+            }
+            MethodKind::Native(NativeFn::MiniFn) => {
+                self.native_mini_fn(declaring, args, sig, &method.name, pc)
             }
             MethodKind::Native(NativeFn::EclairFn) => {
                 self.native_eclair_fn(declaring, args, sig, &method.name, pc)

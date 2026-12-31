@@ -124,6 +124,7 @@ fn real_main() -> i32 {
     let mut record = false;
     let mut lock_dark: Option<bool> = None;
     let mut nav = false;
+    let mut mini: Option<std::path::PathBuf> = None;
     let mut install_paths: Vec<String> = Vec::new();
     let mut media_dir: Option<String> = None;
     let mut data_dir: Option<String> = None;
@@ -241,6 +242,9 @@ fn real_main() -> i32 {
             "--home" => { actions.push(Action::Home); i += 1; }
             "--open" => { actions.push(Action::Open(args.get(i + 1).cloned().unwrap_or_default())); i += 2; }
             "--snap" => { actions.push(Action::Snap(args.get(i + 1).cloned().unwrap_or_default())); i += 2; }
+            // Versión Galaxy Mini: SystemUI de TouchWiz 3 con las imágenes de
+            // esa carpeta, y sin ninguna pieza de Android 17.
+            "--mini" => { mini = args.get(i + 1).map(std::path::PathBuf::from); i += 2; }
             "--nav" => { nav = true; i += 1; }
             "--lock" => { actions.push(Action::Lock); i += 1; }
             "--lock-dark" | "--lock-light" => { lock_dark = Some(args[i] == "--lock-dark"); i += 1; }
@@ -292,6 +296,7 @@ fn real_main() -> i32 {
             }
         }
     }
+    if mini.is_some() { asteroid_apk::res::set_mini(); }
     if let Some(dir) = &data_dir { asteroid_apk::set_code_cache(std::path::Path::new(dir).join("system/codigo")); }
     let apk = match Apk::open_path(std::path::Path::new(&path)) {
         Ok(a) => a,
@@ -371,6 +376,7 @@ fn real_main() -> i32 {
         println!("multidex: {} DEX extra", extra_dexes.len());
         vm.load_main_dexes(extra_dexes);
     }
+    if let Some(art) = &mini { vm.enable_mini(art.clone()); }
     // Display before install/boot so DisplayMetrics, dimens and
     // layout inflation agree (M11: --size 720x1560 --density 2).
     vm.set_display(width as i32, height as i32, density);
@@ -414,7 +420,7 @@ fn real_main() -> i32 {
             .collect();
         vm.register_package_runtime_services(&package, Vec::new(), &app_descriptor, activities, services, None);
     }
-    if package != asteroid_vm::LOCK_PACKAGE {
+    if package != asteroid_vm::LOCK_PACKAGE && mini.is_none() {
         asteroid_apk::install::register_lock_screen(&mut vm);
     }
     for path in &install_paths {
@@ -424,6 +430,7 @@ fn real_main() -> i32 {
                 println!("instalado: {} ({path})", other.manifest.id());
                 vm.set_package_apk(other.manifest.id(), std::path::PathBuf::from(path));
                 installer.register(&mut vm, &other, std::path::Path::new(path));
+                if mini.is_some() { asteroid_apk::install::register_faces(&mut vm, &other); }
             }
             Err(e) => eprintln!("--install {path}: {e}"),
         }
@@ -457,7 +464,7 @@ fn real_main() -> i32 {
     // always on top, like the original; HOME apps have no title
     // bar under it, other apps keep their title bar.
     vm.set_status_bar(true);
-    vm.set_nav_bar(nav);
+    vm.set_nav_bar(nav && mini.is_none());
     if is_home {
         vm.set_window_title("");
     } else {
@@ -1341,23 +1348,42 @@ fn run_headless(vm: &mut Vm, width: usize, height: usize, host: &mut BridgeHost)
     }
 }
 
+/// Alto de la franja de teclas del Galaxy Mini (0 en las demás versiones).
+fn keys_height(win_h: usize) -> usize {
+    if gui::mini() { win_h * 64 / 704 } else { 0 }
+}
+
+/// La pantalla del Mini mide siempre lo mismo: la ventana solo la escala.
+fn window_screen(win_w: usize, win_h: usize) -> (usize, usize) {
+    if !gui::mini() { return asteroid_apk::window::screen_for_window(win_w, win_h); }
+    if win_w > win_h { (640, 480) } else { (480, 640) }
+}
+
+fn show(scaler: &mut asteroid_apk::window::Scaler, frame: &gui::Framebuffer, out: &mut Vec<u32>, win_w: usize, win_h: usize, key: Option<gui::NavButton>) {
+    let keys = keys_height(win_h);
+    scaler.scale(frame, out, win_w, win_h - keys);
+    if keys > 0 { out.extend(gui::mini_keys(win_w, keys, key)); }
+}
+
 fn run_window(vm: &mut Vm, width: usize, height: usize, mut bridge: Option<&mut BridgeHost>) -> Result<(), String> {
     use minifb::{Key, MouseButton, MouseMode};
     use std::time::{Duration, Instant};
-    let (mut win, mut win_w, mut win_h, _) = open_window(width, height)?;
+    let (mut win, mut win_w, mut win_h, _) = open_window(width, if gui::mini() { height * 704 / 640 } else { height })?;
     // La ventana manda: la pantalla toma su proporción y se escala a su tamaño.
-    let (mut width, mut height) = asteroid_apk::window::screen_for_window(win_w, win_h);
+    let (mut width, mut height) = window_screen(win_w, win_h);
     resize_screen(vm, width, height);
     follow_power(vm);
     let mut scaler = asteroid_apk::window::Scaler::default();
     let mut was_down = false;
+    // Tecla del Galaxy Mini que se está pulsando.
+    let mut key: Option<(gui::NavButton, Instant)> = None;
     let mut nav_held = false;
     let mut nav_start: Option<(i32, i32, Instant)> = None;
     let mut home_held = false;
     let mut press: Option<Press> = None;
     let fb = vm.render_gui(width, height).ok_or("sin content view que mostrar")?;
     let mut display = Vec::new();
-    scaler.scale(&fb, &mut display, win_w, win_h);
+    show(&mut scaler, &fb, &mut display, win_w, win_h, key.map(|k: (gui::NavButton, Instant)| k.0));
     let mut deadline = Instant::now();
     let mut last_activity = deadline;
     let mut last_resize: Option<Instant> = None;
@@ -1375,18 +1401,18 @@ fn run_window(vm: &mut Vm, width: usize, height: usize, mut bridge: Option<&mut 
             press = None;
             was_down = false;
             last_activity = Instant::now();
-            if let Some(fb) = vm.render_gui(width, height) { scaler.scale(&fb, &mut display, win_w, win_h); }
+            if let Some(fb) = vm.render_gui(width, height) { show(&mut scaler, &fb, &mut display, win_w, win_h, key.map(|k: (gui::NavButton, Instant)| k.0)); }
         }
         let size = win.get_size();
         if size != (win_w, win_h) && size.0 > 0 && size.1 > 0 {
             (win_w, win_h) = size;
-            (width, height) = asteroid_apk::window::screen_for_window(win_w, win_h);
+            (width, height) = window_screen(win_w, win_h);
             resize_screen(vm, width, height);
             press = None;
             last_activity = Instant::now();
             last_resize = Some(last_activity);
             if let Some(fb) = vm.render_gui(width, height) {
-                scaler.scale(&fb, &mut display, win_w, win_h);
+                show(&mut scaler, &fb, &mut display, win_w, win_h, key.map(|k: (gui::NavButton, Instant)| k.0));
             }
         }
         // minifb 0.26 requires a single update API per window. Present the
@@ -1402,10 +1428,43 @@ fn run_window(vm: &mut Vm, width: usize, height: usize, mut bridge: Option<&mut 
         if down { vm.dismiss_charging(); }
         if down || was_down { last_activity = Instant::now(); }
         let pos = win.get_mouse_pos(if press.is_some() { MouseMode::Clamp } else { MouseMode::Discard }).map(|(x, y)| {
-            ((x as f64 * width as f64 / win_w as f64) as i32, (y as f64 * height as f64 / win_h as f64) as i32)
+            ((x as f64 * width as f64 / win_w as f64) as i32, (y as f64 * height as f64 / (win_h - keys_height(win_h)) as f64) as i32)
         });
+        if gui::mini() {
+            let mut changed = false;
+            if let (true, false, Some((x, y))) = (down, was_down, pos) {
+                if y >= height as i32 {
+                    let which = [gui::NavButton::Menu, gui::NavButton::Home, gui::NavButton::Back][(x * 3 / width as i32).clamp(0, 2) as usize];
+                    key = Some((which, Instant::now()));
+                    changed = true;
+                }
+            }
+            if let (false, Some((which, _))) = (down, key) {
+                key = None;
+                changed = true;
+                let done = match which {
+                    gui::NavButton::Menu => vm.press_menu(),
+                    gui::NavButton::Home => vm.press_home(),
+                    gui::NavButton::Back => vm.press_back(),
+                };
+                match done {
+                    Ok(what) => println!("tecla: {what}"),
+                    Err(e) => println!("tecla bloqueada: {}", describe_error(vm, &e)),
+                }
+            }
+            if changed || key.is_some() {
+                press = None;
+                was_down = down;
+                if changed { vm.redraw(); }
+                if let asteroid_vm::FrameState::Drawn(next) = vm.render_gui_if_needed(width, height) {
+                    show(&mut scaler, &next, &mut display, win_w, win_h, key.map(|k: (gui::NavButton, Instant)| k.0));
+                }
+                pace_frame_vm(vm, &mut deadline, 60);
+                continue;
+            }
+        }
         // F2: botón de encendido del móvil (bloquear).
-        if win.is_key_pressed(Key::F2, minifb::KeyRepeat::No) && !vm.is_locked() {
+        if !gui::mini() && win.is_key_pressed(Key::F2, minifb::KeyRepeat::No) && !vm.is_locked() {
             vm.lock_screen();
         }
         if vm.is_locked() {
@@ -1421,7 +1480,7 @@ fn run_window(vm: &mut Vm, width: usize, height: usize, mut bridge: Option<&mut 
             was_down = down;
             if let Some(host) = bridge.as_deref_mut() { host.pump(vm, width, height); }
             if let asteroid_vm::FrameState::Drawn(next) = vm.render_gui_if_needed(width, height) {
-                scaler.scale(&next, &mut display, win_w, win_h);
+                show(&mut scaler, &next, &mut display, win_w, win_h, key.map(|k: (gui::NavButton, Instant)| k.0));
             }
             pace_frame_vm(vm, &mut deadline, 60);
             continue;
@@ -1461,7 +1520,7 @@ fn run_window(vm: &mut Vm, width: usize, height: usize, mut bridge: Option<&mut 
             press = None;
             was_down = down;
             if let asteroid_vm::FrameState::Drawn(next) = vm.render_gui_if_needed(width, height) {
-                scaler.scale(&next, &mut display, win_w, win_h);
+                show(&mut scaler, &next, &mut display, win_w, win_h, key.map(|k: (gui::NavButton, Instant)| k.0));
             }
             pace_frame_vm(vm, &mut deadline, 60);
             continue;
@@ -1473,7 +1532,7 @@ fn run_window(vm: &mut Vm, width: usize, height: usize, mut bridge: Option<&mut 
             press = None;
             was_down = down;
             if let asteroid_vm::FrameState::Drawn(next) = vm.render_gui_if_needed(width, height) {
-                scaler.scale(&next, &mut display, win_w, win_h);
+                show(&mut scaler, &next, &mut display, win_w, win_h, key.map(|k: (gui::NavButton, Instant)| k.0));
             }
             pace_frame_vm(vm, &mut deadline, 60);
             continue;
@@ -1484,7 +1543,7 @@ fn run_window(vm: &mut Vm, width: usize, height: usize, mut bridge: Option<&mut 
             press = None;
             was_down = down;
             if let asteroid_vm::FrameState::Drawn(next) = vm.render_gui_if_needed(width, height) {
-                scaler.scale(&next, &mut display, win_w, win_h);
+                show(&mut scaler, &next, &mut display, win_w, win_h, key.map(|k: (gui::NavButton, Instant)| k.0));
             }
             pace_frame_vm(vm, &mut deadline, 60);
             continue;
@@ -1559,7 +1618,7 @@ fn run_window(vm: &mut Vm, width: usize, height: usize, mut bridge: Option<&mut 
         // Continue pumping events even when the previous pixels are reusable.
         match vm.render_gui_if_needed(width, height) {
             asteroid_vm::FrameState::Drawn(next) => {
-                scaler.scale(&next, &mut display, win_w, win_h);
+                show(&mut scaler, &next, &mut display, win_w, win_h, key.map(|k: (gui::NavButton, Instant)| k.0));
                 last_activity = Instant::now();
             }
             asteroid_vm::FrameState::Unchanged => {}

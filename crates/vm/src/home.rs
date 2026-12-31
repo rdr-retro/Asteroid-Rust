@@ -21,7 +21,12 @@ impl Vm {
 
     /// ¿Este toque es del launcher y no de lo que el sistema tenga encima?
     fn home_takes(&self, x: i32, y: i32) -> bool {
-        if !self.home_on_top() || self.power_menu || self.recents_open || self.shade_open
+        self.home_on_top() && self.home_free(x, y)
+    }
+
+    /// Nada del sistema tapa ese punto.
+    pub(crate) fn home_free(&self, x: i32, y: i32) -> bool {
+        if self.power_menu || self.recents_open || self.shade_open
             || self.active_dialog.is_some() || self.active_menu.is_some() || self.search_dialog.is_some()
         {
             return false;
@@ -40,6 +45,7 @@ impl Vm {
     /// Dedo sobre el launcher: 0 baja, 1 se mueve, 2 se levanta. Si al bajar
     /// devuelve `false`, el gesto entero sigue el camino de las demás apps.
     pub fn home_touch(&mut self, phase: u8, x: i32, y: i32) -> bool {
+        if let Some(taken) = self.mini_touch(phase, x, y) { return taken; }
         if self.native_touch(phase, x, y) || self.web_touch(phase, x, y) { return true; }
         if phase == 0 {
             self.touch_down_at = self.uptime_ns();

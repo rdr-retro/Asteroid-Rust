@@ -1,0 +1,1209 @@
+//! Vistas de Android 2.2 para TouchWiz 3, el escritorio del Galaxy Mini.
+//!
+//! TouchWiz se dibuja a sí mismo (`dispatchDraw`, `drawChild`) y reparte los
+//! toques con `onInterceptTouchEvent`, así que aquí se hace como en Android:
+//! cada vista pinta en el lienzo de su padre, y el dedo baja por el árbol.
+//! Solo se activa con `enable_mini`; sin ella nada de esto se registra.
+use super::*;
+use crate::gui::{GuiImage, Matrix2D, PaintData, ViewNode};
+use crate::object::{ClassInfo, FieldInfo, MethodInfo, MethodKind, NativeFn};
+
+pub const TOUCHWIZ: &str = "com.sec.android.app.twlauncher";
+
+const VIEW: &str = "Landroid/view/View;";
+const GROUP: &str = "Landroid/view/ViewGroup;";
+const RECT: &str = "Landroid/graphics/Rect;";
+const MATRIX: &str = "Landroid/graphics/Matrix;";
+const CANVAS: &str = "Landroid/graphics/Canvas;";
+const BITMAP: &str = "Landroid/graphics/Bitmap;";
+const DRAWABLE: &str = "Landroid/graphics/drawable/Drawable;";
+const ANIM: &str = "Landroid/view/animation/Animation;";
+const CONTROLLER: &str = "Landroid/view/animation/LayoutAnimationController;";
+const ANIM_LISTENER: &str = "Landroid/view/animation/Animation$AnimationListener;";
+const LONG_LISTENER: &str = "Landroid/view/View$OnLongClickListener;";
+const BUILDER: &str = "Landroid/database/sqlite/SQLiteQueryBuilder;";
+const STR: &str = "Ljava/lang/String;";
+const DRAW: &str = "(Landroid/graphics/Canvas;)V";
+const DRAW_CHILD: &str = "(Landroid/graphics/Canvas;Landroid/view/View;J)Z";
+const TOUCH: &str = "(Landroid/view/MotionEvent;)Z";
+/// ViewConfiguration.getLongPressTimeout() de Android 2.2.
+const LONG_PRESS: std::time::Duration = std::time::Duration::from_millis(500);
+
+const RESOLVER: &str = "Landroid/content/ContentResolver;";
+const RESOLVER_METHODS: [(&str, &str); 6] = [
+    ("query", "(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;"),
+    ("insert", "(Landroid/net/Uri;Landroid/content/ContentValues;)Landroid/net/Uri;"),
+    ("bulkInsert", "(Landroid/net/Uri;[Landroid/content/ContentValues;)I"),
+    ("update", "(Landroid/net/Uri;Landroid/content/ContentValues;Ljava/lang/String;[Ljava/lang/String;)I"),
+    ("delete", "(Landroid/net/Uri;Ljava/lang/String;[Ljava/lang/String;)I"),
+    ("getType", "(Landroid/net/Uri;)Ljava/lang/String;"),
+];
+const PROVIDER: &str = "Landroid/content/ContentProvider;";
+const CONTEXT: &str = "Landroid/content/Context;";
+
+/// Métodos de las vistas que cambian mientras manda TouchWiz.
+const VIEW_METHODS: [(&str, &str); 28] = [
+    ("invalidate", "()V"), ("invalidate", "(IIII)V"), ("invalidate", "(Landroid/graphics/Rect;)V"), ("postInvalidate", "()V"),
+    ("postInvalidate", "(IIII)V"), ("postInvalidateDelayed", "(J)V"), ("postInvalidateDelayed", "(JIIII)V"), ("invalidateDrawable", "(Landroid/graphics/drawable/Drawable;)V"),
+    ("scrollTo", "(II)V"), ("scrollBy", "(II)V"),
+    ("draw", DRAW), ("onDraw", DRAW), ("dispatchDraw", DRAW), ("drawChild", DRAW_CHILD),
+    ("onTouchEvent", TOUCH), ("performLongClick", "()Z"),
+    ("setOnLongClickListener", "(Landroid/view/View$OnLongClickListener;)V"),
+    ("requestDisallowInterceptTouchEvent", "(Z)V"),
+    ("getDrawingCache", "()Landroid/graphics/Bitmap;"), ("getDrawingCache", "(Z)Landroid/graphics/Bitmap;"),
+    ("setLayoutAnimation", "(Landroid/view/animation/LayoutAnimationController;)V"),
+    ("setLayoutAnimationListener", "(Landroid/view/animation/Animation$AnimationListener;)V"),
+    ("startLayoutAnimation", "()V"), ("scheduleLayoutAnimation", "()V"),
+    ("measure", "(II)V"), ("onMeasure", "(II)V"), ("layout", "(IIII)V"), ("onLayout", "(ZIIII)V"),
+];
+
+#[derive(Default)]
+pub(crate) struct Mini {
+    on: bool,
+    /// Se está pintando el árbol: `onDraw` y compañía van al lienzo.
+    painting: bool,
+    /// Vistas que tienen el dedo, de fuera adentro; la última lo recibe.
+    chain: Vec<u32>,
+    /// El dedo está sobre una lista: lo lleva el camino normal.
+    passed: bool,
+    disallow: bool,
+    pressed: Option<Press>,
+    /// Desplazamiento del fondo, de 0 a 1.
+    wallpaper: f32,
+    wallpaper_hidden: bool,
+    /// Tamaño de la última colocación.
+    size: (usize, usize),
+    /// Nombre e icono propios de cada actividad, por paquete y clase.
+    faces: HashMap<(String, String), (Option<String>, Option<GuiImage>)>,
+    scaled: Option<(usize, std::sync::Arc<GuiImage>)>,
+}
+
+const LINEAR: &str = "Landroid/widget/LinearLayout;";
+const TEXT: &str = "Landroid/widget/TextView;";
+const LAYOUT: &str = "Landroid/text/Layout;";
+const ADAPTER: &str = "Landroid/widget/BaseAdapter;";
+const OBSERVER: &str = "Landroid/database/DataSetObserver;";
+/// Observadores que caben en un adaptador.
+const OBSERVERS: usize = 4;
+const COMPONENT: &str = "Landroid/content/ComponentName;";
+const MENU_ITEM: &str = "Landroid/view/MenuItem;";
+const DIALOG: &str = "Landroid/app/Dialog;";
+const ON_SHOW: &str = "Landroid/content/DialogInterface$OnShowListener;";
+/// Celdas, tramos y páginas no pasan de aquí; un sitio en píxeles, sí.
+const MAX_CELL: i32 = 7;
+const ALERT: &str = "Landroid/app/AlertDialog$Builder;";
+const MESSAGE: &str = "Landroid/os/Message;";
+const EXACTLY: u32 = 0x4000_0000;
+const AT_MOST: u32 = 0x8000_0000;
+const MODE: u32 = 0xc000_0000;
+
+struct Kid { view: u32, w: i32, h: i32, margin: [i32; 4], weight: f32, gravity: i32 }
+
+/// `ViewGroup.getChildMeasureSpec`.
+fn child_spec(spec: u32, used: i32, size: i32) -> u32 {
+    let room = ((spec & !MODE) as i32 - used).max(0) as u32;
+    match (size, spec & MODE) {
+        (px, _) if px >= 0 => EXACTLY | px as u32,
+        (-1, EXACTLY) => EXACTLY | room,
+        (_, EXACTLY | AT_MOST) => AT_MOST | room,
+        _ => 0,
+    }
+}
+
+/// `View.resolveSize`.
+fn resolve(size: i32, spec: u32) -> i32 {
+    let max = (spec & !MODE) as i32;
+    match spec & MODE { EXACTLY => max, AT_MOST => size.min(max), _ => size }
+}
+
+struct Press { view: u32, since: std::time::Instant, long: bool }
+
+fn method(name: &str, sig: &str, flags: u32) -> MethodInfo {
+    MethodInfo { name: name.into(), access_flags: flags, signature: sig.into(), kind: MethodKind::Native(NativeFn::MiniFn) }
+}
+
+impl Vm {
+    pub fn mini(&self) -> bool { self.mini.on }
+
+    pub(crate) fn mini_home_on_top(&self) -> bool {
+        self.mini.on && self.activity_stack.last().is_some_and(|r| r.package == TOUCHWIZ)
+    }
+
+    /// Modo Galaxy Mini: SystemUI de `art` y vistas clásicas.
+    pub fn enable_mini(&mut self, art: std::path::PathBuf) {
+        gui::set_mini(art);
+        self.mini.on = true;
+        self.mini.wallpaper = 0.5;
+        for (class, sup, methods) in [
+            ("Lcom/android/internal/app/AlertActivity;", "Landroid/app/Activity;", vec![("<init>", "()V"), ("setupAlert", "()V")]),
+            ("Landroid/app/WallpaperInfo;", "Ljava/lang/Object;", vec![("getPackageName", "()Ljava/lang/String;"), ("getSettingsActivity", "()Ljava/lang/String;")]),
+            ("Landroid/provider/SearchRecentSuggestions;", "Ljava/lang/Object;", vec![("<init>", "(Landroid/content/Context;Ljava/lang/String;I)V"),
+                ("saveRecentQuery", "(Ljava/lang/String;Ljava/lang/String;)V"), ("clearHistory", "()V")]),
+            ("Landroid/view/AbsSavedState;", "Ljava/lang/Object;", vec![("<init>", "(Landroid/os/Parcelable;)V"), ("<init>", "(Landroid/os/Parcel;)V"),
+                ("getSuperState", "()Landroid/os/Parcelable;"), ("writeToParcel", "(Landroid/os/Parcel;I)V"), ("describeContents", "()I")]),
+            ("Landroid/content/pm/LabeledIntent;", "Landroid/content/Intent;", vec![("<init>", "(Ljava/lang/String;II)V")]),
+            ("Lcom/android/internal/telephony/gsm/stk/StkEventDownload;", "Ljava/lang/Object;", vec![("<init>", "(I)V")]),
+            ("Ljavax/xml/parsers/DocumentBuilderFactory;", "Ljava/lang/Object;", vec![("newDocumentBuilder", "()Ljavax/xml/parsers/DocumentBuilder;")]),
+            ("Landroid/view/animation/LayoutAnimationController$AnimationParameters;", "Ljava/lang/Object;", vec![("<init>", "()V")]),
+            ("Ljavax/xml/parsers/DocumentBuilder;", "Ljava/lang/Object;", vec![("parse", "(Ljava/io/File;)Lorg/w3c/dom/Document;")]),
+        ] {
+            if self.classes.contains_key(class) { continue; }
+            self.classes.insert(class.into(), ClassInfo {
+                descriptor: class.into(), superclass: Some(sup.into()), static_fields: vec![], instance_fields: vec![],
+                methods: methods.into_iter().map(|(n, s)| method(n, s, 1)).collect(),
+            });
+        }
+        self.mini_add("Ljavax/xml/parsers/DocumentBuilderFactory;", "newInstance", "()Ljavax/xml/parsers/DocumentBuilderFactory;", 9);
+        self.mini_add("Landroid/graphics/Typeface;", "createFromFile", "(Ljava/lang/String;)Landroid/graphics/Typeface;", 9);
+        for class in ["Landroid/widget/BaseAdapter;", "Landroid/widget/ArrayAdapter;", "Landroid/widget/CursorAdapter;", "Landroid/widget/SimpleAdapter;"] {
+            for (name, sig) in [("registerDataSetObserver", "(Landroid/database/DataSetObserver;)V"), ("unregisterDataSetObserver", "(Landroid/database/DataSetObserver;)V"),
+                ("notifyDataSetChanged", "()V")] { self.mini_add(class, name, sig, 1); }
+        }
+        for (name, sig) in RESOLVER_METHODS { self.mini_add(RESOLVER, name, sig, 1); }
+        for class in ["Landroid/content/pm/ResolveInfo;", "Landroid/content/pm/PackageItemInfo;"] {
+            self.mini_add(class, "loadLabel", "(Landroid/content/pm/PackageManager;)Ljava/lang/CharSequence;", 1);
+            self.mini_add(class, "loadIcon", "(Landroid/content/pm/PackageManager;)Landroid/graphics/drawable/Drawable;", 1);
+        }
+        self.mini_add("Landroid/content/pm/PackageManager;", "getActivityIcon", "(Landroid/content/ComponentName;)Landroid/graphics/drawable/Drawable;", 1);
+        self.mini_add(ALERT, "setAdapter", "(Landroid/widget/ListAdapter;Landroid/content/DialogInterface$OnClickListener;)Landroid/app/AlertDialog$Builder;", 1);
+        self.mini_add(DIALOG, "setOnShowListener", "(Landroid/content/DialogInterface$OnShowListener;)V", 1);
+        self.mini_add("Landroid/content/res/TypedArray;", "getString", "(I)Ljava/lang/String;", 1);
+        // Lo que piden las demás apps del teléfono al arrancar.
+        self.mini_add("Landroid/preference/PreferenceManager;", "setDefaultValues", "(Landroid/content/Context;Ljava/lang/String;IIZ)V", 9);
+        self.mini_add("Landroid/os/Message;", "obtain", "(Landroid/os/Handler;III)Landroid/os/Message;", 9);
+        self.mini_add(VIEW, "setVerticalFadingEdgeEnabled", "(Z)V", 1);
+        for name in ["getNetworkOperator", "getSimOperator", "getNetworkCountryIso", "getSimCountryIso", "getSimOperatorName"] {
+            self.mini_add("Landroid/telephony/TelephonyManager;", name, "()Ljava/lang/String;", 1);
+        }
+        self.mini_add(MENU_ITEM, "setIcon", "(I)Landroid/view/MenuItem;", 1);
+        self.mini_add(MENU_ITEM, "setIcon", "(Landroid/graphics/drawable/Drawable;)Landroid/view/MenuItem;", 1);
+        self.mini_add(VIEW, "inflate", "(Landroid/content/Context;ILandroid/view/ViewGroup;)Landroid/view/View;", 9);
+        let q = "(Landroid/database/sqlite/SQLiteDatabase;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;";
+        for (class, name, sig) in [
+            ("Landroid/app/Activity;", "addContentView", "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V"),
+            ("Landroid/app/Activity;", "startManagingCursor", "(Landroid/database/Cursor;)V"),
+            ("Landroid/app/Activity;", "stopManagingCursor", "(Landroid/database/Cursor;)V"),
+            ("Landroid/app/ActivityGroup;", "<init>", "(Z)V"),
+            ("Landroid/app/LocalActivityManager;", "removeAllActivities", "()V"),
+            ("Landroid/app/WallpaperManager;", "getFastDrawable", "()Landroid/graphics/drawable/Drawable;"),
+            ("Landroid/app/WallpaperManager;", "getDrawable", "()Landroid/graphics/drawable/Drawable;"),
+            ("Landroid/app/WallpaperManager;", "getWallpaperInfo", "()Landroid/app/WallpaperInfo;"),
+            ("Landroid/app/WallpaperManager;", "setWallpaperOffsets", "(Landroid/os/IBinder;FF)V"),
+            ("Landroid/content/ContentProvider;", "getContext", "()Landroid/content/Context;"),
+            ("Landroid/content/pm/ComponentInfo;", "getIconResource", "()I"),
+            ("Landroid/content/res/TypedArray;", "getInteger", "(II)I"),
+            (COMPONENT, "equals", "(Ljava/lang/Object;)Z"),
+            (COMPONENT, "hashCode", "()I"),
+            (VIEW, "isInTouchMode", "()Z"),
+            (BUILDER, "setTables", "(Ljava/lang/String;)V"),
+            (BUILDER, "query", q),
+            ("Landroid/graphics/Camera;", "getMatrix", "(Landroid/graphics/Matrix;)V"),
+            (DRAWABLE, "getIntrinsicWidth", "()I"),
+            (DRAWABLE, "getIntrinsicHeight", "()I"),
+            (DRAWABLE, "copyBounds", "()Landroid/graphics/Rect;"),
+            ("Landroid/graphics/drawable/ShapeDrawable;", "setIntrinsicHeight", "(I)V"),
+            ("Landroid/graphics/drawable/ShapeDrawable;", "setIntrinsicWidth", "(I)V"),
+            ("Landroid/net/ConnectivityManager;", "setMobileDataEnabled", "(Z)V"),
+            ("Landroid/telephony/TelephonyManager;", "getSimSerialNumber", "()Ljava/lang/String;"),
+            ("Landroid/view/KeyEvent;", "getFlags", "()I"),
+            (VIEW, "buildDrawingCache", "(Z)V"),
+            (VIEW, "getDrawingCacheBackgroundColor", "()I"),
+            (VIEW, "setDrawingCacheBackgroundColor", "(I)V"),
+            (VIEW, "getGlobalVisibleRect", "(Landroid/graphics/Rect;)Z"),
+            (VIEW, "getWindowAttachCount", "()I"),
+            (VIEW, "hasWindowFocus", "()Z"),
+            (VIEW, "onAttachedToWindow", "()V"),
+            (VIEW, "onRestoreInstanceState", "(Landroid/os/Parcelable;)V"),
+            (VIEW, "onSaveInstanceState", "()Landroid/os/Parcelable;"),
+            (VIEW, "onScrollChanged", "(IIII)V"),
+            (VIEW, "requestFocus", "(ILandroid/graphics/Rect;)Z"),
+            (GROUP, "requestFocus", "(ILandroid/graphics/Rect;)Z"),
+            (VIEW, "requestRectangleOnScreen", "(Landroid/graphics/Rect;)Z"),
+            (GROUP, "addFocusables", "(Ljava/util/ArrayList;II)V"),
+            (GROUP, "dispatchKeyEvent", "(Landroid/view/KeyEvent;)Z"),
+            (GROUP, "offsetDescendantRectToMyCoords", "(Landroid/view/View;Landroid/graphics/Rect;)V"),
+            ("Landroid/view/Window;", "closeAllPanels", "()V"),
+            ("Landroid/view/Window;", "setBackgroundDrawableResource", "(I)V"),
+            ("Landroid/view/Window;", "setFormat", "(I)V"),
+            (CONTROLLER, "<init>", "(Landroid/view/animation/Animation;)V"),
+            (CONTROLLER, "<init>", "(Landroid/view/animation/Animation;F)V"),
+            (CONTROLLER, "getDelayForView", "(Landroid/view/View;)J"),
+            (CONTROLLER, "setDelay", "(F)V"),
+            ("Landroid/view/inputmethod/InputMethodManager;", "isFullscreenMode", "()Z"),
+            ("Landroid/widget/ImageView;", "getImageMatrix", "()Landroid/graphics/Matrix;"),
+            ("Landroid/widget/ImageView;", "getScaleType", "()Landroid/widget/ImageView$ScaleType;"),
+            ("Landroid/widget/ImageView;", "setImageMatrix", "(Landroid/graphics/Matrix;)V"),
+            (TEXT, "getLayout", "()Landroid/text/Layout;"),
+            (TEXT, "getExtendedPaddingTop", "()I"),
+            (LAYOUT, "getLineCount", "()I"),
+            (LAYOUT, "getLineTop", "(I)I"),
+            (LAYOUT, "getLineBottom", "(I)I"),
+            (LAYOUT, "getLineLeft", "(I)F"),
+            (LAYOUT, "getLineRight", "(I)F"),
+            ("Landroid/widget/TextView;", "setFrame", "(IIII)Z"),
+            ("Landroid/widget/TextView;", "verifyDrawable", "(Landroid/graphics/drawable/Drawable;)Z"),
+        ] {
+            self.mini_add(class, name, sig, 1);
+        }
+        // Los que el motor ya sabe hacer y solo faltaba declarar.
+        for (class, name, sig) in [
+            ("Landroid/content/Intent;", "putExtra", "(Ljava/lang/String;[Landroid/os/Parcelable;)Landroid/content/Intent;"),
+            ("Landroid/content/Intent;", "toURI", "()Ljava/lang/String;"),
+            (DRAWABLE, "setColorFilter", "(Landroid/graphics/ColorFilter;)V"),
+            ("Landroid/text/Layout;", "getLineEnd", "(I)I"),
+            ("Landroid/widget/AdapterView;", "getAdapter", "()Landroid/widget/Adapter;"),
+            ("Landroid/widget/AdapterView;", "setAdapter", "(Landroid/widget/Adapter;)V"),
+        ] {
+            let Some(info) = self.classes.get_mut(class) else { continue };
+            if info.methods.iter().any(|m| m.name == name && m.signature == sig) { continue; }
+            let kind = if name == "toURI" { NativeFn::MiniFn } else { NativeFn::AndroidFrameworkFn };
+            info.methods.push(MethodInfo { kind: MethodKind::Native(kind), ..method(name, sig, 1) });
+        }
+        // Las vistas del sistema repiten métodos de sus padres: cambian todas.
+        let views: Vec<String> = self.classes.values().map(|c| &c.descriptor).filter(|c| c.starts_with("Landroid/") && self.class_is(c, VIEW)).cloned().collect();
+        for class in views {
+            let Some(info) = self.classes.get_mut(&class) else { continue };
+            for m in &mut info.methods {
+                if VIEW_METHODS.contains(&(m.name.as_str(), m.signature.as_str())) { m.kind = MethodKind::Native(NativeFn::MiniFn); }
+            }
+        }
+        for (name, sig) in VIEW_METHODS {
+            let group = matches!(name, "drawChild" | "requestDisallowInterceptTouchEvent") || name.contains("LayoutAnimation");
+            self.mini_add(if group { GROUP } else { VIEW }, name, sig, 1);
+        }
+        self.method_cache.borrow_mut().clear();
+    }
+
+    /// Nombre e icono de una actividad que no usa los de su app.
+    pub fn set_activity_face(&mut self, package: &str, class: &str, label: Option<String>, icon: Option<GuiImage>) {
+        self.mini.faces.insert((package.into(), class.into()), (label, icon));
+    }
+
+    /// La cara propia de la actividad de un ResolveInfo o ActivityInfo.
+    fn mini_face(&self, info: u32) -> Option<&(Option<String>, Option<GuiImage>)> {
+        const ITEM: &str = "Landroid/content/pm/PackageItemInfo;";
+        let act = self.obj_field(info, "Landroid/content/pm/ResolveInfo;", "activityInfo", "Landroid/content/pm/ActivityInfo;");
+        let act = if act != 0 { act } else { info };
+        let text = |f| self.string_value(self.obj_field(act, ITEM, f, STR)).map(str::to_string);
+        self.mini.faces.get(&(text("packageName")?, text("name")?))
+    }
+
+    fn mini_add(&mut self, class: &str, name: &str, sig: &str, flags: u32) {
+        let Some(info) = self.classes.get_mut(class) else {
+            eprintln!("mini: falta la clase {class}");
+            return;
+        };
+        let new = method(name, sig, flags);
+        match info.methods.iter_mut().find(|m| m.name == name && m.signature == sig) {
+            Some(m) => *m = new,
+            None => info.methods.push(new),
+        }
+        if name == "getDelayForView" {
+            info.instance_fields.push(FieldInfo { name: "mAnimation".into(), type_desc: ANIM.into(), access_flags: 4 });
+        }
+    }
+
+    pub(crate) fn native_mini_fn(&mut self, declaring: &str, args: &[u32], sig: &str, name: &str, pc: usize) -> Result<Outcome, VmError> {
+        let a = |i: usize| args.get(i).copied().unwrap_or(0);
+        let me = a(0);
+        let void = Ok(Outcome::ReturnVoid);
+        let int = |v: i32| Ok(Outcome::ReturnInt(v));
+        if declaring == RESOLVER {
+            return match self.mini_provider(a(1))? {
+                Some((package, h)) => {
+                    let full: Vec<u32> = std::iter::once(h).chain(args[1..].iter().copied()).collect();
+                    self.as_package(&package, |vm| vm.call_instance(h, name, sig, &full))
+                }
+                None => self.native_android_framework_fn(declaring, args, sig, name, pc),
+            };
+        }
+        match name {
+            "createFromFile" => {
+                // Las fuentes del sistema van dentro del motor.
+                let path = self.string_value(me).unwrap_or("").to_string();
+                if !path.starts_with("/system/fonts/") { return self.native_android_framework_fn(declaring, args, sig, name, pc); }
+                self.call_static_sig("Landroid/graphics/Typeface;", "create", "(Ljava/lang/String;I)Landroid/graphics/Typeface;", &[0, path.contains("Bold") as u32])
+            }
+            "draw" if self.mini.painting => { self.mini_body(a(1), me)?; void }
+            "onDraw" if self.mini.painting => { self.mini_content(a(1), me); void }
+            "dispatchDraw" if self.mini.painting => { self.mini_children(a(1), me)?; void }
+            "drawChild" if self.mini.painting => Ok(Outcome::ReturnInt(self.mini_child(a(1), me, a(2))? as i32)),
+            "onTouchEvent" if self.mini_home_on_top() => int(self.mini_view_touch(me, a(1))? as i32),
+            "setOnLongClickListener" => {
+                self.set_obj_field(me, VIEW, "mini:onLongClick", LONG_LISTENER, a(1));
+                void
+            }
+            "performLongClick" => {
+                let l = self.obj_field(me, VIEW, "mini:onLongClick", LONG_LISTENER);
+                if l == 0 { return int(0); }
+                self.call_instance(l, "onLongClick", "(Landroid/view/View;)Z", &[l, me])
+            }
+            "requestDisallowInterceptTouchEvent" => { self.mini.disallow = a(1) != 0; void }
+            "getDrawingCache" => {
+                let img = if self.mini_home_on_top() { self.mini_snapshot(me) } else { None };
+                Ok(Outcome::ReturnObject(match img { Some(i) => self.make_bitmap(i)?, None => 0 }))
+            }
+            "setLayoutAnimation" => {
+                self.set_obj_field(me, VIEW, "mini:controller", CONTROLLER, a(1));
+                self.set_obj_field(me, VIEW, "mini:controllerState", "I", (a(1) != 0) as u32);
+                self.force_render = true;
+                void
+            }
+            "setLayoutAnimationListener" => { self.set_obj_field(me, VIEW, "mini:controllerListener", ANIM_LISTENER, a(1)); void }
+            "startLayoutAnimation" | "scheduleLayoutAnimation" => {
+                let has = self.obj_field(me, VIEW, "mini:controller", CONTROLLER) != 0;
+                self.set_obj_field(me, VIEW, "mini:controllerState", "I", has as u32);
+                self.force_render = true;
+                void
+            }
+            "scrollTo" | "scrollBy" => {
+                let r = self.native_android_framework_fn(declaring, args, sig, name, pc)?;
+                // La app lee mScrollX y mScrollY directamente.
+                if let Some((x, y)) = self.find_view_node_mut(me).map(|n| (n.scroll_x, n.scroll_y)) {
+                    self.set_obj_field(me, VIEW, "mScrollX", "I", x as u32);
+                    self.set_obj_field(me, VIEW, "mScrollY", "I", y as u32);
+                }
+                Ok(r)
+            }
+            // Los observadores de la app también se enteran, no solo las listas.
+            "registerDataSetObserver" | "unregisterDataSetObserver" => {
+                let slot = |i: usize| format!("mini:observer{i}");
+                let kept: Vec<u32> = (0..OBSERVERS).map(|i| self.obj_field(me, ADAPTER, &slot(i), OBSERVER)).filter(|o| *o != 0 && *o != a(1)).collect();
+                let all = kept.into_iter().chain((name == "registerDataSetObserver").then(|| a(1))).chain(std::iter::repeat(0));
+                for (i, o) in all.take(OBSERVERS).enumerate() { self.set_obj_field(me, ADAPTER, &slot(i), OBSERVER, o); }
+                void
+            }
+            "notifyDataSetChanged" => {
+                let r = self.native_android_framework_fn(declaring, args, sig, name, pc);
+                for i in 0..OBSERVERS {
+                    let o = self.obj_field(me, ADAPTER, &format!("mini:observer{i}"), OBSERVER);
+                    if o != 0 { self.call_instance(o, "onChanged", "()V", &[o])?; }
+                }
+                r
+            }
+            "equals" | "hashCode" if declaring == COMPONENT => {
+                let text = |vm: &Vm, h: u32| ["mPackage", "mClass"].map(|f| vm.string_value(vm.obj_field(h, COMPONENT, f, STR)).unwrap_or("").to_string());
+                let mine = text(self, me);
+                if name == "hashCode" { return int(mine.concat().bytes().fold(0i32, |h, b| h.wrapping_mul(31).wrapping_add(b as i32))); }
+                int((a(1) != 0 && self.object_class(a(1)) == Some(COMPONENT) && text(self, a(1)) == mine) as i32)
+            }
+            "loadLabel" | "loadIcon" => {
+                let own = self.mini_face(me).cloned().unwrap_or_default();
+                match own {
+                    (Some(label), _) if name == "loadLabel" => Ok(Outcome::ReturnObject(self.alloc_string(&label))),
+                    (_, Some(icon)) if name == "loadIcon" => Ok(Outcome::ReturnObject(self.make_bitmap_drawable(icon)?)),
+                    _ => self.native_android_framework_fn(declaring, args, sig, name, pc),
+                }
+            }
+            "getActivityIcon" => {
+                let text = ["mPackage", "mClass"].map(|f| self.string_value(self.obj_field(a(1), COMPONENT, f, STR)).unwrap_or("").to_string());
+                match self.mini.faces.get(&text.into()).and_then(|f| f.1.clone()) {
+                    Some(icon) => Ok(Outcome::ReturnObject(self.make_bitmap_drawable(icon)?)),
+                    None => self.native_android_framework_fn(declaring, args, sig, name, pc),
+                }
+            }
+            "invalidate" | "postInvalidate" | "postInvalidateDelayed" | "invalidateDrawable" => {
+                // Pedido durante un fotograma, vale para el siguiente.
+                if self.mini_home_on_top() { self.next_frame = true; self.force_render = true; }
+                self.native_android_framework_fn(declaring, args, sig, name, pc)
+            }
+            "setIcon" => {
+                let (kind, field) = if sig.starts_with("(I)") { ("I", "mini:iconRes") } else { (DRAWABLE, "mini:icon") };
+                self.set_obj_field(me, MENU_ITEM, field, kind, a(1));
+                Ok(Outcome::ReturnObject(me))
+            }
+            "setOnShowListener" => { self.set_obj_field(me, DIALOG, "mini:onShow", ON_SHOW, a(1)); void }
+            "getNetworkOperator" | "getSimOperator" | "getNetworkCountryIso" | "getSimCountryIso" | "getSimOperatorName" =>
+                Ok(Outcome::ReturnObject(self.alloc_string(""))),
+            "setDefaultValues" => self.call_static_sig("Landroid/preference/PreferenceManager;", "setDefaultValues", "(Landroid/content/Context;IZ)V", &[a(0), a(3), a(4)]),
+            "obtain" => {
+                let r = self.call_static_sig(MESSAGE, "obtain", "(Landroid/os/Handler;I)Landroid/os/Message;", &[a(0), a(1)])?;
+                if let Outcome::ReturnObject(m @ 1..) = r {
+                    self.set_obj_field(m, MESSAGE, "arg1", "I", a(2));
+                    self.set_obj_field(m, MESSAGE, "arg2", "I", a(3));
+                }
+                Ok(r)
+            }
+            "getString" => {
+                let r = self.native_android_framework_fn(declaring, args, sig, name, pc)?;
+                // TouchWiz guarda el sitio de las miniaturas en píxeles de 240x320.
+                let px = match r { Outcome::ReturnObject(h) if self.mini_home_on_top() => self.string_value(h).and_then(|s| s.parse::<i32>().ok()).filter(|v| *v > MAX_CELL), _ => None };
+                Ok(match px { Some(v) => Outcome::ReturnObject(self.alloc_string(&(v * self.display_width / 240).to_string())), None => r })
+            }
+            // Las filas del adaptador, por su texto.
+            "setAdapter" if declaring == ALERT => {
+                let count = match self.call_instance(a(1), "getCount", "()I", &[a(1)])? { Outcome::ReturnInt(v) => v.clamp(0, 64), _ => 0 };
+                let list = self.alloc_array("[Ljava/lang/CharSequence;", count as usize)?;
+                self.local_roots.push(list);
+                for i in 0..count as u32 {
+                    let row = self.call_instance(a(1), "getView", "(ILandroid/view/View;Landroid/view/ViewGroup;)Landroid/view/View;", &[a(1), i, 0, 0])?;
+                    fn text(n: &ViewNode) -> Option<String> { if n.text.is_empty() { n.children.iter().find_map(text) } else { Some(n.text.clone()) } }
+                    let t = match row { Outcome::ReturnObject(h) => self.find_view_node_mut(h).and_then(|n| text(n)), _ => None }.unwrap_or_default();
+                    let t = self.alloc_string(&t);
+                    self.array_set_at(list, i as usize, t as u64)?;
+                }
+                self.call_instance(me, "setItems", "([Ljava/lang/CharSequence;Landroid/content/DialogInterface$OnClickListener;)Landroid/app/AlertDialog$Builder;", &[me, list, a(2)])
+            }
+            "getInteger" => self.call_instance(me, "getInt", "(II)I", args),
+            "measure" if self.mini_home_on_top() => { self.mini_measure(me, a(1), a(2))?; void }
+            "onMeasure" if self.mini_home_on_top() => { self.mini_on_measure(me, a(1), a(2))?; void }
+            "layout" if self.mini_home_on_top() => { self.mini_layout(me, [a(1) as i32, a(2) as i32, a(3) as i32, a(4) as i32])?; void }
+            "onLayout" if self.mini_home_on_top() => { self.mini_on_layout(me, a(4) as i32 - a(2) as i32, a(5) as i32 - a(3) as i32)?; void }
+            "measure" | "onMeasure" | "layout" | "onLayout" | "draw" | "onDraw" | "dispatchDraw" | "drawChild" | "onTouchEvent" =>
+                self.native_android_framework_fn(declaring, args, sig, name, pc),
+            "<init>" if declaring == CONTROLLER => {
+                self.set_obj_field(me, CONTROLLER, "mAnimation", ANIM, a(1));
+                let delay = if sig.ends_with("F)V") { a(2) } else { 0.5f32.to_bits() };
+                self.set_obj_field(me, CONTROLLER, "mini:delay", "F", delay);
+                void
+            }
+            "setDelay" => { self.set_obj_field(me, CONTROLLER, "mini:delay", "F", a(1)); void }
+            "getDelayForView" => {
+                let index = self.obj_field(a(1), VIEW, "mini:index", "I") as f32;
+                let anim = self.obj_field(me, CONTROLLER, "mAnimation", ANIM);
+                let each = f32::from_bits(self.obj_field(me, CONTROLLER, "mini:delay", "F")) * self.mini_long(anim, "getDuration") as f32;
+                Ok(Outcome::ReturnWide((index * each) as i64))
+            }
+            "getLayout" => {
+                let l = self.alloc_object(LAYOUT)?;
+                self.set_obj_field(l, LAYOUT, "mini:view", VIEW, me);
+                Ok(Outcome::ReturnObject(l))
+            }
+            "getExtendedPaddingTop" => int(self.find_view_node_mut(me).map_or(0, |n| gui::mini::text_top(n))),
+            "getLineCount" | "getLineTop" | "getLineBottom" | "getLineLeft" | "getLineRight" if declaring == LAYOUT => {
+                let view = self.obj_field(me, LAYOUT, "mini:view", VIEW);
+                if view == 0 { return self.native_android_framework_fn(declaring, args, sig, name, pc); }
+                let (lines, width, room, height, centred) = self.find_view_node_mut(view).map_or((0, 0.0, 0, 0, false), |n| gui::mini::text_box(n));
+                let line = a(1) as i32;
+                let left = if centred { (room as f32 - width).max(0.0) / 2.0 } else { 0.0 };
+                int(match name {
+                    "getLineCount" => lines,
+                    "getLineTop" => line * height,
+                    "getLineBottom" => (line + 1) * height,
+                    "getLineLeft" => left.to_bits() as i32,
+                    _ => (left + width).to_bits() as i32,
+                })
+            }
+            "addContentView" => self.mini_add_content(a(1)),
+            "getFastDrawable" | "getDrawable" => {
+                let wall = self.mini_wallpaper(self.display_height.max(1) as usize);
+                Ok(Outcome::ReturnObject(match wall { Some(w) => self.make_bitmap_drawable((*w).clone())?, None => 0 }))
+            }
+            "setWallpaperOffsets" => {
+                let x = f32::from_bits(a(2)).clamp(0.0, 1.0);
+                if x != self.mini.wallpaper { self.mini.wallpaper = x; self.force_render = true; }
+                void
+            }
+            "getContext" => Ok(Outcome::ReturnObject(self.obj_field(me, PROVIDER, "mini:context", CONTEXT))),
+            "getIconResource" => {
+                const ITEM: &str = "Landroid/content/pm/PackageItemInfo;";
+                const APP: &str = "Landroid/content/pm/ApplicationInfo;";
+                let own = self.obj_field_loose(me, ITEM, "icon", "I");
+                let app = self.obj_field_loose(me, "Landroid/content/pm/ComponentInfo;", "applicationInfo", APP);
+                int(if own != 0 || app == 0 { own } else { self.obj_field_loose(app, ITEM, "icon", "I") } as i32)
+            }
+            "setTables" => { self.set_obj_field(me, BUILDER, "tables", STR, a(1)); void }
+            "query" => {
+                let table = self.obj_field(me, BUILDER, "tables", STR);
+                let db = a(1);
+                let mut all = vec![db, table];
+                all.extend_from_slice(&args[2..]);
+                self.call_instance(db, "query",
+                    "(Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;", &all)
+            }
+            "toURI" => self.call_instance(me, "toUri", "(I)Ljava/lang/String;", &[me, 0]),
+            // El borde de marcas de un nine-patch no cuenta.
+            "getIntrinsicWidth" | "getIntrinsicHeight" => {
+                let edge = |i: &GuiImage| if i.nine_patch { 2 } else { 0 };
+                int(self.drawable_image_of(me).map_or(-1, |i| (if name == "getIntrinsicWidth" { i.width } else { i.height }) as i32 - edge(&i)))
+            }
+            "copyBounds" => {
+                let r = self.alloc_object(RECT)?;
+                for (to, from) in [("left", "boundsLeft"), ("top", "boundsTop"), ("right", "boundsRight"), ("bottom", "boundsBottom")] {
+                    let v = self.obj_field(me, DRAWABLE, from, "I");
+                    self.set_obj_field(r, RECT, to, "I", v);
+                }
+                Ok(Outcome::ReturnObject(r))
+            }
+            "getGlobalVisibleRect" => {
+                let Some(b) = self.find_view_node_mut(me).map(|n| n.bounds) else { return int(0) };
+                self.mini_rect(a(1), (b.0, b.1, b.0 + b.2, b.1 + b.3));
+                int((b.2 > 0 && b.3 > 0) as i32)
+            }
+            "offsetDescendantRectToMyCoords" => {
+                let at = |vm: &mut Vm, h| vm.find_view_node_mut(h).map_or((0, 0), |n| (n.bounds.0, n.bounds.1));
+                let (p, c) = (at(self, me), at(self, a(1)));
+                let get = |vm: &Vm, f| vm.obj_field(a(2), RECT, f, "I") as i32;
+                let (dx, dy) = (c.0 - p.0, c.1 - p.1);
+                let r = (get(self, "left") + dx, get(self, "top") + dy, get(self, "right") + dx, get(self, "bottom") + dy);
+                self.mini_rect(a(2), r);
+                void
+            }
+            "inflate" => {
+                let service = self.alloc_string("layout_inflater");
+                let Outcome::ReturnObject(li) = self.call_instance(a(0), "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", &[a(0), service])? else { return Ok(Outcome::ReturnObject(0)) };
+                self.call_instance(li, "inflate", "(ILandroid/view/ViewGroup;)Landroid/view/View;", &[li, a(1), a(2)])
+            }
+            "getImageMatrix" => {
+                let m = self.obj_field(me, VIEW, "mini:matrix", MATRIX);
+                if m != 0 { return Ok(Outcome::ReturnObject(m)); }
+                let m = self.alloc_object(MATRIX)?;
+                self.call_instance(m, "<init>", "()V", &[m])?;
+                Ok(Outcome::ReturnObject(m))
+            }
+            "setImageMatrix" => { self.set_obj_field(me, VIEW, "mini:matrix", MATRIX, a(1)); void }
+            "getScaleType" => {
+                const TYPE: &str = "Landroid/widget/ImageView$ScaleType;";
+                let kind = self.find_view_node_mut(me).map_or(3, |n| n.scale_type);
+                let name = ["MATRIX", "FIT_XY", "FIT_START", "FIT_CENTER", "FIT_END", "CENTER", "CENTER_CROP", "CENTER_INSIDE"].get(kind as usize).unwrap_or(&"FIT_CENTER");
+                Ok(Outcome::ReturnObject(self.statics.get(&(TYPE.into(), (*name).into(), TYPE.into())).copied().unwrap_or(0)))
+            }
+            "newInstance" => Ok(Outcome::ReturnObject(self.alloc_object("Ljavax/xml/parsers/DocumentBuilderFactory;")?)),
+            "newDocumentBuilder" => Ok(Outcome::ReturnObject(self.alloc_object("Ljavax/xml/parsers/DocumentBuilder;")?)),
+            // La personalización del operador (/system/csc) no existe aquí.
+            "parse" => Err(VmError::Throw("Ljava/io/FileNotFoundException;".into(), "/system/csc".into())),
+            "onSaveInstanceState" => Ok(Outcome::ReturnObject(self.alloc_object("Landroid/view/AbsSavedState;")?)),
+            "isInTouchMode" | "requestFocus" | "hasWindowFocus" | "getWindowAttachCount" | "setFrame" => int(1),
+            _ => match sig.rsplit(')').next() {
+                Some("V") => void,
+                Some("I" | "Z") => int(0),
+                Some("J") => Ok(Outcome::ReturnWide(0)),
+                _ => Ok(Outcome::ReturnObject(0)),
+            },
+        }
+    }
+
+    /// Icono de una entrada del menú de opciones.
+    pub(crate) fn mini_menu_icon(&mut self, item: u32) -> Option<GuiImage> {
+        if !self.mini.on { return None; }
+        let own = self.obj_field(item, MENU_ITEM, "mini:icon", DRAWABLE);
+        if own != 0 { return self.drawable_image_of(own); }
+        let id = self.obj_field(item, MENU_ITEM, "mini:iconRes", "I");
+        if id >> 24 == 1 { return gui::framework_art(id).map(|i| (*i).clone()); }
+        if id == 0 { return None; }
+        let me = self.activity_stack.last()?.handle;
+        let Ok(Outcome::ReturnObject(res @ 1..)) = self.call_instance(me, "getResources", "()Landroid/content/res/Resources;", &[me]) else { return None };
+        let Ok(Outcome::ReturnObject(d)) = self.call_instance(res, "getDrawable", "(I)Landroid/graphics/drawable/Drawable;", &[res, id]) else { return None };
+        self.drawable_image_of(d)
+    }
+
+    fn mini_rect(&mut self, r: u32, v: (i32, i32, i32, i32)) {
+        for (f, v) in [("left", v.0), ("top", v.1), ("right", v.2), ("bottom", v.3)] { self.set_obj_field(r, RECT, f, "I", v as u32); }
+    }
+
+    fn mini_long(&mut self, h: u32, name: &str) -> i64 {
+        if h == 0 { return 0; }
+        match self.call_instance(h, name, "()J", &[h]) { Ok(Outcome::ReturnWide(v)) => v, _ => 0 }
+    }
+
+    /// La ventana de Android es un FrameLayout con las vistas apiladas.
+    fn mini_add_content(&mut self, view: u32) -> Result<Outcome, VmError> {
+        const FRAME: &str = "Landroid/widget/FrameLayout;";
+        if view == 0 { return Err(VmError::NullPointer { pc: 0 }); }
+        self.ensure_view_node(view);
+        let Some(mut node) = self.take_detached_tree(view) else { return Ok(Outcome::ReturnVoid) };
+        node.layout_width = gui::MATCH_PARENT;
+        node.layout_height = gui::MATCH_PARENT;
+        let mut root = ViewNode::new(FRAME);
+        root.handle = self.alloc_object(FRAME)?;
+        root.layout_width = gui::MATCH_PARENT;
+        root.layout_height = gui::MATCH_PARENT;
+        root.children.extend(self.content_view.take());
+        root.children.push(node);
+        self.content_view = Some(root);
+        self.services.layout_requested = true;
+        Ok(Outcome::ReturnVoid)
+    }
+
+    /// El proveedor de una app instalada que atiende esa dirección, creado si
+    /// hacía falta. `None`: lo lleva el sistema.
+    fn mini_provider(&mut self, uri: u32) -> Result<Option<(String, u32)>, VmError> {
+        let text = self.string_value(self.obj_field(uri, "Landroid/net/Uri;", "mUri", STR)).unwrap_or("").to_string();
+        let authority = text.strip_prefix("content://").and_then(|t| t.split(['/', '?']).next()).unwrap_or("").to_string();
+        let found = self.provider_decls.iter()
+            .find_map(|(p, l)| l.iter().find(|d| d.authorities.contains(&authority)).map(|d| (p.clone(), d.descriptor.clone())));
+        let Some((package, class)) = found else { return Ok(None) };
+        let key = (package.clone(), class.clone());
+        if let Some(r) = self.providers.get(&key) { return Ok(Some((package, r.handle))); }
+        let h = self.as_package(&package, |vm| {
+            let app = vm.ensure_application(&package)?;
+            if let Some(r) = vm.providers.get(&key) { return Ok(r.handle); }
+            let h = vm.alloc_object(&vm.class_in_app(&package, &class))?;
+            vm.providers.insert(key.clone(), crate::providers17::Running { handle: h, ready: true, thread: vm.monitor_tid });
+            vm.set_obj_field(h, PROVIDER, "mini:context", CONTEXT, app);
+            let made = vm.call_instance(h, "<init>", "()V", &[h]).and_then(|_| vm.call_instance(h, "onCreate", "()Z", &[h]));
+            if let Err(e) = made { vm.providers.remove(&key); return Err(e); }
+            vm.log_framework(format!("proveedor {class} de {package} creado"));
+            Ok(h)
+        })?;
+        Ok(Some((package, h)))
+    }
+
+    // ---- Medida y colocación ----
+
+    /// Una pasada como la de ViewRoot, cuando algo la ha pedido.
+    pub(crate) fn mini_layout_pass(&mut self, w: usize, h: usize) {
+        for _ in 0..3 {
+            if !self.services.layout_requested && self.mini.size == (w, h) { return; }
+            let Some(root) = self.content_view.as_ref().map(|n| n.handle) else { return };
+            self.services.layout_requested = false;
+            self.services.layout_dirty.clear();
+            self.mini.size = (w, h);
+            let top = if self.status_bar { gui::status_bar_h() } else { 0 };
+            let r = self.mini_measure(root, EXACTLY | w as u32, EXACTLY | (h as i32 - top) as u32)
+                .and_then(|_| self.mini_layout(root, [0, top, w as i32, h as i32]));
+            if let Err(e) = r {
+                let why = self.describe_error(&e);
+                self.log_framework(format!("TouchWiz: colocación interrumpida: {why}"));
+            }
+        }
+    }
+
+    /// `computeScroll` escribe mScrollX a mano: el árbol lo sigue.
+    pub(crate) fn mini_sync_scroll(&mut self) {
+        fn walk(n: &ViewNode, out: &mut Vec<u32>) {
+            if n.handle != 0 && !n.children.is_empty() { out.push(n.handle); }
+            for c in &n.children { walk(c, out); }
+        }
+        let mut groups = vec![];
+        if let Some(root) = self.content_view.as_ref() { walk(root, &mut groups); }
+        for h in groups {
+            let at = ["mScrollX", "mScrollY"].map(|f| self.obj_field(h, VIEW, f, "I") as i32);
+            let class = self.object_class(h).unwrap_or(VIEW).to_string();
+            let Some(n) = self.find_view_node_mut(h) else { continue };
+            if (n.scroll_x, n.scroll_y) == (at[0], at[1]) { continue; }
+            (n.scroll_x, n.scroll_y) = (at[0], at[1]);
+            for (f, v) in ["mScrollX", "mScrollY"].into_iter().zip(at) { self.set_obj_field(h, &class, f, "I", v as u32); }
+        }
+    }
+
+    fn mini_measured(&self, view: u32) -> (i32, i32) {
+        let class = self.object_class(view).unwrap_or(VIEW);
+        (self.obj_field(view, class, "view:measuredW", "I") as i32, self.obj_field(view, class, "view:measuredH", "I") as i32)
+    }
+
+    fn mini_set_measured(&mut self, view: u32, w: i32, h: i32) {
+        let class = self.object_class(view).unwrap_or(VIEW).to_string();
+        for (k, t, v) in [("view:measuredW", "I", w.max(0)), ("view:measuredH", "I", h.max(0)), ("view:measSet", "Z", 1)] {
+            self.set_obj_field(view, &class, k, t, v as u32);
+        }
+    }
+
+    fn mini_measure(&mut self, view: u32, ws: u32, hs: u32) -> Result<(), VmError> {
+        if view == 0 { return Ok(()); }
+        if self.mini_own(view, "onMeasure", "(II)V") {
+            self.call_instance(view, "onMeasure", "(II)V", &[view, ws, hs]).map(|_| ())
+        } else {
+            self.mini_on_measure(view, ws, hs)
+        }
+    }
+
+    fn mini_is(&self, view: u32, class: &str) -> bool { self.object_class(view).is_some_and(|c| self.class_is(c, class)) }
+
+    fn mini_kids(&mut self, view: u32) -> Vec<Kid> {
+        self.find_view_node_mut(view).map_or(vec![], |n| n.children.iter().filter(|c| c.visibility != 8 && c.handle != 0)
+            .map(|c| Kid { view: c.handle, w: c.layout_width, h: c.layout_height, margin: c.margin, weight: c.weight, gravity: c.layout_gravity }).collect())
+    }
+
+    /// `onMeasure` de las clases del sistema.
+    fn mini_on_measure(&mut self, view: u32, ws: u32, hs: u32) -> Result<(), VmError> {
+        let Some(n) = self.find_view_node_mut(view) else { return Ok(()) };
+        let (pad, least, vertical) = (n.padding, (n.min_width, n.min_height), n.orientation_vertical);
+        let across = pad[0] + pad[2];
+        let down = pad[1] + pad[3];
+        if self.mini_is(view, LINEAR) {
+            let kids = self.mini_kids(view);
+            let (mut used, mut wide, mut weights) = (0, 0, 0.0);
+            for k in &kids {
+                let (mw, mh) = (k.margin[0] + k.margin[2], k.margin[1] + k.margin[3]);
+                weights += k.weight;
+                let (cw, ch) = if vertical { (child_spec(ws, across + mw, k.w), child_spec(hs, down + mh + used, k.h)) }
+                    else { (child_spec(ws, across + mw + used, k.w), child_spec(hs, down + mh, k.h)) };
+                self.mini_measure(k.view, cw, ch)?;
+                let m = self.mini_measured(k.view);
+                if vertical { used += m.1 + mh; wide = wide.max(m.0 + mw); } else { used += m.0 + mw; wide = wide.max(m.1 + mh); }
+            }
+            // Lo que sobra (o falta) se reparte según el peso.
+            let (main, pads) = if vertical { (hs, down) } else { (ws, across) };
+            if weights > 0.0 && main & MODE == EXACTLY {
+                let mut left = (main & !MODE) as i32 - pads - used;
+                for k in kids.iter().filter(|k| k.weight > 0.0) {
+                    let share = (left as f32 * k.weight / weights) as i32;
+                    (left, weights) = (left - share, weights - k.weight);
+                    let m = self.mini_measured(k.view);
+                    let (mw, mh) = (k.margin[0] + k.margin[2], k.margin[1] + k.margin[3]);
+                    if vertical {
+                        self.mini_measure(k.view, child_spec(ws, across + mw, k.w), EXACTLY | (m.1 + share).max(0) as u32)?;
+                    } else {
+                        self.mini_measure(k.view, EXACTLY | (m.0 + share).max(0) as u32, child_spec(hs, down + mh, k.h))?;
+                    }
+                }
+                used = (main & !MODE) as i32 - pads;
+            }
+            let (w, h) = if vertical { (wide, used) } else { (used, wide) };
+            self.mini_set_measured(view, resolve((w + across).max(least.0), ws), resolve((h + down).max(least.1), hs));
+        } else if self.mini_is(view, "Landroid/widget/FrameLayout;") {
+            let (mut w, mut h) = (0, 0);
+            for k in self.mini_kids(view) {
+                let (mw, mh) = (k.margin[0] + k.margin[2], k.margin[1] + k.margin[3]);
+                self.mini_measure(k.view, child_spec(ws, across + mw, k.w), child_spec(hs, down + mh, k.h))?;
+                let m = self.mini_measured(k.view);
+                (w, h) = (w.max(m.0 + mw), h.max(m.1 + mh));
+            }
+            self.mini_set_measured(view, resolve((w + across).max(least.0), ws), resolve((h + down).max(least.1), hs));
+        } else {
+            let plain = {
+                let class = self.object_class(view).unwrap_or(VIEW).to_string();
+                let base = self.framework_ancestor(&class);
+                base == VIEW || base == GROUP
+            };
+            let limit = |s: u32| if s & MODE == 0 { 100_000 } else { (s & !MODE) as i32 };
+            let size = |s: u32, least: i32| if s & MODE == 0 { least } else { (s & !MODE) as i32 };
+            let (w, h) = if plain { (size(ws, least.0), size(hs, least.1)) } else {
+                let Some(n) = self.find_view_node_mut(view) else { return Ok(()) };
+                let saved = (n.layout_width, n.layout_height, n.java_measured.take());
+                (n.layout_width, n.layout_height) = (if ws & MODE == EXACTLY { limit(ws) } else { -2 }, -2);
+                let m = gui::measure(n, limit(ws), limit(hs));
+                (n.layout_width, n.layout_height, n.java_measured) = saved;
+                (resolve(m.0.max(least.0), ws), resolve(m.1.max(least.1), hs))
+            };
+            self.mini_set_measured(view, w, h);
+        }
+        Ok(())
+    }
+
+    /// `View.layout`: sitio nuevo, y `onLayout` para los hijos.
+    fn mini_layout(&mut self, view: u32, at: [i32; 4]) -> Result<(), VmError> {
+        let class = self.object_class(view).unwrap_or(VIEW).to_string();
+        let old = self.find_view_node_mut(view).map_or((0, 0, 0, 0), |n| n.bounds);
+        let v = at.map(|v| v as u32);
+        // Las vistas de la app leen sus bordes sin pasar por getLeft().
+        for (k, v) in ["mLeft", "mTop", "mRight", "mBottom"].into_iter().zip(v) { self.set_obj_field(view, VIEW, k, "I", v); }
+        self.native_android_framework_fn(VIEW, &[view, v[0], v[1], v[2], v[3]], "(IIII)V", "layout", 0)?;
+        if self.mini_own(view, "setFrame", "(IIII)Z") { self.call_instance(view, "setFrame", "(IIII)Z", &[view, v[0], v[1], v[2], v[3]])?; }
+        let new = self.find_view_node_mut(view).map_or((0, 0, 0, 0), |n| n.bounds);
+        let (w, h) = (at[2] - at[0], at[3] - at[1]);
+        let before = (self.obj_field(view, &class, "mini:w", "I"), self.obj_field(view, &class, "mini:h", "I"));
+        if before != (w as u32, h as u32) {
+            self.set_obj_field(view, &class, "mini:w", "I", w as u32);
+            self.set_obj_field(view, &class, "mini:h", "I", h as u32);
+            if self.mini_own(view, "onSizeChanged", "(IIII)V") {
+                self.call_instance(view, "onSizeChanged", "(IIII)V", &[view, w as u32, h as u32, before.0, before.1])?;
+            }
+        }
+        if self.mini_own(view, "onLayout", "(ZIIII)V") {
+            self.call_instance(view, "onLayout", "(ZIIII)V", &[view, (old != new) as u32, v[0], v[1], v[2], v[3]]).map(|_| ())
+        } else {
+            self.mini_on_layout(view, w, h)
+        }
+    }
+
+    /// `onLayout` de las clases del sistema.
+    fn mini_on_layout(&mut self, view: u32, w: i32, h: i32) -> Result<(), VmError> {
+        let Some(n) = self.find_view_node_mut(view) else { return Ok(()) };
+        let (pad, vertical, gravity) = (n.padding, n.orientation_vertical, n.gravity.max(0));
+        let place = |start: i32, end: i32, size: i32, m: (i32, i32), g: i32| match g {
+            1 => start + (end - start - size) / 2 + m.0 - m.1,
+            5 => end - size - m.1,
+            _ => start + m.0,
+        };
+        if self.mini_is(view, LINEAR) {
+            let kids = self.mini_kids(view);
+            let mut sizes = vec![];
+            for k in &kids { sizes.push(self.mini_measured(k.view)); }
+            let total: i32 = kids.iter().zip(&sizes).map(|(k, m)| if vertical { m.1 + k.margin[1] + k.margin[3] } else { m.0 + k.margin[0] + k.margin[2] }).sum();
+            let mut at = if vertical { place(pad[1], h - pad[3], total, (0, 0), gravity >> 4 & 7) } else { place(pad[0], w - pad[2], total, (0, 0), gravity & 7) };
+            for (k, m) in kids.iter().zip(sizes) {
+                let own = if k.gravity >= 0 { k.gravity } else { gravity };
+                let (x, y) = if vertical {
+                    at += k.margin[1];
+                    (place(pad[0], w - pad[2], m.0, (k.margin[0], k.margin[2]), own & 7), at)
+                } else {
+                    at += k.margin[0];
+                    (at, place(pad[1], h - pad[3], m.1, (k.margin[1], k.margin[3]), own >> 4 & 7))
+                };
+                self.mini_layout(k.view, [x, y, x + m.0, y + m.1])?;
+                at += if vertical { m.1 + k.margin[3] } else { m.0 + k.margin[2] };
+            }
+        } else if self.mini_is(view, "Landroid/widget/FrameLayout;") {
+            for k in self.mini_kids(view) {
+                let m = self.mini_measured(k.view);
+                let g = k.gravity.max(0);
+                let x = place(pad[0], w - pad[2], m.0, (k.margin[0], k.margin[2]), g & 7);
+                let y = place(pad[1], h - pad[3], m.1, (k.margin[1], k.margin[3]), g >> 4 & 7);
+                self.mini_layout(k.view, [x, y, x + m.0, y + m.1])?;
+            }
+        } else if self.mini_is(view, GROUP) {
+            // Listas y demás: las coloca el árbol del motor.
+            if let Some(n) = self.find_view_node_mut(view) { let b = n.bounds; gui::layout(n, b.0, b.1, b.2, b.3); }
+        }
+        Ok(())
+    }
+
+    // ---- Dibujo ----
+
+    fn mini_own(&self, view: u32, name: &str, sig: &str) -> bool {
+        self.object_class(view).and_then(|c| self.find_method_declaring(c, name, sig))
+            .is_some_and(|(_, m)| matches!(m.kind, MethodKind::Code { .. }))
+    }
+
+    fn mini_wallpaper(&mut self, height: usize) -> Option<std::sync::Arc<GuiImage>> {
+        if let Some((h, img)) = &self.mini.scaled { if *h == height { return Some(img.clone()); } }
+        let src = gui::mini::wallpaper_art()?;
+        let img = std::sync::Arc::new(src.resized(src.width * height / src.height.max(1), height));
+        self.mini.scaled = Some((height, img.clone()));
+        Some(img)
+    }
+
+    /// El escritorio entero, con el fondo desplazado como pida TouchWiz.
+    pub(crate) fn mini_paint(&mut self, w: usize, h: usize) -> Option<GuiImage> {
+        let root = self.content_view.as_ref()?.handle;
+        let mut img = GuiImage::new(w, h, 0xff00_0000);
+        if let Some(wall) = self.mini_wallpaper(h).filter(|_| !self.mini.wallpaper_hidden) {
+            let off = (wall.width.saturating_sub(w) as f32 * self.mini.wallpaper).round() as usize;
+            let n = w.min(wall.width);
+            for y in 0..h.min(wall.height) { img.pixels[y * w..y * w + n].copy_from_slice(&wall.pixels[y * wall.width + off..][..n]); }
+        }
+        self.mini_canvas(img, |vm, canvas| {
+            let b = vm.content_view.as_ref().map_or((0, 0), |n| (n.bounds.0, n.bounds.1));
+            vm.canvas_states.entry(canvas).or_default().translate(b.0 as f32, b.1 as f32);
+            vm.mini_draw(canvas, root)
+        })
+    }
+
+    /// Una vista sola, para `getDrawingCache`.
+    fn mini_snapshot(&mut self, view: u32) -> Option<GuiImage> {
+        let (_, _, w, h) = self.find_view_node_mut(view)?.bounds;
+        let s = self.find_view_node_mut(view).map(|n| (n.scroll_x, n.scroll_y))?;
+        if w <= 0 || h <= 0 || w > 4096 || h > 4096 { return None; }
+        self.mini_canvas(GuiImage::new(w as usize, h as usize, 0), |vm, canvas| {
+            vm.canvas_states.entry(canvas).or_default().translate(-s.0 as f32, -s.1 as f32);
+            vm.mini_draw(canvas, view)
+        })
+    }
+
+    fn mini_canvas(&mut self, img: GuiImage, f: impl FnOnce(&mut Vm, u32) -> Result<(), VmError>) -> Option<GuiImage> {
+        let canvas = self.alloc_object(CANVAS).ok()?;
+        let bitmap = self.alloc_object(BITMAP).ok()?;
+        self.set_obj_field(bitmap, BITMAP, "mWidth", "I", img.width as u32);
+        self.set_obj_field(bitmap, BITMAP, "mHeight", "I", img.height as u32);
+        self.bitmaps.insert(bitmap, img);
+        self.canvas_targets.insert(canvas, bitmap);
+        let before = std::mem::replace(&mut self.mini.painting, true);
+        let r = f(self, canvas);
+        self.mini.painting = before;
+        self.canvas_targets.remove(&canvas);
+        self.canvas_states.remove(&canvas);
+        if let Err(e) = r {
+            let why = self.describe_error(&e);
+            self.log_framework(format!("TouchWiz: dibujo interrumpido: {why}"));
+        }
+        self.bitmaps.remove(&bitmap)
+    }
+
+    fn mini_draw(&mut self, canvas: u32, view: u32) -> Result<(), VmError> {
+        if self.mini_own(view, "draw", DRAW) {
+            self.call_instance(view, "draw", DRAW, &[view, canvas]).map(|_| ())
+        } else {
+            self.mini_body(canvas, view)
+        }
+    }
+
+    /// `View.draw`: fondo, contenido e hijos.
+    fn mini_body(&mut self, canvas: u32, view: u32) -> Result<(), VmError> {
+        let Some(n) = self.find_view_node_mut(view) else { return Ok(()) };
+        let mut back = None;
+        if n.background.is_some() || n.background_image.is_some() || !n.background_states.is_empty() {
+            let mut b = ViewNode::new(VIEW);
+            b.background = n.background;
+            b.background_image = n.background_image.clone();
+            b.background_states = n.background_states.clone();
+            (b.pressed, b.selected, b.enabled, b.focused, b.checked) = (n.pressed, n.selected, n.enabled, n.focused, n.checked);
+            // Sin estado propio no hay velo naranja: aquí manda el dibujo de la app.
+            if b.background_states.is_empty() { (b.pressed, b.selected) = (false, false); }
+            b.bounds = (0, 0, n.bounds.2, n.bounds.3);
+            back = Some((b, (n.scroll_x, n.scroll_y)));
+        }
+        if let Some((b, at)) = back { self.mini_put(canvas, &b, at); }
+        if self.mini_own(view, "onDraw", DRAW) { self.call_instance(view, "onDraw", DRAW, &[view, canvas])?; } else { self.mini_content(canvas, view); }
+        if self.mini_own(view, "dispatchDraw", DRAW) { self.call_instance(view, "dispatchDraw", DRAW, &[view, canvas]).map(|_| ()) } else { self.mini_children(canvas, view) }
+    }
+
+    /// Lo que pinta la propia clase del sistema: texto, imagen, reloj...
+    fn mini_content(&mut self, canvas: u32, view: u32) {
+        let Some(n) = self.find_view_node_mut(view) else { return };
+        let plain = matches!(n.class.as_str(), VIEW | GROUP | "Landroid/widget/FrameLayout;" | "Landroid/widget/LinearLayout;" | "Landroid/widget/RelativeLayout;");
+        let has = !n.text.is_empty() || !n.hint.is_empty() || n.src_image.is_some() || n.surface_image.is_some()
+            || n.compound_drawables.iter().any(Option::is_some) || n.clock_hands.iter().any(Option::is_some);
+        if !has && (plain || !n.children.is_empty() || n.class.starts_with("Lcom/sec/")) { return; }
+        let kids = std::mem::take(&mut n.children);
+        let mut c = n.clone();
+        n.children = kids;
+        c.text_color = c.resolved_text_color();
+        c.text_color_states.clear();
+        (c.background, c.background_image, c.custom_on_draw, c.turn, c.visibility) = (None, None, false, None, 0);
+        c.background_states.clear();
+        (c.pressed, c.selected, c.dirty_rect) = (false, false, None);
+        (c.anim_alpha, c.anim_dx, c.anim_dy, c.anim_sx, c.anim_sy, c.anim_rotate_deg) = (1.0, 0.0, 0.0, 1.0, 1.0, 0.0);
+        let at = (c.scroll_x, c.scroll_y);
+        c.bounds = (0, 0, c.bounds.2, c.bounds.3);
+        self.mini_put(canvas, &c, at);
+    }
+
+    fn mini_put(&mut self, canvas: u32, node: &ViewNode, at: (i32, i32)) {
+        let (w, h) = (node.bounds.2, node.bounds.3);
+        if w <= 0 || h <= 0 || w > 4096 || h > 4096 { return; }
+        let mut fb = gui::Framebuffer::new(w as usize, h as usize, 0);
+        gui::draw_subtree(&mut fb, node);
+        let img = GuiImage { width: fb.width, height: fb.height, pixels: fb.pixels, nine_patch: false, shape: None };
+        let (target, state) = self.canvas_draw_target(canvas);
+        if let Some(dst) = self.bitmaps.get_mut(&target) { state.draw_bitmap(dst, &img, at.0 as f32, at.1 as f32, &PaintData::default()); }
+    }
+
+    /// `ViewGroup.dispatchDraw`.
+    fn mini_children(&mut self, canvas: u32, view: u32) -> Result<(), VmError> {
+        let kids: Vec<(u32, i32)> = self.find_view_node_mut(view).map_or(vec![], |n| n.children.iter().map(|c| (c.handle, c.visibility)).collect());
+        if kids.is_empty() { return Ok(()); }
+        self.mini_layout_animation(view, &kids)?;
+        let own = self.mini_own(view, "drawChild", DRAW_CHILD);
+        for (child, visibility) in kids {
+            if child == 0 || visibility != 0 { continue; }
+            if own {
+                let now = self.uptime_ns() / 1_000_000;
+                self.call_instance(view, "drawChild", DRAW_CHILD, &[view, canvas, child, now as u32, (now >> 32) as u32])?;
+            } else {
+                self.mini_child(canvas, view, child)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `ViewGroup.drawChild`: dice si el hijo sigue moviéndose.
+    fn mini_child(&mut self, canvas: u32, parent: u32, child: u32) -> Result<bool, VmError> {
+        let Some(from) = self.find_view_node_mut(parent).map(|n| n.bounds) else { return Ok(false) };
+        let Some(n) = self.find_view_node_mut(child) else { return Ok(false) };
+        let (b, s) = (n.bounds, (n.scroll_x, n.scroll_y));
+        let moves = n.anim_dx != 0.0 || n.anim_dy != 0.0 || n.anim_sx != 1.0 || n.anim_sy != 1.0 || n.anim_rotate_deg != 0.0;
+        let alpha = n.anim_alpha.clamp(0.0, 1.0);
+        let pivot = (n.anim_pivot_x, n.anim_pivot_y);
+        let m = moves.then(|| Matrix2D::translate(pivot.0 + n.anim_dx, pivot.1 + n.anim_dy)
+            .multiply(Matrix2D::rotate_deg(n.anim_rotate_deg))
+            .multiply(Matrix2D::scale(n.anim_sx.max(0.001), n.anim_sy.max(0.001)))
+            .multiply(Matrix2D::translate(-pivot.0, -pivot.1)));
+        let running = moves || alpha < 0.999;
+        if b.2 <= 0 || b.3 <= 0 || alpha <= 0.001 { return Ok(running); }
+        let target = self.draw_target(canvas);
+        let Some(size) = self.bitmaps.get(&target).map(|i| (i.width, i.height)) else { return Ok(running) };
+        let state = self.canvas_states.entry(canvas).or_default();
+        let count = state.save();
+        state.translate((b.0 - from.0) as f32, (b.1 - from.1) as f32);
+        if let Some(m) = m { state.concat(m); }
+        // Fuera del lienzo no hay nada que pintar (páginas vecinas).
+        let (l, t, r, d) = state.matrix.map_rect_bounds(0.0, 0.0, b.2 as f32, b.3 as f32);
+        state.translate(-s.0 as f32, -s.1 as f32);
+        let seen = r > 0.0 && d > 0.0 && l < size.0 as f32 && t < size.1 as f32;
+        let done = if !seen { Ok(()) } else if alpha >= 0.999 { self.mini_draw(canvas, child) } else {
+            let under = self.bitmaps.insert(target, GuiImage::new(size.0, size.1, 0));
+            let r = self.mini_draw(canvas, child);
+            if let (Some(mut under), Some(layer)) = (under, self.bitmaps.remove(&target)) {
+                let paint = PaintData { color: ((alpha * 255.0).round() as u32) << 24, ..Default::default() };
+                gui::Canvas2D::new().draw_bitmap(&mut under, &layer, 0.0, 0.0, &paint);
+                self.bitmaps.insert(target, under);
+            }
+            r
+        };
+        self.canvas_states.entry(canvas).or_default().restore_to_count(count);
+        done.map(|_| running)
+    }
+
+    /// Reparte la animación de entrada de un grupo entre sus hijos.
+    fn mini_layout_animation(&mut self, view: u32, kids: &[(u32, i32)]) -> Result<(), VmError> {
+        let state = self.obj_field(view, VIEW, "mini:controllerState", "I");
+        if state == 0 { return Ok(()); }
+        let controller = self.obj_field(view, VIEW, "mini:controller", CONTROLLER);
+        let listener = self.obj_field(view, VIEW, "mini:controllerListener", ANIM_LISTENER);
+        let seen: Vec<u32> = kids.iter().filter(|k| k.0 != 0 && k.1 == 0).map(|k| k.0).collect();
+        if state == 1 {
+            self.set_obj_field(view, VIEW, "mini:controllerState", "I", 2);
+            let mut used = vec![];
+            for (i, child) in seen.iter().enumerate() {
+                self.set_obj_field(*child, VIEW, "mini:index", "I", i as u32);
+                if let Outcome::ReturnObject(lp @ 1..) = self.call_instance(*child, "getLayoutParams", "()Landroid/view/ViewGroup$LayoutParams;", &[*child])? {
+                    const PARAMS: &str = "Landroid/view/animation/LayoutAnimationController$AnimationParameters;";
+                    let p = self.alloc_object(PARAMS)?;
+                    self.set_obj_field(p, PARAMS, "count", "I", seen.len() as u32);
+                    self.set_obj_field(p, PARAMS, "index", "I", i as u32);
+                    self.set_obj_field(lp, "Landroid/view/ViewGroup$LayoutParams;", "layoutAnimationParameters", PARAMS, p);
+                }
+                let delay = match self.call_instance(controller, "getDelayForView", "(Landroid/view/View;)J", &[controller, *child])? { Outcome::ReturnWide(v) => v, _ => 0 };
+                let mut anim = self.obj_field(controller, CONTROLLER, "mAnimation", ANIM);
+                if anim == 0 { continue; }
+                if used.contains(&anim) {
+                    let class = self.object_class(anim).unwrap_or(ANIM).to_string();
+                    let fields = self.object(anim).map(|o| o.fields.clone());
+                    anim = self.alloc_object(&class)?;
+                    if let Some(f) = fields { self.heap[anim as usize - 1].fields = f; }
+                } else {
+                    let own = self.mini_long(anim, "getStartOffset");
+                    self.call_instance(anim, "setStartOffset", "(J)V", &[anim, (own + delay) as u32, ((own + delay) >> 32) as u32])?;
+                }
+                used.push(anim);
+                self.call_instance(*child, "startAnimation", "(Landroid/view/animation/Animation;)V", &[*child, anim])?;
+            }
+            if listener != 0 { self.call_instance(listener, "onAnimationStart", "(Landroid/view/animation/Animation;)V", &[listener, 0])?; }
+            self.sync_animations();
+            self.force_render = true;
+            return Ok(());
+        }
+        let busy = seen.iter().any(|c| {
+            let anim = self.obj_field(*c, VIEW, "mAnimation", ANIM);
+            let class = self.object_class(anim).unwrap_or(ANIM).to_string();
+            anim != 0 && self.obj_field(anim, &class, "anim:endFired", "I") == 0
+        });
+        self.next_frame = true;
+        if !busy {
+            self.set_obj_field(view, VIEW, "mini:controllerState", "I", 0);
+            for c in seen { self.call_instance(c, "clearAnimation", "()V", &[c])?; }
+            if listener != 0 { self.call_instance(listener, "onAnimationEnd", "(Landroid/view/animation/Animation;)V", &[listener, 0])?; }
+        }
+        Ok(())
+    }
+
+    // ---- Dedo ----
+
+    /// `None` si el gesto no es de TouchWiz.
+    pub(crate) fn mini_touch(&mut self, phase: u8, x: i32, y: i32) -> Option<bool> {
+        if !self.mini.on { return None; }
+        if phase == 0 {
+            self.mini.chain.clear();
+            self.mini.pressed = None;
+            (self.mini.passed, self.mini.disallow) = (false, false);
+            if !self.mini_home_on_top() || !self.home_free(x, y) { return None; }
+            self.touch_down_at = self.uptime_ns();
+            let root = self.content_view.as_ref()?.handle;
+            self.mini_down(root, x, y);
+            self.force_render = true;
+            if self.mini.passed { self.mini.chain.clear(); return Some(false); }
+            return Some(!self.mini.chain.is_empty());
+        }
+        if self.mini.chain.is_empty() { return None; }
+        let action = if !self.mini_home_on_top() || self.is_locked() { 3 } else if phase == 1 { 2 } else { 1 };
+        self.mini_step(action, x, y);
+        if action != 2 { self.mini.chain.clear(); self.mini.pressed = None; }
+        self.force_render = true;
+        Some(true)
+    }
+
+    fn mini_down(&mut self, view: u32, x: i32, y: i32) -> bool {
+        let Some(root) = self.content_view.as_ref() else { return false };
+        let Some(node) = root.find_by_handle_ref(view) else { return false };
+        if node.adapter_view { self.mini.passed = true; return true; }
+        let kids: Vec<u32> = node.children.iter().rev()
+            .filter(|c| c.handle != 0 && c.visibility == 0)
+            .filter(|c| gui::point_in(root, c.handle, x, y).is_some_and(|p| p.0 >= 0 && p.1 >= 0 && p.0 < c.bounds.2 && p.1 < c.bounds.3))
+            .map(|c| c.handle).collect();
+        // Un grupo sin hijos bajo el dedo también se entera (CellLayout apunta la celda).
+        if !self.send_touch(view, "onInterceptTouchEvent", 0, x, y) {
+            for k in kids {
+                if self.mini_down(k, x, y) { self.mini.chain.insert(0, view); return true; }
+            }
+        }
+        if !self.mini_give(view, 0, x, y) { return false; }
+        self.mini.chain = vec![view];
+        true
+    }
+
+    fn mini_step(&mut self, action: u32, x: i32, y: i32) {
+        let chain = self.mini.chain.clone();
+        let Some((&target, above)) = chain.split_last() else { return };
+        if !self.mini.disallow && action != 3 {
+            if let Some(i) = above.iter().position(|h| self.send_touch(*h, "onInterceptTouchEvent", action, x, y)) {
+                self.mini_give(target, 3, x, y);
+                self.mini.chain.truncate(i + 1);
+                return;
+            }
+        }
+        self.mini_give(target, action, x, y);
+    }
+
+    fn mini_give(&mut self, view: u32, action: u32, x: i32, y: i32) -> bool {
+        let Some(event) = self.touch_event(view, action, x, y) else { return false };
+        let listener = self.content_view.as_ref().and_then(|r| r.find_by_handle_ref(view)).map_or(0, |n| n.on_touch_listener);
+        let mut call = |vm: &mut Vm, h: u32, name: &str, sig: &str, args: &[u32]| match vm.call_instance(h, name, sig, args) {
+            Ok(Outcome::ReturnInt(v)) => v != 0,
+            Ok(_) => false,
+            Err(e) => { let why = vm.describe_error(&e); vm.log_framework(format!("TouchWiz: {name} falló: {why}")); false }
+        };
+        (listener != 0 && call(self, listener, "onTouch", "(Landroid/view/View;Landroid/view/MotionEvent;)Z", &[listener, view, event]))
+            || call(self, view, "onTouchEvent", TOUCH, &[view, event])
+    }
+
+    /// `View.onTouchEvent`: pulsar, soltar y mantener.
+    fn mini_view_touch(&mut self, view: u32, event: u32) -> Result<bool, VmError> {
+        const MOTION: &str = "Landroid/view/MotionEvent;";
+        let long = self.obj_field(view, VIEW, "mini:onLongClick", LONG_LISTENER) != 0;
+        let click = self.obj_field(view, VIEW, "mOnClickListener", "Landroid/view/View$OnClickListener;");
+        let Some(n) = self.find_view_node_mut(view) else { return Ok(false) };
+        if click != 0 { n.on_click_listener = click; }
+        if !(n.clickable || n.on_click_listener != 0 || long) { return Ok(false); }
+        let (w, h) = (n.bounds.2, n.bounds.3);
+        let at = |vm: &Vm, f| f32::from_bits(vm.obj_field(event, MOTION, f, "F")) as i32;
+        let (x, y) = (at(self, "mX"), at(self, "mY"));
+        match self.obj_field(event, MOTION, "mAction", "I") & 0xff {
+            0 => {
+                self.mini.pressed = Some(Press { view, since: std::time::Instant::now(), long: false });
+                self.mini_pressed(view, true);
+            }
+            1 => {
+                let held = self.mini.pressed.take_if(|p| p.view == view);
+                self.mini_pressed(view, false);
+                if held.is_some_and(|p| !p.long) { self.call_instance(view, "performClick", "()Z", &[view])?; }
+            }
+            2 => {
+                let slop = gui::dp(16.0);
+                let away = x < -slop || y < -slop || x >= w + slop || y >= h + slop;
+                if away && self.mini.pressed.take_if(|p| p.view == view).is_some() { self.mini_pressed(view, false); }
+            }
+            _ => {
+                self.mini.pressed.take_if(|p| p.view == view);
+                self.mini_pressed(view, false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn mini_pressed(&mut self, view: u32, on: bool) {
+        let Some(n) = self.find_view_node_mut(view) else { return };
+        if n.pressed == on { return; }
+        n.pressed = on;
+        self.force_render = true;
+        if self.mini_own(view, "drawableStateChanged", "()V") { let _ = self.call_instance(view, "drawableStateChanged", "()V", &[view]); }
+    }
+
+    /// En cada vuelta: la pulsación larga salta sola con el dedo quieto.
+    pub(crate) fn mini_tick(&mut self) {
+        if let Some(d) = self.active_dialog.as_ref().map(|d| d.handle).filter(|d| self.mini.on && *d != 0) {
+            let l = self.obj_field(d, DIALOG, "mini:onShow", ON_SHOW);
+            if l != 0 {
+                self.set_obj_field(d, DIALOG, "mini:onShow", ON_SHOW, 0);
+                if let Err(e) = self.call_instance(l, "onShow", "(Landroid/content/DialogInterface;)V", &[l, d]) {
+                    let why = self.describe_error(&e);
+                    self.log_framework(format!("onShow falló: {why}"));
+                }
+            }
+        }
+        let Some(p) = &self.mini.pressed else { return };
+        if p.long || p.since.elapsed() < LONG_PRESS { return; }
+        // El aviso sube por los padres hasta quien tenga la pulsación larga.
+        let mut path = self.mini.chain.clone();
+        if path.last() != Some(&p.view) { path.push(p.view); }
+        if let Some(p) = &mut self.mini.pressed { p.long = true; }
+        let view = *path.last().unwrap_or(&0);
+        match self.call_instance(view, "performLongClick", "()Z", &[view]) {
+            Ok(Outcome::ReturnInt(0)) => if let Some(p) = &mut self.mini.pressed { p.long = false; p.since = std::time::Instant::now() + std::time::Duration::from_secs(3600); },
+            Ok(_) => self.mini_pressed(view, false),
+            Err(e) => { let why = self.describe_error(&e); self.log_framework(format!("TouchWiz: pulsación larga: {why}")); }
+        }
+        self.force_render = true;
+    }
+}

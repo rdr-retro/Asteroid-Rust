@@ -275,6 +275,7 @@ fn dialog_menu_keyboard_overlays_hit_test() {
         DialogHit::Button(1)
     );
     let menu = MenuPanel {
+        icons: vec![],
         title: String::new(),
         items: vec!["Party shuffle".into(), "Shuffle all".into()],
     };

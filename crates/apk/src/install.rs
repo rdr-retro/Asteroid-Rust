@@ -113,6 +113,20 @@ pub(crate) fn own_icon(apk: &Apk, density: f32) -> Option<asteroid_vm::gui::GuiI
     Some(asteroid_vm::gui::GuiImage { width: img.width, height: img.height, pixels: img.pixels, nine_patch: false, shape: None }.resized(side, side))
 }
 
+/// Nombre e icono propios de cada entrada del lanzador: una app puede tener
+/// varias (Maps, Latitude, Places...).
+pub fn register_faces(vm: &mut Vm, apk: &Apk) {
+    let density = vm.density();
+    for a in apk.manifest.activities.iter().filter(|a| a.is_launcher) {
+        let label = a.label.clone().and_then(|l| match l.strip_prefix("@0x").and_then(|h| u32::from_str_radix(h, 16).ok()) {
+            Some(id) => apk.resolve_string(id),
+            None => Some(l),
+        });
+        let icon = a.icon.and_then(|id| ApkResources::from_apk(apk).launcher_icon(id, density));
+        if label.is_some() || icon.is_some() { vm.set_activity_face(apk.manifest.id(), &apk.manifest.qualified(a), label, icon); }
+    }
+}
+
 /// Coloca la app en su espacio antes de registrarla (ver vm::spaces).
 pub fn enter_space(vm: &Vm, apk: &mut Apk, path: &Path) {
     let m = &apk.manifest;
